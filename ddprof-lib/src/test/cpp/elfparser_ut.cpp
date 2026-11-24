@@ -1469,23 +1469,37 @@ TEST_F(ElfTest, dynamicSectionStopsAtDtNull) {
 }
 
 // A PT_DYNAMIC with p_vaddr == 0 in an ET_EXEC image resolves to address 0; the
-// parser must skip it instead of reading dyn[0] from there.
+// parser must skip it instead of reading dyn[0] from there. The same image with
+// a resolvable table (ET_DYN) is the control: it records the import.
 TEST_F(ElfTest, dynamicSectionNullVaddr) {
-    auto mem = buildPltImage([] { auto d = pltDyn(); d.push_back({DT_NULL, {0}}); return d; }());
-    ASSERT_THAT(mem.get(), ::testing::NotNull());
-    char* image = static_cast<char*>(mem.get());
-    Elf64_Ehdr e;
-    memcpy(&e, image, sizeof(e));
-    e.e_type = ET_EXEC;
-    memcpy(image, &e, sizeof(e));
-    Elf64_Phdr ph[DYN_NPH];
-    memcpy(ph, image + sizeof(Elf64_Ehdr), sizeof(ph));
-    ph[0].p_vaddr = reinterpret_cast<uintptr_t>(image);  // PT_LOAD sets the base to 0
-    ph[1].p_vaddr = 0;
-    memcpy(image + sizeof(Elf64_Ehdr), ph, sizeof(ph));
+    for (bool null_vaddr : {true, false}) {
+        auto mem = buildPltImage([] { auto d = pltDyn(); d.push_back({DT_NULL, {0}}); return d; }());
+        ASSERT_THAT(mem.get(), ::testing::NotNull());
+        char* image = static_cast<char*>(mem.get());
+        if (null_vaddr) {
+            Elf64_Ehdr e;
+            memcpy(&e, image, sizeof(e));
+            e.e_type = ET_EXEC;
+            memcpy(image, &e, sizeof(e));
+            Elf64_Phdr ph[DYN_NPH];
+            memcpy(ph, image + sizeof(Elf64_Ehdr), sizeof(ph));
+            // ET_EXEC addresses are absolute: the PT_LOAD vaddr is the image's own address.
+            ph[0].p_vaddr = reinterpret_cast<uintptr_t>(image);
+            ph[1].p_vaddr = 0;
+            memcpy(image + sizeof(Elf64_Ehdr), ph, sizeof(ph));
+        }
 
-    // A fault at address 0 would end the test process.
-    EXPECT_EQ(parsedPthreadCreateImport(image), nullptr);
+        CodeCache cc("inmem");
+        // A fault at address 0 would end the test process.
+        ElfParser::parseProgramHeaders(&cc, image, image + DYN_IMAGE_SIZE, /*relocate_dyn=*/false);
+        if (null_vaddr) {
+            EXPECT_EQ(cc.peekImport(im_pthread_create), nullptr);
+            EXPECT_EQ(cc.imageFingerprint(), 0u);
+        } else {
+            EXPECT_EQ(cc.peekImport(im_pthread_create), reinterpret_cast<void**>(image + PLT_SLOT));
+            EXPECT_NE(cc.imageFingerprint(), 0u);
+        }
+    }
 }
 
 // Without DT_STRSZ the fingerprint cannot cover the image (it is 0), so the
@@ -1521,9 +1535,11 @@ TEST_F(ElfTest, dynamicSectionMissingStrsz) {
         CodeCache cc("inmem");
         ElfParser::parseProgramHeaders(&cc, image, image + DYN_IMAGE_SIZE, /*relocate_dyn=*/false);
         if (with_strsz) {
+            EXPECT_NE(cc.imageFingerprint(), 0u);
             EXPECT_EQ(cc.peekImport(im_pthread_create), reinterpret_cast<void**>(image + PLT_SLOT));
             EXPECT_EQ(cc.findSymbol("pthread_create"), static_cast<const void*>(image + SYM_VALUE));
         } else {
+            EXPECT_EQ(cc.imageFingerprint(), 0u);
             EXPECT_EQ(cc.peekImport(im_pthread_create), nullptr);
             EXPECT_EQ(cc.findSymbol("pthread_create"), nullptr);
         }
