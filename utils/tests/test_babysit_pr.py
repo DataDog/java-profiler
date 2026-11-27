@@ -681,6 +681,30 @@ class CliTest(unittest.TestCase):
         with open(self.state_path()) as f:
             self.assertEqual(json.load(f)["retried_runs"], [])
 
+    def test_skipped_status_write_keeps_events_and_retries(self):
+        self.cli("start")
+        self.routes({"GET repos/o/r/pulls/1/comments": [{"id": 10, "user": AUTHOR, "body": "bug"}]})
+        mod = self.load_cli()
+        real, calls = mod.publish_status, []
+
+        def skipped_once(st):
+            calls.append(1)
+            if len(calls) == 1:
+                raise mod.OutOfTime(started=False)
+            real(st)
+        mod.publish_status = skipped_once
+        with contextlib.redirect_stdout(io.StringIO()):
+            mod.main(["wait", "--pr", "1", "--immediate", "--max-wait", "0"])
+        with open(self.state_path()) as f:
+            st = json.load(f)
+        self.assertEqual((list(st["inbox"]), st["status_dirty"]), (["thread:10"], True))
+        self.cli("ack", "thread:10")
+        with contextlib.redirect_stdout(io.StringIO()):
+            mod.main(["wait", "--pr", "1", "--immediate", "--max-wait", "0"])
+        with open(self.state_path()) as f:
+            self.assertFalse(json.load(f)["status_dirty"])
+        self.assertEqual(len(calls), 2)
+
     def test_commit_timeout_restores_base_tree(self):
         self.cli("start")
         self.stage_fix(self.worker())
