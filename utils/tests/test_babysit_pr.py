@@ -705,6 +705,30 @@ class CliTest(unittest.TestCase):
             self.assertFalse(json.load(f)["status_dirty"])
         self.assertEqual(len(calls), 2)
 
+    def test_failed_stop_update_is_retried(self):
+        self.cli("start")
+        with open(os.path.join(self.gh_dir, "fail.json"), "w") as f:
+            json.dump({"PATCH repos/o/r/issues/comments/%d" % self.cli("status")["status_comment_id"]:
+                       ["gh: HTTP 502", 1]}, f)
+        self.cli("stop", "--reason", "x", rc=2)
+        st = self.cli("status")
+        self.assertEqual((st["status"], st["status_dirty"]), ("stopped", True))
+        out = self.cli("wait", "--max-wait", "0")
+        self.assertEqual((out["outcome"], out["summary"]["stop_reason"]), ("stopped", "x"))
+        self.assertFalse(self.cli("status")["status_dirty"])
+        self.cli("stop", "--reason", "x")
+        patches = [c for c in self.calls() if c["key"].startswith("PATCH ")]
+        self.assertEqual(len(patches), 2)
+
+    def test_repeated_stop_retries_failed_update(self):
+        self.cli("start")
+        with open(os.path.join(self.gh_dir, "fail.json"), "w") as f:
+            json.dump({"PATCH repos/o/r/issues/comments/%d" % self.cli("status")["status_comment_id"]:
+                       ["gh: HTTP 502", 1]}, f)
+        self.cli("stop", "--reason", "x", rc=2)
+        self.cli("stop", "--reason", "x")
+        self.assertFalse(self.cli("status")["status_dirty"])
+
     def test_commit_timeout_restores_base_tree(self):
         self.cli("start")
         self.stage_fix(self.worker())
