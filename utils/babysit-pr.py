@@ -360,12 +360,12 @@ def poll_once(pr_number, now):
         # Inbox events still need the worker; reviews and comments are not open_threads.
         if d["outcome"] == "stop" or (d["outcome"] == "green_done" and not st["inbox"]):
             reason = d["facts"].get("reason") or "CI green, Bits passed, threads answered"
-            summary = finish(st, reason)
-            save(st)
+            summary = finish(st, reason, save)
             return {"outcome": d["outcome"], "summary": summary}
-        if changed:
-            publish_status(st)
-        save(st)
+        if changed or st.get("status_dirty"):
+            publish(st, save)
+        else:
+            save(st)
         if st["inbox"]:
             return inbox_result(st)
         return None
@@ -397,6 +397,8 @@ def wait_loop(a, end):
         with locked(a.pr) as (box, save):
             st = require(box, a.pr)
             if st["status"] != "running":
+                if st.get("status_dirty"):
+                    publish(st, save)
                 emit({"outcome": st["status"], "handoff": st.get("pending_handoff")})
                 return 0
             ensure_worker_marker(st)
@@ -749,12 +751,22 @@ def cmd_resolve_handoff(a):
     return 0
 
 
-def finish(st, reason):
+def publish(st, save):
+    """Save, then update the status comment. status_dirty survives a failed or skipped
+    update (a budgeted write that did not fit), so a later poll or wait retries it."""
+    st["status_dirty"] = True
+    save(st)
+    publish_status(st)
+    st["status_dirty"] = False
+    save(st)
+
+
+def finish(st, reason, save):
     """Flip the run to stopped and close the status comment. Idempotent."""
     if st["status"] != "stopped":
         st["status"], st["stop_reason"], st["stopped_at"] = "stopped", reason, hhmm()
         log(st, "stopped", reason)
-        publish_status(st)
+        publish(st, save)
     return {k: st.get(k) for k in CARRIED + ("pushed", "flags", "untrusted", "stop_reason", "pending_handoff",
                                                "acked", "inbox")}
 
@@ -768,7 +780,7 @@ def cmd_stop(a):
         if phase == "committed":
             raise Refused("the fix is committed but not pushed; run push-and-reply, or resolve-handoff "
                           "and drop the local commit first")
-        summary = finish(st, a.reason)
+        summary = finish(st, a.reason, save)
         save(st)
     emit({"result": "stopped", "summary": summary})
     return 0
