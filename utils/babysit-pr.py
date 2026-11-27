@@ -245,8 +245,7 @@ def cmd_start(a):
         # Saved before the status-comment POST, with heartbeat 0: if that POST fails, the
         # next start resumes this run with its deadline instead of starting a new one.
         st["status"], st["heartbeat_at"] = "running", 0
-        save(st)
-        publish_status(st)
+        publish(st, save)
         st["heartbeat_at"] = now
         save(st)
     dirty = git("status", "--porcelain", "--untracked-files=no")
@@ -399,7 +398,10 @@ def wait_loop(a, end):
             if st["status"] != "running":
                 if st.get("status_dirty"):
                     publish(st, save)
-                emit({"outcome": st["status"], "handoff": st.get("pending_handoff")})
+                out = {"outcome": st["status"], "handoff": st.get("pending_handoff")}
+                if st["status"] == "stopped":
+                    out["summary"] = stop_summary(st)
+                emit(out)
                 return 0
             ensure_worker_marker(st)
             st["heartbeat_at"] = now
@@ -489,9 +491,7 @@ def cmd_reply(a):
         ack_keys(st, a.ack)
         posted = post_reply(st, a.to, a.kind, body)
         log(st, "answered", "%s %d" % (a.kind, a.to))
-        save(st)
-        publish_status(st)
-        save(st)
+        publish(st, save)
     emit({"result": "posted" if posted else "already_replied", "id": posted})
     return 0
 
@@ -506,8 +506,7 @@ def cmd_trigger_bits(a):
         gh_api("repos/%s/issues/%d/comments" % (REPO, a.pr), "POST", {"body": policy.BITS_TRIGGER})
         st["bits_rerequested"].append(head)
         log(st, "Bits", "re-review requested on `%s` (%s)" % (head[:9], a.reason))
-        publish_status(st)
-        save(st)
+        publish(st, save)
     emit({"result": "requested", "head": head})
     return 0
 
@@ -570,8 +569,7 @@ def cmd_stage_handoff(a):
         st["status"], st["pending_handoff"] = "waiting_parent", handoff
         st["heartbeat_at"] = 0  # the worker exits now; a later start must resume, not see it live
         log(st, "handoff", "%s for the session: %s" % (a.kind, summary.strip().splitlines()[0][:120]))
-        publish_status(st)
-        save(st)
+        publish(st, save)
     emit({"result": "staged", "kind": a.kind, "files": handoff.get("files")})
     return 0
 
@@ -728,8 +726,7 @@ def cmd_push_and_reply(a):
                 st["flags"].append("re-request of %s rejected: %s" % (login, e))
         st["pending_handoff"], st["status"], st["heartbeat_at"] = None, "running", 0
         st["next_poll_at"], st["idle_polls"] = 0, 0
-        publish_status(st)
-        save(st)
+        publish(st, save)
     emit({"result": "pushed", "commit": h["pushed"], "replies_posted": h["posted"],
           "fix_rounds_left": MAX_ROUNDS - st["fix_rounds_used"]})
     return 0
@@ -745,8 +742,7 @@ def cmd_resolve_handoff(a):
         st["expected_head"] = gh_api("repos/%s/pulls/%d" % (REPO, a.pr))["head"]["sha"]
         st["pending_handoff"], st["status"], st["heartbeat_at"] = None, "running", 0
         log(st, "asked", "%s resolved by the session: %s" % (h["kind"], a.note))
-        publish_status(st)
-        save(st)
+        publish(st, save)
     emit({"result": "resolved"})
     return 0
 
@@ -762,11 +758,18 @@ def publish(st, save):
 
 
 def finish(st, reason, save):
-    """Flip the run to stopped and close the status comment. Idempotent."""
+    """Flip the run to stopped and close the status comment. Idempotent; a repeat retries
+    a status update that failed."""
     if st["status"] != "stopped":
         st["status"], st["stop_reason"], st["stopped_at"] = "stopped", reason, hhmm()
         log(st, "stopped", reason)
         publish(st, save)
+    elif st.get("status_dirty"):
+        publish(st, save)
+    return stop_summary(st)
+
+
+def stop_summary(st):
     return {k: st.get(k) for k in CARRIED + ("pushed", "flags", "untrusted", "stop_reason", "pending_handoff",
                                                "acked", "inbox")}
 
@@ -781,7 +784,6 @@ def cmd_stop(a):
             raise Refused("the fix is committed but not pushed; run push-and-reply, or resolve-handoff "
                           "and drop the local commit first")
         summary = finish(st, a.reason, save)
-        save(st)
     emit({"result": "stopped", "summary": summary})
     return 0
 
