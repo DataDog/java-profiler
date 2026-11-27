@@ -471,14 +471,16 @@ class CliTest(unittest.TestCase):
         out = self.cli("stop", "--reason", "x")
         self.assertTrue(os.path.exists(out["summary"]["pending_handoff"]["patch"]))
 
-    def test_failed_status_post_leaves_resumable_run(self):
+    def test_failed_status_post_is_retried_by_wait(self):
         with open(os.path.join(self.gh_dir, "fail.json"), "w") as f:
             json.dump({"POST repos/o/r/issues/1/comments": ["gh: HTTP 502", 1]}, f)
-        self.assertEqual(self.cli("start", rc=2)["result"], "error")
+        self.assertEqual(self.cli("start")["status_update"], "deferred")
         st = self.cli("status")
-        self.assertEqual((st["status"], st["heartbeat_at"], st["status_comment_id"]), ("running", 0, None))
-        self.assertEqual(self.cli("start")["result"], "resumed")
-        self.assertTrue(self.cli("status")["status_comment_id"])
+        self.assertEqual((st["status"], st["status_comment_id"], st["status_dirty"]), ("running", None, True))
+        self.cli("wait", "--immediate", "--max-wait", "0")
+        st = self.cli("status")
+        self.assertTrue(st["status_comment_id"])
+        self.assertFalse(st["status_dirty"])
 
     def test_non_404_error_naming_404_is_not_not_found(self):
         self.cli("start")
@@ -710,7 +712,7 @@ class CliTest(unittest.TestCase):
         with open(os.path.join(self.gh_dir, "fail.json"), "w") as f:
             json.dump({"PATCH repos/o/r/issues/comments/%d" % self.cli("status")["status_comment_id"]:
                        ["gh: HTTP 502", 1]}, f)
-        self.cli("stop", "--reason", "x", rc=2)
+        self.assertEqual(self.cli("stop", "--reason", "x")["status_update"], "deferred")
         st = self.cli("status")
         self.assertEqual((st["status"], st["status_dirty"]), ("stopped", True))
         out = self.cli("wait", "--max-wait", "0")
@@ -725,9 +727,30 @@ class CliTest(unittest.TestCase):
         with open(os.path.join(self.gh_dir, "fail.json"), "w") as f:
             json.dump({"PATCH repos/o/r/issues/comments/%d" % self.cli("status")["status_comment_id"]:
                        ["gh: HTTP 502", 1]}, f)
-        self.cli("stop", "--reason", "x", rc=2)
         self.cli("stop", "--reason", "x")
+        self.assertNotIn("status_update", self.cli("stop", "--reason", "x"))
         self.assertFalse(self.cli("status")["status_dirty"])
+
+    def test_failed_status_update_keeps_command_work(self):
+        self.cli("start")
+        with open(os.path.join(self.gh_dir, "fail.json"), "w") as f:
+            json.dump({"PATCH repos/o/r/issues/comments/%d" % self.cli("status")["status_comment_id"]:
+                       ["gh: HTTP 502", 1]}, f)
+        out = self.cli("trigger-bits", "--reason", "x")
+        self.assertEqual((out["result"], out["status_update"]), ("requested", "deferred"))
+        st = self.cli("status")
+        self.assertEqual((st["bits_rerequested"], st["status_dirty"]), ([self.head], True))
+
+    def test_start_flips_stale_comment_of_stopped_run(self):
+        self.cli("start")
+        old = self.cli("status")["status_comment_id"]
+        with open(os.path.join(self.gh_dir, "fail.json"), "w") as f:
+            json.dump({"PATCH repos/o/r/issues/comments/%d" % old: ["gh: HTTP 502", 1]}, f)
+        self.cli("stop", "--reason", "x")
+        self.cli("start")
+        patches = [c for c in self.calls() if c["key"] == "PATCH repos/o/r/issues/comments/%d" % old]
+        self.assertEqual(len(patches), 2)
+        self.assertIn("stopped", patches[-1]["body"]["body"])
 
     def test_commit_timeout_restores_base_tree(self):
         self.cli("start")
