@@ -65,7 +65,13 @@ class OutOfTime(EnvError):
 _budget_end = None
 
 
+# Set when a status-comment update failed after its command's work was saved.
+_status_deferred = False
+
+
 def emit(obj):
+    if _status_deferred:
+        obj = dict(obj, status_update="deferred")
     print(json.dumps(obj, indent=1, sort_keys=True))
 
 
@@ -227,6 +233,8 @@ def cmd_start(a):
             emit({"result": "handoff_pending", "handoff": st["pending_handoff"]})
             return 4
         fresh = st is None or st["status"] == "stopped"
+        if fresh and st and st.get("status_dirty"):
+            publish(st, save)  # flip the previous run's comment to stopped first
         if fresh:
             carried = {k: (st or {}).get(k, []) for k in CARRIED}
             branch = pr["head"]["ref"]
@@ -748,11 +756,16 @@ def cmd_resolve_handoff(a):
 
 
 def publish(st, save):
-    """Save, then update the status comment. status_dirty survives a failed or skipped
-    update (a budgeted write that did not fit), so a later poll or wait retries it."""
+    """Save, then update the status comment. A failed update never fails the command:
+    status_dirty stays set, and the next poll, wait, stop or publishing command retries."""
+    global _status_deferred
     st["status_dirty"] = True
     save(st)
-    publish_status(st)
+    try:
+        publish_status(st)
+    except EnvError:
+        _status_deferred = True
+        return
     st["status_dirty"] = False
     save(st)
 
