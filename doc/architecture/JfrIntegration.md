@@ -132,6 +132,9 @@ lone surrogate becomes U+FFFD, and a malformed byte becomes `?`. A character cut
 end of the input is dropped. A lone high surrogate at the end is also dropped, because it
 looks the same as a cut pair. The output is never longer than the input, so callers size
 their flushes from the input length.
+A string that is not all ASCII is decoded in one pass. Its length field is reserved at the
+varint width of the input length and patched after decoding. When the output needs one varint
+byte less, it is moved back by one byte, so the length stays a minimal varint.
 
 `datadog.UnwindFailure` events are emitted only in `DEBUG` builds.
 `Recording::writeUnwindFailureEvent()` reserves `MAX_VAR32_LENGTH` (5) bytes
