@@ -5,7 +5,7 @@ title: glibc-x64-hotspot-jdk11
 
 ## glibc-x64-hotspot-jdk11 - ✅ PASS
 
-**Date:** 2026-11-29 00:05:44 EST
+**Date:** 2026-11-29 05:44:42 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: glibc-x64-hotspot-jdk11
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 146 |
-| Sample Rate | 2.43/sec |
-| Health Score | 152% |
-| Threads | 11 |
-| Allocations | 54 |
+| CPU Samples | 123 |
+| Sample Rate | 2.05/sec |
+| Health Score | 128% |
+| Threads | 8 |
+| Allocations | 56 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 28 |
-| Sample Rate | 0.47/sec |
-| Health Score | 29% |
-| Threads | 8 |
-| Allocations | 11 |
+| CPU Samples | 14 |
+| Sample Rate | 0.23/sec |
+| Health Score | 14% |
+| Threads | 6 |
+| Allocations | 2 |
 
 <details>
-<summary>CPU Timeline (1 unique values: 21-21 cores)</summary>
+<summary>CPU Timeline (2 unique values: 19-21 cores)</summary>
 
 ```
-1795928531 21
-1795928536 21
-1795928541 21
-1795928546 21
-1795928551 21
-1795928556 21
-1795928561 21
-1795928566 21
-1795928571 21
-1795928576 21
-1795928581 21
-1795928586 21
-1795928591 21
-1795928596 21
-1795928601 21
-1795928606 21
-1795928611 21
-1795928616 21
-1795928621 21
-1795928626 21
+1795948803 21
+1795948808 21
+1795948813 21
+1795948818 21
+1795948823 21
+1795948828 21
+1795948833 21
+1795948838 21
+1795948843 21
+1795948848 21
+1795948853 21
+1795948858 21
+1795948863 21
+1795948868 21
+1795948873 21
+1795948878 21
+1795948883 21
+1795948888 21
+1795948893 21
+1795948898 19
 ```
 </details>
 
