@@ -5,7 +5,7 @@ title: glibc-x64-openj9-jdk21
 
 ## glibc-x64-openj9-jdk21 - ✅ PASS
 
-**Date:** 2026-11-28 05:48:03 EST
+**Date:** 2026-11-29 00:05:44 EST
 
 ### Configuration
 | Setting | Value |
@@ -31,43 +31,43 @@ title: glibc-x64-openj9-jdk21
 | CPU Samples | 26 |
 | Sample Rate | 0.43/sec |
 | Health Score | 27% |
-| Threads | 7 |
+| Threads | 6 |
 | Allocations | 0 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 6 |
-| Sample Rate | 0.10/sec |
-| Health Score | 6% |
-| Threads | 6 |
+| CPU Samples | 7 |
+| Sample Rate | 0.12/sec |
+| Health Score | 8% |
+| Threads | 5 |
 | Allocations | 0 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 21-21 cores)</summary>
 
 ```
-1795862662 21
-1795862667 21
-1795862672 21
-1795862677 21
-1795862682 21
-1795862687 21
-1795862692 21
-1795862697 21
-1795862702 21
-1795862707 21
-1795862712 21
-1795862717 21
-1795862722 21
-1795862727 21
-1795862732 21
-1795862737 21
-1795862742 21
-1795862747 21
-1795862752 21
-1795862757 21
+1795928493 21
+1795928498 21
+1795928503 21
+1795928508 21
+1795928513 21
+1795928518 21
+1795928523 21
+1795928528 21
+1795928533 21
+1795928538 21
+1795928543 21
+1795928548 21
+1795928553 21
+1795928558 21
+1795928563 21
+1795928568 21
+1795928573 21
+1795928578 21
+1795928583 21
+1795928588 21
 ```
 </details>
 

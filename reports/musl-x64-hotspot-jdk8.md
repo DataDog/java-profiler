@@ -5,7 +5,7 @@ title: musl-x64-hotspot-jdk8
 
 ## musl-x64-hotspot-jdk8 - ✅ PASS
 
-**Date:** 2026-11-28 05:48:06 EST
+**Date:** 2026-11-29 00:05:46 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,19 +28,19 @@ title: musl-x64-hotspot-jdk8
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 141 |
-| Sample Rate | 2.35/sec |
-| Health Score | 147% |
-| Threads | 8 |
+| CPU Samples | 143 |
+| Sample Rate | 2.38/sec |
+| Health Score | 149% |
+| Threads | 10 |
 | Allocations | 0 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 18 |
-| Sample Rate | 0.30/sec |
-| Health Score | 19% |
+| CPU Samples | 12 |
+| Sample Rate | 0.20/sec |
+| Health Score | 12% |
 | Threads | 4 |
 | Allocations | 0 |
 
@@ -48,26 +48,26 @@ title: musl-x64-hotspot-jdk8
 <summary>CPU Timeline (1 unique values: 66-66 cores)</summary>
 
 ```
-1795862628 66
-1795862633 66
-1795862638 66
-1795862643 66
-1795862648 66
-1795862653 66
-1795862658 66
-1795862663 66
-1795862668 66
-1795862673 66
-1795862678 66
-1795862683 66
-1795862688 66
-1795862693 66
-1795862698 66
-1795862703 66
-1795862708 66
-1795862713 66
-1795862718 66
-1795862723 66
+1795928495 66
+1795928500 66
+1795928505 66
+1795928510 66
+1795928515 66
+1795928520 66
+1795928525 66
+1795928530 66
+1795928535 66
+1795928540 66
+1795928545 66
+1795928550 66
+1795928555 66
+1795928560 66
+1795928565 66
+1795928570 66
+1795928575 66
+1795928580 66
+1795928585 66
+1795928590 66
 ```
 </details>
 
