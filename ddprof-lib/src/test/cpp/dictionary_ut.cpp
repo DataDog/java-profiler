@@ -329,10 +329,16 @@ TEST(DictionaryTest, ConstructorAfterRootFailureAllocatesAgain) {
 // with id 0), so a failed construction must neither reset nor change them.
 TEST(DictionaryTest, RootTableAllocationFailureLeavesSharedCountersAlone) {
     Dictionary sibling(0);
-    ASSERT_NE(0U, mustLookup(sibling, "live", 4));
+    char key[32];
+    for (int i = 0; i < 5000; i++) {  // enough keys to grow overflow tables
+        snprintf(key, sizeof(key), "live_%d", i);
+        ASSERT_NE(0U, mustLookup(sibling, key, strlen(key)));
+    }
     long long pages = Counters::getCounter(DICTIONARY_PAGES, 0);
     long long bytes = Counters::getCounter(DICTIONARY_BYTES, 0);
-    ASSERT_GT(pages, 0);  // the sibling's accounting is visible
+    // A constructor rewrite of 1 page / sizeof(DictTable) would differ from these.
+    ASSERT_GT(pages, 1);
+    ASSERT_GT(bytes, (long long)sizeof(DictTable));
     {
         RootAllocFailure fail;
         Dictionary failed(0);
