@@ -741,6 +741,16 @@ class CliTest(unittest.TestCase):
         st = self.cli("status")
         self.assertEqual((st["bits_rerequested"], st["status_dirty"]), ([self.head], True))
 
+    def test_start_takes_over_comment_it_cannot_flip(self):
+        self.cli("start")
+        old = self.cli("status")["status_comment_id"]
+        with open(os.path.join(self.gh_dir, "fail.json"), "w") as f:
+            json.dump({"PATCH repos/o/r/issues/comments/%d" % old: ["gh: HTTP 502", 2]}, f)
+        self.cli("stop", "--reason", "x")
+        out = self.cli("start")
+        self.assertNotIn("status_update", out)
+        self.assertEqual(self.cli("status")["status_comment_id"], old)
+
     def test_start_flips_stale_comment_of_stopped_run(self):
         self.cli("start")
         old = self.cli("status")["status_comment_id"]
