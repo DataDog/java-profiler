@@ -98,8 +98,7 @@ public:
     _base_index = 1;
     if (_table == NULL) {
       // Every lookup then fails like a failed insert and collect() is empty.
-      Counters::set(DICTIONARY_PAGES, 0, id);
-      Counters::set(DICTIONARY_BYTES, 0, id);
+      // No counter is touched: they are shared by id with live sibling dictionaries.
       return;
     }
     Counters::set(DICTIONARY_PAGES, 1, id);

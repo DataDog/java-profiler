@@ -303,19 +303,19 @@ TEST(DictionaryTest, RootTableAllocationFailureLeavesAnEmptyDictionary) {
 }
 
 TEST(DictionaryTest, SymbolDictionaryResolvesToReservedIdsWithoutRootTable) {
-    SymbolDictionary d;  // the flag is cleared again before the lookups below
-    {
-        RootAllocFailure fail;
-        SymbolDictionary failed_root;
-        ASSERT_FALSE(failed_root.hasTableForTest());
-        EXPECT_EQ(SymbolDictionary::UNRESOLVED_ID, failed_root.lookup("name", 4));
-        EXPECT_EQ(SymbolDictionary::UNRESOLVED_SIG_ID, failed_root.lookupSignature("()V", 3));
-        EXPECT_TRUE(failed_root.failed());
-        std::map<unsigned int, const char*> m;
-        failed_root.collect(m);
-        EXPECT_EQ(2U, m.size());  // only the reserved entries
-    }
-    EXPECT_TRUE(d.hasTableForTest());
+    RootAllocFailure fail;
+    SymbolDictionary failed_root;
+    ASSERT_FALSE(failed_root.hasTableForTest());
+    EXPECT_EQ(SymbolDictionary::UNRESOLVED_ID, failed_root.lookup("name", 4));
+    EXPECT_EQ(SymbolDictionary::UNRESOLVED_SIG_ID, failed_root.lookupSignature("()V", 3));
+    EXPECT_TRUE(failed_root.failed());
+    std::map<unsigned int, const char*> m;
+    failed_root.collect(m);
+    ASSERT_EQ(2U, m.size());  // only the reserved entries
+    ASSERT_EQ(1U, m.count(SymbolDictionary::UNRESOLVED_ID));
+    ASSERT_EQ(1U, m.count(SymbolDictionary::UNRESOLVED_SIG_ID));
+    EXPECT_STREQ("<unresolved>", m[SymbolDictionary::UNRESOLVED_ID]);
+    EXPECT_STREQ("()V", m[SymbolDictionary::UNRESOLVED_SIG_ID]);  // a valid descriptor
 }
 
 TEST(DictionaryTest, ConstructorAfterRootFailureAllocatesAgain) {
@@ -323,4 +323,8 @@ TEST(DictionaryTest, ConstructorAfterRootFailureAllocatesAgain) {
     Dictionary d(0);
     EXPECT_TRUE(d.hasTableForTest());
     EXPECT_NE(0U, mustLookup(d, "ok", 2));
+    // A zero-initialised _size admits the insert below the limit.
+    unsigned int id = d.bounded_lookup("bounded", 7, 10);
+    EXPECT_NE((unsigned int)INT_MAX, id);
+    EXPECT_NE(0U, id);
 }
