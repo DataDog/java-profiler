@@ -187,6 +187,25 @@ JS
   expect "pi: write from a subdirectory cwd is checked against the repo" 2 "broken link" \
     node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
     "$ROOT/.pi/extensions/doc-links-guard.ts" "$TEMP_REPO/doc" write "$TEMP_REPO/sub-guide.md" '[x](docs/absent.md)' content
+  # pi resolves file:// URL forms to the target file: the guard must anchor the check
+  # at the same path, not at the garbage filesystem location the raw URL resolves to.
+  expect "pi: file:/// write with a broken link is blocked" 2 "broken link" \
+    node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
+    "$ROOT/.pi/extensions/doc-links-guard.ts" "$TEMP_REPO" write "file://$TEMP_REPO/notes.md" '[x](docs/absent.md)' content
+  expect "pi: file:/// write with resolvable links is allowed" 0 "" \
+    node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
+    "$ROOT/.pi/extensions/doc-links-guard.ts" "$TEMP_REPO" write "file://$TEMP_REPO/notes.md" '[x](fenced-real.md)' content
+  # a non-local-host file:// URL cannot be resolved (fileURLToPath throws); pi's
+  # normalizePath throws the same way, so the tool call itself fails and nothing is
+  # written — the guard allowing it is consistent.
+  expect "pi: remote-host file:// URL fails open" 0 "" \
+    node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
+    "$ROOT/.pi/extensions/doc-links-guard.ts" "$TEMP_REPO" write "file://no-such-host.invalid/notes.md" '[x](docs/absent.md)' content
+  # an uppercase-scheme path is not normalized but is still checked (anchored at the
+  # literal path pi would write), never skipped.
+  expect "pi: FILE:// path is still checked" 2 "broken link" \
+    node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
+    "$ROOT/.pi/extensions/doc-links-guard.ts" "$TEMP_REPO" write "FILE://$TEMP_REPO/notes.md" '[x](docs/absent.md)' content
   expect "pi: @-prefixed edit path is normalized" 2 "broken link" \
     node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
     "$ROOT/.pi/extensions/doc-links-guard.ts" "$TEMP_REPO" edit "$TEMP_REPO/guide.md" '[x](docs/absent.md)' atpath '[real](fenced-real.md)' 

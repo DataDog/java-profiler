@@ -3,6 +3,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { spawnSync } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 // In-loop floor for the doc-reference constraint that utils/check-doc-links.py enforces
 // repo-wide: markdown an agent writes may not introduce a link to a path the repository
@@ -34,8 +35,20 @@ export default function (pi: ExtensionAPI) {
     const tool = String(event.toolName);
     if (tool !== "write" && tool !== "edit") return undefined;
     const input = event.input as Record<string, unknown>;
-    // Pi's file tools accept `@path` mentions; the guard must see the same path.
-    const p = String(input.path ?? input.file_path ?? "").replace(/^@/, "");
+    // Pi's file tools accept `@path` mentions; the guard must see the same path. Pi's
+    // normalizePath resolves exactly the /^file:\/\// forms through fileURLToPath and
+    // does not catch its throw, so the guard mirrors that: an unresolvable URL fails
+    // pi's own path resolution and the tool writes nothing — allowing is sound. A raw
+    // file:// path left unnormalized anchors relative links against a garbage document
+    // path instead of the one the tool writes.
+    let p = String(input.path ?? input.file_path ?? "").replace(/^@/, "");
+    if (/^file:\/\//.test(p)) {
+      try {
+        p = fileURLToPath(p);
+      } catch {
+        return undefined; // pi's normalizePath throws the same way: the tool call fails
+      }
+    }
     if (!/\.(md|markdown)$/i.test(p)) return undefined;
     // Check the document the call would produce, never just the introduced fragment:
     // a fragment's code fences balance against the surrounding file, so fragment-only
