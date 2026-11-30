@@ -5,7 +5,7 @@ title: glibc-arm64-openj9-jdk8
 
 ## glibc-arm64-openj9-jdk8 - ✅ PASS
 
-**Date:** 2026-11-30 09:41:47 EST
+**Date:** 2026-11-30 11:51:36 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: glibc-arm64-openj9-jdk8
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 28 |
-| Sample Rate | 0.47/sec |
-| Health Score | 29% |
-| Threads | 8 |
+| CPU Samples | 23 |
+| Sample Rate | 0.38/sec |
+| Health Score | 24% |
+| Threads | 5 |
 | Allocations | 0 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 26 |
-| Sample Rate | 0.43/sec |
-| Health Score | 27% |
-| Threads | 9 |
+| CPU Samples | 2 |
+| Sample Rate | 0.03/sec |
+| Health Score | 2% |
+| Threads | 2 |
 | Allocations | 0 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 35-35 cores)</summary>
 
 ```
-1796049373 35
-1796049378 35
-1796049383 35
-1796049388 35
-1796049393 35
-1796049398 35
-1796049403 35
-1796049408 35
-1796049413 35
-1796049418 35
-1796049423 35
-1796049428 35
-1796049433 35
-1796049438 35
-1796049443 35
-1796049448 35
-1796049453 35
-1796049458 35
-1796049463 35
-1796049468 35
+1796057217 35
+1796057222 35
+1796057227 35
+1796057232 35
+1796057237 35
+1796057242 35
+1796057247 35
+1796057252 35
+1796057257 35
+1796057262 35
+1796057267 35
+1796057272 35
+1796057277 35
+1796057282 35
+1796057287 35
+1796057292 35
+1796057297 35
+1796057302 35
+1796057307 35
+1796057312 35
 ```
 </details>
 
