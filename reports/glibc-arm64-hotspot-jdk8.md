@@ -5,7 +5,7 @@ title: glibc-arm64-hotspot-jdk8
 
 ## glibc-arm64-hotspot-jdk8 - ✅ PASS
 
-**Date:** 2026-11-30 09:17:41 EST
+**Date:** 2026-11-30 09:23:42 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,9 +28,9 @@ title: glibc-arm64-hotspot-jdk8
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 104 |
-| Sample Rate | 1.73/sec |
-| Health Score | 108% |
+| CPU Samples | 108 |
+| Sample Rate | 1.80/sec |
+| Health Score | 112% |
 | Threads | 9 |
 | Allocations | 0 |
 
@@ -38,36 +38,36 @@ title: glibc-arm64-hotspot-jdk8
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 52 |
-| Sample Rate | 0.87/sec |
-| Health Score | 54% |
-| Threads | 9 |
+| CPU Samples | 82 |
+| Sample Rate | 1.37/sec |
+| Health Score | 86% |
+| Threads | 10 |
 | Allocations | 0 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 35-35 cores)</summary>
 
 ```
-1796047970 35
-1796047975 35
-1796047980 35
-1796047985 35
-1796047990 35
-1796047995 35
-1796048000 35
-1796048005 35
-1796048010 35
-1796048015 35
-1796048020 35
-1796048025 35
-1796048030 35
-1796048035 35
-1796048040 35
-1796048045 35
-1796048050 35
-1796048055 35
-1796048060 35
-1796048065 35
+1796048120 35
+1796048125 35
+1796048130 35
+1796048135 35
+1796048140 35
+1796048145 35
+1796048150 35
+1796048155 35
+1796048160 35
+1796048165 35
+1796048170 35
+1796048175 35
+1796048180 35
+1796048185 35
+1796048190 35
+1796048195 35
+1796048200 35
+1796048205 35
+1796048210 35
+1796048215 35
 ```
 </details>
 
