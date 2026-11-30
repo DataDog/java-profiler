@@ -65,7 +65,7 @@ class OutOfTime(EnvError):
 _budget_end = None
 
 
-# Set when a status-comment update failed after its command's work was saved.
+# Set while the last status-comment update of this command failed or was skipped.
 _status_deferred = False
 
 
@@ -233,8 +233,11 @@ def cmd_start(a):
             emit({"result": "handoff_pending", "handoff": st["pending_handoff"]})
             return 4
         fresh = st is None or st["status"] == "stopped"
+        reuse = None
         if fresh and st and st.get("status_dirty"):
             publish(st, save)  # flip the previous run's comment to stopped first
+            # Still dirty: the new run takes over that comment rather than leave it stale.
+            reuse = st["status_comment_id"] if st.get("status_dirty") else None
         if fresh:
             carried = {k: (st or {}).get(k, []) for k in CARRIED}
             branch = pr["head"]["ref"]
@@ -243,15 +246,15 @@ def cmd_start(a):
                       parent_checkout=git("rev-parse", "--show-toplevel"),
                       self_id=gh_api("user")["id"], started_at=now, started_hhmm=hhmm(now),
                       deadline_at=now + CAP_S, fix_rounds_used=0, expected_head=pr["head"]["sha"],
-                      status_comment_id=None, run_log=[], surfaced=[], inbox={}, untrusted={},
+                      status_comment_id=reuse, run_log=[], surfaced=[], inbox={}, untrusted={},
                       perm_cache={}, facts={}, idle_polls=0, next_poll_at=0, pushed=[],
                       flags=[], pending_handoff=None, acked={})
             log(st, "started", "head `%s`" % st["expected_head"][:9])
         else:
             st["parent_checkout"] = git("rev-parse", "--show-toplevel")
             log(st, "resumed", "worker relaunched on `%s`" % st["expected_head"][:9])
-        # Saved before the status-comment POST, with heartbeat 0: if that POST fails, the
-        # next start resumes this run with its deadline instead of starting a new one.
+        # Saved before the status-comment POST, with heartbeat 0: if this process dies
+        # mid-POST, the next start resumes this run with its deadline.
         st["status"], st["heartbeat_at"] = "running", 0
         publish(st, save)
         st["heartbeat_at"] = now
@@ -763,9 +766,10 @@ def publish(st, save):
     save(st)
     try:
         publish_status(st)
-    except EnvError:
+    except EnvError:  # includes a write the wait budget skipped
         _status_deferred = True
         return
+    _status_deferred = False
     st["status_dirty"] = False
     save(st)
 
