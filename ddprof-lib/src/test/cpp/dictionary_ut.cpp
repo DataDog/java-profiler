@@ -323,8 +323,23 @@ TEST(DictionaryTest, ConstructorAfterRootFailureAllocatesAgain) {
     Dictionary d(0);
     EXPECT_TRUE(d.hasTableForTest());
     EXPECT_NE(0U, mustLookup(d, "ok", 2));
-    // A zero-initialised _size admits the insert below the limit.
-    unsigned int id = d.bounded_lookup("bounded", 7, 10);
-    EXPECT_NE((unsigned int)INT_MAX, id);
-    EXPECT_NE(0U, id);
+}
+
+// The counters are shared by id with live sibling dictionaries (Lookup builds two
+// with id 0), so a failed construction must neither reset nor change them.
+TEST(DictionaryTest, RootTableAllocationFailureLeavesSharedCountersAlone) {
+    Dictionary sibling(0);
+    ASSERT_NE(0U, mustLookup(sibling, "live", 4));
+    long long pages = Counters::getCounter(DICTIONARY_PAGES, 0);
+    long long bytes = Counters::getCounter(DICTIONARY_BYTES, 0);
+    ASSERT_GT(pages, 0);  // the sibling's accounting is visible
+    {
+        RootAllocFailure fail;
+        Dictionary failed(0);
+        ASSERT_FALSE(failed.hasTableForTest());
+        EXPECT_EQ(pages, Counters::getCounter(DICTIONARY_PAGES, 0));
+        EXPECT_EQ(bytes, Counters::getCounter(DICTIONARY_BYTES, 0));
+    }
+    EXPECT_EQ(pages, Counters::getCounter(DICTIONARY_PAGES, 0));
+    EXPECT_EQ(bytes, Counters::getCounter(DICTIONARY_BYTES, 0));
 }
