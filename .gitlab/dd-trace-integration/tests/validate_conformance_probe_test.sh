@@ -35,6 +35,7 @@ pass() {
 # has_event_type flips the validation verdict instead of hiding behind SUCCESS.
 install_stub_jbang() {
   local probe_out="$1"
+  local stub_exit="${2:-0}"
   mkdir -p "${WORK}/bin"
   cat > "${WORK}/bin/jbang" <<STUB
 #! /bin/bash
@@ -61,7 +62,7 @@ if [ "\${expected_cpu}" = "datadog" ] && [ "\${dd_exec_flag}" != "true" ]; then
   exit 1
 fi
 echo '"SUCCESS: All validations passed"'
-exit 0
+exit "${stub_exit}"
 STUB
   chmod +x "${WORK}/bin/jbang"
   echo "dummy recording" > "${WORK}/recording.jfr"
@@ -111,6 +112,20 @@ fi
 [ "$(flag_of datadog.ExecutionSample)" = "false" ] \
   || fail "the flag log should report datadog.ExecutionSample as false when the probe omits it"
 pass "an absent type is flagged false in the flag log"
+
+# 2b. The probe's exit code carries no completeness signal: jafar-shell 0.30.0
+#     exits 1 whenever a tracked custom type is absent, because its `set` fails
+#     by design. An exit-1 probe WITH PROBE_COMPLETE must still drive the flags
+#     — only a missing PROBE_COMPLETE triggers the all-present fallback.
+install_stub_jbang 'HAS jdk.ExecutionSample 0\nHAS jdk.ObjectAllocationSample 0\nHAS jdk.ThreadAllocationStatistics 45\nPROBE_COMPLETE' 1
+if run_validate; then
+  fail "an exit-1 probe with PROBE_COMPLETE should still drive the flags (absent type must fail the validation)"
+else
+  pass "an exit-1 probe with PROBE_COMPLETE still drives the flags"
+fi
+[ "$(flag_of datadog.ExecutionSample)" = "false" ] \
+  || fail "an exit-1 probe with PROBE_COMPLETE must not fall back to all-present"
+pass "an exit-1 probe with PROBE_COMPLETE does not trigger the fallback"
 
 # 3. An incomplete probe (PROBE_COMPLETE missing) must fall back to "all types
 #    present" so the real queries still run -- the degraded-metadata case must

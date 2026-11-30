@@ -6,13 +6,15 @@ This directory contains JFR (Java Flight Recorder) validation scripts for profil
 
 The validation system uses [jafar-shell](https://github.com/btraceio/jafar) (formerly jfr-shell) to perform deep inspection of JFR recordings, verifying that the profiler is collecting expected events with correct data.
 
-All invocations go through the vendored launcher `test-validation/jfr-shell.java`, which pins jafar-shell to an exact version (`io.btrace:jafar-shell:0.29.0`). The public `jfr-shell@btraceio` jbang catalog alias re-resolves its launcher from the btraceio/jbang-catalog repository on every fresh runner, so its pinned version moves on every upstream release — a silent version switch that broke the Tier 3 dd-trace-integration cells when 0.30.0 landed. Bump the pin in `jfr-shell.java` deliberately and re-run the probe tests; never resolve through the catalog.
+All invocations go through the vendored launcher `test-validation/jfr-shell.java`, which pins jafar-shell to an exact version (`io.btrace:jafar-shell:0.30.0`). The public `jfr-shell@btraceio` jbang catalog alias re-resolves its launcher from the btraceio/jbang-catalog repository on every fresh runner, so its pinned version moves on every upstream release — a silent version switch that broke the Tier 3 dd-trace-integration cells when the alias moved from 0.29.0 to 0.30.0. Bump the pin in `jfr-shell.java` deliberately and re-run the probe tests; never resolve through the catalog.
+
+From 0.30.0 on, the script engine aborts at the first failed command, so every script invocation that can legitimately fail a command (the event-type probe on absent types) passes `script --continue-on-error`, and the caller treats `PROBE_COMPLETE` in the output — not the exit code — as the completeness signal.
 
 ## Files
 
 ### jfr-shell.java
 
-Vendored, version-pinned jbang launcher for jafar-shell (the JFR-only command line, formerly jfr-shell). Pins `io.btrace:jafar-shell:0.29.0` and `//MAIN io.jafar.shell.Main`; CI invokes it with `jbang --java 25` (see `install-prerequisites.sh` for the Maven-proxy routing). Every Tier 3 jfr-shell invocation and the examples in this README go through it.
+Vendored, version-pinned jbang launcher for jafar-shell (the JFR-only command line, formerly jfr-shell). Pins `io.btrace:jafar-shell:0.30.0` and `//MAIN io.jafar.shell.Main`; CI invokes it with `jbang --java 25` (see `install-prerequisites.sh` for the Maven-proxy routing). Every Tier 3 jfr-shell invocation and the examples in this README go through it.
 
 ### validate-jfr.jfrs
 

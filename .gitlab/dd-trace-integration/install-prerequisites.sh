@@ -150,11 +150,11 @@ fi
 # proxy Gradle already uses (MAVEN_REPOSITORY_PROXY) so resolution doesn't depend on
 # public internet egress.
 #
-# jfr-shell.java pins io.btrace:jafar-shell to an exact version (0.29.0): the
-# jfr-shell@btraceio catalog alias re-resolves its launcher on every fresh runner
-# and its pinned version moved upstream, silently switching versions under CI.
-# Bump the pin in test-validation/jfr-shell.java deliberately, together with the
-# probe and validation scripts.
+# test-validation/jfr-shell.java pins io.btrace:jafar-shell to an exact version
+# (0.30.0): the jfr-shell@btraceio catalog alias re-resolves its launcher on every
+# fresh runner and its pinned version moved upstream, silently switching versions
+# under CI. Bump the pin in test-validation/jfr-shell.java deliberately, together
+# with the probe and validation scripts.
 #
 # jafar-shell also has an optional pluggable "backend" system (io.btrace:jfr-shell-jafar
 # / jfr-shell-jdk) resolved separately at runtime via its own embedded resolver, which
