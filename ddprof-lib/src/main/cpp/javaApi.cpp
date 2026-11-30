@@ -17,9 +17,11 @@
 
 #include <assert.h>
 
+#include "activeRootTable.h"
 #include "arch.h"
 #include "context.h"
 #include "context_api.h"
+#include "cpaNames.h"
 #include "guards.h"
 #include "counters.h"
 #include "common.h"
@@ -512,6 +514,82 @@ Java_com_datadoghq_profiler_JavaProfiler_parkExit0(
       tf->exitBlockedRun(slot_id, ThreadFilter::tokenGeneration(park_block_token));
     }
   }
+}
+
+extern "C" DLLEXPORT void JNICALL
+Java_com_datadoghq_profiler_JavaProfiler_setCurrentTaskId0(JNIEnv *env, jclass unused,
+                                                          jint taskId) {
+  ProfiledThread *current = ProfiledThread::initCurrentThreadSignalSafe();
+  if (current != nullptr) {
+    current->setCpaTaskId(static_cast<u32>(taskId));
+  }
+}
+
+extern "C" DLLEXPORT void JNICALL
+Java_com_datadoghq_profiler_JavaProfiler_recordLogicalTask0(
+    JNIEnv *env, jclass unused, jlong localRootSpanId, jlong spanId, jint taskId,
+    jstring taskType, jstring poolId, jlong readyTicks, jlong startTicks, jlong endTicks) {
+  Profiler *profiler = Profiler::instance();
+  // Same session/intern protocol as recordQueueEnd0. Java passes "" for absent names.
+  const u32 session = profiler->recordingSession();
+  if (!ActiveRootTable::enabled() || !profiler->internOpen() || taskType == NULL ||
+      poolId == NULL) {
+    return;
+  }
+  ProfiledThread *current = ProfiledThread::initCurrentThreadSignalSafe();
+  int tid = current != nullptr ? current->tid() : OS::threadId();
+  if (tid < 0) {
+    return;
+  }
+  JniString type_str(env, taskType);
+  if (type_str.c_str() == nullptr) {
+    return;
+  }
+  JniString pool_str(env, poolId);
+  if (pool_str.c_str() == nullptr) {
+    return;
+  }
+
+  OptionalSharedLockGuard api(profiler->internLock(), SpinLock::NO_SPIN_BUDGET);
+  if (!api.ownsLock() || !profiler->internOpen() ||
+      profiler->recordingSession() != session) {
+    return;
+  }
+  LogicalTaskEvent event;
+  event._local_root_span_id = static_cast<u64>(localRootSpanId);
+  event._span_id = static_cast<u64>(spanId);
+  event._ready = static_cast<u64>(readyTicks);
+  event._start = static_cast<u64>(startTicks);
+  event._end = static_cast<u64>(endTicks);
+  event._task_id = static_cast<u32>(taskId);
+  // Inserts run under the intern lock held by `api`.
+  event._task_type = internCpaName(profiler->contextValueMap(), type_str.c_str(), type_str.length());
+  event._pool_id = internCpaName(profiler->contextValueMap(), pool_str.c_str(), pool_str.length());
+  profiler->recordLogicalTask(tid, &event);
+}
+
+extern "C" DLLEXPORT void JNICALL
+Java_com_datadoghq_profiler_JavaProfiler_recordLogicalEdge0(
+    JNIEnv *env, jclass unused, jlong localRootSpanId, jint fromTaskId, jint toTaskId,
+    jbyte kind) {
+  // Stamped first, so thread initialization below does not delay the edge time.
+  u64 now = TSC::ticks();
+  // JavaProfiler.recordLogicalEdge has already rejected a kind outside 1..4.
+  if (!ActiveRootTable::enabled()) {
+    return;
+  }
+  ProfiledThread *current = ProfiledThread::initCurrentThreadSignalSafe();
+  int tid = current != nullptr ? current->tid() : OS::threadId();
+  if (tid < 0) {
+    return;
+  }
+  LogicalEdgeEvent event;
+  event._time = now;
+  event._local_root_span_id = static_cast<u64>(localRootSpanId);
+  event._from_task_id = static_cast<u32>(fromTaskId);
+  event._to_task_id = static_cast<u32>(toTaskId);
+  event._kind = static_cast<u8>(kind);
+  Profiler::instance()->recordLogicalEdge(tid, &event);
 }
 
 static bool decodeJavaBlockState(jint state, OSThreadState &decoded) {
@@ -1018,6 +1096,10 @@ Java_com_datadoghq_profiler_JavaProfiler_setTraceContext0(JNIEnv* env, jclass un
   __atomic_store_n(&record->valid, (uint8_t)0, __ATOMIC_RELAXED);
   __atomic_thread_fence(__ATOMIC_RELEASE);
 
+  // Inside the detached window so a sample never pairs the new root's count with the old
+  // context. The tracked root always equals the sidecar LRS (*lrs) written below.
+  ActiveRootTable::transition(thrd->activeRoot(), static_cast<u64>(localRootSpanId));
+
   // scalar context: trace_id / span_id are big-endian byte arrays (little-endian hosts only).
   uint64_t beHi = __builtin_bswap64((uint64_t)traceIdHigh);
   uint64_t beLo = __builtin_bswap64((uint64_t)traceIdLow);
@@ -1054,6 +1136,8 @@ Java_com_datadoghq_profiler_JavaProfiler_clearTraceContext0(JNIEnv* env, jclass 
 
   __atomic_store_n(&record->valid, (uint8_t)0, __ATOMIC_RELAXED);
   __atomic_thread_fence(__ATOMIC_RELEASE);
+
+  thrd->clearCpaState();
 
   memset(record->trace_id, 0, sizeof(record->trace_id));
   memset(record->span_id, 0, sizeof(record->span_id));

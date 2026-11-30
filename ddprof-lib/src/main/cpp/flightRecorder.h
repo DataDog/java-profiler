@@ -487,7 +487,9 @@ public:
   void writeUnwindFailures(Buffer *buf);
 
   void writeContextSnapshot(Buffer *buf, Context &context);
-  void writeCurrentContext(Buffer *buf);
+  // cpa_fields: also write the ExecutionSample/MethodSample activeCount and taskId fields,
+  // which sit between localRootSpanId and the custom attributes.
+  void writeCurrentContext(Buffer *buf, bool cpa_fields = false);
 
   void recordExecutionSample(Buffer *buf, int tid, u64 call_trace_id,
                              u64 correlation_id, ExecutionEvent *event);
@@ -496,6 +498,8 @@ public:
   void recordWallClockEpoch(Buffer *buf, WallClockEpochEvent *event);
   void recordTraceRoot(Buffer *buf, int tid, TraceRootEvent *event);
   void recordQueueTime(Buffer *buf, int tid, QueueTimeEvent *event);
+  void recordLogicalTask(Buffer *buf, int tid, LogicalTaskEvent *event);
+  void recordLogicalEdge(Buffer *buf, LogicalEdgeEvent *event);
   void recordAllocation(RecordingBuffer *buf, int tid, u64 call_trace_id,
                         AllocEvent *event);
   void recordMallocSample(Buffer *buf, int tid, u64 call_trace_id,
@@ -684,6 +688,8 @@ public:
   void wallClockEpoch(int lock_index, WallClockEpochEvent *event);
   void recordTraceRoot(int lock_index, int tid, TraceRootEvent *event);
   void recordQueueTime(int lock_index, int tid, QueueTimeEvent *event);
+  void recordLogicalTask(int lock_index, int tid, LogicalTaskEvent *event);
+  void recordLogicalEdge(int lock_index, LogicalEdgeEvent *event);
 
   bool active() const { return _rec != NULL; }
 

@@ -1,0 +1,44 @@
+/*
+ * Copyright 2026, Datadog, Inc.
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+package com.datadoghq.profiler;
+
+/** Test bridge for the package-private critical-path analysis hooks on {@link JavaProfiler}. */
+public final class CpaTestHooks {
+  public static final byte EDGE_FORK = JavaProfiler.EDGE_FORK;
+  public static final byte EDGE_COMPLETE = JavaProfiler.EDGE_COMPLETE;
+  public static final byte EDGE_JOIN_AND = JavaProfiler.EDGE_JOIN_AND;
+  public static final byte EDGE_JOIN_OR = JavaProfiler.EDGE_JOIN_OR;
+
+  private CpaTestHooks() {}
+
+  public static void setCurrentTaskId(JavaProfiler profiler, int taskId) {
+    profiler.setCurrentTaskId(taskId);
+  }
+
+  public static void recordLogicalTask(
+      JavaProfiler profiler,
+      long localRootSpanId,
+      long spanId,
+      int taskId,
+      String taskType,
+      String poolId,
+      long readyTicks,
+      long startTicks,
+      long endTicks) {
+    profiler.recordLogicalTask(
+        localRootSpanId, spanId, taskId, taskType, poolId, readyTicks, startTicks, endTicks);
+  }
+
+  public static void recordLogicalEdge(
+      JavaProfiler profiler, long localRootSpanId, int fromTaskId, int toTaskId, byte kind) {
+    profiler.recordLogicalEdge(localRootSpanId, fromTaskId, toTaskId, kind);
+  }
+
+  /** Ticks per second of {@link JavaProfiler#getCurrentTicks()}. */
+  public static long tscFrequency() {
+    return JavaProfiler.TSCFrequencyHolder.FREQUENCY;
+  }
+}

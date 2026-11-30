@@ -90,6 +90,9 @@ enum JfrType {
   // glibc malloc arena detector, see mallocArenaEvents.h.
   T_MALLOC_ARENA_WARNING = 131,
   T_MALLOC_ARENA_STATS = 132,
+  // 133 is reserved; 136 is reserved for datadog.LogicalWait.
+  T_LOGICAL_TASK = 134,
+  T_LOGICAL_EDGE = 135,
   T_ANNOTATION = 200,
   T_LABEL = 201,
   T_CATEGORY = 202,

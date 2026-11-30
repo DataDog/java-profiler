@@ -34,6 +34,30 @@ public class JavaProfilerApiSurfaceTest {
     assertNotPublic(JavaProfiler.class.getDeclaredMethod("blockExit", long.class));
   }
 
+  @Test
+  public void cpaHooksAreNotPublicApi() throws Exception {
+    Method[] hooks = {
+      JavaProfiler.class.getDeclaredMethod("setCurrentTaskId", int.class),
+      JavaProfiler.class.getDeclaredMethod(
+          "recordLogicalTask",
+          long.class,
+          long.class,
+          int.class,
+          String.class,
+          String.class,
+          long.class,
+          long.class,
+          long.class),
+      JavaProfiler.class.getDeclaredMethod(
+          "recordLogicalEdge", long.class, int.class, int.class, byte.class)
+    };
+    for (Method hook : hooks) {
+      assertFalse(
+          Modifier.isPublic(hook.getModifiers()),
+          hook.getName() + " is reached by tracers through a bridge class, not public API");
+    }
+  }
+
   // State-mutating hooks into the process-wide profiler singleton: reachable from tests only
   // through the test-source bridge ReferenceChainTestHooks, never from application code.
   private static final Set<String> REFERENCE_CHAIN_TEST_SEAMS =

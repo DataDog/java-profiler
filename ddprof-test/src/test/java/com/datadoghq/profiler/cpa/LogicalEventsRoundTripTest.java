@@ -1,0 +1,158 @@
+/*
+ * Copyright 2026, Datadog, Inc.
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+package com.datadoghq.profiler.cpa;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.datadoghq.profiler.AbstractProfilerTest;
+import com.datadoghq.profiler.CpaTestHooks;
+import com.datadoghq.profiler.JfrEvent;
+import com.datadoghq.profiler.JfrEvents;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+
+/** Every field of datadog.LogicalTask and datadog.LogicalEdge survives the JFR round trip. */
+public class LogicalEventsRoundTripTest extends AbstractProfilerTest {
+  private static final String TASK = "datadog.LogicalTask";
+  private static final String EDGE = "datadog.LogicalEdge";
+  private static final long SPAN = 0x77AA;
+  // Ticks to nanos rounding in the parser is far below this.
+  private static final long TOLERANCE_NANOS = 2_000;
+
+  @Override
+  protected String getProfilerCommand() {
+    return "wall=100ms,cpa=true";
+  }
+
+  @Test
+  public void logicalTaskAndEdgeFieldsRoundTrip() throws Exception {
+    long root = System.nanoTime() | 1L;
+    long freq = CpaTestHooks.tscFrequency();
+    long millis = freq / 1000;
+    long start = profiler.getCurrentTicks() - 2 * freq; // 2 s before the edges below
+    long ready = start - 7 * millis;
+    long end = start + 13 * millis;
+    CpaTestHooks.recordLogicalTask(
+        profiler, root, SPAN, 7, "ProfileStore.getJfrProfile", "cpu-intensive", ready, start, end);
+    CpaTestHooks.recordLogicalTask(profiler, root, SPAN + 1, 8, null, null, 0, start, end);
+    byte[] kinds = {
+      CpaTestHooks.EDGE_FORK,
+      CpaTestHooks.EDGE_COMPLETE,
+      CpaTestHooks.EDGE_JOIN_AND,
+      CpaTestHooks.EDGE_JOIN_OR
+    };
+    for (int i = 0; i < kinds.length; i++) {
+      CpaTestHooks.recordLogicalEdge(profiler, root, i, 10 + i, kinds[i]);
+    }
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> CpaTestHooks.recordLogicalEdge(profiler, root, 1, 2, (byte) 0));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> CpaTestHooks.recordLogicalEdge(profiler, root, 1, 2, (byte) 5));
+    // An inverted segment would wrap the unsigned duration; task 9 must never be recorded.
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> CpaTestHooks.recordLogicalTask(profiler, root, SPAN, 9, "t", "p", 0, end, start));
+
+    Path snapshot = Files.createTempFile("cpa-roundtrip", ".jfr");
+    dump(snapshot);
+    stopProfiler();
+
+    Map<String, List<String>> fields =
+        CpaWorkload.fieldNames(snapshot, new HashSet<>(Arrays.asList(TASK, EDGE)));
+    assertEquals(
+        Arrays.asList(
+            "startTime",
+            "duration",
+            "eventThread",
+            "localRootSpanId",
+            "spanId",
+            "taskId",
+            "taskType",
+            "poolId",
+            "readyTime"),
+        fields.get(TASK));
+    assertEquals(
+        Arrays.asList("startTime", "localRootSpanId", "fromTaskId", "toTaskId", "kind"),
+        fields.get(EDGE));
+
+    Map<Long, JfrEvent> tasks = new HashMap<>();
+    for (JfrEvent task : JfrEvents.load(snapshot, TASK)) {
+      if (task.getLong("localRootSpanId", -1) == root) {
+        tasks.put(task.getLong("taskId", -1), task);
+      }
+    }
+    // Keyed by toTaskId: events can land in different stripe buffers, so file order is not
+    // call order.
+    Map<Long, JfrEvent> edges = new HashMap<>();
+    for (JfrEvent edge : JfrEvents.load(snapshot, EDGE)) {
+      if (edge.getLong("localRootSpanId", -1) == root) {
+        edges.put(edge.getLong("toTaskId", -1), edge);
+      }
+    }
+    Files.deleteIfExists(snapshot);
+    assertEquals(2, tasks.size(), "task events of this root: " + tasks.keySet());
+    assertEquals(kinds.length, edges.size());
+
+    JfrEvent named = tasks.get(7L);
+    assertNotNull(named);
+    assertEquals(SPAN, named.getLong("spanId", -1));
+    assertEquals("ProfileStore.getJfrProfile", named.getString("taskType"));
+    assertEquals("cpu-intensive", named.getString("poolId"));
+    assertEquals(Thread.currentThread().getName(), named.getThreadName("eventThread"));
+    assertNear(nanos(end - start, freq), named.getLong("duration", -1), "duration");
+    assertNear(
+        nanos(start - ready, freq),
+        named.getLong("startTime", -1) - named.getLong("readyTime", -1),
+        "startTime - readyTime");
+
+    JfrEvent unnamed = tasks.get(8L);
+    assertNotNull(unnamed);
+    assertEquals(SPAN + 1, unnamed.getLong("spanId", -1));
+    assertEquals("", unnamed.getString("taskType"));
+    assertEquals("", unnamed.getString("poolId"));
+    // readyTime 0 ("unknown") is converted like any tick timestamp: it reads back as the
+    // instant of tick 0, startTime minus all of startTicks, not as 0.
+    assertNear(
+        nanos(start, freq),
+        unnamed.getLong("startTime", -1) - unnamed.getLong("readyTime", -1),
+        "startTime - readyTime for readyTicks 0");
+
+    long previous = Long.MIN_VALUE;
+    for (int i = 0; i < kinds.length; i++) {
+      JfrEvent edge = edges.get(10L + i);
+      assertNotNull(edge, "edge to task " + (10 + i));
+      assertEquals(i, edge.getLong("fromTaskId", -1));
+      assertEquals(kinds[i], edge.getLong("kind", -1));
+      long time = edge.getLong("startTime", -1);
+      assertTrue(time >= previous, "edge times follow call order");
+      previous = time;
+    }
+    // Edge time is the native call's own clock read; the task's is the caller's startTicks.
+    long gap = edges.get(10L).getLong("startTime", -1) - named.getLong("startTime", -1);
+    assertTrue(Math.abs(gap - 2_000_000_000L) < 200_000_000L, "edge-to-task gap " + gap);
+  }
+
+  private static long nanos(long ticks, long freq) {
+    return (long) (ticks * 1e9 / freq);
+  }
+
+  private static void assertNear(long expected, long actual, String what) {
+    assertTrue(
+        Math.abs(expected - actual) <= TOLERANCE_NANOS,
+        what + ": expected " + expected + " ns, got " + actual + " ns");
+  }
+}

@@ -146,7 +146,9 @@ void JfrMetadata::initialize(
                   << field("weight", T_LONG, "Sample weight")
                   << field("correlationId", T_LONG, "Async Stack Trace Correlation ID")
                   << field("spanId", T_LONG, "Span ID")
-                  << field("localRootSpanId", T_LONG, "Local Root Span ID") ||
+                  << field("localRootSpanId", T_LONG, "Local Root Span ID")
+                  << field("activeCount", T_INT, "Threads Active on Local Root Span")
+                  << field("taskId", T_INT, "Logical Task ID") ||
               contextAttributes)
 
           << (type("datadog.MethodSample", T_METHOD_SAMPLE,
@@ -160,7 +162,9 @@ void JfrMetadata::initialize(
                   << field("weight", T_LONG, "Sample weight")
                   << field("correlationId", T_LONG, "Async Stack Trace Correlation ID")
                   << field("spanId", T_LONG, "Span ID")
-                  << field("localRootSpanId", T_LONG, "Local Root Span ID") ||
+                  << field("localRootSpanId", T_LONG, "Local Root Span ID")
+                  << field("activeCount", T_INT, "Threads Active on Local Root Span")
+                  << field("taskId", T_INT, "Logical Task ID") ||
               contextAttributes)
 
           << (type("datadog.WallClockSamplingEpoch", T_WALLCLOCK_SAMPLE_EPOCH,
@@ -270,6 +274,26 @@ void JfrMetadata::initialize(
               << field("glibcVersion", T_STRING, "glibc Version")
               << field("layout", T_STRING, "malloc_state Layout")
               << field("walkStatus", T_STRING, "Arena Walk Status"))
+
+          << (type("datadog.LogicalTask", T_LOGICAL_TASK, "Logical Task")
+                  << category("Datadog")
+                  << field("startTime", T_LONG, "Start Time", F_TIME_TICKS)
+                  << field("duration", T_LONG, "Duration", F_DURATION_TICKS)
+                  << field("eventThread", T_THREAD, "Event Thread", F_CPOOL)
+                  << field("localRootSpanId", T_LONG, "Local Root Span ID")
+                  << field("spanId", T_LONG, "Span ID")
+                  << field("taskId", T_INT, "Logical Task ID")
+                  << field("taskType", T_ATTRIBUTE_VALUE, "Task Type", F_CPOOL)
+                  << field("poolId", T_ATTRIBUTE_VALUE, "Pool ID", F_CPOOL)
+                  << field("readyTime", T_LONG, "Ready Time", F_TIME_TICKS))
+
+          << (type("datadog.LogicalEdge", T_LOGICAL_EDGE, "Logical Edge")
+                  << category("Datadog")
+                  << field("startTime", T_LONG, "Start Time", F_TIME_TICKS)
+                  << field("localRootSpanId", T_LONG, "Local Root Span ID")
+                  << field("fromTaskId", T_INT, "From Logical Task ID")
+                  << field("toTaskId", T_INT, "To Logical Task ID")
+                  << field("kind", T_BYTE, "Edge Kind"))
 
           << (type("datadog.MallocArenaStats", T_MALLOC_ARENA_STATS,
                    "glibc Malloc Arena Statistics")

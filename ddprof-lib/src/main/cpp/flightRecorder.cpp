@@ -8,6 +8,7 @@
 #include <inttypes.h>
 #include <dlfcn.h>
 
+#include "activeRootTable.h"
 #include "buffers.h"
 #include "callTraceHashTable.h"
 #include "context.h"
@@ -2510,7 +2511,7 @@ void Recording::writeContextSnapshot(Buffer *buf, Context &context) {
   }
 }
 
-void Recording::writeCurrentContext(Buffer *buf) {
+void Recording::writeCurrentContext(Buffer *buf, bool cpa_fields) {
   u64 spanId = 0;
   u64 rootSpanId = 0;
   bool hasContext = ContextApi::get(spanId, rootSpanId);
@@ -2521,6 +2522,12 @@ void Recording::writeCurrentContext(Buffer *buf) {
 
   size_t numAttrs = Profiler::instance()->numContextAttributes();
   ProfiledThread* thrd = hasContext ? ProfiledThread::current() : nullptr;
+  if (cpa_fields) {
+    // Gated like spanId: no valid context (or cpa off) means no root and no task.
+    bool cpa = thrd != nullptr && ActiveRootTable::enabled();
+    buf->putVar32(cpa ? thrd->cpaActiveCount() : 0);
+    buf->putVar32(cpa ? thrd->cpaTaskId() : 0);
+  }
   for (size_t i = 0; i < numAttrs; i++) {
     buf->putVar32(thrd != nullptr ? thrd->getOtelTagEncoding(i) : 0);
   }
@@ -2544,7 +2551,7 @@ void Recording::recordExecutionSample(Buffer *buf, int tid, u64 call_trace_id,
   buf->put8(static_cast<int>(event->_execution_mode));
   buf->putVar64(event->_weight);
   buf->putVar64(correlation_id);
-  writeCurrentContext(buf);
+  writeCurrentContext(buf, true);
   writeEventSizePrefix(buf, start);
   flushIfNeeded(buf);
 }
@@ -2561,7 +2568,7 @@ void Recording::recordMethodSample(Buffer *buf, int tid, u64 call_trace_id,
   buf->put8(static_cast<int>(event->_execution_mode));
   buf->putVar64(event->_weight);
   buf->putVar64(correlation_id);
-  writeCurrentContext(buf);
+  writeCurrentContext(buf, true);
   writeEventSizePrefix(buf, start);
   flushIfNeeded(buf);
 }
@@ -2608,6 +2615,34 @@ void Recording::recordQueueTime(Buffer *buf, int tid, QueueTimeEvent *event) {
   buf->putVar64(event->_queueType);
   buf->putVar64(event->_queueLength);
   writeCurrentContext(buf);
+  writeEventSizePrefix(buf, start);
+  flushIfNeeded(buf);
+}
+
+void Recording::recordLogicalTask(Buffer *buf, int tid, LogicalTaskEvent *event) {
+  int start = buf->skip(1);
+  buf->putVar64(T_LOGICAL_TASK);
+  buf->putVar64(event->_start);
+  buf->putVar64(event->_end - event->_start);
+  buf->putVar64(tid);
+  buf->putVar64(event->_local_root_span_id);
+  buf->putVar64(event->_span_id);
+  buf->putVar32(event->_task_id);
+  buf->putVar32(event->_task_type);
+  buf->putVar32(event->_pool_id);
+  buf->putVar64(event->_ready);
+  writeEventSizePrefix(buf, start);
+  flushIfNeeded(buf);
+}
+
+void Recording::recordLogicalEdge(Buffer *buf, LogicalEdgeEvent *event) {
+  int start = buf->skip(1);
+  buf->putVar64(T_LOGICAL_EDGE);
+  buf->putVar64(event->_time);
+  buf->putVar64(event->_local_root_span_id);
+  buf->putVar32(event->_from_task_id);
+  buf->putVar32(event->_to_task_id);
+  buf->put8(event->_kind);
   writeEventSizePrefix(buf, start);
   flushIfNeeded(buf);
 }
@@ -2989,6 +3024,31 @@ void FlightRecorder::recordQueueTime(int lock_index, int tid,
     if (rec != nullptr) {
       Buffer *buf = rec->buffer(lock_index);
       rec->recordQueueTime(buf, tid, event);
+    }
+  }
+}
+
+void FlightRecorder::recordLogicalTask(int lock_index, int tid,
+                                       LogicalTaskEvent *event) {
+  OptionalSharedLockGuard locker(&_rec_lock);
+  if (locker.ownsLock()) {
+    Recording* rec = _rec;
+    if (rec != nullptr) {
+      Buffer *buf = rec->buffer(lock_index);
+      rec->recordLogicalTask(buf, tid, event);
+      // eventThread must resolve in this chunk's thread pool.
+      rec->addThread(lock_index, tid);
+    }
+  }
+}
+
+void FlightRecorder::recordLogicalEdge(int lock_index, LogicalEdgeEvent *event) {
+  OptionalSharedLockGuard locker(&_rec_lock);
+  if (locker.ownsLock()) {
+    Recording* rec = _rec;
+    if (rec != nullptr) {
+      Buffer *buf = rec->buffer(lock_index);
+      rec->recordLogicalEdge(buf, event);
     }
   }
 }

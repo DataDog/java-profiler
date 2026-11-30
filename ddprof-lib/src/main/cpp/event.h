@@ -294,4 +294,33 @@ typedef struct QueueTimeEvent {
   u32 _queueLength;
 } QueueTimeEvent;
 
+// datadog.LogicalTask: one active segment of a CPA logical task; times are TSC ticks.
+typedef struct LogicalTaskEvent {
+  u64 _local_root_span_id;
+  u64 _span_id;
+  u64 _ready;
+  u64 _start;
+  u64 _end;
+  u32 _task_id;
+  u32 _task_type; // _context_value_map encoding
+  u32 _pool_id;   // _context_value_map encoding
+} LogicalTaskEvent;
+
+// datadog.LogicalEdge kinds, matching the JFR wire values.
+enum LogicalEdgeKind : u8 {
+  EDGE_FORK = 1,
+  EDGE_COMPLETE = 2,
+  EDGE_JOIN_AND = 3,
+  EDGE_JOIN_OR = 4,
+};
+
+// datadog.LogicalEdge: a dependency between two logical tasks of one local root span.
+typedef struct LogicalEdgeEvent {
+  u64 _time;
+  u64 _local_root_span_id;
+  u32 _from_task_id;
+  u32 _to_task_id;
+  u8 _kind;
+} LogicalEdgeEvent;
+
 #endif // _EVENT_H

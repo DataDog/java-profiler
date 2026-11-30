@@ -7,6 +7,7 @@
 #include <cassert>
 #include <climits>
 #include "profiler.h"
+#include "activeRootTable.h"
 #include "signalSafety.h"
 #include "asyncSampleMutex.h"
 #include "mallocTracer.h"
@@ -1069,6 +1070,28 @@ void Profiler::recordQueueTime(int tid, QueueTimeEvent *event) {
     return;
   }
   _jfr.recordQueueTime(lock_index, tid, event);
+  _locks[lock_index].unlock();
+}
+
+void Profiler::recordLogicalTask(int tid, LogicalTaskEvent *event) {
+  u32 lock_index = getLockIndex(tid);
+  if (!_locks[lock_index].tryLock() &&
+      !_locks[lock_index = (lock_index + 1) % CONCURRENCY_LEVEL].tryLock() &&
+      !_locks[lock_index = (lock_index + 2) % CONCURRENCY_LEVEL].tryLock()) {
+    return;
+  }
+  _jfr.recordLogicalTask(lock_index, tid, event);
+  _locks[lock_index].unlock();
+}
+
+void Profiler::recordLogicalEdge(int tid, LogicalEdgeEvent *event) {
+  u32 lock_index = getLockIndex(tid);
+  if (!_locks[lock_index].tryLock() &&
+      !_locks[lock_index = (lock_index + 1) % CONCURRENCY_LEVEL].tryLock() &&
+      !_locks[lock_index = (lock_index + 2) % CONCURRENCY_LEVEL].tryLock()) {
+    return;
+  }
+  _jfr.recordLogicalEdge(lock_index, event);
   _locks[lock_index].unlock();
 }
 
@@ -2250,6 +2273,9 @@ Error Profiler::start(Arguments &args, bool reset) {
     // it only if the CPU engine itself started.
     enableCpuEngine(activated);
 
+    // Last, once JFR is up: recordLogicalTask0/recordLogicalEdge0 gate on it too.
+    ActiveRootTable::setEnabled(args._cpa);
+
     _state.store(RUNNING, std::memory_order_release);
     _start_time = time(NULL);
     // What the recording allocated on top of "before start".
@@ -2276,6 +2302,8 @@ Error Profiler::stop() {
   // path. Only once those are gone is it safe to run the rest of the teardown
   // (engine stops, JFR teardown) without risking use-after-free.
   disableEngines();
+  // Threads keep their held slots across stop(); only new increments stop.
+  ActiveRootTable::setEnabled(false);
 
   if (!SignalInflight::drain()) {
     // Signal handlers stuck past the timeout. Leave state == RUNNING so the

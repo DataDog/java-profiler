@@ -6,6 +6,7 @@
 #ifndef THREAD_LOCAL_DATA_H
 #define THREAD_LOCAL_DATA_H
 
+#include "activeRootTable.h"
 #include "common.h"
 #include "context.h"
 #include "nativeMem.h"
@@ -106,6 +107,9 @@ private:
   // Read invariant: sidecar readers must gate on record->valid (see ContextApi::get).
   alignas(8) u32 _otel_tag_encodings[DD_TAGS_CAPACITY];
   u64 _otel_local_root_span_id;
+  // CPA Layer 1 membership and Layer 2 task id; both read by this thread's own signal handlers.
+  ActiveRootRef _active_root;
+  u32 _cpa_task_id;
 
   ProfiledThread(int tid)
       : ThreadLocalData(), _jmp_buf(nullptr), _pc(0), _sp(0), _span_id(0), _crash_depth(0), _tid(tid), _cpu_epoch(0),
@@ -113,7 +117,8 @@ private:
         _park_block_token(0), _filter_slot_id(-1), _init_window(0),
         _signal_depth(0),
         _otel_ctx_initialized(false),
-        _otel_ctx_record{}, _otel_tag_encodings{}, _otel_local_root_span_id(0) {
+        _otel_ctx_record{}, _otel_tag_encodings{}, _otel_local_root_span_id(0),
+        _active_root(), _cpa_task_id(0) {
 #ifdef __FAULT_INJECTION__
     _fi_rng = xorshift::seed((u64)(uintptr_t)this, (u64)tid);
 #endif
@@ -127,6 +132,8 @@ private:
     // to `delete pt` instead. Always the current thread's own ProfiledThread,
     // for the same reason given there.
     __atomic_store_n(&otel_thread_ctx_v1, nullptr, __ATOMIC_SEQ_CST);
+    // Same teardown contract as unclaimAndReset(): an exiting thread leaves its root.
+    ActiveRootTable::clear(_active_root);
   }
 
   inline bool isClaimed() const {
@@ -403,6 +410,19 @@ public:
     return idx < DD_TAGS_CAPACITY ? _otel_tag_encodings[idx] : 0;
   }
   inline u64 getOtelLocalRootSpanId() const { return _otel_local_root_span_id; }
+
+  // CPA state. activeRoot() is mutated only by this thread outside signal context.
+  inline ActiveRootRef &activeRoot() { return _active_root; }
+  inline u32 cpaActiveCount() const { return ActiveRootTable::activeCount(_active_root); }
+  inline void setCpaTaskId(u32 task_id) {
+    __atomic_store_n(&_cpa_task_id, task_id, __ATOMIC_RELAXED);
+  }
+  inline u32 cpaTaskId() const { return __atomic_load_n(&_cpa_task_id, __ATOMIC_RELAXED); }
+  // Leaves the thread's root and task: a cleared context must not carry a task into the next.
+  inline void clearCpaState() {
+    ActiveRootTable::clear(_active_root);
+    setCpaTaskId(0);
+  }
 
   inline void clearOtelSidecar() {
     memset(_otel_tag_encodings, 0, sizeof(_otel_tag_encodings));

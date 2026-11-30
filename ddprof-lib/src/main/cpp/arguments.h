@@ -285,6 +285,7 @@ public:
   bool _skip_sanity_checks;
   bool _jvmtistacks;           // Delegate CPU/wall stack walks to HotSpot JFR RequestStackTrace extension
   bool _nativesocket;
+  bool _cpa;                   // Critical-path analysis PoC: ActiveRootTable + LogicalTask/Edge events
   long _nativesocket_interval;  // initial sampling period in nanoseconds; 0 = engine default
   bool _force_jmethodID;       // Load all jmethodIDs, true by default
   bool _lazy_jmethodID;        // fjmethodid=lazy: preload no jmethodIDs; resolve raw Method* frames from VM metadata at dump time
@@ -339,6 +340,7 @@ public:
         _skip_sanity_checks(false),
         _jvmtistacks(false),
         _nativesocket(false),
+        _cpa(false),
         _nativesocket_interval(0),
         _force_jmethodID(true),
         _lazy_jmethodID(false) {}

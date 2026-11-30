@@ -1,0 +1,194 @@
+<!-- Copyright 2026, Datadog, Inc. -->
+
+# Critical Path Analysis (CPA) Support
+
+## Overview
+
+The profiler records two kinds of data for critical-path and causal analysis of
+traced requests. Both are off unless the profiler starts with `cpa=true`.
+
+1. **Layer 1, per sample.** `datadog.ExecutionSample` and `datadog.MethodSample`
+   carry `activeCount`: the number of threads whose current trace context has the
+   same local root span ID as the sampled thread. A consumer weights a sample by
+   `1 / max(1, activeCount)`.
+2. **Layer 2, per logical task.** A tracer reports logical tasks and the edges
+   between them as stackless `datadog.LogicalTask` and `datadog.LogicalEdge`
+   events. Samples carry `taskId`, so a consumer joins them to a task through
+   `(localRootSpanId, taskId)`.
+
+The profiler does not decide which traces get Layer 2 events. The tracer samples
+traces, enforces event budgets and assigns task IDs.
+
+## Enable Flag
+
+`cpa[=BOOL]` (`Arguments::_cpa`) sets `ActiveRootTable::setEnabled()` at the end of
+a successful `Profiler::start()`. `Profiler::stop()` clears it. While it is false:
+
+- `ActiveRootTable::transition()` makes no new increments. It still releases a slot
+  that a thread already holds, so counts stay exact across stop and restart.
+- `recordLogicalTask0` and `recordLogicalEdge0` return without writing.
+- Sample writers write 0 for `activeCount` and `taskId`.
+
+## ActiveRootTable
+
+`ActiveRootTable` (`activeRootTable.h`) holds 8,192 slots in static storage. Each
+slot is one 64-byte `ActiveRootSlot`, so unrelated roots never share a cache line.
+The table allocates nothing.
+
+The table is 4-way set-associative. The slots form 2,048 groups of 4. A root can
+only use a slot of group `mix(root) % 2048`, and it holds at most one slot there.
+Threads on one root therefore always share one count.
+
+Each slot has two atomic 64-bit words:
+
+| Word | Bits | Field | Meaning |
+|------|------|-------|---------|
+| `word` | 0-15 | owners | Threads counted on the slot's root |
+| `word` | 32-63 | fingerprint | High bits of the root's hash; the word is 0 when the slot is free |
+| `meta` | 0-15 | aliens | Threads of the group that have no slot (first slot of a group only) |
+| `meta` | 63 | lock | Claim lock of the group (first slot of a group only) |
+
+### Transitions
+
+`ProfiledThread` holds an `ActiveRootRef`: the slot it is counted in, its root, and
+whether it is an alien. Only the owning thread changes it, outside signal context.
+
+`ActiveRootTable::transition(ref, newRoot)`:
+
+1. Returns when `newRoot` equals the current root and the thread is counted, as an
+   owner or as an alien. It also returns when `newRoot` is 0 or CPA is disabled.
+   Child-span activations inside one request therefore cost one compare.
+2. Releases the thread's membership. The last owner out writes the slot word 0.
+3. Records `newRoot` and, if it is not 0 and CPA is enabled, acquires a slot:
+   - The thread joins the group slot that has the root's fingerprint, with one CAS
+     and no lock.
+   - If no slot has the fingerprint, the thread takes the group lock, joins again,
+     and else claims a free slot. Claims run only under the lock, so a root never
+     gets two slots.
+   - If all 4 slots belong to other roots, or the root's owners are at 65,535, the
+     thread becomes an alien of the group (`cpa_root_slot_contended`).
+   - If the group alien count is at 65,535, the thread stays uncounted
+     (`cpa_root_untracked`). It tries again on its next activation, so the counter
+     counts attempts, not threads.
+
+Joins and releases never take the lock. The lock holder runs a few atomic
+operations, and no signal handler takes the lock.
+
+`clear(ref)` is `transition(ref, 0)`.
+
+### Reading the count
+
+`ActiveRootTable::activeCount()` loads the cached slot pointer, the slot word and
+the group `meta` word, all relaxed. It is async-signal-safe. It returns 0 when the
+thread is not counted, and 0 while the group has any alien. A group with an alien
+therefore reports "unknown", never an undercount. An undercount of 1 would claim
+that a parallel request is serial.
+
+An alien is not promoted when a slot frees. The group reports 0 until every alien
+has left. A group gets an alien only when 5 roots meet in it, or when one root has
+more than 65,535 threads.
+
+A consumer must treat `activeCount` 0 on a sample with a non-zero
+`localRootSpanId` as unknown. If it weights that sample as 1, it counts the sample
+as serial.
+
+### Writers
+
+| Path | Call |
+|------|------|
+| `setTraceContext0` | `transition(thread, localRootSpanId)`, inside the detached window |
+| `clearTraceContext0` | `ProfiledThread::clearCpaState()`, inside the detached window: `clear()` and task ID 0 |
+| `ProfiledThread::unclaimAndReset()`, `~ProfiledThread()` | `clear()`: an exiting thread leaves its root |
+
+The transition runs while the OTEP record is detached. A sample that sees a valid
+record always sees the count of that record's root.
+
+The only other writers of the sidecar local root span ID do not need a transition.
+`ProfiledThread::lookupWallclockCallTraceId()` stores the value it has just read
+from the sidecar. `unclaimAndReset()` clears it during teardown, where the slot is
+released.
+
+The table has no chunk-epoch sweep. Teardown releases the slots of exiting threads,
+and the last member frees a slot at once. The only slots that stay held belong to
+live threads that still have a context set. A sweep cannot tell those from leaked
+ones, so it would corrupt live counts.
+
+## Sample Fields
+
+`Recording::writeCurrentContext(buf, true)` writes two varints after
+`localRootSpanId` and before the custom context attributes:
+
+| Field | Type | Value |
+|-------|------|-------|
+| `activeCount` | `int` | `ActiveRootTable::activeCount()`, or 0 |
+| `taskId` | `int` | The value of the last `setCurrentTaskId()` on the thread, or 0 |
+
+Both are 0 when CPA is disabled or the thread has no valid context. They follow the
+same thread as `spanId`: the thread that writes the event. The OpenJ9 JVMTI
+wall-clock sampler writes from its own thread, so its samples carry 0.
+
+## LogicalTask and LogicalEdge Events
+
+`datadog.LogicalTask` (`T_LOGICAL_TASK`, 134), written on the calling thread:
+
+| Field | Type | Value |
+|-------|------|-------|
+| `startTime` | `long`, ticks | `startTicks` |
+| `duration` | `long`, ticks | `endTicks - startTicks` |
+| `eventThread` | thread | Calling thread |
+| `localRootSpanId` | `long` | |
+| `spanId` | `long` | |
+| `taskId` | `int` | Per-trace ID; 1 is the local root span's task |
+| `taskType` | `profiler.types.AttributeValue` | Task kind name, `""` when absent |
+| `poolId` | `profiler.types.AttributeValue` | Executor or pool name, `""` when absent |
+| `readyTime` | `long`, ticks | When the task became runnable; 0 means unknown |
+
+One logical task can produce several events with the same
+`(localRootSpanId, taskId)`, one per active segment. Segments can overlap.
+
+`datadog.LogicalEdge` (`T_LOGICAL_EDGE`, 135):
+
+| Field | Type | Value |
+|-------|------|-------|
+| `startTime` | `long`, ticks | `TSC::ticks()` at the native call |
+| `localRootSpanId` | `long` | |
+| `fromTaskId` | `int` | 0 means an external, unsampled or completed input |
+| `toTaskId` | `int` | |
+| `kind` | `byte` | 1 `FORK`, 2 `COMPLETE`, 3 `JOIN_AND`, 4 `JOIN_OR` |
+
+Type ID 136 is reserved for a future `datadog.LogicalWait`.
+
+`taskType` and `poolId` go through `Profiler::contextValueMap()`, the dictionary
+behind `profiler.types.AttributeValue`. `recordLogicalTask0` interns them under the
+same `internOpen()`, recording-session and `internLock()` checks as
+`recordQueueEnd0`. `internCpaName()` (`cpaNames.h`) inserts a new name only while
+the dictionary holds fewer than `CPA_NAME_DICT_LIMIT` (16,384) entries. Custom
+context attributes insert up to 65,536 entries, so CPA names cannot use up their
+room. Past the limit a new name gets encoding 0, a null reference. Tracers must
+send normalized, bounded names.
+
+JFR parsers convert `readyTime` like any tick timestamp. A `readyTime` of 0 ticks
+therefore does not read back as 0. A consumer that needs "unknown" must compare
+against the raw ticks or treat a `readyTime` far before `startTime` as unknown.
+
+## Java API
+
+The hooks on `JavaProfiler` are package-private. A tracer reaches them through a
+bridge class in `com.datadoghq.profiler`:
+
+| Method | JNI |
+|--------|-----|
+| `setCurrentTaskId(int)` | `setCurrentTaskId0` |
+| `recordLogicalTask(long, long, int, String, String, long, long, long)` | `recordLogicalTask0`; a null name becomes `""`; throws `IllegalArgumentException` when `endTicks < startTicks` |
+| `recordLogicalEdge(long, int, int, byte)` | `recordLogicalEdge0`; throws `IllegalArgumentException` for a kind outside 1..4 |
+
+Tick values come from `getCurrentTicks()`. The bridge must catch the
+`IllegalArgumentException` so that it never reaches application code.
+
+## Limitations
+
+- A platform thread parked in `Future.get()` or `Thread.join()` keeps its context,
+  so it stays counted in `activeCount`. Non-blocking servers and virtual threads,
+  which clear the context on unmount, are not affected.
+- `taskId` is stored as set. `clearTraceContext0` resets it to 0. Inside one trace,
+  the tracer must reset it when a task ends.

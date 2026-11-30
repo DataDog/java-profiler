@@ -451,6 +451,87 @@ public final class JavaProfiler {
     blockExit0(token);
   }
 
+  // ---- Critical-path analysis (CPA) PoC hooks -------------------------------------------------
+  // Package-private: reached by tracers through a bridge class in this package. All three are
+  // no-ops on the JFR side unless the profiler was started with "cpa=true".
+
+  /** datadog.LogicalEdge kind: the source task forked the target task. */
+  static final byte EDGE_FORK = 1;
+
+  /** datadog.LogicalEdge kind: the target task's single input completed. */
+  static final byte EDGE_COMPLETE = 2;
+
+  /** datadog.LogicalEdge kind: one of the target task's inputs, all of which it waits for. */
+  static final byte EDGE_JOIN_AND = 3;
+
+  /** datadog.LogicalEdge kind: one of the target task's inputs, the first of which releases it. */
+  static final byte EDGE_JOIN_OR = 4;
+
+  /**
+   * Sets the logical task id written as {@code taskId} on this thread's CPU and wall-clock samples
+   * while its trace context is set. The caller resets it to 0 when the task ends.
+   *
+   * @param taskId logical task id, 0 for none
+   */
+  void setCurrentTaskId(int taskId) {
+    setCurrentTaskId0(taskId);
+  }
+
+  /**
+   * Records one active segment of a logical task as a {@code datadog.LogicalTask} event on the
+   * calling thread. All times are {@link #getCurrentTicks()} values.
+   *
+   * @param localRootSpanId local root span the task belongs to
+   * @param spanId span active while the task ran
+   * @param taskId per-trace logical task id
+   * @param taskType stable task kind name; {@code null} is recorded as an empty string
+   * @param poolId executor or pool name; {@code null} is recorded as an empty string
+   * @param readyTicks when the task became runnable, 0 if unknown
+   * @param startTicks segment start
+   * @param endTicks segment end, not before {@code startTicks}
+   * @throws IllegalArgumentException if {@code endTicks < startTicks}
+   */
+  void recordLogicalTask(
+      long localRootSpanId,
+      long spanId,
+      int taskId,
+      String taskType,
+      String poolId,
+      long readyTicks,
+      long startTicks,
+      long endTicks) {
+    if (endTicks < startTicks) {
+      // The event's duration is endTicks - startTicks, written unsigned.
+      throw new IllegalArgumentException("logical task ends before it starts");
+    }
+    recordLogicalTask0(
+        localRootSpanId,
+        spanId,
+        taskId,
+        taskType == null ? "" : taskType,
+        poolId == null ? "" : poolId,
+        readyTicks,
+        startTicks,
+        endTicks);
+  }
+
+  /**
+   * Records a {@code datadog.LogicalEdge} event stamped with the current ticks.
+   *
+   * @param localRootSpanId local root span both tasks belong to
+   * @param fromTaskId source task id, 0 for an external, unsampled or already-completed input
+   * @param toTaskId target task id
+   * @param kind one of {@link #EDGE_FORK}, {@link #EDGE_COMPLETE}, {@link #EDGE_JOIN_AND}, {@link
+   *     #EDGE_JOIN_OR}
+   * @throws IllegalArgumentException if {@code kind} is not one of those values
+   */
+  void recordLogicalEdge(long localRootSpanId, int fromTaskId, int toTaskId, byte kind) {
+    if (kind < EDGE_FORK || kind > EDGE_JOIN_OR) {
+      throw new IllegalArgumentException("invalid logical edge kind");
+    }
+    recordLogicalEdge0(localRootSpanId, fromTaskId, toTaskId, kind);
+  }
+
   /**
    * Get the ticks for the current thread.
    *
@@ -544,6 +625,21 @@ public final class JavaProfiler {
   private static native void blockExit0(long token);
 
   private static native long currentTicks0();
+
+  private static native void setCurrentTaskId0(int taskId);
+
+  private static native void recordLogicalTask0(
+      long localRootSpanId,
+      long spanId,
+      int taskId,
+      String taskType,
+      String poolId,
+      long readyTicks,
+      long startTicks,
+      long endTicks);
+
+  private static native void recordLogicalEdge0(
+      long localRootSpanId, int fromTaskId, int toTaskId, byte kind);
 
   private static native long tscFrequency0();
 

@@ -51,6 +51,12 @@
   X(CONTEXT_BOUNDS_MISS_GETS, "context_bounds_miss_gets")                      \
   X(CONTEXT_NULL_PAGE_GETS, "context_null_page_gets")                          \
   X(CONTEXT_ALLOC_FAILS, "context_alloc_fails")                                \
+  /* ActiveRootTable acquisitions that joined a group as an alien (all ways    \
+   * held by other roots, or owners saturated): the group reports 0. */        \
+  X(CPA_ROOT_SLOT_CONTENDED, "cpa_root_slot_contended")                        \
+  /* Acquisitions that also found the alien count saturated. The thread        \
+   * retries on each activation, so this counts attempts, not threads. */      \
+  X(CPA_ROOT_UNTRACKED, "cpa_root_untracked")                                  \
   X(CALLTRACE_STORAGE_BYTES, "calltrace_storage_bytes")                        \
   X(CALLTRACE_STORAGE_TRACES, "calltrace_storage_traces")                      \
   X(LINEAR_ALLOCATOR_BYTES, "linear_allocator_bytes")                          \

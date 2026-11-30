@@ -137,7 +137,9 @@ and execution mode by small enum IDs. All of these are constant-pool
 references, resolved when the chunk is finished (see
 [Constant Pools](#constant-pools)). Most sample events end with the tracing
 context: span ID, local-root span ID, and one varint per configured context
-attribute (`writeCurrentContext()`, `flightRecorder.cpp:2354-2368`). Liveness
+attribute (`writeCurrentContext()`, `flightRecorder.cpp:2354-2368`).
+`datadog.ExecutionSample` and `datadog.MethodSample` also write `activeCount` and
+`taskId` before the attributes (see [CriticalPathAnalysis](CriticalPathAnalysis.md)). Liveness
 events write the context snapshot taken when the allocation was tracked
 (`writeContextSnapshot()`, `flightRecorder.cpp:2345-2352`,
 `livenessTracker.cpp:2411`).
@@ -145,7 +147,7 @@ events write the context snapshot taken when the allocation was tracked
 ### Writers outside `recordEvent()`
 
 - `wallClockEpoch()`, `recordTraceRoot()`, `recordQueueTime()`,
-  `recordDatadogSetting()`, `recordHeapUsage()` and the reference-chain writers
+  `recordLogicalTask()`, `recordLogicalEdge()`, `recordDatadogSetting()`, `recordHeapUsage()` and the reference-chain writers
   use `_buf[lock_index]`; their `Profiler` callers take the stripe lock first
   (`Profiler::writeDatadogProfilerSetting()`, `writeHeapUsage()`, and the
   reference-chain drains in `dump()` and `stop()`).
@@ -455,6 +457,8 @@ metadata tree above. The Java API reaches the writer through JNI:
 | `recordSetting(...)` (`JavaProfiler.java:358-370`) | `recordSettingEvent0` (`javaApi.cpp:311-328`) | `datadog.ProfilerSetting` |
 | `recordTraceRoot(...)` (`JavaProfiler.java:198-208`) | `recordTrace0` (`javaApi.cpp:242-266`) | `datadog.Endpoint` |
 | `recordQueueTime(...)` (`JavaProfiler.java:386-393`) | `recordQueueEnd0` (`javaApi.cpp:337-375`) | `datadog.QueueTime` |
+| `recordLogicalTask(...)` (package-private) | `recordLogicalTask0` | `datadog.LogicalTask` |
+| `recordLogicalEdge(...)` (package-private) | `recordLogicalEdge0` | `datadog.LogicalEdge` |
 
 Values for the context-attribute fields come from Java as dictionary encodings:
 `ContextValueCache.registerConstant0()` interns a value in
