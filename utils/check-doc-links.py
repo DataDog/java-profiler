@@ -59,20 +59,28 @@ def targets(text):
             continue
         if fence is not None:
             continue
-        line = re.sub(r"(?<!`)(`+)(?!`)(.*?)(?<!`)\1(?!`)", "", line)
-        for label, raw in _inline_links(line):
+        spans = [(m.start(), m.end()) for m in
+                 re.finditer(r"(?<!`)(`+)(?!`)(.*?)(?<!`)\1(?!`)", line)]
+        for label, raw in _inline_links(line, spans):
             yield lineno, label, raw
         m = _REF_DEF.match(line)
-        if m:
+        if m and not _in_spans(m.start(), spans):
             # `<>` is a valid empty reference destination: `or` would collapse it
             # to None and crash resolve()
             raw = m.group(1) if m.group(1) is not None else m.group(2)
             yield lineno, "[%s]" % m.group(0)[1:m.group(0).find("]")], raw
         for m in _HTML.finditer(line):
+            if _in_spans(m.start(), spans):
+                continue
             yield lineno, m.group(0), m.group(1)
 
 
-def _inline_links(line):
+def _in_spans(i, spans):
+    """True when offset i falls inside a code span of the line."""
+    return any(a <= i < b for a, b in spans)
+
+
+def _inline_links(line, spans=()):
     """(link text, raw destination) for [text](dest) and ![alt](dest), with balanced
     brackets in the text and a destination parsed with full parenthesis nesting
     ([x](doc((1)).md) names doc((1)).md, not doc). Escaped brackets are literal."""
@@ -83,6 +91,10 @@ def _inline_links(line):
             continue
         if line[i] != "[":
             i += 1
+            continue
+        span_end = next((b for a, b in spans if a <= i < b), None)
+        if span_end is not None:
+            i = span_end  # a code span is atomic: no link starts or ends inside it
             continue
         depth, j = 1, i + 1
         while j < n and depth:
