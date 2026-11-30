@@ -39,7 +39,7 @@ fi
 [ -f "${PROBE}" ] || { fail "probe script not found: ${PROBE}"; exit 1; }
 [ -f "${FIXTURE}" ] || { fail "fixture not found: ${FIXTURE}"; exit 1; }
 
-# Same Maven routing as validate-jfr-conformance.sh: jfr-shell resolves from
+# Same Maven routing as validate-jfr-conformance.sh: jafar-shell resolves from
 # Maven Central, unreachable directly from CI runners.
 JBANG_REPOS_OPT=""
 if [ -n "${MAVEN_REPOSITORY_PROXY:-}" ]; then
@@ -59,8 +59,11 @@ fi
 
 # stderr is not silenced: the absent-type queries print "Event type ... not
 # found" there by design; only stdout drives the HAS contract.
+# test-validation/jfr-shell.java pins jafar-shell to 0.29.0: the jfr-shell@btraceio
+# catalog alias re-resolves its launcher on every fresh runner and its pinned
+# version moved upstream, silently switching versions under CI.
 # shellcheck disable=SC2086  # empty or one --repos option
-env -u JAVA_HOME jbang --java 25 ${JBANG_REPOS_OPT} jfr-shell@btraceio script "${PROBE}" "${RECORDING}" \
+env -u JAVA_HOME jbang --java 25 ${JBANG_REPOS_OPT} "${REPO_ROOT}/test-validation/jfr-shell.java" script "${PROBE}" "${RECORDING}" \
   > "${WORK}/probe-stdout.log" 2> "${WORK}/probe-stderr.log"
 PROBE_EXIT=$?
 

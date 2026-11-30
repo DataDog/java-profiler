@@ -312,6 +312,9 @@ log_info "Using Java 25 for jbang (required by jfr-shell)"
 
 # jbang resolves jafar-shell from Maven Central, which CI runners can't reach directly.
 # Route it through the same internal Maven proxy Gradle uses (MAVEN_REPOSITORY_PROXY).
+# test-validation/jfr-shell.java pins jafar-shell to 0.29.0 (the catalog alias
+# re-resolves its launcher per runner); see that file for why the pin must not
+# follow the catalog.
 JBANG_REPOS_OPT=""
 if [ -n "${MAVEN_REPOSITORY_PROXY:-}" ]; then
   JBANG_REPOS_OPT="--repos=\"central=${MAVEN_REPOSITORY_PROXY}\""
@@ -322,7 +325,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROBE_SCRIPT="${SCRIPT_DIR}/probe-event-types.jfrs"
 if [ ! -f "${PROBE_SCRIPT}" ]; then
   log_warn "Probe script not found at ${PROBE_SCRIPT}; assuming all event types are present"
-elif ! EVENT_PROBE=$(eval "jbang --java 25 ${JBANG_REPOS_OPT} jfr-shell@btraceio script \"${PROBE_SCRIPT}\" \"${JFR_FILE}\"" 2>/dev/null) \
+elif ! EVENT_PROBE=$(eval "jbang --java 25 ${JBANG_REPOS_OPT} \"${SCRIPT_DIR}/jfr-shell.java\" script \"${PROBE_SCRIPT}\" \"${JFR_FILE}\"" 2>/dev/null) \
     || ! echo "${EVENT_PROBE}" | grep -q "PROBE_COMPLETE"; then
   # An incomplete probe (recording unreadable, jfr-shell failure) must not
   # gate real queries off: default to present, as when no probe ran at all.
@@ -382,7 +385,7 @@ if [ -f /tmp/skip-jfr-validation ]; then
 fi
 
 # Pass calculated thresholds directly (single source of truth - no duplicate logic in jfrs)
-VALIDATION_CMD="jbang --java 25 ${JBANG_REPOS_OPT} jfr-shell@btraceio script \"${VALIDATION_SCRIPT}\" \"${JFR_FILE}\" \"${PROFILE}\" \"${MIN_EXECUTION_SAMPLES}\" \"${MIN_ALLOCATION_SAMPLES}\" \"${MIN_THREAD_COUNT}\" \"${EXPECTED_CPU_EVENT}\" \"${EXPECTED_ALLOC_EVENT}\" \"${CHECK_ENDPOINT}\" \"${UNEXPECTED_JDK_EXEC}\" \"${UNEXPECTED_JDK_ALLOC}\" \"${UNEXPECTED_DD_EXEC}\" \"${UNEXPECTED_DD_ALLOC}\" \"${UNEXPECTED_ENDPOINT}\" \"${HAS_JDK_EXEC}\" \"${HAS_DD_EXEC}\" \"${HAS_JDK_ALLOC}\" \"${HAS_DD_ALLOC}\" \"${HAS_JDK_THREAD_ALLOC}\" \"${HAS_DD_ENDPOINT}\""
+VALIDATION_CMD="jbang --java 25 ${JBANG_REPOS_OPT} \"${SCRIPT_DIR}/jfr-shell.java\" script \"${VALIDATION_SCRIPT}\" \"${JFR_FILE}\" \"${PROFILE}\" \"${MIN_EXECUTION_SAMPLES}\" \"${MIN_ALLOCATION_SAMPLES}\" \"${MIN_THREAD_COUNT}\" \"${EXPECTED_CPU_EVENT}\" \"${EXPECTED_ALLOC_EVENT}\" \"${CHECK_ENDPOINT}\" \"${UNEXPECTED_JDK_EXEC}\" \"${UNEXPECTED_JDK_ALLOC}\" \"${UNEXPECTED_DD_EXEC}\" \"${UNEXPECTED_DD_ALLOC}\" \"${UNEXPECTED_ENDPOINT}\" \"${HAS_JDK_EXEC}\" \"${HAS_DD_EXEC}\" \"${HAS_JDK_ALLOC}\" \"${HAS_DD_ALLOC}\" \"${HAS_JDK_THREAD_ALLOC}\" \"${HAS_DD_ENDPOINT}\""
 
 if [ -n "${OUTPUT_FILE}" ]; then
   # Set up trap to write failure marker if script is killed/crashes
