@@ -1462,8 +1462,9 @@ static bool hashImportLayout(const LoadedImage& image, u64& hash) {
     // ElfParser::parseDynamicSection() records no imports without these.
     if (symtab == 0 || strtab == 0 || syment == 0) return true;
     // Without DT_STRSZ no string can be bounds-checked: the fingerprint is 0 and
-    // ElfParser::parseDynamicSection() loads nothing from the image.
-    if (strsz == 0 || !image.readable(strtab, strsz)) return false;
+    // ElfParser::parseDynamicSection() loads neither symbols nor imports.
+    if (strsz == 0) return false;
+    if (!image.readable(strtab, strsz)) return false;
 
     // Same tables and entry sizes as parseDynamicSection(). Entries smaller than
     // sizeof(ElfRelocation) are skipped; the leading `skip` bytes are relative
