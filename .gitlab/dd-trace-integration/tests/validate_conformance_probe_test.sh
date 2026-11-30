@@ -46,7 +46,7 @@ for arg in "\${args[@]}"; do
       printf '%b\n' '${probe_out}'
       # The probe invocation gets the same exit code as the validation one, so
       # a test can pin caller behavior for an exit-1 probe.
-      exit '${stub_exit}'
+      exit "${stub_exit}"
       ;;
   esac
 done

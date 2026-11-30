@@ -1,5 +1,6 @@
 # Run through the pinned launcher (never the jfr-shell@btraceio catalog alias):
-#   jbang test-validation/jfr-shell.java script <this-file> <recording.jfr>
+#   jbang --java 25 test-validation/jfr-shell.java script --continue-on-error \
+#     <this-file> <recording.jfr>
 
 # Copyright 2026, Datadog, Inc
 
