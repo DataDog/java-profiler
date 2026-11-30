@@ -3029,29 +3029,36 @@ void FlightRecorder::recordQueueTime(int lock_index, int tid,
   }
 }
 
-void FlightRecorder::recordLogicalTask(int lock_index, int tid,
-                                       LogicalTaskEvent *event) {
-  OptionalSharedLockGuard locker(&_rec_lock);
-  if (locker.ownsLock()) {
-    Recording* rec = _rec;
-    if (rec != nullptr) {
-      Buffer *buf = rec->buffer(lock_index);
-      rec->recordLogicalTask(buf, tid, event);
-      // eventThread must resolve in this chunk's thread pool.
-      rec->addThread(lock_index, tid);
-    }
+FlightRecorder::LogicalWrite FlightRecorder::recordLogicalTask(int lock_index, int tid,
+                                                               LogicalTaskEvent *event) {
+  OptionalSharedLockGuard locker(&_rec_lock, SpinLock::NO_SPIN_BUDGET);
+  if (!locker.ownsLock()) {
+    return LogicalWrite::LOCK_BUSY;
   }
+  Recording* rec = _rec;
+  if (rec == nullptr) {
+    return LogicalWrite::NO_RECORDING;
+  }
+  Buffer *buf = rec->buffer(lock_index);
+  rec->recordLogicalTask(buf, tid, event);
+  // eventThread must resolve in this chunk's thread pool.
+  rec->addThread(lock_index, tid);
+  return LogicalWrite::WRITTEN;
 }
 
-void FlightRecorder::recordLogicalEdge(int lock_index, LogicalEdgeEvent *event) {
-  OptionalSharedLockGuard locker(&_rec_lock);
-  if (locker.ownsLock()) {
-    Recording* rec = _rec;
-    if (rec != nullptr) {
-      Buffer *buf = rec->buffer(lock_index);
-      rec->recordLogicalEdge(buf, event);
-    }
+FlightRecorder::LogicalWrite FlightRecorder::recordLogicalEdge(int lock_index,
+                                                               LogicalEdgeEvent *event) {
+  OptionalSharedLockGuard locker(&_rec_lock, SpinLock::NO_SPIN_BUDGET);
+  if (!locker.ownsLock()) {
+    return LogicalWrite::LOCK_BUSY;
   }
+  Recording* rec = _rec;
+  if (rec == nullptr) {
+    return LogicalWrite::NO_RECORDING;
+  }
+  Buffer *buf = rec->buffer(lock_index);
+  rec->recordLogicalEdge(buf, event);
+  return LogicalWrite::WRITTEN;
 }
 
 void FlightRecorder::recordDatadogSetting(int lock_index, int length,

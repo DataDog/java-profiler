@@ -57,6 +57,11 @@
   /* Acquisitions that also found the alien count saturated. The thread        \
    * retries on each activation, so this counts attempts, not threads. */      \
   X(CPA_ROOT_UNTRACKED, "cpa_root_untracked")                                  \
+  /* LogicalTask/LogicalEdge writes. DELAYED: found a stripe or _rec_lock     \
+   * held (dump() and stop() hold both) and retried. DROPPED: not written,     \
+   * because the wait budget ran out or no recording was open. */              \
+  X(CPA_LOGICAL_EVENTS_DELAYED, "cpa_logical_events_delayed")                  \
+  X(CPA_LOGICAL_EVENTS_DROPPED, "cpa_logical_events_dropped")                  \
   X(CALLTRACE_STORAGE_BYTES, "calltrace_storage_bytes")                        \
   X(CALLTRACE_STORAGE_TRACES, "calltrace_storage_traces")                      \
   X(LINEAR_ALLOCATOR_BYTES, "linear_allocator_bytes")                          \

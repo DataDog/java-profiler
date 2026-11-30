@@ -670,6 +670,7 @@ public:
 
 class FlightRecorder {
   friend Profiler;
+  friend class FlightRecorderTestAccessor;
 
 private:
   std::string _filename;
@@ -688,8 +689,11 @@ public:
   void wallClockEpoch(int lock_index, WallClockEpochEvent *event);
   void recordTraceRoot(int lock_index, int tid, TraceRootEvent *event);
   void recordQueueTime(int lock_index, int tid, QueueTimeEvent *event);
-  void recordLogicalTask(int lock_index, int tid, LogicalTaskEvent *event);
-  void recordLogicalEdge(int lock_index, LogicalEdgeEvent *event);
+  // Outcome of a logical-event write. LOCK_BUSY: start(), stop() or dump() holds
+  // _rec_lock exclusively, so the caller may retry.
+  enum class LogicalWrite { WRITTEN, LOCK_BUSY, NO_RECORDING };
+  LogicalWrite recordLogicalTask(int lock_index, int tid, LogicalTaskEvent *event);
+  LogicalWrite recordLogicalEdge(int lock_index, LogicalEdgeEvent *event);
 
   bool active() const { return _rec != NULL; }
 

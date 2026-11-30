@@ -168,6 +168,32 @@ back as 0 and cannot mark "unknown".
 
 Type ID 136 is reserved for a future `datadog.LogicalWait`.
 
+### Delivery during a chunk rotation
+
+`dump()` and `stop()` hold every stripe lock and `_rec_lock` while they write the
+chunk. `start()` holds `_rec_lock`. A `datadog.TraceRoot` or `datadog.QueueTime`
+event that meets these locks is dropped. A logical event is not, because one lost
+edge or segment breaks the task graph of its trace.
+
+`Profiler::recordLogicalTask()` and `recordLogicalEdge()` run only from JNI on Java
+threads. When the locks are held, they release the stripe and retry with an
+exponential backoff from 10 µs to 1 ms. They wait at most 1 s
+(`Profiler::LOGICAL_EVENT_WAIT_NS`). This cannot deadlock. The waiter holds no
+stripe and no dictionary guard while it sleeps. It is in native code, so it does
+not hold up a safepoint that the dump needs. A `recordLogicalTask0` waiter holds
+the intern lock, but `stop()` takes that lock only after `_jfr.stop()`. The waiter
+then finds no recording and returns.
+
+Two counters report the result:
+
+| Counter | Meaning |
+|---------|---------|
+| `cpa_logical_events_delayed` | Events that found the locks held and retried |
+| `cpa_logical_events_dropped` | Events not written: the 1 s budget ran out, or no recording was open |
+
+An event that a `stop()` rejects earlier, at the session or intern-lock check in
+`recordLogicalTask0`, is not counted.
+
 `taskType` and `poolId` go through `Profiler::contextValueMap()`, the dictionary
 behind `profiler.types.AttributeValue`. `recordLogicalTask0` interns them under the
 same `internOpen()`, recording-session and `internLock()` checks as

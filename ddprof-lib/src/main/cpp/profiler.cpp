@@ -1073,26 +1073,49 @@ void Profiler::recordQueueTime(int tid, QueueTimeEvent *event) {
   _locks[lock_index].unlock();
 }
 
-void Profiler::recordLogicalTask(int tid, LogicalTaskEvent *event) {
-  u32 lock_index = getLockIndex(tid);
-  if (!_locks[lock_index].tryLock() &&
-      !_locks[lock_index = (lock_index + 1) % CONCURRENCY_LEVEL].tryLock() &&
-      !_locks[lock_index = (lock_index + 2) % CONCURRENCY_LEVEL].tryLock()) {
-    return;
+// Unlike TraceRoot/QueueTime, which drop on a busy lock, a lost logical event
+// breaks its trace's task graph. A waiter holds no stripe while it sleeps; stop()
+// drains _intern_lock holders only after _jfr.stop(), so they find no recording.
+template <typename WriteFn>
+bool Profiler::recordLogicalEvent(int tid, WriteFn try_write) {
+  DEBUG_ASSERT_NOT_IN_SIGNAL();
+  const u64 deadline = OS::nanotime() + LOGICAL_EVENT_WAIT_NS;
+  u64 backoff = LOGICAL_EVENT_MIN_BACKOFF_NS;
+  bool delayed = false;
+  while (true) {
+    FlightRecorder::LogicalWrite result = FlightRecorder::LogicalWrite::LOCK_BUSY;
+    {
+      StripeTryLock stripe(this, tid);
+      if (stripe.index() >= 0) {
+        result = try_write(stripe.index());
+      }
+    }
+    if (result == FlightRecorder::LogicalWrite::WRITTEN) {
+      return true;
+    }
+    if (result == FlightRecorder::LogicalWrite::NO_RECORDING || OS::nanotime() >= deadline) {
+      Counters::increment(CPA_LOGICAL_EVENTS_DROPPED);
+      return false;
+    }
+    if (!delayed) {
+      delayed = true;
+      Counters::increment(CPA_LOGICAL_EVENTS_DELAYED);
+    }
+    OS::sleep(backoff);
+    backoff = std::min(backoff * 2, LOGICAL_EVENT_MAX_BACKOFF_NS);
   }
-  _jfr.recordLogicalTask(lock_index, tid, event);
-  _locks[lock_index].unlock();
 }
 
-void Profiler::recordLogicalEdge(int tid, LogicalEdgeEvent *event) {
-  u32 lock_index = getLockIndex(tid);
-  if (!_locks[lock_index].tryLock() &&
-      !_locks[lock_index = (lock_index + 1) % CONCURRENCY_LEVEL].tryLock() &&
-      !_locks[lock_index = (lock_index + 2) % CONCURRENCY_LEVEL].tryLock()) {
-    return;
-  }
-  _jfr.recordLogicalEdge(lock_index, event);
-  _locks[lock_index].unlock();
+bool Profiler::recordLogicalTask(int tid, LogicalTaskEvent *event) {
+  return recordLogicalEvent(tid, [&](int lock_index) {
+    return _jfr.recordLogicalTask(lock_index, tid, event);
+  });
+}
+
+bool Profiler::recordLogicalEdge(int tid, LogicalEdgeEvent *event) {
+  return recordLogicalEvent(tid, [&](int lock_index) {
+    return _jfr.recordLogicalEdge(lock_index, event);
+  });
 }
 
 void Profiler::recordExternalSample(u64 weight, int tid, int num_frames,

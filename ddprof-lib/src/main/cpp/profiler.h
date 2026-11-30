@@ -311,6 +311,40 @@ private:
     AllStripesLock(const AllStripesLock &) = delete;
     AllStripesLock &operator=(const AllStripesLock &) = delete;
   };
+  // Takes the first free stripe of tid's and the two after it; index() is -1
+  // when all three are held. Releases the stripe it took.
+  class StripeTryLock {
+    SpinLock *_lock = nullptr;
+    int _index = -1;
+  public:
+    StripeTryLock(Profiler *profiler, int tid) {
+      u32 first = profiler->getLockIndex(tid);
+      for (u32 k = 0; k < 3; k++) {
+        u32 i = (first + k) % CONCURRENCY_LEVEL;
+        if (profiler->_locks[i].tryLock()) {
+          _lock = &profiler->_locks[i];
+          _index = static_cast<int>(i);
+          return;
+        }
+      }
+    }
+    ~StripeTryLock() {
+      if (_lock != nullptr) {
+        _lock->unlock();
+      }
+    }
+    int index() const { return _index; }
+    StripeTryLock(const StripeTryLock &) = delete;
+    StripeTryLock &operator=(const StripeTryLock &) = delete;
+  };
+
+  // How long a logical event waits out dump()/stop() before it is dropped, and
+  // the bounds of its exponential backoff between attempts.
+  static constexpr u64 LOGICAL_EVENT_WAIT_NS = 1000000000ULL;
+  static constexpr u64 LOGICAL_EVENT_MIN_BACKOFF_NS = 10000;
+  static constexpr u64 LOGICAL_EVENT_MAX_BACKOFF_NS = 1000000;
+  template <typename WriteFn>
+  bool recordLogicalEvent(int tid, WriteFn try_write);
 
   // Rotate all three dictionaries, then run jfr_op under lockAll().
   //
@@ -683,8 +717,10 @@ public:
   void recordWallClockEpoch(int tid, WallClockEpochEvent *event);
   void recordTraceRoot(int tid, TraceRootEvent *event);
   void recordQueueTime(int tid, QueueTimeEvent *event);
-  void recordLogicalTask(int tid, LogicalTaskEvent *event);
-  void recordLogicalEdge(int tid, LogicalEdgeEvent *event);
+  // Return whether the event was written; an event not written is counted in
+  // cpa_logical_events_dropped. Called from JNI only: they may sleep.
+  bool recordLogicalTask(int tid, LogicalTaskEvent *event);
+  bool recordLogicalEdge(int tid, LogicalEdgeEvent *event);
   void writeLog(LogLevel level, const char *message);
   void writeLog(LogLevel level, const char *message, size_t len);
   void writeDatadogProfilerSetting(int tid, int length, const char *name,

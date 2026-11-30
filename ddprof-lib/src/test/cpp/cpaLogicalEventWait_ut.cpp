@@ -1,0 +1,168 @@
+/*
+ * Copyright 2026, Datadog, Inc.
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+#include <gtest/gtest.h>
+#include <atomic>
+#include <thread>
+#include <vector>
+#include "counters.h"
+#include "event.h"
+#include "flightRecorder.h"
+#include "os.h"
+#include "profiler.h"
+#include "spinLock.h"
+
+// Logical events wait out the locks that dump() and stop() hold. This binary
+// never starts the profiler, so a write that gets through the locks finds no
+// recording and is counted as dropped: every attempt stays visible.
+
+class ProfilerTestAccessor {
+public:
+  static void lockAll() { Profiler::instance()->lockAll(); }
+  static void unlockAll() { Profiler::instance()->unlockAll(); }
+  static FlightRecorder *jfr() { return &Profiler::instance()->_jfr; }
+  static u64 waitNs() { return Profiler::LOGICAL_EVENT_WAIT_NS; }
+};
+
+class FlightRecorderTestAccessor {
+public:
+  static SpinLock *recLock(FlightRecorder *jfr) { return &jfr->_rec_lock; }
+};
+
+namespace {
+
+// Which locks the holder thread takes: dump() and stop() take both, start()
+// takes only _rec_lock, and the stripes alone isolate the stripe retry.
+enum class Held { STRIPES, REC_LOCK, BOTH };
+
+// Holds the locks of `held` from construction until release(), like a rotation.
+class RotationSimulator {
+  Held _held;
+  bool _holding = true;
+
+public:
+  explicit RotationSimulator(Held held) : _held(held) {
+    if (_held != Held::REC_LOCK) {
+      ProfilerTestAccessor::lockAll();
+    }
+    if (_held != Held::STRIPES) {
+      FlightRecorderTestAccessor::recLock(ProfilerTestAccessor::jfr())->lock();
+    }
+  }
+  // Returns the time just before the locks were released.
+  u64 release() {
+    u64 released_at = OS::nanotime();
+    if (_held != Held::STRIPES) {
+      FlightRecorderTestAccessor::recLock(ProfilerTestAccessor::jfr())->unlock();
+    }
+    if (_held != Held::REC_LOCK) {
+      ProfilerTestAccessor::unlockAll();
+    }
+    _holding = false;
+    return released_at;
+  }
+  ~RotationSimulator() {
+    if (_holding) {
+      release();
+    }
+  }
+  RotationSimulator(const RotationSimulator &) = delete;
+  RotationSimulator &operator=(const RotationSimulator &) = delete;
+};
+
+bool recordEdge(int tid) {
+  LogicalEdgeEvent edge{};
+  edge._local_root_span_id = 0x10;
+  edge._to_task_id = 2;
+  edge._kind = EDGE_FORK;
+  return Profiler::instance()->recordLogicalEdge(tid, &edge);
+}
+
+bool recordTask(int tid) {
+  LogicalTaskEvent task{};
+  task._local_root_span_id = 0x10;
+  task._task_id = 2;
+  return Profiler::instance()->recordLogicalTask(tid, &task);
+}
+
+constexpr u64 HOLD_NS = 200 * 1000 * 1000;
+
+void expectWaitsOutRotation(Held held) {
+  const long long delayed = Counters::getCounter(CPA_LOGICAL_EVENTS_DELAYED);
+  const long long dropped = Counters::getCounter(CPA_LOGICAL_EVENTS_DROPPED);
+  constexpr int THREADS = 4;
+  std::atomic<int> unwritten{0};
+  std::vector<u64> returned_at(THREADS, 0);
+
+  RotationSimulator rotation(held);
+  std::vector<std::thread> writers;
+  for (int t = 0; t < THREADS; t++) {
+    writers.emplace_back([&, t] {
+      // Distinct tids spread the writers over different stripes.
+      int tid = 1000 + t * 37;
+      unwritten += recordEdge(tid) ? 0 : 1;
+      unwritten += recordTask(tid) ? 0 : 1;
+      returned_at[t] = OS::nanotime();
+    });
+  }
+  OS::sleep(HOLD_NS);
+  u64 released_at = rotation.release();
+  for (std::thread &w : writers) {
+    w.join();
+  }
+
+  const int attempts = 2 * THREADS;
+  for (int t = 0; t < THREADS; t++) {
+    EXPECT_GE(returned_at[t], released_at) << "writer " << t << " returned before the locks were released";
+  }
+  EXPECT_EQ(attempts, unwritten.load());
+  // Every attempt is accounted for: written (none, no recording is open) plus dropped.
+  EXPECT_EQ(dropped + attempts, Counters::getCounter(CPA_LOGICAL_EVENTS_DROPPED));
+  // Each writer's first event found the locks held; its second may not have.
+  EXPECT_GE(Counters::getCounter(CPA_LOGICAL_EVENTS_DELAYED), delayed + THREADS);
+}
+
+} // namespace
+
+TEST(CpaLogicalEventWaitTest, NoRecordingIsCountedWithoutWaiting) {
+  const long long delayed = Counters::getCounter(CPA_LOGICAL_EVENTS_DELAYED);
+  const long long dropped = Counters::getCounter(CPA_LOGICAL_EVENTS_DROPPED);
+  ASSERT_FALSE(ProfilerTestAccessor::jfr()->active());
+
+  EXPECT_FALSE(recordEdge(1));
+  EXPECT_FALSE(recordTask(1));
+
+  EXPECT_EQ(dropped + 2, Counters::getCounter(CPA_LOGICAL_EVENTS_DROPPED));
+  EXPECT_EQ(delayed, Counters::getCounter(CPA_LOGICAL_EVENTS_DELAYED));
+}
+
+TEST(CpaLogicalEventWaitTest, WaitsOutHeldStripes) {
+  expectWaitsOutRotation(Held::STRIPES);
+}
+
+TEST(CpaLogicalEventWaitTest, WaitsOutHeldRecordingLock) {
+  expectWaitsOutRotation(Held::REC_LOCK);
+}
+
+TEST(CpaLogicalEventWaitTest, WaitsOutDumpLocks) {
+  expectWaitsOutRotation(Held::BOTH);
+}
+
+TEST(CpaLogicalEventWaitTest, DropsAndCountsPastWaitBudget) {
+  const long long delayed = Counters::getCounter(CPA_LOGICAL_EVENTS_DELAYED);
+  const long long dropped = Counters::getCounter(CPA_LOGICAL_EVENTS_DROPPED);
+  RotationSimulator rotation(Held::BOTH);
+
+  u64 start = OS::nanotime();
+  bool written = recordEdge(7);
+  u64 elapsed = OS::nanotime() - start;
+  // The writer gave up while the locks were still held.
+  rotation.release();
+
+  EXPECT_FALSE(written);
+  EXPECT_GE(elapsed, ProfilerTestAccessor::waitNs());
+  EXPECT_EQ(dropped + 1, Counters::getCounter(CPA_LOGICAL_EVENTS_DROPPED));
+  EXPECT_EQ(delayed + 1, Counters::getCounter(CPA_LOGICAL_EVENTS_DELAYED));
+}
