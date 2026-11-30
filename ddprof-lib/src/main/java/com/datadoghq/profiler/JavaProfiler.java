@@ -467,6 +467,12 @@ public final class JavaProfiler {
   /** datadog.LogicalEdge kind: one of the target task's inputs, the first of which releases it. */
   static final byte EDGE_JOIN_OR = 4;
 
+  /** datadog.LogicalTask flag: the event spans the root task's lifetime, not an active segment. */
+  static final byte FLAG_ANCHOR = 1;
+
+  /** datadog.LogicalTask flag: {@code readyTime} is valid; consumers ignore it when unset. */
+  static final byte FLAG_READY_KNOWN = 2;
+
   /**
    * Sets the logical task id written as {@code taskId} on this thread's CPU and wall-clock samples
    * while its trace context is set. The caller resets it to 0 when the task ends.
@@ -478,18 +484,21 @@ public final class JavaProfiler {
   }
 
   /**
-   * Records one active segment of a logical task as a {@code datadog.LogicalTask} event on the
-   * calling thread. All times are {@link #getCurrentTicks()} values.
+   * Records one active segment of a logical task, or with {@link #FLAG_ANCHOR} the root task's
+   * lifetime, as a {@code datadog.LogicalTask} event on the calling thread. All times are {@link
+   * #getCurrentTicks()} values.
    *
    * @param localRootSpanId local root span the task belongs to
    * @param spanId span active while the task ran
    * @param taskId per-trace logical task id
    * @param taskType stable task kind name; {@code null} is recorded as an empty string
    * @param poolId executor or pool name; {@code null} is recorded as an empty string
-   * @param readyTicks when the task became runnable, 0 if unknown
+   * @param readyTicks when the task became runnable; read only with {@link #FLAG_READY_KNOWN}
    * @param startTicks segment start
    * @param endTicks segment end, not before {@code startTicks}
-   * @throws IllegalArgumentException if {@code endTicks < startTicks}
+   * @param flags {@link #FLAG_ANCHOR} and {@link #FLAG_READY_KNOWN}, or 0
+   * @throws IllegalArgumentException if {@code endTicks < startTicks} or {@code flags} has any
+   *     other bit set
    */
   void recordLogicalTask(
       long localRootSpanId,
@@ -499,10 +508,14 @@ public final class JavaProfiler {
       String poolId,
       long readyTicks,
       long startTicks,
-      long endTicks) {
+      long endTicks,
+      byte flags) {
     if (endTicks < startTicks) {
       // The event's duration is endTicks - startTicks, written unsigned.
       throw new IllegalArgumentException("logical task ends before it starts");
+    }
+    if ((flags & ~(FLAG_ANCHOR | FLAG_READY_KNOWN)) != 0) {
+      throw new IllegalArgumentException("invalid logical task flags");
     }
     recordLogicalTask0(
         localRootSpanId,
@@ -512,7 +525,8 @@ public final class JavaProfiler {
         poolId == null ? "" : poolId,
         readyTicks,
         startTicks,
-        endTicks);
+        endTicks,
+        flags);
   }
 
   /**
@@ -636,7 +650,8 @@ public final class JavaProfiler {
       String poolId,
       long readyTicks,
       long startTicks,
-      long endTicks);
+      long endTicks,
+      byte flags);
 
   private static native void recordLogicalEdge0(
       long localRootSpanId, int fromTaskId, int toTaskId, byte kind);

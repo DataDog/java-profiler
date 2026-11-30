@@ -141,10 +141,20 @@ wall-clock sampler writes from its own thread, so its samples carry 0.
 | `taskId` | `int` | Per-trace ID; 1 is the local root span's task |
 | `taskType` | `profiler.types.AttributeValue` | Task kind name, `""` when absent |
 | `poolId` | `profiler.types.AttributeValue` | Executor or pool name, `""` when absent |
-| `readyTime` | `long`, ticks | When the task became runnable; 0 means unknown |
+| `readyTime` | `long`, ticks | When the task became runnable; valid only with `READY_KNOWN` |
+| `flags` | `byte` | Bit 0 `ANCHOR` (1), bit 1 `READY_KNOWN` (2); other bits are 0 |
 
 One logical task can produce several events with the same
 `(localRootSpanId, taskId)`, one per active segment. Segments can overlap.
+
+An event with `ANCHOR` set is not an active segment. It spans the root task's
+lifetime, from root start to root end. The tracer writes exactly one anchor for
+each trace that has Layer 2 events, with `taskId` 1. Active segments of the root
+task are ordinary events with `taskId` 1 and no `ANCHOR` bit.
+
+When `READY_KNOWN` is unset, a consumer must ignore `readyTime`. JFR parsers
+convert `readyTime` like any tick timestamp, so a raw value of 0 does not read
+back as 0 and cannot mark "unknown".
 
 `datadog.LogicalEdge` (`T_LOGICAL_EDGE`, 135):
 
@@ -167,10 +177,6 @@ context attributes insert up to 65,536 entries, so CPA names cannot use up their
 room. Past the limit a new name gets encoding 0, a null reference. Tracers must
 send normalized, bounded names.
 
-JFR parsers convert `readyTime` like any tick timestamp. A `readyTime` of 0 ticks
-therefore does not read back as 0. A consumer that needs "unknown" must compare
-against the raw ticks or treat a `readyTime` far before `startTime` as unknown.
-
 ## Java API
 
 The hooks on `JavaProfiler` are package-private. A tracer reaches them through a
@@ -179,7 +185,7 @@ bridge class in `com.datadoghq.profiler`:
 | Method | JNI |
 |--------|-----|
 | `setCurrentTaskId(int)` | `setCurrentTaskId0` |
-| `recordLogicalTask(long, long, int, String, String, long, long, long)` | `recordLogicalTask0`; a null name becomes `""`; throws `IllegalArgumentException` when `endTicks < startTicks` |
+| `recordLogicalTask(long, long, int, String, String, long, long, long, byte)` | `recordLogicalTask0`; a null name becomes `""`; throws `IllegalArgumentException` when `endTicks < startTicks` or when `flags` has a bit other than `FLAG_ANCHOR` or `FLAG_READY_KNOWN` |
 | `recordLogicalEdge(long, int, int, byte)` | `recordLogicalEdge0`; throws `IllegalArgumentException` for a kind outside 1..4 |
 
 Tick values come from `getCurrentTicks()`. The bridge must catch the

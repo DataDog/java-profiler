@@ -294,7 +294,8 @@ typedef struct QueueTimeEvent {
   u32 _queueLength;
 } QueueTimeEvent;
 
-// datadog.LogicalTask: one active segment of a CPA logical task; times are TSC ticks.
+// datadog.LogicalTask: one active segment of a CPA logical task, or the root task's
+// lifetime anchor (ANCHOR flag); times are TSC ticks.
 typedef struct LogicalTaskEvent {
   u64 _local_root_span_id;
   u64 _span_id;
@@ -304,6 +305,7 @@ typedef struct LogicalTaskEvent {
   u32 _task_id;
   u32 _task_type; // _context_value_map encoding
   u32 _pool_id;   // _context_value_map encoding
+  u8 _flags;      // bit 0 ANCHOR, bit 1 READY_KNOWN; JavaProfiler rejects other bits
 } LogicalTaskEvent;
 
 // datadog.LogicalEdge kinds, matching the JFR wire values.

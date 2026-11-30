@@ -285,7 +285,8 @@ void JfrMetadata::initialize(
                   << field("taskId", T_INT, "Logical Task ID")
                   << field("taskType", T_ATTRIBUTE_VALUE, "Task Type", F_CPOOL)
                   << field("poolId", T_ATTRIBUTE_VALUE, "Pool ID", F_CPOOL)
-                  << field("readyTime", T_LONG, "Ready Time", F_TIME_TICKS))
+                  << field("readyTime", T_LONG, "Ready Time", F_TIME_TICKS)
+                  << field("flags", T_BYTE, "Logical Task Flags"))
 
           << (type("datadog.LogicalEdge", T_LOGICAL_EDGE, "Logical Edge")
                   << category("Datadog")

@@ -47,7 +47,8 @@ public class JavaProfilerApiSurfaceTest {
           String.class,
           long.class,
           long.class,
-          long.class),
+          long.class,
+          byte.class),
       JavaProfiler.class.getDeclaredMethod(
           "recordLogicalEdge", long.class, int.class, int.class, byte.class)
     };

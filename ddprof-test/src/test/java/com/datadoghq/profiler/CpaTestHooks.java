@@ -11,6 +11,8 @@ public final class CpaTestHooks {
   public static final byte EDGE_COMPLETE = JavaProfiler.EDGE_COMPLETE;
   public static final byte EDGE_JOIN_AND = JavaProfiler.EDGE_JOIN_AND;
   public static final byte EDGE_JOIN_OR = JavaProfiler.EDGE_JOIN_OR;
+  public static final byte FLAG_ANCHOR = JavaProfiler.FLAG_ANCHOR;
+  public static final byte FLAG_READY_KNOWN = JavaProfiler.FLAG_READY_KNOWN;
 
   private CpaTestHooks() {}
 
@@ -27,9 +29,10 @@ public final class CpaTestHooks {
       String poolId,
       long readyTicks,
       long startTicks,
-      long endTicks) {
+      long endTicks,
+      byte flags) {
     profiler.recordLogicalTask(
-        localRootSpanId, spanId, taskId, taskType, poolId, readyTicks, startTicks, endTicks);
+        localRootSpanId, spanId, taskId, taskType, poolId, readyTicks, startTicks, endTicks, flags);
   }
 
   public static void recordLogicalEdge(

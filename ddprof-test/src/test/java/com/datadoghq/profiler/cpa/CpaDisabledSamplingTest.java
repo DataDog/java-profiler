@@ -36,7 +36,8 @@ public class CpaDisabledSamplingTest extends AbstractProfilerTest {
   public void cpaFieldsStayZeroAndHooksRecordNothing() throws Exception {
     long root = CpaWorkload.run(profiler);
     long now = profiler.getCurrentTicks();
-    CpaTestHooks.recordLogicalTask(profiler, root, 1, 1, "type", "pool", now, now, now + 1);
+    CpaTestHooks.recordLogicalTask(
+        profiler, root, 1, 1, "type", "pool", now, now, now + 1, CpaTestHooks.FLAG_READY_KNOWN);
     CpaTestHooks.recordLogicalEdge(profiler, root, 1, 2, CpaTestHooks.EDGE_FORK);
     stopProfiler();
 

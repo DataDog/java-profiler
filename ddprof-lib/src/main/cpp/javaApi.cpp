@@ -528,7 +528,8 @@ Java_com_datadoghq_profiler_JavaProfiler_setCurrentTaskId0(JNIEnv *env, jclass u
 extern "C" DLLEXPORT void JNICALL
 Java_com_datadoghq_profiler_JavaProfiler_recordLogicalTask0(
     JNIEnv *env, jclass unused, jlong localRootSpanId, jlong spanId, jint taskId,
-    jstring taskType, jstring poolId, jlong readyTicks, jlong startTicks, jlong endTicks) {
+    jstring taskType, jstring poolId, jlong readyTicks, jlong startTicks, jlong endTicks,
+    jbyte flags) {
   Profiler *profiler = Profiler::instance();
   // Same session/intern protocol as recordQueueEnd0. Java passes "" for absent names.
   const u32 session = profiler->recordingSession();
@@ -562,6 +563,7 @@ Java_com_datadoghq_profiler_JavaProfiler_recordLogicalTask0(
   event._start = static_cast<u64>(startTicks);
   event._end = static_cast<u64>(endTicks);
   event._task_id = static_cast<u32>(taskId);
+  event._flags = static_cast<u8>(flags);
   // Inserts run under the intern lock held by `api`.
   event._task_type = internCpaName(profiler->contextValueMap(), type_str.c_str(), type_str.length());
   event._pool_id = internCpaName(profiler->contextValueMap(), pool_str.c_str(), pool_str.length());

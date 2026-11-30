@@ -2631,6 +2631,7 @@ void Recording::recordLogicalTask(Buffer *buf, int tid, LogicalTaskEvent *event)
   buf->putVar32(event->_task_type);
   buf->putVar32(event->_pool_id);
   buf->putVar64(event->_ready);
+  buf->put8(event->_flags);
   writeEventSizePrefix(buf, start);
   flushIfNeeded(buf);
 }

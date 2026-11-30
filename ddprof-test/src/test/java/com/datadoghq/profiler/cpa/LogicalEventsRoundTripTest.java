@@ -44,9 +44,34 @@ public class LogicalEventsRoundTripTest extends AbstractProfilerTest {
     long start = profiler.getCurrentTicks() - 2 * freq; // 2 s before the edges below
     long ready = start - 7 * millis;
     long end = start + 13 * millis;
+    // A second root, so that each root has one anchor (task 1) like a real trace.
+    long root2 = root + 2;
     CpaTestHooks.recordLogicalTask(
-        profiler, root, SPAN, 7, "ProfileStore.getJfrProfile", "cpu-intensive", ready, start, end);
-    CpaTestHooks.recordLogicalTask(profiler, root, SPAN + 1, 8, null, null, 0, start, end);
+        profiler,
+        root,
+        SPAN,
+        7,
+        "ProfileStore.getJfrProfile",
+        "cpu-intensive",
+        ready,
+        start,
+        end,
+        CpaTestHooks.FLAG_READY_KNOWN);
+    CpaTestHooks.recordLogicalTask(
+        profiler, root, SPAN + 1, 8, null, null, 0, start, end, (byte) 0);
+    CpaTestHooks.recordLogicalTask(
+        profiler, root, SPAN + 2, 1, "root", "", 0, start, end, CpaTestHooks.FLAG_ANCHOR);
+    CpaTestHooks.recordLogicalTask(
+        profiler,
+        root2,
+        SPAN + 3,
+        1,
+        "root",
+        "",
+        ready,
+        start,
+        end,
+        (byte) (CpaTestHooks.FLAG_ANCHOR | CpaTestHooks.FLAG_READY_KNOWN));
     byte[] kinds = {
       CpaTestHooks.EDGE_FORK,
       CpaTestHooks.EDGE_COMPLETE,
@@ -65,7 +90,18 @@ public class LogicalEventsRoundTripTest extends AbstractProfilerTest {
     // An inverted segment would wrap the unsigned duration; task 9 must never be recorded.
     assertThrows(
         IllegalArgumentException.class,
-        () -> CpaTestHooks.recordLogicalTask(profiler, root, SPAN, 9, "t", "p", 0, end, start));
+        () ->
+            CpaTestHooks.recordLogicalTask(
+                profiler, root, SPAN + 9, 9, "t", "p", 0, end, start, (byte) 0));
+    // Flag bits other than ANCHOR and READY_KNOWN are reserved; task 9 must never be recorded.
+    for (byte flags : new byte[] {4, (byte) 0x80, (byte) 0xFF}) {
+      assertThrows(
+          IllegalArgumentException.class,
+          () ->
+              CpaTestHooks.recordLogicalTask(
+                  profiler, root, SPAN + 9, 9, "t", "p", 0, start, end, flags),
+          "flags " + flags);
+    }
 
     Path snapshot = Files.createTempFile("cpa-roundtrip", ".jfr");
     dump(snapshot);
@@ -83,16 +119,19 @@ public class LogicalEventsRoundTripTest extends AbstractProfilerTest {
             "taskId",
             "taskType",
             "poolId",
-            "readyTime"),
+            "readyTime",
+            "flags"),
         fields.get(TASK));
     assertEquals(
         Arrays.asList("startTime", "localRootSpanId", "fromTaskId", "toTaskId", "kind"),
         fields.get(EDGE));
 
+    // Keyed by spanId: both roots have a task 1.
     Map<Long, JfrEvent> tasks = new HashMap<>();
     for (JfrEvent task : JfrEvents.load(snapshot, TASK)) {
-      if (task.getLong("localRootSpanId", -1) == root) {
-        tasks.put(task.getLong("taskId", -1), task);
+      long taskRoot = task.getLong("localRootSpanId", -1);
+      if (taskRoot == root || taskRoot == root2) {
+        tasks.put(task.getLong("spanId", -1), task);
       }
     }
     // Keyed by toTaskId: events can land in different stripe buffers, so file order is not
@@ -104,12 +143,13 @@ public class LogicalEventsRoundTripTest extends AbstractProfilerTest {
       }
     }
     Files.deleteIfExists(snapshot);
-    assertEquals(2, tasks.size(), "task events of this root: " + tasks.keySet());
+    assertEquals(4, tasks.size(), "task events of these roots, by spanId: " + tasks.keySet());
     assertEquals(kinds.length, edges.size());
 
-    JfrEvent named = tasks.get(7L);
+    JfrEvent named = tasks.get(SPAN);
     assertNotNull(named);
-    assertEquals(SPAN, named.getLong("spanId", -1));
+    assertEquals(7, named.getLong("taskId", -1));
+    assertEquals(CpaTestHooks.FLAG_READY_KNOWN, named.getLong("flags", -1));
     assertEquals("ProfileStore.getJfrProfile", named.getString("taskType"));
     assertEquals("cpu-intensive", named.getString("poolId"));
     assertEquals(Thread.currentThread().getName(), named.getThreadName("eventThread"));
@@ -119,17 +159,35 @@ public class LogicalEventsRoundTripTest extends AbstractProfilerTest {
         named.getLong("startTime", -1) - named.getLong("readyTime", -1),
         "startTime - readyTime");
 
-    JfrEvent unnamed = tasks.get(8L);
+    JfrEvent unnamed = tasks.get(SPAN + 1);
     assertNotNull(unnamed);
-    assertEquals(SPAN + 1, unnamed.getLong("spanId", -1));
+    assertEquals(8, unnamed.getLong("taskId", -1));
+    assertEquals(0, unnamed.getLong("flags", -1));
     assertEquals("", unnamed.getString("taskType"));
     assertEquals("", unnamed.getString("poolId"));
-    // readyTime 0 ("unknown") is converted like any tick timestamp: it reads back as the
-    // instant of tick 0, startTime minus all of startTicks, not as 0.
+    // readyTicks 0 reads back as the instant of tick 0, not as 0: hence READY_KNOWN.
     assertNear(
         nanos(start, freq),
         unnamed.getLong("startTime", -1) - unnamed.getLong("readyTime", -1),
         "startTime - readyTime for readyTicks 0");
+
+    JfrEvent anchor = tasks.get(SPAN + 2);
+    assertNotNull(anchor);
+    assertEquals(root, anchor.getLong("localRootSpanId", -1));
+    assertEquals(1, anchor.getLong("taskId", -1));
+    assertEquals(CpaTestHooks.FLAG_ANCHOR, anchor.getLong("flags", -1));
+    assertNear(nanos(end - start, freq), anchor.getLong("duration", -1), "anchor duration");
+
+    JfrEvent readyAnchor = tasks.get(SPAN + 3);
+    assertNotNull(readyAnchor);
+    assertEquals(root2, readyAnchor.getLong("localRootSpanId", -1));
+    assertEquals(1, readyAnchor.getLong("taskId", -1));
+    assertEquals(
+        CpaTestHooks.FLAG_ANCHOR | CpaTestHooks.FLAG_READY_KNOWN, readyAnchor.getLong("flags", -1));
+    assertNear(
+        nanos(start - ready, freq),
+        readyAnchor.getLong("startTime", -1) - readyAnchor.getLong("readyTime", -1),
+        "anchor startTime - readyTime");
 
     long previous = Long.MIN_VALUE;
     for (int i = 0; i < kinds.length; i++) {
