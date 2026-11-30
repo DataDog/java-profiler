@@ -163,20 +163,26 @@ fi
 # jafar-shell's own bundled parser and never touches the backend system, so a missing
 # backend does not affect real validation and must not be treated as fatal here.
 JFR_SHELL_LAUNCHER="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../test-validation" && pwd)/jfr-shell.java"
-if [ ! -f /tmp/skip-jfr-validation ] && command -v jbang &> /dev/null; then
-    log_info "Pre-warming jfr-shell..."
-    if [ -n "${MAVEN_REPOSITORY_PROXY:-}" ]; then
-        JBANG_REPOS_OPT="--repos=central=${MAVEN_REPOSITORY_PROXY}"
-    else
-        JBANG_REPOS_OPT=""
-    fi
-    if PREWARM_OUT=$(env -u JAVA_HOME jbang --java 25 ${JBANG_REPOS_OPT} "${JFR_SHELL_LAUNCHER}" script /dev/null 2>&1); then
-        log_info "jfr-shell ready"
-    else
-        log_warn "jfr-shell failed to start (io.btrace:jafar-shell not resolvable from Maven)"
+if [ ! -f /tmp/skip-jfr-validation ]; then
+    if [ ! -f "${JFR_SHELL_LAUNCHER}" ]; then
+        log_warn "jfr-shell launcher not found at ${JFR_SHELL_LAUNCHER}"
         log_warn "JFR validation will be skipped"
-        echo "jfr-shell failed to start (io.btrace:jafar-shell not resolvable from Maven)" > /tmp/skip-jfr-validation
-        echo "$PREWARM_OUT" | tail -20
+        echo "jfr-shell launcher missing: ${JFR_SHELL_LAUNCHER}" > /tmp/skip-jfr-validation
+    elif command -v jbang &> /dev/null; then
+        log_info "Pre-warming jfr-shell..."
+        if [ -n "${MAVEN_REPOSITORY_PROXY:-}" ]; then
+            JBANG_REPOS_OPT="--repos=central=${MAVEN_REPOSITORY_PROXY}"
+        else
+            JBANG_REPOS_OPT=""
+        fi
+        if PREWARM_OUT=$(env -u JAVA_HOME jbang --java 25 ${JBANG_REPOS_OPT} "${JFR_SHELL_LAUNCHER}" script /dev/null 2>&1); then
+            log_info "jfr-shell ready"
+        else
+            log_warn "jfr-shell failed to start (io.btrace:jafar-shell not resolvable from Maven)"
+            log_warn "JFR validation will be skipped"
+            echo "jfr-shell failed to start (io.btrace:jafar-shell not resolvable from Maven)" > /tmp/skip-jfr-validation
+            echo "$PREWARM_OUT" | tail -20
+        fi
     fi
 fi
 

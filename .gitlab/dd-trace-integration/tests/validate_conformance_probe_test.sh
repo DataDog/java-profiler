@@ -44,7 +44,9 @@ for arg in "\${args[@]}"; do
   case "\${arg}" in
     *probe-event-types.jfrs*)
       printf '%b\n' '${probe_out}'
-      exit 0
+      # The probe invocation gets the same exit code as the validation one, so
+      # a test can pin caller behavior for an exit-1 probe.
+      exit '${stub_exit}'
       ;;
   esac
 done
@@ -128,11 +130,13 @@ fi
 pass "an exit-1 probe with PROBE_COMPLETE does not trigger the fallback"
 
 # 3. An incomplete probe (PROBE_COMPLETE missing) must fall back to "all types
-#    present" so the real queries still run -- the degraded-metadata case must
-#    never silently gate the validation off.
+#    present" so the real queries still run rather than being silently gated
+#    off. On 0.30.0 a type that is genuinely absent then fails its validation
+#    `set` and the run fails loudly; the stubbed validation completes either
+#    way, so this pins the fallback itself, not the validation verdict.
 install_stub_jbang 'HAS jdk.ExecutionSample 0'
 if run_validate; then
-  pass "an incomplete probe falls back to all-present and validates"
+  pass "an incomplete probe falls back to all-present"
 else
   fail "an incomplete probe should fall back to all-present (exit $?)"
 fi

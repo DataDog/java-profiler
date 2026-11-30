@@ -333,7 +333,8 @@ else
   EVENT_PROBE=$(eval "jbang --java 25 ${JBANG_REPOS_OPT} \"${SCRIPT_DIR}/jfr-shell.java\" script --continue-on-error \"${PROBE_SCRIPT}\" \"${JFR_FILE}\"" 2>/dev/null) || true
   if ! echo "${EVENT_PROBE}" | grep -q "PROBE_COMPLETE"; then
     # An incomplete probe (recording unreadable, jfr-shell failure) must not
-    # gate real queries off: default to present, as when no probe ran at all.
+    # silently gate the queries off: default to all-present. A genuinely
+    # absent type then fails its validation `set` and the run fails loudly.
     log_warn "Event-type probe did not complete on ${JFR_FILE}; assuming all event types are present"
     EVENT_PROBE=""
   fi

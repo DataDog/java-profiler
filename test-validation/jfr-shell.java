@@ -21,7 +21,7 @@
  * must pass `script --continue-on-error` and treat PROBE_COMPLETE in the
  * output, not the exit code, as the completeness signal.
  *
- * CI invokes this through `jbang --java 25`, which overrides the //JAVA directive
- * (upstream marks 0.30.0 //JAVA 26+, but its script/show paths run on 25 and the
- * Tier 3 cells only provision JDK 25 for jbang).
+ * CI invokes this through `jbang --java 25`, matching the //JAVA directive
+ * above: the Tier 3 cells only provision JDK 25 for jbang, and 0.30.0's
+ * script/show paths are verified on JDK 25.
  */
