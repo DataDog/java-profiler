@@ -1,5 +1,6 @@
 /*
  * Copyright 2020 Andrei Pangin
+ * Copyright 2026, Datadog, Inc.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -47,6 +48,9 @@ static inline bool keyEquals(const char *candidate, const char *key,
 }
 
 Dictionary::~Dictionary() {
+  if (_table == NULL) {
+    return;  // the constructor's root calloc failed; nothing was accounted
+  }
   clear(_table, _id);
   free(_table);
   NativeMem::record(NM_DICTIONARY, -(long long)sizeof(DictTable));
@@ -56,6 +60,9 @@ Dictionary::~Dictionary() {
 
 void Dictionary::clear() {
   DEBUG_ASSERT_NOT_IN_SIGNAL();
+  if (_table == NULL) {
+    return;  // the constructor's root calloc failed; the dictionary stays empty
+  }
   clear(_table, _id);
   memset(_table, 0, sizeof(DictTable));
   _table->base_index = _base_index = 1;
@@ -119,6 +126,9 @@ unsigned int Dictionary::lookup(const char *key, size_t length, bool for_insert,
   }
 
   DictTable *table = _table;
+  if (table == NULL) {
+    return sentinel;  // the constructor's root calloc failed
+  }
   unsigned int h = hash(key, length);
 
   while (true) {
@@ -184,6 +194,9 @@ unsigned int Dictionary::bounded_lookup(const char *key, size_t length,
 }
 
 void Dictionary::collect(std::map<unsigned int, const char *> &map) {
+  if (_table == NULL) {
+    return;  // the constructor's root calloc failed; there are no entries
+  }
   collect(map, _table);
 }
 

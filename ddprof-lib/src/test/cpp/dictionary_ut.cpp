@@ -272,3 +272,55 @@ TEST(DictionaryTest, SymbolDictionaryLookupSignatureMatchesLookup) {
     EXPECT_EQ(id, d.lookupSignature("(J)V"));
     EXPECT_EQ(id, d.lookupSignature("(J)V", 4));
 }
+
+// A failed root-table calloc must leave an empty dictionary whose every
+// operation is safe; removing a NULL check in the constructor, lookup, clear,
+// collect or destructor crashes here.
+namespace {
+struct RootAllocFailure {
+    RootAllocFailure() { Dictionary::failRootAllocationForTest(true); }
+    ~RootAllocFailure() { Dictionary::failRootAllocationForTest(false); }
+};
+}
+
+TEST(DictionaryTest, RootTableAllocationFailureLeavesAnEmptyDictionary) {
+    long long live_before = NativeMem::live(NM_DICTIONARY);
+    {
+        RootAllocFailure fail;
+        Dictionary d(0);
+        ASSERT_FALSE(d.hasTableForTest());  // the failure path was reached
+        EXPECT_EQ(live_before, NativeMem::live(NM_DICTIONARY));
+
+        EXPECT_EQ(0U, d.lookup("x", 1));
+        EXPECT_EQ((unsigned int)INT_MAX, d.bounded_lookup("x", 1, 10));
+        EXPECT_FALSE(d.check("x"));
+        std::map<unsigned int, const char*> m;
+        d.collect(m);
+        EXPECT_TRUE(m.empty());
+        d.clear();
+    }
+    EXPECT_EQ(live_before, NativeMem::live(NM_DICTIONARY));  // the destructor did not under-count
+}
+
+TEST(DictionaryTest, SymbolDictionaryResolvesToReservedIdsWithoutRootTable) {
+    SymbolDictionary d;  // the flag is cleared again before the lookups below
+    {
+        RootAllocFailure fail;
+        SymbolDictionary failed_root;
+        ASSERT_FALSE(failed_root.hasTableForTest());
+        EXPECT_EQ(SymbolDictionary::UNRESOLVED_ID, failed_root.lookup("name", 4));
+        EXPECT_EQ(SymbolDictionary::UNRESOLVED_SIG_ID, failed_root.lookupSignature("()V", 3));
+        EXPECT_TRUE(failed_root.failed());
+        std::map<unsigned int, const char*> m;
+        failed_root.collect(m);
+        EXPECT_EQ(2U, m.size());  // only the reserved entries
+    }
+    EXPECT_TRUE(d.hasTableForTest());
+}
+
+TEST(DictionaryTest, ConstructorAfterRootFailureAllocatesAgain) {
+    { RootAllocFailure fail; }
+    Dictionary d(0);
+    EXPECT_TRUE(d.hasTableForTest());
+    EXPECT_NE(0U, mustLookup(d, "ok", 2));
+}
