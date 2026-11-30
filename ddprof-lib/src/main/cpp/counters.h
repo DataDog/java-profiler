@@ -77,6 +77,16 @@
   X(THREAD_FILTER_PAGES, "thread_filter_pages")                                \
   X(THREAD_FILTER_BYTES, "thread_filter_bytes")                                \
   X(JMETHODID_SKIPPED, "jmethodid_skipped_count")                              \
+  /* Why a method counted in jmethodid_skipped_count was written as            \
+   * "<unloaded>"; exactly one per skip. */                                    \
+  X(METHOD_RESOLVE_SKIPPED_INVALID_ID, "method_resolve_skipped_invalid_id")    \
+  X(METHOD_RESOLVE_SKIPPED_JVMTI_ERROR, "method_resolve_skipped_jvmti_error")  \
+  X(METHOD_RESOLVE_SKIPPED_UNREADABLE_NAME,                                    \
+    "method_resolve_skipped_unreadable_name")                                  \
+  /* Stack frames written as "<unloaded>" or as the shared "unknown" row,      \
+   * one per frame of each distinct trace a dump writes. */                    \
+  X(METHOD_RESOLVE_FRAMES_UNLOADED, "method_resolve_frames_unloaded")          \
+  X(METHOD_RESOLVE_FRAMES_UNKNOWN, "method_resolve_frames_unknown")            \
   X(CODECACHE_NATIVE_SIZE_BYTES, "codecache_native_size_bytes")                \
   X(CODECACHE_NATIVE_COUNT, "native_codecache_count")                          \
   X(CODECACHE_RUNTIME_STUBS_SIZE_BYTES, "codecache_runtime_stubs_size_bytes")  \
@@ -174,6 +184,7 @@
   X(SAMPLES_DROPPED_REC_LOCK, "samples_dropped_rec_lock")                     \
   X(SAMPLES_DROPPED_THREAD_LOCAL, "samples_dropped_thread_local")             \
   X(SAFECOPY_FAILED, "safecopy_failed")                                       \
+  X(SAFECSTRING_FAILED, "safecstring_failed")                                 \
   X(SAFEFETCH_FAILED, "safefetch_failed")                                     \
   X(SAFESTORE_FAILED, "safestore_failed")                                     \
   X(ANCHOR_RESTORE_FAILED, "anchor_restore_failed")                           \
@@ -266,12 +277,15 @@
    * signal for spotting a recurrence. */                                     \
   X(METADATA_TREE_NULL_CHILD, "metadata_tree_null_child")                     \
   X(METADATA_TREE_DEPTH_EXCEEDED, "metadata_tree_depth_exceeded")             \
-  /* A resolved datadog.ReferenceChain could not be cached in                 \
-   * ReferenceChainTracker::_resolved_chains (referenceChains.h): a brand-new \
-   * leak-candidate klass arrived with the cache already at                   \
-   * MAX_RESOLVED_CHAINS, so its chain is dropped rather than evicting some   \
-   * other still-live sample's chain. See that constant's own comment. */     \
+  /* A reference-chain event could not be retained for a future dump: a      \
+   * bounded cache or queue was full, or invalidation overflow cleared the    \
+   * resolved-chain cache to avoid emitting stale output. */                  \
   X(REFERENCE_CHAIN_EVENTS_DROPPED, "reference_chain_events_dropped")         \
+  /* A deferred REBUILD invalidation was dropped because the pending buffer   \
+   * was full - unlike an EVICT, this is self-healing (a later path change or \
+   * correlation re-queues it) and keeps the cached chain, so it is counted   \
+   * separately from REFERENCE_CHAIN_EVENTS_DROPPED. */                      \
+  X(REFERENCE_CHAIN_REBUILDS_DROPPED, "reference_chain_rebuilds_dropped")     \
   /* ReferenceChainTracker::releaseSearchTags() (referenceChains.cpp) failed  \
    * to call GetObjectsWithTags() for at least one batch - the search's tag   \
    * release is retried on a later call rather than proceeding, but this     \
@@ -389,14 +403,14 @@
 #define DD_COUNTER_TABLE_SAMPLER_PERF(X)
 #endif
 
-// Debug-only counters: SafeAccess reads/copies issued while the thread is
-// already inside a walkVM siglongjmp-protected region (redundant safefetch
-// overhead). Not compiled into release builds at all, so they occupy no enum
-// slot and add no storage there.
+// Debug-only counters: SafeAccess calls issued inside a siglongjmp-protected
+// region. Fetch/copy/store calls there are redundant overhead; C-string checks
+// are not. Not compiled into release builds, so they take no enum slot there.
 #ifdef DEBUG
 #define DD_COUNTER_TABLE_DEBUG(X)                                             \
   X(SAFEFETCH_WHILE_PROTECTED, "safefetch_while_protected")                   \
   X(SAFECOPY_WHILE_PROTECTED, "safecopy_while_protected")                     \
+  X(SAFECSTRING_WHILE_PROTECTED, "safecstring_while_protected")               \
   X(SAFESTORE_WHILE_PROTECTED, "safestore_while_protected")
 #else
 #define DD_COUNTER_TABLE_DEBUG(X)

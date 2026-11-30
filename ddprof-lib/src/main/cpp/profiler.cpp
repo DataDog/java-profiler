@@ -1476,8 +1476,9 @@ void Profiler::setupSignalHandlers() {
       // Eagerly initialize the Counters singleton off the signal path, before any
       // handler that increments counters is installed. The crash handler
       // (crashHandlerInternal -> SafeAccess::handle_safefetch) bumps
-      // SAFEFETCH_FAILED / SAFESTORE_FAILED / SAFECOPY_FAILED, and other async
-      // handlers bump the STACKWALK* counters. The first touch of the singleton lazily runs
+      // SAFEFETCH_FAILED / SAFESTORE_FAILED / SAFECOPY_FAILED /
+      // SAFECSTRING_FAILED, and other async handlers bump the STACKWALK*
+      // counters. The first touch of the singleton lazily runs
       // aligned_alloc + memset and takes the C++ static-init guard lock — none of
       // which are async-signal-safe. Forcing that construction here guarantees the
       // signal path only ever performs lock-free atomic increments on the
@@ -2097,6 +2098,9 @@ Error Profiler::start(Arguments &args, bool reset) {
   // signal-context branch only marks dirty and relies on the refresher
   // to call refresh() within REFRESH_INTERVAL_NS (500 ms).
   _libs->startRefresher();
+  // The refresher's pthread_create() binds the profiler's own PLT slot, which
+  // updateSymbols() may have found unbound (see capture_plt_binding()).
+  LibraryPatcher::patch_libraries_awaiting_plt_binding();
 
   // Always enable library trap to catch wasmtime loading and patch its broken sigaction
   switchLibraryTrap(true);
@@ -2282,6 +2286,32 @@ Error Profiler::stop() {
     return Error("signal handlers did not drain; teardown skipped, retry stop()");
   }
 
+  // Close the reference-chain heap paths BEFORE joining the BFS thread: the flag gates the
+  // thread-object registry and dump() emission, so flipping it first means nothing past the
+  // flip stages anchor observations or thread-object registrations for a consumer that is about
+  // to stop existing. A callback that already read the flag is handled downstream
+  // (releaseAllThreadObjects() closes the registry; SignalInflight::drain() covers signal-path
+  // writers). The BFS thread is the only FollowReferences caller, so the join below drains any
+  // walk that read the flag before the flip.
+  bool reference_chains_was_active = _reference_chains_active.load(
+      std::memory_order_acquire);
+  if (reference_chains_was_active) {
+    _reference_chains_active.store(false, std::memory_order_release);
+  }
+  if (reference_chains_was_active &&
+      !ReferenceChainTracker::instance()->stopThread()) {
+    // Reopen the gate: teardown was skipped, so the recording stays intact and a retried
+    // stop() re-enters this path (the join itself is idempotent for that retry).
+    _reference_chains_active.store(true, std::memory_order_release);
+    // Threads started while the gate was closed were never registered (onThreadStart gates on
+    // the flag): re-run the start()-time snapshot over the reopened gate. A thread seen by both
+    // the snapshot and a later onThreadStart is re-registered under the same tid, which
+    // registerThreadObject() handles - the same reconciliation start() relies on.
+    ReferenceChainTracker::instance()->registerExistingThreads(VM::jvmti(),
+                                                               VM::jni());
+    return Error("reference chain BFS thread did not join; teardown skipped, retry stop()");
+  }
+
   // Close the registration gate and wait for the calls already past it, so no
   // thread arms a timer or opens an fd after the engines below stop.
   // Unregistration stays open (see _thread_tables_stable). The engine stops
@@ -2297,16 +2327,12 @@ Error Profiler::stop() {
 
   if (_event_mask & EM_ALLOC)
     _alloc_engine->stop();
-  if (_reference_chains_active) {
-    // Cleared first so new onThreadStart()/onThreadEnd() calls skip the
-    // thread-object registry; a call that already read the flag is handled
-    // by releaseAllThreadObjects() closing the registry.
-    _reference_chains_active = false;
-    // Join the BFS thread and clear the recording-boundary state before the
-    // rest of the teardown (stopThread() wakes and joins; stop() resets the
-    // per-recording caches). Matches the Profiler::stop() order documented
-    // in referenceChains.cpp's stopThread()/stop() comments.
-    ReferenceChainTracker::instance()->stopThread();
+  if (reference_chains_was_active) {
+    // The flag was flipped before the BFS join (above): new onThreadStart()/onThreadEnd() calls
+    // skip the thread-object registry; a call that already read the flag is handled by
+    // releaseAllThreadObjects() closing the registry.
+    // The BFS thread was joined at the top of stop(); stop() below resets the
+    // per-recording caches.
     // Write the tracker's still-undrained events into the final chunk before stop() clears
     // the queues - otherwise abandonment events queued since the last dump() are dropped for
     // good, and the final chunk's live-object/leak-tag events (written by
