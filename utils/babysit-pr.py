@@ -183,8 +183,11 @@ def log(st, tag, fact):
 def publish_status(st):
     body = policy.render_status(st, hhmm())
     if st.get("status_comment_id"):
-        gh_api("repos/%s/issues/comments/%d" % (REPO, st["status_comment_id"]), "PATCH", {"body": body})
-    else:
+        if gh_api("repos/%s/issues/comments/%d" % (REPO, st["status_comment_id"]), "PATCH",
+                  {"body": body}, ok404=True) is not None:
+            return
+        st["status_comment_id"] = None  # deleted: post a new one instead of failing forever
+    if not st.get("status_comment_id"):
         st["status_comment_id"] = gh_api("repos/%s/issues/%d/comments" % (REPO, st["pr"]), "POST",
                                          {"body": body})["id"]
 

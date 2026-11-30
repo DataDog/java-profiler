@@ -751,6 +751,17 @@ class CliTest(unittest.TestCase):
         self.assertNotIn("status_update", out)
         self.assertEqual(self.cli("status")["status_comment_id"], old)
 
+    def test_deleted_status_comment_is_reposted(self):
+        self.cli("start")
+        old = self.cli("status")["status_comment_id"]
+        with open(os.path.join(self.gh_dir, "fail.json"), "w") as f:
+            json.dump({"PATCH repos/o/r/issues/comments/%d" % old: ["gh: Not Found (HTTP 404)", 1]}, f)
+        out = self.cli("stop", "--reason", "x")
+        self.assertNotIn("status_update", out)
+        st = self.cli("status")
+        self.assertNotEqual(st["status_comment_id"], old)
+        self.assertFalse(st["status_dirty"])
+
     def test_start_flips_stale_comment_of_stopped_run(self):
         self.cli("start")
         old = self.cli("status")["status_comment_id"]
