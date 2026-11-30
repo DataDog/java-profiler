@@ -64,7 +64,9 @@ def targets(text):
             yield lineno, label, raw
         m = _REF_DEF.match(line)
         if m:
-            raw = m.group(1) or m.group(2)
+            # `<>` is a valid empty reference destination: `or` would collapse it
+            # to None and crash resolve()
+            raw = m.group(1) if m.group(1) is not None else m.group(2)
             yield lineno, "[%s]" % m.group(0)[1:m.group(0).find("]")], raw
         for m in _HTML.finditer(line):
             yield lineno, m.group(0), m.group(1)
@@ -247,6 +249,7 @@ def self_test():
             '[bracketed [link](Missing8.md) text]',  # EXPECT Missing8: a link inside prose brackets
             '[x]( "[nested](Missing10.md)")',  # EXPECT Missing10: a quoted destination is not a destination
             '[outer](B.md "unfinished [inner](Missing11.md "t")',  # EXPECT Missing11: the mis-quoted title is text
+            '[ref]: <>',  # EXPECT none: an empty reference destination is valid
             "[t1](Missing9.md 'f((') [t2](B.md \"f((\")",  # EXPECT Missing9: quoted titles hide their parens
         ]),
         "doc/B.md": "",
@@ -268,7 +271,7 @@ def self_test():
             "doc/A.md:16: broken link 'Missing8.md' (link text 'link') (no such path in the repository)",
             "doc/A.md:17: broken link 'Missing10.md' (link text 'nested') (no such path in the repository)",
             "doc/A.md:18: broken link 'Missing11.md' (link text 'inner') (no such path in the repository)",
-            "doc/A.md:19: broken link 'Missing9.md' (link text 't1') (no such path in the repository)",
+            "doc/A.md:20: broken link 'Missing9.md' (link text 't1') (no such path in the repository)",
             "doc/A.md: KNOWN_BROKEN entry 'Fixed.md' is no longer broken; remove it"]
     if got != want:
         return False, got
