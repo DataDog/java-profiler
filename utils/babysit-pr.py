@@ -547,6 +547,9 @@ def poll_once(pr_number, now):
             if str(rid) not in st["wf_cache"]:
                 res = gh_api("repos/%s/actions/runs/%d" % (REPO, rid), ok404=True) or {}
                 st["wf_cache"][str(rid)] = res.get("name") or ""
+                # Checkpoint per lookup: a budget expiry mid-loop must not refetch the
+                # already-resolved names on every later poll.
+                save(st)
             run["workflow"] = st["wf_cache"][str(rid)]
 
         try:
@@ -708,7 +711,16 @@ def comments(pr, kind):
     return gh_api("repos/%s/%s?per_page=100" % (REPO, path % pr), jq=".[]", paginate=True)
 
 
-def reply_tag(to):
+def reply_tag(kind, to):
+    # The tag carries the resource type: GitHub namespaces review, issue-comment and
+    # inline ids separately, and a bare numeric tag would let a review reply and an
+    # issue-comment reply to the same number shadow each other's recovery.
+    return "<!-- babysit-pr reply-to:%s:%d -->" % (kind, to)
+
+
+def legacy_tag(to):
+    # Tags posted before reply records were namespaced; kept so a crash-recovery scan
+    # still recognizes an answer whose state save was lost.
     return "<!-- babysit-pr reply-to:%d -->" % to
 
 
@@ -720,7 +732,8 @@ def already_replied(c, to, kind, self_id):
     # The correlation tag counts only in the machine footer immediately before the
     # signature: a tag quoted in a comment body is not a reply to that target.
     lines = (c.get("body") or "").rstrip().splitlines()
-    return len(lines) >= 2 and lines[-2].strip() == reply_tag(to) and lines[-1].strip() == policy.SIGNATURE
+    return len(lines) >= 2 and lines[-2].strip() in (reply_tag(kind, to), legacy_tag(to)) \
+        and lines[-1].strip() == policy.SIGNATURE
 
 
 def post_reply(st, to, kind, body, existing=None):
@@ -742,7 +755,7 @@ def post_reply(st, to, kind, body, existing=None):
     if kind == "inline":
         res = gh_api("repos/%s/pulls/%d/comments/%d/replies" % (REPO, st["pr"], to), "POST", {"body": body})
     else:
-        body = body[:-len(policy.SIGNATURE)] + reply_tag(to) + "\n" + policy.SIGNATURE
+        body = body[:-len(policy.SIGNATURE)] + reply_tag(kind, to) + "\n" + policy.SIGNATURE
         res = gh_api("repos/%s/issues/%d/comments" % (REPO, st["pr"]), "POST", {"body": body})
     st["replied"].append(key)
     return res["id"]

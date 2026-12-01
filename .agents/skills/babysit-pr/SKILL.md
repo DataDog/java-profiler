@@ -137,9 +137,11 @@ function passes every argument through untouched.
    `thread`, `review` and `comment` events carry the full `body`; `gist` is a
    200-character preview.
    - `thread`, `review`, `comment`: ground the finding against the code.
-     - Wrong, stale or already fixed → `b reply --pr <n> --to <id> --kind inline|issue
-       --body-file <f> --ack <key>` with the evidence. Inline threads use the root
-       `id` with `inline`; reviews and top-level comments use `issue`.
+     - Wrong, stale or already fixed → `b reply --pr <n> --to <id> --kind
+       inline|issue|review --body-file <f> --ack <key>` with the evidence. Inline
+       threads use the root `id` with `inline`; reviews use `review` (the reply still
+       posts as an issue comment, but the record keeps the review id space); reviews'
+       summary comments and top-level comments use `issue`.
      - Mechanical (bug, missing test, wrong comment, typo) in a file this PR touches →
        fix it (step 3).
      - A design choice → stage a `decision` (step 4).

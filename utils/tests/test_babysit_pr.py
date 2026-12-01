@@ -564,8 +564,7 @@ class CliTest(unittest.TestCase):
 
     def test_trigger_bits_consumes_the_bits_red_event(self):
         self.cli("start")
-        st = self.cli("status")
-        self.assertEqual(self.cli("trigger-bits", "--reason", "r") ["result"], "requested")
+        self.assertEqual(self.cli("trigger-bits", "--reason", "r")["result"], "requested")
         self.assertEqual(self.cli("status")["bits_rerequested"], [self.head])
         # Simulate the bits_red event waiting in the inbox, then the retry path: both the
         # fresh request and the already-requested recovery consume the event.
@@ -829,6 +828,49 @@ class CliTest(unittest.TestCase):
         self.cli("wait", "--max-wait", "0")
         calls = [c for c in self.calls() if "collaborators/alice/permission" in c["key"]]
         self.assertEqual(len(calls), 1)
+
+    def test_review_and_issue_reply_tags_carry_the_resource_type(self):
+        # The durable recovery tag names the resource: a review reply and an issue-comment
+        # reply to the same number must never shadow each other's crash recovery.
+        self.cli("start")
+        self.write(os.path.join(self.tmp, "b"), "answer", root="/")
+        self.cli("reply", "--to", "30", "--kind", "review", "--body-file", os.path.join(self.tmp, "b"))
+        self.cli("reply", "--to", "30", "--kind", "issue", "--body-file", os.path.join(self.tmp, "b"))
+        tags = sorted(c["body"]["body"].splitlines()[-2] for c in self.calls()
+                      if c["key"] == "POST repos/o/r/issues/1/comments"
+                      and "reply-to" in (c["body"].get("body") or ""))
+        self.assertEqual(tags, ["<!-- babysit-pr reply-to:issue:30 -->",
+                                "<!-- babysit-pr reply-to:review:30 -->"])
+        # Crash recovery (state records lost — the scenario the tags exist for): a scan
+        # over existing comments recognizes either tag form, and only for its own kind.
+        self.edit_state(replied=[])
+        own_new = {"id": 40, "user": {"id": SELF},
+                   "body": "a\n\n<!-- babysit-pr reply-to:review:30 -->\n" + P.SIGNATURE}
+        own_old = {"id": 41, "user": {"id": SELF},
+                   "body": "a\n\n<!-- babysit-pr reply-to:30 -->\n" + P.SIGNATURE}
+        for existing, kind, expect in ((own_new, "review", True), (own_old, "issue", True),
+                                       (own_new, "issue", False),
+                                       (own_old, "review", True)):
+            # Legacy bare tags cannot say which resource they answered and match any kind;
+            # namespaced tags match only their own.
+            self.routes({"GET repos/o/r/issues/1/comments": [existing]})
+            self.edit_state(replied=[])  # isolate each scan from the prior posting's record
+            self.assertEqual(self.cli("reply", "--to", "30", "--kind", kind,
+                                      "--body-file", os.path.join(self.tmp, "b"))["result"],
+                             "already_replied" if expect else "posted")
+
+    def test_unresolvable_workflow_keeps_dedup_sortable(self):
+        # A GHA run with no parseable details_url resolves no workflow; mixed resolvable
+        # and unresolvable keys must still sort and report CI state instead of crashing.
+        self.cli("start")
+        head = self.head
+        bad = self.gha_run("fuzz", "failure", run_id=5)
+        bad["details_url"] = "https://ci.example.com/job/7"
+        good = dict(self.gha_run("fuzz", "success", run_id=6), started_at="2026-01-02T00:00:00Z")
+        self.routes({"GET repos/o/r/commits/%s/check-runs" % head: {"check_runs": [bad, good]},
+                     "GET repos/o/r/actions/runs/6": {"name": "CI Run", "head_sha": head}})
+        self.cli("wait", "--immediate", "--max-wait", "0")
+        self.assertEqual(self.cli("status")["facts"]["ci"], "red")
 
     def test_worker_writes_refuse_a_stopped_run(self):
         self.cli("start")
@@ -1183,7 +1225,7 @@ class CliTest(unittest.TestCase):
         # A tag quoted in the body is not a reply; only the footer target counts.
         posted = [c for c in self.calls() if c["key"] == "POST repos/o/r/issues/1/comments"
                   and "babysit-pr reply-to" in (c["body"] or {}).get("body", "")][-1]
-        self.assertIn("reply-to:20", posted["body"]["body"])
+        self.assertIn("reply-to:issue:20", posted["body"]["body"])
         # A genuine footer-20 reply does suppress the retry.
         self.routes({"GET repos/o/r/issues/1/comments": [own]})
         out = self.cli("reply", "--to", "20", "--kind", "issue", "--body-file", os.path.join(self.tmp, "b"))
@@ -1191,7 +1233,7 @@ class CliTest(unittest.TestCase):
         self.routes({})
         self.cli("reply", "--to", "21", "--kind", "issue", "--body-file", os.path.join(self.tmp, "b"))
         posted = [c for c in self.calls() if c["key"] == "POST repos/o/r/issues/1/comments"][-1]
-        self.assertIn("reply-to:21 -->\n" + P.SIGNATURE, posted["body"]["body"])
+        self.assertIn("reply-to:issue:21 -->\n" + P.SIGNATURE, posted["body"]["body"])
 
     def test_stop_summary_lists_acked_events(self):
         self.cli("start")
