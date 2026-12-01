@@ -100,10 +100,13 @@ jobs:
           # --commit selection) satisfies that via source_sha. merge-base
           # exits 1 for "not an ancestor" and >1 for errors; only 1 rejects.
           if [ "$TYPE" == "patch" ] || [ "$TYPE" == "retag" ]; then
-            if [[ $GITHUB_REF_TYPE != branch || $GITHUB_REF_PROTECTED != true ]]; then
-              echo "::error::Maintenance releases require a protected branch"
+            if [ "$GITHUB_REF_TYPE" != branch ]; then
+              echo "::error::Maintenance releases must be dispatched on a branch"
               exit 1
             fi
+            # Branch protection is enforced by the release-maintenance
+            # environment (required reviewers, ref restriction), not here:
+            # GITHUB_REF_PROTECTED is unreliable for workflow_dispatch runs.
             if [[ ! $BRANCH =~ ^release/[0-9]+\.[0-9]+\._$ ]]; then
               echo "::error::${TYPE^} can only be performed from 'release/*' branches (format: release/X.Y._)"
               exit 1
