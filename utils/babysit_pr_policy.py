@@ -67,12 +67,13 @@ def parse_trusted_bot_ids(source):
 
 
 def _check_key(run):
-    """Attempts of one logical check share the producing Checks app and display name;
-    the display name alone is not producer identity, and two apps publishing the same
-    name must keep their failures independent. The check suite id is deliberately not
-    part of the key: a re-triggered workflow publishes a new suite, and a newer run
-    there must supersede an older failed one of the same check."""
-    return ((run.get("app") or {}).get("id"), run.get("name"))
+    """Attempts of one logical check share the producing Checks app, display name and
+    workflow: the display name alone is not producer identity (two workflows can publish
+    the same check name, and one workflow's newer result must not erase the other's
+    failure). The check suite id is deliberately not part of the key: a re-triggered
+    workflow publishes a new suite, and a newer run there must supersede an older failed
+    one of the same workflow. Non-Actions runs carry no workflow and keep the old key."""
+    return ((run.get("app") or {}).get("id"), run.get("name"), run.get("workflow"))
 
 
 def dedupe_checks(check_runs):
