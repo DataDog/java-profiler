@@ -4,9 +4,17 @@ This directory contains JFR (Java Flight Recorder) validation scripts for profil
 
 ## Overview
 
-The validation system uses [jfr-shell](https://github.com/btraceio/jfr-shell) to perform deep inspection of JFR recordings, verifying that the profiler is collecting expected events with correct data.
+The validation system uses [jafar-shell](https://github.com/btraceio/jafar) (formerly jfr-shell) to perform deep inspection of JFR recordings, verifying that the profiler is collecting expected events with correct data.
+
+All invocations go through the vendored launcher `test-validation/jfr-shell.java`, which pins jafar-shell to an exact version (`io.btrace:jafar-shell:0.30.0`). The public `jfr-shell@btraceio` jbang catalog alias re-resolves its launcher from the btraceio/jbang-catalog repository on every fresh runner, so its pinned version moves on every upstream release — a silent version switch that broke the Tier 3 dd-trace-integration cells when the alias moved from 0.29.0 to 0.30.0. Bump the pin in `jfr-shell.java` deliberately and re-run the probe tests; never resolve through the catalog.
+
+From 0.30.0 on, the script engine aborts at the first failed command, so every script invocation that can legitimately fail a command (the event-type probe on absent types) passes `script --continue-on-error`, and the caller treats `PROBE_COMPLETE` in the output — not the exit code — as the completeness signal.
 
 ## Files
+
+### jfr-shell.java
+
+Vendored, version-pinned jbang launcher for jafar-shell (the JFR-only command line, formerly jfr-shell). Pins `io.btrace:jafar-shell:0.30.0` and `//MAIN io.jafar.shell.Main`; CI invokes it with `jbang --java 25` (see `install-prerequisites.sh` for the Maven-proxy routing). Every Tier 3 jfr-shell invocation and the examples in this README go through it.
 
 ### validate-jfr.jfrs
 
@@ -14,7 +22,7 @@ Main JFR validation script that performs comprehensive event analysis.
 
 **Usage**:
 ```bash
-jbang jfr-shell@btraceio script validate-jfr.jfrs \
+jbang test-validation/jfr-shell.java script validate-jfr.jfrs \
   <recording.jfr> \
   <scenario> \
   [threshold_multiplier]
@@ -28,13 +36,13 @@ jbang jfr-shell@btraceio script validate-jfr.jfrs \
 **Example**:
 ```bash
 # Validate profiler-only recording with default thresholds
-jbang jfr-shell@btraceio script validate-jfr.jfrs \
+jbang test-validation/jfr-shell.java script validate-jfr.jfrs \
   profiler-only.jfr \
   profiler-only \
   1.0
 
 # Validate with adjusted thresholds for OpenJ9
-jbang jfr-shell@btraceio script validate-jfr.jfrs \
+jbang test-validation/jfr-shell.java script validate-jfr.jfrs \
   recording.jfr \
   profiler-only \
   0.5
@@ -163,7 +171,7 @@ Thresholds are conservative starting points. They should be tuned based on actua
    ```bash
    # Run tests and collect event counts
    for recording in *.jfr; do
-     jbang jfr-shell@btraceio show $recording "events/jdk.ExecutionSample | count()"
+     jbang test-validation/jfr-shell.java show $recording "events/jdk.ExecutionSample | count()"
    done
    ```
 
@@ -216,7 +224,7 @@ Thresholds are conservative starting points. They should be tuned based on actua
 
 2. Inspect JFR manually:
    ```bash
-   jbang jfr-shell@btraceio show recording.jfr "events/jdk.ExecutionSample | count()"
+   jbang test-validation/jfr-shell.java show recording.jfr "events/jdk.ExecutionSample | count()"
    ```
 
 3. Check agent logs for errors:
@@ -237,13 +245,13 @@ Thresholds are conservative starting points. They should be tuned based on actua
 **Diagnostic steps**:
 1. Check if any samples have stack traces:
    ```bash
-   jbang jfr-shell@btraceio show recording.jfr \
+   jbang test-validation/jfr-shell.java show recording.jfr \
      "events/jdk.ExecutionSample[exists(stackTrace)] | count()"
    ```
 
 2. Compare to total samples:
    ```bash
-   jbang jfr-shell@btraceio show recording.jfr \
+   jbang test-validation/jfr-shell.java show recording.jfr \
      "events/jdk.ExecutionSample | count()"
    ```
 
@@ -259,7 +267,7 @@ Thresholds are conservative starting points. They should be tuned based on actua
 **Diagnostic steps**:
 1. List sampled threads:
    ```bash
-   jbang jfr-shell@btraceio show recording.jfr \
+   jbang test-validation/jfr-shell.java show recording.jfr \
      "events/jdk.ExecutionSample | groupBy(sampledThread/javaName)"
    ```
 
@@ -299,7 +307,7 @@ script:
       ProfilerTestApp --duration 30
 
   # Validate JFR recording
-  - jbang jfr-shell@btraceio script \
+  - jbang test-validation/jfr-shell.java script \
       test-validation/validate-jfr.jfrs \
       recording.jfr \
       profiler-only \
@@ -315,8 +323,6 @@ See `.gitlab/dd-trace-integration/run-integration-test.sh` for the complete impl
 Create custom validation scripts for specific scenarios:
 
 ```bash
-#!/usr/bin/env jbang jfr-shell@btraceio script
-
 # custom-validation.jfrs
 open $1
 
@@ -331,10 +337,16 @@ echo "SUCCESS"
 close
 ```
 
+Run it through the pinned launcher:
+
+```bash
+jbang test-validation/jfr-shell.java script custom-validation.jfrs recording.jfr
+```
+
 ### JSON Output for Programmatic Processing
 
 ```bash
-jbang jfr-shell@btraceio show recording.jfr \
+jbang test-validation/jfr-shell.java show recording.jfr \
   "events/jdk.ExecutionSample | groupBy(sampledThread/javaName) | top(10, by=count)" \
   --format json > thread-samples.json
 ```
@@ -342,9 +354,8 @@ jbang jfr-shell@btraceio show recording.jfr \
 ### Correlation Analysis
 
 ```bash
-#!/usr/bin/env jbang jfr-shell@btraceio script
-
-# Correlate allocations with GC events
+# correlate-allocations.jfrs — run with:
+# jbang test-validation/jfr-shell.java script correlate-allocations.jfrs recording.jfr
 open $1
 
 show events/jdk.ObjectAllocationSample | \
