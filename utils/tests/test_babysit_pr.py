@@ -413,8 +413,10 @@ class CliTest(unittest.TestCase):
         return sh("git", *args, cwd=cwd or self.repo).stdout.strip()
 
     def routes(self, extra, head=None, pr_state="open"):
-        pr = {"state": pr_state, "merged": False, "head": {"sha": head or self.head, "ref": "topic"},
-              "base": {"ref": "main"}, "user": {"login": "alice", "id": AUTHOR_ID}, "mergeable_state": "clean", "draft": False}
+        pr = {"state": pr_state, "merged": False, "head": {"sha": head or self.head, "ref": "topic",
+              "repo": {"full_name": "o/r"}},
+              "base": {"ref": "main", "repo": {"full_name": "o/r"}},
+              "user": {"login": "alice", "id": AUTHOR_ID}, "mergeable_state": "clean", "draft": False}
         r = {"GET repos/o/r/pulls/1": pr, "GET user": {"id": SELF},
              "GET repos/o/r/pulls/1/comments": [], "GET repos/o/r/pulls/1/reviews": [],
              "GET repos/o/r/issues/1/comments": [],
@@ -530,6 +532,12 @@ class CliTest(unittest.TestCase):
         self.assertEqual(self.cli("trigger-bits", "--reason", "r")["result"], "already_requested")
         self.assertEqual(self.cli("status")["inbox"], {})
         self.assertIn("bits:" + self.head, self.cli("status")["surfaced"])
+
+    def test_trusted_remote_resolved_by_base_repo_url(self):
+        # A fork-style clone: two remotes, only one hosts the base repository. `start`
+        # must resolve the trusted remote by URL instead of refusing or guessing.
+        self.git("remote", "add", "fork", "git@github.com:someone/other.git")
+        self.assertEqual(self.cli("start")["result"], "started")
 
     def test_worker_writes_refuse_a_stopped_run(self):
         self.cli("start")

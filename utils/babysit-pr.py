@@ -244,9 +244,19 @@ def trusted_remote(st):
     remotes = git("remote").split()
     if len(remotes) == 1:
         return remotes[0]  # single remote: it hosts the base, whatever its URL says
+    base_repo = st.get("base_repo")
+    if not base_repo:
+        raise EnvError("multiple remotes %s and the PR's base repository is unknown; cannot "
+                       "tell which to trust for %s" % (", ".join(remotes), st["base"]))
+    hosts = [r for r in remotes
+             if any(remote_hosts_repo(u, base_repo)
+                    for u in (git("config", "--get-all", "remote.%s.url" % r, check=False) or "").splitlines()
+                    + (git("config", "--get-all", "remote.%s.pushurl" % r, check=False) or "").splitlines())]
+    if len(hosts) == 1:
+        return hosts[0]
     raise EnvError("cannot tell which of %s hosts the base repository %s; run start in a "
                    "clone whose single remote or remote URL names it"
-                   % (", ".join(remotes), st.get("base_repo") or "<unknown>"))
+                   % (", ".join(remotes), base_repo))
 
 
 def fetch_trusted_rev(st):
