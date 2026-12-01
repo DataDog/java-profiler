@@ -67,12 +67,12 @@ def parse_trusted_bot_ids(source):
 
 
 def _check_key(run):
-    """Attempts of one logical check share the producing Checks app and check suite;
+    """Attempts of one logical check share the producing Checks app and display name;
     the display name alone is not producer identity, and two apps publishing the same
-    name must keep their failures independent."""
-    return ((run.get("app") or {}).get("id"),
-            (run.get("check_suite") or {}).get("id"),
-            run.get("name"))
+    name must keep their failures independent. The check suite id is deliberately not
+    part of the key: a re-triggered workflow publishes a new suite, and a newer run
+    there must supersede an older failed one of the same check."""
+    return ((run.get("app") or {}).get("id"), run.get("name"))
 
 
 def dedupe_checks(check_runs):
@@ -102,7 +102,7 @@ def ci_summary(check_runs, statuses):
     failing, pending, cancelled, running_runs = [], [], [], set()
     observed = 0
     for key, run in sorted(dedupe_checks(check_runs).items()):
-        if key[2] is not None:
+        if key[1] is not None:
             observed += 1
         gha = (run.get("app") or {}).get("slug") == GHA_APP_SLUG
         url = run.get("details_url") or ""
@@ -162,6 +162,20 @@ def trust_of(user, pr_author_id, self_id, permission, trusted_ids):
     return permission in TRUSTED_PERMISSIONS
 
 
+def replied_keys(state):
+    """Ids the babysitter already answered, namespaced by comment type: GitHub uses
+    separate id spaces for reviews, issue comments and inline comments, and a bare
+    integer would hide an unanswered item whose id collides across types. Legacy bare
+    ints (this PR's own earlier runs) match every namespace with that id."""
+    out = set()
+    for e in state.get("replied") or []:
+        if isinstance(e, int):
+            out.update(("inline:%d" % e, "issue:%d" % e, "review:%d" % e))
+        else:
+            out.add(e)
+    return out
+
+
 def is_own(comment, self_id):
     """A comment posted by the babysitter: the signature AND the babysitter's account id
     (the author shares the account, so the id alone cannot tell them apart)."""
@@ -171,15 +185,16 @@ def is_own(comment, self_id):
 
 def census(inline_comments, replied, self_id, pending_review_ids=frozenset()):
     """{root_id: {"root": comment, "answered": bool}} for every inline thread. A thread is
-    answered when its root id is in replied or a reply in it is the babysitter's own.
-    Draft (pending-review) threads are excluded: acting on an unsubmitted review would
-    expose or act on feedback the human has not published."""
+    answered when its root id is in replied (namespaced "inline:<id>" keys) or a reply
+    in it is the babysitter's own. Draft (pending-review) threads are excluded: acting
+    on an unsubmitted review would expose or act on feedback the human has not
+    published."""
     threads = {}
     for c in inline_comments:
         if c.get("pull_request_review_id") in pending_review_ids:
             continue
         if not c.get("in_reply_to_id"):
-            threads[c["id"]] = {"root": c, "answered": c["id"] in replied}
+            threads[c["id"]] = {"root": c, "answered": "inline:%d" % c["id"] in replied}
     for c in inline_comments:
         root = c.get("in_reply_to_id")
         if root in threads and is_own(c, self_id):
@@ -265,7 +280,7 @@ def decide(state, snap, trusted, now, verify_run=None):
 
     self_id = state.get("self_id")
     pending_reviews = {r["id"] for r in snap["reviews"] if r.get("state") == "PENDING"}
-    threads = census(snap["inline_comments"], set(state["replied"]), self_id, pending_reviews)
+    threads = census(snap["inline_comments"], replied_keys(state), self_id, pending_reviews)
     open_threads = 0
     for tid, t in sorted(threads.items()):
         if t["answered"] or is_own(t["root"], self_id):
@@ -279,13 +294,14 @@ def decide(state, snap, trusted, now, verify_run=None):
         if r.get("state") == "PENDING":
             continue  # an unsubmitted draft is nobody's published opinion
         if (r.get("body") or r.get("state") == "CHANGES_REQUESTED") and not is_own(r, self_id) \
-                and r["id"] not in state["replied"]:
+                and "review:%d" % r["id"] not in replied_keys(state):
             if trusted(r.get("user")):
                 surface(_event("review", "review:%d" % r["id"], state=r.get("state"), body=r.get("body") or "",
                                **_brief(r)))
             else:
                 out["untrusted"].append(_brief(r))
     digests = state.get("comment_digests") or {}
+    rk = replied_keys(state)
     for c in snap["issue_comments"]:
         body = (c.get("body") or "").strip()
         if is_own(c, self_id) or body == BITS_TRIGGER:
@@ -295,12 +311,18 @@ def decide(state, snap, trusted, now, verify_run=None):
         # Digest keys are the id string: the state file round-trips object keys as
         # strings, and mixed int/str keys would break sort_keys on save.
         prev = digests.get(str(c["id"]))
-        if prev is not None and prev != digest and (c["id"] in state["replied"] or key in acked):
+        handled = "issue:%d" % c["id"] in rk or key in acked
+        if prev is not None and prev != digest and handled:
             # An edited report the worker already handled (the bot comments this repo
             # PATCHes in place): surface the change for triage without promising a reply.
-            surface(_event("comment_updated", key + ":u" + digest[:8], body=c.get("body") or "", **_brief(c)))
+            # Only a still-trusted author may deliver new content as a trusted event; a
+            # bot dropped from the allowlist must not ride its old comment's history.
+            if trusted(c.get("user")):
+                surface(_event("comment_updated", key + ":u" + digest[:8], body=c.get("body") or "", **_brief(c)))
+            else:
+                out["untrusted"].append(_brief(c))
             continue
-        if c["id"] in state["replied"] or (key in acked and prev == digest):
+        if handled and prev == digest:
             continue
         if trusted(c.get("user")):
             if key in pending_keys and prev is not None and prev != digest:
