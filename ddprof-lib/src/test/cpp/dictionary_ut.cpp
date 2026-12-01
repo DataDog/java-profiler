@@ -334,6 +334,9 @@ TEST(DictionaryTest, ConstructorAfterRootFailureAllocatesAgain) {
 // with id 0), so a failed construction must neither reset nor change them.
 TEST(DictionaryTest, RootTableAllocationFailureLeavesSharedCountersAlone) {
     Dictionary sibling(0);
+    // Earlier tests leave values in the id-0 counters, so assert growth, not > 0.
+    long long keys_before = Counters::getCounter(DICTIONARY_KEYS, 0);
+    long long key_bytes_before = Counters::getCounter(DICTIONARY_KEYS_BYTES, 0);
     char key[32];
     for (int i = 0; i < 5000; i++) {  // enough keys to grow overflow tables
         snprintf(key, sizeof(key), "live_%d", i);
@@ -345,9 +348,9 @@ TEST(DictionaryTest, RootTableAllocationFailureLeavesSharedCountersAlone) {
     long long key_bytes = Counters::getCounter(DICTIONARY_KEYS_BYTES, 0);
     // A constructor or clear() rewrite (1 page / sizeof(DictTable) / 0 keys) would differ.
     ASSERT_GT(pages, 1);
-    ASSERT_GT(bytes, (long long)sizeof(DictTable));
-    ASSERT_GT(keys, 0);
-    ASSERT_GT(key_bytes, 0);
+    ASSERT_GT(bytes, static_cast<long long>(sizeof(DictTable)));
+    ASSERT_GT(keys, keys_before);
+    ASSERT_GT(key_bytes, key_bytes_before);
     auto expectCountersUnchanged = [&]() {
         EXPECT_EQ(pages, Counters::getCounter(DICTIONARY_PAGES, 0));
         EXPECT_EQ(bytes, Counters::getCounter(DICTIONARY_BYTES, 0));

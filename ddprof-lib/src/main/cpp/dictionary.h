@@ -93,7 +93,7 @@ private:
 public:
   Dictionary() : Dictionary(0) {}
   Dictionary(int id) : _id(id) {
-    _table = failRootAlloc() ? NULL : (DictTable *)calloc(1, sizeof(DictTable));
+    _table = failRootAlloc() ? NULL : static_cast<DictTable *>(calloc(1, sizeof(DictTable)));
     _size = 0;
     _base_index = 1;
     if (_table == NULL) {
@@ -103,7 +103,7 @@ public:
     }
     Counters::set(DICTIONARY_PAGES, 1, id);
     Counters::set(DICTIONARY_BYTES, sizeof(DictTable), id);
-    NativeMem::record(NM_DICTIONARY, (long long)sizeof(DictTable));
+    NativeMem::record(NM_DICTIONARY, static_cast<long long>(sizeof(DictTable)));
     _table->base_index = 1;
   }
   // Owns _table: a copy would share it and free it twice.
