@@ -4,9 +4,10 @@
 
 # Tests for the doc-links write guard adapters: .claude/hooks/doc-links-guard.py (Claude
 # Code PreToolUse) and .pi/extensions/doc-links-guard.ts (pi tool_call), both running
-# utils/check-doc-links.py --check-file. Cases run in a throwaway repo with a bare origin;
-# global git config is ignored. Needs Node.js 22.6+ (--experimental-strip-types) for the pi
-# cases; the Claude cases run without Node. Run with: bash utils/tests/test_doc_links_guard.sh
+# utils/check-doc-links.py --check-file. Cases run in a throwaway repo (git init, no
+# commits: only the index and the worktree matter here); global git config is ignored.
+# Needs Node.js 22.6+ (--experimental-strip-types) for the pi cases; the Claude cases
+# run without Node. Run with: bash utils/tests/test_doc_links_guard.sh
 
 set -euo pipefail
 
@@ -43,7 +44,9 @@ mkdir -p "$TEMP_REPO/utils" "$TEMP_REPO/.git"
 cp "$ROOT/utils/check-doc-links.py" "$TEMP_REPO/utils/"
 git -C "$TEMP_REPO" init -q
 mkdir -p "$TEMP_REPO/test-validation"
-printf '[known-broken](../gone.md)\n' > "$TEMP_REPO/test-validation/README.md"
+# Exactly the checker's KNOWN_BROKEN entries: the repo-wide mode then exercises the
+# grandfathering (broken but exempted, no stale-entry report) and comes out clean.
+printf '[k1](../test-apps/README.md) [k2](./.gitlab/dd-trace-integration/.gitlab-ci.yml)\n' > "$TEMP_REPO/test-validation/README.md"
 printf '```python\nprint(1)\n```\n[real](fenced-real.md)\n' > "$TEMP_REPO/guide.md"
 printf 'target\n' > "$TEMP_REPO/fenced-real.md"
 git -C "$TEMP_REPO" add -A
@@ -53,6 +56,12 @@ printf 'u\n' > "$TEMP_REPO/untracked.md"
 mkdir -p "$TEMP_REPO/doc"
 printf 'paren doc\n' > "$TEMP_REPO/note(1).md"
 git -C "$TEMP_REPO" add note\(1\).md 2>/dev/null || git -C "$TEMP_REPO" add "note(1).md"
+
+
+# The repo-wide mode runs clean on the fixture repo.
+expect "checker: repo-wide mode is clean on the fixture" 0 "doc links: OK" \
+  python3 "$TEMP_REPO/utils/check-doc-links.py" --root "$TEMP_REPO"
+
 
 # --- Claude Code adapter: JSON payload on stdin, exit 2 blocks, 0 allows ---
 claude() {
@@ -148,7 +157,61 @@ const input = field === "edits"
 const result = await handler({ toolName, input }, { cwd });
 if (result?.block) { console.error(result.reason); process.exit(2); }
 JS
-  expect "pi: write with broken link is blocked" 2 "broken link" \
+  # The guards execute the checker only when its sha256 matches the digest pinned in the
+# guard sources: a branch-modified checker must never gain execution through the guard.
+CHECKER_SUM=$(sha256sum "$ROOT/utils/check-doc-links.py" 2>/dev/null || shasum -a 256 "$ROOT/utils/check-doc-links.py" | cut -d' ' -f1)
+CHECKER_SUM=${CHECKER_SUM%% *}
+TESTS=$((TESTS + 1))
+if [ -n "$CHECKER_SUM" ]; then pass; else fail "no sha256 tool found (sha256sum/shasum)"; fi
+for guard_file in "$ROOT/.pi/extensions/doc-links-guard.ts" "$ROOT/.claude/hooks/doc-links-guard.py"; do
+  TESTS=$((TESTS + 1))
+  if grep -q "$CHECKER_SUM" "$guard_file"; then pass; else fail "checker digest drift in $guard_file"; fi
+done
+
+# A checker whose digest does not match must be skipped (allow + diagnostic), never run.
+cp "$TEMP_REPO/utils/check-doc-links.py" "$TEMP_DIR/checker.bak"
+printf '# tampered\n' >> "$TEMP_REPO/utils/check-doc-links.py"
+expect "claude: tampered checker is skipped, not executed" 0 "" \
+  claude_repo '{"tool_name":"Write","tool_input":{"file_path":"'"$TEMP_REPO"'/guide.md","content":"[x](absent.md)\n"}}'
+expect "pi: tampered checker is skipped, not executed" 0 "" \
+  node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
+  "$ROOT/.pi/extensions/doc-links-guard.ts" "$TEMP_REPO" write "$TEMP_REPO/guide.md" '[x](absent.md)' content
+cp "$TEMP_DIR/checker.bak" "$TEMP_REPO/utils/check-doc-links.py"
+
+# Deleted from the worktree but still in the index: not a valid link target.
+printf 'stale\n' > "$TEMP_REPO/stale.md"
+git -C "$TEMP_REPO" add stale.md
+rm "$TEMP_REPO/stale.md"
+expect "claude: link to a worktree-deleted indexed file is broken" 2 "broken link" \
+  claude_repo '{"tool_name":"Write","tool_input":{"file_path":"'"$TEMP_REPO"'/guide.md","content":"[x](stale.md)\n"}}'
+
+# A root-level markdown file named with a leading dash is checked, not parsed as an option.
+printf 'target\n' > "$TEMP_REPO/-notes.md"
+git -C "$TEMP_REPO" add -A 2>/dev/null || true
+expect "pi: dash-leading filename is checked" 2 "broken link" \
+  node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
+  "$ROOT/.pi/extensions/doc-links-guard.ts" "$TEMP_REPO" write "$TEMP_REPO/-notes.md" '[x](absent.md)' content
+rm "$TEMP_REPO/-notes.md"
+
+# A link farm must not overflow the git argv nor spawn a process per chunk:
+# 300 distinct resolvable targets pass.
+FARM_DIR="$TEMP_REPO/farmtargets"
+mkdir -p "$FARM_DIR"
+for i in $(seq 1 300); do printf 't\n' > "$FARM_DIR/t$i.md"; done
+FARM="$TEMP_DIR/farm.md"
+{ for i in $(seq 1 300); do echo "[t$i](farmtargets/t$i.md)"; done; } > "$FARM"
+expect "pi: 300-link document does not overflow the git argv" 0 "" \
+  node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
+  "$ROOT/.pi/extensions/doc-links-guard.ts" "$TEMP_REPO" write "$TEMP_REPO/farm.md" "$(cat "$FARM")" content
+
+# Uppercase .MD is checked in the repo-wide mode, like both write hooks do.
+printf '[x](absent.md)\n' > "$TEMP_REPO/UPPER.MD"
+git -C "$TEMP_REPO" add -A 2>/dev/null || true
+expect "checker: repo-wide mode checks .MD" 1 "broken link" \
+  python3 "$TEMP_REPO/utils/check-doc-links.py" --root "$TEMP_REPO"
+rm "$TEMP_REPO/UPPER.MD"
+
+expect "pi: write with broken link is blocked" 2 "broken link" \
     node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
     "$ROOT/.pi/extensions/doc-links-guard.ts" "$ROOT" write "$ROOT/README.md" '[x](docs/absent.md)' content
   expect "pi: edit edits[]-shaped with broken link is blocked (real pi edit tool shape)" 2 "broken link" \
