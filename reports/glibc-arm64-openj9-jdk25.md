@@ -5,7 +5,7 @@ title: glibc-arm64-openj9-jdk25
 
 ## glibc-arm64-openj9-jdk25 - ✅ PASS
 
-**Date:** 2026-12-01 04:59:06 EST
+**Date:** 2026-12-01 05:53:54 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,7 +18,7 @@ title: glibc-arm64-openj9-jdk25
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 64 |
+| CPU Cores (start) | 47 |
 | CPU Cores (end) | 64 |
 | Throttling | 0% |
 
@@ -38,36 +38,36 @@ title: glibc-arm64-openj9-jdk25
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 112 |
-| Sample Rate | 1.87/sec |
-| Health Score | 117% |
-| Threads | 10 |
+| CPU Samples | 73 |
+| Sample Rate | 1.22/sec |
+| Health Score | 76% |
+| Threads | 7 |
 | Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (1 unique values: 64-64 cores)</summary>
+<summary>CPU Timeline (2 unique values: 47-64 cores)</summary>
 
 ```
-1796118903 64
-1796118908 64
-1796118913 64
-1796118918 64
-1796118923 64
-1796118928 64
-1796118933 64
-1796118938 64
-1796118943 64
-1796118948 64
-1796118953 64
-1796118958 64
-1796118963 64
-1796118968 64
-1796118973 64
-1796118978 64
-1796118983 64
-1796118988 64
-1796118993 64
-1796118998 64
+1796122190 47
+1796122195 47
+1796122200 47
+1796122205 47
+1796122210 47
+1796122215 47
+1796122220 47
+1796122225 47
+1796122230 47
+1796122235 47
+1796122240 47
+1796122245 47
+1796122250 47
+1796122255 47
+1796122260 64
+1796122265 64
+1796122270 64
+1796122275 64
+1796122280 64
+1796122285 64
 ```
 </details>
 
