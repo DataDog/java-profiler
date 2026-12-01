@@ -19,9 +19,16 @@ index and LEB128 value read from the image is attacker-controlled.
    program headers, `.rela.plt` and `.rela.dyn` loops. Bound a symbol index by the table
    size before dereferencing the entry. Before finishing, grep the file for the raw form
    (`strtab +`, `_ptr +=`, `e_phoff`) and route or justify each hit.
-3. **Clamp after an advance by a decoded value.** After `_ptr += getLeb()` clamp `_ptr` to
-   `_section_end`; a bounded overload that takes an `end` argument clamps `end` to
-   `_section_end` on entry (`getLeb(const char* end)`, `getSLeb(const char* end)`).
+3. **Validate a decoded advance in integer space, then move the pointer.** Read the
+   decoded length into a local and check it against the remaining bytes
+   (`len <= (size_t)(end - _ptr)`) before `_ptr += len`. Never fold the read and the
+   advance into one expression (`_ptr += getLeb()`): the unchecked value forms the
+   out-of-bounds pointer before any check, the pattern rule 1 forbids. A bounded
+   overload that takes an `end` argument clamps `end` to `_section_end` on entry
+   (`getLeb(const char* end)`, `getSLeb(const char* end)`), so its byte reads stop at
+   the record boundary; only the advance by the decoded value needs the integer-space
+   check. Reference: the augmentation-data-length reads in `DwarfParser::parseEhFrame()`
+   and `parseFde()`.
 4. **A missing size field gets a finite, logged fallback.** When a size the bounds depend
    on is absent (e.g. no `DT_STRSZ`), fall back to a named finite cap and log it with
    `Log::warn`; never fall back to `SIZE_MAX` (unbounded `memchr`) and never let a zero size

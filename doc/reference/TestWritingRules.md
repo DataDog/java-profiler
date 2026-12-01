@@ -1,4 +1,4 @@
-# Copyright 2026, Datadog, Inc.
+<!-- Copyright 2026, Datadog, Inc. -->
 # Test-writing rules
 
 AGENTS.md ("Provide comprehensive tests", "Bug fixes need a test in the same PR")
