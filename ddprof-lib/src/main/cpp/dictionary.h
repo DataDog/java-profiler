@@ -106,6 +106,9 @@ public:
     NativeMem::record(NM_DICTIONARY, (long long)sizeof(DictTable));
     _table->base_index = 1;
   }
+  // Owns _table: a copy would share it and free it twice.
+  Dictionary(const Dictionary &) = delete;
+  Dictionary &operator=(const Dictionary &) = delete;
   ~Dictionary();
 
   void clear();
@@ -124,7 +127,8 @@ public:
   bool         check(const char* key);
   // NOT signal-safe: inserting lookups malloc/calloc on miss. Signal handlers use
   // bounded_lookup(key, length, 0), which never inserts and returns INT_MAX on
-  // miss. A failed insert allocation returns 0 (lookup) or INT_MAX (bounded).
+  // miss. A failed key, overflow-table or constructor root-table allocation makes
+  // lookup return 0 and bounded_lookup return INT_MAX.
   unsigned int lookup(const char *key);
   unsigned int lookup(const char *key, size_t length);
   unsigned int bounded_lookup(const char *key, size_t length, int size_limit);

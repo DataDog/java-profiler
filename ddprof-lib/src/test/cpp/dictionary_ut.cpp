@@ -21,6 +21,7 @@
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <type_traits>
 
 // ── Dictionary ─────────────────────────────────────────────────────────────
 
@@ -319,7 +320,11 @@ TEST(DictionaryTest, SymbolDictionaryResolvesToReservedIdsWithoutRootTable) {
 }
 
 TEST(DictionaryTest, ConstructorAfterRootFailureAllocatesAgain) {
-    { RootAllocFailure fail; }
+    {
+        RootAllocFailure fail;
+        Dictionary failed(0);
+        ASSERT_FALSE(failed.hasTableForTest());  // the failure path was reached
+    }
     Dictionary d(0);
     EXPECT_TRUE(d.hasTableForTest());
     EXPECT_NE(0U, mustLookup(d, "ok", 2));
@@ -336,16 +341,32 @@ TEST(DictionaryTest, RootTableAllocationFailureLeavesSharedCountersAlone) {
     }
     long long pages = Counters::getCounter(DICTIONARY_PAGES, 0);
     long long bytes = Counters::getCounter(DICTIONARY_BYTES, 0);
-    // A constructor rewrite of 1 page / sizeof(DictTable) would differ from these.
+    long long keys = Counters::getCounter(DICTIONARY_KEYS, 0);
+    long long key_bytes = Counters::getCounter(DICTIONARY_KEYS_BYTES, 0);
+    // A constructor or clear() rewrite (1 page / sizeof(DictTable) / 0 keys) would differ.
     ASSERT_GT(pages, 1);
     ASSERT_GT(bytes, (long long)sizeof(DictTable));
+    ASSERT_GT(keys, 0);
+    ASSERT_GT(key_bytes, 0);
+    auto expectCountersUnchanged = [&]() {
+        EXPECT_EQ(pages, Counters::getCounter(DICTIONARY_PAGES, 0));
+        EXPECT_EQ(bytes, Counters::getCounter(DICTIONARY_BYTES, 0));
+        EXPECT_EQ(keys, Counters::getCounter(DICTIONARY_KEYS, 0));
+        EXPECT_EQ(key_bytes, Counters::getCounter(DICTIONARY_KEYS_BYTES, 0));
+    };
     {
         RootAllocFailure fail;
         Dictionary failed(0);
         ASSERT_FALSE(failed.hasTableForTest());
-        EXPECT_EQ(pages, Counters::getCounter(DICTIONARY_PAGES, 0));
-        EXPECT_EQ(bytes, Counters::getCounter(DICTIONARY_BYTES, 0));
+        expectCountersUnchanged();
+        failed.clear();
+        expectCountersUnchanged();
     }
-    EXPECT_EQ(pages, Counters::getCounter(DICTIONARY_PAGES, 0));
-    EXPECT_EQ(bytes, Counters::getCounter(DICTIONARY_BYTES, 0));
+    expectCountersUnchanged();
 }
+
+static_assert(!std::is_copy_constructible<Dictionary>::value &&
+                  !std::is_copy_assignable<Dictionary>::value &&
+                  !std::is_move_constructible<Dictionary>::value &&
+                  !std::is_move_assignable<Dictionary>::value,
+              "Dictionary owns its root table and must not be copied or moved");
