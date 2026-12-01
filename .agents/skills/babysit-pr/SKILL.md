@@ -7,10 +7,11 @@ description: Run a background babysitter over an open PR — poll CI and review 
 
 A babysitting run has three actors with fixed duties:
 
-- **`utils/babysit-pr.py`** (the CLI) does every mechanical step: run state, REST
-  polling, the trust gate, CI reruns, Bits triggers, the status comment, the handoff
-  patch, the push and the replies. Every command prints one JSON object. Read its
-  docstring for exit codes; `--help` lists the commands.
+- **The driver** (`utils/babysit-pr.py`, with its sibling `babysit_pr_policy.py`) does
+  every mechanical step: run state, REST polling, the trust gate, CI reruns, Bits
+  triggers, the status comment, the handoff patch, the push and the replies. Every
+  command prints one JSON object. Read its docstring for exit codes; `--help` lists the
+  commands.
 - **The worker** (the `babysit-pr` agent, async, in its own worktree) triages the
   events `wait` returns, fixes code, runs tests, and drafts replies. It never commits
   and never pushes.
@@ -20,58 +21,102 @@ Run state lives in `<git-common-dir>/babysit-pr/pr-<n>.json`, shared by every wo
 under a lock; never edit it by hand. Caps per run: two hours and two fix-push rounds,
 enforced by the CLI.
 
-## Session: launch
+## Session: provision and launch
 
 1. **PR.** The trigger names the PR. Otherwise resolve it from the branch.
 2. **Quiescence.** Confirm in chat that the session is done editing the PR branch.
-3. **Start.** `python3 utils/babysit-pr.py start --pr <n>`. Results:
+3. **Provision the driver.** The driver runs with this session's Git and GitHub
+   access, so it must come from a trusted revision — never from the PR branch, where a
+   PR that edits the driver would execute as you on `start`. Copy it once per session
+   into a private directory outside the repository, from the revision you verified
+   (origin/main once the driver ships there; until then, the reviewed revision of this
+   PR itself):
+
+   ```
+   T=$TMPDIR/babysit-driver-$$
+   git show <trusted-rev>:utils/babysit-pr.py > "$T/babysit-pr.py"
+   git show <trusted-rev>:utils/babysit_pr_policy.py > "$T/babysit_pr_policy.py"
+   ```
+
+   Run every later command as `python3 -I "$T/babysit-pr.py" ...`; the driver imports
+   its policy module from its own directory, and `python3 -I` ignores the checkout's
+   paths. The PR checkout is data, never the code source. Because the copy does not
+   live in the switchable session worktree, it exists even when the PR branch predates
+   the driver.
+4. **Start.** `python3 -I "$T/babysit-pr.py" start --pr <n>`. Results:
    `started`/`resumed` → launch the worker; `live` (exit 3) → another worker owns the
    PR, relay that and stop; `handoff_pending` (exit 4) → handle it (below) first.
-4. **Launch the worker** as an async background subagent with worktree isolation, on
-   the PR branch, task: "PR `<n>`, checkout `<path>`". Pi: `subagent` with the
-   `babysit-pr` agent, `worktree:true`, `options: {timeoutMs: 7200000}` (the default
-   30-minute timeout would kill it inside the cap). Claude Code: `git worktree add -b
-   <branch>-babysit <dir> origin/<branch>`, then the `babysit-pr` agent in `<dir>`.
+5. **Launch the worker.** Create the worktree through the driver — the branch and the
+   directory are passed as arguments, never interpolated into a shell command, and
+   each launch gets a unique branch at the head GitHub reports:
+
+   `python3 -I "$T/babysit-pr.py" worktree --pr <n> --dir <dir>` →
+   `{"result": "created", "dir", "branch", "head"}`. Launch the `babysit-pr` agent
+   async in `<dir>` with worktree isolation (Pi: `subagent`, `worktree:true`,
+   `options: {timeoutMs: 7200000}` — the default 30-minute timeout would kill it inside
+   the cap; Claude Code: run the agent in `<dir>`).
+
+   After a push lands and its replies are durable, clean up the previous launch:
+   `git worktree remove <dir>` and `git branch -D <branch>`.
 
 ## Session: when the worker exits
 
-Read `python3 utils/babysit-pr.py status --pr <n>`. `pending_handoff.kind` says what
+Read `python3 -I "$T/babysit-pr.py" status --pr <n>`. `pending_handoff.kind` says what
 the worker needs:
 
 - **`fix`** — a verified patch with queued replies.
   1. `apply-handoff --pr <n>` applies it in this checkout and makes the signed commit.
-     It refuses a dirty tree, another branch, or a HEAD that is not the handoff base.
-     A refused signature is a stop: report it, never commit unsigned.
+     It refuses a dirty or untracked-file tree, a sequencer operation, another branch,
+     or a HEAD that is not the handoff base. A refused signature is a stop: report it,
+     never commit unsigned.
   2. Run the `pre-pr-review` skill on the `review_range` it prints. Findings go back
      into the fix (amend, then review again) or to the user.
-  3. `push-and-reply --pr <n>`. It checks that the PR is open, the review marker is
-     fresh, and both caps; pushes `HEAD:<branch>` to the branch's remote with
+  3. `push-and-reply --pr <n>`. It checks that the PR is open, that the outgoing
+     commits are signed, that the review marker is fresh for the PR's base, and both
+     caps; pushes `HEAD:<branch>` to the PR head repository's push URL with
      `--force-with-lease` against the handoff base; and only after the push succeeds,
-     posts the queued replies with `{commit}` replaced by the pushed SHA and
-     re-requests the listed reviewers. If it is interrupted after the push, run it
-     again, also past the caps: it does not push twice and posts only the missing
-     replies. A lease rejection means the branch moved: fetch, tell the user, do not
-     force.
+     posts the queued replies with `{commit}` replaced by the pushed SHA (a reply whose
+     target is permanently gone is dead-lettered in `replies_dead` and never blocks
+     the rest) and re-requests the listed reviewers. If it is interrupted after the
+     push, run it again, also past the caps: it does not push twice and posts only the
+     missing replies. A lease rejection means the branch moved: fetch, tell the user,
+     do not force.
 - **`decision`** — a design question with options and a recommendation. Bring it to
-  the user. Post the decided reply with `reply`, or implement the choice yourself,
-  then `resolve-handoff --pr <n> --note "<decision>"`.
+  the user, then post the decided reply with `reply`. What happens next depends on the
+  outcome:
+  - reply-only (adopt, reject, explain) →
+    `resolve-handoff --pr <n> --note "<decision>"` drops the handoff. The note stays
+    in the run state; it is never posted to the PR.
+  - the outcome needs code → still `resolve-handoff` first, then relaunch the worker
+    (`start`, a fresh `worktree`) with the decided option in its task prompt. The
+    implementation then goes through the same fix pipeline as any mechanical change:
+    verification, review, capped push, replies.
 - **`rebase`** — a merge conflict with the worker's resolution plan. Run `git fetch
   origin`, rebase onto `origin/<base>` here (commits stay signed), run
-  `pre-pr-review`, then `push-and-reply --pr <n>`, which refuses a HEAD that does not
-  contain the freshly fetched base.
+  `pre-pr-review`, then `push-and-reply --pr <n>`, which refuses a HEAD that is not a
+  linear replay of the freshly fetched base.
 
 Then relaunch: `start` (prints `resumed`) and launch the worker again, unless the run
 is `stopped`. When the run is stopped, relay the stop summary from `status`: commits
-pushed, flags, untrusted comments, threads left for the human. Flagged meta-file
-findings (skills, agents, hooks, CI) are the session's work queue: fix them or record
-follow-up tasks. When the session closes, say that babysitting stops with it.
+pushed, flags, untrusted comments, dead replies, threads left for the human. Flagged
+meta-file findings (skills, agents, hooks, CI) are the session's work queue: fix them
+or record follow-up tasks. When the session closes, say that babysitting stops with it.
 
 ## Worker loop
 
-Run every step from your worktree through the session checkout's CLI, which exists even
-when the PR branch predates it: `B="python3 <checkout>/utils/babysit-pr.py"`.
+You never commit or push. Run every step from your worktree through the provisioned
+driver (the session's step 3 tells you `$T`; the driver is a single script plus its
+policy sibling, independent of any checkout). Define once, in the shell you keep for
+the run:
 
-1. `$B wait --pr <n> --immediate` once, then `$B wait --pr <n>` in a loop. Each call
+```
+b() { python3 -I "$T/babysit-pr.py" "$@"; }
+```
+
+then `b wait --pr <n>`, `b ack ...`, and so on. `$T` contains a space-safe path; the
+function passes every argument through untouched.
+
+1. `b wait --pr <n> --immediate` once, then `b wait --pr <n>` in a loop. Each call
    returns within 8 minutes:
    - `continue` → call `wait` again. Never sleep yourself.
    - `stop` / `green_done` / `stopped` → print the `summary` and exit.
@@ -82,7 +127,7 @@ when the PR branch predates it: `B="python3 <checkout>/utils/babysit-pr.py"`.
    `thread`, `review` and `comment` events carry the full `body`; `gist` is a
    200-character preview.
    - `thread`, `review`, `comment`: ground the finding against the code.
-     - Wrong, stale or already fixed → `$B reply --pr <n> --to <id> --kind inline|issue
+     - Wrong, stale or already fixed → `b reply --pr <n> --to <id> --kind inline|issue
        --body-file <f> --ack <key>` with the evidence. Inline threads use the root
        `id` with `inline`; reviews and top-level comments use `issue`.
      - Mechanical (bug, missing test, wrong comment, typo) in a file this PR touches →
@@ -90,33 +135,46 @@ when the PR branch predates it: `B="python3 <checkout>/utils/babysit-pr.py"`.
      - A design choice → stage a `decision` (step 4).
      - A finding in a file the PR does not touch → `ack` it and leave it for the stop
        summary as a split candidate.
-   - `ci_red`: the CLI already reran a failed GitHub Actions run once. Read the log
-     (`details_url`); fix a real failure (step 3). Otherwise `ack` it: a flake that
-     survived its rerun, or any `dd-gitlab/*` failure you cannot fix, goes to the
-     summary.
+   - `ci_red`: the CLI already reran a failed GitHub Actions run once (only runs it
+     could verify against this head). Read the log (`details_url`); fix a real
+     failure (step 3). Otherwise `ack` it — and say which of the two it was:
+     - a flake that survived its rerun (a rerun happened and failed again), or
+     - a `dd-gitlab/*` or other non-Actions failure whose rerun is unavailable (the
+       CLI cannot rerun GitLab jobs; drilling a `DDCI Status` or `default-pipeline`
+       aggregate down to its failed jobs happens in the pipeline UI, by the session).
+     The summary distinguishes the two; never report an unavailable retry as one that
+     failed.
    - `ci_cancelled`: only cancelled checks keep CI from green, and no newer run replaces
      them. Do not rerun; `ack` it and leave it for the summary.
    - `bits_red`: handle every finding as a thread. When all are refuted and replied,
-     run `$B trigger-bits --pr <n> --reason all-refuted`.
+     run `b trigger-bits --pr <n> --head <the event's head> --reason all-refuted`
+     (the event carries the head; the command refuses a PR that has moved on).
    - `conflict`: stage a `rebase` with your resolution plan.
    - `head_moved`: someone else pushed. Stage a `decision` naming the new head and exit.
 3. **Fix.** Edit only files inside the scope-guard allowlist
    (`utils/babysit-scope-guard.py`: `ddprof-lib/src/{main,test}/`, `ddprof-test/src/`,
    `ddprof-stresstest/src/`, `malloc-shim/src/`) that a finding justifies. Leave the
    edits uncommitted. Run the narrowest tests that cover them through
-   `./.claude/commands/build-and-summarize`, plus `spotlessCheck`. Write: a summary
-   file (first line: one-line title), a commit message file, and a replies file
+   `./.claude/commands/build-and-summarize`, plus `spotlessCheck`. Write the summary,
+   commit-message and replies files into `$TMPDIR` — never into the worktree, where
+   staging would sweep them up as source changes: a summary file (first line: one-line
+   title), a commit message file, and a replies file
    `[{"to": <id>, "kind": "inline"|"issue", "body": "Fixed in {commit}: ..."}]`. Then:
-   `$B stage-handoff --pr <n> --kind fix --summary-file S --message-file M
-   --replies-file R --scope <every changed file> --ack <keys> [--reviewers <logins>]`.
+
+   `b stage-handoff --pr <n> --kind fix --summary-file "$T/S" --message-file "$T/M"
+   --replies-file "$T/R" --scope <every changed file> --ack <keys>
+   [--reviewers <logins>]`.
+
    `--reviewers` names the authors of `CHANGES_REQUESTED` reviews the fix addresses.
-   The CLI refuses files outside the allowlist or the scope, and reviewers who did not
-   request changes. Exit after it succeeds.
+   The CLI refuses files outside the allowlist or the scope, declared files a local
+   ignore rule kept out of the patch, staging from the session checkout, and reviewers
+   who did not request changes. Exit after it succeeds.
    Never post a reply that names the fix before the session pushed it (`reply`
    refuses `{commit}`).
-4. **Decision / rebase.** Write the summary file: the question, two or three options,
-   your recommendation, what would prove it wrong, and the drafted reply. Then
-   `$B stage-handoff --pr <n> --kind decision|rebase --summary-file S --ack <keys>`
+4. **Decision / rebase.** Write the summary file into `$TMPDIR`: the question, two or
+   three options, your recommendation, what would prove it wrong, and the drafted
+   reply. Then
+   `b stage-handoff --pr <n> --kind decision|rebase --summary-file "$T/S" --ack <keys>`
    and exit.
 
 One reply per thread: the CLI enforces it. Every reply carries the signature
