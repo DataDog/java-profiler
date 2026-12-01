@@ -5,7 +5,7 @@ title: glibc-arm64-openj9-jdk17
 
 ## glibc-arm64-openj9-jdk17 - ✅ PASS
 
-**Date:** 2026-12-01 11:45:59 EST
+**Date:** 2026-12-01 13:22:15 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: glibc-arm64-openj9-jdk17
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 35 |
-| CPU Cores (end) | 35 |
+| CPU Cores (start) | 52 |
+| CPU Cores (end) | 52 |
 | Throttling | 0% |
 
 ### Test Results
@@ -45,29 +45,29 @@ title: glibc-arm64-openj9-jdk17
 | Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (1 unique values: 35-35 cores)</summary>
+<summary>CPU Timeline (1 unique values: 52-52 cores)</summary>
 
 ```
-1796143293 35
-1796143298 35
-1796143303 35
-1796143308 35
-1796143313 35
-1796143318 35
-1796143323 35
-1796143328 35
-1796143333 35
-1796143338 35
-1796143343 35
-1796143348 35
-1796143353 35
-1796143358 35
-1796143363 35
-1796143368 35
-1796143373 35
-1796143378 35
-1796143383 35
-1796143388 35
+1796149149 52
+1796149154 52
+1796149159 52
+1796149164 52
+1796149169 52
+1796149174 52
+1796149179 52
+1796149184 52
+1796149189 52
+1796149194 52
+1796149199 52
+1796149204 52
+1796149209 52
+1796149214 52
+1796149219 52
+1796149224 52
+1796149229 52
+1796149234 52
+1796149239 52
+1796149244 52
 ```
 </details>
 
