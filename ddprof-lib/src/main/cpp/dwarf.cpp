@@ -520,15 +520,15 @@ void DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         u32 len = getLeb();
         cfa_reg = len == 11 ? DW_REG_PLT : DW_REG_INVALID;
         cfa_off = DW_STACK_SLOT;
-        _ptr += len;
-        if (_ptr > _section_end) _ptr = _section_end;
+        skipBytes(len, end);
         break;
       }
-      case DW_CFA_expression:
+      case DW_CFA_expression: {
         skipLeb();
-        _ptr += getLeb();
-        if (_ptr > _section_end) _ptr = _section_end;
+        u32 len = getLeb();
+        skipBytes(len, end);
         break;
+      }
       case DW_CFA_offset_extended_sf:
         switch (getLeb()) {
         case DW_REG_FP:
@@ -560,8 +560,8 @@ void DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
             fp_off = DW_PC_OFFSET | (pc_off << 1);
           }
         } else {
-          _ptr += getLeb();
-          if (_ptr > _section_end) _ptr = _section_end;
+          u32 len = getLeb();
+          skipBytes(len, end);
         }
         break;
 #ifdef __aarch64__
@@ -611,10 +611,9 @@ int DwarfParser::parseExpression() {
   int tos = 0;
 
   u32 len = getLeb();
-  const char *end = _ptr + len;
-  if (end > _section_end) {
-    end = _section_end;
-  }
+  // Bound in integer space: `_ptr + len` with an image-supplied len can point
+  // past the section, which is UB before any comparison can run.
+  const char *end = len <= (size_t)(_section_end - _ptr) ? _ptr + len : _section_end;
 
   while (_ptr < end) {
     u8 op = get8();

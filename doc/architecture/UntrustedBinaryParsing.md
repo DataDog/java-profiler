@@ -28,7 +28,8 @@ index and LEB128 value read from the image is attacker-controlled.
    (`getLeb(const char* end)`, `getSLeb(const char* end)`), so its byte reads stop at
    the record boundary; only the advance by the decoded value needs the integer-space
    check. Reference: the augmentation-data-length reads in `DwarfParser::parseEhFrame()`
-   and `parseFde()`.
+   and `parseFde()`, and `DwarfParser::skipBytes()`, which every expression-length skip
+   in `parseInstructions()` goes through.
 4. **A missing size field gets a finite, logged fallback.** When a size the bounds depend
    on is absent (e.g. no `DT_STRSZ`), fall back to a named finite cap and log it with
    `Log::warn`; never fall back to `SIZE_MAX` (unbounded `memchr`) and never let a zero size
