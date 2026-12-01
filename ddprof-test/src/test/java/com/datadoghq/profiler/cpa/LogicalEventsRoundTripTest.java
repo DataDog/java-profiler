@@ -37,6 +37,31 @@ public class LogicalEventsRoundTripTest extends AbstractProfilerTest {
   }
 
   @Test
+  public void budgetExhaustedAnchorRoundTrips() throws Exception {
+    long root = System.nanoTime() | 1L;
+    long start = profiler.getCurrentTicks();
+    long end = start + CpaTestHooks.tscFrequency() / 1000;
+    // the wire value dd-trace-java sends: ANCHOR (1) | BUDGET_EXHAUSTED (4)
+    byte flags = 5;
+    CpaTestHooks.recordLogicalTask(profiler, root, SPAN, 1, "root", "", 0, start, end, flags);
+
+    Path snapshot = Files.createTempFile("cpa-budget", ".jfr");
+    dump(snapshot);
+    stopProfiler();
+
+    JfrEvent anchor = null;
+    for (JfrEvent task : JfrEvents.load(snapshot, TASK)) {
+      if (task.getLong("localRootSpanId", -1) == root) {
+        anchor = task;
+      }
+    }
+    Files.deleteIfExists(snapshot);
+    assertNotNull(anchor, "the anchor of root " + root);
+    assertEquals(flags, anchor.getLong("flags", -1));
+    assertEquals(1, anchor.getLong("taskId", -1));
+  }
+
+  @Test
   public void logicalTaskAndEdgeFieldsRoundTrip() throws Exception {
     long root = System.nanoTime() | 1L;
     long freq = CpaTestHooks.tscFrequency();
@@ -93,8 +118,9 @@ public class LogicalEventsRoundTripTest extends AbstractProfilerTest {
         () ->
             CpaTestHooks.recordLogicalTask(
                 profiler, root, SPAN + 9, 9, "t", "p", 0, end, start, (byte) 0));
-    // Flag bits other than ANCHOR and READY_KNOWN are reserved; task 9 must never be recorded.
-    for (byte flags : new byte[] {4, (byte) 0x80, (byte) 0xFF}) {
+    // Flag bits other than ANCHOR, READY_KNOWN and BUDGET_EXHAUSTED are reserved; task 9 must
+    // never be recorded.
+    for (byte flags : new byte[] {8, (byte) 0x80, (byte) 0xFF}) {
       assertThrows(
           IllegalArgumentException.class,
           () ->

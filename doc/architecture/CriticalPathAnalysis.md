@@ -177,7 +177,7 @@ wall-clock sampler writes from its own thread, so its samples carry 0.
 | `taskType` | `profiler.types.AttributeValue` | Task kind name, `""` when absent |
 | `poolId` | `profiler.types.AttributeValue` | Executor or pool name, `""` when absent |
 | `readyTime` | `long`, ticks | When the task became runnable; valid only with `READY_KNOWN` |
-| `flags` | `byte` | Bit 0 `ANCHOR` (1), bit 1 `READY_KNOWN` (2); other bits are 0 |
+| `flags` | `byte` | Bit 0 `ANCHOR` (1), bit 1 `READY_KNOWN` (2), bit 2 `BUDGET_EXHAUSTED` (4); other bits are 0 |
 
 One logical task can produce several events with the same
 `(localRootSpanId, taskId)`, one per active segment. Segments can overlap.
@@ -186,6 +186,11 @@ An event with `ANCHOR` set is not an active segment. It spans the root task's
 lifetime, from root start to root end. The tracer writes exactly one anchor for
 each trace that has Layer 2 events, with `taskId` 1. Active segments of the root
 task are ordinary events with `taskId` 1 and no `ANCHOR` bit.
+
+`BUDGET_EXHAUSTED` is set by the tracer on an anchor when its event budget
+refused events of the trace. The trace's task graph is then incomplete, so a
+consumer should report it apart from complete traces. The profiler stores the
+bit as given.
 
 When `READY_KNOWN` is unset, a consumer must ignore `readyTime`. JFR parsers
 convert `readyTime` like any tick timestamp, so a raw value of 0 does not read
@@ -248,7 +253,7 @@ bridge class in `com.datadoghq.profiler`:
 | `setCurrentTaskId(int)` | `setCurrentTaskId0` |
 | `suspendActiveRoot()` | `suspendActiveRoot0`; called right before the thread may block on other threads of its request |
 | `resumeActiveRoot()` | `resumeActiveRoot0`; called once per `suspendActiveRoot()`, on every exit of the wait |
-| `recordLogicalTask(long, long, int, String, String, long, long, long, byte)` | `recordLogicalTask0`; a null name becomes `""`; throws `IllegalArgumentException` when `endTicks < startTicks` or when `flags` has a bit other than `FLAG_ANCHOR` or `FLAG_READY_KNOWN` |
+| `recordLogicalTask(long, long, int, String, String, long, long, long, byte)` | `recordLogicalTask0`; a null name becomes `""`; throws `IllegalArgumentException` when `endTicks < startTicks` or when `flags` has a bit other than `FLAG_ANCHOR`, `FLAG_READY_KNOWN` or `FLAG_BUDGET_EXHAUSTED` |
 | `recordLogicalEdge(long, int, int, byte)` | `recordLogicalEdge0`; throws `IllegalArgumentException` for a kind outside 1..4 |
 
 Tick values come from `getCurrentTicks()`. The bridge must catch the

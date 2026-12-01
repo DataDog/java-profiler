@@ -474,6 +474,12 @@ public final class JavaProfiler {
   static final byte FLAG_READY_KNOWN = 2;
 
   /**
+   * datadog.LogicalTask flag, on an anchor: the tracer's event budget refused events of the trace,
+   * so its task graph is incomplete.
+   */
+  static final byte FLAG_BUDGET_EXHAUSTED = 4;
+
+  /**
    * Sets the logical task id written as {@code taskId} on this thread's CPU and wall-clock samples
    * while its trace context is set. The caller resets it to 0 when the task ends.
    *
@@ -516,7 +522,8 @@ public final class JavaProfiler {
    * @param readyTicks when the task became runnable; read only with {@link #FLAG_READY_KNOWN}
    * @param startTicks segment start
    * @param endTicks segment end, not before {@code startTicks}
-   * @param flags {@link #FLAG_ANCHOR} and {@link #FLAG_READY_KNOWN}, or 0
+   * @param flags {@link #FLAG_ANCHOR}, {@link #FLAG_READY_KNOWN} and {@link
+   *     #FLAG_BUDGET_EXHAUSTED}, or 0
    * @throws IllegalArgumentException if {@code endTicks < startTicks} or {@code flags} has any
    *     other bit set
    */
@@ -534,7 +541,7 @@ public final class JavaProfiler {
       // The event's duration is endTicks - startTicks, written unsigned.
       throw new IllegalArgumentException("logical task ends before it starts");
     }
-    if ((flags & ~(FLAG_ANCHOR | FLAG_READY_KNOWN)) != 0) {
+    if ((flags & ~(FLAG_ANCHOR | FLAG_READY_KNOWN | FLAG_BUDGET_EXHAUSTED)) != 0) {
       throw new IllegalArgumentException("invalid logical task flags");
     }
     recordLogicalTask0(
