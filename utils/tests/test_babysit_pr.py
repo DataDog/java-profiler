@@ -18,6 +18,13 @@ ROOT = os.path.dirname(UTILS)
 sys.path.insert(0, UTILS)
 import babysit_pr_policy as P  # noqa: E402
 
+
+def load_cli():
+    spec = importlib.util.spec_from_file_location("bscli", os.path.join(UTILS, "babysit-pr.py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
 # The operator and the fixture PR author share account id 1 (the babysitter's own
 # account), so the author trust shortcut applies without a permission lookup.
 SELF = 1
@@ -217,7 +224,7 @@ class PolicyTest(unittest.TestCase):
         self.assertFalse(P.census([root, author_reply], set(), SELF)[1]["answered"])
         own = {"id": 3, "in_reply_to_id": 1, "user": {"id": SELF}, "body": "done " + P.SIGNATURE}
         self.assertTrue(P.census([root, own], set(), SELF)[1]["answered"])
-        self.assertTrue(P.census([root], {1}, SELF)[1]["answered"])
+        self.assertTrue(P.census([root], {"inline:1"}, SELF)[1]["answered"])
 
     def test_stop_outcomes(self):
         s = snap()
@@ -285,10 +292,43 @@ class PolicyTest(unittest.TestCase):
         self.assertEqual([u["id"] for u in d["untrusted"]], [11])
         self.assertEqual(d["facts"]["open_threads"], 1)
 
+    def test_edited_comment_from_a_dropped_bot_stays_untrusted(self):
+        # An edited comment the worker already handled is only a trusted event from a
+        # still-trusted author: a bot removed from the allowlist must not deliver new
+        # content by editing a comment that predates the removal.
+        c1 = {"id": 20, "user": STRANGER, "body": "report v1"}
+        st = base_state(comment_digests={"20": P._digest("report v1")}, replied=[20])
+        d = P.decide(st, snap(issue_comments=[dict(c1, body="report v2")]), trusted, 0)
+        self.assertEqual(d["events"], [])
+        self.assertEqual([u["id"] for u in d["untrusted"]], [c1["id"]])
+
+    def test_check_suite_change_supersedes_an_older_failed_run(self):
+        # A re-triggered workflow publishes a new check suite; its newer result must
+        # replace the older suite's failure instead of keeping CI pending forever.
+        old = gha_run("build", "failure", run_id=5, started_at="2026-01-01T00:00:00Z")
+        new = gha_run("build", "success", run_id=6, started_at="2026-01-02T00:00:00Z")
+        d = P.ci_summary([old, new], snap()["statuses"])
+        self.assertEqual(d["state"], "green")
+        # An in-flight run in yet another suite still wins over every completed one.
+        live = gha_run("build", status="in_progress", run_id=7, started_at="2026-01-01T12:00:00Z")
+        d = P.ci_summary([old, new, live], snap()["statuses"])
+        self.assertEqual(d["state"], "pending")
+
+    def test_replied_namespaces_keep_comment_types_apart(self):
+        # GitHub uses separate id spaces for reviews, issue comments and inline comments;
+        # a bare integer (legacy entries) must not hide a same-id item of another type.
+        root = {"id": 20, "user": AUTHOR, "body": "x"}
+        self.assertFalse(P.census([root], P.replied_keys({"replied": ["issue:20"]}), SELF)[20]["answered"])
+        self.assertTrue(P.census([root], P.replied_keys({"replied": ["inline:20"]}), SELF)[20]["answered"])
+        self.assertTrue(P.census([root], P.replied_keys({"replied": [20]}), SELF)[20]["answered"])
+        r = {"id": 20, "state": "CHANGES_REQUESTED", "body": "fix it", "user": WRITER}
+        d = P.decide(base_state(replied=["issue:20"]),
+                     snap(reviews=[r]), trusted, 0)
+        self.assertEqual([e["key"] for e in d["events"]], ["review:20"])
+        d = P.decide(base_state(replied=[20]), snap(reviews=[r]), trusted, 0)
+        self.assertEqual(d["events"], [])
+
     def test_edited_handled_comment_resurfaces_without_a_reply_promise(self):
-        # The bot comments this repo PATCHes in place: an edit after ack or reply must
-        # re-surface the change under a new key, or a new finding in the same comment is
-        # never seen again.
         c1 = {"id": 20, "user": WRITER, "body": "report v1"}
         st = base_state(comment_digests={"20": P._digest("report v1")})
         d = P.decide(st, snap(issue_comments=[c1]), trusted, 0)
@@ -400,6 +440,8 @@ class CliTest(unittest.TestCase):
         self.write("ddprof-lib/src/main/cpp/a.cpp", "int a = 1;\n")
         self.git("commit", "-qam", "topic")
         self.git("push", "-q", "-u", "origin", "topic")
+        # cmd_worktree fetches the PR head as refs/pull/<n>/head from the base remote.
+        self.git("push", "-q", "origin", "topic:refs/pull/1/head")
         self.head = self.git("rev-parse", "HEAD")
         self.env = dict(os.environ, BABYSIT_GH=os.path.join(UTILS, "tests", "fake_gh.py"),
                         FAKE_GH_DIR=self.gh_dir, BABYSIT_REPO="o/r", BABYSIT_SLEEP_SCALE="0")
@@ -547,7 +589,155 @@ class CliTest(unittest.TestCase):
         out = self.cli("start", rc=2)
         self.assertIn("fix the checkout's remote before starting the run", out["reason"])
 
+    def test_remote_hosts_repo_parses_https_and_ssh_urls(self):
+        # An HTTPS URL's repository path sits behind the scheme authority, not after the
+        # first colon; scp-like and ssh:// forms carry it after the host.
+        C = load_cli()
+        self.assertTrue(C.remote_hosts_repo("https://github.com/o/r.git", "o/r"))
+        self.assertTrue(C.remote_hosts_repo("https://github.com/o/r", "o/r"))
+        self.assertTrue(C.remote_hosts_repo("git@github.com:o/r.git", "o/r"))
+        self.assertTrue(C.remote_hosts_repo("ssh://git@github.com/o/r.git", "o/r"))
+        self.assertFalse(C.remote_hosts_repo("https://github.com/someone/other.git", "o/r"))
+        self.assertFalse(C.remote_hosts_repo("git@github.com:someone/other.git", "o/r"))
+
+    def test_trusted_remote_ignores_a_pushurl_that_names_the_base(self):
+        # The trust source is what we FETCH from: a remote fetching from a fork must not
+        # become the trusted policy source just because its push URL names the base repo.
+        self.git("remote", "set-url", "origin", "git@github.com:someone/other.git")
+        self.git("remote", "set-url", "--push", "origin", "git@github.com:o/r.git")
+        out = self.cli("start", rc=2)
+        self.assertIn("no remote's URL names the base repository o/r", out["reason"])
+
+    def test_perm_cache_keys_survive_the_json_round_trip(self):
+        # perm_cache is keyed by the immutable account id; JSON turns dict keys into
+        # strings, so the cache must be normalized at load and written as strings.
+        self.cli("start")
+        self.edit_state(perm_cache={"7": "write"})
+        self.routes({"GET repos/o/r/issues/1/comments":
+                     [{"id": 30, "user": {"login": "cara", "type": "User", "id": 7}, "body": "hi"}]})
+        out = self.cli("wait", "--immediate", "--max-wait", "0")
+        self.assertEqual([e["key"] for e in out["events"]], ["comment:30"])
+        self.assertEqual(self.cli("status")["perm_cache"], {"7": "write"})
+
+    def test_non_operator_author_needs_the_permission_lookup(self):
+        # The PR author is only shortcut-trusted when she is the operator; anyone else
+        # must go through the collaborator permission endpoint like every other user.
+        self.cli("start")
+        self.routes({"GET user": {"id": 99},
+                     "GET repos/o/r/collaborators/alice/permission":
+                     {"permission": "write", "user": {"id": AUTHOR_ID, "login": "alice"}},
+                     "GET repos/o/r/issues/1/comments":
+                     [{"id": 30, "user": AUTHOR, "body": "hi"}]})
+        out = self.cli("wait", "--immediate", "--max-wait", "0")
+        self.assertEqual([e["key"] for e in out["events"]], ["comment:30"])
+        self.assertEqual(self.cli("status")["perm_cache"], {"1": "write"})
+
+    def test_closed_pr_adopts_only_a_push_that_landed_in_the_merge(self):
+        # A merged PR adopts the handoff's push only when the candidate commit is an
+        # ancestor of the merge commit (GitHub compare status behind/identical); a
+        # squash merge or an unrelated merge never carried the fix.
+        self.cli("start")
+        wt = self.worker()
+        self.stage_fix(wt)
+        self.cli("apply-handoff")
+        cand = self.cli("status")["pending_handoff"]["commit"]
+        merge_sha = "1" * 40
+        self.routes({"GET repos/o/r/pulls/1": {"state": "closed", "merged": True,
+                                               "merge_commit_sha": merge_sha,
+                                               "head": {"sha": self.head, "ref": "topic",
+                                                        "repo": {"full_name": "o/r"}},
+                                               "base": {"ref": "main", "repo": {"full_name": "o/r"}}},
+                     "GET repos/o/r/compare/%s...%s" % (cand, merge_sha): {"status": "diverged"}})
+        out = self.cli("push-and-reply", rc=1)
+        self.assertIn("did not land", out["reason"])
+        self.routes({"GET repos/o/r/pulls/1": {"state": "closed", "merged": True,
+                                               "merge_commit_sha": merge_sha,
+                                               "head": {"sha": self.head, "ref": "topic",
+                                                        "repo": {"full_name": "o/r"}},
+                                               "base": {"ref": "main", "repo": {"full_name": "o/r"}}},
+                     "GET repos/o/r/compare/%s...%s" % (cand, merge_sha): {"status": "behind"}})
+        out = self.cli("push-and-reply")
+        self.assertEqual(out["result"], "pushed")
+        # The recovery completed: replies posted, handoff cleared.
+        self.assertIsNone(self.cli("status")["pending_handoff"])
+
+    def test_rebase_guard_accepts_a_multi_commit_rebase(self):
+        # A rebase of several commits has HEAD's parent inside the replayed series, not
+        # the fetched base; the guard must reject merges, not replayed commits.
+        self.cli("start")
+        self.write("ddprof-lib/src/main/cpp/b.cpp", "int b;\n")
+        self.git("add", "ddprof-lib/src/main/cpp/b.cpp")
+        self.git("commit", "-qm", "second")
+        self.write(os.path.join(self.tmp, "sum"), "ok\n", root="/")
+        self.cli("stage-handoff", "--kind", "rebase", "--summary-file", os.path.join(self.tmp, "sum"))
+        self.write_marker()
+        self.assertEqual(self.cli("push-and-reply")["result"], "pushed")
+
+    def test_staging_seeds_the_index_from_the_head(self):
+        # A file tracked in the head but matched by a local ignore rule must still stage:
+        # an empty temp index would make git add -A skip it and the patch would delete it.
+        self.cli("start")
+        wt = self.worker()
+        gdir = self.git("rev-parse", "--git-dir", cwd=wt)
+        excl = os.path.join(wt, gdir, "info", "exclude")
+        os.makedirs(os.path.dirname(excl), exist_ok=True)
+        with open(excl, "a") as f:
+            f.write("ddprof-lib/src/main/cpp/a.cpp\n")
+        self.stage_fix(wt)
+        with open(self.cli("status")["pending_handoff"]["patch"]) as f:
+            self.assertIn("+int a = 2", f.read())
+
+    def test_apply_resumes_when_the_apply_never_ran(self):
+        # The applying intent saved before the patch landed must not wedge the run: a
+        # clean tree means a fresh apply.
+        self.cli("start")
+        wt = self.worker()
+        self.stage_fix(wt)
+        h = self.cli("status")["pending_handoff"]
+        self.edit_state(pending_handoff=dict(h, applying=True))
+        self.assertEqual(self.cli("apply-handoff")["result"], "committed")
+
+    def test_apply_refuses_a_dirty_tree_that_is_not_the_applied_patch(self):
+        self.cli("start")
+        wt = self.worker()
+        self.stage_fix(wt)
+        h = self.cli("status")["pending_handoff"]
+        self.git("apply", "--index", h["patch"])
+        self.write("ddprof-lib/src/main/cpp/a.cpp", "int a = 3;\n")  # an operator edit
+        self.edit_state(pending_handoff=dict(h, applying=True))
+        out = self.cli("apply-handoff", rc=1)
+        self.assertIn("dirty with something other than this handoff", out["reason"])
+
+    def test_reply_posts_from_a_waiting_parent_run(self):
+        # The decision flow posts the decided reply after the worker exited; a reply
+        # must not require a still-running worker.
+        self.cli("start")
+        self.write(os.path.join(self.tmp, "sum"), "q\n", root="/")
+        self.cli("stage-handoff", "--kind", "decision", "--summary-file", os.path.join(self.tmp, "sum"))
+        self.write(os.path.join(self.tmp, "b"), "answer", root="/")
+        out = self.cli("reply", "--to", "20", "--kind", "issue",
+                       "--body-file", os.path.join(self.tmp, "b"))
+        self.assertEqual(out["result"], "posted")
+
+    def test_inline_and_issue_ids_do_not_shadow_each_other(self):
+        # GitHub namespaces inline and issue comment ids separately; answering one must
+        # not silence the other with the same numeric id.
+        self.cli("start")
+        self.routes({"GET repos/o/r/pulls/1/comments": [{"id": 20, "user": AUTHOR, "body": "inline bug"}],
+                     "GET repos/o/r/issues/1/comments": [{"id": 20, "user": AUTHOR, "body": "issue bug"}]})
+        out = self.cli("wait", "--immediate", "--max-wait", "0")
+        self.assertEqual(sorted(e["key"] for e in out["events"]), ["comment:20", "thread:20"])
+        self.write(os.path.join(self.tmp, "b"), "answer", root="/")
+        self.cli("reply", "--to", "20", "--kind", "inline", "--body-file", os.path.join(self.tmp, "b"))
+        self.cli("ack", "thread:20")
+        out = self.cli("wait", "--max-wait", "0")
+        # The inline thread is answered and never re-surfaces; the same-id issue comment
+        # is untouched and keeps waiting for its own reply.
+        self.assertEqual([e["key"] for e in out["events"]], ["comment:20"])
+
     def test_worker_writes_refuse_a_stopped_run(self):
+        self.cli("start")
+        self.cli("stop", "--reason", "done")
         self.cli("start")
         self.cli("stop", "--reason", "done")
         self.routes({"GET repos/o/r/issues/1/comments": []})
