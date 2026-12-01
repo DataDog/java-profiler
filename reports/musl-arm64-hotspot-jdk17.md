@@ -5,7 +5,7 @@ title: musl-arm64-hotspot-jdk17
 
 ## musl-arm64-hotspot-jdk17 - ✅ PASS
 
-**Date:** 2026-12-01 09:32:04 EST
+**Date:** 2026-12-01 09:38:39 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: musl-arm64-hotspot-jdk17
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 77 |
-| Sample Rate | 1.28/sec |
-| Health Score | 80% |
-| Threads | 8 |
-| Allocations | 62 |
+| CPU Samples | 95 |
+| Sample Rate | 1.58/sec |
+| Health Score | 99% |
+| Threads | 10 |
+| Allocations | 50 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 13 |
-| Sample Rate | 0.22/sec |
-| Health Score | 14% |
-| Threads | 6 |
-| Allocations | 12 |
+| CPU Samples | 24 |
+| Sample Rate | 0.40/sec |
+| Health Score | 25% |
+| Threads | 8 |
+| Allocations | 17 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 35-35 cores)</summary>
 
 ```
-1796134944 35
-1796134949 35
-1796134954 35
-1796134959 35
-1796134964 35
-1796134969 35
-1796134974 35
-1796134979 35
-1796134984 35
-1796134990 35
-1796134995 35
-1796135000 35
-1796135005 35
-1796135010 35
-1796135015 35
-1796135020 35
-1796135025 35
-1796135030 35
-1796135035 35
-1796135040 35
+1796135585 35
+1796135590 35
+1796135595 35
+1796135600 35
+1796135605 35
+1796135610 35
+1796135615 35
+1796135620 35
+1796135625 35
+1796135630 35
+1796135635 35
+1796135640 35
+1796135645 35
+1796135650 35
+1796135655 35
+1796135660 35
+1796135665 35
+1796135670 35
+1796135675 35
+1796135680 35
 ```
 </details>
 

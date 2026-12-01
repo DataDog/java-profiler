@@ -5,7 +5,7 @@ title: musl-arm64-hotspot-jdk8
 
 ## musl-arm64-hotspot-jdk8 - ✅ PASS
 
-**Date:** 2026-12-01 09:32:04 EST
+**Date:** 2026-12-01 09:38:39 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: musl-arm64-hotspot-jdk8
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 106 |
-| Sample Rate | 1.77/sec |
-| Health Score | 111% |
-| Threads | 10 |
+| CPU Samples | 102 |
+| Sample Rate | 1.70/sec |
+| Health Score | 106% |
+| Threads | 9 |
 | Allocations | 0 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 38 |
-| Sample Rate | 0.63/sec |
-| Health Score | 39% |
-| Threads | 9 |
+| CPU Samples | 81 |
+| Sample Rate | 1.35/sec |
+| Health Score | 84% |
+| Threads | 10 |
 | Allocations | 0 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 47-47 cores)</summary>
 
 ```
-1796134976 47
-1796134981 47
-1796134986 47
-1796134991 47
-1796134996 47
-1796135001 47
-1796135006 47
-1796135011 47
-1796135016 47
-1796135021 47
-1796135026 47
-1796135031 47
-1796135036 47
-1796135041 47
-1796135046 47
-1796135051 47
-1796135056 47
-1796135061 47
-1796135066 47
-1796135071 47
+1796135582 47
+1796135587 47
+1796135592 47
+1796135597 47
+1796135602 47
+1796135607 47
+1796135612 47
+1796135617 47
+1796135622 47
+1796135627 47
+1796135632 47
+1796135637 47
+1796135642 47
+1796135647 47
+1796135652 47
+1796135657 47
+1796135662 47
+1796135667 47
+1796135672 47
+1796135677 47
 ```
 </details>
 
