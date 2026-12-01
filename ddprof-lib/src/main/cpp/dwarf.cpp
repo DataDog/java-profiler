@@ -286,10 +286,13 @@ void DwarfParser::parseEhFrame(const char *eh_frame, size_t size) {
       u32 range_start = (u32)(getPtr() - _image_base);
       u32 range_len = get32();
       if (cie.has_z_augmentation) {
-        _ptr += getLeb(record_end);  // getLeb reads the length; advance past the augmentation data bytes
-        if (_ptr > record_end) {
+        u32 aug_len = getLeb(record_end);  // getLeb reads the length; the value is image-supplied
+        // Check in integer space before the advance: an unchecked `_ptr += aug_len`
+        // forms a pointer past the section, which is UB before any check can run.
+        if (aug_len > (size_t)(record_end - _ptr)) {
           break;
         }
+        _ptr += aug_len;
       }
       parseInstructions(range_start, record_end, cie);
       addRecord(range_start + range_len, DW_REG_FP, LINKED_FRAME_CLANG_SIZE,
@@ -417,8 +420,13 @@ void DwarfParser::parseFde() {
   u32 range_start = getPtr() - _image_base;
   u32 range_len = get32();
   if (cie.has_z_augmentation) {
-    _ptr += getLeb(fde_end);  // getLeb reads the length; advance past the augmentation data bytes
-    if (_ptr > fde_end) return;
+    // Same integer-space check as parseEhFrame(): an unchecked advance by the
+    // image-supplied aug-data length forms a pointer past the section (UB).
+    u32 aug_len = getLeb(fde_end);
+    if (aug_len > (size_t)(fde_end - _ptr)) {
+      return;
+    }
+    _ptr += aug_len;
   }
   parseInstructions(range_start, fde_end, cie);
   addRecord(range_start + range_len, DW_REG_FP, LINKED_FRAME_SIZE,
