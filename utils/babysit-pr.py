@@ -24,6 +24,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from urllib.parse import urlsplit
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import babysit_pr_policy as policy  # noqa: E402
@@ -155,6 +156,12 @@ def locked(pr):
         try:
             with open(path) as f:
                 box["state"] = json.load(f)
+            # perm_cache is keyed by account id; JSON round-trips dict keys to strings,
+            # and the next sort_keys save would crash on mixed int/str keys. Normalize
+            # once at load so legacy int keys cannot linger.
+            st = box["state"]
+            if st and "perm_cache" in st:
+                st["perm_cache"] = {str(k): v for k, v in st["perm_cache"].items()}
         except FileNotFoundError:
             box["state"] = None
 
@@ -228,7 +235,14 @@ def remote_hosts_repo(url, full_name):
     fixtures, mirrors) carry no verifiable repo path and are accepted."""
     if "://" not in url and not url.startswith(("git@", "ssh://")):
         return True
-    path = url.split(":", 1)[-1].lstrip("/")
+    if url.startswith("git@"):
+        path = url.split(":", 1)[-1]  # scp-like syntax: git@host:owner/repo.git
+    else:
+        parsed = urlsplit(url)
+        path = parsed.path
+        if parsed.scheme == "ssh" and parsed.path.startswith("/") and ":" in parsed.path:
+            path = parsed.path[1:].replace(":", "/", 1)  # ssh://git@host:owner/repo.git
+    path = path.lstrip("/")
     for suffix in (".git", "/"):
         if path.endswith(suffix):
             path = path[:-len(suffix)]
@@ -250,8 +264,7 @@ def trusted_remote(st):
                        "tell which to trust for %s" % (", ".join(remotes), st["base"]))
     hosts = [r for r in remotes
              if any(remote_hosts_repo(u, base_repo)
-                    for u in (git("config", "--get-all", "remote.%s.url" % r, check=False) or "").splitlines()
-                    + (git("config", "--get-all", "remote.%s.pushurl" % r, check=False) or "").splitlines())]
+                    for u in (git("config", "--get-all", "remote.%s.url" % r, check=False) or "").splitlines())]
     if len(hosts) == 1:
         return hosts[0]
     raise EnvError("no remote's URL names the base repository %s among %s; fix the "
@@ -311,6 +324,9 @@ def cmd_worktree(a):
         raise Refused("PR %d is %s" % (a.pr, "merged" if pr.get("merged") else "closed"))
     head = pr["head"]["sha"]
     base = pr["head"]["ref"]
+    # trusted_remote resolves by the PR's base repository; cmd_worktree holds no run state.
+    st = {"trusted_remote": None, "base": pr["base"]["ref"],
+          "base_repo": ((pr.get("base") or {}).get("repo") or {}).get("full_name")}
     if os.path.exists(a.dir) and os.listdir(a.dir):
         raise Refused("worktree directory %s exists and is not empty" % a.dir)
     for attempt in range(100):
@@ -321,6 +337,14 @@ def cmd_worktree(a):
             break
     else:
         raise EnvError("could not find a free worker branch name")
+    # The head the API reports may not exist locally (a fork PR, an adopted head after a
+    # rebase): fetch the PR's head ref from the base repository, which mirrors every
+    # pull request head under refs/pull/<n>/head.
+    rc, _, err = run(["git", "fetch", "-q", trusted_remote(st), "refs/pull/%d/head" % a.pr],
+                     GIT_TIMEOUT_S)
+    if rc != 0 or run(["git", "cat-file", "-e", head + "^{commit}"], GIT_TIMEOUT_S)[0] != 0:
+        raise Refused("PR head %s is not fetchable from %s: %s"
+                      % (head[:9], st.get("base_repo") or "the base remote", err.strip()[-200:]))
     rc, _, err = run(["git", "worktree", "add", "-b", candidate, a.dir, head], GIT_TIMEOUT_S)
     if rc != 0:
         raise Refused("git worktree add failed: %s" % err.strip()[-500:])
@@ -432,23 +456,28 @@ def make_trusted(st, author_id, author_login):
         if not isinstance(user, dict):
             return False
         uid, login = user.get("id"), user.get("login")
-        if login and user.get("type") != "Bot" and uid != author_id and uid not in st["perm_cache"]:
+        # The PR author is looked up too: the author shortcut in trust_of covers only the
+        # operator's own PR, so a non-operator author still needs a permission verdict.
+        if login and user.get("type") != "Bot" and uid not in st["perm_cache"]:
             res = gh_api("repos/%s/collaborators/%s/permission" % (REPO, login), ok404=True) or {}
             ru = res.get("user") or {}
             # Cached by the immutable account id, and only when the endpoint returned that
             # same login: a renamed collaborator's reused login must not inherit the old
             # account's verdict.
             if ru.get("id") is not None and ru.get("login") == login:
-                st["perm_cache"][ru["id"]] = res.get("permission")
-        return policy.trust_of(user, author_id, st.get("self_id"), st["perm_cache"].get(uid), ids)
+                st["perm_cache"][str(ru["id"])] = res.get("permission")
+        return policy.trust_of(user, author_id, st.get("self_id"), st["perm_cache"].get(uid and str(uid)), ids)
     return trusted
 
 
-def require_active(st):
-    """Gate for every worker write command: replies, Bits re-requests and handoff
-    staging mutate the public PR only from a live run inside its cap."""
-    if st["status"] != "running":
-        raise Refused("the run is %s; worker writes are accepted only from a running run" % st["status"])
+def require_active(st, kinds=("running",)):
+    """Gate for worker write commands: replies, Bits re-requests and handoff staging
+    mutate the public PR only from a live run inside its cap. `kinds` extends the
+    accepted states: the session posts decision replies after the worker exited and
+    the run sits in waiting_parent."""
+    if st["status"] not in kinds:
+        raise Refused("the run is %s; writes are accepted only from %s"
+                      % (st["status"], " or ".join(kinds)))
     if time.time() >= st["deadline_at"]:
         raise Refused("the run's two-hour cap is reached; the next wait stops the run")
 
@@ -680,13 +709,16 @@ def already_replied(c, to, kind, self_id):
 def post_reply(st, to, kind, body, existing=None):
     """Post one signed reply unless GitHub already holds the babysitter's reply to `to`
     (a crash between the post and the state save); records `to` in replied either way.
-    existing is the PR's comments of that kind, fetched when None. The posted id or None."""
-    if to in st["replied"]:
+    existing is the PR's comments of that kind, fetched when None. The posted id or None.
+    Replied entries are namespaced "inline:<id>"/"issue:<id>": GitHub uses separate id
+    spaces for the comment types, and a bare integer would hide a colliding one."""
+    key = ("inline:" if kind == "inline" else "issue:") + str(to)
+    if key in policy.replied_keys(st):
         return None
     if existing is None:
         existing = comments(st["pr"], kind)
     if any(already_replied(c, to, kind, st["self_id"]) for c in existing):
-        st["replied"].append(to)
+        st["replied"].append(key)
         return None
     body = body.rstrip() + "\n\n" + policy.SIGNATURE
     if kind == "inline":
@@ -694,7 +726,7 @@ def post_reply(st, to, kind, body, existing=None):
     else:
         body = body[:-len(policy.SIGNATURE)] + reply_tag(to) + "\n" + policy.SIGNATURE
         res = gh_api("repos/%s/issues/%d/comments" % (REPO, st["pr"]), "POST", {"body": body})
-    st["replied"].append(to)
+    st["replied"].append(key)
     return res["id"]
 
 
@@ -706,7 +738,9 @@ def cmd_reply(a):
                       "never posted before the push")
     with locked(a.pr) as (box, save):
         st = require(box, a.pr)
-        require_active(st)
+        # A decision reply is posted by the session after the worker exited; a running
+        # run is the worker's own recovery path. Staging and Bits stay running-only.
+        require_active(st, kinds=("running", "waiting_parent"))
         ack_keys(st, a.ack)
         posted = post_reply(st, a.to, a.kind, body)
         log(st, "answered", "%s %d" % (a.kind, a.to))
@@ -802,6 +836,9 @@ def cmd_stage_handoff(a):
             index = os.path.join(tempfile.mkdtemp(dir=state_dir(), prefix=".idx-"), "index")
             env_index = dict(os.environ, GIT_INDEX_FILE=index)
             try:
+                # Seed the temp index from the expected head first: an empty index would
+                # report every tracked file a local ignore rule skips as deleted.
+                run(["git", "read-tree", st["expected_head"]], GIT_TIMEOUT_S, cwd=top, env=env_index)
                 run(["git", "add", "-A"], GIT_TIMEOUT_S, cwd=top, env=env_index)
                 files = [f for f in run(["git", "diff", "--cached", "--name-only", "--no-renames", "-z",
                                          st["expected_head"]], GIT_TIMEOUT_S, cwd=top,
@@ -879,15 +916,21 @@ def cmd_apply_handoff(a):
         head = git("rev-parse", "HEAD")
         resume = False
         if head == h["base_head"] and h.get("applying"):
-            # A crash between `git apply --index` and the commit leaves the patch in the
-            # index and worktree. Resume only when the tree is exactly the applied patch;
-            # anything else falls back to the dirty-tree refusal below.
-            diff = subprocess.run(["git", "diff", "--binary", "--full-index", "HEAD"], capture_output=True)
-            with open(h["patch"], "rb") as f:
-                resume = diff.returncode == 0 and diff.stdout == f.read()
-            if not resume:
-                raise Refused("a previous apply left the checkout dirty with something other "
-                              "than this handoff; commit or stash those changes first")
+            if not git("status", "--porcelain", "--untracked-files=no"):
+                # The intent flag was saved but the apply never ran: a clean tree means a
+                # fresh apply, not a refusal loop.
+                h.pop("applying", None)
+                save(st)
+            else:
+                # A crash between `git apply --index` and the commit leaves the patch in
+                # the index and worktree. Resume only when the tree is exactly the applied
+                # patch; anything else falls back to the dirty-tree refusal below.
+                diff = subprocess.run(["git", "diff", "--binary", "--full-index", "HEAD"], capture_output=True)
+                with open(h["patch"], "rb") as f:
+                    resume = diff.returncode == 0 and diff.stdout == f.read()
+                if not resume:
+                    raise Refused("a previous apply left the checkout dirty with something other "
+                                  "than this handoff; commit or stash those changes first")
         elif git("status", "--porcelain", "--untracked-files=no"):
             raise Refused("session checkout has uncommitted changes; commit or stash them first")
         if head != h["base_head"]:
@@ -1005,11 +1048,12 @@ def guard_push(st, h, head):
         git("fetch", "-q", trusted_remote(st), st["base"], timeout=PUSH_TIMEOUT_S)
         if run(["git", "merge-base", "--is-ancestor", "FETCH_HEAD", head], GIT_TIMEOUT_S)[0] != 0:
             raise Refused("HEAD is not rebased onto %s/%s; rebase first" % (st["remote"], st["base"]))
-        parents = git("rev-list", "--parents", "-n", "1", head).split()[1:]
-        if parents != [git("rev-parse", "FETCH_HEAD")]:
-            # A merge of the fetched base into the old branch reaches the base through its
-            # second parent and would satisfy the ancestor check above.
-            raise Refused("HEAD is a merge, not a rebase of %s" % st["base"])
+        if git("rev-list", "--min-parents=2", "FETCH_HEAD..HEAD"):
+            # A merge of the fetched base into the old branch reaches the base through
+            # its second parent and would satisfy the ancestor check above; a rebase of
+            # any number of commits carries no merge commit in the replayed range.
+            raise Refused("HEAD contains a merge commit above %s/%s; rebase instead"
+                          % (st["remote"], st["base"]))
     # The push itself is the point of no return: a deadline that passed during the
     # fetch (five minutes on its own) must stop it here, not after the push.
     if time.time() >= st["deadline_at"]:
@@ -1027,12 +1071,20 @@ def cmd_push_and_reply(a):
             if candidate is None and current_branch_ref() == "refs/heads/" + st["branch"]:
                 candidate = git("rev-parse", "HEAD")
             if pr_state["state"] != "open":
-                # Recovery of an already-landed push never pushes again: a merged PR or a
-                # branch tip already at the candidate head adopts the push and finishes
-                # the queued replies; anything else refuses without new writes.
+                # Recovery of an already-landed push never pushes again: a branch tip
+                # already at the candidate head adopts the push directly; on a merged PR
+                # the candidate counts as landed only when GitHub's compare says it is
+                # an ancestor of the merge commit (a squash or an unrelated merge never
+                # carried the fix, and the replies would claim a landing that did not
+                # happen); anything else refuses without new writes.
                 tip = git("ls-remote", push_destination(st), "refs/heads/" + st["branch"],
                           timeout=GH_TIMEOUT_S).split("\t")[0]
-                if candidate is None or not (pr_state.get("merged") or tip == candidate):
+                merged = False
+                if candidate is not None and pr_state.get("merged") and pr_state.get("merge_commit_sha"):
+                    cmp = gh_api("repos/%s/compare/%s...%s"
+                                 % (REPO, candidate, pr_state["merge_commit_sha"]), ok404=True) or {}
+                    merged = cmp.get("status") in ("behind", "identical")
+                if candidate is None or not (merged or tip == candidate):
                     raise Refused("PR is no longer open and the handoff's push did not "
                                   "land; no reply is posted")
                 h["phase"], h["pushed"] = "pushed", candidate
@@ -1047,14 +1099,18 @@ def cmd_push_and_reply(a):
                 if head == h["base_head"]:
                     raise Refused("HEAD is still the handoff base: nothing to push (not rebased?)")
                 if h["kind"] == "fix" and head != h.get("commit"):
-                # A fix push is the handoff commit or a signed single-commit amendment of
-                # it on the handoff base: any other history replacement (a reset to a
-                # different reviewed series, a rebase outside the handoff) must not ride
-                # the handoff's lease and replies.
+                # A fix push is the handoff commit, a signed reset+recommit of exactly its
+                # file set, or a signed single-commit amendment of it on the handoff base
+                # (the review-fix-amend cycle edits content, so the patch bytes cannot be
+                # pinned). Any other history replacement must not ride the handoff's
+                # lease and replies.
                     parents = git("rev-list", "--parents", "-n", "1", head).split()[1:]
-                    if parents != [h["base_head"]] \
-                            or committed_files(h["base_head"], head) != sorted(h["files"]) \
-                            or not is_signed(head) or not same_patch(h["base_head"], head, h["patch"]):
+                    if parents == [h["base_head"]]:
+                        if committed_files(h["base_head"], head) != sorted(h["files"]) or not is_signed(head):
+                            raise Refused("HEAD is neither the handoff commit %s nor a signed, "
+                                          "single-commit amendment of it on the handoff base; "
+                                          "re-stage the fix" % (h.get("commit") or "?")[:9])
+                    elif parents != [h.get("commit")] or not is_signed(head):
                         raise Refused("HEAD is neither the handoff commit %s nor a signed, "
                                       "single-commit amendment of it on the handoff base; "
                                       "re-stage the fix" % (h.get("commit") or "?")[:9])
