@@ -425,3 +425,292 @@ TEST_F(ActiveRootTableTest, ConcurrentTransitionsKeepExactCounts) {
   }
   EXPECT_TRUE(groupIdle(roots[0]));
 }
+
+TEST_F(ActiveRootTableTest, SuspendUncountsUntilResume) {
+  const u64 root = ROOT_BASE + 15;
+  ActiveRootRef waiter, a, b;
+  ActiveRootTable::transition(waiter, root);
+  ActiveRootTable::transition(a, root);
+  ActiveRootTable::transition(b, root);
+  ASSERT_EQ(3u, ActiveRootTable::activeCount(a));
+
+  ActiveRootTable::suspend(waiter);
+  EXPECT_EQ(nullptr, waiter.slot);
+  EXPECT_EQ(root, waiter.root);
+  EXPECT_EQ(2u, ActiveRootTable::activeCount(a));
+  // The waiter's own samples carry the count of the others.
+  EXPECT_EQ(2u, ActiveRootTable::activeCount(waiter));
+
+  ActiveRootTable::resume(waiter);
+  EXPECT_EQ(3u, ActiveRootTable::activeCount(a));
+  EXPECT_EQ(3u, ActiveRootTable::activeCount(waiter));
+  EXPECT_EQ(nullptr, waiter.watched);
+  EXPECT_EQ(0u, waiter.wait_depth);
+  EXPECT_EQ(0u, waiter.wait_uncounted);
+
+  ActiveRootTable::clear(waiter);
+  ActiveRootTable::clear(a);
+  ActiveRootTable::clear(b);
+  EXPECT_TRUE(groupIdle(root));
+}
+
+TEST_F(ActiveRootTableTest, NestedWaitsUncountOnceAndRecountAtTheOutermostResume) {
+  const u64 root = ROOT_BASE + 16;
+  ActiveRootRef waiter, other;
+  ActiveRootTable::transition(waiter, root);
+  ActiveRootTable::transition(other, root);
+
+  ActiveRootTable::suspend(waiter);
+  ActiveRootTable::suspend(waiter);
+  ActiveRootTable::suspend(waiter);
+  EXPECT_EQ(1u, ActiveRootTable::owners(ownedWord(root)));
+  EXPECT_EQ(1ULL, waiter.wait_uncounted) << "only the outermost wait uncounted the thread";
+  ActiveRootTable::resume(waiter);
+  ActiveRootTable::resume(waiter);
+  EXPECT_EQ(1u, ActiveRootTable::owners(ownedWord(root))) << "inner resumes must not recount";
+  ActiveRootTable::resume(waiter);
+  EXPECT_EQ(2u, ActiveRootTable::owners(ownedWord(root)));
+
+  ActiveRootTable::clear(waiter);
+  ActiveRootTable::clear(other);
+  EXPECT_TRUE(groupIdle(root));
+}
+
+TEST_F(ActiveRootTableTest, UnmatchedResumeIsANoOp) {
+  const u64 root = ROOT_BASE + 17;
+  ActiveRootRef counted, uncounted;
+  ActiveRootTable::transition(counted, root);
+  ActiveRootTable::resume(counted);
+  EXPECT_EQ(1u, ActiveRootTable::owners(ownedWord(root)));
+
+  // An uncounted thread with a root is not counted by a resume it did not suspend for.
+  ActiveRootTable::setEnabled(false);
+  ActiveRootTable::transition(uncounted, root);
+  ActiveRootTable::setEnabled(true);
+  ActiveRootTable::resume(uncounted);
+  EXPECT_EQ(nullptr, uncounted.slot);
+  EXPECT_EQ(0u, uncounted.wait_depth);
+  EXPECT_EQ(1u, ActiveRootTable::owners(ownedWord(root)));
+
+  ActiveRootTable::clear(counted);
+  ActiveRootTable::clear(uncounted);
+  EXPECT_TRUE(groupIdle(root));
+}
+
+TEST_F(ActiveRootTableTest, WaitOfAnUncountedThreadChangesNoCount) {
+  const u64 root = ROOT_BASE + 18;
+  ActiveRootRef untraced, skipped, other;
+  ActiveRootTable::transition(other, root);
+  ActiveRootTable::suspend(untraced);
+  EXPECT_EQ(0u, untraced.wait_uncounted);
+  ActiveRootTable::resume(untraced);
+  EXPECT_EQ(nullptr, untraced.slot);
+  EXPECT_EQ(0u, untraced.root);
+
+  // Uncounted with a root (activated while disabled): the wait neither uncounts nor recounts.
+  ActiveRootTable::setEnabled(false);
+  ActiveRootTable::transition(skipped, root);
+  ActiveRootTable::setEnabled(true);
+  ActiveRootTable::suspend(skipped);
+  EXPECT_EQ(0u, skipped.wait_uncounted);
+  EXPECT_EQ(nullptr, skipped.watched);
+  ActiveRootTable::resume(skipped);
+  EXPECT_EQ(nullptr, skipped.slot);
+  EXPECT_EQ(1u, ActiveRootTable::owners(ownedWord(root)));
+
+  ActiveRootTable::clear(other);
+  ActiveRootTable::clear(skipped);
+  EXPECT_TRUE(groupIdle(root));
+}
+
+TEST_F(ActiveRootTableTest, ClearWhileSuspendedReleasesNothingTwice) {
+  const u64 root = ROOT_BASE + 19;
+  ActiveRootRef waiter, other;
+  ActiveRootTable::transition(waiter, root);
+  ActiveRootTable::transition(other, root);
+  ActiveRootTable::suspend(waiter);
+
+  ActiveRootTable::clear(waiter);
+  EXPECT_EQ(1u, ActiveRootTable::owners(ownedWord(root)));
+  EXPECT_EQ(nullptr, waiter.watched);
+  EXPECT_EQ(0u, ActiveRootTable::activeCount(waiter));
+  // The wait ends without a root: the thread is not counted again.
+  ActiveRootTable::resume(waiter);
+  EXPECT_EQ(nullptr, waiter.slot);
+  EXPECT_EQ(1u, ActiveRootTable::owners(ownedWord(root)));
+
+  ActiveRootTable::clear(other);
+  EXPECT_TRUE(groupIdle(root));
+}
+
+TEST_F(ActiveRootTableTest, ResumeWhileDisabledDoesNotRecount) {
+  const u64 root = ROOT_BASE + 20;
+  ActiveRootRef waiter;
+  ActiveRootTable::transition(waiter, root);
+  ActiveRootTable::suspend(waiter);
+  ActiveRootTable::setEnabled(false);
+  ActiveRootTable::resume(waiter);
+  EXPECT_EQ(nullptr, waiter.slot);
+  EXPECT_EQ(root, waiter.root);
+  EXPECT_TRUE(groupIdle(root));
+
+  ActiveRootTable::setEnabled(true);
+  ActiveRootTable::transition(waiter, root);
+  EXPECT_EQ(1u, ActiveRootTable::activeCount(waiter));
+  ActiveRootTable::clear(waiter);
+  EXPECT_TRUE(groupIdle(root));
+}
+
+TEST_F(ActiveRootTableTest, ContextSetInsideAWaitCountsTheThreadWithoutDoubleCounting) {
+  // A thread that helps run a task of another root inside its wait, then restores its own.
+  const u64 root = ROOT_BASE + 21;
+  const u64 helped = ROOT_BASE + 22;
+  ActiveRootRef waiter, other;
+  ActiveRootTable::transition(waiter, root);
+  ActiveRootTable::transition(other, root);
+  ActiveRootTable::suspend(waiter);
+
+  ActiveRootTable::transition(waiter, helped);
+  EXPECT_EQ(nullptr, waiter.watched);
+  EXPECT_EQ(1u, ActiveRootTable::owners(ownedWord(root)));
+  EXPECT_EQ(1u, ActiveRootTable::activeCount(waiter));
+  // A pending wait of the helped task uncounts it there until its own resume.
+  ActiveRootTable::suspend(waiter);
+  EXPECT_EQ(0u, ActiveRootTable::owners(ownedWord(helped)));
+  ActiveRootTable::resume(waiter);
+  EXPECT_EQ(1u, ActiveRootTable::owners(ownedWord(helped)));
+
+  // Restoring the waiting context counts the thread again before its wait ends.
+  ActiveRootTable::transition(waiter, root);
+  EXPECT_EQ(0u, ActiveRootTable::owners(ownedWord(helped)));
+  EXPECT_EQ(2u, ActiveRootTable::owners(ownedWord(root)));
+  ActiveRootTable::resume(waiter);
+  EXPECT_EQ(2u, ActiveRootTable::owners(ownedWord(root)));
+  EXPECT_EQ(0u, waiter.wait_depth);
+
+  ActiveRootTable::clear(waiter);
+  ActiveRootTable::clear(other);
+  EXPECT_TRUE(groupIdle(root));
+  EXPECT_TRUE(groupIdle(helped));
+}
+
+TEST_F(ActiveRootTableTest, WaitsBeyondTheTrackedDepthNeitherUncountNorRecount) {
+  const u64 root = ROOT_BASE + 23;
+  const u64 helped = ROOT_BASE + 24;
+  ActiveRootRef waiter;
+  ActiveRootTable::transition(waiter, root);
+  for (u32 i = 0; i < ActiveRootTable::WAIT_DEPTH_TRACKED; i++) {
+    ActiveRootTable::suspend(waiter);
+  }
+  ActiveRootTable::transition(waiter, helped);
+  ASSERT_EQ(1u, ActiveRootTable::activeCount(waiter));
+
+  // Depth 64 has no bit: its wait leaves the helped root counted.
+  ActiveRootTable::suspend(waiter);
+  EXPECT_EQ(1u, ActiveRootTable::owners(ownedWord(helped)));
+  EXPECT_EQ(1ULL, waiter.wait_uncounted);
+  ActiveRootTable::resume(waiter);
+  EXPECT_EQ(1u, ActiveRootTable::owners(ownedWord(helped)));
+  EXPECT_EQ(ActiveRootTable::WAIT_DEPTH_TRACKED, waiter.wait_depth);
+
+  ActiveRootTable::clear(waiter);
+  for (u32 i = 0; i < ActiveRootTable::WAIT_DEPTH_TRACKED; i++) {
+    ActiveRootTable::resume(waiter);
+  }
+  EXPECT_EQ(0u, waiter.wait_depth);
+  EXPECT_EQ(0u, waiter.wait_uncounted);
+  EXPECT_TRUE(groupIdle(root));
+  EXPECT_TRUE(groupIdle(helped));
+}
+
+TEST_F(ActiveRootTableTest, WaiterSamplesReadZeroOnceItsSlotLeavesTheRoot) {
+  const std::vector<u64> roots = sameGroupRoots(ROOT_BASE + 25, 2);
+  ActiveRootRef waiter, other, rival;
+  ActiveRootTable::transition(waiter, roots[0]);
+  ActiveRootTable::transition(other, roots[0]);
+  ActiveRootTable::suspend(waiter);
+  ASSERT_EQ(1u, ActiveRootTable::activeCount(waiter));
+
+  ActiveRootTable::clear(other);
+  EXPECT_EQ(0u, ActiveRootTable::activeCount(waiter)) << "freed slot: no thread of the root runs";
+  // Another root claims the freed way, the first free one of the group.
+  ActiveRootTable::transition(rival, roots[1]);
+  ASSERT_EQ(waiter.watched, rival.slot);
+  EXPECT_EQ(0u, ActiveRootTable::activeCount(waiter)) << "the slot counts another root now";
+
+  ActiveRootTable::resume(waiter);
+  EXPECT_EQ(1u, ActiveRootTable::activeCount(waiter));
+  EXPECT_NE(rival.slot, waiter.slot);
+  ActiveRootTable::clear(waiter);
+  ActiveRootTable::clear(rival);
+  EXPECT_TRUE(groupIdle(roots[0]));
+}
+
+TEST_F(ActiveRootTableTest, SuspendedAlienLeavesTheAlienCountUntilResume) {
+  const std::vector<u64> roots = sameGroupRoots(ROOT_BASE + 26, ActiveRootTable::WAYS + 1);
+  std::vector<ActiveRootRef> owners(ActiveRootTable::WAYS);
+  for (u32 i = 0; i < ActiveRootTable::WAYS; i++) {
+    ActiveRootTable::transition(owners[i], roots[i]);
+  }
+  ActiveRootRef alien;
+  ActiveRootTable::transition(alien, roots.back());
+  ASSERT_TRUE(alien.alien);
+  ASSERT_EQ(0u, ActiveRootTable::activeCount(owners[0]));
+
+  ActiveRootTable::suspend(alien);
+  EXPECT_FALSE(alien.alien);
+  EXPECT_EQ(0u, groupAliens(roots[0]));
+  EXPECT_EQ(nullptr, alien.watched);
+  // No alien left: the owners' counts are exact again; the waiting alien itself reads 0.
+  EXPECT_EQ(1u, ActiveRootTable::activeCount(owners[0]));
+  EXPECT_EQ(0u, ActiveRootTable::activeCount(alien));
+
+  ActiveRootTable::resume(alien);
+  EXPECT_TRUE(alien.alien);
+  EXPECT_EQ(1u, groupAliens(roots[0]));
+  EXPECT_EQ(0u, ActiveRootTable::activeCount(owners[0]));
+
+  ActiveRootTable::clear(alien);
+  for (ActiveRootRef &owner : owners) {
+    ActiveRootTable::clear(owner);
+  }
+  EXPECT_TRUE(groupIdle(roots[0]));
+}
+
+TEST_F(ActiveRootTableTest, ThreadTeardownWhileSuspendedReleasesNothingTwice) {
+  const u64 root = ROOT_BASE + 27;
+  std::unique_ptr<ProfiledThread, ProfiledThreadDeleter> survivor(ProfiledThread::forTid(5));
+  ProfiledThread *dying = ProfiledThread::forTid(6);
+  ActiveRootTable::transition(survivor->activeRoot(), root);
+  ActiveRootTable::transition(dying->activeRoot(), root);
+  ActiveRootTable::suspend(dying->activeRoot());
+  ASSERT_EQ(1u, survivor->cpaActiveCount());
+
+  ProfiledThread::deleteForTest(dying);
+  EXPECT_EQ(1u, survivor->cpaActiveCount());
+  ActiveRootTable::clear(survivor->activeRoot());
+  EXPECT_TRUE(groupIdle(root));
+}
+
+TEST_F(ActiveRootTableTest, UnclaimAndResetWhileSuspendedEndsTheWait) {
+  const u64 root = ROOT_BASE + 28;
+  std::unique_ptr<ProfiledThread, ProfiledThreadDeleter> thread(ProfiledThread::forTid(7));
+  ActiveRootTable::transition(thread->activeRoot(), root);
+  ActiveRootTable::suspend(thread->activeRoot());
+  ActiveRootTable::suspend(thread->activeRoot());
+
+  thread->unclaimAndResetForTest();
+  EXPECT_TRUE(groupIdle(root));
+  EXPECT_EQ(0u, thread->activeRoot().wait_depth);
+  EXPECT_EQ(0u, thread->activeRoot().wait_uncounted);
+  EXPECT_EQ(nullptr, thread->activeRoot().watched);
+
+  // The next thread on this instance starts outside any wait: its first wait uncounts it.
+  ActiveRootTable::transition(thread->activeRoot(), root);
+  ActiveRootTable::suspend(thread->activeRoot());
+  EXPECT_TRUE(groupIdle(root));
+  ActiveRootTable::resume(thread->activeRoot());
+  EXPECT_EQ(1u, thread->cpaActiveCount());
+  ActiveRootTable::clear(thread->activeRoot());
+  EXPECT_TRUE(groupIdle(root));
+}

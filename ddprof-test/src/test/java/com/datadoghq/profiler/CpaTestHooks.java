@@ -20,6 +20,14 @@ public final class CpaTestHooks {
     profiler.setCurrentTaskId(taskId);
   }
 
+  public static void suspendActiveRoot(JavaProfiler profiler) {
+    profiler.suspendActiveRoot();
+  }
+
+  public static void resumeActiveRoot(JavaProfiler profiler) {
+    profiler.resumeActiveRoot();
+  }
+
   public static void recordLogicalTask(
       JavaProfiler profiler,
       long localRootSpanId,

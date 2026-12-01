@@ -9,7 +9,8 @@ traced requests. Both are off unless the profiler starts with `cpa=true`.
 
 1. **Layer 1, per sample.** `datadog.ExecutionSample` and `datadog.MethodSample`
    carry `activeCount`: the number of threads whose current trace context has the
-   same local root span ID as the sampled thread. A consumer weights a sample by
+   same local root span ID as the sampled thread, minus those the tracer reported
+   as blocked in a wait ([Waits](#waits)). A consumer weights a sample by
    `1 / max(1, activeCount)`.
 2. **Layer 2, per logical task.** A tracer reports logical tasks and the edges
    between them as stackless `datadog.LogicalTask` and `datadog.LogicalEdge`
@@ -50,8 +51,9 @@ Each slot has two atomic 64-bit words:
 
 ### Transitions
 
-`ProfiledThread` holds an `ActiveRootRef`: the slot it is counted in, its root, and
-whether it is an alien. Only the owning thread changes it, outside signal context.
+`ProfiledThread` holds an `ActiveRootRef`: the slot it is counted in, its root,
+whether it is an alien, and its wait state ([Waits](#waits)). Only the owning thread
+changes it, outside signal context.
 
 `ActiveRootTable::transition(ref, newRoot)`:
 
@@ -76,6 +78,31 @@ operations, and no signal handler takes the lock.
 
 `clear(ref)` is `transition(ref, 0)`.
 
+### Waits
+
+A thread that blocks in `Future.get()` or `CompletableFuture.join()` keeps its
+context, so `transition()` alone would keep counting it. The tracer brackets such a
+wait with `suspend(ref)` and `resume(ref)`:
+
+- `suspend()` increments `wait_depth`. If the thread is counted, as an owner or an
+  alien, it releases the membership but keeps `root`, and sets the bit of that depth
+  in `wait_uncounted`.
+- `resume()` decrements `wait_depth`. If the bit of the new depth is set, it clears it
+  and acquires `root` again, unless the thread is already counted, `root` is 0 or
+  CPA is disabled. A `resume()` at depth 0 does nothing.
+- A nested wait therefore finds the thread uncounted and changes no count. Only the
+  matching outer `resume()` counts it again.
+- A `transition()` inside a wait counts the thread as usual. It covers a thread that
+  helps run another task while it waits, for example a `ForkJoinPool` worker in
+  `join()`. A nested wait of that task uncounts the thread until its own `resume()`.
+  When the task ends and the waiting context is set again, the thread counts on its
+  root until the outer wait returns.
+- A `clear()` inside a wait sets `root` to 0, so the `resume()` counts nothing and
+  no count is released twice. `reset(ref)` (`ProfiledThread::unclaimAndReset()`)
+  also zeroes the wait state, because the pool hands the instance to another thread.
+- Waits deeper than 64 (`WAIT_DEPTH_TRACKED`) have no bit: they neither uncount nor
+  recount the thread.
+
 ### Reading the count
 
 `ActiveRootTable::activeCount()` loads the cached slot pointer, the slot word and
@@ -83,6 +110,12 @@ the group `meta` word, all relaxed. It is async-signal-safe. It returns 0 when t
 thread is not counted, and 0 while the group has any alien. A group with an alien
 therefore reports "unknown", never an undercount. An undercount of 1 would claim
 that a parallel request is serial.
+
+An owner that `suspend()` uncounted keeps the slot it left in `watched`, with the
+slot's fingerprint. Its own samples report the count of that slot, which no longer
+includes the thread: the other threads of its root. They report 0 once the slot no
+longer carries the fingerprint, because its last owner freed it or another root
+claimed it. Any transition and the matching `resume()` stop the watch.
 
 An alien is not promoted when a slot frees. The group reports 0 until every alien
 has left. A group gets an alien only when 5 roots meet in it, or when one root has
@@ -98,7 +131,9 @@ as serial.
 |------|------|
 | `setTraceContext0` | `transition(thread, localRootSpanId)`, inside the detached window |
 | `clearTraceContext0` | `ProfiledThread::clearCpaState()`, inside the detached window: `clear()` and task ID 0 |
-| `ProfiledThread::unclaimAndReset()`, `~ProfiledThread()` | `clear()`: an exiting thread leaves its root |
+| `suspendActiveRoot0`, `resumeActiveRoot0` | `suspend()`, `resume()` on `ProfiledThread::current()`; a thread without one is not counted |
+| `ProfiledThread::unclaimAndReset()` | `reset()`: an exiting thread leaves its root and any wait |
+| `~ProfiledThread()` | `clear()`: an exiting thread leaves its root |
 
 The transition runs while the OTEP record is detached. A sample that sees a valid
 record always sees the count of that record's root.
@@ -211,6 +246,8 @@ bridge class in `com.datadoghq.profiler`:
 | Method | JNI |
 |--------|-----|
 | `setCurrentTaskId(int)` | `setCurrentTaskId0` |
+| `suspendActiveRoot()` | `suspendActiveRoot0`; called right before the thread may block on other threads of its request |
+| `resumeActiveRoot()` | `resumeActiveRoot0`; called once per `suspendActiveRoot()`, on every exit of the wait |
 | `recordLogicalTask(long, long, int, String, String, long, long, long, byte)` | `recordLogicalTask0`; a null name becomes `""`; throws `IllegalArgumentException` when `endTicks < startTicks` or when `flags` has a bit other than `FLAG_ANCHOR` or `FLAG_READY_KNOWN` |
 | `recordLogicalEdge(long, int, int, byte)` | `recordLogicalEdge0`; throws `IllegalArgumentException` for a kind outside 1..4 |
 
@@ -219,8 +256,11 @@ Tick values come from `getCurrentTicks()`. The bridge must catch the
 
 ## Limitations
 
-- A platform thread parked in `Future.get()` or `Thread.join()` keeps its context,
-  so it stays counted in `activeCount`. Non-blocking servers and virtual threads,
-  which clear the context on unmount, are not affected.
+- A platform thread blocked in a wait that the tracer does not bracket with
+  `suspendActiveRoot()`, for example `Thread.join()`, a lock or socket I/O, keeps its
+  context, so it stays counted in `activeCount`. Non-blocking servers and virtual
+  threads, which clear the context on unmount, are not affected.
+- A thread that helped run a task inside a wait counts on its root again from the
+  end of that task until the wait returns.
 - `taskId` is stored as set. `clearTraceContext0` resets it to 0. Inside one trace,
   the tracer must reset it when a task ends.

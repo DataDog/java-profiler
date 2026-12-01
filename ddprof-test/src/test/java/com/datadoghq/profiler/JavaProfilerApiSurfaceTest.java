@@ -38,6 +38,8 @@ public class JavaProfilerApiSurfaceTest {
   public void cpaHooksAreNotPublicApi() throws Exception {
     Method[] hooks = {
       JavaProfiler.class.getDeclaredMethod("setCurrentTaskId", int.class),
+      JavaProfiler.class.getDeclaredMethod("suspendActiveRoot"),
+      JavaProfiler.class.getDeclaredMethod("resumeActiveRoot"),
       JavaProfiler.class.getDeclaredMethod(
           "recordLogicalTask",
           long.class,

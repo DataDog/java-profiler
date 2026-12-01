@@ -100,6 +100,8 @@ void ActiveRootTable::transition(ActiveRootRef &ref, u64 new_root) {
   if (new_root == ref.root && (counted || new_root == 0 || !enabled())) {
     return;
   }
+  // The thread now runs under new_root (or none): a wait's watched slot no longer applies.
+  stopWatching(ref);
   if (counted) {
     release(ref);
   }
@@ -107,6 +109,47 @@ void ActiveRootTable::transition(ActiveRootRef &ref, u64 new_root) {
   if (new_root != 0 && enabled()) {
     acquire(ref, new_root);
   }
+}
+
+void ActiveRootTable::reset(ActiveRootRef &ref) {
+  clear(ref);
+  ref.wait_depth = 0;
+  ref.wait_uncounted = 0;
+}
+
+void ActiveRootTable::suspend(ActiveRootRef &ref) {
+  u32 depth = ref.wait_depth++;
+  if (depth >= WAIT_DEPTH_TRACKED || (ref.slot == nullptr && !ref.alien)) {
+    return;
+  }
+  ref.wait_uncounted |= 1ULL << depth;
+  if (ref.slot != nullptr) {
+    // The fingerprint is stored before the pointer that makes a sample read it.
+    __atomic_store_n(&ref.watched_fp, fingerprint(ref.root), __ATOMIC_RELAXED);
+    __atomic_signal_fence(__ATOMIC_SEQ_CST);
+    __atomic_store_n(&ref.watched, ref.slot, __ATOMIC_RELAXED);
+  }
+  // release() keeps ref.root, which resume() counts the thread on again.
+  release(ref);
+}
+
+void ActiveRootTable::resume(ActiveRootRef &ref) {
+  if (ref.wait_depth == 0) {
+    return;
+  }
+  u32 depth = --ref.wait_depth;
+  u64 bit = depth < WAIT_DEPTH_TRACKED ? 1ULL << depth : 0;
+  if ((ref.wait_uncounted & bit) == 0) {
+    return;
+  }
+  ref.wait_uncounted &= ~bit;
+  // Still uncounted unless a transition inside the wait counted it; a context cleared
+  // meanwhile left root 0, so nothing is counted twice.
+  if (ref.slot == nullptr && !ref.alien && ref.root != 0 && enabled()) {
+    acquire(ref, ref.root);
+  }
+  // After acquire(), so a sample in between still reads the watched count, not 0.
+  stopWatching(ref);
 }
 
 void ActiveRootTable::acquire(ActiveRootRef &ref, u64 root) {

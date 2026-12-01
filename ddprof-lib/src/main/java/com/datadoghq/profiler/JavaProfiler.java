@@ -452,8 +452,8 @@ public final class JavaProfiler {
   }
 
   // ---- Critical-path analysis (CPA) PoC hooks -------------------------------------------------
-  // Package-private: reached by tracers through a bridge class in this package. All three are
-  // no-ops on the JFR side unless the profiler was started with "cpa=true".
+  // Package-private: reached by tracers through a bridge class in this package. None of them
+  // writes JFR data or counts a thread unless the profiler was started with "cpa=true".
 
   /** datadog.LogicalEdge kind: the source task forked the target task. */
   static final byte EDGE_FORK = 1;
@@ -481,6 +481,26 @@ public final class JavaProfiler {
    */
   void setCurrentTaskId(int taskId) {
     setCurrentTaskId0(taskId);
+  }
+
+  /**
+   * Stops counting the calling thread in the {@code activeCount} of its local root span until the
+   * matching {@link #resumeActiveRoot()}, for a thread about to block on other threads of its
+   * request. Calls nest: a nested call finds the thread uncounted, unless a context set inside the
+   * outer wait counted it again. While uncounted, the thread's own samples carry the count of the
+   * root's other threads. A no-op for a thread with no counted root.
+   */
+  void suspendActiveRoot() {
+    suspendActiveRoot0();
+  }
+
+  /**
+   * Ends the wait of the matching {@link #suspendActiveRoot()}: the outermost one counts the
+   * calling thread again on its current local root span, if it still has one. A call without a
+   * pending suspend is a no-op.
+   */
+  void resumeActiveRoot() {
+    resumeActiveRoot0();
   }
 
   /**
@@ -641,6 +661,10 @@ public final class JavaProfiler {
   private static native long currentTicks0();
 
   private static native void setCurrentTaskId0(int taskId);
+
+  private static native void suspendActiveRoot0();
+
+  private static native void resumeActiveRoot0();
 
   private static native void recordLogicalTask0(
       long localRootSpanId,

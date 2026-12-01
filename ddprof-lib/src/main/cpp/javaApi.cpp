@@ -525,6 +525,24 @@ Java_com_datadoghq_profiler_JavaProfiler_setCurrentTaskId0(JNIEnv *env, jclass u
   }
 }
 
+// current(), not initCurrentThreadSignalSafe(): a thread without a ProfiledThread is not
+// counted, and its unmatched resume is a no-op, so neither call needs to create one.
+extern "C" DLLEXPORT void JNICALL
+Java_com_datadoghq_profiler_JavaProfiler_suspendActiveRoot0(JNIEnv *env, jclass unused) {
+  ProfiledThread *current = ProfiledThread::current();
+  if (current != nullptr) {
+    ActiveRootTable::suspend(current->activeRoot());
+  }
+}
+
+extern "C" DLLEXPORT void JNICALL
+Java_com_datadoghq_profiler_JavaProfiler_resumeActiveRoot0(JNIEnv *env, jclass unused) {
+  ProfiledThread *current = ProfiledThread::current();
+  if (current != nullptr) {
+    ActiveRootTable::resume(current->activeRoot());
+  }
+}
+
 extern "C" DLLEXPORT void JNICALL
 Java_com_datadoghq_profiler_JavaProfiler_recordLogicalTask0(
     JNIEnv *env, jclass unused, jlong localRootSpanId, jlong spanId, jint taskId,

@@ -177,8 +177,9 @@ void ProfiledThread::unclaimAndReset() {
     _otel_tag_encodings[index] = 0;
   }
   // The slot is decremented here, not left for a later chunk-epoch sweep: a pooled
-  // instance is reused by another thread, which must start uncounted.
-  clearCpaState();
+  // instance is reused by another thread, which must start uncounted and outside any wait.
+  ActiveRootTable::reset(_active_root);
+  setCpaTaskId(0);
 
   // otel_thread_ctx_v1 is a genuine thread_local pointer (not the custom
   // ThreadLocal in this file) that external OTel profilers dereference
