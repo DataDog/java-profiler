@@ -1281,4 +1281,28 @@ TEST(DwarfEhFrame, PcValExpressionOverrunningSectionIsBoundedBySection) {
     delete dwarf;
 }
 
+// An expression length overrunning the record must be bounded by the record
+// end, not the section end: the next record's bytes must not decode as
+// expression ops for this FDE. The next record's length field is chosen so
+// its first two bytes decode as DW_OP_breg_pc(4) under a section-end bound.
+TEST(DwarfEhFrame, PcValExpressionOverrunningRecordStopsAtRecordEnd) {
+    std::vector<uint8_t> buf;
+    appendCieWithCodeAlign(buf, 4);
+    // The expression length (0x20 = 32) overruns this FDE's remaining 0 bytes
+    // and, unbounded, would reach 32 bytes past the record.
+    appendFdeWithInstructions(buf, 0, 100, {0x16, static_cast<uint8_t>(DW_REG_PC), 0x20});
+    // Next record's length field, little-endian. Its first two bytes are
+    // OP_BREG_PC and 4: with a section-end bound on the expression window
+    // they decode as DW_OP_breg_pc(4) for this FDE.
+    put8(buf, OP_BREG_PC);
+    put8(buf, 4);
+    // Section ends here: no terminator, the trailing bytes end the buffer.
+    DwarfParser* dwarf = parseBuf(buf);
+    EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), SKIP_TEST_RANGE_START));
+    EXPECT_EQ(fpOffAtLoc(dwarf->table(), dwarf->count(), SKIP_TEST_RANGE_START), DW_SAME_FP)
+        << "the next record's bytes must not decode as expression ops for this FDE";
+    free(dwarf->table());
+    delete dwarf;
+}
+
 #endif  // DWARF_SUPPORTED

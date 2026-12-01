@@ -571,7 +571,7 @@ void DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         break;
       case DW_CFA_val_expression:
         if (getLeb() == DW_REG_PC) {
-          int pc_off = parseExpression();
+          int pc_off = parseExpression(end);
           if (pc_off != 0) {
             fp_off = DW_PC_OFFSET | (pc_off << 1);
           }
@@ -624,16 +624,19 @@ void DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
 // Parse a limited subset of DWARF expressions, which is used in
 // DW_CFA_val_expression to point to the previous PC relative to the current PC.
 // Returns the offset of the previous PC from the current PC.
-int DwarfParser::parseExpression() {
+// `end` is the enclosing record's end: an image-supplied expression length
+// overrunning the record must not feed the next record's bytes into the
+// expression decoder.
+int DwarfParser::parseExpression(const char *end) {
   int pc_off = 0;
   int tos = 0;
 
   u32 len = getLeb();
   // Bound in integer space: `_ptr + len` with an image-supplied len can point
-  // past the section, which is UB before any comparison can run.
-  const char *end = len <= (size_t)(_section_end - _ptr) ? _ptr + len : _section_end;
+  // past the record, which is UB before any comparison can run.
+  const char *expr_end = len <= (size_t)(end - _ptr) ? _ptr + len : end;
 
-  while (_ptr < end) {
+  while (_ptr < expr_end) {
     u8 op = get8();
     switch (op) {
     case DW_OP_breg_pc:
@@ -669,7 +672,7 @@ int DwarfParser::parseExpression() {
       break;
     default:
       Log::warn("Unknown DWARF opcode 0x%x in %s", op, _name);
-      _ptr = end;
+      _ptr = expr_end;
       return 0;
     }
   }
