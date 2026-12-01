@@ -296,7 +296,7 @@ class DwarfParser {
     CieInfo resolveCie(const char* cie_ptr);
     void parseFde();
     void parseInstructions(u32 loc, const char* end, const CieInfo& cie);
-    int parseExpression();
+    int parseExpression(const char *end);
 
     void addRecord(u32 loc, u32 cfa_reg, int cfa_off, int fp_off, int pc_off, u32 flags);
     FrameDesc* addRecordRaw(u32 loc, int cfa, int fp_off, int pc_off, u32 flags);
