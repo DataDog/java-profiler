@@ -43,6 +43,12 @@ enforced by the CLI.
    paths. The PR checkout is data, never the code source. Because the copy does not
    live in the switchable session worktree, it exists even when the PR branch predates
    the driver.
+
+   Bootstrap exception: while the driver itself is still an unmerged PR, the trusted
+   revision is the reviewed revision of that PR — you are the trust check, and the
+   skill must never point `<trusted-rev>` at a revision nobody reviewed. Once the
+   driver ships on the base branch, `<trusted-rev>` is that branch and the exception
+   is gone.
 4. **Start.** `python3 -I "$T/babysit-pr.py" start --pr <n>`. Results:
    `started`/`resumed` → launch the worker; `live` (exit 3) → another worker owns the
    PR, relay that and stop; `handoff_pending` (exit 4) → handle it (below) first.
@@ -68,7 +74,9 @@ the worker needs:
   1. `apply-handoff --pr <n>` applies it in this checkout and makes the signed commit.
      It refuses a dirty or untracked-file tree, a sequencer operation, another branch,
      or a HEAD that is not the handoff base. A refused signature is a stop: report it,
-     never commit unsigned.
+     never commit unsigned. The scope-guard allowlist travels with the PR itself, so
+     your review of the applied file list — not the file's content — is the check that
+     keeps the worker's reach inside what the PR is allowed to touch.
   2. Run the `pre-pr-review` skill on the `review_range` it prints. Findings go back
      into the fix (amend, then review again) or to the user.
   3. `push-and-reply --pr <n>`. It checks that the PR is open, that the outgoing
