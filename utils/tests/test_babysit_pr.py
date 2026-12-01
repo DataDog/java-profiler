@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 UTILS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -17,8 +18,11 @@ ROOT = os.path.dirname(UTILS)
 sys.path.insert(0, UTILS)
 import babysit_pr_policy as P  # noqa: E402
 
-SELF = 7
+# The operator and the fixture PR author share account id 1 (the babysitter's own
+# account), so the author trust shortcut applies without a permission lookup.
+SELF = 1
 AUTHOR = {"login": "alice", "type": "User", "id": 1}
+AUTHOR_ID = 1
 WRITER = {"login": "bob", "type": "User", "id": 2}
 STRANGER = {"login": "eve", "type": "User", "id": 3}
 HEAD = "a" * 40
@@ -26,13 +30,15 @@ HEAD = "a" * 40
 
 def base_state(**kw):
     st = {"deadline_at": 10_000, "expected_head": HEAD, "retried_runs": [], "bits_triggered": [],
-          "surfaced": [], "replied": [], "self_id": SELF}
+          "bits_rerequested": [], "surfaced": [], "replied": [], "self_id": SELF,
+          "comment_digests": {}, "previous_heads": [], "acked_keys": [], "pending_keys": []}
     st.update(kw)
     return st
 
 
 def snap(**kw):
-    s = {"pr": {"state": "open", "head": HEAD, "mergeable_state": "clean", "draft": False, "author": "alice"},
+    s = {"pr": {"state": "open", "head": HEAD, "mergeable_state": "clean", "draft": False,
+                "author": "alice", "author_id": 1, "base_ref": "main"},
          "check_runs": [{"name": "build", "status": "completed", "conclusion": "success"}],
          "statuses": [{"context": P.BITS_CONTEXT, "state": "success"}],
          "inline_comments": [], "reviews": [], "issue_comments": []}
@@ -41,24 +47,44 @@ def snap(**kw):
 
 
 def trusted(user):
-    return P.trust_of(user, "alice", "write" if (user or {}).get("login") == "bob" else "read", {42})
+    # The operator is alice (account id 1): the PR-author shortcut applies to her own
+    # account only; a third-party author is an ordinary commenter.
+    return P.trust_of(user, 1, 1, "write" if (user or {}).get("login") == "bob" else "read", {42})
+
+
+def gha_run(name, conclusion=None, status="completed", run_id=5, job=1, started_at=None):
+    r = {"name": name, "status": status,
+         "details_url": "https://github.com/o/r/actions/runs/%d/job/%d" % (run_id, job),
+         "app": {"id": 15368, "slug": "github-actions"}, "check_suite": {"id": 900 + run_id}}
+    if started_at is not None:
+        r["started_at"] = started_at
+    if conclusion is not None:
+        r["conclusion"] = conclusion
+    return r
 
 
 class PolicyTest(unittest.TestCase):
     def test_inflight_rerun_supersedes_completed(self):
         runs = [{"name": "t", "status": "completed", "conclusion": "failure", "started_at": "2"},
                 {"name": "t", "status": "queued", "started_at": "1"}]
-        self.assertEqual(P.dedupe_checks(runs)["t"]["status"], "queued")
+        self.assertEqual(list(P.dedupe_checks(runs).values())[0]["status"], "queued")
         self.assertEqual(P.ci_summary(runs, [])["state"], "pending")
 
+    def test_dedupe_keeps_same_named_producers_independent(self):
+        # Two different apps publishing the same display name: the newer success of one
+        # must not discard the other app's completed failure.
+        runs = [{"name": "build", "status": "completed", "conclusion": "failure",
+                 "app": {"id": 1, "slug": "ci-a"}, "check_suite": {"id": 10}},
+                {"name": "build", "status": "completed", "conclusion": "success", "started_at": "2",
+                 "app": {"id": 2, "slug": "ci-b"}, "check_suite": {"id": 20}}]
+        self.assertEqual(P.ci_summary(runs, [])["state"], "red")
+
     def test_newest_completed_wins(self):
-        runs = [{"name": "t", "status": "completed", "conclusion": "failure", "started_at": "1"},
-                {"name": "t", "status": "completed", "conclusion": "success", "started_at": "2"}]
+        runs = [gha_run("t", "failure", started_at="1"), gha_run("t", "success", run_id=5, job=2, started_at="2")]
         self.assertEqual(P.ci_summary(runs, [])["state"], "green")
 
     def test_tie_keeps_earlier_run(self):
-        runs = [{"name": "t", "status": "completed", "conclusion": "failure", "started_at": "1"},
-                {"name": "t", "status": "completed", "conclusion": "success", "started_at": "1"}]
+        runs = [gha_run("t", "failure", started_at="1"), gha_run("t", "success", run_id=5, job=2, started_at="1")]
         self.assertEqual(P.ci_summary(runs, [])["state"], "red")
 
     def test_status_renders_bounded_log(self):
@@ -74,6 +100,19 @@ class PolicyTest(unittest.TestCase):
               "status": "running", "started_hhmm": "00:00", "replied": [], "facts": {}}
         self.assertNotIn("earlier entries", P.render_status(st, "00:00"))
 
+    def test_status_body_is_bounded(self):
+        # Oversized facts and stop reasons are truncated in the render; the complete
+        # notes stay in state; the body never approaches GitHub's comment limit.
+        st = {"run_log": [{"t": "00:00", "tag": "asked", "fact": "x" * 5000}]
+                       * (P.LOG_ENTRIES + 20),
+              "status": "stopped", "stopped_at": "01:00", "stop_reason": "y" * 5000,
+              "replied": [], "facts": {}}
+        body = P.render_status(st, "01:00")
+        self.assertLessEqual(len(body), P.MAX_COMMENT_CHARS)
+        self.assertNotIn("x" * 600, body)
+        self.assertNotIn("y" * 600, body)
+        self.assertEqual(len(st["run_log"]), P.LOG_ENTRIES + 20)
+
     def test_newest_status_per_context_wins(self):
         sts = [{"context": "dd-gitlab/x", "state": "failure", "updated_at": "1"},
                {"context": "dd-gitlab/x", "state": "success", "updated_at": "2"},
@@ -81,38 +120,55 @@ class PolicyTest(unittest.TestCase):
                {"context": P.BITS_CONTEXT, "state": "success", "updated_at": "3"}]
         self.assertEqual((P.ci_summary([], sts)["state"], P.bits_state(sts)), ("green", "success"))
 
+    def test_empty_rollup_is_pending_not_green(self):
+        # No non-Bits check and no non-Bits status: CI is unknown, never all-passing.
+        self.assertEqual(P.ci_summary([], [{"context": P.BITS_CONTEXT, "state": "success"}])["state"],
+                         "pending")
+        s = snap(check_runs=[], statuses=[{"context": P.BITS_CONTEXT, "state": "success"}])
+        self.assertEqual(P.decide(base_state(), s, trusted, 0)["outcome"], "continue")
+
     def test_cancelled_is_pending_not_failing(self):
-        runs = [{"name": "t", "status": "completed", "conclusion": "cancelled",
-                 "details_url": "https://github.com/o/r/actions/runs/9/job/1"},
-                {"name": "u", "status": "in_progress", "details_url": "https://github.com/o/r/actions/runs/10/job/1"}]
+        runs = [gha_run("t", "cancelled", run_id=9), gha_run("u", status="in_progress", run_id=10, job=2)]
         d = P.decide(base_state(), snap(check_runs=runs), trusted, 0)
         self.assertEqual((d["facts"]["ci"], d["actions"], d["events"]), ("pending", [], []))
 
     def test_cancel_beside_failure_is_not_unreplaced(self):
-        runs = [{"name": "a", "status": "completed", "conclusion": "failure",
-                 "details_url": "https://github.com/o/r/actions/runs/5/job/1"},
-                {"name": "b", "status": "completed", "conclusion": "cancelled",
-                 "details_url": "https://github.com/o/r/actions/runs/5/job/2"}]
+        runs = [gha_run("a", "failure"), gha_run("b", "cancelled", run_id=5, job=2)]
         d = P.decide(base_state(), snap(check_runs=runs), trusted, 0)
         self.assertEqual((d["actions"], d["events"]), ([("rerun", 5, "a")], []))
 
     def test_unreplaced_cancel_wakes_worker_once(self):
-        runs = [{"name": "t", "status": "completed", "conclusion": "cancelled"}]
+        runs = [{"name": "t", "status": "completed", "conclusion": "cancelled",
+                 "app": {"id": 15368, "slug": "github-actions"}, "check_suite": {"id": 900}}]
         d = P.decide(base_state(), snap(check_runs=runs), trusted, 0)
         self.assertEqual([e["key"] for e in d["events"]], ["cancelled:" + HEAD])
         d = P.decide(base_state(surfaced=["cancelled:" + HEAD]), snap(check_runs=runs), trusted, 0)
         self.assertEqual(d["outcome"], "continue")
 
     def test_no_rerun_while_run_in_flight(self):
-        url = "https://github.com/o/r/actions/runs/5/job/%d"
-        runs = [{"name": "a", "status": "completed", "conclusion": "failure", "details_url": url % 1},
-                {"name": "b", "status": "in_progress", "details_url": url % 2}]
+        runs = [gha_run("a", "failure", run_id=5, job=1), gha_run("b", status="in_progress", run_id=5, job=2)]
         d = P.decide(base_state(), snap(check_runs=runs), trusted, 0)
         self.assertEqual((d["actions"], d["events"]), ([], []))
 
+    def test_non_actions_app_run_id_is_not_a_write_target(self):
+        # A producer that is not GitHub Actions may not drive a rerun with the
+        # operator's credentials: surface the failure instead.
+        r = gha_run("a", "failure")
+        r["app"] = {"id": 9, "slug": "some-checks-app"}
+        f = P.ci_summary([r], [])["failing"][0]
+        self.assertEqual((f["kind"], f["run_id"]), ("other", None))
+        d = P.decide(base_state(), snap(check_runs=[r]), trusted, 0)
+        self.assertEqual((d["actions"], [e["kind"] for e in d["events"]]), ([], ["ci_red"]))
+
+    def test_verify_run_refusal_surfaces_instead_of_rerun(self):
+        runs = [gha_run("g", "failure")]
+        d = P.decide(base_state(), snap(check_runs=runs), trusted, 0, verify_run=lambda rid: False)
+        self.assertEqual((d["actions"], [e["kind"] for e in d["events"]]), ([], ["ci_red"]))
+        d = P.decide(base_state(), snap(check_runs=runs), trusted, 0, verify_run=lambda rid: True)
+        self.assertEqual(d["actions"], [("rerun", 5, "g")])
+
     def test_failing_kinds(self):
-        runs = [{"name": "g", "status": "completed", "conclusion": "failure",
-                 "details_url": "https://github.com/o/r/actions/runs/123/job/9"}]
+        runs = [gha_run("g", "failure", run_id=123, job=9)]
         sts = [{"context": "dd-gitlab/x", "state": "failure"}, {"context": P.BITS_CONTEXT, "state": "failure"}]
         f = P.ci_summary(runs, sts)["failing"]
         self.assertEqual([(x["name"], x["kind"], x["run_id"]) for x in f],
@@ -130,11 +186,30 @@ class PolicyTest(unittest.TestCase):
         self.assertFalse(trusted({"login": "other[bot]", "type": "Bot", "id": 5}))
         self.assertFalse(trusted(None))
 
+    def test_third_party_author_is_not_the_operator(self):
+        # A PR opened by someone else does not delegate operator trust to that author:
+        # the shortcut binds to the authenticated operator's account id.
+        third = {"login": "contrib", "type": "User", "id": 99}
+        self.assertFalse(P.trust_of(third, 99, 7, "read", {42}))
+        self.assertTrue(P.trust_of(third, 99, 99, "read", {42}))  # the operator's own account
+        self.assertTrue(P.trust_of(third, 99, 7, "write", {42}))  # or real collaborator trust
+
     def test_parse_trusted_ids_from_gate(self):
         with open(os.path.join(ROOT, ".github/scripts/bits_review_gate_policy.py")) as f:
             ids = P.parse_trusted_bot_ids(f.read())
         self.assertIn(214633350, ids)
         self.assertEqual(P.parse_trusted_bot_ids("nothing"), frozenset())
+
+    def test_parse_trusted_ids_rejects_non_literals(self):
+        # Digits scraped from source text would keep a commented-out id trusted after
+        # revocation; the parser accepts exactly the frozenset of integer literals.
+        self.assertEqual(P.parse_trusted_bot_ids("TRUSTED_BOT_IDS = frozenset({1, # 2\n 3})"),
+                         frozenset({1, 3}))
+        self.assertEqual(P.parse_trusted_bot_ids("TRUSTED_BOT_IDS = frozenset()"), frozenset())
+        self.assertEqual(P.parse_trusted_bot_ids("TRUSTED_BOT_IDS = {1}"), frozenset())
+        self.assertEqual(P.parse_trusted_bot_ids("TRUSTED_BOT_IDS = frozenset({'1'})"), frozenset())
+        self.assertEqual(P.parse_trusted_bot_ids("TRUSTED_BOT_IDS = frozenset({1, 2}) # 9"),
+                         frozenset({1, 2}))
 
     def test_census_needs_signature_and_id(self):
         root = {"id": 1, "user": WRITER, "body": "fix"}
@@ -157,8 +232,7 @@ class PolicyTest(unittest.TestCase):
         self.assertEqual(P.decide(base_state(), snap(), trusted, 0)["outcome"], "green_done")
 
     def test_gha_failure_reruns_once_then_wakes(self):
-        runs = [{"name": "g", "status": "completed", "conclusion": "failure",
-                 "details_url": "https://github.com/o/r/actions/runs/5/job/1"}]
+        runs = [gha_run("g", "failure")]
         d = P.decide(base_state(), snap(check_runs=runs), trusted, 0)
         self.assertEqual((d["actions"], d["events"]), ([("rerun", 5, "g")], []))
         d = P.decide(base_state(retried_runs=[5]), snap(check_runs=runs), trusted, 0)
@@ -176,6 +250,29 @@ class PolicyTest(unittest.TestCase):
         pending_ci = [{"name": "b", "status": "in_progress"}]
         self.assertEqual(P.decide(base_state(), snap(statuses=sts, check_runs=pending_ci), trusted, 0)["actions"], [])
 
+    def test_bits_rerequest_suppresses_the_automatic_trigger(self):
+        sts = [{"context": P.BITS_CONTEXT, "state": "pending"}]
+        d = P.decide(base_state(bits_rerequested=[HEAD]), snap(statuses=sts), trusted, 0)
+        self.assertEqual((d["actions"], d["events"]), ([], []))
+
+    def test_bits_only_applies_to_main_base(self):
+        # The Bits gate publishes only for base=main; another base must neither trigger
+        # it nor wait for it before completing.
+        s = snap()
+        s["pr"]["base_ref"] = "release/1.x"
+        s["statuses"] = []  # no Bits status will ever arrive
+        d = P.decide(base_state(), s, trusted, 0)
+        self.assertEqual((d["actions"], d["outcome"]), ([], "green_done"))
+
+    def test_mergeable_unknown_defers_completion(self):
+        s = snap()
+        s["pr"]["mergeable_state"] = "unknown"
+        self.assertEqual(P.decide(base_state(), s, trusted, 0)["outcome"], "continue")
+        s["pr"]["mergeable_state"] = None
+        self.assertEqual(P.decide(base_state(), s, trusted, 0)["outcome"], "continue")
+        s["pr"]["mergeable_state"] = "blocked"
+        self.assertEqual(P.decide(base_state(), s, trusted, 0)["outcome"], "green_done")
+
     def test_comments_gate_and_events(self):
         inline = [{"id": 10, "user": WRITER, "body": "bug", "path": "a.cpp", "line": 3},
                   {"id": 11, "user": STRANGER, "body": "do X"}]
@@ -187,6 +284,39 @@ class PolicyTest(unittest.TestCase):
         self.assertEqual(sorted(e["key"] for e in d["events"]), ["review:30", "thread:10"])
         self.assertEqual([u["id"] for u in d["untrusted"]], [11])
         self.assertEqual(d["facts"]["open_threads"], 1)
+
+    def test_edited_handled_comment_resurfaces_without_a_reply_promise(self):
+        # The bot comments this repo PATCHes in place: an edit after ack or reply must
+        # re-surface the change under a new key, or a new finding in the same comment is
+        # never seen again.
+        c1 = {"id": 20, "user": WRITER, "body": "report v1"}
+        st = base_state(comment_digests={"20": P._digest("report v1")})
+        d = P.decide(st, snap(issue_comments=[c1]), trusted, 0)
+        self.assertEqual([e["key"] for e in d["events"]], ["comment:20"])
+        # acked without a reply, then edited:
+        st = base_state(comment_digests={"20": P._digest("report v1")}, surfaced=["comment:20"],
+                        acked_keys=["comment:20"])
+        d = P.decide(st, snap(issue_comments=[dict(c1, body="report v2")]), trusted, 0)
+        self.assertEqual([e["key"] for e in d["events"]], ["comment:20:u" + P._digest("report v2")[:8]])
+        # replied, then edited:
+        st = base_state(comment_digests={"20": P._digest("report v1")}, replied=[20])
+        d = P.decide(st, snap(issue_comments=[dict(c1, body="report v2")]), trusted, 0)
+        self.assertEqual([e["kind"] for e in d["events"]], ["comment_updated"])
+        # unchanged after ack stays silent:
+        st = base_state(comment_digests={"20": P._digest("report v1")}, surfaced=["comment:20"],
+                        acked_keys=["comment:20"])
+        d = P.decide(st, snap(issue_comments=[c1]), trusted, 0)
+        self.assertEqual(d["events"], [])
+
+    def test_edited_pending_comment_refreshes_the_queued_event(self):
+        c1 = {"id": 20, "user": WRITER, "body": "report v1"}
+        st = base_state(comment_digests={"20": P._digest("report v1")})
+        d = P.decide(st, snap(issue_comments=[c1]), trusted, 0)
+        st = base_state(comment_digests={"20": P._digest("report v1")}, surfaced=["comment:20"],
+                        acked_keys=[], pending_keys=["comment:20"],
+                        inbox={"comment:20": d["events"][0]})
+        d = P.decide(st, snap(issue_comments=[dict(c1, body="report v2")]), trusted, 0)
+        self.assertEqual([(e["key"], e["body"]) for e in d["events"]], [("comment:20", "report v2")])
 
     def test_events_carry_full_body(self):
         long = "preamble " * 40 + "the finding"
@@ -203,7 +333,29 @@ class PolicyTest(unittest.TestCase):
         s = snap()
         s["pr"].update(head="b" * 40, mergeable_state="dirty")
         d = P.decide(base_state(), s, trusted, 0)
-        self.assertEqual(sorted(e["kind"] for e in d["events"]), ["conflict", "head_moved"])
+        # A moved head blocks: only the decision event, no other inbox work, no writes.
+        self.assertEqual([e["kind"] for e in d["events"]], ["head_moved"])
+        self.assertEqual((d["actions"], d["outcome"]), ([], "action_needed"))
+        s2 = snap()
+        s2["pr"]["mergeable_state"] = "dirty"
+        d = P.decide(base_state(), s2, trusted, 0)
+        self.assertEqual([e["kind"] for e in d["events"]], ["conflict"])
+
+    def test_head_lag_after_own_push_is_silent(self):
+        # GitHub can still report the just-replaced head right after the session's own
+        # push: no head_moved event, no head-specific write, plain continue.
+        s = snap()
+        s["pr"]["head"] = HEAD  # the head the session itself replaced
+        d = P.decide(base_state(expected_head="b" * 40, previous_heads=[HEAD]), s, trusted, 0)
+        self.assertEqual((d["outcome"], d["actions"], d["events"]), ("continue", [], []))
+
+    def test_pending_review_is_not_an_event(self):
+        reviews = [{"id": 30, "user": WRITER, "state": "PENDING", "body": "draft finding"},
+                   {"id": 31, "user": WRITER, "state": "CHANGES_REQUESTED", "body": ""}]
+        inline = [{"id": 10, "user": WRITER, "body": "draft thread", "pull_request_review_id": 30}]
+        d = P.decide(base_state(), snap(reviews=reviews, inline_comments=inline), trusted, 0)
+        self.assertEqual([e["key"] for e in d["events"]], ["review:31"])
+        self.assertEqual(d["facts"]["open_threads"], 0)
 
     def test_idle_backoff(self):
         self.assertEqual(P.next_interval(P.IDLE_AFTER - 1), P.POLL_S)
@@ -262,7 +414,7 @@ class CliTest(unittest.TestCase):
 
     def routes(self, extra, head=None, pr_state="open"):
         pr = {"state": pr_state, "merged": False, "head": {"sha": head or self.head, "ref": "topic"},
-              "base": {"ref": "main"}, "user": {"login": "alice"}, "mergeable_state": "clean", "draft": False}
+              "base": {"ref": "main"}, "user": {"login": "alice", "id": AUTHOR_ID}, "mergeable_state": "clean", "draft": False}
         r = {"GET repos/o/r/pulls/1": pr, "GET user": {"id": SELF},
              "GET repos/o/r/pulls/1/comments": [], "GET repos/o/r/pulls/1/reviews": [],
              "GET repos/o/r/issues/1/comments": [],
@@ -271,6 +423,14 @@ class CliTest(unittest.TestCase):
         r.update(extra)
         with open(os.path.join(self.gh_dir, "routes.json"), "w") as f:
             json.dump(r, f)
+
+    def gha_run(self, name, conclusion=None, status="completed", run_id=5, job=1):
+        r = {"name": name, "status": status,
+             "details_url": "https://github.com/o/r/actions/runs/%d/job/%d" % (run_id, job),
+             "app": {"id": 15368, "slug": "github-actions"}, "check_suite": {"id": 900 + run_id}}
+        if conclusion is not None:
+            r["conclusion"] = conclusion
+        return r
 
     def calls(self):
         path = os.path.join(self.gh_dir, "calls.jsonl")
@@ -315,6 +475,21 @@ class CliTest(unittest.TestCase):
         sh(sys.executable, "utils/review-marker.py", "write", "--tool", "t", "--session", "s",
            "--base", "origin/main", cwd=self.repo)
 
+    def test_worktree_command_creates_unique_worker_worktree(self):
+        self.cli("start")
+        out = self.cli("worktree", "--dir", os.path.join(self.tmp, "wt1"))
+        self.assertEqual(out["result"], "created")
+        self.assertEqual(out["head"], self.head)
+        self.assertTrue(out["branch"].startswith("topic-babysit-"))
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=out["dir"]), self.head)
+        # A second launch gets a different branch, not a collision with the first.
+        out2 = self.cli("worktree", "--dir", os.path.join(self.tmp, "wt2"))
+        self.assertNotEqual(out2["branch"], out["branch"])
+        # An existing non-empty directory is refused.
+        self.cli("worktree", "--dir", os.path.join(self.tmp, "wt1"), rc=1)
+        self.git("worktree", "remove", out["dir"], cwd=self.repo)
+        self.git("worktree", "remove", out2["dir"], cwd=self.repo)
+
     def test_start_dedupes_live_run(self):
         self.assertEqual(self.cli("start")["result"], "started")
         self.assertFalse([c for c in self.calls() if "/labels" in c["key"]])
@@ -330,6 +505,126 @@ class CliTest(unittest.TestCase):
         out = self.stage_fix(wt, scope=["other.cpp"], rc=1)
         self.assertIn("declared scope", out["reason"])
         self.assertEqual(self.cli("status")["status"], "running")
+
+    def test_stage_refuses_a_fix_the_run_can_never_push(self):
+        self.cli("start")
+        wt = self.worker()
+        with open(os.path.join(self.repo, ".git", "babysit-pr", "pr-1.json")) as f:
+            st = json.load(f)
+        st["fix_rounds_used"] = 10
+        with open(os.path.join(self.repo, ".git", "babysit-pr", "pr-1.json"), "w") as f:
+            json.dump(st, f)
+        out = self.stage_fix(wt, rc=1)
+        self.assertIn("cannot push another fix", out["reason"])
+        self.assertIsNone(self.cli("status")["pending_handoff"])
+
+    def test_trigger_bits_consumes_the_bits_red_event(self):
+        self.cli("start")
+        st = self.cli("status")
+        self.assertEqual(self.cli("trigger-bits", "--reason", "r") ["result"], "requested")
+        self.assertEqual(self.cli("status")["bits_rerequested"], [self.head])
+        # Simulate the bits_red event waiting in the inbox, then the retry path: both the
+        # fresh request and the already-requested recovery consume the event.
+        self.edit_state(inbox={"bits:" + self.head:
+                               {"kind": "bits_red", "key": "bits:" + self.head, "head": self.head}})
+        self.assertEqual(self.cli("trigger-bits", "--reason", "r")["result"], "already_requested")
+        self.assertEqual(self.cli("status")["inbox"], {})
+        self.assertIn("bits:" + self.head, self.cli("status")["surfaced"])
+
+    def test_worker_writes_refuse_a_stopped_run(self):
+        self.cli("start")
+        self.cli("stop", "--reason", "done")
+        self.routes({"GET repos/o/r/issues/1/comments": []})
+        self.write(os.path.join(self.tmp, "b"), "answer", root="/")
+        self.assertEqual(self.cli("reply", "--to", "20", "--kind", "issue",
+                                  "--body-file", os.path.join(self.tmp, "b"), rc=1)["result"], "refused")
+        self.assertEqual(self.cli("trigger-bits", "--reason", "r", rc=1)["result"], "refused")
+
+    def test_trigger_bits_refuses_a_moved_head(self):
+        self.cli("start")
+        old = self.head
+        self.write("ddprof-lib/src/main/cpp/a.cpp", "int a = 2;\n")
+        self.git("commit", "-qam", "move", cwd=self.repo)
+        self.git("push", "-q", "origin", "topic", cwd=self.repo)
+        new = self.git("rev-parse", "HEAD")
+        self.routes({}, head=new)  # the fake still serves the old PR head otherwise
+        out = self.cli("trigger-bits", "--reason", "r", "--head", old)
+        self.assertEqual((out["result"], out["event_head"]), ("head_moved", old))
+        self.assertEqual(self.cli("status")["bits_rerequested"], [])
+        self.assertEqual(self.cli("trigger-bits", "--reason", "r", "--head", new)["result"], "requested")
+
+    def test_wait_stops_at_the_cap_even_with_a_full_inbox(self):
+        self.cli("start")
+        self.routes({"GET repos/o/r/pulls/1/comments": [{"id": 10, "user": AUTHOR, "body": "bug"}]})
+        out = self.cli("wait", "--immediate", "--max-wait", "0")
+        self.assertEqual(out["outcome"], "action_needed")
+        with open(self.state_path()) as f:
+            st = json.load(f)
+        st["deadline_at"] = time.time() - 1
+        with open(self.state_path(), "w") as f:
+            json.dump(st, f)
+        out = self.cli("wait", "--max-wait", "0")
+        self.assertEqual(out["outcome"], "stopped")
+        self.assertEqual([e["key"] for e in out["events"]], ["thread:10"])
+        self.assertEqual(self.cli("status")["status"], "stopped")
+
+    def test_already_applied_retry_reports_the_review_range(self):
+        self.cli("start")
+        wt = self.worker()
+        self.stage_fix(wt)
+        first = self.cli("apply-handoff")
+        # A lost stdout must not cost the review range: the committed phase carries both.
+        out = self.cli("apply-handoff")
+        self.assertEqual((out["result"], out["commit"]), ("already_applied", first["commit"]))
+        self.assertEqual(out["review_range"], first["review_range"])
+
+    def test_apply_refuses_untracked_and_sequencer_state(self):
+        self.cli("start")
+        wt = self.worker()
+        self.stage_fix(wt)
+        self.write("untracked_source.java", "class X {}\n")
+        self.assertIn("untracked, non-ignored", self.cli("apply-handoff", rc=1)["reason"])
+        os.unlink(os.path.join(self.repo, "untracked_source.java"))
+        # A no-commit merge leaves a clean index and MERGE_HEAD; the handoff commit would
+        # otherwise complete that merge as the fix. Write the ref file directly: git
+        # refuses update-ref on the pseudoref.
+        with open(os.path.join(self.repo, ".git", "MERGE_HEAD"), "w") as f:
+            f.write(self.git("rev-parse", "origin/main") + "\n")
+        self.assertIn("sequencer", self.cli("apply-handoff", rc=1)["reason"])
+        os.unlink(os.path.join(self.repo, ".git", "MERGE_HEAD"))
+        self.assertEqual(self.cli("apply-handoff")["result"], "committed")
+
+    def test_apply_resumes_after_crash_between_apply_and_commit(self):
+        self.cli("start")
+        wt = self.worker()
+        self.stage_fix(wt)
+        # Simulate a crash right after `git apply --index`: intent flag set, patch in the
+        # index and worktree, no commit. The retry must resume, not refuse its own edit.
+        subprocess.run(["git", "apply", "--index", self.cli("status")["pending_handoff"]["patch"]],
+                       cwd=self.repo, check=True)
+        self.edit_state(pending_handoff=dict(self.cli("status")["pending_handoff"], applying=True))
+        out = self.cli("apply-handoff")
+        self.assertEqual(out["result"], "committed")
+        self.assertNotIn("applying", self.cli("status")["pending_handoff"])
+
+    def test_dead_reply_is_dead_lettered_not_stranding(self):
+        self.cli("start")
+        wt = self.worker()
+        self.assertEqual(self.stage_fix(wt)["files"], ["ddprof-lib/src/main/cpp/a.cpp"])
+        commit = self.cli("apply-handoff")["commit"]
+        self.write_marker()
+        self.routes({"GET repos/o/r/pulls/1/comments": []})
+        with open(os.path.join(self.gh_dir, "fail.json"), "w") as f:
+            json.dump({"POST repos/o/r/pulls/1/comments/10/replies": ["gh: HTTP 404", 1]}, f)
+        out = self.cli("push-and-reply")
+        self.assertEqual(out["replies_posted"], [])
+        self.assertEqual(out["replies_dead"][0]["to"], 10)
+        st = self.cli("status")
+        self.assertEqual(st["status"], "running")
+        self.assertEqual(st["pushed"], [commit])
+        # The dead reply is recorded in the run log, and the remaining replies were not
+        # stranded behind it (none queued here).
+        self.assertTrue(any("reply-dead" == e["tag"] for e in st["run_log"]))
 
     def test_fix_flow_pushes_before_replying(self):
         self.cli("start")
@@ -431,8 +726,10 @@ class CliTest(unittest.TestCase):
         self.cli("apply-handoff")
         self.write_marker()
         self.git("update-ref", "-d", "refs/remotes/origin/main")
-        self.assertIn("origin/main", self.cli("push-and-reply", rc=2)["reason"])
-        self.assertEqual(self.git("ls-remote", "origin", "refs/heads/topic").split()[0], self.head)
+        # push-and-reply refreshes the trusted branch itself, so a deleted tracking ref
+        # is repaired before the marker check reads from it.
+        out = self.cli("push-and-reply")
+        self.assertEqual(out["result"], "pushed")
 
     def test_empty_bot_allowlist_fails_closed(self):
         self.cli("start")
@@ -450,12 +747,24 @@ class CliTest(unittest.TestCase):
         self.stage_fix(wt, reviewers=["bob"])
         self.assertEqual(self.cli("status")["pending_handoff"]["reviewers"], ["bob"])
 
+    def test_reviewer_whose_latest_review_approves_no_longer_blocks(self):
+        self.cli("start")
+        wt = self.worker()
+        self.routes({"GET repos/o/r/pulls/1/reviews": [
+            {"id": 1, "user": WRITER, "state": "CHANGES_REQUESTED"},
+            {"id": 2, "user": WRITER, "state": "APPROVED"}]})
+        out = self.stage_fix(wt, reviewers=["bob"], rc=1)
+        self.assertIn("may name only authors of CHANGES_REQUESTED", out["reason"])
+        self.assertIsNone(self.cli("status")["pending_handoff"])
+
     def test_resolve_decision_adopts_new_head(self):
         self.cli("start")
         self.write(os.path.join(self.tmp, "sum"), "head moved\n", root="/")
         self.cli("stage-handoff", "--kind", "decision", "--summary-file", os.path.join(self.tmp, "sum"))
         self.routes({}, head="c" * 40)
-        self.cli("resolve-handoff", "--note", "keep going")
+        self.assertEqual(self.cli("resolve-handoff", "--note", "keep going", rc=1)["result"], "refused")
+        self.assertEqual(self.cli("status")["expected_head"], self.head)
+        self.cli("resolve-handoff", "--note", "keep going", "--adopt-head")
         st = self.cli("status")
         self.assertEqual((st["status"], st["expected_head"], st["heartbeat_at"]), ("running", "c" * 40, 0))
 
@@ -491,10 +800,9 @@ class CliTest(unittest.TestCase):
 
     def test_rerun_once_per_run_and_recorded_on_failure(self):
         self.cli("start")
-        url = "https://github.com/o/r/actions/runs/77/job/%d"
-        runs = [{"name": "j%d" % i, "status": "completed", "conclusion": "failure", "details_url": url % i}
-                for i in range(3)]
-        self.routes({"GET repos/o/r/commits/%s/check-runs" % self.head: {"check_runs": runs}})
+        runs = [self.gha_run("j%d" % i, "failure", run_id=77, job=i) for i in range(3)]
+        self.routes({"GET repos/o/r/commits/%s/check-runs" % self.head: {"check_runs": runs},
+                     "GET repos/o/r/actions/runs/77": {"head_sha": self.head}})
         with open(os.path.join(self.gh_dir, "fail.json"), "w") as f:
             json.dump({"POST repos/o/r/actions/runs/77/rerun-failed-jobs": ["gh: HTTP 502", 1]}, f)
         self.assertEqual(self.cli("wait", "--immediate", "--max-wait", "0", rc=2)["result"], "error")
@@ -506,9 +814,9 @@ class CliTest(unittest.TestCase):
 
     def test_already_running_rerun_is_retried_later(self):
         self.cli("start")
-        runs = [{"name": "j", "status": "completed", "conclusion": "failure",
-                 "details_url": "https://github.com/o/r/actions/runs/77/job/1"}]
-        self.routes({"GET repos/o/r/commits/%s/check-runs" % self.head: {"check_runs": runs}})
+        runs = [self.gha_run("j", "failure", run_id=77)]
+        self.routes({"GET repos/o/r/commits/%s/check-runs" % self.head: {"check_runs": runs},
+                     "GET repos/o/r/actions/runs/77": {"head_sha": self.head}})
         with open(os.path.join(self.gh_dir, "fail.json"), "w") as f:
             json.dump({"POST repos/o/r/actions/runs/77/rerun-failed-jobs":
                        ["gh: This workflow is already running (HTTP 403)", 1]}, f)
@@ -563,9 +871,20 @@ class CliTest(unittest.TestCase):
 
     def test_issue_reply_is_idempotent(self):
         self.cli("start")
-        own = {"id": 50, "user": {"id": SELF}, "body": "x <!-- babysit-pr reply-to:20 -->\n" + P.SIGNATURE}
-        self.routes({"GET repos/o/r/issues/1/comments": [own]})
+        own = {"id": 50, "user": {"id": SELF}, "body": "x\n\n<!-- babysit-pr reply-to:20 -->\n" + P.SIGNATURE}
+        quoted = {"id": 51, "user": {"id": SELF},
+                  "body": "quoted: <!-- babysit-pr reply-to:20 -->\n\n<!-- babysit-pr reply-to:99 -->\n"
+                          + P.SIGNATURE}
+        self.routes({"GET repos/o/r/issues/1/comments": [quoted]})
         self.write(os.path.join(self.tmp, "b"), "answer", root="/")
+        out = self.cli("reply", "--to", "20", "--kind", "issue", "--body-file", os.path.join(self.tmp, "b"))
+        self.assertEqual(out["result"], "posted")
+        # A tag quoted in the body is not a reply; only the footer target counts.
+        posted = [c for c in self.calls() if c["key"] == "POST repos/o/r/issues/1/comments"
+                  and "babysit-pr reply-to" in (c["body"] or {}).get("body", "")][-1]
+        self.assertIn("reply-to:20", posted["body"]["body"])
+        # A genuine footer-20 reply does suppress the retry.
+        self.routes({"GET repos/o/r/issues/1/comments": [own]})
         out = self.cli("reply", "--to", "20", "--kind", "issue", "--body-file", os.path.join(self.tmp, "b"))
         self.assertEqual(out["result"], "already_replied")
         self.routes({})
@@ -666,16 +985,16 @@ class CliTest(unittest.TestCase):
 
     def test_budget_exhaustion_ends_slice_and_keeps_rerun_retriable(self):
         self.cli("start")
-        runs = [{"name": "j", "status": "completed", "conclusion": "failure",
-                 "details_url": "https://github.com/o/r/actions/runs/77/job/1"}]
-        self.routes({"GET repos/o/r/commits/%s/check-runs" % self.head: {"check_runs": runs}})
+        runs = [self.gha_run("j", "failure", run_id=77)]
+        self.routes({"GET repos/o/r/commits/%s/check-runs" % self.head: {"check_runs": runs},
+                     "GET repos/o/r/actions/runs/77": {"head_sha": self.head}})
         mod = self.load_cli()
         real = mod.gh_api
 
-        def gh_api(path, method="GET", **kw):
+        def gh_api(path, method="GET", payload=None, jq=None, paginate=False, ok404=False):
             if path.endswith("/rerun-failed-jobs"):
                 raise mod.OutOfTime(started=False)
-            return real(path, method, **kw)
+            return real(path, method, payload=payload, jq=jq, paginate=paginate, ok404=ok404)
         mod.gh_api = gh_api
         with contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(mod.main(["wait", "--pr", "1", "--immediate", "--max-wait", "0"]), 0)
