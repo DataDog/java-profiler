@@ -656,6 +656,34 @@ TEST(DwarfEhFrameHdr, ZAugmentedFdeWithRejectedCieProducesNoRows) {
     free(dwarf.table());
 }
 
+// A z-augmented FDE whose aug-data-length exceeds the bytes left in the record
+// must be rejected by the integer-space check before the pointer advance
+// (parseFde()'s augmentation-length branch), yielding no rows and no crash.
+TEST(DwarfEhFrameHdr, ZAugmentedFdeAugDataOverrunProducesNoRows) {
+    CieSpec spec;
+    spec.z_augmentation = true;
+    spec.code_align = 4;
+
+    std::vector<uint8_t> body;
+    uint32_t cie_offset = appendCie(body, spec);
+    // FDE: [4-len=13][4-cie_offset][4-pcrel=0][4-range_len][1-aug_data_len=100]
+    // aug_data_len = 100 but 0 aug-data bytes follow: the record header is
+    // well-formed, so only the augmentation-length check rejects it.
+    uint32_t fde_offset = static_cast<uint32_t>(body.size());
+    put32(body, 13);                                  // length
+    put32(body, fde_offset + 4 - cie_offset);         // cie_offset back to CIE
+    put32(body, 0);                                   // range_start pcrel
+    put32(body, 128);                                 // range_len
+    put8(body, 100);                                  // aug_data_len = 100, 0 bytes follow
+
+    std::vector<uint8_t> buf = buildEhFrameHdrImage(body, {fde_offset});
+    const char* base = reinterpret_cast<const char*>(buf.data());
+    DwarfParser dwarf("test", base, base, buf.size(), DwarfParser::EhFrameHdrTag{},
+                      base + buf.size());
+    EXPECT_EQ(0, dwarf.count());
+    free(dwarf.table());
+}
+
 // Real toolchains emit long runs of FDEs sharing one CIE, which parseFde()
 // resolves through a memoized last-CIE slot. Every FDE in such a run must see
 // that CIE's alignment factors, not a stale or default set.
