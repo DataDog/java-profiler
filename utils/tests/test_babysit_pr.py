@@ -632,6 +632,30 @@ class CliTest(unittest.TestCase):
         self.assertEqual([e["key"] for e in out["events"]], ["comment:30"])
         self.assertEqual(self.cli("status")["perm_cache"], {"1": "write"})
 
+    def test_appended_commit_may_not_widen_the_file_set(self):
+        # A signed commit appended to the handoff commit rides the handoff's lease only
+        # within the handoff's declared file set; a wider touch must re-stage.
+        self.cli("start")
+        wt = self.worker()
+        self.stage_fix(wt)
+        self.cli("apply-handoff")
+        self.write("ddprof-lib/src/main/cpp/b.cpp", "int b;\n")
+        self.git("add", "ddprof-lib/src/main/cpp/b.cpp")
+        self.git("commit", "-qm", "extra file")
+        self.write_marker()
+        out = self.cli("push-and-reply", rc=1)
+        self.assertIn("file-set-preserving", out["reason"])
+
+    def test_appended_commit_within_the_file_set_pushes(self):
+        self.cli("start")
+        wt = self.worker()
+        self.stage_fix(wt)
+        self.cli("apply-handoff")
+        self.write("ddprof-lib/src/main/cpp/a.cpp", "int a = 3;  # follow-up\n")
+        self.git("commit", "-qam", "follow-up")
+        self.write_marker()
+        self.assertEqual(self.cli("push-and-reply")["result"], "pushed")
+
     def test_closed_pr_adopts_only_a_push_that_landed_in_the_merge(self):
         # A merged PR adopts the handoff's push only when the candidate commit is an
         # ancestor of the merge commit (GitHub compare status behind/identical); a
@@ -650,12 +674,21 @@ class CliTest(unittest.TestCase):
                      "GET repos/o/r/compare/%s...%s" % (cand, merge_sha): {"status": "diverged"}})
         out = self.cli("push-and-reply", rc=1)
         self.assertIn("did not land", out["reason"])
+        # compare/candidate...merge describes the merge commit relative to the candidate:
+        # behind/diverged never carried the candidate, ahead (or identical) did.
         self.routes({"GET repos/o/r/pulls/1": {"state": "closed", "merged": True,
                                                "merge_commit_sha": merge_sha,
                                                "head": {"sha": self.head, "ref": "topic",
                                                         "repo": {"full_name": "o/r"}},
                                                "base": {"ref": "main", "repo": {"full_name": "o/r"}}},
                      "GET repos/o/r/compare/%s...%s" % (cand, merge_sha): {"status": "behind"}})
+        self.assertIn("did not land", self.cli("push-and-reply", rc=1)["reason"])
+        self.routes({"GET repos/o/r/pulls/1": {"state": "closed", "merged": True,
+                                               "merge_commit_sha": merge_sha,
+                                               "head": {"sha": self.head, "ref": "topic",
+                                                        "repo": {"full_name": "o/r"}},
+                                               "base": {"ref": "main", "repo": {"full_name": "o/r"}}},
+                     "GET repos/o/r/compare/%s...%s" % (cand, merge_sha): {"status": "ahead"}})
         out = self.cli("push-and-reply")
         self.assertEqual(out["result"], "pushed")
         # The recovery completed: replies posted, handoff cleared.
@@ -734,6 +767,68 @@ class CliTest(unittest.TestCase):
         # The inline thread is answered and never re-surfaces; the same-id issue comment
         # is untouched and keeps waiting for its own reply.
         self.assertEqual([e["key"] for e in out["events"]], ["comment:20"])
+
+    def test_review_reply_records_its_own_namespace(self):
+        # Reviews are answered through issue comments, but the answered-record must stay
+        # in the review id space: a same-numbered issue comment stays unanswered.
+        self.cli("start")
+        self.routes({"GET repos/o/r/pulls/1/reviews":
+                     [{"id": 30, "state": "CHANGES_REQUESTED", "body": "fix it", "user": WRITER}],
+                     "GET repos/o/r/issues/1/comments": [{"id": 30, "user": AUTHOR, "body": "hi"}],
+                     "GET repos/o/r/collaborators/bob/permission":
+                     {"permission": "write", "user": {"id": 2, "login": "bob"}}})
+        out = self.cli("wait", "--immediate", "--max-wait", "0")
+        self.assertEqual(sorted(e["key"] for e in out["events"]), ["comment:30", "review:30"])
+        self.write(os.path.join(self.tmp, "b"), "answer", root="/")
+        self.assertEqual(self.cli("reply", "--to", "30", "--kind", "review",
+                                  "--body-file", os.path.join(self.tmp, "b"))["result"], "posted")
+        self.assertEqual(self.cli("status")["replied"], ["review:30"])
+        self.cli("ack", "review:30")
+        out = self.cli("wait", "--max-wait", "0")
+        self.assertEqual([e["key"] for e in out["events"]], ["comment:30"])
+
+    def test_check_dedup_keeps_distinct_workflows_apart(self):
+        # CI Run and Nightly Sanitized Run both publish a check named fuzz: one workflow's
+        # skipped result must not erase the other's failure; a re-triggered run of the
+        # SAME workflow still supersedes its own older failure.
+        self.cli("start")
+        head = self.head
+        self.routes({
+            "GET repos/o/r/commits/%s/check-runs" % head: {"check_runs": [
+                self.gha_run("fuzz", "failure", run_id=5),
+                dict(self.gha_run("fuzz", "skipped", run_id=6), started_at="2026-01-02T00:00:00Z")]},
+            "GET repos/o/r/actions/runs/5": {"name": "CI Run", "head_sha": head},
+            "GET repos/o/r/actions/runs/6": {"name": "Nightly Sanitized Run", "head_sha": head},
+            "GET repos/o/r/collaborators/bob/permission":
+            {"permission": "write", "user": {"id": 2, "login": "bob"}}})
+        self.cli("wait", "--immediate", "--max-wait", "0")
+        # One workflow's skipped result must not erase the other's failure.
+        self.assertEqual(self.cli("status")["facts"]["ci"], "red")
+        self.routes({"GET repos/o/r/commits/%s/check-runs" % head: {"check_runs": [
+            self.gha_run("fuzz", "failure", run_id=5),
+            dict(self.gha_run("fuzz", "success", run_id=7), started_at="2026-01-02T00:00:00Z")]},
+            "GET repos/o/r/actions/runs/5": {"name": "CI Run", "head_sha": head},
+            "GET repos/o/r/actions/runs/7": {"name": "CI Run", "head_sha": head},
+            "GET repos/o/r/collaborators/bob/permission":
+            {"permission": "write", "user": {"id": 2, "login": "bob"}}})
+        self.cli("wait", "--immediate", "--max-wait", "0")
+        # The same workflow re-triggered (a new run): the newer run supersedes its own
+        # workflow's older failure.
+        self.assertEqual(self.cli("status")["facts"]["ci"], "green")
+        self.assertEqual(self.cli("status")["wf_cache"],
+                         {"5": "CI Run", "6": "Nightly Sanitized Run", "7": "CI Run"})
+
+    def test_permission_lookup_hits_the_cache_across_polls(self):
+        self.cli("start")
+        self.routes({"GET user": {"id": 99},
+                     "GET repos/o/r/collaborators/alice/permission":
+                     {"permission": "write", "user": {"id": AUTHOR_ID, "login": "alice"}},
+                     "GET repos/o/r/issues/1/comments":
+                     [{"id": 30, "user": AUTHOR, "body": "hi"}]})
+        self.cli("wait", "--immediate", "--max-wait", "0")
+        self.cli("wait", "--max-wait", "0")
+        calls = [c for c in self.calls() if "collaborators/alice/permission" in c["key"]]
+        self.assertEqual(len(calls), 1)
 
     def test_worker_writes_refuse_a_stopped_run(self):
         self.cli("start")
