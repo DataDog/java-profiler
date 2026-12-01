@@ -281,6 +281,9 @@ namespace {
 struct RootAllocFailure {
     RootAllocFailure() { Dictionary::failRootAllocationForTest(true); }
     ~RootAllocFailure() { Dictionary::failRootAllocationForTest(false); }
+    // A copy's destructor would disarm the injection under a live guard.
+    RootAllocFailure(const RootAllocFailure &) = delete;
+    RootAllocFailure &operator=(const RootAllocFailure &) = delete;
 };
 }
 

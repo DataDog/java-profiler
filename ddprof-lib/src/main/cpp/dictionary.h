@@ -109,6 +109,8 @@ public:
   // Owns _table: a copy would share it and free it twice.
   Dictionary(const Dictionary &) = delete;
   Dictionary &operator=(const Dictionary &) = delete;
+  Dictionary(Dictionary &&) = delete;
+  Dictionary &operator=(Dictionary &&) = delete;
   ~Dictionary();
 
   void clear();
