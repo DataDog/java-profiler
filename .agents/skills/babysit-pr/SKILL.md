@@ -34,8 +34,10 @@ enforced by the CLI.
 
    ```
    T=$TMPDIR/babysit-driver-$$
+   mkdir -p "$T"
    git show <trusted-rev>:utils/babysit-pr.py > "$T/babysit-pr.py"
    git show <trusted-rev>:utils/babysit_pr_policy.py > "$T/babysit_pr_policy.py"
+   git show <trusted-rev>:utils/babysit-scope-guard.py > "$T/babysit-scope-guard.py"
    ```
 
    Run every later command as `python3 -I "$T/babysit-pr.py" ...`; the driver imports
