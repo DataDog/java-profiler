@@ -458,7 +458,7 @@ def make_trusted(st, author_id, author_login):
         uid, login = user.get("id"), user.get("login")
         # The PR author is looked up too: the author shortcut in trust_of covers only the
         # operator's own PR, so a non-operator author still needs a permission verdict.
-        if login and user.get("type") != "Bot" and uid not in st["perm_cache"]:
+        if login and user.get("type") != "Bot" and str(uid) not in st["perm_cache"]:
             res = gh_api("repos/%s/collaborators/%s/permission" % (REPO, login), ok404=True) or {}
             ru = res.get("user") or {}
             # Cached by the immutable account id, and only when the endpoint returned that
@@ -466,7 +466,7 @@ def make_trusted(st, author_id, author_login):
             # account's verdict.
             if ru.get("id") is not None and ru.get("login") == login:
                 st["perm_cache"][str(ru["id"])] = res.get("permission")
-        return policy.trust_of(user, author_id, st.get("self_id"), st["perm_cache"].get(uid and str(uid)), ids)
+        return policy.trust_of(user, author_id, st.get("self_id"), st["perm_cache"].get(str(uid)), ids)
     return trusted
 
 
@@ -531,6 +531,23 @@ def poll_once(pr_number, now):
                 res = gh_api("repos/%s/actions/runs/%d" % (REPO, run_id), ok404=True)
                 runs_seen[run_id] = bool(res) and res.get("head_sha") == snap["pr"]["head"]
             return runs_seen[run_id]
+
+        # Check dedup groups by workflow, not suite (a re-trigger publishes a new suite;
+        # two workflows can share a check name). The run payload carries no workflow, so
+        # resolve it once per run id and cache it in the state for the run's lifetime.
+        st.setdefault("wf_cache", {})
+        for run in snap["check_runs"]:
+            if (run.get("app") or {}).get("slug") != policy.GHA_APP_SLUG or "workflow" in run:
+                continue
+            m = policy.GHA_RUN.search(run.get("details_url") or "") \
+                if "github.com" in (run.get("details_url") or "") else None
+            if not m:
+                continue
+            rid = int(m.group(1))
+            if str(rid) not in st["wf_cache"]:
+                res = gh_api("repos/%s/actions/runs/%d" % (REPO, rid), ok404=True) or {}
+                st["wf_cache"][str(rid)] = res.get("name") or ""
+            run["workflow"] = st["wf_cache"][str(rid)]
 
         try:
             d = policy.decide(state_view, snap, make_trusted(st, snap["pr"]["author_id"], snap["pr"]["author"]), now,
@@ -710,13 +727,14 @@ def post_reply(st, to, kind, body, existing=None):
     """Post one signed reply unless GitHub already holds the babysitter's reply to `to`
     (a crash between the post and the state save); records `to` in replied either way.
     existing is the PR's comments of that kind, fetched when None. The posted id or None.
-    Replied entries are namespaced "inline:<id>"/"issue:<id>": GitHub uses separate id
-    spaces for the comment types, and a bare integer would hide a colliding one."""
-    key = ("inline:" if kind == "inline" else "issue:") + str(to)
+    Replied entries carry the ORIGINATING resource type ("inline:"/"issue:"/"review:"):
+    GitHub uses separate id spaces, and reviews are answered through issue comments, so
+    the transport alone would alias a review id with a same-numbered issue comment."""
+    key = kind + ":" + str(to)
     if key in policy.replied_keys(st):
         return None
     if existing is None:
-        existing = comments(st["pr"], kind)
+        existing = comments(st["pr"], "inline" if kind == "inline" else "issue")
     if any(already_replied(c, to, kind, st["self_id"]) for c in existing):
         st["replied"].append(key)
         return None
@@ -785,9 +803,11 @@ def load_replies(path):
     with open(path) as f:
         replies = json.load(f)
     if not isinstance(replies, list) or not all(
-            isinstance(r, dict) and isinstance(r.get("to"), int) and r.get("kind") in ("inline", "issue")
+            isinstance(r, dict) and isinstance(r.get("to"), int)
+            and r.get("kind") in ("inline", "issue", "review")
             and isinstance(r.get("body"), str) for r in replies):
-        raise Refused('replies file must be a list of {"to": <id>, "kind": "inline"|"issue", "body": "..."}')
+        raise Refused('replies file must be a list of {"to": <id>, "kind": "inline"|"issue"|"review", '
+                      '"body": "..."}')
     return replies
 
 
@@ -1081,9 +1101,11 @@ def cmd_push_and_reply(a):
                           timeout=GH_TIMEOUT_S).split("\t")[0]
                 merged = False
                 if candidate is not None and pr_state.get("merged") and pr_state.get("merge_commit_sha"):
+                    # compare/candidate...merge describes the merge commit relative to the
+                    # candidate: ahead/identical means the merge carries the candidate.
                     cmp = gh_api("repos/%s/compare/%s...%s"
                                  % (REPO, candidate, pr_state["merge_commit_sha"]), ok404=True) or {}
-                    merged = cmp.get("status") in ("behind", "identical")
+                    merged = cmp.get("status") in ("ahead", "identical")
                 if candidate is None or not (merged or tip == candidate):
                     raise Refused("PR is no longer open and the handoff's push did not "
                                   "land; no reply is posted")
@@ -1099,21 +1121,17 @@ def cmd_push_and_reply(a):
                 if head == h["base_head"]:
                     raise Refused("HEAD is still the handoff base: nothing to push (not rebased?)")
                 if h["kind"] == "fix" and head != h.get("commit"):
-                # A fix push is the handoff commit, a signed reset+recommit of exactly its
-                # file set, or a signed single-commit amendment of it on the handoff base
-                # (the review-fix-amend cycle edits content, so the patch bytes cannot be
-                # pinned). Any other history replacement must not ride the handoff's
-                # lease and replies.
+                # A fix push is the handoff commit, a signed single-commit amendment of it
+                # on the handoff base, or a signed commit appended to the handoff commit —
+                # always within exactly the handoff's declared file set. Any other history
+                # replacement, or an appended commit reaching outside the declared files,
+                # must not ride the handoff's lease and replies.
                     parents = git("rev-list", "--parents", "-n", "1", head).split()[1:]
-                    if parents == [h["base_head"]]:
-                        if committed_files(h["base_head"], head) != sorted(h["files"]) or not is_signed(head):
-                            raise Refused("HEAD is neither the handoff commit %s nor a signed, "
-                                          "single-commit amendment of it on the handoff base; "
-                                          "re-stage the fix" % (h.get("commit") or "?")[:9])
-                    elif parents != [h.get("commit")] or not is_signed(head):
+                    if parents not in ([h["base_head"]], [h.get("commit")]) or not is_signed(head) \
+                            or committed_files(h["base_head"], head) != sorted(h["files"]):
                         raise Refused("HEAD is neither the handoff commit %s nor a signed, "
-                                      "single-commit amendment of it on the handoff base; "
-                                      "re-stage the fix" % (h.get("commit") or "?")[:9])
+                                      "file-set-preserving amendment or append to it on the "
+                                      "handoff base; re-stage the fix" % (h.get("commit") or "?")[:9])
                 # Tip check and push both target the push URL: ls-remote on the fetch URL
                 # would verify a different repository than the one the push lands in.
                 dest = push_destination(st)
@@ -1290,7 +1308,7 @@ def main(argv):
     k.add_argument("keys", nargs="+")
     r = add("reply", cmd_reply, "post one non-fix reply")
     r.add_argument("--to", type=int, required=True)
-    r.add_argument("--kind", choices=("inline", "issue"), required=True)
+    r.add_argument("--kind", choices=("inline", "issue", "review"), required=True)
     r.add_argument("--body-file", required=True)
     r.add_argument("--ack", nargs="*")
     t = add("trigger-bits", cmd_trigger_bits, "request a fresh Bits review once per head")
