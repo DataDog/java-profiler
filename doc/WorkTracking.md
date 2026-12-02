@@ -20,7 +20,7 @@ telemetry. Search for duplicates and add new evidence to an existing ticket
 where it fits.
 
 Record the originator, source links, affected users or systems, current behavior,
-intended outcome, scope, constraints and open questions. Use
+intended outcome, scope, constraints, open questions and initial size. Use
 [CODEOWNERS](../.github/CODEOWNERS) to route the work. Flag uncertain ownership or
 missing context for triage. The team owns priorities.
 
@@ -31,8 +31,8 @@ manually; automation uses the same readiness checks and routes judgment calls
 to the relevant owner.
 
 **Ready for Design:** a named owner, a clear problem and outcome, defined scope,
-enough evidence to investigate, and any required alignment recorded. Questions
-that Design can answer may stay open if the ticket names them.
+an initial size, enough evidence to investigate, and any required alignment.
+Questions that Design can answer may stay open if the ticket names them.
 
 ## Design — how
 
@@ -41,8 +41,8 @@ approach and explain material alternatives and trade-offs. Record what must
 hold, such as isolation, compatibility, correctness and performance, and how the
 change rolls out or recovers. Use targeted experiments for uncertain assumptions.
 
-Record an initial size in Intent. Confirm it when the change enters Design.
-Use the highest size that applies and record any size change during Design.
+Confirm the initial size when the change enters Design. Use the highest size
+that applies and record any size change during Design.
 
 | Size | When it applies |
 | --- | --- |
@@ -92,7 +92,8 @@ record why the work departs from it. Link the accepted plan to the ticket and PR
 - Skills describe repeatable procedures: triggers, inputs, tools, expected
   evidence and when to stop or escalate. Give each skill an owner and a source
   of truth. The owner approves changes after realistic invocations and past
-  failures are exercised. Record each invocation and the commit of the skill used.
+  failures are exercised. In the ticket's evidence, record each invocation and
+  the commit that identifies the skill revision.
 - Instructions and skills guide. Hooks, CI and access controls enforce. Use
   fast, actionable hooks during the session and heavier checks at commit or PR
   boundaries. Test permitted and prohibited cases. Rerun representative tasks
@@ -127,14 +128,19 @@ results separate from interpretation. Record unsupported verification as a gap;
 affected checks stay `blocked` or `inconclusive`. Missing evidence is not a pass.
 Rerun checks on a changed candidate before reporting them as passed.
 
-Before Deploy, a verifier independent of the implementing session checks the
-acceptance evidence against the exact candidate and records the result. Code
-review does not substitute for passing acceptance checks.
+Before Deploy, a reviewer or tester who did not implement the change confirms
+that the recorded results cover the required checks and match the exact
+candidate. Record who checked the evidence and their result on the ticket.
 
-**Ready for Deploy:** all required pre-deployment checks have passed on the
-candidate, and the independent verifier has confirmed the evidence. Link the PR
-and accepted plan. Record build, configuration, mock and fixture versions,
-observed results and limitations.
+The verifier need not rerun every local check. A code-review verdict alone
+is not verification of acceptance evidence.
+
+**Ready for Deploy:** required pre-deployment checks have passed on the exact
+candidate, and an independent verifier has confirmed the evidence. Link the PR
+and accepted plan.
+
+Record the exact build and configuration, mock and fixture versions, observed
+results and limitations.
 
 Attach a rollout plan with production checks, applicable flags and coordinated
 configuration, initial exposure, promotion and stop criteria, and recovery actions.
@@ -195,10 +201,13 @@ For an artifact change, set Jira `fixVersion` at PR merge to the intended
 release. Confirm which release contains the change and correct the field if the
 version differs. A skipped train alone does not change the target version.
 
-The release queue is merged artifact tickets In Review with pending production
-verification. Group them by `fixVersion`; do not filter out released versions.
-List pending checks on the ticket. Remove it from the release queue only after
-the matching bump PR merges with green CI and the evidence is recorded.
+The release queue tracks merged tickets In Review with artifact verification
+pending. Group them by `fixVersion` and include released versions. List pending
+checks on the ticket.
+
+When the matching bump PR merges with green CI, record the evidence and mark
+the artifact check as passed. The ticket no longer matches the release queue.
+Other acceptance criteria still apply before Done.
 
 ### Ticket status
 
@@ -220,5 +229,8 @@ The phases describe the work; Jira status describes where the ticket stands.
 - No shared phase metrics track speed and human effort alongside rework and
   escaped defects. Comparable baselines and consistent windows are needed
   before setting targets.
+- `build-test-review` does not assign an independent check of local acceptance
+  evidence. The engineer assigns a reviewer or tester to check it before Deploy,
+  including when all the required pre-deployment checks are local.
 - Release automation does not yet post Maven publication and green bump PR
   evidence on matching Jira tickets.

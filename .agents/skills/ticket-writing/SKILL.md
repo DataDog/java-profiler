@@ -78,7 +78,5 @@ The `pr-writing` skill's style rules apply to every ticket text and comment.
   of them are Done.
 - A merged PR with production checks still pending stays In Review. Its comment lists
   the pending checks. Merging alone is never Done.
-- When an artifact change merges, set Jira `fixVersion` to the intended release. At
-  release, confirm that it contains the change and correct `fixVersion` if needed.
-  Follow the [release queue rules](../../../doc/WorkTracking.md#production-verification-for-a-library).
+- When an artifact change merges, follow the [release tracking procedure](../../../doc/WorkTracking.md#production-verification-for-a-library).
 - Before Done, post a closing comment that maps every criterion to its passing evidence.
