@@ -5,7 +5,7 @@ title: glibc-arm64-hotspot-jdk11
 
 ## glibc-arm64-hotspot-jdk11 - ✅ PASS
 
-**Date:** 2026-12-02 03:44:31 EST
+**Date:** 2026-12-02 05:53:08 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: glibc-arm64-hotspot-jdk11
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 101 |
-| Sample Rate | 1.68/sec |
-| Health Score | 105% |
-| Threads | 8 |
-| Allocations | 61 |
+| CPU Samples | 88 |
+| Sample Rate | 1.47/sec |
+| Health Score | 92% |
+| Threads | 9 |
+| Allocations | 70 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 23 |
-| Sample Rate | 0.38/sec |
-| Health Score | 24% |
-| Threads | 7 |
-| Allocations | 10 |
+| CPU Samples | 24 |
+| Sample Rate | 0.40/sec |
+| Health Score | 25% |
+| Threads | 6 |
+| Allocations | 18 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 35-35 cores)</summary>
 
 ```
-1796200717 35
-1796200722 35
-1796200727 35
-1796200732 35
-1796200737 35
-1796200742 35
-1796200747 35
-1796200752 35
-1796200757 35
-1796200762 35
-1796200767 35
-1796200772 35
-1796200777 35
-1796200782 35
-1796200787 35
-1796200792 35
-1796200797 35
-1796200802 35
-1796200807 35
-1796200812 35
+1796208534 35
+1796208539 35
+1796208544 35
+1796208549 35
+1796208554 35
+1796208559 35
+1796208564 35
+1796208569 35
+1796208574 35
+1796208579 35
+1796208584 35
+1796208589 35
+1796208594 35
+1796208599 35
+1796208604 35
+1796208609 35
+1796208614 35
+1796208619 35
+1796208624 35
+1796208629 35
 ```
 </details>
 
