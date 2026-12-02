@@ -50,6 +50,8 @@ The `pr-writing` skill's style rules apply to every ticket text and comment.
   what produced it: the candidate commit and the configuration (build type, platform,
   harness and version); for a production check, the deployed revision, environment and
   observation window. Put the interpretation in its own paragraph, after the table.
+- **Independent acceptance-evidence check.** In the ticket comment, record the
+  verifier's name or session ID, the exact candidate commit, and the outcome.
 - **After the candidate changes,** re-run each check on the new candidate before you
   report it as passed. Until then, report the check as `inconclusive` for the new
   candidate, and name the earlier commit and its result.
@@ -78,5 +80,6 @@ The `pr-writing` skill's style rules apply to every ticket text and comment.
   of them are Done.
 - A merged PR with production checks still pending stays In Review. Its comment lists
   the pending checks. Merging alone is never Done.
-- When an artifact change merges, follow the [release tracking procedure](../../../doc/WorkTracking.md#production-verification-for-a-library).
+- When an artifact change merges, record the intended version as described in
+  [Release tracking](../../../doc/WorkTracking.md#release-tracking).
 - Before Done, post a closing comment that maps every criterion to its passing evidence.

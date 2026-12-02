@@ -31,8 +31,8 @@ manually; automation uses the same readiness checks and routes judgment calls
 to the relevant owner.
 
 **Ready for Design:** a named owner, a clear problem and outcome, defined scope,
-an initial size, enough evidence to investigate, and any required alignment.
-Questions that Design can answer may stay open if the ticket names them.
+enough evidence to investigate, and any required alignment recorded. Questions
+that Design can answer may stay open if the ticket names them.
 
 ## Design — how
 
@@ -92,8 +92,8 @@ record why the work departs from it. Link the accepted plan to the ticket and PR
 - Skills describe repeatable procedures: triggers, inputs, tools, expected
   evidence and when to stop or escalate. Give each skill an owner and a source
   of truth. The owner approves changes after realistic invocations and past
-  failures are exercised. In the ticket's evidence, record each invocation and
-  the commit that identifies the skill revision.
+  failures are exercised. If a skill invocation produces evidence for a check,
+  record the invocation and the skill revision's commit on the ticket.
 - Instructions and skills guide. Hooks, CI and access controls enforce. Use
   fast, actionable hooks during the session and heavier checks at commit or PR
   boundaries. Test permitted and prohibited cases. Rerun representative tasks
@@ -128,22 +128,22 @@ results separate from interpretation. Record unsupported verification as a gap;
 affected checks stay `blocked` or `inconclusive`. Missing evidence is not a pass.
 Rerun checks on a changed candidate before reporting them as passed.
 
-Before Deploy, a reviewer or tester who did not implement the change confirms
-that the recorded results cover the required checks and match the exact
-candidate. Record who checked the evidence and their result on the ticket.
+The engineer assigns a verifier who did not implement the change. A fresh agent
+session can serve as the verifier if it checks that recorded results cover the
+required checks and match the exact candidate. Record the result on the ticket.
 
-The verifier need not rerun every local check. A code-review verdict alone
-is not verification of acceptance evidence.
+Rerunning every local check is not required. A code-review verdict or test-drive
+result alone does not confirm coverage of the required checks.
 
-**Ready for Deploy:** required pre-deployment checks have passed on the exact
-candidate, and an independent verifier has confirmed the evidence. Link the PR
-and accepted plan.
+**Ready for Deploy:** the ticket has all of the following:
 
-Record the exact build and configuration, mock and fixture versions, observed
-results and limitations.
-
-Attach a rollout plan with production checks, applicable flags and coordinated
-configuration, initial exposure, promotion and stop criteria, and recovery actions.
+- Passing results for all required pre-deployment checks on the exact candidate,
+  with confirmation from the independent verifier.
+- The exact build and configuration, mock and fixture versions, observed results
+  and limitations.
+- Links to the PR and accepted plan, and a rollout plan covering production
+  checks, applicable flags and configuration, initial exposure, promotion and
+  stop criteria, and recovery actions.
 
 ### Verification substrate
 
@@ -197,17 +197,26 @@ configuration, initial exposure, promotion and stop criteria, and recovery actio
 If more than one kind applies, use the strictest verification that applies.
 Every agreed acceptance criterion still needs passing evidence.
 
+### Release tracking
+
 For an artifact change, set Jira `fixVersion` at PR merge to the intended
 release. Confirm which release contains the change and correct the field if the
 version differs. A skipped train alone does not change the target version.
 
-The release queue tracks merged tickets In Review with artifact verification
-pending. Group them by `fixVersion` and include released versions. List pending
-checks on the ticket.
+Use this Jira filter to find potential release queue entries, including released
+versions:
 
-When the matching bump PR merges with green CI, record the evidence and mark
-the artifact check as passed. The ticket no longer matches the release queue.
-Other acceptance criteria still apply before Done.
+```jql
+project = PROF AND component = "library-java" AND status = "In Review"
+  AND fixVersion IS NOT EMPTY ORDER BY fixVersion ASC
+```
+
+The filter is a shortlist. Check the linked PR and pending checks on each ticket.
+Track only merged artifact changes whose artifact check is still pending.
+
+When the matching bump PR merges with green CI, record the evidence and mark the
+artifact check as passed on the ticket. The shortlist can still include that
+ticket while other acceptance criteria are pending.
 
 ### Ticket status
 
@@ -230,7 +239,7 @@ The phases describe the work; Jira status describes where the ticket stands.
   escaped defects. Comparable baselines and consistent windows are needed
   before setting targets.
 - `build-test-review` does not assign an independent check of local acceptance
-  evidence. The engineer assigns a reviewer or tester to check it before Deploy,
-  including when all the required pre-deployment checks are local.
-- Release automation does not yet post Maven publication and green bump PR
-  evidence on matching Jira tickets.
+  evidence. Assign a verifier explicitly, even when all required checks are local.
+- Jira does not track the pending artifact check in a queryable field. Release
+  automation does not yet post Maven publication and green bump PR evidence on
+  matching tickets.
