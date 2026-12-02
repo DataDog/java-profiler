@@ -5,7 +5,7 @@ title: glibc-arm64-hotspot-jdk8
 
 ## glibc-arm64-hotspot-jdk8 - ✅ PASS
 
-**Date:** 2026-12-01 14:09:06 EST
+**Date:** 2026-12-02 00:03:16 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,9 +28,9 @@ title: glibc-arm64-hotspot-jdk8
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 60 |
-| Sample Rate | 1.00/sec |
-| Health Score | 62% |
+| CPU Samples | 71 |
+| Sample Rate | 1.18/sec |
+| Health Score | 74% |
 | Threads | 9 |
 | Allocations | 0 |
 
@@ -38,36 +38,36 @@ title: glibc-arm64-hotspot-jdk8
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 47 |
-| Sample Rate | 0.78/sec |
-| Health Score | 49% |
-| Threads | 10 |
+| CPU Samples | 14 |
+| Sample Rate | 0.23/sec |
+| Health Score | 14% |
+| Threads | 7 |
 | Allocations | 0 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 26-26 cores)</summary>
 
 ```
-1796151900 26
-1796151905 26
-1796151910 26
-1796151915 26
-1796151920 26
-1796151925 26
-1796151930 26
-1796151935 26
-1796151940 26
-1796151945 26
-1796151950 26
-1796151955 26
-1796151960 26
-1796151965 26
-1796151970 26
-1796151975 26
-1796151980 26
-1796151985 26
-1796151990 26
-1796151995 26
+1796187540 26
+1796187545 26
+1796187550 26
+1796187555 26
+1796187560 26
+1796187565 26
+1796187570 26
+1796187575 26
+1796187580 26
+1796187585 26
+1796187590 26
+1796187595 26
+1796187600 26
+1796187605 26
+1796187610 26
+1796187615 26
+1796187620 26
+1796187625 26
+1796187630 26
+1796187635 26
 ```
 </details>
 
