@@ -171,7 +171,7 @@ function passes every argument through untouched.
    commit-message and replies files into `$TMPDIR` — never into the worktree, where
    staging would sweep them up as source changes: a summary file (first line: one-line
    title), a commit message file, and a replies file
-   `[{"to": <id>, "kind": "inline"|"issue", "body": "Fixed in {commit}: ..."}]`. Then:
+   `[{"to": <id>, "kind": "inline"|"issue"|"review", "body": "Fixed in {commit}: ..."}]`. Then:
 
    `b stage-handoff --pr <n> --kind fix --summary-file "$T/S" --message-file "$T/M"
    --replies-file "$T/R" --scope <every changed file> --ack <keys>
