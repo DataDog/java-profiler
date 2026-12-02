@@ -67,7 +67,7 @@ export function splitSegments(command: string): string[] {
   const stack: { ctx: Ctx; depth: number }[] = [];
   let pendingHeredocs: { delim: string; dash: boolean }[] = [];
   let wordStart = true; // a # or a command word may begin here
-  let topParen = 0; // bare parens at top level: (( arithmetic )) holds no heredoc
+  let arith = 0; // (( arithmetic )) depth: << inside arithmetic is a shift, not a heredoc
   const top = () => (stack.length ? stack[stack.length - 1]!.ctx : "");
 
   // shell word at from (quote-aware, backslash escapes), for herestring data
@@ -152,7 +152,7 @@ export function splitSegments(command: string): string[] {
       i--;
       continue;
     }
-    if (ctx === "" && topParen === 0 && ch === "<" && command[i + 1] === "<") {
+    if (ctx === "" && arith === 0 && ch === "<" && command[i + 1] === "<") {
       if (command[i + 2] === "<") { // herestring: the next word is data, never a command
         segments.push(seg + "<<<");
         seg = "";
@@ -198,8 +198,10 @@ export function splitSegments(command: string): string[] {
       segments.push(seg);
       seg = "";
       wordStart = true;
-      if (ch === "(" && stack.length === 0) topParen++;
-      if (ch === ")" && stack.length === 0 && topParen > 0) topParen--;
+      // (( opens arithmetic and )) closes it; a single ( is a subshell, whose
+      // contents parse normally and whose heredocs stay heredocs
+      if (ch === "(" && stack.length === 0 && command[i + 1] === "(") { arith++; i++; }
+      else if (ch === ")" && stack.length === 0 && command[i + 1] === ")" && arith > 0) { arith--; i++; }
       if (ch === "\n" && pendingHeredocs.length && stack.length === 0) {
         i = consumeHeredocs(i + 1) - 1;
       }

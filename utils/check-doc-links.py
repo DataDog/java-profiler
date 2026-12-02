@@ -96,9 +96,14 @@ def _inline_links(line, spans=(), depth=0):
         if span_end is not None:
             i = span_end  # a code span is atomic: no link starts or ends inside it
             continue
-        # bd counts label brackets; depth stays the recursion level
+        # bd counts label brackets; depth stays the recursion level. A code span is
+        # atomic here too: a literal ] inside backticks is not a label delimiter
         bd, j = 1, i + 1
         while j < n and bd:
+            sp_end = next((b for a, b in spans if a <= j < b), None)
+            if sp_end is not None:
+                j = sp_end
+                continue
             if line[j] == "\\":
                 j += 1
             elif line[j] == "[":
@@ -269,7 +274,11 @@ def _listed_paths(root, cands):
     argv = ["git", "-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"]
     res = subprocess.run(argv, stdout=subprocess.PIPE, check=True)
     listed = {p.decode("utf-8", "surrogateescape") for p in res.stdout.split(b"\0") if p}
-    return listed & set(cands)
+    out = listed & set(cands)
+    # ls-files lists files, never directories: a directory target survives only if
+    # kept explicitly, so [x](doc/architecture) resolves in large documents too
+    out |= {c for c in cands if os.path.isdir(os.path.join(root, c))}
+    return out
 
 
 def report(broken, known, include_stale=True):
@@ -328,6 +337,7 @@ def self_test():
             "[escd](Missing\\(12\\).md)",  # EXPECT none: decoded to Missing(12).md, which exists
             "[escd2](Absent\\(3\\).md)",  # EXPECT Absent(3).md: escapes decoded before the lookup
             "[known](Old.md) again",  # EXPECT exempt-once message: KNOWN_BROKEN covers one occurrence
+            "[Closing `]` token](MissingTok.md)",  # EXPECT MissingTok: a bracket inside a code span is not a label delimiter
             "[![![![![![x](Missing12.md)](B.md)](B.md)](B.md)](B.md)](B.md)",  # EXPECT Missing12: nesting beyond the old cap
         ]),
         "doc/B.md": "",
@@ -357,7 +367,8 @@ def self_test():
             "doc/A.md:25: broken link 'MissingImg.md' (link text 'inner') (no such path in the repository)",
             "doc/A.md:27: broken link 'Absent\\\\(3\\\\).md' (link text 'escd2') (no such path in the repository)",
             "doc/A.md:28: broken link 'Old.md' (link text 'known') (no such path in the repository; KNOWN_BROKEN exempts one occurrence)",
-            "doc/A.md:29: broken link 'Missing12.md' (link text 'x') (no such path in the repository)",
+            "doc/A.md:29: broken link 'MissingTok.md' (link text 'Closing `]` token') (no such path in the repository)",
+            "doc/A.md:30: broken link 'Missing12.md' (link text 'x') (no such path in the repository)",
             "doc/A.md: KNOWN_BROKEN entry 'Fixed.md' is no longer broken; remove it"]
     if got != want:
         return False, got

@@ -22,7 +22,7 @@ _MD_EXTS = (".md", ".markdown")
 # copy runs only when it matches this digest; otherwise origin/main's blob runs if it
 # matches; otherwise the check is skipped with a diagnostic. Update the digest whenever
 # utils/check-doc-links.py changes (test_doc_links_guard.sh fails on drift).
-CHECKER_SHA256 = "9bcc22e8cd5ae7c2445ec0f1958c8b6c9afbee97650fe323f173155fca3b12fe"
+CHECKER_SHA256 = "131d88de6756b40029fd1ac8535e1d9fe089d8bb449b586eb0c8706e1266fb46"
 TRUSTED_REF = "refs/remotes/origin/main"
 
 
@@ -69,7 +69,7 @@ def _checker_file(root):
         with open(worktree_path(root), "rb") as fh:
             bytes_blob = fh.read()
     except OSError:
-        pass
+        bytes_blob = None  # unreadable worktree checker: fall through to the origin/main blob
     if bytes_blob is None or hashlib.sha256(bytes_blob).hexdigest() != CHECKER_SHA256:
         try:
             res = subprocess.run(
