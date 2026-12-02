@@ -41,8 +41,8 @@ approach and explain material alternatives and trade-offs. Record what must
 hold, such as isolation, compatibility, correctness and performance, and how the
 change rolls out or recovers. Use targeted experiments for uncertain assumptions.
 
-Size the change when it enters Design. Use the highest size that applies and
-record any size change during Design.
+Record an initial size in Intent. Confirm it when the change enters Design.
+Use the highest size that applies and record any size change during Design.
 
 | Size | When it applies |
 | --- | --- |
@@ -50,10 +50,14 @@ record any size change during Design.
 | M | Touches a critical area or is hard to reverse. |
 | L | Requires alignment with other owners. |
 
-The engineer steers decisions and identifies required human reviews for changes
-to public APIs, security controls, formal models, behavior or interfaces of
-widely used libraries, correctness- or performance-critical code, database
-schema migrations or indexes, and new code or runtime dependencies.
+**Critical areas.** The engineer steers decisions and identifies required human
+reviews for changes in these areas:
+
+- Public APIs, security controls and formal models.
+- Behavior or interfaces of widely used libraries.
+- Correctness- or performance-critical code.
+- Database schema migrations or indexes.
+- New code or runtime dependencies.
 
 Write acceptance criteria before implementation. State what must change and what
 must stay true, using representative inputs or workloads, expected results and
@@ -88,7 +92,7 @@ record why the work departs from it. Link the accepted plan to the ticket and PR
 - Skills describe repeatable procedures: triggers, inputs, tools, expected
   evidence and when to stop or escalate. Give each skill an owner and a source
   of truth. The owner approves changes after realistic invocations and past
-  failures are exercised. Record skill versions and invocations in the evidence.
+  failures are exercised. Record each invocation and the commit of the skill used.
 - Instructions and skills guide. Hooks, CI and access controls enforce. Use
   fast, actionable hooks during the session and heavier checks at commit or PR
   boundaries. Test permitted and prohibited cases. Rerun representative tasks
@@ -123,12 +127,17 @@ results separate from interpretation. Record unsupported verification as a gap;
 affected checks stay `blocked` or `inconclusive`. Missing evidence is not a pass.
 Rerun checks on a changed candidate before reporting them as passed.
 
-**Ready for Deploy:** required pre-deployment checks have passed on the exact
-candidate, with an independent verification pass. Link the PR and accepted plan.
-Record the exact build and configuration, mock and fixture versions, observed
-results and limitations. Attach a rollout plan with production checks, applicable
-flags and coordinated configuration, initial exposure, promotion and stop
-criteria, and recovery actions.
+Before Deploy, a verifier independent of the implementing session checks the
+acceptance evidence against the exact candidate and records the result. Code
+review does not substitute for passing acceptance checks.
+
+**Ready for Deploy:** all required pre-deployment checks have passed on the
+candidate, and the independent verifier has confirmed the evidence. Link the PR
+and accepted plan. Record build, configuration, mock and fixture versions,
+observed results and limitations.
+
+Attach a rollout plan with production checks, applicable flags and coordinated
+configuration, initial exposure, promotion and stop criteria, and recovery actions.
 
 ### Verification substrate
 
@@ -167,7 +176,8 @@ criteria, and recovery actions.
 5. **Close.** Clean up temporary flags, code and validation resources. The
    engineer closes the ticket once every acceptance criterion is verified,
    including any `production-check` criteria. File new findings as new Intent
-   tickets linked to the original change.
+   tickets linked to the original change. Do not reopen closed tickets to absorb
+   new findings.
 
 ### Production verification for a library
 
@@ -181,12 +191,14 @@ criteria, and recovery actions.
 If more than one kind applies, use the strictest verification that applies.
 Every agreed acceptance criterion still needs passing evidence.
 
-For an artifact change, set Jira `fixVersion` at PR merge to the release that
-will contain the change. Keep the ticket In Review and list pending checks until
-verification completes. When the release evidence posting in [Gaps](#gaps) is
-available, it will comment on matching tickets. Until then, use a saved filter
-for In Review tickets with an unreleased `fixVersion` as the release queue.
-Publication is not a pass: a published version can still be waiting for its bump.
+For an artifact change, set Jira `fixVersion` at PR merge to the intended
+release. Confirm which release contains the change and correct the field if the
+version differs. A skipped train alone does not change the target version.
+
+The release queue is merged artifact tickets In Review with pending production
+verification. Group them by `fixVersion`; do not filter out released versions.
+List pending checks on the ticket. Remove it from the release queue only after
+the matching bump PR merges with green CI and the evidence is recorded.
 
 ### Ticket status
 

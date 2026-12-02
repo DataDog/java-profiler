@@ -65,7 +65,7 @@ The `pr-writing` skill's style rules apply to every ticket text and comment.
 | In Progress | From the start of Design through Build and Test |
 | In Review | Every planned PR is open and review is requested, after the pre-PR review gate |
 | Blocked | A dependency outside the assignee's control, such as another team or an external decision, stops all work |
-| Done | Every acceptance criterion has recorded evidence, including the `production-check` criteria |
+| Done | Every acceptance criterion has recorded passing evidence, including any `production-check` criteria |
 
 - Move the status in the same session as the event that causes it, and say so in the
   comment.
@@ -78,4 +78,7 @@ The `pr-writing` skill's style rules apply to every ticket text and comment.
   of them are Done.
 - A merged PR with production checks still pending stays In Review. Its comment lists
   the pending checks. Merging alone is never Done.
-- Before Done, post a closing comment that maps every criterion to its evidence.
+- When an artifact change merges, set Jira `fixVersion` to the intended release. At
+  release, confirm that it contains the change and correct `fixVersion` if needed.
+  Follow the [release queue rules](../../../doc/WorkTracking.md#production-verification-for-a-library).
+- Before Done, post a closing comment that maps every criterion to its passing evidence.
