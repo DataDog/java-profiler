@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { homedir } from "node:os";
 
 // The checker subprocess is digest-pinned: an untrusted branch must not gain code
 // execution through the guard (a session on a fork could otherwise turn any markdown
@@ -13,7 +14,7 @@ import { fileURLToPath } from "node:url";
 // matches this digest; otherwise origin/main's blob runs if it matches; otherwise the
 // check is skipped with a diagnostic. Update the digest whenever check-doc-links.py
 // changes (test_doc_links_guard.sh fails on drift).
-const CHECKER_SHA256 = "ab30c2c7cc55c194d482def68a4df02eddb30520f78acdbbb78c36233ddf0b91";
+const CHECKER_SHA256 = "867360ed72a27225f83223253263087234072cb08e788b110a099c86ae018e62";
 
 // In-loop floor for the doc-reference constraint that utils/check-doc-links.py enforces
 // repo-wide: markdown an agent writes may not introduce a link to a path the repository
@@ -92,6 +93,11 @@ export default function (pi: ExtensionAPI) {
       } catch {
         return undefined; // pi's normalizePath throws the same way: the tool call fails
       }
+    }
+    // pi's normalizePath expands ~ and ~/ against the home directory; the guard must
+    // resolve the same target or its containment decision answers a different path
+    if (p === "~" || p.startsWith("~/")) {
+      p = join(homedir(), p.slice(1));
     }
     if (!/\.(md|markdown)$/i.test(p)) return undefined;
     // Check the document the call would produce, never just the introduced fragment:

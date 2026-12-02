@@ -258,6 +258,37 @@ expect "pi: write with broken link is blocked" 2 "broken link" \
   expect "pi: file:/// write with resolvable links is allowed" 0 "" \
     node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
     "$ROOT/.pi/extensions/doc-links-guard.ts" "$TEMP_REPO" write "file://$TEMP_REPO/notes.md" '[x](fenced-real.md)' content
+  # pi and Claude Code expand ~ against the home directory: a ~-spelled path that
+  # resolves inside the checkout must be checked at its real location. The fixture
+  # lives under $HOME so the ~/ rewrite actually changes the path (mktemp -d lands
+  # in /tmp or /var/folders, neither under $HOME); the write must fail, because the
+  # target's parent directory does not exist and no guard-side write creates it.
+  TILDE_DIR=$(mktemp -d "$HOME/.doc-links-tilde-XXXXXX")
+  TILDE_REPO="$TILDE_DIR/repo"
+  mkdir -p "$TILDE_REPO/utils" "$TILDE_REPO/doc"
+  cp "$ROOT/utils/check-doc-links.py" "$TILDE_REPO/utils/"
+  printf '[real](fenced-real.md)\n' > "$TILDE_REPO/notes.md"
+  printf 't\n' > "$TILDE_REPO/fenced-real.md"
+  git -C "$TILDE_REPO" init -q  # not a checkout: repoRoot fails and the guard allows
+  TILDE_SPELL="${TILDE_REPO/#$HOME/~}"
+  expect "pi: ~-spelled write inside the checkout is checked" 2 "broken link" \
+    node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
+    "$ROOT/.pi/extensions/doc-links-guard.ts" "$TILDE_REPO" write "$TILDE_SPELL/notes.md" '[x](absent.md)' content
+  TILDE_PAYLOAD='{"tool_name":"Write","tool_input":{"file_path":"'"$TILDE_SPELL"'/notes.md","content":"[x](absent.md)\n"}}'
+  # || CLAUDE_RC=$? keeps the blocked hook's exit 2 out of set -e's reach: the
+  # unguarded pipeline would kill the whole suite before the assertion runs
+  CLAUDE_RC=0
+  printf '%s' "$TILDE_PAYLOAD" \
+    | CLAUDE_PROJECT_DIR="$TILDE_REPO" python3 "$ROOT/.claude/hooks/doc-links-guard.py" \
+    >"$TEMP_DIR/out" 2>"$TEMP_DIR/err" || CLAUDE_RC=$?
+  TESTS=$((TESTS + 1))
+  if [ "$CLAUDE_RC" -eq 2 ] && cat "$TEMP_DIR/out" "$TEMP_DIR/err" | grep -qF "broken link"; then
+    pass
+  else
+    fail "claude: ~-spelled write inside the checkout is checked: exit $CLAUDE_RC ($(cat "$TEMP_DIR/err"))"
+  fi
+  rm -rf "$TILDE_DIR"
+
   # a non-local-host file:// URL cannot be resolved (fileURLToPath throws); pi's
   # normalizePath throws the same way, so the tool call itself fails and nothing is
   # written — the guard allowing it is consistent.

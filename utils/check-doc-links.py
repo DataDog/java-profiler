@@ -271,12 +271,17 @@ def _listed_paths(root, cands):
         argv = ["git", "-C", root, "ls-files", "-z", "--cached", "--others",
                 "--exclude-standard", "--"] + [":(literal)" + c for c in sorted(cands)]
         res = subprocess.run(argv, stdout=subprocess.PIPE, check=True)
-        return {p.decode("utf-8", "surrogateescape") for p in res.stdout.split(b"\0") if p}
+        listed = {p.decode("utf-8", "surrogateescape") for p in res.stdout.split(b"\0") if p}
+        # git lists files deleted from the worktree but still in the index; they are
+        # not link targets and must not seed directory resolution
+        return {p for p in listed if os.path.exists(os.path.join(root, p))}
     # a link farm can name thousands of targets: one full enumeration plus an
     # intersection beats a process spawn per chunk on the per-write hot path
     argv = ["git", "-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"]
     res = subprocess.run(argv, stdout=subprocess.PIPE, check=True)
     listed = {p.decode("utf-8", "surrogateescape") for p in res.stdout.split(b"\0") if p}
+    # same worktree-deleted filter as the pathspec branch, before directory derivation
+    listed = {p for p in listed if os.path.exists(os.path.join(root, p))}
     out = listed & set(cands)
     # ls-files lists files, never directories: a directory target resolves when some
     # listed file sits under it, so [x](doc/architecture) works in large documents
@@ -445,10 +450,7 @@ def main(argv):
             paths.add(".")  # the repository root itself always resolves
         try:
             if inside:
-                # git lists files deleted from the worktree but still in the index;
-                # they are not valid link targets
-                paths |= {p for p in _listed_paths(root, inside)
-                          if os.path.exists(os.path.join(root, p))}
+                paths |= _listed_paths(root, inside)  # worktree-deleted entries filtered inside
         except (OSError, subprocess.CalledProcessError) as exc:
             print("doc links: git ls-files failed: %s" % exc, file=sys.stderr)
             return 2

@@ -22,7 +22,7 @@ _MD_EXTS = (".md", ".markdown")
 # copy runs only when it matches this digest; otherwise origin/main's blob runs if it
 # matches; otherwise the check is skipped with a diagnostic. Update the digest whenever
 # utils/check-doc-links.py changes (test_doc_links_guard.sh fails on drift).
-CHECKER_SHA256 = "ab30c2c7cc55c194d482def68a4df02eddb30520f78acdbbb78c36233ddf0b91"
+CHECKER_SHA256 = "867360ed72a27225f83223253263087234072cb08e788b110a099c86ae018e62"
 TRUSTED_REF = "refs/remotes/origin/main"
 
 
@@ -110,7 +110,13 @@ def main():
     # macOS reports /var for /private/var: both sides go through realpath so the
     # containment comparison sees one spelling, like the pi adapter
     root = os.path.realpath(root)
+    # Claude Code expands ~ against the home directory; the guard must resolve the
+    # same target or its containment decision answers a different path. Only the bare
+    # and ~/ forms: os.path.expanduser would also rewrite ~user, which the tools do not
     incoming_path = str(path)
+    if incoming_path == "~" or incoming_path.startswith("~/"):
+        # [1:] keeps the leading slash and os.path.join would discard the home prefix
+        incoming_path = os.path.join(os.path.expanduser("~"), incoming_path[2:])
     if not os.path.isabs(incoming_path):
         base = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
         incoming_path = os.path.join(base, incoming_path)
