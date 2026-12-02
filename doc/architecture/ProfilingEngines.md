@@ -545,9 +545,10 @@ common skeleton and then:
   with no active trace context (`prepareWallPrecheck()`,
   `wallClock.cpp:94`). This can suppress a sample, or weight an "unowned
   blocked" sample.
-- With `_collapsing`, reuses a cached call-trace ID keyed on PC, SP, and span
-  context, which skips the unwind and increments `SKIPPED_WALLCLOCK_UNWINDS`
-  (`wallClock.cpp:266-281`).
+- With `_collapsing`, reuses a cached call-trace ID keyed on PC, SP, span
+  context and CPA task id, which skips the unwind and increments
+  `SKIPPED_WALLCLOCK_UNWINDS`. Only this handler stores the cached ID, after
+  `recordSample()`: a CPU sample never replaces it.
 - Sets the thread state from `getOSThreadState()`. When that state is
   `UNKNOWN`, it uses `inSyscall(ucontext)` to choose between `SYSCALL` and
   `RUNNABLE`.

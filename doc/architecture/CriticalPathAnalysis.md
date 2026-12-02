@@ -160,7 +160,9 @@ ones, so it would corrupt live counts.
 
 Both are 0 when CPA is disabled or the thread has no valid context. They follow the
 same thread as `spanId`: the thread that writes the event. The OpenJ9 JVMTI
-wall-clock sampler writes from its own thread, so its samples carry 0.
+wall-clock sampler writes from its own thread, so its samples carry 0. Wall-clock
+collapsing keys on `taskId` too, so a collapsed sample never reuses the stack of
+another task that ran on the same thread.
 
 ## LogicalTask and LogicalEdge Events
 

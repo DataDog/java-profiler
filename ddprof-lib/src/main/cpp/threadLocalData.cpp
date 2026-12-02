@@ -158,6 +158,7 @@ void ProfiledThread::unclaimAndReset() {
   _pc = 0;
   _sp = 0;
   _span_id = 0;
+  _wall_task_id = 0;
   _crash_depth = 0;
   _tid = 0;
   _cpu_epoch = 0;

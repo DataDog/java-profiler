@@ -79,6 +79,7 @@ private:
   u64 _pc;
   u64 _sp;
   u64 _span_id;  // Wall-clock collapsing cache: last-seen span ID (not a context store — read from _otel_ctx_record on each signal, cached here to detect "same as last time")
+  u32 _wall_task_id;  // Wall-clock collapsing cache: CPA task id of the cached sample
 
   // The counter should be updated atomically, as signal can interrupt the updates
   volatile u32 _crash_depth;
@@ -112,7 +113,7 @@ private:
   u32 _cpa_task_id;
 
   ProfiledThread(int tid)
-      : ThreadLocalData(), _jmp_buf(nullptr), _pc(0), _sp(0), _span_id(0), _crash_depth(0), _tid(tid), _cpu_epoch(0),
+      : ThreadLocalData(), _jmp_buf(nullptr), _pc(0), _sp(0), _span_id(0), _wall_task_id(0), _crash_depth(0), _tid(tid), _cpu_epoch(0),
         _wall_epoch(0), _call_trace_id(0), _recording_epoch(0), _misc_flags(0),
         _park_block_token(0), _filter_slot_id(-1), _init_window(0),
         _signal_depth(0),
@@ -196,6 +197,7 @@ public:
     bool unwinding_java;
     sigjmp_buf* jmp_buf;
     u64 pc, sp, span_id;
+    u32 wall_task_id;
     u32 crash_depth;
     u32 cpu_epoch, wall_epoch;
     u64 call_trace_id;
@@ -212,7 +214,7 @@ public:
 
   ResetStateForTest snapshotForTest() const {
     return ResetStateForTest{
-      _unwinding_Java, _jmp_buf.load(), _pc, _sp, _span_id,
+      _unwinding_Java, _jmp_buf.load(), _pc, _sp, _span_id, _wall_task_id,
       __atomic_load_n(&_crash_depth, __ATOMIC_RELAXED),
       _cpu_epoch, _wall_epoch, _call_trace_id, _recording_epoch,
       __atomic_load_n(&_misc_flags, __ATOMIC_RELAXED),
@@ -249,8 +251,10 @@ public:
 
   /**
    * Attempts to reuse a cached call trace ID for wallclock sample collapsing.
-   * Collapsing is allowed only when the execution state (PC, SP) and trace
-   * context (spanId, rootSpanId) are identical to the previous sample.
+   * Collapsing is allowed only when the execution state (PC, SP), trace
+   * context (spanId, rootSpanId) and CPA task id are identical to the previous
+   * sample. The task id is part of the key because a virtual-thread carrier can
+   * reach the same PC and SP in another task's frames.
    *
    * @param pc Program counter from ucontext
    * @param sp Stack pointer from ucontext
@@ -262,7 +266,8 @@ public:
    */
   u64 lookupWallclockCallTraceId(u64 pc, u64 sp, u32 recording_epoch,
                                   bool context_valid, u64 span_id, u64 root_span_id) {
-    if (_pc == pc && _sp == sp && _span_id == span_id &&
+    u32 task_id = cpaTaskId();
+    if (_pc == pc && _sp == sp && _span_id == span_id && _wall_task_id == task_id &&
         _otel_local_root_span_id == root_span_id && _recording_epoch == recording_epoch &&
         _call_trace_id != 0) {
       return _call_trace_id;
@@ -270,6 +275,7 @@ public:
     _pc = pc;
     _sp = sp;
     _span_id = span_id;
+    _wall_task_id = task_id;
     // Only update the sidecar when context is valid (valid=1). If the signal fires
     // between detach() and attach() in Java, ContextApi::get returns valid=0 with
     // root_span_id=0; writing that would clobber the value Java just stored.
@@ -283,6 +289,8 @@ public:
     return 0;
   }
 
+  // Only the wall-clock path stores it: an id from another event would pair this
+  // key with a stack that sample did not have.
   inline void recordCallTraceId(u64 call_trace_id) {
     _call_trace_id = call_trace_id;
   }

@@ -300,6 +300,11 @@ void WallClockASGCT::signalHandler(int signo, siginfo_t *siginfo, void *ucontext
                                                        BCI_WALL, call_trace_id,
                                                        &event,
                                                        &recorded_call_trace_id);
+    if (_collapsing) {
+      // 0 when the sample was dropped: the key was already moved to this sample,
+      // so keeping the previous id would pair it with a stack it never had.
+      current->recordCallTraceId(recorded_call_trace_id);
+    }
     finishWallPrecheck(precheck, recorded, recorded_call_trace_id);
     emitUnownedBlockedTailForWallPrecheck(tid, precheck);
   }

@@ -146,7 +146,8 @@ TEST(ProfiledThreadTest, UnclaimAndResetMatchesFreshInstance) {
     dirty->set_unwinding_Java(true);
     dirty->setJmpCtx(&fake_jmp_buf);
     // Falls through to the cache-miss path (fresh _call_trace_id is 0),
-    // unconditionally dirtying pc/sp/span_id/recording_epoch/otel_local_root_span_id.
+    // unconditionally dirtying pc/sp/span_id/wall_task_id/recording_epoch/otel_local_root_span_id.
+    dirty->setCpaTaskId(5);
     dirty->lookupWallclockCallTraceId(/*pc*/0x1000, /*sp*/0x2000, /*recording_epoch*/7,
                                        /*context_valid*/true, /*span_id*/0x3000, /*root_span_id*/0x4000);
     dirty->recordCallTraceId(0x5000);
@@ -184,6 +185,7 @@ TEST(ProfiledThreadTest, UnclaimAndResetMatchesFreshInstance) {
     EXPECT_EQ(reset_snapshot.pc, fresh_snapshot.pc);
     EXPECT_EQ(reset_snapshot.sp, fresh_snapshot.sp);
     EXPECT_EQ(reset_snapshot.span_id, fresh_snapshot.span_id);
+    EXPECT_EQ(reset_snapshot.wall_task_id, fresh_snapshot.wall_task_id);
     EXPECT_EQ(reset_snapshot.crash_depth, fresh_snapshot.crash_depth);
     EXPECT_EQ(reset_snapshot.cpu_epoch, fresh_snapshot.cpu_epoch);
     // _wall_epoch has no public mutator anywhere in the codebase today, so
