@@ -110,6 +110,7 @@ eq("(rm y)", ["", "rm y", ""]);               // subshell parens split as separa
 eq("(( x = 1 << 4 ))\nrm -rf build", ["", " x = 1 << 4 ", "", "rm -rf build"]); // (( arithmetic )) holds no heredoc: the shift is not a redirect
 eq("(cat <<'EOF'\ndon't\nEOF\n)\nrm y", ["", "cat <<'EOF'", "", "", "rm y"]); // a subshell's heredoc stays a heredoc: its body is data, quotes inside included
 eq(") cat <<E\nrm y\nE", ["", " cat <<E", ""]); // an unmatched ) must not drive topParen negative and disable heredocs
+eq(")) cat <<E\nrm y\nE", ["", "", " cat <<E", ""]); // a stray )) at arith 0 must not drive the counter negative
 JS
 expect "splitSegments quote handling" 0 "" \
   node --experimental-strip-types --no-warnings "$TEMP_DIR/split-driver.mjs" "$EXT"

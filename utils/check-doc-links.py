@@ -97,12 +97,15 @@ def _inline_links(line, spans=(), depth=0):
             i = span_end  # a code span is atomic: no link starts or ends inside it
             continue
         # bd counts label brackets; depth stays the recursion level. A code span is
-        # atomic here too: a literal ] inside backticks is not a label delimiter
+        # atomic here too: a literal ] inside backticks is not a label delimiter.
+        # spans is sorted by start and j never moves backwards, so a cursor suffices
         bd, j = 1, i + 1
+        sp = 0
         while j < n and bd:
-            sp_end = next((b for a, b in spans if a <= j < b), None)
-            if sp_end is not None:
-                j = sp_end
+            while sp < len(spans) and spans[sp][1] <= j:
+                sp += 1
+            if sp < len(spans) and spans[sp][0] <= j:
+                j = spans[sp][1]
                 continue
             if line[j] == "\\":
                 j += 1
@@ -275,9 +278,16 @@ def _listed_paths(root, cands):
     res = subprocess.run(argv, stdout=subprocess.PIPE, check=True)
     listed = {p.decode("utf-8", "surrogateescape") for p in res.stdout.split(b"\0") if p}
     out = listed & set(cands)
-    # ls-files lists files, never directories: a directory target survives only if
-    # kept explicitly, so [x](doc/architecture) resolves in large documents too
-    out |= {c for c in cands if os.path.isdir(os.path.join(root, c))}
+    # ls-files lists files, never directories: a directory target resolves when some
+    # listed file sits under it, so [x](doc/architecture) works in large documents
+    # while git-ignored build outputs (no listed files inside) stay unresolved
+    dirs = set()
+    for p in listed:
+        parent = posixpath.dirname(p)
+        while parent and parent != ".":
+            dirs.add(parent)
+            parent = posixpath.dirname(parent)
+    out |= cands & dirs
     return out
 
 

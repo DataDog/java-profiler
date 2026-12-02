@@ -199,7 +199,7 @@ FARM_DIR="$TEMP_REPO/farmtargets"
 mkdir -p "$FARM_DIR"
 for i in $(seq 1 300); do printf 't\n' > "$FARM_DIR/t$i.md"; done
 FARM="$TEMP_DIR/farm.md"
-{ for i in $(seq 1 300); do echo "[t$i](farmtargets/t$i.md)"; done; } > "$FARM"
+{ for i in $(seq 1 300); do echo "[t$i](farmtargets/t$i.md)"; done; echo "[d](farmtargets)"; } > "$FARM"
 expect "pi: 300-link document does not overflow the git argv" 0 "" \
   node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
   "$ROOT/.pi/extensions/doc-links-guard.ts" "$TEMP_REPO" write "$TEMP_REPO/farm.md" "$(cat "$FARM")" content

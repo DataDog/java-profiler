@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 // matches this digest; otherwise origin/main's blob runs if it matches; otherwise the
 // check is skipped with a diagnostic. Update the digest whenever check-doc-links.py
 // changes (test_doc_links_guard.sh fails on drift).
-const CHECKER_SHA256 = "131d88de6756b40029fd1ac8535e1d9fe089d8bb449b586eb0c8706e1266fb46";
+const CHECKER_SHA256 = "ab30c2c7cc55c194d482def68a4df02eddb30520f78acdbbb78c36233ddf0b91";
 
 // In-loop floor for the doc-reference constraint that utils/check-doc-links.py enforces
 // repo-wide: markdown an agent writes may not introduce a link to a path the repository
