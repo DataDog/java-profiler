@@ -264,6 +264,18 @@ class DwarfParser {
         while (canRead(1) && (*_ptr++ & 0x80)) {}
     }
 
+    // Advances _ptr by an image-supplied `len`, checked against `end` in integer
+    // space before the pointer moves. A length overrunning `end` (or _ptr
+    // already at or past it) leaves _ptr at `end`, never past it.
+    void skipBytes(u32 len, const char* end) {
+        if (end > _section_end) end = _section_end;
+        if (_ptr >= end || len > (size_t)(end - _ptr)) {
+            _ptr = end;
+        } else {
+            _ptr += len;
+        }
+    }
+
     const char* getPtr() {
         if (_ptr + 4 > _image_end) { _ptr = _image_end; return _image_base; }
         const char* ptr = _ptr;
@@ -284,7 +296,7 @@ class DwarfParser {
     CieInfo resolveCie(const char* cie_ptr);
     void parseFde();
     void parseInstructions(u32 loc, const char* end, const CieInfo& cie);
-    int parseExpression();
+    int parseExpression(const char *end);
 
     void addRecord(u32 loc, u32 cfa_reg, int cfa_off, int fp_off, int pc_off, u32 flags);
     FrameDesc* addRecordRaw(u32 loc, int cfa, int fp_off, int pc_off, u32 flags);

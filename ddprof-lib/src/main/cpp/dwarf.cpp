@@ -281,10 +281,13 @@ void DwarfParser::parseEhFrame(const char *eh_frame, size_t size) {
       u32 range_start = (u32)(getPtr() - _image_base);
       u32 range_len = get32();
       if (cie.has_z_augmentation) {
-        _ptr += getLeb(record_end);  // getLeb reads the length; advance past the augmentation data bytes
-        if (_ptr > record_end) {
+        u32 aug_len = getLeb(record_end);  // getLeb reads the length; the value is image-supplied
+        // Check in integer space before the advance: an unchecked `_ptr += aug_len`
+        // forms a pointer past the section, which is UB before any check can run.
+        if (aug_len > (size_t)(record_end - _ptr)) {
           break;
         }
+        _ptr += aug_len;
       }
       parseInstructions(range_start, record_end, cie);
       addRecord(range_start + range_len, DW_REG_FP, LINKED_FRAME_CLANG_SIZE,
@@ -412,8 +415,13 @@ void DwarfParser::parseFde() {
   u32 range_start = getPtr() - _image_base;
   u32 range_len = get32();
   if (cie.has_z_augmentation) {
-    _ptr += getLeb(fde_end);  // getLeb reads the length; advance past the augmentation data bytes
-    if (_ptr > fde_end) return;
+    // Same integer-space check as parseEhFrame(): an unchecked advance by the
+    // image-supplied aug-data length forms a pointer past the section (UB).
+    u32 aug_len = getLeb(fde_end);
+    if (aug_len > (size_t)(fde_end - _ptr)) {
+      return;
+    }
+    _ptr += aug_len;
   }
   parseInstructions(range_start, fde_end, cie);
   addRecord(range_start + range_len, DW_REG_FP, LINKED_FRAME_SIZE,
@@ -512,15 +520,15 @@ void DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         u32 len = getLeb();
         cfa_reg = len == 11 ? DW_REG_PLT : DW_REG_INVALID;
         cfa_off = DW_STACK_SLOT;
-        _ptr += len;
-        if (_ptr > _section_end) _ptr = _section_end;
+        skipBytes(len, end);
         break;
       }
-      case DW_CFA_expression:
+      case DW_CFA_expression: {
         skipLeb();
-        _ptr += getLeb();
-        if (_ptr > _section_end) _ptr = _section_end;
+        u32 len = getLeb();
+        skipBytes(len, end);
         break;
+      }
       case DW_CFA_offset_extended_sf:
         switch (getLeb()) {
         case DW_REG_FP:
@@ -547,13 +555,13 @@ void DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         break;
       case DW_CFA_val_expression:
         if (getLeb() == DW_REG_PC) {
-          int pc_off = parseExpression();
+          int pc_off = parseExpression(end);
           if (pc_off != 0) {
             fp_off = DW_PC_OFFSET | (pc_off << 1);
           }
         } else {
-          _ptr += getLeb();
-          if (_ptr > _section_end) _ptr = _section_end;
+          u32 len = getLeb();
+          skipBytes(len, end);
         }
         break;
 #ifdef __aarch64__
@@ -598,17 +606,19 @@ void DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
 // Parse a limited subset of DWARF expressions, which is used in
 // DW_CFA_val_expression to point to the previous PC relative to the current PC.
 // Returns the offset of the previous PC from the current PC.
-int DwarfParser::parseExpression() {
+// `end` is the enclosing record's end: an image-supplied expression length
+// overrunning the record must not feed the next record's bytes into the
+// expression decoder.
+int DwarfParser::parseExpression(const char *end) {
   int pc_off = 0;
   int tos = 0;
 
   u32 len = getLeb();
-  const char *end = _ptr + len;
-  if (end > _section_end) {
-    end = _section_end;
-  }
+  // Bound in integer space: `_ptr + len` with an image-supplied len can point
+  // past the record, which is UB before any comparison can run.
+  const char *expr_end = len <= (size_t)(end - _ptr) ? _ptr + len : end;
 
-  while (_ptr < end) {
+  while (_ptr < expr_end) {
     u8 op = get8();
     switch (op) {
     case DW_OP_breg_pc:
@@ -644,7 +654,7 @@ int DwarfParser::parseExpression() {
       break;
     default:
       Log::warn("Unknown DWARF opcode 0x%x in %s", op, _name);
-      _ptr = end;
+      _ptr = expr_end;
       return 0;
     }
   }
