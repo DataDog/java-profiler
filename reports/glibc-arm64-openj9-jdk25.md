@@ -5,7 +5,7 @@ title: glibc-arm64-openj9-jdk25
 
 ## glibc-arm64-openj9-jdk25 - ✅ PASS
 
-**Date:** 2026-12-02 05:53:09 EST
+**Date:** 2026-12-02 05:55:57 EST
 
 ### Configuration
 | Setting | Value |
@@ -19,7 +19,7 @@ title: glibc-arm64-openj9-jdk25
 | Metric | Value |
 |--------|-------|
 | CPU Cores (start) | 35 |
-| CPU Cores (end) | 35 |
+| CPU Cores (end) | 64 |
 | Throttling | 0% |
 
 ### Test Results
@@ -28,46 +28,46 @@ title: glibc-arm64-openj9-jdk25
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 238 |
-| Sample Rate | 3.97/sec |
-| Health Score | 248% |
-| Threads | 9 |
+| CPU Samples | 242 |
+| Sample Rate | 4.03/sec |
+| Health Score | 252% |
+| Threads | 5 |
 | Allocations | 0 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 72 |
-| Sample Rate | 1.20/sec |
-| Health Score | 75% |
+| CPU Samples | 91 |
+| Sample Rate | 1.52/sec |
+| Health Score | 95% |
 | Threads | 7 |
 | Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (1 unique values: 35-35 cores)</summary>
+<summary>CPU Timeline (2 unique values: 35-64 cores)</summary>
 
 ```
-1796208539 35
-1796208544 35
-1796208549 35
-1796208554 35
-1796208559 35
-1796208564 35
-1796208569 35
-1796208574 35
-1796208579 35
-1796208584 35
-1796208589 35
-1796208594 35
-1796208599 35
-1796208604 35
-1796208610 35
-1796208615 35
-1796208620 35
-1796208625 35
-1796208630 35
-1796208635 35
+1796208696 35
+1796208701 35
+1796208706 35
+1796208711 64
+1796208716 64
+1796208721 64
+1796208726 64
+1796208731 64
+1796208736 64
+1796208741 64
+1796208746 64
+1796208751 64
+1796208756 64
+1796208761 64
+1796208766 64
+1796208771 64
+1796208776 64
+1796208781 64
+1796208786 64
+1796208791 64
 ```
 </details>
 
