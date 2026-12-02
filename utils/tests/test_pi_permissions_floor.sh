@@ -69,7 +69,8 @@ for c in 'rm -rf build' 'rm' 'sudo ls' 'cd x && rm -f y' 'true; rm y' 'ls | sudo
          'echo "$( (true); rm y)"' 'if true; then rm y; fi' 'for f in y; do rm "$f"; done' \
          'FOO="two words" rm y' $'# don\'t\nrm y' 'export FOO=1 rm y' \
          'echo "$( (echo "$(true)"); rm y)"' 'printf %s foo\ #bar; rm y' \
-         $'cat <<\\EOF\nrm y\nEOF\nrm -rf build'; do
+         $'cat <<\\EOF\nrm y\nEOF\nrm -rf build' \
+         $'(( x = 1 << 4 ))\nrm -rf build'; do
   expect "floor denies: $c" 2 "$BLOCK_MSG" pi_hook bash "$c"
 done
 for c in 'ls -la' 'rmdir x' 'grep rm file' 'git rm --cached f' 'echo sudo' 'sudoedit f' '' \
@@ -105,6 +106,8 @@ eq("# don't\nrm y", ["", "rm y"]);      // a comment is not a segment at all
 eq("cat <<'EOF'\nrm -rf build\nEOF\nls", ["cat <<'EOF'", "ls"]); // heredoc body is data
 eq("rm -rf y\\", ["rm -rf y\\"]);              // trailing backslash without newline stays
 eq("(rm y)", ["", "rm y", ""]);               // subshell parens split as separators
+eq("(( x = 1 << 4 ))\nrm -rf build", ["", "", " x = 1 << 4 ", "", "", "rm -rf build"]); // (( arithmetic )) holds no heredoc: the shift is not a redirect
+eq(") cat <<E\nrm y\nE", ["", " cat <<E", ""]); // an unmatched ) must not drive topParen negative and disable heredocs
 JS
 expect "splitSegments quote handling" 0 "" \
   node --experimental-strip-types --no-warnings "$TEMP_DIR/split-driver.mjs" "$EXT"

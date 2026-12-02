@@ -31,7 +31,7 @@ KNOWN_BROKEN = {
     ("test-validation/README.md", "./.gitlab/dd-trace-integration/.gitlab-ci.yml"),
 }
 
-_REF_DEF = re.compile(r"^ {0,3}\[[^\]]+\]:\s+(?:<([^>]*)>|(\S+))")
+_REF_DEF = re.compile(r"^ {0,3}\[[^\]]+\]:\s*(?:<([^>]*)>|(\S+))")
 _HTML = re.compile(r"""(?:href|src)\s*=\s*["']([^"']+)["']""")
 _FENCE = re.compile(r"^ {0,3}(```+|~~~+)")
 _SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.\-]*:")
@@ -59,20 +59,28 @@ def targets(text):
             continue
         if fence is not None:
             continue
-        line = re.sub(r"(?<!`)(`+)(?!`)(.*?)(?<!`)\1(?!`)", "", line)
-        for label, raw in _inline_links(line):
+        spans = [(m.start(), m.end()) for m in
+                 re.finditer(r"(?<!`)(`+)(?!`)(.*?)(?<!`)\1(?!`)", line)]
+        for label, raw in _inline_links(line, spans):
             yield lineno, label, raw
         m = _REF_DEF.match(line)
-        if m:
+        if m and not _in_spans(m.start(), spans):
             # `<>` is a valid empty reference destination: `or` would collapse it
             # to None and crash resolve()
             raw = m.group(1) if m.group(1) is not None else m.group(2)
             yield lineno, "[%s]" % m.group(0)[1:m.group(0).find("]")], raw
         for m in _HTML.finditer(line):
+            if _in_spans(m.start(), spans):
+                continue
             yield lineno, m.group(0), m.group(1)
 
 
-def _inline_links(line):
+def _in_spans(i, spans):
+    """True when offset i falls inside a code span of the line."""
+    return any(a <= i < b for a, b in spans)
+
+
+def _inline_links(line, spans=(), depth=0):
     """(link text, raw destination) for [text](dest) and ![alt](dest), with balanced
     brackets in the text and a destination parsed with full parenthesis nesting
     ([x](doc((1)).md) names doc((1)).md, not doc). Escaped brackets are literal."""
@@ -84,16 +92,21 @@ def _inline_links(line):
         if line[i] != "[":
             i += 1
             continue
-        depth, j = 1, i + 1
-        while j < n and depth:
+        span_end = next((b for a, b in spans if a <= i < b), None)
+        if span_end is not None:
+            i = span_end  # a code span is atomic: no link starts or ends inside it
+            continue
+        # bd counts label brackets; depth stays the recursion level
+        bd, j = 1, i + 1
+        while j < n and bd:
             if line[j] == "\\":
                 j += 1
             elif line[j] == "[":
-                depth += 1
+                bd += 1
             elif line[j] == "]":
-                depth -= 1
+                bd -= 1
             j += 1
-        if depth or j >= n or line[j] != "(":
+        if bd or j >= n or line[j] != "(":
             # not a link: the bracket contents are ordinary text and are re-parsed
             # (a link nested in prose brackets is still a link); an unclosed one
             # re-parses the same way (CommonMark)
@@ -110,7 +123,11 @@ def _inline_links(line):
             if end == -1:
                 i = i + 1
                 continue
-            yield line[i + 1:j - 1], line[k + 1:end]
+            label = line[i + 1:j - 1]
+            yield label, line[k + 1:end]
+            if depth < 16:  # an image nested in a link label is itself a link
+                inner = [(a - i - 1, b - i - 1) for a, b in spans if a >= i + 1 and b <= j - 1]
+                yield from _inline_links(label, inner, depth + 1)
             i = end + 1
             continue
         paren, k2 = 1, k
@@ -143,15 +160,38 @@ def _inline_links(line):
                     i = i + 1  # unterminated title: CommonMark re-parses the contents
                     continue
                 k3 += 1
+            elif k3 < n and line[k3] == "(":
+                # parenthesized title: balanced parentheses, escapes included
+                pd = 1
+                k3 += 1
+                while k3 < n and pd:
+                    if line[k3] == "\\":
+                        k3 += 1
+                    elif line[k3] == "(":
+                        pd += 1
+                    elif line[k3] == ")":
+                        pd -= 1
+                    k3 += 1
+                if pd:
+                    i = i + 1  # unterminated title: CommonMark re-parses the contents
+                    continue
             while k3 < n and line[k3] in " \t":
                 k3 += 1
             if k3 >= n or line[k3] != ")":
                 i = i + 1  # garbage after the title: not a link, re-parse as text
                 continue
-            yield line[i + 1:j - 1], line[k:k2]
+            label = line[i + 1:j - 1]
+            yield label, line[k:k2]
+            if depth < 16:
+                inner = [(a - i - 1, b - i - 1) for a, b in spans if a >= i + 1 and b <= j - 1]
+                yield from _inline_links(label, inner, depth + 1)
             i = k3 + 1
             continue
-        yield line[i + 1:j - 1], line[k:k2]
+        label = line[i + 1:j - 1]
+        yield label, line[k:k2]
+        if depth < 16:
+            inner = [(a - i - 1, b - i - 1) for a, b in spans if a >= i + 1 and b <= j - 1]
+            yield from _inline_links(label, inner, depth + 1)
         i = k2 + 1
 
 
@@ -177,7 +217,11 @@ def resolve(doc, raw):
     skipped rather than guessed at. Fragments and queries split before percent-decoding:
     README.md%23x.md names the file README.md#x.md, not a fragment of README.md."""
     raw = raw.strip()
-    target = unquote(raw.split("#", 1)[0].split("?", 1)[0])
+    # the fragment/query split happens only at unescaped delimiters, and CommonMark
+    # unescapes backslash-escaped punctuation before the lookup: README\#x.md names
+    # the file README#x.md, and note\(1\).md names note(1).md
+    target = re.split(r"(?<!\\)[#?]", raw, maxsplit=1)[0]
+    target = unquote(re.sub(r"\\([!-/:-@\[-`{-~])", r"\1", target))
     if not target or _SCHEME.match(raw) or target.startswith("/"):
         return None
     return posixpath.normpath(posixpath.join(posixpath.dirname(doc), target))
@@ -208,10 +252,24 @@ def _listed_paths(root, cands):
     ignored — the same universe the full `git ls-files --cached --others
     --exclude-standard` enumeration returns, restricted to the candidate paths. Raises
     on a git failure."""
-    argv = ["git", "-C", root, "ls-files", "-z", "--cached", "--others",
-            "--exclude-standard", "--"] + [":(literal)" + c for c in cands]
+    # a path longer than PATH_MAX names no filesystem object and would overflow a
+    # single argv entry: leave it unqueried, so the link reports broken
+    cands = {c for c in cands if len(c) <= 4096}
+    if not cands:
+        return set()
+    if len(cands) <= 128:
+        # pathspec-restricted queries keep the untracked walk narrow for the common
+        # one-document case
+        argv = ["git", "-C", root, "ls-files", "-z", "--cached", "--others",
+                "--exclude-standard", "--"] + [":(literal)" + c for c in sorted(cands)]
+        res = subprocess.run(argv, stdout=subprocess.PIPE, check=True)
+        return {p.decode("utf-8", "surrogateescape") for p in res.stdout.split(b"\0") if p}
+    # a link farm can name thousands of targets: one full enumeration plus an
+    # intersection beats a process spawn per chunk on the per-write hot path
+    argv = ["git", "-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"]
     res = subprocess.run(argv, stdout=subprocess.PIPE, check=True)
-    return {p.decode("utf-8", "surrogateescape") for p in res.stdout.split(b"\0") if p}
+    listed = {p.decode("utf-8", "surrogateescape") for p in res.stdout.split(b"\0") if p}
+    return listed & set(cands)
 
 
 def report(broken, known, include_stale=True):
@@ -219,9 +277,20 @@ def report(broken, known, include_stale=True):
     `known` entries no longer broken. Each line quotes the link text so the rejection
     names the offending line."""
     seen = {(doc, raw) for doc, _, _, raw in broken}
-    lines = ["%s:%d: broken link %r (link text %r) (no such path in the repository)"
-             % (doc, n, raw, label)
-             for doc, n, label, raw in broken if (doc, raw) not in known]
+    lines = []
+    exempted = set()
+    for doc, n, label, raw in broken:
+        if (doc, raw) in known:
+            # one occurrence per KNOWN_BROKEN entry is grandfathered; a second broken
+            # link to the same target is new breakage
+            if (doc, raw) in exempted:
+                lines.append("%s:%d: broken link %r (link text %r) (no such path in the "
+                             "repository; KNOWN_BROKEN exempts one occurrence)" % (doc, n, raw, label))
+            else:
+                exempted.add((doc, raw))
+        else:
+            lines.append("%s:%d: broken link %r (link text %r) (no such path in the repository)"
+                         % (doc, n, raw, label))
     if include_stale:
         lines += ["%s: KNOWN_BROKEN entry %r is no longer broken; remove it" % entry
                   for entry in sorted(known - seen)]
@@ -251,10 +320,21 @@ def self_test():
             '[outer](B.md "unfinished [inner](Missing11.md "t")',  # EXPECT Missing11: the mis-quoted title is text
             '[ref]: <>',  # EXPECT none: an empty reference destination is valid
             "[t1](Missing9.md 'f((') [t2](B.md \"f((\")",  # EXPECT Missing9: quoted titles hide their parens
+            "[ref2]:MissingRef.md",  # EXPECT MissingRef: no whitespace needed after the colon
+            "[pt](MissingPT.md (the title)) [pt2](B.md (ok))",  # EXPECT MissingPT: parenthesized title
+            "[ptbad](B.md (open)",  # EXPECT none: unterminated title re-parses as text
+            "[img](B.md)",  # resolvable
+            "[![inner](MissingImg.md)](B.md)",  # EXPECT MissingImg: an image inside a link label
+            "[escd](Missing\\(12\\).md)",  # EXPECT none: decoded to Missing(12).md, which exists
+            "[escd2](Absent\\(3\\).md)",  # EXPECT Absent(3).md: escapes decoded before the lookup
+            "[known](Old.md) again",  # EXPECT exempt-once message: KNOWN_BROKEN covers one occurrence
+            "[![![![![![x](Missing12.md)](B.md)](B.md)](B.md)](B.md)](B.md)",  # EXPECT Missing12: nesting beyond the old cap
         ]),
         "doc/B.md": "",
+        "doc/Missing(12).md": "",
     }
-    paths = {"doc/A.md", "doc/B.md", "doc/sub/C.md", "top.md", "deep/x/y/Z.md", "doc/D(2).md"}
+    paths = {"doc/A.md", "doc/B.md", "doc/sub/C.md", "top.md", "deep/x/y/Z.md", "doc/D(2).md",
+             "doc/Missing(12).md"}
     known = {("doc/A.md", "Old.md"), ("doc/A.md", "Fixed.md")}
     got = report(broken_links(docs, paths), known)
     want = ["doc/A.md:2: broken link 'Missing.md' (link text 'bad') (no such path in the repository)",
@@ -272,6 +352,12 @@ def self_test():
             "doc/A.md:17: broken link 'Missing10.md' (link text 'nested') (no such path in the repository)",
             "doc/A.md:18: broken link 'Missing11.md' (link text 'inner') (no such path in the repository)",
             "doc/A.md:20: broken link 'Missing9.md' (link text 't1') (no such path in the repository)",
+            "doc/A.md:21: broken link 'MissingRef.md' (link text '[ref2]') (no such path in the repository)",
+            "doc/A.md:22: broken link 'MissingPT.md' (link text 'pt') (no such path in the repository)",
+            "doc/A.md:25: broken link 'MissingImg.md' (link text 'inner') (no such path in the repository)",
+            "doc/A.md:27: broken link 'Absent\\\\(3\\\\).md' (link text 'escd2') (no such path in the repository)",
+            "doc/A.md:28: broken link 'Old.md' (link text 'known') (no such path in the repository; KNOWN_BROKEN exempts one occurrence)",
+            "doc/A.md:29: broken link 'Missing12.md' (link text 'x') (no such path in the repository)",
             "doc/A.md: KNOWN_BROKEN entry 'Fixed.md' is no longer broken; remove it"]
     if got != want:
         return False, got
@@ -296,14 +382,26 @@ def self_test():
 
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--root", default=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                    help="repository root (default: the checkout containing this script)")
+    ap.add_argument("--root", default=None,
+                    help="repository root (default: the checkout containing this script; "
+                         "required when the script runs from stdin)")
     ap.add_argument("--check-file", metavar="DOC",
                     help="check markdown content from stdin as repo-relative doc DOC against "
                          "the repository's current paths; exit 1 on violations (used by the "
                          "doc-links write guards)")
     args = ap.parse_args(argv)
-    root = args.root
+    if args.check_file is not None:
+        args.check_file = posixpath.normpath(args.check_file)
+    if args.root is not None:
+        root = args.root
+    else:
+        try:
+            # the file-based default; "__file__" is absent under `python3 -`
+            root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        except NameError:
+            print("doc links: --root is required when the checker runs from stdin",
+                  file=sys.stderr)
+            return 2
 
     ok, got = self_test()
     if not ok:
@@ -326,7 +424,10 @@ def main(argv):
             paths.add(".")  # the repository root itself always resolves
         try:
             if inside:
-                paths |= _listed_paths(root, inside)
+                # git lists files deleted from the worktree but still in the index;
+                # they are not valid link targets
+                paths |= {p for p in _listed_paths(root, inside)
+                          if os.path.exists(os.path.join(root, p))}
         except (OSError, subprocess.CalledProcessError) as exc:
             print("doc links: git ls-files failed: %s" % exc, file=sys.stderr)
             return 2
@@ -345,10 +446,12 @@ def main(argv):
         print("doc links: git ls-files failed: %s" % exc, file=sys.stderr)
         return 2
     paths = {p.decode("utf-8", "surrogateescape") for p in res.stdout.split(b"\0") if p}
+    # a worktree-deleted but still-indexed file is neither a document nor a target
+    paths = {p for p in paths if os.path.exists(os.path.join(root, p))}
     docs = {}
-    for doc in paths:
+    for doc in sorted(paths):
         full = os.path.join(root, doc)
-        if doc.endswith((".md", ".markdown")) and os.path.isfile(full):
+        if doc.lower().endswith((".md", ".markdown")) and os.path.isfile(full):
             with open(full, encoding="utf-8", errors="replace") as fh:
                 docs[doc] = fh.read()
     lines = report(broken_links(docs, paths), KNOWN_BROKEN)
