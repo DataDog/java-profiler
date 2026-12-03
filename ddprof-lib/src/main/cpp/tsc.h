@@ -1,6 +1,6 @@
 /*
  * Copyright The async-profiler authors
- * Copyright 2025, Datadog, Inc.
+ * Copyright 2025, 2026, Datadog, Inc.
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -20,9 +20,12 @@ const u64 NANOTIME_FREQ = 1000000000;
 
 #define TSC_SUPPORTED true
 
+// The lfences keep the read from executing before earlier loads or after later ones. A plain
+// rdtsc can run speculatively ahead of the load that published a handoff from another thread,
+// so a timestamp taken after the handoff could read lower than one taken before it.
 static inline u64 rdtsc() {
     u32 lo, hi;
-    asm volatile("rdtsc" : "=a" (lo), "=d" (hi));
+    asm volatile("lfence; rdtsc; lfence" : "=a" (lo), "=d" (hi) : : "memory");
     return ((u64)hi << 32) | lo;
 }
 
