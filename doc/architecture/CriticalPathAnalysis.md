@@ -259,7 +259,9 @@ bridge class in `com.datadoghq.profiler`:
 | `recordLogicalTask(long, long, int, String, String, long, long, long, byte)` | `recordLogicalTask0`; a null name becomes `""`; throws `IllegalArgumentException` when `flags` has a bit other than `FLAG_ANCHOR`, `FLAG_READY_KNOWN` or `FLAG_BUDGET_EXHAUSTED`; an `endTicks < startTicks` is written with end = start and counted in `cpa_logical_task_clamped` |
 | `recordLogicalEdge(long, int, int, byte)` | `recordLogicalEdge0`; throws `IllegalArgumentException` for a kind outside 1..4 |
 
-Tick values come from `getCurrentTicks()`. The bridge must catch the
+Tick values come from `getCurrentTicks()`. The clock behind them is resolved when the
+library loads (`VM::initLibrary`), so ticks read before the first recording starts are on
+the same timeline as the ticks read after it. The bridge must catch the
 `IllegalArgumentException` so that it never reaches application code.
 
 ## Limitations
