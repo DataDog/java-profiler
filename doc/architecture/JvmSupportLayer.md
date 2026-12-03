@@ -120,7 +120,9 @@ If either step fails, profiling is disabled.
 | `beginDump` / `endDump` | forwarded to `HotspotSupport` | no-op |
 | `resolve(method, bci, result)` (inline) | `HotspotSupport::resolve` (raw `Method*` frames) | `assert(false)` and returns `false`. Raw frames come only from HotSpot `walkVM` |
 | `maxHeapBytes()` | `Runtime.maxMemory()` through JNI, resolved once in `initExecution()`. `-1` until resolved | same |
-| `isHidden(modifiers)` (inline) | shared modifier-mask test | shared |
+| `isHidden(modifiers)` (inline) | shared modifier-mask test (preload heuristic) | shared |
+| `tryIsHiddenClass(jni, cls, out)` | `HotspotSupport::tryIsHiddenClass` (VMStructs on JDK 11–23) | `false` |
+| `isHiddenClassName(name, len)` | shared name-based hidden/anonymous class fallback | shared |
 
 `jvmSupport.inline.h` includes `hotspot/hotspotSupport.h` directly
 (`jvmSupport.inline.h:9`). Any file that includes the inline header therefore
