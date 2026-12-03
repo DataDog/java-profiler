@@ -5,11 +5,12 @@ description: Conventions for the Design, acceptance criteria and Build plan of a
 
 # Work planning
 
-The phases and their exit criteria are in `doc/WorkTracking.md`. This skill covers how
-to write the two planning artifacts and the acceptance criteria. Keep them in the
-ticket description, unless the engineer chooses another location that
-`doc/WorkTracking.md` allows. Committing a plan or design file needs the engineer's
-permission (AGENTS.md). The engineer accepts each artifact before the next phase starts.
+The phases and their exit criteria are in `doc/WorkTracking.md`. Keep the Design,
+Build plan and acceptance criteria as described in
+[Where to record work](../../../doc/WorkTracking.md#where-to-record-work).
+
+The engineer accepts the Design and acceptance criteria before planning, and
+accepts the Build plan before implementation.
 
 ## Effort
 

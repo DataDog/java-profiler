@@ -12,6 +12,17 @@ by title with the Atlassian Confluence tools. [AGENTS.md](../AGENTS.md) states t
 invariants that apply throughout. The `ticket-writing` and `work-planning` skills
 in [.agents/skills/](../.agents/skills/) cover how to record the work.
 
+### Where to record work
+
+Keep Intent, Design and the Build plan in the ticket. Prefer sub-tickets for
+parts that can be delivered and verified independently.
+
+If the engineer decides that the Design or Build plan needs a separate document
+for review, put it in Confluence and link to it from the ticket. Keep the material
+in the ticket if reviewers cannot access Confluence.
+
+Keep acceptance criteria, approvals and evidence on the ticket in either case.
+
 ## Intent — problem and outcome
 
 Start from a request, support thread, customer report, incident or improvement
@@ -40,8 +51,8 @@ that Design can answer may stay open if the ticket names them.
 ## Design — proposed solution
 
 The design records the chosen approach, what must stay true, and what counts as
-success. The build plan records the order of work and the checks that will show
-whether the change meets the acceptance criteria.
+success. The build plan defines the PR scope and order, and maps acceptance
+criteria to checks.
 
 Inspect the affected code and its dependencies. Check whether an existing tool,
 service, or library can meet the need. Propose an approach and explain material
@@ -80,8 +91,7 @@ they stay pending until deployment.
 
 **Ready for Build and Test:** the engineer accepts the approach and criteria,
 verification is feasible, and blocking decisions and alignment are resolved.
-Record the design, criteria, approvers and review requirements in the ticket or
-a linked design document or draft PR. Keep one source of truth for the design.
+Record required reviews on the ticket.
 
 ## Build and Test — do it and prove it
 
@@ -91,9 +101,6 @@ Start in plan mode. Inspect the repository but do not edit implementation files
 while the plan is under review. The plan names the affected parts, sequence,
 dependencies and risks. Map each acceptance criterion to a concrete check and
 expected result. Include enough detail for someone else to carry out the plan.
-
-Write the build plan in the ticket description alongside Intent and Design,
-even if the ticket links to the Design instead of including it.
 
 Implement within scope after the engineer accepts the plan. Return to the
 engineer when a material assumption or decision changes. Update the plan and
@@ -148,13 +155,18 @@ results separate from interpretation. Record unsupported verification as a gap;
 affected checks stay `blocked` or `inconclusive`. Missing evidence is not a pass.
 Rerun checks on a changed candidate before reporting them as passed.
 
-Use a fresh agent session that did not implement the change or inherit the
-implementation conversation. It checks that the recorded results cover every
-required check and apply to the exact commit or build.
+Where supported, the session running the workflow launches a fresh verifier
+without the implementation conversation. Give it the acceptance criteria, the
+exact commit or build, and links to the recorded results.
 
-If the session cannot complete the check, the engineer driving the work can do
-it if they did not implement the change. Otherwise, ask a teammate who did not
-implement it. Record the verifier's conclusion on the ticket.
+The verifier confirms that the results cover every required check and apply to
+that exact commit or build.
+
+If the verifier cannot start or finish, the engineer driving the work can check
+the evidence if they did not implement the change. Steering the implementing
+agent does not disqualify them. Otherwise, ask a teammate who did not implement it.
+
+Record the verifier's conclusion on the ticket.
 
 Rerunning every local check is not required. A code-review verdict or test-drive
 result alone does not confirm coverage of the required checks.
@@ -165,9 +177,9 @@ result alone does not confirm coverage of the required checks.
   with confirmation from the independent verifier.
 - The exact build and configuration, mock and fixture versions, observed results
   and limitations.
-- A link to the PR, the accepted build plan, and a rollout plan covering
-  production checks, applicable flags and configuration, initial exposure,
-  promotion and stop criteria, and recovery actions.
+- The accepted Build plan (or a link to it) and a link to the PR.
+- A rollout plan covering production checks, applicable flags and configuration,
+  initial exposure, promotion and stop criteria, and recovery actions.
 
 ### Verification substrate
 
