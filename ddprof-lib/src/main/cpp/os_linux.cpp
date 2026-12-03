@@ -366,7 +366,7 @@ static void restoreSignalHandler(int signo, siginfo_t* siginfo, void* ucontext) 
 }
 
 // Installs action as a 3-argument handler for signo. A default disposition comes back as
-// restoreSignalHandler, so chaining an unrecovered fault to it still ends the process.
+// restoreSignalHandler, so an unrecovered fault chained to it repeats with the default action.
 static SigAction replaceFaultHandler(int signo, SigAction action) {
     struct sigaction sa;
     sigaction(signo, NULL, &sa);
