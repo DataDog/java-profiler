@@ -62,6 +62,9 @@
    * because the wait budget ran out or no recording was open. */              \
   X(CPA_LOGICAL_EVENTS_DELAYED, "cpa_logical_events_delayed")                  \
   X(CPA_LOGICAL_EVENTS_DROPPED, "cpa_logical_events_dropped")                  \
+  /* LogicalTask events that arrived with end before start and were written    \
+   * with end = start (clock skew between the threads that took the ticks). */ \
+  X(CPA_LOGICAL_TASK_CLAMPED, "cpa_logical_task_clamped")                      \
   X(CALLTRACE_STORAGE_BYTES, "calltrace_storage_bytes")                        \
   X(CALLTRACE_STORAGE_TRACES, "calltrace_storage_traces")                      \
   X(LINEAR_ALLOCATOR_BYTES, "linear_allocator_bytes")                          \

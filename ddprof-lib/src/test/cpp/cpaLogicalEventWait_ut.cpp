@@ -166,3 +166,37 @@ TEST(CpaLogicalEventWaitTest, DropsAndCountsPastWaitBudget) {
   EXPECT_EQ(dropped + 1, Counters::getCounter(CPA_LOGICAL_EVENTS_DROPPED));
   EXPECT_EQ(delayed + 1, Counters::getCounter(CPA_LOGICAL_EVENTS_DELAYED));
 }
+
+namespace {
+
+bool recordTaskBetween(u64 start, u64 end, LogicalTaskEvent *event) {
+  *event = LogicalTaskEvent{};
+  event->_local_root_span_id = 0x10;
+  event->_task_id = 2;
+  event->_start = start;
+  event->_end = end;
+  return Profiler::instance()->recordLogicalTask(1, event);
+}
+
+} // namespace
+
+TEST(CpaLogicalEventWaitTest, InvertedTaskEndIsClampedAndCounted) {
+  const long long clamped = Counters::getCounter(CPA_LOGICAL_TASK_CLAMPED);
+  LogicalTaskEvent event;
+
+  // No recording is open, so nothing is written; the clamp happens before the write.
+  EXPECT_FALSE(recordTaskBetween(1000, 400, &event));
+  EXPECT_EQ(1000u, event._end);
+  EXPECT_EQ(clamped + 1, Counters::getCounter(CPA_LOGICAL_TASK_CLAMPED));
+}
+
+TEST(CpaLogicalEventWaitTest, OrderedTaskEndIsLeftAlone) {
+  const long long clamped = Counters::getCounter(CPA_LOGICAL_TASK_CLAMPED);
+  LogicalTaskEvent event;
+
+  EXPECT_FALSE(recordTaskBetween(1000, 1000, &event));
+  EXPECT_EQ(1000u, event._end);
+  EXPECT_FALSE(recordTaskBetween(1000, 1500, &event));
+  EXPECT_EQ(1500u, event._end);
+  EXPECT_EQ(clamped, Counters::getCounter(CPA_LOGICAL_TASK_CLAMPED));
+}

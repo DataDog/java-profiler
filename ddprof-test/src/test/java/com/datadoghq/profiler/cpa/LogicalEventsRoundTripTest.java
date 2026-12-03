@@ -112,12 +112,6 @@ public class LogicalEventsRoundTripTest extends AbstractProfilerTest {
     assertThrows(
         IllegalArgumentException.class,
         () -> CpaTestHooks.recordLogicalEdge(profiler, root, 1, 2, (byte) 5));
-    // An inverted segment would wrap the unsigned duration; task 9 must never be recorded.
-    assertThrows(
-        IllegalArgumentException.class,
-        () ->
-            CpaTestHooks.recordLogicalTask(
-                profiler, root, SPAN + 9, 9, "t", "p", 0, end, start, (byte) 0));
     // Flag bits other than ANCHOR, READY_KNOWN and BUDGET_EXHAUSTED are reserved; task 9 must
     // never be recorded.
     for (byte flags : new byte[] {8, (byte) 0x80, (byte) 0xFF}) {

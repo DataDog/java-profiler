@@ -1103,6 +1103,11 @@ bool Profiler::recordLogicalEvent(int tid, WriteFn try_write) {
 }
 
 bool Profiler::recordLogicalTask(int tid, LogicalTaskEvent *event) {
+  // The JFR duration is end - start, written unsigned: an inverted pair would wrap to ~2^64.
+  if (event->_end < event->_start) {
+    Counters::increment(CPA_LOGICAL_TASK_CLAMPED);
+    event->_end = event->_start;
+  }
   return recordLogicalEvent(tid, [&](int lock_index) {
     return _jfr.recordLogicalTask(lock_index, tid, event);
   });

@@ -226,12 +226,13 @@ not hold up a safepoint that the dump needs. A `recordLogicalTask0` waiter holds
 the intern lock, but `stop()` takes that lock only after `_jfr.stop()`. The waiter
 then finds no recording and returns.
 
-Two counters report the result:
+These counters report the result:
 
 | Counter | Meaning |
 |---------|---------|
 | `cpa_logical_events_delayed` | Events that found the locks held and retried |
 | `cpa_logical_events_dropped` | Events not written: the 1 s budget ran out, or no recording was open |
+| `cpa_logical_task_clamped` | LogicalTask events with `endTicks < startTicks`, written with end = start |
 
 An event that a `stop()` rejects earlier, at the session or intern-lock check in
 `recordLogicalTask0`, is not counted.
@@ -255,7 +256,7 @@ bridge class in `com.datadoghq.profiler`:
 | `setCurrentTaskId(int)` | `setCurrentTaskId0` |
 | `suspendActiveRoot()` | `suspendActiveRoot0`; called right before the thread may block on other threads of its request |
 | `resumeActiveRoot()` | `resumeActiveRoot0`; called once per `suspendActiveRoot()`, on every exit of the wait |
-| `recordLogicalTask(long, long, int, String, String, long, long, long, byte)` | `recordLogicalTask0`; a null name becomes `""`; throws `IllegalArgumentException` when `endTicks < startTicks` or when `flags` has a bit other than `FLAG_ANCHOR`, `FLAG_READY_KNOWN` or `FLAG_BUDGET_EXHAUSTED` |
+| `recordLogicalTask(long, long, int, String, String, long, long, long, byte)` | `recordLogicalTask0`; a null name becomes `""`; throws `IllegalArgumentException` when `flags` has a bit other than `FLAG_ANCHOR`, `FLAG_READY_KNOWN` or `FLAG_BUDGET_EXHAUSTED`; an `endTicks < startTicks` is written with end = start and counted in `cpa_logical_task_clamped` |
 | `recordLogicalEdge(long, int, int, byte)` | `recordLogicalEdge0`; throws `IllegalArgumentException` for a kind outside 1..4 |
 
 Tick values come from `getCurrentTicks()`. The bridge must catch the
