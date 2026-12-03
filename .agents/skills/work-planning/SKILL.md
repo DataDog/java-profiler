@@ -1,6 +1,6 @@
 ---
 name: work-planning
-description: Conventions for the Design, acceptance criteria and Build plan of a java-profiler ticket. Use before writing or revising a design, acceptance criteria or a Build plan, on a ticket or in a PR.
+description: Conventions for planning java-profiler work. Use before writing or revising a ticket's Design, acceptance criteria or Build plan.
 ---
 
 # Work planning

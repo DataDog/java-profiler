@@ -12,14 +12,14 @@ by title with the Atlassian Confluence tools. [AGENTS.md](../AGENTS.md) states t
 invariants that apply throughout. The `ticket-writing` and `work-planning` skills
 in [.agents/skills/](../.agents/skills/) cover how to record the work.
 
-### Where to record work
+## Where to record work
 
 Keep Intent, Design and the Build plan in the ticket. Prefer sub-tickets for
 parts that can be delivered and verified independently.
 
 If the engineer decides that the Design or Build plan needs a separate document
-for review, put it in Confluence and link to it from the ticket. Keep the material
-in the ticket if reviewers cannot access Confluence.
+for review, put it in Confluence and link to it from the ticket without copying
+it. If reviewers cannot access Confluence, keep the document in the ticket.
 
 Keep acceptance criteria, approvals and evidence on the ticket in either case.
 
@@ -155,16 +155,16 @@ results separate from interpretation. Record unsupported verification as a gap;
 affected checks stay `blocked` or `inconclusive`. Missing evidence is not a pass.
 Rerun checks on a changed candidate before reporting them as passed.
 
-Where supported, the session running the workflow launches a fresh verifier
-without the implementation conversation. Give it the acceptance criteria, the
-exact commit or build, and links to the recorded results.
+Once the required pre-deployment checks have passing results, the agent session
+that coordinated Build and Test launches a fresh verifier if supported. Pass the
+acceptance criteria, exact commit or build, and evidence links, not the prior conversation.
 
 The verifier confirms that the results cover every required check and apply to
 that exact commit or build.
 
-If the verifier cannot start or finish, the engineer driving the work can check
-the evidence if they did not implement the change. Steering the implementing
-agent does not disqualify them. Otherwise, ask a teammate who did not implement it.
+If a fresh verifier is unavailable or cannot complete the check, the engineer
+who drove the work can verify if they did not implement it. Steering the agent
+is not implementation. If the engineer implemented it, ask a teammate who did not.
 
 Record the verifier's conclusion on the ticket.
 
@@ -271,8 +271,8 @@ The phases describe the work; Jira status describes where the ticket stands.
 - No shared phase metrics track speed and human effort alongside rework and
   escaped defects. Comparable baselines and consistent windows are needed
   before setting targets.
-- `build-test-review` does not run the independent evidence check for local
-  acceptance criteria. Run it separately, even when all required checks are local.
+- `build-test-review` does not include the [independent evidence check](#establish-a-baseline-and-iterate).
+  Run that check separately, even when all required checks are local.
 - Jira does not track the pending artifact check in a queryable field. Release
   automation does not yet post Maven publication and green bump PR evidence on
   matching tickets.
