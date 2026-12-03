@@ -16,9 +16,9 @@ The `pr-writing` skill's style rules apply to every ticket text and comment.
 - **Shape.** Fit the layout to the size of the work, by judgment. A small change may
   keep its Intent, Design, acceptance criteria and evidence in one ticket with one PR.
   A large one may use a parent ticket for the problem and direction, with sub-tickets
-  that each carry their own Design, acceptance criteria and Build plan (or link them,
-  as the `work-planning` skill allows) and one or more PRs. Epics are for program-level work,
-  not for one change.
+  with one or more PRs each. Put the Build plan on each sub-ticket. Include or link
+  to its Design and acceptance criteria. Epics are for program-level work, not for
+  one change.
 - **Component.** `library-java` for java-profiler work; `openjdk` for upstream OpenJDK
   work.
 - **Assignee.** Always set it explicitly. Without one, Jira assigns the component

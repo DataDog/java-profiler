@@ -12,7 +12,7 @@ by title with the Atlassian Confluence tools. [AGENTS.md](../AGENTS.md) states t
 invariants that apply throughout. The `ticket-writing` and `work-planning` skills
 in [.agents/skills/](../.agents/skills/) cover how to record the work.
 
-## Intent — what and why
+## Intent — problem and outcome
 
 Start from a request, support thread, customer report, incident or improvement
 opportunity. Check the source discussion, relevant code, documentation and
@@ -24,22 +24,32 @@ intended outcome, scope, constraints, open questions and initial size. Use
 [CODEOWNERS](../.github/CODEOWNERS) to route the work. Flag uncertain ownership or
 missing context for triage. The team owns priorities.
 
-An engineer can advance routine work under their existing authority. Record
-alignment before advancing changes that affect product direction, shared
-interfaces or another team. Repeatable intake can be automated once it works
-manually; automation uses the same readiness checks and routes judgment calls
-to the relevant owner.
+Move routine changes in your team's area to Design once the ticket meets the
+readiness criteria below. If a change affects product direction, a shared
+interface, or another team, get agreement from the relevant owners and record
+it on the ticket before moving to Design.
+
+Once manual intake works reliably, teams can automate steps such as collecting
+context, checking for duplicates, and routing tickets. Use the same readiness
+criteria and send unresolved decisions to the relevant owner.
 
 **Ready for Design:** a named owner, a clear problem and outcome, defined scope,
 enough evidence to investigate, and any required alignment recorded. Questions
 that Design can answer may stay open if the ticket names them.
 
-## Design — how
+## Design — proposed solution
 
-Investigate the affected code, dependencies and existing platforms. Propose an
-approach and explain material alternatives and trade-offs. Record what must
-hold, such as isolation, compatibility, correctness and performance, and how the
-change rolls out or recovers. Use targeted experiments for uncertain assumptions.
+The design records the chosen approach, what must stay true, and what counts as
+success. The build plan records the order of work and the checks that will show
+whether the change meets the acceptance criteria.
+
+Inspect the affected code and its dependencies. Check whether an existing tool,
+service, or library can meet the need. Propose an approach and explain material
+alternatives and trade-offs.
+
+Record what must hold, such as isolation, compatibility, correctness and
+performance, and how the change rolls out or recovers. Use targeted experiments
+for uncertain assumptions.
 
 Confirm the initial size when the change enters Design. Use the highest size
 that applies and record any size change during Design.
@@ -53,10 +63,13 @@ that applies and record any size change during Design.
 **Critical areas.** The engineer steers decisions and identifies required human
 reviews for changes in these areas:
 
-- Public APIs, security controls and formal models.
-- Behavior or interfaces of widely used libraries.
+- The profiler's public APIs and behavior that consumers such as dd-trace-java
+  rely on.
+- Security controls, such as repository access, release permissions, and
+  credential handling.
 - Correctness- or performance-critical code.
-- Database schema migrations or indexes.
+- JFR event changes that can break or mislead existing readers, such as
+  removing a field or changing its type or units.
 - New code or runtime dependencies.
 
 Write acceptance criteria before implementation. State what must change and what
@@ -77,12 +90,14 @@ a linked design document or draft PR. Keep one source of truth for the design.
 Start in plan mode. Inspect the repository but do not edit implementation files
 while the plan is under review. The plan names the affected parts, sequence,
 dependencies and risks. Map each acceptance criterion to a concrete check and
-expected result. Keep a versioned plan or ticket-linked equivalent, with one
-source of truth that someone else can execute without the planning conversation.
+expected result. Include enough detail for someone else to carry out the plan.
+
+Write the build plan in the ticket description alongside Intent and Design,
+even if the ticket links to the Design instead of including it.
 
 Implement within scope after the engineer accepts the plan. Return to the
 engineer when a material assumption or decision changes. Update the plan and
-record why the work departs from it. Link the accepted plan to the ticket and PR.
+record why the work departs from it. Link to the ticket from the PR.
 
 ### Agent configuration and guardrails
 
@@ -90,10 +105,11 @@ record why the work departs from it. Link the accepted plan to the ticket and PR
   and operating boundaries. The responsible team owns it and reviews changes
   like code. Link to details and propose concise fixes for repeated mistakes.
 - Skills describe repeatable procedures: triggers, inputs, tools, expected
-  evidence and when to stop or escalate. Give each skill an owner and a source
-  of truth. The owner approves changes after realistic invocations and past
-  failures are exercised. If a skill invocation produces evidence for a check,
-  record the invocation and the skill revision's commit on the ticket.
+  evidence and when to stop or escalate. Keep repo skills in
+  [`.agents/skills/`](../.agents/skills/). The Java Profiling team maintains them
+  and approves changes after test runs cover realistic tasks and past failures.
+  If a skill run produces evidence for a check, record the invocation and the
+  skill revision's commit on the ticket.
 - Instructions and skills guide. Hooks, CI and access controls enforce. Use
   fast, actionable hooks during the session and heavier checks at commit or PR
   boundaries. Test permitted and prohibited cases. Rerun representative tasks
@@ -106,6 +122,10 @@ or worktree, and isolated runtime state. Use scoped subagents for bounded jobs
 where supported. Keep coupled work in one session or sequence it explicitly.
 Run only as many streams as the engineer can review and integrate well. Bound
 resource use and clean up unused workspaces and deployments.
+
+Put implementation worktrees under `.claude/worktrees/` in the main checkout.
+Follow [`build-test-review`](../.agents/skills/build-test-review/SKILL.md) for
+naming worktrees and starting sessions in them.
 
 Parallel sessions inherit the starter's permissions and remain attributable to
 that engineer. Identify the session, candidate and configuration in the evidence.
@@ -128,9 +148,13 @@ results separate from interpretation. Record unsupported verification as a gap;
 affected checks stay `blocked` or `inconclusive`. Missing evidence is not a pass.
 Rerun checks on a changed candidate before reporting them as passed.
 
-The engineer assigns a verifier who did not implement the change. A fresh agent
-session can serve as the verifier if it checks that recorded results cover the
-required checks and match the exact candidate. Record the result on the ticket.
+Use a fresh agent session that did not implement the change or inherit the
+implementation conversation. It checks that the recorded results cover every
+required check and apply to the exact commit or build.
+
+If the session cannot complete the check, the engineer driving the work can do
+it if they did not implement the change. Otherwise, ask a teammate who did not
+implement it. Record the verifier's conclusion on the ticket.
 
 Rerunning every local check is not required. A code-review verdict or test-drive
 result alone does not confirm coverage of the required checks.
@@ -141,9 +165,9 @@ result alone does not confirm coverage of the required checks.
   with confirmation from the independent verifier.
 - The exact build and configuration, mock and fixture versions, observed results
   and limitations.
-- Links to the PR and accepted plan, and a rollout plan covering production
-  checks, applicable flags and configuration, initial exposure, promotion and
-  stop criteria, and recovery actions.
+- A link to the PR, the accepted build plan, and a rollout plan covering
+  production checks, applicable flags and configuration, initial exposure,
+  promotion and stop criteria, and recovery actions.
 
 ### Verification substrate
 
@@ -170,16 +194,10 @@ result alone does not confirm coverage of the required checks.
 1. **Review and merge.** Run agentic review, address findings, and obtain the
    required human approvals. Rerun checks after fixes. Use merge queue automation
    where available. Existing production-change and review rules still apply.
-2. **Deploy.** Follow the authorized release or rollout path for the change.
-   Confirm the actual version, configuration and flags where applicable. Link
-   the deployment and results in the ticket. Escalate unexpected differences.
-3. **Verify.** Check the agreed criteria for the change kind below. Use release
-   validation where available. Preserve the revision, environment, cohort and
-   observation window where applicable, with the evidence and its interpretation.
-4. **Recover.** Follow the rollout plan's stop and recovery steps. The agent
-   investigates and the engineer reviews the correction. Rerun affected checks
-   after recovery and record the result.
-5. **Close.** Clean up temporary flags, code and validation resources. The
+2. **Ship and verify.** After merge, follow the row below for the kind of change.
+   Record the result and link to the evidence on the ticket. For a library
+   artifact change, follow [Release tracking](#release-tracking).
+3. **Close.** Clean up temporary flags, code and validation resources. The
    engineer closes the ticket once every acceptance criterion is verified,
    including any `production-check` criteria. File new findings as new Intent
    tickets linked to the original change. Do not reopen closed tickets to absorb
@@ -191,7 +209,7 @@ result alone does not confirm coverage of the required checks.
 | --- | --- |
 | Ships in the library artifact | The [release train](building/ReleaseTrain.md) publishes the release containing the change to Maven Central. Verification completes only when that release's dd-trace-java dependency bump PR merges with green CI, including profiling integration tests. Track customer telemetry at release level, not per ticket. |
 | Repository machinery (CI, hooks, release automation, `utils/` scripts) | Verify the machinery's next real run on `main` after merge. |
-| Agent configuration (`AGENTS.md`, skills) | Verify that a subsequent real agent session on another ticket follows the new rules after merge. Record the ticket and session. |
+| Agent configuration (`AGENTS.md`, skills) | The ticket assignee checks the changed behavior on `main` in a fresh session with normal harness settings and a representative task. Use a real follow-up ticket if the rule only applies during real tracked work. Record the result and session on the original ticket. |
 | Docs only, with no operational effect | No `production-check` criteria by default. |
 
 If more than one kind applies, use the strictest verification that applies.
@@ -199,24 +217,27 @@ Every agreed acceptance criterion still needs passing evidence.
 
 ### Release tracking
 
-For an artifact change, set Jira `fixVersion` at PR merge to the intended
-release. Confirm which release contains the change and correct the field if the
-version differs. A skipped train alone does not change the target version.
+The assignee tracks the artifact check for their ticket:
 
-Use this Jira filter to find potential release queue entries, including released
-versions:
+1. **When the profiler PR merges:** Set Jira `fixVersion` to the intended
+   release. A skipped train alone does not change the target version.
+2. **When the release is published:** Confirm that it contains the change.
+   Correct `fixVersion` if the version differs. Follow the matching dd-trace-java
+   bump PR.
+3. **When the bump PR merges with green CI:** Link it on the ticket and mark the
+   artifact check as passed. Close the ticket only when every acceptance
+   criterion has passing evidence.
+
+This optional Jira filter shows tickets with an assigned release version,
+including published versions:
 
 ```jql
 project = PROF AND component = "library-java" AND status = "In Review"
   AND fixVersion IS NOT EMPTY ORDER BY fixVersion ASC
 ```
 
-The filter is a shortlist. Check the linked PR and pending checks on each ticket.
-Track only merged artifact changes whose artifact check is still pending.
-
-When the matching bump PR merges with green CI, record the evidence and mark the
-artifact check as passed on the ticket. The shortlist can still include that
-ticket while other acceptance criteria are pending.
+The filter is a shortlist, not a batch to process or close. Check the linked PR
+and recorded checks to see whether a ticket is waiting on the artifact check.
 
 ### Ticket status
 
@@ -238,8 +259,8 @@ The phases describe the work; Jira status describes where the ticket stands.
 - No shared phase metrics track speed and human effort alongside rework and
   escaped defects. Comparable baselines and consistent windows are needed
   before setting targets.
-- `build-test-review` does not assign an independent check of local acceptance
-  evidence. Assign a verifier explicitly, even when all required checks are local.
+- `build-test-review` does not run the independent evidence check for local
+  acceptance criteria. Run it separately, even when all required checks are local.
 - Jira does not track the pending artifact check in a queryable field. Release
   automation does not yet post Maven publication and green bump PR evidence on
   matching tickets.
