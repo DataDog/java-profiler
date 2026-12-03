@@ -18,6 +18,8 @@
 
 #include "hotspot/hotspotSupport.h"
 
+#include <cctype>
+#include <cstring>
 #include <jni.h>
 
 
@@ -271,6 +273,78 @@ void JVMSupport::endDump() {
     if (VM::isHotspot()) {
         HotspotSupport::endDump();
     }
+}
+
+static bool isHexDigits(const char* s, size_t len) {
+    if (len == 0) {
+        return false;
+    }
+    for (size_t i = 0; i < len; i++) {
+        if (!isxdigit(static_cast<unsigned char>(s[i]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool isDecimalDigits(const char* s, size_t len) {
+    if (len == 0) {
+        return false;
+    }
+    for (size_t i = 0; i < len; i++) {
+        if (!isdigit(static_cast<unsigned char>(s[i]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool JVMSupport::tryIsHiddenClass(JNIEnv* jni, jclass cls, bool* out) {
+    if (VM::isHotspot()) {
+        return HotspotSupport::tryIsHiddenClass(jni, cls, out);
+    }
+    return false;
+}
+
+bool JVMSupport::isHiddenClassName(const char* name, size_t len) {
+    if (name == nullptr || len == 0 || name[0] == '[') {
+        return false;
+    }
+    for (size_t i = len; i > 0; i--) {
+        char c = name[i - 1];
+        if (c == '.') {
+            if (i > 1 && len - i >= 3 && name[i] == '0' && name[i + 1] == 'x' &&
+                isHexDigits(name + i + 2, len - i - 2)) {
+                return true;
+            }
+            break;
+        }
+        if (c == '/') {
+            if (i > 1) {
+                const char* tail = name + i;
+                size_t tail_len = len - i;
+                if (tail_len >= 3 && tail[0] == '0' && tail[1] == 'x' &&
+                    isHexDigits(tail + 2, tail_len - 2)) {
+                    return true;
+                }
+                if (isDecimalDigits(tail, tail_len)) {
+                    return true;
+                }
+            }
+            break;
+        }
+    }
+    static constexpr char kLambdaFormPrefix[] = "java/lang/invoke/LambdaForm$";
+    static constexpr size_t kLambdaFormPrefixLen = sizeof(kLambdaFormPrefix) - 1;
+    if (len > kLambdaFormPrefixLen && memcmp(name, kLambdaFormPrefix, kLambdaFormPrefixLen) == 0) {
+        const char* suffix = name + kLambdaFormPrefixLen;
+        size_t suffix_len = len - kLambdaFormPrefixLen;
+        if ((suffix_len == 2 && memcmp(suffix, "MH", 2) == 0) ||
+            (suffix_len == 3 && (memcmp(suffix, "BMH", 3) == 0 || memcmp(suffix, "DMH", 3) == 0))) {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool JVMSupport::loadMethodIDsImpl(jvmtiEnv *jvmti, JNIEnv *jni, jclass klass) {
