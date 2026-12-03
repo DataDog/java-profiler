@@ -5,7 +5,7 @@ title: glibc-arm64-hotspot-jdk17
 
 ## glibc-arm64-hotspot-jdk17 - ✅ PASS
 
-**Date:** 2026-12-02 16:13:10 EST
+**Date:** 2026-12-03 00:04:36 EST
 
 ### Configuration
 | Setting | Value |
@@ -32,7 +32,7 @@ title: glibc-arm64-hotspot-jdk17
 | Sample Rate | 1.37/sec |
 | Health Score | 86% |
 | Threads | 10 |
-| Allocations | 64 |
+| Allocations | 59 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
@@ -42,32 +42,32 @@ title: glibc-arm64-hotspot-jdk17
 | Sample Rate | 0.27/sec |
 | Health Score | 17% |
 | Threads | 7 |
-| Allocations | 13 |
+| Allocations | 14 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 64-64 cores)</summary>
 
 ```
-1796245629 64
-1796245634 64
-1796245639 64
-1796245644 64
-1796245649 64
-1796245654 64
-1796245659 64
-1796245664 64
-1796245669 64
-1796245674 64
-1796245679 64
-1796245684 64
-1796245689 64
-1796245694 64
-1796245699 64
-1796245704 64
-1796245709 64
-1796245714 64
-1796245719 64
-1796245724 64
+1796274031 64
+1796274036 64
+1796274041 64
+1796274046 64
+1796274051 64
+1796274056 64
+1796274061 64
+1796274066 64
+1796274071 64
+1796274076 64
+1796274081 64
+1796274086 64
+1796274091 64
+1796274096 64
+1796274101 64
+1796274106 64
+1796274111 64
+1796274117 64
+1796274122 64
+1796274127 64
 ```
 </details>
 
