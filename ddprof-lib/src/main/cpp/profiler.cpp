@@ -1503,7 +1503,7 @@ void Profiler::setupSignalHandlers() {
       #endif
 
       // Installed on every JVM: SafeAccess reads and sigsetjmp-protected walks recover only
-      // here, and run on every JVM. A fault we do not recover goes to the JVM's handler.
+      // here, and run on every JVM. A fault we do not recover is chained to the next handler.
       // IMPORTANT: protectSignalHandlers must be called BEFORE replaceSigsegvHandler so that
       // the original (JVM's) handlers are saved before we install ours. This way, when we
       // intercept other libraries' sigaction calls and return oldact, we return the JVM's

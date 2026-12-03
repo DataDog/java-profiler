@@ -117,7 +117,7 @@ for layout `2.17-2.22`, which has no such field.
 |---|---|
 | `ok` | The walk is trustworthy |
 | `unsupported-platform` | Not Linux with glibc (walker stub) |
-| `unsupported-jvm` | The SIGSEGV/SIGBUS handler is not installed, so a fault cannot be recovered |
+| `unsupported-jvm` | The SIGSEGV/SIGBUS handler is not installed, so a fault cannot be recovered. `VM::ready()` installs it before any recording starts, so a running profiler does not report this value |
 | `replaced-allocator` | A replacement allocator is active, or an ASan/TSan build |
 | `hugetlb-tunable` | `glibc.malloc.hugetlb` is 2 or more in `GLIBC_TUNABLES`, so the heap size is not 64 MiB |
 | `no-seed` | No non-main-arena chunk was available |
