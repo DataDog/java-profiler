@@ -19,6 +19,7 @@
 #include "jvmSupport.inline.h"
 #include "jvmThread.h"
 #include "profiler.h"
+#include "signalSafety.h"
 #include "dwarfStep.inline.h"
 #include "stackWalker.inline.h"
 #include "threadLocal.h"
@@ -1875,7 +1876,9 @@ ResolvedMethod::ResolvedMethod() :
   _long_klass_name(nullptr),
   _line_number_table(nullptr),
   _line_number_table_size(0),
-  _is_thread_run(false) {
+  _is_thread_run(false),
+  _is_hidden_class(false),
+  _has_authoritative_hidden_class(false) {
   _method_name[0] = '\0';
   _method_signature[0] = '\0';
   _klass_name[0] = '\0';
@@ -1904,6 +1907,8 @@ void ResolvedMethod::release() {
   }
   _line_number_table_size = 0;
   _is_thread_run = false;
+  _is_hidden_class = false;
+  _has_authoritative_hidden_class = false;
 }
 
 bool ResolvedMethod::setName(char* short_name, char* volatile& long_name, size_t short_limit, VMSymbol* sym) {
@@ -1971,27 +1976,40 @@ static bool symbolEquals(VMSymbol* sym, const char* expected, size_t expected_le
          memcmp(buf, expected, expected_len) == 0;
 }
 
-// Whether `klass` is java.lang.Thread or one of its subclasses, by walking
-// the Klass::_super chain. Unknown (no _super offset) is reported as false.
-// Whether `klass` may be a hidden class, so that its name needs the
-// treatment useHiddenClassSignatureName() gives it. Hidden classes came with
-// JDK 15. Up to JDK 23 they carry JVM_ACC_IS_HIDDEN_CLASS in
-// Klass::_access_flags (utilities/accessFlags.hpp); JDK 24 moved the flag to
-// Klass::_misc_flags, which vmStructs does not export, so from then on only
-// the name tells.
-static bool mayBeHiddenClass(VMKlass* klass) {
-  static const uint32_t JVM_ACC_IS_HIDDEN_CLASS = 0x04000000;
-  int version = VM::hotspot_version();
-  if (version < 15) {
+// Authoritative hidden/anonymous check via HotSpot VMStructs: JDK 15-23 reads
+// Klass::_access_flags (JVM_ACC_IS_HIDDEN_CLASS); JDK 11-14 reads
+// InstanceKlass::_misc_flags (InstanceKlass only). Returns false elsewhere.
+static bool tryIsHiddenKlass(VMKlass* klass, bool* out) {
+  static constexpr uint32_t JVM_ACC_IS_HIDDEN_CLASS = 0x04000000;
+  if (klass == nullptr) {
     return false;
   }
-  uint32_t flags;
-  if (version <= 23 && klass->accessFlags(&flags)) {
-    return (flags & JVM_ACC_IS_HIDDEN_CLASS) != 0;
+  int version = VM::hotspot_version();
+  if (version >= 15 && version <= 23) {
+    uint32_t flags = 0;
+    if (klass->accessFlags(&flags)) {
+      *out = (flags & JVM_ACC_IS_HIDDEN_CLASS) != 0;
+      return true;
+    }
+    return false;
   }
-  return true;
+  if (version >= 11 && version <= 14) {
+    return klass->isAnonymous(out);
+  }
+  return false;
 }
 
+bool HotspotSupport::tryIsHiddenClass(JNIEnv* jni, jclass cls, bool* out) {
+  DEBUG_ASSERT_NOT_IN_SIGNAL();
+  int version = VM::hotspot_version();
+  if (version < 11 || version > 23) {
+    return false;
+  }
+  return tryIsHiddenKlass(VMKlass::fromJavaClass_or_null(jni, cls), out);
+}
+
+// Whether `klass` is java.lang.Thread or one of its subclasses, by walking
+// the Klass::_super chain. Unknown (no _super offset) is reported as false.
 static bool isThreadSubclass(VMKlass* klass) {
   static const char THREAD_CLASS[] = "java/lang/Thread";
   // Real hierarchies are far shallower; the cap only guards against a cycle
@@ -2098,8 +2116,19 @@ bool HotspotSupport::readMethod(const void* method, ResolvedMethod* result) {
     Counters::increment(METHOD_RESOLVE_SYMBOL_UNREADABLE);
     return false;
   }
-  if (mayBeHiddenClass(klass)) {
+  bool vm_hidden = false;
+  bool has_vm_hidden = tryIsHiddenKlass(klass, &vm_hidden);
+  // Hidden classes with "+0x<hex>" mangling began in JDK 15; rename to JVMTI's
+  // ".0x<hex>" when VMStructs confirms hidden or cannot decide (JDK 24+).
+  if (VM::hotspot_version() >= 15 && (!has_vm_hidden || vm_hidden)) {
     result->useHiddenClassSignatureName();
+  }
+  result->_has_authoritative_hidden_class = has_vm_hidden;
+  if (has_vm_hidden) {
+    result->_is_hidden_class = vm_hidden;
+  } else {
+    const char* kname = result->klassName();
+    result->_is_hidden_class = JVMSupport::isHiddenClassName(kname, strlen(kname));
   }
 
   if (strcmp(result->methodName(), "run") == 0 && strcmp(result->methodSignature(), "()V") == 0) {

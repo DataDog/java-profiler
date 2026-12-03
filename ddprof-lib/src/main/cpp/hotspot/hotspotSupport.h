@@ -55,6 +55,8 @@ class ResolvedMethod {
   jvmtiLineNumberEntry* volatile _line_number_table;
   volatile int _line_number_table_size;
   volatile bool _is_thread_run;
+  volatile bool _is_hidden_class;
+  volatile bool _has_authoritative_hidden_class;
 
   char _method_name[MAX_METHOD_NAME_LEN];
   char _method_signature[MAX_SIGNATURE_LEN];
@@ -88,11 +90,10 @@ public:
   // so frames are named the same in every fjmethodid mode. HotSpot names a
   // hidden class "<name>+0x<hex>" (ClassFileParser::mangle_hidden_class_name)
   // and InstanceKlass::signature_name() turns that last '+' into '.'. Only
-  // called for classes that may be hidden (mayBeHiddenClass() in the .cpp):
-  // on JDK 24+ the hidden flag cannot be read, so there a non-hidden class
-  // whose own name ends in "+0x<hex>" (javac never produces one, since '+'
-  // is not a Java identifier character, but bytecode generators may) is
-  // reported with '.' instead of '+'.
+  // called when VMStructs confirms hidden (JDK 15-23) or cannot decide
+  // (JDK 24+): on JDK 24+ a non-hidden class whose own name ends in
+  // "+0x<hex>" (javac never produces one, since '+' is not a Java identifier
+  // character, but bytecode generators may) is reported with '.' instead of '+'.
   void useHiddenClassSignatureName();
 
   // Internal (slash-separated) class name, e.g. "java/lang/Thread".
@@ -110,6 +111,11 @@ public:
 
   // True for run()V declared by java.lang.Thread or one of its subclasses.
   bool isThreadRun() const { return _is_thread_run; }
+
+  // Whether the declaring class is a hidden/anonymous class, and whether that
+  // verdict came authoritatively from VMStructs (rather than the name fallback).
+  bool isHiddenClass() const { return _is_hidden_class; }
+  bool hasAuthoritativeHiddenClass() const { return _has_authoritative_hidden_class; }
 
   // Decoded line number table, sorted by bci as HotSpot stores it, or
   // nullptr if the method has none. Allocated with malloc().
@@ -414,6 +420,10 @@ public:
     // unreadable, or a lazy-mode frame whose class the dump does not pin, was
     // replaced by another class, or was redefined.
     static bool resolve(const void* tagged_method, int bci, ResolvedMethod& result);
+
+    // Authoritative hidden/anonymous class check via HotSpot VMStructs (JDK 11-23).
+    // Requires a non-array InstanceKlass mirror; not async-signal-safe.
+    static bool tryIsHiddenClass(JNIEnv* jni, jclass cls, bool* out);
 
     // Store a Java frame captured from HotSpot metadata. A null jmethodID
     // triggers the raw Method* fallback only when fjmethodid=false; with

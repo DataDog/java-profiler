@@ -385,8 +385,18 @@ bool Lookup::fillJavaMethodInfo(MethodInfo *mi, jmethodID method,
         entry = true;
       }
 
+      bool hidden = false;
+      bool authoritative = false;
+      if (normalized_class_name_len > 0 && normalized_class_name[0] != '[') {
+        authoritative = JVMSupport::tryIsHiddenClass(jni, method_class, &hidden);
+        if (!authoritative) {
+          hidden = JVMSupport::isHiddenClassName(normalized_class_name,
+                                                 normalized_class_name_len);
+        }
+      }
+      mi->_hidden = hidden;
       fillJavaMethodNames(mi, normalized_class_name, normalized_class_name_len,
-                          method_name, method_sig);
+                          method_name, method_sig, hidden, authoritative);
     } else {
       Counters::increment(JMETHODID_SKIPPED);
       Counters::increment(skip_reason);
@@ -423,48 +433,67 @@ bool Lookup::fillJavaMethodInfo(MethodInfo *mi, jmethodID method,
   return false;
 }
 
+void Lookup::recordClassHidden(u32 class_id, const char *stored_name,
+                               size_t stored_name_len, bool hidden,
+                               bool authoritative) {
+  if (_class_hidden == nullptr || class_id == 0 || !authoritative) {
+    return;
+  }
+  if (hidden != JVMSupport::isHiddenClassName(stored_name, stored_name_len)) {
+    (*_class_hidden)[class_id] = hidden;
+  }
+}
+
+bool Lookup::isClassHidden(u32 class_id, const char *name) const {
+  if (_class_hidden != nullptr && !_class_hidden->empty()) {
+    auto it = _class_hidden->find(class_id);
+    if (it != _class_hidden->end()) {
+      return it->second;
+    }
+  }
+  return JVMSupport::isHiddenClassName(name, strlen(name));
+}
+
 void Lookup::fillJavaMethodNames(MethodInfo *mi, const char *class_name,
                                  size_t class_name_len, const char *method_name,
-                                 const char *method_sig) {
-  u32 class_name_id;
+                                 const char *method_sig, bool hidden,
+                                 bool authoritative) {
+  const char *stored_name = class_name;
+  size_t stored_name_len = class_name_len;
   u32 method_name_id;
   // maybe we should store the lookups below in initialisation-time
   // constants...
   if (has_prefix_n(class_name, class_name_len,
                    "jdk/internal/reflect/GeneratedConstructorAccessor")) {
-    class_name_id = _classes->lookupDuringDump(
-        "jdk/internal/reflect/GeneratedConstructorAccessor",
-        strlen("jdk/internal/reflect/GeneratedConstructorAccessor"),
-        Profiler::maxClassMapSize());
+    static constexpr char kName[] = "jdk/internal/reflect/GeneratedConstructorAccessor";
+    stored_name = kName;
+    stored_name_len = sizeof(kName) - 1;
     method_name_id =
         _symbols.lookup("Object "
                         "jdk.internal.reflect.GeneratedConstructorAccessor."
                         "newInstance(Object[])");
   } else if (has_prefix_n(class_name, class_name_len,
                           "sun/reflect/GeneratedConstructorAccessor")) {
-    class_name_id = _classes->lookupDuringDump(
-        "sun/reflect/GeneratedConstructorAccessor",
-        strlen("sun/reflect/GeneratedConstructorAccessor"),
-        Profiler::maxClassMapSize());
+    static constexpr char kName[] = "sun/reflect/GeneratedConstructorAccessor";
+    stored_name = kName;
+    stored_name_len = sizeof(kName) - 1;
     method_name_id = _symbols.lookup(
         "Object "
         "sun.reflect.GeneratedConstructorAccessor.newInstance(Object[])");
   } else if (has_prefix_n(class_name, class_name_len,
                           "jdk/internal/reflect/GeneratedMethodAccessor")) {
-    class_name_id = _classes->lookupDuringDump(
-        "jdk/internal/reflect/GeneratedMethodAccessor",
-        strlen("jdk/internal/reflect/GeneratedMethodAccessor"),
-        Profiler::maxClassMapSize());
+    static constexpr char kName[] = "jdk/internal/reflect/GeneratedMethodAccessor";
+    stored_name = kName;
+    stored_name_len = sizeof(kName) - 1;
     method_name_id =
         _symbols.lookup("Object "
                         "jdk.internal.reflect.GeneratedMethodAccessor."
                         "invoke(Object, Object[])");
   } else if (has_prefix_n(class_name, class_name_len,
                           "sun/reflect/GeneratedMethodAccessor")) {
-    class_name_id = _classes->lookupDuringDump(
-        "sun/reflect/GeneratedMethodAccessor",
-        strlen("sun/reflect/GeneratedMethodAccessor"),
-        Profiler::maxClassMapSize());
+    static constexpr char kName[] = "sun/reflect/GeneratedMethodAccessor";
+    stored_name = kName;
+    stored_name_len = sizeof(kName) - 1;
     method_name_id = _symbols.lookup(
         "Object sun.reflect.GeneratedMethodAccessor.invoke(Object, "
         "Object[])");
@@ -477,31 +506,26 @@ void Lookup::fillJavaMethodNames(MethodInfo *mi, const char *class_name,
     // we want to normalise to java/lang/invoke/LambdaForm$MH,
     // java/lang/invoke/LambdaForm$DMH, java/lang/invoke/LambdaForm$BMH,
     if (has_prefix_n(suffix, suffix_len, "MH")) {
-      class_name_id = _classes->lookupDuringDump(
-          "java/lang/invoke/LambdaForm$MH",
-          strlen("java/lang/invoke/LambdaForm$MH"),
-          Profiler::maxClassMapSize());
+      static constexpr char kName[] = "java/lang/invoke/LambdaForm$MH";
+      stored_name = kName;
+      stored_name_len = sizeof(kName) - 1;
     } else if (has_prefix_n(suffix, suffix_len, "BMH")) {
-      class_name_id = _classes->lookupDuringDump(
-          "java/lang/invoke/LambdaForm$BMH",
-          strlen("java/lang/invoke/LambdaForm$BMH"),
-          Profiler::maxClassMapSize());
+      static constexpr char kName[] = "java/lang/invoke/LambdaForm$BMH";
+      stored_name = kName;
+      stored_name_len = sizeof(kName) - 1;
     } else if (has_prefix_n(suffix, suffix_len, "DMH")) {
-      class_name_id = _classes->lookupDuringDump(
-          "java/lang/invoke/LambdaForm$DMH",
-          strlen("java/lang/invoke/LambdaForm$DMH"),
-          Profiler::maxClassMapSize());
-    } else {
-      // don't recognise the suffix, so don't normalise
-      class_name_id = _classes->lookupDuringDump(
-          class_name, class_name_len, Profiler::maxClassMapSize());
+      static constexpr char kName[] = "java/lang/invoke/LambdaForm$DMH";
+      stored_name = kName;
+      stored_name_len = sizeof(kName) - 1;
     }
     method_name_id = _symbols.lookup(method_name);
   } else {
-    class_name_id = _classes->lookupDuringDump(
-        class_name, class_name_len, Profiler::maxClassMapSize());
     method_name_id = _symbols.lookup(method_name);
   }
+
+  u32 class_name_id = _classes->lookupDuringDump(
+      stored_name, stored_name_len, Profiler::maxClassMapSize());
+  recordClassHidden(class_name_id, stored_name, stored_name_len, hidden, authoritative);
 
   mi->_class = class_name_id;
   mi->_name = method_name_id;
@@ -513,7 +537,10 @@ void Lookup::fillJavaMethodInfo(MethodInfo *mi, ResolvedMethod &resolved) {
   const char *method_name = resolved.methodName();
   const char *method_sig = resolved.methodSignature();
 
-  fillJavaMethodNames(mi, class_name, strlen(class_name), method_name, method_sig);
+  bool hidden = resolved.isHiddenClass();
+  mi->_hidden = hidden;
+  fillJavaMethodNames(mi, class_name, strlen(class_name), method_name, method_sig,
+                      hidden, resolved.hasAuthoritativeHiddenClass());
   mi->_type = FRAME_INTERPRETED;
   // Same entry-frame rules as the jmethodID path: Thread.run (or an override
   // in a Thread subclass), or public static void main(String[]).
@@ -841,6 +868,7 @@ MethodInfo *Lookup::fillMethod(ASGCT_CallFrame &frame, jmethodID method_id,
     bool first_time = mi->_key == 0;
     bool filled = true;
     mi->_unloaded = false;
+    mi->_hidden = false;
     if (bci == BCI_ERROR) {
       fillNativeMethodInfo(mi, (const char *)method_id, nullptr, state);
     } else if (bci == BCI_NATIVE_FRAME) {
@@ -1795,7 +1823,7 @@ int Recording::writeCpool(Buffer *buf, int *count_offset_in_cpool) {
   // standby() captures the pre-rotation state which writeClasses extends.
   // One Lookup per dump: its raw frame cache holds this dump's answers (see
   // Lookup::_raw_method_cache), which the next dump's pinned classes can change.
-  Lookup lookup(this, &_method_map, Profiler::instance()->classMap());
+  Lookup lookup(this, &_method_map, Profiler::instance()->classMap(), &_class_hidden);
   // CONSTANT pools: always non-empty, always emitted -> 5 sections.
   // writeThreads always emits: it inserts _tid unconditionally before checking.
   writeFrameTypes(buf);
@@ -2019,7 +2047,7 @@ static void writeMethodEntry(Buffer *buf, MethodInfo &mi) {
   buf->putVar64(mi._name);
   buf->putVar64(mi._sig);
   buf->putVar64(mi._modifiers);
-  buf->putVar64(mi.isHidden());
+  buf->put8(mi.isHidden());
 }
 
 int Recording::writeMethods(Buffer *buf, Lookup *lookup) {
@@ -2084,6 +2112,7 @@ int Recording::writeClasses(Buffer *buf, Lookup *lookup) {
     buf->putVar64(lookup->getSymbol(name));
     buf->putVar64(lookup->getPackage(name));
     buf->putVar64(0); // access flags
+    buf->put8(lookup->isClassHidden(it->first, name));
     flushIfNeeded(buf);
   }
   return 1;
