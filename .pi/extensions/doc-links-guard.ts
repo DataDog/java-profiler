@@ -14,7 +14,7 @@ import { homedir } from "node:os";
 // matches this digest; otherwise origin/main's blob runs if it matches; otherwise the
 // check is skipped with a diagnostic. Update the digest whenever check-doc-links.py
 // changes (test_doc_links_guard.sh fails on drift).
-const CHECKER_SHA256 = "867360ed72a27225f83223253263087234072cb08e788b110a099c86ae018e62";
+const CHECKER_SHA256 = "a5554e4e1bcd048fd791189ee8cac957d028ce5ff2c1e6fa191667bf36586330";
 
 // In-loop floor for the doc-reference constraint that utils/check-doc-links.py enforces
 // repo-wide: markdown an agent writes may not introduce a link to a path the repository

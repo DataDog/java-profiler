@@ -178,6 +178,18 @@ expect "pi: tampered checker is skipped, not executed" 0 "" \
   "$ROOT/.pi/extensions/doc-links-guard.ts" "$TEMP_REPO" write "$TEMP_REPO/guide.md" '[x](absent.md)' content
 cp "$TEMP_DIR/checker.bak" "$TEMP_REPO/utils/check-doc-links.py"
 
+# Character references decode before the fragment split: &#46; is a period, not a
+# fragment delimiter, so the link resolves to the existing README.md and must pass;
+# an escaped backtick is literal punctuation, so the link it wraps stays active.
+printf 'r\n' > "$TEMP_REPO/README.md"
+expect "claude: character reference decodes before the fragment split" 0 "" \
+  claude_repo '{"tool_name":"Write","tool_input":{"file_path":"'"$TEMP_REPO"'/guide.md","content":"[x](README&#46;md)\\n"}}'
+expect "pi: character reference decodes before the fragment split" 0 "" \
+  node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
+  "$ROOT/.pi/extensions/doc-links-guard.ts" "$TEMP_REPO" write "$TEMP_REPO/guide.md" '[x](README&#46;md)' content
+expect "claude: escaped backticks do not hide a broken link" 2 "broken link" \
+  claude_repo '{"tool_name":"Write","tool_input":{"file_path":"'"$TEMP_REPO"'/guide.md","content":"\\`[x](absent.md)\\`\\n"}}'
+
 # Deleted from the worktree but still in the index: not a valid link target.
 printf 'stale\n' > "$TEMP_REPO/stale.md"
 git -C "$TEMP_REPO" add stale.md

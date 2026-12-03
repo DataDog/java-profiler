@@ -18,6 +18,7 @@ Exit codes: 0 clean, 1 violations, 2 environment error or self-test failure.
 """
 
 import argparse
+import html.entities
 import os
 import posixpath
 import re
@@ -35,6 +36,10 @@ _REF_DEF = re.compile(r"^ {0,3}\[[^\]]+\]:\s*(?:<([^>]*)>|(\S+))")
 _HTML = re.compile(r"""(?:href|src)\s*=\s*["']([^"']+)["']""")
 _FENCE = re.compile(r"^ {0,3}(```+|~~~+)")
 _SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.\-]*:")
+_CHAR_REF = re.compile(r"&(#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[a-zA-Z][a-zA-Z0-9]*);")
+# the full HTML5 named-reference table (semicolon forms only: CommonMark requires the
+# terminating semicolon, so legacy semicolon-less references stay literal)
+_NAMED_REFS = {k: v for k, v in html.entities.html5.items() if k.endswith(";")}
 
 
 def targets(text):
@@ -59,8 +64,12 @@ def targets(text):
             continue
         if fence is not None:
             continue
+        # an escaped backtick is literal punctuation (CommonMark): it neither opens nor
+        # closes a code span. Substituting escaped punctuation with a same-length
+        # placeholder keeps every offset identical between the scan line and `line`
+        scan = re.sub(r"\\([!-/:-@\[-`{-~])", lambda m: m.group(0)[0] + "\ue000", line)
         spans = [(m.start(), m.end()) for m in
-                 re.finditer(r"(?<!`)(`+)(?!`)(.*?)(?<!`)\1(?!`)", line)]
+                 re.finditer(r"(?<!`)(`+)(?!`)(.*?)(?<!`)\1(?!`)", scan)]
         for label, raw in _inline_links(line, spans):
             yield lineno, label, raw
         m = _REF_DEF.match(line)
@@ -227,12 +236,29 @@ def resolve(doc, raw):
     raw = raw.strip()
     # the fragment/query split happens only at unescaped delimiters, and CommonMark
     # unescapes backslash-escaped punctuation before the lookup: README\#x.md names
-    # the file README#x.md, and note\(1\).md names note(1).md
-    target = re.split(r"(?<!\\)[#?]", raw, maxsplit=1)[0]
+    # the file README#x.md, and note\(1\).md names note(1).md. Character references
+    # decode first: a raw # inside &#46; is entity syntax, not a fragment delimiter,
+    # and a decoded &#35; (rendering as #) does start a fragment (CommonMark hrefs)
+    target = re.split(r"(?<!\\)[#?]", _decode_char_refs(raw), maxsplit=1)[0]
     target = unquote(re.sub(r"\\([!-/:-@\[-`{-~])", r"\1", target))
     if not target or _SCHEME.match(raw) or target.startswith("/"):
         return None
     return posixpath.normpath(posixpath.join(posixpath.dirname(doc), target))
+
+
+def _decode_char_refs(text):
+    """CommonMark-decoded character references; unknown entities (&nope;) stay literal,
+    so their raw # still splits. Numeric refs map 0 and out-of-range/surrogate values to
+    U+FFFD, matching the spec's replacement behavior."""
+    def sub(m):
+        body = m.group(1)
+        if body.startswith("#"):
+            cp = int(body[2:], 16) if body[1] in "xX" else int(body[1:])
+            if cp == 0 or 0xD800 <= cp <= 0xDFFF or cp > 0x10FFFF:
+                return "\ufffd"
+            return chr(cp)
+        return _NAMED_REFS.get(body + ";", m.group(0))
+    return _CHAR_REF.sub(sub, text)
 
 
 def broken_links(docs, paths):
@@ -242,10 +268,13 @@ def broken_links(docs, paths):
     for p in paths:
         while p:
             parent = posixpath.dirname(p)
-            p = posixpath.normpath(parent) if parent else "."
-            dirs.add(p)
-            if p == ".":
+            nxt = posixpath.normpath(parent) if parent else "."
+            dirs.add(nxt)
+            # dirname stops shrinking only at "/": without the break an absolute path
+            # in paths (the CLI accepts one for --check-file) spins here forever
+            if nxt == "." or nxt == p:
                 break
+            p = nxt
     out = []
     for doc in sorted(docs):
         for lineno, label, raw in targets(docs[doc]):
@@ -354,11 +383,15 @@ def self_test():
             "[known](Old.md) again",  # EXPECT exempt-once message: KNOWN_BROKEN covers one occurrence
             "[Closing `]` token](MissingTok.md)",  # EXPECT MissingTok: a bracket inside a code span is not a label delimiter
             "[![![![![![x](Missing12.md)](B.md)](B.md)](B.md)](B.md)](B.md)",  # EXPECT Missing12: nesting beyond the old cap
+            "[ent](README&#46;md) [fragEnt](B.md&#35;sec) [named](B&period;md)",  # EXPECT none: &#46; decodes to ., decoded &#35; splits as a fragment, &period; is in the HTML5 table
+            "[litent](No&#pe;.md)",  # EXPECT No&: an unknown entity stays literal, its raw # splits
+            "\\`[gone](MissingEB.md)\\` [after](MissingEB2.md)",  # EXPECT MissingEB, MissingEB2: escaped backticks are not code delimiters
         ]),
         "doc/B.md": "",
         "doc/Missing(12).md": "",
     }
     paths = {"doc/A.md", "doc/B.md", "doc/sub/C.md", "top.md", "deep/x/y/Z.md", "doc/D(2).md",
+             "doc/README.md",
              "doc/Missing(12).md"}
     known = {("doc/A.md", "Old.md"), ("doc/A.md", "Fixed.md")}
     got = report(broken_links(docs, paths), known)
@@ -384,6 +417,9 @@ def self_test():
             "doc/A.md:28: broken link 'Old.md' (link text 'known') (no such path in the repository; KNOWN_BROKEN exempts one occurrence)",
             "doc/A.md:29: broken link 'MissingTok.md' (link text 'Closing `]` token') (no such path in the repository)",
             "doc/A.md:30: broken link 'Missing12.md' (link text 'x') (no such path in the repository)",
+            "doc/A.md:32: broken link 'No&#pe;.md' (link text 'litent') (no such path in the repository)",
+            "doc/A.md:33: broken link 'MissingEB.md' (link text 'gone') (no such path in the repository)",
+            "doc/A.md:33: broken link 'MissingEB2.md' (link text 'after') (no such path in the repository)",
             "doc/A.md: KNOWN_BROKEN entry 'Fixed.md' is no longer broken; remove it"]
     if got != want:
         return False, got
@@ -437,15 +473,21 @@ def main(argv):
         # A single incoming write: skip stale-KNOWN_BROKEN reporting, or fixing one of
         # those links in a rewritten file would be blocked as a violation.
         content = sys.stdin.read()
-        docs = {args.check_file: content}
+        # resolve() and the directory derivation in broken_links() are repo-relative:
+        # the CLI accepts an absolute --check-file (the guards never pass one), which
+        # must not seed absolute ancestors into paths
+        doc = args.check_file
+        if os.path.isabs(doc):
+            doc = os.path.relpath(doc, root)
+        docs = {doc: content}
         # Only the targets this document names need resolving: query git for exactly
         # those pathspecs instead of enumerating the whole repository, because the
         # write guards run this on every markdown write. A target outside the checkout
         # (leading "..") can never be in paths, so it is skipped and reported broken.
-        cands = {resolve(args.check_file, raw) for _, _, raw in targets(content)}
+        cands = {resolve(doc, raw) for _, _, raw in targets(content)}
         cands.discard(None)
         inside = {c for c in cands if c not in {".", ".."} and not c.startswith("../")}
-        paths = {args.check_file}  # the incoming document exists prospectively
+        paths = {doc}  # the incoming document exists prospectively
         if "." in cands:
             paths.add(".")  # the repository root itself always resolves
         try:
