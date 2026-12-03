@@ -131,13 +131,15 @@ public:
 class MethodInfo {
 public:
   MethodInfo()
-      : _mark(false), _is_entry(false), _referenced(false), _unloaded(false), _age(0), _key(0), _class(0),
-        _name(0), _sig(0), _modifiers(0), _line_number_table(nullptr), _type() {}
+      : _mark(false), _is_entry(false), _referenced(false), _unloaded(false),
+        _hidden(false), _age(0), _key(0), _class(0), _name(0), _sig(0),
+        _modifiers(0), _line_number_table(nullptr), _type() {}
 
   bool _mark;
   bool _is_entry;
   bool _referenced;  // Tracked during writeStackTraces() for cleanup
   bool _unloaded;    // Last fill wrote the "<unloaded>" sentinel
+  bool _hidden;      // Declaring class is a hidden/anonymous class
   int _age;          // Consecutive chunks without reference (0 = recently used)
   u32 _key;
   u32 _class;
@@ -261,6 +263,10 @@ private:
   std::vector<u32> _free_ids;
 };
 
+using ClassHiddenMap = std::unordered_map<
+    u32, bool, std::hash<u32>, std::equal_to<u32>,
+    CountingAllocator<std::pair<const u32, bool>, NM_JFR_BUFFERS>>;
+
 class Recording {
   friend ObjectSampler;
   friend Profiler;
@@ -309,6 +315,10 @@ private:
   int _fd;
   off_t _chunk_start;
   MethodMap _method_map;
+  // Recording-scoped VMStructs overrides for java.lang.Class.hidden, keyed by
+  // _class_map id. Populated only when an authoritative VMStructs verdict
+  // disagrees with JVMSupport::isHiddenClassName(); dump-thread only.
+  ClassHiddenMap _class_hidden;
 
   Arguments _args;
 
@@ -527,6 +537,7 @@ public:
   Recording *_rec;
   MethodMap *_method_map;
   StringDictionary *_classes;
+  ClassHiddenMap *_class_hidden;
   // Per-dump VMSymbol* -> resolved class_id cache for BCI_VTABLE_RECEIVER
   // frames. Two purposes: (1) amortise the SafeAccess work to once per
   // distinct Symbol pointer per dump; (2) the resolved class_id is used
@@ -593,11 +604,14 @@ private:
   // Fills mi from a raw Method* already resolved by HotspotSupport::resolve(),
   // taking ownership of its line number table. No JNI/JVMTI.
   void fillJavaMethodInfo(MethodInfo *mi, ResolvedMethod& resolved);
-  // Sets mi's class/name/signature ids, applying the synthetic-accessor and
-  // LambdaForm class name normalisation. class_name is an internal name
-  // ("java/lang/Object"), not necessarily NUL-terminated at class_name_len.
+  // Sets mi's class/name/signature ids with synthetic-accessor/LambdaForm
+  // normalisation and records any authoritative hidden-class override.
+  // class_name is an internal name, not necessarily NUL-terminated at class_name_len.
   void fillJavaMethodNames(MethodInfo *mi, const char *class_name, size_t class_name_len,
-                           const char *method_name, const char *method_sig);
+                           const char *method_name, const char *method_sig,
+                           bool hidden, bool authoritative);
+  void recordClassHidden(u32 class_id, const char *stored_name, size_t stored_name_len,
+                         bool hidden, bool authoritative);
   bool has_prefix(const char *str, const char *prefix) const {
     return strncmp(str, prefix, strlen(prefix)) == 0;
   }
@@ -651,15 +665,17 @@ private:
   MethodInfo *unknownMethod();
 
 public:
-  Lookup(Recording *rec, MethodMap *method_map, StringDictionary *classes)
-      : _rec(rec), _method_map(method_map), _classes(classes), _packages(),
-        _symbols() {}
+  Lookup(Recording *rec, MethodMap *method_map, StringDictionary *classes,
+         ClassHiddenMap *class_hidden = nullptr)
+      : _rec(rec), _method_map(method_map), _classes(classes),
+        _class_hidden(class_hidden), _packages(), _symbols() {}
 
   MethodInfo *resolveMethod(ASGCT_CallFrame &frame);
   // Counts one written frame that resolved to mi, if it is the "<unloaded>"
   // sentinel or the shared unknown row; per frame, not weighted by samples.
   // Recording::writeStackTrace() calls it once per frame of each trace.
   void countUnresolvedFrame(const MethodInfo *mi) const;
+  bool isClassHidden(u32 class_id, const char *name) const;
   u32 getPackage(const char *class_name);
   u32 getSymbol(const char *name);
 };

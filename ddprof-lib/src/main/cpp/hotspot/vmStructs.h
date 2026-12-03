@@ -231,6 +231,9 @@ typedef void* address;
         field(_methods_offset, offset, MATCH_SYMBOLS("_methods"))                                                   \
         field(_jmethod_ids_offset, offset, MATCH_SYMBOLS("_methods_jmethod_ids"))                                   \
     type_end()                                                                                                      \
+    type_begin(VMInstanceKlass, MATCH_SYMBOLS("InstanceKlass"))                                                     \
+        field_with_version(_instance_klass_misc_flags_offset, offset, 11, 14, MATCH_SYMBOLS("_misc_flags"))         \
+    type_end()                                                                                                      \
     type_begin(VMClassLoaderData, MATCH_SYMBOLS("ClassLoaderData"))                                                 \
         field(_class_loader_data_next_offset, offset, MATCH_SYMBOLS("_next"))                                       \
     type_end()                                                                                                      \
@@ -337,7 +340,8 @@ typedef void* address;
 #define DECLARE_INT_CONSTANTS_DO(constant, constant_with_version)                 \
     constant(frame, entry_frame_call_wrapper_offset)                             \
     constant_with_version(ConstMethod, _has_linenumber_table, 8, 20)             \
-    constant_with_version(ConstMethodFlags, _misc_has_linenumber_table, 21, MAX_VERSION)
+    constant_with_version(ConstMethodFlags, _misc_has_linenumber_table, 21, MAX_VERSION) \
+    constant_with_version(InstanceKlass, _misc_is_anonymous, 11, 14)
 
 #define DECLARE_LONG_CONSTANTS_DO(constant, constant_with_version)  \
     constant_with_version(markWord, klass_shift, 24, MAX_VERSION)   \
@@ -750,6 +754,18 @@ DECLARE(VMKlass)
         }
     }
 
+    // Null- and readability-safe counterpart for dump-time inspection when
+    // VMStructs or the class mirror may be unavailable.
+    static VMKlass* fromJavaClass_or_null(JNIEnv* env, jclass cls) {
+        if (!VM::isHotspot() || _klass == nullptr || cls == nullptr || type_size() == 0) {
+            return nullptr;
+        }
+        const void* raw = sizeof(VMKlass*) == 8
+            ? reinterpret_cast<const void*>(static_cast<intptr_t>(env->GetLongField(cls, _klass)))
+            : reinterpret_cast<const void*>(static_cast<intptr_t>(env->GetIntField(cls, _klass)));
+        return VMKlass::cast_or_null(raw);
+    }
+
     static VMKlass* fromHandle(uintptr_t handle) {
         return VMKlass::cast((const void*)handle);
     }
@@ -815,10 +831,24 @@ DECLARE(VMKlass)
     }
 
     // Klass::_access_flags (an AccessFlags, i.e. one jint) into `*flags`, or
-    // false if the VM does not export it.
+    // false if the VM does not export it or the address is unreadable.
     bool accessFlags(uint32_t* flags) {
         if (_klass_access_flags_offset < 0) return false;
-        *flags = *(const uint32_t*)at(_klass_access_flags_offset);
+        return SafeAccess::safeCopy(flags, at(_klass_access_flags_offset), sizeof(*flags));
+    }
+
+    // InstanceKlass::_misc_flags & _misc_is_anonymous (JDK 11-14 VM anonymous classes).
+    // Caller must pass an InstanceKlass (never an array klass), because _misc_flags
+    // lies past sizeof(Klass).
+    bool isAnonymous(bool* out) {
+        if (_instance_klass_misc_flags_offset < 0 || _InstanceKlass__misc_is_anonymous == -1) {
+            return false;
+        }
+        uint16_t misc = 0;
+        if (!SafeAccess::safeCopy(&misc, at(_instance_klass_misc_flags_offset), sizeof(misc))) {
+            return false;
+        }
+        *out = (misc & static_cast<uint16_t>(_InstanceKlass__misc_is_anonymous)) != 0;
         return true;
     }
 
