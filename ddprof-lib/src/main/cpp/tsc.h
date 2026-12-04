@@ -80,6 +80,10 @@ class TSC {
     static bool _enabled;
     static u64 _offset;
     static u64 _frequency;
+    // OS::nanotime() minus the JVM's JFR counter, read once at initialisation; 0 without a JVM.
+    static u64 _jvm_nanotime_offset;
+    // The part of it applied by ticks(): 0 for clock=monotonic, which keeps raw nanotime.
+    static u64 _nanotime_offset;
 
   public:
     static void enable(Clock clock);
@@ -89,7 +93,7 @@ class TSC {
     }
 
     static u64 ticks() {
-        return enabled() ? rdtsc() - _offset : OS::nanotime();
+        return enabled() ? rdtsc() - _offset : OS::nanotime() - _nanotime_offset;
     }
 
     // Ticks per second.

@@ -1078,8 +1078,8 @@ TEST_F(ReferenceChainJfrRoundtripTest, ColdWriterContinuesPastFailureWithoutOver
 
     EXPECT_FALSE(recording.outputGood());
     // The failure keeps the pool header written before the first flush:
-    // T_THREAD (1 byte) and the 4097-thread count (2 varint bytes).
-    constexpr int kPoolHeaderBytes = 3;
+    // T_THREAD (3 varint bytes) and the 4097-thread count (2 varint bytes).
+    constexpr int kPoolHeaderBytes = 5;
     ASSERT_EQ(static_cast<int>(original.size()) + kPoolHeaderBytes, buffer->offset());
     EXPECT_EQ(0, memcmp(buffer->data(), original.data(), original.size()));
 }
