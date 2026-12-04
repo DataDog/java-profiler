@@ -480,6 +480,12 @@ public final class JavaProfiler {
   static final byte FLAG_BUDGET_EXHAUSTED = 4;
 
   /**
+   * datadog.LogicalTask flag, on a segment of the root task: the tracer ran it in a context that
+   * names no task of the trace and credited it to the root by fallback.
+   */
+  static final byte FLAG_ROOT_FALLBACK = 8;
+
+  /**
    * Sets the logical task id written as {@code taskId} on this thread's CPU and wall-clock samples
    * while its trace context is set. The caller resets it to 0 when the task ends.
    *
@@ -523,8 +529,8 @@ public final class JavaProfiler {
    * @param startTicks segment start
    * @param endTicks segment end; an end before {@code startTicks} (ticks read on different CPUs
    *     can disagree) is recorded as {@code startTicks} and counted, never rejected
-   * @param flags {@link #FLAG_ANCHOR}, {@link #FLAG_READY_KNOWN} and {@link
-   *     #FLAG_BUDGET_EXHAUSTED}, or 0
+   * @param flags {@link #FLAG_ANCHOR}, {@link #FLAG_READY_KNOWN}, {@link #FLAG_BUDGET_EXHAUSTED}
+   *     and {@link #FLAG_ROOT_FALLBACK}, or 0
    * @throws IllegalArgumentException if {@code flags} has any other bit set
    */
   void recordLogicalTask(
@@ -537,7 +543,7 @@ public final class JavaProfiler {
       long startTicks,
       long endTicks,
       byte flags) {
-    if ((flags & ~(FLAG_ANCHOR | FLAG_READY_KNOWN | FLAG_BUDGET_EXHAUSTED)) != 0) {
+    if ((flags & ~(FLAG_ANCHOR | FLAG_READY_KNOWN | FLAG_BUDGET_EXHAUSTED | FLAG_ROOT_FALLBACK)) != 0) {
       throw new IllegalArgumentException("invalid logical task flags");
     }
     recordLogicalTask0(

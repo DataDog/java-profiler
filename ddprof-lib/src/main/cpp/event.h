@@ -305,7 +305,7 @@ typedef struct LogicalTaskEvent {
   u32 _task_id;
   u32 _task_type; // _context_value_map encoding
   u32 _pool_id;   // _context_value_map encoding
-  u8 _flags;      // bits 0 ANCHOR, 1 READY_KNOWN, 2 BUDGET_EXHAUSTED; JavaProfiler rejects others
+  u8 _flags;      // bits 0 ANCHOR, 1 READY_KNOWN, 2 BUDGET_EXHAUSTED, 3 ROOT_FALLBACK; JavaProfiler rejects others
 } LogicalTaskEvent;
 
 // datadog.LogicalEdge kinds, matching the JFR wire values.

@@ -97,6 +97,18 @@ public class LogicalEventsRoundTripTest extends AbstractProfilerTest {
         start,
         end,
         (byte) (CpaTestHooks.FLAG_ANCHOR | CpaTestHooks.FLAG_READY_KNOWN));
+    // A root segment credited by fallback: the last event of these roots, task 1 without ANCHOR.
+    CpaTestHooks.recordLogicalTask(
+        profiler,
+        root,
+        SPAN + 4,
+        1,
+        "root",
+        "",
+        ready,
+        start,
+        end,
+        (byte) (CpaTestHooks.FLAG_ROOT_FALLBACK | CpaTestHooks.FLAG_READY_KNOWN));
     byte[] kinds = {
       CpaTestHooks.EDGE_FORK,
       CpaTestHooks.EDGE_COMPLETE,
@@ -112,9 +124,9 @@ public class LogicalEventsRoundTripTest extends AbstractProfilerTest {
     assertThrows(
         IllegalArgumentException.class,
         () -> CpaTestHooks.recordLogicalEdge(profiler, root, 1, 2, (byte) 5));
-    // Flag bits other than ANCHOR, READY_KNOWN and BUDGET_EXHAUSTED are reserved; task 9 must
-    // never be recorded.
-    for (byte flags : new byte[] {8, (byte) 0x80, (byte) 0xFF}) {
+    // Flag bits other than ANCHOR, READY_KNOWN, BUDGET_EXHAUSTED and ROOT_FALLBACK are reserved;
+    // task 9 must never be recorded.
+    for (byte flags : new byte[] {16, (byte) 0x80, (byte) 0xFF}) {
       assertThrows(
           IllegalArgumentException.class,
           () ->
@@ -163,7 +175,7 @@ public class LogicalEventsRoundTripTest extends AbstractProfilerTest {
       }
     }
     Files.deleteIfExists(snapshot);
-    assertEquals(4, tasks.size(), "task events of these roots, by spanId: " + tasks.keySet());
+    assertEquals(5, tasks.size(), "task events of these roots, by spanId: " + tasks.keySet());
     assertEquals(kinds.length, edges.size());
 
     JfrEvent named = tasks.get(SPAN);
@@ -208,6 +220,13 @@ public class LogicalEventsRoundTripTest extends AbstractProfilerTest {
         nanos(start - ready, freq),
         readyAnchor.getLong("startTime", -1) - readyAnchor.getLong("readyTime", -1),
         "anchor startTime - readyTime");
+
+    JfrEvent fallback = tasks.get(SPAN + 4);
+    assertNotNull(fallback);
+    assertEquals(1, fallback.getLong("taskId", -1));
+    assertEquals(
+        CpaTestHooks.FLAG_ROOT_FALLBACK | CpaTestHooks.FLAG_READY_KNOWN,
+        fallback.getLong("flags", -1));
 
     long previous = Long.MIN_VALUE;
     for (int i = 0; i < kinds.length; i++) {

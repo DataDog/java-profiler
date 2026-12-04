@@ -179,7 +179,7 @@ another task that ran on the same thread.
 | `taskType` | `profiler.types.AttributeValue` | Task kind name, `""` when absent |
 | `poolId` | `profiler.types.AttributeValue` | Executor or pool name, `""` when absent |
 | `readyTime` | `long`, ticks | When the task became runnable; valid only with `READY_KNOWN` |
-| `flags` | `byte` | Bit 0 `ANCHOR` (1), bit 1 `READY_KNOWN` (2), bit 2 `BUDGET_EXHAUSTED` (4); other bits are 0 |
+| `flags` | `byte` | Bit 0 `ANCHOR` (1), bit 1 `READY_KNOWN` (2), bit 2 `BUDGET_EXHAUSTED` (4), bit 3 `ROOT_FALLBACK` (8); other bits are 0 |
 
 One logical task can produce several events with the same
 `(localRootSpanId, taskId)`, one per active segment. Segments can overlap.
@@ -193,6 +193,11 @@ task are ordinary events with `taskId` 1 and no `ANCHOR` bit.
 refused events of the trace. The trace's task graph is then incomplete, so a
 consumer should report it apart from complete traces. The profiler stores the
 bit as given.
+
+`ROOT_FALLBACK` is set by the tracer on a segment of the root task (`taskId` 1) that
+ran in a context naming no task of the trace, on a thread other than the one that
+started the root span: the tracer credited that time to the root by fallback. The
+profiler stores the bit as given.
 
 When `READY_KNOWN` is unset, a consumer must ignore `readyTime`. JFR parsers
 convert `readyTime` like any tick timestamp, so a raw value of 0 does not read
@@ -256,7 +261,7 @@ bridge class in `com.datadoghq.profiler`:
 | `setCurrentTaskId(int)` | `setCurrentTaskId0` |
 | `suspendActiveRoot()` | `suspendActiveRoot0`; called right before the thread may block on other threads of its request |
 | `resumeActiveRoot()` | `resumeActiveRoot0`; called once per `suspendActiveRoot()`, on every exit of the wait |
-| `recordLogicalTask(long, long, int, String, String, long, long, long, byte)` | `recordLogicalTask0`; a null name becomes `""`; throws `IllegalArgumentException` when `flags` has a bit other than `FLAG_ANCHOR`, `FLAG_READY_KNOWN` or `FLAG_BUDGET_EXHAUSTED`; an `endTicks < startTicks` is written with end = start and counted in `cpa_logical_task_clamped` |
+| `recordLogicalTask(long, long, int, String, String, long, long, long, byte)` | `recordLogicalTask0`; a null name becomes `""`; throws `IllegalArgumentException` when `flags` has a bit other than `FLAG_ANCHOR`, `FLAG_READY_KNOWN`, `FLAG_BUDGET_EXHAUSTED` or `FLAG_ROOT_FALLBACK`; an `endTicks < startTicks` is written with end = start and counted in `cpa_logical_task_clamped` |
 | `recordLogicalEdge(long, int, int, byte)` | `recordLogicalEdge0`; throws `IllegalArgumentException` for a kind outside 1..4 |
 
 Tick values come from `getCurrentTicks()`. The clock behind them is resolved when the
