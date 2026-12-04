@@ -1,3 +1,7 @@
+/*
+ * Copyright 2026, Datadog, Inc.
+ * SPDX-License-Identifier: Apache-2.0
+ */
 
 package com.datadoghq.native
 
@@ -7,6 +11,7 @@ import com.datadoghq.native.model.BuildConfiguration
 import com.datadoghq.native.model.Platform
 import com.datadoghq.native.tasks.NativeCompileTask
 import com.datadoghq.native.tasks.NativeLinkTask
+import com.datadoghq.native.util.BuildKind
 import com.datadoghq.native.util.PlatformUtils
 import org.gradle.api.Plugin
 import org.gradle.api.Project
@@ -139,11 +144,23 @@ class NativeBuildPlugin : Plugin<Project> {
             }
         }
 
+        // The release library is the one production ships; check that the build-kind
+        // marker survived stripping and matches the defines it was compiled with.
+        val verifyTask = if (config.name == "release") {
+            BuildKind.registerLibraryCheck(
+                project, configName, project.provider { outputLib },
+                BuildKind.expectedKind(config.compilerArgs.get()), linkTask
+            )
+        } else {
+            null
+        }
+
         // Create assemble task
         project.tasks.register("assemble$configName") {
             group = "build"
             description = "Assembles ${config.name} configuration"
             dependsOn(linkTask)
+            if (verifyTask != null) dependsOn(verifyTask)
         }
 
         project.logger.debug("Created tasks for configuration: ${config.name}")
