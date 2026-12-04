@@ -25,6 +25,10 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
+    // ProductionBuildGuardTest compiles ddprof-lib's feature TUs; track them as inputs.
+    val cppSourceDir = layout.projectDirectory.dir("../../ddprof-lib/src/main/cpp").asFile.canonicalFile
+    inputs.dir(cppSourceDir).withPropertyName("cppSourceDir").withPathSensitivity(PathSensitivity.RELATIVE)
+    systemProperty("ddprof.cppSourceDir", cppSourceDir.path)
 }
 
 gradlePlugin {

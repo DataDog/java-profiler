@@ -9,6 +9,7 @@
 #include "profiler.h"
 #include "signalSafety.h"
 #include "asyncSampleMutex.h"
+#include "buildKind.h"
 #include "mallocTracer.h"
 #include "nativeSocketSampler.h"
 #include "context.h"
@@ -1841,6 +1842,8 @@ Error Profiler::start(Arguments &args, bool reset) {
   if (error) {
     return error;
   }
+
+  Log::debug("%s", buildKindMarker());
 
   // The idle footprint this start() begins from.
   NativeMem::logLive("before start");

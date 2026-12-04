@@ -15,6 +15,7 @@
  */
 
 import com.datadoghq.native.model.Platform
+import com.datadoghq.native.util.BuildKind
 import com.datadoghq.native.util.PlatformUtils
 import org.gradle.api.publish.maven.tasks.AbstractPublishToMaven
 import org.gradle.api.tasks.VerificationTask
@@ -126,6 +127,11 @@ val copyExternalLibs by tasks.registering(Copy::class) {
     into("$projectDir/build/classes/java/main/META-INF/native-libs")
   }
 }
+// The packaged libraries land in the main classes directory, so every jar carries them:
+// each one must prove it is a production build. .gitlab/scripts/build.sh runs the same task.
+if (project.hasProperty("with-libs")) {
+  BuildKind.registerExternalLibsGate(project, copyExternalLibs, file(project.property("with-libs") as String))
+}
 
 // Create JAR tasks for each build configuration using nativeBuild extension utilities
 // Uses afterEvaluate to discover configurations dynamically from NativeBuildExtension.
@@ -152,6 +158,10 @@ afterEvaluate {
       val linkTaskName = "link$capitalizedName"
       if (tasks.names.contains(linkTaskName)) {
         dependsOn(linkTaskName)
+      }
+      val verifyTaskName = "verify${capitalizedName}BuildKind"
+      if (tasks.names.contains(verifyTaskName)) {
+        dependsOn(verifyTaskName)
       }
     }
 
@@ -657,6 +667,9 @@ tasks.withType<Sign>().configureEach {
     isGitlabCI || (System.getenv("GPG_PRIVATE_KEY") != null && System.getenv("GPG_PASSWORD") != null)
   }
 }
+
+// Publishing requires -PproductionBuild (see BuildKind.checkPublish).
+BuildKind.registerPublishGate(project)
 
 // Publication assertions
 gradle.taskGraph.whenReady {
