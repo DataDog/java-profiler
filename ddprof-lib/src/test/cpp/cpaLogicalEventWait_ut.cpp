@@ -281,14 +281,16 @@ struct RefillAfterRecovery {
 };
 
 // Installs a hook that refills the table after recovery, like concurrent writers would.
+// It refills once: a writer that recovers twice is then written, failing the test, not looping.
 class RefillHook {
 public:
   explicit RefillHook(RefillAfterRecovery *state) {
     Profiler::instance()->logicalTableRecoveryHookArgForTest = state;
     Profiler::instance()->logicalTableRecoveryHookForTest = +[](void *arg) {
       auto *refill = static_cast<RefillAfterRecovery *>(arg);
-      ++refill->calls;
-      refill->refilled = fillThreadTable(refill->recording, refill->stripe, FULL_TABLE_TID);
+      if (++refill->calls == 1) {
+        refill->refilled = fillThreadTable(refill->recording, refill->stripe, FULL_TABLE_TID);
+      }
     };
   }
   ~RefillHook() {
