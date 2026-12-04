@@ -52,7 +52,7 @@ expects; set it to the agent's `profiling.cpa.budget` when that differs.
 `<out>/<run>/` holds, per run: `truth.jsonl`, `jfr/`, `agent.log`, `app-stdout.log`, the analyzer's `report.json`,
 the check files (`verify*.txt`) and `counters.txt` (the profiler counters; `cpa_logical_events_dropped` must be 0).
 `<out>/check-table.txt` is the table the script prints: one row per check with `PASSED`, `FAILED`,
-`INCONCLUSIVE` or `BLOCKED`. A run that wrote no check file is `BLOCKED`, never passed.
+`INCONCLUSIVE` or `BLOCKED`. A run that wrote no check file is `BLOCKED`, never passed; `[INFO]` lines are listed but are not checks.
 
 Exit code: 0 every check passed, 1 a check failed, 2 bad input or a failed build or run, 3 some check is
 inconclusive or blocked.

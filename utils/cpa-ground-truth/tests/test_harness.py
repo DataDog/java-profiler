@@ -105,12 +105,25 @@ class CheckTableTest(unittest.TestCase):
         self.verify("Traceback (most recent call last):\n")
         self.assertEqual([("plat", "BLOCKED", "verify.txt holds no check line")], self.rows())
 
+    def test_info_lines_are_listed_but_never_decide_the_verdict(self):
+        self.verify("[PASSED] a\n[INFO] flaw: 4/1034 samples\n")
+        rows = self.rows()
+        self.assertEqual(("plat", "INFO", "flaw: 4/1034 samples"), rows[1])
+        self.assertEqual(0, check_table.verdict(rows))
+        self.assertIn("(1 checks, 1 info lines)", check_table.render(rows))
+
+    def test_a_file_with_only_info_lines_is_blocked(self):
+        self.verify("[INFO] note\n")
+        rows = self.rows()
+        self.assertIn(("plat", "BLOCKED", "verify.txt holds no check line"), rows)
+        self.assertEqual(3, check_table.verdict(rows))
+
     def test_no_rows_is_not_a_pass(self):
         self.assertEqual(3, check_table.verdict([]))
 
     def test_the_table_counts_every_state(self):
         text = check_table.render([("plat", "PASSED", "a"), ("plat", "FAILED", "b"), ("plat", "BLOCKED", "c")])
-        self.assertIn("TOTAL passed 1  failed 1  inconclusive 0  blocked 1  (3 checks)", text)
+        self.assertIn("TOTAL passed 1  failed 1  inconclusive 0  blocked 1  (3 checks, 0 info lines)", text)
         self.assertIn("plat   FAILED       b", text)
 
 

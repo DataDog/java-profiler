@@ -5,7 +5,7 @@
 Usage: check_table.py <outDir> <run>=<file>[,<file>...] ...
 Each <outDir>/<run>/<file> holds "[PASSED|FAILED|INCONCLUSIVE|BLOCKED] <check>" lines written by a
 verify script. A file that is missing or has no such line is one BLOCKED row: a run that produced no
-verdict never counts as passed.
+verdict never counts as passed. "[INFO]" lines are listed but are not checks and never change the verdict.
 Exit code: 1 if any check FAILED, else 3 if any is INCONCLUSIVE or BLOCKED, else 0.
 """
 import os
@@ -13,7 +13,7 @@ import re
 import sys
 
 STATES = ("PASSED", "FAILED", "INCONCLUSIVE", "BLOCKED")
-LINE = re.compile(r"^\[(PASSED|FAILED|INCONCLUSIVE|BLOCKED)\]\s*(.*)$")
+LINE = re.compile(r"^\[(PASSED|FAILED|INCONCLUSIVE|BLOCKED|INFO)\]\s*(.*)$")
 
 
 def rows_of(out_dir, run, name):
@@ -26,7 +26,9 @@ def rows_of(out_dir, run, name):
             m = LINE.match(line.rstrip("\n"))
             if m:
                 rows.append((run, m.group(1), m.group(2)))
-    return rows or [(run, "BLOCKED", "%s holds no check line" % name)]
+    if not any(state != "INFO" for _, state, _ in rows):
+        rows.append((run, "BLOCKED", "%s holds no check line" % name))
+    return rows
 
 
 def build(out_dir, specs):
@@ -39,10 +41,10 @@ def build(out_dir, specs):
 
 
 def verdict(rows):
-    states = {state for _, state, _ in rows}
+    states = {state for _, state, _ in rows if state != "INFO"}
     if "FAILED" in states:
         return 1
-    if states & {"INCONCLUSIVE", "BLOCKED"} or not rows:
+    if states & {"INCONCLUSIVE", "BLOCKED"} or not states:
         return 3
     return 0
 
@@ -53,7 +55,7 @@ def render(rows):
     counts = {s: sum(1 for _, state, _ in rows if state == s) for s in STATES}
     lines.append("")
     lines.append("TOTAL " + "  ".join("%s %d" % (s.lower(), counts[s]) for s in STATES)
-                 + "  (%d checks)" % len(rows))
+                 + "  (%d checks, %d info lines)" % (sum(counts.values()), len(rows) - sum(counts.values())))
     return "\n".join(lines)
 
 
