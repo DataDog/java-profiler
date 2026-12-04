@@ -9,6 +9,7 @@
 
 #include <functional>
 #include <map>
+#include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -17,6 +18,7 @@
 #include <string.h>
 
 #include "arch.h"
+#include "taskBlockDiagnostics.h"
 #include "arguments.h"
 #include "buffers.h"
 #include "common.h"
@@ -34,9 +36,11 @@
 #include "mallocArenaWalker.h"
 #include "mutex.h"
 #include "objectSampler.h"
+#include "recordingOutput.h"
 #include "threadFilter.h"
 #include "threadIdTable.h"
 #include "vmEntry.h"
+#include "wallClockBlockTracker.h"
 
 class VMSymbol;  // hotspot/vmStructs.h
 class ProfiledThread;
@@ -262,13 +266,12 @@ private:
 };
 
 class Recording {
+  friend class FlightRecorder;
   friend ObjectSampler;
   friend Profiler;
   friend Lookup;
-  // Grants gtest access to the private countSerializableChildren() helper below,
-  // since Recording itself can't be constructed in a plain gtest binary (its
-  // constructor needs a live JVMTI environment). Same pattern as
-  // VMTestAccessor/ProfilerTestAccessor in the test sources.
+  // Gtest access to private serializer invariants; the production constructor
+  // requires a live JVMTI environment.
   friend class RecordingTestAccessor;
 
 private:
@@ -289,6 +292,10 @@ private:
                                      const char *name, u64 count);
 #endif
 
+  // A zero event->_sample_ticks timestamps the sample with the current TSC.
+  static void writeSampleHeader(Buffer *buf, u64 type, int tid, u64 call_trace_id,
+                                u64 correlation_id, ExecutionEvent *event);
+
   // Encodes the stack-pool record header. A Java entry root can establish
   // completeness only when the walker has not already reported missing frames.
   static void writeStackTraceHeader(Buffer *buf, const CallTrace *trace,
@@ -305,10 +312,55 @@ private:
   // we have a second dimension to allow a switch in the active table
   ThreadIdTable _thread_ids[CONCURRENCY_LEVEL][2];
   std::atomic<int> _active_index{0};  // 0 or 1 globally
+  std::atomic<u32> _thread_table_overflow{0};
+  // Stop archives full tables before reusing their slots; writeThreads unions the saved IDs.
+  std::vector<int, CountingAllocator<int, NM_JFR_BUFFERS>> _archived_thread_ids;
+  using VirtualThreadName =
+      std::basic_string<char, std::char_traits<char>, CountingAllocator<char, NM_JFR_BUFFERS>>;
+  using VirtualThreadMap = std::unordered_map<
+      u64, VirtualThreadName, std::hash<u64>, std::equal_to<u64>,
+      CountingAllocator<std::pair<const u64, VirtualThreadName>, NM_JFR_BUFFERS>>;
+  // Java thread id -> name, per stripe like _thread_ids. Writers hold the stripe and a shared
+  // _rec_lock; writeThreads() drains under the exclusive _rec_lock, so no double buffer is needed.
+  VirtualThreadMap _virtual_threads[CONCURRENCY_LEVEL];
+  std::atomic<u32> _virtual_thread_count{0};
 
   int _fd;
+  RecordingOutput _output;
+  // Cold sequences (constructor, chunk finish, chunk restart) write only to
+  // _buf[0]. After their first failed flush, _buf[0] serves as scratch and its
+  // bytes at the failure wait in _cold_failure_buf until ColdIoScope ends.
+  // Preallocated: flush() is reachable from signal handlers, so it must not allocate.
+  bool _cold_io = true;
+  bool _cold_failed = false;
+  RecordingBuffer _cold_failure_buf;
+  class ColdIoScope {
+    Recording& _rec;
+  public:
+    explicit ColdIoScope(Recording& rec) : _rec(rec) { _rec._cold_io = true; }
+    ~ColdIoScope() { _rec.endColdIo(); }
+    ColdIoScope(const ColdIoScope&) = delete;
+    ColdIoScope& operator=(const ColdIoScope&) = delete;
+  };
+  void holdColdFailure();
+  void endColdIo();
+  bool _chunk_open = true;
+  u64 _chunk_sequence = 1;
+  u64 _first_retained_chunk = 1;
+  // Returns -1 on output failure, before the next step that changes shared state.
+  off_t finishChunkContents(bool end_recording, bool do_cleanup);
+  bool patch(Buffer* buf, size_t size, off_t offset);
+  RecordingOutput::Delivery closeOutput();
   off_t _chunk_start;
   MethodMap _method_map;
+  // Normal-thread writers hold _rec_lock exclusively; signals never access this map.
+  // Pruning keeps only closed epochs still referenced by retained wall segments.
+  std::map<u64, WallClockEpochEvent, std::less<u64>,
+           CountingAllocator<std::pair<const u64, WallClockEpochEvent>, NM_WALLCLOCK>> _wall_epochs;
+  // About 100 bytes per entry; this floor keeps the unpruned map near 400 KiB.
+  static constexpr size_t kMinWallEpochPruneThreshold = 4096;
+  // At least as many inserts as retained entries separate two close-time prunes.
+  size_t _wall_epoch_prune_threshold = kMinWallEpochPruneThreshold;
 
   Arguments _args;
 
@@ -369,13 +421,27 @@ private:
 
 public:
   Recording(int fd, Arguments &args);
+#ifdef UNIT_TEST
+  // Buffer/table-only serializer fixture; the caller owns its real output fd.
+  explicit Recording(int fd) : _fd(-1), _output(fd), _bytes_written(0) {}
+#endif
   ~Recording();
 
-  void copyTo(int target_fd);
+  bool copyTo(int target_fd);
   off_t finishChunk();
 
   off_t finishChunk(bool end_recording, bool do_cleanup = false);
-  void switchChunk(int fd);
+  // Consumes fd, retaining sealed source chunks on failed delivery.
+  RecordingOutput::Delivery switchChunk(int fd);
+#ifdef UNIT_TEST
+  enum class ContinuationStage { BEFORE_RESTART, AFTER_RESTART };
+  static void (*continuationHookForTest)(ContinuationStage stage);
+#endif
+  bool outputGood() const { return _output.good(); }
+  bool prepareDumpTarget(int fd) const { return _output.prepareTarget(fd); }
+  // Caller holds _rec_lock exclusively; pending is sorted and covers every
+  // segment that can still reference a closed epoch.
+  void pruneWallEpochs(const WallClockBlockTracker::EpochStarts& pending);
 
   void cpuMonitorCycle();
   void appendRecording(const char *target_file, size_t size);
@@ -384,8 +450,8 @@ public:
 
   bool parseAgentProperties();
 
-  void flush(Buffer *buf);
-  void flushIfNeeded(Buffer *buf, int limit = JFR_EVENT_FLUSH_THRESHOLD);
+  bool flush(Buffer *buf);
+  bool flushIfNeeded(Buffer *buf, int limit = JFR_EVENT_FLUSH_THRESHOLD);
   void writeHeader(Buffer *buf);
 
   void writeMetadata(Buffer *buf);
@@ -486,20 +552,28 @@ public:
 
   void writeUnwindFailures(Buffer *buf);
 
-  void writeContextSnapshot(Buffer *buf, Context &context);
+  // cpa_event: also write its activeCount and taskId, which ExecutionSample and
+  // MethodSample place between localRootSpanId and the custom attributes.
+  void writeContextSnapshot(Buffer *buf, const Context &context,
+                            const ExecutionEvent *cpa_event = nullptr);
   // cpa_fields: also write the ExecutionSample/MethodSample activeCount and taskId fields,
-  // which sit between localRootSpanId and the custom attributes.
+  // read from the writing thread's TLS.
   void writeCurrentContext(Buffer *buf, bool cpa_fields = false);
 
   void recordExecutionSample(Buffer *buf, int tid, u64 call_trace_id,
                              u64 correlation_id, ExecutionEvent *event);
   void recordMethodSample(Buffer *buf, int tid, u64 call_trace_id,
-                          u64 correlation_id, ExecutionEvent *event);
+                          u64 correlation_id, ExecutionEvent *event,
+                          const Context *context = nullptr);
   void recordWallClockEpoch(Buffer *buf, WallClockEpochEvent *event);
+  bool wallEpochPruneDue() const {
+    return _wall_epochs.size() >= _wall_epoch_prune_threshold;
+  }
   void recordTraceRoot(Buffer *buf, int tid, TraceRootEvent *event);
   void recordQueueTime(Buffer *buf, int tid, QueueTimeEvent *event);
   void recordLogicalTask(Buffer *buf, int tid, LogicalTaskEvent *event);
   void recordLogicalEdge(Buffer *buf, LogicalEdgeEvent *event);
+  void recordTaskBlock(Buffer *buf, u64 thread_key, TaskBlockEvent *event);
   void recordAllocation(RecordingBuffer *buf, int tid, u64 call_trace_id,
                         AllocEvent *event);
   void recordMallocSample(Buffer *buf, int tid, u64 call_trace_id,
@@ -518,7 +592,22 @@ public:
   void recordCpuLoad(Buffer *buf, float proc_user, float proc_system,
                      float machine_total);
 
-  void addThread(int lock_index, int tid);
+  bool addThread(int lock_index, int tid);
+  // Thread-pool key of a virtual thread. Valid ids are in [1, MAX_VIRTUAL_THREAD_ID), so a key
+  // never equals an int tid, positive or sign-extended negative.
+  static constexpr u64 VIRTUAL_THREAD_KEY_BASE = 1ULL << 32;
+  static constexpr u64 MAX_VIRTUAL_THREAD_ID = 1ULL << 62;
+  // Bounds the per-chunk virtual-thread entries; concurrent stripes can overshoot by one each,
+  // and a cross-stripe duplicate counts twice.
+  static constexpr u32 VIRTUAL_THREAD_POOL_CAPACITY = 16384;
+  static u64 virtualThreadKey(u64 java_thread_id) {
+    return VIRTUAL_THREAD_KEY_BASE + java_thread_id;
+  }
+  // Same locking contract as addThread(); not signal-safe (allocates the entry and its name).
+  // False for an invalid id, or for a new id once the chunk holds VIRTUAL_THREAD_POOL_CAPACITY.
+  bool addVirtualThread(int lock_index, const VirtualThreadIdentity &identity);
+  // Normal thread, exclusive recording lock: preserve old event references before clearing capacity.
+  bool recoverThreadTableCapacity();
 
 private:
   void cleanupUnreferencedMethods();
@@ -669,8 +758,12 @@ public:
 };
 
 class FlightRecorder {
-  friend Profiler;
   friend class FlightRecorderTestAccessor;
+  friend Profiler;
+#ifdef UNIT_TEST
+  friend class FlightRecorderTestAccessor;
+  friend class ProfilerTestAccessor;
+#endif
 
 private:
   std::string _filename;
@@ -678,27 +771,39 @@ private:
 
   SpinLock _rec_lock;
   Recording* _rec;
+  int _uncertain_create_fd = -1;
 
   Error newRecording(bool reset);
+  bool recoverThreadTableCapacity();
 
 public:
   FlightRecorder() : _rec(NULL) {}
   Error start(Arguments &args, bool reset);
-  void stop();
+  Error stop();
+  // Normal-thread query: recorder contention must not be classified as quarantine.
+  bool outputQuarantined();
   Error dump(const char *filename, const int length);
-  void wallClockEpoch(int lock_index, WallClockEpochEvent *event);
+  // Returns whether the closed-epoch map has reached its prune threshold.
+  bool wallClockEpoch(int lock_index, WallClockEpochEvent *event);
+  void pruneWallEpochs(const WallClockBlockTracker::EpochStarts& pending);
   void recordTraceRoot(int lock_index, int tid, TraceRootEvent *event);
   void recordQueueTime(int lock_index, int tid, QueueTimeEvent *event);
   // Outcome of a logical-event write. LOCK_BUSY: start(), stop() or dump() holds
-  // _rec_lock exclusively, so the caller may retry.
-  enum class LogicalWrite { WRITTEN, LOCK_BUSY, NO_RECORDING };
+  // _rec_lock exclusively. THREAD_TABLE_FULL: the chunk cannot admit eventThread
+  // until rotation swaps the thread table. The caller may retry both.
+  enum class LogicalWrite { WRITTEN, LOCK_BUSY, THREAD_TABLE_FULL, NO_RECORDING };
   LogicalWrite recordLogicalTask(int lock_index, int tid, LogicalTaskEvent *event);
   LogicalWrite recordLogicalEdge(int lock_index, LogicalEdgeEvent *event);
+  bool recordTaskBlock(int lock_index, int tid, TaskBlockEvent *event
+                       TASK_BLOCK_DIAGNOSTIC_ONLY(, const TaskBlockDiagnosticRecord* diagnostic = nullptr,
+                                                  TaskBlockStage* rejection = nullptr));
 
   bool active() const { return _rec != NULL; }
 
   bool recordEvent(int lock_index, int tid, u64 call_trace_id, int event_type,
                    Event *event);
+  bool recordWallSample(int lock_index, int tid, u64 call_trace_id,
+                       ExecutionEvent *event, const Context &context);
 
   // Emit a BCI_CPU / BCI_WALL sample with no stack-trace attached to our
   // recording. `correlation_id` is the same jlong passed to the HotSpot

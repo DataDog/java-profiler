@@ -18,6 +18,7 @@
 #include <assert.h>
 
 #include "activeRootTable.h"
+#include "jniHelper.h"
 #include "arch.h"
 #include "context.h"
 #include "context_api.h"
@@ -28,15 +29,19 @@
 #include "engine.h"
 #include "hotspot/vmStructs.inline.h"
 #include "incbin.h"
+#include "javaApi.h"
 #include "jvmSupport.h"
 #include "jvmThread.h"
 #include "nativeMem.h"
 #include "os.h"
 #include "otel_process_ctx.h"
 #include "profiler.h"
+#include "signalSafety.h"
+#include "taskBlockRecorder.h"
 #include "threadLocalData.inline.h"
 #include "tsc.h"
 #include "vmEntry.h"
+#include "wallClock.h"
 #include <errno.h>
 #include <fstream>
 #include <sstream>
@@ -77,7 +82,8 @@ public:
 };
 
 extern "C" DLLEXPORT jboolean JNICALL
-Java_com_datadoghq_profiler_JavaProfiler_init0(JNIEnv *env, jclass unused) {
+Java_com_datadoghq_profiler_JavaProfiler_init0(
+    JNIEnv *env, jclass unused, jboolean delegateMonitorWaitEvents) {
   Error error = Profiler::instance()->init();
   if (error) {
     throwNew(env, "java/lang/IllegalStateException", error.message());
@@ -86,13 +92,25 @@ Java_com_datadoghq_profiler_JavaProfiler_init0(JNIEnv *env, jclass unused) {
 
 
   // JavaVM* has already been stored when the native library was loaded so we can pass nullptr here
-  if (VM::initProfilerBridge(nullptr, true)) {
-    // Attach ProfiledThread
-    ProfiledThread::initCurrentThreadSignalSafe();
-    return JNI_TRUE;
-  } else {
+  ProfilerBridgeInitResult result =
+      VM::initProfilerBridge(nullptr, true, delegateMonitorWaitEvents);
+  if (result == ProfilerBridgeInitResult::MONITOR_EVENTS_DELEGATION_CONFLICT) {
+    // Keep this message identical to the one JavaProfiler.getInstance(String, String,
+    // boolean) throws for the analogous Java-singleton conflict; there is no shared
+    // constant across the JNI boundary, so both call sites must be updated together.
+    throwNew(env, "java/lang/IllegalStateException",
+             "Monitor-event ownership conflicts with the profiler's "
+             "process-wide initialization");
     return JNI_FALSE;
   }
+  if (result != ProfilerBridgeInitResult::SUCCESS) {
+    throwNew(env, "java/lang/IllegalStateException",
+             "Failed to initialize the profiler bridge");
+    return JNI_FALSE;
+  }
+  // Attach ProfiledThread
+  ProfiledThread::initCurrentThreadSignalSafe();
+  return JNI_TRUE;
 }
 
 extern "C" DLLEXPORT void JNICALL
@@ -115,6 +133,12 @@ Java_com_datadoghq_profiler_JavaProfiler_getTid0(JNIEnv *env, jclass unused) {
   }
 
   return OS::threadId();
+}
+
+extern "C" DLLEXPORT jboolean JNICALL
+Java_com_datadoghq_profiler_JavaProfiler_monitorWaitEventsDelegated0(
+    JNIEnv *env, jclass unused) {
+  return VM::monitorWaitEventsDelegated();
 }
 
 extern "C" DLLEXPORT jstring JNICALL
@@ -189,25 +213,7 @@ JavaCritical_com_datadoghq_profiler_JavaProfiler_filterThreadAdd0() {
     return;
   }
   ThreadFilter *thread_filter = Profiler::instance()->threadFilter();
-  if (unlikely(!thread_filter->enabled())) {
-    return;
-  }
-  
-  int slot_id = current->filterSlotId();
-  if (unlikely(slot_id == -1)) {
-    // Thread doesn't have a slot ID yet (e.g., main thread), so register it
-    // Happens when we are not enabled before thread start
-    slot_id = thread_filter->registerThread();
-    current->setFilterSlotId(slot_id);
-  }
-
-  if (unlikely(slot_id == -1)) {
-    return;  // Failed to register thread
-  }
-  // Reset suppression state so a new thread occupying this slot does not inherit
-  // stale state from its predecessor. Must happen before add().
-  thread_filter->resetSlotRunState(slot_id);
-  thread_filter->add(tid, slot_id);
+  thread_filter->onContextWindowEnter(*current);
 }
 
 extern "C" DLLEXPORT void JNICALL
@@ -222,16 +228,7 @@ JavaCritical_com_datadoghq_profiler_JavaProfiler_filterThreadRemove0() {
     return;
   }
   ThreadFilter *thread_filter = Profiler::instance()->threadFilter();
-  if (unlikely(!thread_filter->enabled())) {
-    return;
-  }
-
-  int slot_id = current->filterSlotId();
-  if (unlikely(slot_id == -1)) {
-    // Thread doesn't have a slot ID yet - nothing to remove
-    return;
-  }
-  thread_filter->remove(slot_id);
+  thread_filter->onContextWindowExit(*current);
 }
 
 
@@ -384,6 +381,133 @@ Java_com_datadoghq_profiler_JavaProfiler_describeDebugCounters0(
 }
 
 extern "C" DLLEXPORT void JNICALL
+Java_com_datadoghq_profiler_JavaProfiler_setForceWallStartFailureForTest0(
+    JNIEnv *env, jclass unused, jboolean force) {
+#ifdef DEBUG
+  BaseWallClock::setForceStartFailureForTest(force);
+#endif // DEBUG
+}
+
+extern "C" DLLEXPORT jboolean JNICALL
+Java_com_datadoghq_profiler_JavaProfiler_isForceWallStartFailureArmedForTest0(
+    JNIEnv *env, jclass unused) {
+#ifdef DEBUG
+  return BaseWallClock::isForceStartFailureForTest() ? JNI_TRUE : JNI_FALSE;
+#else
+  // The setForceWallStartFailureForTest0 hook above is a no-op outside DEBUG,
+  // so the forced-failure toggle can never be armed here. Returning false lets
+  // callers (e.g. UnfilteredWallPrecheckFallbackTest) self-skip via
+  // Assumptions.assumeTrue rather than fail spuriously in release builds.
+  return JNI_FALSE;
+#endif // DEBUG
+}
+
+extern "C" DLLEXPORT jboolean JNICALL
+Java_com_datadoghq_profiler_JavaProfiler_isThreadRegistryActiveForTest0(
+    JNIEnv *env, jclass unused) {
+#ifdef DEBUG
+  return Profiler::instance()->threadFilter()->registryActive() ? JNI_TRUE : JNI_FALSE;
+#else
+  // Release: seam disabled. Callers gate on isForceWallStartFailureArmedForTest0().
+  return JNI_FALSE;
+#endif // DEBUG
+}
+
+extern "C" DLLEXPORT jboolean JNICALL
+Java_com_datadoghq_profiler_JavaProfiler_recordUnownedWallTailAcrossDumpForTest0(
+    JNIEnv *env, jclass unused, jthread thread, jstring snapshot,
+    jboolean dump_after_primary, jboolean reset_before_tail) {
+#ifdef DEBUG
+  JniString path(env, snapshot);
+  const char* failure = BaseWallClock::recordUnownedWallTailAcrossDumpForTest(
+      thread, path.c_str(), path.length(), dump_after_primary == JNI_TRUE,
+      reset_before_tail == JNI_TRUE);
+  if (failure != nullptr) {
+    throwNew(env, "java/lang/IllegalStateException", failure);
+    return JNI_FALSE;
+  }
+  return JNI_TRUE;
+#else
+  return JNI_FALSE;
+#endif
+}
+
+extern "C" DLLEXPORT jint JNICALL
+Java_com_datadoghq_profiler_JavaProfilerTestSupport_exchangeUnownedWallTailAcrossDumpDropsForTest0(
+    JNIEnv *env, jclass unused, jint step, jint drops) {
+#ifdef DEBUG
+  return BaseWallClock::exchangeUnownedWallTailAcrossDumpDropsForTest(
+      static_cast<BaseWallClock::TailDropStep>(step), drops);
+#else
+  return 0;
+#endif
+}
+
+extern "C" DLLEXPORT jboolean JNICALL
+Java_com_datadoghq_profiler_JavaProfilerTestSupport_withUnownedWallTailForTest0(
+    JNIEnv *env, jclass unused, jthread thread, jobject transition) {
+#ifdef DEBUG
+  SignalBlocker blocker;
+  const char* failure = BaseWallClock::seedUnownedWallTailForTest(thread, OSThreadState::CONDVAR_WAIT);
+  if (failure != nullptr) {
+    throwNew(env, "java/lang/IllegalStateException", failure);
+    return JNI_FALSE;
+  }
+  jclass runnable = env->GetObjectClass(transition);
+  if (runnable == nullptr) return JNI_FALSE;
+  jmethodID run = env->GetMethodID(runnable, "run", "()V");
+  env->DeleteLocalRef(runnable);
+  if (run == nullptr) return JNI_FALSE;
+  // Seeding released every stripe before Java can wait for a controller's dump.
+  env->CallVoidMethod(transition, run);
+  return env->ExceptionCheck() ? JNI_FALSE : JNI_TRUE;
+#else
+  return JNI_FALSE;
+#endif
+}
+
+extern "C" DLLEXPORT jboolean JNICALL
+Java_com_datadoghq_profiler_JavaProfilerTestSupport_recordUnownedWallTailBeforeOwnedBlockForTest0(
+    JNIEnv *env, jclass unused, jthread thread, jstring snapshot, jint producer) {
+#ifdef DEBUG
+  SignalBlocker blocker;
+  if (BaseWallClock::seedUnownedWallTailForTest(thread) != nullptr) return JNI_FALSE;
+  Profiler* profiler = Profiler::instance();
+  JniString path(env, snapshot);
+  if (profiler->dump(path.c_str(), path.length())) return JNI_FALSE;
+  u64 token = 0;
+  switch (producer) {
+    case 0:
+      token = Java_com_datadoghq_profiler_JavaProfiler_beginTaskBlock0(env, nullptr, thread);
+      Java_com_datadoghq_profiler_JavaProfiler_endTaskBlock0(env, nullptr, thread, token, 0, 0);
+      break;
+    case 1:
+      token = Java_com_datadoghq_profiler_JavaProfiler_blockEnter0(
+          env, nullptr, JNI_FALSE, static_cast<jint>(OSThreadState::SLEEPING));
+      Java_com_datadoghq_profiler_JavaProfiler_blockExit0(env, nullptr, JNI_FALSE, token, 0, 0);
+      break;
+    case 2:
+      if (Java_com_datadoghq_profiler_JavaProfiler_parkEnter0(env, nullptr, thread, JNI_FALSE)) {
+        token = profiler->blockTracker()->hasActiveBlockRun(
+            ProfiledThread::current()->filterSlotId()) ? 1 : 0;
+        Java_com_datadoghq_profiler_JavaProfiler_parkExit0(env, nullptr, thread, JNI_FALSE, 0, 0);
+      }
+      break;
+    case 3:
+      MonitorContendedEnter(VM::jvmti(), env, thread, nullptr);
+      token = ProfiledThread::current()->monitorBlockToken();
+      MonitorContendedEntered(VM::jvmti(), env, thread, nullptr);
+      break;
+    default:
+      return JNI_FALSE;
+  }
+  return token != 0 ? JNI_TRUE : JNI_FALSE;
+#else
+  return JNI_FALSE;
+#endif
+}
+
+extern "C" DLLEXPORT void JNICALL
 Java_com_datadoghq_profiler_JavaProfiler_recordSettingEvent0(
     JNIEnv *env, jclass unused, jstring name, jstring value, jstring unit) {
   // Initialize thread TLS if it has not yet done
@@ -477,43 +601,97 @@ Java_com_datadoghq_profiler_JavaProfiler_recordQueueEnd0(
   profiler->recordQueueTime(tid, &event);
 }
 
-extern "C" DLLEXPORT void JNICALL
-Java_com_datadoghq_profiler_JavaProfiler_parkEnter0(JNIEnv *env, jclass unused) {
+extern "C" DLLEXPORT jboolean JNICALL
+Java_com_datadoghq_profiler_JavaProfiler_parkEnter0(
+    JNIEnv *env, jclass unused, jthread thread, jboolean isVirtual) {
+  // Virtuality is resolved once on the Java side; re-deriving it here would cost a
+  // GetVersion() plus an IsVirtualThread() JNI round-trip on every park.
+  if (isVirtual != JNI_FALSE) {
+    return JNI_FALSE;
+  }
   ProfiledThread *current = ProfiledThread::initCurrentThreadSignalSafe();
   if (current == nullptr) {
-    return;
+    return JNI_FALSE;
+  }
+  Profiler *profiler = Profiler::instance();
+  if (JVMSupport::isJvmInternalThread(current, env)) {
+    Counters::increment(TASK_BLOCK_SKIPPED_JVM_INTERNAL_THREAD);
+    return 0;
+  }
+  ThreadFilter *tf = profiler->threadFilter();
+  Context context = ContextApi::snapshot();
+  ThreadFilter::SlotID slot_id = tf->registryActive() && context.spanId == 0
+      ? tf->ensureOwnerSlot(*current) : -1;
+  // Use the owner's epoch rather than a second global epoch read: stop/start
+  // may race admission, but only this thread refreshes its retained identity.
+  current->refreshBlockState(slot_id >= 0
+      ? tf->slotForId(slot_id)->recordingEpoch() : tf->recordingEpoch());
+  if (!current->parkEnter(TSC::ticks(), context)) {
+    return JNI_FALSE;
   }
 
-  bool first_park = current->parkEnter();
-  ThreadFilter *tf = Profiler::instance()->threadFilter();
-  if (first_park && tf->enabled()) {
-    ThreadFilter::SlotID slot_id = current->filterSlotId();
-    if (slot_id >= 0) {
-      current->setParkBlockToken(
-          tf->enterBlockedRun(slot_id, OSThreadState::CONDVAR_WAIT));
-    }
+  if (slot_id >= 0) {
+    current->setParkBlockToken(
+        enterOwnedBlockRun(current, slot_id, OSThreadState::CONDVAR_WAIT));
   }
+  return JNI_TRUE;
 }
 
 extern "C" DLLEXPORT void JNICALL
 Java_com_datadoghq_profiler_JavaProfiler_parkExit0(
-    JNIEnv *env, jclass unused, jlong blocker, jlong unblockingSpanId) {
+    JNIEnv *env, jclass unused, jthread thread, jboolean isVirtual,
+    jlong blocker, jlong unblockingSpanId) {
+  if (isVirtual != JNI_FALSE) {
+    return;
+  }
   ProfiledThread *current = ProfiledThread::initCurrentThreadSignalSafe();
   if (current == nullptr) {
     return;
   }
-
+  u64 start_ticks = 0;
   u64 park_block_token = 0;
-  if (!current->parkExit(park_block_token) || park_block_token == 0) {
+  Context context{};
+  if (!current->parkExit(start_ticks, context, park_block_token) ||
+      park_block_token == 0) {
     return;
   }
-  ThreadFilter *tf = Profiler::instance()->threadFilter();
-  if (tf->enabled()) {
-    ThreadFilter::SlotID slot_id = ThreadFilter::tokenSlotId(park_block_token);
-    if (current->filterSlotId() == slot_id) {
-      tf->exitBlockedRun(slot_id, ThreadFilter::tokenGeneration(park_block_token));
-    }
+  finishTaskBlockAtExit(current, Profiler::instance()->threadFilter(),
+                        Profiler::instance()->blockTracker(), thread,
+                        1, park_block_token, start_ticks, context,
+                        static_cast<u64>(blocker),
+                        static_cast<u64>(unblockingSpanId));
+}
+
+extern "C" DLLEXPORT jboolean JNICALL
+Java_com_datadoghq_profiler_JavaProfiler_virtualParkExit0(
+    JNIEnv *env, jclass unused, jthread thread, jlong javaThreadId, jstring name,
+    jlong elapsedNanos, jlong blocker, jlong unblockingSpanId) {
+  // The caller verified that thread is the current, virtual thread.
+  ProfiledThread *current = ProfiledThread::initCurrentThreadSignalSafe();
+  if (current == nullptr || !Profiler::instance()->taskBlockEnabled()) {
+    return JNI_FALSE;
   }
+  // GetStringRegion copies into this frame without allocating. JFR strings are standard UTF-8,
+  // unlike GetStringUTFRegion's modified UTF-8, so the name is encoded here (at most 3 bytes/unit).
+  constexpr jsize VIRTUAL_THREAD_NAME_CHARS = 128;
+  jchar units[VIRTUAL_THREAD_NAME_CHARS];
+  char name_buf[3 * VIRTUAL_THREAD_NAME_CHARS];
+  size_t name_length = 0;
+  if (name != nullptr) {
+    jsize total = env->GetStringLength(name);
+    jsize chars = total < VIRTUAL_THREAD_NAME_CHARS ? total : VIRTUAL_THREAD_NAME_CHARS;
+    env->GetStringRegion(name, 0, chars, units);
+    // A pending exception forbids the JVMTI stack capture.
+    if (env->ExceptionCheck()) return JNI_FALSE;
+    name_length = utf16ToUtf8(units, utf16TruncatedLength(units, chars, total), name_buf);
+  }
+  VirtualThreadIdentity identity{static_cast<u64>(javaThreadId), name_buf, name_length};
+  return recordVirtualParkExit(current->tid(), thread, identity,
+                               elapsedNanos > 0 ? static_cast<u64>(elapsedNanos) : 0,
+                               static_cast<u64>(blocker),
+                               static_cast<u64>(unblockingSpanId))
+             ? JNI_TRUE
+             : JNI_FALSE;
 }
 
 extern "C" DLLEXPORT void JNICALL
@@ -617,38 +795,97 @@ static bool decodeJavaBlockState(jint state, OSThreadState &decoded) {
     decoded = OSThreadState::SLEEPING;
     return true;
   }
+  if (state == static_cast<jint>(OSThreadState::OBJECT_WAIT)) {
+    decoded = OSThreadState::OBJECT_WAIT;
+    return true;
+  }
   decoded = OSThreadState::UNKNOWN;
   return false;
 }
 
+// beginTaskBlock0/endTaskBlock0 accept an explicit jthread for stack-walking and
+// classification; verify it actually identifies the calling thread, since the two
+// could otherwise diverge (e.g. a stale or mismatched jthread handle).
+static bool isCurrentJniThread(JNIEnv* env, jthread thread) {
+  if (thread == nullptr) return false;
+  jthread current_thread = nullptr;
+  if (VM::jvmti()->GetCurrentThread(&current_thread) != JVMTI_ERROR_NONE) {
+    return false;
+  }
+  bool same = env->IsSameObject(thread, current_thread);
+  env->DeleteLocalRef(current_thread);
+  return same;
+}
+
+extern "C" DLLEXPORT jboolean JNICALL
+Java_com_datadoghq_profiler_JavaProfiler_taskBlockSupportedForTest0(
+    JNIEnv* env, jclass unused, jthread thread) {
+  return Profiler::instance()->taskBlockSupportedForTest(env, thread) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" DLLEXPORT jboolean JNICALL
+Java_com_datadoghq_profiler_JavaProfiler_wallRegistryTrackingSupportedForTest0(
+    JNIEnv* env, jclass unused) {
+  return Profiler::instance()->wallRegistryTrackingSupportedForTest() ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" DLLEXPORT jboolean JNICALL
+Java_com_datadoghq_profiler_JavaProfiler_platformThreadForTest0(
+    JNIEnv* env, jclass unused, jthread thread) {
+  return JVMSupport::isPlatformThread(env, thread) ? JNI_TRUE : JNI_FALSE;
+}
+
 extern "C" DLLEXPORT jlong JNICALL
 Java_com_datadoghq_profiler_JavaProfiler_blockEnter0(
-    JNIEnv *env, jclass unused, jint state) {
+    JNIEnv *env, jclass unused, jboolean isVirtual, jint state) {
+  OSThreadState decoded;
+  if (!decodeJavaBlockState(state, decoded) || isVirtual != JNI_FALSE) {
+    return 0;
+  }
   ProfiledThread *current = ProfiledThread::initCurrentThreadSignalSafe();
   if (current == nullptr) {
     return 0;
   }
-
-  OSThreadState decoded;
-  if (!decodeJavaBlockState(state, decoded)) {
+  if (JVMSupport::isJvmInternalThread(current, env)) {
+    Counters::increment(TASK_BLOCK_SKIPPED_JVM_INTERNAL_THREAD);
     return 0;
   }
-  ThreadFilter *tf = Profiler::instance()->threadFilter();
-  if (!tf->enabled()) {
+  Context context = ContextApi::snapshot();
+  if (context.spanId != 0) {
+    Counters::increment(BLOCK_ENTER_SKIPPED_TRACE_CONTEXT);
     return 0;
   }
-  ThreadFilter::SlotID slot_id = current->filterSlotId();
-  if (slot_id < 0) {
+  Profiler *profiler = Profiler::instance();
+  ThreadFilter *tf = profiler->threadFilter();
+  bool task_block_armable = profiler->taskBlockEnabled();
+  if (!task_block_armable && !tf->registryActive()) {
     return 0;
   }
-  return static_cast<jlong>(tf->enterBlockedRun(slot_id, decoded));
+  ThreadFilter::SlotID slot_id = tf->ensureOwnerSlot(*current);
+  if (slot_id < 0) return 0;
+  current->refreshBlockState(tf->slotForId(slot_id)->recordingEpoch());
+  WallClockBlockTracker *tracker = profiler->blockTracker();
+  u64 token = enterOwnedBlockRun(current, slot_id, decoded);
+  if (token == 0) return 0;
+  if (task_block_armable) {
+    // enterOwnedBlockRun() acquired the slot's sole ownership above. Any older
+    // TLS token is therefore abandoned (for example, addThread() cleared its
+    // JAVA-owned run) and cannot still own a live interval.
+    current->clearTaskBlock();
+    if (!current->taskBlockEnter(token, TSC::ticks(), context)) {
+      tracker->exitBlockedRun(slot_id, WallClockBlockTracker::tokenGeneration(token));
+      return 0;
+    }
+  }
+  return static_cast<jlong>(token);
 }
 
 extern "C" DLLEXPORT void JNICALL
 Java_com_datadoghq_profiler_JavaProfiler_blockExit0(
-    JNIEnv *env, jclass unused, jlong token) {
+    JNIEnv *env, jclass unused, jboolean isVirtual, jlong token, jlong blocker,
+    jlong unblockingSpanId) {
   u64 block_token = static_cast<u64>(token);
-  if (block_token == 0) {
+  if (block_token == 0 || isVirtual != JNI_FALSE) {
     return;
   }
 
@@ -656,15 +893,162 @@ Java_com_datadoghq_profiler_JavaProfiler_blockExit0(
   if (current == nullptr) {
     return;
   }
-
-  ThreadFilter::SlotID slot_id = ThreadFilter::tokenSlotId(block_token);
-  if (current->filterSlotId() != slot_id) {
+  ThreadFilter *tf = Profiler::instance()->threadFilter();
+  ThreadFilter::SlotID slot_id = WallClockBlockTracker::tokenSlotId(block_token);
+  u64 start_ticks = 0;
+  Context context{};
+  if (current->taskBlockExit(block_token, start_ticks, context)) {
+    // thread=nullptr: GetStackTrace treats NULL as "the calling thread", which
+    // is always correct here since blockExit0 only ever runs on the blocked
+    // thread itself.
+    finishTaskBlockAtExit(current, tf, Profiler::instance()->blockTracker(),
+                          /*thread=*/nullptr, 1, block_token,
+                          start_ticks, context, static_cast<u64>(blocker),
+                          static_cast<u64>(unblockingSpanId));
     return;
   }
-  ThreadFilter *tf = Profiler::instance()->threadFilter();
-  if (tf->enabled()) {
-    tf->exitBlockedRun(slot_id, ThreadFilter::tokenGeneration(block_token));
+
+  if (tf->registryActive() && current->filterSlotId() == slot_id &&
+      tf->activeSlotForId(slot_id, current->tid()) != nullptr) {
+    WallClockBlockTracker *tracker = Profiler::instance()->blockTracker();
+    tracker->exitBlockedRun(slot_id, WallClockBlockTracker::tokenGeneration(block_token));
   }
+}
+
+extern "C" DLLEXPORT jlong JNICALL
+Java_com_datadoghq_profiler_JavaProfiler_beginTaskBlock0(
+    JNIEnv *env, jclass unused, jthread thread) {
+  ProfiledThread *current = ProfiledThread::initCurrentThreadSignalSafe();
+  Profiler *profiler = Profiler::instance();
+  if (current == nullptr || !profiler->isRunning() ||
+      !profiler->taskBlockEnabled()) {
+    return 0;
+  }
+  if (JVMSupport::isJvmInternalThread(current, env)) {
+    Counters::increment(TASK_BLOCK_SKIPPED_JVM_INTERNAL_THREAD);
+    return 0;
+  }
+  ThreadFilter *tf = profiler->threadFilter();
+  if (!tf->unfilteredWallTrackingActive()) return 0;
+  if (!isCurrentJniThread(env, thread)) {
+    Counters::increment(TASK_BLOCK_SKIPPED_THREAD_MISMATCH);
+    return 0;
+  }
+  if (!JVMSupport::isPlatformThread(env, thread)) {
+    return 0;
+  }
+  ThreadFilter::SlotID slot_id = tf->ensureOwnerSlot(*current);
+  if (slot_id < 0) return 0;
+
+  current->refreshBlockState(tf->slotForId(slot_id)->recordingEpoch());
+  Context context = ContextApi::snapshot();
+  if (context.spanId != 0) {
+    // A traced nested begin must preserve the pending interval for its end.
+    // An abandoned interval is indistinguishable here, so recovery also waits.
+    Counters::increment(TASK_BLOCK_SKIPPED_TRACE_CONTEXT);
+    return 0;
+  }
+
+  WallClockBlockTracker *tracker = profiler->blockTracker();
+  // Supersede only after admission checks so a rejected traced nested begin
+  // preserves its pending interval. Recovery validates the slot and generation.
+  recoverAbandonedTaskBlock(current, tracker, slot_id);
+
+#if defined(DEBUG) || defined(UNIT_TEST)
+  TaskBlockDiagnosticRecord diagnostic{};
+  TaskBlockDiagnosticRecord* diagnostic_ptr = &diagnostic;
+#endif
+  u64 token = enterOwnedBlockRun(
+      current, slot_id, OSThreadState::SLEEPING, BlockRunOwner::TASK_BLOCK TASK_BLOCK_DIAGNOSTIC_ONLY(, diagnostic_ptr));
+  if (token == 0) return 0;
+  // A successfully acquired run excludes any previous registry owner, even
+  // when its TLS payload survived a context-window transition.
+  current->clearTaskBlock();
+  if (!current->taskBlockEnter(token, TSC::ticks(), context)) {
+    tracker->exitBlockedRun(slot_id,
+                            WallClockBlockTracker::tokenGeneration(token));
+    return 0;
+  }
+#ifdef DEBUG
+  current->setTaskBlockDiagnosticOrigin(diagnostic);
+#endif
+  return static_cast<jlong>(token);
+}
+
+extern "C" DLLEXPORT jboolean JNICALL
+Java_com_datadoghq_profiler_JavaProfiler_endTaskBlock0(
+    JNIEnv *env, jclass unused, jthread thread, jlong token, jlong blocker,
+    jlong unblockingSpanId) {
+  u64 block_token = static_cast<u64>(token);
+  ThreadFilter::SlotID slot_id = -1;
+  u64 generation = 0;
+  if (!WallClockBlockTracker::decodeBlockRunToken(block_token, slot_id,
+                                                  generation)) {
+    return JNI_FALSE;
+  }
+  if (!isCurrentJniThread(env, thread)) {
+    Counters::increment(TASK_BLOCK_SKIPPED_THREAD_MISMATCH);
+    return JNI_FALSE;
+  }
+  if (!JVMSupport::isPlatformThread(env, thread)) {
+    return JNI_FALSE;
+  }
+  ProfiledThread *current = ProfiledThread::initCurrentThreadSignalSafe();
+  if (current == nullptr) return JNI_FALSE;
+
+  Profiler *profiler = Profiler::instance();
+  bool recorded = recordTaskBlockAtExit(
+      current, profiler->threadFilter(), profiler->blockTracker(), thread, 1,
+      block_token, static_cast<u64>(blocker),
+      static_cast<u64>(unblockingSpanId));
+  return recorded ? JNI_TRUE : JNI_FALSE;
+}
+
+// Qualification probes use the live VM's JNI table without changing classifier semantics.
+// Release builds keep inert stubs; RealVmThreadClassifierTest skips outside DEBUG.
+extern "C" DLLEXPORT jint JNICALL
+Java_com_datadoghq_profiler_wallclock_RealVmThreadClassifierTest_jniVersion0(
+    JNIEnv *env, jclass unused) {
+#ifdef DEBUG
+  return env->GetVersion();
+#else
+  return 0;
+#endif
+}
+
+extern "C" DLLEXPORT jboolean JNICALL
+Java_com_datadoghq_profiler_wallclock_RealVmThreadClassifierTest_isPlatformThread0(
+    JNIEnv *env, jclass unused, jthread thread) {
+#ifdef DEBUG
+  return JVMSupport::isPlatformThread(env, thread) ? JNI_TRUE : JNI_FALSE;
+#else
+  return JNI_FALSE;
+#endif
+}
+
+extern "C" DLLEXPORT jboolean JNICALL
+Java_com_datadoghq_profiler_JavaProfiler_endTaskBlockAtTicksForTest0(
+    JNIEnv* env, jclass unused, jthread thread, jlong token, jlong start_ticks,
+    jlong end_ticks, jlong blocker, jlong unblocking_span_id) {
+#ifdef DEBUG
+  if (!isCurrentJniThread(env, thread) ||
+      !JVMSupport::isPlatformThread(env, thread)) return JNI_FALSE;
+  ProfiledThread* current = ProfiledThread::initCurrentThreadSignalSafe();
+  if (current == nullptr) return JNI_FALSE;
+  u64 original_start = 0;
+  Context context{};
+  if (!current->taskBlockExit(static_cast<u64>(token), original_start, context)) {
+    return JNI_FALSE;
+  }
+  Profiler* profiler = Profiler::instance();
+  return finishTaskBlockAtExit(
+      current, profiler->threadFilter(), profiler->blockTracker(), thread, 1,
+      static_cast<u64>(token), static_cast<u64>(start_ticks), context,
+      static_cast<u64>(blocker), static_cast<u64>(unblocking_span_id),
+      static_cast<u64>(end_ticks)) ? JNI_TRUE : JNI_FALSE;
+#else
+  return JNI_FALSE;
+#endif
 }
 
 extern "C" DLLEXPORT jlong JNICALL
@@ -1308,6 +1692,85 @@ Java_com_datadoghq_profiler_JavaProfiler_dumpContext(JNIEnv* env, jclass unused)
   ContextApi::get(spanId, rootSpanId);
   TEST_LOG("===> Context: tid:%lu, spanId=%lu, rootSpanId=%lu", OS::threadId(), spanId, rootSpanId);
 }
+
+// Read-only test observations: no registry allocation, state seeding or admission changes.
+// The tid and pending-weight reads are compiled in release too, so release tests can gate
+// on the target worker's own slot instead of process-wide counters.
+extern "C" DLLEXPORT jint JNICALL
+Java_com_datadoghq_profiler_wallclock_WallClockBlockTrackerTestSupport_currentTid0(
+    JNIEnv* env, jclass unused) {
+  ProfiledThread* current = ProfiledThread::initCurrentThreadSignalSafe();
+  return current != nullptr ? current->tid() : -1;
+}
+
+static WallClockBlockTracker::PendingUnownedWeight pendingUnownedWeightForTest(jint tid) {
+  if (ProfiledThread::initCurrentThreadSignalSafe() == nullptr) return {};
+  Profiler* profiler = Profiler::instance();
+  return profiler->blockTracker()->pendingUnownedWeightForTest(*profiler->threadFilter(), tid);
+}
+
+extern "C" DLLEXPORT jlong JNICALL
+Java_com_datadoghq_profiler_wallclock_WallClockBlockTrackerTestSupport_pendingUnownedWeight0(
+    JNIEnv* env, jclass unused, jint tid) {
+  return static_cast<jlong>(pendingUnownedWeightForTest(tid).total);
+}
+
+// A deferred wire event contains one epoch segment, not the aggregate pending weight.
+extern "C" DLLEXPORT jlong JNICALL
+Java_com_datadoghq_profiler_wallclock_WallClockBlockTrackerTestSupport_maxPendingUnownedSegmentWeight0(
+    JNIEnv* env, jclass unused, jint tid) {
+  return static_cast<jlong>(pendingUnownedWeightForTest(tid).max_segment);
+}
+
+#ifdef DEBUG
+static WallClockBlockTracker::BlockState* existingWallBlockStateForTest(jint tid) {
+  if (ProfiledThread::initCurrentThreadSignalSafe() == nullptr) return nullptr;
+  Profiler* profiler = Profiler::instance();
+  ThreadFilter* registry = profiler->threadFilter();
+  ThreadEntry entry{};
+  entry.tid = tid;
+  if (!registry->lookupThreadEntry(entry, registry->recordingEpoch())) return nullptr;
+  return profiler->blockTracker()->slotForId(entry.slot_id);
+}
+
+extern "C" DLLEXPORT jboolean JNICALL
+Java_com_datadoghq_profiler_wallclock_WallClockBlockTrackerTestSupport_hasRegistryEntry0(
+    JNIEnv* env, jclass unused, jint tid) {
+  if (ProfiledThread::initCurrentThreadSignalSafe() == nullptr) return JNI_FALSE;
+  ThreadFilter* registry = Profiler::instance()->threadFilter();
+  ThreadEntry entry{};
+  entry.tid = tid;
+  return registry->lookupThreadEntry(entry, registry->recordingEpoch()) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" DLLEXPORT jboolean JNICALL
+Java_com_datadoghq_profiler_wallclock_WallClockBlockTrackerTestSupport_hasActiveOwnedBlock0(
+    JNIEnv* env, jclass unused, jint tid) {
+  WallClockBlockTracker::BlockState* state = existingWallBlockStateForTest(tid);
+  return state != nullptr && state->activeBlockOwner() != BlockRunOwner::NONE
+      ? JNI_TRUE : JNI_FALSE;
+}
+extern "C" DLLEXPORT jlongArray JNICALL
+Java_com_datadoghq_profiler_wallclock_WallClockBlockTrackerTestSupport_nativeOwnerSnapshot0(
+    JNIEnv* env, jclass unused, jint tid) {
+  if (ProfiledThread::initCurrentThreadSignalSafe() == nullptr) return nullptr;
+  ThreadFilter* registry = Profiler::instance()->threadFilter();
+  ThreadFilter::SlotID slot_id = -1;
+  // A blocked survivor retains its identity with the preceding recording epoch.
+  ThreadFilter::Slot* slot = registry->lookupByTid(tid, &slot_id);
+  if (slot == nullptr) return nullptr;
+  WallClockBlockTracker::BlockState* state = Profiler::instance()->blockTracker()->slotForId(slot_id);
+  // Reset-start clears active ownership, but retains identity and token generations.
+  if (state == nullptr) return nullptr;
+  jlong values[] = {slot_id, static_cast<jlong>(slot->lifecycleGeneration()),
+                    static_cast<jlong>(slot->recordingEpoch()),
+                    static_cast<jlong>(state->blockGeneration()),
+                    static_cast<jlong>(registry->recordingEpoch())};
+  jlongArray result = env->NewLongArray(5);
+  if (result != nullptr) env->SetLongArrayRegion(result, 0, 5, values);
+  return result;
+}
+#endif // DEBUG
 
 // LivenessTracker/ReferenceChainTracker test seams. They mutate real tracker
 // state, so they are only implemented in DEBUG builds; release builds get the
@@ -2033,4 +2496,86 @@ Java_com_datadoghq_profiler_JavaProfiler_testIsContextValid0(JNIEnv* env, jclass
 extern "C" DLLEXPORT jboolean JNICALL
 Java_com_datadoghq_profiler_JavaProfiler_testTlsPrimingAvailable(JNIEnv* env, jclass unused) {
   return ThreadLocalDataPool::isInitialized() ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" DLLEXPORT jlong JNICALL
+Java_com_datadoghq_profiler_wallclock_TaskBlockRecorderTestSupport_cursor0(JNIEnv* env, jclass unused) {
+#ifdef DEBUG
+  DEBUG_ASSERT_NOT_IN_SIGNAL();
+  return static_cast<jlong>(TaskBlockDiagnostics::instance().cursor());
+#else
+  return -1;
+#endif
+}
+
+extern "C" DLLEXPORT jobjectArray JNICALL
+Java_com_datadoghq_profiler_wallclock_TaskBlockRecorderTestSupport_stageNames0(JNIEnv* env, jclass unused) {
+#ifdef DEBUG
+  DEBUG_ASSERT_NOT_IN_SIGNAL();
+  jclass string_class = env->FindClass("java/lang/String");
+  if (string_class == nullptr) return nullptr;
+  jobjectArray names = env->NewObjectArray(TaskBlockDiagnostics::STAGES, string_class, nullptr);
+  env->DeleteLocalRef(string_class);
+  if (names == nullptr) return nullptr;
+  for (size_t i = 0; i < TaskBlockDiagnostics::STAGES; ++i) {
+    jstring name = env->NewStringUTF(TaskBlockDiagnostics::stageName(i));
+    if (name == nullptr) return nullptr;
+    env->SetObjectArrayElement(names, i, name);
+    env->DeleteLocalRef(name);
+    if (env->ExceptionCheck()) return nullptr;
+  }
+  return names;
+#else
+  return nullptr;
+#endif
+}
+
+extern "C" DLLEXPORT jlongArray JNICALL
+Java_com_datadoghq_profiler_wallclock_TaskBlockRecorderTestSupport_snapshot0(JNIEnv* env, jclass unused, jlong cursor) {
+#ifdef DEBUG
+  DEBUG_ASSERT_NOT_IN_SIGNAL();
+  auto& diagnostics = TaskBlockDiagnostics::instance();
+  const u64 high = diagnostics.cursor();
+  if (cursor < 0 || static_cast<u64>(cursor) > high) {
+    throwNew(env, "java/lang/IllegalArgumentException", "Invalid TaskBlock diagnostic cursor");
+    return nullptr;
+  }
+  const u64 oldest = TaskBlockDiagnostics::oldestRetained(high);
+  const u64 first = std::max(static_cast<u64>(cursor) + 1, oldest);
+  constexpr size_t header = 13;
+  constexpr size_t width = TaskBlockDiagnosticRecord::WIDTH + 1;
+  std::vector<jlong> words(header + TaskBlockDiagnostics::STAGES + (high - first + 1) * width, 0);
+  words[0] = 1;
+  words[1] = width;
+  words[2] = TaskBlockDiagnostics::CAPACITY;
+  words[3] = cursor;
+  words[4] = oldest;
+  words[5] = high;
+  words[9] = TSC::frequency();
+  words[10] = TSC::ticks();
+  words[11] = TaskBlockDiagnostics::STAGES;
+  words[12] = OS::micros();
+  size_t offset = header + TaskBlockDiagnostics::STAGES;
+  for (u64 ticket = first; ticket <= high; ++ticket) {
+    TaskBlockDiagnosticRecord record{};
+    if (diagnostics.read(ticket, record)) {
+      words[offset] = ticket;
+      for (size_t field = 0; field < record.words.size(); ++field) {
+        words[offset + 1 + field] = static_cast<jlong>(record.words[field]);
+      }
+    }
+    offset += width;
+  }
+  words[6] = diagnostics.reservationLosses();
+  words[7] = diagnostics.cellLosses();
+  words[8] = diagnostics.exhausted() ? 1 : 0;
+  for (size_t stage = 0; stage < TaskBlockDiagnostics::STAGES; ++stage) {
+    words[header + stage] = diagnostics.stageTotal(static_cast<TaskBlockStage>(stage));
+  }
+  jlongArray result = env->NewLongArray(words.size());
+  if (result != nullptr) env->SetLongArrayRegion(result, 0, words.size(), words.data());
+  return result;
+#else
+  return nullptr;
+#endif
 }

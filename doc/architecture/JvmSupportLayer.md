@@ -37,6 +37,12 @@ compiles only on its own architecture: `hotspot/hotspotStackFrame_x64.cpp:7`
 (`#ifdef __x86_64__`), `hotspot/hotspotStackFrame_aarch64.cpp:7`, and
 `hotspot/stubUnwindInfo.cpp:6` (`#ifdef __aarch64__`).
 
+## Owner-side housekeeping classification
+
+`JVMSupport::isJvmInternalThread` caches the JDK `InnocuousThread` marker in owner TLS.
+Native and Java producer admission can classify threads that predate recording.
+Classification uses JNI/JVMTI outside signals; failed lookups reject admission without caching.
+
 ## Implementation selection at load time
 
 The VM type is detected once, in `VM::initShared()` (`vmEntry.cpp:229`). Every
@@ -111,6 +117,7 @@ If either step fails, profiling is disabled.
 | Function | HotSpot | J9 / Zing |
 |---|---|---|
 | `initialize()` | shared (`JVMThread` + `ProfiledThread` TLS) | shared |
+| `isPlatformThread(jni, thread)` | positive JNI < 19: true; JNI >= 19: runtime `IsVirtualThread` check | positive JNI < 19: true; JNI >= 19: false without reading the virtual-thread slot |
 | `initExecution(args, jvmti, jni)` | selects `Fully_loaded`, `Partial_loaded`, or `Lazy_loaded` via `HotspotSupport::shouldPreloadJmethodIDs` / `canResolveLazily` / `initLazyResolution` (`jvmSupport.cpp:79-94`) | always `Fully_loaded`. `fjmethodid=lazy` only logs a warning (`jvmSupport.cpp:95-97`) |
 | `walkJavaStack(request)` | `HotspotSupport::walkJavaStack` | ASGCT through `asyncGetCallTrace()`. Debug builds assert that the event is CPU, wall, native malloc, or native socket (`jvmSupport.cpp:112-117`) |
 | `walkCurrentJavaStack(request)` | anchor-seeded `walkVM`; returns 0 for failed or unsafe allocation stacks | returns 0 for JVMTI retry |
@@ -144,6 +151,32 @@ Callers in shared code:
 independently of the headers used to build the library. `vmEntry.h` defines the
 `JMETHODID_NOT_WALKABLE` frame sentinel; allocation capture retries with JVMTI
 rather than retaining unresolved Java frames.
+
+### Platform-thread classification
+
+The paired Java TaskBlock hooks use carrier-local TLS. They verify the supplied
+`jthread` against JVMTI `GetCurrentThread()` with JNI `IsSameObject()` before
+classification. See [TLSContext](TLSContext.md#paired-taskblock-intervals).
+
+`JVMSupport::isPlatformThread()` rejects null JNI or thread arguments and
+nonpositive `GetVersion()` results. A positive JNI version below 19 classifies
+the thread as platform without reading a virtual-thread function-table entry.
+
+On HotSpot reporting JNI 19 or later, classification calls `IsVirtualThread`
+through runtime JNI slot 234. A missing function or a virtual-thread result
+rejects the thread; a missing function also increments
+`task_block_virtual_thread_detection_failed` and warns once. This path does not
+depend on the build JDK's JNI headers.
+
+On non-HotSpot VMs reporting JNI 19 or later, classification returns false before
+reading slot 234 because this classifier trusts that offset only on HotSpot.
+The paired API therefore returns zero from begin and false from end, and the
+JVMTI monitor producers record nothing, on those VMs. The park and generic block
+hooks take virtuality from Java `Thread.isVirtual()` and are not affected.
+
+`jvmSupport_ut.cpp` runs the classification contract with `VM::isHotspot()` false
+and true, and checks that a non-HotSpot lookup never reads slot 234. Native engine
+capability also controls whether TaskBlock recording is supported.
 
 ## `jvmThread.h` / `jvmThread.cpp`: the `JVMThread` facade
 

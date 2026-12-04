@@ -134,9 +134,18 @@ Profiler::start()
    which only `unregisterThread()` closes; the wall engines and `ITimer` have
    no `unregisterThread()`. Only a CPU engine's `start()` replaces its table:
    `CTimer` under `ThreadTablesFreeze`, `PerfEvents` without it (PROF-16359).
-4. Then, in order: `_alloc_engine->stop()`, reference-chain teardown,
-   `malloc_tracer.stop()`, the socket sampler, `_wall_engine->stop()`,
-   `_cpu_engine->stop()`.
+4. Then, in order: allocation, reference-chain teardown, native malloc, the
+   socket sampler, wall-clock and CPU teardown. Engine stops use `_activated_mask`,
+   not the requested mask: a mixed-success start must not stop an engine that failed.
+
+Output quarantine does not skip engine teardown. After teardown, stop latches
+`ERROR` and retains the recording, dictionary roots and uncommitted wall tails,
+but closes the intern gate. A new start or resume cannot reuse this state. A failed
+start whose rollback cannot deliver the recording ends the same way and returns that error.
+
+Stop deactivates the thread-registry recording projection after engine teardown.
+`rollBackStart()` also deactivates it on each post-JFR start failure, including a
+CPU registration-drain failure; its existing signal-drain preconditions still apply.
 
 `Profiler::check()` runs the same selection and calls each engine's `check()`
 without starting anything. It runs only while the profiler is `IDLE`
@@ -155,6 +164,11 @@ Recording-scoped memory is freed at the end of `stop()` by
 - the `_class_map` and `_string_label_map` storage (`StringDictionary::release()`,
   which keeps the id counter, so an old id cannot alias a new key);
 - the `LivenessTracker` state (`LivenessTracker::release()`).
+
+A stop whose JFR output failed or is quarantined skips this release: the retained
+recording still owns these roots and uncommitted wall tails, and `start()` refuses to
+run while it is owned. A failed start whose rollback leaves the recording owned also
+keeps them.
 
 Malloc hooks are restored as well. What an idle profiler holds afterwards is listed in
 [ProfilerMemoryRequirements](../reference/ProfilerMemoryRequirements.md#idle-profiler-after-stop).
@@ -184,9 +198,9 @@ Per-thread engines (`CTimer`, `PerfEvents`) learn about threads in three ways:
 1. **JVMTI** `ThreadStart`/`ThreadEnd` reach `Profiler::onThreadStart()`/
    `onThreadEnd()`, which call `Profiler::registerThread()`/
    `unregisterThread()`, so they share the gates described in item 2.
-   When the thread's `ProfiledThread` still exists at thread end,
-   unregistration runs with profiling signals blocked
-   (`blockProfilingForExit()`).
+   `onThreadEnd()` blocks profiling signals (`blockProfilingForExit()`) before
+   publishing the exit-registry mark, so the filter update, name update, engine
+   unregistration and TLS release all run under that block.
 2. **Native threads**: on Linux, `LibraryPatcher`'s `pthread_create` GOT hook
    wraps the start routine (`start_routine_wrapper()`) and calls
    `Profiler::registerThread()`. On exit, `unregister_and_release()` calls
@@ -518,16 +532,107 @@ loop while _running:
   collectThreads(threads)       ThreadFilter::collect() if the filter is on,
                                 else OS::listThreads() minus self and the
                                 Libraries refresher thread
-  NativeMem::setLive(NM_WALLCLOCK, capacity * sizeof(entry))
-  sample = ReservoirSampler(threads)     at most _reservoir_size threads
+  account vector-capacity changes in NM_WALLCLOCK
+  sample = ReservoirSampler(threads)   at most _reservoir_size threads
   for each: sampleThreads(t)    OS::sendSignalWithCookie(tid, SIGVTALRM,
                                 SignalCookie::wallclock())
-  update WallClockEpochEvent; emit it on change or every >= 1 s
-  OS::sleep(normal(interval, interval/10)), clamped to [1, 2*interval-1] ns
+  update WallClockEpochEvent; emit it on a pool or outcome change, or every >= 1 s
+  advance monotonic opportunity deadline by the dithered interval
+  OS::sleep(remaining time)             overdue deadline -> now + interval
 ```
 
+The dithered interval is clamped to `[1, 2*interval-1]` ns. Timer work
+and wake lateness shorten the next wait; missed opportunities never cause catch-up
+bursts. Optional fixed-size phase diagnostics are emitted after join; see
+[SamplerPerfCounters](../reference/SamplerPerfCounters.md#wall-timer-cadence-and-phase-diagnostics).
+
+Both context-filtered and unfiltered prechecks run **after** uniform reservoir
+selection, so timer suppression and registry lookups visit at most the reservoir
+size. Suppressed selections consume capacity and count in `numSuccessfulSamples`,
+just like signals suppressed by the handler; failed sends do not count. This keeps
+`samplePoolSize / numSuccessfulSamples` upscaling consistent with selection
+probability. `samplePoolSize` includes all collected candidates, and
+`numSuppressedOwnedBlock` reports owned suppression separately. It is the total for
+all passes of the epoch. A suppression never closes an epoch. There is no backfill.
+Retained blocked units keep each epoch window's start tick and serialize at that
+tick. This requires consumers to scale by the sample timestamp's epoch, not flush
+time. Mixed-window tails serialize separately; same-window periodic weights can
+compact. Closed epoch metadata follows pending segments across dumps; see
+[JfrIntegration](JfrIntegration.md#event-encoding).
+
+Deferred publication and periodic matching read the epoch under their acquired
+recording stripe. Contention records normally. A weight-1 observation keeps its
+serialization timestamp; only a roll-up uses the matching pending window start.
+
+The normal timer holds an epoch mutex during each pass, not during sleep.
+Dump takes that mutex, then all stripes, and settles the open window before sealing.
+Timer exit settles the final window. Signals never access this mutex or timer state.
+
+A changed population closes the preceding window before dispatch. Changed send
+results close it with its prior statistics before installing the new counts.
+The new counts open the next window. They do not close it in the same pass.
+With unchanged population, failures discovered later in a pass can leave
+pass-straddling units coalesced under the prior success ratio. For example,
+16/16 to 16/14 gives the straddling units about 12.5% attribution error. The writer
+cannot split those already-coalesced units retroactively. Stable-window compaction
+is retained; epochs are not emitted unconditionally on every timer pass.
+`wc_unowned_blocked_tail_recorded` counts successful deferred-segment writes,
+not ordinary periodic samples or failed writes.
+
+The timer's TID metadata lookup inspects at most 256 hash buckets per candidate,
+including tombstones. Exhaustion increments `wc_precheck_registry_probe_exhausted`
+and attempts the ordinary signal; handler-side suppression remains available.
+
+Deep collisions can therefore cause extra signals, not dropped selections.
+Identity registration, deduplication and teardown keep full-table lookup semantics.
+
+Omitting `filter` defaults to context filtering (`filter=0`); an explicit empty
+`filter=` disables it. With empty `filter=`, an activated, supported wall engine,
+and `wallprecheck=true`, thread identities register lazily on their first context,
+park, or block hook, not eagerly at ThreadStart. Java/JVMTI owned blocks suppress only after a successful sample; native owners
+suppress immediately. Both must remain **outside** context windows.
+Context-scoped profiling never suppresses owned blocks. Unfiltered recordings keep
+ordinary sampling inside context windows. Stackful ASGCT uses weighted fallback
+for other unowned blocked observations. Delegated and `lightweight=true` sampling
+keep unit weight: neither publishes a reusable local trace ID for deferred tails.
+This bypass affects only unowned fallback, not owned-block decisions.
+
+Registry identity survives recording restarts until thread teardown. A new
+unfiltered epoch invalidates suppression state, which the owner resets lazily
+on its next hook; an open logical context survives that refresh, and matching
+context exits still work while stopped or stale. Context-filtered starts instead
+clear membership and eagerly reset all tracker slots. Same-recording context transitions retain unowned deferred tails with their
+original fields; see [TLSContext](TLSContext.md#retained-unowned-wall-context).
+
+Timer backing capacity is accounted with allocation deltas and retracted on exit,
+not by replacing the shared `NM_WALLCLOCK` gauge. The tracker's slots and context sidecars
+are allocated lazily and kept until tracker destruction. In-flight owner hooks can carry
+slot IDs across `stop()`, so this backing outlives the recording; it is charged to its own
+`NM_WALL_BLOCK_TRACKER` category because `NM_WALLCLOCK` reads 0 when idle.
+Block-slot allocation failure leaves suppression inactive; a later registration retries.
+Context boundaries skip clean owned-run writes and retain unowned context and epoch segments
+in both filtered and unfiltered stackful ASGCT recordings. Paired TaskBlock runs survive
+context crossings so their exits can reject context-ineligible durations.
+
+Thread teardown tries to emit each retained unowned segment before slot reuse.
+A contended stripe or failed write keeps the slot retired with its original trace,
+context, state and epoch weights. Registry drains retry these bounded retained slots.
+
+Recording stop flushes live and retired tails after signal and TaskBlock drains,
+before engine teardown. It holds the sampling-epoch mutex, so the wall timer cannot close
+an epoch during the flush. It waits for each exact stripe instead of trying it once.
+Full JFR thread tables recover capacity without discarding old thread references or
+requiring a dump; retries are bounded by registry and table capacity. Other failures,
+such as a retiring thread that has not yet published its TID, get three 1 ms backoffs.
+After the retries, stop discards the remaining tails under every stripe, adds their
+weight to `wc_unowned_tail_dropped_at_stop`, and continues teardown.
+
+Quarantined output skips capacity recovery and the drop: stop completes producer teardown
+and retains uncommitted segments in non-restartable `ERROR`. No stop path synthesizes an
+owned TaskBlock duration.
+
 `stop()` clears `_running`, wakes the thread with `pthread_kill(WAKEUP_SIGNAL)`
-(`SIGIO`, `os.h:23`), and joins it (`wallClock.cpp:330-339`).
+(`SIGIO`, `os.h`), and joins only a timer thread that was successfully created.
 
 ### Signal delivery per platform
 
@@ -554,8 +659,57 @@ common skeleton and then:
   `RUNNABLE`.
 - Calls `recordSample(..., BCI_WALL, ...)`.
 
-`WallClockJvmti` is identical except that it calls `recordSampleDelegated()`
-with `ucontext = nullptr` and has no collapsing (`wallClock.cpp:448-493`).
+`WallClockJvmti` passes the interrupted `ucontext` to `recordSampleDelegated()`.
+HotSpot needs that context when the thread has no last-Java-frame anchor.
+This engine has no collapsing or cached-stack replay; unowned samples keep unit weight.
+
+### TaskBlock producer contract
+
+`wallprecheck=true` with unfiltered wall tracking enables completed-at-exit
+`datadog.TaskBlock` events. Java park hooks own park intervals. Java generic
+hooks own `SLEEPING` and `OBJECT_WAIT`; the public paired API owns `SLEEPING`.
+Linux native I/O hooks own physical platform/carrier `IO_WAIT` intervals; see
+[NativeIoHooks](NativeIoHooks.md). Native owners suppress wall signals immediately
+because the completion hook captures their stack synchronously.
+
+Native JVMTI callbacks own monitor contention. They also own `Object.wait`
+unless the Java bridge delegates monitor wait events to Java instrumentation.
+This process-wide setting does not disable native contention callbacks.
+
+Each platform thread has one token-qualified blocked-run owner. Nested or
+mismatched exits cannot consume it. Virtual-thread hooks and monitor callbacks
+are excluded; they cannot clear a platform thread's owner on its carrier.
+
+Entry requires no active span and no context window. Exit requires the same
+recording slot and token, no context-window crossing, and at least 1 ms duration.
+Rejected eligibility still clears the exiting owner's lifecycle.
+
+The exit captures the workload stack synchronously and writes blocker,
+unblocking span, entry context, duration and observed state. `OBJECT_WAIT`
+serializes as `WAITING`; monitor contention serializes as `CONTENDED`.
+
+The virtual-thread park hook `JavaProfiler.virtualParkExit()` reports a completed
+park of the current virtual thread after it remounts. The caller times the park with
+`System.nanoTime()`, so the interval survives unmount and carrier migration. The hook
+returns `false` without a native call on a platform thread or a JDK without virtual
+threads. `recordVirtualParkExit()` ends the interval at `TSC::ticks()` and subtracts
+the converted duration; only the duration crosses clocks. Under `TaskBlockActivity`,
+it rejects an interval that starts before `start()` enabled TaskBlocks and counts
+`task_block_virtual_skipped_before_recording`. It then applies the trace-context and
+1 ms checks, captures the virtual thread's stack with JVMTI and writes `PARKED` with
+the virtual-thread identity (see [JfrIntegration](JfrIntegration.md#deduplication)).
+The JNI entry copies at most 128 UTF-16 units of the thread name into a stack buffer,
+so the pool entry's `javaName` is truncated there. It does not touch the carrier's
+blocked run, so carrier wall samples are unchanged.
+Success also counts `task_block_virtual_emitted`.
+
+A live dump does not emit a prefix for an open interval. A later eligible exit
+writes one completed event, so its start may precede an earlier dump. Stop/start
+invalidates open owners instead of attributing them to a new recording.
+
+HotSpot sends `MonitorWaited` before monitor reacquisition completes. A native
+wait event ends at that callback and excludes the subsequent reacquisition time.
+A delegated Java wait ends at the instrumented return from `Object.wait`.
 
 ### `J9WallClock` (`j9/j9WallClock.cpp`)
 
@@ -744,11 +898,14 @@ In summary:
   recording runs, except in a library the restore walk could not verify. Libraries loaded later are patched by `Libraries::refresh()`
   (`libraries.cpp:90-91`).
 - **Signals**: none. Hooks run synchronously on the allocating thread.
-- **Sampling**: `maybeRecord()` (`mallocTracer.cpp:312`) acquires the
-  thread's `ProfiledThread` (if there is none, it increments
-  `SAMPLES_DROPPED_THREAD_LOCAL`), enters a `CriticalSection` to block
-  re-entry from the profiler's own allocations, then calls `shouldSample()`.
-  That function is a lock-free CAS on a shared `_bytes_until_sample`, with
+- **Sampling**: `maybeRecord()` first calls `shouldSample()`, so an unsampled
+  allocation touches no TLS and makes no syscall. A sampled allocation is then
+  dropped if the raw thread identity is exit-marked. Otherwise `maybeRecord()`
+  acquires the thread's `ProfiledThread` (if there is none, it increments
+  `SAMPLES_DROPPED_THREAD_LOCAL`) and enters a `CriticalSection` to block re-entry
+  from the profiler's own allocations. Exit-marked and re-entrant samples increment
+  `MALLOC_SAMPLES_DROPPED`. `shouldSample()` is a lock-free CAS on a shared
+  `_bytes_until_sample`, with
   Poisson-distributed intervals from a shared xoroshiro128+ state.
   `recordMalloc()` records `BCI_NATIVE_MALLOC` through `recordSample(NULL,
   ...)`. A `PidController` retunes `_interval` about once per second.
@@ -761,9 +918,9 @@ In summary:
 ## Profiler Self-Accounting (`NativeMem`, `nativeMem.{h,cpp}`)
 
 `nativeMem.{h,cpp}` is **not** a profiling engine and does not observe
-application allocations. It tracks the profiler's **own** native memory in 14
+application allocations. It tracks the profiler's **own** native memory in 15
 categories, defined in `nativeMem.h`: `NM_CALLTRACE`, `NM_DICTIONARY`, ...,
-`NM_PERF`, `NM_LIVENESS`, `NM_WALLCLOCK`, `NM_CTIMER`, `NM_MISC`.
+`NM_PERF`, `NM_LIVENESS`, `NM_WALLCLOCK`, `NM_WALL_BLOCK_TRACKER`, `NM_CTIMER`, `NM_MISC`.
 
 - `record(cat, delta)` is a relaxed atomic add plus a lock-free CAS on the
   per-category peak. It is async-signal-safe, which matters because the
@@ -782,8 +939,10 @@ The engines above feed it: `PerfEvents` reports its tid-indexed event table
 (up to `pid_max × sizeof(PerfEvent)` bytes, two cache lines per slot; address
 space) and the per-thread ring pages (resident) as `NM_PERF`, `CTimer` reports
 its tid-indexed timer table (up to `pid_max × 4` bytes, `pid_max × sizeof(int)`;
-address space) as `NM_CTIMER`, `timerLoopCommon()` reports `NM_WALLCLOCK`, and
-`LivenessTracker` reports `NM_LIVENESS`.
+address space) as `NM_CTIMER`, `timerLoopCommon()` accounts its candidate-vector capacity under `NM_WALLCLOCK`,
+`WallClockBlockTracker` reports its lazy slots and retained-context chunks as
+`NM_WALL_BLOCK_TRACKER`, and `LivenessTracker` reports `NM_LIVENESS`; see
+[ProfilerMemoryRequirements](../reference/ProfilerMemoryRequirements.md#9-native-owners-and-retained-context-storage).
 
 Unlike the other categories, the two tid-indexed tables are allocated address
 space, not resident memory: each is `calloc`ed at `pid_max` slots, but only the
@@ -807,7 +966,7 @@ category list.
 |--------|-----------------------------------------------|--------------------|
 | CTimer / CTimerJvmti | `CTIMER_SIGNAL_OWN`, `CTIMER_SIGNAL_FOREIGN` | `SP_CPU` |
 | PerfEvents, ITimer, ITimerJvmti | none (the guard may increment `SAMPLES_DROPPED_THREAD_LOCAL`) | `SP_CPU` |
-| WallClockASGCT / WallClockJvmti | `WALLCLOCK_SIGNAL_OWN`, `WALLCLOCK_SIGNAL_FOREIGN`, `WC_SIGNAL_QUEUE_FULL`, `WC_SIGNAL_SUPPRESSED_SAMPLED_RUN`, `WC_UNOWNED_BLOCKED_SUPPRESSED`, `WC_UNOWNED_BLOCKED_RECORDED`, `SKIPPED_WALLCLOCK_UNWINDS` (ASGCT only) | `SP_WALL` |
+| WallClockASGCT / WallClockJvmti | `WALLCLOCK_SIGNAL_OWN`, `WALLCLOCK_SIGNAL_FOREIGN`, `WC_SIGNAL_QUEUE_FULL`, `WC_PRECHECK_REGISTRY_PROBE_EXHAUSTED` (TID lookup helper), `WC_SIGNAL_SUPPRESSED_OWNED_BLOCK`, `WC_UNOWNED_BLOCKED_SUPPRESSED`, `WC_UNOWNED_BLOCKED_RECORDED`, `SKIPPED_WALLCLOCK_UNWINDS` (ASGCT only) | `SP_WALL` |
 | J9WallClock | none | `SP_CPU` and `SP_WALL` |
 | ObjectSampler | none | `SP_ALLOC` (includes `SP_LIVENESS`) |
 | LivenessTracker | `LIVENESS_URGENT_BOOST_ADMITS`, `LIVENESS_URGENT_BOOST_BACKED_OFF` | `SP_LIVENESS` |

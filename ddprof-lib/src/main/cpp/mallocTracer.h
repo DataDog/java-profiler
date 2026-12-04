@@ -38,12 +38,17 @@ class MallocHooker {
     static Mutex _patch_lock;
     static int _patched_libs;
     static bool _initialized;
+#ifdef UNIT_TEST
+    friend class MallocHookerTestAccessor;
+#endif
 
     // Imports patchLibrary() hooks (malloc, calloc, realloc, posix_memalign,
     // aligned_alloc); a static_assert there keeps it equal to its table.
     static const int NUM_HOOKED_IMPORTS = 5;
-    // Each import has up to NUM_IMPORT_TYPES relocation slots per library
-    static const int MAX_MALLOC_ENTRIES = NUM_HOOKED_IMPORTS * NUM_IMPORT_TYPES * MAX_NATIVE_LIBS;
+    // Budget per import and library (typically a JUMP_SLOT and a GLOB_DAT); slots
+    // beyond the table are left unhooked by patchSlot().
+    static const int SLOTS_PER_IMPORT = 2;
+    static const int MAX_MALLOC_ENTRIES = NUM_HOOKED_IMPORTS * SLOTS_PER_IMPORT * MAX_NATIVE_LIBS;
     // Entries of libraries a restore pass could not visit stay at the front of
     // _entries (see keepUnrestoredEntries()). patchSlot() takes the original of a
     // slot still holding our hook from them; a later stop() restores one only if
@@ -94,6 +99,12 @@ class MallocTracer : public Engine {
 
     static volatile bool _running;
     static PidController _pid;
+#ifdef UNIT_TEST
+    friend class MallocTracerTestAccess;
+    static void (*beforeExitCheckForTest)();
+    static void (*beforeAcquireForTest)();
+    static void (*recordSampleForTest)(int, const MallocEvent&);
+#endif
 
     static u64 nextPoissonInterval();
     static bool shouldSample(size_t size);
@@ -117,8 +128,7 @@ class MallocTracer : public Engine {
 
     static void recordMalloc(void* address, size_t size, int tid, u32 session);
 
-    // Entry point for the malloc hooks (mallocTracer.cpp): gates on the
-    // sampling decision before touching thread-local state.
+    // Rejects exiting threads before TLS acquisition; samples under the TLS reentrancy guard.
     static void maybeRecord(void* ret, size_t size);
 };
 

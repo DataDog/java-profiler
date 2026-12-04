@@ -4,12 +4,14 @@
  */
 
 #include "faultInjection.h"
+#include "threadExitRegistry.h"
 #include "threadLocalData.inline.h"
 #include "threadLocalDataPool.h"
 #include "context_api.h"
 #include "guards.h"
 #include "otel_context.h"
 #include "os.h"
+#include "profiler.h"
 #include <cassert>
 #include <cstring>
 #include <time.h>
@@ -71,6 +73,7 @@ ProfiledThread* ProfiledThread::initCurrentThread() {
       ThreadLocalDataPool::release(primed);
     }
     _current_thread.set(tls);
+    ThreadExitRegistry::clearCurrent();
   }
   return tls;
 }
@@ -89,10 +92,19 @@ ProfiledThread* ProfiledThread::initCurrentThreadSignalSafe() {
   }
 }
 
+#ifdef UNIT_TEST
+void (*ProfiledThread::beforeFreeValueForTest)() = nullptr;
+#endif
+
 void ProfiledThread::freeValue(void* value) {
-  // Block future profiling signals that prevents re-allocating
-  // ProfiledThread that cannot be released - memory leak
+  // Block before the fallback exit mark (mirrors Profiler::onThreadEnd) so no
+  // sampler can fault on the marked identity; it also keeps a signal from
+  // re-allocating a ProfiledThread that could never be released.
   blockProfilingForExit();
+#ifdef UNIT_TEST
+  if (beforeFreeValueForTest != nullptr) beforeFreeValueForTest();
+#endif
+  ThreadExitRegistry::markCurrent();
 
   // otel_thread_ctx_v1 (a genuine thread_local, not the custom ThreadLocal
   // above) is nulled by ThreadLocalDataPool::release() below -- via
@@ -101,6 +113,10 @@ void ProfiledThread::freeValue(void* value) {
   // for every teardown route (including deleteForTest()) and not just this
   // call site.
   ProfiledThread* pt = reinterpret_cast<ProfiledThread*>(value);
+  // ThreadEnd is disabled between recordings; retire identity before pool reuse.
+  // Tail flushes try the writer stripe without waiting; failed writes retain
+  // the registry slot until a locked drain can finish teardown.
+  Profiler::instance()->threadFilter()->retireThreadByTid(pt->tid());
   if (!ThreadLocalDataPool::release(pt)) {
     // Sole deletion site for a ProfiledThread (invoked by the ThreadLocal
     // destructor callback), so the THREAD_LOCAL decrement belongs here. Record
@@ -165,8 +181,15 @@ void ProfiledThread::unclaimAndReset() {
   _wall_epoch = 0;
   _call_trace_id = 0;
   _recording_epoch = 0;
-  _park_block_token = 0;
+  _park_slot = {};
+  _task_block_slot = {};
+  _monitor_slot = {};
+  _block_recording_epoch = 0;
+#if defined(DEBUG) || defined(UNIT_TEST)
+  _task_block_diagnostic_origin = {};
+#endif
   _filter_slot_id = -1;
+  _logical_context_window_state.store(0, std::memory_order_release);
   _init_window = 0;
   _signal_depth = 0;
   _in_critical_section = false;

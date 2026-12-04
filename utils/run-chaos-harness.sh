@@ -138,11 +138,11 @@ case $CONFIG in
   profiler)
     ENABLEMENT="-Ddd.profiling.enabled=true -Ddd.trace.enabled=false"
     # @Trace is a no-op without the tracer, so trace-context is excluded here.
-    DEFAULT_ANTAGONISTS="thread-churn,alloc-storm,vthread-churn,classloader-churn,bounded-pool,context-hop,consumer-group,hidden-class-churn,direct-memory,weakref-wave,dump-storm,reapply-context-value"
+    DEFAULT_ANTAGONISTS="thread-churn,alloc-storm,vthread-churn,classloader-churn,bounded-pool,context-hop,consumer-group,hidden-class-churn,direct-memory,weakref-wave,dump-storm,reapply-context-value,park-block-churn"
     ;;
   profiler+tracer)
     ENABLEMENT="-Ddd.profiling.enabled=true -Ddd.trace.enabled=true"
-    DEFAULT_ANTAGONISTS="thread-churn,alloc-storm,vthread-churn,classloader-churn,trace-context,bounded-pool,context-hop,consumer-group,hidden-class-churn,direct-memory,weakref-wave,dump-storm,reapply-context-value"
+    DEFAULT_ANTAGONISTS="thread-churn,alloc-storm,vthread-churn,classloader-churn,trace-context,bounded-pool,context-hop,consumer-group,hidden-class-churn,direct-memory,weakref-wave,dump-storm,reapply-context-value,park-block-churn"
     ;;
   *)
     echo "Unknown configuration: $CONFIG (valid: profiler, profiler+tracer)" >&2
@@ -267,8 +267,11 @@ echo "disk usage ($(dirname "${DDPROF_ROOT}")): $(df -h "$(dirname "${DDPROF_ROO
 # then a SIGSEGV with no hs_err.log at all — exit immediately on the first
 # OOME instead, so a failure is a single, diagnosable event.
 CHAOS_START=$(date +%s)
+# The agent's platform-parented loader and the app must share the same API singleton.
+# An app-only classpath would leave a second API copy in the agent's private loader.
 timeout "$((RUNTIME + 300))" \
 java -javaagent:"${PATCHED_AGENT}" \
+     -Xbootclasspath/a:"${DDPROF_JAR}" \
      --add-opens java.base/java.lang=ALL-UNNAMED \
      ${ENABLEMENT} \
      -Ddd.profiling.upload.period=10 \

@@ -90,6 +90,11 @@
   X(THREAD_NAMES_COUNT, "thread_names_count")                                  \
   X(THREAD_FILTER_PAGES, "thread_filter_pages")                                \
   X(THREAD_FILTER_BYTES, "thread_filter_bytes")                                \
+  X(THREAD_REGISTRY_CAPACITY_EXHAUSTED, "thread_registry_capacity_exhausted")  \
+  X(THREAD_REGISTRY_INDEX_FAILURES, "thread_registry_index_failures")          \
+  X(THREAD_REGISTRY_HOOK_REREGISTRATION, "thread_registry_hook_reregistration") \
+  X(THREAD_REGISTRY_BLOCK_GENERATION_SATURATED, "thread_registry_block_generation_saturated") \
+  X(THREAD_REGISTRY_UNREGISTER_ACTIVE_BLOCK_RUN, "thread_registry_unregister_active_block_run") \
   X(JMETHODID_SKIPPED, "jmethodid_skipped_count")                              \
   /* Why a method counted in jmethodid_skipped_count was written as            \
    * "<unloaded>"; exactly one per skip. */                                    \
@@ -109,10 +114,36 @@
   X(AGCT_NATIVE_NO_JAVA_CONTEXT, "agct_native_no_java_context")                \
   X(AGCT_BLOCKED_IN_VM, "agct_blocked_in_vm")                                  \
   X(SKIPPED_WALLCLOCK_UNWINDS, "skipped_wallclock_unwinds")                    \
-  X(WC_SIGNAL_SUPPRESSED_SAMPLED_RUN, "wc_signals_suppressed_sampled_run")     \
+  X(WC_PRECHECK_REGISTRY_LOOKUPS, "wc_precheck_registry_lookups")             \
+  X(WC_PRECHECK_REGISTRY_PROBE_EXHAUSTED, "wc_precheck_registry_probe_exhausted") \
+  X(WC_PRECHECK_CANDIDATES_REJECTED, "wc_precheck_candidates_rejected")       \
+  X(WC_SIGNAL_SUPPRESSED_OWNED_BLOCK, "wc_signals_suppressed_owned_block")     \
   X(WC_UNOWNED_BLOCKED_SUPPRESSED, "wc_unowned_blocked_suppressed")            \
+  X(WC_UNOWNED_BLOCKED_TRACE_PRESERVATION_FAILED, "wc_unowned_blocked_trace_preservation_failed") \
+  X(WC_UNOWNED_BLOCKED_TAIL_RECORDED, "wc_unowned_blocked_tail_recorded") \
+  X(WC_UNOWNED_TAIL_DROPPED_AT_STOP, "wc_unowned_tail_dropped_at_stop")        \
   X(WC_UNOWNED_BLOCKED_RECORDED, "wc_unowned_blocked_recorded")                \
+  X(WC_UNOWNED_CONTEXT_SNAPSHOT_UNAVAILABLE, "wc_unowned_context_snapshot_unavailable") \
+  X(WC_UNOWNED_CONTEXT_ALLOCATION_FAILED, "wc_unowned_context_allocation_failed") \
   X(WC_SIGNAL_QUEUE_FULL, "wc_signals_queue_full")                             \
+  X(TASK_BLOCK_EMITTED, "task_block_emitted")                                 \
+  X(TASK_BLOCK_SKIPPED_TRACE_CONTEXT, "task_block_skipped_trace_context")     \
+  X(TASK_BLOCK_SKIPPED_CONTEXT_WINDOW, "task_block_skipped_context_window")   \
+  X(TASK_BLOCK_SKIPPED_TOO_SHORT, "task_block_skipped_too_short")             \
+  X(TASK_BLOCK_SKIPPED_JVM_INTERNAL_THREAD, "task_block_skipped_jvm_internal_thread") \
+  X(TASK_BLOCK_THRESHOLD_INVALID, "task_block_threshold_invalid")             \
+  X(TASK_BLOCK_STACK_CAPTURE_FAILED, "task_block_stack_capture_failed")      \
+  X(TASK_BLOCK_RECORD_FAILED, "task_block_record_failed")                     \
+  X(TASK_BLOCK_DROPPED_ROTATION, "task_block_dropped_rotation")               \
+  X(TASK_BLOCK_DROPPED_ADMISSION, "task_block_dropped_admission")             \
+  X(TASK_BLOCK_SKIPPED_THREAD_MISMATCH, "task_block_skipped_thread_mismatch") \
+  X(TASK_BLOCK_ROTATION_TIMEOUT, "task_block_rotation_timeout")               \
+  X(TASK_BLOCK_VIRTUAL_THREAD_DETECTION_FAILED, "task_block_virtual_thread_detection_failed") \
+  X(TASK_BLOCK_RECOVERED_ABANDONED, "task_block_recovered_abandoned")         \
+  X(TASK_BLOCK_VIRTUAL_THREAD_POOL_FULL, "task_block_virtual_thread_pool_full") \
+  X(TASK_BLOCK_VIRTUAL_EMITTED, "task_block_virtual_emitted")                 \
+  X(TASK_BLOCK_VIRTUAL_SKIPPED_BEFORE_RECORDING, "task_block_virtual_skipped_before_recording") \
+  X(BLOCK_ENTER_SKIPPED_TRACE_CONTEXT, "block_enter_skipped_trace_context")   \
   X(UNWINDING_TIME_ASYNC, "unwinding_ticks_async")                             \
   X(UNWINDING_TIME_JVMTI, "unwinding_ticks_jvmti")                             \
   X(ALLOC_STACK_VM, "alloc_stack_vm")                                          \
@@ -190,13 +221,20 @@
   X(JVMTI_STACKS_REQUESTED, "jvmti_stacks_requested")                         \
   X(NATIVE_TRACE_HOOK_PREFIX_NOT_FOUND, "native_trace_hook_prefix_not_found") \
   X(NATIVE_HOOK_MARK_RESOLVE_FAILED, "native_hook_mark_resolve_failed")       \
+  X(NATIVE_IO_STANDARD_HOOKS_PATCHED, "native_io_standard_hooks_patched")     \
+  X(NATIVE_IO_IBM_BRIDGE_HOOKS_PATCHED, "native_io_ibm_bridge_hooks_patched") \
+  X(NATIVE_IO_NETTY_IMAGES_SKIPPED, "native_io_netty_images_skipped")         \
   X(JVMTI_STACKS_FAILED_WRONG_PHASE, "jvmti_stacks_failed_wrong_phase")       \
   X(JVMTI_STACKS_FAILED_OTHER, "jvmti_stacks_failed_other")                  \
   /* Delegated stacks dropped at slot-lock. Rec-lock drops from all recording  \
    * paths (delegated and direct) go into SAMPLES_DROPPED_REC_LOCK. */         \
   X(JVMTI_STACKS_DROPPED_LOCK, "jvmti_stacks_dropped_lock")                   \
+  X(JVMTI_STACKS_DROPPED_NON_JAVA, "jvmti_stacks_dropped_non_java")           \
   X(SAMPLES_DROPPED_REC_LOCK, "samples_dropped_rec_lock")                     \
   X(SAMPLES_DROPPED_THREAD_LOCAL, "samples_dropped_thread_local")             \
+  /* Sampled native allocations not recorded: the thread was exit-marked or  \
+   * already inside a CriticalSection (the profiler's own allocation). */     \
+  X(MALLOC_SAMPLES_DROPPED, "malloc_samples_dropped")                         \
   X(SAFECOPY_FAILED, "safecopy_failed")                                       \
   X(SAFECSTRING_FAILED, "safecstring_failed")                                 \
   X(SAFEFETCH_FAILED, "safefetch_failed")                                     \
@@ -353,6 +391,8 @@
    * almost all classes" — if this tracks the total class count per lap, \
    * the cap is too low; if it stays near zero, the cap is fine. */ \
   X(REFERENCE_CHAIN_STATIC_SWEEP_CLASSES_CAPPED, "reference_chain_static_sweep_classes_capped") \
+  X(JFR_OUTPUT_FAILURES, "jfr_output_failures") \
+  X(JFR_DELIVERIES_CERTIFIED, "jfr_deliveries_certified") \
   /* indexAnchorForRotation() fresh-queue overflow: a newly indexed anchor's    \
    * prioritized first look was lost, to a STATIC_ANCHOR_FRESH_CAP eviction or  \
    * to a rotation drain that exhausted its budget before the queue emptied -   \
@@ -425,7 +465,8 @@
   X(SAFEFETCH_WHILE_PROTECTED, "safefetch_while_protected")                   \
   X(SAFECOPY_WHILE_PROTECTED, "safecopy_while_protected")                     \
   X(SAFECSTRING_WHILE_PROTECTED, "safecstring_while_protected")               \
-  X(SAFESTORE_WHILE_PROTECTED, "safestore_while_protected")
+  X(SAFESTORE_WHILE_PROTECTED, "safestore_while_protected")                   \
+  X(WALL_STOP_WHILE_NOT_ACTIVATED, "wall_stop_while_not_activated")
 #else
 #define DD_COUNTER_TABLE_DEBUG(X)
 #endif

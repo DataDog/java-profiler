@@ -70,7 +70,9 @@ located via `CodeCache::findImport()`.
 
 Each hook calls the saved original function first, then hands the result to
 `MallocTracer::maybeRecord(ret, size)`. `maybeRecord` is the common gate: it does nothing
-unless `running() && ret != NULL && size != 0`.
+unless running and given a non-null, nonempty allocation that `shouldSample()` selects.
+A selected allocation is dropped if `ThreadExitRegistry::isCurrentExiting()` reports
+that the thread is exiting.
 
 | Hook | Calls | Passes to `maybeRecord` |
 |------|-------|---------|
@@ -100,9 +102,9 @@ On the fresh path (`_initialized == false`), initialization:
    malloc-symbol resolution error.
 2. Calls `resolveMallocSymbols()` so the profiler's own allocator imports are resolved.
    Resolution can call allocation functions; startup is not allocation-free.
-3. Reads the profiler's five allocation imports in PRIMARY and SECONDARY slots with
-   the read-only `CodeCache::peekImport(id, type)` accessor. Missing slots and NULL
-   values remain absent. The candidate forwarding values are the PRIMARY slot values.
+3. Reads the first two slots (PRIMARY, SECONDARY) of the profiler's five allocation
+   imports with the read-only `CodeCache::peekImport(id, index)` accessor. Missing slots
+   and NULL values remain absent; an import with more slots rejects as `INDETERMINATE`. The candidate forwarding values are the PRIMARY slot values.
 4. If the required malloc candidate is NULL, caches `_initialized = true` and returns
    the existing resolution error. This path returns before saving pointers, probing
    nested allocators, marking hooks, seeding the PRNG, or running admission.
@@ -163,8 +165,8 @@ After admission, `MallocTracer::start()` sets `_running = true` **before** patch
 the new library itself.
 
 **`MallocHooker::patchLibraries()`** — writes the hook addresses into the GOT of
-   every native library from index `_patched_libs` on, covering both relocation slots
-   a symbol can have (`findImport(id, PRIMARY/SECONDARY)`), and records each written
+   every native library from index `_patched_libs` on, covering every relocation slot
+   a symbol has (`findImport(id, index)` for each of `importCount(id)`), and records each written
    slot (library, slot address, hook, original pointer) in `_entries` so `stop()` can
    restore it. A slot that cannot be recorded (table full) is left unhooked rather than
    hooked for good. On Linux the patching runs inside a
@@ -292,27 +294,47 @@ passed since the last update. The interval is clamped to
 
 ```cpp
 void MallocTracer::maybeRecord(void* ret, size_t size) {
-    if (running() && ret && size) {
-        ProfiledThread* prof_thread = ProfiledThread::acquireCurrent();
-        if (prof_thread == nullptr) {
-            Counters::increment(SAMPLES_DROPPED_THREAD_LOCAL);
-            return;
-        }
-        CriticalSection cs(prof_thread);
-        if (cs.entered() && shouldSample(size)) {
-            recordMalloc(ret, size, prof_thread->tid());
-        }
+    const u32 session = Profiler::instance()->recordingSession();
+    if (!running() || ret == nullptr || size == 0 || !shouldSample(size)) {
+        return;
+    }
+    if (ThreadExitRegistry::isCurrentExiting()) {
+        Counters::increment(MALLOC_SAMPLES_DROPPED);
+        return;
+    }
+    ProfiledThread* prof_thread = ProfiledThread::acquireCurrent();
+    if (prof_thread == nullptr) {
+        Counters::increment(SAMPLES_DROPPED_THREAD_LOCAL);
+        return;
+    }
+    CriticalSection cs(prof_thread);
+    if (cs.entered()) {
+        recordMalloc(ret, size, prof_thread->tid(), session);
+    } else {
+        Counters::increment(MALLOC_SAMPLES_DROPPED);
     }
 }
 ```
 
-The `ProfiledThread` is obtained with `acquireCurrent()` (the allocation-adjacent-hook
-variant, which may claim a slot from the priming pool and never mallocs). Because that
-happens before `shouldSample()`, every allocation that passes the
-`running()`/`ret`/`size` gate claims a thread-local slot on first touch, even when it is
-then not sampled. The `CriticalSection` is the reentrancy guard: allocations made by
-the profiler while it records a sample re-enter the hooks through the patched GOT, fail
-to enter the critical section, and are not recorded.
+`shouldSample()` runs first because it reads no TLS. An unsampled allocation therefore
+skips the exit-registry lookup, which costs a raw `gettid` syscall, and skips TLS.
+
+The raw identity outlives its thread, so an exit mark can match a new thread
+that reuses the tid. A marked thread counts as exiting only if it holds a
+`ProfiledThread` (acquiring TLS clears stale marks) or has SIGPROF and SIGVTALRM
+blocked (every mark site blocks them first). Otherwise the identity was reused:
+the mark is cleared and the allocation is sampled.
+Only a sampled allocation claims a thread-local slot with `acquireCurrent()` (the
+allocation-adjacent-hook variant, which may claim a slot from the priming pool and never
+mallocs).
+
+The `CriticalSection` is the reentrancy guard. Allocations made by the profiler while it
+records a sample re-enter the hooks through the patched GOT and fail to enter the
+critical section. They advance the byte countdown, and a sample that lands on one is
+dropped and counted in `MALLOC_SAMPLES_DROPPED`. This does not bias the recorded weights:
+each countdown crossing draws a fresh exponential interval, so an application allocation
+of `size` bytes is still sampled with probability `1 - exp(-size / interval)`, the
+inverse of its weight.
 
 ---
 

@@ -8,7 +8,9 @@
 
 #include "activeRootTable.h"
 #include "common.h"
+#include "taskBlockDiagnostics.h"
 #include "context.h"
+#include "context_api.h"
 #include "nativeMem.h"
 #include "otel_context.h"
 #include "os.h"
@@ -58,7 +60,11 @@ public:
   };
 
   static constexpr u32 FLAG_PARKED = 0x4u; // next free bit after TYPE_MASK (0x1|0x2)
-  static constexpr u32 FLAG_CLAIMED = 0x8u; // Used by ThreadLocalDataPool only 
+  static constexpr u32 FLAG_CLAIMED = 0x8u; // Used by ThreadLocalDataPool only
+  static constexpr u32 FLAG_MONITOR_BLOCKED = 0x10u;
+  static constexpr u32 FLAG_TASK_BLOCKED = 0x20u;
+  static constexpr u32 FLAG_JVM_INTERNAL_THREAD = 0x40u;
+  static constexpr u32 FLAG_JVM_INTERNAL_CLASSIFIED = 0x80u;
 
   // We are allowing several levels of nesting because we can be
   // eg. in a crash handler when wallclock signal kicks in,
@@ -89,7 +95,28 @@ private:
   u64 _call_trace_id;
   u32 _recording_epoch;
   volatile u32 _misc_flags;
-  u64 _park_block_token;
+  // Park, generic task-block and monitor machines gate their own payload slot
+  // with a dedicated FLAG_* bit in _misc_flags.
+  struct BlockSlot {
+    u64 start_ticks{0};
+    Context context{};
+    u64 blocker{0};
+    u64 block_token{0};
+    OSThreadState block_state{OSThreadState::UNKNOWN};
+  };
+  BlockSlot _park_slot;
+  BlockSlot _task_block_slot;
+  BlockSlot _monitor_slot;
+  u64 _block_recording_epoch;
+#if defined(DEBUG) || defined(UNIT_TEST)
+  struct TaskBlockDiagnosticOrigin {
+    u64 token = 0;
+    u64 lifecycle = 0;
+    u64 epoch = 0;
+    u64 owner = 0;
+    u64 state = 0;
+  } _task_block_diagnostic_origin;
+#endif
   int _filter_slot_id; // Slot ID for thread filtering
   uint8_t _init_window; // Countdown for JVM thread init race window (PROF-13072)
   volatile int _signal_depth; // Nested signal-handler depth (see SignalHandlerScope)
@@ -112,14 +139,23 @@ private:
   ActiveRootRef _active_root;
   u32 _cpa_task_id;
 
+  // Native-owner lifetime, not recording lifetime. Only the owner's normal
+  // context hooks transition this packed (version << 1) | membership word.
+  // Keep it outside the contiguous OTEL record/sidecar region.
+  std::atomic<u64> _logical_context_window_state;
+  static_assert(std::atomic<u64>::is_always_lock_free,
+                "Logical membership publication must be lock-free");
+
   ProfiledThread(int tid)
       : ThreadLocalData(), _jmp_buf(nullptr), _pc(0), _sp(0), _span_id(0), _wall_task_id(0), _crash_depth(0), _tid(tid), _cpu_epoch(0),
         _wall_epoch(0), _call_trace_id(0), _recording_epoch(0), _misc_flags(0),
-        _park_block_token(0), _filter_slot_id(-1), _init_window(0),
+        _park_slot{}, _task_block_slot{}, _monitor_slot{}, _block_recording_epoch(0),
+        _filter_slot_id(-1),
+        _init_window(0),
         _signal_depth(0),
         _otel_ctx_initialized(false),
         _otel_ctx_record{}, _otel_tag_encodings{}, _otel_local_root_span_id(0),
-        _active_root(), _cpa_task_id(0) {
+        _active_root(), _cpa_task_id(0), _logical_context_window_state(0) {
 #ifdef __FAULT_INJECTION__
     _fi_rng = xorshift::seed((u64)(uintptr_t)this, (u64)tid);
 #endif
@@ -168,6 +204,8 @@ public:
 #ifdef UNIT_TEST
   // Test-only hook invoked at the end of forTid(), see above.
   static void (*forTidTestHook)();
+  // Observes the registry before the fallback TSD mark can hide a missing early mark.
+  static void (*beforeFreeValueForTest)();
 
   // Exposes the private isClaimed() so a test can confirm a
   // ThreadLocalDataPool slot was released rather than left orphaned.
@@ -203,8 +241,14 @@ public:
     u64 call_trace_id;
     u32 recording_epoch;
     u32 misc_flags;
-    u64 park_block_token;
+    BlockSlot park_slot;
+    BlockSlot monitor_slot;
+    u64 task_block_start_ticks;
+    u64 task_block_token;
+    Context task_block_context;
+    u64 block_recording_epoch;
     int filter_slot_id;
+    u64 logical_context_window_state;
     uint8_t init_window;
     int signal_depth;
     bool in_critical_section;
@@ -212,13 +256,19 @@ public:
     u64 otel_local_root_span_id;
   };
 
+  // Normal-thread-only seed for version-wrap tests; no concurrent handlers.
+  void setLogicalContextWindowStateForTest(u64 raw) {
+    _logical_context_window_state.store(raw, std::memory_order_release);
+  }
+
   ResetStateForTest snapshotForTest() const {
     return ResetStateForTest{
       _unwinding_Java, _jmp_buf.load(), _pc, _sp, _span_id, _wall_task_id,
       __atomic_load_n(&_crash_depth, __ATOMIC_RELAXED),
       _cpu_epoch, _wall_epoch, _call_trace_id, _recording_epoch,
       __atomic_load_n(&_misc_flags, __ATOMIC_RELAXED),
-      _park_block_token, _filter_slot_id, _init_window,
+      _park_slot, _monitor_slot, _task_block_slot.start_ticks, _task_block_slot.block_token,
+      _task_block_slot.context, _block_recording_epoch, _filter_slot_id, logicalContextWindowState(), _init_window,
       __atomic_load_n(&_signal_depth, __ATOMIC_RELAXED),
       _in_critical_section, _otel_ctx_initialized, _otel_local_root_span_id
     };
@@ -244,6 +294,27 @@ public:
 
   static int currentTid();
   inline int tid() { return _tid; }
+
+  inline u64 logicalContextWindowState() const {
+    return _logical_context_window_state.load(std::memory_order_acquire);
+  }
+
+  // Owner-only. Handlers never write this source, so an interrupted transition
+  // cannot lose a competing update. Registry slots carry published snapshots.
+  inline bool enterLogicalContextWindow() {
+    u64 current = _logical_context_window_state.load(std::memory_order_relaxed);
+    if ((current & 1) != 0) return false;
+    _logical_context_window_state.store(current + 3, std::memory_order_release);
+    return true;
+  }
+
+  inline bool exitLogicalContextWindow() {
+    u64 current = _logical_context_window_state.load(std::memory_order_relaxed);
+    if ((current & 1) == 0) return false;
+    _logical_context_window_state.store(current + 1, std::memory_order_release);
+    return true;
+  }
+
   inline u64 noteCPUSample(u32 recording_epoch) {
     _recording_epoch = recording_epoch;
     return ++_cpu_epoch;
@@ -411,6 +482,24 @@ public:
     return static_cast<ThreadType>(flags & TYPE_MASK);
   }
 
+  inline void setJvmInternalThread(bool is_internal) {
+    u32 cur = __atomic_load_n(&_misc_flags, __ATOMIC_RELAXED);
+    u32 desired;
+    do {
+      desired = (cur & ~FLAG_JVM_INTERNAL_THREAD) | FLAG_JVM_INTERNAL_CLASSIFIED |
+          (is_internal ? FLAG_JVM_INTERNAL_THREAD : 0);
+    } while (!__atomic_compare_exchange_n(&_misc_flags, &cur, desired, true,
+                                          __ATOMIC_ACQ_REL, __ATOMIC_RELAXED));
+  }
+
+  inline bool isJvmInternalClassified() const {
+    return (__atomic_load_n(&_misc_flags, __ATOMIC_ACQUIRE) & FLAG_JVM_INTERNAL_CLASSIFIED) != 0;
+  }
+
+  inline bool isJvmInternalThread() const {
+    return (__atomic_load_n(&_misc_flags, __ATOMIC_ACQUIRE) & FLAG_JVM_INTERNAL_THREAD) != 0;
+  }
+
   // JFR tag encoding sidecar — populated by JNI thread, read by signal handler
   // (flightRecorder.cpp writeCurrentContext / wallClock.cpp collapsing).
   inline u32* getOtelTagEncodingsPtr() { return _otel_tag_encodings; }
@@ -437,29 +526,209 @@ public:
     _otel_local_root_span_id = 0;
   }
 
-  inline bool parkEnter() {
-    u32 prev = __atomic_fetch_or(&_misc_flags, FLAG_PARKED, __ATOMIC_RELEASE);
-    return (prev & FLAG_PARKED) == 0;
+#ifdef UNIT_TEST
+  void setContextForTest(u64 span_id, u64 root_span_id) {
+    ContextApi::initializeContextTLS(this);
+    for (int i = 7; i >= 0; i--) {
+      _otel_ctx_record.span_id[i] = static_cast<uint8_t>(span_id & 0xff);
+      span_id >>= 8;
+    }
+    _otel_local_root_span_id = root_span_id;
+    __atomic_store_n(&_otel_ctx_record.valid, 1, __ATOMIC_RELEASE);
   }
 
+  void clearContextForTest() {
+    if (_otel_ctx_initialized) {
+      __atomic_store_n(&_otel_ctx_record.valid, 0, __ATOMIC_RELEASE);
+    }
+    clearOtelSidecar();
+  }
+#endif
+
+  // Called by the owning thread before admitting a producer interval. Registry
+  // identities survive restart, but their old producer payload must not: an
+  // exit callback may have been disabled while the thread was blocked.
+  inline void refreshBlockState(u64 recording_epoch) {
+    if (_block_recording_epoch == recording_epoch) return;
+    __atomic_fetch_and(&_misc_flags,
+                       ~(FLAG_PARKED | FLAG_TASK_BLOCKED | FLAG_MONITOR_BLOCKED),
+                       __ATOMIC_ACQ_REL);
+    _park_slot = {};
+    _task_block_slot = {};
+    _monitor_slot = {};
+    _block_recording_epoch = recording_epoch;
+  }
+
+  inline bool parkEnter(u64 start_ticks, const Context& context) {
+    return blockSlotEnter<FLAG_PARKED>(_park_slot, start_ticks, context,
+                                       /*blocker=*/0, OSThreadState::UNKNOWN);
+  }
+
+#ifdef UNIT_TEST
+  inline bool parkEnter() { return parkEnter(0, Context{}); }
+#endif
+
   inline void setParkBlockToken(u64 token) {
-    _park_block_token = token;
+    _park_slot.block_token = token;
+  }
+
+#if defined(DEBUG) || defined(UNIT_TEST)
+  void setTaskBlockDiagnosticOrigin(const TaskBlockDiagnosticRecord& diagnostic) {
+    _task_block_diagnostic_origin = {diagnostic.words[TaskBlockDiagnosticRecord::TOKEN],
+        diagnostic.words[TaskBlockDiagnosticRecord::LIFECYCLE], diagnostic.words[TaskBlockDiagnosticRecord::ORIGIN_EPOCH],
+        diagnostic.words[TaskBlockDiagnosticRecord::OWNER], diagnostic.words[TaskBlockDiagnosticRecord::STATE]};
+    TaskBlockDiagnosticRecord armed = diagnostic;
+    armed.words[TaskBlockDiagnosticRecord::START] = _task_block_slot.start_ticks;
+    TASK_BLOCK_DIAGNOSTIC(TLS_ARMED, &armed, 0);
+  }
+  TaskBlockDiagnosticRecord taskBlockDiagnosticOrigin() const {
+    TaskBlockDiagnosticRecord diagnostic{};
+    diagnostic.words[TaskBlockDiagnosticRecord::TOKEN] = _task_block_diagnostic_origin.token;
+    diagnostic.words[TaskBlockDiagnosticRecord::LIFECYCLE] = _task_block_diagnostic_origin.lifecycle;
+    diagnostic.words[TaskBlockDiagnosticRecord::ORIGIN_EPOCH] = _task_block_diagnostic_origin.epoch;
+    diagnostic.words[TaskBlockDiagnosticRecord::OWNER] = _task_block_diagnostic_origin.owner;
+    diagnostic.words[TaskBlockDiagnosticRecord::STATE] = _task_block_diagnostic_origin.state;
+    diagnostic.words[TaskBlockDiagnosticRecord::START] = _task_block_slot.start_ticks;
+    if (_task_block_diagnostic_origin.token != 0) {
+      diagnostic.words[TaskBlockDiagnosticRecord::VALID] = TaskBlockDiagnosticRecord::HAS_IDENTITY | TaskBlockDiagnosticRecord::HAS_ORIGIN;
+    }
+    return diagnostic;
+  }
+  u64 taskBlockTokenForDiagnostic() const { return _task_block_slot.block_token; }
+#endif
+  inline bool taskBlockEnter(u64 token, u64 start_ticks,
+                             const Context& context) {
+    if (token == 0) return false;
+    if (!blockSlotEnter<FLAG_TASK_BLOCKED>(_task_block_slot, start_ticks,
+                                          context, /*blocker=*/0,
+                                          OSThreadState::UNKNOWN)) {
+      return false;
+    }
+    _task_block_slot.block_token = token;
+#if defined(DEBUG) || defined(UNIT_TEST)
+    _task_block_diagnostic_origin = {};
+#endif
+    return true;
+  }
+
+  // Drops the pending TASK_BLOCK interval and returns its token, or 0 when
+  // none is pending. Lets beginTaskBlock0 recover an interval whose
+  // endTaskBlock0 was never reached; without this, taskBlockEnter() keeps
+  // failing for the rest of the thread's life.
+  inline u64 abandonTaskBlock() {
+    u64 token = _task_block_slot.block_token;
+    clearTaskBlock();
+    return token;
+  }
+
+  inline bool taskBlockExit(u64 token, u64& start_ticks, Context& context) {
+    if (token == 0 || _task_block_slot.block_token != token) return false;
+    u64 blocker_unused, token_unused;
+    return blockSlotExit<FLAG_TASK_BLOCKED>(_task_block_slot,
+                                            OSThreadState::UNKNOWN,
+                                            start_ticks, context,
+                                            blocker_unused, token_unused);
+  }
+
+  inline u64 taskBlockToken() const { return _task_block_slot.block_token; }
+
+  inline void clearTaskBlock() {
+    __atomic_fetch_and(&_misc_flags, ~FLAG_TASK_BLOCKED, __ATOMIC_ACQ_REL);
+    _task_block_slot.block_token = 0;
   }
 
   // Returns false if the thread was not parked (idempotent).
-  inline bool parkExit(u64 &park_block_token) {
-    u32 prev = __atomic_fetch_and(&_misc_flags, ~FLAG_PARKED, __ATOMIC_ACQ_REL);
-    if ((prev & FLAG_PARKED) == 0) {
-      return false;
-    }
-    park_block_token = _park_block_token;
-    _park_block_token = 0;
-    return true;
+  inline bool parkExit(u64& start_ticks, Context& context,
+                       u64& park_block_token) {
+    u64 blocker_unused;
+    return blockSlotExit<FLAG_PARKED>(_park_slot, OSThreadState::UNKNOWN,
+                                      start_ticks, context, blocker_unused,
+                                      park_block_token);
+  }
+
+#ifdef UNIT_TEST
+  inline bool parkExit(u64& park_block_token) {
+    u64 start_ticks = 0;
+    Context context{};
+    return parkExit(start_ticks, context, park_block_token);
+  }
+#endif
+
+  // Object.wait owns its interval until MonitorWaited. HotSpot 21 posts that
+  // callback before monitor reacquisition (ObjectMonitor::wait()). A nested
+  // contention callback must not overwrite an interval that is still open.
+  inline bool monitorEnter(u64 start_ticks, const Context& context, u64 blocker,
+                           OSThreadState state) {
+    return blockSlotEnter<FLAG_MONITOR_BLOCKED>(_monitor_slot, start_ticks,
+                                                context, blocker, state);
+  }
+
+  inline void setMonitorBlockToken(u64 token) {
+    _monitor_slot.block_token = token;
+  }
+
+  inline u64 monitorBlockToken() const { return _monitor_slot.block_token; }
+
+  inline void clearMonitorBlock() {
+    __atomic_fetch_and(&_misc_flags, ~FLAG_MONITOR_BLOCKED, __ATOMIC_ACQ_REL);
+    _monitor_slot.block_token = 0;
+    _monitor_slot.block_state = OSThreadState::UNKNOWN;
+  }
+
+  inline bool monitorExit(OSThreadState expected_state, u64& start_ticks,
+                          Context& context, u64& blocker,
+                          u64& monitor_block_token) {
+    return blockSlotExit<FLAG_MONITOR_BLOCKED>(_monitor_slot, expected_state,
+                                               start_ticks, context, blocker,
+                                               monitor_block_token);
   }
 
   Context snapshotContext(size_t numAttrs);
 
 private:
+  // FLAG selects the caller's _misc_flags bit; UNKNOWN clears any stored state.
+  // monitorExit gates clearing by state so nested contention cannot clear Object.wait.
+  template <u32 FLAG>
+  inline bool blockSlotEnter(BlockSlot& slot, u64 start_ticks,
+                             const Context& context, u64 blocker,
+                             OSThreadState state) {
+    u32 flags = __atomic_load_n(&_misc_flags, __ATOMIC_ACQUIRE);
+    while ((flags & FLAG) == 0) {
+      slot.start_ticks = start_ticks;
+      slot.context = context;
+      slot.blocker = blocker;
+      slot.block_token = 0;
+      slot.block_state = state;
+      if (__atomic_compare_exchange_n(&_misc_flags, &flags, flags | FLAG,
+                                      true, __ATOMIC_RELEASE,
+                                      __ATOMIC_ACQUIRE)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  template <u32 FLAG>
+  inline bool blockSlotExit(BlockSlot& slot, OSThreadState expected_state,
+                            u64& start_ticks, Context& context, u64& blocker,
+                            u64& block_token) {
+    u32 flags = __atomic_load_n(&_misc_flags, __ATOMIC_ACQUIRE);
+    if ((flags & FLAG) == 0) return false;
+    if (expected_state != OSThreadState::UNKNOWN &&
+        slot.block_state != expected_state) {
+      return false;
+    }
+    u32 prev = __atomic_fetch_and(&_misc_flags, ~FLAG, __ATOMIC_ACQ_REL);
+    if ((prev & FLAG) == 0) return false;
+    start_ticks = slot.start_ticks;
+    context = slot.context;
+    blocker = slot.blocker;
+    block_token = slot.block_token;
+    slot.block_token = 0;
+    slot.block_state = OSThreadState::UNKNOWN;
+    return true;
+  }
+
   // Atomic flag for signal handler reentrancy protection within the same thread
   // Must be atomic because a signal handler can interrupt normal execution mid-instruction,
   // and both contexts may attempt to enter the critical section. Without atomic exchange(),

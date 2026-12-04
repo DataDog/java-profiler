@@ -70,11 +70,18 @@ NativeLibJarCheck.register(project, tasks.named<Jar>("jmhJar"), PlatformUtils.pl
 // --- chaos harness ---------------------------------------------------------
 // Long-running antagonist workload driven by the reliability CI cell. NOT a JMH
 // benchmark — runs for a wall-clock budget and exits 0 on clean shutdown; JVM
-// crashes propagate as non-zero exit codes. Black-box w.r.t. the profiler:
+// crashes and workload failures propagate as non-zero exit codes. By default it
 // runs under a dd-java-agent.jar patched with the locally built ddprof.jar.
 
 sourceSets {
-  create("chaos")
+  create("chaos") {
+    // Compile-only: chaos reads just the inlined OSTHREAD_STATE_SLEEPING constant.
+    compileClasspath += sourceSets["jmh"].output
+  }
+  create("chaosTest") {
+    compileClasspath += sourceSets["chaos"].output + sourceSets["jmh"].output
+    runtimeClasspath += sourceSets["chaos"].output + sourceSets["jmh"].output
+  }
 }
 
 dependencies {
@@ -82,9 +89,11 @@ dependencies {
   // dd-trace-api: annotations only at compile time. The patched dd-java-agent
   // provides the (relocated) runtime classes and intercepts @Trace.
   "chaosCompileOnly"(libs.dd.trace.api)
-  // ddprof-lib public API: compile-only; the patched dd-java-agent provides the
-  // classes at runtime for antagonists that call JavaProfiler directly.
+  // ddprof-lib public API: compile-only. At runtime ProfilerAccess binds calls
+  // through the patched agent's isolated loader instead of the application loader.
   "chaosCompileOnly"(project(mapOf("path" to ":ddprof-lib", "configuration" to "debug")))
+  "chaosTestImplementation"(libs.bundles.testing)
+  "chaosTestImplementation"(project(mapOf("path" to ":ddprof-lib", "configuration" to "debug")))
 }
 
 tasks.register<Jar>("chaosJar") {
@@ -99,6 +108,27 @@ tasks.register<Jar>("chaosJar") {
   manifest {
     attributes("Main-Class" to "com.datadoghq.profiler.chaos.Main")
   }
+}
+
+tasks.register<Test>("testOwnedBlockPrecheck") {
+  group = "verification"
+  description = "Verify native owned-block chaos coverage with enabled and disabled prechecks"
+  testClassesDirs = sourceSets["chaosTest"].output.classesDirs
+  classpath = sourceSets["chaosTest"].runtimeClasspath
+  setExecutable(PlatformUtils.testJavaExecutable())
+  systemProperty("ddprof_test.keep_jfrs", project.hasProperty("keepJFRs"))
+  dependsOn("chaosJar")
+  systemProperty("chaos.harness.jar", layout.buildDirectory.file("libs/chaos.jar").get().asFile.absolutePath)
+  providers.gradleProperty("chaosAgentJar").orNull?.let {
+    val agentJar = file(it)
+    systemProperty("chaos.agent.jar", agentJar.absolutePath)
+    inputs.file(agentJar).withPropertyName("chaosAgentJar")
+  }
+  useJUnitPlatform()
+}
+
+tasks.named("check") {
+  dependsOn("testOwnedBlockPrecheck")
 }
 
 // --- reference-chains repro app ---------------------------------------------

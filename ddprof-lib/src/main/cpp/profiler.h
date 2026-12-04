@@ -8,6 +8,8 @@
 #define _PROFILER_H
 
 #include "arch.h"
+#include "taskBlockDiagnostics.h"
+#include "nativeMem.h"
 #include "arguments.h"
 #include "callTraceStorage.h"
 #include "codeCache.h"
@@ -30,6 +32,7 @@
 #include "threadInfo.h"
 #include "trap.h"
 #include "vmEntry.h"
+#include "wallClockBlockTracker.h"
 #include <atomic>
 #include <iostream>
 #include <map>
@@ -94,6 +97,31 @@ class VM;
 
 enum State { NEW, IDLE, RUNNING, TERMINATED, ERROR };
 
+struct WallSampleRequest {
+  ThreadFilter::SlotID slot_id = -1;
+  int tid = -1;
+  u64 lifecycle_generation = 0;
+  ThreadFilter::RecordingEpoch registry_epoch = 0;
+  u32 trace_epoch = 0;
+  u64 sampling_epoch_start = 0;
+  u64 block_generation = 0;
+  OSThreadState observed_state = OSThreadState::UNKNOWN;
+  OSThreadState arm_state = OSThreadState::UNKNOWN;
+  bool unowned_sample = false;
+  bool flush_tail = false;
+  bool context_captured = false;
+  bool force_unowned_ordinary = false;
+  u64 context_publication = 0;
+  Context context{};
+};
+
+struct WallSampleResult {
+  bool ordinary_recorded = false;
+  bool tail_recorded = false;
+  // The ordinary sample's call trace id, 0 unless ordinary_recorded.
+  u64 recorded_call_trace_id = 0;
+};
+
 // Aligned to satisfy SpinLock member alignment requirement (64 bytes)
 // Required because this class contains the _locks[] SpinLock array.
 class alignas(alignof(SpinLock)) Profiler {
@@ -118,6 +146,9 @@ private:
   // JDK_8313796 workaround for unfixed versions
   static volatile bool _need_JDK_8313796_workaround;
 
+#if defined(DEBUG) || defined(UNIT_TEST)
+  TaskBlockDiagnostics _task_block_diagnostics;
+#endif
   Mutex _state_lock;
   std::atomic<State> _state;
   // Thread-registration gates; the contract is in ProfilingEngines.md.
@@ -183,6 +214,7 @@ private:
   SpinLock _intern_lock;
   std::atomic<bool> _intern_open{false};
   ThreadFilter _thread_filter;
+  WallClockBlockTracker _block_tracker;
   CallTraceStorage _call_trace_storage;
   FlightRecorder _jfr;
   // CPU engine is only replaced by start(), while thread unregistration is open, so the
@@ -194,6 +226,11 @@ private:
   Engine *_wall_engine = NULL;
   Engine *_alloc_engine;
   int _event_mask;
+  // Subset of _event_mask whose engine actually activated on the last
+  // start() (mixed-success starts leave some requested engines never
+  // started). stop() must gate teardown on this, not on _event_mask,
+  // or it calls stop() on an engine whose start() never ran.
+  int _activated_mask;
 
   time_t _start_time;
   time_t _stop_time;
@@ -216,6 +253,66 @@ private:
   // AND referencechains=true - see Profiler::start()). Atomic: also read by
   // onThreadStart()/onThreadEnd() on JVMTI thread-lifecycle callbacks.
   std::atomic<bool> _reference_chains_active{false};
+  std::atomic<bool> _task_block_enabled{false};
+  // TSC::ticks() when start() enabled TaskBlocks, published before _task_block_enabled.
+  std::atomic<u64> _task_block_start_ticks{0};
+  std::atomic<bool> _task_block_monitor_events_enabled{false};
+  static constexpr u64 TASK_BLOCK_CLOSED = 1ULL << 63;
+  std::atomic<u64> _task_block_activity_state{0};
+
+  // The walkers' sigsetjmp scopes are inside recordSampleLocked(), so their
+  // recovery returns through this owner rather than jumping past its destructor.
+  class RecordingStripe {
+    SpinLock* _locks;
+    u32 _index;
+    bool _owned;
+
+  public:
+    RecordingStripe(SpinLock* locks, u32 index, bool allow_fallback = true)
+        : _locks(locks), _index(index) {
+      _owned = _locks[_index].tryLock();
+      if (!_owned && allow_fallback) {
+        _owned = _locks[_index = (_index + 1) % CONCURRENCY_LEVEL].tryLock() ||
+            _locks[_index = (_index + 2) % CONCURRENCY_LEVEL].tryLock();
+      }
+    }
+    ~RecordingStripe() { if (_owned) _locks[_index].unlock(); }
+    RecordingStripe(const RecordingStripe&) = delete;
+    RecordingStripe& operator=(const RecordingStripe&) = delete;
+    bool owned() const { return _owned; }
+    u32 index() const { return _index; }
+  };
+
+  class RecordingLocks {
+    Profiler* _profiler;
+
+  public:
+    explicit RecordingLocks(Profiler* profiler) : _profiler(profiler) {
+      _profiler->lockAll();
+    }
+    ~RecordingLocks() { _profiler->unlockAll(); }
+    RecordingLocks(const RecordingLocks&) = delete;
+    RecordingLocks& operator=(const RecordingLocks&) = delete;
+  };
+
+  // Counts a skipped sample (and resets the PerfEvents ring buffer); returns false.
+  bool dropSample(int tid, jint event_type);
+  bool recordSampleLocked(u32 lock_index, void* ucontext, u64 counter, int tid,
+                          jint event_type, u64 call_trace_id, Event* event,
+                          u64* recorded_call_trace_id, const Context* context = nullptr);
+  bool writeSampleEvent(u32 lock_index, int tid, u64 trace_id, jint type, Event* event,
+                        const Context* context = nullptr);
+  // Partial writes consume only accepted segments, retaining the original payload for retries.
+  bool flushWallTailLocked(u32 lock_index, int tid, ThreadFilter::SlotID slot_id,
+                           bool preserve_cadence);
+  bool flushWallTail(ThreadFilter::SlotID slot_id, int tid, bool blocking);
+  // Never fails: each retained tail is written, kept by quarantined output, or its
+  // weight is counted as dropped.
+  void flushUnownedTailsAtStop();
+  WallClockBlockTracker::BlockState* wallSampleSlot(const WallSampleRequest& request);
+  bool writeUnownedBlockedTail(u32 lock_index, int tid, ThreadFilter::SlotID slot_id,
+                               WallClockBlockTracker::BlockState* block,
+                               const WallSampleRequest* request);
 
   SpinLock _locks[CONCURRENCY_LEVEL];
   CallTraceBuffer *_calltrace_buffer[CONCURRENCY_LEVEL];
@@ -264,15 +361,33 @@ private:
   // (Engine::releaseThreads()) under a ThreadTablesFreeze. Returns false,
   // replacing nothing, if hook calls do not drain.
   bool replaceCpuEngine(Engine *next);
-  // Undoes start()'s setup after _jfr.start() when start() then fails.
-  void rollBackStart();
+  // Undoes start()'s setup after _jfr.start() when start() then fails. Returns the
+  // _jfr.stop() error; a recording it retains puts the profiler in ERROR.
+  Error rollBackStart();
+  // On a failed start(), releases the recording memory, or only closes the intern
+  // gate while a retained recording still references that memory.
+  class RecordingMemoryScope {
+    Profiler *_profiler;
+
+  public:
+    bool armed = true;
+    explicit RecordingMemoryScope(Profiler *profiler) : _profiler(profiler) {}
+    RecordingMemoryScope(const RecordingMemoryScope &) = delete;
+    RecordingMemoryScope &operator=(const RecordingMemoryScope &) = delete;
+    ~RecordingMemoryScope();
+  };
   // Enables the CPU engine's events iff EM_CPU is in activated.
   void enableCpuEngine(int activated);
 
   void onThreadStart(jvmtiEnv *jvmti, JNIEnv *jni, jthread thread);
   void onThreadEnd(jvmtiEnv *jvmti, JNIEnv *jni, jthread thread);
 
-  u32 getLockIndex(int tid);
+  u32 getLockIndex(int tid) {
+    u32 lock_index = tid;
+    lock_index ^= lock_index >> 8;
+    lock_index ^= lock_index >> 4;
+    return lock_index % CONCURRENCY_LEVEL;
+  }
   int getNativeTrace(void *ucontext, ASGCT_CallFrame *frames, int event_type,
                      int tid, StackContext *java_ctx, bool *truncated, int lock_index);
   void updateThreadName(jvmtiEnv *jvmti, JNIEnv *jni, jthread thread,
@@ -302,6 +417,10 @@ private:
   // that turns it into DICTIONARY_DRAIN_TIMEOUTS and a warning.
   void reportDrainTimeout(const char *what);
   void unlockAll();
+  void setTaskBlockEnabled(bool enabled);
+  bool beginTaskBlockRotation();
+  void endTaskBlockRotation();
+
   // Holds every stripe lock for its scope.
   class AllStripesLock {
     Profiler *_profiler;
@@ -346,7 +465,7 @@ private:
   template <typename WriteFn>
   bool recordLogicalEvent(int tid, WriteFn try_write);
 
-  // Rotate all three dictionaries, then run jfr_op under lockAll().
+  // Rotate dictionaries and run jfr_op under lockAll(); failed output retains roots.
   //
   // rotate() drains concurrent JNI readers itself (RefCountGuard), and
   // SignalBlocker prevents profiling signals on this thread from inserting
@@ -360,7 +479,7 @@ private:
   // Dictionary writers that bypass lockAll() (e.g. recordTrace0) are handled
   // by the dictionary's own RefCountGuard protocol, not by lockAll().
   template<typename F>
-  void rotateDictsAndRun(F jfr_op) {
+  Error rotateDictsAndRun(F jfr_op) {
     SignalBlocker blocker;
     if (!_class_map.rotate()) {
       reportDrainTimeout("Class map reused a standby buffer it could not clear");
@@ -371,10 +490,12 @@ private:
     if (!_context_value_map.rotate()) {
       reportDrainTimeout("Context value map reused a standby buffer it could not clear");
     }
+    Error error = Error::OK;
     {
       AllStripesLock stripes(this);
-      jfr_op();
+      error = jfr_op();
     }
+    if (error) return error;
     if (!_class_map.clearStandby()) {
       reportDrainTimeout("Class map standby buffer not cleared");
     }
@@ -384,9 +505,10 @@ private:
     if (!_context_value_map.clearStandby()) {
       reportDrainTimeout("Context value map standby buffer not cleared");
     }
+    return Error::OK;
   }
 
-  static int crashHandlerInternal(int signo, siginfo_t *siginfo, void *ucontext);
+  static int crashHandlerInternal(int signo, siginfo_t *siginfo, void *ucontext, CrashBootstrapFence& bootstrap_fence);
   static void check_JDK_8313796_workaround();
 
   static Profiler *const _instance;
@@ -435,7 +557,7 @@ public:
         _notify_class_unloaded_func(NULL), _thread_info(), _class_map(1),
         _string_label_map(2), _context_value_map(3), _thread_filter(),
         _call_trace_storage(), _jfr(), _cpu_engine(NULL), _wall_engine(NULL),
-        _alloc_engine(NULL), _event_mask(0),
+        _alloc_engine(NULL), _event_mask(0), _activated_mask(0),
         _start_time(0), _stop_time(0), _epoch(0), _session(0), _timer_id(NULL),
         _total_samples(0), _sample_seq(0), _failures(),
         _max_stack_depth(0), _calltrace_buffer_capacity(), _features(), _safe_mode(0), _cstack(CSTACK_NO),
@@ -447,14 +569,47 @@ public:
         _sanity_check_message(NULL), _j9_asgct_deadlock_risk(false),
         _dlopen_entry(NULL) {
 
+#if defined(DEBUG) || defined(UNIT_TEST)
+    NativeMem::record(NM_MISC, sizeof(_task_block_diagnostics));
+#endif
     for (int i = 0; i < CONCURRENCY_LEVEL; i++) {
       _calltrace_buffer[i] = NULL;
     }
+    _thread_filter.setBlockTracker(&_block_tracker);
+    _block_tracker.setTailFlush([this](ThreadFilter::SlotID slot_id, int tid, bool blocking) {
+      return flushWallTail(slot_id, tid, blocking);
+    });
+    _call_trace_storage.registerLivenessChecker(
+        [this](CallTraceIdSet& live) { _block_tracker.collectLiveTraceIds(live); },
+        [this](const CallTraceIdSet& failed) { _block_tracker.onUnpreservedTraceIds(failed); });
   }
+
+#if defined(DEBUG) || defined(UNIT_TEST)
+  TaskBlockDiagnostics& taskBlockDiagnostics() { return _task_block_diagnostics; }
+#endif
+  // Test-only capability probe for the default synchronous wall-clock API tests.
+  bool taskBlockSupportedForTest(JNIEnv* env, jthread thread);
+  // Test-only probe: whether the default wall engine can track unfiltered owners,
+  // which park producers need; it does not classify the calling thread.
+  bool wallRegistryTrackingSupportedForTest();
 
   static inline Profiler *instance() {
     return _instance;
   }
+
+#ifdef UNIT_TEST
+  CallTraceStorage* callTraceStorageForTest() { return &_call_trace_storage; }
+  using SampleWriteHook = bool (*)(u32, u64, Event*, const Context*, void*);
+  SampleWriteHook sampleWriteHookForTest = nullptr;
+  void* sampleWriteHookArgForTest = nullptr;
+  // Runs before each stop-time tail flush backoff sleep.
+  void (*stopTailBackoffHookForTest)(void*) = nullptr;
+  void* stopTailBackoffHookArgForTest = nullptr;
+  u32 exchangeNumContextAttributesForTest(u32 count);
+#endif
+#if defined(DEBUG) || defined(UNIT_TEST)
+  RecordingLocks recordingLocksForTest() { return RecordingLocks(this); }
+#endif
 
   // Resolve names of native (non-Java) threads from /proc. Idempotent and
   // allocation-light (no-op for already-named tids), so it is safe to call
@@ -469,7 +624,6 @@ public:
   // (ThreadInfo::updateThreadName is first-writer-wins). A later scan, or the
   // dump-time pass (which passes false), records the final name instead.
   void updateNativeThreadNames(bool defer_initializing = false);
-
 
   inline void incFailure(int type) {
     if (type < ASGCT_FAILURE_TYPES) {
@@ -532,6 +686,7 @@ public:
   }
   u32 numContextAttributes() { return _num_context_attributes; }
   ThreadFilter *threadFilter() { return &_thread_filter; }
+  WallClockBlockTracker *blockTracker() { return &_block_tracker; }
 
   const char* cstack() const;
   int lookupClass(const char *key, size_t length);
@@ -589,6 +744,8 @@ public:
   // and string-label dictionaries once a recording is over (not the
   // context-value one). acquireRecordingMemory() reallocates the storage.
   void releaseRecordingMemory();
+  // Stops new dictionary interning and waits out the callers already inside.
+  void closeInternGate();
   bool acquireRecordingMemory();
   /**
    * Opens both thread-registration gates (see _engines_ready). A CPU engine
@@ -693,11 +850,16 @@ public:
   int convertNativeTrace(int native_frames, const void **callchain,
                          ASGCT_CallFrame *frames, int lock_index,
                          bool skip_hook_prefix);
+  WallSampleResult recordWallSample(void* ucontext, u64 counter, u64 call_trace_id,
+                                    ExecutionEvent* event, const WallSampleRequest& request);
+
+  // Producer-side tail flush; the caller holds TaskBlockActivity and pauses fallback.
+  bool recordUnownedBlockedTail(int tid, ThreadFilter::SlotID slot_id);
+
   // recording_session: if set, recordingSession() read before the caller started; the
   // sample is dropped when the recording memory was released since.
   bool recordSample(void *ucontext, u64 weight, int tid, jint event_type,
                     u64 call_trace_id, Event *event,
-                    u64 *recorded_call_trace_id = nullptr,
                     const u32 *recording_session = nullptr);
   // Delegated sample path: stack-walking is performed by the HotSpot JFR
   // RequestStackTrace extension (the JVM emits the stack trace into its own
@@ -706,6 +868,11 @@ public:
   // RequestStackTrace as user_data.
   bool recordSampleDelegated(void *ucontext, u64 weight, int tid,
                              jint event_type, Event *event);
+  // Caller holds its stripe lock and supplies CallTraceBuffer::capacity() space,
+  // including the one-extra-frame truncation probe. Converts to ASGCT format and
+  // marks detected continuation roots; returns 0 on error/empty capture.
+  int captureJVMTIFrames(jthread thread, int start_depth, CallTraceBuffer* buffer,
+                         bool& truncated);
   // recording_session: recordingSession() read before the caller resolved
   // anything recording-scoped in event (a class id); a moved one drops the sample.
   u64 recordJVMTISample(u64 weight, int tid, jthread thread, jint event_type, Event *event,
@@ -714,13 +881,62 @@ public:
   void recordExternalSample(u64 weight, int tid, int num_frames,
                             ASGCT_CallFrame *frames, bool truncated,
                             jint event_type, Event *event);
-  void recordWallClockEpoch(int tid, WallClockEpochEvent *event);
+  // Bounded signal-side publication; dump excludes it with all recording stripes.
+  bool deferUnownedWallSample(WallSampleRequest& request);
+  // Normal timer/dump threads: metadata and the successor start publish together.
+  // stripes_held requires every recording stripe, as held by chunk sealing.
+  void recordWallClockEpoch(int tid, WallClockEpochEvent *event, u64 next_epoch_start,
+                            bool stripes_held = false);
+  // Sampling-epoch mutex holder, no stripe held: drops closed epochs without segments.
+  void pruneClosedWallEpochs();
   void recordTraceRoot(int tid, TraceRootEvent *event);
   void recordQueueTime(int tid, QueueTimeEvent *event);
   // Return whether the event was written; an event not written is counted in
   // cpa_logical_events_dropped. Called from JNI only: they may sleep.
   bool recordLogicalTask(int tid, LogicalTaskEvent *event);
   bool recordLogicalEdge(int tid, LogicalEdgeEvent *event);
+  enum class TaskBlockRecordResult {
+    RECORDED,
+    STACK_CAPTURE_FAILED,
+    RECORD_FAILED,
+  };
+  TaskBlockRecordResult recordTaskBlock(int tid, jthread thread,
+                                        int start_depth,
+                                        TaskBlockEvent *event
+                                        TASK_BLOCK_DIAGNOSTIC_ONLY(, const TaskBlockDiagnosticRecord* diagnostic = nullptr,
+                                                                   TaskBlockStage* rejection = nullptr));
+#ifdef UNIT_TEST
+  using TaskBlockRecordOverride = TaskBlockRecordResult (*)(
+      int tid, jthread thread, int start_depth, TaskBlockEvent *event);
+  void setTaskBlockStartTicksForTest(u64 ticks) {
+    _task_block_start_ticks.store(ticks, std::memory_order_release);
+  }
+  bool setTaskBlockEnabledForTest(bool enabled) {
+    return _task_block_enabled.exchange(enabled, std::memory_order_acq_rel);
+  }
+  static void setTaskBlockRecordOverrideForTest(
+      TaskBlockRecordOverride override);
+  enum class TaskBlockActivityStage {
+    BEFORE_RESERVATION, BEFORE_RESERVATION_CAS, AFTER_RESERVATION, AFTER_CLOSURE, AFTER_EXIT
+  };
+  using TaskBlockActivityHook = void (*)(TaskBlockActivityStage stage);
+  static void setTaskBlockActivityHookForTest(TaskBlockActivityHook hook);
+  static void runTaskBlockActivityHookForTest(TaskBlockActivityStage stage);
+#endif
+  bool tryEnterTaskBlockActivity(TASK_BLOCK_DIAGNOSTIC_ONLY(const TaskBlockDiagnosticRecord* diagnostic = nullptr));
+  void leaveTaskBlockActivity();
+  bool omitStacktraces() const { return _omit_stacktraces; }
+
+  bool taskBlockEnabled() const {
+    return _task_block_enabled.load(std::memory_order_acquire);
+  }
+  // Read after an acquire taskBlockEnabled() that returned true, under TaskBlockActivity.
+  u64 taskBlockStartTicks() const {
+    return _task_block_start_ticks.load(std::memory_order_acquire);
+  }
+  bool nativeMonitorTaskBlockEnabled() const {
+    return _task_block_monitor_events_enabled.load(std::memory_order_acquire);
+  }
   void writeLog(LogLevel level, const char *message);
   void writeLog(LogLevel level, const char *message, size_t len);
   void writeDatadogProfilerSetting(int tid, int length, const char *name,
@@ -738,6 +954,8 @@ public:
 
   static void segvHandler(int signo, siginfo_t *siginfo, void *ucontext);
   static void busHandler(int signo, siginfo_t *siginfo, void *ucontext);
+  // True iff a fault at pc can be one crashHandlerInternal() handles.
+  static bool isProfilerOwnedFault(uintptr_t pc);
   static void setupSignalHandlers();
   static void checkFault(ProfiledThread* thrd, siginfo_t *siginfo, void *ucontext);
 
@@ -747,7 +965,20 @@ public:
 #ifdef UNIT_TEST
   // Runs the reset steps of a fresh start() in isolation.  Compiled only into
   // gtest binaries.
+  // Observe admission/disarm and ThreadEnd before any JVM-dependent teardown.
+  static void (*crashHandlerAdmittedForTest)();
+  static void (*threadEndMarkedForTest)();
+  void onThreadEndForTest() { onThreadEnd(nullptr, nullptr, nullptr); }
   int resetRecordingStateForTest() { return resetRecordingState(); }
+
+  bool beginTaskBlockRotationForTest() { return beginTaskBlockRotation(); }
+  void endTaskBlockRotationForTest() { endTaskBlockRotation(); }
+  bool taskBlockRotationActiveForTest() const {
+    return (_task_block_activity_state.load(std::memory_order_acquire) & TASK_BLOCK_CLOSED) != 0;
+  }
+  u64 taskBlockInflightForTest() const {
+    return _task_block_activity_state.load(std::memory_order_acquire) & ~TASK_BLOCK_CLOSED;
+  }
 
   // Returns the tid most recently passed to unregisterThread(), or -1 if it
   // has never been called (or since the last resetUnregisterObservableForTest).

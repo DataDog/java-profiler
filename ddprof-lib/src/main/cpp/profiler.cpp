@@ -12,10 +12,12 @@
 #include "asyncSampleMutex.h"
 #include "mallocTracer.h"
 #include "nativeSocketSampler.h"
+#include "nativeSocketInterposer.h"
 #include "context.h"
 #include "guards.h"
 #include "common.h"
 #include "counters.h"
+#include "context_api.h"
 #include "nativeMem.h"
 #include "ctimer.h"
 #include "signalInflight.h"
@@ -42,11 +44,13 @@
 #include "stackWalker.h"
 #include "stackWalker.inline.h"
 #include "symbols.h"
+#include "taskBlockRecorder.h"
 #include "threadLocalData.inline.h"
 #include "tsc.h"
 #include "utils.h"
 #include "wallClock.h"
 #include "wallClockCounters.h"
+#include "signalSafety.h"
 #include "frames.h"
 #include "sanityCheck.h"
 
@@ -57,7 +61,9 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
+#include <errno.h>
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
@@ -102,12 +108,17 @@ void Profiler::onThreadStart(jvmtiEnv *jvmti, JNIEnv *jni, jthread thread) {
   }
 
   current->setJavaThread(true);
+  if (thread != nullptr && jvmti != nullptr && jni != nullptr) {
+    JVMSupport::isJvmInternalThread(current, jni, thread);
+  }
   int tid = current->tid();
+  // Context-filtered recordings pre-register Java threads. Unfiltered wall
+  // tracking binds lazily in context/block/park hooks, so an idle thread that
+  // never uses those hooks does not reserve one of the bounded registry slots.
+  // The wall timer only looks up entries; it never allocates them.
   if (_thread_filter.enabled()) {
-    int slot_id = _thread_filter.registerThread();
+    int slot_id = _thread_filter.registerThread(tid, current->logicalContextWindowState());
     current->setFilterSlotId(slot_id);
-    _thread_filter.resetSlotRunState(slot_id);
-    _thread_filter.remove(slot_id);  // Remove from filtering initially
   }
   if (thread != NULL) {
     updateThreadName(jvmti, jni, thread, true);
@@ -126,7 +137,21 @@ void Profiler::onThreadStart(jvmtiEnv *jvmti, JNIEnv *jni, jthread thread) {
   registerThread(tid);
 }
 
+#ifdef UNIT_TEST
+void (*Profiler::threadEndMarkedForTest)() = nullptr;
+void (*Profiler::crashHandlerAdmittedForTest)() = nullptr;
+#endif
+
 void Profiler::onThreadEnd(jvmtiEnv *jvmti, JNIEnv *jni, jthread thread) {
+  // Stop sampler admission before publishing the exit identity: a marked
+  // thread's crash-handler faults chain out without SafeAccess/checkFault
+  // recovery, so a walk must never fault once the thread is marked. The
+  // pre-block window keeps only the pre-registry handler-bootstrap exposure.
+  blockProfilingForExit();
+  ThreadExitRegistry::markCurrent();
+#ifdef UNIT_TEST
+  if (threadEndMarkedForTest != nullptr) threadEndMarkedForTest();
+#endif
   // Thread teardown: no point to initialize TLS if not yet initialized
   ProfiledThread *current = ProfiledThread::current();
   int tid = -1;
@@ -136,9 +161,11 @@ void Profiler::onThreadEnd(jvmtiEnv *jvmti, JNIEnv *jni, jthread thread) {
     int slot_id = current->filterSlotId();
     tid = current->tid();
     
-    if (_thread_filter.enabled()) {
-      _thread_filter.unregisterThread(slot_id);
+    if (slot_id >= 0) {
+      _thread_filter.unregisterThread(slot_id, tid);
       current->setFilterSlotId(-1);
+    } else {
+      _thread_filter.unregisterThreadByTid(tid);
     }
 
     updateThreadName(jvmti, jni, thread, false);
@@ -149,15 +176,12 @@ void Profiler::onThreadEnd(jvmtiEnv *jvmti, JNIEnv *jni, jthread thread) {
       // comments).
       ReferenceChainTracker::instance()->unregisterThreadObject(jni, tid);
     }
-    // Block profiling signals around engine unregistration + TLS release to
-    // close the window where a wall-clock/CPU signal could sample a
-    // partially-torn-down thread (PROF-14674).
-    {
-      blockProfilingForExit();
-      unregisterThread(tid);
-      LivenessTracker::instance()->releaseThreadLocalState();
-      ProfiledThread::release();
-    }
+    // Engine unregistration and TLS release run under the block taken at
+    // entry, so a sampling signal cannot observe the partially torn-down
+    // thread (PROF-14674).
+    unregisterThread(tid);
+    LivenessTracker::instance()->releaseThreadLocalState();
+    ProfiledThread::release();
     return;
   }
 
@@ -169,6 +193,7 @@ void Profiler::onThreadEnd(jvmtiEnv *jvmti, JNIEnv *jni, jthread thread) {
   }
 
   updateThreadName(jvmti, jni, thread, false);
+  _thread_filter.unregisterThreadByTid(tid);
   if (_reference_chains_active) {
     ReferenceChainTracker::instance()->unregisterThreadObject(jni, tid);
   }
@@ -318,13 +343,38 @@ int Profiler::registerThreadInEngines(int tid) {
   return cpu->registerThread(tid);
 }
 #ifdef UNIT_TEST
+u32 Profiler::exchangeNumContextAttributesForTest(u32 count) {
+  assert(count <= DD_TAGS_CAPACITY);
+  u32 previous = _num_context_attributes;
+  _num_context_attributes = count;
+  return previous;
+}
+
 static std::atomic<int> g_test_last_unregistered_tid{-1};
+static std::atomic<Profiler::TaskBlockRecordOverride>
+    g_test_task_block_record_override{nullptr};
 
 int Profiler::lastUnregisteredTidForTest() {
     return g_test_last_unregistered_tid.load(std::memory_order_relaxed);
 }
 void Profiler::resetUnregisterObservableForTest() {
     g_test_last_unregistered_tid.store(-1, std::memory_order_relaxed);
+}
+
+void Profiler::setTaskBlockRecordOverrideForTest(
+    TaskBlockRecordOverride override) {
+  g_test_task_block_record_override.store(override, std::memory_order_release);
+}
+
+static std::atomic<Profiler::TaskBlockActivityHook> g_test_task_block_activity_hook{nullptr};
+
+void Profiler::setTaskBlockActivityHookForTest(TaskBlockActivityHook hook) {
+  g_test_task_block_activity_hook.store(hook, std::memory_order_release);
+}
+
+void Profiler::runTaskBlockActivityHookForTest(TaskBlockActivityStage stage) {
+  TaskBlockActivityHook hook = g_test_task_block_activity_hook.load(std::memory_order_acquire);
+  if (hook != nullptr) hook(stage);
 }
 #endif
 
@@ -391,13 +441,6 @@ const char *Profiler::asgctError(int code) {
     // Should not happen
     return "unexpected_state";
   }
-}
-
-inline u32 Profiler::getLockIndex(int tid) {
-  u32 lock_index = tid;
-  lock_index ^= lock_index >> 8;
-  lock_index ^= lock_index >> 4;
-  return lock_index % CONCURRENCY_LEVEL;
 }
 
 void Profiler::mangle(const char *name, char *buf, size_t size) {
@@ -733,6 +776,36 @@ int Profiler::convertNativeTrace(int native_frames, const void **callchain,
   return depth;
 }
 
+int Profiler::captureJVMTIFrames(jthread thread, int start_depth,
+                                 CallTraceBuffer* buffer, bool& truncated) {
+  truncated = false;
+  ASGCT_CallFrame *frames = buffer->_asgct_frames;
+  jvmtiFrameInfo *jvmti_frames = buffer->_jvmti_frames;
+  jint num_frames = 0;
+  int limit = _max_stack_depth + (_max_stack_depth < INT_MAX);
+  if (VM::jvmti()->GetStackTrace(thread, start_depth, limit,
+                                 jvmti_frames, &num_frames) != JVMTI_ERROR_NONE ||
+      num_frames <= 0) {
+    return 0;
+  }
+  truncated = num_frames > _max_stack_depth;
+  if (truncated) num_frames = _max_stack_depth;
+  copyJvmtiFrames(frames, jvmti_frames, num_frames);
+  // A VT's logical stack omits carrier frames. Mark a detected continuation
+  // boundary when there is room, rather than reporting it as missing frames.
+  if (VM::isHotspot() && VM::hotspot_version() >= 21 &&
+      num_frames < _max_stack_depth) {
+    VMThread* carrier = VMThread::current();
+    if (carrier != nullptr && carrier->isCarryingVirtualThread()) {
+      frames[num_frames].bci = BCI_NATIVE_FRAME;
+      frames[num_frames].method_id = (jmethodID) "JVM Continuation";
+      LP64_ONLY(frames[num_frames].padding = 0;)
+      num_frames++;
+    }
+  }
+  return num_frames;
+}
+
 // allocstack=verify: checks a VM-walked allocation stack against JVMTI
 // GetStackTrace on the same thread, frame by frame (method and bci), counting
 // ALLOC_STACK_VERIFIED / ALLOC_STACK_MISMATCH. Diagnostics and tests only:
@@ -808,7 +881,6 @@ u64 Profiler::recordJVMTISample(u64 counter, int tid, jthread thread, jint event
     u64 startTime = TSC::ticks();
 #endif // COUNTERS
     ASGCT_CallFrame *frames = buf->_asgct_frames;
-    jvmtiFrameInfo *jvmti_frames = buf->_jvmti_frames;
 
     int num_frames = 0;
     bool truncated = false;
@@ -843,39 +915,8 @@ u64 Profiler::recordJVMTISample(u64 counter, int tid, jthread thread, jint event
           verifyAllocStack(frames, num_frames, thread, _max_stack_depth, expected);
         }
       }
-    } else if (VM::jvmti()->GetStackTrace(thread, 0, _max_stack_depth + (_max_stack_depth < INT_MAX),
-                                            jvmti_frames, &num_frames) == JVMTI_ERROR_NONE && num_frames > 0) {
-      truncated = num_frames > _max_stack_depth;
-      if (truncated) num_frames = _max_stack_depth;
-      // Convert to AsyncGetCallTrace format.
-      // Note: jvmti_frames and frames may overlap.
-      for (int i = 0; i < num_frames; i++) {
-        jint bci = jvmti_frames[i].location;
-        jmethodID mid = jvmti_frames[i].method;
-        frames[i].method_id = mid;
-        frames[i].bci = bci;
-        // see https://github.com/async-profiler/async-profiler/pull/1090
-        LP64_ONLY(frames[i].padding = 0;)
-      }
-      // On JDK 21+, GetStackTrace on a virtual thread returns only the VT's
-      // logical stack; it stops at the continuation boundary and never includes
-      // carrier-thread frames.  Without a synthetic root the trace appears
-      // truncated to the UI backend, which attributes it to "Missing Frames".
-      // Detect the VT case via JavaThread::_cont_entry being non-null on the
-      // carrier.  This field is in gHotSpotVMStructs on all JDK 21+ builds so
-      // isCarryingVirtualThread() works regardless of JDK version.  Append a
-      // synthetic "JVM Continuation" root frame to mark the boundary
-      // explicitly, matching the behaviour of walkVM without carrier_frames.
-      if (VM::isHotspot() && VM::hotspot_version() >= 21 &&
-          num_frames < _max_stack_depth) {
-        VMThread* carrier = VMThread::current();
-        if (carrier != nullptr && carrier->isCarryingVirtualThread()) {
-          frames[num_frames].bci = BCI_NATIVE_FRAME;
-          frames[num_frames].method_id = (jmethodID) "JVM Continuation";
-          LP64_ONLY(frames[num_frames].padding = 0;)
-          num_frames++;
-        }
-      }
+    } else {
+      num_frames = captureJVMTIFrames(thread, 0, buf, truncated);
     }
 
     call_trace_id = _call_trace_storage.put(num_frames, frames, truncated, counter);
@@ -906,40 +947,257 @@ void Profiler::recordDeferredSample(int tid, u64 call_trace_id, jint event_type,
     return;
   }
 
-  _jfr.recordEvent(lock_index, tid, call_trace_id, event_type, event);
+  writeSampleEvent(lock_index, tid, call_trace_id, event_type, event);
 
   _locks[lock_index].unlock();
 }
 
+bool Profiler::writeSampleEvent(u32 lock_index, int tid, u64 trace_id, jint type, Event* event,
+                                const Context* context) {
+#ifdef UNIT_TEST
+  if (sampleWriteHookForTest != nullptr) {
+    return sampleWriteHookForTest(lock_index, trace_id, event, context, sampleWriteHookArgForTest);
+  }
+#endif
+  if (type == BCI_WALL && context != nullptr) {
+    return _jfr.recordWallSample(lock_index, tid, trace_id, static_cast<ExecutionEvent*>(event), *context);
+  }
+  return _jfr.recordEvent(lock_index, tid, trace_id, type, event);
+}
+
+WallClockBlockTracker::BlockState* Profiler::wallSampleSlot(const WallSampleRequest& request) {
+  auto* identity = _thread_filter.activeSlotForId(request.slot_id, request.tid);
+  if (identity == nullptr || identity->lifecycleGeneration() != request.lifecycle_generation ||
+      _thread_filter.recordingEpoch() != request.registry_epoch) return nullptr;
+  return _block_tracker.slotForId(request.slot_id);
+}
+
+bool Profiler::flushWallTail(ThreadFilter::SlotID slot_id, int tid, bool blocking) {
+  if (tid < 0) return false;
+  // Stop and owner teardown can race; the same TID must use one exact stripe.
+  // Signal writers have drained at stop, or lost registry visibility at retirement.
+  u32 index = getLockIndex(tid);
+  if (blocking) {
+    ExclusiveLockGuard stripe(&_locks[index]);
+    return flushWallTailLocked(index, tid, slot_id, false);
+  }
+  RecordingStripe stripe(_locks, index, false);
+  return stripe.owned() && flushWallTailLocked(stripe.index(), tid, slot_id, false);
+}
+
+void Profiler::flushUnownedTailsAtStop() {
+  // The wall timer closes epochs (exclusive _rec_lock) only under this mutex, and _state_lock
+  // excludes dump(), so _rec_lock stays shareable. Signal writers are drained and the stop
+  // thread holds no stripe, so waiting for one only waits out a normal-thread writer.
+  auto epoch_lock = BaseWallClock::samplingEpochLock();
+  bool flushed = _thread_filter.flushUnownedTails(true);
+  // Reuse full tables without losing old event references; bound retries against concurrent refills.
+  constexpr int max_capacity_retries = 1 + ThreadFilter::kMaxThreads / ThreadIdTable::capacity();
+  // A retiring owner publishes retiring_tid right after unpublishing its tid; give it time.
+  constexpr int max_backoffs = 3;
+  constexpr u64 backoff_ns = 1000000;
+  int backoffs = 0;
+  for (int retry = 0; !flushed && !_jfr.outputQuarantined() && retry < max_capacity_retries; ++retry) {
+    if (!_jfr.recoverThreadTableCapacity()) {
+      if (++backoffs > max_backoffs) break;
+#ifdef UNIT_TEST
+      if (stopTailBackoffHookForTest != nullptr) stopTailBackoffHookForTest(stopTailBackoffHookArgForTest);
+#endif
+      OS::sleep(backoff_ns);
+    }
+    flushed = _thread_filter.flushUnownedTails(true);
+  }
+  // Retained quarantined output keeps tail custody; stop() also skips the memory release then.
+  if (!flushed && !_jfr.outputQuarantined()) {
+    // Every stripe excludes a concurrent retirement flush, so no tail is both written and dropped.
+    AllStripesLock stripes(this);
+    u64 dropped = _block_tracker.resetUnownedBlockedTails();
+    if (dropped != 0) Counters::increment(WC_UNOWNED_TAIL_DROPPED_AT_STOP, dropped);
+  }
+}
+
+bool Profiler::flushWallTailLocked(u32 lock_index, int tid, ThreadFilter::SlotID slot_id,
+                                  bool preserve_cadence) {
+  auto* block = _block_tracker.slotForId(slot_id);
+  if (block == nullptr ||
+      block->unowned_blocked_pending_weight.load(std::memory_order_acquire) == 0) return true;
+  // Retired slots retain custody without an active identity to revalidate.
+  bool all_recorded = writeUnownedBlockedTail(lock_index, tid, slot_id, block, nullptr);
+  bool complete = all_recorded &&
+      block->unowned_blocked_pending_weight.load(std::memory_order_acquire) == 0;
+  if (complete) {
+    if (preserve_cadence) block->clearUnownedBlockedTailKeepingCadence();
+    else block->resetUnownedBlockedSampling();
+  }
+  return complete;
+}
+
+// Caller owns the recording stripe. Commit only successful epoch segments so
+// retries preserve the original context and never replay already-delivered units.
+bool Profiler::writeUnownedBlockedTail(u32 lock_index, int tid, ThreadFilter::SlotID slot_id,
+                                      WallClockBlockTracker::BlockState* block,
+                                      const WallSampleRequest* request) {
+  Context origin{};
+  u64 publication = 0, tail_id = 0, tail_weight = 0;
+  OSThreadState tail_state = OSThreadState::UNKNOWN;
+  if (!_block_tracker.readUnownedContext(slot_id, origin, publication) ||
+      !block->peekUnownedBlockedTail(tail_id, tail_weight, tail_state)) return false;
+  WallClockBlockTracker::WeightSegment segments[WallClockBlockTracker::kMaxWeightSegments];
+  size_t count = _block_tracker.copyUnownedWeightSegments(slot_id, segments);
+  bool all_recorded = count != 0;
+  for (size_t i = 0; i < count; ++i) {
+    ExecutionEvent deferred;
+    deferred._thread_state = tail_state;
+    deferred._execution_mode = ExecutionMode::UNKNOWN;
+    deferred._weight = segments[i].weight;
+    deferred._sample_ticks = segments[i].epoch_start;
+    atomicIncRelaxed(_total_samples);
+    bool recorded = writeSampleEvent(lock_index, tid, tail_id,
+                                    BCI_WALL, &deferred, &origin);
+    if (request != nullptr && wallSampleSlot(*request) != block) return false;
+    if (recorded) {
+      _block_tracker.commitUnownedWeightSegment(slot_id, segments[i]);
+      Counters::increment(WC_UNOWNED_BLOCKED_TAIL_RECORDED);
+    } else {
+      all_recorded = false;
+    }
+  }
+  return all_recorded &&
+      block->unowned_blocked_pending_weight.load(std::memory_order_acquire) == 0;
+}
+
+bool Profiler::recordUnownedBlockedTail(int tid, ThreadFilter::SlotID slot_id) {
+  auto* identity = _thread_filter.activeSlotForId(slot_id, tid);
+  if (identity == nullptr) return false;
+  WallSampleRequest request{};
+  request.tid = tid;
+  request.slot_id = slot_id;
+  request.lifecycle_generation = identity->lifecycleGeneration();
+  request.registry_epoch = identity->recordingEpoch();
+  RecordingStripe stripe(_locks, getLockIndex(tid));
+  if (!stripe.owned()) return false;
+  auto* block = wallSampleSlot(request);
+  if (block == nullptr || !writeUnownedBlockedTail(stripe.index(), tid, slot_id, block, &request)) return false;
+  block->resetUnownedBlockedSampling();
+  return true;
+}
+
+WallSampleResult Profiler::recordWallSample(void* ucontext, u64 counter, u64 call_trace_id,
+                                           ExecutionEvent* event, const WallSampleRequest& request) {
+  WallSampleResult result;
+  atomicIncRelaxed(_total_samples);
+  RecordingStripe stripe(_locks, getLockIndex(request.tid));
+  if (!stripe.owned()) {
+    atomicIncRelaxed(_failures[-ticks_skipped]);
+    return result;
+  }
+
+  // Dump holds every stripe while pruning. Use the current window, not a
+  // precheck snapshot that may precede a completed close and chunk switch.
+  const u64 sampling_epoch_start = WallClockCounters::samplingEpochStart();
+  auto* block = wallSampleSlot(request);
+  Context origin{};
+  u64 publication = 0;
+  bool origin_readable = block != nullptr && request.context_captured &&
+      _block_tracker.readUnownedContext(request.slot_id, origin, publication);
+  bool publishable = block != nullptr && request.context_captured &&
+      _block_tracker.canPublishUnownedContext(request.slot_id);
+  bool matching_periodic = request.unowned_sample && origin_readable && publishable &&
+      !request.force_unowned_ordinary && publication == request.context_publication &&
+      origin.equals(request.context) &&
+      _block_tracker.unownedWeightMatchesEpoch(request.slot_id, sampling_epoch_start);
+  if (block != nullptr && request.unowned_sample) {
+    event->_weight = matching_periodic
+        ? block->unowned_blocked_pending_weight.load(std::memory_order_acquire) + 1 : 1;
+    if (matching_periodic && event->_weight > 1) event->_sample_ticks = sampling_epoch_start;
+  }
+  // A dump can invalidate the ordinary collapsing cache before this stripe
+  // is acquired. Preserved unowned roots, unlike that cache, survive a dump.
+  if (recordingEpoch() != request.trace_epoch) {
+    call_trace_id = 0;
+  }
+  u64 recorded_id = 0;
+  result.ordinary_recorded = recordSampleLocked(stripe.index(), ucontext, counter,
+      request.tid, BCI_WALL, call_trace_id, event, &recorded_id,
+      request.context_captured ? &request.context : nullptr);
+  result.recorded_call_trace_id = recorded_id;
+  if (block == nullptr || wallSampleSlot(request) != block) {
+    return result;
+  }
+  if (matching_periodic && result.ordinary_recorded) {
+    // Pending provenance remains intact until the weighted write succeeds.
+    block->unowned_blocked_pending_weight.store(0, std::memory_order_release);
+    _block_tracker.clearUnownedWeightSegments(request.slot_id);
+  }
+  if (result.ordinary_recorded && request.arm_state != OSThreadState::UNKNOWN &&
+      block->blockGeneration() == request.block_generation &&
+      block->activeBlockState() == request.arm_state) {
+    block->markBlockGenerationSampled(request.block_generation);
+  }
+
+  u64 tail_id = 0, tail_weight = 0;
+  OSThreadState tail_state = OSThreadState::UNKNOWN;
+  bool has_tail = block->peekUnownedBlockedTail(tail_id, tail_weight, tail_state);
+  if (!matching_periodic && origin_readable && has_tail &&
+      (request.flush_tail || request.unowned_sample)) {
+    result.tail_recorded = writeUnownedBlockedTail(stripe.index(), request.tid, request.slot_id, block, &request);
+    if (wallSampleSlot(request) != block) return result;
+    if (result.tail_recorded) {
+      if (request.unowned_sample) {
+        block->clearUnownedBlockedTailKeepingCadence();
+      } else {
+        block->resetUnownedBlockedSampling();
+      }
+    }
+  }
+  if (request.unowned_sample && result.ordinary_recorded) {
+    // Never replace A's positive tail merely because B's ordinary write worked.
+    // Missing metadata also retains A rather than recapturing live TLS for it.
+    bool no_origin = block->unowned_blocked_call_trace_id.load(std::memory_order_acquire) == 0 &&
+        block->unowned_blocked_pending_weight.load(std::memory_order_acquire) == 0;
+    if (publishable && (matching_periodic || no_origin ||
+        (origin_readable && (!has_tail || result.tail_recorded)))) {
+      _block_tracker.publishUnownedTrace(request.slot_id, recorded_id,
+                                        request.observed_state, request.context);
+    }
+    Counters::increment(WC_UNOWNED_BLOCKED_RECORDED);
+  }
+  return result;
+}
+
+bool Profiler::dropSample(int tid, jint event_type) {
+  atomicIncRelaxed(_failures[-ticks_skipped]);
+  if (event_type == BCI_CPU && _cpu_engine == &perf_events) {
+    // Need to reset PerfEvents ring buffer, even though we discard the
+    // collected trace
+    PerfEvents::resetBuffer(tid);
+  }
+  return false;
+}
+
 bool Profiler::recordSample(void *ucontext, u64 counter, int tid,
                             jint event_type, u64 call_trace_id, Event *event,
-                            u64 *recorded_call_trace_id,
                             const u32 *recording_session) {
   atomicIncRelaxed(_total_samples);
-  auto drop = [&]() {
-    atomicIncRelaxed(_failures[-ticks_skipped]);
-    if (event_type == BCI_CPU && _cpu_engine == &perf_events) {
-      // Need to reset PerfEvents ring buffer, even though we discard the
-      // collected trace
-      PerfEvents::resetBuffer(tid);
-    }
-    return false;
-  };
 
-  u32 lock_index = getLockIndex(tid);
-  if (!_locks[lock_index].tryLock() &&
-      !_locks[lock_index = (lock_index + 1) % CONCURRENCY_LEVEL].tryLock() &&
-      !_locks[lock_index = (lock_index + 2) % CONCURRENCY_LEVEL].tryLock()) {
+  RecordingStripe stripe(_locks, getLockIndex(tid));
+  if (!stripe.owned()) {
     // Too many concurrent signals already
-    return drop();
+    return dropSample(tid, event_type);
   }
   // Checked under the stripe lock, which the bump in releaseRecordingMemory() excludes.
   if (recording_session != nullptr &&
       __atomic_load_n(&_session, __ATOMIC_RELAXED) != *recording_session) {
-    _locks[lock_index].unlock();
-    return drop();
+    return dropSample(tid, event_type);
   }
 
+  return recordSampleLocked(stripe.index(), ucontext, counter, tid, event_type,
+                            call_trace_id, event, nullptr);
+}
+
+bool Profiler::recordSampleLocked(u32 lock_index, void* ucontext, u64 counter, int tid,
+                                  jint event_type, u64 call_trace_id, Event* event,
+                                  u64* recorded_call_trace_id, const Context* context) {
   bool truncated = false;
   // in lightweight mode we're just sampling the the context associated with the
   // passage of CPU or wall time, we use the same event definitions but we
@@ -951,8 +1209,7 @@ bool Profiler::recordSample(void *ucontext, u64 counter, int tid,
     // other readers, drop the sample rather than dereference it.
     CallTraceBuffer *buf = _calltrace_buffer[lock_index];
     if (buf == nullptr) {
-      _locks[lock_index].unlock();
-      return drop();
+      return dropSample(tid, event_type);
     }
 #ifdef COUNTERS
     u64 startTime = TSC::ticks();
@@ -987,12 +1244,11 @@ bool Profiler::recordSample(void *ucontext, u64 counter, int tid,
     }
 #endif // COUNTERS
   }
-  bool recorded = _jfr.recordEvent(lock_index, tid, call_trace_id, event_type, event);
+  bool recorded = writeSampleEvent(lock_index, tid, call_trace_id, event_type, event, context);
   if (recorded && recorded_call_trace_id != nullptr) {
     *recorded_call_trace_id = call_trace_id;
   }
 
-  _locks[lock_index].unlock();
   return recorded;
 }
 
@@ -1006,9 +1262,11 @@ bool Profiler::recordSampleDelegated(void *ucontext, u64 weight, int tid,
   // JVM (as user_data) and to our own event.
   u64 correlation_id = atomicIncRelaxed(_sample_seq);
 
-  Counters::increment(JVMTI_STACKS_REQUESTED);
   jvmtiError rc = VM::requestStackTrace(ucontext, (jlong)correlation_id);
   if (rc != JVMTI_ERROR_NONE) {
+    if (rc == JVMTI_ERROR_INVALID_THREAD) {
+      return false; // The admission drop is counted by VM::requestStackTrace.
+    }
     if (rc == JVMTI_ERROR_WRONG_PHASE) {
       Counters::increment(JVMTI_STACKS_FAILED_WRONG_PHASE);
     } else {
@@ -1036,15 +1294,49 @@ bool Profiler::recordSampleDelegated(void *ucontext, u64 weight, int tid,
   return recorded;
 }
 
-void Profiler::recordWallClockEpoch(int tid, WallClockEpochEvent *event) {
-  u32 lock_index = getLockIndex(tid);
-  if (!_locks[lock_index].tryLock() &&
-      !_locks[lock_index = (lock_index + 1) % CONCURRENCY_LEVEL].tryLock() &&
-      !_locks[lock_index = (lock_index + 2) % CONCURRENCY_LEVEL].tryLock()) {
+bool Profiler::deferUnownedWallSample(WallSampleRequest& request) {
+  RecordingStripe stripe(_locks, getLockIndex(request.tid));
+  if (!stripe.owned() || wallSampleSlot(request) == nullptr) return false;
+  // Dump pruning holds every stripe. Re-read after acquisition so a paused
+  // precheck cannot publish a segment whose closed metadata was already pruned.
+  request.sampling_epoch_start = WallClockCounters::samplingEpochStart();
+  return _block_tracker.deferUnownedWeight(request.slot_id, request.sampling_epoch_start);
+}
+
+void Profiler::recordWallClockEpoch(int tid, WallClockEpochEvent *event, u64 next_epoch_start,
+                                   bool stripes_held) {
+  DEBUG_ASSERT_NOT_IN_SIGNAL();
+  SignalBlocker signals;
+  auto publish = [&] {
+    bool prune_due = _jfr.wallClockEpoch(getLockIndex(tid), event);
+    // Publish the successor before dump can prune this epoch without pending units.
+    WallClockCounters::beginSamplingEpoch(next_epoch_start);
+    return prune_due;
+  };
+  if (stripes_held) {
+    // Only chunk sealing holds every stripe, and switchChunk() prunes next.
+    publish();
     return;
   }
-  _jfr.wallClockEpoch(lock_index, event);
-  _locks[lock_index].unlock();
+  bool prune_due;
+  {
+    ExclusiveLockGuard stripe(&_locks[getLockIndex(tid)]);
+    prune_due = publish();
+  }
+  if (prune_due) pruneClosedWallEpochs();
+}
+
+void Profiler::pruneClosedWallEpochs() {
+  DEBUG_ASSERT_NOT_IN_SIGNAL();
+  // A deferral reads the epoch and commits its segment under one stripe. Once the
+  // successor is published, cycling each stripe waits out deferrals of closed epochs.
+  for (int i = 0; i < CONCURRENCY_LEVEL; i++) {
+    ExclusiveLockGuard stripe(&_locks[i]);
+  }
+  // The threshold spaces prunes thousands of closes apart, so this buffer is rare.
+  WallClockBlockTracker::EpochStarts pending;
+  _block_tracker.collectUnownedEpochStarts(pending);
+  _jfr.pruneWallEpochs(pending);
 }
 
 void Profiler::recordTraceRoot(int tid, TraceRootEvent *event) {
@@ -1117,6 +1409,183 @@ bool Profiler::recordLogicalEdge(int tid, LogicalEdgeEvent *event) {
   return recordLogicalEvent(tid, [&](int lock_index) {
     return _jfr.recordLogicalEdge(lock_index, event);
   });
+}
+
+Profiler::TaskBlockRecordResult Profiler::recordTaskBlock(
+    int tid, jthread thread, int start_depth, TaskBlockEvent *event
+    TASK_BLOCK_DIAGNOSTIC_ONLY(, const TaskBlockDiagnosticRecord* diagnostic, TaskBlockStage* rejection)) {
+  TASK_BLOCK_DIAGNOSTIC(RECORD_REQUEST, diagnostic, 0);
+#ifdef UNIT_TEST
+  TaskBlockRecordOverride override =
+      g_test_task_block_record_override.load(std::memory_order_acquire);
+  if (override != nullptr) {
+    return override(tid, thread, start_depth, event);
+  }
+#endif
+  CriticalSection cs;
+  RecordingStripe stripe(_locks, getLockIndex(tid));
+  if (!stripe.owned()) {
+    TASK_BLOCK_REJECTION(REJECT_STRIPE_BUSY, diagnostic, 0, rejection);
+    return TaskBlockRecordResult::RECORD_FAILED;
+  }
+  u32 lock_index = stripe.index();
+
+  // Lightweight recordings intentionally encode an absent stack trace as
+  // constant-pool ID 0, as the regular CPU and wall-clock sample paths do.
+  if (!_omit_stacktraces) {
+    if (_max_stack_depth <= 0) {
+      TASK_BLOCK_REJECTION(REJECT_STACK_DEPTH_NONPOSITIVE, diagnostic, _max_stack_depth, rejection);
+      return TaskBlockRecordResult::STACK_CAPTURE_FAILED;
+    }
+    if (_calltrace_buffer[lock_index] == nullptr) {
+      TASK_BLOCK_REJECTION(REJECT_CALLTRACE_BUFFER_MISSING, diagnostic, lock_index, rejection);
+      return TaskBlockRecordResult::STACK_CAPTURE_FAILED;
+    }
+
+    CallTraceBuffer *buffer = _calltrace_buffer[lock_index];
+#ifdef COUNTERS
+    u64 stack_start = TSC::ticks();
+#endif
+    bool truncated = false;
+    int num_frames = captureJVMTIFrames(thread, start_depth, buffer, truncated);
+    if (num_frames <= 0) {
+      TASK_BLOCK_REJECTION(REJECT_STACK_CAPTURE_EMPTY_OR_ERROR, diagnostic, num_frames, rejection);
+      return TaskBlockRecordResult::STACK_CAPTURE_FAILED;
+    }
+
+    u64 call_trace_id =
+        _call_trace_storage.put(num_frames, buffer->_asgct_frames, truncated, 1);
+#ifdef COUNTERS
+    u64 stack_duration = TSC::ticks() - stack_start;
+    if (stack_duration > 0) {
+      Counters::increment(UNWINDING_TIME_JVMTI, stack_duration);
+    }
+#endif
+    if (call_trace_id == 0) {
+      TASK_BLOCK_REJECTION(REJECT_CALLTRACE_STORAGE_ZERO, diagnostic, 0, rejection);
+      return TaskBlockRecordResult::STACK_CAPTURE_FAILED;
+    }
+
+    event->_callTraceId = call_trace_id;
+    TASK_BLOCK_DIAGNOSTIC(STACK_READY, diagnostic, call_trace_id);
+  } else {
+    TASK_BLOCK_DIAGNOSTIC(STACK_OMITTED_INTENTIONALLY, diagnostic, 0);
+  }
+  bool recorded = _jfr.recordTaskBlock(lock_index, tid, event TASK_BLOCK_DIAGNOSTIC_ONLY(, diagnostic, rejection));
+  return recorded ? TaskBlockRecordResult::RECORDED
+                  : TaskBlockRecordResult::RECORD_FAILED;
+}
+
+bool Profiler::tryEnterTaskBlockActivity(TASK_BLOCK_DIAGNOSTIC_ONLY(const TaskBlockDiagnosticRecord* diagnostic)) {
+  u64 state = _task_block_activity_state.load(std::memory_order_acquire);
+  if (state & TASK_BLOCK_CLOSED) {
+    TASK_BLOCK_DIAGNOSTIC(ACTIVITY_CLOSED_INITIAL, diagnostic, state);
+    Counters::increment(TASK_BLOCK_DROPPED_ROTATION);
+    return false;
+  }
+#ifdef UNIT_TEST
+  runTaskBlockActivityHookForTest(TaskBlockActivityStage::BEFORE_RESERVATION);
+#endif
+  // Admission and closure share one atomic modification order. A successful
+  // CAS before closure contributes to the count rotation drains; a CAS after
+  // closure fails and cannot add a reservation while the closed bit is set.
+  // Match SpinLock's 256-attempt signal-handler shared-acquisition budget.
+  // Exhaustion drops only this observation: failed CAS attempts never reserve
+  // activity, so there is no count to release or for rotation to drain. This
+  // bounds retries, not wall-clock latency, without waiting or taking a lock.
+  bool admitted = false;
+  int failures = 0;
+  while (!(state & TASK_BLOCK_CLOSED) &&
+         failures < SpinLock::DEFAULT_SHARED_SPIN_BUDGET) {
+#ifdef UNIT_TEST
+    runTaskBlockActivityHookForTest(TaskBlockActivityStage::BEFORE_RESERVATION_CAS);
+#endif
+    if (_task_block_activity_state.compare_exchange_weak(
+            state, state + 1, std::memory_order_acq_rel, std::memory_order_acquire)) {
+      admitted = true;
+      break;
+    }
+    ++failures;
+  }
+  if (!admitted) {
+#if defined(DEBUG) || defined(UNIT_TEST)
+    if (state & TASK_BLOCK_CLOSED) {
+      TASK_BLOCK_DIAGNOSTIC(ACTIVITY_CLOSED_DURING_CAS, diagnostic, state);
+    } else {
+      TASK_BLOCK_DIAGNOSTIC(ACTIVITY_CAS_BUDGET_EXHAUSTED, diagnostic, failures);
+    }
+#endif
+    Counters::increment((state & TASK_BLOCK_CLOSED) ? TASK_BLOCK_DROPPED_ROTATION
+                                                 : TASK_BLOCK_DROPPED_ADMISSION);
+  }
+#if defined(DEBUG) || defined(UNIT_TEST)
+  else {
+    TASK_BLOCK_DIAGNOSTIC(ACTIVITY_ADMITTED, diagnostic, state + 1);
+  }
+#endif
+#ifdef UNIT_TEST
+  runTaskBlockActivityHookForTest(TaskBlockActivityStage::AFTER_RESERVATION);
+#endif
+  return admitted;
+}
+
+void Profiler::leaveTaskBlockActivity() {
+  _task_block_activity_state.fetch_sub(1, std::memory_order_release);
+}
+
+bool Profiler::beginTaskBlockRotation() {
+  static const long TASK_BLOCK_ROTATION_TIMEOUT_NS = 200000000L; // 200ms, matches SignalInflight::drain()
+  u64 state = _task_block_activity_state.fetch_or(TASK_BLOCK_CLOSED, std::memory_order_acq_rel);
+#ifdef UNIT_TEST
+  runTaskBlockActivityHookForTest(TaskBlockActivityStage::AFTER_CLOSURE);
+#endif
+  if ((state & ~TASK_BLOCK_CLOSED) == 0) {
+    return true; // fast path: nothing in flight
+  }
+
+  struct timespec deadline;
+  if (clock_gettime(CLOCK_MONOTONIC, &deadline) != 0) {
+    Log::error("Profiler::beginTaskBlockRotation: clock_gettime(CLOCK_MONOTONIC) failed "
+               "(errno=%d). Skipping task-block rotation to avoid a stuck wait.", errno);
+    _task_block_activity_state.fetch_and(~TASK_BLOCK_CLOSED, std::memory_order_release);
+    return false;
+  }
+  deadline.tv_nsec += TASK_BLOCK_ROTATION_TIMEOUT_NS;
+  if (deadline.tv_nsec >= 1000000000L) {
+    deadline.tv_sec += 1;
+    deadline.tv_nsec -= 1000000000L;
+  }
+
+  // The acquire load of the drained count observes the recorders' release
+  // decrements before teardown. Timeout reopens admission without losing count.
+  while ((_task_block_activity_state.load(std::memory_order_acquire) & ~TASK_BLOCK_CLOSED) != 0) {
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) {
+      Log::error("Profiler::beginTaskBlockRotation: clock_gettime(CLOCK_MONOTONIC) failed "
+                 "(errno=%d). Skipping task-block rotation to avoid a stuck wait.", errno);
+      _task_block_activity_state.fetch_and(~TASK_BLOCK_CLOSED, std::memory_order_release);
+      return false;
+    }
+    if (now.tv_sec > deadline.tv_sec ||
+        (now.tv_sec == deadline.tv_sec && now.tv_nsec >= deadline.tv_nsec)) {
+      u64 remaining = _task_block_activity_state.load(std::memory_order_acquire) & ~TASK_BLOCK_CLOSED;
+      Log::error("Profiler::beginTaskBlockRotation: timed out after %ldms waiting for "
+                 "%llu in-flight TaskBlock recording(s). Skipping task-block rotation; "
+                 "a recorder may be waiting at a safepoint in its JVMTI stack capture "
+                 "or stuck in its record path.",
+                 TASK_BLOCK_ROTATION_TIMEOUT_NS / 1000000L,
+                 (unsigned long long)remaining);
+      Counters::increment(TASK_BLOCK_ROTATION_TIMEOUT);
+      _task_block_activity_state.fetch_and(~TASK_BLOCK_CLOSED, std::memory_order_release);
+      return false;
+    }
+    std::this_thread::yield();
+  }
+  return true;
+}
+
+void Profiler::endTaskBlockRotation() {
+  _task_block_activity_state.fetch_and(~TASK_BLOCK_CLOSED, std::memory_order_release);
 }
 
 void Profiler::recordExternalSample(u64 weight, int tid, int num_frames,
@@ -1347,15 +1816,31 @@ bool Profiler::startCpuEngine(Arguments &args) {
 // thread, so no SIGVTALRM can be in flight; CPU events enable only on
 // the success path, which never rolls back. A new call site that can
 // leave signal handlers in flight MUST drain before _jfr.stop().
-void Profiler::rollBackStart() {
+Error Profiler::rollBackStart() {
+  _thread_filter.deactivateRecording();
   disableEngines();
   switchLibraryTrap(false);
   _libs->stopRefresher();
+  Error output_error = Error::OK;
   {
     AllStripesLock stripes(this);
-    _jfr.stop();
+    output_error = _jfr.stop();
   }
   LibraryPatcher::unpatch_recording_hooks();
+  // As in stop(): retained output is terminal, so no later start() reuses its memory.
+  if (_jfr.active()) {
+    _state.store(ERROR, std::memory_order_release);
+  }
+  return output_error;
+}
+
+Profiler::RecordingMemoryScope::~RecordingMemoryScope() {
+  if (!armed) return;
+  if (_profiler->_jfr.active()) {
+    _profiler->closeInternGate();
+  } else {
+    _profiler->releaseRecordingMemory();
+  }
 }
 
 // stop() leaves an engine's per-thread resources in place (PerfEvents keeps
@@ -1388,7 +1873,52 @@ void Profiler::enableCpuEngine(int activated) {
   }
 }
 
+// All-zero sigaction: sa_handler == SIG_DFL and a zeroed sa_mask is the empty
+// set on Linux and macOS (bit-array sigset_t). Zero-initialized, so building
+// it involves no runtime constructor that would be unsafe in signal context.
+static const struct sigaction kDefaultAction = {};
+
+// Early fault path (JVM-owned fault or exiting thread): hand the fault to
+// whoever owned it before us.
+// With no prior handler, the pre-profiler behavior is the default action, so
+// restore it and re-raise (both sigaction() and raise() are async-signal-safe).
+static void chainOrTerminate(int signo, siginfo_t *siginfo, void *ucontext,
+                             SigAction chain, SigAction orig) {
+  if (chain != nullptr) {
+    chain(signo, siginfo, ucontext);
+  } else if (orig != nullptr) {
+    orig(signo, siginfo, ucontext);
+  } else {
+    sigaction(signo, &kDefaultAction, nullptr);
+    raise(signo);
+  }
+}
+
+static std::atomic<uintptr_t> profiler_min_address{0};
+static std::atomic<uintptr_t> profiler_max_address{0};
+
+// Every case crashHandlerInternal() handles is identified by the fault PC; the
+// checks are address comparisons on static state, with no TLS or syscall.
+bool Profiler::isProfilerOwnedFault(uintptr_t pc) {
+  const uintptr_t min = profiler_min_address.load(std::memory_order_relaxed);
+  const uintptr_t max = profiler_max_address.load(std::memory_order_relaxed);
+  if (min == 0 || (pc >= min && pc < max)) return true;  // range unknown: stay conservative
+  if (WX_MEMORY && Trap::isFaultInstruction(pc)) return true;
+  return VM::isHotspot() && _need_JDK_8313796_workaround &&
+         VMStructs::isInterpretedFrameValidFunc(reinterpret_cast<const void*>(pc));
+}
+
 void Profiler::segvHandler(int signo, siginfo_t *siginfo, void *ucontext) {
+  // JVM-owned faults (implicit null checks, polling pages) chain before any
+  // syscall or TLS read; chainOrTerminate keeps the no-handler default action.
+  if (!isProfilerOwnedFault(static_cast<uintptr_t>(StackFrame(ucontext).pc())) ||
+      // Raw mark, not isCurrentExiting(): its TLS read can fault during
+      // pthread teardown and re-enter this handler.
+      ThreadExitRegistry::contains(ThreadExitRegistry::currentId())) {
+    chainOrTerminate(signo, siginfo, ucontext, OS::getSegvChainTarget(), orig_segvHandler);
+    return;
+  }
+  CrashBootstrapFence bootstrap_fence;
   // J9 installs a SIGSEGV handler that uses siglongjmp() to recover from
   // null-pointer-check faults during normal Java execution.  When we chain to
   // it, that siglongjmp unwinds past our stack frame and skips the RAII
@@ -1403,7 +1933,7 @@ void Profiler::segvHandler(int signo, siginfo_t *siginfo, void *ucontext) {
   // break the production deferred-refresh gate, while the sanitizer gap
   // is bounded to third-party signal handler code we don't own.
   SIGNAL_HANDLER_GUARD_NO_SAMPLE();
-  if (crashHandlerInternal(signo, siginfo, ucontext)) {
+  if (crashHandlerInternal(signo, siginfo, ucontext, bootstrap_fence)) {
     return;  // Handled — destructor decrements depth
   }
   SIGNAL_HANDLER_GUARD_RELEASE();
@@ -1417,10 +1947,17 @@ void Profiler::segvHandler(int signo, siginfo_t *siginfo, void *ucontext) {
 }
 
 void Profiler::busHandler(int signo, siginfo_t *siginfo, void *ucontext) {
+  // See segvHandler: JVM-owned faults and exiting threads chain before TLS.
+  if (!isProfilerOwnedFault(static_cast<uintptr_t>(StackFrame(ucontext).pc())) ||
+      ThreadExitRegistry::contains(ThreadExitRegistry::currentId())) {
+    chainOrTerminate(signo, siginfo, ucontext, OS::getBusChainTarget(), orig_busHandler);
+    return;
+  }
+  CrashBootstrapFence bootstrap_fence;
   // See segvHandler: release before chaining in case the chained handler
   // siglongjmps through us.
   SIGNAL_HANDLER_GUARD_NO_SAMPLE();
-  if (crashHandlerInternal(signo, siginfo, ucontext)) {
+  if (crashHandlerInternal(signo, siginfo, ucontext, bootstrap_fence)) {
     return;  // Handled — destructor decrements depth
   }
   SIGNAL_HANDLER_GUARD_RELEASE();
@@ -1434,26 +1971,25 @@ void Profiler::busHandler(int signo, siginfo_t *siginfo, void *ucontext) {
 }
 
 // Returns: 0 = not handled (chain to next handler), non-zero = handled
-int Profiler::crashHandlerInternal(int signo, siginfo_t *siginfo, void *ucontext) {
+int Profiler::crashHandlerInternal(int signo, siginfo_t *siginfo, void *ucontext,
+                                   CrashBootstrapFence& bootstrap_fence) {
   ProfiledThread* thrd = ProfiledThread::current();
+  bool have_tls_protection = thrd != nullptr && thrd->enterCrashHandler();
+  bootstrap_fence.disarm();
+#ifdef UNIT_TEST
+  if (crashHandlerAdmittedForTest != nullptr) crashHandlerAdmittedForTest();
+#endif
 
-  // First, try to handle safefetch - this doesn't need TLS or any protection
-  // because it directly checks the PC and modifies ucontext to skip the fault.
-  // This must be checked first before any reentrancy checks.
+  // Admission is fenced, but safefetch must run before rejection: a nested
+  // recovery may occur at the crash-depth limit. Undo any successful admission.
   if (SafeAccess::handle_safefetch(signo, ucontext)) {
-    return 1;  // handled
-  }
-
-  // Reentrancy protection: use TLS-based tracking if available.
-  // If TLS is not available, the thread is not protected by
-  // siglongjmp, so bail out.
-  bool have_tls_protection = false;
-  if (thrd != nullptr) {
-    if (!thrd->enterCrashHandler()) {
-      // we are already in a crash handler; don't recurse!
-      return 0;  // not handled, safe to chain
+    if (have_tls_protection) {
+      thrd->exitCrashHandler();
     }
-    have_tls_protection = true;
+    return 1;
+  }
+  if (thrd != nullptr && !have_tls_protection) {
+    return 0;
   }
 
   StackFrame frame(ucontext);
@@ -1499,9 +2035,6 @@ int Profiler::crashHandlerInternal(int signo, siginfo_t *siginfo, void *ucontext
   }
   return 0;  // not handled, safe to chain
 }
-
-static std::atomic<uintptr_t> profiler_min_address{0};
-static std::atomic<uintptr_t> profiler_max_address{0};
 
 #ifdef UNIT_TEST
 void Profiler::setAddressRangeForTest(uintptr_t min, uintptr_t max) {
@@ -1713,6 +2246,17 @@ Engine *Profiler::selectCpuEngine(Arguments &args, SamplerChoice *choice) {
   }
 }
 
+bool Profiler::wallRegistryTrackingSupportedForTest() {
+  DEBUG_ASSERT_NOT_IN_SIGNAL();
+  Arguments args;
+  args._wall = 1000000;
+  return selectWallEngine(args)->supportsUnfilteredThreadRegistryTracking();
+}
+
+bool Profiler::taskBlockSupportedForTest(JNIEnv* env, jthread thread) {
+  return wallRegistryTrackingSupportedForTest() && JVMSupport::isPlatformThread(env, thread);
+}
+
 Engine *Profiler::selectWallEngine(Arguments &args, SamplerChoice *choice) {
   recordSamplerChoice(choice, SamplerChoice::NONE);
   if (args._wall < 0 &&
@@ -1882,12 +2426,38 @@ Error Profiler::init() {
   return Error::OK;
 }
 
+void Profiler::setTaskBlockEnabled(bool enabled) {
+  if (enabled) {
+    // Keep callback admission closed until native setup has either completed
+    // or rolled back, so partial event enablement cannot create paired state.
+    bool monitor_events_enabled = setNativeMonitorTaskBlockEventsEnabled(true);
+    _task_block_monitor_events_enabled.store(monitor_events_enabled,
+                                             std::memory_order_release);
+    _task_block_enabled.store(true, std::memory_order_release);
+    return;
+  }
+
+  _task_block_enabled.store(false, std::memory_order_release);
+  // Clear callback admission before teardown. Failed setup and rollback can leave
+  // JVMTI events enabled while this flag is false, so teardown is unconditional.
+  _task_block_monitor_events_enabled.exchange(false, std::memory_order_acq_rel);
+  setNativeMonitorTaskBlockEventsEnabled(false);
+}
+
 Error Profiler::start(Arguments &args, bool reset) {
   MutexLocker ml(_state_lock);
   Error error = checkState();
   if (error) {
     return error;
   }
+  // Reject before resetRecordingState() can clear roots retained by failed output.
+  if (_jfr._rec != nullptr || _jfr._uncertain_create_fd >= 0) {
+    return Error("Previous recording output is still owned");
+  }
+  _task_block_enabled.store(false, std::memory_order_release);
+  // A previous mixed-success or failed start must not leave a stale mask that a
+  // later stop() would act on; success publishes `activated` below.
+  _activated_mask = 0;
 
   // The idle footprint this start() begins from.
   NativeMem::logLive("before start");
@@ -1978,20 +2548,8 @@ Error Profiler::start(Arguments &args, bool reset) {
   if (!acquireRecordingMemory()) {
     return Error("Failed to allocate call trace storage; retry start()");
   }
-  // Every failed start() from here on gives the recording memory back (and
-  // closes the intern gate); disarmed once the recording runs.
-  struct RecordingMemoryScope {
-    Profiler *profiler;
-    bool armed;
-    explicit RecordingMemoryScope(Profiler *p) : profiler(p), armed(true) {}
-    RecordingMemoryScope(const RecordingMemoryScope &) = delete;
-    RecordingMemoryScope &operator=(const RecordingMemoryScope &) = delete;
-    ~RecordingMemoryScope() {
-      if (armed) {
-        profiler->releaseRecordingMemory();
-      }
-    }
-  } recording_memory(this);
+  // Covers every failed start() from here on; disarmed once the recording runs.
+  RecordingMemoryScope recording_memory(this);
   // Before any engine starts, so no call trace id is cached under the old value.
   __atomic_add_fetch(&_epoch, 1, __ATOMIC_RELAXED);
   // Defensive: a cached tail id names call-trace storage released at stop();
@@ -2052,22 +2610,6 @@ Error Profiler::start(Arguments &args, bool reset) {
     _safe_mode |= GC_TRACES | LAST_JAVA_PC;
   }
 
-  // TODO: Current way of setting filter is weird with the recent changes
-  _thread_filter.init(args._filter ? args._filter : "0");
-  
-  // Minor optim: Register the current thread (start thread won't be called)
-  if (_thread_filter.enabled()) {
-    _thread_filter.clearActive();
-    ProfiledThread *current = ProfiledThread::initCurrentThreadSignalSafe();
-    assert(current != nullptr);
-    int slot_id = current->filterSlotId();
-    if (slot_id < 0) {
-      slot_id = _thread_filter.registerThread();
-      current->setFilterSlotId(slot_id);
-    }
-    _thread_filter.remove(slot_id);  // Remove from filtering initially (matches onThreadStart behavior)
-  }
-
   // Registration stays closed until the CPU engine starts; unregistration
   // stays open (see _engines_ready). No wait here: only replaceCpuEngine() and
   // the CPU engine's table sizing touch per-thread tables, each behind its own
@@ -2085,6 +2627,50 @@ Error Profiler::start(Arguments &args, bool reset) {
   __atomic_store_n(&_wall_engine, selectWallEngine(args, &wall_choice), __ATOMIC_RELEASE);
   // Before _jfr.start(): Recording::writeSettings() records the result.
   reportJ9SamplerRisks(cpu_choice, wall_choice);
+
+  // Java API starts opt in after the bridge's startup-argument probe has run.
+  // Enable the extension before a selected delegated engine can request stacks.
+  if (args._jvmtistacks &&
+      (((_event_mask & EM_CPU) &&
+        (_cpu_engine == &ctimer_jvmti || _cpu_engine == &itimer_jvmti)) ||
+       ((_event_mask & EM_WALL) && _wall_engine == &wall_jvmti_engine)) &&
+      !VM::initializeRequestStackTrace()) {
+    return Error("Failed to initialize JVM delegated stack traces");
+  }
+
+  const char *filter = args._filter != nullptr ? args._filter : "0";
+  _block_tracker.setUnownedContextSnapshotsNeeded(
+      (_event_mask & EM_WALL) != 0 && args._wall_precheck &&
+      _wall_engine == &wall_asgct_engine && !_omit_stacktraces);
+  const bool track_unfiltered_wall =
+      (_event_mask & EM_WALL) != 0 && args._wall_precheck &&
+      args._filter != nullptr && args._filter[0] == '\0' &&
+      _wall_engine->supportsUnfilteredThreadRegistryTracking();
+  _thread_filter.init(filter, track_unfiltered_wall);
+
+  // Both modes retain native identities across recordings. Unfiltered owners
+  // refresh payload lazily against the new recording epoch; context-filtered
+  // recordings must clear membership before threads opt in again.
+  if (_thread_filter.enabled()) {
+    _thread_filter.clearActive();
+  }
+
+  // Set up the sampled thread's TLS in both modes. Only context-filtered
+  // recordings (enabled()) eagerly register the calling thread. In
+  // unfiltered-wall-precheck mode the caller binds lazily through
+  // ThreadFilter::ensureOwnerSlot() on its first hook, like every other thread.
+  // Retained unfiltered slots stay ineligible until their owner refreshes
+  // against the new recording epoch.
+  if (_thread_filter.registryActive()) {
+    ProfiledThread *current = ProfiledThread::initCurrentThreadSignalSafe();
+    assert(current != nullptr);
+    int tid = current->tid();
+    if (_thread_filter.enabled() &&
+        _thread_filter.activeSlotForId(current->filterSlotId(), tid) == nullptr) {
+      current->setFilterSlotId(_thread_filter.registerThread(tid, current->logicalContextWindowState()));
+    }
+  }
+
   _cstack = args._cstack;
   _force_jmethodID = args._force_jmethodID;
   if (_cstack == CSTACK_DEFAULT) {
@@ -2162,10 +2748,12 @@ Error Profiler::start(Arguments &args, bool reset) {
   _num_context_attributes = args._context_attributes.size();
   error = _jfr.start(args, reset);
   if (error) {
+    _thread_filter.deactivateRecording();
     switchLibraryTrap(false);
     _libs->stopRefresher();
     return error;
   }
+  initializeTaskBlockDurationThreshold();
 
   // Must precede every signal-based engine's start() below: SamplerPerfProbe
   // (samplerPerf.h) calls OS::nanotime() from inside the signal handler, and
@@ -2184,8 +2772,8 @@ Error Profiler::start(Arguments &args, bool reset) {
   if (state() == ERROR) {
     // startCpuEngine() could not close the registration gate after the CPU
     // engine failed. Nothing else has started; undo the setup above.
-    rollBackStart();
-    return Error("thread hook calls did not drain; the profiler is disabled");
+    Error retained = rollBackStart();
+    return retained ? retained : Error("thread hook calls did not drain; the profiler is disabled");
   }
   if ((_event_mask & EM_WALL) && _wall_engine != &noop_engine) {
     // Enable wall clock BEFORE starting its pthread: timerLoopCommon() checks
@@ -2248,8 +2836,8 @@ Error Profiler::start(Arguments &args, bool reset) {
       Log::warn("%s", error.message());
       if (_event_mask == EM_NATIVEMEM) {
         // nativemem is the only requested mode: propagate the real error
-        rollBackStart();
-        return error;
+        Error retained = rollBackStart();
+        return retained ? retained : error;
       }
       error = Error::OK; // recoverable when other modes are also active
     } else {
@@ -2265,6 +2853,14 @@ Error Profiler::start(Arguments &args, bool reset) {
       activated |= EM_NATIVESOCKET;
     }
   }
+
+  // A recoverable wall-engine failure must not leave registry work enabled for
+  // unrelated engines that did start successfully.
+  if (track_unfiltered_wall && (activated & EM_WALL) == 0) {
+    _thread_filter.deactivateRecording();
+  }
+
+  _activated_mask = activated;
 
   if (activated) {
     switchThreadEvents(JVMTI_ENABLE);
@@ -2297,6 +2893,15 @@ Error Profiler::start(Arguments &args, bool reset) {
     // it only if the CPU engine itself started.
     enableCpuEngine(activated);
 
+    // After _jfr.start() selected the clock: intervals measured before this tick are rejected.
+    _task_block_start_ticks.store(TSC::ticks(), std::memory_order_release);
+    setTaskBlockEnabled(
+        (activated & EM_WALL) && args._wall_precheck && track_unfiltered_wall);
+    if (taskBlockEnabled()) {
+      Error native_io_error = NativeSocketInterposer::instance()->start();
+      if (native_io_error) Log::warn("%s", native_io_error.message());
+    }
+
     // Last, once JFR is up: recordLogicalTask0/recordLogicalEdge0 gate on it too.
     ActiveRootTable::setEnabled(args._cpa);
 
@@ -2308,10 +2913,9 @@ Error Profiler::start(Arguments &args, bool reset) {
     return Error::OK;
   }
   // no engine was activated; perform cleanup
-  rollBackStart();
-
-  return Error(
-      "Neither CPU, wallclock nor allocation profiling could be started");
+  Error retained = rollBackStart();
+  return retained ? retained
+                  : Error("Neither CPU, wallclock nor allocation profiling could be started");
 }
 
 Error Profiler::stop() {
@@ -2319,6 +2923,7 @@ Error Profiler::stop() {
   if (state() != RUNNING) {
     return Error("Profiler is not active");
   }
+  setTaskBlockEnabled(false);
 
   // Order matters: disable engines first so the _enabled check inside signal
   // handlers will fail for any new signal delivered from now on. drain() then
@@ -2336,6 +2941,13 @@ Error Profiler::stop() {
     // The operation is idempotent on retry: disableEngines() above is an atomic
     // store, and no other engine stop has run yet.
     return Error("signal handlers did not drain; teardown skipped, retry stop()");
+  }
+
+  // Prevent existing paired intervals from recording during teardown. New
+  // intervals were disabled above; this also drains endTaskBlock calls that
+  // already entered their snapshot-and-record activity.
+  if (!beginTaskBlockRotation()) {
+    return Error("task-block rotation did not drain; teardown skipped, retry stop()");
   }
 
   // Close the reference-chain heap paths BEFORE joining the BFS thread: the flag gates the
@@ -2361,8 +2973,11 @@ Error Profiler::stop() {
     // registerThreadObject() handles - the same reconciliation start() relies on.
     ReferenceChainTracker::instance()->registerExistingThreads(VM::jvmti(),
                                                                VM::jni());
+    endTaskBlockRotation();
     return Error("reference chain BFS thread did not join; teardown skipped, retry stop()");
   }
+
+  flushUnownedTailsAtStop();
 
   // Close the registration gate and wait for the calls already past it, so no
   // thread arms a timer or opens an fd after the engines below stop.
@@ -2377,7 +2992,8 @@ Error Profiler::stop() {
   // keep arriving during stop() under thread churn.
   bool hooks_drained = closeThreadRegistration();
 
-  if (_event_mask & EM_ALLOC)
+  // A requested engine may fail while another starts; stop only activated engines.
+  if (_activated_mask & EM_ALLOC)
     _alloc_engine->stop();
   if (reference_chains_was_active) {
     // The flag was flipped before the BFS join (above): new onThreadStart()/onThreadEnd() calls
@@ -2421,16 +3037,19 @@ Error Profiler::stop() {
   // it can see _socket_active=true, wait for the lock, then re-patch PLT slots
   // that unpatch just restored.  Stopping the refresher here closes that window.
   _libs->stopRefresher();
+  NativeSocketInterposer::instance()->stop();
   // The refresher also re-installs malloc hooks (MallocTracer::installHooks()).
-  if (_event_mask & EM_NATIVEMEM) {
+  if (_activated_mask & EM_NATIVEMEM) {
     malloc_tracer.stop();
   }
-  if (_event_mask & EM_NATIVESOCKET)
+  if (_activated_mask & EM_NATIVESOCKET)
     NativeSocketSampler::instance()->stop();
-  if (_event_mask & EM_WALL)
+  if (_activated_mask & EM_WALL)
     _wall_engine->stop();
-  if (_event_mask & EM_CPU)
+  if (_activated_mask & EM_CPU)
     _cpu_engine->stop();
+
+  _thread_filter.deactivateRecording();
 
   switchLibraryTrap(false);
   switchThreadEvents(JVMTI_DISABLE);
@@ -2488,17 +3107,26 @@ Error Profiler::stop() {
   // correct counts in the recording
   _thread_info.reportCounters();
 
-  rotateDictsAndRun([&]{ _jfr.stop(); });
+  Error output_error = rotateDictsAndRun([&]{ return _jfr.stop(); });
   // The final chunk is written: nothing reads the call traces or the
-  // dictionaries until the next start().
-  releaseRecordingMemory();
+  // dictionaries until the next start(). Retained output keeps them: start() is
+  // refused while it is owned, and the release would also drop uncommitted tails.
+  if (!output_error && !_jfr.outputQuarantined()) {
+    releaseRecordingMemory();
+  } else {
+    closeInternGate();
+  }
+  endTaskBlockRotation();
 
   // Unpatch libraries AFTER JFR serialization completes
   // Remote symbolication RemoteFrameInfo structs contain pointers to build-ID strings
   // owned by library metadata, so we must keep library patches active until after serialization
   LibraryPatcher::unpatch_recording_hooks();
 
-  if (!hooks_drained && _cpu_engine->keepsThreadStateAcrossStop()) {
+  // Quarantined output cannot recover: stop producers but retain the recording
+  // and its roots, and prevent a later start from reusing their state.
+  if (_jfr.outputQuarantined() ||
+      (!hooks_drained && _cpu_engine->keepsThreadStateAcrossStop())) {
     _state.store(ERROR, std::memory_order_release);
   } else {
     _state.store(IDLE, std::memory_order_release);
@@ -2506,7 +3134,7 @@ Error Profiler::stop() {
   if (!hooks_drained) {
     return Error("thread hook calls did not drain; the profiler is stopped");
   }
-  return Error::OK;
+  return output_error;
 }
 
 Error Profiler::check(Arguments &args) {
@@ -2649,19 +3277,27 @@ Error Profiler::dump(const char *path, const int length) {
     updateNativeLibMemStats();
 
     Error err = Error::OK;
-    // rotateDictsAndRun rotates the dictionaries, takes lockAll() around the
-    // dump (fences ASGCT/JNI writers to CallTraceStorage), then clearStandby()s
-    // the rotated buffers.  StringDictionary's RefCountGuard protocol handles
-    // its own writer/reader coordination.
-    rotateDictsAndRun([&]{
-      err = _jfr.dump(path, length);
-      __atomic_add_fetch(&_epoch, 1, __ATOMIC_SEQ_CST);
-    });
+    // Normal-thread order: epoch mutex -> all recording stripes -> _rec_lock.
+    // TaskBlock rotation drains paired writers before settlement and sealing.
+    if (beginTaskBlockRotation()) {
+      {
+        auto epoch_lock = BaseWallClock::samplingEpochLock();
+        err = rotateDictsAndRun([&]{
+          BaseWallClock::settleSamplingEpoch();
+          Error delivered = _jfr.dump(path, length);
+          __atomic_add_fetch(&_epoch, 1, __ATOMIC_SEQ_CST);
+          return delivered;
+        });
+      }
+      endTaskBlockRotation();
+    } else {
+      err = Error("task-block rotation did not drain; dump skipped");
+    }
     if (err) {
       TEST_LOG("Profiler::dump _jfr.dump failed: %s", err.message());
     }
 
-    _thread_info.clearAll(thread_ids);
+    if (!err) _thread_info.clearAll(thread_ids);
     _thread_info.reportCounters();
 
     // reset unwinding counters
@@ -2842,15 +3478,18 @@ void Profiler::shutdown(Arguments &args) {
   _state.store(TERMINATED, std::memory_order_release);
 }
 
-void Profiler::releaseRecordingMemory() {
+void Profiler::closeInternGate() {
   DEBUG_ASSERT_NOT_IN_SIGNAL();
-  // Close the intern gate first (_state is still RUNNING during stop()): new
-  // callers see the flag; the exclusive acquire waits for those holding the
+  // New callers see the flag; the exclusive acquire waits for those holding the
   // lock, and a later acquirer re-checks the flag under it.
   _intern_open.store(false, std::memory_order_seq_cst);
-  {
-    ExclusiveLockGuard drain(&_intern_lock);
-  }
+  ExclusiveLockGuard drain(&_intern_lock);
+}
+
+void Profiler::releaseRecordingMemory() {
+  DEBUG_ASSERT_NOT_IN_SIGNAL();
+  // Before any release: _state is still RUNNING during stop().
+  closeInternGate();
 
   // First, while getLiveTraceIds() is no longer consulted (the final chunk is
   // written) and the reference-chain BFS thread is joined. A no-op if nothing
@@ -2874,12 +3513,13 @@ void Profiler::releaseRecordingMemory() {
       _calltrace_buffer[i] = NULL;
       _calltrace_buffer_capacity[i] = 0;
     }
+    // A cached tail id names the call-trace storage released below. Under the
+    // stripes, so a teardown flushWallTail() cannot write one after the release.
+    _thread_filter.resetUnownedBlockedTails();
   }
   // Outside the locks too: release() unpublishes each table and drains its
   // guards before deleting it, so a late put() just drops its trace.
   _call_trace_storage.release();
-  // A cached tail id names the call-trace storage released just above.
-  _thread_filter.resetUnownedBlockedTails();
   for (int i = 0; i < CONCURRENCY_LEVEL; i++) {
     if (buffers[i] != NULL) {
       free(buffers[i]);
@@ -2923,6 +3563,13 @@ int Profiler::resetRecordingState() {
     _context_value_dict_reset.store(true, std::memory_order_release);
   }
 
+  {
+    RecordingLocks locks(this);
+    // Fresh-start clearing invalidates every cached root, including context-
+    // filtered slots whose registry epoch is zero. stop() has drained handlers;
+    // a repeated start is rejected before reaching this reset.
+    _block_tracker.resetAll();
+  }
   // Normally a no-op. A table still allocated must go before Counters::reset(),
   // or freeing it later drives the CALLTRACE_STORAGE_* counters negative.
   // No lockAll(): see releaseRecordingMemory().

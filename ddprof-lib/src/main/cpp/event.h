@@ -60,11 +60,16 @@ public:
   OSThreadState _thread_state;
   ExecutionMode _execution_mode;
   u64 _weight;
-  u32 _call_trace_id;
+  // Deferred wall observations keep their sampling-epoch timestamp; zero means now.
+  u64 _sample_ticks;
+  // CPA activeCount and taskId captured by the sampled thread; 0 when not captured.
+  // Read only by a MethodSample written from a context snapshot.
+  u32 _cpa_active_count;
+  u32 _cpa_task_id;
 
   ExecutionEvent()
       : Event(), _thread_state(OSThreadState::RUNNABLE), _execution_mode(ExecutionMode::UNKNOWN),
-        _weight(1), _call_trace_id(0) {}
+        _weight(1), _sample_ticks(0), _cpa_active_count(0), _cpa_task_id(0) {}
 };
 
 class AllocEvent : public Event {
@@ -210,13 +215,13 @@ public:
   u32 _num_failed_samples;
   u32 _num_exited_threads;
   u32 _num_permission_denied;
-  u64 _num_suppressed_sampled_run;
+  u64 _num_suppressed_owned_block;
 
   WallClockEpochEvent(u64 start_time)
       : _dirty(false), _start_time(start_time), _duration_millis(0),
         _num_samplable_threads(0), _num_successful_samples(0),
         _num_failed_samples(0), _num_exited_threads(0),
-        _num_permission_denied(0), _num_suppressed_sampled_run(0) {}
+        _num_permission_denied(0), _num_suppressed_owned_block(0) {}
 
   bool hasChanged() { return _dirty; }
 
@@ -255,12 +260,8 @@ public:
     }
   }
 
-  void addNumSuppressedSampledRun(u64 n) {
-    if (n > 0) {
-      _dirty = true;
-      _num_suppressed_sampled_run += n;
-    }
-  }
+  // Accumulates into the open epoch; a suppression alone never closes it.
+  void addNumSuppressedOwnedBlock(u64 n) { _num_suppressed_owned_block += n; }
 
   void endEpoch(u64 millis) { _duration_millis = millis; }
 
@@ -269,7 +270,7 @@ public:
   void newEpoch(u64 start_time) {
     _dirty = false;
     _start_time = start_time;
-    _num_suppressed_sampled_run = 0;
+    _num_suppressed_owned_block = 0;
   }
 };
 
@@ -324,5 +325,24 @@ typedef struct LogicalEdgeEvent {
   u32 _to_task_id;
   u8 _kind;
 } LogicalEdgeEvent;
+
+// A virtual thread has no OS tid; its thread-pool entry is keyed by Java thread id.
+struct VirtualThreadIdentity {
+  u64 java_thread_id;
+  const char *name;
+  size_t name_length;
+};
+
+typedef struct TaskBlockEvent {
+  u64 _start;
+  u64 _end;
+  u64 _blocker;
+  u64 _unblockingSpanId;
+  Context _ctx;
+  u64 _callTraceId;
+  OSThreadState _observedBlockingState;
+  // Null for platform threads, whose eventThread is the recording tid.
+  const VirtualThreadIdentity *_virtualThread;
+} TaskBlockEvent;
 
 #endif // _EVENT_H

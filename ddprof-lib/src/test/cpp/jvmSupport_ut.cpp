@@ -5,10 +5,12 @@
 
 #include <gtest/gtest.h>
 #include <cstring>
+#include "counters.h"
 #include "jvmSupport.h"
 #include "jvmThread.h"
 #include "vmEntry.h"
 #include "profiler.h"
+#include "threadLocalData.inline.h"
 #include "gtest_crash_handler.h"
 
 // Regression/contract tests for JVMSupport::initialize() and its callers.
@@ -46,8 +48,27 @@ static JvmSupportGlobalSetup jvm_support_global_setup;
 // ---------------------------------------------------------------------------
 class VMTestAccessor {
 public:
+    static JavaVM* getVm() { return VM::_vm; }
+    static void setVm(JavaVM* vm) { VM::_vm = vm; }
     static jvmtiEnv* getJvmti() { return VM::_jvmti; }
     static void setJvmti(jvmtiEnv* env) { VM::_jvmti = env; }
+    struct Runtime {
+        bool openj9;
+        bool hotspot;
+        int version;
+        int update;
+        jvmtiEnv* jvmti;
+    };
+    static Runtime runtime() {
+        return {VM::_openj9, VM::_hotspot, VM::_java_version, VM::_java_update_version, VM::_jvmti};
+    }
+    static void runtime(const Runtime& runtime) {
+        VM::_openj9 = runtime.openj9;
+        VM::_hotspot = runtime.hotspot;
+        VM::_java_version = runtime.version;
+        VM::_java_update_version = runtime.update;
+        VM::_jvmti = runtime.jvmti;
+    }
     static bool getHotspot() { return VM::_hotspot; }
     static void setHotspot(bool v) { VM::_hotspot = v; }
 };
@@ -70,6 +91,388 @@ public:
     static void resolveMaxHeapBytes(JNIEnv* jni) { JVMSupport::resolveMaxHeapBytes(jni); }
 };
 
+// Run the JNI classification contract with VM::isHotspot() both false and true.
+class JvmSupportThreadClassificationTest : public ::testing::TestWithParam<bool> {
+protected:
+    using JniFunction = void (JNICALL*)();
+
+    static constexpr int GET_VERSION_INDEX = 4;
+    static constexpr int IS_VIRTUAL_THREAD_INDEX = 234;
+    static constexpr int FUNCTION_TABLE_SIZE = IS_VIRTUAL_THREAD_INDEX + 1;
+
+    inline static jint jni_version;
+    inline static jboolean virtual_thread;
+    inline static int is_virtual_thread_calls;
+    inline static jobject last_thread;
+
+    JniFunction function_table[FUNCTION_TABLE_SIZE]{};
+    JNIEnv jni{};
+    _jobject thread_object;
+    jthread thread = &thread_object;
+    bool _orig_hotspot = false;
+
+    static jint JNICALL getVersion(JNIEnv*) { return jni_version; }
+
+    static jboolean JNICALL isVirtualThread(JNIEnv*, jobject candidate) {
+        is_virtual_thread_calls++;
+        last_thread = candidate;
+        return virtual_thread;
+    }
+
+    void initializeClassification(bool hotspot) {
+        _orig_hotspot = VMTestAccessor::getHotspot();
+        VMTestAccessor::setHotspot(hotspot);
+        jni_version = 0x00150000;
+        virtual_thread = JNI_FALSE;
+        is_virtual_thread_calls = 0;
+        last_thread = nullptr;
+        function_table[GET_VERSION_INDEX] =
+            reinterpret_cast<JniFunction>(&getVersion);
+        function_table[IS_VIRTUAL_THREAD_INDEX] =
+            reinterpret_cast<JniFunction>(&isVirtualThread);
+        jni.functions =
+            reinterpret_cast<const JNINativeInterface_*>(function_table);
+    }
+
+    void SetUp() override { initializeClassification(GetParam()); }
+
+    // At JNI >= 19 only HotSpot calls slot 234; other VMs fail closed first.
+    void expectJni19Classification(bool platform_on_hotspot) {
+        const bool hotspot = GetParam();
+        EXPECT_EQ(hotspot && platform_on_hotspot, JVMSupport::isPlatformThread(&jni, thread));
+        EXPECT_EQ(hotspot ? 1 : 0, is_virtual_thread_calls);
+        EXPECT_EQ(hotspot ? thread : nullptr, last_thread);
+    }
+
+    // A null slot is counted only when read, so an unchanged counter proves no read.
+    void expectMissingJni19FunctionFailsClosed() {
+        function_table[IS_VIRTUAL_THREAD_INDEX] = nullptr;
+        long long before = Counters::getCounter(TASK_BLOCK_VIRTUAL_THREAD_DETECTION_FAILED);
+        EXPECT_FALSE(JVMSupport::isPlatformThread(&jni, thread));
+        EXPECT_EQ(0, is_virtual_thread_calls);
+        EXPECT_EQ(before + (GetParam() ? 1 : 0),
+                  Counters::getCounter(TASK_BLOCK_VIRTUAL_THREAD_DETECTION_FAILED));
+    }
+
+    void TearDown() override {
+        VMTestAccessor::setHotspot(_orig_hotspot);
+    }
+};
+
+INSTANTIATE_TEST_SUITE_P(JvmImplementations, JvmSupportThreadClassificationTest,
+                        ::testing::Bool());
+
+class TaskBlockRuntimeSupportTest : public JvmSupportThreadClassificationTest {
+protected:
+    VMTestAccessor::Runtime original{};
+    inline static bool jvmti_sampler = false;
+    jvmtiInterface_1_ jvmti_functions{};
+    jvmtiEnv jvmti{};
+    static jvmtiError JNICALL getSystemProperty(jvmtiEnv*, const char*, char** value) {
+        static char sampler[] = "jvmti";
+        *value = jvmti_sampler ? sampler : nullptr;
+        return jvmti_sampler ? JVMTI_ERROR_NONE : JVMTI_ERROR_NOT_AVAILABLE;
+    }
+    static jvmtiError JNICALL deallocate(jvmtiEnv*, unsigned char*) { return JVMTI_ERROR_NONE; }
+    void SetUp() override {
+        original = VMTestAccessor::runtime();
+        initializeClassification(true);
+        jni_version = JNI_VERSION_1_8;
+        jvmti_sampler = false;
+        jvmti_functions.GetSystemProperty = getSystemProperty;
+        jvmti_functions.Deallocate = deallocate;
+        jvmti.functions = &jvmti_functions;
+    }
+    void TearDown() override {
+        JvmSupportThreadClassificationTest::TearDown();
+        VMTestAccessor::runtime(original);
+    }
+};
+
+TEST_F(TaskBlockRuntimeSupportTest, OpenJ917BeforeSafeAsgctIsGatedRegardlessOfJniVersion) {
+    VMTestAccessor::runtime({true, false, 17, 14, &jvmti});
+    EXPECT_FALSE(Profiler::instance()->taskBlockSupportedForTest(&jni, thread));
+    EXPECT_EQ(0, is_virtual_thread_calls);
+}
+
+TEST_F(TaskBlockRuntimeSupportTest, OpenJ917WithSafeAsgctIsSupported) {
+    VMTestAccessor::runtime({true, false, 17, 15, &jvmti});
+    EXPECT_TRUE(Profiler::instance()->taskBlockSupportedForTest(&jni, thread));
+}
+
+TEST_F(TaskBlockRuntimeSupportTest, OpenJ9JvmtiSelectionIsGatedEvenWithSafeAsgct) {
+    VMTestAccessor::runtime({true, false, 17, 15, &jvmti});
+    jvmti_sampler = true;
+    EXPECT_FALSE(Profiler::instance()->taskBlockSupportedForTest(&jni, thread));
+}
+
+TEST_F(TaskBlockRuntimeSupportTest, HotspotCapabilityStillRequiresPlatformThread) {
+    VMTestAccessor::runtime({false, true, 21, 0, &jvmti});
+    jni_version = 0x00150000;
+    virtual_thread = JNI_TRUE;
+    EXPECT_FALSE(Profiler::instance()->taskBlockSupportedForTest(&jni, thread));
+    virtual_thread = JNI_FALSE;
+    EXPECT_TRUE(Profiler::instance()->taskBlockSupportedForTest(&jni, thread));
+}
+
+TEST_F(TaskBlockRuntimeSupportTest, ParkEngineProbeSkipsClassificationOnNonHotspotJdk21) {
+    VMTestAccessor::runtime({true, false, 21, 7, &jvmti});
+    jni_version = 0x00150000;
+    EXPECT_TRUE(Profiler::instance()->wallRegistryTrackingSupportedForTest());
+    EXPECT_FALSE(Profiler::instance()->taskBlockSupportedForTest(&jni, thread));
+    EXPECT_EQ(0, is_virtual_thread_calls);
+}
+
+TEST_F(TaskBlockRuntimeSupportTest, ParkEngineProbeRejectsEnginesWithoutOwnerTracking) {
+    VMTestAccessor::runtime({true, false, 17, 14, &jvmti});
+    EXPECT_FALSE(Profiler::instance()->wallRegistryTrackingSupportedForTest());
+    VMTestAccessor::runtime({true, false, 17, 15, &jvmti});
+    jvmti_sampler = true;
+    EXPECT_FALSE(Profiler::instance()->wallRegistryTrackingSupportedForTest());
+}
+
+TEST_P(JvmSupportThreadClassificationTest, NullInputsFailClosed) {
+    EXPECT_FALSE(JVMSupport::isPlatformThread(nullptr, thread));
+    EXPECT_FALSE(JVMSupport::isPlatformThread(&jni, nullptr));
+}
+
+TEST_P(JvmSupportThreadClassificationTest, MissingJniFunctionTableFailsClosed) {
+    EXPECT_EXIT({
+        JNIEnv missing_functions{};
+        _exit(JVMSupport::isPlatformThread(&missing_functions, thread) ? 1 : 0);
+    }, ::testing::ExitedWithCode(0), "");
+}
+
+TEST_P(JvmSupportThreadClassificationTest, InvalidJniVersionFailsClosed) {
+    jni_version = 0;
+    EXPECT_FALSE(JVMSupport::isPlatformThread(&jni, thread));
+    EXPECT_EQ(0, is_virtual_thread_calls);
+}
+
+TEST_P(JvmSupportThreadClassificationTest, NegativeJniVersionsFailBeforeVirtualLookup) {
+    for (jint version : {-1, static_cast<jint>(0x80000000u)}) {
+        jni_version = version;
+        EXPECT_FALSE(JVMSupport::isPlatformThread(&jni, thread));
+        EXPECT_EQ(0, is_virtual_thread_calls);
+    }
+}
+
+TEST_P(JvmSupportThreadClassificationTest, PreJni19ThreadIsPlatform) {
+    jni_version = 0x000a0000;
+    function_table[IS_VIRTUAL_THREAD_INDEX] = nullptr;
+    EXPECT_TRUE(JVMSupport::isPlatformThread(&jni, thread));
+    EXPECT_EQ(0, is_virtual_thread_calls);
+}
+
+TEST_P(JvmSupportThreadClassificationTest, Jni19PlatformThreadIsAccepted) {
+    jni_version = 0x00130000;
+    expectJni19Classification(true);
+}
+
+TEST_P(JvmSupportThreadClassificationTest, Jni19VirtualThreadIsRejected) {
+    jni_version = 0x00130000;
+    virtual_thread = JNI_TRUE;
+    expectJni19Classification(false);
+}
+
+TEST_P(JvmSupportThreadClassificationTest, MissingJni19FunctionFailsClosed) {
+    jni_version = 0x00130000;
+    expectMissingJni19FunctionFailsClosed();
+}
+
+TEST_P(JvmSupportThreadClassificationTest, Jni20PlatformThreadIsAccepted) {
+    jni_version = 0x00140000;
+    expectJni19Classification(true);
+}
+
+TEST_P(JvmSupportThreadClassificationTest, Jni20VirtualThreadIsRejected) {
+    jni_version = 0x00140000;
+    virtual_thread = JNI_TRUE;
+    expectJni19Classification(false);
+}
+
+TEST_P(JvmSupportThreadClassificationTest, MissingJni20FunctionFailsClosed) {
+    jni_version = 0x00140000;
+    expectMissingJni19FunctionFailsClosed();
+}
+
+TEST_P(JvmSupportThreadClassificationTest, Jni21PlatformThreadIsAccepted) {
+    expectJni19Classification(true);
+}
+
+TEST_P(JvmSupportThreadClassificationTest, Jni21VirtualThreadIsRejected) {
+    virtual_thread = JNI_TRUE;
+    expectJni19Classification(false);
+}
+
+TEST_P(JvmSupportThreadClassificationTest, MissingJni21FunctionFailsClosed) {
+    expectMissingJni19FunctionFailsClosed();
+}
+
+namespace {
+
+class JvmInternalThreadClassificationTest : public ::testing::Test {
+protected:
+    inline static const char* signature;
+    inline static jvmtiError current_error;
+    inline static jvmtiError signature_error;
+    inline static bool class_missing;
+    inline static bool current_missing;
+    inline static bool exception_pending;
+    inline static int current_calls, signature_calls, deleted_refs, deallocated, cleared;
+    inline static _jobject thread;
+    inline static _jclass klass;
+    JNINativeInterface_ jni_functions{};
+    jvmtiInterface_1_ jvmti_functions{};
+    JNIEnv jni{&jni_functions};
+    jvmtiEnv jvmti{&jvmti_functions};
+    jvmtiEnv* saved_jvmti;
+    JavaVM* saved_vm;
+    JNIInvokeInterface_ vm_functions{};
+    JavaVM vm{&vm_functions};
+    ProfiledThread* current;
+
+    static jvmtiError JNICALL getCurrentThread(jvmtiEnv*, jthread* result) {
+        current_calls++;
+        *result = current_missing ? nullptr : &thread;
+        return current_error;
+    }
+    static jclass JNICALL getObjectClass(JNIEnv*, jobject) {
+        return class_missing ? nullptr : &klass;
+    }
+    static jvmtiError JNICALL getClassSignature(jvmtiEnv*, jclass, char** result, char**) {
+        signature_calls++;
+        *result = const_cast<char*>(signature);
+        return signature_error;
+    }
+    static jvmtiError JNICALL deallocate(jvmtiEnv*, unsigned char*) {
+        deallocated++;
+        return JVMTI_ERROR_NONE;
+    }
+    static void JNICALL deleteLocalRef(JNIEnv*, jobject) { deleted_refs++; }
+    static jboolean JNICALL exceptionCheck(JNIEnv*) { return exception_pending; }
+    static void JNICALL exceptionClear(JNIEnv*) { cleared++; }
+
+    void SetUp() override {
+        ProfiledThread::initCurrentThread();
+        current = ProfiledThread::current();
+        saved_jvmti = VMTestAccessor::getJvmti();
+        saved_vm = VMTestAccessor::getVm();
+        VMTestAccessor::setJvmti(&jvmti);
+        jni_functions.GetObjectClass = getObjectClass;
+        jni_functions.DeleteLocalRef = deleteLocalRef;
+        jni_functions.ExceptionCheck = exceptionCheck;
+        jni_functions.ExceptionClear = exceptionClear;
+        jvmti_functions.GetCurrentThread = getCurrentThread;
+        jvmti_functions.GetClassSignature = getClassSignature;
+        jvmti_functions.Deallocate = deallocate;
+        signature = "Ljdk/internal/misc/InnocuousThread;";
+        current_error = signature_error = JVMTI_ERROR_NONE;
+        class_missing = current_missing = exception_pending = false;
+        current_calls = signature_calls = deleted_refs = deallocated = cleared = 0;
+    }
+    void TearDown() override {
+        VMTestAccessor::setJvmti(saved_jvmti);
+        VMTestAccessor::setVm(saved_vm);
+        ProfiledThread::release();
+    }
+};
+
+TEST_F(JvmInternalThreadClassificationTest, OwnerLookupCachesInternalAndReleasesBothLocalRefs) {
+    EXPECT_TRUE(JVMSupport::isJvmInternalThread(current, &jni));
+    EXPECT_TRUE(current->isJvmInternalClassified());
+    EXPECT_TRUE(current->isJvmInternalThread());
+    EXPECT_EQ(1, current_calls);
+    EXPECT_EQ(1, signature_calls);
+    EXPECT_EQ(2, deleted_refs);
+    EXPECT_EQ(1, deallocated);
+    signature = "Ljava/lang/Thread;";
+    EXPECT_TRUE(JVMSupport::isJvmInternalThread(current));
+    EXPECT_EQ(1, signature_calls);
+}
+
+TEST_F(JvmInternalThreadClassificationTest, SuppliedApplicationThreadCachesNegativeWithoutDeletingBorrowedRef) {
+    signature = "Ljava/lang/Thread;";
+    EXPECT_FALSE(JVMSupport::isJvmInternalThread(current, &jni, &thread));
+    EXPECT_TRUE(current->isJvmInternalClassified());
+    EXPECT_EQ(0, current_calls);
+    EXPECT_EQ(1, deleted_refs);
+    EXPECT_EQ(1, deallocated);
+    signature = "Ljdk/internal/misc/InnocuousThread;";
+    EXPECT_FALSE(JVMSupport::isJvmInternalThread(current));
+    EXPECT_EQ(1, signature_calls);
+}
+
+TEST_F(JvmInternalThreadClassificationTest, SignatureFailureDoesNotCacheAndReleasesAllocatedResult) {
+    signature_error = JVMTI_ERROR_INTERNAL;
+    EXPECT_TRUE(JVMSupport::isJvmInternalThread(current, &jni));
+    EXPECT_FALSE(current->isJvmInternalClassified());
+    EXPECT_EQ(2, deleted_refs);
+    EXPECT_EQ(1, deallocated);
+    signature_error = JVMTI_ERROR_NONE;
+    signature = "Ljava/lang/Thread;";
+    EXPECT_FALSE(JVMSupport::isJvmInternalThread(current, &jni));
+    EXPECT_EQ(2, signature_calls);
+}
+
+TEST_F(JvmInternalThreadClassificationTest, NullSignatureDoesNotCache) {
+    signature = nullptr;
+    EXPECT_TRUE(JVMSupport::isJvmInternalThread(current, &jni, &thread));
+    EXPECT_FALSE(current->isJvmInternalClassified());
+    EXPECT_EQ(1, deleted_refs);
+    EXPECT_EQ(0, deallocated);
+}
+
+TEST_F(JvmInternalThreadClassificationTest, MissingClassClearsItsExceptionAndDoesNotCache) {
+    class_missing = exception_pending = true;
+    EXPECT_TRUE(JVMSupport::isJvmInternalThread(current, &jni));
+    EXPECT_FALSE(current->isJvmInternalClassified());
+    EXPECT_EQ(1, cleared);
+    EXPECT_EQ(1, deleted_refs);
+    EXPECT_EQ(0, signature_calls);
+}
+
+TEST_F(JvmInternalThreadClassificationTest, MissingClassWithoutExceptionDoesNotClear) {
+    class_missing = true;
+    EXPECT_TRUE(JVMSupport::isJvmInternalThread(current, &jni, &thread));
+    EXPECT_FALSE(current->isJvmInternalClassified());
+    EXPECT_EQ(0, cleared);
+    EXPECT_EQ(0, deleted_refs);
+}
+
+TEST_F(JvmInternalThreadClassificationTest, FailedCurrentThreadLookupDoesNotCacheOrLeakReturnedRef) {
+    current_error = JVMTI_ERROR_INTERNAL;
+    EXPECT_TRUE(JVMSupport::isJvmInternalThread(current, &jni));
+    EXPECT_FALSE(current->isJvmInternalClassified());
+    EXPECT_EQ(1, deleted_refs);
+    EXPECT_EQ(0, signature_calls);
+}
+
+TEST_F(JvmInternalThreadClassificationTest, NullCurrentThreadDoesNotCacheOrDeleteNullRef) {
+    current_missing = true;
+    EXPECT_TRUE(JVMSupport::isJvmInternalThread(current, &jni));
+    EXPECT_FALSE(current->isJvmInternalClassified());
+    EXPECT_EQ(0, deleted_refs);
+    EXPECT_EQ(0, signature_calls);
+}
+
+TEST_F(JvmInternalThreadClassificationTest, UnavailableJniRejectsWithoutCaching) {
+    vm_functions.GetEnv = [](JavaVM*, void**, jint) -> jint { return JNI_EDETACHED; };
+    VMTestAccessor::setVm(&vm);
+    EXPECT_TRUE(JVMSupport::isJvmInternalThread(current));
+    EXPECT_FALSE(current->isJvmInternalClassified());
+    EXPECT_EQ(0, current_calls);
+}
+
+TEST_F(JvmInternalThreadClassificationTest, UnavailableJvmtiRejectsWithoutCaching) {
+    VMTestAccessor::setJvmti(nullptr);
+    EXPECT_TRUE(JVMSupport::isJvmInternalThread(current, &jni));
+    EXPECT_FALSE(current->isJvmInternalClassified());
+}
+
+
+} // namespace
+
 // ---------------------------------------------------------------------------
 // ProfilerTestAccessor — friend of Profiler, lets tests force the internal
 // state machine to a known value so checkState()/start()/check() can be
@@ -85,9 +488,18 @@ public:
         return p->_state.load(std::memory_order_acquire);
     }
     // The stack walker mode as Profiler::start() resolved it from the arguments.
+    static void syntheticThreadStart() { Profiler::instance()->onThreadStart(nullptr, nullptr, nullptr); }
     static CStack getCStack(Profiler* p) { return p->_cstack; }
     static void setCStack(Profiler* p, CStack c) { p->_cstack = c; }
 };
+
+TEST_F(JvmInternalThreadClassificationTest, SyntheticStartPreservesKnownInternalStatus) {
+    current->setJvmInternalThread(true);
+    ProfilerTestAccessor::syntheticThreadStart();
+    EXPECT_TRUE(current->isJvmInternalClassified());
+    EXPECT_TRUE(current->isJvmInternalThread());
+    EXPECT_EQ(0, signature_calls);
+}
 
 // GetCurrentThread failing is exactly what JVMThread::currentThreadSlow()
 // sees against a JVM that hasn't (yet) attached this thread — it early

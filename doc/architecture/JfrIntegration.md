@@ -12,6 +12,7 @@ The profiler writes its own JFR files natively; it does not use the JDK's
 | `flightRecorder.h` / `flightRecorder.cpp` | `FlightRecorder` (public entry points), `Recording` (one open recording file), `Lookup` (per-dump symbolication), `MethodMap` / `MethodInfo` |
 | `flightRecorder.inline.h` | `MethodInfo::getLineNumber()` and `MethodInfo::isHidden()` |
 | `jfrMetadata.h` / `jfrMetadata.cpp` | `JfrType` IDs and the `JfrMetadata` type tree |
+| `recordingOutput.h` | Sticky output errors, disjoint append reservations and native delivery custody |
 | `buffers.h` | `Buffer` / `RecordingBuffer`: big-endian and LEB128 encoders, flush thresholds |
 
 Citations below are `file:line` relative to that directory unless a path is
@@ -33,7 +34,9 @@ Profiler
  └─ FlightRecorder _jfr           _rec_lock (SpinLock), _filename, _args
      └─ Recording* _rec           one open file descriptor (_fd)
          ├─ RecordingBuffer _buf[CONCURRENCY_LEVEL]     event buffers, one per lock stripe
+         ├─ RecordingBuffer _cold_failure_buf    _buf[0] bytes held after a failed cold flush
          ├─ ThreadIdTable _thread_ids[CONCURRENCY_LEVEL][2]  threads seen, per stripe
+         ├─ VirtualThreadMap _virtual_threads[CONCURRENCY_LEVEL]  virtual threads seen, per stripe
          ├─ Buffer _cpu_monitor_buf
          └─ MethodMap _method_map  method constant pool, kept across chunks
 ```
@@ -41,18 +44,20 @@ Profiler
 - `FlightRecorder::start()` opens `args.file()` and creates the `Recording`, charging
   `sizeof(Recording)` (which embeds all the buffers) to `NM_JFR_BUFFERS`
   (`flightRecorder.cpp:2707-2736`).
-- `stop()` nulls `_rec` and deletes the `Recording`, whose destructor calls
-  `finishChunk(true)` (`flightRecorder.cpp:2738-2752`, `1005-1008`).
+- `stop()` seals and closes the output before deleting the `Recording`. A failed
+  write, patch or close retains the owner and refuses a new recording.
 - `dump(filename)` calls `Recording::switchChunk()`; dumping to the recording's
   own file is rejected (`flightRecorder.cpp:2754-2776`).
 
-These three take `_rec_lock` exclusively. Every record path takes it shared
-through `OptionalSharedLockGuard`, which gives up after
-`DEFAULT_SHARED_SPIN_BUDGET` (256) failed CAS attempts or as soon as it sees the
-exclusive lock held (`spinLock.h:59`, `77-90`, `128-143`). `recordEvent()` and
-`recordEventDelegated()` count such drops in `SAMPLES_DROPPED_REC_LOCK`
-(`flightRecorder.cpp:2908-2910`, `2939-2941`); the other record paths skip the
-event silently.
+These three and the normal timer's `wallClockEpoch()` take `_rec_lock` exclusively.
+The timer waits for ownership so closed scaling metadata cannot be dropped.
+Other record paths take it shared through `OptionalSharedLockGuard`.
+
+Shared acquisition stops after `DEFAULT_SHARED_SPIN_BUDGET` (256) failed CAS
+attempts or when an exclusive owner is observed. `recordEvent()` and
+`recordEventDelegated()` count these drops in `SAMPLES_DROPPED_REC_LOCK`.
+
+Other shared record paths skip contention silently.
 
 ## Event Buffers
 
@@ -80,6 +85,20 @@ the thread appears in the chunk's thread pool (`flightRecorder.cpp:2873-2906`).
 the JVM instead (HotSpot `RequestStackTrace`): it writes a stack-trace ID of 0
 and the correlation ID (`flightRecorder.cpp:2914-2943`, `flightRecorder.h:646-651`).
 
+ASGCT wall sampling keeps the stripe through cached-ID publication and tail commit.
+Ordinary and deferred writes return independent success results. A failed tail write
+must not consume its retained ID, context, state or weight. The explicit wall serializer
+rejects a thread-pool insertion failure before it appends event bytes.
+
+Stop retries full thread tables without a dump while output is healthy. Under exclusive
+`_rec_lock`, it archives IDs before clearing full table slots. Bounded retries admit
+retained tails, and stop counts a tail it still cannot write as dropped; `writeThreads()`
+unions archived and current IDs without duplicates.
+
+The archive vector is allocated only during recovery and charged to `NM_JFR_BUFFERS`.
+Serialization clears its IDs; recording destruction frees its capacity before the next start.
+Signal-side admission failures only set an atomic stripe bit and do not allocate.
+
 ### Buffer layout and thresholds
 
 | Constant | Value | Source |
@@ -95,8 +114,14 @@ the recording rather than the neighbouring buffer (`buffers.h:15-22`,
 
 `Recording::flushIfNeeded(buf, limit)` flushes when `offset() >= limit`, with
 `limit` defaulting to `JFR_EVENT_FLUSH_THRESHOLD` (`flightRecorder.cpp:1368-1372`).
-`Recording::flush()` is a plain `write(2)` of the buffer to `_fd`, followed by
-an atomic add to `_bytes_written` and a reset (`flightRecorder.cpp:1360-1366`).
+`Recording::flush()` reserves a disjoint file range and uses bounded `pwrite()`
+retries. It resets the buffer only after every byte is written. Output failure
+is sticky and stops later event admission.
+Cold sequences (the constructor, `finishChunk()` and the `switchChunk()` restart)
+write only to stripe 0. After their first failed flush, that stripe serves as
+scratch for the rest of the sequence. The sequence then returns before its next
+step that changes shared state, and stripe 0 again holds the bytes it held at the
+failure.
 There is no background writer: the thread that fills a buffer past the
 threshold, which can be a signal handler, writes it out.
 
@@ -144,6 +169,28 @@ events write the context snapshot taken when the allocation was tracked
 (`writeContextSnapshot()`, `flightRecorder.cpp:2345-2352`,
 `livenessTracker.cpp:2411`).
 
+Retained unowned wall tails write their saved span/root IDs and tags, not live TLS.
+Each pending epoch segment also writes its original epoch-window start timestamp.
+Consumers must apply the scale of the window containing that timestamp, not the
+later serialization time. Ordinary unit samples keep serialization timestamps;
+the MethodSample schema is unchanged.
+
+`Recording` keeps closed wall epochs under exclusive `_rec_lock` access.
+Dump locks the normal timer's epoch mutex before all recording stripes and closes
+the open window before sealing. Timer exit closes its final window before JFR stop.
+
+After extraction, the writer prunes epochs with no pending tail and replays the
+rest into its new chunk. Repeated dumps keep each retained tail's scale available.
+
+The map holds retained origins and recently closed epochs, charged to `NM_WALLCLOCK`.
+The timer prunes it when it reaches twice the size the last prune kept, and at least 4096 entries.
+An entry takes about 100 bytes on 64-bit hosts, so the floor is about 400 KiB.
+Before that prune, the timer locks and unlocks each stripe in turn, never all at once.
+This waits for deferrals that read a closed epoch. Later deferrals read its successor.
+Dump collects pending origins while all stripes exclude tail writes and deferred
+weight publication. Signal handlers never access or allocate this map.
+See [TLSContext](TLSContext.md#retained-unowned-wall-context).
+
 ### Writers outside `recordEvent()`
 
 - `wallClockEpoch()`, `recordTraceRoot()`, `recordQueueTime()`,
@@ -156,10 +203,46 @@ events write the context snapshot taken when the allocation was tracked
 - `cpuMonitorCycle()` writes `jdk.CPULoad` into `_cpu_monitor_buf`, which
   `finishChunk()` flushes; nothing in `ddprof-lib/src/main/cpp` calls it today.
 
+## TaskBlock Diagnostic Receipts
+
+DEBUG builds keep a process-lifetime `TaskBlockDiagnostics` ring in `Profiler`,
+outside `Recording`. Its 4,096 cells occupy 736 KiB, plus fixed stage counters
+and cursors, charged to `NM_MISC`. Release libraries contain no ring or probes.
+
+Receipts identify activity admission, tracker entry/exit, lifecycle invalidation,
+eligibility, stack capture and recorder admission. Paired API owners retain their
+origin token, native lifecycle, recording epoch, owner and state in a 40-byte
+DEBUG-only payload. Existing owner accounting includes ABI alignment padding.
+
+Each cell has 22 atomic payload words and one atomic publication word. Writers
+reserve a nonwrapping ticket with at most eight CAS attempts and try one cell CAS.
+Busy or superseded claims drop diagnostics, not application events.
+
+Readers accept only the same committed ticket before and after atomic payload
+loads. Snapshots expose overwritten ranges, gaps, reservation/cell losses and
+sequence exhaustion. Stage totals are observational, not a coherent snapshot.
+
+`TaskBlockRecorderTestSupport` reads versioned primitive snapshots through DEBUG
+JNI and persists raw evidence from Java cleanup, independently of JFR. Timestamps
+and frequency use the profiler's TSC clock; unavailable identity fields have validity bits.
+
+The primitive snapshot header contains version, row width, capacity, requested cursor,
+oldest/high tickets, reservation/cell losses, exhaustion, TSC frequency/ticks, stage
+count and a nearby wall-clock microsecond anchor. Stage totals precede fixed-width rows.
+
+Each row contains its ticket and the 22 fields named by `TaskBlockDiagnosticRecord::Field`.
+Ticket zero marks a gap. Native stage names accompany the persisted binary snapshots;
+the Java evidence file also includes candidate, profiler, build and JVM identities.
+
+`BUFFER_ACCEPTED` means serialization returned, not delivery to a JFR consumer.
+Attribution needs complete identity-qualified receipts without diagnostic loss;
+missing receipts or a later missing decoded event do not establish recorder rejection.
+
 ## Chunk Lifecycle
 
-A recording file holds one JFR chunk at a time. `dump()` finishes it, copies it
-out, truncates the file, and starts the next chunk.
+A recording holds an open JFR chunk after any sealed, undelivered chunks.
+`dump()` seals the open chunk and copies the complete retained prefix. It
+truncates the source only after successful copying and destination close.
 
 ```
 Recording()          header, metadata, settings, OS/CPU/JVM info, system props,
@@ -167,8 +250,8 @@ Recording()          header, metadata, settings, OS/CPU/JVM info, system props,
    ... events appended to _buf[0..15] by samplers ...
 finishChunk()        info events, flush all 16 buffers, write constant pool,
                      back-patch sizes and chunk header
-switchChunk(fd)      finishChunk(true, true), copy [0, chunk_end) to fd,
-                     truncate, rewrite header/metadata/info events
+switchChunk(fd)      finishChunk(true, true), copy retained prefix, close fd,
+                     truncate only on success; start next chunk after retained bytes
 ```
 
 The start-of-chunk events go into `_buf[0]`; OS/CPU/JVM info, system
@@ -177,6 +260,31 @@ properties and native libraries can be turned off with `NO_SYSTEM_INFO`,
 `1188-1205`). `writeHeader()` writes a 68-byte header whose chunk size is a
 1 GiB placeholder ("for JMC to skip incomplete chunk") and whose offsets are 0
 (`flightRecorder.cpp:1396-1411`).
+
+### Delivery custody
+
+`RecordingOutput::Delivery` identifies the recording, inclusive chunk range,
+byte count and inherited prefix size. It certifies native write/copy/close
+completion, not consumer decoding or receiving credit.
+
+Dump rejects aliases to the source before truncating the destination. A failed
+copy keeps sealed chunks and starts the next chunk after them. A later successful
+dump delivers all retained chunks with their original clocks and constant pools.
+If the copy and close succeed but the source cannot truncate or write the next
+chunk header, dump still certifies the delivered chunks, which leave the
+recording's custody, then returns "Recording delivered; continuing the recording
+failed" with the output quarantined.
+
+Write, patch and close failures quarantine the output. Stop shuts down producers
+and latches the profiler's non-restartable `ERROR` state. Recording buffers,
+dictionary roots and uncommitted wall tails stay owned: stop skips
+`Profiler::releaseRecordingMemory()`.
+
+`FlightRecorder::outputQuarantined()` checks terminal state under its shared lock on normal threads.
+Stop checks after tail flush failures and before capacity retries, including failures raised by the flush.
+Lock contention is not quarantine.
+
+A failed close is not retried because descriptor ownership is platform-dependent.
 
 ### `finishChunk()`
 
@@ -220,7 +328,8 @@ runs `_jfr.stop()` the same way.
 3. `lockAll()` takes all 16 stripe locks, runs the JFR operation, `unlockAll()`.
    With every stripe held, no sampler can write to a `RecordingBuffer` or to
    `CallTraceStorage` while the chunk is finished.
-4. `clearStandby()` on the three dictionaries.
+4. On success, `clearStandby()` on the three dictionaries. Failed output keeps
+   those roots owned.
 
 ## Metadata
 
@@ -295,10 +404,10 @@ the pool count is not known up front. A 1-byte placeholder is written and
 | Pool | Written by | Source of entries | Always present |
 |------|------------|-------------------|----------------|
 | `jdk.types.FrameType` | `writeFrameTypes()` | fixed list of 8 | yes |
-| `jdk.types.ThreadState` | `writeThreadStates()` | fixed list of 10 | yes |
+| `jdk.types.ThreadState` | `writeThreadStates()` | fixed list of 11 | yes |
 | `datadog.types.ExecutionMode` | `writeExecutionModes()` | fixed list of 6 | yes |
 | `profiler.types.LogLevel` | `writeLogLevels()` | fixed list | yes |
-| `java.lang.Thread` | `writeThreads()` | `_thread_ids` + `ThreadInfo` | yes (contains the recording thread) |
+| `java.lang.Thread` | `writeThreads()` | `_thread_ids` + stop-time archived IDs + `ThreadInfo`, then `_virtual_threads` | yes (contains the recording thread) |
 | `jdk.types.StackTrace` | `writeStackTraces()` | `CallTraceStorage` | no |
 | `jdk.types.Method` | `writeMethods()` | `MethodMap` rows marked this chunk | no |
 | `java.lang.Class` | `writeClasses()` | `Profiler::classMap()->standby()` | no |
@@ -334,6 +443,24 @@ Each pool has its own deduplication:
   `writeThreads()` flips `_active_index`, collects and clears the previous set,
   and names each thread from `ThreadInfo`, or `[tid=N]` if unknown
   (`flightRecorder.cpp:1873-1923`).
+- **Virtual threads:** a TaskBlock event that carries a `VirtualThreadIdentity`
+  references a separate key space. `addVirtualThread()` stores the Java thread
+  id and name in `_virtual_threads[lock_index]`. It does not add the carrier tid.
+  The key is `virtualThreadKey(id)`, which is `2^32 + id` for an id in
+  `[1, 2^62)`. No key can equal an `int` tid, even a negative tid that is
+  sign-extended to 64 bits. The entry has a null `osName`, `osThreadId` 0, the
+  Java name as `javaName` and the id as `javaThreadId`. The type has no
+  `virtual` field, so `osThreadId` 0 identifies a virtual thread. Platform
+  entries keep their encoding.
+  `writeThreads()` writes each id once, after the platform entries, and then
+  clears the maps. It runs under the exclusive `_rec_lock`, and writers hold
+  the stripe and the shared `_rec_lock`, so the maps need no double buffer.
+  A chunk admits about `VIRTUAL_THREAD_POOL_CAPACITY` (16384) new entries.
+  Concurrent stripes can each add one more, and a virtual thread seen on two
+  stripes uses two entries. Past the limit, a new
+  id is rejected before any event bytes and `task_block_virtual_thread_pool_full`
+  is incremented. The maps allocate (charged to `NM_JFR_BUFFERS`), so this path
+  is not signal-safe.
 
 ### Method pool
 

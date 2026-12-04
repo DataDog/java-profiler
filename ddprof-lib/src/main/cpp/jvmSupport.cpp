@@ -7,11 +7,13 @@
 
 #include "asyncSampleMutex.h"
 #include "common.h"
+#include "counters.h"
 #include "frames.h"
 #include "jniHelper.h"
 #include "log.h"
 #include "os.h"
 #include "profiler.h"
+#include "signalSafety.h"
 #include "threadLocalData.inline.h"
 #include "threadLocalDataPool.h"
 #include "vmEntry.h"
@@ -20,17 +22,88 @@
 
 #include <jni.h>
 
+#include <atomic>
+
+using JniFunction = void (JNICALL*)();
+using IsVirtualThreadFunction = jboolean (JNICALL*)(JNIEnv*, jobject);
+
+static constexpr jint JNI_VERSION_19_VALUE = 0x00130000;
+static constexpr int IS_VIRTUAL_THREAD_INDEX = 234;
+
+static_assert(sizeof(JniFunction) == sizeof(void*),
+              "JNI function table entries must be pointer-sized");
 
 volatile JVMSupport::JMethodIDLoadStats JVMSupport::jmethodID_load_state = JVMSupport::No_loaded;
 Mutex JVMSupport::_initialization_lock;
 volatile jlong JVMSupport::_max_heap_bytes = -1;
-
 
 // This method must be called after JVM has been properly initialized, e.g. after JVMTI::VMinit()
 // callback.
 // Currently, there are two paths lead to this call
 // - JVMTI::VMInit() callback (vmEntry.cpp)
 // - JavaProfiler.getInstance() via JNI down call - JVM must have been initialized
+bool JVMSupport::isPlatformThread(JNIEnv* jni, jthread thread) {
+    if (jni == nullptr || thread == nullptr || jni->functions == nullptr) return false;
+    jint jni_version = jni->GetVersion();
+    if (jni_version <= 0) return false;
+    if (jni_version < JNI_VERSION_19_VALUE) return true;
+    // Slot 234 is verified only on HotSpot; other VMs at JNI >= 19 fail closed
+    // without reading it, which keeps every JNI-classified producer inert there.
+    if (!VM::isHotspot()) return false;
+
+    const JniFunction* functions =
+        reinterpret_cast<const JniFunction*>(jni->functions);
+    IsVirtualThreadFunction is_virtual_thread =
+        reinterpret_cast<IsVirtualThreadFunction>(
+            functions[IS_VIRTUAL_THREAD_INDEX]);
+    if (is_virtual_thread == nullptr) {
+        Counters::increment(TASK_BLOCK_VIRTUAL_THREAD_DETECTION_FAILED);
+        static std::atomic<bool> warning_emitted{false};
+        bool expected = false;
+        if (warning_emitted.compare_exchange_strong(expected, true,
+                                                     std::memory_order_relaxed)) {
+            LOG_WARN("Failed to resolve IsVirtualThread from the JNI function table "
+                     "even though JNI version is 19 or later; JVM producer callbacks "
+                     "will be ignored");
+        }
+        return false;
+    }
+    return is_virtual_thread(jni, thread) == JNI_FALSE;
+}
+
+bool JVMSupport::isJvmInternalThread(ProfiledThread* current, JNIEnv* jni,
+                                     jthread thread) {
+    DEBUG_ASSERT_NOT_IN_SIGNAL();
+    if (current->isJvmInternalClassified()) return current->isJvmInternalThread();
+    if (jni == nullptr) jni = VM::jni();
+    jvmtiEnv* jvmti = VM::jvmti();
+    if (jni == nullptr || jvmti == nullptr) return true;
+
+    bool owns_thread = thread == nullptr;
+    if (owns_thread && (jvmti->GetCurrentThread(&thread) != JVMTI_ERROR_NONE ||
+                        thread == nullptr)) {
+        if (thread != nullptr) jni->DeleteLocalRef(thread);
+        return true;
+    }
+    jclass cls = jni->GetObjectClass(thread);
+    bool internal = true;
+    if (cls != nullptr) {
+        char* signature = nullptr;
+        if (jvmti->GetClassSignature(cls, &signature, nullptr) == JVMTI_ERROR_NONE &&
+            signature != nullptr) {
+            // InnocuousThread marks JDK pollers/cleaners, not application tasks.
+            internal = strcmp(signature, "Ljdk/internal/misc/InnocuousThread;") == 0;
+            current->setJvmInternalThread(internal);
+        }
+        if (signature != nullptr) jvmti->Deallocate(reinterpret_cast<unsigned char*>(signature));
+        jni->DeleteLocalRef(cls);
+    } else if (jni->ExceptionCheck()) {
+        jni->ExceptionClear();
+    }
+    if (owns_thread) jni->DeleteLocalRef(thread);
+    return internal;
+}
+
 bool JVMSupport::initialize() {
     MutexLocker locker(_initialization_lock);
 

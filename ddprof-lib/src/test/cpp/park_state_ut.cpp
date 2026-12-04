@@ -22,6 +22,7 @@
 #include "threadLocalData.h"
 #include "threadFilter.h"
 #include "wallClock.h"
+#include "wallClockBlockTracker.h"
 
 namespace {
 
@@ -39,9 +40,10 @@ TestProfiledThread testThread(int tid) {
 
 } // namespace
 
-// Tests cover FLAG_PARKED lifecycle and the once-per-run slot filter state transitions.
-// The slot state lives in ThreadFilter process-lifetime storage so the wall-clock
-// timer can read it without dereferencing per-thread objects from another thread.
+// Tests cover FLAG_PARKED lifecycle and owned-block slot state transitions.
+// The slot state lives in WallClockBlockTracker process-lifetime storage so the
+// wall-clock timer can read it without dereferencing per-thread objects from
+// another thread.
 
 TEST(ProfiledThreadParkStateTest, ParkFlagLifecycle) {
   TestProfiledThread thread = testThread(12345);
@@ -137,62 +139,105 @@ TEST(ProfiledThreadParkStateTest, ParkExitReturnsZeroTokenWhenBlockRunWasNotArme
   EXPECT_EQ(0ULL, park_block_token);
 }
 
-TEST(WallClockOncePerRunFilterTest, SlotStateTransitions) {
-  ThreadFilter::Slot slot;
+TEST(ProfiledThreadParkStateTest, ParkExitReturnsEntrySnapshot) {
+  TestProfiledThread thread = testThread(12351);
+  Context entered{};
+  entered.spanId = 17;
+  entered.rootSpanId = 18;
+  ASSERT_TRUE(thread->parkEnter(123, entered));
+  thread->setParkBlockToken(456);
 
-  EXPECT_FALSE(slot.sampledThisRun());
-  EXPECT_EQ(OSThreadState::UNKNOWN, slot.lastSampledState());
+  u64 start_ticks = 0;
+  u64 token = 0;
+  Context exited{};
+  ASSERT_TRUE(thread->parkExit(start_ticks, exited, token));
+  EXPECT_EQ(123ULL, start_ticks);
+  EXPECT_EQ(456ULL, token);
+  EXPECT_EQ(17ULL, exited.spanId);
+  EXPECT_EQ(18ULL, exited.rootSpanId);
+}
+
+TEST(ProfiledThreadMonitorStateTest, MatchingExitReturnsEntrySnapshot) {
+  TestProfiledThread thread = testThread(12352);
+  Context entered{};
+  entered.spanId = 21;
+  ASSERT_TRUE(thread->monitorEnter(
+      100, entered, 200, OSThreadState::MONITOR_WAIT));
+  thread->setMonitorBlockToken(300);
+
+  u64 start_ticks = 0;
+  u64 blocker = 0;
+  u64 token = 0;
+  Context exited{};
+  ASSERT_TRUE(thread->monitorExit(OSThreadState::MONITOR_WAIT, start_ticks,
+                                  exited, blocker, token));
+  EXPECT_EQ(100ULL, start_ticks);
+  EXPECT_EQ(200ULL, blocker);
+  EXPECT_EQ(300ULL, token);
+  EXPECT_EQ(21ULL, exited.spanId);
+}
+
+TEST(ProfiledThreadMonitorStateTest, NestedContentionDoesNotReplaceObjectWait) {
+  TestProfiledThread thread = testThread(12353);
+  Context context{};
+  ASSERT_TRUE(thread->monitorEnter(
+      100, context, 200, OSThreadState::OBJECT_WAIT));
+  thread->setMonitorBlockToken(300);
+  EXPECT_FALSE(thread->monitorEnter(
+      400, context, 500, OSThreadState::MONITOR_WAIT));
+
+  u64 start_ticks = 0;
+  u64 blocker = 0;
+  u64 token = 0;
+  Context exited{};
+  EXPECT_FALSE(thread->monitorExit(OSThreadState::MONITOR_WAIT, start_ticks,
+                                   exited, blocker, token));
+  ASSERT_TRUE(thread->monitorExit(OSThreadState::OBJECT_WAIT, start_ticks,
+                                  exited, blocker, token));
+  EXPECT_EQ(100ULL, start_ticks);
+  EXPECT_EQ(200ULL, blocker);
+  EXPECT_EQ(300ULL, token);
+}
+
+TEST(ProfiledThreadMonitorStateTest, ClearAllowsRecoveryFromStaleState) {
+  TestProfiledThread thread = testThread(12354);
+  Context context{};
+  ASSERT_TRUE(thread->monitorEnter(
+      100, context, 200, OSThreadState::OBJECT_WAIT));
+  thread->setMonitorBlockToken(300);
+  thread->clearMonitorBlock();
+
+  ASSERT_TRUE(thread->monitorEnter(
+      400, context, 500, OSThreadState::MONITOR_WAIT));
+  EXPECT_EQ(0ULL, thread->monitorBlockToken());
+}
+
+TEST(WallClockOwnedBlockFilterTest, SlotStateTransitions) {
+  WallClockBlockTracker::BlockState slot;
+
   EXPECT_EQ(OSThreadState::UNKNOWN, slot.activeBlockState());
 
-  // First signal: arm.
   slot.setActiveBlockState(OSThreadState::SLEEPING);
-  slot.markSampledThisRun(OSThreadState::SLEEPING);
-  EXPECT_TRUE(slot.sampledThisRun());
-  EXPECT_EQ(OSThreadState::SLEEPING, slot.lastSampledState());
   EXPECT_EQ(OSThreadState::SLEEPING, slot.activeBlockState());
 
-  // Same state again: suppress (flag + state both match).
-  EXPECT_TRUE(slot.sampledThisRun() &&
-              OSThreadState::SLEEPING == slot.lastSampledState());
-  EXPECT_TRUE(slot.sampledThisRun() &&
-              slot.activeBlockState() == slot.lastSampledState());
-
-  // Transition within skip set (SLEEPING -> CONDVAR_WAIT): state mismatch -> re-arm.
   slot.setActiveBlockState(OSThreadState::CONDVAR_WAIT);
-  EXPECT_FALSE(slot.sampledThisRun() &&
-               OSThreadState::CONDVAR_WAIT == slot.lastSampledState());
-  slot.markSampledThisRun(OSThreadState::CONDVAR_WAIT);
-  EXPECT_TRUE(slot.sampledThisRun());
-  EXPECT_EQ(OSThreadState::CONDVAR_WAIT, slot.lastSampledState());
-  EXPECT_TRUE(slot.sampledThisRun() &&
-              slot.activeBlockState() == slot.lastSampledState());
-
-  // Leave skip set: reset -> next blocked entry re-arms.
+  EXPECT_EQ(OSThreadState::CONDVAR_WAIT, slot.activeBlockState());
   slot.setActiveBlockState(OSThreadState::UNKNOWN);
-  slot.resetSampledRun(OSThreadState::RUNNABLE);
-  EXPECT_FALSE(slot.sampledThisRun());
-  EXPECT_EQ(OSThreadState::RUNNABLE, slot.lastSampledState());
   EXPECT_EQ(OSThreadState::UNKNOWN, slot.activeBlockState());
-
-  slot.setActiveBlockState(OSThreadState::SLEEPING);
-  slot.markSampledThisRun(OSThreadState::SLEEPING);
-  EXPECT_TRUE(slot.sampledThisRun());
-  EXPECT_EQ(OSThreadState::SLEEPING, slot.lastSampledState());
-  EXPECT_EQ(OSThreadState::SLEEPING, slot.activeBlockState());
 }
 
 TEST(WallClockOncePerRunFilterTest, UnownedBlockedFallbackCarriesWeight) {
-  ThreadFilter::Slot slot;
+  WallClockBlockTracker::BlockState slot;
 
   EXPECT_TRUE(slot.shouldRecordUnownedBlockedSample());
   EXPECT_EQ(1ULL, slot.consumeUnownedBlockedWeight());
 
-  for (u64 i = 1; i < ThreadFilter::Slot::kUnownedBlockedFallbackRatio; i++) {
+  for (u64 i = 1; i < WallClockBlockTracker::BlockState::kUnownedBlockedFallbackRatio; i++) {
     EXPECT_FALSE(slot.shouldRecordUnownedBlockedSample());
   }
 
   EXPECT_TRUE(slot.shouldRecordUnownedBlockedSample());
-  EXPECT_EQ(ThreadFilter::Slot::kUnownedBlockedFallbackRatio,
+  EXPECT_EQ(WallClockBlockTracker::BlockState::kUnownedBlockedFallbackRatio,
             slot.consumeUnownedBlockedWeight());
 
   slot.restoreUnownedBlockedWeight(4);
@@ -204,57 +249,62 @@ TEST(WallClockOncePerRunFilterTest, UnownedBlockedFallbackCarriesWeight) {
 }
 
 TEST(WallClockOncePerRunFilterTest, UnownedBlockedFallbackFlushesTailWeightWithRecordedStack) {
-  ThreadFilter::Slot slot;
+  WallClockBlockTracker::BlockState slot;
 
   ASSERT_TRUE(slot.shouldRecordUnownedBlockedSample());
   EXPECT_EQ(1ULL, slot.consumeUnownedBlockedWeight());
   slot.recordUnownedBlockedSample(42, OSThreadState::SLEEPING);
 
-  for (u64 i = 1; i < ThreadFilter::Slot::kUnownedBlockedFallbackRatio; i++) {
+  for (u64 i = 1; i < WallClockBlockTracker::BlockState::kUnownedBlockedFallbackRatio; i++) {
     EXPECT_FALSE(slot.shouldRecordUnownedBlockedSample());
   }
 
   u64 call_trace_id = 0;
   u64 weight = 0;
   OSThreadState state = OSThreadState::UNKNOWN;
-  EXPECT_TRUE(slot.flushUnownedBlockedTail(call_trace_id, weight, state));
+  EXPECT_TRUE(slot.peekUnownedBlockedTail(call_trace_id, weight, state));
   EXPECT_EQ(42ULL, call_trace_id);
-  EXPECT_EQ(ThreadFilter::Slot::kUnownedBlockedFallbackRatio - 1, weight);
+  EXPECT_EQ(WallClockBlockTracker::BlockState::kUnownedBlockedFallbackRatio - 1, weight);
   EXPECT_EQ(OSThreadState::SLEEPING, state);
 
-  EXPECT_FALSE(slot.flushUnownedBlockedTail(call_trace_id, weight, state));
+  // The dump-time liveness hook must still see the ID after preparation.
+  EXPECT_EQ(42ULL, slot.unowned_blocked_call_trace_id.load(std::memory_order_acquire));
+  slot.resetUnownedBlockedSampling();
+  EXPECT_EQ(0ULL, slot.unowned_blocked_call_trace_id.load(std::memory_order_acquire));
+
+  EXPECT_FALSE(slot.peekUnownedBlockedTail(call_trace_id, weight, state));
   EXPECT_TRUE(slot.shouldRecordUnownedBlockedSample());
   EXPECT_EQ(1ULL, slot.consumeUnownedBlockedWeight());
 }
 
 TEST(WallClockOncePerRunFilterTest, UnownedBlockedFallbackDoesNotFlushWithoutRecordedStack) {
-  ThreadFilter::Slot slot;
+  WallClockBlockTracker::BlockState slot;
 
   ASSERT_TRUE(slot.shouldRecordUnownedBlockedSample());
   EXPECT_EQ(1ULL, slot.consumeUnownedBlockedWeight());
 
-  for (u64 i = 1; i < ThreadFilter::Slot::kUnownedBlockedFallbackRatio; i++) {
+  for (u64 i = 1; i < WallClockBlockTracker::BlockState::kUnownedBlockedFallbackRatio; i++) {
     EXPECT_FALSE(slot.shouldRecordUnownedBlockedSample());
   }
 
   u64 call_trace_id = 0;
   u64 weight = 0;
   OSThreadState state = OSThreadState::UNKNOWN;
-  EXPECT_FALSE(slot.flushUnownedBlockedTail(call_trace_id, weight, state));
+  EXPECT_FALSE(slot.peekUnownedBlockedTail(call_trace_id, weight, state));
   EXPECT_EQ(0ULL, call_trace_id);
-  EXPECT_EQ(ThreadFilter::Slot::kUnownedBlockedFallbackRatio - 1, weight);
+  EXPECT_EQ(WallClockBlockTracker::BlockState::kUnownedBlockedFallbackRatio - 1, weight);
   EXPECT_EQ(OSThreadState::UNKNOWN, state);
   EXPECT_TRUE(slot.shouldRecordUnownedBlockedSample());
 }
 
 TEST(WallClockOncePerRunFilterTest, UnownedBlockedFallbackDoesNotFlushWithoutSavedState) {
-  ThreadFilter::Slot slot;
+  WallClockBlockTracker::BlockState slot;
 
   ASSERT_TRUE(slot.shouldRecordUnownedBlockedSample());
   EXPECT_EQ(1ULL, slot.consumeUnownedBlockedWeight());
   slot.recordUnownedBlockedSample(42, OSThreadState::SLEEPING);
 
-  for (u64 i = 1; i < ThreadFilter::Slot::kUnownedBlockedFallbackRatio; i++) {
+  for (u64 i = 1; i < WallClockBlockTracker::BlockState::kUnownedBlockedFallbackRatio; i++) {
     EXPECT_FALSE(slot.shouldRecordUnownedBlockedSample());
   }
 
@@ -263,14 +313,14 @@ TEST(WallClockOncePerRunFilterTest, UnownedBlockedFallbackDoesNotFlushWithoutSav
   u64 call_trace_id = 0;
   u64 weight = 0;
   OSThreadState state = OSThreadState::SLEEPING;
-  EXPECT_FALSE(slot.flushUnownedBlockedTail(call_trace_id, weight, state));
+  EXPECT_FALSE(slot.peekUnownedBlockedTail(call_trace_id, weight, state));
   EXPECT_EQ(42ULL, call_trace_id);
-  EXPECT_EQ(ThreadFilter::Slot::kUnownedBlockedFallbackRatio - 1, weight);
+  EXPECT_EQ(WallClockBlockTracker::BlockState::kUnownedBlockedFallbackRatio - 1, weight);
   EXPECT_EQ(OSThreadState::UNKNOWN, state);
 }
 
 TEST(WallClockOncePerRunFilterTest, UnownedBlockedTailStateConcurrentStress) {
-  ThreadFilter::Slot slot;
+  WallClockBlockTracker::BlockState slot;
   std::atomic<bool> start{false};
   std::atomic<int> invariant_failures{0};
   std::vector<std::thread> workers;
@@ -295,7 +345,7 @@ TEST(WallClockOncePerRunFilterTest, UnownedBlockedTailStateConcurrentStress) {
           u64 call_trace_id = 0;
           u64 weight = 0;
           OSThreadState state = OSThreadState::UNKNOWN;
-          bool flushed = slot.flushUnownedBlockedTail(call_trace_id, weight, state);
+          bool flushed = slot.peekUnownedBlockedTail(call_trace_id, weight, state);
           if (flushed &&
               (call_trace_id == 0 || weight == 0 ||
                state != OSThreadState::SLEEPING)) {
@@ -319,46 +369,42 @@ TEST(WallClockOncePerRunFilterTest, UnownedBlockedTailStateConcurrentStress) {
   u64 call_trace_id = 0;
   u64 weight = 0;
   OSThreadState state = OSThreadState::UNKNOWN;
-  EXPECT_FALSE(slot.flushUnownedBlockedTail(call_trace_id, weight, state));
+  EXPECT_FALSE(slot.peekUnownedBlockedTail(call_trace_id, weight, state));
 }
 
 TEST(WallClockOncePerRunFilterTest, FilterHelpersManageActiveBlockState) {
   ThreadFilter filter;
+  WallClockBlockTracker tracker;
+  filter.setBlockTracker(&tracker);
   filter.init("1");
-  ThreadFilter::SlotID slot_id = filter.registerThread();
+  ThreadFilter::SlotID slot_id = filter.registerThread(1234);
 
-  filter.enterBlockedRun(slot_id, OSThreadState::CONDVAR_WAIT);
-  ThreadFilter::Slot *slot = filter.slotForId(slot_id);
+  tracker.enterBlockedRun(&filter, slot_id, OSThreadState::CONDVAR_WAIT);
+  WallClockBlockTracker::BlockState *slot = tracker.slotForId(slot_id);
   ASSERT_NE(nullptr, slot);
   EXPECT_EQ(OSThreadState::CONDVAR_WAIT, slot->activeBlockState());
 
-  slot->markSampledThisRun(OSThreadState::CONDVAR_WAIT);
-  EXPECT_TRUE(slot->sampledThisRun());
-  EXPECT_TRUE(slot->sampledThisRun() &&
-              slot->activeBlockState() == slot->lastSampledState());
-
-  filter.exitBlockedRun(slot_id);
+  tracker.resetSlot(slot_id);
   EXPECT_EQ(OSThreadState::UNKNOWN, slot->activeBlockState());
-  EXPECT_FALSE(slot->sampledThisRun());
-  EXPECT_EQ(OSThreadState::RUNNABLE, slot->lastSampledState());
+  EXPECT_EQ(0ULL, slot->sampledBlockGeneration());
 }
 
-// Slot reuse: stale armed state from the previous owner must be cleared before
-// the new thread takes the slot (ThreadFilter::resetSlotRunState does this).
-TEST(WallClockOncePerRunFilterTest, ResetClearsArmedFlagOnSlotReuse) {
+TEST(WallClockOncePerRunFilterTest, ResetClearsOwnedBlockOnSlotReuse) {
   ThreadFilter filter;
+  WallClockBlockTracker tracker;
+  filter.setBlockTracker(&tracker);
   filter.init("1");
-  ThreadFilter::SlotID slot_id = filter.registerThread();
-  filter.enterBlockedRun(slot_id, OSThreadState::CONDVAR_WAIT);
-  ThreadFilter::Slot *slot = filter.slotForId(slot_id);
+  ThreadFilter::SlotID slot_id = filter.registerThread(1234);
+  tracker.enterBlockedRun(&filter, slot_id, OSThreadState::CONDVAR_WAIT);
+  WallClockBlockTracker::BlockState *slot = tracker.slotForId(slot_id);
   ASSERT_NE(nullptr, slot);
-  slot->markSampledThisRun(OSThreadState::CONDVAR_WAIT);
-  EXPECT_TRUE(slot->sampledThisRun());
   EXPECT_EQ(OSThreadState::CONDVAR_WAIT, slot->activeBlockState());
+  slot->markBlockGenerationSampled(slot->blockGeneration());
+  ASSERT_EQ(slot->blockGeneration(), slot->sampledBlockGeneration());
 
-  filter.resetSlotRunState(slot_id);
+  filter.unregisterThread(slot_id, 1234);
+  ASSERT_EQ(slot_id, filter.registerThread(5678));
 
-  EXPECT_FALSE(slot->sampledThisRun());
-  EXPECT_EQ(OSThreadState::UNKNOWN, slot->lastSampledState());
   EXPECT_EQ(OSThreadState::UNKNOWN, slot->activeBlockState());
+  EXPECT_EQ(0ULL, slot->sampledBlockGeneration());
 }

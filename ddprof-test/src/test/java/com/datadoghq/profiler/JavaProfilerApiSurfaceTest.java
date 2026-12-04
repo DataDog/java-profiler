@@ -7,6 +7,7 @@ package com.datadoghq.profiler;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
@@ -15,6 +16,7 @@ import java.util.HashSet;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 
+/** Locks the supported public boundary and package-scoped producer hooks. */
 public class JavaProfilerApiSurfaceTest {
   @Test
   public void nativeMemSeamsAreNotPublicApi() throws Exception {
@@ -27,11 +29,25 @@ public class JavaProfilerApiSurfaceTest {
   }
 
   @Test
-  public void ownedBlockHooksAreNotPublicApiBeforeTaskBlockInstrumentation() throws Exception {
-    assertNotPublic(JavaProfiler.class.getDeclaredMethod("parkEnter"));
+  public void taskBlockApiIsPublicButInternalHooksRemainPackageScoped() throws Exception {
+    Method parkEnter = JavaProfiler.class.getDeclaredMethod("parkEnter");
+    assertNotPublic(parkEnter);
+    assertEquals(boolean.class, parkEnter.getReturnType());
     assertNotPublic(JavaProfiler.class.getDeclaredMethod("parkExit", long.class, long.class));
+    Method virtualParkExit =
+        JavaProfiler.class.getDeclaredMethod("virtualParkExit", long.class, long.class, long.class);
+    assertNotPublic(virtualParkExit);
+    assertEquals(boolean.class, virtualParkExit.getReturnType());
     assertNotPublic(JavaProfiler.class.getDeclaredMethod("blockEnter", int.class));
-    assertNotPublic(JavaProfiler.class.getDeclaredMethod("blockExit", long.class));
+    assertNotPublic(
+        JavaProfiler.class.getDeclaredMethod("blockExit", long.class, long.class, long.class));
+    assertTrue(
+        Modifier.isPublic(JavaProfiler.class.getDeclaredMethod("beginTaskBlock").getModifiers()));
+    assertTrue(
+        Modifier.isPublic(
+            JavaProfiler.class
+                .getDeclaredMethod("endTaskBlock", long.class, long.class, long.class)
+                .getModifiers()));
   }
 
   @Test
@@ -121,9 +137,49 @@ public class JavaProfilerApiSurfaceTest {
         "every listed reference-chain test seam must still exist on JavaProfiler");
   }
 
+  @Test
+  public void monitorWaitOwnershipIsExplicitPublicApi() throws Exception {
+    assertTrue(
+        Modifier.isPublic(
+            JavaProfiler.class
+                .getDeclaredMethod("getInstance", String.class, String.class, boolean.class)
+                .getModifiers()));
+    assertTrue(
+        Modifier.isPublic(
+            JavaProfiler.class.getDeclaredMethod("isMonitorWaitEventsDelegated").getModifiers()));
+  }
+
+  // Wall-clock test seams: reachable from tests only through the test-source bridge
+  // JavaProfilerTestSupport, never from application code.
+  private static final Set<String> WALL_CLOCK_TEST_SEAMS =
+      new HashSet<>(
+          Arrays.asList(
+              "setForceWallStartFailureForTest0",
+              "isForceWallStartFailureArmedForTest0",
+              "isThreadRegistryActiveForTest0"));
+
+  @Test
+  public void wallClockTestSeamsAreNotPublicApi() {
+    Set<String> found = new HashSet<>();
+    for (Method m : JavaProfiler.class.getDeclaredMethods()) {
+      if (WALL_CLOCK_TEST_SEAMS.contains(m.getName())) {
+        found.add(m.getName());
+        assertFalse(
+            Modifier.isPublic(m.getModifiers()),
+            m.getName()
+                + " is a wall-clock test seam and must stay non-public; "
+                + "tests reach it via JavaProfilerTestSupport");
+      }
+    }
+    assertEquals(
+        WALL_CLOCK_TEST_SEAMS,
+        found,
+        "every listed wall-clock test seam must still exist on JavaProfiler");
+  }
+
   private static void assertNotPublic(Method method) {
     assertFalse(
         Modifier.isPublic(method.getModifiers()),
-        method.getName() + " must remain non-public until PR2 wires TaskBlock instrumentation");
+        method.getName() + " is an internal instrumentation hook");
   }
 }
