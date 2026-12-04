@@ -415,6 +415,9 @@ class VMStructs {
     static bool _has_native_thread_id;
     static bool _can_dereference_jmethod_id;
     static bool _compact_object_headers;
+    // True when HotSpot's CheckJNICalls flag is enabled (or unreadable, fail-closed):
+    // checked JNI aborts on fabricated injected-field jfieldIDs like _klass.
+    static bool _check_jni_calls;
     // What an inflated compact mark holds, derived from the UseObjectMonitorTable flag.
     enum class InflatedMark { Unknown, MonitorPointer, Header };
     enum class BoolFlag { Absent, NotBool, False, True };
@@ -754,10 +757,10 @@ DECLARE(VMKlass)
         }
     }
 
-    // Null- and readability-safe counterpart for dump-time inspection when
-    // VMStructs or the class mirror may be unavailable.
+    // Returns nullptr when VMStructs, mirror, or CheckJNICalls makes the
+    // injected-field _klass JNI read unsafe (-Xcheck:jni aborts on it).
     static VMKlass* fromJavaClass_or_null(JNIEnv* env, jclass cls) {
-        if (!VM::isHotspot() || _klass == nullptr || cls == nullptr || type_size() == 0) {
+        if (!VM::isHotspot() || _klass == nullptr || _check_jni_calls || cls == nullptr || type_size() == 0) {
             return nullptr;
         }
         const void* raw = sizeof(VMKlass*) == 8

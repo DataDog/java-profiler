@@ -96,6 +96,11 @@ public:
   // character, but bytecode generators may) is reported with '.' instead of '+'.
   void useHiddenClassSignatureName();
 
+  // Appends "/0x<klass_addr>" for JDK 11-14 VM anonymous classes to match
+  // JVMTI GetClassSignature() (InstanceKlass::signature_name()) so they stay
+  // distinct from ordinary classes sharing the same raw Klass::_name.
+  bool useAnonymousClassSignatureName(const void* klass);
+
   // Internal (slash-separated) class name, e.g. "java/lang/Thread".
   const char* klassName() const {
     return _long_klass_name != nullptr ? _long_klass_name : _klass_name;

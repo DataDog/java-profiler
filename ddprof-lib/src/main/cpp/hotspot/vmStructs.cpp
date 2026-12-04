@@ -28,6 +28,7 @@ bool VMStructs::_has_class_loader_data = false;
 bool VMStructs::_has_native_thread_id = false;
 bool VMStructs::_can_dereference_jmethod_id = false;
 bool VMStructs::_compact_object_headers = false;
+bool VMStructs::_check_jni_calls = true;
 VMStructs::InflatedMark VMStructs::_inflated_mark = VMStructs::InflatedMark::Unknown;
 
 char* VMStructs::_code_heap[3] = {};
@@ -363,6 +364,10 @@ void VMStructs::resolveOffsets() {
 
     // fromOop reads this only with compact headers.
     _inflated_mark = inflatedMarkFor(readBoolFlag("UseObjectMonitorTable"), VM::hotspot_version());
+
+    // Fail-closed: only allow fabricated injected-field JNI reads when HotSpot
+    // confirms CheckJNICalls is false (-Xcheck:jni aborts on injected field IDs).
+    _check_jni_calls = readBoolFlag("CheckJNICalls") != BoolFlag::False;
 
     _has_class_names = _klass_name_offset >= 0
             && (_compact_object_headers ? (_markWord_klass_shift >= 0 && _markWord_monitor_value == MONITOR_BIT)

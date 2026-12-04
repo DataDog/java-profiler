@@ -5,7 +5,9 @@
  */
 
 #include <cctype>
+#include <cinttypes>
 #include <climits>
+#include <cstdio>
 #include <cstdlib>
 #include "asyncSampleMutex.h"
 #include "faultInjection.h"
@@ -1962,6 +1964,34 @@ void ResolvedMethod::useHiddenClassSignatureName() {
   *plus = '.';
 }
 
+bool ResolvedMethod::useAnonymousClassSignatureName(const void* klass) {
+  char suffix[32];
+  int suffix_len = snprintf(
+      suffix, sizeof(suffix), "/0x%0*" PRIxPTR,
+      static_cast<int>(sizeof(uintptr_t) * 2),
+      reinterpret_cast<uintptr_t>(klass));
+  if (suffix_len <= 0 || static_cast<size_t>(suffix_len) >= sizeof(suffix)) {
+    return false;
+  }
+  const char* current = _long_klass_name != nullptr ? _long_klass_name : _klass_name;
+  size_t current_len = strlen(current);
+  size_t total_len = current_len + static_cast<size_t>(suffix_len);
+  if (_long_klass_name == nullptr && total_len < MAX_KLASS_NAME_LEN) {
+    memcpy(_klass_name + current_len, suffix, static_cast<size_t>(suffix_len) + 1);
+    return true;
+  }
+  char* grown = static_cast<char*>(malloc(total_len + 1));
+  if (grown == nullptr) {
+    return false;
+  }
+  memcpy(grown, current, current_len);
+  memcpy(grown + current_len, suffix, static_cast<size_t>(suffix_len) + 1);
+  char* old = _long_klass_name;
+  _long_klass_name = grown;
+  free(old);
+  return true;
+}
+
 // Compares a Symbol's contents with `expected` without touching the Symbol
 // memory through libc (a fault inside memcmp() would have a pc outside this
 // library and could not be recovered).
@@ -2118,10 +2148,17 @@ bool HotspotSupport::readMethod(const void* method, ResolvedMethod* result) {
   }
   bool vm_hidden = false;
   bool has_vm_hidden = tryIsHiddenKlass(klass, &vm_hidden);
-  // Hidden classes with "+0x<hex>" mangling began in JDK 15; rename to JVMTI's
-  // ".0x<hex>" when VMStructs confirms hidden or cannot decide (JDK 24+).
-  if (VM::hotspot_version() >= 15 && (!has_vm_hidden || vm_hidden)) {
+  // Match JVMTI GetClassSignature(): JDK 15+ hidden classes replace "+0x" with
+  // ".0x"; JDK 11-14 VM anonymous classes append "/0x<klass_addr>" so they do
+  // not collide in _classes with ordinary classes sharing raw Klass::_name.
+  int version = VM::hotspot_version();
+  if (version >= 15 && (!has_vm_hidden || vm_hidden)) {
     result->useHiddenClassSignatureName();
+  } else if (version >= 11 && version <= 14 && has_vm_hidden && vm_hidden) {
+    if (!result->useAnonymousClassSignatureName(klass)) {
+      Counters::increment(METHOD_RESOLVE_SYMBOL_UNREADABLE);
+      return false;
+    }
   }
   result->_has_authoritative_hidden_class = has_vm_hidden;
   if (has_vm_hidden) {
