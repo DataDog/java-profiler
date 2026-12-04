@@ -58,10 +58,13 @@
    * retries on each activation, so this counts attempts, not threads. */      \
   X(CPA_ROOT_UNTRACKED, "cpa_root_untracked")                                  \
   /* LogicalTask/LogicalEdge writes. DELAYED: found a stripe or _rec_lock     \
-   * held (dump() and stop() hold both) and retried. DROPPED: not written,     \
-   * because the wait budget ran out or no recording was open. */              \
+   * held (dump() and stop() hold both) and retried. DROPPED: not written:     \
+   * the wait budget ran out, no recording was open, or the thread table was  \
+   * still full after one recovery, which THREAD_TABLE_FULL also counts. */    \
   X(CPA_LOGICAL_EVENTS_DELAYED, "cpa_logical_events_delayed")                  \
   X(CPA_LOGICAL_EVENTS_DROPPED, "cpa_logical_events_dropped")                  \
+  X(CPA_LOGICAL_EVENTS_THREAD_TABLE_FULL,                                      \
+    "cpa_logical_events_thread_table_full")                                    \
   /* LogicalTask events that arrived with end before start and were written    \
    * with end = start (clock skew between the threads that took the ticks). */ \
   X(CPA_LOGICAL_TASK_CLAMPED, "cpa_logical_task_clamped")                      \

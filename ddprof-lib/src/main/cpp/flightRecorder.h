@@ -789,8 +789,8 @@ public:
   void recordTraceRoot(int lock_index, int tid, TraceRootEvent *event);
   void recordQueueTime(int lock_index, int tid, QueueTimeEvent *event);
   // Outcome of a logical-event write. LOCK_BUSY: start(), stop() or dump() holds
-  // _rec_lock exclusively. THREAD_TABLE_FULL: the chunk cannot admit eventThread
-  // until rotation swaps the thread table. The caller may retry both.
+  // _rec_lock exclusively; the caller may retry. THREAD_TABLE_FULL: the stripe's thread
+  // table cannot admit eventThread until recoverThreadTableCapacity() or a rotation.
   enum class LogicalWrite { WRITTEN, LOCK_BUSY, THREAD_TABLE_FULL, NO_RECORDING };
   LogicalWrite recordLogicalTask(int lock_index, int tid, LogicalTaskEvent *event);
   LogicalWrite recordLogicalEdge(int lock_index, LogicalEdgeEvent *event);

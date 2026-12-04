@@ -231,12 +231,20 @@ not hold up a safepoint that the dump needs. A `recordLogicalTask0` waiter holds
 the intern lock, but `stop()` takes that lock only after `_jfr.stop()`. The waiter
 then finds no recording and returns.
 
+A `datadog.LogicalTask` must register its thread in the stripe's thread table
+before it is written, so that `eventThread` resolves. A full table does not cause
+a wait. The writer releases the stripe and calls
+`FlightRecorder::recoverThreadTableCapacity()` once, then it retries at once. If
+the table is still full, the event is dropped and counted. A wait could only end
+at the next rotation, and the caller is an application thread.
+
 These counters report the result:
 
 | Counter | Meaning |
 |---------|---------|
 | `cpa_logical_events_delayed` | Events that found the locks held and retried |
-| `cpa_logical_events_dropped` | Events not written: the 1 s budget ran out, or no recording was open |
+| `cpa_logical_events_dropped` | Events not written: the 1 s budget ran out, no recording was open, or the thread table was still full after one recovery |
+| `cpa_logical_events_thread_table_full` | The events of `cpa_logical_events_dropped` that the thread table rejected after one recovery |
 | `cpa_logical_task_clamped` | LogicalTask events with `endTicks < startTicks`, written with end = start |
 
 An event that a `stop()` rejects earlier, at the session or intern-lock check in

@@ -605,6 +605,9 @@ public:
   // Runs before each stop-time tail flush backoff sleep.
   void (*stopTailBackoffHookForTest)(void*) = nullptr;
   void* stopTailBackoffHookArgForTest = nullptr;
+  // Runs after a logical event's thread-table recovery, before its retry.
+  void (*logicalTableRecoveryHookForTest)(void*) = nullptr;
+  void* logicalTableRecoveryHookArgForTest = nullptr;
   u32 exchangeNumContextAttributesForTest(u32 count);
 #endif
 #if defined(DEBUG) || defined(UNIT_TEST)
