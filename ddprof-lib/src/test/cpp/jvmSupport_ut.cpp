@@ -428,3 +428,65 @@ TEST(JvmSupportMaxHeapTest, ThrowingGetRuntimeClearsExceptionAndKeepsMinusOne) {
     EXPECT_EQ(-1, JVMSupport::maxHeapBytes());
     EXPECT_GE(g_exception_clears, 1);
 }
+
+TEST(JvmSupportHiddenClassNameTest, RecognizesHiddenAndAnonymousClassNames) {
+    const char* hidden_names[] = {
+        "com/example/Foo$$Lambda.0x0000000800c01000",
+        "com/example/Foo$$Lambda$12.0x0000000100040000",
+        "a/B.0x1",
+        "a/B.0xABCDEF0123456789",
+        "com/example/Foo$$Lambda$1/1234567890",
+        "com/example/Foo$$Lambda$1/0x0000000012345678",
+        "com.example.Foo$$Lambda/0x0000000800c01000",
+        "a/B/0",
+        "java/lang/invoke/LambdaForm$MH",
+        "java/lang/invoke/LambdaForm$BMH",
+        "java/lang/invoke/LambdaForm$DMH",
+    };
+    for (const char* name : hidden_names) {
+        EXPECT_TRUE(JVMSupport::isHiddenClassName(name, strlen(name))) << name;
+    }
+}
+
+TEST(JvmSupportHiddenClassNameTest, RejectsNonHiddenAndMalformedNames) {
+    EXPECT_FALSE(JVMSupport::isHiddenClassName(nullptr, 0));
+    EXPECT_FALSE(JVMSupport::isHiddenClassName("", 0));
+
+    const char* non_hidden_names[] = {
+        "java/lang/String",
+        "com/example/Outer$1",
+        "com/example/Outer$Inner",
+        "com.example.MyQueueTask",
+        "[I",
+        "[Ljava/lang/String;",
+        "[Lcom/example/Foo$$Lambda.0x0000000800c01000;",
+        "[Lcom/example/Foo$$Lambda$1/123456;",
+        "a/Plain+0x1234",
+        "a/Foo.0x",
+        "a/Foo/0x",
+        "a/Foo/",
+        "a/Foo.",
+        ".0x1234",
+        "/0x1234",
+        "/1234",
+        "a/Foo.0x12g",
+        "a/Foo/0x12g",
+        "a/Foo/12a",
+        "a/Foo/1stClass",
+        "java/lang/invoke/LambdaForm$Holder",
+        "java/lang/invoke/LambdaForm$MHExtra",
+        "java/lang/invoke/LambdaForm$Name",
+        "jdk/internal/reflect/GeneratedMethodAccessor",
+        "sun/reflect/GeneratedConstructorAccessor",
+    };
+    for (const char* name : non_hidden_names) {
+        EXPECT_FALSE(JVMSupport::isHiddenClassName(name, strlen(name))) << name;
+    }
+}
+
+TEST(JvmSupportHiddenClassNameTest, RespectsExplicitLengthSlice) {
+    // Non-NUL-terminated slice pointing inside a longer buffer
+    const char buf[] = "a/Foo$$Lambda.0x1234TRAILING";
+    EXPECT_TRUE(JVMSupport::isHiddenClassName(buf, strlen("a/Foo$$Lambda.0x1234")));
+    EXPECT_FALSE(JVMSupport::isHiddenClassName(buf, strlen(buf)));
+}

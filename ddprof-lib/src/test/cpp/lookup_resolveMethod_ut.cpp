@@ -1016,4 +1016,92 @@ TEST_F(LookupResolveMethodJavaFrameTest, SuccessfulRefillClearsUnloaded) {
     EXPECT_EQ(before.unloaded, Counters::getCounter(METHOD_RESOLVE_FRAMES_UNLOADED));
 }
 
+// Hidden/anonymous class signatures mark both MethodInfo::isHidden() and
+// Lookup::isClassHidden(), while ordinary classes and native frames stay false.
+TEST_F(LookupResolveMethodJavaFrameTest, MarksHiddenClassMethodsAndClasses) {
+    ScopedFakeJvmAndJni fake;
+    VMTestAccessor::setJvmti(fake.jvmti());
+    MethodMap method_map;
+    StringDictionary classes;
+    ClassHiddenMap class_hidden;
+    Lookup lookup(/*rec=*/nullptr, &method_map, &classes, &class_hidden);
+
+    const struct {
+        const char* signature;
+        const char* expected_stored_name;
+        bool expected_hidden;
+    } cases[] = {
+        {"Lcom/example/Foo$$Lambda.0x0000000800c01000;", "com/example/Foo$$Lambda.0x0000000800c01000", true},
+        {"Lcom/example/Foo$$Lambda$1/123456789;", "com/example/Foo$$Lambda$1/123456789", true},
+        {"Lcom/example/Foo$$Lambda$1/0x0000000012345678;", "com/example/Foo$$Lambda$1/0x0000000012345678", true},
+        {"Ljava/lang/invoke/LambdaForm$MH.0x0000000100040000;", "java/lang/invoke/LambdaForm$MH", true},
+        {"Lcom/example/RegularClass;", "com/example/RegularClass", false},
+        {"Ljdk/internal/reflect/GeneratedMethodAccessor1;", "jdk/internal/reflect/GeneratedMethodAccessor", false},
+    };
+    int method_slots[sizeof(cases) / sizeof(cases[0])] = {};
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        SCOPED_TRACE(cases[i].signature);
+        fake.counters.class_signature = cases[i].signature;
+        jmethodID mid = reinterpret_cast<jmethodID>(&method_slots[i]);
+        MethodInfo* mi = resolveJavaFrame(lookup, mid);
+        ASSERT_NE(nullptr, mi);
+        EXPECT_EQ(cases[i].expected_hidden, mi->isHidden());
+        EXPECT_EQ(cases[i].expected_hidden,
+                  lookup.isClassHidden(mi->_class, cases[i].expected_stored_name));
+    }
+
+    // Native frames must never be marked hidden.
+    ASGCT_CallFrame native{};
+    native.bci = BCI_ERROR;
+    native.native_function_name = "plain_native";
+    MethodInfo* native_mi = lookup.resolveMethod(native);
+    ASSERT_NE(nullptr, native_mi);
+    EXPECT_FALSE(native_mi->isHidden());
+}
+
+// A MethodInfo resolved as hidden in chunk 1 must clear _hidden if it fails to
+// resolve ("<unloaded>") in chunk 2.
+TEST_F(LookupResolveMethodJavaFrameTest, UnloadedRefillClearsHidden) {
+    ScopedFakeJvmAndJni fake;
+    fake.counters.class_signature = "Lcom/example/Foo$$Lambda.0x0000000800c01000;";
+    VMTestAccessor::setJvmti(fake.jvmti());
+    MethodMap method_map;
+    StringDictionary classes;
+    Lookup lookup(/*rec=*/nullptr, &method_map, &classes);
+    int fake_method_storage = 0;
+    jmethodID method = reinterpret_cast<jmethodID>(&fake_method_storage);
+
+    MethodInfo* mi = resolveJavaFrame(lookup, method);
+    ASSERT_TRUE(mi->isHidden());
+
+    // Next chunk: writeMethods() cleared _mark, and the class has unloaded.
+    mi->_mark = false;
+    fake.counters.declaring_class_error = JVMTI_ERROR_INVALID_METHODID;
+    MethodInfo* again = resolveJavaFrame(lookup, method);
+    ASSERT_EQ(mi, again);
+    EXPECT_TRUE(again->_unloaded);
+    EXPECT_FALSE(again->isHidden());
+}
+
+// Recording-scoped ClassHiddenMap overrides persist across separate Lookup
+// instances (chunk 1 -> chunk 2), overriding the name heuristic in both directions.
+TEST_F(LookupResolveMethodJavaFrameTest, ClassHiddenOverridePersistsAcrossChunks) {
+    MethodMap method_map;
+    StringDictionary classes;
+    ClassHiddenMap recording_overrides;
+
+    const u32 anon_without_suffix_id = 11;
+    const u32 numeric_ordinary_id = 12;
+    recording_overrides[anon_without_suffix_id] = true;
+    recording_overrides[numeric_ordinary_id] = false;
+
+    // Separate Lookup simulating a later chunk where neither method was resampled.
+    Lookup chunk2(/*rec=*/nullptr, &method_map, &classes, &recording_overrides);
+    EXPECT_TRUE(chunk2.isClassHidden(anon_without_suffix_id, "com/example/Foo$$Lambda$1"));
+    EXPECT_FALSE(chunk2.isClassHidden(numeric_ordinary_id, "com/example/123"));
+    // Unoverridden ids still use the name heuristic.
+    EXPECT_TRUE(chunk2.isClassHidden(99, "com/example/Bar$$Lambda.0x1234"));
+    EXPECT_FALSE(chunk2.isClassHidden(100, "com/example/Normal"));
+}
+
 } // namespace

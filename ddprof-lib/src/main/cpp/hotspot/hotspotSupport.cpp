@@ -5,7 +5,9 @@
  */
 
 #include <cctype>
+#include <cinttypes>
 #include <climits>
+#include <cstdio>
 #include <cstdlib>
 #include "asyncSampleMutex.h"
 #include "faultInjection.h"
@@ -19,6 +21,7 @@
 #include "jvmSupport.inline.h"
 #include "jvmThread.h"
 #include "profiler.h"
+#include "signalSafety.h"
 #include "dwarfStep.inline.h"
 #include "stackWalker.inline.h"
 #include "threadLocal.h"
@@ -1875,7 +1878,9 @@ ResolvedMethod::ResolvedMethod() :
   _long_klass_name(nullptr),
   _line_number_table(nullptr),
   _line_number_table_size(0),
-  _is_thread_run(false) {
+  _is_thread_run(false),
+  _is_hidden_class(false),
+  _has_authoritative_hidden_class(false) {
   _method_name[0] = '\0';
   _method_signature[0] = '\0';
   _klass_name[0] = '\0';
@@ -1904,6 +1909,8 @@ void ResolvedMethod::release() {
   }
   _line_number_table_size = 0;
   _is_thread_run = false;
+  _is_hidden_class = false;
+  _has_authoritative_hidden_class = false;
 }
 
 bool ResolvedMethod::setName(char* short_name, char* volatile& long_name, size_t short_limit, VMSymbol* sym) {
@@ -1957,6 +1964,34 @@ void ResolvedMethod::useHiddenClassSignatureName() {
   *plus = '.';
 }
 
+bool ResolvedMethod::useAnonymousClassSignatureName(const void* klass) {
+  char suffix[32];
+  int suffix_len = snprintf(
+      suffix, sizeof(suffix), "/0x%0*" PRIxPTR,
+      static_cast<int>(sizeof(uintptr_t) * 2),
+      reinterpret_cast<uintptr_t>(klass));
+  if (suffix_len <= 0 || static_cast<size_t>(suffix_len) >= sizeof(suffix)) {
+    return false;
+  }
+  const char* current = _long_klass_name != nullptr ? _long_klass_name : _klass_name;
+  size_t current_len = strlen(current);
+  size_t total_len = current_len + static_cast<size_t>(suffix_len);
+  if (_long_klass_name == nullptr && total_len < MAX_KLASS_NAME_LEN) {
+    memcpy(_klass_name + current_len, suffix, static_cast<size_t>(suffix_len) + 1);
+    return true;
+  }
+  char* grown = static_cast<char*>(malloc(total_len + 1));
+  if (grown == nullptr) {
+    return false;
+  }
+  memcpy(grown, current, current_len);
+  memcpy(grown + current_len, suffix, static_cast<size_t>(suffix_len) + 1);
+  char* old = _long_klass_name;
+  _long_klass_name = grown;
+  free(old);
+  return true;
+}
+
 // Compares a Symbol's contents with `expected` without touching the Symbol
 // memory through libc (a fault inside memcmp() would have a pc outside this
 // library and could not be recovered).
@@ -1971,27 +2006,40 @@ static bool symbolEquals(VMSymbol* sym, const char* expected, size_t expected_le
          memcmp(buf, expected, expected_len) == 0;
 }
 
-// Whether `klass` is java.lang.Thread or one of its subclasses, by walking
-// the Klass::_super chain. Unknown (no _super offset) is reported as false.
-// Whether `klass` may be a hidden class, so that its name needs the
-// treatment useHiddenClassSignatureName() gives it. Hidden classes came with
-// JDK 15. Up to JDK 23 they carry JVM_ACC_IS_HIDDEN_CLASS in
-// Klass::_access_flags (utilities/accessFlags.hpp); JDK 24 moved the flag to
-// Klass::_misc_flags, which vmStructs does not export, so from then on only
-// the name tells.
-static bool mayBeHiddenClass(VMKlass* klass) {
-  static const uint32_t JVM_ACC_IS_HIDDEN_CLASS = 0x04000000;
-  int version = VM::hotspot_version();
-  if (version < 15) {
+// Authoritative hidden/anonymous check via HotSpot VMStructs: JDK 15-23 reads
+// Klass::_access_flags (JVM_ACC_IS_HIDDEN_CLASS); JDK 11-14 reads
+// InstanceKlass::_misc_flags (InstanceKlass only). Returns false elsewhere.
+static bool tryIsHiddenKlass(VMKlass* klass, bool* out) {
+  static constexpr uint32_t JVM_ACC_IS_HIDDEN_CLASS = 0x04000000;
+  if (klass == nullptr) {
     return false;
   }
-  uint32_t flags;
-  if (version <= 23 && klass->accessFlags(&flags)) {
-    return (flags & JVM_ACC_IS_HIDDEN_CLASS) != 0;
+  int version = VM::hotspot_version();
+  if (version >= 15 && version <= 23) {
+    uint32_t flags = 0;
+    if (klass->accessFlags(&flags)) {
+      *out = (flags & JVM_ACC_IS_HIDDEN_CLASS) != 0;
+      return true;
+    }
+    return false;
   }
-  return true;
+  if (version >= 11 && version <= 14) {
+    return klass->isAnonymous(out);
+  }
+  return false;
 }
 
+bool HotspotSupport::tryIsHiddenClass(JNIEnv* jni, jclass cls, bool* out) {
+  DEBUG_ASSERT_NOT_IN_SIGNAL();
+  int version = VM::hotspot_version();
+  if (version < 11 || version > 23) {
+    return false;
+  }
+  return tryIsHiddenKlass(VMKlass::fromJavaClass_or_null(jni, cls), out);
+}
+
+// Whether `klass` is java.lang.Thread or one of its subclasses, by walking
+// the Klass::_super chain. Unknown (no _super offset) is reported as false.
 static bool isThreadSubclass(VMKlass* klass) {
   static const char THREAD_CLASS[] = "java/lang/Thread";
   // Real hierarchies are far shallower; the cap only guards against a cycle
@@ -2098,8 +2146,26 @@ bool HotspotSupport::readMethod(const void* method, ResolvedMethod* result) {
     Counters::increment(METHOD_RESOLVE_SYMBOL_UNREADABLE);
     return false;
   }
-  if (mayBeHiddenClass(klass)) {
+  bool vm_hidden = false;
+  bool has_vm_hidden = tryIsHiddenKlass(klass, &vm_hidden);
+  // Match JVMTI GetClassSignature(): JDK 15+ hidden classes replace "+0x" with
+  // ".0x"; JDK 11-14 VM anonymous classes append "/0x<klass_addr>" so they do
+  // not collide in _classes with ordinary classes sharing raw Klass::_name.
+  int version = VM::hotspot_version();
+  if (version >= 15 && (!has_vm_hidden || vm_hidden)) {
     result->useHiddenClassSignatureName();
+  } else if (version >= 11 && version <= 14 && has_vm_hidden && vm_hidden) {
+    if (!result->useAnonymousClassSignatureName(klass)) {
+      Counters::increment(METHOD_RESOLVE_SYMBOL_UNREADABLE);
+      return false;
+    }
+  }
+  result->_has_authoritative_hidden_class = has_vm_hidden;
+  if (has_vm_hidden) {
+    result->_is_hidden_class = vm_hidden;
+  } else {
+    const char* kname = result->klassName();
+    result->_is_hidden_class = JVMSupport::isHiddenClassName(kname, strlen(kname));
   }
 
   if (strcmp(result->methodName(), "run") == 0 && strcmp(result->methodSignature(), "()V") == 0) {

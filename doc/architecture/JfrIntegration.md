@@ -358,6 +358,23 @@ so the next chunk resolves the row again against that chunk's symbol and
 package IDs (`writeMethodEntry()`). `writeMethods()` writes every marked row,
 plus `_unknown_method` if it was used.
 
+### Hidden classes and methods
+
+Both `java.lang.Class` and `jdk.types.Method` include a `boolean hidden` field
+that flags hidden and VM-anonymous classes (such as `$$Lambda` proxies,
+`LambdaForm` classes, and `Lookup.defineHiddenClass` classes). Frames stay in
+the raw JFR recording; downstream consumers filter them from these flags.
+HotSpot JDK 11–23 reads the status from VMStructs (`InstanceKlass::_misc_flags`
+on JDK 11–14, `Klass::_access_flags` on JDK 15–23); on the `jmethodID` path
+(`tryIsHiddenClass`), active `-Xcheck:jni` skips the injected-field `_klass`
+JNI read and falls back to `JVMSupport::isHiddenClassName()`, as do other
+HotSpot versions, OpenJ9, Zing, and non-frame class entries. Under
+`fjmethodid=lazy`, JDK 11–14 VM-anonymous classes also append `/0x<klass_addr>`
+to match JVMTI `GetClassSignature()` so they stay distinct from ordinary
+classes sharing a raw `Klass::_name`. `Recording::_class_hidden` stores any
+authoritative VMStructs verdict that disagrees with the name fallback for the
+lifetime of the recording.
+
 ### Unresolved frames
 
 `fillJavaMethodInfo()` writes a `jmethodID` frame as `.<unloaded>()`, with an
