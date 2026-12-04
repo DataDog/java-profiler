@@ -72,7 +72,9 @@ Every native library embeds one `DDPROF_BUILD_KIND=<kind>` string. The kind is
 - With `-Pwith-libs`, every `.so` and `.dylib` in that directory must carry
   exactly one `production` marker, or packaging fails. `copyExternalLibs`
   syncs that directory into the jar contents. It deletes the libraries that an
-  earlier `-Pwith-libs` run copied.
+  earlier `-Pwith-libs` run copied. Without `-Pwith-libs`, it deletes them and
+  copies nothing. A blank `-Pwith-libs`, or one that names a directory holding
+  the project, fails at configuration time.
 - The publish tasks fail without `-PproductionBuild`. To test an instrumented
   build locally, `-PallowNonProductionPublish` permits `publishToMavenLocal`
   only.
@@ -80,10 +82,11 @@ Every native library embeds one `DDPROF_BUILD_KIND=<kind>` string. The kind is
   it built. The jar must hold at least one `.so` or `.dylib`. Each one must
   carry exactly one `production` marker, and no two entries may share a path.
   Entries in a `.dSYM` bundle are skipped. A jar that fails the scan is deleted.
-- Only `release` is compiled as `production`. With `-PproductionBuild`, a
-  build that includes another publishable jar (for example `assembleDebugJar`
-  or a publish task) fails before any task runs, unless it has `-Pskip-native
-  -Pwith-libs`.
+- Only `release` is compiled as `production`, and `-Pskip-native` compiles
+  nothing. With `-PproductionBuild`, a build that includes another publishable
+  jar (for example `assembleDebugJar` or a publish task), or the release jar
+  under `-Pskip-native`, fails before any task runs, unless it has
+  `-Pskip-native -Pwith-libs`.
 - Under `-Pskip-native`, a jar also packages the libraries that an earlier
   build left in `ddprof-lib/build/native/<config>`. The scan rejects such a
   library if it is not `production` or if it shares a path with a

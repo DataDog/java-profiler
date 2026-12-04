@@ -102,15 +102,21 @@ assert_log_matches() {
   fi
 }
 
-assert_log_contains() {
-  local desc="$1" text="$2"
-  if grep -qF -- "${text}" "${WORK}/log"; then
+# Passes if one logged ./gradlew call contains every argument as a fixed string.
+assert_gradle_call() {
+  local desc="$1" line text
+  shift
+  while IFS= read -r line; do
+    [[ "${line}" == "gradlew "* ]] || continue
+    for text in "$@"; do
+      [[ "${line}" == *"${text}"* ]] || continue 2
+    done
     echo "PASS: ${desc}"
-  else
-    echo "FAIL: ${desc} — no call contains '${text}'"
-    sed 's/^/      /' "${WORK}/log"
-    FAILED=1
-  fi
+    return
+  done < "${WORK}/log"
+  echo "FAIL: ${desc} — no gradlew call contains all of: $*"
+  sed 's/^/      /' "${WORK}/log"
+  FAILED=1
 }
 
 assert_log_lacks() {
@@ -125,10 +131,10 @@ assert_log_lacks() {
 }
 
 assert_pass "a production library passes the self-check" run_build
-assert_log_matches "the release library is compiled with -PproductionBuild" \
-  '^gradlew .*-PproductionBuild .*:ddprof-lib:assembleReleaseJar '
-assert_log_contains "the self-check scans the copied libs directory" \
-  " -Pwith-libs=${ROOT}/libs :ddprof-lib:verifyExternalLibsBuildKind "
+assert_gradle_call "the release library is compiled with -PproductionBuild" \
+  " -PproductionBuild " " :ddprof-lib:assembleReleaseJar "
+assert_gradle_call "the self-check scans the copied libs directory without compiling" \
+  " -Pskip-native " " -Pwith-libs=${ROOT}/libs " " :ddprof-lib:verifyExternalLibsBuildKind "
 assert_log_matches "the ABI floor check runs after a passing self-check" '^abi-floor '
 
 assert_fail "a failing self-check fails build.sh" run_build_verify_fails

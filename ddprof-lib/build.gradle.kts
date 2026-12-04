@@ -118,8 +118,9 @@ tasks.test {
   useJUnitPlatform()
 }
 
-// Syncs -Pwith-libs into the main classes directory, so every jar carries exactly those
-// libraries, each proven a production build. .gitlab/scripts/build.sh runs the same gate.
+// Leaves META-INF/native-libs in the main classes directory holding exactly the -Pwith-libs
+// libraries, each proven a production build, or nothing without -Pwith-libs. Every jar packages
+// them next to its own libraryTargetBase output. .gitlab/scripts/build.sh runs the same gate.
 val copyExternalLibs = BuildKind.registerExternalLibsCopy(project, "$projectDir/build/classes/java/main/META-INF/native-libs")
 
 // Create JAR tasks for each build configuration using nativeBuild extension utilities
@@ -180,11 +181,7 @@ afterEvaluate {
       archiveVersion.set(componentVersion)
     }
     // Scans what the jar packages; under -Pskip-native that includes whatever an earlier build left in libraryTargetBase.
-    val config = nativeBuild.buildConfigurations.getByName(name)
-    if (config.publishable.get()) {
-      val compilesProduction = BuildKind.expectedKind(config.compilerArgs.get()) == BuildKind.PRODUCTION
-      BuildKind.registerJarGate(project, assembleJarTask, compilesProduction)
-    }
+    BuildKind.registerJarGate(project, assembleJarTask, nativeBuild.buildConfigurations.getByName(name))
 
     // Create consumable configuration for inter-project dependencies
     // This allows other projects to depend on specific build configurations

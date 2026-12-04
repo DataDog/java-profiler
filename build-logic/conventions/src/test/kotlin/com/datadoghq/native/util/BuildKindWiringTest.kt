@@ -133,129 +133,177 @@ class BuildKindWiringTest {
     }
 
     @Test
-    fun `copyExternalLibs without with-libs copies nothing and leaves its directory alone`() {
+    fun `copyExternalLibs without with-libs empties its directory`() {
         externalLibsFixture()
-        lib("build/out/linux-x64/libjavaProfiler.so", "dev")
+        lib("build/out/linux-x64/libjavaProfiler.so", "production")
         val r = run("copyExternalLibs", fail = false)
-        assertEquals(TaskOutcome.NO_SOURCE, r.task(":copyExternalLibs")?.outcome)
+        assertEquals(TaskOutcome.SUCCESS, r.task(":copyExternalLibs")?.outcome)
         assertNull(r.task(":verifyExternalLibsBuildKind"), "no gate without -Pwith-libs")
-        assertTrue(dir.resolve("build/out/linux-x64/libjavaProfiler.so").isFile)
+        assertFalse(dir.resolve("build/out").exists(), "libraries of an earlier -Pwith-libs run must be deleted")
     }
 
-    // Mirrors ddprof-lib: copyExternalLibs syncs -Pwith-libs into the classes directory, and the
-    // jars package that directory plus the native build's own output directory.
+    @Test
+    fun `copyExternalLibs refuses a blank with-libs`() {
+        externalLibsFixture()
+        for (arg in listOf("-Pwith-libs=", "-Pwith-libs")) {
+            val r = run("copyExternalLibs", arg, fail = true)
+            assertTrue(r.output.contains("-Pwith-libs needs a directory of prebuilt libraries"), r.output)
+        }
+    }
+
+    @Test
+    fun `copyExternalLibs refuses a with-libs that holds the project`() {
+        externalLibsFixture()
+        lib("build/lib/libjavaProfiler.so", "production")
+        for (arg in listOf("-Pwith-libs=.", "-Pwith-libs=..")) {
+            val r = run("copyExternalLibs", arg, fail = true)
+            assertTrue(r.output.contains("which contains the project directory"), r.output)
+            assertTrue(r.tasks.isEmpty(), "no task may run: ${r.tasks}")
+        }
+    }
+
+    // Mirrors ddprof-lib: a subproject whose jars, one per native-build configuration, package the
+    // classes directory that copyExternalLibs fills and the configuration's libraryTargetBase.
     private fun jarFixture() {
-        write("settings.gradle.kts", "rootProject.name = \"jar-test\"\n")
+        write("settings.gradle.kts", "rootProject.name = \"jar-test\"\ninclude(\"lib\")\n")
         write(
-            "build.gradle.kts",
+            "lib/build.gradle.kts",
             """
             import com.datadoghq.native.util.BuildKind
-            plugins { id("com.datadoghq.native-build") apply false }
+            plugins { id("com.datadoghq.native-build") }
             val copyExternalLibs = BuildKind.registerExternalLibsCopy(project, layout.buildDirectory.dir("classes/META-INF/native-libs"))
-            fun jar(name: String, compilesProduction: Boolean) {
-              val task = tasks.register<Jar>("assemble${'$'}{name}Jar") {
-                dependsOn(copyExternalLibs)
-                from(layout.buildDirectory.dir("classes"))
-                from(layout.buildDirectory.dir("native"))
-                archiveFileName.set("${'$'}name.jar")
-                destinationDirectory.set(layout.buildDirectory.dir("jars"))
+            afterEvaluate {
+              for (name in listOf("release", "debug")) {
+                val task = tasks.register<Jar>("assemble${'$'}{name.replaceFirstChar { it.uppercase() }}Jar") {
+                  dependsOn(copyExternalLibs)
+                  from(layout.buildDirectory.dir("classes"))
+                  from(nativeBuild.libraryTargetBase(name))
+                  archiveFileName.set("${'$'}name.jar")
+                  destinationDirectory.set(layout.buildDirectory.dir("jars"))
+                }
+                BuildKind.registerJarGate(project, task, nativeBuild.buildConfigurations.getByName(name))
               }
-              BuildKind.registerJarGate(project, task, compilesProduction)
             }
-            jar("Release", true)
-            jar("Debug", false)
             """.trimIndent() + "\n"
         )
     }
 
-    private fun jarEntries(name: String) = java.util.zip.ZipFile(dir.resolve("build/jars/$name.jar")).use { zip ->
+    private val releaseNativeLib = "lib/build/native/release/META-INF/native-libs/linux-x64/libjavaProfiler.so"
+
+    private fun jarEntries(name: String) = java.util.zip.ZipFile(dir.resolve("lib/build/jars/$name.jar")).use { zip ->
         zip.entries().asSequence().map { it.name }.toList()
     }
 
     @Test
     fun `production jar of production libraries assembles`() {
         jarFixture()
-        lib("libs/linux-x64/libjavaProfiler.so", "production")
-        val r = run("assembleReleaseJar", "-PproductionBuild", "-Pwith-libs=libs", fail = false)
-        assertEquals(TaskOutcome.SUCCESS, r.task(":assembleReleaseJar")?.outcome)
-        assertTrue(dir.resolve("build/jars/Release.jar").isFile)
+        lib("lib/libs/linux-x64/libjavaProfiler.so", "production")
+        val r = run(":lib:assembleReleaseJar", "-PproductionBuild", "-Pskip-native", "-Pwith-libs=libs", fail = false)
+        assertEquals(TaskOutcome.SUCCESS, r.task(":lib:assembleReleaseJar")?.outcome)
+        assertTrue("META-INF/native-libs/linux-x64/libjavaProfiler.so" in jarEntries("release"))
     }
 
     // .gitlab/scripts/build.sh: the release jar packages its own production library, no -Pwith-libs.
     @Test
     fun `production release jar of its own native output assembles without prebuilt libraries`() {
         jarFixture()
-        lib("build/native/META-INF/native-libs/linux-x64/libjavaProfiler.so", "production")
-        val r = run("assembleReleaseJar", "-PproductionBuild", fail = false)
-        assertEquals(TaskOutcome.SUCCESS, r.task(":assembleReleaseJar")?.outcome)
+        lib(releaseNativeLib, "production")
+        val r = run(":lib:assembleReleaseJar", "-PproductionBuild", fail = false)
+        assertEquals(TaskOutcome.SUCCESS, r.task(":lib:assembleReleaseJar")?.outcome)
     }
 
     @Test
     fun `production jar drops a production library that an earlier with-libs run copied`() {
         jarFixture()
-        write("build/classes/com/example/A.class", "classes")
-        lib("libs-a/linux-arm64/libjavaProfiler.so", "production")
-        run("copyExternalLibs", "-Pwith-libs=libs-a", fail = false)
-        assertTrue(dir.resolve("build/classes/META-INF/native-libs/linux-arm64/libjavaProfiler.so").isFile)
-        lib("libs-b/linux-x64/libjavaProfiler.so", "production")
-        val r = run("assembleReleaseJar", "-PproductionBuild", "-Pwith-libs=libs-b", fail = false)
-        assertEquals(TaskOutcome.SUCCESS, r.task(":assembleReleaseJar")?.outcome)
-        val entries = jarEntries("Release")
+        write("lib/build/classes/com/example/A.class", "classes")
+        lib("lib/libs-a/linux-arm64/libjavaProfiler.so", "production")
+        run(":lib:copyExternalLibs", "-Pwith-libs=libs-a", fail = false)
+        assertTrue(dir.resolve("lib/build/classes/META-INF/native-libs/linux-arm64/libjavaProfiler.so").isFile)
+        lib("lib/libs-b/linux-x64/libjavaProfiler.so", "production")
+        val r = run(":lib:assembleReleaseJar", "-PproductionBuild", "-Pskip-native", "-Pwith-libs=libs-b", fail = false)
+        assertEquals(TaskOutcome.SUCCESS, r.task(":lib:assembleReleaseJar")?.outcome)
+        val entries = jarEntries("release")
         assertTrue("META-INF/native-libs/linux-x64/libjavaProfiler.so" in entries, entries.toString())
         assertFalse(entries.any { it.contains("linux-arm64") }, entries.toString())
         assertTrue("com/example/A.class" in entries, "the sync must leave the rest of the classes directory alone")
+    }
+
+    // A stresstest or functional-test run packages -Pwith-libs; a later build.sh-style run must not ship them.
+    @Test
+    fun `production release jar without with-libs drops libraries an earlier with-libs run copied`() {
+        jarFixture()
+        lib("lib/libs-old/linux-arm64/libjavaProfiler.so", "production")
+        run(":lib:copyExternalLibs", "-Pskip-native", "-Pwith-libs=libs-old", fail = false)
+        lib(releaseNativeLib, "production")
+        val r = run(":lib:assembleReleaseJar", "-PproductionBuild", fail = false)
+        assertEquals(TaskOutcome.SUCCESS, r.task(":lib:assembleReleaseJar")?.outcome)
+        val entries = jarEntries("release")
+        assertTrue("META-INF/native-libs/linux-x64/libjavaProfiler.so" in entries, entries.toString())
+        assertFalse(entries.any { it.contains("linux-arm64") }, entries.toString())
     }
 
     // Under -Pskip-native, a library an earlier build left in the native output directory is packaged too.
     @Test
     fun `production jar refuses a stale non-production library in the native output directory`() {
         jarFixture()
-        lib("libs/linux-x64/libjavaProfiler.so", "production")
-        lib("build/native/META-INF/native-libs/macos-arm64/libjavaProfiler.dylib", "fault-injection")
-        val r = run("assembleReleaseJar", "-PproductionBuild", "-Pwith-libs=libs", fail = true)
-        assertEquals(TaskOutcome.FAILED, r.task(":assembleReleaseJar")?.outcome)
+        lib("lib/libs/linux-x64/libjavaProfiler.so", "production")
+        lib("lib/build/native/release/META-INF/native-libs/macos-arm64/libjavaProfiler.dylib", "fault-injection")
+        val r = run(":lib:assembleReleaseJar", "-PproductionBuild", "-Pskip-native", "-Pwith-libs=libs", fail = true)
+        assertEquals(TaskOutcome.FAILED, r.task(":lib:assembleReleaseJar")?.outcome)
         assertTrue(r.output.contains("macos-arm64/libjavaProfiler.dylib is a 'fault-injection' build"), r.output)
-        assertFalse(dir.resolve("build/jars/Release.jar").exists(), "a jar that fails the scan must be deleted")
+        assertFalse(dir.resolve("lib/build/jars/release.jar").exists(), "a jar that fails the scan must be deleted")
     }
 
     @Test
     fun `production jar without a native library fails`() {
         jarFixture()
-        write("build/classes/com/example/A.class", "classes")
-        val r = run("assembleReleaseJar", "-PproductionBuild", fail = true)
-        assertEquals(TaskOutcome.FAILED, r.task(":assembleReleaseJar")?.outcome)
+        write("lib/build/classes/com/example/A.class", "classes")
+        val r = run(":lib:assembleReleaseJar", "-PproductionBuild", fail = true)
+        assertEquals(TaskOutcome.FAILED, r.task(":lib:assembleReleaseJar")?.outcome)
         assertTrue(r.output.contains("holds no .so or .dylib"), r.output)
     }
 
     @Test
     fun `jar built without productionBuild is rebuilt and scanned once the flag is set`() {
         jarFixture()
-        lib("build/native/META-INF/native-libs/linux-x64/libjavaProfiler.so", "dev")
-        val dev = run("assembleReleaseJar", fail = false)
-        assertEquals(TaskOutcome.SUCCESS, dev.task(":assembleReleaseJar")?.outcome)
-        val r = run("assembleReleaseJar", "-PproductionBuild", fail = true)
-        assertEquals(TaskOutcome.FAILED, r.task(":assembleReleaseJar")?.outcome)
+        lib(releaseNativeLib, "dev")
+        val dev = run(":lib:assembleReleaseJar", fail = false)
+        assertEquals(TaskOutcome.SUCCESS, dev.task(":lib:assembleReleaseJar")?.outcome)
+        val r = run(":lib:assembleReleaseJar", "-PproductionBuild", fail = true)
+        assertEquals(TaskOutcome.FAILED, r.task(":lib:assembleReleaseJar")?.outcome)
         assertTrue(r.output.contains("is a 'dev' build"), r.output)
+    }
+
+    private fun assertNeedsPrebuilt(task: String, vararg args: String) {
+        val r = run(task, "-PproductionBuild", *args, fail = true)
+        assertTrue(r.output.contains("$task under -PproductionBuild: this build compiles no production library"), r.output)
+        assertTrue(r.output.contains("needs -Pskip-native -Pwith-libs=<dir>"), r.output)
+        assertTrue(r.tasks.isEmpty(), "no task may run: ${r.tasks}")
     }
 
     @Test
     fun `non-release production jar without prebuilt libraries fails before any task runs`() {
         jarFixture()
-        lib("libs/linux-x64/libjavaProfiler.so", "production")
+        lib("lib/libs/linux-x64/libjavaProfiler.so", "production")
         for (args in listOf(arrayOf<String>(), arrayOf("-Pwith-libs=libs"), arrayOf("-Pskip-native"))) {
-            val r = run("assembleDebugJar", "-PproductionBuild", *args, fail = true)
-            assertTrue(r.output.contains(":assembleDebugJar under -PproductionBuild"), r.output)
-            assertTrue(r.output.contains("needs -Pskip-native -Pwith-libs=<dir>"), r.output)
-            assertTrue(r.tasks.isEmpty(), "no task may run: ${r.tasks}")
+            assertNeedsPrebuilt(":lib:assembleDebugJar", *args)
         }
+    }
+
+    // -Pskip-native compiles nothing, so the release jar would package whatever an earlier build left.
+    @Test
+    fun `release production jar under skip-native without with-libs fails before any task runs`() {
+        jarFixture()
+        lib(releaseNativeLib, "production")
+        assertNeedsPrebuilt(":lib:assembleReleaseJar", "-Pskip-native")
     }
 
     @Test
     fun `non-release production jar of prebuilt libraries assembles`() {
         jarFixture()
-        lib("libs/linux-x64/libjavaProfiler.so", "production")
-        val r = run("assembleDebugJar", "-PproductionBuild", "-Pskip-native", "-Pwith-libs=libs", fail = false)
-        assertEquals(TaskOutcome.SUCCESS, r.task(":assembleDebugJar")?.outcome)
+        lib("lib/libs/linux-x64/libjavaProfiler.so", "production")
+        val r = run(":lib:assembleDebugJar", "-PproductionBuild", "-Pskip-native", "-Pwith-libs=libs", fail = false)
+        assertEquals(TaskOutcome.SUCCESS, r.task(":lib:assembleDebugJar")?.outcome)
     }
 
     private fun publishFixture() {

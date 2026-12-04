@@ -5,12 +5,14 @@
 
 package com.datadoghq.native.util
 
+import com.datadoghq.native.model.BuildConfiguration
 import org.gradle.api.GradleException
 import org.gradle.api.Project
 import org.gradle.api.Task
 import org.gradle.api.provider.Provider
 import org.gradle.api.publish.maven.tasks.AbstractPublishToMaven
 import org.gradle.api.publish.maven.tasks.PublishToMavenLocal
+import org.gradle.api.tasks.Delete
 import org.gradle.api.tasks.Sync
 import org.gradle.api.tasks.TaskProvider
 import org.gradle.jvm.tasks.Jar
@@ -145,19 +147,39 @@ object BuildKind {
     }
 
     /**
-     * Registers `copyExternalLibs`, a [Sync] of the `-Pwith-libs` libraries into [destDir] behind
-     * [registerExternalLibsGate], so [destDir] holds only the files it copied. Without the property it does nothing.
+     * Registers `copyExternalLibs`, which makes [destDir] hold exactly the `-Pwith-libs` libraries:
+     * a [Sync] behind [registerExternalLibsGate], or, without the property, a [Delete] of [destDir].
      */
-    fun registerExternalLibsCopy(project: Project, destDir: Any): TaskProvider<Sync> {
-        val copy = project.tasks.register("copyExternalLibs", Sync::class.java)
-        val libs = project.findProperty(WITH_LIBS_PROPERTY) as String? ?: return copy
-        val libsDir = project.file(libs)
-        copy.configure {
+    fun registerExternalLibsCopy(project: Project, destDir: Any): TaskProvider<out Task> {
+        val libs = project.findProperty(WITH_LIBS_PROPERTY) as String?
+            ?: return project.tasks.register("copyExternalLibs", Delete::class.java) {
+                description = "Delete the libraries an earlier -P$WITH_LIBS_PROPERTY build copied"
+                delete(destDir)
+            }
+        val libsDir = externalLibsDir(project, libs)
+        val copy = project.tasks.register("copyExternalLibs", Sync::class.java) {
+            description = "Copy the -P$WITH_LIBS_PROPERTY libraries, replacing any earlier copy"
             from(libsDir) { include("**/*.so", "**/*.dylib", "**/*.debug", "**/*.dSYM/**") }
             into(destDir)
         }
         registerExternalLibsGate(project, copy, libsDir)
         return copy
+    }
+
+    /**
+     * The directory `-Pwith-libs=`[value] names. Throws for a blank value, or for a directory that
+     * holds the project, since the copy would then package the project's own build output.
+     */
+    private fun externalLibsDir(project: Project, value: String): File {
+        if (value.isBlank()) throw GradleException("-P$WITH_LIBS_PROPERTY needs a directory of prebuilt libraries")
+        val dir = project.file(value).canonicalFile
+        if (project.projectDir.canonicalFile.startsWith(dir)) {
+            throw GradleException(
+                "-P$WITH_LIBS_PROPERTY=$value resolves to $dir, which contains the project directory " +
+                    "${project.projectDir}; it must name the prebuilt libraries directory"
+            )
+        }
+        return dir
     }
 
     /** Whether jar entry [name] is a native library: a `.so`/`.dylib` outside a `.dSYM` bundle. */
@@ -186,20 +208,27 @@ object BuildKind {
     }
 
     /**
-     * Under `-PproductionBuild`, [jarTask] scans its jar with [verifyProductionJar] and deletes it on failure.
-     * If its configuration does not compile `production` ([compilesProduction] false), the build fails
-     * at task-graph time unless `-Pskip-native -Pwith-libs` supplies prebuilt libraries.
+     * Whether this build compiles [config] as `production`: native code is not skipped, so no library
+     * of an earlier build is packaged instead, and [config] gets `-D__PRODUCTION_BUILD__` alone.
      */
-    fun registerJarGate(project: Project, jarTask: TaskProvider<out Jar>, compilesProduction: Boolean) {
-        if (!project.hasProperty(PRODUCTION_PROPERTY)) return
-        if (!compilesProduction) {
-            val path = "${project.path.removeSuffix(":")}:${jarTask.name}"
+    private fun compilesProduction(project: Project, config: BuildConfiguration): Boolean =
+        !PlatformUtils.isNativeSkipped(project) && expectedKind(config.compilerArgs.get()) == PRODUCTION
+
+    /**
+     * Under `-PproductionBuild`, the jar task of a publishable [config] scans its jar with
+     * [verifyProductionJar] and deletes it on failure. Unless [compilesProduction], the build fails at
+     * task-graph time if the jar is in it and `-Pskip-native -Pwith-libs` supplies no prebuilt libraries.
+     */
+    fun registerJarGate(project: Project, jarTask: TaskProvider<out Jar>, config: BuildConfiguration) {
+        if (!project.hasProperty(PRODUCTION_PROPERTY) || !config.publishable.get()) return
+        if (!compilesProduction(project, config)) {
             val prebuilt = PlatformUtils.isNativeSkipped(project) && project.hasProperty(WITH_LIBS_PROPERTY)
             project.gradle.taskGraph.whenReady {
-                if (hasTask(path) && !prebuilt) {
+                val jar = allTasks.firstOrNull { it.project == project && it.name == jarTask.name }
+                if (jar != null && !prebuilt) {
                     throw GradleException(
-                        "$path under -P$PRODUCTION_PROPERTY: only the release configuration compiles a production " +
-                            "library, so a production publish of the other jars needs -Pskip-native -P$WITH_LIBS_PROPERTY=<dir>"
+                        "${jar.path} under -P$PRODUCTION_PROPERTY: this build compiles no production library for " +
+                            "'${config.name}', so a production jar needs -Pskip-native -P$WITH_LIBS_PROPERTY=<dir>"
                     )
                 }
             }

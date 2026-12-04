@@ -409,11 +409,11 @@ All configurable properties (see `gradle.properties.template` for full documenta
 | `tests` | - | Test filter for `test{Config}` tasks |
 | `enableFaultInjection` | false | Add `-D__FAULT_INJECTION__` to release/debug |
 | `enableSamplerPerf` | false | Add `-D__SAMPLER_PERF__` to release/debug |
-| `productionBuild` | false | Add `-D__PRODUCTION_BUILD__` to release; required by the publish tasks; fails with `enableFaultInjection` or `enableSamplerPerf`; makes each publishable jar task fail unless every native library in the jar is `production`; non-release jars need `skip-native` and `with-libs` |
+| `productionBuild` | false | Add `-D__PRODUCTION_BUILD__` to release; required by the publish tasks; fails with `enableFaultInjection` or `enableSamplerPerf`; makes each publishable jar task fail unless every native library in the jar is `production`; non-release jars need `skip-native` and `with-libs`, and the release jar under `skip-native` needs `with-libs` |
 | `allowNonProductionPublish` | false | Let `publishToMavenLocal` run without `productionBuild` (Maven local only) |
 | `native.forceCompiler` | auto | Force specific C++ compiler path |
 | `ddprof_version` | computed from git tags | Override project version (see [Versioning](Versioning.md)) |
-| `with-libs` | - | Path to pre-built native libraries; each `.so`/`.dylib` must carry `DDPROF_BUILD_KIND=production` |
+| `with-libs` | - | Path to pre-built native libraries, not blank and not a directory that holds the project; each `.so`/`.dylib` must carry `DDPROF_BUILD_KIND=production` |
 | `keepJFRs` | false | Keep JFR recordings after tests |
 | `validatorArgs` | - | Arguments for UnwindingValidator |
 | `CI` | from env | CI environment flag |
