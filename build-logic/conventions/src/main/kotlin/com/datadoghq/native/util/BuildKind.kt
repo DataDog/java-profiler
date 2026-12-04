@@ -11,6 +11,7 @@ import org.gradle.api.Task
 import org.gradle.api.provider.Provider
 import org.gradle.api.publish.maven.tasks.AbstractPublishToMaven
 import org.gradle.api.publish.maven.tasks.PublishToMavenLocal
+import org.gradle.api.tasks.Sync
 import org.gradle.api.tasks.TaskProvider
 import org.gradle.jvm.tasks.Jar
 import java.io.File
@@ -27,6 +28,7 @@ object BuildKind {
     const val FAULT_INJECTION_PROPERTY = "enableFaultInjection"
     const val SAMPLER_PERF_PROPERTY = "enableSamplerPerf"
     const val ALLOW_NON_PRODUCTION_PUBLISH_PROPERTY = "allowNonProductionPublish"
+    const val WITH_LIBS_PROPERTY = "with-libs"
 
     const val PRODUCTION_DEFINE = "-D__PRODUCTION_BUILD__"
     const val FAULT_INJECTION_DEFINE = "-D__FAULT_INJECTION__"
@@ -142,18 +144,39 @@ object BuildKind {
         return verify
     }
 
+    /**
+     * Registers `copyExternalLibs`, a [Sync] of the `-Pwith-libs` libraries into [destDir] behind
+     * [registerExternalLibsGate], so [destDir] holds only the files it copied. Without the property it does nothing.
+     */
+    fun registerExternalLibsCopy(project: Project, destDir: Any): TaskProvider<Sync> {
+        val copy = project.tasks.register("copyExternalLibs", Sync::class.java)
+        val libs = project.findProperty(WITH_LIBS_PROPERTY) as String? ?: return copy
+        val libsDir = project.file(libs)
+        copy.configure {
+            from(libsDir) { include("**/*.so", "**/*.dylib", "**/*.debug", "**/*.dSYM/**") }
+            into(destDir)
+        }
+        registerExternalLibsGate(project, copy, libsDir)
+        return copy
+    }
+
     /** Whether jar entry [name] is a native library: a `.so`/`.dylib` outside a `.dSYM` bundle. */
     private fun isJarLibrary(name: String): Boolean =
         (name.endsWith(".so") || name.endsWith(".dylib")) && !name.contains(".dSYM/")
 
     /**
-     * Throws unless [jar] holds at least one native library and every one carries exactly one
-     * `production` marker. Returns the entries it checked.
+     * Throws unless [jar] holds at least one native library, no two library entries share a path,
+     * and every one carries exactly one `production` marker. Returns the entries it checked.
      */
     fun verifyProductionJar(jar: File): List<String> = ZipFile(jar).use { zip ->
-        val libs = zip.entries().asSequence().filter { !it.isDirectory && isJarLibrary(it.name) }.toList()
+        val libs = zip.entries().asSequence().filter { isJarLibrary(it.name) }.toList()
         if (libs.isEmpty()) {
             throw GradleException("$jar holds no .so or .dylib; a production jar must carry its native libraries")
+        }
+        // ZipFile.getInputStream resolves an entry by name, so a duplicate path would go unscanned.
+        val duplicates = libs.groupingBy { it.name }.eachCount().filterValues { it > 1 }.keys
+        if (duplicates.isNotEmpty()) {
+            throw GradleException("$jar holds more than one entry at $duplicates; expected one library per path")
         }
         libs.forEach { entry ->
             val bytes = zip.getInputStream(entry).use { it.readBytes() }
@@ -163,13 +186,26 @@ object BuildKind {
     }
 
     /**
-     * Under `-PproductionBuild`, makes [jarTask] run [verifyProductionJar] on the jar it built.
-     * Gradle tracks a task's actions in its up-to-date check, so a jar built without the flag
-     * is rebuilt and scanned once the action is added, never reused unscanned. A jar that
-     * fails the scan is deleted, so no later step can pick it up from the build directory.
+     * Under `-PproductionBuild`, [jarTask] scans its jar with [verifyProductionJar] and deletes it on failure.
+     * If its configuration does not compile `production` ([compilesProduction] false), the build fails
+     * at task-graph time unless `-Pskip-native -Pwith-libs` supplies prebuilt libraries.
      */
-    fun registerJarGate(project: Project, jarTask: TaskProvider<out Jar>) {
+    fun registerJarGate(project: Project, jarTask: TaskProvider<out Jar>, compilesProduction: Boolean) {
         if (!project.hasProperty(PRODUCTION_PROPERTY)) return
+        if (!compilesProduction) {
+            val path = "${project.path.removeSuffix(":")}:${jarTask.name}"
+            val prebuilt = PlatformUtils.isNativeSkipped(project) && project.hasProperty(WITH_LIBS_PROPERTY)
+            project.gradle.taskGraph.whenReady {
+                if (hasTask(path) && !prebuilt) {
+                    throw GradleException(
+                        "$path under -P$PRODUCTION_PROPERTY: only the release configuration compiles a production " +
+                            "library, so a production publish of the other jars needs -Pskip-native -P$WITH_LIBS_PROPERTY=<dir>"
+                    )
+                }
+            }
+        }
+        // Task actions are part of the up-to-date check, so a jar built without the flag is
+        // rebuilt and scanned, never reused unscanned.
         jarTask.configure {
             doLast {
                 val jar = archiveFile.get().asFile

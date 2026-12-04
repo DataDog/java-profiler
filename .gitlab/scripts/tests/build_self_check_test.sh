@@ -1,12 +1,8 @@
 #! /bin/bash
 # Copyright 2026, Datadog, Inc.
-# Hermetic tests for the build-kind self-check in .gitlab/scripts/build.sh.
-# Run with: bash .gitlab/scripts/tests/build_self_check_test.sh
-#
-# build.sh runs from a scratch repository root with stubs for ./gradlew,
-# includes.sh, config.env and check-abi-floor.sh, so no JDK, compiler or Gradle
-# is needed. A stub `mv` on PATH keeps build.sh's exit trap from moving the
-# host's /tmp/*.jfr, *.json and *.txt files into the scratch directory.
+# Hermetic tests for build.sh's build-kind self-check: bash .gitlab/scripts/tests/build_self_check_test.sh
+# build.sh runs in a scratch repo with stubs for ./gradlew, includes.sh, config.env and
+# check-abi-floor.sh; a stub `mv` keeps its exit trap from moving the host's /tmp files.
 
 # The run_* helpers are invoked indirectly, as arguments to the assert_*
 # helpers, which shellcheck cannot see.
@@ -106,6 +102,17 @@ assert_log_matches() {
   fi
 }
 
+assert_log_contains() {
+  local desc="$1" text="$2"
+  if grep -qF -- "${text}" "${WORK}/log"; then
+    echo "PASS: ${desc}"
+  else
+    echo "FAIL: ${desc} — no call contains '${text}'"
+    sed 's/^/      /' "${WORK}/log"
+    FAILED=1
+  fi
+}
+
 assert_log_lacks() {
   local desc="$1" pattern="$2"
   if grep -qE -- "${pattern}" "${WORK}/log"; then
@@ -120,8 +127,8 @@ assert_log_lacks() {
 assert_pass "a production library passes the self-check" run_build
 assert_log_matches "the release library is compiled with -PproductionBuild" \
   '^gradlew .*-PproductionBuild .*:ddprof-lib:assembleReleaseJar '
-assert_log_matches "the self-check scans the copied libs directory" \
-  "^gradlew .*-Pwith-libs=${ROOT}/libs :ddprof-lib:verifyExternalLibsBuildKind "
+assert_log_contains "the self-check scans the copied libs directory" \
+  " -Pwith-libs=${ROOT}/libs :ddprof-lib:verifyExternalLibsBuildKind "
 assert_log_matches "the ABI floor check runs after a passing self-check" '^abi-floor '
 
 assert_fail "a failing self-check fails build.sh" run_build_verify_fails

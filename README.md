@@ -70,16 +70,25 @@ Every native library embeds one `DDPROF_BUILD_KIND=<kind>` string. The kind is
 - `assembleRelease` checks that the stripped release library carries exactly one
   marker and that the marker matches the flags it was compiled with.
 - With `-Pwith-libs`, every `.so` and `.dylib` in that directory must carry
-  exactly one `production` marker, or packaging fails.
+  exactly one `production` marker, or packaging fails. `copyExternalLibs`
+  syncs that directory into the jar contents. It deletes the libraries that an
+  earlier `-Pwith-libs` run copied.
 - The publish tasks fail without `-PproductionBuild`. To test an instrumented
   build locally, `-PallowNonProductionPublish` permits `publishToMavenLocal`
   only.
 - With `-PproductionBuild`, every publishable `assemble*Jar` task scans the jar
-  it built. The jar must hold at least one `.so` or `.dylib`, and each one must
-  carry exactly one `production` marker. Entries in a `.dSYM` bundle are
-  skipped. The scan checks what ships, so a stale library from an earlier run
-  fails it. A jar that fails the scan is deleted. Only `release` is compiled as `production`, so a production publish
-  packages prebuilt libraries with `-Pskip-native -Pwith-libs`.
+  it built. The jar must hold at least one `.so` or `.dylib`. Each one must
+  carry exactly one `production` marker, and no two entries may share a path.
+  Entries in a `.dSYM` bundle are skipped. A jar that fails the scan is deleted.
+- Only `release` is compiled as `production`. With `-PproductionBuild`, a
+  build that includes another publishable jar (for example `assembleDebugJar`
+  or a publish task) fails before any task runs, unless it has `-Pskip-native
+  -Pwith-libs`.
+- Under `-Pskip-native`, a jar also packages the libraries that an earlier
+  build left in `ddprof-lib/build/native/<config>`. The scan rejects such a
+  library if it is not `production` or if it shares a path with a
+  `-Pwith-libs` library. It does not reject a `production` library at a
+  path of its own.
 
 ```bash
 ./gradlew buildRelease -PproductionBuild

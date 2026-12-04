@@ -118,20 +118,9 @@ tasks.test {
   useJUnitPlatform()
 }
 
-// Copy external libs task
-val copyExternalLibs by tasks.registering(Copy::class) {
-  if (project.hasProperty("with-libs")) {
-    from(project.property("with-libs") as String) {
-      include("**/*.so", "**/*.dylib", "**/*.debug", "**/*.dSYM/**")
-    }
-    into("$projectDir/build/classes/java/main/META-INF/native-libs")
-  }
-}
-// The packaged libraries land in the main classes directory, so every jar carries them:
-// each one must prove it is a production build. .gitlab/scripts/build.sh runs the same task.
-if (project.hasProperty("with-libs")) {
-  BuildKind.registerExternalLibsGate(project, copyExternalLibs, file(project.property("with-libs") as String))
-}
+// Syncs -Pwith-libs into the main classes directory, so every jar carries exactly those
+// libraries, each proven a production build. .gitlab/scripts/build.sh runs the same gate.
+val copyExternalLibs = BuildKind.registerExternalLibsCopy(project, "$projectDir/build/classes/java/main/META-INF/native-libs")
 
 // Create JAR tasks for each build configuration using nativeBuild extension utilities
 // Uses afterEvaluate to discover configurations dynamically from NativeBuildExtension.
@@ -190,10 +179,11 @@ afterEvaluate {
       archiveClassifier.set(if (name == "release") "" else name)
       archiveVersion.set(componentVersion)
     }
-    // Checks what the jar actually packages, so stale libraries left under build/ by an
-    // earlier run (copyExternalLibs output, libraryTargetBase) cannot be published.
-    if (nativeBuild.buildConfigurations.getByName(name).publishable.get()) {
-      BuildKind.registerJarGate(project, assembleJarTask)
+    // Scans what the jar packages; under -Pskip-native that includes whatever an earlier build left in libraryTargetBase.
+    val config = nativeBuild.buildConfigurations.getByName(name)
+    if (config.publishable.get()) {
+      val compilesProduction = BuildKind.expectedKind(config.compilerArgs.get()) == BuildKind.PRODUCTION
+      BuildKind.registerJarGate(project, assembleJarTask, compilesProduction)
     }
 
     // Create consumable configuration for inter-project dependencies

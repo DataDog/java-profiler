@@ -106,6 +106,26 @@ class BuildKindTest {
 
     private fun marked(kind: String) = "junk\u0000DDPROF_BUILD_KIND=$kind\u0000tail"
 
+    // ZipOutputStream rejects duplicate names: write a same-length placeholder name, then
+    // rename it in place, so offsets and CRCs stay valid.
+    private fun jarWithDuplicate(name: String, firstKind: String, secondKind: String): File {
+        val placeholder = name.dropLast(1) + "_"
+        val file = jar(name to marked(firstKind), placeholder to marked(secondKind))
+        val text = String(file.readBytes(), Charsets.ISO_8859_1).replace(placeholder, name)
+        return file.apply { writeBytes(text.toByteArray(Charsets.ISO_8859_1)) }
+    }
+
+    @Test
+    fun `jar with two library entries at one path fails whichever entry is production`() {
+        val name = "META-INF/native-libs/linux-x64/libjavaProfiler.so"
+        for ((first, second) in listOf("production" to "dev", "dev" to "production")) {
+            val jar = jarWithDuplicate(name, first, second)
+            assertEquals(2, java.util.zip.ZipFile(jar).use { zip -> zip.entries().asSequence().count { it.name == name } })
+            val e = assertThrows<GradleException> { BuildKind.verifyProductionJar(jar) }
+            assertTrue(e.message!!.contains("more than one entry at [$name]"), e.message)
+        }
+    }
+
     @Test
     fun `jar with production libraries passes and dSYM and debug entries are skipped`() {
         val jar = jar(

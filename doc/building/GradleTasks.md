@@ -263,11 +263,11 @@ See `gradle.properties.template` for all available properties:
 | `tests` | Test filter for `test{Config}` tasks (`-Ptests=Class.method`, `-Ptests=Class`, `-Ptests="*.Class"`) |
 | `keepJFRs` | Keep JFR recordings after test runs |
 | `validatorArgs` | Extra arguments for the unwinding validator |
-| `with-libs` | Use pre-built native libraries from a directory instead of compiling. `verifyExternalLibsBuildKind` runs before `copyExternalLibs` and fails unless each `.so`/`.dylib` carries exactly one `DDPROF_BUILD_KIND=production` |
+| `with-libs` | Use pre-built native libraries from a directory instead of compiling. `verifyExternalLibsBuildKind` runs before `copyExternalLibs` and fails unless each `.so`/`.dylib` carries exactly one `DDPROF_BUILD_KIND=production`. `copyExternalLibs` syncs the directory into `META-INF/native-libs`, so libraries from an earlier run are deleted |
 | `native.forceCompiler` | Force specific C++ compiler (`clang++`, `g++`, or a path) |
 | `enableFaultInjection` | Compile release/debug with `-D__FAULT_INJECTION__` |
 | `enableSamplerPerf` | Compile release/debug with `-D__SAMPLER_PERF__` (see `doc/reference/SamplerPerfCounters.md`) |
-| `productionBuild` | Compile release with `-D__PRODUCTION_BUILD__`. Required by the publish tasks. Fails at configuration time with `enableFaultInjection` or `enableSamplerPerf`. Each publishable `assemble{Config}Jar` then scans the jar it built and fails unless it holds a native library and each `.so`/`.dylib` outside a `.dSYM` carries exactly one `DDPROF_BUILD_KIND=production` |
+| `productionBuild` | Compile release with `-D__PRODUCTION_BUILD__`. Required by the publish tasks. Fails at configuration time with `enableFaultInjection` or `enableSamplerPerf`. Each publishable `assemble{Config}Jar` then scans the jar it built and fails unless it holds a native library and each `.so`/`.dylib` outside a `.dSYM` carries exactly one `DDPROF_BUILD_KIND=production` at a path of its own. A non-release publishable jar in the task graph fails the build before any task runs, unless `skip-native` and `with-libs` are set |
 | `allowNonProductionPublish` | Let `publishToMavenLocal`, and no other publish task, run without `productionBuild` |
 | `enableCoverage` | Activate the `coverage` configuration and the coverage tasks (see [CodeCoverage](CodeCoverage.md)) |
 | `ddprof_version` | Override project version |

@@ -1,5 +1,7 @@
 // Copyright 2026, Datadog, Inc.
 
+import java.util.Properties
+
 plugins {
     `kotlin-dsl`
 }
@@ -30,7 +32,11 @@ tasks.test {
     inputs.dir(cppSourceDir).withPropertyName("cppSourceDir").withPathSensitivity(PathSensitivity.RELATIVE)
     systemProperty("ddprof.cppSourceDir", cppSourceDir.path)
     // ProductionBuildGuardTest picks its compiler as the native build does (PlatformUtils.findCompiler).
+    // This build does not load the root gradle.properties; it ranks below -P, env and ~/.gradle, as in Gradle.
+    val rootProperties = providers.fileContents(layout.projectDirectory.file("../../gradle.properties")).asText
+        .map { text -> Properties().apply { load(text.reader()) } }
     val forcedCompiler = findProperty("native.forceCompiler") as String?
+        ?: rootProperties.orNull?.getProperty("native.forceCompiler")
     if (forcedCompiler != null) systemProperty("ddprof.forceCompiler", forcedCompiler)
 }
 
