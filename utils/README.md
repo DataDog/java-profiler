@@ -263,6 +263,16 @@ Static async-signal-safety check. Builds a call graph from the relocations of th
 
 Exit codes: `0` no findings outside the allowlist (or self-test passed), `1` new findings (one `<object>:<caller> -> <unsafe symbol> (via <path>)` line each), `2` usage/environment error. `--allowlist` replaces the built-in known findings; one entry per line: `<caller>[|<caller>...] -> <unsafe symbol>  # <JIRA-KEY>`.
 
+### `cpa-ground-truth/run.sh`
+
+Builds the CPA ground-truth apps (S1-S13), runs a chosen set against a dd-java-agent jar and prints the check
+table (PASSED / FAILED / INCONCLUSIVE / BLOCKED per check). Needs the standalone CPA analyzer jar and a JDK 21+;
+third-party jars are fetched with pinned checksums. See [cpa-ground-truth/README.md](cpa-ground-truth/README.md).
+
+```bash
+utils/cpa-ground-truth/run.sh --agent <agent.jar> --analyzer <analyzer.jar> --jdk <java home> --scenarios S1,S2,S3,S4
+```
+
 ### Source quality checks
 
 Standalone, stdlib-only checks over the git-tracked files. Each prints one `<path>[:<line>]: <problem>` line per violation and exits `0` clean, `1` violations, `2` environment error; `--root` selects the checkout (default: the one containing the script).
