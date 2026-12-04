@@ -5,7 +5,7 @@ title: glibc-arm64-openj9-jdk11
 
 ## glibc-arm64-openj9-jdk11 - ✅ PASS
 
-**Date:** 2026-12-04 00:04:57 EST
+**Date:** 2026-12-04 05:47:55 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: glibc-arm64-openj9-jdk11
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 14 |
-| CPU Cores (end) | 34 |
+| CPU Cores (start) | 46 |
+| CPU Cores (end) | 46 |
 | Throttling | 0% |
 
 ### Test Results
@@ -45,29 +45,29 @@ title: glibc-arm64-openj9-jdk11
 | Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (2 unique values: 14-34 cores)</summary>
+<summary>CPU Timeline (1 unique values: 46-46 cores)</summary>
 
 ```
-1796360500 14
-1796360505 14
-1796360510 14
-1796360515 14
-1796360520 14
-1796360525 14
-1796360530 14
-1796360535 14
-1796360540 14
-1796360545 14
-1796360550 14
-1796360555 14
-1796360560 14
-1796360565 14
-1796360570 14
-1796360575 14
-1796360580 14
-1796360585 14
-1796360590 14
-1796360595 14
+1796381088 46
+1796381093 46
+1796381098 46
+1796381103 46
+1796381108 46
+1796381113 46
+1796381118 46
+1796381123 46
+1796381128 46
+1796381133 46
+1796381138 46
+1796381143 46
+1796381148 46
+1796381153 46
+1796381158 46
+1796381163 46
+1796381168 46
+1796381173 46
+1796381178 46
+1796381183 46
 ```
 </details>
 
