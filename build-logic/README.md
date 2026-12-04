@@ -40,6 +40,7 @@ nativeBuild {
 The plugin automatically creates standard configurations (release, debug, asan, tsan, fuzzer) and generates tasks:
 - `compile{Config}` - Compiles C++ sources
 - `link{Config}` - Links shared library
+- `verifyReleaseBuildKind` - Checks the build-kind marker of the linked release library
 - `assemble{Config}` - Assembles configuration
 - `assembleAll` - Builds all active configurations
 
@@ -215,9 +216,9 @@ tasks.register("linkLib", NativeLinkTask::class) {
 ## Task Dependencies
 
 ```
-compile{Config} → link{Config} → assemble{Config}
-                       ↓
-                 copy{Config}Libs → assemble{Config}Jar   (registered in ddprof-lib/build.gradle.kts)
+compile{Config} → link{Config} → verifyReleaseBuildKind (release only) → assemble{Config}
+                                          ↓
+                                  copy{Config}Libs → assemble{Config}Jar   (registered in ddprof-lib/build.gradle.kts)
 ```
 
 For release, `link{Config}` itself extracts debug info and strips the library

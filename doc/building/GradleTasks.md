@@ -40,7 +40,7 @@ build{Config}            # Not a registered task: the Gradle base-plugin rule bu
 
 **Examples:**
 ```bash
-./gradlew assembleRelease     # Build release library
+./gradlew assembleRelease     # Build release library (runs verifyReleaseBuildKind)
 ./gradlew assembleDebug       # Build debug library
 ./gradlew assembleAll         # Build all active configs
 ```
@@ -263,10 +263,12 @@ See `gradle.properties.template` for all available properties:
 | `tests` | Test filter for `test{Config}` tasks (`-Ptests=Class.method`, `-Ptests=Class`, `-Ptests="*.Class"`) |
 | `keepJFRs` | Keep JFR recordings after test runs |
 | `validatorArgs` | Extra arguments for the unwinding validator |
-| `with-libs` | Use pre-built native libraries from a directory instead of compiling |
+| `with-libs` | Use pre-built native libraries from a directory instead of compiling. `verifyExternalLibsBuildKind` runs before `copyExternalLibs` and fails unless each `.so`/`.dylib` carries exactly one `DDPROF_BUILD_KIND=production` |
 | `native.forceCompiler` | Force specific C++ compiler (`clang++`, `g++`, or a path) |
 | `enableFaultInjection` | Compile release/debug with `-D__FAULT_INJECTION__` |
 | `enableSamplerPerf` | Compile release/debug with `-D__SAMPLER_PERF__` (see `doc/reference/SamplerPerfCounters.md`) |
+| `productionBuild` | Compile release with `-D__PRODUCTION_BUILD__`. Required by the publish tasks. Fails at configuration time with `enableFaultInjection` or `enableSamplerPerf` |
+| `allowNonProductionPublish` | Let `publishToMavenLocal`, and no other publish task, run without `productionBuild` |
 | `enableCoverage` | Activate the `coverage` configuration and the coverage tasks (see [CodeCoverage](CodeCoverage.md)) |
 | `ddprof_version` | Override project version |
 | `CI` | Enable CI-specific behavior |

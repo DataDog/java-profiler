@@ -133,6 +133,11 @@ JAVA_TEST_HOME=/path/to/test/jdk ./.claude/commands/build-and-summarize :ddprof-
   `-PenableFaultInjection`, `-PenableSamplerPerf` (the last two only affect
   release/debug builds). There is **no** `-Pskip-debug-extraction` property: debug-symbol
   extraction and stripping happen unconditionally inside `linkRelease`.
+- Production gate: `-PproductionBuild` adds `-D__PRODUCTION_BUILD__` to release and is
+  required by the publish tasks (`-PallowNonProductionPublish` excuses
+  `publishToMavenLocal` only). Every library embeds one `DDPROF_BUILD_KIND=<kind>`;
+  `-Pwith-libs` packaging accepts only `production` (see the README, "Production builds
+  and the publish gate").
 - Releases are automated: nightly certification marks a commit as
   release-ready (git notes), the Friday release train cuts a minor from the
   newest unreleased certified commit, and a dd-trace-java bump PR opens when
@@ -235,6 +240,12 @@ C++ engine `ddprof-lib/src/main/cpp/` (implementation-specific code under `hotsp
   terminate the process on OOM — never rely on catching that. Enforced in CI: the
   `qualityChecks` task fails on any `throw`/`try`/`catch` (or listed throwing std helper)
   in native sources outside the checker's exception list.
+- Test-only native features stay out of production builds. A compile-time feature that
+  exists only for testing or measurement (today `__FAULT_INJECTION__`, `__SAMPLER_PERF__`)
+  must join the production gate in the same change: an `#error` under
+  `__PRODUCTION_BUILD__` and its own `DDPROF_BUILD_KIND`. Never pass such a flag, or
+  `-PallowNonProductionPublish`, in CI or release scripts. Never relax the build-kind
+  check to make a publish pass.
 - Explain in a comment why a non-obvious call, init-order assumption, sentinel return value
   (e.g. 0 meaning miss/full), omitted lock, unsynchronized access or read of a specific
   buffer (e.g. standby) is safe, and why a workaround or test exclusion exists.

@@ -19,6 +19,14 @@ per-sample times would describe the sanitizer rather than the sampler. gtest
 builds inherit the flag automatically, since `GtestTaskBuilder` starts from the
 configuration's own `compilerArgs`.
 
+The flag cannot reach a build that CI publishes. A library built with it
+carries `DDPROF_BUILD_KIND=sampler-perf`, which the `-Pwith-libs` packaging gate
+rejects. The publish tasks require `-PproductionBuild`, and that property fails
+at configuration time together with `-PenableSamplerPerf`. `samplerPerf.cpp`
+raises `#error` when `__PRODUCTION_BUILD__` and `__SAMPLER_PERF__` are both
+defined. See "Production builds and the publish gate" in the
+[README](../../README.md).
+
 Without the flag the feature is entirely absent: `SAMPLER_PERF_PROBE()` expands
 to `((void)0)`, `SamplerPerfProbe` does not exist, `SamplerPerf::report()` is an
 empty function, and the counters occupy **no enum slot and no storage** in
