@@ -21,8 +21,9 @@ configuration's own `compilerArgs`.
 
 The flag cannot reach a build that CI publishes. A library built with it
 carries `DDPROF_BUILD_KIND=sampler-perf`, which the `-Pwith-libs` packaging gate
-rejects. The publish tasks require `-PproductionBuild`, and that property fails
-at configuration time together with `-PenableSamplerPerf`. `samplerPerf.cpp`
+rejects. The publish tasks require `-PproductionBuild`. Under it, every publishable
+jar must hold only `production` libraries. The property fails at
+configuration time together with `-PenableSamplerPerf`. `samplerPerf.cpp`
 raises `#error` when `__PRODUCTION_BUILD__` and `__SAMPLER_PERF__` are both
 defined. See "Production builds and the publish gate" in the
 [README](../../README.md).

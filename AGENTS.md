@@ -136,8 +136,8 @@ JAVA_TEST_HOME=/path/to/test/jdk ./.claude/commands/build-and-summarize :ddprof-
 - Production gate: `-PproductionBuild` adds `-D__PRODUCTION_BUILD__` to release and is
   required by the publish tasks (`-PallowNonProductionPublish` excuses
   `publishToMavenLocal` only). Every library embeds one `DDPROF_BUILD_KIND=<kind>`;
-  `-Pwith-libs` packaging accepts only `production` (see the README, "Production builds
-  and the publish gate").
+  `-Pwith-libs` packaging, and under `-PproductionBuild` every publishable jar, accepts
+  only `production` (see the README, "Production builds and the publish gate").
 - Releases are automated: nightly certification marks a commit as
   release-ready (git notes), the Friday release train cuts a minor from the
   newest unreleased certified commit, and a dd-trace-java bump PR opens when

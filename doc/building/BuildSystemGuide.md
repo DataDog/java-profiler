@@ -409,7 +409,7 @@ All configurable properties (see `gradle.properties.template` for full documenta
 | `tests` | - | Test filter for `test{Config}` tasks |
 | `enableFaultInjection` | false | Add `-D__FAULT_INJECTION__` to release/debug |
 | `enableSamplerPerf` | false | Add `-D__SAMPLER_PERF__` to release/debug |
-| `productionBuild` | false | Add `-D__PRODUCTION_BUILD__` to release; required by the publish tasks; fails with `enableFaultInjection` or `enableSamplerPerf` |
+| `productionBuild` | false | Add `-D__PRODUCTION_BUILD__` to release; required by the publish tasks; fails with `enableFaultInjection` or `enableSamplerPerf`; makes each publishable jar task fail unless every native library in the jar is `production` |
 | `allowNonProductionPublish` | false | Let `publishToMavenLocal` run without `productionBuild` (Maven local only) |
 | `native.forceCompiler` | auto | Force specific C++ compiler path |
 | `ddprof_version` | computed from git tags | Override project version (see [Versioning](Versioning.md)) |

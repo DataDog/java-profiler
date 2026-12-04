@@ -74,6 +74,12 @@ Every native library embeds one `DDPROF_BUILD_KIND=<kind>` string. The kind is
 - The publish tasks fail without `-PproductionBuild`. To test an instrumented
   build locally, `-PallowNonProductionPublish` permits `publishToMavenLocal`
   only.
+- With `-PproductionBuild`, every publishable `assemble*Jar` task scans the jar
+  it built. The jar must hold at least one `.so` or `.dylib`, and each one must
+  carry exactly one `production` marker. Entries in a `.dSYM` bundle are
+  skipped. The scan checks what ships, so a stale library from an earlier run
+  fails it. A jar that fails the scan is deleted. Only `release` is compiled as `production`, so a production publish
+  packages prebuilt libraries with `-Pskip-native -Pwith-libs`.
 
 ```bash
 ./gradlew buildRelease -PproductionBuild

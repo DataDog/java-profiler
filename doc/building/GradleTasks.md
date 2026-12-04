@@ -267,7 +267,7 @@ See `gradle.properties.template` for all available properties:
 | `native.forceCompiler` | Force specific C++ compiler (`clang++`, `g++`, or a path) |
 | `enableFaultInjection` | Compile release/debug with `-D__FAULT_INJECTION__` |
 | `enableSamplerPerf` | Compile release/debug with `-D__SAMPLER_PERF__` (see `doc/reference/SamplerPerfCounters.md`) |
-| `productionBuild` | Compile release with `-D__PRODUCTION_BUILD__`. Required by the publish tasks. Fails at configuration time with `enableFaultInjection` or `enableSamplerPerf` |
+| `productionBuild` | Compile release with `-D__PRODUCTION_BUILD__`. Required by the publish tasks. Fails at configuration time with `enableFaultInjection` or `enableSamplerPerf`. Each publishable `assemble{Config}Jar` then scans the jar it built and fails unless it holds a native library and each `.so`/`.dylib` outside a `.dSYM` carries exactly one `DDPROF_BUILD_KIND=production` |
 | `allowNonProductionPublish` | Let `publishToMavenLocal`, and no other publish task, run without `productionBuild` |
 | `enableCoverage` | Activate the `coverage` configuration and the coverage tasks (see [CodeCoverage](CodeCoverage.md)) |
 | `ddprof_version` | Override project version |
