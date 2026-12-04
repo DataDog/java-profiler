@@ -1370,6 +1370,7 @@ bool Profiler::recordLogicalEvent(int tid, WriteFn try_write) {
   const u64 deadline = OS::nanotime() + LOGICAL_EVENT_WAIT_NS;
   u64 backoff = LOGICAL_EVENT_MIN_BACKOFF_NS;
   bool delayed = false;
+  bool recovered = false;
   while (true) {
     FlightRecorder::LogicalWrite result = FlightRecorder::LogicalWrite::LOCK_BUSY;
     {
@@ -1380,6 +1381,23 @@ bool Profiler::recordLogicalEvent(int tid, WriteFn try_write) {
     }
     if (result == FlightRecorder::LogicalWrite::WRITTEN) {
       return true;
+    }
+    // Waiting for rotation to free a full table would stall the JNI caller: recover once,
+    // outside the stripe since recovery takes _rec_lock exclusively, retry, then drop.
+    if (result == FlightRecorder::LogicalWrite::THREAD_TABLE_FULL) {
+      if (!recovered) {
+        recovered = true;
+        _jfr.recoverThreadTableCapacity();
+#ifdef UNIT_TEST
+        if (logicalTableRecoveryHookForTest != nullptr) {
+          logicalTableRecoveryHookForTest(logicalTableRecoveryHookArgForTest);
+        }
+#endif
+        continue;
+      }
+      Counters::increment(CPA_LOGICAL_EVENTS_THREAD_TABLE_FULL);
+      Counters::increment(CPA_LOGICAL_EVENTS_DROPPED);
+      return false;
     }
     if (result == FlightRecorder::LogicalWrite::NO_RECORDING || OS::nanotime() >= deadline) {
       Counters::increment(CPA_LOGICAL_EVENTS_DROPPED);

@@ -94,6 +94,8 @@ Stop retries full thread tables without a dump while output is healthy. Under ex
 `_rec_lock`, it archives IDs before clearing full table slots. Bounded retries admit
 retained tails, and stop counts a tail it still cannot write as dropped; `writeThreads()`
 unions archived and current IDs without duplicates.
+A `datadog.LogicalTask` writer that finds its table full also runs one recovery while
+recording, outside its stripe (see [CriticalPathAnalysis](CriticalPathAnalysis.md#delivery-during-a-chunk-rotation)).
 
 The archive vector is allocated only during recovery and charged to `NM_JFR_BUFFERS`.
 Serialization clears its IDs; recording destruction frees its capacity before the next start.

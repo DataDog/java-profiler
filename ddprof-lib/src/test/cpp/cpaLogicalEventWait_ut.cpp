@@ -5,14 +5,18 @@
 
 #include <gtest/gtest.h>
 #include <atomic>
+#include <memory>
 #include <thread>
+#include <unordered_set>
 #include <vector>
 #include "counters.h"
 #include "event.h"
 #include "flightRecorder.h"
 #include "os.h"
 #include "profiler.h"
+#include "recordingWriteFailureFixture.h"
 #include "spinLock.h"
+#include "threadIdTable.h"
 
 // Logical events wait out the locks that dump() and stop() hold. This binary
 // never starts the profiler, so a write that gets through the locks finds no
@@ -24,11 +28,22 @@ public:
   static void unlockAll() { Profiler::instance()->unlockAll(); }
   static FlightRecorder *jfr() { return &Profiler::instance()->_jfr; }
   static u64 waitNs() { return Profiler::LOGICAL_EVENT_WAIT_NS; }
+  static int lockIndex(int tid) { return static_cast<int>(Profiler::instance()->getLockIndex(tid)); }
 };
 
 class FlightRecorderTestAccessor {
 public:
   static SpinLock *recLock(FlightRecorder *jfr) { return &jfr->_rec_lock; }
+  static void setRecording(FlightRecorder *jfr, Recording *recording) { jfr->_rec = recording; }
+};
+
+class RecordingTestAccessor {
+public:
+  static bool hasThread(Recording *recording, int stripe, int tid) {
+    std::unordered_set<int> tids;
+    recording->_thread_ids[stripe][recording->_active_index.load()].collect(tids);
+    return tids.count(tid) != 0;
+  }
 };
 
 namespace {
@@ -199,4 +214,118 @@ TEST(CpaLogicalEventWaitTest, OrderedTaskEndIsLeftAlone) {
   EXPECT_FALSE(recordTaskBetween(1000, 1500, &event));
   EXPECT_EQ(1500u, event._end);
   EXPECT_EQ(clamped, Counters::getCounter(CPA_LOGICAL_TASK_CLAMPED));
+}
+
+namespace {
+
+// Opens `recording` as the profiler's recording for the scope; the caller owns it.
+class InstalledRecording {
+public:
+  explicit InstalledRecording(Recording *recording) {
+    FlightRecorderTestAccessor::setRecording(ProfilerTestAccessor::jfr(), recording);
+  }
+  ~InstalledRecording() { FlightRecorderTestAccessor::setRecording(ProfilerTestAccessor::jfr(), nullptr); }
+  InstalledRecording(const InstalledRecording &) = delete;
+  InstalledRecording &operator=(const InstalledRecording &) = delete;
+};
+
+// Fills the stripe's thread table with other tids; true once `tid` is refused admission.
+bool fillThreadTable(Recording *recording, int stripe, int tid) {
+  for (int other = 1, inserted = 0; inserted < ThreadIdTable::capacity(); ++other) {
+    if (other == tid) continue;
+    if (!recording->addThread(stripe, other)) return false;
+    ++inserted;
+  }
+  return !recording->addThread(stripe, tid);
+}
+
+// Far below the 1 s wait budget, far above one write plus a table recovery.
+constexpr u64 PROMPT_NS = 50 * 1000 * 1000;
+constexpr int FULL_TABLE_TID = 4242;
+
+} // namespace
+
+TEST(CpaLogicalEventWaitTest, FullThreadTableIsRecoveredWithoutWaiting) {
+  RecordingWriteFailureFixture output;
+  ASSERT_TRUE(output.valid());
+  auto recording = std::make_unique<Recording>(output.fd());
+  InstalledRecording installed(recording.get());
+  const int stripe = ProfilerTestAccessor::lockIndex(FULL_TABLE_TID);
+  ASSERT_TRUE(fillThreadTable(recording.get(), stripe, FULL_TABLE_TID));
+  const long long delayed = Counters::getCounter(CPA_LOGICAL_EVENTS_DELAYED);
+  const long long dropped = Counters::getCounter(CPA_LOGICAL_EVENTS_DROPPED);
+  const long long table_full = Counters::getCounter(CPA_LOGICAL_EVENTS_THREAD_TABLE_FULL);
+  const int offset = recording->buffer(stripe)->offset();
+
+  u64 start = OS::nanotime();
+  bool written = recordTask(FULL_TABLE_TID);
+  u64 elapsed = OS::nanotime() - start;
+
+  EXPECT_LT(elapsed, PROMPT_NS) << "the writer waited " << elapsed << " ns on a full thread table";
+  EXPECT_TRUE(written);
+  EXPECT_GT(recording->buffer(stripe)->offset(), offset);
+  // Recovery archived the old tids and admitted the writer, so eventThread resolves.
+  EXPECT_TRUE(RecordingTestAccessor::hasThread(recording.get(), stripe, FULL_TABLE_TID));
+  EXPECT_EQ(dropped, Counters::getCounter(CPA_LOGICAL_EVENTS_DROPPED));
+  EXPECT_EQ(table_full, Counters::getCounter(CPA_LOGICAL_EVENTS_THREAD_TABLE_FULL));
+  EXPECT_EQ(delayed, Counters::getCounter(CPA_LOGICAL_EVENTS_DELAYED));
+}
+
+namespace {
+
+struct RefillAfterRecovery {
+  Recording *recording;
+  int stripe;
+  int calls = 0;
+  bool refilled = false;
+};
+
+// Installs a hook that refills the table after recovery, like concurrent writers would.
+class RefillHook {
+public:
+  explicit RefillHook(RefillAfterRecovery *state) {
+    Profiler::instance()->logicalTableRecoveryHookArgForTest = state;
+    Profiler::instance()->logicalTableRecoveryHookForTest = +[](void *arg) {
+      auto *refill = static_cast<RefillAfterRecovery *>(arg);
+      ++refill->calls;
+      refill->refilled = fillThreadTable(refill->recording, refill->stripe, FULL_TABLE_TID);
+    };
+  }
+  ~RefillHook() {
+    Profiler::instance()->logicalTableRecoveryHookForTest = nullptr;
+    Profiler::instance()->logicalTableRecoveryHookArgForTest = nullptr;
+  }
+  RefillHook(const RefillHook &) = delete;
+  RefillHook &operator=(const RefillHook &) = delete;
+};
+
+} // namespace
+
+TEST(CpaLogicalEventWaitTest, ThreadTableStillFullAfterRecoveryIsDroppedAndCounted) {
+  RecordingWriteFailureFixture output;
+  ASSERT_TRUE(output.valid());
+  auto recording = std::make_unique<Recording>(output.fd());
+  InstalledRecording installed(recording.get());
+  const int stripe = ProfilerTestAccessor::lockIndex(FULL_TABLE_TID);
+  ASSERT_TRUE(fillThreadTable(recording.get(), stripe, FULL_TABLE_TID));
+  RefillAfterRecovery refill{recording.get(), stripe};
+  RefillHook hook(&refill);
+  const long long delayed = Counters::getCounter(CPA_LOGICAL_EVENTS_DELAYED);
+  const long long dropped = Counters::getCounter(CPA_LOGICAL_EVENTS_DROPPED);
+  const long long table_full = Counters::getCounter(CPA_LOGICAL_EVENTS_THREAD_TABLE_FULL);
+  const int offset = recording->buffer(stripe)->offset();
+
+  u64 start = OS::nanotime();
+  bool written = recordTask(FULL_TABLE_TID);
+  u64 elapsed = OS::nanotime() - start;
+
+  // One recovery ran and the refill left the writer's tid without a slot.
+  EXPECT_EQ(1, refill.calls);
+  EXPECT_TRUE(refill.refilled);
+  EXPECT_LT(elapsed, PROMPT_NS) << "the writer waited " << elapsed << " ns on a full thread table";
+  EXPECT_FALSE(written);
+  EXPECT_EQ(offset, recording->buffer(stripe)->offset());
+  EXPECT_EQ(dropped + 1, Counters::getCounter(CPA_LOGICAL_EVENTS_DROPPED));
+  EXPECT_EQ(table_full + 1, Counters::getCounter(CPA_LOGICAL_EVENTS_THREAD_TABLE_FULL));
+  EXPECT_EQ(delayed, Counters::getCounter(CPA_LOGICAL_EVENTS_DELAYED));
 }
