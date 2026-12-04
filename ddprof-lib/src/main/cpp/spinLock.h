@@ -158,6 +158,27 @@ public:
   OptionalSharedLockGuard& operator=(OptionalSharedLockGuard&&) = delete;
 };
 
+// Takes the exclusive lock with a single tryLock(): never waits, so it fails
+// (ownsLock() == false) while any shared or exclusive holder is present.
+class OptionalExclusiveLockGuard {
+  SpinLock* _lock;
+public:
+  explicit OptionalExclusiveLockGuard(SpinLock* lock)
+      : _lock(lock->tryLock() ? lock : nullptr) {}
+  ~OptionalExclusiveLockGuard() {
+    if (_lock != nullptr) {
+      _lock->unlock();
+    }
+  }
+  bool ownsLock() const { return _lock != nullptr; }
+
+  // Non-copyable and non-movable
+  OptionalExclusiveLockGuard(const OptionalExclusiveLockGuard&) = delete;
+  OptionalExclusiveLockGuard& operator=(const OptionalExclusiveLockGuard&) = delete;
+  OptionalExclusiveLockGuard(OptionalExclusiveLockGuard&&) = delete;
+  OptionalExclusiveLockGuard& operator=(OptionalExclusiveLockGuard&&) = delete;
+};
+
 class ExclusiveLockGuard {
 private:
   SpinLock* _lock;

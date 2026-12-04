@@ -3165,6 +3165,16 @@ bool FlightRecorder::recoverThreadTableCapacity() {
   return _rec != nullptr && _rec->recoverThreadTableCapacity();
 }
 
+bool FlightRecorder::tryRecoverThreadTableCapacity() {
+  DEBUG_ASSERT_NOT_IN_SIGNAL();
+  OptionalExclusiveLockGuard locker(&_rec_lock);
+  if (!locker.ownsLock()) return false;
+  if (_rec != nullptr && _rec->recoverThreadTableCapacity()) {
+    Counters::increment(CPA_THREAD_TABLE_RECOVERIES);
+  }
+  return true;
+}
+
 Error FlightRecorder::start(Arguments &args, bool reset) {
   DEBUG_ASSERT_NOT_IN_SIGNAL();
   ExclusiveLockGuard locker(&_rec_lock);
