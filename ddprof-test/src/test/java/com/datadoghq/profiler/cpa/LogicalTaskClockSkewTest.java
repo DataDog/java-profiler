@@ -20,9 +20,9 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 /**
- * A segment whose end tick reads before its start tick (ticks taken on different CPUs can
- * disagree) is written with a zero duration. recordLogicalTask must not throw: on a tracer's hot
- * path the exception would be swallowed and the event lost.
+ * A segment whose end tick reads before its start tick (ticks taken on different CPUs can disagree)
+ * is written with a zero duration. recordLogicalTask must not throw: on a tracer's hot path the
+ * exception would be swallowed and the event lost.
  */
 public class LogicalTaskClockSkewTest extends AbstractProfilerTest {
   private static final String TASK = "datadog.LogicalTask";
@@ -40,10 +40,12 @@ public class LogicalTaskClockSkewTest extends AbstractProfilerTest {
     long start = profiler.getCurrentTicks();
     long skew = Math.max(1, freq / 1000);
     // Ticks 1 and 2 are inverted by one millisecond; 3 is the in-order control.
-    CpaTestHooks.recordLogicalTask(profiler, root, SPAN + 1, 1, "inv", "p", 0, start, start - skew, (byte) 0);
+    CpaTestHooks.recordLogicalTask(
+        profiler, root, SPAN + 1, 1, "inv", "p", 0, start, start - skew, (byte) 0);
     CpaTestHooks.recordLogicalTask(
         profiler, root, SPAN + 2, 2, "anchor", "", 0, start, start - 1, CpaTestHooks.FLAG_ANCHOR);
-    CpaTestHooks.recordLogicalTask(profiler, root, SPAN + 3, 3, "ok", "p", 0, start, start + skew, (byte) 0);
+    CpaTestHooks.recordLogicalTask(
+        profiler, root, SPAN + 3, 3, "ok", "p", 0, start, start + skew, (byte) 0);
 
     Path snapshot = Files.createTempFile("cpa-skew", ".jfr");
     dump(snapshot);

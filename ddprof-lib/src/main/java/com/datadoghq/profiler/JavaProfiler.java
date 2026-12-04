@@ -637,8 +637,8 @@ public final class JavaProfiler {
    * @param poolId executor or pool name; {@code null} is recorded as an empty string
    * @param readyTicks when the task became runnable; read only with {@link #FLAG_READY_KNOWN}
    * @param startTicks segment start
-   * @param endTicks segment end; an end before {@code startTicks} (ticks read on different CPUs
-   *     can disagree) is recorded as {@code startTicks} and counted, never rejected
+   * @param endTicks segment end; an end before {@code startTicks} (ticks read on different CPUs can
+   *     disagree) is recorded as {@code startTicks} and counted, never rejected
    * @param flags {@link #FLAG_ANCHOR}, {@link #FLAG_READY_KNOWN}, {@link #FLAG_BUDGET_EXHAUSTED}
    *     and {@link #FLAG_ROOT_FALLBACK}, or 0
    * @throws IllegalArgumentException if {@code flags} has any other bit set
@@ -653,7 +653,8 @@ public final class JavaProfiler {
       long startTicks,
       long endTicks,
       byte flags) {
-    if ((flags & ~(FLAG_ANCHOR | FLAG_READY_KNOWN | FLAG_BUDGET_EXHAUSTED | FLAG_ROOT_FALLBACK)) != 0) {
+    if ((flags & ~(FLAG_ANCHOR | FLAG_READY_KNOWN | FLAG_BUDGET_EXHAUSTED | FLAG_ROOT_FALLBACK))
+        != 0) {
       throw new IllegalArgumentException("invalid logical task flags");
     }
     recordLogicalTask0(

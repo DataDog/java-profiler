@@ -16,9 +16,9 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
 /**
- * Ticks read before the profiler starts and ticks read after it must come from one clock. A
- * tracer opens task segments as soon as the library is loaded, and the segments that straddle the
- * start would otherwise end before they begin.
+ * Ticks read before the profiler starts and ticks read after it must come from one clock. A tracer
+ * opens task segments as soon as the library is loaded, and the segments that straddle the start
+ * would otherwise end before they begin.
  */
 public class TscTimelineAcrossStartTest extends AbstractProcessProfilerTest {
   private static final long MAX_GAP_SECONDS = 60;
