@@ -22,7 +22,7 @@ _MD_EXTS = (".md", ".markdown")
 # copy runs only when it matches this digest; otherwise origin/main's blob runs if it
 # matches; otherwise the check is skipped with a diagnostic. Update the digest whenever
 # utils/check-doc-links.py changes (test_doc_links_guard.sh fails on drift).
-CHECKER_SHA256 = "a5554e4e1bcd048fd791189ee8cac957d028ce5ff2c1e6fa191667bf36586330"
+CHECKER_SHA256 = "df2653dfa4beb3e309b7d5745f1f3028d6c961aae6f93426d9e65510006d041f"
 TRUSTED_REF = "refs/remotes/origin/main"
 
 

@@ -42,6 +42,47 @@ _CHAR_REF = re.compile(r"&(#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[a-zA-Z][a-zA-Z0-9]
 _NAMED_REFS = {k: v for k, v in html.entities.html5.items() if k.endswith(";")}
 
 
+_ESCAPABLE = re.compile(r"[!-/:-@\[-`{-~]")
+
+
+def _code_spans(line):
+    """(start, end) of every code span, CommonMark rules: a backslash-escaped backtick
+    is literal text and opens no span, while inside a span the backslash is literal, so
+    the next backtick run of the opening length closes it whatever precedes it. Same-
+    length closes keep the old regex's semantics (a longer run is never a closer, and a
+    sub-run of it never opens); offsets are over the raw line, so span-aware label and
+    HTML scanning sees exactly the source."""
+    spans = []
+    i, n = 0, len(line)
+    while i < n:
+        if line[i] == "\\" and i + 1 < n and _ESCAPABLE.match(line[i + 1]):
+            i += 2
+            continue
+        if line[i] != "`":
+            i += 1
+            continue
+        j = i
+        while j < n and line[j] == "`":
+            j += 1
+        delim = line[i:j]
+        k = j
+        while True:
+            k = line.find(delim, k)
+            if k < 0:
+                i = j  # unclosed run: literal text, no span
+                break
+            if (k > 0 and line[k - 1] == "`") or (k + len(delim) < n and line[k + len(delim)] == "`"):
+                e = k + len(delim)  # the hit sits inside a longer run: not a same-length
+                while e < n and line[e] == "`":  # closer; skip the whole run at once, or
+                    e += 1  # a backtick-heavy line retries find() per character
+                k = e
+                continue
+            spans.append((i, k + len(delim)))
+            i = k + len(delim)
+            break
+    return spans
+
+
 def targets(text):
     """(line number, link text, raw target) for every link outside code; split on \\n
     only so line numbers match grep and editors. The text is quoted in diagnostics so
@@ -64,12 +105,10 @@ def targets(text):
             continue
         if fence is not None:
             continue
-        # an escaped backtick is literal punctuation (CommonMark): it neither opens nor
-        # closes a code span. Substituting escaped punctuation with a same-length
-        # placeholder keeps every offset identical between the scan line and `line`
-        scan = re.sub(r"\\([!-/:-@\[-`{-~])", lambda m: m.group(0)[0] + "\ue000", line)
-        spans = [(m.start(), m.end()) for m in
-                 re.finditer(r"(?<!`)(`+)(?!`)(.*?)(?<!`)\1(?!`)", scan)]
+        # an escaped backtick is literal punctuation (CommonMark) and opens no span, but
+        # a backslash inside a span is literal too: there the backtick closes the span
+        # regardless of a preceding backslash, so only openers honor escapes
+        spans = _code_spans(line)
         for label, raw in _inline_links(line, spans):
             yield lineno, label, raw
         m = _REF_DEF.match(line)
@@ -239,9 +278,14 @@ def resolve(doc, raw):
     # the file README#x.md, and note\(1\).md names note(1).md. Character references
     # decode first: a raw # inside &#46; is entity syntax, not a fragment delimiter,
     # and a decoded &#35; (rendering as #) does start a fragment (CommonMark hrefs)
-    target = re.split(r"(?<!\\)[#?]", _decode_char_refs(raw), maxsplit=1)[0]
+    decoded = _decode_char_refs(raw)
+    # the scheme check sees the entity-decoded destination (https&colon;// is a scheme)
+    # but not the percent-decoded one: %3a never introduces a scheme (URL resolution)
+    if _SCHEME.match(decoded):
+        return None
+    target = re.split(r"(?<!\\)[#?]", decoded, maxsplit=1)[0]
     target = unquote(re.sub(r"\\([!-/:-@\[-`{-~])", r"\1", target))
-    if not target or _SCHEME.match(raw) or target.startswith("/"):
+    if not target or target.startswith("/"):
         return None
     return posixpath.normpath(posixpath.join(posixpath.dirname(doc), target))
 
@@ -386,6 +430,8 @@ def self_test():
             "[ent](README&#46;md) [fragEnt](B.md&#35;sec) [named](B&period;md)",  # EXPECT none: &#46; decodes to ., decoded &#35; splits as a fragment, &period; is in the HTML5 table
             "[litent](No&#pe;.md)",  # EXPECT No&: an unknown entity stays literal, its raw # splits
             "\\`[gone](MissingEB.md)\\` [after](MissingEB2.md)",  # EXPECT MissingEB, MissingEB2: escaped backticks are not code delimiters
+            "`code \\`[inside](MissingCS.md)` [out](MissingCS2.md)",  # EXPECT MissingCS, MissingCS2: inside a span the backslash is literal, so the escaped-looking backtick closes it and both links are live
+            "[url](https&colon;//example.com/x)",  # EXPECT none: &colon; decodes to : and the destination is a scheme URL
         ]),
         "doc/B.md": "",
         "doc/Missing(12).md": "",
@@ -420,6 +466,8 @@ def self_test():
             "doc/A.md:32: broken link 'No&#pe;.md' (link text 'litent') (no such path in the repository)",
             "doc/A.md:33: broken link 'MissingEB.md' (link text 'gone') (no such path in the repository)",
             "doc/A.md:33: broken link 'MissingEB2.md' (link text 'after') (no such path in the repository)",
+            "doc/A.md:34: broken link 'MissingCS.md' (link text 'inside') (no such path in the repository)",
+            "doc/A.md:34: broken link 'MissingCS2.md' (link text 'out') (no such path in the repository)",
             "doc/A.md: KNOWN_BROKEN entry 'Fixed.md' is no longer broken; remove it"]
     if got != want:
         return False, got
