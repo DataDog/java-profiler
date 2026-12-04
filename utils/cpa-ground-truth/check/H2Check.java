@@ -17,7 +17,7 @@ import java.util.stream.Collectors;
  * the FORK sources of the S9Outbound tasks (outboundForkFrom: "root" or the forking task's type),
  * with -Dgt.s9.flow=inline (meta s9Flow), the edges into the inline response-flow stages and whether
  * the truth has them run inline by the query thread.
- * Usage: java -cp cpa-analyzer.jar H2Check.java <runDir> [budget=2000]
+ * Usage: java -cp cpa-analyzer.jar H2Check.java <runDir> [budget=5000]
  * Writes <runDir>/h2check.json and h2check.txt only when truth.jsonl has S9 requests; verify_v2.py
  * turns them into the "h2 S9:" checks together with report.json.
  */
@@ -87,7 +87,7 @@ public class H2Check {
 
   public static void main(String[] args) throws Exception {
     Path run = Path.of(args[0]);
-    int budget = args.length > 1 ? Integer.parseInt(args[1]) : 2000;
+    int budget = args.length > 1 ? Integer.parseInt(args[1]) : 5000;
     int budgetMax = Math.max(budget, args.length > 2 ? Integer.parseInt(args[2]) : 20000);
     Map<String, String> clock = null, meta = null;
     Map<Long, Req> reqs = new LinkedHashMap<>();

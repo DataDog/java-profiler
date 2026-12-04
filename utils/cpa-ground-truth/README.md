@@ -42,9 +42,13 @@ shows the scenarios, `--dry-run` prints the inputs and the plan without building
 | S12R | `s12r` | a remote fan-out past the child cap, then local CPU |
 | S13, S13V | `s13` | a reader parked on a queue another task feeds (platform and virtual threads); runs with `profiling.cpa.park.edges=true` |
 
+S9 is the known-limitation scenario: its span finishes in a flush listener on a thread with no CPA task, so no edge
+into the root exists and 5 of its 8 checks fail with the current agent (3 pass: harness validity, budget, no self-edges).
+Read it as a map of that limitation, not as a gate; S1-S4 is the default set.
+
 Scenarios that share a run are the ones whose checks were built for one JVM; the sources carry the details
 (`src/*/gt/*.java`, the Javadoc of each scenario). `GT_EXTRA` adds JVM flags to every run, for example
-`-Ddd.profiling.cpa.budget=2000`. `CPA_BUDGET` (default 2000) is the event budget the S9 check (`H2Check`)
+`-Ddd.profiling.cpa.budget=2000`. `CPA_BUDGET` (default 5000, the agent default) is the event budget the S9 check (`H2Check`)
 expects; set it to the agent's `profiling.cpa.budget` when that differs.
 
 ## Output

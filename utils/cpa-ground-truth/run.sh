@@ -6,14 +6,14 @@
 # Options: --scenarios S1,S2,... (default S1,S2,S3,S4)  --warmup SEC (15)  --measure SEC (60)
 #          --out DIR (default <work>/out/<timestamp>)  --work DIR (default <here>/build)
 #          --analyzer-jdk <java home> (JDK 21+ for the analyzer and the build; default --jdk)
-#          --agent-sha256 HEX / --analyzer-sha256 HEX (fail when the file differs)  --dry-run  --list
-# env: GT_EXTRA (JVM flags for every run), CPA_BUDGET (budget H2Check expects, default 2000), MAVEN_BASE.
+#          --agent-sha256 HEX / --analyzer-sha256 HEX (fail when the file differs)  --dry-run  --build-only  --list
+# env: GT_EXTRA (JVM flags for every run), CPA_BUDGET (budget H2Check expects, default 5000, the agent default), MAVEN_BASE.
 # Exit code: 0 all checks passed, 1 a check failed, 2 bad input or a failed build or run, 3 some check is
 # inconclusive or blocked.
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 AGENT=""; ANALYZER=""; JDK=""; AJDK=""; SCEN="S1,S2,S3,S4"; WARM=15; MEAS=60; OUT=""; WORK="$HERE/build"
-AGENT_SHA=""; ANALYZER_SHA=""; DRY=0
+AGENT_SHA=""; ANALYZER_SHA=""; DRY=0; BUILD_ONLY=0
 
 die() { echo "run.sh: $*" >&2; exit 2; }
 sha256() { if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
@@ -32,6 +32,7 @@ while [ $# -gt 0 ]; do
     --agent-sha256) AGENT_SHA=${2:?}; shift 2 ;;
     --analyzer-sha256) ANALYZER_SHA=${2:?}; shift 2 ;;
     --dry-run) DRY=1; shift ;;
+    --build-only) BUILD_ONLY=1; shift ;;
     --list) exec python3 -I "$HERE/plan.py" --list ;;
     -h|--help) sed -n 2,14p "$0"; exit 0 ;;
     *) die "unknown option $1" ;;
@@ -87,6 +88,8 @@ for g in core grpc netty trunc; do
   esac
 done
 
+if [ "$BUILD_ONLY" = 1 ]; then echo "built the apps of: $(echo "$PLAN" | cut -d'|' -f1 | tr '\n' ' ')in $WORK"; exit 0; fi
+
 # --- one run: the app under the agent, then the analyzer and the checks of its scenarios
 run_app() { # <run> <main> <libs> <opts> <scenario arg>
   local run=$1 main=$2 libs=$3 opts=$4 arg=$5 cp="" g d
@@ -132,7 +135,7 @@ analyze_run() { # <run> <analysis> <scenarios>   writes the verify*.txt files; p
       std|std+grpc)
         gt_check
         case ",$scen," in *,S9,*)
-          "$AJBIN/java" -cp "$ANALYZER" "$HERE/check/H2Check.java" "$d" "${CPA_BUDGET:-2000}" > h2check-stdout.txt 2>&1 || echo "H2Check rc=$?" ;;
+          "$AJBIN/java" -cp "$ANALYZER" "$HERE/check/H2Check.java" "$d" "${CPA_BUDGET:-5000}" > h2check-stdout.txt 2>&1 || echo "H2Check rc=$?" ;;
         esac
         python3 -I "$HERE/check/verify_v2.py" "$d" > verify-stdout.txt 2>&1 || echo "verify_v2 rc=$?"
         [ "$analysis" = std+grpc ] && { python3 -I "$HERE/check/verify_grpc.py" "$d" > verify-grpc-stdout.txt 2>&1 || echo "verify_grpc rc=$?"; } ;;

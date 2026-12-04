@@ -239,5 +239,63 @@ class RunScriptTest(unittest.TestCase):
         self.assertEqual(2, self.run_sh().returncode)
 
 
+class BuildOnlyTest(unittest.TestCase):
+    """run.sh --build-only with a stub javac and a file:// repository: fetch, then build, then stop."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        t = self.tmp.name
+        self.harness = os.path.join(t, "h")
+        for name in ("run.sh", "plan.py", "check_table.py", "fetch-deps.sh"):
+            os.makedirs(self.harness, exist_ok=True)
+            with open(os.path.join(ROOT, name)) as f:
+                write(os.path.join(self.harness, name), f.read(), 0o755)
+        os.makedirs(os.path.join(self.harness, "src", "core", "gt"))
+        write(os.path.join(self.harness, "src", "core", "gt", "A.java"), "class A {}\n")
+        repo = os.path.join(t, "repo", "g", "a", "1")
+        os.makedirs(repo)
+        with open(os.path.join(repo, "a-1.jar"), "wb") as f:
+            f.write(b"jar bytes")
+        write(os.path.join(self.harness, "deps.txt"),
+              "core g/a/1/a-1.jar %s\n" % hashlib.sha256(b"jar bytes").hexdigest())
+        self.javac_log = os.path.join(t, "javac.log")
+        self.jdk = os.path.join(t, "jdk")
+        os.makedirs(os.path.join(self.jdk, "bin"))
+        write(os.path.join(self.jdk, "bin", "java"), "#!/bin/sh\necho 'openjdk version \"99\"' >&2\n", 0o755)
+        write(os.path.join(self.jdk, "bin", "javac"), "#!/bin/sh\necho \"$@\" >> %s\n" % self.javac_log, 0o755)
+        self.agent = os.path.join(t, "agent.jar")
+        self.analyzer = os.path.join(t, "analyzer.jar")
+        write(self.agent, "agent")
+        write(self.analyzer, "analyzer")
+        self.work = os.path.join(t, "work")
+        self.repo_url = "file://" + os.path.join(t, "repo")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def build(self):
+        return subprocess.run(
+            ["bash", os.path.join(self.harness, "run.sh"), "--agent", self.agent, "--analyzer", self.analyzer,
+             "--jdk", self.jdk, "--scenarios", "S1", "--work", self.work, "--build-only"],
+            env=dict(os.environ, MAVEN_BASE=self.repo_url), capture_output=True, text=True)
+
+    def test_build_only_fetches_the_jars_compiles_for_release_21_and_runs_nothing(self):
+        res = self.build()
+        self.assertEqual(0, res.returncode, res.stderr)
+        self.assertIn("built the apps of: plat", res.stdout)
+        self.assertTrue(os.path.isfile(os.path.join(self.work, "lib", "core", "a-1.jar")))
+        with open(self.javac_log) as f:
+            line = f.read()
+        self.assertIn("--release 21", line)
+        self.assertIn(os.path.join(self.work, "lib", "core", "*"), line)
+        self.assertFalse(os.path.exists(os.path.join(self.work, "out")), "no app was started")
+
+    def test_a_failing_compile_stops_the_run_with_exit_2(self):
+        write(os.path.join(self.jdk, "bin", "javac"), "#!/bin/sh\nexit 1\n", 0o755)
+        res = self.build()
+        self.assertEqual(2, res.returncode)
+        self.assertIn("build of core failed", res.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
