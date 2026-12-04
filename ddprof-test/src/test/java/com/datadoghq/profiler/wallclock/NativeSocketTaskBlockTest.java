@@ -54,8 +54,12 @@ public class NativeSocketTaskBlockTest extends AbstractProfilerTest {
       Assumptions.assumeTrue(Platform.isJavaVersionAtLeast(21), "virtual threads require JDK 21");
       runVirtualSocketRead();
       for (Thread thread : Thread.getAllStackTraces().keySet()) {
-        // JDK 25's default topology uses a platform MasterPoller and virtual SubPollers.
-        if (thread.getName().equals("MasterPoller") || thread.getName().equals("Read-Poller")) {
+        // JDK 25 uses a platform MasterPoller with virtual SubPollers.
+        // JDK 27 renamed it Master-Poller.
+        String name = thread.getName();
+        if (name.equals("MasterPoller")
+            || name.equals("Master-Poller")
+            || name.equals("Read-Poller")) {
           preExistingPlatformPoller = thread;
           break;
         }
