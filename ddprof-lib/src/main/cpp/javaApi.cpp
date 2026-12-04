@@ -662,6 +662,32 @@ Java_com_datadoghq_profiler_JavaProfiler_parkExit0(
                         static_cast<u64>(unblockingSpanId));
 }
 
+// A virtual thread's name, copied into this frame by GetStringRegion, which does not allocate.
+// JFR strings are standard UTF-8, unlike GetStringUTFRegion's modified UTF-8, so the name is
+// encoded here (at most 3 bytes per UTF-16 unit) and keeps its first 128 units.
+class VirtualThreadName {
+  static constexpr jsize CHARS = 128;
+  jchar _units[CHARS];
+  char _utf8[3 * CHARS];
+  size_t _length = 0;
+
+ public:
+  // False when a pending exception forbids the JVMTI stack capture that follows.
+  bool load(JNIEnv *env, jstring name) {
+    if (name == nullptr) return true;
+    jsize total = env->GetStringLength(name);
+    jsize chars = total < CHARS ? total : CHARS;
+    env->GetStringRegion(name, 0, chars, _units);
+    if (env->ExceptionCheck()) return false;
+    _length = utf16ToUtf8(_units, utf16TruncatedLength(_units, chars, total), _utf8);
+    return true;
+  }
+
+  VirtualThreadIdentity identity(jlong javaThreadId) const {
+    return VirtualThreadIdentity{static_cast<u64>(javaThreadId), _utf8, _length};
+  }
+};
+
 extern "C" DLLEXPORT jboolean JNICALL
 Java_com_datadoghq_profiler_JavaProfiler_virtualParkExit0(
     JNIEnv *env, jclass unused, jthread thread, jlong javaThreadId, jstring name,
@@ -671,25 +697,54 @@ Java_com_datadoghq_profiler_JavaProfiler_virtualParkExit0(
   if (current == nullptr || !Profiler::instance()->taskBlockEnabled()) {
     return JNI_FALSE;
   }
-  // GetStringRegion copies into this frame without allocating. JFR strings are standard UTF-8,
-  // unlike GetStringUTFRegion's modified UTF-8, so the name is encoded here (at most 3 bytes/unit).
-  constexpr jsize VIRTUAL_THREAD_NAME_CHARS = 128;
-  jchar units[VIRTUAL_THREAD_NAME_CHARS];
-  char name_buf[3 * VIRTUAL_THREAD_NAME_CHARS];
-  size_t name_length = 0;
-  if (name != nullptr) {
-    jsize total = env->GetStringLength(name);
-    jsize chars = total < VIRTUAL_THREAD_NAME_CHARS ? total : VIRTUAL_THREAD_NAME_CHARS;
-    env->GetStringRegion(name, 0, chars, units);
-    // A pending exception forbids the JVMTI stack capture.
-    if (env->ExceptionCheck()) return JNI_FALSE;
-    name_length = utf16ToUtf8(units, utf16TruncatedLength(units, chars, total), name_buf);
-  }
-  VirtualThreadIdentity identity{static_cast<u64>(javaThreadId), name_buf, name_length};
+  VirtualThreadName thread_name;
+  if (!thread_name.load(env, name)) return JNI_FALSE;
+  VirtualThreadIdentity identity = thread_name.identity(javaThreadId);
   return recordVirtualParkExit(current->tid(), thread, identity,
                                elapsedNanos > 0 ? static_cast<u64>(elapsedNanos) : 0,
                                static_cast<u64>(blocker),
                                static_cast<u64>(unblockingSpanId))
+             ? JNI_TRUE
+             : JNI_FALSE;
+}
+
+// The wait states a tracer may report for a thread inside a trace context.
+static bool decodeTracedBlockState(jint state, OSThreadState &decoded) {
+  switch (static_cast<OSThreadState>(state)) {
+  case OSThreadState::MONITOR_WAIT:
+  case OSThreadState::CONDVAR_WAIT:
+  case OSThreadState::OBJECT_WAIT:
+  case OSThreadState::SLEEPING:
+  case OSThreadState::IO_WAIT:
+    decoded = static_cast<OSThreadState>(state);
+    return true;
+  default:
+    decoded = OSThreadState::UNKNOWN;
+    return false;
+  }
+}
+
+extern "C" DLLEXPORT jboolean JNICALL
+Java_com_datadoghq_profiler_JavaProfiler_recordTracedTaskBlock0(
+    JNIEnv *env, jclass unused, jthread thread, jboolean isVirtual, jlong javaThreadId,
+    jstring name, jint state, jlong elapsedNanos, jlong blocker, jlong unblockingSpanId,
+    jint blockedTaskId, jint unblockingTaskId) {
+  OSThreadState decoded;
+  if (!decodeTracedBlockState(state, decoded)) return JNI_FALSE;
+  ProfiledThread *current = ProfiledThread::initCurrentThreadSignalSafe();
+  if (current == nullptr) return JNI_FALSE;
+  VirtualThreadName thread_name;
+  VirtualThreadIdentity identity{};
+  if (isVirtual != JNI_FALSE) {
+    if (!thread_name.load(env, name)) return JNI_FALSE;
+    identity = thread_name.identity(javaThreadId);
+  }
+  return recordTracedTaskBlock(current->tid(), thread,
+                               isVirtual != JNI_FALSE ? &identity : nullptr, decoded,
+                               elapsedNanos > 0 ? static_cast<u64>(elapsedNanos) : 0,
+                               static_cast<u64>(blocker), static_cast<u64>(unblockingSpanId),
+                               static_cast<u32>(blockedTaskId),
+                               static_cast<u32>(unblockingTaskId))
              ? JNI_TRUE
              : JNI_FALSE;
 }

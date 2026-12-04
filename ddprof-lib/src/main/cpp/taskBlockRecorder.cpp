@@ -5,6 +5,7 @@
 
 #include "taskBlockRecorder.h"
 
+#include "activeRootTable.h"
 #include "context_api.h"
 #include "jvmSupport.h"
 #include "signalSafety.h"
@@ -242,7 +243,7 @@ bool finishTaskBlockAtExit(ProfiledThread* current,
   TASK_BLOCK_DIAGNOSTIC(EXIT_ELIGIBLE, diagnostic_ptr, 0);
   return recordTaskBlockIfEligible(
       current->tid(), thread, start_depth, start_ticks, end_ticks, context,
-      blocker, unblocking_span_id, snapshot.active_state, true, nullptr
+      blocker, unblocking_span_id, snapshot.active_state, true, nullptr, nullptr
       TASK_BLOCK_DIAGNOSTIC_ONLY(, diagnostic_ptr));
 }
 
@@ -276,6 +277,31 @@ bool recordVirtualParkExit(int tid, jthread thread, const VirtualThreadIdentity&
   return recordTaskBlockIfEligible(tid, thread, 1, end_ticks - elapsed_ticks, end_ticks, context,
                                    blocker, unblocking_span_id, OSThreadState::CONDVAR_WAIT,
                                    true, &identity);
+}
+
+bool recordTracedTaskBlock(int tid, jthread thread, const VirtualThreadIdentity* identity,
+                           OSThreadState state, u64 elapsed_nanos, u64 blocker,
+                           u64 unblocking_span_id, u32 blocked_task_id, u32 unblocking_task_id) {
+  DEBUG_ASSERT_NOT_IN_SIGNAL();
+  if (!ActiveRootTable::enabled()) return false;
+  Profiler* profiler = Profiler::instance();
+  // Held through the record, so stop() cannot finish between the start check and the write.
+  TaskBlockActivity activity;
+  if (!activity.active()) return false;
+  u64 end_ticks = TSC::ticks();
+  u64 recording_start = profiler->taskBlockStartTicks();
+  u64 elapsed_ticks = nanosToTicks(elapsed_nanos);
+  if (end_ticks < recording_start || end_ticks - recording_start < elapsed_ticks) {
+    if (identity != nullptr) Counters::increment(TASK_BLOCK_VIRTUAL_SKIPPED_BEFORE_RECORDING);
+    return false;
+  }
+  Context context = ContextApi::snapshot();
+  // An untraced wait belongs to the owned-block producers: recording it here would repeat it.
+  if (context.spanId == 0) return false;
+  TaskBlockCpaLinks links{blocked_task_id, unblocking_task_id};
+  // start_depth 1 skips the native hook frame, as the platform park exit does.
+  return recordTaskBlockIfEligible(tid, thread, 1, end_ticks - elapsed_ticks, end_ticks, context,
+                                   blocker, unblocking_span_id, state, true, identity, &links);
 }
 
 #ifdef UNIT_TEST

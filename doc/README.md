@@ -21,7 +21,7 @@ All documentation files use **PascalCase** naming (e.g., `BuildSystemGuide.md`).
 
 ### Architecture
 - [CallTraceStorage](architecture/CallTraceStorage.md) - Triple-buffer rotation, recording-scoped tables (release/acquire), isolated liveness collectors, reusable unowned wall-stack roots, exact-copy failure handling and ASan-safe chunk reclamation
-- [CriticalPathAnalysis](architecture/CriticalPathAnalysis.md) - `cpa=true`: ActiveRootTable `activeCount` and `taskId` on samples, `datadog.LogicalTask`/`LogicalEdge` events
+- [CriticalPathAnalysis](architecture/CriticalPathAnalysis.md) - `cpa=true`: ActiveRootTable `activeCount` and `taskId` on samples, `datadog.LogicalTask`/`LogicalEdge` events, traced `datadog.TaskBlock` waits with task ids
 - [DemoJavaLeakApp](architecture/DemoJavaLeakApp.md) - Self-contained leak-demo app (`demo-java-leak`): unbounded strong-ref cache, self-traffic, watermark flush, no profiler dependency
 - [JfrIntegration](architecture/JfrIntegration.md) - Native JFR writer and independent DEBUG TaskBlock receipts: wall-window settlement before sealing, stripe-owned deferred tails and originating epoch replay, bounded stop-time thread-table capacity recovery, recordings, buffers, metadata, constant pools, terminal output quarantine and [delivery custody](architecture/JfrIntegration.md#delivery-custody)
 - [LiveHeapReferenceChainsImplementation](architecture/LiveHeapReferenceChainsImplementation.md) - Current reference-chain implementation, including root-anchor indexing and rotation, and deferred updates after JVMTI traversal

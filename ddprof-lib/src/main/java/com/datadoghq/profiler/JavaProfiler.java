@@ -535,6 +535,60 @@ public final class JavaProfiler {
         thread, thread.getId(), thread.getName(), elapsedNanos, blocker, unblockingSpanId);
   }
 
+  /** TaskBlock state of a {@code synchronized} contention wait ({@code MONITOR_WAIT}). */
+  static final int TASK_BLOCK_MONITOR = 3;
+
+  /** TaskBlock state of a {@code LockSupport.park*} wait ({@code CONDVAR_WAIT}). */
+  static final int TASK_BLOCK_PARK = 4;
+
+  /** TaskBlock state of an {@code Object.wait} ({@code OBJECT_WAIT}). */
+  static final int TASK_BLOCK_OBJECT_WAIT = 5;
+
+  /** TaskBlock state of a {@code Thread.sleep} ({@code SLEEPING}). */
+  static final int TASK_BLOCK_SLEEP = 7;
+
+  /** TaskBlock state of a blocking I/O wait ({@code IO_WAIT}). */
+  static final int TASK_BLOCK_IO = 10;
+
+  /**
+   * Records a {@code TaskBlock} for a wait of the current thread that ran inside a trace context,
+   * with the logical task ids that critical-path analysis joins on. Such waits never get an owned
+   * TaskBlock, because the wall-clock sampler already samples them; this hook adds the interval and
+   * the ids and leaves sampling alone. Records nothing unless the profiler runs with {@code
+   * cpa=true} and the current thread has a span, so an untraced wait is never reported twice. The
+   * caller times the wait with {@link System#nanoTime()}: on a virtual thread the carrier may have
+   * changed, and the event is attributed to the virtual thread, not to its carrier.
+   *
+   * @param state one of the {@code TASK_BLOCK_*} states; any other value records nothing
+   * @param elapsedNanos wait duration measured by the caller; waits under 1 ms record nothing
+   * @param blocker stable identifier describing the blocking resource, or {@code 0}
+   * @param unblockingSpanId span that ended the wait, or {@code 0}
+   * @param blockedTaskId logical task of the waiting thread, or {@code 0}
+   * @param unblockingTaskId logical task of the same trace that ended the wait, or {@code 0}
+   * @return {@code true} when a {@code TaskBlock} event was recorded
+   */
+  boolean recordTracedTaskBlock(
+      int state,
+      long elapsedNanos,
+      long blocker,
+      long unblockingSpanId,
+      int blockedTaskId,
+      int unblockingTaskId) {
+    Thread thread = Thread.currentThread();
+    boolean virtual = isVirtualThread(thread);
+    return recordTracedTaskBlock0(
+        thread,
+        virtual,
+        virtual ? thread.getId() : 0L,
+        virtual ? thread.getName() : null,
+        state,
+        elapsedNanos,
+        blocker,
+        unblockingSpanId,
+        blockedTaskId,
+        unblockingTaskId);
+  }
+
   /**
    * Internal hook marking the current platform thread as entering an explicitly instrumented
    * blocked interval. The public paired API is {@link #beginTaskBlock()}.
@@ -868,6 +922,18 @@ public final class JavaProfiler {
       long elapsedNanos,
       long blocker,
       long unblockingSpanId);
+
+  private static native boolean recordTracedTaskBlock0(
+      Thread thread,
+      boolean isVirtual,
+      long javaThreadId,
+      String name,
+      int state,
+      long elapsedNanos,
+      long blocker,
+      long unblockingSpanId,
+      int blockedTaskId,
+      int unblockingTaskId);
 
   private static native long blockEnter0(boolean isVirtual, int state);
 

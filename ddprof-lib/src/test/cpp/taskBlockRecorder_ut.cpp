@@ -102,10 +102,12 @@ TaskBlockDiagnosticRecord diagnosticSince(u64 cursor, TaskBlockStage stage);
 std::atomic<Profiler::TaskBlockRecordResult> g_record_result{
     Profiler::TaskBlockRecordResult::RECORDED};
 std::atomic<int> g_record_calls{0};
+TaskBlockEvent g_last_event{};
 
 Profiler::TaskBlockRecordResult recordTaskBlockForTest(
     int tid, jthread thread, int start_depth, TaskBlockEvent* event) {
   g_record_calls.fetch_add(1, std::memory_order_relaxed);
+  g_last_event = *event;
   return g_record_result.load(std::memory_order_acquire);
 }
 
@@ -144,6 +146,7 @@ protected:
     g_record_result.store(Profiler::TaskBlockRecordResult::RECORDED,
                           std::memory_order_release);
     g_record_calls.store(0, std::memory_order_relaxed);
+    g_last_event = TaskBlockEvent{};
     Profiler::setTaskBlockRecordOverrideForTest(recordTaskBlockForTest);
   }
 
@@ -170,6 +173,52 @@ TEST_F(TaskBlockRecorderTest, TraceContextIsRejectedBeforeDuration) {
   EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_SKIPPED_TRACE_CONTEXT));
   EXPECT_EQ(0, Counters::getCounter(TASK_BLOCK_SKIPPED_TOO_SHORT));
   diagnosticSince(diagnostic_cursor, TaskBlockStage::REJECT_TRACE_CONTEXT);
+}
+
+TEST_F(TaskBlockRecorderTest, CpaLinksAdmitATraceContextAndCarryTheTaskIds) {
+  Context context{};
+  context.spanId = 123;
+  TaskBlockCpaLinks links{3, 2};
+  u64 start_ticks = TSC::ticks();
+
+  EXPECT_TRUE(recordTaskBlockIfEligible(
+      12345, nullptr, 0, start_ticks, minEligibleEndTicks(start_ticks), context, 7, 55,
+      OSThreadState::CONDVAR_WAIT, false, nullptr, &links));
+
+  EXPECT_EQ(1, g_record_calls.load(std::memory_order_acquire));
+  EXPECT_EQ(3u, g_last_event._blockedTaskId);
+  EXPECT_EQ(2u, g_last_event._unblockingTaskId);
+  EXPECT_EQ(55u, g_last_event._unblockingSpanId);
+  EXPECT_EQ(123u, g_last_event._ctx.spanId);
+  EXPECT_EQ(0, Counters::getCounter(TASK_BLOCK_SKIPPED_TRACE_CONTEXT));
+  EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_EMITTED));
+}
+
+TEST_F(TaskBlockRecorderTest, CpaLinksKeepTheDurationThreshold) {
+  Context context{};
+  context.spanId = 123;
+  TaskBlockCpaLinks links{3, 2};
+  u64 start_ticks = TSC::ticks();
+
+  EXPECT_FALSE(recordTaskBlockIfEligible(
+      12345, nullptr, 0, start_ticks, minEligibleEndTicks(start_ticks) - 1, context, 0, 0,
+      OSThreadState::SLEEPING, false, nullptr, &links));
+
+  EXPECT_EQ(0, g_record_calls.load(std::memory_order_acquire));
+  EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_SKIPPED_TOO_SHORT));
+}
+
+TEST_F(TaskBlockRecorderTest, ABlockWithoutCpaLinksRecordsNoTaskIds) {
+  Context context{};
+  u64 start_ticks = TSC::ticks();
+
+  EXPECT_TRUE(recordTaskBlockIfEligible(
+      12345, nullptr, 0, start_ticks, minEligibleEndTicks(start_ticks), context, 0, 0,
+      OSThreadState::MONITOR_WAIT));
+
+  EXPECT_EQ(1, g_record_calls.load(std::memory_order_acquire));
+  EXPECT_EQ(0u, g_last_event._blockedTaskId);
+  EXPECT_EQ(0u, g_last_event._unblockingTaskId);
 }
 
 TEST_F(TaskBlockRecorderTest, DurationThresholdIncludesExactBoundary) {
