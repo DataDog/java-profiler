@@ -190,6 +190,11 @@ afterEvaluate {
       archiveClassifier.set(if (name == "release") "" else name)
       archiveVersion.set(componentVersion)
     }
+    // Checks what the jar actually packages, so stale libraries left under build/ by an
+    // earlier run (copyExternalLibs output, libraryTargetBase) cannot be published.
+    if (nativeBuild.buildConfigurations.getByName(name).publishable.get()) {
+      BuildKind.registerJarGate(project, assembleJarTask)
+    }
 
     // Create consumable configuration for inter-project dependencies
     // This allows other projects to depend on specific build configurations

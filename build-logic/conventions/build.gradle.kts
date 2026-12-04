@@ -29,6 +29,9 @@ tasks.test {
     val cppSourceDir = layout.projectDirectory.dir("../../ddprof-lib/src/main/cpp").asFile.canonicalFile
     inputs.dir(cppSourceDir).withPropertyName("cppSourceDir").withPathSensitivity(PathSensitivity.RELATIVE)
     systemProperty("ddprof.cppSourceDir", cppSourceDir.path)
+    // ProductionBuildGuardTest picks its compiler as the native build does (PlatformUtils.findCompiler).
+    val forcedCompiler = findProperty("native.forceCompiler") as String?
+    if (forcedCompiler != null) systemProperty("ddprof.forceCompiler", forcedCompiler)
 }
 
 gradlePlugin {

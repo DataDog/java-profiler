@@ -9,16 +9,17 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.io.File
 
-/** Compiles the test-only feature TUs with the compiler the native build would pick. */
+/**
+ * Compiles the test-only feature TUs with the compiler the native build would pick:
+ * `-Pnative.forceCompiler` when the test task forwards it, otherwise the same auto-detection.
+ */
 class ProductionBuildGuardTest {
 
     private val cppDir = File(
         checkNotNull(System.getProperty("ddprof.cppSourceDir")) { "ddprof.cppSourceDir is not set by build-logic's test task" }
     )
 
-    // Same auto-detection order as PlatformUtils.findCompiler.
-    private val compiler = listOf("clang++", "g++", "c++").firstOrNull { PlatformUtils.isCompilerAvailable(it) }
-        ?: error("No C++ compiler found")
+    private val compiler = PlatformUtils.findCompiler(System.getProperty("ddprof.forceCompiler"))
 
     private fun compile(file: String, vararg defines: String): Pair<Int, String> {
         val platformArgs = if (PlatformUtils.currentPlatform == Platform.MACOS) {

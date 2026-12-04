@@ -440,11 +440,16 @@ object PlatformUtils {
      * Auto-detects clang++ or g++ if not specified.
      */
     fun findCompiler(project: Project): String {
-        // Check for forced compiler override
         val forcedCompiler = project.findProperty("native.forceCompiler") as? String
+        val compiler = findCompiler(forcedCompiler)
+        project.logger.info(if (forcedCompiler != null) "Using forced compiler: $compiler" else "Auto-detected compiler: $compiler")
+        return compiler
+    }
+
+    /** [findCompiler] for a caller without a [Project]: [forcedCompiler] is `-Pnative.forceCompiler`. */
+    fun findCompiler(forcedCompiler: String?): String {
         if (forcedCompiler != null) {
             if (isCompilerAvailable(forcedCompiler)) {
-                project.logger.info("Using forced compiler: $forcedCompiler")
                 return forcedCompiler
             }
             throw GradleException(
@@ -457,7 +462,6 @@ object PlatformUtils {
         val compilers = listOf("clang++", "g++", "c++")
         for (compiler in compilers) {
             if (isCompilerAvailable(compiler)) {
-                project.logger.info("Auto-detected compiler: $compiler")
                 return compiler
             }
         }

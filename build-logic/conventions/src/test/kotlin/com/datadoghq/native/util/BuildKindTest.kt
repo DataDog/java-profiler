@@ -13,6 +13,8 @@ import org.junit.jupiter.api.assertDoesNotThrow
 import org.junit.jupiter.api.assertThrows
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 class BuildKindTest {
 
@@ -82,6 +84,68 @@ class BuildKindTest {
     fun `marker without a terminator within the kind limit is not production`() {
         val file = File(tmp, "libjavaProfiler.so").apply { writeText("DDPROF_BUILD_KIND=production" + "x".repeat(100)) }
         assertThrows<GradleException> { BuildKind.verifyLibrary(file, "production") }
+    }
+
+    @Test
+    fun `marker running to end of file without a terminator is rejected`() {
+        val file = File(tmp, "libjavaProfiler.so").apply { writeText("junk\u0000DDPROF_BUILD_KIND=production") }
+        assertEquals(listOf(BuildKind.UNTERMINATED), BuildKind.scan(file))
+        val e = assertThrows<GradleException> { BuildKind.verifyLibrary(file, "production") }
+        assertTrue(e.message!!.contains("no NUL terminator"), e.message)
+    }
+
+    private fun jar(vararg entries: Pair<String, String>): File = File(tmp, "lib.jar").apply {
+        ZipOutputStream(outputStream()).use { zip ->
+            entries.forEach { (name, body) ->
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(body.toByteArray(Charsets.ISO_8859_1))
+                zip.closeEntry()
+            }
+        }
+    }
+
+    private fun marked(kind: String) = "junk\u0000DDPROF_BUILD_KIND=$kind\u0000tail"
+
+    @Test
+    fun `jar with production libraries passes and dSYM and debug entries are skipped`() {
+        val jar = jar(
+            "com/datadoghq/profiler/JavaProfiler.class" to "DDPROF_BUILD_KIND=dev",
+            "META-INF/native-libs/linux-x64/libjavaProfiler.so" to marked("production"),
+            "META-INF/native-libs/linux-x64/libjavaProfiler.so.debug" to "no marker",
+            "META-INF/native-libs/macos-arm64/libjavaProfiler.dylib" to marked("production"),
+            "META-INF/native-libs/macos-arm64/libjavaProfiler.dylib.dSYM/Contents/Resources/DWARF/libjavaProfiler.dylib" to "no marker",
+        )
+        assertEquals(
+            listOf("META-INF/native-libs/linux-x64/libjavaProfiler.so", "META-INF/native-libs/macos-arm64/libjavaProfiler.dylib"),
+            BuildKind.verifyProductionJar(jar),
+        )
+    }
+
+    @Test
+    fun `jar with one non-production library fails and names the entry`() {
+        val jar = jar(
+            "META-INF/native-libs/linux-x64/libjavaProfiler.so" to marked("production"),
+            "META-INF/native-libs/linux-arm64/libjavaProfiler.so" to marked("fault-injection"),
+        )
+        val e = assertThrows<GradleException> { BuildKind.verifyProductionJar(jar) }
+        assertTrue(e.message!!.contains("!/META-INF/native-libs/linux-arm64/libjavaProfiler.so is a 'fault-injection' build"), e.message)
+    }
+
+    @Test
+    fun `jar library without a marker fails`() {
+        val jar = jar("META-INF/native-libs/linux-x64/libjavaProfiler.so" to "no marker")
+        val e = assertThrows<GradleException> { BuildKind.verifyProductionJar(jar) }
+        assertTrue(e.message!!.contains("carries no DDPROF_BUILD_KIND= marker"), e.message)
+    }
+
+    @Test
+    fun `jar without a native library fails`() {
+        val jar = jar(
+            "com/datadoghq/profiler/JavaProfiler.class" to "classes",
+            "META-INF/native-libs/linux-x64/libjavaProfiler.so.debug" to marked("production"),
+        )
+        val e = assertThrows<GradleException> { BuildKind.verifyProductionJar(jar) }
+        assertTrue(e.message!!.contains("holds no .so or .dylib"), e.message)
     }
 
     @Test

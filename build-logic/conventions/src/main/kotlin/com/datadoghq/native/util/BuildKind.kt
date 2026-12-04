@@ -12,12 +12,15 @@ import org.gradle.api.provider.Provider
 import org.gradle.api.publish.maven.tasks.AbstractPublishToMaven
 import org.gradle.api.publish.maven.tasks.PublishToMavenLocal
 import org.gradle.api.tasks.TaskProvider
+import org.gradle.jvm.tasks.Jar
 import java.io.File
+import java.util.zip.ZipFile
 
 /**
  * The production-build gate. Every libjavaProfiler embeds one `DDPROF_BUILD_KIND=<kind>`
  * string (`buildKind.cpp`); only a library that proves it is `production` may be packaged
- * from `-Pwith-libs`, and the publish tasks need `-PproductionBuild`.
+ * from `-Pwith-libs`, the publish tasks need `-PproductionBuild`, and under that flag every
+ * publishable jar must hold only production libraries.
  */
 object BuildKind {
     const val PRODUCTION_PROPERTY = "productionBuild"
@@ -34,6 +37,9 @@ object BuildKind {
 
     // Longer than any kind buildKind.cpp writes; a marker without a NUL within it is malformed.
     private const val MAX_KIND_LENGTH = 64
+
+    /** What [scan] reports for a marker without a NUL terminator; never a valid kind. */
+    const val UNTERMINATED = "<unterminated>"
 
     /** Throws if `-PproductionBuild` is combined with a test-only feature flag, naming that flag. */
     fun checkFlags(production: Boolean, faultInjection: Boolean, samplerPerf: Boolean) {
@@ -63,9 +69,11 @@ object BuildKind {
         }
     }
 
-    /** Every `DDPROF_BUILD_KIND=` marker in [file], in file order, as the kind text up to its NUL. */
-    fun scan(file: File): List<String> {
-        val bytes = file.readBytes()
+    /**
+     * Every `DDPROF_BUILD_KIND=` marker in [bytes], in order, as the kind text up to its NUL. A
+     * marker with no NUL within [MAX_KIND_LENGTH] bytes, or before the end, reads as [UNTERMINATED].
+     */
+    fun scan(bytes: ByteArray): List<String> {
         val prefix = MARKER_PREFIX.toByteArray(Charsets.US_ASCII)
         val kinds = mutableListOf<String>()
         var i = indexOf(bytes, prefix, 0)
@@ -73,19 +81,24 @@ object BuildKind {
             val start = i + prefix.size
             var end = start
             while (end < bytes.size && end - start < MAX_KIND_LENGTH && bytes[end] != 0.toByte()) end++
-            kinds += String(bytes, start, end - start, Charsets.ISO_8859_1)
+            val terminated = end < bytes.size && bytes[end] == 0.toByte()
+            kinds += if (terminated) String(bytes, start, end - start, Charsets.ISO_8859_1) else UNTERMINATED
             i = indexOf(bytes, prefix, start)
         }
         return kinds
     }
 
+    fun scan(file: File): List<String> = scan(file.readBytes())
+
     /** Throws unless [file] carries exactly one marker and it is [expected]. */
-    fun verifyLibrary(file: File, expected: String) {
-        val kinds = scan(file)
+    fun verifyLibrary(file: File, expected: String) = verifyKinds(file.path, scan(file), expected)
+
+    private fun verifyKinds(name: String, kinds: List<String>, expected: String) {
         when {
-            kinds.isEmpty() -> throw GradleException("$file carries no $MARKER_PREFIX marker; expected $expected")
-            kinds.size > 1 -> throw GradleException("$file carries ${kinds.size} $MARKER_PREFIX markers $kinds; expected one")
-            kinds[0] != expected -> throw GradleException("$file is a '${kinds[0]}' build; expected '$expected'")
+            kinds.isEmpty() -> throw GradleException("$name carries no $MARKER_PREFIX marker; expected $expected")
+            kinds.size > 1 -> throw GradleException("$name carries ${kinds.size} $MARKER_PREFIX markers $kinds; expected one")
+            kinds[0] == UNTERMINATED -> throw GradleException("$name carries a $MARKER_PREFIX marker with no NUL terminator")
+            kinds[0] != expected -> throw GradleException("$name is a '${kinds[0]}' build; expected '$expected'")
         }
     }
 
@@ -127,6 +140,42 @@ object BuildKind {
         }
         copy.configure { dependsOn(verify) }
         return verify
+    }
+
+    /** Whether jar entry [name] is a native library: a `.so`/`.dylib` outside a `.dSYM` bundle. */
+    private fun isJarLibrary(name: String): Boolean =
+        (name.endsWith(".so") || name.endsWith(".dylib")) && !name.contains(".dSYM/")
+
+    /**
+     * Throws unless [jar] holds at least one native library and every one carries exactly one
+     * `production` marker. Returns the entries it checked.
+     */
+    fun verifyProductionJar(jar: File): List<String> = ZipFile(jar).use { zip ->
+        val libs = zip.entries().asSequence().filter { !it.isDirectory && isJarLibrary(it.name) }.toList()
+        if (libs.isEmpty()) {
+            throw GradleException("$jar holds no .so or .dylib; a production jar must carry its native libraries")
+        }
+        libs.forEach { entry ->
+            val bytes = zip.getInputStream(entry).use { it.readBytes() }
+            verifyKinds("$jar!/${entry.name}", scan(bytes), PRODUCTION)
+        }
+        libs.map { it.name }
+    }
+
+    /**
+     * Under `-PproductionBuild`, makes [jarTask] run [verifyProductionJar] on the jar it built.
+     * Gradle tracks a task's actions in its up-to-date check, so a jar built without the flag
+     * is rebuilt and scanned once the action is added, never reused unscanned. A jar that
+     * fails the scan is deleted, so no later step can pick it up from the build directory.
+     */
+    fun registerJarGate(project: Project, jarTask: TaskProvider<out Jar>) {
+        if (!project.hasProperty(PRODUCTION_PROPERTY)) return
+        jarTask.configure {
+            doLast {
+                val jar = archiveFile.get().asFile
+                runCatching { verifyProductionJar(jar) }.onFailure { jar.delete(); throw it }
+            }
+        }
     }
 
     /** Registers `verify<Config>BuildKind`, which checks that [library] carries [expected]. */

@@ -60,6 +60,40 @@ class BuildKindWiringTest {
         assertTrue(r.output.indexOf(":linkRelease ") < r.output.indexOf(":verifyReleaseBuildKind "), r.output)
     }
 
+    // A stand-in link task writes the library, so the check's doLast runs on a real file.
+    private fun libraryCheckFixture(kind: String) {
+        write("settings.gradle.kts", "rootProject.name = \"check-test\"\n")
+        write(
+            "build.gradle.kts",
+            """
+            import com.datadoghq.native.util.BuildKind
+            plugins { id("com.datadoghq.native-build") apply false }
+            val lib = layout.buildDirectory.file("lib/libjavaProfiler.so")
+            val linkRelease by tasks.registering {
+              outputs.file(lib)
+              doLast { lib.get().asFile.writeText("junk\u0000DDPROF_BUILD_KIND=$kind\u0000tail") }
+            }
+            BuildKind.registerLibraryCheck(project, "Release", lib.map { it.asFile }, "production", linkRelease)
+            """.trimIndent() + "\n"
+        )
+    }
+
+    @Test
+    fun `verifyReleaseBuildKind accepts a library with the expected kind`() {
+        libraryCheckFixture("production")
+        val r = run("verifyReleaseBuildKind", fail = false)
+        assertEquals(TaskOutcome.SUCCESS, r.task(":verifyReleaseBuildKind")?.outcome)
+        assertTrue(r.output.contains("libjavaProfiler.so: DDPROF_BUILD_KIND=production"), r.output)
+    }
+
+    @Test
+    fun `verifyReleaseBuildKind fails on a library of another kind`() {
+        libraryCheckFixture("dev")
+        val r = run("verifyReleaseBuildKind", fail = true)
+        assertEquals(TaskOutcome.FAILED, r.task(":verifyReleaseBuildKind")?.outcome)
+        assertTrue(r.output.contains("is a 'dev' build; expected 'production'"), r.output)
+    }
+
     private fun externalLibsFixture() {
         write("settings.gradle.kts", "rootProject.name = \"libs-test\"\n")
         write(
@@ -99,6 +133,85 @@ class BuildKindWiringTest {
         assertNull(r.task(":copyExternalLibs"), "copyExternalLibs must not run")
         assertFalse(dir.resolve("build/out").exists())
         assertTrue(r.output.contains("'fault-injection' build"), r.output)
+    }
+
+    // Mirrors ddprof-lib: copyExternalLibs copies -Pwith-libs into the classes directory, and
+    // the jar packages that directory plus the native build's own output directory.
+    private fun jarFixture() {
+        write("settings.gradle.kts", "rootProject.name = \"jar-test\"\n")
+        write(
+            "build.gradle.kts",
+            """
+            import com.datadoghq.native.util.BuildKind
+            plugins { id("com.datadoghq.native-build") apply false }
+            val copyExternalLibs by tasks.registering(Copy::class) {
+              from("libs") { include("**/*.so", "**/*.dylib") }
+              into(layout.buildDirectory.dir("classes/META-INF/native-libs"))
+            }
+            BuildKind.registerExternalLibsGate(project, copyExternalLibs, file("libs"))
+            val assembleReleaseJar by tasks.registering(Jar::class) {
+              dependsOn(copyExternalLibs)
+              from(layout.buildDirectory.dir("classes"))
+              from(layout.buildDirectory.dir("native"))
+              archiveFileName.set("release.jar")
+              destinationDirectory.set(layout.buildDirectory.dir("jars"))
+            }
+            BuildKind.registerJarGate(project, assembleReleaseJar)
+            """.trimIndent() + "\n"
+        )
+    }
+
+    @Test
+    fun `production jar of production libraries assembles`() {
+        jarFixture()
+        lib("libs/linux-x64/libjavaProfiler.so", "production")
+        val r = run("assembleReleaseJar", "-PproductionBuild", fail = false)
+        assertEquals(TaskOutcome.SUCCESS, r.task(":assembleReleaseJar")?.outcome)
+        assertTrue(dir.resolve("build/jars/release.jar").isFile)
+    }
+
+    @Test
+    fun `production jar refuses a stale library that copyExternalLibs left from an earlier run`() {
+        jarFixture()
+        lib("libs/linux-x64/libjavaProfiler.so", "production")
+        lib("build/classes/META-INF/native-libs/linux-arm64/libjavaProfiler.so", "fault-injection")
+        val r = run("assembleReleaseJar", "-PproductionBuild", fail = true)
+        assertEquals(TaskOutcome.SUCCESS, r.task(":verifyExternalLibsBuildKind")?.outcome)
+        assertEquals(TaskOutcome.FAILED, r.task(":assembleReleaseJar")?.outcome)
+        assertTrue(r.output.contains("!/META-INF/native-libs/linux-arm64/libjavaProfiler.so is a 'fault-injection' build"), r.output)
+        assertFalse(dir.resolve("build/jars/release.jar").exists(), "a jar that fails the scan must be deleted")
+    }
+
+    // The -Pskip-native publish path without -Pwith-libs: only a library from an earlier build is packaged.
+    @Test
+    fun `production jar refuses a stale non-production library in the native output directory`() {
+        jarFixture()
+        lib("libs/linux-x64/libjavaProfiler.so", "production")
+        lib("build/native/META-INF/native-libs/macos-arm64/libjavaProfiler.dylib", "fault-injection")
+        val r = run("assembleReleaseJar", "-PproductionBuild", fail = true)
+        assertEquals(TaskOutcome.FAILED, r.task(":assembleReleaseJar")?.outcome)
+        assertTrue(r.output.contains("macos-arm64/libjavaProfiler.dylib is a 'fault-injection' build"), r.output)
+    }
+
+    @Test
+    fun `production jar without a native library fails`() {
+        jarFixture()
+        dir.resolve("libs").mkdirs()
+        write("build/classes/com/example/A.class", "classes")
+        val r = run("assembleReleaseJar", "-x", "verifyExternalLibsBuildKind", "-PproductionBuild", fail = true)
+        assertEquals(TaskOutcome.FAILED, r.task(":assembleReleaseJar")?.outcome)
+        assertTrue(r.output.contains("holds no .so or .dylib"), r.output)
+    }
+
+    @Test
+    fun `jar built without productionBuild is rebuilt and scanned once the flag is set`() {
+        jarFixture()
+        lib("libs/linux-x64/libjavaProfiler.so", "dev")
+        val dev = run("assembleReleaseJar", "-x", "verifyExternalLibsBuildKind", fail = false)
+        assertEquals(TaskOutcome.SUCCESS, dev.task(":assembleReleaseJar")?.outcome)
+        val r = run("assembleReleaseJar", "-x", "verifyExternalLibsBuildKind", "-PproductionBuild", fail = true)
+        assertEquals(TaskOutcome.FAILED, r.task(":assembleReleaseJar")?.outcome)
+        assertTrue(r.output.contains("is a 'dev' build"), r.output)
     }
 
     private fun publishFixture() {
