@@ -3,9 +3,9 @@ layout: default
 title: glibc-arm64-openj9-jdk8
 ---
 
-## glibc-arm64-openj9-jdk8 - ✅ PASS
+## glibc-arm64-openj9-jdk8 - ❌ FAIL
 
-**Date:** 2026-12-04 10:13:46 EST
+**Date:** 2026-12-04 12:18:21 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: glibc-arm64-openj9-jdk8
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 27 |
-| Sample Rate | 0.45/sec |
-| Health Score | 28% |
-| Threads | 7 |
+| CPU Samples | 28 |
+| Sample Rate | 0.47/sec |
+| Health Score | 29% |
+| Threads | 8 |
 | Allocations | 0 |
 
-#### Scenario 2: Tracer+Profiler ✅
+#### Scenario 2: Tracer+Profiler ❌
 | Metric | Value |
 |--------|-------|
-| Status | PASS |
-| CPU Samples | 11 |
-| Sample Rate | 0.18/sec |
-| Health Score | 11% |
-| Threads | 7 |
+| Status | FAIL |
+| CPU Samples | 3 |
+| Sample Rate | 0.05/sec |
+| Health Score | 3% |
+| Threads | 1 |
 | Allocations | 0 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 35-35 cores)</summary>
 
 ```
-1796396858 35
-1796396863 35
-1796396868 35
-1796396873 35
-1796396878 35
-1796396883 35
-1796396888 35
-1796396893 35
-1796396898 35
-1796396903 35
-1796396908 35
-1796396913 35
-1796396918 35
-1796396923 35
-1796396928 35
-1796396933 35
-1796396938 35
-1796396943 35
-1796396948 35
-1796396953 35
+1796404511 35
+1796404516 35
+1796404521 35
+1796404526 35
+1796404531 35
+1796404536 35
+1796404541 35
+1796404546 35
+1796404551 35
+1796404556 35
+1796404561 35
+1796404566 35
+1796404571 35
+1796404576 35
+1796404581 35
+1796404586 35
+1796404591 35
+1796404596 35
+1796404601 35
+1796404606 35
 ```
 </details>
 

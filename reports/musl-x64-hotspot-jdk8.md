@@ -5,7 +5,7 @@ title: musl-x64-hotspot-jdk8
 
 ## musl-x64-hotspot-jdk8 - ✅ PASS
 
-**Date:** 2026-12-04 10:13:52 EST
+**Date:** 2026-12-04 12:18:23 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: musl-x64-hotspot-jdk8
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 96 |
-| CPU Cores (end) | 96 |
+| CPU Cores (start) | 72 |
+| CPU Cores (end) | 73 |
 | Throttling | 0% |
 
 ### Test Results
@@ -38,36 +38,36 @@ title: musl-x64-hotspot-jdk8
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 93 |
-| Sample Rate | 1.55/sec |
-| Health Score | 97% |
-| Threads | 11 |
+| CPU Samples | 18 |
+| Sample Rate | 0.30/sec |
+| Health Score | 19% |
+| Threads | 8 |
 | Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (1 unique values: 96-96 cores)</summary>
+<summary>CPU Timeline (2 unique values: 72-73 cores)</summary>
 
 ```
-1796396817 96
-1796396822 96
-1796396827 96
-1796396832 96
-1796396837 96
-1796396842 96
-1796396847 96
-1796396852 96
-1796396857 96
-1796396862 96
-1796396867 96
-1796396872 96
-1796396877 96
-1796396882 96
-1796396887 96
-1796396892 96
-1796396897 96
-1796396902 96
-1796396907 96
-1796396912 96
+1796404375 72
+1796404380 72
+1796404385 72
+1796404390 72
+1796404395 72
+1796404400 73
+1796404405 73
+1796404410 73
+1796404415 73
+1796404420 73
+1796404425 73
+1796404430 73
+1796404435 73
+1796404440 73
+1796404445 73
+1796404450 73
+1796404455 73
+1796404460 73
+1796404465 73
+1796404470 73
 ```
 </details>
 
