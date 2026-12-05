@@ -14,6 +14,7 @@ public final class CpaTestHooks {
   public static final byte FLAG_ANCHOR = JavaProfiler.FLAG_ANCHOR;
   public static final byte FLAG_READY_KNOWN = JavaProfiler.FLAG_READY_KNOWN;
   public static final byte FLAG_ROOT_FALLBACK = JavaProfiler.FLAG_ROOT_FALLBACK;
+  public static final byte FLAG_OUTSTANDING_WINDOW = JavaProfiler.FLAG_OUTSTANDING_WINDOW;
 
   private CpaTestHooks() {}
 
