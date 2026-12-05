@@ -36,6 +36,10 @@ public final class CpaTestHooks {
         state, elapsedNanos, blocker, unblockingSpanId, blockedTaskId, unblockingTaskId);
   }
 
+  public static void addCpaUnparkStatesRefused(JavaProfiler profiler, long delta) {
+    profiler.addCpaUnparkStatesRefused(delta);
+  }
+
   public static void setCurrentTaskId(JavaProfiler profiler, int taskId) {
     profiler.setCurrentTaskId(taskId);
   }

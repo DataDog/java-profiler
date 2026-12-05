@@ -68,6 +68,9 @@
   /* LogicalTask events that arrived with end before start and were written    \
    * with end = start (clock skew between the threads that took the ticks). */ \
   X(CPA_LOGICAL_TASK_CLAMPED, "cpa_logical_task_clamped")                      \
+  /* Unpark targets the tracer's bounded unpark-state map refused; the tracer   \
+   * adds one per refusal, so a trace's unlinked waits can be told from drops. */ \
+  X(CPA_UNPARK_STATES_REFUSED, "cpa_unpark_states_refused")                    \
   X(CALLTRACE_STORAGE_BYTES, "calltrace_storage_bytes")                        \
   X(CALLTRACE_STORAGE_TRACES, "calltrace_storage_traces")                      \
   X(LINEAR_ALLOCATOR_BYTES, "linear_allocator_bytes")                          \
