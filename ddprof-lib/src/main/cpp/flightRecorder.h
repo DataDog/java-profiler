@@ -775,6 +775,9 @@ private:
 
   Error newRecording(bool reset);
   bool recoverThreadTableCapacity();
+  // recoverThreadTableCapacity() for a logical-event writer, an application thread: false only
+  // when _rec_lock is held, since lock() would spin unbounded. Counts CPA_THREAD_TABLE_RECOVERIES.
+  bool tryRecoverThreadTableCapacity();
 
 public:
   FlightRecorder() : _rec(NULL) {}

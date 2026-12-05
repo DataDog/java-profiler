@@ -986,9 +986,9 @@ bool Profiler::flushWallTail(ThreadFilter::SlotID slot_id, int tid, bool blockin
 }
 
 void Profiler::flushUnownedTailsAtStop() {
-  // The wall timer closes epochs (exclusive _rec_lock) only under this mutex, and _state_lock
-  // excludes dump(), so _rec_lock stays shareable. Signal writers are drained and the stop
-  // thread holds no stripe, so waiting for one only waits out a normal-thread writer.
+  // Exclusive _rec_lock holders: epoch closes need this mutex, _state_lock excludes dump(), and a
+  // logical-event writer only tryLocks it for a bounded recovery. Signal writers are drained and
+  // the stop thread holds no stripe, so waiting for one only waits out a normal-thread writer.
   auto epoch_lock = BaseWallClock::samplingEpochLock();
   bool flushed = _thread_filter.flushUnownedTails(true);
   // Reuse full tables without losing old event references; bound retries against concurrent refills.
@@ -1384,10 +1384,15 @@ bool Profiler::recordLogicalEvent(int tid, WriteFn try_write) {
     }
     // Waiting for rotation to free a full table would stall the JNI caller: recover once,
     // outside the stripe since recovery takes _rec_lock exclusively, retry, then drop.
+    // A held _rec_lock fails the recovery's tryLock; it is waited out like LOCK_BUSY below.
     if (result == FlightRecorder::LogicalWrite::THREAD_TABLE_FULL) {
-      if (!recovered) {
+      if (recovered) {
+        Counters::increment(CPA_LOGICAL_EVENTS_THREAD_TABLE_FULL);
+        Counters::increment(CPA_LOGICAL_EVENTS_DROPPED);
+        return false;
+      }
+      if (_jfr.tryRecoverThreadTableCapacity()) {
         recovered = true;
-        _jfr.recoverThreadTableCapacity();
 #ifdef UNIT_TEST
         if (logicalTableRecoveryHookForTest != nullptr) {
           logicalTableRecoveryHookForTest(logicalTableRecoveryHookArgForTest);
@@ -1395,9 +1400,6 @@ bool Profiler::recordLogicalEvent(int tid, WriteFn try_write) {
 #endif
         continue;
       }
-      Counters::increment(CPA_LOGICAL_EVENTS_THREAD_TABLE_FULL);
-      Counters::increment(CPA_LOGICAL_EVENTS_DROPPED);
-      return false;
     }
     if (result == FlightRecorder::LogicalWrite::NO_RECORDING || OS::nanotime() >= deadline) {
       Counters::increment(CPA_LOGICAL_EVENTS_DROPPED);

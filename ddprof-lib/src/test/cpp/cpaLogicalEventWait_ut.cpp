@@ -255,6 +255,7 @@ TEST(CpaLogicalEventWaitTest, FullThreadTableIsRecoveredWithoutWaiting) {
   const long long delayed = Counters::getCounter(CPA_LOGICAL_EVENTS_DELAYED);
   const long long dropped = Counters::getCounter(CPA_LOGICAL_EVENTS_DROPPED);
   const long long table_full = Counters::getCounter(CPA_LOGICAL_EVENTS_THREAD_TABLE_FULL);
+  const long long recoveries = Counters::getCounter(CPA_THREAD_TABLE_RECOVERIES);
   const int offset = recording->buffer(stripe)->offset();
 
   u64 start = OS::nanotime();
@@ -268,6 +269,7 @@ TEST(CpaLogicalEventWaitTest, FullThreadTableIsRecoveredWithoutWaiting) {
   EXPECT_TRUE(RecordingTestAccessor::hasThread(recording.get(), stripe, FULL_TABLE_TID));
   EXPECT_EQ(dropped, Counters::getCounter(CPA_LOGICAL_EVENTS_DROPPED));
   EXPECT_EQ(table_full, Counters::getCounter(CPA_LOGICAL_EVENTS_THREAD_TABLE_FULL));
+  EXPECT_EQ(recoveries + 1, Counters::getCounter(CPA_THREAD_TABLE_RECOVERIES));
   EXPECT_EQ(delayed, Counters::getCounter(CPA_LOGICAL_EVENTS_DELAYED));
 }
 
@@ -281,14 +283,16 @@ struct RefillAfterRecovery {
 };
 
 // Installs a hook that refills the table after recovery, like concurrent writers would.
+// It refills once: a writer that recovers twice is then written, failing the test, not looping.
 class RefillHook {
 public:
   explicit RefillHook(RefillAfterRecovery *state) {
     Profiler::instance()->logicalTableRecoveryHookArgForTest = state;
     Profiler::instance()->logicalTableRecoveryHookForTest = +[](void *arg) {
       auto *refill = static_cast<RefillAfterRecovery *>(arg);
-      ++refill->calls;
-      refill->refilled = fillThreadTable(refill->recording, refill->stripe, FULL_TABLE_TID);
+      if (++refill->calls == 1) {
+        refill->refilled = fillThreadTable(refill->recording, refill->stripe, FULL_TABLE_TID);
+      }
     };
   }
   ~RefillHook() {
@@ -313,6 +317,7 @@ TEST(CpaLogicalEventWaitTest, ThreadTableStillFullAfterRecoveryIsDroppedAndCount
   const long long delayed = Counters::getCounter(CPA_LOGICAL_EVENTS_DELAYED);
   const long long dropped = Counters::getCounter(CPA_LOGICAL_EVENTS_DROPPED);
   const long long table_full = Counters::getCounter(CPA_LOGICAL_EVENTS_THREAD_TABLE_FULL);
+  const long long recoveries = Counters::getCounter(CPA_THREAD_TABLE_RECOVERIES);
   const int offset = recording->buffer(stripe)->offset();
 
   u64 start = OS::nanotime();
@@ -327,5 +332,128 @@ TEST(CpaLogicalEventWaitTest, ThreadTableStillFullAfterRecoveryIsDroppedAndCount
   EXPECT_EQ(offset, recording->buffer(stripe)->offset());
   EXPECT_EQ(dropped + 1, Counters::getCounter(CPA_LOGICAL_EVENTS_DROPPED));
   EXPECT_EQ(table_full + 1, Counters::getCounter(CPA_LOGICAL_EVENTS_THREAD_TABLE_FULL));
+  EXPECT_EQ(recoveries + 1, Counters::getCounter(CPA_THREAD_TABLE_RECOVERIES));
   EXPECT_EQ(delayed, Counters::getCounter(CPA_LOGICAL_EVENTS_DELAYED));
+}
+
+namespace {
+
+// Holds _rec_lock shared until release(), like another stripe's writer: the logical write
+// still gets in, but the recovery's exclusive acquire cannot.
+class SharedRecLockHolder {
+  SpinLock *_lock = FlightRecorderTestAccessor::recLock(ProfilerTestAccessor::jfr());
+  bool _holding = true;
+
+public:
+  SharedRecLockHolder() { _lock->lockShared(); }
+  // Returns the time just before the lock was released.
+  u64 release() {
+    u64 released_at = OS::nanotime();
+    _lock->unlockShared();
+    _holding = false;
+    return released_at;
+  }
+  ~SharedRecLockHolder() {
+    if (_holding) {
+      release();
+    }
+  }
+  SharedRecLockHolder(const SharedRecLockHolder &) = delete;
+  SharedRecLockHolder &operator=(const SharedRecLockHolder &) = delete;
+};
+
+// Runs recordTask(FULL_TABLE_TID) on its own thread, so a writer that spins does not hang the test.
+class TaskWriter {
+  std::atomic<bool> _returned{false};
+  bool _written = false;
+  u64 _returned_at = 0;
+  std::thread _thread;
+
+public:
+  TaskWriter()
+      : _thread([this] {
+          _written = recordTask(FULL_TABLE_TID);
+          _returned_at = OS::nanotime();
+          _returned.store(true, std::memory_order_release);
+        }) {}
+  ~TaskWriter() { join(); }
+  // Polls until the writer returned or `timeout_ns` passed; true if it returned.
+  bool awaitReturn(u64 timeout_ns) {
+    const u64 limit = OS::nanotime() + timeout_ns;
+    while (!_returned.load(std::memory_order_acquire) && OS::nanotime() < limit) {
+      OS::sleep(1000 * 1000);
+    }
+    return _returned.load(std::memory_order_acquire);
+  }
+  void join() {
+    if (_thread.joinable()) {
+      _thread.join();
+    }
+  }
+  // Valid after join().
+  bool written() const { return _written; }
+  u64 returnedAt() const { return _returned_at; }
+  TaskWriter(const TaskWriter &) = delete;
+  TaskWriter &operator=(const TaskWriter &) = delete;
+};
+
+} // namespace
+
+TEST(CpaLogicalEventWaitTest, HeldRecordingLockBoundsRecoveryByWaitBudget) {
+  RecordingWriteFailureFixture output;
+  ASSERT_TRUE(output.valid());
+  auto recording = std::make_unique<Recording>(output.fd());
+  InstalledRecording installed(recording.get());
+  const int stripe = ProfilerTestAccessor::lockIndex(FULL_TABLE_TID);
+  ASSERT_TRUE(fillThreadTable(recording.get(), stripe, FULL_TABLE_TID));
+  const long long delayed = Counters::getCounter(CPA_LOGICAL_EVENTS_DELAYED);
+  const long long dropped = Counters::getCounter(CPA_LOGICAL_EVENTS_DROPPED);
+  const long long table_full = Counters::getCounter(CPA_LOGICAL_EVENTS_THREAD_TABLE_FULL);
+  const long long recoveries = Counters::getCounter(CPA_THREAD_TABLE_RECOVERIES);
+  const int offset = recording->buffer(stripe)->offset();
+
+  SharedRecLockHolder held;
+  const u64 start = OS::nanotime();
+  TaskWriter writer;
+  // A recovery that spins on the held lock returns only after the release, and is then written.
+  const bool returned_while_held = writer.awaitReturn(2 * ProfilerTestAccessor::waitNs());
+  held.release();
+  writer.join();
+
+  ASSERT_TRUE(returned_while_held) << "the writer spun on the held _rec_lock past the wait budget";
+  EXPECT_GE(writer.returnedAt() - start, ProfilerTestAccessor::waitNs());
+  EXPECT_FALSE(writer.written());
+  EXPECT_EQ(offset, recording->buffer(stripe)->offset());
+  EXPECT_EQ(dropped + 1, Counters::getCounter(CPA_LOGICAL_EVENTS_DROPPED));
+  EXPECT_EQ(delayed + 1, Counters::getCounter(CPA_LOGICAL_EVENTS_DELAYED));
+  EXPECT_EQ(table_full, Counters::getCounter(CPA_LOGICAL_EVENTS_THREAD_TABLE_FULL));
+  EXPECT_EQ(recoveries, Counters::getCounter(CPA_THREAD_TABLE_RECOVERIES));
+}
+
+TEST(CpaLogicalEventWaitTest, HeldRecordingLockDelaysRecoveryUntilReleased) {
+  RecordingWriteFailureFixture output;
+  ASSERT_TRUE(output.valid());
+  auto recording = std::make_unique<Recording>(output.fd());
+  InstalledRecording installed(recording.get());
+  const int stripe = ProfilerTestAccessor::lockIndex(FULL_TABLE_TID);
+  ASSERT_TRUE(fillThreadTable(recording.get(), stripe, FULL_TABLE_TID));
+  const long long delayed = Counters::getCounter(CPA_LOGICAL_EVENTS_DELAYED);
+  const long long dropped = Counters::getCounter(CPA_LOGICAL_EVENTS_DROPPED);
+  const long long recoveries = Counters::getCounter(CPA_THREAD_TABLE_RECOVERIES);
+  const int offset = recording->buffer(stripe)->offset();
+
+  SharedRecLockHolder held;
+  TaskWriter writer;
+  OS::sleep(HOLD_NS);
+  const u64 released_at = held.release();
+  writer.join();
+
+  // A busy lock is waited out, not taken as a failed recovery.
+  EXPECT_TRUE(writer.written());
+  EXPECT_GE(writer.returnedAt(), released_at);
+  EXPECT_GT(recording->buffer(stripe)->offset(), offset);
+  EXPECT_TRUE(RecordingTestAccessor::hasThread(recording.get(), stripe, FULL_TABLE_TID));
+  EXPECT_EQ(dropped, Counters::getCounter(CPA_LOGICAL_EVENTS_DROPPED));
+  EXPECT_EQ(delayed + 1, Counters::getCounter(CPA_LOGICAL_EVENTS_DELAYED));
+  EXPECT_EQ(recoveries + 1, Counters::getCounter(CPA_THREAD_TABLE_RECOVERIES));
 }

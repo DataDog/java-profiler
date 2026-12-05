@@ -229,14 +229,17 @@ exponential backoff from 10 µs to 1 ms. They wait at most 1 s
 stripe and no dictionary guard while it sleeps. It is in native code, so it does
 not hold up a safepoint that the dump needs. A `recordLogicalTask0` waiter holds
 the intern lock, but `stop()` takes that lock only after `_jfr.stop()`. The waiter
-then finds no recording and returns.
+then finds no recording and returns. The thread-table recovery below takes
+`_rec_lock` only with `tryLock()` and outside the stripe, so it never waits for a lock.
 
 A `datadog.LogicalTask` must register its thread in the stripe's thread table
 before it is written, so that `eventThread` resolves. A full table does not cause
 a wait. The writer releases the stripe and calls
-`FlightRecorder::recoverThreadTableCapacity()` once, then it retries at once. If
+`FlightRecorder::tryRecoverThreadTableCapacity()` once, then it retries at once. If
 the table is still full, the event is dropped and counted. A wait could only end
-at the next rotation, and the caller is an application thread.
+at the next rotation, and the caller is an application thread. When another thread
+holds `_rec_lock`, the recovery does not run. The writer then waits with the same
+backoff and 1 s budget as for a held lock.
 
 These counters report the result:
 
@@ -245,6 +248,7 @@ These counters report the result:
 | `cpa_logical_events_delayed` | Events that found the locks held and retried |
 | `cpa_logical_events_dropped` | Events not written: the 1 s budget ran out, no recording was open, or the thread table was still full after one recovery |
 | `cpa_logical_events_thread_table_full` | The events of `cpa_logical_events_dropped` that the thread table rejected after one recovery |
+| `cpa_thread_table_recoveries` | Recoveries by logical-event writers that archived and cleared full thread tables |
 | `cpa_logical_task_clamped` | LogicalTask events with `endTicks < startTicks`, written with end = start |
 
 An event that a `stop()` rejects earlier, at the session or intern-lock check in
