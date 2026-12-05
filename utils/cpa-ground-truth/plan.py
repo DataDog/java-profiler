@@ -25,8 +25,9 @@ RUNS = {
     "s10": (["S10"], "gt.GroundTruthGrpc", ["core", "grpc"], GRPC_OFF, "std+grpc", "S10"),
     "s11": (["S11"], "gt.GroundTruthNetty", ["core", "netty"], "", "netty", "S11"),
     "s12": (["S12"], "gt.GroundTruthTrunc", ["core"], "", "trunc-complete", ""),
+    # budget 2000: with the agent default of 5000 the scenario no longer cuts more than 50 ms
     "s12t": (["S12T"], "gt.GroundTruthTrunc", ["core"],
-             "-Ddd.profiling.cpa.budget.extra.rate=0", "trunc-truncated", ""),
+             "-Ddd.profiling.cpa.budget=2000 -Ddd.profiling.cpa.budget.extra.rate=0", "trunc-truncated", ""),
     "s12r": (["S12R"], "gt.GroundTruthRemote", ["core", "grpc"], GRPC_OFF, "s12r", ""),
     # the unpark edge exists only with the park hook on; S13 and S13V always run together
     "s13": (["S13", "S13V"], "gt.GroundTruth", ["core"], "-Ddd.profiling.cpa.park.edges=true", "s13", None),
