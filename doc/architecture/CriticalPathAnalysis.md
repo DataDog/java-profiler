@@ -219,6 +219,28 @@ back as 0 and cannot mark "unknown".
 
 Type ID 136 is reserved for a future `datadog.LogicalWait`.
 
+### Traced TaskBlock waits
+
+The owned TaskBlock producers never record a thread that has a span: its wait is
+already sampled, and they reject the interval with `task_block_skipped_trace_context`.
+A task of a sampled trace parks, sleeps and blocks inside a span, so CPA gets its waits
+from `recordTracedTaskBlock0`, which writes a `datadog.TaskBlock` for exactly those
+threads. The event adds two fields, written for every TaskBlock and 0 when absent:
+
+| Field | Type | Value |
+|-------|------|-------|
+| `blockedTaskId` | `int` | logical task the waiting thread ran |
+| `unblockingTaskId` | `int` | task of the same trace that ended the wait, 0 when none is known |
+
+`unblockingSpanId`, `blocker`, `observedBlockingState` (`PARKED`, `SLEEPING`, `CONTENDED`,
+`WAITING`, `IO_WAIT`) and the span and local root of the event keep their TaskBlock meaning.
+The tracer measures the wait with `System.nanoTime()` and passes its length, so the same
+call serves a platform thread and a remounted virtual thread, which the event names as its
+thread. The call records nothing unless the profiler runs with `cpa=true`, the thread has a
+span, the wait lasts at least 1 ms, the wait started after the recording did and the state is
+one of the five above. It does not touch the block tracker, so sampling of the wait is
+unchanged, and an untraced wait is left to the owned producers, never reported twice.
+
 ### Delivery during a chunk rotation
 
 `dump()` and `stop()` hold every stripe lock and `_rec_lock` while they write the
@@ -279,6 +301,7 @@ bridge class in `com.datadoghq.profiler`:
 | `resumeActiveRoot()` | `resumeActiveRoot0`; called once per `suspendActiveRoot()`, on every exit of the wait |
 | `recordLogicalTask(long, long, int, String, String, long, long, long, byte)` | `recordLogicalTask0`; a null name becomes `""`; throws `IllegalArgumentException` when `flags` has a bit other than `FLAG_ANCHOR`, `FLAG_READY_KNOWN`, `FLAG_BUDGET_EXHAUSTED`, `FLAG_ROOT_FALLBACK` or `FLAG_OUTSTANDING_WINDOW`; an `endTicks < startTicks` is written with end = start and counted in `cpa_logical_task_clamped` |
 | `recordLogicalEdge(long, int, int, byte)` | `recordLogicalEdge0`; throws `IllegalArgumentException` for a kind outside 1..4 |
+| `recordTracedTaskBlock(int, long, long, long, int, int)` | `recordTracedTaskBlock0`; state, elapsed nanoseconds, blocker, unblocking span, blocked task, unblocking task; returns whether an event was written |
 
 Tick values come from `getCurrentTicks()`. The clock behind them is resolved when the
 library loads (`VM::initLibrary`), so ticks read before the first recording starts are on

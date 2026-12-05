@@ -338,6 +338,9 @@ typedef struct TaskBlockEvent {
   u64 _end;
   u64 _blocker;
   u64 _unblockingSpanId;
+  // CPA logical task ids of the blocked thread and of the task that ended the wait; 0 = none.
+  u32 _blockedTaskId;
+  u32 _unblockingTaskId;
   Context _ctx;
   u64 _callTraceId;
   OSThreadState _observedBlockingState;

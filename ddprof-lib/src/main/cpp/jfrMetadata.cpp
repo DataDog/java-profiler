@@ -343,6 +343,8 @@ void JfrMetadata::initialize(
                   << field("eventThread", T_THREAD, "Event Thread", F_CPOOL)
                   << field("blocker", T_LONG, "Blocker Identity Hash")
                   << field("unblockingSpanId", T_LONG, "Unblocking Span ID")
+                  << field("blockedTaskId", T_INT, "Blocked Logical Task ID")
+                  << field("unblockingTaskId", T_INT, "Unblocking Logical Task ID")
                   << field("stackTrace", T_STACK_TRACE, "Stack Trace", F_CPOOL)
                   << field("observedBlockingState", T_THREAD_STATE,
                            "Observed Blocking State", F_CPOOL)
