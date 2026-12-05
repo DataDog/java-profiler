@@ -5,7 +5,7 @@ title: glibc-arm64-hotspot-jdk21
 
 ## glibc-arm64-hotspot-jdk21 - ✅ PASS
 
-**Date:** 2026-12-05 00:04:22 EST
+**Date:** 2026-12-05 05:49:59 EST
 
 ### Configuration
 | Setting | Value |
@@ -31,43 +31,43 @@ title: glibc-arm64-hotspot-jdk21
 | CPU Samples | 96 |
 | Sample Rate | 1.60/sec |
 | Health Score | 100% |
-| Threads | 9 |
-| Allocations | 64 |
+| Threads | 11 |
+| Allocations | 67 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 30 |
-| Sample Rate | 0.50/sec |
-| Health Score | 31% |
-| Threads | 9 |
-| Allocations | 26 |
+| CPU Samples | 24 |
+| Sample Rate | 0.40/sec |
+| Health Score | 25% |
+| Threads | 8 |
+| Allocations | 20 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 34-34 cores)</summary>
 
 ```
-1796446863 34
-1796446868 34
-1796446873 34
-1796446878 34
-1796446883 34
-1796446888 34
-1796446893 34
-1796446898 34
-1796446903 34
-1796446908 34
-1796446913 34
-1796446918 34
-1796446923 34
-1796446928 34
-1796446933 34
-1796446938 34
-1796446943 34
-1796446948 34
-1796446953 34
-1796446958 34
+1796467611 34
+1796467616 34
+1796467621 34
+1796467626 34
+1796467631 34
+1796467636 34
+1796467641 34
+1796467647 34
+1796467652 34
+1796467657 34
+1796467662 34
+1796467667 34
+1796467672 34
+1796467677 34
+1796467682 34
+1796467687 34
+1796467692 34
+1796467697 34
+1796467702 34
+1796467707 34
 ```
 </details>
 
