@@ -24,6 +24,11 @@ shows the scenarios, `--dry-run` prints the inputs and the plan without building
   (`-Pddprof.jar=...` when building dd-trace-java).
 - **Analyzer jar:** the standalone CPA analyzer (`report` command, plus the decoder that `GtCheck` and the
   other Java checks load). It is not in this repository, so you pass the file; the run prints its sha256.
+- **Backend runner (S9):** the offline runner of the shipped backend analysis (`cpa-backend-runner`, built from the
+  profiling backend). S9 runs take their `report.json` from it (`--backend-runner`, `--runner-jdk`, anchors kept 600 s);
+  `GtCheck`/`H2Check` still decode the recording with the analyzer jar. `--s9-analyzer standalone` scores S9 with
+  the jar instead, to compare the two; `tools/s9-report.sh <runDir> backend|standalone` redoes the report of one
+  recorded run.
 - **Third-party jars** (OpenTelemetry API, dd-trace-api, grpc-java, Netty) are not in git: `deps.txt` pins each
   Maven Central path with its sha256, `fetch-deps.sh` downloads them into `build/lib` and refuses any other
   bytes. `MAVEN_BASE` points it at a mirror.

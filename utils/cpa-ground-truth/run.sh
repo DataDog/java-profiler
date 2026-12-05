@@ -6,7 +6,12 @@
 # Options: --scenarios S1,S2,... (default S1,S2,S3,S4)  --warmup SEC (15)  --measure SEC (60)
 #          --out DIR (default <work>/out/<timestamp>)  --work DIR (default <here>/build)
 #          --analyzer-jdk <java home> (JDK 21+ for the analyzer and the build; default --jdk)
-#          --agent-sha256 HEX / --analyzer-sha256 HEX (fail when the file differs)  --dry-run  --build-only  --list
+#          --backend-runner <cpa-backend-runner> (the shipped backend analysis; scores S9, see --s9-analyzer)
+#          --runner-jdk <java home> (JDK 21+ for the backend runner; default --analyzer-jdk)
+#          --s9-analyzer backend|standalone (default backend: the S9 report comes from --backend-runner;
+#            standalone: from --analyzer, the previous scoring, for comparison)
+#          --agent-sha256 HEX / --analyzer-sha256 HEX / --runner-sha256 HEX (fail when the file differs; the runner
+#            hash covers the launcher script, not its lib/ jars)  --dry-run  --build-only  --list
 # env: GT_EXTRA (JVM flags for every run), CPA_BUDGET (budget H2Check expects, default 5000, the agent default), MAVEN_BASE.
 # Exit code: 0 all checks passed, 1 a check failed, 2 bad input or a failed build or run, 3 some check is
 # inconclusive or blocked.
@@ -14,6 +19,7 @@ set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 AGENT=""; ANALYZER=""; JDK=""; AJDK=""; SCEN="S1,S2,S3,S4"; WARM=15; MEAS=60; OUT=""; WORK="$HERE/build"
 AGENT_SHA=""; ANALYZER_SHA=""; DRY=0; BUILD_ONLY=0
+RUNNER=""; RJDK=""; RUNNER_SHA=""; S9_ANALYZER=backend
 
 die() { echo "run.sh: $*" >&2; exit 2; }
 sha256() { if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
@@ -24,6 +30,10 @@ while [ $# -gt 0 ]; do
     --analyzer) ANALYZER=${2:?}; shift 2 ;;
     --jdk) JDK=${2:?}; shift 2 ;;
     --analyzer-jdk) AJDK=${2:?}; shift 2 ;;
+    --backend-runner) RUNNER=${2:?}; shift 2 ;;
+    --runner-jdk) RJDK=${2:?}; shift 2 ;;
+    --runner-sha256) RUNNER_SHA=${2:?}; shift 2 ;;
+    --s9-analyzer) S9_ANALYZER=${2:?}; shift 2 ;;
     --scenarios) SCEN=${2:?}; shift 2 ;;
     --warmup) WARM=${2:?}; shift 2 ;;
     --measure) MEAS=${2:?}; shift 2 ;;
@@ -44,9 +54,21 @@ PLAN=$(python3 -I "$HERE/plan.py" "$SCEN") || exit 2
 [ -f "$ANALYZER" ] || die "--analyzer: no such file: $ANALYZER"
 [ -x "$JDK/bin/java" ] || die "--jdk: no $JDK/bin/java"
 AJDK=${AJDK:-$JDK}
+case $S9_ANALYZER in backend|standalone) ;; *) die "--s9-analyzer: $S9_ANALYZER is not backend or standalone" ;; esac
+USE_RUNNER=0
+if [ "$S9_ANALYZER" = backend ] && echo "$PLAN" | cut -d'|' -f2 | grep -q 'S9'; then USE_RUNNER=1; fi
+RJDK=${RJDK:-$AJDK}
+if [ "$USE_RUNNER" = 1 ]; then
+  [ -f "$RUNNER" ] || die "--backend-runner: no such file: $RUNNER (S9 is scored with it; --s9-analyzer standalone keeps --analyzer)"
+  [ -x "$RJDK/bin/java" ] || die "--runner-jdk: no $RJDK/bin/java"
+fi
 [ -x "$AJDK/bin/javac" ] || die "--analyzer-jdk: no $AJDK/bin/javac (a JDK 21+ is needed to build)"
 AGENT=$(cd "$(dirname "$AGENT")" && pwd)/$(basename "$AGENT"); ANALYZER=$(cd "$(dirname "$ANALYZER")" && pwd)/$(basename "$ANALYZER")
 AGENT_HASH=$(sha256 "$AGENT"); ANALYZER_HASH=$(sha256 "$ANALYZER")
+if [ "$USE_RUNNER" = 1 ]; then
+  RUNNER=$(cd "$(dirname "$RUNNER")" && pwd)/$(basename "$RUNNER"); RUNNER_HASH=$(sha256 "$RUNNER")
+  [ -z "$RUNNER_SHA" ] || [ "$RUNNER_SHA" = "$RUNNER_HASH" ] || die "runner sha256 is $RUNNER_HASH, expected $RUNNER_SHA"
+fi
 [ -z "$AGENT_SHA" ] || [ "$AGENT_SHA" = "$AGENT_HASH" ] || die "agent sha256 is $AGENT_HASH, expected $AGENT_SHA"
 [ -z "$ANALYZER_SHA" ] || [ "$ANALYZER_SHA" = "$ANALYZER_HASH" ] || die "analyzer sha256 is $ANALYZER_HASH, expected $ANALYZER_SHA"
 OUT=${OUT:-$WORK/out/$(date +%Y%m%d-%H%M%S)}
@@ -57,6 +79,12 @@ echo "agent    $AGENT"
 echo "         sha256 $AGENT_HASH"
 echo "analyzer $ANALYZER"
 echo "         sha256 $ANALYZER_HASH"
+if [ "$USE_RUNNER" = 1 ]; then
+  echo "S9 scored by the backend runner $RUNNER"
+  echo "         sha256 $RUNNER_HASH   jdk: $("$RJDK/bin/java" -version 2>&1 | head -1)"
+else
+  echo "S9 scored by the standalone analyzer (--s9-analyzer $S9_ANALYZER)"
+fi
 echo "jdk      $("$JBIN/java" -version 2>&1 | head -1)   build/analysis jdk: $("$AJBIN/java" -version 2>&1 | head -1)"
 echo "runs     $(echo "$PLAN" | cut -d'|' -f1,2 | tr '|\n' ': ')   warmup ${WARM}s measure ${MEAS}s"
 if [ "$DRY" = 1 ]; then echo "$PLAN"; exit 0; fi
@@ -128,8 +156,13 @@ analyze_run() { # <run> <analysis> <scenarios>   writes the verify*.txt files; p
     local F TO
     read -r F TO < <(python3 -I "$HERE/tools/window.py" .)
     echo "measure window: --from $F --to $TO" > window.txt
-    "$AJBIN/java" -jar "$ANALYZER" report jfr/*.jfr -o "$d/report.html" --json "$d/report.json" \
-      --max-traces 100000 --from "$F" --to "$TO" > analyzer-cli.txt 2>&1 || echo "analyzer rc=$?"
+    if [ "$USE_RUNNER" = 1 ] && [[ ",$scen," == *,S9,* ]]; then
+      # only the report of S9 comes from the backend runner; GtCheck/H2Check below keep decoding with the jar
+      RJBIN=$RJDK/bin RUNNER=$RUNNER bash "$HERE/tools/s9-report.sh" "$d" backend || echo "analyzer rc=$?"
+    else
+      "$AJBIN/java" -jar "$ANALYZER" report jfr/*.jfr -o "$d/report.html" --json "$d/report.json" \
+        --max-traces 100000 --from "$F" --to "$TO" > analyzer-cli.txt 2>&1 || echo "analyzer rc=$?"
+    fi
     gt_check() { "$AJBIN/java" -cp "$ANALYZER" "$HERE/check/GtCheck.java" "$d" measure > gtcheck-stdout.txt 2>&1 || echo "GtCheck rc=$?"; }
     case $analysis in
       std|std+grpc)
