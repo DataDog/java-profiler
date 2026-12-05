@@ -39,6 +39,7 @@ public class CpaTracedTaskBlockTest extends AbstractProfilerTest {
   private static final long UNBLOCKING_SPAN = 0x5102;
   private static final int BLOCKED_TASK = 3;
   private static final int UNBLOCKING_TASK = 2;
+  private static final int UNBLOCKED_OUTSIDE_TRACE = -1;
 
   @BeforeEach
   void assumeHotspotAndAgeTheRecording() throws Exception {
@@ -83,6 +84,30 @@ public class CpaTracedTaskBlockTest extends AbstractProfilerTest {
         Math.abs(duration - 30 * MILLIS) < MILLIS / 10,
         "the event covers the interval the caller measured: " + duration);
     assertNotNull(event.getStackTraceString(), "the wait carries the waiting stack");
+  }
+
+  @Test
+  public void anUnblockerOutsideTheTraceKeepsItsNegativeMarker() throws Exception {
+    long root = System.nanoTime() | 1L;
+    long blocker = 0x77AA06L;
+    enterTrace(root, SPAN);
+    assertTrue(
+        CpaTestHooks.recordTracedTaskBlock(
+            profiler,
+            CpaTestHooks.TASK_BLOCK_PARK,
+            30 * MILLIS,
+            blocker,
+            0,
+            BLOCKED_TASK,
+            UNBLOCKED_OUTSIDE_TRACE));
+    profiler.clearTraceContext();
+
+    JfrEvent event = only(blocker);
+    assertEquals(
+        Long.valueOf(UNBLOCKED_OUTSIDE_TRACE),
+        event.getLong("unblockingTaskId"),
+        "the marker is a signed int, not 4294967295");
+    assertEquals(Long.valueOf(BLOCKED_TASK), event.getLong("blockedTaskId"));
   }
 
   @Test
