@@ -32,7 +32,7 @@ import java.util.concurrent.TimeUnit;
  * S10: real grpc-java (Netty transport on 127.0.0.1) in one JVM. The server (its own executor, gt-s10-server-*)
  * has a unary method that sleeps {@code gt.s10.unaryMs} (50) and a server-streaming method that sends
  * {@code gt.s10.messages} (50) messages {@code gt.s10.messageIntervalMs} (2) apart, after a per-stream start
- * delay of (k-1) * {@code gt.s10.streamStaggerMs} (5) so the longest stream is unique. The request root (platform
+ * delay of (k-1) * {@code gt.s10.streamStaggerMs} (15) so the longest stream is unique. The request root (platform
  * thread gt-request-1) makes, through a CompletableFuture client wrapper (prof-viz-java's
  * CompletableFutureUnaryObserver shape: the future is completed from the gRPC onCompleted callback), one unary
  * call and joins it, then 4 concurrent streaming calls consumed by a listener and joins them all, then spins
@@ -56,7 +56,9 @@ public final class GroundTruthGrpc {
     static final int STREAMS = CALLS - 1;
     static final int MESSAGES = Integer.getInteger("gt.s10.messages", 50);
     static final long MESSAGE_INTERVAL_MS = Long.getLong("gt.s10.messageIntervalMs", 2);
-    static final long STREAM_STAGGER_MS = Long.getLong("gt.s10.streamStaggerMs", 5);
+    // A stream's end time jitters by up to ~9 ms (7424 requests); 15 keeps the longest stream
+    // unique by the 2 ms the verifier asks for.
+    static final long STREAM_STAGGER_MS = Long.getLong("gt.s10.streamStaggerMs", 15);
     static final long TAIL_MS = Long.getLong("gt.s10.tailMs", 20);
     static final long LISTENER_US = Long.getLong("gt.s10.listenerUs", 20);
 
