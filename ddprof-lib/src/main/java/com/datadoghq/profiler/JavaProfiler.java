@@ -752,6 +752,27 @@ public final class JavaProfiler {
   }
 
   /**
+   * Records a {@code datadog.LogicalEdge} event stamped with {@code ticks}, for an edge whose
+   * moment is earlier than the call that reports it.
+   *
+   * @param ticks the edge's time, a {@link #getCurrentTicks()} value; it is not checked against the
+   *     current ticks
+   * @throws IllegalArgumentException if {@code kind} is not one of the {@code EDGE_*} values or
+   *     {@code ticks} is not positive
+   * @see #recordLogicalEdge(long, int, int, byte)
+   */
+  void recordLogicalEdge(
+      long localRootSpanId, int fromTaskId, int toTaskId, byte kind, long ticks) {
+    if (kind < EDGE_FORK || kind > EDGE_JOIN_OR) {
+      throw new IllegalArgumentException("invalid logical edge kind");
+    }
+    if (ticks <= 0) {
+      throw new IllegalArgumentException("invalid logical edge ticks");
+    }
+    recordLogicalEdgeAt0(localRootSpanId, fromTaskId, toTaskId, kind, ticks);
+  }
+
+  /**
    * Begins an explicitly instrumented {@link Thread#sleep(long) sleeping} interval on the current
    * platform thread. The resulting {@code TaskBlock} event is classified as {@code SLEEPING}. The
    * returned token is bound to the current thread and must be passed to {@link #endTaskBlock(long,
@@ -983,6 +1004,9 @@ public final class JavaProfiler {
 
   private static native void recordLogicalEdge0(
       long localRootSpanId, int fromTaskId, int toTaskId, byte kind);
+
+  private static native void recordLogicalEdgeAt0(
+      long localRootSpanId, int fromTaskId, int toTaskId, byte kind, long ticks);
 
   private static native long tscFrequency0();
 

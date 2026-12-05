@@ -821,12 +821,7 @@ Java_com_datadoghq_profiler_JavaProfiler_recordLogicalTask0(
   profiler->recordLogicalTask(tid, &event);
 }
 
-extern "C" DLLEXPORT void JNICALL
-Java_com_datadoghq_profiler_JavaProfiler_recordLogicalEdge0(
-    JNIEnv *env, jclass unused, jlong localRootSpanId, jint fromTaskId, jint toTaskId,
-    jbyte kind) {
-  // Stamped first, so thread initialization below does not delay the edge time.
-  u64 now = TSC::ticks();
+static void recordEdgeAt(u64 time, jlong localRootSpanId, jint fromTaskId, jint toTaskId, jbyte kind) {
   // JavaProfiler.recordLogicalEdge has already rejected a kind outside 1..4.
   if (!ActiveRootTable::enabled()) {
     return;
@@ -837,12 +832,28 @@ Java_com_datadoghq_profiler_JavaProfiler_recordLogicalEdge0(
     return;
   }
   LogicalEdgeEvent event;
-  event._time = now;
+  event._time = time;
   event._local_root_span_id = static_cast<u64>(localRootSpanId);
   event._from_task_id = static_cast<u32>(fromTaskId);
   event._to_task_id = static_cast<u32>(toTaskId);
   event._kind = static_cast<u8>(kind);
   Profiler::instance()->recordLogicalEdge(tid, &event);
+}
+
+extern "C" DLLEXPORT void JNICALL
+Java_com_datadoghq_profiler_JavaProfiler_recordLogicalEdge0(
+    JNIEnv *env, jclass unused, jlong localRootSpanId, jint fromTaskId, jint toTaskId,
+    jbyte kind) {
+  // Stamped first, so thread initialization in recordEdgeAt does not delay the edge time.
+  recordEdgeAt(TSC::ticks(), localRootSpanId, fromTaskId, toTaskId, kind);
+}
+
+extern "C" DLLEXPORT void JNICALL
+Java_com_datadoghq_profiler_JavaProfiler_recordLogicalEdgeAt0(
+    JNIEnv *env, jclass unused, jlong localRootSpanId, jint fromTaskId, jint toTaskId,
+    jbyte kind, jlong ticks) {
+  // Java passes ticks > 0 from the same clock as getCurrentTicks(); the edge keeps them verbatim.
+  recordEdgeAt(static_cast<u64>(ticks), localRootSpanId, fromTaskId, toTaskId, kind);
 }
 
 static bool decodeJavaBlockState(jint state, OSThreadState &decoded) {
