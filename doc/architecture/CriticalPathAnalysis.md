@@ -27,7 +27,7 @@ a successful `Profiler::start()`. `Profiler::stop()` clears it. While it is fals
 
 - `ActiveRootTable::transition()` makes no new increments. It still releases a slot
   that a thread already holds, so counts stay exact across stop and restart.
-- `recordLogicalTask0` and `recordLogicalEdge0` return without writing.
+- `recordLogicalTask0`, `recordLogicalEdge0` and `recordLogicalEdgeAt0` return without writing.
 - Sample writers write 0 for `activeCount` and `taskId`.
 
 ## ActiveRootTable
@@ -211,7 +211,7 @@ back as 0 and cannot mark "unknown".
 
 | Field | Type | Value |
 |-------|------|-------|
-| `startTime` | `long`, ticks | `TSC::ticks()` at the native call |
+| `startTime` | `long`, ticks | `TSC::ticks()` at the native call, or the caller's `ticks` with `recordLogicalEdgeAt0` |
 | `localRootSpanId` | `long` | |
 | `fromTaskId` | `int` | 0 means an external, unsampled or completed input |
 | `toTaskId` | `int` | |
@@ -301,6 +301,7 @@ bridge class in `com.datadoghq.profiler`:
 | `resumeActiveRoot()` | `resumeActiveRoot0`; called once per `suspendActiveRoot()`, on every exit of the wait |
 | `recordLogicalTask(long, long, int, String, String, long, long, long, byte)` | `recordLogicalTask0`; a null name becomes `""`; throws `IllegalArgumentException` when `flags` has a bit other than `FLAG_ANCHOR`, `FLAG_READY_KNOWN`, `FLAG_BUDGET_EXHAUSTED`, `FLAG_ROOT_FALLBACK` or `FLAG_OUTSTANDING_WINDOW`; an `endTicks < startTicks` is written with end = start and counted in `cpa_logical_task_clamped` |
 | `recordLogicalEdge(long, int, int, byte)` | `recordLogicalEdge0`; throws `IllegalArgumentException` for a kind outside 1..4 |
+| `recordLogicalEdge(long, int, int, byte, long)` | `recordLogicalEdgeAt0`; the last argument is the edge's time in ticks, kept as given, for an edge that is reported after the moment it happened (a FORK held back until its call closes); throws `IllegalArgumentException` for a kind outside 1..4 or ticks that are not positive |
 | `recordTracedTaskBlock(int, long, long, long, int, int)` | `recordTracedTaskBlock0`; state, elapsed nanoseconds, blocker, unblocking span, blocked task, unblocking task; returns whether an event was written |
 
 Tick values come from `getCurrentTicks()`. The clock behind them is resolved when the

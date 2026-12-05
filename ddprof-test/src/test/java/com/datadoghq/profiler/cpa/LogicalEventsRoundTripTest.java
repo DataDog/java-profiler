@@ -262,6 +262,62 @@ public class LogicalEventsRoundTripTest extends AbstractProfilerTest {
     assertTrue(Math.abs(gap - 2_000_000_000L) < 200_000_000L, "edge-to-task gap " + gap);
   }
 
+  @Test
+  public void edgeWithExplicitTicksKeepsThem() throws Exception {
+    long root = System.nanoTime() | 1L;
+    long freq = CpaTestHooks.tscFrequency();
+    long millis = freq / 1000;
+    long callStart = profiler.getCurrentTicks() - 500 * millis;
+    // a deferred FORK: reported now, but it happened 500 ms ago
+    CpaTestHooks.recordLogicalEdge(profiler, root, 1, 21, CpaTestHooks.EDGE_FORK, callStart);
+    // an edge of any kind carries the tick it is given; one without a tick is stamped at the call
+    CpaTestHooks.recordLogicalEdge(
+        profiler, root, 21, 22, CpaTestHooks.EDGE_COMPLETE, callStart + 100 * millis);
+    CpaTestHooks.recordLogicalEdge(profiler, root, 1, 23, CpaTestHooks.EDGE_FORK);
+    for (byte kind : new byte[] {0, 5}) {
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> CpaTestHooks.recordLogicalEdge(profiler, root, 1, 24, kind, callStart));
+    }
+    // 0 would read back as the instant of tick 0: a caller without a tick must use the other call
+    for (long ticks : new long[] {0, -1, Long.MIN_VALUE}) {
+      assertThrows(
+          IllegalArgumentException.class,
+          () ->
+              CpaTestHooks.recordLogicalEdge(profiler, root, 1, 25, CpaTestHooks.EDGE_FORK, ticks),
+          "ticks " + ticks);
+    }
+
+    Path snapshot = Files.createTempFile("cpa-edge-ticks", ".jfr");
+    dump(snapshot);
+    stopProfiler();
+
+    Map<Long, JfrEvent> edges = new HashMap<>();
+    for (JfrEvent edge : JfrEvents.load(snapshot, EDGE)) {
+      if (edge.getLong("localRootSpanId", -1) == root) {
+        edges.put(edge.getLong("toTaskId", -1), edge);
+      }
+    }
+    Files.deleteIfExists(snapshot);
+    assertEquals(
+        new HashSet<>(Arrays.asList(21L, 22L, 23L)),
+        edges.keySet(),
+        "rejected edges must not be recorded");
+
+    long fork = edges.get(21L).getLong("startTime", -1);
+    long complete = edges.get(22L).getLong("startTime", -1);
+    long stamped = edges.get(23L).getLong("startTime", -1);
+    assertEquals(CpaTestHooks.EDGE_FORK, edges.get(21L).getLong("kind", -1));
+    assertEquals(CpaTestHooks.EDGE_COMPLETE, edges.get(22L).getLong("kind", -1));
+    assertNear(
+        nanos(100 * millis, freq), complete - fork, "explicit-tick edges keep their spacing");
+    // the stamped edge is at the write, 500 ms after the explicit FORK's tick
+    long gap = stamped - fork;
+    assertTrue(
+        gap > 450_000_000L && gap < 2_000_000_000L,
+        "the explicit FORK keeps its tick, not the write time: gap " + gap);
+  }
+
   private static long nanos(long ticks, long freq) {
     return (long) (ticks * 1e9 / freq);
   }

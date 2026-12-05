@@ -68,6 +68,16 @@ public final class CpaTestHooks {
     profiler.recordLogicalEdge(localRootSpanId, fromTaskId, toTaskId, kind);
   }
 
+  public static void recordLogicalEdge(
+      JavaProfiler profiler,
+      long localRootSpanId,
+      int fromTaskId,
+      int toTaskId,
+      byte kind,
+      long ticks) {
+    profiler.recordLogicalEdge(localRootSpanId, fromTaskId, toTaskId, kind, ticks);
+  }
+
   /** Ticks per second of {@link JavaProfiler#getCurrentTicks()}. */
   public static long tscFrequency() {
     return JavaProfiler.TSCFrequencyHolder.FREQUENCY;
