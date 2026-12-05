@@ -670,15 +670,9 @@ public final class JavaProfiler {
   private static volatile IntPredicate cpaWaitAdmission;
 
   /**
-   * Lets a {@code cpa=true} recording record the monitor contention and {@code Object.wait} of a
-   * task set by {@link #setCurrentTaskId} as a traced {@code TaskBlock} (see {@link
-   * #recordTracedTaskBlock}) with {@code unblockingTaskId} 0. For each such wait of at least 1 ms,
-   * a JVMTI callback calls {@code admission} on the waiting thread with the task id, and records
-   * the wait only when it returns {@code true}. It must not block or throw; a throw refuses the
-   * wait. A running recording takes the change at once, a stopped one when it starts.
-   *
-   * @param admission decides whether the wait of a task may be recorded, or {@code null} for none
-   * @return {@code false} when the native library could not set up the callback
+   * Records the monitor and {@code Object.wait} waits (1 ms or more) of a {@link #setCurrentTaskId}
+   * task as traced TaskBlocks once {@code admission} (null: none) accepts its id on the waiting
+   * thread; it must not block or throw. Returns {@code false} if the native callback failed.
    */
   boolean setCpaWaitAdmission(IntPredicate admission) {
     cpaWaitAdmission = admission;
