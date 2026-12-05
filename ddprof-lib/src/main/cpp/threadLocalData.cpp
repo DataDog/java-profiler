@@ -193,6 +193,7 @@ void ProfiledThread::unclaimAndReset() {
   _init_window = 0;
   _signal_depth = 0;
   _in_critical_section = false;
+  _in_cpa_wait_admission = false;
 
   _otel_ctx_initialized = false;
   _otel_ctx_record = {};

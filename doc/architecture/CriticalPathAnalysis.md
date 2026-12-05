@@ -241,6 +241,18 @@ span, the wait lasts at least 1 ms, the wait started after the recording did and
 one of the five above. It does not touch the block tracker, so sampling of the wait is
 unchanged, and an untraced wait is left to the owned producers, never reported twice.
 
+Monitor contention and `Object.wait` cannot be bracketed in Java, so the JVMTI monitor callbacks
+time them. Once the tracer installs an admission (`setCpaWaitAdmission`), a `cpa=true` recording
+enables those callbacks, with or without wall precheck and thread filtering. A wait of a thread
+with a span and a task id (`setCurrentTaskId`) is a CPA wait, on a platform or (HotSpot) virtual
+thread; the owned producer skips it. A CPA wait of at least 1 ms calls `JavaProfiler.admitCpaWait`
+on the waiting thread, and the admission checks that the task still runs there and takes a slot of
+its trace budget. An admitted wait becomes a `TaskBlock` with `blockedTaskId` = the task,
+`unblockingTaskId` 0, state `CONTENDED` or `WAITING` and the monitor's identity hash as `blocker`.
+A refused wait counts in `task_block_cpa_wait_refused`. A `setCurrentTaskId` call during the wait,
+such as the tracer's on a virtual-thread remount, drops it and counts in
+`task_block_cpa_wait_dropped`. Re-entering the monitor after `Object.wait` stays part of the wait.
+
 ### Delivery during a chunk rotation
 
 `dump()` and `stop()` hold every stripe lock and `_rec_lock` while they write the
@@ -304,6 +316,7 @@ bridge class in `com.datadoghq.profiler`:
 | `recordLogicalEdge(long, int, int, byte)` | `recordLogicalEdge0`; throws `IllegalArgumentException` for a kind outside 1..4 |
 | `recordLogicalEdge(long, int, int, byte, long)` | `recordLogicalEdgeAt0`; the last argument is the edge's time in ticks, kept as given, for an edge that is reported after the moment it happened (a FORK held back until its call closes); throws `IllegalArgumentException` for a kind outside 1..4 or ticks that are not positive |
 | `recordTracedTaskBlock(int, long, long, long, int, int)` | `recordTracedTaskBlock0`; state, elapsed nanoseconds, blocker, unblocking span, blocked task, unblocking task; returns whether an event was written |
+| `setCpaWaitAdmission(IntPredicate)` | `setCpaWaitAdmission0`; installs or (null) removes the admission of CPA monitor waits; returns false when the native callback could not be resolved |
 
 Tick values come from `getCurrentTicks()`. The clock behind them is resolved when the
 library loads (`VM::initLibrary`), so ticks read before the first recording starts are on

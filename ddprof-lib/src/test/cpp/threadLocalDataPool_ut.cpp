@@ -252,6 +252,8 @@ TEST(ProfiledThreadTest, UnclaimAndResetMatchesFreshInstance) {
     dirty->setMonitorBlockToken(0x7400);
     ASSERT_TRUE(dirty->taskBlockEnter(0x8000, 0x9000, task_block_context));
     dirty->setFilterSlotId(42);
+    dirty->cpaWaitEnter(0x7500, 6, OSThreadState::MONITOR_WAIT);
+    dirty->setInCpaWaitAdmission(true);
     ASSERT_TRUE(dirty->enterLogicalContextWindow());
     dirty->startInitWindow();
     dirty->enterSignalScope();
@@ -308,6 +310,10 @@ TEST(ProfiledThreadTest, UnclaimAndResetMatchesFreshInstance) {
     EXPECT_EQ(reset_snapshot.in_critical_section, fresh_snapshot.in_critical_section);
     EXPECT_EQ(reset_snapshot.otel_ctx_initialized, fresh_snapshot.otel_ctx_initialized);
     EXPECT_EQ(reset_snapshot.otel_local_root_span_id, fresh_snapshot.otel_local_root_span_id);
+    EXPECT_EQ(reset_snapshot.cpa_wait.start_ticks, fresh_snapshot.cpa_wait.start_ticks);
+    EXPECT_EQ(reset_snapshot.cpa_wait.task_id, fresh_snapshot.cpa_wait.task_id);
+    EXPECT_EQ(reset_snapshot.cpa_wait.state, fresh_snapshot.cpa_wait.state);
+    EXPECT_EQ(reset_snapshot.in_cpa_wait_admission, fresh_snapshot.in_cpa_wait_admission);
 
     OtelThreadContextRecord zero_record{};
     EXPECT_EQ(memcmp(dirty->getOtelContextRecord(), &zero_record, sizeof(OtelThreadContextRecord)), 0);

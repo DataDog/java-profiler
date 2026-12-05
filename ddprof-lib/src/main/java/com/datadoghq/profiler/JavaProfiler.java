@@ -26,6 +26,7 @@ import java.nio.ByteOrder;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.function.IntPredicate;
 
 /**
  * Java API for in-process profiling. Serves as a wrapper around java-profiler native library. This
@@ -665,6 +666,29 @@ public final class JavaProfiler {
     setCurrentTaskId0(taskId);
   }
 
+  // Read by admitCpaWait on the waiting thread; null admits no wait.
+  private static volatile IntPredicate cpaWaitAdmission;
+
+  /**
+   * Records the monitor and {@code Object.wait} waits (1 ms or more) of a {@link #setCurrentTaskId}
+   * task as traced TaskBlocks once {@code admission} (null: none) accepts its id on the waiting
+   * thread; it must not block or throw. Returns {@code false} if the native callback failed.
+   */
+  boolean setCpaWaitAdmission(IntPredicate admission) {
+    cpaWaitAdmission = admission;
+    return setCpaWaitAdmission0(admission != null);
+  }
+
+  // Called by the native monitor callbacks on the waiting thread.
+  private static boolean admitCpaWait(int taskId) {
+    IntPredicate admission = cpaWaitAdmission;
+    try {
+      return admission != null && admission.test(taskId);
+    } catch (Throwable t) {
+      return false;
+    }
+  }
+
   /**
    * Adds to the {@code cpa_unpark_states_refused} counter: unpark targets the tracer's bounded
    * unpark-state map refused. Counters restart with each recording; non-positive deltas are
@@ -999,6 +1023,8 @@ public final class JavaProfiler {
   private static native void setCurrentTaskId0(int taskId);
 
   private static native void addCpaUnparkStatesRefused0(long delta);
+
+  private static native boolean setCpaWaitAdmission0(boolean enabled);
 
   private static native void suspendActiveRoot0();
 

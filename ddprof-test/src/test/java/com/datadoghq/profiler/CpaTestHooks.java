@@ -44,6 +44,11 @@ public final class CpaTestHooks {
     profiler.setCurrentTaskId(taskId);
   }
 
+  public static boolean setCpaWaitAdmission(
+      JavaProfiler profiler, java.util.function.IntPredicate admission) {
+    return profiler.setCpaWaitAdmission(admission);
+  }
+
   public static void suspendActiveRoot(JavaProfiler profiler) {
     profiler.suspendActiveRoot();
   }

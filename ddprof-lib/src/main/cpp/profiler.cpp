@@ -2446,22 +2446,33 @@ Error Profiler::init() {
   return Error::OK;
 }
 
-void Profiler::setTaskBlockEnabled(bool enabled) {
-  if (enabled) {
+void Profiler::setTaskBlockEnabled(bool enabled, bool cpa_waits) {
+  if (enabled || cpa_waits) {
     // Keep callback admission closed until native setup has either completed
     // or rolled back, so partial event enablement cannot create paired state.
     bool monitor_events_enabled = setNativeMonitorTaskBlockEventsEnabled(true);
-    _task_block_monitor_events_enabled.store(monitor_events_enabled,
+    _task_block_monitor_events_enabled.store(enabled && monitor_events_enabled,
                                              std::memory_order_release);
-    _task_block_enabled.store(true, std::memory_order_release);
+    _cpa_monitor_waits_enabled.store(cpa_waits && monitor_events_enabled,
+                                     std::memory_order_release);
+    _task_block_enabled.store(enabled, std::memory_order_release);
     return;
   }
 
   _task_block_enabled.store(false, std::memory_order_release);
+  _cpa_monitor_waits_enabled.store(false, std::memory_order_release);
   // Clear callback admission before teardown. Failed setup and rollback can leave
   // JVMTI events enabled while this flag is false, so teardown is unconditional.
   _task_block_monitor_events_enabled.exchange(false, std::memory_order_acq_rel);
   setNativeMonitorTaskBlockEventsEnabled(false);
+}
+
+void Profiler::setCpaWaitsAdmitted(bool admitted) {
+  MutexLocker ml(_state_lock);
+  _cpa_waits_admitted.store(admitted, std::memory_order_release);
+  if (state() == RUNNING && ActiveRootTable::enabled()) {
+    setTaskBlockEnabled(taskBlockEnabled(), admitted);
+  }
 }
 
 Error Profiler::start(Arguments &args, bool reset) {
@@ -2916,7 +2927,8 @@ Error Profiler::start(Arguments &args, bool reset) {
     // After _jfr.start() selected the clock: intervals measured before this tick are rejected.
     _task_block_start_ticks.store(TSC::ticks(), std::memory_order_release);
     setTaskBlockEnabled(
-        (activated & EM_WALL) && args._wall_precheck && track_unfiltered_wall);
+        (activated & EM_WALL) && args._wall_precheck && track_unfiltered_wall,
+        args._cpa && _cpa_waits_admitted.load(std::memory_order_acquire));
     if (taskBlockEnabled()) {
       Error native_io_error = NativeSocketInterposer::instance()->start();
       if (native_io_error) Log::warn("%s", native_io_error.message());
