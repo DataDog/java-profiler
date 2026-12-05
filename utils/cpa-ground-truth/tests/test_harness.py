@@ -53,7 +53,9 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(("gt.GroundTruthGrpc", "core,grpc", "S10"), (runs["s10"][2], runs["s10"][3], runs["s10"][6]))
         self.assertEqual(("gt.GroundTruthNetty", "core,netty"), (runs["s11"][2], runs["s11"][3]))
         self.assertEqual("", runs["s12"][6], "the S12 main class takes no scenario")
+        self.assertIn("-Ddd.profiling.cpa.budget=2000 ", runs["s12t"][4])
         self.assertIn("budget.extra.rate=0", runs["s12t"][4])
+        self.assertNotIn("cpa.budget=", runs["s12"][4], "the complete mode keeps the agent's budget")
         self.assertEqual("trunc-truncated", runs["s12t"][5])
         self.assertIn("grpc-server.enabled=false", runs["s12r"][4])
 

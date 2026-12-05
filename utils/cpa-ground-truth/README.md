@@ -38,7 +38,7 @@ shows the scenarios, `--dry-run` prints the inputs and the plan without building
 | S9 | `s9` | request shape of a Micronaut/Netty service: query fan-out, response flow, span finished by a flush listener |
 | S10 | `s10` | real grpc-java client and server in one JVM |
 | S11 | `s11` | plain Netty 4.1 HTTP client and server in one JVM |
-| S12, S12T | `s12`, `s12t` | one heavy request past the child cap and the event budget; S12T turns the extra budget off and expects a flagged truncation |
+| S12, S12T | `s12`, `s12t` | one heavy request past the child cap and the event budget; S12T pins the budget to 2000, turns the extra budget off and expects a flagged truncation |
 | S12R | `s12r` | a remote fan-out past the child cap, then local CPU |
 | S13, S13V | `s13` | a reader parked on a queue another task feeds (platform and virtual threads); runs with `profiling.cpa.park.edges=true` |
 
