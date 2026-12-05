@@ -369,7 +369,15 @@ annotation types and a `region` element (`jfrMetadata.cpp:431-452`).
 
 Type IDs are the `JfrType` enum (`jfrMetadata.h:26-99`). Event serializers write
 the same enum value as their first field, so the enum ties each `record*()`
-function to its metadata entry.
+function to its metadata entry. The constant-pool types (`T_STRING`..`T_EXECUTION_MODE`)
+start at `JFR_POOL_TYPE_BASE`, above every JDK chunk id: `jdk.jfr` keeps one pool per type id
+across the chunks of a file, and a JDK 8 chunk numbers `java.lang.Class` 20, which made it read
+the profiler's string pool through the JDK `Class` factory.
+
+Ticks come from `TSC::ticks()`. When the JVM's JFR counter is a nanosecond clock (macOS,
+Linux aarch64) the ticks are `OS::nanotime()` minus the offset to that counter, so a chunk
+appended to a JDK chunk converts to the right epoch time: `jdk.jfr` reuses the first chunk's start
+ticks for every later chunk.
 
 Element names, attribute keys and attribute values are stored as IDs into a
 static string table filled by `getId()` (`jfrMetadata.h:114-122`);

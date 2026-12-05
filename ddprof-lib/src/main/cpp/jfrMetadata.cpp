@@ -132,9 +132,6 @@ void JfrMetadata::initialize(
                    true)
               << field("value", T_STRING, "Value"))
 
-          << (type("profiler.types.CounterName", T_COUNTER_NAME, "Value", true)
-              << field("value", T_STRING, "Value"))
-
           << (type("datadog.ExecutionSample", T_EXECUTION_SAMPLE,
                    "Method CPU Profiling Sample")
                   << category("Datadog", "Profiling")
@@ -436,7 +433,7 @@ void JfrMetadata::initialize(
                    "Datadog Profiler Internal Counter")
               << category("Datadog")
               << field("startTime", T_LONG, "Start Time", F_TIME_TICKS)
-              << field("name", T_COUNTER_NAME, "Name")
+              << field("name", T_STRING, "Name")
               << field("count", T_LONG, "Count"))
 
           << (type("datadog.UnwindFailure", T_UNWIND_FAILURE, "Unwind Failure")
