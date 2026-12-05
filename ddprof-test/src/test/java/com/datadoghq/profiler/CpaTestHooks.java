@@ -68,6 +68,11 @@ public final class CpaTestHooks {
     profiler.recordLogicalEdge(localRootSpanId, fromTaskId, toTaskId, kind);
   }
 
+  public static void recordLogicalEdgeByCompleter(
+      JavaProfiler profiler, long localRootSpanId, int fromTaskId, int toTaskId, byte kind) {
+    profiler.recordLogicalEdgeByCompleter(localRootSpanId, fromTaskId, toTaskId, kind);
+  }
+
   public static void recordLogicalEdge(
       JavaProfiler profiler,
       long localRootSpanId,

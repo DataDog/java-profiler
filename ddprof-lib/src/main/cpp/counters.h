@@ -68,6 +68,9 @@
   /* LogicalTask events that arrived with end before start and were written    \
    * with end = start (clock skew between the threads that took the ticks). */ \
   X(CPA_LOGICAL_TASK_CLAMPED, "cpa_logical_task_clamped")                      \
+  /* LogicalEdge events written without their completer thread because the     \
+   * stripe's thread table was full: the edge is kept, the field reads null. */ \
+  X(CPA_LOGICAL_EDGE_COMPLETER_DROPPED, "cpa_logical_edge_completer_dropped")  \
   X(CALLTRACE_STORAGE_BYTES, "calltrace_storage_bytes")                        \
   X(CALLTRACE_STORAGE_TRACES, "calltrace_storage_traces")                      \
   X(LINEAR_ALLOCATOR_BYTES, "linear_allocator_bytes")                          \

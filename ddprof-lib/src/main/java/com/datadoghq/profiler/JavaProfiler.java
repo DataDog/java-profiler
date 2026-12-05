@@ -752,6 +752,21 @@ public final class JavaProfiler {
   }
 
   /**
+   * Records a {@code datadog.LogicalEdge} event stamped with the current ticks, for an input that
+   * the calling thread has just completed: the event names the calling thread as its {@code
+   * completerThread}. A virtual thread is named by its carrier platform thread.
+   *
+   * @throws IllegalArgumentException if {@code kind} is not one of the {@code EDGE_*} values
+   * @see #recordLogicalEdge(long, int, int, byte)
+   */
+  void recordLogicalEdgeByCompleter(long localRootSpanId, int fromTaskId, int toTaskId, byte kind) {
+    if (kind < EDGE_FORK || kind > EDGE_JOIN_OR) {
+      throw new IllegalArgumentException("invalid logical edge kind");
+    }
+    recordLogicalEdgeByCompleter0(localRootSpanId, fromTaskId, toTaskId, kind);
+  }
+
+  /**
    * Records a {@code datadog.LogicalEdge} event stamped with {@code ticks}, for an edge whose
    * moment is earlier than the call that reports it.
    *
@@ -1003,6 +1018,9 @@ public final class JavaProfiler {
       byte flags);
 
   private static native void recordLogicalEdge0(
+      long localRootSpanId, int fromTaskId, int toTaskId, byte kind);
+
+  private static native void recordLogicalEdgeByCompleter0(
       long localRootSpanId, int fromTaskId, int toTaskId, byte kind);
 
   private static native void recordLogicalEdgeAt0(

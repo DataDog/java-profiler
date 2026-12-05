@@ -291,7 +291,8 @@ void JfrMetadata::initialize(
                   << field("localRootSpanId", T_LONG, "Local Root Span ID")
                   << field("fromTaskId", T_INT, "From Logical Task ID")
                   << field("toTaskId", T_INT, "To Logical Task ID")
-                  << field("kind", T_BYTE, "Edge Kind"))
+                  << field("kind", T_BYTE, "Edge Kind")
+                  << field("completerThread", T_THREAD, "Completer Thread", F_CPOOL))
 
           << (type("datadog.MallocArenaStats", T_MALLOC_ARENA_STATS,
                    "glibc Malloc Arena Statistics")

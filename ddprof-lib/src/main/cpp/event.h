@@ -323,6 +323,7 @@ typedef struct LogicalEdgeEvent {
   u64 _local_root_span_id;
   u32 _from_task_id;
   u32 _to_task_id;
+  u32 _completer_tid; // OS tid of the thread that completed the input, 0 when not known
   u8 _kind;
 } LogicalEdgeEvent;
 
