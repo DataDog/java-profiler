@@ -276,6 +276,7 @@ These counters report the result:
 | `cpa_logical_events_thread_table_full` | The events of `cpa_logical_events_dropped` that the thread table rejected after one recovery |
 | `cpa_thread_table_recoveries` | Recoveries by logical-event writers that archived and cleared full thread tables |
 | `cpa_logical_task_clamped` | LogicalTask events with `endTicks < startTicks`, written with end = start |
+| `cpa_unpark_states_refused` | Unpark targets the tracer's bounded unpark-state map refused, added by the tracer per refusal; the target's park is then not linked to its unparker |
 
 An event that a `stop()` rejects earlier, at the session or intern-lock check in
 `recordLogicalTask0`, is not counted.

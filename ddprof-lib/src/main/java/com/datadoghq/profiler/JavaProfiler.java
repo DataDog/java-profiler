@@ -666,6 +666,17 @@ public final class JavaProfiler {
   }
 
   /**
+   * Adds to the {@code cpa_unpark_states_refused} counter: unpark targets the tracer's bounded
+   * unpark-state map refused. Counters restart with each recording; non-positive deltas are
+   * ignored.
+   *
+   * @param delta refusals since the last call
+   */
+  void addCpaUnparkStatesRefused(long delta) {
+    addCpaUnparkStatesRefused0(delta);
+  }
+
+  /**
    * Stops counting the calling thread in the {@code activeCount} of its local root span until the
    * matching {@link #resumeActiveRoot()}, for a thread about to block on other threads of its
    * request. Calls nest: a nested call finds the thread uncounted, unless a context set inside the
@@ -965,6 +976,8 @@ public final class JavaProfiler {
   private static native long currentTicks0();
 
   private static native void setCurrentTaskId0(int taskId);
+
+  private static native void addCpaUnparkStatesRefused0(long delta);
 
   private static native void suspendActiveRoot0();
 

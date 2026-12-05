@@ -758,6 +758,14 @@ Java_com_datadoghq_profiler_JavaProfiler_setCurrentTaskId0(JNIEnv *env, jclass u
   }
 }
 
+extern "C" DLLEXPORT void JNICALL
+Java_com_datadoghq_profiler_JavaProfiler_addCpaUnparkStatesRefused0(JNIEnv *env, jclass unused,
+                                                                   jlong delta) {
+  if (delta > 0) {
+    Counters::increment(CPA_UNPARK_STATES_REFUSED, delta);
+  }
+}
+
 // current(), not initCurrentThreadSignalSafe(): a thread without a ProfiledThread is not
 // counted, and its unmatched resume is a no-op, so neither call needs to create one.
 extern "C" DLLEXPORT void JNICALL
