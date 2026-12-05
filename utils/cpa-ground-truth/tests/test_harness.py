@@ -196,6 +196,8 @@ class RunScriptTest(unittest.TestCase):
         write(self.agent, "agent")
         write(self.analyzer, "analyzer")
         self.out = os.path.join(t, "out")
+        self.runner = os.path.join(t, "cpa-backend-runner")
+        write(self.runner, "#!/bin/sh\nexit 0\n", 0o755)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -239,6 +241,95 @@ class RunScriptTest(unittest.TestCase):
     def test_a_missing_agent_is_refused(self):
         os.remove(self.agent)
         self.assertEqual(2, self.run_sh().returncode)
+
+    def test_s9_is_scored_by_the_backend_runner_by_default_and_needs_it(self):
+        res = self.run_sh("--scenarios", "S9")
+        self.assertEqual(2, res.returncode)
+        self.assertIn("--backend-runner: no such file", res.stderr)
+
+    def test_s9_with_the_runner_prints_its_sha256(self):
+        res = self.run_sh("--scenarios", "S9", "--backend-runner", self.runner)
+        self.assertEqual(0, res.returncode, res.stderr)
+        self.assertIn("S9 scored by the backend runner " + self.runner, res.stdout)
+        self.assertIn(hashlib.sha256(b"#!/bin/sh\nexit 0\n").hexdigest(), res.stdout)
+
+    def test_a_wrong_runner_sha256_is_refused(self):
+        res = self.run_sh("--scenarios", "S9", "--backend-runner", self.runner, "--runner-sha256", "0" * 64)
+        self.assertEqual(2, res.returncode)
+        self.assertIn("runner sha256 is", res.stderr)
+
+    def test_the_standalone_choice_keeps_the_jar_and_needs_no_runner(self):
+        res = self.run_sh("--scenarios", "S9", "--s9-analyzer", "standalone")
+        self.assertEqual(0, res.returncode, res.stderr)
+        self.assertIn("S9 scored by the standalone analyzer", res.stdout)
+
+    def test_an_unknown_s9_analyzer_is_refused(self):
+        res = self.run_sh("--scenarios", "S9", "--s9-analyzer", "oracle")
+        self.assertEqual(2, res.returncode)
+        self.assertIn("is not backend or standalone", res.stderr)
+
+    def test_scenarios_other_than_s9_need_no_runner(self):
+        res = self.run_sh("--scenarios", "S1,S10,S13")
+        self.assertEqual(0, res.returncode, res.stderr)
+        self.assertIn("S9 scored by the standalone analyzer", res.stdout)
+
+
+class S9ReportTest(unittest.TestCase):
+    """tools/s9-report.sh with a stub java and a stub runner that log their arguments."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        t = self.tmp.name
+        self.run_dir = os.path.join(t, "run")
+        os.makedirs(os.path.join(self.run_dir, "jfr"))
+        write(os.path.join(self.run_dir, "jfr", "a.jfr"), "x")
+        write(os.path.join(self.run_dir, "truth.jsonl"),
+              '{"type":"clock","label":"start","epochNs":2000000000000,"nanoTime":1000000000}\n'
+              '{"type":"request","phase":"measure","rootStartNs":1500000000}\n'
+              '{"type":"request","phase":"measure","rootStartNs":2500000000}\n'
+              '{"type":"request","phase":"warmup","rootStartNs":9}\n')
+        self.log = os.path.join(t, "calls.log")
+        self.bin = os.path.join(t, "bin")
+        os.makedirs(self.bin)
+        write(os.path.join(self.bin, "java"), "#!/bin/sh\necho \"java $@\" >> %s\n" % self.log, 0o755)
+        self.runner = os.path.join(t, "runner")
+        write(self.runner, "#!/bin/sh\necho \"runner JAVA=$JAVA $@\" >> %s\n" % self.log, 0o755)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def report(self, mode):
+        return subprocess.run(["bash", os.path.join(ROOT, "tools", "s9-report.sh"), self.run_dir, mode],
+                              env=dict(os.environ, AJBIN=self.bin, RJBIN=self.bin, ANALYZER="/x/analyzer.jar",
+                                       RUNNER=self.runner), capture_output=True, text=True)
+
+    def calls(self):
+        with open(self.log) as f:
+            return f.read().splitlines()
+
+    def test_backend_calls_the_runner_over_the_measure_window_with_600_s_anchors(self):
+        res = self.report("backend")
+        self.assertEqual(0, res.returncode, res.stderr)
+        (call,) = self.calls()
+        self.assertTrue(call.startswith("runner JAVA=%s/java report jfr/a.jfr" % self.bin), call)
+        self.assertIn("--from 2000500 --to 2001500", call)
+        self.assertIn("--max-traces 100000", call)
+        self.assertTrue(call.endswith("--anchor-ttl-seconds 600"), call)
+        self.assertIn("--from 2000500 --to 2001500", open(os.path.join(self.run_dir, "window.txt")).read())
+
+    def test_standalone_runs_the_jar_without_the_anchor_option(self):
+        res = self.report("standalone")
+        self.assertEqual(0, res.returncode, res.stderr)
+        (call,) = self.calls()
+        self.assertTrue(call.startswith("java -jar /x/analyzer.jar report jfr/a.jfr"), call)
+        self.assertNotIn("anchor-ttl", call)
+        self.assertIn("--from 2000500 --to 2001500", call)
+
+    def test_an_unknown_mode_is_refused_and_runs_nothing(self):
+        res = self.report("oracle")
+        self.assertEqual(2, res.returncode)
+        self.assertIn("unknown mode oracle", res.stderr)
+        self.assertFalse(os.path.exists(self.log))
 
 
 class BuildOnlyTest(unittest.TestCase):
