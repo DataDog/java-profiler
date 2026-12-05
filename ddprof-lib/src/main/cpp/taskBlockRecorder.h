@@ -9,6 +9,7 @@
 #include "context.h"
 #include "counters.h"
 #include "event.h"
+#include "jniHelper.h"
 #include "profiler.h"
 #include "tsc.h"
 
@@ -106,6 +107,43 @@ void JNICALL MonitorWaited(jvmtiEnv *jvmti, JNIEnv *jni, jthread thread,
 // Returns actual native monitor-event enablement for the caller's admission flag.
 // Disabling is a no-op when the capability was never enabled.
 bool setNativeMonitorTaskBlockEventsEnabled(bool enabled);
+
+// Resolves JavaProfiler.admitCpaWait(int), which the monitor callbacks call on the waiting thread
+// before they record a CPA wait, and the Thread accessors that name a virtual thread. Idempotent;
+// false (exception cleared) when a lookup fails, and then no CPA wait is admitted.
+bool resolveCpaWaitAdmission(JNIEnv *env, jclass profiler_class);
+
+#ifdef UNIT_TEST
+// Replaces the admitCpaWait upcall; nullptr restores it.
+using CpaWaitAdmissionForTest = bool (*)(u32 task_id);
+void setCpaWaitAdmissionForTest(CpaWaitAdmissionForTest admission);
+#endif
+
+// A virtual thread's name, copied into this frame by GetStringRegion, which does not allocate.
+// JFR strings are standard UTF-8, unlike GetStringUTFRegion's modified UTF-8, so the name is
+// encoded here (at most 3 bytes per UTF-16 unit) and keeps its first 128 units.
+class VirtualThreadName {
+  static constexpr jsize CHARS = 128;
+  jchar _units[CHARS];
+  char _utf8[3 * CHARS];
+  size_t _length = 0;
+
+ public:
+  // False when a pending exception forbids the JVMTI stack capture that follows.
+  bool load(JNIEnv *env, jstring name) {
+    if (name == nullptr) return true;
+    jsize total = env->GetStringLength(name);
+    jsize chars = total < CHARS ? total : CHARS;
+    env->GetStringRegion(name, 0, chars, _units);
+    if (env->ExceptionCheck()) return false;
+    _length = utf16ToUtf8(_units, utf16TruncatedLength(_units, chars, total), _utf8);
+    return true;
+  }
+
+  VirtualThreadIdentity identity(jlong javaThreadId) const {
+    return VirtualThreadIdentity{static_cast<u64>(javaThreadId), _utf8, _length};
+  }
+};
 
 class TaskBlockActivity {
  private:

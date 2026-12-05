@@ -24,6 +24,12 @@ public:
     static State exchangeState(Profiler* profiler, State state) {
         return profiler->_state.exchange(state, std::memory_order_acq_rel);
     }
+    static void setCpaMonitorWaits(Profiler* profiler, bool enabled) {
+        profiler->_cpa_monitor_waits_enabled.store(enabled, std::memory_order_release);
+    }
+    static void setTaskBlockEnabled(Profiler* profiler, bool enabled, bool cpa_waits) {
+        profiler->setTaskBlockEnabled(enabled, cpa_waits);
+    }
 };
 
 class VMTestAccessor {
@@ -37,6 +43,9 @@ public:
         bool previous = VM::_hotspot;
         VM::_hotspot = hotspot;
         return previous;
+    }
+    static bool exchangeMonitorEventsAvailable(bool available) {
+        return VM::_native_monitor_events_available.exchange(available);
     }
     static bool exchangeWaitDelegation(bool delegated) {
         bool previous = VM::_monitor_wait_events_delegated.value();
@@ -595,4 +604,279 @@ TEST_F(OwnedBlockAdmissionTest, RejectedContextAdmissionRestoresUnownedFallback)
     EXPECT_TRUE(block()->unownedBlockedFallbackEnabled());
     EXPECT_EQ(BlockRunOwner::NONE, block()->activeBlockOwner());
     registry->remove(slot_id);
+}
+
+// The CPA wait producer: monitor waits of a sampled CPA task inside a trace context.
+class CpaMonitorWaitTest : public MonitorTaskBlockRecordTest,
+                           public ::testing::WithParamInterface<bool> {
+protected:
+    static constexpr u64 SPAN = 0x51;
+    static constexpr u64 ROOT = 0x52;
+    static constexpr u32 TASK = 3;
+    inline static int admission_calls;
+    inline static u32 admitted_task;
+    inline static bool admit;
+    // Static, so the admission callback below can raise monitor events on this thread.
+    inline static ProfiledThread* self_thread;
+    inline static jvmtiEnv* self_jvmti;
+    inline static JNIEnv* self_jni;
+    inline static jobject self_monitor;
+    u64 min_ticks = 0;
+
+    void SetUp() override {
+        MonitorTaskBlockRecordTest::SetUp();
+        min_ticks = TSC::frequency() / 1000;
+        ASSERT_GT(min_ticks, 1u);
+        admission_calls = 0;
+        admitted_task = 0;
+        admit = true;
+        self_thread = current;
+        self_jvmti = &jvmti;
+        self_jni = &jni;
+        self_monitor = &monitor;
+        profiler->setTaskBlockStartTicksForTest(0);
+        ProfilerTestAccessor::setCpaMonitorWaits(profiler, true);
+        setCpaWaitAdmissionForTest([](u32 task_id) {
+            admission_calls++;
+            admitted_task = task_id;
+            return admit;
+        });
+        current->setContextForTest(SPAN, ROOT);
+        current->setCpaTaskId(TASK);
+    }
+
+    void TearDown() override {
+        setCpaWaitAdmissionForTest(nullptr);
+        ProfilerTestAccessor::setCpaMonitorWaits(profiler, false);
+        current->clearContextForTest();
+        current->setCpaTaskId(0);
+        MonitorTaskBlockRecordTest::TearDown();
+    }
+
+    bool objectWait() const { return GetParam(); }
+    OSThreadState waitState() const {
+        return objectWait() ? OSThreadState::OBJECT_WAIT : OSThreadState::MONITOR_WAIT;
+    }
+    void enterAt(u64 ticks, JNIEnv* env = nullptr) {
+        setMonitorTaskBlockTicksForTest(ticks);
+        if (objectWait()) {
+            MonitorWait(&jvmti, env != nullptr ? env : &jni, testThread(), &monitor, 100);
+        } else {
+            MonitorContendedEnter(&jvmti, env != nullptr ? env : &jni, testThread(), &monitor);
+        }
+    }
+    void exitAt(u64 ticks, JNIEnv* env = nullptr) {
+        setMonitorTaskBlockTicksForTest(ticks);
+        if (objectWait()) {
+            MonitorWaited(&jvmti, env != nullptr ? env : &jni, testThread(), &monitor, JNI_FALSE);
+        } else {
+            MonitorContendedEntered(&jvmti, env != nullptr ? env : &jni, testThread(), &monitor);
+        }
+    }
+};
+
+INSTANTIATE_TEST_SUITE_P(MonitorCallbacks, CpaMonitorWaitTest, ::testing::Bool());
+
+TEST_P(CpaMonitorWaitTest, TracedWaitOfACpaTaskIsRecordedWithItsTask) {
+    long long trace_skips = Counters::getCounter(TASK_BLOCK_SKIPPED_TRACE_CONTEXT);
+    enterAt(100);
+    EXPECT_EQ(0u, current->monitorBlockToken()) << "the owned producer must not take a traced wait";
+    EXPECT_EQ(waitState(), current->cpaWaitState());
+    exitAt(100 + min_ticks);
+
+    ASSERT_EQ(1, record_calls);
+    EXPECT_EQ(1, admission_calls);
+    EXPECT_EQ(TASK, admitted_task);
+    EXPECT_EQ(TASK, recorded_event._blockedTaskId);
+    EXPECT_EQ(0u, recorded_event._unblockingTaskId) << "a monitor wait names no unblocking task";
+    EXPECT_EQ(0u, recorded_event._unblockingSpanId);
+    EXPECT_EQ(waitState(), recorded_event._observedBlockingState);
+    EXPECT_EQ(100u, recorded_event._start);
+    EXPECT_EQ(100 + min_ticks, recorded_event._end);
+    EXPECT_EQ(SPAN, recorded_event._ctx.spanId);
+    EXPECT_EQ(ROOT, recorded_event._ctx.rootSpanId);
+    EXPECT_EQ(nullptr, recorded_event._virtualThread);
+    EXPECT_EQ(static_cast<u64>(static_cast<uint32_t>(MONITOR_HASH)), recorded_event._blocker);
+    EXPECT_EQ(trace_skips, Counters::getCounter(TASK_BLOCK_SKIPPED_TRACE_CONTEXT));
+    EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_EMITTED));
+    EXPECT_EQ(OSThreadState::UNKNOWN, current->cpaWaitState());
+    EXPECT_FALSE(current->inCpaWaitAdmission());
+}
+
+TEST_P(CpaMonitorWaitTest, TracedWaitNeedsNoOwnedProducer) {
+    ProfilerTestAccessor::setProducerState(profiler, false);
+    enterAt(100);
+    exitAt(100 + min_ticks);
+    ASSERT_EQ(1, record_calls) << "wall precheck and thread filtering must not gate a CPA wait";
+    EXPECT_EQ(TASK, recorded_event._blockedTaskId);
+    EXPECT_EQ(-1, current->filterSlotId()) << "a CPA wait must not reserve a registry slot";
+}
+
+TEST_P(CpaMonitorWaitTest, UntracedWaitStaysWithTheOwnedProducer) {
+    current->clearContextForTest();
+    enterAt(100);
+    EXPECT_NE(0u, current->monitorBlockToken()) << "an untraced wait keeps the owned producer";
+    EXPECT_EQ(OSThreadState::UNKNOWN, current->cpaWaitState());
+    exitAt(100 + min_ticks);
+    ASSERT_EQ(1, record_calls);
+    EXPECT_EQ(0, admission_calls);
+    EXPECT_EQ(0u, recorded_event._blockedTaskId);
+}
+
+TEST_P(CpaMonitorWaitTest, TracedWaitWithCpaOffIsSkippedAsBefore) {
+    ProfilerTestAccessor::setCpaMonitorWaits(profiler, false);
+    enterAt(100);
+    EXPECT_EQ(OSThreadState::UNKNOWN, current->cpaWaitState());
+    exitAt(100 + min_ticks);
+    EXPECT_EQ(0, record_calls);
+    EXPECT_EQ(0, admission_calls);
+    EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_SKIPPED_TRACE_CONTEXT));
+}
+
+TEST_P(CpaMonitorWaitTest, TracedWaitWithoutATaskIsSkippedAsBefore) {
+    current->setCpaTaskId(0);
+    enterAt(100);
+    EXPECT_EQ(OSThreadState::UNKNOWN, current->cpaWaitState());
+    exitAt(100 + min_ticks);
+    EXPECT_EQ(0, record_calls);
+    EXPECT_EQ(0, admission_calls);
+    EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_SKIPPED_TRACE_CONTEXT));
+}
+
+TEST_P(CpaMonitorWaitTest, RefusedWaitIsCountedNotRecorded) {
+    admit = false;
+    enterAt(100);
+    exitAt(100 + min_ticks);
+    EXPECT_EQ(1, admission_calls);
+    EXPECT_EQ(0, record_calls);
+    EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_CPA_WAIT_REFUSED));
+}
+
+TEST_P(CpaMonitorWaitTest, ShortWaitSpendsNoAdmission) {
+    enterAt(100);
+    exitAt(100 + min_ticks - 1);
+    EXPECT_EQ(0, admission_calls) << "a wait under 1 ms must not spend a budget slot";
+    EXPECT_EQ(0, record_calls);
+    EXPECT_EQ(0, hash_calls);
+    EXPECT_EQ(OSThreadState::UNKNOWN, current->cpaWaitState());
+}
+
+TEST_P(CpaMonitorWaitTest, TaskPublishedMidWaitDropsTheWait) {
+    enterAt(100);
+    Java_com_datadoghq_profiler_JavaProfiler_setCurrentTaskId0(&jni, nullptr, TASK);
+    EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_CPA_WAIT_DROPPED));
+    exitAt(100 + min_ticks);
+    EXPECT_EQ(0, admission_calls) << "a remounted thread must not end a wait it did not start";
+    EXPECT_EQ(0, record_calls);
+    Java_com_datadoghq_profiler_JavaProfiler_setCurrentTaskId0(&jni, nullptr, TASK);
+    EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_CPA_WAIT_DROPPED)) << "nothing was pending";
+}
+
+TEST_P(CpaMonitorWaitTest, WaitStartedBeforeTheRecordingIsNotRecorded) {
+    enterAt(100);
+    profiler->setTaskBlockStartTicksForTest(101);
+    exitAt(100 + min_ticks);
+    EXPECT_EQ(0, record_calls);
+    profiler->setTaskBlockStartTicksForTest(100);
+    enterAt(100);
+    exitAt(100 + min_ticks);
+    EXPECT_EQ(1, record_calls) << "a wait starting at the recording start is inside it";
+}
+
+TEST_P(CpaMonitorWaitTest, NonHotspotJni21RecordsNothing) {
+    using JniFunction = void (JNICALL*)();
+    constexpr size_t GET_VERSION_INDEX = 4;
+    constexpr size_t IS_VIRTUAL_THREAD_INDEX = 234;
+    JniFunction table[IS_VIRTUAL_THREAD_INDEX + 1]{};
+    std::memcpy(table, &jni_functions, std::min(sizeof(table), sizeof(jni_functions)));
+    table[GET_VERSION_INDEX] = reinterpret_cast<JniFunction>(
+        +[](JNIEnv*) -> jint { return 0x00150000; });
+    JNIEnv jni21{};
+    jni21.functions = reinterpret_cast<const JNINativeInterface_*>(table);
+    HotspotOverride non_hotspot(false);
+    enterAt(100, &jni21);
+    exitAt(100 + min_ticks, &jni21);
+    EXPECT_EQ(0, admission_calls) << "a VM that cannot tell virtual threads apart must record nothing";
+    EXPECT_EQ(0, record_calls);
+}
+
+// Monitor events raised by the Java the admission runs belong to the profiler, not the task.
+TEST_P(CpaMonitorWaitTest, EventsRaisedDuringAdmissionArmNothing) {
+    setCpaWaitAdmissionForTest([](u32 task_id) {
+        admission_calls++;
+        EXPECT_TRUE(self_thread->inCpaWaitAdmission());
+        MonitorContendedEnter(self_jvmti, self_jni, testThread(), self_monitor);
+        EXPECT_EQ(OSThreadState::UNKNOWN, self_thread->cpaWaitState());
+        EXPECT_EQ(0u, self_thread->monitorBlockToken());
+        MonitorContendedEntered(self_jvmti, self_jni, testThread(), self_monitor);
+        return true;
+    });
+    enterAt(100);
+    exitAt(100 + min_ticks);
+    EXPECT_EQ(1, admission_calls);
+    ASSERT_EQ(1, record_calls);
+    EXPECT_EQ(waitState(), recorded_event._observedBlockingState);
+    EXPECT_FALSE(current->inCpaWaitAdmission());
+}
+
+TEST_P(CpaMonitorWaitTest, ObjectWaitKeepsItsNestedReentryContention) {
+    if (!objectWait()) GTEST_SKIP() << "only Object.wait re-enters its monitor";
+    setMonitorTaskBlockTicksForTest(100);
+    MonitorWait(&jvmti, &jni, testThread(), &monitor, 100);
+    setMonitorTaskBlockTicksForTest(100 + min_ticks);
+    MonitorContendedEnter(&jvmti, &jni, testThread(), &monitor);
+    EXPECT_EQ(OSThreadState::OBJECT_WAIT, current->cpaWaitState());
+    setMonitorTaskBlockTicksForTest(100 + 3 * min_ticks);
+    MonitorContendedEntered(&jvmti, &jni, testThread(), &monitor);
+    EXPECT_EQ(0, record_calls) << "the re-entry must not end the wait";
+    setMonitorTaskBlockTicksForTest(100 + 4 * min_ticks);
+    MonitorWaited(&jvmti, &jni, testThread(), &monitor, JNI_FALSE);
+    ASSERT_EQ(1, record_calls);
+    EXPECT_EQ(OSThreadState::OBJECT_WAIT, recorded_event._observedBlockingState);
+    EXPECT_EQ(100u, recorded_event._start);
+    EXPECT_EQ(100 + 4 * min_ticks, recorded_event._end);
+}
+
+static int enabled_modes;
+static int disabled_modes;
+
+static jvmtiError JNICALL countEventMode(jvmtiEnv*, jvmtiEventMode mode, jvmtiEvent, jthread, ...) {
+    (mode == JVMTI_ENABLE ? enabled_modes : disabled_modes)++;
+    return JVMTI_ERROR_NONE;
+}
+
+TEST_F(TaskBlockProducersTest, CpaWaitsEnableTheMonitorEventsWithoutTheOwnedProducers) {
+    enabled_modes = 0;
+    disabled_modes = 0;
+    jvmti_functions.SetEventNotificationMode = countEventMode;
+    bool available = VMTestAccessor::exchangeMonitorEventsAvailable(true);
+    WaitDelegationOverride not_delegated(false);
+    ProfilerTestAccessor::setProducerState(profiler, false);
+
+    ProfilerTestAccessor::setTaskBlockEnabled(profiler, false, true);
+    EXPECT_TRUE(profiler->cpaMonitorWaitsEnabled());
+    EXPECT_FALSE(profiler->nativeMonitorTaskBlockEnabled());
+    EXPECT_FALSE(profiler->taskBlockEnabled());
+    EXPECT_EQ(4, enabled_modes);
+
+    ProfilerTestAccessor::setTaskBlockEnabled(profiler, false, false);
+    EXPECT_FALSE(profiler->cpaMonitorWaitsEnabled());
+    EXPECT_EQ(4, disabled_modes);
+
+    // The tracer admitting waits enables them on a running cpa=true recording only.
+    profiler->setCpaWaitsAdmitted(true);
+    EXPECT_FALSE(profiler->cpaMonitorWaitsEnabled()) << "cpa is off in this recording";
+    ActiveRootTable::setEnabled(true);
+    profiler->setCpaWaitsAdmitted(true);
+    EXPECT_TRUE(profiler->cpaMonitorWaitsEnabled());
+    profiler->setCpaWaitsAdmitted(false);
+    EXPECT_FALSE(profiler->cpaMonitorWaitsEnabled());
+    ActiveRootTable::setEnabled(false);
+
+    // Without the JVMTI events nothing would end a wait, so none is admitted.
+    VMTestAccessor::exchangeMonitorEventsAvailable(false);
+    ProfilerTestAccessor::setTaskBlockEnabled(profiler, false, true);
+    EXPECT_FALSE(profiler->cpaMonitorWaitsEnabled());
+    ProfilerTestAccessor::setTaskBlockEnabled(profiler, false, false);
+    VMTestAccessor::exchangeMonitorEventsAvailable(available);
 }

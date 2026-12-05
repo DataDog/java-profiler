@@ -662,31 +662,6 @@ Java_com_datadoghq_profiler_JavaProfiler_parkExit0(
                         static_cast<u64>(unblockingSpanId));
 }
 
-// A virtual thread's name, copied into this frame by GetStringRegion, which does not allocate.
-// JFR strings are standard UTF-8, unlike GetStringUTFRegion's modified UTF-8, so the name is
-// encoded here (at most 3 bytes per UTF-16 unit) and keeps its first 128 units.
-class VirtualThreadName {
-  static constexpr jsize CHARS = 128;
-  jchar _units[CHARS];
-  char _utf8[3 * CHARS];
-  size_t _length = 0;
-
- public:
-  // False when a pending exception forbids the JVMTI stack capture that follows.
-  bool load(JNIEnv *env, jstring name) {
-    if (name == nullptr) return true;
-    jsize total = env->GetStringLength(name);
-    jsize chars = total < CHARS ? total : CHARS;
-    env->GetStringRegion(name, 0, chars, _units);
-    if (env->ExceptionCheck()) return false;
-    _length = utf16ToUtf8(_units, utf16TruncatedLength(_units, chars, total), _utf8);
-    return true;
-  }
-
-  VirtualThreadIdentity identity(jlong javaThreadId) const {
-    return VirtualThreadIdentity{static_cast<u64>(javaThreadId), _utf8, _length};
-  }
-};
 
 extern "C" DLLEXPORT jboolean JNICALL
 Java_com_datadoghq_profiler_JavaProfiler_virtualParkExit0(
@@ -753,9 +728,17 @@ extern "C" DLLEXPORT void JNICALL
 Java_com_datadoghq_profiler_JavaProfiler_setCurrentTaskId0(JNIEnv *env, jclass unused,
                                                           jint taskId) {
   ProfiledThread *current = ProfiledThread::initCurrentThreadSignalSafe();
-  if (current != nullptr) {
-    current->setCpaTaskId(static_cast<u32>(taskId));
+  if (current != nullptr && current->setCpaTaskId(static_cast<u32>(taskId))) {
+    Counters::increment(TASK_BLOCK_CPA_WAIT_DROPPED);
   }
+}
+
+extern "C" DLLEXPORT jboolean JNICALL
+Java_com_datadoghq_profiler_JavaProfiler_setCpaWaitAdmission0(JNIEnv *env, jclass cls,
+                                                             jboolean enabled) {
+  if (enabled != JNI_FALSE && !resolveCpaWaitAdmission(env, cls)) return JNI_FALSE;
+  Profiler::instance()->setCpaWaitsAdmitted(enabled != JNI_FALSE);
+  return JNI_TRUE;
 }
 
 // current(), not initCurrentThreadSignalSafe(): a thread without a ProfiledThread is not

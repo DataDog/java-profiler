@@ -138,6 +138,15 @@ private:
   // CPA Layer 1 membership and Layer 2 task id; both read by this thread's own signal handlers.
   ActiveRootRef _active_root;
   u32 _cpa_task_id;
+  // A JVMTI monitor wait of the CPA task, timed by taskBlockRecorder.cpp; UNKNOWN state = none.
+  // Owner-thread only: JVMTI callbacks and JNI calls of this thread, never signal handlers.
+  struct CpaWaitSlot {
+    u64 start_ticks{0};
+    u32 task_id{0};
+    OSThreadState state{OSThreadState::UNKNOWN};
+  };
+  CpaWaitSlot _cpa_wait;
+  bool _in_cpa_wait_admission;
 
   // Native-owner lifetime, not recording lifetime. Only the owner's normal
   // context hooks transition this packed (version << 1) | membership word.
@@ -155,7 +164,8 @@ private:
         _signal_depth(0),
         _otel_ctx_initialized(false),
         _otel_ctx_record{}, _otel_tag_encodings{}, _otel_local_root_span_id(0),
-        _active_root(), _cpa_task_id(0), _logical_context_window_state(0) {
+        _active_root(), _cpa_task_id(0), _cpa_wait{}, _in_cpa_wait_admission(false),
+        _logical_context_window_state(0) {
 #ifdef __FAULT_INJECTION__
     _fi_rng = xorshift::seed((u64)(uintptr_t)this, (u64)tid);
 #endif
@@ -254,6 +264,8 @@ public:
     bool in_critical_section;
     bool otel_ctx_initialized;
     u64 otel_local_root_span_id;
+    CpaWaitSlot cpa_wait;
+    bool in_cpa_wait_admission;
   };
 
   // Normal-thread-only seed for version-wrap tests; no concurrent handlers.
@@ -270,7 +282,8 @@ public:
       _park_slot, _monitor_slot, _task_block_slot.start_ticks, _task_block_slot.block_token,
       _task_block_slot.context, _block_recording_epoch, _filter_slot_id, logicalContextWindowState(), _init_window,
       __atomic_load_n(&_signal_depth, __ATOMIC_RELAXED),
-      _in_critical_section, _otel_ctx_initialized, _otel_local_root_span_id
+      _in_critical_section, _otel_ctx_initialized, _otel_local_root_span_id,
+      _cpa_wait, _in_cpa_wait_admission
     };
   }
 #endif
@@ -511,10 +524,29 @@ public:
   // CPA state. activeRoot() is mutated only by this thread outside signal context.
   inline ActiveRootRef &activeRoot() { return _active_root; }
   inline u32 cpaActiveCount() const { return ActiveRootTable::activeCount(_active_root); }
-  inline void setCpaTaskId(u32 task_id) {
+  // A pending CPA wait belongs to the task it started in: any publication drops it, so a
+  // virtual thread remounted mid-wait cannot end another task's wait. Returns whether one was dropped.
+  inline bool setCpaTaskId(u32 task_id) {
+    bool dropped = _cpa_wait.state != OSThreadState::UNKNOWN;
+    _cpa_wait = {};
     __atomic_store_n(&_cpa_task_id, task_id, __ATOMIC_RELAXED);
+    return dropped;
   }
   inline u32 cpaTaskId() const { return __atomic_load_n(&_cpa_task_id, __ATOMIC_RELAXED); }
+  inline OSThreadState cpaWaitState() const { return _cpa_wait.state; }
+  inline void cpaWaitEnter(u64 start_ticks, u32 task_id, OSThreadState state) {
+    _cpa_wait = {start_ticks, task_id, state};
+  }
+  // Takes the pending wait when it is in `state`, so nested contention cannot end an Object.wait.
+  inline bool cpaWaitExit(OSThreadState state, u64& start_ticks, u32& task_id) {
+    if (_cpa_wait.state != state) return false;
+    start_ticks = _cpa_wait.start_ticks;
+    task_id = _cpa_wait.task_id;
+    _cpa_wait = {};
+    return true;
+  }
+  inline bool inCpaWaitAdmission() const { return _in_cpa_wait_admission; }
+  inline void setInCpaWaitAdmission(bool in_admission) { _in_cpa_wait_admission = in_admission; }
   // Leaves the thread's root and task: a cleared context must not carry a task into the next.
   inline void clearCpaState() {
     ActiveRootTable::clear(_active_root);

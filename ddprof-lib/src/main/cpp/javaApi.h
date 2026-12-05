@@ -23,6 +23,8 @@ JNIEXPORT jlong JNICALL Java_com_datadoghq_profiler_JavaProfiler_beginTaskBlock0
     JNIEnv*, jclass, jthread);
 JNIEXPORT jboolean JNICALL Java_com_datadoghq_profiler_JavaProfiler_endTaskBlock0(
     JNIEnv*, jclass, jthread, jlong, jlong, jlong);
+JNIEXPORT void JNICALL Java_com_datadoghq_profiler_JavaProfiler_setCurrentTaskId0(
+    JNIEnv*, jclass, jint);
 }
 
 #endif // _JAVA_API_H

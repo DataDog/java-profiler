@@ -257,6 +257,9 @@ private:
   // TSC::ticks() when start() enabled TaskBlocks, published before _task_block_enabled.
   std::atomic<u64> _task_block_start_ticks{0};
   std::atomic<bool> _task_block_monitor_events_enabled{false};
+  // The tracer admits CPA monitor waits (setCpaWaitsAdmitted); a cpa=true recording then times them.
+  std::atomic<bool> _cpa_waits_admitted{false};
+  std::atomic<bool> _cpa_monitor_waits_enabled{false};
   static constexpr u64 TASK_BLOCK_CLOSED = 1ULL << 63;
   std::atomic<u64> _task_block_activity_state{0};
 
@@ -417,7 +420,8 @@ private:
   // that turns it into DICTIONARY_DRAIN_TIMEOUTS and a warning.
   void reportDrainTimeout(const char *what);
   void unlockAll();
-  void setTaskBlockEnabled(bool enabled);
+  // enabled: owned TaskBlock producers; cpa_waits: CPA monitor waits. Either needs the JVMTI monitor events.
+  void setTaskBlockEnabled(bool enabled, bool cpa_waits = false);
   bool beginTaskBlockRotation();
   void endTaskBlockRotation();
 
@@ -940,6 +944,11 @@ public:
   bool nativeMonitorTaskBlockEnabled() const {
     return _task_block_monitor_events_enabled.load(std::memory_order_acquire);
   }
+  bool cpaMonitorWaitsEnabled() const {
+    return _cpa_monitor_waits_enabled.load(std::memory_order_acquire);
+  }
+  // Called by the tracer; a running cpa=true recording takes the change at once, others at start().
+  void setCpaWaitsAdmitted(bool admitted);
   void writeLog(LogLevel level, const char *message);
   void writeLog(LogLevel level, const char *message, size_t len);
   void writeDatadogProfilerSetting(int tid, int length, const char *name,

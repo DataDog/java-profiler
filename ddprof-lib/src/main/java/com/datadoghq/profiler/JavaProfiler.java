@@ -26,6 +26,7 @@ import java.nio.ByteOrder;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.function.IntPredicate;
 
 /**
  * Java API for in-process profiling. Serves as a wrapper around java-profiler native library. This
@@ -665,6 +666,35 @@ public final class JavaProfiler {
     setCurrentTaskId0(taskId);
   }
 
+  // Read by admitCpaWait on the waiting thread; null admits no wait.
+  private static volatile IntPredicate cpaWaitAdmission;
+
+  /**
+   * Lets a {@code cpa=true} recording record the monitor contention and {@code Object.wait} of a
+   * task set by {@link #setCurrentTaskId} as a traced {@code TaskBlock} (see {@link
+   * #recordTracedTaskBlock}) with {@code unblockingTaskId} 0. For each such wait of at least 1 ms,
+   * a JVMTI callback calls {@code admission} on the waiting thread with the task id, and records
+   * the wait only when it returns {@code true}. It must not block or throw; a throw refuses the
+   * wait. A running recording takes the change at once, a stopped one when it starts.
+   *
+   * @param admission decides whether the wait of a task may be recorded, or {@code null} for none
+   * @return {@code false} when the native library could not set up the callback
+   */
+  boolean setCpaWaitAdmission(IntPredicate admission) {
+    cpaWaitAdmission = admission;
+    return setCpaWaitAdmission0(admission != null);
+  }
+
+  // Called by the native monitor callbacks on the waiting thread.
+  private static boolean admitCpaWait(int taskId) {
+    IntPredicate admission = cpaWaitAdmission;
+    try {
+      return admission != null && admission.test(taskId);
+    } catch (Throwable t) {
+      return false;
+    }
+  }
+
   /**
    * Stops counting the calling thread in the {@code activeCount} of its local root span until the
    * matching {@link #resumeActiveRoot()}, for a thread about to block on other threads of its
@@ -965,6 +995,8 @@ public final class JavaProfiler {
   private static native long currentTicks0();
 
   private static native void setCurrentTaskId0(int taskId);
+
+  private static native boolean setCpaWaitAdmission0(boolean enabled);
 
   private static native void suspendActiveRoot0();
 
