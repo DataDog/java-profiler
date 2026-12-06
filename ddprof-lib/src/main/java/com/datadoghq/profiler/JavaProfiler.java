@@ -565,7 +565,9 @@ public final class JavaProfiler {
    * @param blocker stable identifier describing the blocking resource, or {@code 0}
    * @param unblockingSpanId span that ended the wait, or {@code 0}
    * @param blockedTaskId logical task of the waiting thread, or {@code 0}
-   * @param unblockingTaskId logical task of the same trace that ended the wait, or {@code 0}
+   * @param unblockingTaskId logical task of the same trace that ended the wait; {@code 0} when none
+   *     did (timeout, interrupt, or the task woke itself), {@code -1} when a thread outside the
+   *     trace ended it. The value is stored as a signed 32-bit field
    * @return {@code true} when a {@code TaskBlock} event was recorded
    */
   boolean recordTracedTaskBlock(
