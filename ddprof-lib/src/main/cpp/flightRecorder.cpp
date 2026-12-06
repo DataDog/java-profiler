@@ -2839,6 +2839,7 @@ void Recording::recordLogicalEdge(Buffer *buf, LogicalEdgeEvent *event) {
   buf->putVar32(event->_from_task_id);
   buf->putVar32(event->_to_task_id);
   buf->put8(event->_kind);
+  buf->putVar32(event->_completer_tid);
   writeEventSizePrefix(buf, start);
   flushIfNeeded(buf);
 }
@@ -3356,8 +3357,14 @@ FlightRecorder::LogicalWrite FlightRecorder::recordLogicalEdge(int lock_index,
   if (rec == nullptr || !rec->outputGood()) {
     return LogicalWrite::NO_RECORDING;
   }
+  // A full thread table must not cost the edge: the event is written with a null completer.
+  LogicalEdgeEvent written = *event;
+  if (written._completer_tid != 0 && !rec->addThread(lock_index, static_cast<int>(written._completer_tid))) {
+    written._completer_tid = 0;
+    Counters::increment(CPA_LOGICAL_EDGE_COMPLETER_DROPPED);
+  }
   Buffer *buf = rec->buffer(lock_index);
-  rec->recordLogicalEdge(buf, event);
+  rec->recordLogicalEdge(buf, &written);
   return LogicalWrite::WRITTEN;
 }
 

@@ -70,7 +70,9 @@ public class JavaProfilerApiSurfaceTest {
       JavaProfiler.class.getDeclaredMethod(
           "recordLogicalEdge", long.class, int.class, int.class, byte.class),
       JavaProfiler.class.getDeclaredMethod(
-          "recordLogicalEdge", long.class, int.class, int.class, byte.class, long.class)
+          "recordLogicalEdge", long.class, int.class, int.class, byte.class, long.class),
+      JavaProfiler.class.getDeclaredMethod(
+          "recordLogicalEdgeByCompleter", long.class, int.class, int.class, byte.class)
     };
     for (Method hook : hooks) {
       assertFalse(

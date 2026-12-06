@@ -71,6 +71,9 @@
   /* Unpark targets the tracer's bounded unpark-state map refused; the tracer   \
    * adds one per refusal, so a trace's unlinked waits can be told from drops. */ \
   X(CPA_UNPARK_STATES_REFUSED, "cpa_unpark_states_refused")                    \
+  /* LogicalEdge events written without their completer thread because the     \
+   * stripe's thread table was full: the edge is kept, the field reads null. */ \
+  X(CPA_LOGICAL_EDGE_COMPLETER_DROPPED, "cpa_logical_edge_completer_dropped")  \
   X(CALLTRACE_STORAGE_BYTES, "calltrace_storage_bytes")                        \
   X(CALLTRACE_STORAGE_TRACES, "calltrace_storage_traces")                      \
   X(LINEAR_ALLOCATOR_BYTES, "linear_allocator_bytes")                          \

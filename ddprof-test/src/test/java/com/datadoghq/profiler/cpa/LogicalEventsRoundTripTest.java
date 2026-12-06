@@ -7,13 +7,16 @@ package com.datadoghq.profiler.cpa;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import com.datadoghq.profiler.AbstractProfilerTest;
 import com.datadoghq.profiler.CpaTestHooks;
 import com.datadoghq.profiler.JfrEvent;
 import com.datadoghq.profiler.JfrEvents;
+import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -21,6 +24,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
 /** Every field of datadog.LogicalTask and datadog.LogicalEdge survives the JFR round trip. */
@@ -167,7 +171,8 @@ public class LogicalEventsRoundTripTest extends AbstractProfilerTest {
             "flags"),
         fields.get(TASK));
     assertEquals(
-        Arrays.asList("startTime", "localRootSpanId", "fromTaskId", "toTaskId", "kind"),
+        Arrays.asList(
+            "startTime", "localRootSpanId", "fromTaskId", "toTaskId", "kind", "completerThread"),
         fields.get(EDGE));
 
     // Keyed by spanId: both roots have a task 1.
@@ -316,6 +321,104 @@ public class LogicalEventsRoundTripTest extends AbstractProfilerTest {
     assertTrue(
         gap > 450_000_000L && gap < 2_000_000_000L,
         "the explicit FORK keeps its tick, not the write time: gap " + gap);
+  }
+
+  @Test
+  public void edgeNamesTheThreadThatCompletedItsInput() throws Exception {
+    long root = System.nanoTime() | 1L;
+    AtomicReference<Throwable> failure = new AtomicReference<>();
+    Thread completer =
+        new Thread(
+            () -> {
+              try {
+                CpaTestHooks.recordLogicalEdgeByCompleter(
+                    profiler, root, 0, 31, CpaTestHooks.EDGE_COMPLETE);
+              } catch (Throwable t) {
+                failure.set(t);
+              }
+            },
+            "ext-completer-thread");
+    completer.start();
+    completer.join();
+    assertNull(failure.get());
+    // the same edge without the completer flag names no thread, whoever records it
+    CpaTestHooks.recordLogicalEdge(profiler, root, 0, 32, CpaTestHooks.EDGE_COMPLETE);
+    CpaTestHooks.recordLogicalEdgeByCompleter(profiler, root, 0, 33, CpaTestHooks.EDGE_JOIN_OR);
+    for (byte kind : new byte[] {0, 5}) {
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> CpaTestHooks.recordLogicalEdgeByCompleter(profiler, root, 0, 34, kind));
+    }
+
+    Path snapshot = Files.createTempFile("cpa-edge-completer", ".jfr");
+    dump(snapshot);
+    stopProfiler();
+
+    Map<Long, JfrEvent> edges = new HashMap<>();
+    for (JfrEvent edge : JfrEvents.load(snapshot, EDGE)) {
+      if (edge.getLong("localRootSpanId", -1) == root) {
+        edges.put(edge.getLong("toTaskId", -1), edge);
+      }
+    }
+    Files.deleteIfExists(snapshot);
+    assertEquals(new HashSet<>(Arrays.asList(31L, 32L, 33L)), edges.keySet());
+
+    assertEquals("ext-completer-thread", edges.get(31L).getThreadName("completerThread"));
+    assertEquals(
+        completer.getId(),
+        edges.get(31L).getThreadJavaId("completerThread"),
+        "the completer is the thread itself, not the recording thread");
+    assertNull(edges.get(32L).getThreadName("completerThread"));
+    assertEquals(Thread.currentThread().getName(), edges.get(33L).getThreadName("completerThread"));
+    assertEquals(CpaTestHooks.EDGE_JOIN_OR, edges.get(33L).getLong("kind", -1));
+  }
+
+  /** A virtual thread has no OS tid of its own: the edge names the platform thread carrying it. */
+  @Test
+  public void edgeCompletedByAVirtualThreadNamesItsCarrier() throws Exception {
+    Method start;
+    try {
+      start = Thread.class.getMethod("startVirtualThread", Runnable.class);
+    } catch (NoSuchMethodException e) {
+      assumeTrue(false, "virtual threads need JDK 21");
+      return;
+    }
+    long root = System.nanoTime() | 1L;
+    AtomicReference<String> carrier = new AtomicReference<>();
+    Thread virtual =
+        (Thread)
+            start.invoke(
+                null,
+                (Runnable)
+                    () -> {
+                      carrier.set(carrierName());
+                      CpaTestHooks.recordLogicalEdgeByCompleter(
+                          profiler, root, 0, 41, CpaTestHooks.EDGE_COMPLETE);
+                    });
+    virtual.join();
+
+    Path snapshot = Files.createTempFile("cpa-edge-vt", ".jfr");
+    dump(snapshot);
+    stopProfiler();
+
+    JfrEvent edge = null;
+    for (JfrEvent candidate : JfrEvents.load(snapshot, EDGE)) {
+      if (candidate.getLong("localRootSpanId", -1) == root) {
+        edge = candidate;
+      }
+    }
+    Files.deleteIfExists(snapshot);
+    assertNotNull(edge, "the edge of the virtual thread");
+    assertNotNull(carrier.get());
+    assertTrue(carrier.get().contains("ForkJoinPool"), "carrier " + carrier.get());
+    assertEquals(carrier.get(), edge.getThreadName("completerThread"));
+  }
+
+  /** The name of the platform thread under the current virtual thread, from its toString. */
+  private static String carrierName() {
+    // "VirtualThread[#22]/runnable@ForkJoinPool-1-worker-1": the carrier follows the "@"
+    String description = Thread.currentThread().toString();
+    return description.substring(description.indexOf('@') + 1);
   }
 
   private static long nanos(long ticks, long freq) {

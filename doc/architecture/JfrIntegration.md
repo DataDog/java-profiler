@@ -595,7 +595,7 @@ metadata tree above. The Java API reaches the writer through JNI:
 | `recordTraceRoot(...)` (`JavaProfiler.java:198-208`) | `recordTrace0` (`javaApi.cpp:242-266`) | `datadog.Endpoint` |
 | `recordQueueTime(...)` (`JavaProfiler.java:386-393`) | `recordQueueEnd0` (`javaApi.cpp:337-375`) | `datadog.QueueTime` |
 | `recordLogicalTask(...)` (package-private) | `recordLogicalTask0` | `datadog.LogicalTask` |
-| `recordLogicalEdge(...)` (package-private) | `recordLogicalEdge0`, `recordLogicalEdgeAt0` | `datadog.LogicalEdge` |
+| `recordLogicalEdge(...)` (package-private) | `recordLogicalEdge0`, `recordLogicalEdgeAt0`, `recordLogicalEdgeByCompleter0` | `datadog.LogicalEdge` |
 
 Values for the context-attribute fields come from Java as dictionary encodings:
 `ContextValueCache.registerConstant0()` interns a value in

@@ -812,7 +812,8 @@ Java_com_datadoghq_profiler_JavaProfiler_recordLogicalTask0(
   profiler->recordLogicalTask(tid, &event);
 }
 
-static void recordEdgeAt(u64 time, jlong localRootSpanId, jint fromTaskId, jint toTaskId, jbyte kind) {
+static void recordEdgeAt(u64 time, jlong localRootSpanId, jint fromTaskId, jint toTaskId, jbyte kind,
+                         bool by_completer) {
   // JavaProfiler.recordLogicalEdge has already rejected a kind outside 1..4.
   if (!ActiveRootTable::enabled()) {
     return;
@@ -828,6 +829,8 @@ static void recordEdgeAt(u64 time, jlong localRootSpanId, jint fromTaskId, jint 
   event._from_task_id = static_cast<u32>(fromTaskId);
   event._to_task_id = static_cast<u32>(toTaskId);
   event._kind = static_cast<u8>(kind);
+  // The caller completed the input, so its own tid names the completer; a virtual thread reports its carrier.
+  event._completer_tid = by_completer ? static_cast<u32>(tid) : 0;
   Profiler::instance()->recordLogicalEdge(tid, &event);
 }
 
@@ -836,7 +839,14 @@ Java_com_datadoghq_profiler_JavaProfiler_recordLogicalEdge0(
     JNIEnv *env, jclass unused, jlong localRootSpanId, jint fromTaskId, jint toTaskId,
     jbyte kind) {
   // Stamped first, so thread initialization in recordEdgeAt does not delay the edge time.
-  recordEdgeAt(TSC::ticks(), localRootSpanId, fromTaskId, toTaskId, kind);
+  recordEdgeAt(TSC::ticks(), localRootSpanId, fromTaskId, toTaskId, kind, false);
+}
+
+extern "C" DLLEXPORT void JNICALL
+Java_com_datadoghq_profiler_JavaProfiler_recordLogicalEdgeByCompleter0(
+    JNIEnv *env, jclass unused, jlong localRootSpanId, jint fromTaskId, jint toTaskId,
+    jbyte kind) {
+  recordEdgeAt(TSC::ticks(), localRootSpanId, fromTaskId, toTaskId, kind, true);
 }
 
 extern "C" DLLEXPORT void JNICALL
@@ -844,7 +854,7 @@ Java_com_datadoghq_profiler_JavaProfiler_recordLogicalEdgeAt0(
     JNIEnv *env, jclass unused, jlong localRootSpanId, jint fromTaskId, jint toTaskId,
     jbyte kind, jlong ticks) {
   // Java passes ticks > 0 from the same clock as getCurrentTicks(); the edge keeps them verbatim.
-  recordEdgeAt(static_cast<u64>(ticks), localRootSpanId, fromTaskId, toTaskId, kind);
+  recordEdgeAt(static_cast<u64>(ticks), localRootSpanId, fromTaskId, toTaskId, kind, false);
 }
 
 static bool decodeJavaBlockState(jint state, OSThreadState &decoded) {

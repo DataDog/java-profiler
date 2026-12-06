@@ -12,6 +12,7 @@
 #include "counters.h"
 #include "event.h"
 #include "flightRecorder.h"
+#include "jfrMetadata.h"
 #include "os.h"
 #include "profiler.h"
 #include "recordingWriteFailureFixture.h"
@@ -92,6 +93,15 @@ bool recordEdge(int tid) {
   edge._local_root_span_id = 0x10;
   edge._to_task_id = 2;
   edge._kind = EDGE_FORK;
+  return Profiler::instance()->recordLogicalEdge(tid, &edge);
+}
+
+bool recordEdgeCompletedBy(int tid, int completer_tid) {
+  LogicalEdgeEvent edge{};
+  edge._local_root_span_id = 0x10;
+  edge._to_task_id = 2;
+  edge._kind = EDGE_COMPLETE;
+  edge._completer_tid = static_cast<u32>(completer_tid);
   return Profiler::instance()->recordLogicalEdge(tid, &edge);
 }
 
@@ -456,4 +466,88 @@ TEST(CpaLogicalEventWaitTest, HeldRecordingLockDelaysRecoveryUntilReleased) {
   EXPECT_EQ(dropped, Counters::getCounter(CPA_LOGICAL_EVENTS_DROPPED));
   EXPECT_EQ(delayed + 1, Counters::getCounter(CPA_LOGICAL_EVENTS_DELAYED));
   EXPECT_EQ(recoveries + 1, Counters::getCounter(CPA_THREAD_TABLE_RECOVERIES));
+}
+
+namespace {
+
+// The completer field of the edge event that starts at `offset` of the stripe's buffer.
+u64 completerOfEdgeAt(Recording *recording, int stripe, int offset) {
+  const Buffer *buffer = recording->buffer(stripe);
+  EXPECT_GT(buffer->offset(), offset) << "no event was written";
+  int at = offset + 1;  // the size prefix
+  auto varint = [&] {
+    u64 value = 0;
+    int shift = 0;
+    unsigned char byte;
+    do {
+      byte = static_cast<unsigned char>(buffer->data()[at++]);
+      value |= static_cast<u64>(byte & 0x7f) << shift;
+      shift += 7;
+    } while (byte & 0x80);
+    return value;
+  };
+  EXPECT_EQ(static_cast<u64>(T_LOGICAL_EDGE), varint());
+  varint();  // startTime
+  varint();  // localRootSpanId
+  varint();  // fromTaskId
+  varint();  // toTaskId
+  ++at;      // kind
+  return varint();
+}
+
+} // namespace
+
+// The completer must resolve in this chunk's thread pool, so the writer admits it before the bytes.
+TEST(CpaLogicalEventWaitTest, EdgeCompleterIsAdmittedToTheThreadTable) {
+  RecordingWriteFailureFixture output;
+  ASSERT_TRUE(output.valid());
+  auto recording = std::make_unique<Recording>(output.fd());
+  InstalledRecording installed(recording.get());
+  const int stripe = ProfilerTestAccessor::lockIndex(FULL_TABLE_TID);
+  const long long dropped = Counters::getCounter(CPA_LOGICAL_EDGE_COMPLETER_DROPPED);
+  const int offset = recording->buffer(stripe)->offset();
+  ASSERT_FALSE(RecordingTestAccessor::hasThread(recording.get(), stripe, FULL_TABLE_TID));
+
+  ASSERT_TRUE(recordEdgeCompletedBy(FULL_TABLE_TID, FULL_TABLE_TID));
+
+  EXPECT_EQ(static_cast<u64>(FULL_TABLE_TID), completerOfEdgeAt(recording.get(), stripe, offset));
+  EXPECT_TRUE(RecordingTestAccessor::hasThread(recording.get(), stripe, FULL_TABLE_TID));
+  EXPECT_EQ(dropped, Counters::getCounter(CPA_LOGICAL_EDGE_COMPLETER_DROPPED));
+}
+
+// A full table costs the edge only its completer: one lost edge breaks the task graph of its trace.
+TEST(CpaLogicalEventWaitTest, EdgeKeepsItselfWhenItsCompleterFindsTheThreadTableFull) {
+  RecordingWriteFailureFixture output;
+  ASSERT_TRUE(output.valid());
+  auto recording = std::make_unique<Recording>(output.fd());
+  InstalledRecording installed(recording.get());
+  const int stripe = ProfilerTestAccessor::lockIndex(FULL_TABLE_TID);
+  ASSERT_TRUE(fillThreadTable(recording.get(), stripe, FULL_TABLE_TID));
+  const long long dropped = Counters::getCounter(CPA_LOGICAL_EVENTS_DROPPED);
+  const long long completer_dropped = Counters::getCounter(CPA_LOGICAL_EDGE_COMPLETER_DROPPED);
+  const int offset = recording->buffer(stripe)->offset();
+
+  ASSERT_TRUE(recordEdgeCompletedBy(FULL_TABLE_TID, FULL_TABLE_TID));
+
+  EXPECT_EQ(0u, completerOfEdgeAt(recording.get(), stripe, offset)) << "an unresolvable completer must read null";
+  EXPECT_FALSE(RecordingTestAccessor::hasThread(recording.get(), stripe, FULL_TABLE_TID));
+  EXPECT_EQ(completer_dropped + 1, Counters::getCounter(CPA_LOGICAL_EDGE_COMPLETER_DROPPED));
+  EXPECT_EQ(dropped, Counters::getCounter(CPA_LOGICAL_EVENTS_DROPPED));
+}
+
+// An edge without a completer never touches the thread table.
+TEST(CpaLogicalEventWaitTest, EdgeWithoutCompleterAdmitsNoThread) {
+  RecordingWriteFailureFixture output;
+  ASSERT_TRUE(output.valid());
+  auto recording = std::make_unique<Recording>(output.fd());
+  InstalledRecording installed(recording.get());
+  const int stripe = ProfilerTestAccessor::lockIndex(FULL_TABLE_TID);
+  const long long completer_dropped = Counters::getCounter(CPA_LOGICAL_EDGE_COMPLETER_DROPPED);
+  const int offset = recording->buffer(stripe)->offset();
+
+  ASSERT_TRUE(recordEdgeCompletedBy(FULL_TABLE_TID, 0));
+
+  EXPECT_EQ(0u, completerOfEdgeAt(recording.get(), stripe, offset));
+  EXPECT_FALSE(RecordingTestAccessor::hasThread(recording.get(), stripe, FULL_TABLE_TID));
+  EXPECT_EQ(completer_dropped, Counters::getCounter(CPA_LOGICAL_EDGE_COMPLETER_DROPPED));
 }

@@ -27,7 +27,7 @@ a successful `Profiler::start()`. `Profiler::stop()` clears it. While it is fals
 
 - `ActiveRootTable::transition()` makes no new increments. It still releases a slot
   that a thread already holds, so counts stay exact across stop and restart.
-- `recordLogicalTask0`, `recordLogicalEdge0` and `recordLogicalEdgeAt0` return without writing.
+- `recordLogicalTask0`, `recordLogicalEdge0`, `recordLogicalEdgeAt0` and `recordLogicalEdgeByCompleter0` return without writing.
 - Sample writers write 0 for `activeCount` and `taskId`.
 
 ## ActiveRootTable
@@ -216,6 +216,13 @@ back as 0 and cannot mark "unknown".
 | `fromTaskId` | `int` | 0 means an external, unsampled or completed input |
 | `toTaskId` | `int` | |
 | `kind` | `byte` | 1 `FORK`, 2 `COMPLETE`, 3 `JOIN_AND`, 4 `JOIN_OR` |
+| `completerThread` | thread | The thread that completed the input, set only by `recordLogicalEdgeByCompleter0`; null otherwise |
+
+`completerThread` is the calling thread of `recordLogicalEdgeByCompleter0`; a virtual thread is
+reported as its carrier. A reader must treat null as "unknown", not as "no completer": an edge
+recorded at registration or by a waiting thread names no completer. When the stripe's thread
+table is full the edge is still written with a null completer and counted in
+`cpa_logical_edge_completer_dropped`. Recordings of a profiler without the field lack it.
 
 Type ID 136 is reserved for a future `datadog.LogicalWait`.
 
@@ -314,6 +321,7 @@ bridge class in `com.datadoghq.profiler`:
 | `resumeActiveRoot()` | `resumeActiveRoot0`; called once per `suspendActiveRoot()`, on every exit of the wait |
 | `recordLogicalTask(long, long, int, String, String, long, long, long, byte)` | `recordLogicalTask0`; a null name becomes `""`; throws `IllegalArgumentException` when `flags` has a bit other than `FLAG_ANCHOR`, `FLAG_READY_KNOWN`, `FLAG_BUDGET_EXHAUSTED`, `FLAG_ROOT_FALLBACK` or `FLAG_OUTSTANDING_WINDOW`; an `endTicks < startTicks` is written with end = start and counted in `cpa_logical_task_clamped` |
 | `recordLogicalEdge(long, int, int, byte)` | `recordLogicalEdge0`; throws `IllegalArgumentException` for a kind outside 1..4 |
+| `recordLogicalEdgeByCompleter(long, int, int, byte)` | `recordLogicalEdgeByCompleter0`; as `recordLogicalEdge(long, int, int, byte)`, and the event names the calling thread as `completerThread`; the caller must be the thread that completed the input |
 | `recordLogicalEdge(long, int, int, byte, long)` | `recordLogicalEdgeAt0`; the last argument is the edge's time in ticks, kept as given, for an edge that is reported after the moment it happened (a FORK held back until its call closes); throws `IllegalArgumentException` for a kind outside 1..4 or ticks that are not positive |
 | `recordTracedTaskBlock(int, long, long, long, int, int)` | `recordTracedTaskBlock0`; state, elapsed nanoseconds, blocker, unblocking span, blocked task, unblocking task; returns whether an event was written |
 | `setCpaWaitAdmission(IntPredicate)` | `setCpaWaitAdmission0`; installs or (null) removes the admission of CPA monitor waits; returns false when the native callback could not be resolved |

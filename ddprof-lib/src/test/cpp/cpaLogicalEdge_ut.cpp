@@ -32,6 +32,7 @@ struct DecodedEdge {
   u64 from;
   u64 to;
   u8 kind;
+  u64 completer;
 };
 
 DecodedEdge writeEdge(const LogicalEdgeEvent &event) {
@@ -51,6 +52,7 @@ DecodedEdge writeEdge(const LogicalEdgeEvent &event) {
   decoded.from = readVar64(buffer, offset);
   decoded.to = readVar64(buffer, offset);
   decoded.kind = static_cast<u8>(buffer.data()[offset++]);
+  decoded.completer = readVar64(buffer, offset);
   EXPECT_EQ(buffer.offset(), offset) << "the event has no trailing bytes";
   EXPECT_EQ(buffer.offset(), decoded.size) << "the size prefix covers the whole event";
   return decoded;
@@ -87,4 +89,24 @@ TEST(CpaLogicalEdgeTest, EdgesOfDifferentTimesStayDistinct) {
 
   EXPECT_EQ(1000u, writeEdge(early).time);
   EXPECT_EQ(1000000u, writeEdge(late).time);
+}
+
+// The completer thread is the last field, a cpool reference to the thread table.
+TEST(CpaLogicalEdgeTest, CompleterThreadIsWrittenAfterTheKind) {
+  LogicalEdgeEvent event{};
+  event._kind = EDGE_COMPLETE;
+  event._completer_tid = 70000;  // two varint bytes, so a truncated write shows
+
+  DecodedEdge edge = writeEdge(event);
+
+  EXPECT_EQ(static_cast<u8>(EDGE_COMPLETE), edge.kind);
+  EXPECT_EQ(70000u, edge.completer);
+}
+
+// 0 is the null reference: an edge that no thread completed carries no completer.
+TEST(CpaLogicalEdgeTest, EdgeWithoutCompleterWritesTheNullReference) {
+  LogicalEdgeEvent event{};
+  event._kind = EDGE_COMPLETE;
+
+  EXPECT_EQ(0u, writeEdge(event).completer);
 }
