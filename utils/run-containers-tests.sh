@@ -19,10 +19,6 @@
 #   --gtest-task=Task        (run one C++ gtest task; full task paths are single-cell only)
 #   --shell                  (drop to shell instead of running tests; enables SYS_PTRACE for gdb)
 #   --mount                  (mount local repo instead of cloning - faster but may have stale artifacts)
-#   --source-root=/path      (with --mount: use this exact local Git source and read-only metadata)
-#   --offline                (with --mount: cached images only, no pull/build/network, Gradle offline)
-#   --max-workers=N          (positive Gradle worker limit; disables parallel project execution)
-#   --artifacts-dir=/path    (with --mount: preserve per-cell gtest XML and JFR recordings)
 #   --rebuild                (force rebuild of container images)
 #   --rebuild-base           (force rebuild of the base image, and of the JDK image built on it)
 #   --matrix                 (preview a full matrix; unset dimensions expand to all)
@@ -43,13 +39,6 @@ TESTS=""
 GTEST_TASK=""
 SHELL_MODE=false
 MOUNT_MODE=false
-SOURCE_ROOT=""
-SOURCE_ROOT_SET=false
-OFFLINE=false
-MAX_WORKERS=""
-ARTIFACTS_DIR=""
-ARTIFACTS_DIR_SET=false
-GIT_COMMON_DIR=""
 GTEST_ENABLED=false
 REBUILD=false
 REBUILD_BASE=false
@@ -74,6 +63,62 @@ selinux_enforcing() {
     else
         false
     fi
+}
+
+# git for the host-side clone, isolated from a caller's repository and user settings.
+# The container's git (2.34 in the glibc image) cannot read reftable repositories.
+host_clone_git() {
+    env -u GIT_DIR -u GIT_WORK_TREE -u GIT_DEFAULT_REF_FORMAT \
+        git -c init.defaultRefFormat=files -c core.hooksPath=/dev/null "$@"
+}
+
+# Shallow-clone the committed HEAD of PROJECT_ROOT into SOURCE_CLONE_DIR, a self-contained
+# repo the container clones from. A worktree's .git file points at the main repository,
+# which is not mounted in the container.
+clone_source_for_container() {
+    local commit
+    mkdir -p "$PROJECT_ROOT/build"
+    SOURCE_CLONE_DIR=$(mktemp -d "$PROJECT_ROOT/build/container-source.XXXXXX")
+    # mktemp creates 0700 and the umask may be 077, but a container user that is not
+    # the host owner must still read the clone.
+    chmod 755 "$SOURCE_CLONE_DIR"
+    # A literal path with --no-local: git would URL-decode a file:// URL (a %20 in the
+    # path becomes a space), and plain local clones ignore --depth.
+    if ! (umask 022 && host_clone_git clone --quiet --no-checkout --no-local --depth 1 "$PROJECT_ROOT" "$SOURCE_CLONE_DIR"); then
+        echo "Error: could not clone $PROJECT_ROOT for the container (see git's error above). Clone mode needs a git checkout; use --mount otherwise."
+        exit 1
+    fi
+    if ! commit=$(host_clone_git -C "$SOURCE_CLONE_DIR" rev-parse --verify --quiet HEAD); then
+        echo "Error: $PROJECT_ROOT has no commit to clone. Commit first, or use --mount."
+        exit 1
+    fi
+    echo ">>> Source commit: $commit"
+}
+
+# Fail early when the runtime cannot show host_dir inside the container: a macOS VM
+# (podman machine, colima) that does not share the path either fails the mount or
+# mounts its own directory of the same name.
+probe_source_mount() {
+    local host_dir=$1 marker=$2 volume_options=$3 output status=0
+    output=$("$CONTAINER_RUNTIME" run --rm $CONTAINER_PLATFORM -v "$host_dir:/probe$volume_options" \
+        "$IMAGE_NAME" test -e "/probe/$marker" 2>&1) || status=$?
+    if [[ $status -eq 0 ]]; then
+        return 0
+    fi
+    if [[ -n "$output" ]]; then
+        echo "$output"
+    fi
+    # test exits 1 when the marker is missing; other codes come from the runtime itself.
+    if [[ $status -eq 1 ]]; then
+        echo "Error: $host_dir is not visible or not readable inside the container ($marker not found)."
+    else
+        echo "Error: $CONTAINER_RUNTIME could not start the probe container for $host_dir (exit $status)."
+    fi
+    echo "On macOS, podman machine and colima share only some host directories with their VM; a checkout outside them must move under a shared directory or get a VM mount."
+    if [[ "${CONTAINER_RUNTIME##*/}" != "podman" ]] && selinux_enforcing; then
+        echo "On this SELinux-enforcing host, the script relabels mounts only for podman; use --container=podman."
+    fi
+    exit 1
 }
 
 # Auto-detect architecture
@@ -778,7 +823,7 @@ run_matrix() {
 }
 
 usage() {
-    awk 'NR >= 4 && /^#/ { sub(/^# ?/, ""); print; next } NR >= 4 { exit }' "$0"
+    awk 'NR >= 4 && NR <= 27 { sub(/^# ?/, ""); print }' "$0"
     exit 0
 }
 
@@ -824,32 +869,6 @@ while [[ $# -gt 0 ]]; do
             PASS_THROUGH_ARGS+=("$1")
             shift
             ;;
-        --source-root=*)
-            SOURCE_ROOT="${1#*=}"
-            SOURCE_ROOT_SET=true
-            PASS_THROUGH_ARGS+=("$1")
-            shift
-            ;;
-        --offline)
-            OFFLINE=true
-            PASS_THROUGH_ARGS+=("$1")
-            shift
-            ;;
-        --max-workers=*)
-            MAX_WORKERS="${1#*=}"
-            if [[ ! "$MAX_WORKERS" =~ ^[1-9][0-9]*$ ]]; then
-                echo "Error: --max-workers must be a positive integer" >&2
-                exit 1
-            fi
-            PASS_THROUGH_ARGS+=("$1")
-            shift
-            ;;
-        --artifacts-dir=*)
-            ARTIFACTS_DIR="${1#*=}"
-            ARTIFACTS_DIR_SET=true
-            PASS_THROUGH_ARGS+=("$1")
-            shift
-            ;;
         --gtest)
             GTEST_ENABLED=true
             PASS_THROUGH_ARGS+=("$1")
@@ -892,60 +911,6 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
-
-if $SOURCE_ROOT_SET; then
-    if ! $MOUNT_MODE || [[ "$SOURCE_ROOT" != /* || ! -d "$SOURCE_ROOT" ]]; then
-        echo "Error: --source-root requires --mount and an existing absolute source directory" >&2
-        exit 1
-    fi
-    if [[ "$SOURCE_ROOT" == *:* || "$SOURCE_ROOT" == *$'\n'* ]]; then
-        echo "Error: source directory must not contain volume delimiters" >&2
-        exit 1
-    fi
-    # The slash preserves trailing newlines against command substitution trimming.
-    PROJECT_ROOT="$(cd -P "$SOURCE_ROOT" && printf '%s/' "$PWD")"
-    PROJECT_ROOT="${PROJECT_ROOT%/}"
-    if [[ "$PROJECT_ROOT" == *:* || "$PROJECT_ROOT" == *$'\n'* ]]; then
-        echo "Error: source directory must not contain volume delimiters" >&2
-        exit 1
-    fi
-fi
-if $ARTIFACTS_DIR_SET; then
-    if ! $MOUNT_MODE || $SHELL_MODE || [[ "$ARTIFACTS_DIR" != /* || ! -d "$ARTIFACTS_DIR" ]]; then
-        echo "Error: --artifacts-dir requires --mount, no --shell, and an existing absolute directory" >&2
-        exit 1
-    fi
-    if [[ "$ARTIFACTS_DIR" == *:* || "$ARTIFACTS_DIR" == *$'\n'* ]]; then
-        echo "Error: artifact directory must not contain volume delimiters" >&2
-        exit 1
-    fi
-    # The slash preserves trailing newlines against command substitution trimming.
-    ARTIFACTS_DIR="$(cd -P "$ARTIFACTS_DIR" && printf '%s/' "$PWD")"
-    ARTIFACTS_DIR="${ARTIFACTS_DIR%/}"
-    if [[ "$ARTIFACTS_DIR" == *:* || "$ARTIFACTS_DIR" == *$'\n'* ]]; then
-        echo "Error: artifact directory must not contain volume delimiters" >&2
-        exit 1
-    fi
-fi
-if $OFFLINE; then
-    if ! $MOUNT_MODE || $SHELL_MODE || $REBUILD || $REBUILD_BASE; then
-        echo "Error: --offline requires --mount and cannot be combined with --shell, --rebuild or --rebuild-base" >&2
-        exit 1
-    fi
-fi
-if $SOURCE_ROOT_SET || $OFFLINE; then
-    # Linked worktrees contain absolute .git pointers outside the source mount.
-    # Expose actual metadata read-only at that same path, without changing Git trust.
-    if [[ "$(git -C "$PROJECT_ROOT" rev-parse --show-toplevel)" != "$PROJECT_ROOT" ]]; then
-        echo "Error: source must be the root of a Git working tree" >&2
-        exit 1
-    fi
-    GIT_COMMON_DIR="$(git -C "$PROJECT_ROOT" rev-parse --path-format=absolute --git-common-dir)"
-    if [[ "$GIT_COMMON_DIR" != /* || ! -d "$GIT_COMMON_DIR" || "$PROJECT_ROOT$GIT_COMMON_DIR" == *:* || "$PROJECT_ROOT$GIT_COMMON_DIR" == *$'\n'* ]]; then
-        echo "Error: source and Git metadata must be existing absolute paths without volume delimiters" >&2
-        exit 1
-    fi
-fi
 
 if $MATRIX_MODE; then
     if ! $LIBC_SET; then
@@ -1088,9 +1053,21 @@ echo "Base Image: $BASE_IMAGE_NAME"
 echo "Image:      $IMAGE_NAME"
 echo "=========================="
 
+# Temporary directories, removed on exit. SOURCE_CLONE_DIR is set only in clone mode.
+DOCKERFILE_DIR=""
+SOURCE_CLONE_DIR=""
+cleanup() {
+    rm -rf ${DOCKERFILE_DIR:+"$DOCKERFILE_DIR"} ${SOURCE_CLONE_DIR:+"$SOURCE_CLONE_DIR"}
+}
+trap cleanup EXIT
+
 # Create temporary Dockerfile directory
 DOCKERFILE_DIR=$(mktemp -d)
-trap "rm -rf $DOCKERFILE_DIR" EXIT
+
+# Clone before the image build, so that a checkout clone mode cannot use fails fast.
+if ! $MOUNT_MODE; then
+    clone_source_for_container
+fi
 
 # Copy gradle wrapper for caching
 cp "$PROJECT_ROOT/gradlew" "$DOCKERFILE_DIR/"
@@ -1106,10 +1083,6 @@ if [[ "$REBUILD" == "false" && "$REBUILD_BASE" == "false" ]]; then
 fi
 
 if [[ "$BASE_IMAGE_EXISTS" == "false" ]]; then
-    if $OFFLINE; then
-        echo "Error: offline mode requires cached base image: $BASE_IMAGE_NAME" >&2
-        exit 1
-    fi
     echo ">>> Building base image: $BASE_IMAGE_NAME"
 
     if [[ "$LIBC" == "musl" ]]; then
@@ -1220,10 +1193,6 @@ if [[ "$REBUILD" == "false" && "$BASE_IMAGE_EXISTS" == "true" ]]; then
 fi
 
 if [[ "$IMAGE_EXISTS" == "false" ]]; then
-    if $OFFLINE; then
-        echo "Error: offline mode requires cached JDK image: $IMAGE_NAME" >&2
-        exit 1
-    fi
     echo ">>> Building JDK image: $IMAGE_NAME"
     echo ">>> Build JDK (for Gradle): $BUILD_JDK_VERSION"
     echo ">>> Test JDK: $JDK_VERSION"
@@ -1310,36 +1279,26 @@ fi
 CONFIG_CAPITALIZED="$(tr '[:lower:]' '[:upper:]' <<< ${CONFIG:0:1})${CONFIG:1}"
 if [[ -n "$GTEST_TASK" ]]; then
     if [[ "$GTEST_TASK" == :* ]]; then
-        GRADLE_ARGS=(./gradlew -PCI -PkeepJFRs "$GTEST_TASK")
+        GRADLE_CMD="./gradlew -PCI -PkeepJFRs $GTEST_TASK"
     else
-        GRADLE_ARGS=(./gradlew -PCI -PkeepJFRs ":ddprof-lib:gtest${CONFIG_CAPITALIZED}_${GTEST_TASK}")
+        GRADLE_CMD="./gradlew -PCI -PkeepJFRs :ddprof-lib:gtest${CONFIG_CAPITALIZED}_${GTEST_TASK}"
     fi
 else
-    GRADLE_ARGS=(./gradlew -PCI -PkeepJFRs ":ddprof-test:test${CONFIG_CAPITALIZED}")
+    GRADLE_CMD="./gradlew -PCI -PkeepJFRs :ddprof-test:test${CONFIG_CAPITALIZED}"
     if [[ -n "$TESTS" ]]; then
-        GRADLE_ARGS+=("-Ptests=$TESTS")
+        # No need for quotes around $TESTS - Gradle property values don't require quoting
+        GRADLE_CMD="$GRADLE_CMD -Ptests=$TESTS"
     fi
     if ! $GTEST_ENABLED; then
-        GRADLE_ARGS+=(-Pskip-gtest)
+        GRADLE_CMD="$GRADLE_CMD -Pskip-gtest"
     fi
 fi
 # On aarch64 glibc, TSan needs clang-17's embedded runtime (supports 48-bit VMA).
 # GCC 11's libtsan is linked by default but only knows 39-bit VMA, causing a crash.
 if [[ "$CONFIG" == "tsan" ]] && [[ "$ARCH" == "aarch64" ]] && [[ "$LIBC" == "glibc" ]]; then
-    GRADLE_ARGS+=(-Pnative.forceCompiler=clang++-17)
+    GRADLE_CMD="$GRADLE_CMD -Pnative.forceCompiler=clang++-17"
 fi
-GRADLE_ARGS+=(--no-daemon)
-if [[ -n "$MAX_WORKERS" ]]; then
-    GRADLE_ARGS+=(--no-parallel "--max-workers=$MAX_WORKERS")
-else
-    GRADLE_ARGS+=(--parallel)
-fi
-GRADLE_ARGS+=(--build-cache --no-watch-fs)
-if $OFFLINE; then
-    GRADLE_ARGS+=(--offline)
-fi
-# bash -c is needed for clone/sysctl preparation; quote each Gradle argument once.
-printf -v GRADLE_CMD '%q ' "${GRADLE_ARGS[@]}"
+GRADLE_CMD="$GRADLE_CMD --no-daemon --parallel --build-cache --no-watch-fs"
 
 # On aarch64 glibc TSan: reduce ASLR entropy so TSan's shadow doesn't conflict with
 # initial library load addresses. Requires --privileged for sysctl in the container.
@@ -1353,50 +1312,32 @@ if [[ "$CONFIG" == "tsan" ]] && [[ "$ARCH" == "aarch64" ]] && [[ "$LIBC" == "gli
 fi
 
 # Build container run command base
-CONTAINER_CMD=("$CONTAINER_RUNTIME" run --rm)
-if $OFFLINE; then
-    CONTAINER_CMD+=(--pull=never --network=none)
-fi
+# --pids-limit=-1: podman's default of 2048 processes makes the thread-heavy stress tests
+# fail pthread_create with EAGAIN, which aborts the Java suite.
+CONTAINER_CMD="$CONTAINER_RUNTIME run --rm --pids-limit=-1"
 CONTAINER_VOLUME_RW_OPTIONS=""
+CONTAINER_VOLUME_RO_OPTIONS=":ro"
 if [[ "${CONTAINER_RUNTIME##*/}" == "podman" ]] && selinux_enforcing; then
     CONTAINER_VOLUME_RW_OPTIONS=":z"
-    # Recursive source relabeling would modify host Git metadata before overlays apply.
-    CONTAINER_CMD+=(--security-opt label=disable)
+    CONTAINER_VOLUME_RO_OPTIONS=":ro,z"
 fi
 if $SHELL_MODE; then
-    CONTAINER_CMD+=(-it --init --ulimit core=-1 --cap-add=SYS_PTRACE)
+    CONTAINER_CMD="$CONTAINER_CMD -it --init --ulimit core=-1 --cap-add=SYS_PTRACE"
 fi
 if $NEEDS_PRIVILEGED; then
-    CONTAINER_CMD+=(--privileged)
+    CONTAINER_CMD="$CONTAINER_CMD --privileged"
 fi
-if [[ "$ARCH" == "aarch64" ]]; then
-    CONTAINER_CMD+=(--platform linux/arm64)
-else
-    CONTAINER_CMD+=(--platform linux/amd64)
-fi
-CONTAINER_CMD+=(-e "LIBC=$LIBC" -e "SANITIZER=$CONFIG"
-    -e "TEST_CONFIGURATION=$LIBC/${JDK_VERSION}-$CONFIG-$ARCH"
-    -e GRADLE_USER_HOME=/gradle-cache)
-if $ARTIFACTS_DIR_SET; then
-    ARTIFACTS_CELL="$ARTIFACTS_DIR/${LIBC}-jdk${JDK_VERSION}-${ARCH}-${CONFIG}"
-    mkdir -p "$ARTIFACTS_CELL/gtest" "$ARTIFACTS_CELL/jfr"
-    CONTAINER_CMD+=(-e GTEST_OUTPUT=xml:/qualification-gtest/
-        -v "$ARTIFACTS_CELL/gtest:/qualification-gtest${CONTAINER_VOLUME_RW_OPTIONS}"
-        -v "$ARTIFACTS_CELL/jfr:/tmp/recordings${CONTAINER_VOLUME_RW_OPTIONS}")
-fi
-if [[ -n "$GIT_COMMON_DIR" ]]; then
-    # Do not apply SELinux relabeling to shared host Git metadata.
-    CONTAINER_CMD+=(-v "$GIT_COMMON_DIR:$GIT_COMMON_DIR:ro")
-fi
+CONTAINER_CMD="$CONTAINER_CMD $CONTAINER_PLATFORM"
+CONTAINER_CMD="$CONTAINER_CMD -e LIBC=$LIBC"
+CONTAINER_CMD="$CONTAINER_CMD -e SANITIZER=$CONFIG"
+CONTAINER_CMD="$CONTAINER_CMD -e TEST_CONFIGURATION=$LIBC/${JDK_VERSION}-$CONFIG-$ARCH"
+CONTAINER_CMD="$CONTAINER_CMD -e GRADLE_USER_HOME=/gradle-cache"
 
 if $MOUNT_MODE; then
     # Mount mode: use local repo directly (faster, but may have stale artifacts)
-    CONTAINER_CMD+=(-v "$PROJECT_ROOT:/workspace")
-    if [[ -d "$PROJECT_ROOT/.git" ]]; then
-        # Ordinary checkouts expose a second metadata path through the writable source.
-        CONTAINER_CMD+=(-v "$PROJECT_ROOT/.git:/workspace/.git:ro")
-    fi
-    CONTAINER_CMD+=("$IMAGE_NAME")
+    probe_source_mount "$PROJECT_ROOT" gradlew "$CONTAINER_VOLUME_RW_OPTIONS"
+    CONTAINER_CMD="$CONTAINER_CMD -v \"$PROJECT_ROOT\":/workspace${CONTAINER_VOLUME_RW_OPTIONS}"
+    CONTAINER_CMD="$CONTAINER_CMD $IMAGE_NAME"
 
     if $SHELL_MODE; then
         SHELL_CMD="/bin/bash"
@@ -1407,11 +1348,13 @@ if $MOUNT_MODE; then
     echo ""
     echo ">>> Running in container (mount mode)..."
     echo ">>> Command: $SHELL_CMD"
-    "${CONTAINER_CMD[@]}" /bin/bash -c "$SHELL_CMD"
+    eval "$CONTAINER_CMD /bin/bash -c '$SHELL_CMD'"
 else
-    # Clone mode: shallow clone from mounted local repo for clean builds (default)
-    # Mount the local repo as source, then clone from it to /workspace
-    CONTAINER_CMD+=(-v "$PROJECT_ROOT:/source:ro" "$IMAGE_NAME")
+    # Clone mode: shallow clone for clean builds (default)
+    # Mount the host-side clone of HEAD as source, then clone from it to /workspace
+    probe_source_mount "$SOURCE_CLONE_DIR" .git/HEAD "$CONTAINER_VOLUME_RO_OPTIONS"
+    CONTAINER_CMD="$CONTAINER_CMD -v \"$SOURCE_CLONE_DIR\":/source${CONTAINER_VOLUME_RO_OPTIONS}"
+    CONTAINER_CMD="$CONTAINER_CMD $IMAGE_NAME"
 
     # Build clone and test command - clone from local mounted source.
     # With a rootful runtime (e.g. Docker) the container's root doesn't own the
@@ -1428,6 +1371,6 @@ else
 
     echo ""
     echo ">>> Running in container (clone mode)..."
-    echo ">>> Cloning from local source to /workspace"
-    "${CONTAINER_CMD[@]}" /bin/bash -c "$CLONE_CMD"
+    echo ">>> Cloning from $SOURCE_CLONE_DIR to /workspace"
+    eval "$CONTAINER_CMD /bin/bash -c '$CLONE_CMD'"
 fi
