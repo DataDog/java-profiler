@@ -5,7 +5,7 @@ title: musl-x64-openj9-jdk17
 
 ## musl-x64-openj9-jdk17 - ✅ PASS
 
-**Date:** 2026-12-07 06:27:06 EST
+**Date:** 2026-12-07 06:30:20 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: musl-x64-openj9-jdk17
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 87 |
-| CPU Cores (end) | 87 |
+| CPU Cores (start) | 63 |
+| CPU Cores (end) | 63 |
 | Throttling | 0% |
 
 ### Test Results
@@ -28,46 +28,46 @@ title: musl-x64-openj9-jdk17
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 691 |
-| Sample Rate | 11.52/sec |
-| Health Score | 720% |
+| CPU Samples | 435 |
+| Sample Rate | 7.25/sec |
+| Health Score | 453% |
 | Threads | 9 |
-| Allocations | 402 |
+| Allocations | 394 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 925 |
-| Sample Rate | 15.42/sec |
-| Health Score | 964% |
-| Threads | 11 |
-| Allocations | 466 |
+| CPU Samples | 566 |
+| Sample Rate | 9.43/sec |
+| Health Score | 589% |
+| Threads | 10 |
+| Allocations | 514 |
 
 <details>
-<summary>CPU Timeline (2 unique values: 85-87 cores)</summary>
+<summary>CPU Timeline (1 unique values: 63-63 cores)</summary>
 
 ```
-1796642561 87
-1796642566 87
-1796642571 87
-1796642576 87
-1796642581 87
-1796642586 87
-1796642591 87
-1796642596 85
-1796642601 85
-1796642606 85
-1796642611 85
-1796642616 85
-1796642621 85
-1796642626 85
-1796642631 85
-1796642636 85
-1796642641 87
-1796642646 87
-1796642651 87
-1796642656 87
+1796642722 63
+1796642727 63
+1796642732 63
+1796642737 63
+1796642742 63
+1796642747 63
+1796642752 63
+1796642757 63
+1796642762 63
+1796642767 63
+1796642772 63
+1796642777 63
+1796642782 63
+1796642787 63
+1796642792 63
+1796642797 63
+1796642802 63
+1796642807 63
+1796642812 63
+1796642817 63
 ```
 </details>
 
