@@ -69,9 +69,9 @@ constexpr auto EXPECTED_SEGV_HANDLER = Profiler::segvHandler;
 #endif
 
 bool handlerIs(int signo, void (*expected)(int, siginfo_t*, void*)) {
-  struct sigaction sa;
-  sigaction(signo, nullptr, &sa);
-  return (sa.sa_flags & SA_SIGINFO) != 0 && sa.sa_sigaction == expected;
+  struct sigaction sa = {};
+  return sigaction(signo, nullptr, &sa) == 0 && (sa.sa_flags & SA_SIGINFO) != 0 &&
+         sa.sa_sigaction == expected;
 }
 
 // The handler installed before ours stands in for the JVM's. macOS may raise either
