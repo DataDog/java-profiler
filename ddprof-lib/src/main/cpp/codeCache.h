@@ -110,10 +110,14 @@ public:
     return func->_lib_index;
   }
 
+  template <bool safe>
   static bool is_marked(const char *name) {
-    return read_mark(name) != 0;
+    return read_mark<safe>(name) != 0;
   }
 
+  // safe=true reads through SafeAccess; safe=false is a plain load for
+  // callers inside a sigsetjmp window (asserted in debug builds).
+  template <bool safe>
   static char read_mark(const char* name);
 
   static void set_mark(const char* name, char value) {

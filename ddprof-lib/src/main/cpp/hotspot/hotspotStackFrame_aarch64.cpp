@@ -336,7 +336,7 @@ bool HotspotStackFrame::unwindAtomicStub(const StackFrame& frame, const void*& p
     // VM threads may call generated atomic stubs, which are not normally walkable
     const void* lr = (const void*)frame.link();
     if (VMStructs::libjvm()->contains(lr)) {
-        VMNMethod* nm = CodeHeap::findNMethod(pc);
+        VMNMethod* nm = CodeHeap::findNMethod<false>(pc);
         if (nm != NULL && strncmp(nm->name(), "Stub", 4) == 0) {
             pc = lr;
             return true;

@@ -474,7 +474,7 @@ void VMStructs::resolveOffsets() {
         memset(_code_heap, 0, sizeof(_code_heap));
     }
     if (_interpreter_nm == NULL && _interpreter_start != NULL) {
-        _interpreter_nm = CodeHeap::findNMethod(_interpreter_start);
+        _interpreter_nm = CodeHeap::findNMethod<true>(_interpreter_start);
     }
     if (_enter_special_nm == NULL && _cont_entry_return_pc != NULL) {
         // On JDK 27+, enterSpecial is a proper nmethod; findNMethod succeeds.
@@ -482,7 +482,7 @@ void VMStructs::resolveOffsets() {
         // _enter_special_nm stays NULL.  The cont_entry_return_pc boundary is
         // then detected via isContEntryReturnPc() in the walk loop rather than
         // nmethod identity.
-        _enter_special_nm = CodeHeap::findNMethod(_cont_entry_return_pc);
+        _enter_special_nm = CodeHeap::findNMethod<true>(_cont_entry_return_pc);
     }
 }
 
@@ -649,6 +649,7 @@ void* VMThread::initialize(jthread thread) {
     return vm_thread;
 }
 
+template <bool safe>
 bool VMThread::isJavaThread(VMThread* vm_thread) {
     // Not a JVM thread - native thread, e.g. thread launched by JNI code
     if (vm_thread == nullptr) {
@@ -671,7 +672,7 @@ bool VMThread::isJavaThread(VMThread* vm_thread) {
     // jvmti ThreadStart does not callback to JVM internal threads, e.g. Compiler threads, which are also JavaThreads,
     // let's check the vtable pointer to make sure it is a Java thread. 
     // A Java thread should have the same vtable as the one we got from a known Java thread during initialization
-    bool is_java_thread = vm_thread->hasJavaThreadVtable();
+    bool is_java_thread = vm_thread->hasJavaThreadVtable<safe>();
     // Cache the thread type for future quick check
     if (prof_thread != nullptr) {
         prof_thread->setJavaThread(is_java_thread);
@@ -681,6 +682,9 @@ bool VMThread::isJavaThread(VMThread* vm_thread) {
     }
     return is_java_thread;
 }
+
+template bool VMThread::isJavaThread<true>(VMThread* vm_thread);
+template bool VMThread::isJavaThread<false>(VMThread* vm_thread);
 
 static ExecutionMode convertJvmExecutionState(JVMJavaThreadState state) {
   switch (state) {
@@ -711,8 +715,8 @@ ExecutionMode VMThread::getExecutionMode() {
     return ExecutionMode::NATIVE;
   }
 
-  if (isJavaThread(vm_thread)) {
-    JVMJavaThreadState thread_state = vm_thread->state();
+  if (isJavaThread<true>(vm_thread)) {
+    JVMJavaThreadState thread_state = vm_thread->state<true>();
     return convertJvmExecutionState(thread_state);
   } else {
     return ExecutionMode::JVM;
@@ -725,25 +729,29 @@ OSThreadState VMThread::getOSThreadState() {
     return OSThreadState::UNKNOWN;
   }
   // All hotspot JVM threads have osThread fields
-  return vm_thread->osThreadState();
+  return vm_thread->osThreadState<true>();
 }
 
+template <bool safe>
 int VMThread::osThreadId() {
-    const char* osthread = (const char*) SafeAccess::load((void**) at(_thread_osthread_offset));
+    const char* osthread = (const char*) loadPtr<safe>(at(_thread_osthread_offset), nullptr);
     if (osthread != NULL) {
         // Java thread may be in the middle of termination, and its osthread structure just released
-        return SafeAccess::load32((int32_t*)(osthread + _osthread_id_offset), -1);
+        return load32<safe>(osthread + _osthread_id_offset, -1);
     }
     return -1;
 }
+
+template int VMThread::osThreadId<true>();
 
 JNIEnv* VMThread::jni() {
     if (_env_offset < 0) {
         return VM::jni();  // fallback for non-HotSpot JVM
     }
-    return isJavaThread(this) ? (JNIEnv*) at(_env_offset) : NULL;
+    return isJavaThread<true>(this) ? (JNIEnv*) at(_env_offset) : NULL;
 }
 
+template <bool safe>
 VMNMethod* CodeHeap::findNMethod(char* heap, const void* pc) {
     unsigned char* heap_start = *(unsigned char**)(heap + _code_heap_memory_offset + _vs_low_offset);
     unsigned char* segmap = *(unsigned char**)(heap + _code_heap_segmap_offset + _vs_low_offset);
@@ -765,11 +773,14 @@ VMNMethod* CodeHeap::findNMethod(char* heap, const void* pc) {
     // signal-handler context (walkVM) where nmethods can be freed concurrently
     // during class unloading. Unlike other VMStructs casts that go through
     // cast_to<T> with readability validation, align<> provides none.
-    if (!SafeAccess::isReadableRange(nm, VMNMethod::type_size())) {
+    if (!vmReadableRange<safe>(nm, VMNMethod::type_size())) {
         return NULL;
     }
     return nm;
 }
+
+template VMNMethod* CodeHeap::findNMethod<true>(char* heap, const void* pc);
+template VMNMethod* CodeHeap::findNMethod<false>(char* heap, const void* pc);
 
 int VMNMethod::findScopeOffset(const void* pc) {
     intptr_t pc_offset = (const char*)pc - code();
@@ -911,6 +922,7 @@ int VMFlag::type() {
  * validate that all data structures required to reconstruct the method metadata
  * from a jmethodID are still readable at this point.
  */
+template <bool safe>
 bool VMMethod::check_jmethodID(jmethodID id) {
     if (id == NULL) {
         return false;
@@ -918,9 +930,10 @@ bool VMMethod::check_jmethodID(jmethodID id) {
     if (VM::isOpenJ9()) {
         return check_jmethodID_J9(id);
     }
-    return check_jmethodID_hotspot(id);
+    return check_jmethodID_hotspot<safe>(id);
 }
 
+template <bool safe>
 bool VMMethod::check_jmethodID_hotspot(jmethodID id) {
     if (VM::hotspot_version() > 25) {
         // In https://bugs.openjdk.org/browse/JDK-8268406 the jmethodids are completely reworked
@@ -928,7 +941,7 @@ bool VMMethod::check_jmethodID_hotspot(jmethodID id) {
         // not do any extra checks here
         return true;
     }
-    const char *method_ptr = (const char *)SafeAccess::load((void **)id);
+    const char *method_ptr = (const char *)loadPtr<safe>(id, nullptr);
     // check for NULL ptr and 'empty' ptr (JNIMethodBlock::_free_method)
     if (method_ptr == NULL || (size_t)method_ptr == 55) {
         return false;
@@ -948,22 +961,22 @@ bool VMMethod::check_jmethodID_hotspot(jmethodID id) {
     const char *cl_data = NULL;
 
     if (VMStructs::method_constmethod_offset() >= 0) {
-        const_method = (const char *)SafeAccess::load(
-            (void **)(method_ptr + VMStructs::method_constmethod_offset()));
+        const_method = (const char *)loadPtr<safe>(
+            method_ptr + VMStructs::method_constmethod_offset(), nullptr);
         if (const_method == NULL) {
             return false;
         }
     }
     if (VMStructs::constmethod_constants_offset() >= 0) {
-        cpool = (const char *)SafeAccess::load(
-            (void **)(const_method + VMStructs::constmethod_constants_offset()));
+        cpool = (const char *)loadPtr<safe>(
+            const_method + VMStructs::constmethod_constants_offset(), nullptr);
         if (cpool == NULL) {
             return false;
         }
     }
     if (VMStructs::pool_holder_offset() >= 0) {
         cpool_holder =
-            (const char *)SafeAccess::load((void **)(cpool + VMStructs::pool_holder_offset()));
+            (const char *)loadPtr<safe>(cpool + VMStructs::pool_holder_offset(), nullptr);
         if (cpool_holder == NULL) {
             return false;
         }
@@ -971,12 +984,12 @@ bool VMMethod::check_jmethodID_hotspot(jmethodID id) {
     if (VMStructs::class_loader_data_offset() >= 0) {
         // Verify the Klass at cpool_holder is readable over the full range we're about to access,
         // catching freed/reclaimed Klass memory between check_jmethodID and the JVMTI calls (PROF-14003).
-        if (!SafeAccess::isReadableRange(cpool_holder,
+        if (!vmReadableRange<safe>(cpool_holder,
                                          (size_t)VMStructs::class_loader_data_offset() + sizeof(void*))) {
             return false;
         }
-        cl_data = (const char *)SafeAccess::load(
-            (void **)(cpool_holder + VMStructs::class_loader_data_offset()));
+        cl_data = (const char *)loadPtr<safe>(
+            cpool_holder + VMStructs::class_loader_data_offset(), nullptr);
         if (cl_data == NULL) {
             return false;
         }
@@ -984,18 +997,22 @@ bool VMMethod::check_jmethodID_hotspot(jmethodID id) {
     return true;
 }
 
+// Only Lookup::fillJavaMethodInfo() calls it, inside fillMethod()'s sigsetjmp window.
+template bool VMMethod::check_jmethodID<false>(jmethodID id);
+
 bool VMMethod::check_jmethodID_J9(jmethodID id) {
     // the J9 jmethodid check is not working properly, so we just check for NULL
     return id != NULL && *((void **)id) != NULL;
 }
 
+template <bool safe>
 OSThreadState VMThread::osThreadState() {
     if (VMStructs::thread_osthread_offset() >= 0 && VMStructs::osthread_state_offset() >= 0) {
-        const char *osthread = (const char*) SafeAccess::load((void**) at(VMStructs::thread_osthread_offset()));
+        const char *osthread = (const char*) loadPtr<safe>(at(VMStructs::thread_osthread_offset()), nullptr);
         if (osthread != nullptr) {
             // If the location is not accessible, the thread must have been terminated
-            int value = SafeAccess::safeFetch32((int*)(osthread + VMStructs::osthread_state_offset()),
-                                              static_cast<int>(OSThreadState::TERMINATED));
+            int value = load32<safe>(osthread + VMStructs::osthread_state_offset(),
+                                     static_cast<int>(OSThreadState::TERMINATED));
             // Checking for bad data
             if (value > static_cast<int>(OSThreadState::SYSCALL)) {
                 return OSThreadState::TERMINATED;
@@ -1006,14 +1023,18 @@ OSThreadState VMThread::osThreadState() {
     return OSThreadState::UNKNOWN;
 }
 
+template OSThreadState VMThread::osThreadState<true>();
+template OSThreadState VMThread::osThreadState<false>();
+
+template <bool safe>
 JVMJavaThreadState VMThread::state() {
-    assert(isJavaThread(this) && "Must be a Java thread");
+    assert(isJavaThread<safe>(this) && "Must be a Java thread");
     int state = 0;
     int offset = VMStructs::thread_state_offset();
     if (offset >= 0) {
         int* state_addr = (int*)at(offset);
         if (state_addr != nullptr) {
-            state = SafeAccess::safeFetch32(state_addr, 0);
+            state = load32<safe>(state_addr, 0);
             // Checking for bad data
             if (state >= _thread_max_state || state < 0) {
                 state = 0;
@@ -1022,6 +1043,9 @@ JVMJavaThreadState VMThread::state() {
     }
     return static_cast<JVMJavaThreadState>(state);
 }
+
+template JVMJavaThreadState VMThread::state<true>();
+template JVMJavaThreadState VMThread::state<false>();
 
 bool HeapUsage::is_jmx_attempted = false;
 bool HeapUsage::is_jmx_supported = false; // default to not-supported

@@ -232,10 +232,10 @@ TEST_F(StackWalkerTest, isValidSP_valid_aligned_in_range) {
 // stackWalker.cpp) so a SIGSEGV anywhere in the walk is recovered by
 // Profiler::checkFault() instead of crashing the process.
 //
-// `callchain[depth++] = pc;` is the one write in each walker that is NOT
-// routed through SafeAccess::load — passing a PROT_NONE `callchain` buffer
-// faults on that very first store, before any frame-pointer chasing, so it
-// can only be recovered by this jmp-ctx protection (not by safefetch).
+// Neither walker uses SafeAccess for its own reads and writes: frame slots
+// are plain loads (loadStackSlot). A PROT_NONE `callchain` buffer faults on
+// the first `callchain[depth++] = pc;` store, before any frame-pointer
+// chasing, so only this jmp-ctx protection can recover it.
 //
 // These tests install the real Profiler::segvHandler/busHandler (the actual
 // production chain: safefetch check, then Profiler::checkFault()) and call
@@ -334,6 +334,23 @@ TEST_F(StackWalkerCrashRecoveryTest, WalkDwarfRecoversFromFaultInsteadOfCrashing
     EXPECT_TRUE(truncated);
     EXPECT_FALSE(_pt->isProtected()) << "jmp ctx must be restored after recovery";
 }
+
+#ifdef DEBUG
+// Inside their own window the walkers read frame slots with plain loads: a
+// SafeAccess fetch there would be a second, redundant protection.
+TEST_F(StackWalkerCrashRecoveryTest, WalkersIssueNoSafeFetchInsideTheirWindow) {
+    const void* callchain[64];
+    StackContext java_ctx{};
+    long long before = Counters::getCounter(SAFEFETCH_WHILE_PROTECTED);
+    int fp_depth = StackWalker::walkFP(nullptr, callchain, 64, &java_ctx, nullptr);
+    int dwarf_depth = StackWalker::walkDwarf(nullptr, callchain, 64, &java_ctx, nullptr);
+    // More than the leaf: the walks really chased frames.
+    ASSERT_GT(fp_depth, 1);
+    ASSERT_GT(dwarf_depth, 1);
+    EXPECT_EQ(before, Counters::getCounter(SAFEFETCH_WHILE_PROTECTED));
+    EXPECT_FALSE(_pt->isProtected());
+}
+#endif
 
 // The two tests above only prove checkFault() recovers a fault whose pc
 // falls inside the SetUp()-installed range. This drives checkFault()

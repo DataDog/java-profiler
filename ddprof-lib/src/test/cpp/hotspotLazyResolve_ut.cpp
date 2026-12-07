@@ -16,6 +16,7 @@
 #include "../../main/cpp/profiler.h"
 #include "../../main/cpp/threadLocalData.inline.h"
 #include "../../main/cpp/vmEntry.h"
+#include "protectedWindowTestSupport.h"
 
 #include <cstdint>
 #include <cstring>
@@ -506,10 +507,17 @@ protected:
         registerClass(_new_mirror);
     }
 
-    // What walkVM stores for a frame of a class without a jmethodID yet.
+    // What walkVM stores for a frame of a class without a jmethodID yet,
+    // inside a window like walkVM's.
+    static void fillInWindow(ASGCT_CallFrame& frame, FrameTypeId type, int bci, const VMMethod* method) {
+        ASSERT_TRUE(runInProtectedWindow(ProfiledThread::current(), [&] {
+            HotspotSupport::fillJavaFrame(frame, type, bci, nullptr, method);
+        }));
+    }
+
     ASGCT_CallFrame sample() {
         ASGCT_CallFrame frame{};
-        HotspotSupport::fillJavaFrame(frame, FRAME_JIT_COMPILED, 7, nullptr, _cls.vmMethod());
+        fillInWindow(frame, FRAME_JIT_COMPILED, 7, _cls.vmMethod());
         EXPECT_TRUE(FrameType::isRawPointer(frame.bci));
         return frame;
     }
@@ -702,7 +710,7 @@ TEST_F(HotspotLazyResolveTest, RawFrameAboveTaggableAddressesIsStoredUnknown) {
         JVMSupportTestAccessor::setLoadState(lazy ? JVMSupportTestAccessor::LazyLoaded()
                                                   : JVMSupportTestAccessor::PartialLoaded());
         ASGCT_CallFrame frame{};
-        HotspotSupport::fillJavaFrame(frame, FRAME_JIT_COMPILED, 7, nullptr, high);
+        fillInWindow(frame, FRAME_JIT_COMPILED, 7, high);
         EXPECT_FALSE(FrameType::isRawPointer(frame.bci)) << "lazy=" << lazy;
         EXPECT_EQ(JMETHODID_NOT_WALKABLE, frame.method_id) << "lazy=" << lazy;
     }
@@ -990,7 +998,7 @@ TEST_F(HotspotLazyResolveTest, LookupResolvesEachRawMethodOncePerDump) {
     registerClass(_old_mirror);
     ASGCT_CallFrame a = sample();
     ASGCT_CallFrame b{};
-    HotspotSupport::fillJavaFrame(b, FRAME_INTERPRETED, 42, nullptr, _cls.vmMethod());
+    fillInWindow(b, FRAME_INTERPRETED, 42, _cls.vmMethod());
     ASSERT_TRUE(FrameType::isRawPointer(b.bci));
     ASSERT_NE(a.bci, b.bci);
 

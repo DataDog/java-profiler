@@ -201,6 +201,16 @@ Caveats:
 - **Lazy mode depends on `KlassTraceId`.** If calibration finds no offset
   (for example, a build without JFR), `initLazyResolution()` fails, and
   `initExecution()` falls back to `Partial_loaded` (`jvmSupport.cpp:86-91`).
+- **VMStructs accessors state their protection.** An accessor that reads VM
+  memory that can fault takes `template <bool safe>`, with no default. `<true>`
+  reads through `SafeAccess` and returns a fallback on a fault. `<false>` is a
+  plain load for callers inside a `sigsetjmp` window: `walkVM`,
+  `getJavaTraceAsync`, `walkCurrentJavaStack` and `protectedWalk`. There, a
+  fault ends the walk at that frame. Debug builds assert an active window on
+  `<false>`. The vtable receiver capture keeps SafeAccess, so that a fault
+  drops only the receiver frame (see below). So does
+  `VMThread::isThreadAccessible()` in `getJavaTraceAsync`: it gates `VM::jni()`,
+  whose GetEnv runs in libjvm, where a fault is not recovered.
 - **`cstack=vm` needs `VMStructs`.** If `VMStructs::hasStackStructs()` is false,
   `cstack=vm` is downgraded to DWARF or `no` (`Profiler::start()`).
 
@@ -233,7 +243,7 @@ Capture reserves space for the stub and, with ASGCT, a retry or error frame.
 If an ASGCT recovery prefix fills the frame budget, the trace is marked truncated.
 
 Receiver frames store a raw `VMSymbol*`, not a `jmethodID`.
-Dump-time resolution reads the symbol with `SafeAccess` to assign the declaring class.
+Dump-time resolution reads the symbol inside `Lookup::fillMethod`'s `sigsetjmp` window to assign the declaring class.
 
 ### `j9/`
 

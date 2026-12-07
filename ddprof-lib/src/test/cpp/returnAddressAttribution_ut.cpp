@@ -187,18 +187,18 @@ TEST(ReturnAddressAttributionCharacterizationTest, MarkVisibleAtAdjustedBoundary
     cc.binarySearch((const void*)((const char*)f1 + len1), &name_at_boundary);
     ASSERT_NE(nullptr, name_at_boundary);
     EXPECT_STREQ("unmarked_second", name_at_boundary);
-    EXPECT_FALSE(NativeFunc::is_marked(name_at_boundary))
+    EXPECT_FALSE(NativeFunc::is_marked<true>(name_at_boundary))
         << "raw return address (unadjusted) sees no mark at the boundary";
 
     const char* name_adjusted = nullptr;
     cc.binarySearch((const void*)((const char*)f1 + len1 - 1), &name_adjusted);
     ASSERT_NE(nullptr, name_adjusted);
     EXPECT_STREQ("marked_first", name_adjusted);
-    EXPECT_TRUE(NativeFunc::is_marked(name_adjusted))
+    EXPECT_TRUE(NativeFunc::is_marked<true>(name_adjusted))
         << "the attribution address (pc - 1) restores mark visibility at the boundary -- "
         << "MARK_JAVA_PROFILER / MARK_THREAD_ENTRY / MARK_INTERPRETER termination can only "
         << "improve, never regress, from this change";
-    EXPECT_EQ(MARK_JAVA_PROFILER, NativeFunc::read_mark(name_adjusted));
+    EXPECT_EQ(MARK_JAVA_PROFILER, NativeFunc::read_mark<true>(name_adjusted));
 }
 
 // ===========================================================================

@@ -104,6 +104,10 @@ fatal.
   must stay `NOINLINE` (the fault is matched by PC). Check an untrusted C string with
   `SafeAccess::isReadableCString()` before any `strlen`/`strncmp` on it; the check does
   not cover memory unmapped after it returns.
+- Inside a `sigsetjmp` window, read with plain loads, not SafeAccess: `loadStackSlot()`
+  for stack slots, and `<false>` for the VMStructs accessors' `template <bool safe>`
+  (no default; `<true>` outside a window). Debug builds assert an active window on
+  `<false>`. `SafeAccess::safeCopy`/`isReadableCString` stay, since libc faults are not recovered.
 - Whole walks: `sigsetjmp` + `JmpCtxScope` (`guards.h`), used exactly as documented
   there — construct the scope before `sigsetjmp(ctx, 1)` (savemask must be 1); at the
   landing pad call `SIGNAL_HANDLER_UNWIND_AFTER_LONGJMP()` then `restore()` before

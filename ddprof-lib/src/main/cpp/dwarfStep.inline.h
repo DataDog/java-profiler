@@ -128,7 +128,7 @@ inline bool advanceDwarfFrame(WalkPc& walk_pc, uintptr_t& sp, uintptr_t& fp,
             if (!aligned(fp_addr)) {
                 return false;
             }
-            fp = (uintptr_t)SafeAccess::load(INJECT_FAULT_ADDRESS_LIKELY((void**)fp_addr));
+            fp = (uintptr_t)loadStackSlot(INJECT_FAULT_ADDRESS_LIKELY((void**)fp_addr));
         }
 
         if (EMPTY_FRAME_SIZE > 0 || f.pc_off != DW_LINK_REGISTER) {
@@ -137,7 +137,7 @@ inline bool advanceDwarfFrame(WalkPc& walk_pc, uintptr_t& sp, uintptr_t& fp,
                 return false;
             }
             walk_pc.setRecoveredPc(
-                stripPointer(SafeAccess::load(INJECT_FAULT_ADDRESS_LIKELY((void**)pc_addr))),
+                stripPointer(loadStackSlot(INJECT_FAULT_ADDRESS_LIKELY((void**)pc_addr))),
                 f.isSignalFrame());
         } else if (leaf.owns(walk_pc, prev_sp)) {
             walk_pc.setRecoveredPc(leaf.lr, f.isSignalFrame());

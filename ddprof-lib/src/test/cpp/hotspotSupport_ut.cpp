@@ -17,6 +17,8 @@
 #include "../../main/cpp/hotspot/hotspotSupport.h"
 #include "../../main/cpp/gtest_crash_handler.h"
 #include "../../main/cpp/hotspot/vmStructs.inline.h"
+#include "../../main/cpp/threadLocalData.inline.h"
+#include "protectedWindowTestSupport.h"
 
 static constexpr char HOTSPOT_SUPPORT_TEST_NAME[] = "HotspotSupportTest";
 class HotspotSupportGlobalSetup {
@@ -34,10 +36,15 @@ public:
         return HotspotSupport::captureVtableReceiver(frame, pc, sp, fp, features);
     }
 
+    // Inside a window, as withUcontextFaultRecovery() runs it; a fault fails the test.
     static int getJavaTraceAsync(void* context, ASGCT_CallFrame* frames, int max_depth,
                                  StackContext* java_ctx, bool* truncated = nullptr) {
         HotspotStackFrame::RegisterSnapshot snapshot(context);
-        return HotspotSupport::getJavaTraceAsync(context, frames, max_depth, java_ctx, truncated, snapshot);
+        volatile int depth = -1;
+        EXPECT_TRUE(runInProtectedWindow(ProfiledThread::current(), [&] {
+            depth = HotspotSupport::getJavaTraceAsync(context, frames, max_depth, java_ctx, truncated, snapshot);
+        }));
+        return depth;
     }
 
     static int getJavaTraceAsyncWithRecovery(void* context, ASGCT_CallFrame* frames, int max_depth,
@@ -212,6 +219,12 @@ protected:
         frame.restore(0x1000, 0x2000, 0x3000);
         setReceiver(reinterpret_cast<uintptr_t>(_oop));
         _features.vtable_target = 1;
+        ProfiledThread::initCurrentThread();
+        ASSERT_NE(nullptr, ProfiledThread::current());
+    }
+
+    void TearDown() override {
+        ProfiledThread::release();
     }
 
     void setReceiver(uintptr_t receiver) {
@@ -226,9 +239,14 @@ protected:
 #endif
     }
 
+    // Captures inside a window, like walkVM() and getJavaTraceAsync() do.
     VMSymbol* capture(uintptr_t pc = 0x1000, uintptr_t sp = 0x2000, uintptr_t fp = 0x3000) {
         HotspotStackFrame frame(&_ctx);
-        return HotspotSupportTestAccessor::captureVtableReceiver(frame, pc, sp, fp, _features);
+        VMSymbol* symbol = nullptr;
+        EXPECT_TRUE(runInProtectedWindow(ProfiledThread::current(), [&] {
+            symbol = HotspotSupportTestAccessor::captureVtableReceiver(frame, pc, sp, fp, _features);
+        }));
+        return symbol;
     }
 
     static constexpr int kNarrowKlassShift = 3;
@@ -556,7 +574,7 @@ protected:
         _layout.set(_frame_size_offset, offset(offsetof(Blob, frame_size)));
         _heap = {_blocks, _blocks + 2, _segmap};
         ASSERT_EQ(reinterpret_cast<VMNMethod*>(&_blocks[GetParam() ? 0 : 1].blob),
-                  CodeHeap::findNMethod(reinterpret_cast<const void*>(leafPC())));
+                  CodeHeap::findNMethod<true>(reinterpret_cast<const void*>(leafPC())));
         const void* stub_start = nullptr;
         const char* stub_name = nullptr;
         ASSERT_EQ(GetParam(), JitCodeCache::findRuntimeStub(reinterpret_cast<const void*>(leafPC()),
@@ -698,6 +716,19 @@ TEST_P(AsgctVtableReceiverTest, VmAnchorSeededReturnAddressDoesNotCaptureInterru
     }
 }
 
+#ifdef DEBUG
+// walkVM reads the thread, anchor, code heap, metadata and native marks with
+// plain loads inside its window. The anchor-seeded walk skips the receiver
+// capture, the one read that keeps SafeAccess.
+TEST_P(AsgctVtableReceiverTest, VmWalkIssuesNoSafeFetchInsideItsWindow) {
+    prepareWalk();
+    _thread.anchor = {reinterpret_cast<uintptr_t>(_stack), 0, reinterpret_cast<const void*>(leafPC())};
+    long long before = Counters::getCounter(SAFEFETCH_WHILE_PROTECTED);
+    ASSERT_EQ(2, HotspotSupportTestAccessor::walkVM(&_ctx, _frames, 2, _features, true));
+    EXPECT_EQ(before, Counters::getCounter(SAFEFETCH_WHILE_PROTECTED));
+}
+#endif
+
 TEST_P(AsgctVtableReceiverTest, CompiledPrefixSaturationDoesNotRetryWithZeroBudget) {
     struct Klass { jmethodID* ids; };
     struct Pool { Klass* holder; };
@@ -722,7 +753,7 @@ TEST_P(AsgctVtableReceiverTest, CompiledPrefixSaturationDoesNotRetryWithZeroBudg
     auto* nmethod = reinterpret_cast<VMNMethod*>(&_blocks[1].blob);
     ASSERT_TRUE(nmethod->isNMethod());
     ASSERT_TRUE(nmethod->isAlive());
-    ASSERT_EQ(ids[1], nmethod->method()->id());
+    ASSERT_EQ(ids[1], nmethod->method<true>()->id<true>());
 
     // The registered-stub case redirects java_ctx into the unregistered compiled blob.
     StackContext java_ctx{};

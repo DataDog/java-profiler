@@ -840,7 +840,7 @@ TEST_F(WalkJavaStackUcontextRestoreTest, FaultInsideProfilerRangeRecoversAndRest
         // the anchor's pre-mutation pc via saveJavaAnchor() before patching
         // it to a new value (hotspotSupport.cpp:1176/1183).
         ctx_snapshot.saveJavaAnchor(anchor, original_pc);
-        anchor->setLastJavaPC(reinterpret_cast<const void*>(0xDEAD1234));
+        anchor->setLastJavaPC<false>(reinterpret_cast<const void*>(0xDEAD1234));
         EXPECT_EQ(reinterpret_cast<const void*>(0xDEAD1234), anchor->lastJavaPC())
             << "setLastJavaPC() itself must have taken effect before the fault, "
                "otherwise the restore assertion below would hold trivially";
