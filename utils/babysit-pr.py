@@ -42,6 +42,8 @@ GH_TIMEOUT_S = 60
 GIT_TIMEOUT_S = 120
 PUSH_TIMEOUT_S = 300
 READ_RETRIES = 3
+GITHUB_HOST = "github.com"
+REMOTE_SCHEMES = ("https", "ssh", "git", "git+ssh", "ssh+git")
 CARRIED = ("bits_triggered", "bits_rerequested", "replied", "retried_runs")
 
 
@@ -81,9 +83,11 @@ def sleep(seconds):
     time.sleep(seconds * float(os.environ.get("BABYSIT_SLEEP_SCALE", "1")))
 
 
-def run(cmd, timeout, retries=1, stdin=None, cwd=None, whole=False, env=None):
+def run(cmd, timeout, retries=1, stdin=None, cwd=None, whole=False, env=None, binary=False):
     """(rc, stdout, stderr). A timeout counts as a failed attempt; after the last attempt
-    it raises EnvError so no caller mistakes a hung call for an answer."""
+    it raises EnvError so no caller mistakes a hung call for an answer. binary returns
+    raw bytes: text mode decodes with errors=replace, which rewrites non-UTF-8 bytes."""
+    decode = {} if binary else {"text": True, "errors": "replace"}
     for attempt in range(retries):
         limit = timeout
         if _budget_end is not None:
@@ -94,8 +98,8 @@ def run(cmd, timeout, retries=1, stdin=None, cwd=None, whole=False, env=None):
                 raise OutOfTime(started=attempt > 0)
             limit = min(timeout, left)
         try:
-            res = subprocess.run(cmd, input=stdin, capture_output=True, text=True,
-                                 timeout=limit, cwd=cwd, errors="replace", env=env)
+            res = subprocess.run(cmd, input=stdin, capture_output=True,
+                                 timeout=limit, cwd=cwd, env=env, **decode)
         except subprocess.TimeoutExpired:
             if limit < timeout:
                 raise OutOfTime(started=True)
@@ -222,7 +226,7 @@ def push_destination(st):
     the tip check and the push must both target this URL. Multiple push URLs are
     refused: the lease cannot pin which one would receive the push."""
     urls = git("config", "--get-all", "remote.%s.pushurl" % st["remote"], check=False) or \
-        git("config", "--get-all", "remote.%s.url" % st["remote"], check=False) or []
+        git("config", "--get-all", "remote.%s.url" % st["remote"], check=False) or ""
     urls = [u for u in urls.splitlines() if u]
     if len(urls) != 1:
         raise EnvError("remote %s has %d push URLs; a handoff push needs exactly one"
@@ -230,23 +234,42 @@ def push_destination(st):
     return urls[0]
 
 
-def remote_hosts_repo(url, full_name):
-    """True when url's repository path is full_name. Local or unrecognized schemes (test
-    fixtures, mirrors) carry no verifiable repo path and are accepted."""
-    if "://" not in url and not url.startswith(("git@", "ssh://")):
-        return True
-    if url.startswith("git@"):
-        path = url.split(":", 1)[-1]  # scp-like syntax: git@host:owner/repo.git
-    else:
+def remote_url_parts(url):
+    """(host, path) of a network remote URL, (None, path) of a local one, or None for any
+    other form. Git reads a colon before the first slash as scp-like [user@]host:path."""
+    if url.startswith("file://"):
+        return None, urlsplit(url).path
+    if "://" in url:
         parsed = urlsplit(url)
-        path = parsed.path
-        if parsed.scheme == "ssh" and parsed.path.startswith("/") and ":" in parsed.path:
-            path = parsed.path[1:].replace(":", "/", 1)  # ssh://git@host:owner/repo.git
-    path = path.lstrip("/")
-    for suffix in (".git", "/"):
-        if path.endswith(suffix):
-            path = path[:-len(suffix)]
-    return not full_name or path == full_name
+        if parsed.scheme not in REMOTE_SCHEMES:
+            return None
+        try:
+            parsed.port  # a non-numeric port is no URL git can reach
+        except ValueError:
+            return None
+        return parsed.hostname or "", parsed.path
+    colon, slash = url.find(":"), url.find("/")
+    if colon > 0 and (slash < 0 or colon < slash):
+        return url[:colon].rsplit("@", 1)[-1], url[colon + 1:]
+    return None, url
+
+
+def remote_hosts_repo(url, full_name):
+    """True when url names full_name on GITHUB_HOST; owner and repository names compare
+    case-insensitively, like GitHub's. A local path carries no repository identity and
+    passes only when it exists and BABYSIT_ALLOW_LOCAL_REMOTE=1 (the tests' fixtures)."""
+    parts = remote_url_parts(url)
+    if parts is None:
+        return False
+    host, path = parts
+    if host is None:
+        return os.environ.get("BABYSIT_ALLOW_LOCAL_REMOTE") == "1" and os.path.exists(path)
+    if host.lower() != GITHUB_HOST:
+        return False
+    path = path.strip("/")
+    if path.endswith(".git"):
+        path = path[:-len(".git")]
+    return not full_name or path.lower() == full_name.lower()
 
 
 def trusted_remote(st):
@@ -272,17 +295,34 @@ def trusted_remote(st):
                    % (base_repo, ", ".join(remotes)))
 
 
-def fetch_trusted_rev(st):
-    """Freshly fetch the trusted branch and return its commit. A stale local
-    remote-tracking ref would keep trusting a bot id revoked on the base branch."""
+def trusted_branch(st):
+    """The base repository's default branch, the only ref trust-gating code and policy
+    are read from: a PR author picks the PR's base ref, and a branch they can push to
+    must never decide which bots and markers are trusted."""
+    if not st.get("trusted_branch"):
+        branch = (gh_api("repos/%s" % REPO) or {}).get("default_branch")
+        if not branch:
+            raise EnvError("cannot resolve the default branch of %s (the trust gate fails "
+                           "closed without it)" % REPO)
+        st["trusted_branch"] = branch
+    return st["trusted_branch"]
+
+
+def fetch_branch(st, branch):
+    """Freshly fetch branch from the trusted remote and return its commit. A stale local
+    remote-tracking ref would keep trusting a bot id revoked there."""
     remote = trusted_remote(st)
     rc, _, err = run(["git", "fetch", "-q", remote,
-                      "+refs/heads/%s:refs/remotes/%s/%s" % (st["base"], remote, st["base"])],
+                      "+refs/heads/%s:refs/remotes/%s/%s" % (branch, remote, branch)],
                      GIT_TIMEOUT_S)
     if rc != 0:
         raise EnvError("cannot refresh %s/%s (the trust gate fails closed without it): %s"
-                       % (remote, st["base"], err.strip()))
-    return git("rev-parse", "refs/remotes/%s/%s" % (remote, st["base"]))
+                       % (remote, branch, err.strip()))
+    return git("rev-parse", "refs/remotes/%s/%s" % (remote, branch))
+
+
+def fetch_trusted_rev(st):
+    return fetch_branch(st, trusted_branch(st))
 
 
 def trusted_source(path, rev):
@@ -384,6 +424,7 @@ def cmd_start(a):
             # the wrong repository while the replies claim a fix that never landed there.
             st = dict(carried, pr=a.pr, branch=branch, base=pr["base"]["ref"],
                       base_repo=((pr.get("base") or {}).get("repo") or {}).get("full_name"),
+                      trusted_branch=((pr.get("base") or {}).get("repo") or {}).get("default_branch"),
                       head_repo=(pr.get("head") or {}).get("repo", {}).get("full_name"),
                       remote=remote,
                       parent_checkout=git("rev-parse", "--show-toplevel"),
@@ -405,7 +446,7 @@ def cmd_start(a):
             st["parent_checkout"] = git("rev-parse", "--show-toplevel")
             log(st, "resumed", "worker relaunched on `%s`" % st["expected_head"][:9])
         # Refresh the trusted branch on every start: a stale local remote-tracking ref
-        # would keep trusting a bot id revoked on the base branch.
+        # would keep trusting a bot id revoked on the default branch.
         fetch_trusted_rev(st)
         # Saved before the status-comment POST, with heartbeat 0: if this process dies
         # mid-POST, the next start resumes this run with its deadline.
@@ -450,7 +491,8 @@ def make_trusted(st, author_id, author_login):
     rev = fetch_trusted_rev(st)  # fresh: a stale ref would keep a revoked bot trusted
     ids = policy.parse_trusted_bot_ids(trusted_source(".github/scripts/bits_review_gate_policy.py", rev))
     if not ids:  # an empty set would silently demote every Bits finding to untrusted
-        raise EnvError("no TRUSTED_BOT_IDS literal in origin/main's bits_review_gate_policy.py")
+        raise EnvError("no TRUSTED_BOT_IDS literal in %s's bits_review_gate_policy.py"
+                       % trusted_branch(st))
 
     def trusted(user):
         if not isinstance(user, dict):
@@ -874,8 +916,10 @@ def cmd_stage_handoff(a):
             try:
                 # Seed the temp index from the expected head first: an empty index would
                 # report every tracked file a local ignore rule skips as deleted.
-                run(["git", "read-tree", st["expected_head"]], GIT_TIMEOUT_S, cwd=top, env=env_index)
-                run(["git", "add", "-A"], GIT_TIMEOUT_S, cwd=top, env=env_index)
+                for cmd in (["git", "read-tree", st["expected_head"]], ["git", "add", "-A"]):
+                    rc, _, err = run(cmd, GIT_TIMEOUT_S, cwd=top, env=env_index)
+                    if rc != 0:
+                        raise Refused("git %s failed: %s" % (cmd[1], err.strip()))
                 files = [f for f in run(["git", "diff", "--cached", "--name-only", "--no-renames", "-z",
                                          st["expected_head"]], GIT_TIMEOUT_S, cwd=top,
                                         env=env_index)[1].split("\0") if f]
@@ -896,12 +940,13 @@ def cmd_stage_handoff(a):
                 # later stop summary must not point at rewritten bytes.
                 fd, tmp_patch = tempfile.mkstemp(dir=state_dir(), prefix=".patch-")
                 rc = run(["git", "diff", "--cached", "--binary", "--full-index", st["expected_head"]],
-                         GIT_TIMEOUT_S, cwd=top, env=env_index)
+                         GIT_TIMEOUT_S, cwd=top, env=env_index, binary=True)
                 if rc[0] != 0:
+                    os.close(fd)
                     os.unlink(tmp_patch)
-                    raise Refused("git diff failed: %s" % rc[2].strip())
+                    raise Refused("git diff failed: %s" % rc[2].decode("utf-8", "replace").strip())
                 with os.fdopen(fd, "wb") as f:
-                    f.write(rc[1].encode("utf-8", "surrogateescape"))
+                    f.write(rc[1])
                 os.replace(tmp_patch, patch)
             except Refused:
                 shutil.rmtree(os.path.dirname(index), ignore_errors=True)
@@ -961,9 +1006,14 @@ def cmd_apply_handoff(a):
                 # A crash between `git apply --index` and the commit leaves the patch in
                 # the index and worktree. Resume only when the tree is exactly the applied
                 # patch; anything else falls back to the dirty-tree refusal below.
-                diff = subprocess.run(["git", "diff", "--binary", "--full-index", "HEAD"], capture_output=True)
+                # A timed-out diff proves nothing: it refuses like any other mismatch.
+                try:
+                    rc, out, _ = run(["git", "diff", "--binary", "--full-index", "HEAD"],
+                                     GIT_TIMEOUT_S, binary=True)
+                except EnvError:
+                    rc, out = 1, None
                 with open(h["patch"], "rb") as f:
-                    resume = diff.returncode == 0 and diff.stdout == f.read()
+                    resume = rc == 0 and out == f.read()
                 if not resume:
                     raise Refused("a previous apply left the checkout dirty with something other "
                                   "than this handoff; commit or stash those changes first")
@@ -1008,21 +1058,22 @@ def committed_files(base, commit):
 
 
 def same_patch(base, commit, patch):
-    # Byte-level compare through a raw subprocess: run() decodes with errors=replace,
-    # which would round-trip non-UTF-8 patch bytes differently than the file holds.
-    res = subprocess.run(["git", "diff", "--binary", "--full-index", base, commit],
-                         capture_output=True)
+    # Byte-level compare; a timed-out diff or a missing patch proves nothing and
+    # refuses the adoption.
     try:
+        rc, out, _ = run(["git", "diff", "--binary", "--full-index", base, commit],
+                         GIT_TIMEOUT_S, binary=True)
         with open(patch, "rb") as f:
-            return res.returncode == 0 and res.stdout == f.read()
-    except OSError:  # a missing patch proves nothing: refuse the adoption
+            return rc == 0 and out == f.read()
+    except (EnvError, OSError):
         return False
 
 
 def is_signed(commit):
-    """True when the commit object carries a signature header (gpgsig covers GPG and SSH)."""
-    headers = git("cat-file", "commit", commit).split("\n\n", 1)[0]
-    return "\ngpgsig " in headers
+    """True when the commit's signature verifies against a trusted key (%G? is G). A
+    gpgsig header alone proves nothing; SSH signatures verify only against
+    gpg.ssh.allowedSignersFile."""
+    return git("log", "-1", "--no-show-signature", "--format=%G?", commit, check=False) == "G"
 
 
 def commit_handoff(h):
@@ -1043,7 +1094,8 @@ def commit_handoff(h):
         raise Refused("git commit failed: %s" % err.strip())
     commit = git("rev-parse", "HEAD")
     if not is_signed(commit):
-        raise Refused("the commit is unsigned (set commit.gpgsign); never push unsigned commits")
+        raise Refused("the commit is unsigned or its signature does not verify (set commit.gpgsign "
+                      "and, for SSH keys, gpg.ssh.allowedSignersFile); never push unsigned commits")
     # A pre-commit hook that formats and stages extra files, or apply.whitespace=fix
     # rewriting bytes, would make the pushed tree differ from the patch the worker
     # verified: the commit must carry exactly the handoff's change, byte for byte.
@@ -1055,6 +1107,7 @@ def commit_handoff(h):
 
 def review_marker_fresh(st, branch):
     src = trusted_source("utils/review-marker.py", fetch_trusted_rev(st))
+    fetch_branch(st, st["base"])  # the --base range below reads this tracking ref
     # The base is pinned explicitly: without --base, review-marker.py picks the base
     # recorded in the marker itself, so a marker written against a different range
     # (stacked or retargeted PR) would pass this guard.
@@ -1072,12 +1125,7 @@ def guard_push(st, h, head):
         raise Refused("fix-push round cap (%d) reached" % MAX_ROUNDS)
     if time.time() >= st["deadline_at"]:
         raise Refused("the run's two-hour cap has passed; start a new run to push")
-    # The signature requirement covers the commits actually pushed, not only the one
-    # apply-handoff made: an unsigned amendment or replay must not slip through.
-    commits = git("rev-list", "--no-merges", "%s..%s" % (h["base_head"], head)).split()
-    unsigned = [c for c in commits if not is_signed(c)]
-    if unsigned:
-        raise Refused("outgoing commits are unsigned: %s" % ", ".join(c[:9] for c in unsigned))
+    outgoing = "%s..%s" % (h["base_head"], head)
     if h["kind"] == "rebase":
         # The base comes from the base repository's remote, not the head remote: a fork's
         # copy of the base branch can be stale or absent.
@@ -1090,6 +1138,16 @@ def guard_push(st, h, head):
             # any number of commits carries no merge commit in the replayed range.
             raise Refused("HEAD contains a merge commit above %s/%s; rebase instead"
                           % (st["remote"], st["base"]))
+        # A rebase pushes only the replay above the fetched base; the base's own new
+        # commits are already upstream and their signatures are not this push's to vouch.
+        outgoing = "FETCH_HEAD..%s" % head
+    # The signature requirement covers the commits actually pushed, not only the one
+    # apply-handoff made: an unsigned amendment or replay must not slip through.
+    commits = git("rev-list", "--no-merges", outgoing).split()
+    unsigned = [c for c in commits if not is_signed(c)]
+    if unsigned:
+        raise Refused("outgoing commits are unsigned or unverified: %s"
+                      % ", ".join(c[:9] for c in unsigned))
     # The push itself is the point of no return: a deadline that passed during the
     # fetch (five minutes on its own) must stop it here, not after the push.
     if time.time() >= st["deadline_at"]:
@@ -1181,7 +1239,9 @@ def cmd_push_and_reply(a):
         if not pushable and h["phase"] != "pushed":
             raise Refused("handoff phase %s cannot be pushed; run apply-handoff first" % h["phase"])
         short = h["pushed"][:9]
-        todo = [r for r in h["replies"] if r["to"] not in h["posted"] and r["to"] not in h.get("dead", [])]
+        # Keyed kind:id like replied: an inline comment and a review can share a number.
+        settled = set(h["posted"]) | {d.get("key") for d in h.get("dead", [])}
+        todo = [r for r in h["replies"] if handoff_reply_key(r) not in settled]
         existing = {k: comments(a.pr, k) for k in {r["kind"] for r in todo}}
         for r in todo:
             try:
@@ -1191,11 +1251,12 @@ def cmd_push_and_reply(a):
                     raise  # transient: the next invocation retries it
                 # A reply whose target is gone or rejected is never postable: dead-letter
                 # it instead of stranding the remaining replies behind it forever.
-                h.setdefault("dead", []).append({"to": r["to"], "reason": str(e)[:200]})
+                h.setdefault("dead", []).append({"key": handoff_reply_key(r), "to": r["to"],
+                                                 "kind": r["kind"], "reason": str(e)[:200]})
                 log(st, "reply-dead", "%s %d: %s" % (r["kind"], r["to"], str(e)[:80]))
                 save(st)
                 continue
-            h["posted"].append(r["to"])
+            h["posted"].append(handoff_reply_key(r))
             save(st)
         done = h.setdefault("reviewers_done", [])
         remaining = [login for login in h["reviewers"] if login not in done]
@@ -1222,6 +1283,10 @@ def cmd_push_and_reply(a):
           "replies_dead": h.get("dead", []),
           "fix_rounds_left": MAX_ROUNDS - st["fix_rounds_used"]})
     return 0
+
+
+def handoff_reply_key(r):
+    return "%s:%d" % (r["kind"], r["to"])
 
 
 def _reply_gone(e):
