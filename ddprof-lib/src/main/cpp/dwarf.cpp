@@ -282,7 +282,10 @@ void DwarfParser::parseEhFrame(const char *eh_frame, size_t size) {
       // The augmentation data length field (and the data itself) is only present when the CIE
       // augmentation string starts with 'z'.
       if (_ptr + 8 > record_end) {
-        break;
+        // Same per-record granularity as the augmentation-length rejection
+        // below: the record boundary is known, so skip it and keep parsing.
+        _ptr = record_end;
+        continue;
       }
       u32 range_start = (u32)(getPtr() - _image_base);
       u32 range_len = get32();
