@@ -217,7 +217,7 @@ public:
 // Usage:
 //   sigjmp_buf ctx;
 //   JmpCtxScope jmp_scope(prof_thread);       // pt must be non-null
-//   if (sigsetjmp(ctx, 1) != 0) {             // savemask=1: see note below
+//   if (sigsetjmp(ctx, CRASH_PROTECTION_SAVEMASK) != 0) {  // see note below
 //     SIGNAL_HANDLER_UNWIND_AFTER_LONGJMP();
 //     jmp_scope.restore();                    // disarm before anything else
 //     return recovery_value;
@@ -230,9 +230,15 @@ public:
 // guard only ever reinstates the context that was live when it was
 // constructed, so use one scope per sigjmp_buf.
 //
-// savemask must be 1: the siglongjmp originates inside the SIGSEGV handler,
-// where the kernel has SIGSEGV blocked, so without restoring the saved mask the
-// signal would stay blocked and the next fault on this thread would be fatal.
+// The jump leaves SIGSEGV blocked unless the mask is restored, or the next fault is fatal.
+// macOS: savemask 0, since siglongjmp's sigprocmask pins SIGPROF to this thread; checkFault()
+// restores the mask with pthread_sigmask instead.
+#ifdef __APPLE__
+constexpr int CRASH_PROTECTION_SAVEMASK = 0;
+#else
+constexpr int CRASH_PROTECTION_SAVEMASK = 1;
+#endif
+
 class JmpCtxScope {
 public:
     // `pt` must be non-null.

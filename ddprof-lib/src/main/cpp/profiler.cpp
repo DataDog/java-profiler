@@ -2956,5 +2956,6 @@ void Profiler::checkFault(ProfiledThread* thrd, siginfo_t *siginfo, void *uconte
 
     thrd->resetCrashHandler();
     Counters::increment(STACKWALK_LONGJMP_RECOVERED);
+    OS::restoreSignalMaskBeforeLongjmp(ucontext);
     siglongjmp(*thrd->getJmpCtx(), 1);
 }

@@ -1,0 +1,150 @@
+/*
+ * Copyright 2026, Datadog, Inc.
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * A recovered crash-protection fault must not change which threads the process-wide
+ * ITIMER_PROF engine samples. On macOS, a siglongjmp from a savemask-1 buffer calls
+ * sigprocmask, which pins every later process-directed SIGPROF to the calling thread.
+ */
+
+#include <gtest/gtest.h>
+
+#include <atomic>
+#include <pthread.h>
+#include <signal.h>
+#include <sys/time.h>
+
+#include "guards.h"
+#include "profiler.h"
+#include "threadLocalData.inline.h"
+
+namespace {
+
+std::atomic<int> g_faulter_hits{0};
+std::atomic<int> g_observer_hits{0};
+thread_local int t_role = 0;  // 1 = faulting thread, 2 = observer (test thread)
+std::atomic<bool> g_segv_handled{false};
+std::atomic<bool> g_fault_started{false};
+
+__attribute__((noinline)) void faultOnNull();
+
+struct Phase {
+    std::atomic<int> stage{0};  // 1 = fault recovered, 2 = may exit
+    std::atomic<bool> recovered_ok{false};
+    std::atomic<bool> segv_unblocked{false};
+};
+Phase g_phase;
+
+// Faults inside the faulter's first SIGPROF delivery, like a walkVM recovery does: the
+// kernel-delivered handler context is what makes the mask restore pin the timer on macOS.
+void faultInsideHandler() {
+    ProfiledThread* pt = ProfiledThread::current();
+    volatile bool recovered = false;
+    sigjmp_buf ctx;
+    JmpCtxScope scope(pt);
+    if (sigsetjmp(ctx, CRASH_PROTECTION_SAVEMASK) != 0) {
+        scope.restore();
+        recovered = true;
+    } else {
+        scope.install(&ctx);
+        faultOnNull();
+    }
+    sigset_t cur;
+    pthread_sigmask(SIG_BLOCK, nullptr, &cur);
+    g_phase.segv_unblocked.store(sigismember(&cur, SIGSEGV) == 0);
+    g_phase.recovered_ok.store(recovered);
+    g_phase.stage.store(1);
+}
+
+void sigprofHandler(int) {
+    if (t_role == 1) {
+        g_faulter_hits.fetch_add(1, std::memory_order_relaxed);
+        if (g_phase.stage.load() == 0 && !g_fault_started.exchange(true)) {
+            faultInsideHandler();
+        }
+    } else if (t_role == 2) {
+        g_observer_hits.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+// Mirrors Profiler::segvHandler's recovery step; a unit-test binary has no profiler range,
+// so checkFault() recovers unconditionally while a landing pad is installed.
+void segvHandler(int, siginfo_t* si, void* uc) {
+    g_segv_handled.store(true, std::memory_order_relaxed);
+    Profiler::checkFault(ProfiledThread::current(), si, uc);
+}
+
+void faultOnNull() {
+    *static_cast<volatile int*>(nullptr) = 1;
+}
+
+// Spins on the calling thread until `hits` has grown by `delta`, or ~3 s of wall time pass.
+bool observerGetsSamples(int delta) {
+    int start = g_observer_hits.load();
+    timespec t0;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    volatile unsigned long sink = 0;
+    while (g_observer_hits.load() - start < delta) {
+        sink = sink + 1;
+        timespec t1;
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+        if (t1.tv_sec - t0.tv_sec >= 3) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void* faulterMain(void*) {
+    t_role = 1;
+    ProfiledThread::initCurrentThread();
+    // Keep burning CPU so a pinned timer has this thread as its target.
+    while (g_phase.stage.load() < 2) {
+    }
+    ProfiledThread::release();
+    return nullptr;
+}
+
+}  // namespace
+
+TEST(CrashProtectionSigmask, RecoveredFaultKeepsCpuSamplingOnOtherThreads) {
+    struct sigaction prof_sa = {}, segv_sa = {}, old_prof, old_segv, old_bus;
+    prof_sa.sa_handler = sigprofHandler;
+    sigemptyset(&prof_sa.sa_mask);
+    ASSERT_EQ(0, sigaction(SIGPROF, &prof_sa, &old_prof));
+    segv_sa.sa_sigaction = segvHandler;
+    segv_sa.sa_flags = SA_SIGINFO;
+    sigemptyset(&segv_sa.sa_mask);
+    ASSERT_EQ(0, sigaction(SIGSEGV, &segv_sa, &old_segv));
+    ASSERT_EQ(0, sigaction(SIGBUS, &segv_sa, &old_bus));
+
+    itimerval tv = {{0, 1000}, {0, 1000}}, off = {};
+    pthread_t faulter;
+    t_role = 2;  // the test thread is the observer
+    ASSERT_EQ(0, setitimer(ITIMER_PROF, &tv, nullptr));
+
+    // Precondition: the observer is sampled before any fault.
+    EXPECT_TRUE(observerGetsSamples(5)) << "observer received no SIGPROF before the fault";
+
+    ASSERT_EQ(0, pthread_create(&faulter, nullptr, faulterMain, nullptr));
+    while (g_phase.stage.load() < 1) {
+    }
+    EXPECT_TRUE(g_segv_handled.load()) << "the fault never reached the SIGSEGV handler";
+    EXPECT_TRUE(g_phase.recovered_ok.load()) << "landing pad was not taken";
+    EXPECT_TRUE(g_phase.segv_unblocked.load()) << "SIGSEGV is still blocked after recovery";
+
+    // The faulter is alive and busy: the observer must still be sampled.
+    EXPECT_TRUE(observerGetsSamples(5)) << "observer starved while the faulting thread was alive";
+
+    g_phase.stage.store(2);
+    pthread_join(faulter, nullptr);
+
+    // After the faulter exits, sampling must still reach the observer.
+    EXPECT_TRUE(observerGetsSamples(5)) << "observer starved after the faulting thread exited";
+
+    setitimer(ITIMER_PROF, &off, nullptr);
+    t_role = 0;
+    sigaction(SIGPROF, &old_prof, nullptr);
+    sigaction(SIGSEGV, &old_segv, nullptr);
+    sigaction(SIGBUS, &old_bus, nullptr);
+}

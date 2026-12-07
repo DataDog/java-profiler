@@ -344,7 +344,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
     volatile int depth = 0;
     int actual_max_depth = truncated ? max_depth + 1 : max_depth;
 
-    if (sigsetjmp(crash_protection_ctx, 1) != 0) {
+    if (sigsetjmp(crash_protection_ctx, CRASH_PROTECTION_SAVEMASK) != 0) {
         // checkFault() does a siglongjmp from inside segvHandler, bypassing
         // segvHandler's SignalHandlerScope destructor.  Compensate.
         SIGNAL_HANDLER_UNWIND_AFTER_LONGJMP();
@@ -1481,7 +1481,7 @@ int HotspotSupport::walkCurrentJavaStack(StackWalkRequest& request) {
   // JVMTI callbacks keep this thread's anchor stable while it is inspected.
   sigjmp_buf crash_protection_ctx;
   JmpCtxScope jmp_scope(prof_thread);
-  if (sigsetjmp(crash_protection_ctx, 1) != 0) {
+  if (sigsetjmp(crash_protection_ctx, CRASH_PROTECTION_SAVEMASK) != 0) {
     // checkFault() does a siglongjmp from inside segvHandler, bypassing
     // segvHandler's SignalHandlerScope destructor.  Compensate.
     SIGNAL_HANDLER_UNWIND_AFTER_LONGJMP();
@@ -2159,7 +2159,7 @@ static bool protectedWalk(ProfiledThread* prof_thread, ResolvedMethod& result, W
     // the kernel has SIGSEGV blocked, so without restoring the saved mask the
     // signal would stay blocked and the next fault on this thread would be
     // fatal.
-    if (sigsetjmp(crash_protection_ctx, 1) != 0) {
+    if (sigsetjmp(crash_protection_ctx, CRASH_PROTECTION_SAVEMASK) != 0) {
       // checkFault() does a siglongjmp from inside segvHandler, bypassing
       // segvHandler's SignalHandlerScope destructor. Compensate, then disarm
       // before touching anything that could fault again.

@@ -803,7 +803,7 @@ MethodInfo *Lookup::fillMethod(ASGCT_CallFrame &frame, jmethodID method_id,
   // the kernel has SIGSEGV blocked, so without restoring the saved mask the
   // signal would stay blocked and the next fault on this thread would be
   // fatal.
-  if (sigsetjmp(crash_protection_ctx, 1) != 0) {
+  if (sigsetjmp(crash_protection_ctx, CRASH_PROTECTION_SAVEMASK) != 0) {
     // checkFault() absorbed a fault raised somewhere in fillMethod() and
     // jumped back here, bypassing the SIGNAL_HANDLER_GUARD() destructor in
     // segvHandler()/busHandler(); compensate for it, then disarm before

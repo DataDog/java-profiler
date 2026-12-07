@@ -187,6 +187,11 @@ class OS {
     // and never forwarded). signalOriginCheckEnabled() returns false on macOS.
     static void forwardForeignSignal(int signo, siginfo_t* siginfo, void* ucontext);
 
+    // Called by checkFault() before it siglongjmps to a crash-protection landing pad: applies
+    // the faulting code's mask (from `ucontext`) to the calling thread only. No-op on Linux,
+    // where the jump restores the mask itself. Async-signal-safe.
+    static void restoreSignalMaskBeforeLongjmp(void* ucontext);
+
     // Runtime feature flag: is the signal origin check active? Reads
     // DDPROF_SIGNAL_ORIGIN_CHECK env var and caches the result. Default on;
     // set to "false"/"0"/"off"/"no" to disable (regression tests only).
