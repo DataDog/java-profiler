@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 # Copyright 2026, Datadog, Inc.
-"""Claude Code PreToolUse hook: block commands that mention `gh pr create|new|ready`
-while the branch's review marker is stale, `gh pr create` whose title and body
-reference no ticket, and `gh pr ready` whose PR description was last edited before
-the PR's head commit. A single plain `gh pr create|new|ready` call that certainly targets
-another repository than this one is not gated. Pushes are gated by .githooks/pre-push."""
+"""Claude Code PreToolUse hook: block commands that mention `gh pr create|new|ready|edit`
+while the branch's review marker is stale, `gh pr create` whose title and body reference
+no ticket or violate the pr-writing conventions (template sections, human-review
+assessment, human_review:* label agreement), `gh pr ready` whose PR description was last
+edited before the PR's head commit or whose live description and labels violate the
+conventions, and `gh pr edit` whose resulting description or labels would violate the
+conventions. A single plain `gh pr create|new|ready` call that certainly targets another
+repository than this one is not gated. Pushes are gated by .githooks/pre-push."""
 
 import json
 import os
@@ -17,7 +20,7 @@ import sys
 
 # Matched on raw text, not parsed: subshells, `bash -c`, if/then and multi-line
 # commands cannot hide it. The cost is a false block when the text is only quoted.
-PR_CMD = re.compile(r"\bgh\b[^\n]*?\bpr\s+(create|new|ready)\b([^\n;&|)]*)")
+PR_CMD = re.compile(r"\bgh\b[^\n]*?\bpr\s+(create|new|ready|edit)\b([^\n;&|)]*)")
 # Anything that can point gh or git at another checkout than the payload cwd.
 DIR_CHANGE = re.compile(r"(^|[\s;&|(){}])(cd|pushd|popd)(\s|$)|\bGIT_(DIR|WORK_TREE)="
                         r"|\benv\b[^\n;&|]*\s(-C|--chdir)\b", re.M)
@@ -108,6 +111,15 @@ FILL_FLAGS = ("-f", "--fill", "--fill-first", "--fill-verbose")
 # The only valueless tokens the text is judged with. Anything else (--web, --editor,
 # --dry-run in any spelling, a combined short flag, a stray word) makes the text unknown.
 JUDGED_FLAGS = FILL_FLAGS + ("-d", "--draft")
+# `gh pr edit` flags with a value; only --body/--body-file and --add-label/--remove-label
+# can move the description or labels the conventions check judges, so only edits carrying
+# one of those are gated.
+EDIT_VALUE_FLAGS = {"--add-assignee", "--add-label", "--add-project", "--add-reviewer",
+                    "--remove-assignee", "--remove-label", "--remove-project",
+                    "--remove-reviewer", "--attach", "--title", "--body", "--body-file",
+                    "--milestone", "--base"}
+EDIT_SHORT = {"-b": "--body", "-F": "--body-file", "-t": "--title", "-B": "--base",
+              "-m": "--milestone", "-R": "--repo"}
 
 
 def parse_flags(tokens):
@@ -246,34 +258,46 @@ def gh_time(text):
     return None if dt.tzinfo is None else dt
 
 
-PR_TIMES_QUERY = ('query($i:ID!){node(id:$i){... on PullRequest{lastEditedAt createdAt'
-                  ' headRefOid commits(last:1){nodes{commit{committedDate}}}}}}')
+PR_READY_QUERY = ('query($i:ID!){node(id:$i){... on PullRequest{lastEditedAt createdAt'
+                  ' headRefOid body isCrossRepository author{login}'
+                  ' labels(first:100){nodes{name}}'
+                  ' commits(last:1){nodes{commit{committedDate}}}}}}')
 
 
-def stale_description(pr_id, approved_oid, cwd):
-    """True when the PR body was last edited before its head commit, so it may predate
-    the latest code. GitHub's updatedAt also moves on comments and on pushed commits, so
-    it cannot date the description: the body's own timestamps are compared (lastEditedAt,
-    createdAt fallback). The query pins the commit by the PR's own headRefOid: a value
-    differing from the marker-approved oid means the PR moved between the two gh calls,
-    and a committer date in the future cannot be dated reliably. None (fail open) when
-    gh fails, the PR has no commits, a timestamp is unparseable, or either check fires."""
-    out = gh_query(["api", "graphql", "-f", "query=" + PR_TIMES_QUERY,
-                    "-f", "i=" + pr_id,
-                    "--jq",
-                    ('(.data.node) as $p | '
-                     + '(($p.lastEditedAt // $p.createdAt) // "") + " "'
-                     + ' + ($p.headRefOid // "") + " "'
-                     + ' + ($p.commits.nodes[0].commit.committedDate // "")')], cwd)
-    parts = (out or "").split()
-    if len(parts) != 3 or parts[1] != approved_oid:
+def ready_block(pr_id, approved_oid, top):
+    """Reason to block `gh pr ready` after the marker check passed, or None. One GraphQL
+    query, pinned by the PR's own headRefOid (a value differing from the marker-approved
+    oid means the PR moved between the two gh calls), drives both gates: the description
+    must postdate the head commit (GitHub's updatedAt also moves on comments and pushed
+    commits, so the body's own timestamps are compared, lastEditedAt with a createdAt
+    fallback), and the live description and labels must satisfy the pr-writing
+    conventions. None (fail open) when gh fails, the PR has no commits, a timestamp is
+    unparseable, a committer date is in the future (a broken clock), or the PR is a
+    fork — CI exempts fork PRs too."""
+    out = gh_query(["api", "graphql", "-f", "query=" + PR_READY_QUERY,
+                    "-f", "i=" + pr_id, "--jq", "."], top)
+    try:
+        node = json.loads(out)["data"]["node"] if out else None
+    except (ValueError, KeyError, TypeError):
         return None
-    times = [gh_time(part) for part in (parts[0], parts[2])]
+    if not isinstance(node, dict) or node.get("headRefOid") != approved_oid:
+        return None
+    commits = (node.get("commits") or {}).get("nodes") or [{}]
+    times = [gh_time(node.get("lastEditedAt") or node.get("createdAt") or ""),
+             gh_time(commits[0].get("commit", {}).get("committedDate") or "")]
     if None in times:
         return None
     if times[1] > datetime.now(timezone.utc) + COMMIT_DATE_SKEW:
         return None
-    return times[0] < times[1]
+    if times[0] < times[1]:
+        return "the PR description was last edited before the PR's head commit and " \
+               "may not match the pushed code. Re-verify the title and description " \
+               "against the current diff, update or re-save it, then retry."
+    if node.get("isCrossRepository"):
+        return None  # another repository's PR: CI exempts fork PRs too
+    author = (node.get("author") or {}).get("login") or ""
+    labels = [l.get("name") for l in (node.get("labels") or {}).get("nodes") or []]
+    return conventions_reason(top, node.get("body"), labels, author=author)
 
 
 def network_root(name, top):
@@ -284,9 +308,10 @@ def network_root(name, top):
 
 
 def pr_text(rest, cwd):
-    """The title and body `gh pr create` will use, or None when unsure (CI checks those).
-    Only a simple command with literal values is judged; as in gh, the last flag wins,
-    --body-file beats --body, and explicit values beat a fill flag."""
+    """(title, body, labels) that `gh pr create` will use, or None when unsure (CI checks
+    those). Only a simple command with literal values is judged; as in gh, the last flag
+    wins, --body-file beats --body, and explicit values beat a fill flag. Labels come
+    from every -l/--label value, comma-split as gh does."""
     tokens = shell_words(rest)
     if tokens is None:
         return None
@@ -331,23 +356,159 @@ def pr_text(rest, cwd):
         body = filled[1] if body is None else body
     if title is None or body is None:
         return None
-    return title + "\n" + body
+    labels = []
+    for v in values.get("--label", []):
+        labels.extend(s for s in v.split(",") if s)
+    return title, body, labels
 
 
-def ticket_reason(top, cwd, rest):
+def ticket_reason(top, text):
     """None when the PR text references a ticket or cannot be known, else the block reason.
-    Uses origin/main's .github/scripts/check_pr_ticket.py, the script CI runs."""
+    Uses origin/main's .github/scripts/check_pr_ticket.py, the script CI runs. `text` is
+    pr_text's (title, body, labels)."""
     source = git_out(["show", TRUSTED_REF + ":.github/scripts/check_pr_ticket.py"], top)
-    text = pr_text(rest, cwd)
     if source is None or text is None:
         return None
-    env = {**os.environ, "PR_TITLE": text, "PR_BODY": "", "PR_AUTHOR": ""}
+    env = {**os.environ, "PR_TITLE": text[0], "PR_BODY": text[1], "PR_AUTHOR": ""}
     res = subprocess.run([sys.executable, "-I", "-c", source], cwd=top, env=env,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if res.returncode != 1:
         return None
     return "the PR title and body reference no ticket. Add a Jira key (PROF-<n>) or a " \
            "GitHub issue (#<n>), e.g. in the template's JIRA line; CI checks the same."
+
+
+def conventions_reason(top, body, labels, author="", is_bot=False, is_fork=False,
+                       prefix=""):
+    """None when the description and labels satisfy the pr-writing conventions or cannot
+    be known (CI checks those), else the block reason. Uses origin/main's
+    .github/scripts/check_pr_conventions.py, the script the CI PR conventions workflow
+    runs, with the given state: at create time the flags alone, at ready/edit time the
+    PR's live description and labels."""
+    source = git_out(["show", TRUSTED_REF + ":.github/scripts/check_pr_conventions.py"], top)
+    if source is None:
+        return None  # the gate is not on the default branch yet
+    env = {**os.environ, "PR_BODY": body or "", "PR_LABELS": json.dumps(labels or []),
+           "PR_AUTHOR": author or "", "PR_IS_BOT": "true" if is_bot else "",
+           "PR_IS_FORK": "true" if is_fork else ""}
+    res = subprocess.run([sys.executable, "-I", "-c", source], cwd=top, env=env,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    if res.returncode != 1:
+        return None  # 0 valid; any other exit is a script environment error: fail open
+    return ("%sthe PR description violates the pr-writing conventions:\n%s\n"
+            "Update the description or the human_review:* labels; the CI PR conventions "
+            "workflow checks the same (see .agents/skills/pr-writing/SKILL.md)."
+            % (prefix, res.stderr.decode(errors="replace").strip()))
+
+
+def known_repo(name, top):
+    """True when `name` is the protected repository or one of the checkout's remotes
+    (every fetch and push URL git uses, after url.<base>.insteadOf, lowercased)."""
+    names = {PROTECTED_REPO.lower()}
+    for r in (git_out(["remote"], top) or "").split():
+        for opts in (["--all"], ["--push", "--all"]):
+            url = git_out(["remote", "get-url", *opts, r], top)
+            m = url and REMOTE_URL.fullmatch(url)
+            if m:
+                names.add(m.group(1).lower())
+    return name.lower() in names
+
+
+def edit_flags(tokens):
+    """({long flag: [values]}, [selectors]) for a `gh pr edit` argument list, or None
+    when a value flag lacks its value, or an unknown short flag or cluster appears — a
+    command the parse cannot judge must not be gated on a guess."""
+    values, selectors, i = {}, [], 0
+    while i < len(tokens):
+        t = tokens[i]
+        if t.startswith("--"):
+            name, eq, value = t.partition("=")
+            if name in EDIT_VALUE_FLAGS:
+                if not eq:
+                    i += 1
+                    if i == len(tokens):
+                        return None
+                    value = tokens[i]
+                values.setdefault(name, []).append(value)
+        elif t.startswith("-") and len(t) > 1:
+            short = EDIT_SHORT.get(t[:2])
+            if short is None:
+                return None
+            if len(t) > 2:
+                values.setdefault(short, []).append(t[2:])
+            else:
+                i += 1
+                if i == len(tokens):
+                    return None
+                values.setdefault(short, []).append(tokens[i])
+        else:
+            selectors.append(t)
+        i += 1
+    return values, selectors
+
+
+def edit_reason(top, cwd, args_text, match_text):
+    """Reason to block `gh pr edit`, or None. Only an edit that touches the description
+    (--body/--body-file) or the labels (--add-label/--remove-label) is gated: gh's
+    resulting state is computed from the PR's live state and the flags, then judged by
+    the conventions script exactly as CI judges the edited PR. Anything the parse or gh
+    cannot pin down fails open (CI checks the result). An edit that certainly targets
+    another repository is not this repo's policy."""
+    tokens = shell_words(args_text)
+    if tokens is None:
+        return None
+    parsed = edit_flags(tokens)
+    if parsed is None:
+        return None
+    values, selectors = parsed
+    touches_body = "--body" in values or "--body-file" in values
+    touches_labels = "--add-label" in values or "--remove-label" in values
+    if not touches_body and not touches_labels:
+        return None
+    if len(selectors) > 1:
+        return None  # gh takes one selector; refuse the guess
+    repo = repo_flag(words(match_text))
+    if selectors:
+        url = PR_URL.fullmatch(selectors[0])
+        if url and not known_repo(url.group(1), top):
+            return None
+    elif repo and not known_repo(repo, top):
+        return None
+    gh_args = ["pr", "view", *selectors, "--json", "body,labels,author,isCrossRepository"]
+    if repo:
+        gh_args[2:2] = ["-R", repo]
+    out = gh_query(gh_args, cwd)
+    try:
+        pr = json.loads(out) if out else None
+    except ValueError:
+        pr = None
+    if not isinstance(pr, dict):
+        return "cannot resolve the PR's current description and labels (gh failed); " \
+               "retry when gh works, or edit on the web UI."
+    if pr.get("isCrossRepository"):
+        return None  # another repository's PR: CI exempts fork PRs too
+    body = pr.get("body") or ""
+    if "--body-file" in values:
+        name = last(values.get("--body-file"))
+        if name == "-":
+            return None  # a stdin body cannot be known before the command runs
+        try:
+            with open(os.path.join(cwd, name), errors="replace") as f:
+                body = f.read()
+        except OSError:
+            return None
+    elif "--body" in values:
+        body = last(values.get("--body"))
+    labels = {l.get("name") for l in pr.get("labels") or []}
+    for v in values.get("--remove-label", []):
+        labels -= set(v.split(","))
+    for v in values.get("--add-label", []):
+        labels |= set(v.split(","))
+    labels.discard(None)
+    labels.discard("")
+    actor = pr.get("author") or {}
+    return conventions_reason(top, body, sorted(labels), author=actor.get("login") or "",
+                              is_bot=bool(actor.get("is_bot")), prefix="after this edit, ")
 
 
 def run_check(source, cwd, extra):
@@ -406,11 +567,7 @@ def evaluate(source, cwd, sub, args, command, match_text):
     if res.returncode == 0 and sub == "ready":
         # The probe reuses the PR gh itself resolved (ready_target's node id and the oid
         # the marker check approved), so no second URL/flag parse can disagree with it.
-        stale = stale_description(pr_id, approved_oid, cwd)
-        if stale:
-            return "the PR description was last edited before the PR's head commit and " \
-                   "may not match the pushed code. Re-verify the title and description " \
-                   "against the current diff, update or re-save it, then retry."
+        return ready_block(pr_id, approved_oid, cwd)
     if res.returncode == 0:
         return None
     reason = res.stderr.decode(errors="replace").strip()
@@ -455,10 +612,18 @@ def main():
                      "which the check cannot see beforehand.\nRun `gh pr %s` as its own " \
                      "command." % sub
         else:
-            reason = evaluate(source, top, sub, args, command, m.group(0))
-            if not reason and sub == "create":
+            if sub == "edit":
                 # From the flags to the end: a quoted body may span lines.
-                reason = ticket_reason(top, payload.get("cwd") or os.getcwd(), command[m.start(2):])
+                reason = edit_reason(top, payload.get("cwd") or os.getcwd(),
+                                     command[m.start(2):], m.group(0))
+            else:
+                reason = evaluate(source, top, sub, args, command, m.group(0))
+                if not reason and sub == "create":
+                    # From the flags to the end: a quoted body may span lines.
+                    text = pr_text(command[m.start(2):], payload.get("cwd") or os.getcwd())
+                    reason = ticket_reason(top, text)
+                    if reason is None and text is not None:
+                        reason = conventions_reason(top, text[1], text[2])
         if reason:
             print("Blocked `gh pr %s`: %s" % (sub, reason), file=sys.stderr)
             return 2

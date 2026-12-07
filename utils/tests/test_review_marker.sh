@@ -46,7 +46,13 @@ echo "$*" >> "$GH_LOG"
 case "$1 $2" in
   "pr list") for b in $OPEN_PRS; do [ "$b" = "$4" ] && { echo 1; exit 0; }; done
              echo 0; exit 0 ;;
-  "pr view") url_repo=""
+  "pr view") case "$*" in
+               *"--json body,labels,author,isCrossRepository"*)
+                 # printf, not echo: the body holds literal \n escapes that a POSIX
+                 # echo would turn into raw newlines and break the JSON.
+                 [ -n "$VIEW_EDIT_JSON" ] && printf '%s\n' "$VIEW_EDIT_JSON" && exit 0; exit 1 ;;
+             esac
+             url_repo=""
              case "$3" in
                https://github.com/*) url_repo=${3#https://github.com/}; url_repo=${url_repo%%/pull*} ;;
                */*) exit 1 ;;
@@ -807,6 +813,102 @@ git update-ref -d refs/remotes/origin/tbase
 export DEFAULT_BRANCH=""
 unset GIT_AUTHOR_DATE GIT_COMMITTER_DATE
 cd "$TEMP_DIR"
+
+# --- pr-writing conventions in the Claude Code hook (create, ready and edit) ---
+new_repo c
+git checkout -q main
+mkdir -p .github/scripts
+cp "$ROOT/.github/scripts/check_pr_ticket.py" "$ROOT/.github/scripts/check_pr_conventions.py" \
+  .github/scripts/
+git add .github && git commit -qm "conventions gate" && git push -q origin main
+git checkout -q feature && git rebase -q main
+export DEFAULT_BRANCH=main
+marker write --tool t >/dev/null
+# No apostrophes in these bodies: shlex splits a single-quoted --body at them, so a
+# checklist-free JIRA line stands in for the security checkboxes here (the script treats
+# a body without either checkbox as valid; the dedicated tests cover the checklist).
+CONV_BODY='**What does this PR do?**:
+Does the thing.
+
+**Motivation**:
+Because.
+
+**Additional Notes**:
+- **Human review:** Recommended (human_review:recommended). Touches native code.
+
+**How to test the change?**:
+Tests pass.
+
+**For Datadog employees**:
+- [x] JIRA: PROF-7'
+MANDATORY_BODY=$(printf '%s' "$CONV_BODY" | sed 's/Recommended (human_review:recommended). Touches native code./Required. Signal handling./')
+NO_REVIEW_BODY=$(printf '%s' "$CONV_BODY" | grep -v 'Human review')
+printf '%s' "$CONV_BODY" > conv-body.md
+printf '%s' "$MANDATORY_BODY" > mandatory.md
+printf '%s' "$NO_REVIEW_BODY" > no-review.md
+CONV_MSG="pr-writing conventions"
+# mk_graphql <lastEdited> <committed> <bodyfile> <labels-json> <oid> <crossrepo> — full
+# GraphQL response for the ready probe, as the stub feeds it through `jq -r .`.
+mk_graphql() {
+  jq -n --arg le "$1" --arg co "$2" --rawfile b "$3" --argjson l "$4" --arg oid "$5" \
+    --arg x "$6" \
+    '{data:{node:{lastEditedAt:$le, createdAt:"2018-01-01T00:00:00Z", headRefOid:$oid,
+                  body:$b, isCrossRepository:($x=="true"), author:{login:"t"},
+                  labels:{nodes:[$l[]|{name:.}]},
+                  commits:{nodes:[{commit:{committedDate:$co}}]}}}}'
+}
+mk_edit_json() { # mk_edit_json <bodyfile> <labels-json>
+  jq -n --rawfile b "$1" --argjson l "$2" \
+    '{body:$b, labels:[$l[]|{name:.}], author:{login:"t", is_bot:false}, isCrossRepository:false}'
+}
+HEAD_OID=$(git rev-parse HEAD)
+
+expect "hook allows a conventions-clean create" 0 "" \
+  hook "gh pr create --title Fix --body-file conv-body.md -l human_review:recommended"
+expect "hook blocks a create whose labels disagree" 2 "$CONV_MSG" \
+  hook "gh pr create --title Fix --body-file conv-body.md"
+expect "hook reads repeated -l flags" 0 "" \
+  hook "gh pr create --title Fix --body-file conv-body.md -l AI -l human_review:recommended"
+expect "hook reads comma-separated labels" 0 "" \
+  hook "gh pr create --title Fix --body-file conv-body.md -l AI,human_review:recommended"
+expect "hook blocks a create with a wrong label" 2 "$CONV_MSG" \
+  hook "gh pr create --title Fix --body-file conv-body.md -l human_review:mandatory"
+expect "hook blocks a create without the assessment" 2 "$CONV_MSG" \
+  hook "gh pr create --title Fix --body-file no-review.md -l human_review:recommended"
+
+export VIEW_NUMBER=12 VIEW_HEAD=feature VIEW_OID=$HEAD_OID VIEW_BASE=main VIEW_EDIT_JSON=""
+VIEW_GRAPHQL=$(mk_graphql 2026-01-02T00:00:00Z 2026-01-01T00:00:00Z conv-body.md \
+  '["human_review:recommended"]' "$HEAD_OID" false)
+expect "hook allows ready with agreeing description and labels" 0 "" hook "gh pr ready 12"
+VIEW_GRAPHQL=$(mk_graphql 2026-01-02T00:00:00Z 2026-01-01T00:00:00Z conv-body.md '[]' "$HEAD_OID" false)
+expect "hook blocks ready on label disagreement" 2 "$CONV_MSG" hook "gh pr ready 12"
+VIEW_GRAPHQL=$(mk_graphql 2026-01-02T00:00:00Z 2026-01-01T00:00:00Z no-review.md \
+  '["human_review:recommended"]' "$HEAD_OID" false)
+expect "hook blocks ready on a missing assessment" 2 "$CONV_MSG" hook "gh pr ready 12"
+VIEW_GRAPHQL=$(mk_graphql 2026-01-02T00:00:00Z 2026-01-01T00:00:00Z conv-body.md \
+  '["human_review:recommended"]' "$HEAD_OID" true)
+expect "hook exempts a fork PR on ready" 0 "" hook "gh pr ready 12"
+
+VIEW_EDIT_JSON=$(mk_edit_json conv-body.md '["human_review:recommended"]')
+expect "hook allows an edit that keeps the conventions" 0 "" \
+  hook "gh pr edit 12 --body-file conv-body.md"
+expect "hook blocks an edit that drops the assessment" 2 "$CONV_MSG" \
+  hook "gh pr edit 12 --body-file no-review.md"
+expect "hook judges a literal --body edit" 2 "$CONV_MSG" hook 'gh pr edit 12 --body "no sections here"'
+expect "hook blocks an edit that removes the label" 2 "$CONV_MSG" \
+  hook "gh pr edit 12 --remove-label human_review:recommended"
+VIEW_EDIT_JSON=$(mk_edit_json conv-body.md '["human_review:mandatory"]')
+expect "hook allows an edit fixing body and label together" 0 "" \
+  hook "gh pr edit 12 --remove-label human_review:mandatory --add-label human_review:recommended --body-file conv-body.md"
+expect "hook allows an edit not touching body or labels" 0 "" hook "gh pr edit 12 --title New"
+expect "hook allows a stdin-body edit (CI checks it)" 0 "" hook "gh pr edit 12 --body-file -"
+VIEW_EDIT_JSON=""  # the stub answers nothing: gh_query fails, so the edit cannot be resolved
+expect "hook blocks an edit it cannot resolve" 2 "cannot resolve" \
+  hook "gh pr edit 12 --body x"
+expect "hook allows an edit of another repository's PR" 0 "" \
+  hook "gh pr edit https://github.com/DataDog/speedlab/pull/9 --body x"
+unset VIEW_NUMBER VIEW_HEAD VIEW_OID VIEW_BASE VIEW_EDIT_JSON VIEW_GRAPHQL
+rm conv-body.md mandatory.md no-review.md
 
 # --- .pi/extensions/require-fresh-review.ts (driven through a stub Pi API) ---
 if node --experimental-strip-types --no-warnings -e "" >/dev/null 2>&1; then
