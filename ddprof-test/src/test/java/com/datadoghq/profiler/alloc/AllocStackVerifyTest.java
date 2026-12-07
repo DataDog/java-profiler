@@ -10,6 +10,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.datadoghq.profiler.AbstractProfilerTest;
 import com.datadoghq.profiler.Platform;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
@@ -120,29 +124,73 @@ public class AllocStackVerifyTest extends AbstractProfilerTest {
   @Test
   public void deoptimizedFramesMatchGetStackTrace() throws Exception {
     Runnable[] warmUp = {() -> DeoptCaller.sink++, () -> DeoptCaller.sink--, () -> {}};
-    for (int i = 0; i < 60_000; i++) {
-      DeoptCaller.call(warmUp[i % warmUp.length]);
+    long deoptimizedWalks = 0;
+    // call() compiles in the background, so an attempt may run it interpreted; each retry
+    // loads a fresh copy of DeoptCaller, whose CHA dependency has not been broken yet.
+    for (int attempt = 0; attempt < 5 && deoptimizedWalks == 0; attempt++) {
+      ClassLoader loader = new DeoptCallerLoader();
+      Method call =
+          Class.forName(DeoptCaller.class.getName(), true, loader)
+              .getDeclaredMethod("call", Runnable.class);
+      call.setAccessible(true);
+      for (int i = 0; i < 60_000; i++) {
+        call.invoke(null, warmUp[i % warmUp.length]);
+      }
+      Thread.sleep(1000);
+      call.invoke(
+          null,
+          (Runnable)
+              () -> {
+                try {
+                  // Loading a second Shape subclass breaks the CHA dependency of the compiled
+                  // call() frame running this task, so HotSpot deoptimizes that frame in place.
+                  Class.forName(DeoptCaller.class.getName() + "$Circle", true, loader);
+                } catch (ClassNotFoundException e) {
+                  throw new IllegalStateException(e);
+                }
+                new AllocStackWorkload().run();
+              });
+      deoptimizedWalks = profiler.getDebugCounters().getOrDefault("walkvm_deopt_original_pc", -1L);
     }
-    Thread.sleep(500); // lets the background compilation of DeoptCaller.call finish
-    DeoptCaller.call(
-        () -> {
-          try {
-            // Loading a second Shape subclass breaks the CHA dependency of the compiled call()
-            // frame running this task, so HotSpot deoptimizes that frame in place.
-            Class.forName(DeoptCaller.class.getName() + "$Circle");
-          } catch (ClassNotFoundException e) {
-            throw new IllegalStateException(e);
-          }
-          new AllocStackWorkload().run();
-        });
     stopProfiler();
     Map<String, Long> counters = profiler.getDebugCounters();
     if (counters.containsKey("alloc_stack_verified")) {
-      assertTrue(
-          counters.get("walkvm_deopt_original_pc") > 0,
-          "no deoptimized frame was walked: " + counters);
+      assertTrue(deoptimizedWalks > 0, "no deoptimized frame was walked: " + counters);
       assertTrue(counters.get("alloc_stack_verified") >= 100, counters.toString());
       assertEquals(0L, counters.get("alloc_stack_mismatch"), counters.toString());
+    }
+  }
+
+  /** Defines its own copy of the DeoptCaller classes, so each copy has an unbroken hierarchy. */
+  static final class DeoptCallerLoader extends ClassLoader {
+    DeoptCallerLoader() {
+      super(AllocStackVerifyTest.class.getClassLoader());
+    }
+
+    @Override
+    protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+      if (!name.startsWith(DeoptCaller.class.getName())) {
+        return super.loadClass(name, resolve);
+      }
+      synchronized (getClassLoadingLock(name)) {
+        Class<?> loaded = findLoadedClass(name);
+        if (loaded != null) {
+          return loaded;
+        }
+        try (InputStream in = getParent().getResourceAsStream(name.replace('.', '/') + ".class")) {
+          if (in == null) {
+            throw new ClassNotFoundException(name);
+          }
+          ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+          byte[] buffer = new byte[4096];
+          for (int n; (n = in.read(buffer)) > 0; ) {
+            bytes.write(buffer, 0, n);
+          }
+          return defineClass(name, bytes.toByteArray(), 0, bytes.size());
+        } catch (IOException e) {
+          throw new ClassNotFoundException(name, e);
+        }
+      }
     }
   }
 

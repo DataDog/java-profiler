@@ -214,7 +214,7 @@ typedef void* address;
         field_with_version(_nmethod_deopt_handler_offset, offset, 25, MAX_VERSION,                                  \
                            MATCH_SYMBOLS("_deopt_handler_offset", "_deopt_handler_entry_offset"))                   \
     type_end()                                                                                                      \
-    type_begin(VMMethod, MATCH_SYMBOLS("Method"))                                                                \
+    type_begin(VMMethod, MATCH_SYMBOLS("Method"))                                                                   \
         field(_method_constmethod_offset, offset, MATCH_SYMBOLS("_constMethod"))                                    \
         field(_method_code_offset, offset, MATCH_SYMBOLS("_code"))                                                  \
     type_end()                                                                                                      \
@@ -1259,10 +1259,12 @@ DECLARE(VMNMethod)
     // the return address of a frame of this nmethod still on a stack.
     bool isDeoptPc(const void* pc) {
         if (_nmethod_deopt_handler_offset >= 0) {  // JDK 25+: offset from the nmethod header
-            return pc == at(*(int*) at(_nmethod_deopt_handler_offset));
+            return pc == at(*reinterpret_cast<const int*>(at(_nmethod_deopt_handler_offset)));
         }
-        return (_nmethod_deopt_handler_address >= 0 && pc == *(const void**) at(_nmethod_deopt_handler_address)) ||
-               (_nmethod_deopt_mh_handler_address >= 0 && pc == *(const void**) at(_nmethod_deopt_mh_handler_address));
+        return (_nmethod_deopt_handler_address >= 0 &&
+                pc == *reinterpret_cast<const void* const*>(at(_nmethod_deopt_handler_address))) ||
+               (_nmethod_deopt_mh_handler_address >= 0 &&
+                pc == *reinterpret_cast<const void* const*>(at(_nmethod_deopt_mh_handler_address)));
     }
 
     // The pc a deoptimized frame with stack pointer sp had before its return
@@ -1271,7 +1273,7 @@ DECLARE(VMNMethod)
         if (_nmethod_orig_pc_offset < 0) {
             return nullptr;
         }
-        return SafeAccess::load(reinterpret_cast<void**>(sp + *(int*) at(_nmethod_orig_pc_offset)));
+        return SafeAccess::load(reinterpret_cast<void**>(sp + *reinterpret_cast<const int*>(at(_nmethod_orig_pc_offset))));
     }
 DECLARE_END
 
