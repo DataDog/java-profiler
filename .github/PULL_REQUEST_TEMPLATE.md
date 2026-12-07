@@ -6,6 +6,7 @@
 
 **Additional Notes**:
 <!-- Anything else we should know when reviewing? -->
+- **Human review:** <!-- required | recommended | not needed — reason. Set matching label: human_review:mandatory, human_review:recommended, or neither. -->
 
 **How to test the change?**:
 <!--
