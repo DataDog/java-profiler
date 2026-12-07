@@ -235,9 +235,6 @@ def decide(state, snap, trusted, now, verify_run=None):
     if now >= state["deadline_at"]:
         out["outcome"], out["facts"]["reason"] = "stop", "two-hour cap reached"
         return out
-    ci = ci_summary(snap["check_runs"], snap["statuses"])
-    bits = bits_state(snap["statuses"])
-    out["facts"].update(ci=ci["state"], bits=bits, head=head)
     surfaced = set(state["surfaced"])
     acked = set(state.get("acked_keys") or [])
     pending_keys = set(state.get("pending_keys") or [])
@@ -258,6 +255,11 @@ def decide(state, snap, trusted, now, verify_run=None):
         out["events"] = events
         out["outcome"] = "action_needed"
         return out  # blocking: the session decides before any head-specific work runs
+    # Facts only for the expected head: a lagging or moved head's CI and Bits state
+    # must not be recorded as the watched head's.
+    ci = ci_summary(snap["check_runs"], snap["statuses"])
+    bits = bits_state(snap["statuses"])
+    out["facts"].update(ci=ci["state"], bits=bits, head=head)
     if pr.get("mergeable_state") == "dirty":
         surface(_event("conflict", "conflict:" + head, head=head))
     rerun = set()
