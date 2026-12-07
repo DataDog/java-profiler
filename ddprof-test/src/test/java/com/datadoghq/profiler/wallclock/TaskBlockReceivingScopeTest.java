@@ -329,7 +329,8 @@ public class TaskBlockReceivingScopeTest extends AbstractProfilerTest {
       byte[]... events)
       throws Exception {
     ByteArrayOutputStream pool = new ByteArrayOutputStream();
-    for (long field : new long[] {1, tickOrigin, 0, 0, 1, 1, THREAD_POOL_TYPE, rows.length}) put(pool, field);
+    for (long field : new long[] {1, tickOrigin, 0, 0, 1, 1, THREAD_POOL_TYPE, rows.length})
+      put(pool, field);
     for (ThreadRow row : rows) {
       put(pool, row.key);
       string(pool, row.name);
