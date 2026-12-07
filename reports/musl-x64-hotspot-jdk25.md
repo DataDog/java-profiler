@@ -5,7 +5,7 @@ title: musl-x64-hotspot-jdk25
 
 ## musl-x64-hotspot-jdk25 - ✅ PASS
 
-**Date:** 2026-12-06 20:29:07 EST
+**Date:** 2026-12-06 20:30:29 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: musl-x64-hotspot-jdk25
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 63 |
-| Sample Rate | 1.05/sec |
-| Health Score | 66% |
-| Threads | 9 |
-| Allocations | 56 |
+| CPU Samples | 59 |
+| Sample Rate | 0.98/sec |
+| Health Score | 61% |
+| Threads | 8 |
+| Allocations | 71 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 7 |
-| Sample Rate | 0.12/sec |
-| Health Score | 8% |
-| Threads | 5 |
-| Allocations | 6 |
+| CPU Samples | 12 |
+| Sample Rate | 0.20/sec |
+| Health Score | 12% |
+| Threads | 7 |
+| Allocations | 5 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 66-66 cores)</summary>
 
 ```
-1796606667 66
-1796606672 66
-1796606677 66
-1796606682 66
-1796606687 66
-1796606692 66
-1796606697 66
-1796606702 66
-1796606707 66
-1796606712 66
-1796606717 66
-1796606722 66
-1796606727 66
-1796606733 66
-1796606738 66
-1796606743 66
-1796606748 66
-1796606753 66
-1796606758 66
-1796606763 66
+1796606788 66
+1796606793 66
+1796606798 66
+1796606803 66
+1796606808 66
+1796606813 66
+1796606818 66
+1796606823 66
+1796606828 66
+1796606833 66
+1796606838 66
+1796606843 66
+1796606848 66
+1796606853 66
+1796606858 66
+1796606863 66
+1796606868 66
+1796606873 66
+1796606878 66
+1796606883 66
 ```
 </details>
 

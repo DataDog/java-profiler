@@ -5,7 +5,7 @@ title: glibc-x64-hotspot-jdk8
 
 ## glibc-x64-hotspot-jdk8 - ✅ PASS
 
-**Date:** 2026-12-06 20:29:06 EST
+**Date:** 2026-12-06 20:30:28 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: glibc-x64-hotspot-jdk8
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 140 |
-| Sample Rate | 2.33/sec |
-| Health Score | 146% |
-| Threads | 9 |
+| CPU Samples | 148 |
+| Sample Rate | 2.47/sec |
+| Health Score | 154% |
+| Threads | 11 |
 | Allocations | 0 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 126 |
-| Sample Rate | 2.10/sec |
-| Health Score | 131% |
-| Threads | 13 |
+| CPU Samples | 101 |
+| Sample Rate | 1.68/sec |
+| Health Score | 105% |
+| Threads | 12 |
 | Allocations | 0 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 21-21 cores)</summary>
 
 ```
-1796606687 21
-1796606692 21
-1796606697 21
-1796606702 21
-1796606707 21
-1796606712 21
-1796606717 21
-1796606722 21
-1796606727 21
-1796606732 21
-1796606737 21
-1796606742 21
-1796606747 21
-1796606752 21
-1796606757 21
-1796606762 21
-1796606767 21
-1796606772 21
-1796606777 21
-1796606782 21
+1796606830 21
+1796606835 21
+1796606840 21
+1796606845 21
+1796606850 21
+1796606855 21
+1796606860 21
+1796606865 21
+1796606870 21
+1796606875 21
+1796606880 21
+1796606885 21
+1796606890 21
+1796606895 21
+1796606900 21
+1796606905 21
+1796606910 21
+1796606915 21
+1796606920 21
+1796606925 21
 ```
 </details>
 
