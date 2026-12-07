@@ -215,9 +215,9 @@ private:
     static const uint32_t TRACE_ID_TAG = 1u << (FrameType::RAW_TAG_BITS - 1);
     static const uint32_t TAG_VALUE_MASK = TRACE_ID_TAG - 1;
 
-    // The tag to store with a lazy-mode raw frame of `method`. Signal safe;
-    // plain loads, so only inside a sigsetjmp window, which an unreadable
-    // holder faults into.
+    // The tag to store with a lazy-mode raw frame of `method`; false if the trace
+    // ID offset is unknown or the holder is null. Signal safe; plain loads, so only
+    // inside a sigsetjmp window, which an unreadable holder faults into.
     static bool lazyFrameTag(const VMMethod* method, uint32_t* tag);
 
     // fjmethodid=lazy: does nothing instead of allocating `klass`'s

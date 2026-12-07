@@ -107,7 +107,8 @@ fatal.
 - Inside a `sigsetjmp` window, read with plain loads, not SafeAccess: `loadStackSlot()`
   for stack slots, and `<false>` for the VMStructs accessors' `template <bool safe>`
   (no default; `<true>` outside a window). Debug builds assert an active window on
-  `<false>`. `SafeAccess::safeCopy`/`isReadableCString` stay, since libc faults are not recovered.
+  `<false>`. `SafeAccess::safeCopy`/`isReadableCString` stay, since libc faults are not recovered;
+  other SafeAccess reads inside a window say why at the call site.
 - Whole walks: `sigsetjmp` + `JmpCtxScope` (`guards.h`), used exactly as documented
   there — construct the scope before `sigsetjmp(ctx, 1)` (savemask must be 1); at the
   landing pad call `SIGNAL_HANDLER_UNWIND_AFTER_LONGJMP()` then `restore()` before

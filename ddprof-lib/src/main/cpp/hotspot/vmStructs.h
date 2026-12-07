@@ -49,8 +49,8 @@ template <typename T>
 inline T* cast_to(const void* ptr);
 
 
-// Under ASan the safe=false loads stay out of line and uninstrumented: they may
-// read a freed C-heap VM object (a stale Symbol), which must fault, not report.
+// Under ASan these safe=false helpers stay out of line and uninstrumented: they
+// may read a freed C-heap VM object (a stale Symbol), which must fault, not report.
 #ifdef ASAN_ENABLED
 #define VM_PLAIN_LOAD NOINLINE NOADDRSANITIZE
 #else

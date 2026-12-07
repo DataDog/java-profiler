@@ -234,7 +234,7 @@ void HotspotSupport::fillJavaFrame(ASGCT_CallFrame& frame, FrameTypeId type, int
         } else if (JVMSupport::getLoadState() != JVMSupport::Lazy_loaded) {
             fillFrameRaw(frame, type, bci, method);
         } else if (!lazyFrameTag(method, &tag)) {
-            // fjmethodid=lazy, but the holder's trace ID is unreadable.
+            // fjmethodid=lazy, but the holder is null or the trace ID offset unknown.
             // Without a tag the frame could be mistaken for one of a later
             // class at the same address, so keep it structurally but resolve
             // it as unknown.

@@ -542,6 +542,8 @@ void Lookup::fillJavaMethodInfo(MethodInfo *mi, ResolvedMethod &resolved) {
 
 bool Lookup::resolveVTableReceiver(VMSymbol *sym, char *buf, size_t bufsize,
                                     u32 *out_class_id) {
+  // SafeAccess although fillMethod()'s window is active: a fault must still reach
+  // the cached sentinel, and a stale Symbol is freed C-heap that ASan would report.
   if (sym == nullptr || !SafeAccess::isReadable(sym)) {
     return false;
   }
