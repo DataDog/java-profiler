@@ -185,6 +185,7 @@
   X(WALKVM_CODEH_NO_VM, "walkvm_codeh_no_vm")                                  \
   X(WALKVM_DEPTH_ZERO, "walkvm_depth_zero")                                    \
   X(WALKVM_HIT_CODEHEAP, "walkvm_hit_codeheap")                                \
+  X(WALKVM_DEOPT_ORIGINAL_PC, "walkvm_deopt_original_pc")                      \
   X(WALKVM_ANCHOR_FALLBACK_FAIL, "walkvm_anchor_fallback_fail")                \
   X(WALKVM_ANCHOR_CONSUMED, "walkvm_anchor_consumed")                          \
   X(WALKVM_BREAK_INTERPRETED, "walkvm_break_interpreted")                      \

@@ -112,6 +112,71 @@ public class AllocStackVerifyTest extends AbstractProfilerTest {
     }
   }
 
+  /**
+   * A compiled frame deoptimized while on the stack returns into its nmethod's deopt handler, which
+   * has no debug info: the walker must take the frame's bci and inlined frames from the original pc
+   * HotSpot saved in the frame, as GetStackTrace does.
+   */
+  @Test
+  public void deoptimizedFramesMatchGetStackTrace() throws Exception {
+    Runnable[] warmUp = {() -> DeoptCaller.sink++, () -> DeoptCaller.sink--, () -> {}};
+    for (int i = 0; i < 60_000; i++) {
+      DeoptCaller.call(warmUp[i % warmUp.length]);
+    }
+    Thread.sleep(500); // lets the background compilation of DeoptCaller.call finish
+    DeoptCaller.call(
+        () -> {
+          try {
+            // Loading a second Shape subclass breaks the CHA dependency of the compiled call()
+            // frame running this task, so HotSpot deoptimizes that frame in place.
+            Class.forName(DeoptCaller.class.getName() + "$Circle");
+          } catch (ClassNotFoundException e) {
+            throw new IllegalStateException(e);
+          }
+          new AllocStackWorkload().run();
+        });
+    stopProfiler();
+    Map<String, Long> counters = profiler.getDebugCounters();
+    if (counters.containsKey("alloc_stack_verified")) {
+      assertTrue(
+          counters.get("walkvm_deopt_original_pc") > 0,
+          "no deoptimized frame was walked: " + counters);
+      assertTrue(counters.get("alloc_stack_verified") >= 100, counters.toString());
+      assertEquals(0L, counters.get("alloc_stack_mismatch"), counters.toString());
+    }
+  }
+
+  /** Calls a task from a frame that the JIT compiles with a CHA-devirtualized call. */
+  static final class DeoptCaller {
+    abstract static class Shape {
+      abstract int sides();
+    }
+
+    static final class Square extends Shape {
+      @Override
+      int sides() {
+        return 4;
+      }
+    }
+
+    /** Never referenced: loading it is what invalidates the compiled call(). */
+    static final class Circle extends Shape {
+      @Override
+      int sides() {
+        return 0;
+      }
+    }
+
+    static Shape shape = new Square();
+    static volatile int sink;
+
+    static int call(Runnable task) {
+      int before = shape.sides();
+      task.run();
+      return before + shape.sides();
+    }
+  }
+
   @Test
   public void verifyScratchSurvivesModeChangesAtTheSameStackDepth() throws Exception {
     stopProfiler();

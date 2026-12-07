@@ -713,7 +713,17 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                         continue;
                     }
 
-                    int scope_offset = nm->findScopeOffset(walk_pc.raw());
+                    // The deopt handler has no PcDesc: a deoptimized frame's bci and
+                    // inlined frames are those of the original pc HotSpot saved.
+                    const void* scope_pc = walk_pc.raw();
+                    if (nm->isDeoptPc(scope_pc)) {
+                        const void* original_pc = nm->originalPc(sp);
+                        if (original_pc != nullptr && nm->contains(original_pc) && nm->isFrameCompleteAt(original_pc)) {
+                            Counters::increment(WALKVM_DEOPT_ORIGINAL_PC);
+                            scope_pc = original_pc;
+                        }
+                    }
+                    int scope_offset = nm->findScopeOffset(scope_pc);
                     if (scope_offset > 0) {
                         depth--;
                         ScopeDesc scope(nm);
@@ -730,7 +740,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                     }
 
                     // Handle situations when sp is temporarily changed in the compiled code
-                    frame.adjustSP(nm->entry(), walk_pc.raw(), sp);
+                    frame.adjustSP(nm->entry(), scope_pc, sp);
 
                     // Validate NMethod metadata before using frameSize()
                     int frame_size = nm->frameSize();
