@@ -90,7 +90,19 @@ The terminal interaction tests require Python 3.
 
 ```bash
 .github/scripts/tests/test_release_automation.sh
+.github/scripts/tests/test_release_train.sh
 ```
+
+### Automated release train
+
+The nightly certification, the Friday minor release and the dd-trace-java
+bump PR run without operator input. See
+[doc/building/ReleaseTrain.md](../doc/building/ReleaseTrain.md) for the
+workflow contracts, secrets and failure handling. The scripts behind it live
+in `.github/scripts/`: `certify.sh` (attach the certification note),
+`pick-release-candidate.sh` (select the train candidate),
+`file-jira-issue.sh` (PROF ticket filing) and `bump-ddtrace.sh`
+(dependency bump PR).
 
 ---
 
@@ -179,10 +191,6 @@ Runs tests in containers across various OS/libc/JDK combinations, mirroring the 
   --gtest-task=Task               (run one C++ gtest task)
   --shell                         (drop to shell instead of running tests)
   --mount                         (mount local repo instead of cloning)
-  --source-root=/absolute/path     (with --mount: exact local Git source + read-only metadata)
-  --offline                       (with --mount: cached images only, no pulls/builds/network)
-  --max-workers=N                 (positive Gradle worker limit; disables project parallelism)
-  --artifacts-dir=/absolute/path   (with --mount: existing root for per-cell gtest XML/JFR)
   --rebuild                       (force rebuild of container images)
   --matrix                        (preview a full matrix)
   --run                           (execute an inferred matrix without prompting)
@@ -205,36 +213,11 @@ Examples:
 
 # Run all OpenJ9 cells
 ./utils/run-containers-tests.sh --matrix --jdk=j9 --run
-
-# Use an exact dirty worktree, cached images/dependencies, one Gradle worker
-./utils/run-containers-tests.sh --mount --source-root=/absolute/path/to/worktree \
-  --offline --max-workers=1 --arch=aarch64 --jdk=17 \
-  --gtest-task=nativeSocketInterposer_ut
 ```
 
 Single-value commands run one container test configuration immediately. When any dimension expands to multiple cells, the script prints a compact status table first; interactive terminals ask for confirmation, while non-interactive runs require `--run` to execute. Matrix execution prints the status table again after all cells finish and writes summaries to `build/reports/container-matrix/summary.md` and `build/reports/container-matrix/summary.json`. Matrix gtest runs require a short `--gtest-task` name so the task follows each cell's configuration. Cells not run because of `--fail-fast` are reported as cancelled separately from unsupported cells that are skipped.
 
-`--offline` rejects clone mode, `--shell`, `--rebuild` and `--rebuild-base`.
-It requires cached base/JDK images, sets `--pull=never --network=none` and passes Gradle `--offline`.
-Wrapper distributions, plugins and dependencies must be cached; missing prerequisites fail.
-
-`--max-workers=N` replaces `--parallel` with `--no-parallel --max-workers=N`.
-It does not bound JVM heap or test threads. Execution and resource approval remain separate.
-
-`--source-root` mounts real Git common metadata read-only at its original absolute path.
-Source/build outputs remain read-write. Linked-worktree pointers resolve without Git trust changes.
-See [launcher restrictions](../doc/building/TestingGuide.md#bounded-local-container-runs).
-
-For retained Linux evidence, pass `--artifacts-dir=/absolute/existing/path` with `--mount`, not `--shell`.
-Allocate a fresh approved directory under the selected source's `build/logs/`.
-
-Each `<libc>-jdk<jdk>-<arch>-<config>` child mounts gtest XML at `/qualification-gtest` and JFRs at `/tmp/recordings`.
-`GTEST_OUTPUT=xml:/qualification-gtest/` requests native XML; Java fixtures write under `/tmp/recordings`.
-The option follows source-mount SELinux labeling and forwards through matrices with separate cell paths.
-
-Inspect actual cases, skips and recordings; Gradle success does not prove coverage.
-No daemon logs are exported. Archive artifacts before reusing a cell.
-Never mount personal, credential or cache directories as evidence roots.
+Clone mode (the default) builds the committed HEAD of the checkout that contains the script. Uncommitted changes are not built. The script clones HEAD into a temporary `build/container-source.*` directory, and the container clones from that copy, so clone mode also works from a git worktree. The script deletes the directory when it exits. A killed run can leave it behind. Before the test run, a short probe container checks that the runtime can see the source directory. On macOS, podman machine and colima share only some host directories with their VM, so a checkout outside them stops with an error. Test containers run with `--pids-limit=-1`, because the stress tests exceed podman's default limit of 2048 processes.
 
 ### `check-signal-reachability.py`
 
@@ -258,6 +241,7 @@ Standalone, stdlib-only checks over the git-tracked files. Each prints one `<pat
 | `check-jvm-boundary-includes.py` | Shared code in `ddprof-lib/src/main/cpp` does not `#include "hotspot/"`, `"j9/"` or `"zing/"` headers (quoted or angle-bracket form), except the boundary files and the known exceptions (mirrors `doc/architecture/JvmSupportLayer.md#known-boundary-exceptions`). |
 | `check-doc-index.py` | Every `doc/**/*.md` is linked from `doc/README.md` and has a PascalCase file name. |
 | `check-sigsetjmp-shape.py` | Every `sigsetjmp()` has a `JmpCtxScope` in effect, `savemask` 1, and a landing pad that starts with `SIGNAL_HANDLER_UNWIND_AFTER_LONGJMP();` then `<scope>.restore();` (the `guards.h` pattern). The glibc cancellation buffer in `libraryPatcher_linux.cpp` is the one exception. |
+| `check-cpp-exceptions.py` | Native code under `ddprof-lib/src/main/cpp` never uses C++ exceptions: no `throw`, `try` or `catch` keyword and none of the listed throwing std helpers (`rethrow_exception`, `throw_with_nested`, `__cxa_throw`, ...), after blanking comments and string literals. Bugs are `assert`/`abort`, expected failures are error codes (`AGENTS.md`, "C++ exceptions"). The exception list starts empty. |
 | `check-tracked-artifacts.py` | No tracked path under `docs/sphinx/` or `.sphinx/`, and no `*.scratch*` path. |
 | `check-copyright.py` | Source files the branch adds or modifies since `--base` (default: the PR base in CI, else `origin/main`) follow the `AGENTS.md` copyright rule. |
 | `check-claude-md.py` | `CLAUDE.md` is the canonical stub that imports `AGENTS.md`, or the redirect to `AGENTS.md`; `--write` restores the stub. |
@@ -270,7 +254,7 @@ Standalone, stdlib-only checks over the git-tracked files. Each prints one `<pat
 **Usage:**
 ```bash
 ./utils/check-doc-index.py                 # any one check
-./gradlew :ddprof-lib:qualityChecks        # signal-reachability check (+ --self-test on Linux) plus all nine; run by CI (ci.yml source-invariant-checks job)
+./gradlew :ddprof-lib:qualityChecks        # signal-reachability check (+ --self-test on Linux) plus all ten; run by CI (ci.yml source-invariant-checks job)
 ```
 
 CI runs every `utils/tests/*.sh` suite in the `script-tests` job of `.github/workflows/ci.yml`, with Node.js 22 for the Pi adapter cases.

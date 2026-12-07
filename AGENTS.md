@@ -16,8 +16,6 @@ or suggested edits on memory files.
 
 # AGENTS.md
 
-<!-- Copyright 2026, Datadog, Inc. -->
-
 This file provides guidance to AI coding assistants when working with code in this
 repository. It is deliberately a thin index: rules that must always be in context live
 here; subsystem details live in `doc/` (start at the [doc/README.md](doc/README.md)
@@ -83,12 +81,11 @@ Linux OpenJ9 requires glibc; see the [runtime matrix](doc/building/TestingGuide.
 
 - Never run `./gradlew` directly. Always invoke the wrapper:
   `./.claude/commands/build-and-summarize <gradle-task...>`. It runs Gradle with
-  `--console=plain -i`, captures full output in a unique timestamped `build/logs/*.log`,
-  and streams bounded task/build progress. Deterministic summaries, including failures,
-  are written to `build/reports/claude/gradle-summary.md` and `gradle-summary.json`.
-  Read the summary's "What went wrong" and failing task/test lines first; grep the full
-  log for anything rarer. If no log path is given, use the newest `build/logs/*.log`.
-  In Claude Code and Pi the `require-gradle-wrapper` hook denies direct `gradlew` calls, except
+  `--console=plain -i`, captures the full output into `build/logs/<timestamp>-<task>.log`,
+  and prints only the status line. On failure, read the wrapper's extracted
+  "What went wrong" section and the failing task/test lines; grep the log for anything
+  rarer. If no log path is given, use the newest `build/logs/*.log`. In Claude Code and
+  Pi the `require-gradle-wrapper` hook denies direct `gradlew` calls, except
   `--stop` and `--version`.
 - Never paste large log chunks into chat. If more than ~30 lines are needed, write to a
   file and point at it.
@@ -125,10 +122,22 @@ JAVA_TEST_HOME=/path/to/test/jdk ./.claude/commands/build-and-summarize :ddprof-
   `post-pr-comment.sh`, and a flaky cell+scenario is quarantined in
   `.gitlab/dd-trace-integration/quarantine.txt` with a PROF ticket and an expiry
   (see [doc/building/TestingGuide.md](doc/building/TestingGuide.md), Tier 3).
+- Native-memory budget: the `memcheck:*` GitLab jobs fail a PR whose profiler memory
+  exceeds `utils/memcheck/budget.txt`; fix the regression or raise the limit with the
+  reason in the PR (see [doc/building/MemoryOverheadCheck.md](doc/building/MemoryOverheadCheck.md)).
+- Pinned JDK download URLs (`JAVA_*_URL` in `.github/workflows/cache_java.yml`) are
+  probed daily by `.github/workflows/jdk-url-check.yml`: a stale pin fails the check
+  and files a PROF ticket; until the pin is fixed, a cache miss on it fails the jobs
+  that download it (see [doc/building/JdkUpgrades.md](doc/building/JdkUpgrades.md)).
 - Useful properties: `-Pskip-native`, `-Pskip-tests`, `-Pskip-gtest`, `-PkeepJFRs`,
   `-PenableFaultInjection`, `-PenableSamplerPerf` (the last two only affect
   release/debug builds). There is **no** `-Pskip-debug-extraction` property: debug-symbol
   extraction and stripping happen unconditionally inside `linkRelease`.
+- Releases are automated: nightly certification marks a commit as
+  release-ready (git notes), the Friday release train cuts a minor from the
+  newest unreleased certified commit, and a dd-trace-java bump PR opens when
+  the Maven Central artifacts are live — see
+  [doc/building/ReleaseTrain.md](doc/building/ReleaseTrain.md).
 - Code quality: `spotlessApply` before committing (CI fails on `spotlessCheck`),
   `qualityChecks` (source invariants, copyright headers, `CLAUDE.md` and the native-code
   stubs), `scanBuild` (Linux only), `:ddprof-stresstest:runStressTests`,
@@ -139,20 +148,6 @@ JAVA_TEST_HOME=/path/to/test/jdk ./.claude/commands/build-and-summarize :ddprof-
   `podman info` / `docker info` and pick the runtime whose daemon answers).
   Full flags in
   [doc/building/TestingGuide.md](doc/building/TestingGuide.md).
-- Real-VM qualification: the shared GitHub workflow's `qualify-real-vm` debug cells
-  require plain HotSpot 25 and genuine OpenJ9 17 lifecycle/classifier methods to pass without
-  skips; see [TestingGuide](doc/building/TestingGuide.md#real-vm-qualification).
-
-Full container flag reference: [TestingGuide](doc/building/TestingGuide.md#bounded-local-container-runs).
-Use `--mount --source-root=/absolute/path` for an exact local Git candidate.
-
-`--offline` forbids image builds, pulls and container network access; missing caches fail.
-`--max-workers=1` disables Gradle project parallelism, not test threads or JVM allocation.
-Resource checks and execution approval remain separate; shared Git metadata is read-only.
-
-`--mount --artifacts-dir=/absolute/existing/directory` retains per-cell gtest XML and JFRs.
-Use an approved evidence-only root under the selected source's `build/logs/`.
-The TestingGuide defines paths, restrictions and coverage boundaries.
 
 GitLab dd-trace integration selects and verifies the labeled JVM and JDK major;
 OpenJ9 uses Semeru on glibc. Musl/OpenJ9 cells are not scheduled and are reported
@@ -168,7 +163,7 @@ debug symbols via `buildDebug`, memory errors via ASan, suppressions in
 Custom Kotlin-based native build plugin (`build-logic/`) instead of Gradle's
 `cpp-library`/`cpp-application` plugins; it invokes `clang++`/`g++` directly. Build
 configurations are discovered dynamically from `ConfigurationPresets.kt`, never hardcoded.
-Two-JDK pattern: `JAVA_HOME` (build, JDK 17+, Gradle runs on 21 LTS) runs Gradle;
+Two-JDK pattern: `JAVA_HOME` (build, JDK 21+; CI uses 21 LTS) runs Gradle;
 `JAVA_TEST_HOME` runs tests against the target JDK; target bytecode is Java 8 via
 `--release 8`.
 
@@ -178,7 +173,7 @@ Details and troubleshooting:
 extraction, artifact layout),
 [doc/building/BuildSystemGuide.md](doc/building/BuildSystemGuide.md) (Java formatting and convention-test CI),
 [doc/building/Versioning.md](doc/building/Versioning.md) (version from git tags),
-[doc/building/JdkUpgrades.md](doc/building/JdkUpgrades.md) (JDK upgrade touchpoints).
+[doc/building/JdkUpgrades.md](doc/building/JdkUpgrades.md) (JDK upgrade touchpoints and the pinned JDK download URL check).
 
 ## Architecture
 
@@ -227,7 +222,19 @@ C++ engine `ddprof-lib/src/main/cpp/` (implementation-specific code under `hotsp
 - Treat caller contract violations (null arguments, mismatched array lengths, an operation
   that must never fail in a test) as bugs: throw instead of returning false or
   incrementing a failure counter, and do not add validation that duplicates what the loop
-  already checks.
+  already checks. This is the Java API convention; native code does not throw — see the
+  C++ exceptions rule below.
+- **C++ exceptions.** Never write `throw`, `try` or `catch` in
+  `ddprof-lib/src/main/cpp`: an uncaught exception escaping through a JVMTI callback
+  terminates the JVM — like `abort`, but opaque — and a try/catch frame on a path that a
+  pthread cancel or exit forced unwind crosses aborts under `-static-libgcc`
+  (`libraryPatcher_linux.cpp`); glibc's forced unwind cannot be caught in libc++ builds at
+  all (`j9WallClock.cpp`). Programming bugs are `assert` + `abort()`; expected failures
+  (OOM, missing data) are error codes or a `false` return, with `new (std::nothrow)`/mmap
+  allocation where the failure must be survivable. Plain `new` and std containers still
+  terminate the process on OOM — never rely on catching that. Enforced in CI: the
+  `qualityChecks` task fails on any `throw`/`try`/`catch` (or listed throwing std helper)
+  in native sources outside the checker's exception list.
 - Explain in a comment why a non-obvious call, init-order assumption, sentinel return value
   (e.g. 0 meaning miss/full), omitted lock, unsynchronized access or read of a specific
   buffer (e.g. standby) is safe, and why a workaround or test exclusion exists.
