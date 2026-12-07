@@ -287,9 +287,9 @@ void DwarfParser::parseEhFrame(const char *eh_frame, size_t size) {
       u32 range_len = get32();
       if (cie.has_z_augmentation) {
         u32 aug_len = getLeb(record_end);  // getLeb reads the length; the value is image-supplied
-        // Check in integer space before the advance: an unchecked `_ptr += aug_len`
-        // forms a pointer past the section, which is UB before any check can run.
-        if (aug_len > (size_t)(record_end - _ptr)) {
+        // Check in integer space before the advance (an unchecked `_ptr += aug_len` is UB
+        // past the section); `_ptr > record_end` first keeps the difference from underflowing.
+        if (_ptr > record_end || aug_len > (size_t)(record_end - _ptr)) {
           break;
         }
         _ptr += aug_len;
@@ -423,7 +423,7 @@ void DwarfParser::parseFde() {
     // Same integer-space check as parseEhFrame(): an unchecked advance by the
     // image-supplied aug-data length forms a pointer past the section (UB).
     u32 aug_len = getLeb(fde_end);
-    if (aug_len > (size_t)(fde_end - _ptr)) {
+    if (_ptr > fde_end || aug_len > (size_t)(fde_end - _ptr)) {
       return;
     }
     _ptr += aug_len;
@@ -533,7 +533,7 @@ void DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         cfa_off = getLeb();
         break;
       case DW_CFA_def_cfa_expression: {
-        u32 len = getLeb();
+        u32 len = getLeb(end);
         cfa_reg = len == 11 ? DW_REG_PLT : DW_REG_INVALID;
         cfa_off = DW_STACK_SLOT;
         skipBytes(len, end);
@@ -541,7 +541,7 @@ void DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
       }
       case DW_CFA_expression: {
         skipLeb();
-        u32 len = getLeb();
+        u32 len = getLeb(end);
         skipBytes(len, end);
         break;
       }
@@ -570,13 +570,13 @@ void DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         skipLeb();
         break;
       case DW_CFA_val_expression:
-        if (getLeb() == DW_REG_PC) {
+        if (getLeb(end) == DW_REG_PC) {
           int pc_off = parseExpression(end);
           if (pc_off != 0) {
             fp_off = DW_PC_OFFSET | (pc_off << 1);
           }
         } else {
-          u32 len = getLeb();
+          u32 len = getLeb(end);
           skipBytes(len, end);
         }
         break;
@@ -621,6 +621,23 @@ void DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
   addRecord(loc, cfa_reg, cfa_off, fp_off, pc_off, record_flags);
 }
 
+// Width of the fixed-size operand following `op`; 0 for LEB or no operand.
+static size_t fixedOperandSize(u8 op) {
+  switch (op) {
+  case DW_OP_const1u:
+  case DW_OP_const1s:
+    return 1;
+  case DW_OP_const2u:
+  case DW_OP_const2s:
+    return 2;
+  case DW_OP_const4u:
+  case DW_OP_const4s:
+    return 4;
+  default:
+    return 0;
+  }
+}
+
 // Parse a limited subset of DWARF expressions, which is used in
 // DW_CFA_val_expression to point to the previous PC relative to the current PC.
 // Returns the offset of the previous PC from the current PC.
@@ -631,19 +648,26 @@ int DwarfParser::parseExpression(const char *end) {
   int pc_off = 0;
   int tos = 0;
 
-  u32 len = getLeb();
-  // Bound in integer space: `_ptr + len` with an image-supplied len can point
-  // past the record, which is UB before any comparison can run. The register
-  // LEB before this call is section-bounded, not record-bounded, so `_ptr`
-  // can already sit past `end`: order the check, or `end - _ptr` underflows
-  // and the sum is formed anyway.
+  if (end > _section_end) end = _section_end;
+  u32 len = getLeb(end);
+  // Bound in integer space, as skipBytes() does: `_ptr + len` with an
+  // image-supplied len can point past the record (UB before any comparison),
+  // and `_ptr < end` first keeps `end - _ptr` from underflowing.
   const char *expr_end = _ptr < end && len <= (size_t)(end - _ptr) ? _ptr + len : end;
 
+  // Every operand read is bounded by expr_end, so an operand cannot consume
+  // the CFI bytes that follow the expression.
   while (_ptr < expr_end) {
     u8 op = get8();
+    // _ptr <= expr_end here: get8() consumed one byte below expr_end.
+    if (fixedOperandSize(op) > (size_t)(expr_end - _ptr)) {
+      Log::warn("Truncated DWARF opcode 0x%x operand in %s", op, _name);
+      _ptr = expr_end;
+      return 0;
+    }
     switch (op) {
     case DW_OP_breg_pc:
-      pc_off = getSLeb();
+      pc_off = getSLeb(expr_end);
       break;
     case DW_OP_const1u:
       tos = get8();
@@ -662,10 +686,10 @@ int DwarfParser::parseExpression(const char *end) {
       tos = get32();
       break;
     case DW_OP_constu:
-      tos = getLeb();
+      tos = getLeb(expr_end);
       break;
     case DW_OP_consts:
-      tos = getSLeb();
+      tos = getSLeb(expr_end);
       break;
     case DW_OP_minus:
       pc_off -= tos;
