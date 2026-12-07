@@ -2775,26 +2775,73 @@ TEST_F(ReferenceChainsBfsTest, ClassShapeWalkMarksBudgetExhaustionUnknown) {
         shape));
 }
 
+namespace {
+struct DuplicateExpandProbe {
+    void *watched = nullptr;
+    int local0 = 0;
+    int deleted_at_first_expand = -1;
+    int expand_calls = 0;
+};
+DuplicateExpandProbe *g_duplicate_expand_probe = nullptr;
+
+jvmtiError JNICALL probeGetImplementedInterfaces(jvmtiEnv *env, jclass cls,
+                                                 jint *count_ptr,
+                                                 jclass **ifaces_ptr) {
+    if (g_duplicate_expand_probe != nullptr &&
+        cls == g_duplicate_expand_probe->watched) {
+        if (g_duplicate_expand_probe->expand_calls == 0) {
+            g_duplicate_expand_probe->deleted_at_first_expand =
+                ReferenceChainsMockHeap::active_fixture->local_refs_deleted_ -
+                g_duplicate_expand_probe->local0;
+        }
+        g_duplicate_expand_probe->expand_calls++;
+    }
+    return ReferenceChainsMockHeap::mock_GetImplementedInterfaces(
+        env, cls, count_ptr, ifaces_ptr);
+}
+} // namespace
+
 TEST_F(ReferenceChainsBfsTest, DuplicateHierarchyVisitsDoNotConsumeBudget) {
     constexpr jlong kCollectionTag = -9100;
     constexpr jlong kMapTag = -9101;
     void *root = reinterpret_cast<void *>(0xB000);
-    void *target = reinterpret_cast<void *>(0xB010);
-    void *repeated = reinterpret_cast<void *>(0xB020);
-    std::vector<void *> interfaces = {target};
+    void *carrier = reinterpret_cast<void *>(0xB010);
+    void *target = reinterpret_cast<void *>(0xB020);
+    void *repeated = reinterpret_cast<void *>(0xB030);
+    // Keep target behind carrier so the 150 duplicates sit above carrier on the LIFO
+    // worklist and would exhaust the 128-visit budget without enqueue-time deduplication.
+    std::vector<void *> interfaces = {carrier};
     interfaces.insert(interfaces.end(), 150, repeated);
     field_decode_hierarchy[root] = {false, nullptr, interfaces, {}};
+    field_decode_hierarchy[carrier] = {true, nullptr, {target}, {}};
     field_decode_hierarchy[target] = {true, nullptr, {}, {}};
     field_decode_hierarchy[repeated] = {true, nullptr, {}, {}};
     tags[root] = -1100;
+    tags[carrier] = -1101;
     tags[target] = kCollectionTag;
-    tags[repeated] = -1101;
+    tags[repeated] = -1102;
+
+    const int local0 = local_refs_deleted_;
+    DuplicateExpandProbe probe{repeated, local0, -1, 0};
+    g_duplicate_expand_probe = &probe;
+    jvmtiInterface_1 probe_tbl = jvmti_tbl;
+    probe_tbl.GetImplementedInterfaces = &probeGetImplementedInterfaces;
+    _jvmtiEnv probe_jvmti{};
+    probe_jvmti.functions = &probe_tbl;
 
     const u8 shape = ReferenceChainsTestAccessor::classifyAnchorClassForTest(
-        &mock_jvmti, &mock_jni, reinterpret_cast<jclass>(root),
+        &probe_jvmti, &mock_jni, reinterpret_cast<jclass>(root),
         kCollectionTag, kMapTag);
+    g_duplicate_expand_probe = nullptr;
+
     EXPECT_TRUE(ReferenceChainsTestAccessor::isContainerClassShapeForTest(shape))
         << "duplicate interfaces are deduplicated on enqueue and must not exhaust the budget";
+    EXPECT_EQ(1, probe.expand_calls)
+        << "repeated interface must be expanded only once";
+    EXPECT_EQ(149, probe.deleted_at_first_expand)
+        << "duplicate local refs must be released on enqueue before repeated is expanded";
+    EXPECT_EQ(152, local_refs_deleted_ - local0)
+        << "every minted local ref (carrier, 150 repeated, target) must be released";
 }
 
 TEST_F(ReferenceChainsBfsTest, SuperclassChainWalkedBeforeInterfaces) {
