@@ -64,17 +64,16 @@ run_before_deadline() (
     local deadline=$1 command_pid="" result=0
     shift
 
-    cleanup_deadline_command() {
+    trap '
         if [ -n "$command_pid" ]; then
             kill -KILL "$command_pid" 2>/dev/null || true
             wait "$command_pid" 2>/dev/null || true
             # A killed gh run watch cannot leave its alternate screen itself.
             if [ -t 1 ]; then
-                printf '\033[?1049l'
+                printf "\033[?1049l"
             fi
         fi
-    }
-    trap cleanup_deadline_command EXIT
+    ' EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
 
