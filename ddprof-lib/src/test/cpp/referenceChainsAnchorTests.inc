@@ -2746,7 +2746,7 @@ TEST_F(ReferenceChainsBfsTest, RotationScanPruneKeepsLiveIneligibleEntries) {
 }
 
 TEST_F(ReferenceChainsBfsTest, ClassShapeWalkMarksBudgetExhaustionUnknown) {
-    constexpr int kClassCount = 65;
+    constexpr int kClassCount = 129;
     constexpr jlong kCollectionTag = -9000;
     constexpr jlong kMapTag = -9001;
     std::vector<void *> classes;
@@ -2760,6 +2760,14 @@ TEST_F(ReferenceChainsBfsTest, ClassShapeWalkMarksBudgetExhaustionUnknown) {
         tags[classes[i]] = -1000 - i;
     }
 
+    // 128 distinct classes fit within the budget and prove NON_CONTAINER.
+    const u8 exact_shape = ReferenceChainsTestAccessor::classifyAnchorClassForTest(
+        &mock_jvmti, &mock_jni, reinterpret_cast<jclass>(classes[1]),
+        kCollectionTag, kMapTag);
+    EXPECT_TRUE(ReferenceChainsTestAccessor::isNonContainerClassShapeForTest(
+        exact_shape));
+
+    // 129 distinct classes exceed the 128-visit budget and return UNKNOWN_TRUNCATED.
     const u8 shape = ReferenceChainsTestAccessor::classifyAnchorClassForTest(
         &mock_jvmti, &mock_jni, reinterpret_cast<jclass>(classes[0]),
         kCollectionTag, kMapTag);
@@ -2767,14 +2775,14 @@ TEST_F(ReferenceChainsBfsTest, ClassShapeWalkMarksBudgetExhaustionUnknown) {
         shape));
 }
 
-TEST_F(ReferenceChainsBfsTest, DuplicateHierarchyVisitsExhaustBudgetWithoutFalseNegative) {
+TEST_F(ReferenceChainsBfsTest, DuplicateHierarchyVisitsDoNotConsumeBudget) {
     constexpr jlong kCollectionTag = -9100;
     constexpr jlong kMapTag = -9101;
     void *root = reinterpret_cast<void *>(0xB000);
     void *target = reinterpret_cast<void *>(0xB010);
     void *repeated = reinterpret_cast<void *>(0xB020);
     std::vector<void *> interfaces = {target};
-    interfaces.insert(interfaces.end(), 70, repeated);
+    interfaces.insert(interfaces.end(), 150, repeated);
     field_decode_hierarchy[root] = {false, nullptr, interfaces, {}};
     field_decode_hierarchy[target] = {true, nullptr, {}, {}};
     field_decode_hierarchy[repeated] = {true, nullptr, {}, {}};
@@ -2785,8 +2793,36 @@ TEST_F(ReferenceChainsBfsTest, DuplicateHierarchyVisitsExhaustBudgetWithoutFalse
     const u8 shape = ReferenceChainsTestAccessor::classifyAnchorClassForTest(
         &mock_jvmti, &mock_jni, reinterpret_cast<jclass>(root),
         kCollectionTag, kMapTag);
-    EXPECT_TRUE(ReferenceChainsTestAccessor::isUnknownTruncatedClassShapeForTest(shape))
-        << "duplicate worklist entries consume the bound but cannot cache a false miss";
+    EXPECT_TRUE(ReferenceChainsTestAccessor::isContainerClassShapeForTest(shape))
+        << "duplicate interfaces are deduplicated on enqueue and must not exhaust the budget";
+}
+
+TEST_F(ReferenceChainsBfsTest, SuperclassChainWalkedBeforeInterfaces) {
+    constexpr jlong kCollectionTag = -9150;
+    constexpr jlong kMapTag = -9151;
+    void *root = reinterpret_cast<void *>(0xB800);
+    void *super_cls = reinterpret_cast<void *>(0xB810);
+    void *map_iface = reinterpret_cast<void *>(0xB820);
+    std::vector<void *> unrelated_ifaces;
+    unrelated_ifaces.reserve(140);
+    for (int i = 0; i < 140; i++) {
+        void *iface = reinterpret_cast<void *>(0xB900 + (i * 16));
+        unrelated_ifaces.push_back(iface);
+        field_decode_hierarchy[iface] = {true, nullptr, {}, {}};
+        tags[iface] = -1150 - i;
+    }
+    field_decode_hierarchy[root] = {false, super_cls, unrelated_ifaces, {}};
+    field_decode_hierarchy[super_cls] = {false, nullptr, {map_iface}, {}};
+    field_decode_hierarchy[map_iface] = {true, nullptr, {}, {}};
+    tags[root] = -1140;
+    tags[super_cls] = -1141;
+    tags[map_iface] = kMapTag;
+
+    const u8 shape = ReferenceChainsTestAccessor::classifyAnchorClassForTest(
+        &mock_jvmti, &mock_jni, reinterpret_cast<jclass>(root),
+        kCollectionTag, kMapTag);
+    EXPECT_TRUE(ReferenceChainsTestAccessor::isContainerClassShapeForTest(shape))
+        << "superclass chain must be walked before wide interface lists";
 }
 
 TEST_F(ReferenceChainsBfsTest, ClassShapeWalkKeepsLookupFailuresUnknown) {

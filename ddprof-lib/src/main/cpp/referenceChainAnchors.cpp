@@ -882,55 +882,43 @@ ReferenceChainTracker::AnchorClassShape
 ReferenceChainTracker::classImplementsContainerOrMap(jvmtiEnv *jvmti,
                                                       JNIEnv *jni,
                                                       jclass klass) {
-  // LIFO (depth-first) walk over superclasses and interfaces; the 64-pop budget includes duplicate
-  // tagged classes so hierarchy diamonds cannot expand this per-class walk without a bound.
+  // Superclass-first LIFO walk over distinct classes and interfaces. Deduping on enqueue keeps
+  // diamond hierarchies from consuming the visit budget or pinning duplicate JNI local refs.
+  constexpr int kClassShapeWalkLimit = 128;
   std::vector<jclass> work;
   std::unordered_set<jlong> visited;
-  work.push_back(klass);
   bool found = false;
   bool incomplete = false;
-  int hops = 0;
-  while (!found && !work.empty() && hops++ < 64) {
+  auto enqueue = [&](jclass ref) {
+    jlong tag = 0;
+    if (jvmti->GetTag(ref, &tag) != JVMTI_ERROR_NONE || tag == 0) {
+      incomplete = true;
+      if (ref != klass) {
+        jni->DeleteLocalRef(ref);
+      }
+      return;
+    }
+    if (!visited.insert(tag).second) {
+      if (ref != klass) {
+        jni->DeleteLocalRef(ref);
+      }
+      return;
+    }
+    if (tag == _collection_iface_class_tag || tag == _map_iface_class_tag) {
+      found = true;
+      if (ref != klass) {
+        jni->DeleteLocalRef(ref);
+      }
+      return;
+    }
+    work.push_back(ref);
+  };
+  enqueue(klass);
+  int expanded = 0;
+  while (!found && !work.empty() && expanded++ < kClassShapeWalkLimit) {
     jclass cur = work.back();
     work.pop_back();
-    jlong cur_tag = 0;
-    if (jvmti->GetTag(cur, &cur_tag) != JVMTI_ERROR_NONE || cur_tag == 0) {
-      incomplete = true;
-      // Early exit: the popped ref is this walk's own (GetSuperclass/ GetImplementedInterfaces
-      // local, or the caller's klass) - delete it like the loop bottom does, or the long-lived
-      // engine thread leaks a JNI local ref per untagged hop.
-      if (cur != klass) {
-        jni->DeleteLocalRef(cur);
-      }
-      continue;
-    }
-    if (visited.count(cur_tag) > 0) {
-      // Early exit: same local-ref ownership as above - delete before continuing (a hierarchy
-      // diamond revisits interfaces here).
-      if (cur != klass) {
-        jni->DeleteLocalRef(cur);
-      }
-      continue;
-    }
-    visited.insert(cur_tag);
-    if (cur_tag == _collection_iface_class_tag ||
-        cur_tag == _map_iface_class_tag) {
-      found = true;
-      // The popped `cur` ref never reaches the loop's bottom delete.
-      if (cur != klass) {
-        jni->DeleteLocalRef(cur);
-      }
-      break;
-    }
-    jclass super = jni->GetSuperclass(cur);
-    if (jniExceptionCheck(jni)) {
-      incomplete = true;
-      if (super != nullptr) {
-        jni->DeleteLocalRef(super);
-      }
-    } else if (super != nullptr) {
-      work.push_back(super);
-    }
+    // Push interfaces before the superclass so LIFO explores the superclass chain first.
     jint iface_count = 0;
     jclass *ifaces = nullptr;
     jvmtiError interfaces_error =
@@ -941,10 +929,11 @@ ReferenceChainTracker::classImplementsContainerOrMap(jvmtiEnv *jvmti,
       } else if (ifaces != nullptr) {
         for (jint i = 0; i < iface_count; i++) {
           if (ifaces[i] == nullptr) {
-            // A null element hides an unexamined interface, like a lookup error does.
             incomplete = true;
+          } else if (found) {
+            jni->DeleteLocalRef(ifaces[i]);
           } else {
-            work.push_back(ifaces[i]);
+            enqueue(ifaces[i]);
           }
         }
       }
@@ -954,16 +943,21 @@ ReferenceChainTracker::classImplementsContainerOrMap(jvmtiEnv *jvmti,
     if (ifaces != nullptr) {
       jvmti->Deallocate(reinterpret_cast<unsigned char *>(ifaces));
     }
-    // `cur` is either the caller-provided klass (caller-managed ref - NOT deleted here) or a ref
-    // this walk minted (GetSuperclass/ GetImplementedInterfaces locals, deleted immediately after
-    // use).
+    if (!found) {
+      jclass super = jni->GetSuperclass(cur);
+      if (jniExceptionCheck(jni)) {
+        incomplete = true;
+        if (super != nullptr) {
+          jni->DeleteLocalRef(super);
+        }
+      } else if (super != nullptr) {
+        enqueue(super);
+      }
+    }
     if (cur != klass) {
       jni->DeleteLocalRef(cur);
     }
   }
-  // Single exit: every remaining ref minted into `work` (budget exhaustion or the found-break)
-  // is deleted here rather than leaking locals for the process lifetime (the engine thread never
-  // detaches).
   bool truncated = incomplete || (!found && !work.empty());
   for (jclass r : work) {
     if (r != nullptr && r != klass) {

@@ -1274,6 +1274,16 @@ public:
             t->classImplementsContainerOrMap(jvmti, jni, klass));
     }
 
+    static bool isContainerClassShapeForTest(u8 shape) {
+        return shape == static_cast<u8>(
+                            ReferenceChainTracker::AnchorClassShape::CONTAINER);
+    }
+
+    static bool isNonContainerClassShapeForTest(u8 shape) {
+        return shape == static_cast<u8>(
+                            ReferenceChainTracker::AnchorClassShape::NON_CONTAINER);
+    }
+
     static bool isUnknownTruncatedClassShapeForTest(u8 shape) {
         return shape == static_cast<u8>(
                             ReferenceChainTracker::AnchorClassShape::UNKNOWN_TRUNCATED);

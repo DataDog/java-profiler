@@ -240,11 +240,12 @@ class tag and index position. A root first reported before its class was tagged 
 the later edge that delivers the resolved tag upgrades it in place, or a reparented holder could
 never re-enter the container-shape fallback.
 
-`classImplementsContainerOrMap()` walks at most 64 worklist entries per class (duplicate
-interfaces consume entries). A walk that ends without proving a non-match - missing metadata, a
-failed hierarchy lookup, or pending entries at the 64-pop limit - caches `UNKNOWN_TRUNCATED`,
-which keeps the holder selectable; only a complete no-match walk caches `NON_CONTAINER`. The
-shape cache uses process-lifetime class tags and survives search restarts.
+`classImplementsContainerOrMap()` walks at most 128 distinct classes and interfaces per class,
+deduplicating on enqueue and exploring the superclass chain before interfaces. A walk that ends
+without proving a non-match - missing metadata, a failed hierarchy lookup, or pending entries at
+the 128-visit limit - caches `UNKNOWN_TRUNCATED`, which keeps the holder selectable; only a
+complete no-match walk caches `NON_CONTAINER`. The shape cache uses process-lifetime class tags
+and survives search restarts.
 
 Anchor selection skips entries whose frontier lookup fails or whose state is `ABANDONED`; the
 index itself is compacted only by local-share compaction and durable-cap eviction, not per
