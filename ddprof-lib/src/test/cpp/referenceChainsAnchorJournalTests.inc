@@ -452,6 +452,88 @@ TEST_F(ReferenceChainsBfsTest, RetrySequenceWindowRecognizesEverySequenceAttempt
     tracker->stop();
 }
 
+// Static-sweep retries widen their recognized-stamp window to the whole retry sequence (for both
+// root-attached u16 stamps, including wrap across 65,535, and chain-attached u32 stamps).
+TEST_F(ReferenceChainsBfsTest, StaticSweepRetrySequenceWindowRecognizesEverySequenceAttempt) {
+    Arguments args;
+    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=1000"));
+    ReferenceChainTracker *tracker = ReferenceChainTracker::instance();
+    ASSERT_FALSE(tracker->start(args));
+    FrontierTable *frontier = tracker->frontierTable();
+
+    constexpr u32 kBit = FrontierRootReport::STATIC_SWEEP_ATTEMPT_BIT;
+
+    // Root-attached entry: stamped in attempt 10, still suppressed in attempt 12 (2 retries later).
+    const jlong root_tag = 21111;
+    insertAnchorEntry(frontier, root_tag, 0, JVMTI_HEAP_REFERENCE_STATIC_FIELD);
+    frontier->markRootReportObserved(
+        root_tag, JVMTI_HEAP_REFERENCE_STATIC_FIELD, kBit | 10U,
+        /*static_sweep=*/true);
+    EXPECT_TRUE(frontier->rootReportCompleted(
+        root_tag, JVMTI_HEAP_REFERENCE_STATIC_FIELD, false, kBit | 12U,
+        kBit | 11U, true, nullptr, /*static_sweep=*/true,
+        /*retry_base_id=*/kBit | 10U));
+    EXPECT_FALSE(frontier->rootReportCompleted(
+        root_tag, JVMTI_HEAP_REFERENCE_STATIC_FIELD, false, kBit | 12U,
+        kBit | 11U, true, nullptr, /*static_sweep=*/true, /*retry_base_id=*/0));
+    EXPECT_FALSE(frontier->rootReportCompleted(
+        root_tag, JVMTI_HEAP_REFERENCE_STATIC_FIELD, false, kBit | 12U,
+        kBit | 11U, false, nullptr, /*static_sweep=*/true,
+        /*retry_base_id=*/kBit | 10U));
+
+    // Root-attached wrap-around across 65,535 -> 1: base 65,534 through current 65,537.
+    const jlong wrap_tags[6] = {21112, 21113, 21114, 21115, 21116, 21117};
+    const u32 wrap_ids[6] = {kBit | 65533U, kBit | 65534U, kBit | 65535U,
+                             kBit | 65536U, kBit | 65537U, kBit | 65538U};
+    for (int i = 0; i < 6; i++) {
+        insertAnchorEntry(frontier, wrap_tags[i], 0,
+                          JVMTI_HEAP_REFERENCE_STATIC_FIELD);
+        frontier->markRootReportObserved(
+            wrap_tags[i], JVMTI_HEAP_REFERENCE_STATIC_FIELD, wrap_ids[i],
+            /*static_sweep=*/true);
+    }
+    // 65,535 and 65,536 must map to distinct buckets (no 0xFFFF/0x0000 collision).
+    EXPECT_FALSE(frontier->rootReportCompleted(
+        wrap_tags[2], JVMTI_HEAP_REFERENCE_STATIC_FIELD, false, kBit | 65536U,
+        0, false, nullptr, /*static_sweep=*/true, /*retry_base_id=*/0));
+    // Inside [65534, 65537]: 65534, 65535, 65536, 65537 match; 65533 and 65538 do not.
+    EXPECT_FALSE(frontier->rootReportCompleted(
+        wrap_tags[0], JVMTI_HEAP_REFERENCE_STATIC_FIELD, false, kBit | 65537U,
+        kBit | 65536U, true, nullptr, /*static_sweep=*/true,
+        /*retry_base_id=*/kBit | 65534U));
+    for (int i = 1; i <= 4; i++) {
+        EXPECT_TRUE(frontier->rootReportCompleted(
+            wrap_tags[i], JVMTI_HEAP_REFERENCE_STATIC_FIELD, false,
+            kBit | 65537U, kBit | 65536U, true, nullptr, /*static_sweep=*/true,
+            /*retry_base_id=*/kBit | 65534U));
+    }
+    EXPECT_FALSE(frontier->rootReportCompleted(
+        wrap_tags[5], JVMTI_HEAP_REFERENCE_STATIC_FIELD, false, kBit | 65537U,
+        kBit | 65536U, true, nullptr, /*static_sweep=*/true,
+        /*retry_base_id=*/kBit | 65534U));
+
+    // Chain-attached entry (referrer_class_tag u32 stamp): same sequence window.
+    const jlong chain_tag = 21120;
+    insertAnchorEntry(frontier, chain_tag, root_tag,
+                      JVMTI_HEAP_REFERENCE_STACK_LOCAL);
+    frontier->markRootReportObserved(
+        chain_tag, JVMTI_HEAP_REFERENCE_STATIC_FIELD, kBit | 20U,
+        /*static_sweep=*/true);
+    EXPECT_TRUE(frontier->rootReportCompleted(
+        chain_tag, JVMTI_HEAP_REFERENCE_STATIC_FIELD, false, kBit | 22U,
+        kBit | 21U, true, nullptr, /*static_sweep=*/true,
+        /*retry_base_id=*/kBit | 20U));
+    EXPECT_FALSE(frontier->rootReportCompleted(
+        chain_tag, JVMTI_HEAP_REFERENCE_STATIC_FIELD, false, kBit | 22U,
+        kBit | 21U, true, nullptr, /*static_sweep=*/true, /*retry_base_id=*/0));
+    EXPECT_FALSE(frontier->rootReportCompleted(
+        chain_tag, JVMTI_HEAP_REFERENCE_STATIC_FIELD, false, kBit | 22U,
+        kBit | 21U, false, nullptr, /*static_sweep=*/true,
+        /*retry_base_id=*/kBit | 20U));
+
+    tracker->stop();
+}
+
 TEST_F(ReferenceChainsBfsTest, DurableRootReportProgressStampBoundaries) {
     Arguments args;
     ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=1000"));

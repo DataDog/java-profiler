@@ -1156,6 +1156,7 @@ void ReferenceChainTracker::restartSearch() {
   _root_report_attempt_sequence = 0;
   _static_field_retry_chunk_start = -1;
   _static_field_retry_attempt_id = 0;
+  _static_field_retry_base_attempt_id = 0;
   _consecutive_enum_errors = 0;
   store(_last_pass_ns, (u64)0);
   store(_passes_run, 0);
@@ -1286,6 +1287,7 @@ void ReferenceChainTracker::resetSearchStateForTest(jvmtiEnv *jvmti,
   _root_report_attempt_sequence = 0;
   _static_field_retry_chunk_start = -1;
   _static_field_retry_attempt_id = 0;
+  _static_field_retry_base_attempt_id = 0;
   _consecutive_enum_errors = 0;
   _static_field_sweep_cycle_truncated = false;
   _candidate_count = 0;

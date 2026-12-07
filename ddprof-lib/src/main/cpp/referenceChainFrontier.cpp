@@ -222,6 +222,14 @@ void FrontierTable::updateRootKind(jlong tag, u8 root_kind) {
   }
 }
 
+static u16 sweepStampSeq(u32 attempt_id) {
+  u32 seq = attempt_id & ~FrontierRootReport::STATIC_SWEEP_ATTEMPT_BIT;
+  if (seq == 0) {
+    return 0;
+  }
+  return static_cast<u16>(((seq - 1U) % 65535U) + 1U);
+}
+
 void FrontierTable::markRootReportObserved(jlong tag, u8 root_kind,
                                            u32 attempt_id,
                                            bool static_sweep) {
@@ -237,9 +245,11 @@ void FrontierTable::markRootReportObserved(jlong tag, u8 root_kind,
   }
   int idx = (int)(tag - 1);
   if (static_sweep) {
-    // +1 with 0 reserved for never-stamped; two ids 65,535 apart share a bucket (bounded,
-    // one missed staging), but a fresh entry never false-matches an unstamped slot.
-    const u16 sweep_seq = (u16)((attempt_id & 0xFFFF) % 65535U + 1U);
+    // Maps sequential attempt ids mod 65,535 into [1..65535], reserving 0 for never-stamped.
+    const u16 sweep_seq = sweepStampSeq(attempt_id);
+    if (sweep_seq == 0) {
+      return;
+    }
     {
       SharedLockGuard guard(&_table_lock);
       if (idx >= _table_size) {
@@ -350,22 +360,44 @@ bool FrontierTable::rootReportCompleted(jlong tag, u8 root_kind,
   }
   if (static_sweep && root_kind == JVMTI_HEAP_REFERENCE_STATIC_FIELD) {
     // Chain-attached entries keep the referrer_class_tag stamp; root-attached entries keep
-    // the parallel u16 field (see markRootReportObserved). Low-16 comparisons match the stored
-    // truncation.
+    // the parallel u16 field (see markRootReportObserved). Both widen to [retry_base_id,
+    // attempt_id] during an incomplete retry sequence.
+    const bool valid_sweep_window =
+        retrying_incomplete && retry_base_id != 0 && attempt_id != 0 &&
+        (retry_base_id & FrontierRootReport::STATIC_SWEEP_ATTEMPT_BIT) != 0 &&
+        (attempt_id & FrontierRootReport::STATIC_SWEEP_ATTEMPT_BIT) != 0 &&
+        retry_base_id <= attempt_id;
     if (entry.parent_tag != 0) {
       u32 stamped = (u32)entry.referrer_class_tag;
+      const bool sequence_seen =
+          valid_sweep_window && stamped >= retry_base_id && stamped <= attempt_id;
       return anchor_indexed ||
              (attempt_id != 0 && stamped == attempt_id) ||
              (retrying_incomplete && previous_attempt_id != 0 &&
-              stamped == previous_attempt_id);
+              stamped == previous_attempt_id) ||
+             sequence_seen;
     }
     u16 stamped = entry.root_report_sweep_attempt;
-    u16 now_seq = (u16)((attempt_id & 0xFFFF) % 65535U + 1U);
-    u16 prev_seq = (u16)((previous_attempt_id & 0xFFFF) % 65535U + 1U);
-    return anchor_indexed ||
-           (attempt_id != 0 && stamped == now_seq) ||
-           (retrying_incomplete && previous_attempt_id != 0 &&
-            stamped == prev_seq);
+    if (anchor_indexed) {
+      return true;
+    }
+    if (stamped == 0) {
+      return false;
+    }
+    u16 now_seq = sweepStampSeq(attempt_id);
+    u16 prev_seq = sweepStampSeq(previous_attempt_id);
+    bool sequence_seen = false;
+    if (valid_sweep_window && (attempt_id - retry_base_id) < 65534U) {
+      u16 base_seq = sweepStampSeq(retry_base_id);
+      if (base_seq != 0 && now_seq != 0) {
+        sequence_seen = base_seq <= now_seq
+                            ? (stamped >= base_seq && stamped <= now_seq)
+                            : (stamped >= base_seq || stamped <= now_seq);
+      }
+    }
+    return (now_seq != 0 && stamped == now_seq) ||
+           (retrying_incomplete && prev_seq != 0 && stamped == prev_seq) ||
+           sequence_seen;
   }
   u8 kind_bit = root_kind == JVMTI_HEAP_REFERENCE_STATIC_FIELD
                     ? FrontierRootReport::STATIC_FIELD_MASK
