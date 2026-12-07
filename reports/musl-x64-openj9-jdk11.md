@@ -5,7 +5,7 @@ title: musl-x64-openj9-jdk11
 
 ## musl-x64-openj9-jdk11 - ✅ PASS
 
-**Date:** 2026-12-07 06:30:20 EST
+**Date:** 2026-12-07 06:31:28 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: musl-x64-openj9-jdk11
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 39 |
-| CPU Cores (end) | 42 |
+| CPU Cores (start) | 47 |
+| CPU Cores (end) | 51 |
 | Throttling | 0% |
 
 ### Test Results
@@ -28,46 +28,46 @@ title: musl-x64-openj9-jdk11
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 562 |
-| Sample Rate | 9.37/sec |
-| Health Score | 586% |
+| CPU Samples | 603 |
+| Sample Rate | 10.05/sec |
+| Health Score | 628% |
 | Threads | 8 |
-| Allocations | 417 |
+| Allocations | 403 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 779 |
-| Sample Rate | 12.98/sec |
-| Health Score | 811% |
-| Threads | 9 |
-| Allocations | 527 |
+| CPU Samples | 733 |
+| Sample Rate | 12.22/sec |
+| Health Score | 764% |
+| Threads | 11 |
+| Allocations | 529 |
 
 <details>
-<summary>CPU Timeline (2 unique values: 39-42 cores)</summary>
+<summary>CPU Timeline (4 unique values: 47-77 cores)</summary>
 
 ```
-1796642718 39
-1796642723 39
-1796642728 39
-1796642733 39
-1796642738 39
-1796642743 39
-1796642748 39
-1796642753 39
-1796642758 39
-1796642763 39
-1796642768 42
-1796642773 42
-1796642778 42
-1796642783 42
-1796642788 42
-1796642793 42
-1796642798 42
-1796642803 42
-1796642808 42
-1796642813 42
+1796642705 47
+1796642710 49
+1796642715 49
+1796642720 49
+1796642725 49
+1796642730 49
+1796642735 49
+1796642740 49
+1796642745 49
+1796642750 77
+1796642755 77
+1796642760 51
+1796642765 51
+1796642770 51
+1796642775 51
+1796642780 51
+1796642785 51
+1796642790 51
+1796642795 51
+1796642800 51
 ```
 </details>
 

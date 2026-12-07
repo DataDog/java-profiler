@@ -5,7 +5,7 @@ title: musl-arm64-openj9-jdk11
 
 ## musl-arm64-openj9-jdk11 - ✅ PASS
 
-**Date:** 2026-12-07 06:30:19 EST
+**Date:** 2026-12-07 06:31:27 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,19 +28,19 @@ title: musl-arm64-openj9-jdk11
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 790 |
-| Sample Rate | 13.17/sec |
-| Health Score | 823% |
+| CPU Samples | 760 |
+| Sample Rate | 12.67/sec |
+| Health Score | 792% |
 | Threads | 8 |
-| Allocations | 433 |
+| Allocations | 413 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 111 |
-| Sample Rate | 1.85/sec |
-| Health Score | 116% |
+| CPU Samples | 118 |
+| Sample Rate | 1.97/sec |
+| Health Score | 123% |
 | Threads | 12 |
 | Allocations | 60 |
 
@@ -48,26 +48,26 @@ title: musl-arm64-openj9-jdk11
 <summary>CPU Timeline (1 unique values: 64-64 cores)</summary>
 
 ```
-1796642703 64
-1796642708 64
-1796642713 64
-1796642718 64
-1796642723 64
-1796642728 64
-1796642733 64
-1796642738 64
-1796642743 64
-1796642748 64
-1796642753 64
-1796642758 64
-1796642763 64
-1796642768 64
-1796642773 64
-1796642778 64
-1796642783 64
-1796642788 64
-1796642793 64
-1796642798 64
+1796642745 64
+1796642750 64
+1796642755 64
+1796642760 64
+1796642765 64
+1796642770 64
+1796642775 64
+1796642780 64
+1796642785 64
+1796642790 64
+1796642795 64
+1796642800 64
+1796642805 64
+1796642810 64
+1796642815 64
+1796642820 64
+1796642825 64
+1796642830 64
+1796642835 64
+1796642840 64
 ```
 </details>
 
