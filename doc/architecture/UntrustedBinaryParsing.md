@@ -1,3 +1,4 @@
+<!-- Copyright 2026, Datadog, Inc. -->
 # Untrusted Binary Parsing
 
 Applies to code that decodes ELF images and DWARF unwind data: `ElfParser` in
@@ -20,16 +21,21 @@ index and LEB128 value read from the image is attacker-controlled.
    size before dereferencing the entry. Before finishing, grep the file for the raw form
    (`strtab +`, `_ptr +=`, `e_phoff`) and route or justify each hit.
 3. **Validate a decoded advance in integer space, then move the pointer.** Read the
-   decoded length into a local and check it against the remaining bytes
-   (`len <= (size_t)(end - _ptr)`) before `_ptr += len`. Never fold the read and the
+   decoded length into a local with the record-bounded overload (`getLeb(end)`,
+   `getSLeb(end)`): it clamps `end` to `_section_end` on entry and its byte reads stop at
+   the record boundary. Then check `_ptr <= end` before the remaining-bytes check
+   (`len <= (size_t)(end - _ptr)`), and only then `_ptr += len`: a section-bounded read
+   (`getLeb()`, `skipLeb()`, `get32()`) can leave `_ptr` past `end`, and `end - _ptr`
+   then underflows to a huge `size_t` that passes the check. Never fold the read and the
    advance into one expression (`_ptr += getLeb()`): the unchecked value forms the
-   out-of-bounds pointer before any check, the pattern rule 1 forbids. A bounded
-   overload that takes an `end` argument clamps `end` to `_section_end` on entry
-   (`getLeb(const char* end)`, `getSLeb(const char* end)`), so its byte reads stop at
-   the record boundary; only the advance by the decoded value needs the integer-space
-   check. Reference: the augmentation-data-length reads in `DwarfParser::parseEhFrame()`
-   and `parseFde()`, and `DwarfParser::skipBytes()`, which every expression-length skip
-   in `parseInstructions()` goes through.
+   out-of-bounds pointer before any check, which is the pattern that rule 1 forbids.
+   Operands decoded inside a length-delimited block are bounded by the block end, not
+   the record end. Reference: `DwarfParser::skipBytes()`, which every expression-length
+   skip in `parseInstructions()` goes through; `DwarfParser::parseExpression()`, whose
+   length read does not go through `skipBytes()` and repeats the guard (bounded
+   `getLeb(end)`, ordered `_ptr < end` check, every operand read bounded by the
+   expression end); and the augmentation-data-length reads in `parseEhFrame()` and
+   `parseFde()`.
 4. **A missing size field gets a finite, logged fallback.** When a size the bounds depend
    on is absent (e.g. no `DT_STRSZ`), fall back to a named finite cap and log it with
    `Log::warn`; never fall back to `SIZE_MAX` (unbounded `memchr`) and never let a zero size
