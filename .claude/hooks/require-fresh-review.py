@@ -544,7 +544,9 @@ def edit_reason(top, cwd, args_text, match_text, policy_commit=None):
     if parsed is None:
         return None
     values, selectors = parsed
-    repo = last(values.pop("--repo", []))
+    # gh's -R may sit before `pr` (outside the flag parse) or after it; gh's own docs
+    # take one value, so the last spelling wins.
+    repo = last(values.pop("--repo", [])) or repo_flag(words(match_text))
     touches_body = "--body" in values or "--body-file" in values
     touches_labels = "--add-label" in values or "--remove-label" in values
     if not touches_body and not touches_labels:
@@ -582,7 +584,7 @@ def edit_reason(top, cwd, args_text, match_text, policy_commit=None):
             return None
     elif "--body" in values:
         body = last(values.get("--body"))
-    labels = {l.get("name") for l in pr.get("labels") or []}
+    labels = {l.get("name") for l in pr.get("labels") or [] if isinstance(l, dict)}
     for v in values.get("--remove-label", []):
         labels -= set(v.split(","))
     for v in values.get("--add-label", []):
