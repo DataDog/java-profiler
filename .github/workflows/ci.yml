@@ -56,6 +56,7 @@ jobs:
             .github/scripts/tests/test_release_train.sh
           .github/scripts/tests/test_release_automation.sh
           .github/scripts/tests/test_release_train.sh
+          python3 .github/scripts/tests/test_workflow_shell.py
 
   ci-script-tests:
     runs-on: ubuntu-22.04
@@ -375,16 +376,16 @@ jobs:
               configs="$configs"',"tsan"'
             fi
             if echo "$labels" | grep -Fq "test:fuzz"; then
-              echo "run_fuzz=true" >> $GITHUB_OUTPUT
+              echo "run_fuzz=true" >> "$GITHUB_OUTPUT"
             else
-              echo "run_fuzz=false" >> $GITHUB_OUTPUT
+              echo "run_fuzz=false" >> "$GITHUB_OUTPUT"
             fi
           else
-            echo "run_fuzz=false" >> $GITHUB_OUTPUT
+            echo "run_fuzz=false" >> "$GITHUB_OUTPUT"
           fi
 
           configs="$configs]"
-          echo "configurations=$configs" >> $GITHUB_OUTPUT
+          echo "configurations=$configs" >> "$GITHUB_OUTPUT"
           echo "Test configurations: $configs"
 
   test-matrix:
