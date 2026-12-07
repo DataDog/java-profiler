@@ -346,7 +346,7 @@ TEST_F(StackWalkerCrashRecoveryTest, CheckFaultRejectsFaultOutsideProfilerRange)
     sigjmp_buf crash_protection_ctx;
     bool recovered = false;
 
-    if (sigsetjmp(crash_protection_ctx, CRASH_PROTECTION_SAVEMASK) != 0) {
+    if (sigsetjmp(crash_protection_ctx, 1) != 0) {
         recovered = true;
     } else {
         _pt->setJmpCtx(&crash_protection_ctx);

@@ -226,7 +226,7 @@ constexpr int CRASH_PROTECTION_SAVEMASK = 1;
 // Usage:
 //   sigjmp_buf ctx;
 //   JmpCtxScope jmp_scope(prof_thread);       // pt must be non-null
-//   if (sigsetjmp(ctx, CRASH_PROTECTION_SAVEMASK) != 0) {  // see note below
+//   if (sigsetjmp(ctx, CRASH_PROTECTION_SAVEMASK) != 0) {  // see CRASH_PROTECTION_SAVEMASK
 //     SIGNAL_HANDLER_UNWIND_AFTER_LONGJMP();
 //     jmp_scope.restore();                    // disarm before anything else
 //     return recovery_value;
@@ -238,7 +238,6 @@ constexpr int CRASH_PROTECTION_SAVEMASK = 1;
 // different sigjmp_buf in the same frame without a fresh JmpCtxScope. The
 // guard only ever reinstates the context that was live when it was
 // constructed, so use one scope per sigjmp_buf.
-//
 class JmpCtxScope {
 public:
     // `pt` must be non-null.

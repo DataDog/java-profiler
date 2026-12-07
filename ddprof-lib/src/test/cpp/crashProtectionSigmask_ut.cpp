@@ -109,8 +109,6 @@ void* faulterMain(void*) {
     return nullptr;
 }
 
-}  // namespace
-
 // Undoes the test's process-wide state on every exit path, including a failed ASSERT.
 struct TestState {
     struct sigaction old_prof, old_segv, old_bus;
@@ -125,11 +123,16 @@ struct TestState {
             pthread_join(faulter, nullptr);
         }
         t_role = 0;
+        // SIG_IGN first: it discards a SIGPROF that is still pending, which the restored
+        // default action would otherwise turn into a process kill.
+        signal(SIGPROF, SIG_IGN);
         sigaction(SIGPROF, &old_prof, nullptr);
         sigaction(SIGSEGV, &old_segv, nullptr);
         sigaction(SIGBUS, &old_bus, nullptr);
     }
 };
+
+}  // namespace
 
 TEST(CrashProtectionSigmask, RecoveredFaultKeepsCpuSamplingOnOtherThreads) {
     TestState state;
