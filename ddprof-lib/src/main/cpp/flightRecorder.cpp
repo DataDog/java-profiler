@@ -606,51 +606,66 @@ bool Lookup::resolveVTableReceiver(VMSymbol *sym, char *buf, size_t bufsize,
       return false;
     }
   }
-  // lookupDuringDump (not lookup) because this runs inside writeCpool, after
-  // rotate(): standby holds the pre-rotate snapshot that writeClasses() will
-  // serialize.  Plain lookup() would insert into the new active only, leaving
-  // the stack frame's class_id absent from this chunk's class pool.
-  // (Plain lookup() remains correct for non-dump callers — e.g. Profiler::
-  // lookupClass on JVM threads — where the next rotate() will propagate.)
-  u32 class_id = _classes->lookupDuringDump(buf, len, Profiler::maxClassMapSize());
+  // Normalize JDK 15+ hidden-class "+0x<hex>" to JVMTI's ".0x<hex>" before
+  // interning so receiver entries share the same class ID and hidden status as
+  // ordinary method frames.
+  if (VM::hotspot_version() >= 15) {
+    JVMSupport::normalizeHiddenClassName(buf, len);
+  }
   // Apply synthetic-accessor/LambdaForm normalisation so that the many
   // distinct names HotSpot generates for these families (..Accessor1234,
   // LambdaForm$MH/0x...) collapse to one bucket each in the JFR class pool.
   // Folding the normalisation inside resolveVTableReceiver keeps the call
   // site in resolveMethod minimal and ensures the cache stores normalised
   // class ids (so MethodMap deduplication works for these families too).
+  const char *stored_name = buf;
+  size_t stored_name_len = len;
   if (has_prefix_n(buf, len,
                    "jdk/internal/reflect/GeneratedConstructorAccessor")) {
     static const char kName[] = "jdk/internal/reflect/GeneratedConstructorAccessor";
-    class_id = _classes->lookupDuringDump(kName, sizeof(kName) - 1, Profiler::maxClassMapSize());
+    stored_name = kName;
+    stored_name_len = sizeof(kName) - 1;
   } else if (has_prefix_n(buf, len, "sun/reflect/GeneratedConstructorAccessor")) {
     static const char kName[] = "sun/reflect/GeneratedConstructorAccessor";
-    class_id = _classes->lookupDuringDump(kName, sizeof(kName) - 1, Profiler::maxClassMapSize());
+    stored_name = kName;
+    stored_name_len = sizeof(kName) - 1;
   } else if (has_prefix_n(buf, len,
                           "jdk/internal/reflect/GeneratedMethodAccessor")) {
     static const char kName[] = "jdk/internal/reflect/GeneratedMethodAccessor";
-    class_id = _classes->lookupDuringDump(kName, sizeof(kName) - 1, Profiler::maxClassMapSize());
+    stored_name = kName;
+    stored_name_len = sizeof(kName) - 1;
   } else if (has_prefix_n(buf, len, "sun/reflect/GeneratedMethodAccessor")) {
     static const char kName[] = "sun/reflect/GeneratedMethodAccessor";
-    class_id = _classes->lookupDuringDump(kName, sizeof(kName) - 1, Profiler::maxClassMapSize());
+    stored_name = kName;
+    stored_name_len = sizeof(kName) - 1;
   } else if (has_prefix_n(buf, len, "java/lang/invoke/LambdaForm$")) {
     size_t prefix_len = strlen("java/lang/invoke/LambdaForm$");
     const char *suffix = buf + prefix_len;
     size_t suffix_len = len - prefix_len;
     if (suffix_len >= 2 && suffix[0] == 'M' && suffix[1] == 'H') {
       static const char kName[] = "java/lang/invoke/LambdaForm$MH";
-      class_id = _classes->lookupDuringDump(kName, sizeof(kName) - 1, Profiler::maxClassMapSize());
+      stored_name = kName;
+      stored_name_len = sizeof(kName) - 1;
     } else if (suffix_len >= 3 && suffix[0] == 'B' && suffix[1] == 'M' &&
                suffix[2] == 'H') {
       static const char kName[] = "java/lang/invoke/LambdaForm$BMH";
-      class_id = _classes->lookupDuringDump(kName, sizeof(kName) - 1, Profiler::maxClassMapSize());
+      stored_name = kName;
+      stored_name_len = sizeof(kName) - 1;
     } else if (suffix_len >= 3 && suffix[0] == 'D' && suffix[1] == 'M' &&
                suffix[2] == 'H') {
       static const char kName[] = "java/lang/invoke/LambdaForm$DMH";
-      class_id = _classes->lookupDuringDump(kName, sizeof(kName) - 1, Profiler::maxClassMapSize());
+      stored_name = kName;
+      stored_name_len = sizeof(kName) - 1;
     }
   }
-  *out_class_id = class_id;
+  // lookupDuringDump (not lookup) because this runs inside writeCpool, after
+  // rotate(): standby holds the pre-rotate snapshot that writeClasses() will
+  // serialize.  Plain lookup() would insert into the new active only, leaving
+  // the stack frame's class_id absent from this chunk's class pool.
+  // (Plain lookup() remains correct for non-dump callers — e.g. Profiler::
+  // lookupClass on JVM threads — where the next rotate() will propagate.)
+  *out_class_id = _classes->lookupDuringDump(stored_name, stored_name_len,
+                                             Profiler::maxClassMapSize());
   return true;
 }
 

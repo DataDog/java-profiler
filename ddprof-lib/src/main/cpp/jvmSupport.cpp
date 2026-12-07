@@ -347,6 +347,24 @@ bool JVMSupport::isHiddenClassName(const char* name, size_t len) {
     return false;
 }
 
+void JVMSupport::normalizeHiddenClassName(char* name, size_t len) {
+    if (name == nullptr || len < 5 || name[0] == '[') {
+        return;
+    }
+    for (size_t i = len; i > 1; i--) {
+        if (name[i - 1] == '+') {
+            if (len - i >= 3 && name[i] == '0' && name[i + 1] == 'x' &&
+                isHexDigits(name + i + 2, len - i - 2)) {
+                name[i - 1] = '.';
+            }
+            return;
+        }
+        if (name[i - 1] == '/') {
+            return;
+        }
+    }
+}
+
 bool JVMSupport::loadMethodIDsImpl(jvmtiEnv *jvmti, JNIEnv *jni, jclass klass) {
   // CRITICAL: GetClassMethods must be called to preallocate jmethodIDs for AsyncGetCallTrace.
   // AGCT operates in signal handlers where lock acquisition is forbidden, so jmethodIDs must

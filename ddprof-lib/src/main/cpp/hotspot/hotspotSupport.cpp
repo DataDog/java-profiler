@@ -1952,16 +1952,7 @@ bool ResolvedMethod::setKlassName(VMSymbol* sym) {
 
 void ResolvedMethod::useHiddenClassSignatureName() {
   char* name = _long_klass_name != nullptr ? _long_klass_name : _klass_name;
-  char* plus = strrchr(name, '+');
-  if (plus == nullptr || plus[1] != '0' || plus[2] != 'x' || plus[3] == '\0') {
-    return;
-  }
-  for (const char* c = plus + 3; *c != '\0'; c++) {
-    if (!isxdigit((unsigned char)*c)) {
-      return;
-    }
-  }
-  *plus = '.';
+  JVMSupport::normalizeHiddenClassName(name, strlen(name));
 }
 
 bool ResolvedMethod::useAnonymousClassSignatureName(const void* klass) {
