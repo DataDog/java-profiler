@@ -5,9 +5,13 @@
  * A recovered crash-protection fault must not change which threads the process-wide
  * ITIMER_PROF engine samples. On macOS, a siglongjmp from a savemask-1 buffer calls
  * sigprocmask, which pins every later process-directed SIGPROF to the calling thread.
+ * macOS only: Linux does not exhibit the pinning, and its SIGPROF routing makes the
+ * faulting thread's first sample unpredictable.
  */
 
 #include <gtest/gtest.h>
+
+#ifdef __APPLE__
 
 #include <atomic>
 #include <pthread.h>
@@ -96,8 +100,8 @@ bool observerGetsSamples(int delta) {
 }
 
 void* faulterMain(void*) {
-    t_role = 1;
     ProfiledThread::initCurrentThread();
+    t_role = 1;  // after init: the handler needs this thread's ProfiledThread
     // Keep burning CPU so a pinned timer has this thread as its target.
     while (g_phase.stage.load() < 2) {
     }
@@ -127,8 +131,16 @@ TEST(CrashProtectionSigmask, RecoveredFaultKeepsCpuSamplingOnOtherThreads) {
     EXPECT_TRUE(observerGetsSamples(5)) << "observer received no SIGPROF before the fault";
 
     ASSERT_EQ(0, pthread_create(&faulter, nullptr, faulterMain, nullptr));
+    timespec t0;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
     while (g_phase.stage.load() < 1) {
+        timespec t1;
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+        if (t1.tv_sec - t0.tv_sec >= 3) {
+            break;
+        }
     }
+    ASSERT_EQ(1, g_phase.stage.load()) << "the faulting thread never took a SIGPROF";
     EXPECT_TRUE(g_segv_handled.load()) << "the fault never reached the SIGSEGV handler";
     EXPECT_TRUE(g_phase.recovered_ok.load()) << "landing pad was not taken";
     EXPECT_TRUE(g_phase.segv_unblocked.load()) << "SIGSEGV is still blocked after recovery";
@@ -148,3 +160,5 @@ TEST(CrashProtectionSigmask, RecoveredFaultKeepsCpuSamplingOnOtherThreads) {
     sigaction(SIGSEGV, &old_segv, nullptr);
     sigaction(SIGBUS, &old_bus, nullptr);
 }
+
+#endif  // __APPLE__
