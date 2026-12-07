@@ -180,7 +180,7 @@ TEST(DwarfEhFrame, FdeAugDataOverrun) {
 
     // FDE body: cie_offset(4) + range_start(4) + range_len(4) + aug_data_len(1) = 13
     // aug_data_len = 100 exceeds the 0 bytes left in the record → the integer-space
-    // check rejects it before the pointer moves → break
+    // check rejects it before the pointer moves → the record is skipped
     uint32_t cie_id_field_offset = static_cast<uint32_t>(buf.size()) + 4;
     put32(buf, 13);                       // length
     put32(buf, cie_id_field_offset - 0);  // cie_offset back to CIE at offset 0
@@ -193,6 +193,7 @@ TEST(DwarfEhFrame, FdeAugDataOverrun) {
     free(dwarf->table());
     delete dwarf;
 }
+
 
 // CIE + FDE whose body ends at exactly the last byte of the section (no
 // terminator appended). Verifies that _image_end-bounded reads are not
@@ -1108,6 +1109,7 @@ TEST(DwarfPcColumn, PltRangeBelowFirstRowUsesInitialPcOffset) {
     EXPECT_EQ(INITIAL_PC_OFFSET, row.pc_off);
 }
 
+
 // Boundary control for FdeAugDataOverrun: an aug-data length exactly equal to
 // the bytes left in the record is well-formed and must be accepted by
 // parseEhFrame().
@@ -1171,6 +1173,39 @@ static std::vector<uint8_t> concat(std::vector<uint8_t> a, const std::vector<uin
 static constexpr uint32_t SKIP_TEST_RANGE_START = 21;
 // advance_loc1(10) then def_cfa_offset(16): lands a row at range_start + 40.
 static const std::vector<uint8_t> ADVANCE_THEN_STATE_CHANGE = {0x02, 10, 0x0e, 16};
+
+// An FDE whose aug-data-length overruns its record must not stop the section
+// parse: later records in the same section still produce rows, matching
+// parseFde()'s per-FDE rejection on the .eh_frame_hdr path. The second FDE
+// needs a non-z CIE, so one is appended after the malformed record (the
+// linear parser resolves each FDE against the last-seen CIE).
+TEST(DwarfEhFrame, FdeAugDataOverrunKeepsParsingLaterRecords) {
+    std::vector<uint8_t> buf;
+    appendCie(buf);  // 15 bytes; CIE advertises a "z" augmentation
+
+    // Malformed FDE: aug_data_len = 100, no aug data follows. Record spans
+    // 17 bytes (13..29).
+    uint32_t cie_id_field_offset = static_cast<uint32_t>(buf.size()) + 4;
+    put32(buf, 13);
+    put32(buf, cie_id_field_offset);
+    put32(buf, 0);
+    put32(buf, 128);
+    put8(buf, 100);
+
+    // Non-z CIE (30..42) so the following FDE reads no augmentation length.
+    appendCieWithCodeAlign(buf, 4);
+
+    // Well-formed FDE right after it: the malformed record's rows are dropped
+    // but this one's are not (fails on the previous whole-section stop).
+    // It starts at 45; its range_start (pcrel field) is 45 + 8 = 53 and the
+    // advance lands at 53 + 10*4 = 93.
+    appendFdeWithInstructions(buf, 30, 100, ADVANCE_THEN_STATE_CHANGE);
+    appendTerminator(buf);
+    DwarfParser* dwarf = parseBuf(buf);
+    EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), 93));
+    free(dwarf->table());
+    delete dwarf;
+}
 
 // A block length within the record is skipped exactly: the 0x41 block bytes
 // would decode as DW_CFA_advance_loc(1) and shift the advanced row.
