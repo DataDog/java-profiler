@@ -75,8 +75,8 @@ TEST(TscTest, TickNeverRunsBehindAPublishedTick) {
 
 #include "tsc.h"
 
-// Keeps the binary referencing gtest on targets where the x86 test above is compiled out;
-// without a reference, link order leaves libgtest_main's main() with unresolved symbols.
+// Without any test here the aarch64 gtest binary failed to link (undefined gtest symbols
+// from libgtest_main); this one keeps it linkable on targets where the x86 test is compiled out.
 TEST(TscTest, TicksNeverDecreaseOnOneThread) {
   u64 prev = TSC::ticks();
   for (int i = 0; i < 100000; i++) {
