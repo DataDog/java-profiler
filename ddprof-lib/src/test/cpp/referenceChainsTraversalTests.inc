@@ -1637,6 +1637,163 @@ TEST_F(ReferenceChainsBfsTest, StaticSweepFirstChunkErrorRetryKeepsOriginalLatch
     tracker->stop();
 }
 
+// End-to-end admitStaticFieldRoots() test: a single chunk holding more than
+// DURABLE_ANCHOR_INDEX_CAP + AnchorObservationBuffer::CAPACITY static-only holders overflows the
+// journal and FIFO-evicts earlier anchors on replay, yet completes and advances to the next chunk.
+TEST_F(ReferenceChainsBfsTest, StaticSweepEndToEndChunkExceedingCapPlusJournalCompletesAndAdvances) {
+    Arguments args;
+    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=1000"));
+    ReferenceChainTracker *tracker = ReferenceChainTracker::instance();
+    ASSERT_FALSE(tracker->start(args));
+    FrontierTable *frontier = tracker->frontierTable();
+
+    constexpr size_t kJournalCap = AnchorObservationBuffer::CAPACITY;
+    constexpr size_t kChunkHolders = 2 * kJournalCap + 1; // 32,769 > 8,192 + 16,384
+    constexpr int kClasses = kLapChunk + 1;               // 513 -> 2 chunks (512 + 1)
+
+    // Pre-reserve node storage so addNode() never reallocates node_tags after addClass() captures
+    // pointers into it.
+    const size_t total_nodes = (size_t)kClasses + kChunkHolders + 1;
+    node_tags.reserve(total_nodes);
+    tags_ever_assigned.reserve(total_nodes);
+
+    std::vector<int> class_nodes(kClasses);
+    for (int i = 0; i < kClasses; i++) {
+        class_nodes[i] = addNode();
+    }
+    std::vector<int> holder_nodes(kChunkHolders);
+    for (size_t i = 0; i < kChunkHolders; i++) {
+        holder_nodes[i] = addNode();
+    }
+    const int chunk1_holder = addNode();
+
+    static char sigs[kClasses][40];
+    for (int i = 0; i < kClasses; i++) {
+        snprintf(sigs[i], sizeof(sigs[i]), "Lcom/rc/e2e/C%d;", i);
+        // Tag classes in ascending negative order so class 0..511 form chunk 0 and class 512
+        // forms chunk 1 without needing resolveLoadedClasses().
+        node_tags[class_nodes[i]] = -(jlong)(kClasses - i + 100);
+        addClass((void *)&node_tags[class_nodes[i]], sigs[i]);
+    }
+
+    // Pre-admit the chunk-0 holders as root-attached STATIC_FIELD entries so the sweep exercises
+    // the REENLIST_ELIGIBLE staging + FIFO eviction path without hitting admission budget.
+    const jlong first_tag = 1;
+    for (size_t i = 0; i < kChunkHolders; i++) {
+        jlong tag = first_tag + (jlong)i;
+        ASSERT_TRUE(T8Acc::insertFrontierEntry(frontier, tag, 0, 0,
+                                               FrontierEntryState::EXPANDED,
+                                               JVMTI_HEAP_REFERENCE_STATIC_FIELD));
+        node_tags[holder_nodes[i]] = tag;
+        script.push_back({JVMTI_HEAP_REFERENCE_STATIC_FIELD, class_nodes[0],
+                          holder_nodes[i], -1});
+    }
+    // Chunk 1 has one fresh static-field holder to prove discovery reaches subsequent chunks.
+    script.push_back({JVMTI_HEAP_REFERENCE_STATIC_FIELD,
+                      class_nodes[kClasses - 1], chunk1_holder, -1});
+
+    int edges = 0;
+    bool truncated = false;
+
+    // Attempt 1: overflows at record 16,384, keeps chunk_start=0, replay FIFO-evicts first_tag.
+    T8Acc::admitStaticFieldRootsForTest(&mock_jvmti, &mock_jni, 1000, &edges,
+                                        &truncated);
+    EXPECT_TRUE(truncated);
+    EXPECT_EQ(0, T8Acc::staticFieldSweepCursorForTest());
+    EXPECT_FALSE(T8Acc::anchorIndexContainsForTest(first_tag))
+        << "replay of the first 16,384 static anchors must FIFO-evict the earliest entries";
+
+    // Attempt 2: suppresses the evicted first 16,384, stages the next 16,384, overflows again.
+    T8Acc::admitStaticFieldRootsForTest(&mock_jvmti, &mock_jni, 1000, &edges,
+                                        &truncated);
+    EXPECT_TRUE(truncated);
+    EXPECT_EQ(0, T8Acc::staticFieldSweepCursorForTest());
+
+    // Attempt 3: suppresses all 32,768 previously accepted holders, stages the last one, completes
+    // chunk 0, and advances the cursor to chunk 1.
+    T8Acc::admitStaticFieldRootsForTest(&mock_jvmti, &mock_jni, 1000, &edges,
+                                        &truncated);
+    EXPECT_FALSE(truncated);
+    EXPECT_EQ(kLapChunk, T8Acc::staticFieldSweepCursorForTest());
+    EXPECT_TRUE(T8Acc::anchorIndexContainsForTest(
+        first_tag + (jlong)(kChunkHolders - 1)));
+
+    // Attempt 4: sweeps chunk 1 and discovers its fresh static holder.
+    T8Acc::admitStaticFieldRootsForTest(&mock_jvmti, &mock_jni, 1000, &edges,
+                                        &truncated);
+    EXPECT_FALSE(truncated);
+    EXPECT_EQ(0, T8Acc::staticFieldSweepCursorForTest());
+    ASSERT_GT(tags_ever_assigned[chunk1_holder], 0);
+    EXPECT_TRUE(T8Acc::anchorIndexContainsForTest(
+        tags_ever_assigned[chunk1_holder]));
+
+    tracker->stop();
+}
+
+// End-to-end admitStaticFieldRoots() test for the static-sweep retry sequence window: if edge
+// order reverses between attempt 1 and attempt 2 (so attempt 2 overflows before re-visiting
+// attempt 1's prefix), attempt 3 still suppresses attempt 1's prefix via retry_base_id and
+// completes instead of ping-ponging.
+TEST_F(ReferenceChainsBfsTest, StaticSweepEndToEndReorderedRetriesAvoidPingPong) {
+    Arguments args;
+    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=1000"));
+    ReferenceChainTracker *tracker = ReferenceChainTracker::instance();
+    ASSERT_FALSE(tracker->start(args));
+    FrontierTable *frontier = tracker->frontierTable();
+
+    constexpr size_t kJournalCap = AnchorObservationBuffer::CAPACITY;
+    constexpr size_t kChunkHolders = 2 * kJournalCap + 1;
+
+    node_tags.reserve(kChunkHolders + 1);
+    tags_ever_assigned.reserve(kChunkHolders + 1);
+    const int class_node = addNode();
+    node_tags[class_node] = -200;
+    addClass((void *)&node_tags[class_node], "Lcom/rc/e2e/Reordered;");
+
+    const jlong first_tag = 1;
+    std::vector<int> holder_nodes(kChunkHolders);
+    for (size_t i = 0; i < kChunkHolders; i++) {
+        holder_nodes[i] = addNode();
+        jlong tag = first_tag + (jlong)i;
+        ASSERT_TRUE(T8Acc::insertFrontierEntry(frontier, tag, 0, 0,
+                                               FrontierEntryState::EXPANDED,
+                                               JVMTI_HEAP_REFERENCE_STATIC_FIELD));
+        node_tags[holder_nodes[i]] = tag;
+        script.push_back({JVMTI_HEAP_REFERENCE_STATIC_FIELD, class_node,
+                          holder_nodes[i], -1});
+    }
+
+    int edges = 0;
+    bool truncated = false;
+
+    // Attempt 1: visits [0 .. kJournalCap-1], overflows at kJournalCap.
+    T8Acc::admitStaticFieldRootsForTest(&mock_jvmti, &mock_jni, 1000, &edges,
+                                        &truncated);
+    EXPECT_TRUE(truncated);
+    EXPECT_EQ(0, T8Acc::staticFieldSweepCursorForTest());
+
+    // Reverse edge order before attempt 2: visits [2*kJournalCap .. kJournalCap+1] and overflows
+    // at kJournalCap without ever re-stamping [0 .. kJournalCap-1].
+    std::reverse(script.begin(), script.end());
+    T8Acc::admitStaticFieldRootsForTest(&mock_jvmti, &mock_jni, 1000, &edges,
+                                        &truncated);
+    EXPECT_TRUE(truncated);
+    EXPECT_EQ(0, T8Acc::staticFieldSweepCursorForTest());
+
+    // Restore original order before attempt 3: [0 .. kJournalCap-1] (attempt 1) AND
+    // [kJournalCap+1 .. 2*kJournalCap] (attempt 2) must BOTH be suppressed via the sequence
+    // window, leaving only holder kJournalCap to stage and complete the chunk.
+    std::reverse(script.begin(), script.end());
+    T8Acc::admitStaticFieldRootsForTest(&mock_jvmti, &mock_jni, 1000, &edges,
+                                        &truncated);
+    EXPECT_FALSE(truncated)
+        << "attempt 3 must suppress both attempt 1 and attempt 2 stamps without ping-ponging";
+    EXPECT_TRUE(T8Acc::anchorIndexContainsForTest(
+        first_tag + (jlong)kJournalCap));
+
+    tracker->stop();
+}
+
 // Selected-anchor walk with a full journal: the rejected demotion below the anchor's walk is not
 // performed, the anchor returns to the front of the at-risk FIFO, and the next pass walks it again.
 TEST_F(ReferenceChainsBfsTest, SelectedAnchorWalkOverflowRequeuesAnchorForRetry) {

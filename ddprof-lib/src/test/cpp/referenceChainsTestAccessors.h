@@ -69,9 +69,11 @@ public:
         t->_tags_released = true;
         t->_root_enum_incomplete = false;
         t->_last_root_enum_attempt_id = 0;
+        t->_root_enum_retry_base_attempt_id = 0;
         t->_root_report_attempt_sequence = 0;
         t->_static_field_retry_chunk_start = -1;
         t->_static_field_retry_attempt_id = 0;
+        t->_static_field_retry_base_attempt_id = 0;
         t->_consecutive_enum_errors = 0;
         t->_search_state = SearchState::RUNNING;
         t->_abandon_reason = SearchAbandonReason::NONE;

@@ -1069,6 +1069,7 @@ void ReferenceChainTracker::admitStaticFieldRoots(jvmtiEnv *jvmti, JNIEnv *jni,
     _static_field_sweep_cycle_truncated = false;
     _static_field_retry_chunk_start = -1;
     _static_field_retry_attempt_id = 0;
+    _static_field_retry_base_attempt_id = 0;
   }
   jint chunk_start = _static_field_sweep_cursor;
   // A lap starting at class 0 re-traverses the whole loaded-class list, so when it completes it
@@ -1173,6 +1174,8 @@ void ReferenceChainTracker::admitStaticFieldRoots(jvmtiEnv *jvmti, JNIEnv *jni,
   ctx.root_report_retrying_incomplete = retrying_static_chunk;
   ctx.root_report_previous_attempt_id =
       retrying_static_chunk ? _static_field_retry_attempt_id : 0;
+  ctx.root_report_retry_base_id =
+      retrying_static_chunk ? _static_field_retry_base_attempt_id : 0;
   ctx.root_report_attempt_id = nextRootReportAttemptId(true);
   // Per-class non-STATIC_FIELD admission cap (see ReferenceChainPassContext::_class_other_cap's own
   // comment).
@@ -1194,6 +1197,9 @@ void ReferenceChainTracker::admitStaticFieldRoots(jvmtiEnv *jvmti, JNIEnv *jni,
   scope.flush();
   jni->DeleteLocalRef(holder);
   if (follow_err != JVMTI_ERROR_NONE) {
+    if (!retrying_static_chunk) {
+      _static_field_retry_base_attempt_id = ctx.root_report_attempt_id;
+    }
     _static_field_retry_chunk_start = chunk_start;
     _static_field_retry_attempt_id = ctx.root_report_attempt_id;
     return;
@@ -1204,6 +1210,9 @@ void ReferenceChainTracker::admitStaticFieldRoots(jvmtiEnv *jvmti, JNIEnv *jni,
   *frontier_cap_hit = ctx.frontier_cap_hit;
 
   if (ctx.truncated) {
+    if (!retrying_static_chunk) {
+      _static_field_retry_base_attempt_id = ctx.root_report_attempt_id;
+    }
     _static_field_sweep_cycle_truncated = true;
     _static_field_retry_chunk_start = chunk_start;
     _static_field_retry_attempt_id = ctx.root_report_attempt_id;
@@ -1213,6 +1222,7 @@ void ReferenceChainTracker::admitStaticFieldRoots(jvmtiEnv *jvmti, JNIEnv *jni,
   } else {
     _static_field_retry_chunk_start = -1;
     _static_field_retry_attempt_id = 0;
+    _static_field_retry_base_attempt_id = 0;
     // Full advance: every class in the chunk was processed.
     _static_field_sweep_cursor = chunk_end;
   }

@@ -559,7 +559,8 @@ jint JNICALL ReferenceChainTracker::heapReferenceCallback(
               ctx->root_report_attempt_id,
               ctx->root_report_previous_attempt_id,
               ctx->root_report_retrying_incomplete,
-              /*weaker_root_noop=*/nullptr, /*static_sweep=*/true);
+              /*weaker_root_noop=*/nullptr, /*static_sweep=*/true,
+              ctx->root_report_retry_base_id);
         }
         if (!durable_report_complete) {
           // Recorded for indexed tags too: the replay's dedup turns it into the 0 -> resolved

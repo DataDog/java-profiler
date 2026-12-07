@@ -98,6 +98,7 @@ private:
   int _static_field_sweep_cursor;
   int _static_field_retry_chunk_start = -1;
   u32 _static_field_retry_attempt_id = 0;
+  u32 _static_field_retry_base_attempt_id = 0;
 
   // Set when any chunk within the current lap (the cursor's walk from 0 back to 0) truncates.
   bool _static_field_sweep_cycle_truncated;
