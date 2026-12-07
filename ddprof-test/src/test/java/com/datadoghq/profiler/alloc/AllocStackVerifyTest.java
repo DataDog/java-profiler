@@ -13,11 +13,11 @@ import com.datadoghq.profiler.Platform;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -127,30 +127,32 @@ public class AllocStackVerifyTest extends AbstractProfilerTest {
     long deoptimizedWalks = 0;
     // call() compiles in the background, so an attempt may run it interpreted; each retry
     // loads a fresh copy of DeoptCaller, whose CHA dependency has not been broken yet.
-    for (int attempt = 0; attempt < 5 && deoptimizedWalks == 0; attempt++) {
+    for (int attempt = 0; attempt < 5 && deoptimizedWalks <= 0; attempt++) {
       ClassLoader loader = new DeoptCallerLoader();
-      Method call =
-          Class.forName(DeoptCaller.class.getName(), true, loader)
-              .getDeclaredMethod("call", Runnable.class);
-      call.setAccessible(true);
+      @SuppressWarnings("unchecked")
+      Consumer<Runnable> caller =
+          (Consumer<Runnable>)
+              Class.forName(DeoptCaller.class.getName(), true, loader)
+                  .getConstructor()
+                  .newInstance();
       for (int i = 0; i < 60_000; i++) {
-        call.invoke(null, warmUp[i % warmUp.length]);
+        caller.accept(warmUp[i % warmUp.length]);
       }
       Thread.sleep(1000);
-      call.invoke(
-          null,
-          (Runnable)
-              () -> {
-                try {
-                  // Loading a second Shape subclass breaks the CHA dependency of the compiled
-                  // call() frame running this task, so HotSpot deoptimizes that frame in place.
-                  Class.forName(DeoptCaller.class.getName() + "$Circle", true, loader);
-                } catch (ClassNotFoundException e) {
-                  throw new IllegalStateException(e);
-                }
-                new AllocStackWorkload().run();
-              });
-      deoptimizedWalks = profiler.getDebugCounters().getOrDefault("walkvm_deopt_original_pc", -1L);
+      long before = deoptOriginalPcWalks();
+      caller.accept(
+          () -> {
+            try {
+              // Loading a second Shape subclass breaks the CHA dependency of the compiled
+              // call() frame running this task, so HotSpot deoptimizes that frame in place.
+              Class.forName(DeoptCaller.class.getName() + "$Circle", true, loader);
+            } catch (ClassNotFoundException e) {
+              throw new IllegalStateException(e);
+            }
+            new AllocStackWorkload().run();
+          });
+      // Other threads' walks count too: only this attempt's increment shows its frame was walked.
+      deoptimizedWalks = deoptOriginalPcWalks() - before;
     }
     stopProfiler();
     Map<String, Long> counters = profiler.getDebugCounters();
@@ -161,6 +163,10 @@ public class AllocStackVerifyTest extends AbstractProfilerTest {
     }
   }
 
+  private long deoptOriginalPcWalks() {
+    return profiler.getDebugCounters().getOrDefault("walkvm_deopt_original_pc", 0L);
+  }
+
   /** Defines its own copy of the DeoptCaller classes, so each copy has an unbroken hierarchy. */
   static final class DeoptCallerLoader extends ClassLoader {
     DeoptCallerLoader() {
@@ -169,7 +175,8 @@ public class AllocStackVerifyTest extends AbstractProfilerTest {
 
     @Override
     protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
-      if (!name.startsWith(DeoptCaller.class.getName())) {
+      String base = DeoptCaller.class.getName();
+      if (!name.equals(base) && !name.startsWith(base + "$")) {
         return super.loadClass(name, resolve);
       }
       synchronized (getClassLoadingLock(name)) {
@@ -195,7 +202,7 @@ public class AllocStackVerifyTest extends AbstractProfilerTest {
   }
 
   /** Calls a task from a frame that the JIT compiles with a CHA-devirtualized call. */
-  static final class DeoptCaller {
+  public static final class DeoptCaller implements Consumer<Runnable> {
     abstract static class Shape {
       abstract int sides();
     }
@@ -217,6 +224,11 @@ public class AllocStackVerifyTest extends AbstractProfilerTest {
 
     static Shape shape = new Square();
     static volatile int sink;
+
+    @Override
+    public void accept(Runnable task) {
+      sink += call(task);
+    }
 
     static int call(Runnable task) {
       int before = shape.sides();
