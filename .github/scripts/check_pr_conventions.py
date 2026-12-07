@@ -5,8 +5,9 @@
 Checks every requirement from .agents/skills/pr-writing/SKILL.md that can be verified
 mechanically:
   1. All five sections from .github/PULL_REQUEST_TEMPLATE.md are present and non-empty
-     (after stripping HTML comments), with no leftover [JIRA-XXXX] placeholder and,
-     when the template's security-review checklist is present, at least one option ticked.
+     (after stripping HTML comments), with no leftover [JIRA-XXXX] placeholder outside a
+     code fence and, when either security-review checklist line is present, at least one
+     option ticked.
   2. Additional Notes declares an explicit Human review assessment (required/mandatory,
      recommended, or not needed/not required/none) with a reason.
   3. The PR's human_review:* labels agree with that assessment:
@@ -131,6 +132,25 @@ def parse_sections(body):
     return sections
 
 
+def fence_flags(lines):
+    """Per-line booleans: True when the line sits inside a fenced block (the opening
+    fence line included). Both the assessment scan and the placeholder scan skip fenced
+    lines: quoted template text is not an assessment or a placeholder."""
+    flags = []
+    in_fence = False
+    fence_char = ""
+    for line in lines:
+        m_fence = FENCE.match(line)
+        if m_fence:
+            marker = m_fence.group(1)[0]
+            if not in_fence:
+                in_fence, fence_char = True, marker
+            elif marker == fence_char:
+                in_fence = False
+        flags.append(in_fence)
+    return flags
+
+
 def has_content(lines):
     return any(not EMPTY_LINE_NOISE.fullmatch(line) for line in lines)
 
@@ -154,18 +174,9 @@ def parse_human_review(lines):
     """
     errors = []
     levels = []
-    in_fence = False
-    fence_char = ""
+    fenced = fence_flags(lines)
     for idx, raw in enumerate(lines):
-        m_fence = FENCE.match(raw)
-        if m_fence:
-            marker = m_fence.group(1)[0]
-            if not in_fence:
-                in_fence, fence_char = True, marker
-            elif marker == fence_char:
-                in_fence = False
-            continue
-        if in_fence:
+        if fenced[idx]:
             continue
         plain = raw.replace("**", "").replace("__", "")
         m_hdr = HUMAN_REVIEW_HEADER.match(plain)
@@ -191,7 +202,10 @@ def parse_human_review(lines):
         if not REASON_CONTENT.search(remainder):
             # Allow the reason on an immediate continuation or indented sub-bullet.
             has_followup = False
-            for nxt in lines[idx + 1 :]:
+            for j in range(idx + 1, len(lines)):
+                nxt = lines[j]
+                if fenced[j]:
+                    continue  # a code fence is never the reason
                 if not nxt.strip():
                     break
                 nxt_plain = nxt.replace("**", "").replace("__", "")
@@ -250,16 +264,20 @@ def validate(body, labels):
 
     if "datadog_employees" in sections:
         emp_text = "\n".join(sections["datadog_employees"])
-        if JIRA_PLACEHOLDER.search(emp_text):
-            violations.append(
-                "unfilled template placeholder JIRA-XXXX in **For Datadog employees**."
-            )
         m_sign = SECURITY_SIGNING_ITEM.search(emp_text)
         m_none = SECURITY_NONE_ITEM.search(emp_text)
-        if m_sign and m_none and m_sign.group(1) == " " and m_none.group(1) == " ":
+        checked = (m_sign and m_sign.group(1) != " ") or (m_none and m_none.group(1) != " ")
+        if (m_sign or m_none) and not checked:
             violations.append(
                 "security review checklist in **For Datadog employees** has no option checked."
             )
+
+    # An unfilled JIRA-XXXX placeholder anywhere outside a code fence is a leftover
+    # template line, whatever section it landed in.
+    plain_lines = strip_comments(body).splitlines()
+    fenced = fence_flags(plain_lines)
+    if any(JIRA_PLACEHOLDER.search(line) for line, f in zip(plain_lines, fenced) if not f):
+        violations.append("unfilled template placeholder JIRA-XXXX in the PR description.")
 
     level = None
     if "additional_notes" in sections:
