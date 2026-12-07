@@ -13,6 +13,22 @@ Tests dd-trace-java compatibility with ddprof across multiple JDK versions and p
 
 <details markdown="1">
 <summary>
+<strong>2026-12-07 11:20</strong> | ❓ | main | Pipeline [#158009297](https://gitlab.ddbuild.io/DataDog/java-profiler/-/pipelines/158009297)
+</summary>
+
+**Version:** unknown
+**Commit:** 0a141757
+
+| Metric | Value |
+|--------|-------|
+| Jobs | 0 |
+| Passed | 0 |
+| Failed | 0 |
+
+</details>
+
+<details markdown="1">
+<summary>
 <strong>2026-12-07 11:00</strong> | ❓ | main | Pipeline [#158006447](https://gitlab.ddbuild.io/DataDog/java-profiler/-/pipelines/158006447)
 </summary>
 
@@ -150,22 +166,6 @@ Tests dd-trace-java compatibility with ddprof across multiple JDK versions and p
 
 **Version:** unknown
 **Commit:** 6eb5a4f0
-
-| Metric | Value |
-|--------|-------|
-| Jobs | 30 |
-| Passed | 30 |
-| Failed | 0 |
-
-</details>
-
-<details markdown="1">
-<summary>
-<strong>2026-12-07 01:29</strong> | ✅ | main | Pipeline [#157934520](https://gitlab.ddbuild.io/DataDog/java-profiler/-/pipelines/157934520)
-</summary>
-
-**Version:** unknown
-**Commit:** 5eaccfd5
 
 | Metric | Value |
 |--------|-------|
