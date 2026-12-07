@@ -16,7 +16,7 @@
 
 struct dl_phdr_info;
 
-// A patched GOT slot (sigaction table) with the function it held.
+// A patched sigaction import slot with the function it held.
 typedef struct _patchEntry {
   CodeCache* _lib;
   // Library import location.
@@ -24,35 +24,6 @@ typedef struct _patchEntry {
   // original function
   void*  _func;
 } PatchEntry;
-
-// A library with a pthread_create import the patcher visited, hooked or not. The
-// slots are found again through lib->findImport().
-struct PthreadCreateEntry {
-  CodeCache* lib;
-  // Set by every visit and cleared only by a full pass: false means the last full
-  // pass did not find the library loaded.
-  bool mapped;
-  // Its last visit left a slot unhooked: a GOT not relocated yet, an unresolved
-  // weak import or another interposer's wrapper. Visited on every pass while set.
-  bool pending;
-  // No visit has hooked a slot yet. Unlike pending it survives a full pass, so the
-  // MAX_UNHOOKED_ENTRIES count includes entries of unloaded libraries.
-  bool unhooked;
-};
-
-// Most entries that may be recorded for libraries never hooked, so that they
-// cannot crowd out libraries that are hooked.
-const int MAX_UNHOOKED_ENTRIES = MAX_NATIVE_LIBS / 4;
-
-// The pthread_create entries, guarded by LibraryPatcher::_lock. All-zero is the
-// empty table.
-struct PthreadCreateTable {
-  PthreadCreateEntry entries[MAX_NATIVE_LIBS];
-  // The entries' libraries, sorted, for patch_pthread_create()'s collector.
-  CodeCache* sorted[MAX_NATIVE_LIBS];
-  int size;
-};
-
 
 // Native I/O patching only needs the slot and its exact pre-patch value.
 // Each retained import location is tracked independently for restoration.
@@ -84,6 +55,35 @@ typedef struct _socketSkippedImage {
   const void* _image_base;
   u64 _fingerprint;
 } SocketSkippedImage;
+
+// A library with a pthread_create import the patcher visited, hooked or not. The
+// slots are found again through lib->findImport().
+struct PthreadCreateEntry {
+  CodeCache* lib;
+  // Set by every visit and cleared only by a full pass: false means the last full
+  // pass did not find the library loaded.
+  bool mapped;
+  // Its last visit left a slot unhooked: a GOT not relocated yet, an unresolved
+  // weak import or another interposer's wrapper. Visited on every pass while set.
+  bool pending;
+  // No visit has hooked a slot yet. Unlike pending it survives a full pass, so the
+  // MAX_UNHOOKED_ENTRIES count includes entries of unloaded libraries.
+  bool unhooked;
+};
+
+// Most entries that may be recorded for libraries never hooked, so that they
+// cannot crowd out libraries that are hooked.
+const int MAX_UNHOOKED_ENTRIES = MAX_NATIVE_LIBS / 4;
+
+// The pthread_create entries, guarded by LibraryPatcher::_lock. All-zero is the
+// empty table.
+struct PthreadCreateTable {
+  PthreadCreateEntry entries[MAX_NATIVE_LIBS];
+  // The entries' libraries, sorted, for patch_pthread_create()'s collector.
+  CodeCache* sorted[MAX_NATIVE_LIBS];
+  int size;
+};
+
 // A library to visit with a LibraryPatcher::LiveLibraryWalk
 typedef struct _libraryRef {
   uintptr_t  _base;  // lib->imageBase(), the sort key

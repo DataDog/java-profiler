@@ -211,55 +211,6 @@ int LibraryPatcher::visit_loaded_object(struct dl_phdr_info* info, size_t size, 
   return 0;
 }
 
-// Whether addr lies in a PT_LOAD segment of the main executable, the first object
-// glibc and musl report to dl_iterate_phdr(). Not with _lock held (lock order above).
-static bool in_main_executable(const void* addr) {
-  struct Query { uintptr_t addr; bool found; } query = {reinterpret_cast<uintptr_t>(addr), false};
-  dl_iterate_phdr(
-      [](struct dl_phdr_info* info, size_t, void* data) -> int {
-        Query* q = static_cast<Query*>(data);
-        for (int i = 0; i < info->dlpi_phnum; i++) {
-          const ElfW(Phdr)& phdr = info->dlpi_phdr[i];
-          uintptr_t start = info->dlpi_addr + phdr.p_vaddr;
-          if (phdr.p_type == PT_LOAD && q->addr - start < phdr.p_memsz) {
-            q->found = true;
-          }
-        }
-        return 1;
-      },
-      &query);
-  return query.found;
-}
-
-void* LibraryPatcher::plt_binding(void* global, void* next) {
-  // Otherwise the next definition is what a library loaded with RTLD_DEEPBIND
-  // binds to past a preloaded interposer; hooking it would route its threads
-  // through the interposer it bypassed.
-  return in_main_executable(global) ? next : nullptr;
-}
-
-void LibraryPatcher::capture_plt_binding(CodeCache* lib) {
-  if (!_awaiting_plt_binding.load(std::memory_order_relaxed) || !is_profiler_library(lib)) {
-    return;
-  }
-  // RTLD_NEXT from here skips a preloaded interposer, which PLT slots still bind
-  // to. This library's PLT slot binds like any other's, and this patcher never
-  // hooks it. Unbound, it holds our own stub; GLOB_DAT holds the global binding.
-  size_t slot_count = lib->importCount(im_pthread_create);
-  for (size_t index = 0; index < slot_count; index++) {
-    void** slot = lib->peekImport(im_pthread_create, index);
-    if (slot == nullptr) {
-      continue;
-    }
-    void* bound = __atomic_load_n(slot, __ATOMIC_RELAXED);
-    if (bound != nullptr && bound != _loader_pthread_create && !lib->contains(bound)) {
-      _next_pthread_create = bound;
-      _awaiting_plt_binding.store(false, std::memory_order_relaxed);
-      return;
-    }
-  }
-}
-
 #ifdef UNIT_TEST
 static std::atomic<LibraryPatcher::SocketImportFailureForTest>
     socket_import_failure_for_test{nullptr};
@@ -434,6 +385,55 @@ bool LibraryPatcher::skip_socket_image(CodeCache* lib, u64 generation, bool requ
     return true;
   }
   return skip_socket_image_unlocked(lib, reason);
+}
+
+// Whether addr lies in a PT_LOAD segment of the main executable, the first object
+// glibc and musl report to dl_iterate_phdr(). Not with _lock held (lock order above).
+static bool in_main_executable(const void* addr) {
+  struct Query { uintptr_t addr; bool found; } query = {reinterpret_cast<uintptr_t>(addr), false};
+  dl_iterate_phdr(
+      [](struct dl_phdr_info* info, size_t, void* data) -> int {
+        Query* q = static_cast<Query*>(data);
+        for (int i = 0; i < info->dlpi_phnum; i++) {
+          const ElfW(Phdr)& phdr = info->dlpi_phdr[i];
+          uintptr_t start = info->dlpi_addr + phdr.p_vaddr;
+          if (phdr.p_type == PT_LOAD && q->addr - start < phdr.p_memsz) {
+            q->found = true;
+          }
+        }
+        return 1;
+      },
+      &query);
+  return query.found;
+}
+
+void* LibraryPatcher::plt_binding(void* global, void* next) {
+  // Otherwise the next definition is what a library loaded with RTLD_DEEPBIND
+  // binds to past a preloaded interposer; hooking it would route its threads
+  // through the interposer it bypassed.
+  return in_main_executable(global) ? next : nullptr;
+}
+
+void LibraryPatcher::capture_plt_binding(CodeCache* lib) {
+  if (!_awaiting_plt_binding.load(std::memory_order_relaxed) || !is_profiler_library(lib)) {
+    return;
+  }
+  // RTLD_NEXT from here skips a preloaded interposer, which PLT slots still bind
+  // to. This library's PLT slot binds like any other's, and this patcher never
+  // hooks it. Unbound, it holds our own stub; GLOB_DAT holds the global binding.
+  size_t slot_count = lib->importCount(im_pthread_create);
+  for (size_t index = 0; index < slot_count; index++) {
+    void** slot = lib->peekImport(im_pthread_create, index);
+    if (slot == nullptr) {
+      continue;
+    }
+    void* bound = __atomic_load_n(slot, __ATOMIC_RELAXED);
+    if (bound != nullptr && bound != _loader_pthread_create && !lib->contains(bound)) {
+      _next_pthread_create = bound;
+      _awaiting_plt_binding.store(false, std::memory_order_relaxed);
+      return;
+    }
+  }
 }
 
 void LibraryPatcher::initialize_persistent() {
@@ -1052,7 +1052,7 @@ void LibraryPatcher::patch_pthread_create() {
         },
         &ctx,
         [](CodeCache* lib, int) { patch_library_unlocked(lib); });
-    // The walk holds _lock until it is destroyed, so the table size is stable here.
+    // The walk holds _lock until it is destroyed, so the size is stable here.
     TEST_LOG("%d libraries patched", _pthread_create.size);
   }
   if (recheck != NONE && counts_known) {

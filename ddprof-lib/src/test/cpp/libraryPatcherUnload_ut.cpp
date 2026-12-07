@@ -482,9 +482,9 @@ static void addCacheAtLibraryBase(CodeCache* real, u64 file_id, u64 fingerprint,
 // fake's slot was written. The real DSO must be hooked either way.
 static bool patchWritesFakeCache(const LoadedLib& lib, u64 file_id, u64 fingerprint) {
   CodeCache* real = Libraries::instance()->findLibraryByName("libpatchtarget");
-  // The real slot's loader binding: the pthread_create patcher leaves any other
-  // value alone as a foreign wrapper, whatever the cache identity.
-  static void* word = lib.orig;
+  // The loader's binding: the patcher leaves any other value (a foreign wrapper) alone.
+  static void* word;
+  word = lib.orig;
   addCacheAtLibraryBase(real, file_id, fingerprint, &word);
   PTHREAD_CREATE.patch();
   if (*lib.slot == lib.orig) _exit(CHILD_SLOT_NOT_HOOKED);

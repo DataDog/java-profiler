@@ -154,6 +154,7 @@
   X(TASK_BLOCK_VIRTUAL_SKIPPED_BEFORE_RECORDING, "task_block_virtual_skipped_before_recording") \
   X(TASK_BLOCK_CPA_WAIT_REFUSED, "task_block_cpa_wait_refused")               \
   X(TASK_BLOCK_CPA_WAIT_DROPPED, "task_block_cpa_wait_dropped")               \
+  X(TASK_BLOCK_STATE_ALLOC_FAILED, "task_block_state_alloc_failed")           \
   X(BLOCK_ENTER_SKIPPED_TRACE_CONTEXT, "block_enter_skipped_trace_context")   \
   X(UNWINDING_TIME_ASYNC, "unwinding_ticks_async")                             \
   X(UNWINDING_TIME_JVMTI, "unwinding_ticks_jvmti")                             \
