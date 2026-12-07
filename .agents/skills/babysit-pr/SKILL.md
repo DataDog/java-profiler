@@ -18,6 +18,10 @@ written by it, and it dies with the session — its stop summary names what rema
    dedupe record, not a source file.
 3. **Quiescence.** Confirm in chat that the session is done editing the PR branch
    before launching; a babysitter racing this session's commits corrupts both.
+3a. **Agentic review on open.** When the PR was just created (once per PR open, per the
+   `pr-writing` skill — never on later pushes), post one top-level comment `@datadog
+   review` on it and append the PR's head to the marker's `bits_triggered` list like
+   step 1a. A draft PR keeps this comment pending until it is marked ready.
 4. **Worker.** Write `{"pr": <n>, "status": "running",
    "bits_triggered": [...], "bits_rerequested": [...], "replied": [...]}` to `build/babysit-pr-<n>.json`
    **in the

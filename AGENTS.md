@@ -333,6 +333,12 @@ it must be disclosed per the rule at the top of this file. These rules always ap
 - **A ticket on every PR.** The PR title or body references a Jira `PROF-<n>` key or
   a GitHub issue `#<n>`. Enforced in CI: the `PR ticket reference` workflow
   (`.github/workflows/pr-ticket.yml`) fails the PR otherwise; bot PRs are exempt.
+- **A complete PR description.** The PR follows the template (no empty sections) and
+  states a Human review assessment under Additional Notes that agrees with its
+  `human_review:*` label. Enforced in CI (the `PR conventions` workflow,
+  `.github/workflows/pr-conventions.yml`) and by the `require-fresh-review` hook on
+  `gh pr create|ready|edit`; the `pr-writing` skill has the rules. Bot and fork PRs
+  are exempt.
 
 The `bits-review-gate` workflow publishes the `bits-review/head` commit status
 for PR heads targeting `main`; see [doc/BitsReviewMergeGateDesign.md](doc/BitsReviewMergeGateDesign.md)
