@@ -5,7 +5,7 @@ title: musl-arm64-openj9-jdk21
 
 ## musl-arm64-openj9-jdk21 - ✅ PASS
 
-**Date:** 2026-11-27 10:39:00 EST
+**Date:** 2026-12-07 06:27:06 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: musl-arm64-openj9-jdk21
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 47 |
-| CPU Cores (end) | 47 |
+| CPU Cores (start) | 24 |
+| CPU Cores (end) | 24 |
 | Throttling | 0% |
 
 ### Test Results
@@ -32,7 +32,7 @@ title: musl-arm64-openj9-jdk21
 | Sample Rate | 1.38/sec |
 | Health Score | 86% |
 | Threads | 10 |
-| Allocations | 58 |
+| Allocations | 61 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
@@ -41,33 +41,33 @@ title: musl-arm64-openj9-jdk21
 | CPU Samples | 20 |
 | Sample Rate | 0.33/sec |
 | Health Score | 21% |
-| Threads | 8 |
-| Allocations | 22 |
+| Threads | 9 |
+| Allocations | 17 |
 
 <details>
-<summary>CPU Timeline (1 unique values: 47-47 cores)</summary>
+<summary>CPU Timeline (1 unique values: 24-24 cores)</summary>
 
 ```
-1795793664 47
-1795793669 47
-1795793674 47
-1795793679 47
-1795793684 47
-1795793689 47
-1795793694 47
-1795793699 47
-1795793704 47
-1795793709 47
-1795793714 47
-1795793719 47
-1795793724 47
-1795793729 47
-1795793734 47
-1795793739 47
-1795793744 47
-1795793749 47
-1795793754 47
-1795793759 47
+1796642558 24
+1796642563 24
+1796642568 24
+1796642573 24
+1796642578 24
+1796642583 24
+1796642588 24
+1796642593 24
+1796642598 24
+1796642603 24
+1796642608 24
+1796642613 24
+1796642618 24
+1796642623 24
+1796642628 24
+1796642633 24
+1796642638 24
+1796642643 24
+1796642648 24
+1796642653 24
 ```
 </details>
 

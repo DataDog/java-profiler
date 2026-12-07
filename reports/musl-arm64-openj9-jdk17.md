@@ -5,7 +5,7 @@ title: musl-arm64-openj9-jdk17
 
 ## musl-arm64-openj9-jdk17 - ✅ PASS
 
-**Date:** 2026-11-27 10:39:00 EST
+**Date:** 2026-12-07 06:27:06 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: musl-arm64-openj9-jdk17
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 34 |
-| CPU Cores (end) | 34 |
+| CPU Cores (start) | 24 |
+| CPU Cores (end) | 24 |
 | Throttling | 0% |
 
 ### Test Results
@@ -28,46 +28,46 @@ title: musl-arm64-openj9-jdk17
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 77 |
-| Sample Rate | 1.28/sec |
-| Health Score | 80% |
-| Threads | 10 |
-| Allocations | 58 |
+| CPU Samples | 83 |
+| Sample Rate | 1.38/sec |
+| Health Score | 86% |
+| Threads | 11 |
+| Allocations | 66 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 16 |
-| Sample Rate | 0.27/sec |
-| Health Score | 17% |
-| Threads | 7 |
-| Allocations | 8 |
+| CPU Samples | 854 |
+| Sample Rate | 14.23/sec |
+| Health Score | 889% |
+| Threads | 10 |
+| Allocations | 500 |
 
 <details>
-<summary>CPU Timeline (1 unique values: 34-34 cores)</summary>
+<summary>CPU Timeline (1 unique values: 24-24 cores)</summary>
 
 ```
-1795793641 34
-1795793646 34
-1795793651 34
-1795793656 34
-1795793661 34
-1795793666 34
-1795793672 34
-1795793677 34
-1795793682 34
-1795793687 34
-1795793692 34
-1795793697 34
-1795793702 34
-1795793707 34
-1795793712 34
-1795793717 34
-1795793722 34
-1795793727 34
-1795793732 34
-1795793737 34
+1796642559 24
+1796642564 24
+1796642569 24
+1796642574 24
+1796642579 24
+1796642584 24
+1796642589 24
+1796642594 24
+1796642599 24
+1796642604 24
+1796642609 24
+1796642614 24
+1796642619 24
+1796642624 24
+1796642629 24
+1796642634 24
+1796642639 24
+1796642644 24
+1796642649 24
+1796642654 24
 ```
 </details>
 
