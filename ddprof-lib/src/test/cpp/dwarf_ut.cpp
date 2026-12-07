@@ -1207,6 +1207,35 @@ TEST(DwarfEhFrame, FdeAugDataOverrunKeepsParsingLaterRecords) {
     delete dwarf;
 }
 
+// A truncated FDE header (fewer than 8 bytes after the CIE pointer) must not
+// stop the section parse either: the record boundary is known, so later
+// records still produce rows.
+TEST(DwarfEhFrame, TruncatedFdeHeaderKeepsParsingLaterRecords) {
+    std::vector<uint8_t> buf;
+    appendCie(buf);  // 15 bytes; CIE advertises a "z" augmentation
+
+    // Malformed FDE: 4-byte length claims a body with only 2 bytes after the
+    // CIE pointer (range_start + range_len cannot fit). Record spans 10 bytes
+    // (15..24); record_end = 25.
+    uint32_t cie_id_field_offset = static_cast<uint32_t>(buf.size()) + 4;
+    put32(buf, 6);
+    put32(buf, cie_id_field_offset);
+    put8(buf, 0x41);
+    put8(buf, 0x42);
+
+    // Non-z CIE (25..37) so the following FDE reads no augmentation length.
+    appendCieWithCodeAlign(buf, 4);
+
+    // Well-formed FDE: starts at 38, range_start = 38 + 8 = 46, the advance
+    // lands at 46 + 10*4 = 86.
+    appendFdeWithInstructions(buf, 25, 100, ADVANCE_THEN_STATE_CHANGE);
+    appendTerminator(buf);
+    DwarfParser* dwarf = parseBuf(buf);
+    EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), 86));
+    free(dwarf->table());
+    delete dwarf;
+}
+
 // A block length within the record is skipped exactly: the 0x41 block bytes
 // would decode as DW_CFA_advance_loc(1) and shift the advanced row.
 TEST(DwarfEhFrame, ExpressionBlockWithinRecordIsSkippedExactly) {
