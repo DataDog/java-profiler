@@ -345,7 +345,7 @@ void OS::forwardForeignSignal(int /*signo*/, siginfo_t* /*siginfo*/, void* /*uco
 }
 
 SignalMaskSnapshot OS::captureSignalMask() {
-    SignalMaskSnapshot snapshot;
+    SignalMaskSnapshot snapshot = {};
     pthread_sigmask(SIG_BLOCK, nullptr, &snapshot.mask);
     return snapshot;
 }

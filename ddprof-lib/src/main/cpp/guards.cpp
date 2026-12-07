@@ -125,7 +125,7 @@ JmpCtxScope::JmpCtxScope(ProfiledThread* pt)
     : _pt(pt), _prev(prevJmpCtxOf(pt)), _mask(OS::captureSignalMask()) {}
 
 // Unconditional store, deliberately not guarded by an "already restored" flag;
-// see restore().
+// see restoreCtx().
 JmpCtxScope::~JmpCtxScope() {
    restoreCtx();
 }

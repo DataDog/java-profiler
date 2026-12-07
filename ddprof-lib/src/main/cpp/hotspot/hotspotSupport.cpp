@@ -2155,10 +2155,8 @@ static bool protectedWalk(ProfiledThread* prof_thread, ResolvedMethod& result, W
   {
     sigjmp_buf crash_protection_ctx;
     JmpCtxScope jmp_scope(prof_thread);
-    // savemask must be 1: the siglongjmp originates inside segvHandler, where
-    // the kernel has SIGSEGV blocked, so without restoring the saved mask the
-    // signal would stay blocked and the next fault on this thread would be
-    // fatal.
+    // The savemask is CRASH_PROTECTION_SAVEMASK; restore() below reapplies the mask
+    // on macOS (see guards.h).
     if (sigsetjmp(crash_protection_ctx, CRASH_PROTECTION_SAVEMASK) != 0) {
       // checkFault() does a siglongjmp from inside segvHandler, bypassing
       // segvHandler's SignalHandlerScope destructor. Compensate, then disarm

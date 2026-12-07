@@ -219,14 +219,16 @@ TEST(CrashProtectionSigmask, NestedHandlerFaultRestoresLandingPadMask) {
     ProfiledThread::initCurrentThread();
 
     volatile bool recovered = false;
-    sigjmp_buf ctx;
-    JmpCtxScope scope(ProfiledThread::current());
-    if (sigsetjmp(ctx, CRASH_PROTECTION_SAVEMASK) != 0) {
-        scope.restore();
-        recovered = true;
-    } else {
-        scope.install(&ctx);
-        raise(SIGUSR1);
+    {
+        sigjmp_buf ctx;
+        JmpCtxScope scope(ProfiledThread::current());
+        if (sigsetjmp(ctx, CRASH_PROTECTION_SAVEMASK) != 0) {
+            scope.restore();
+            recovered = true;
+        } else {
+            scope.install(&ctx);
+            raise(SIGUSR1);
+        }
     }
     sigset_t cur;
     pthread_sigmask(SIG_BLOCK, nullptr, &cur);
