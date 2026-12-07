@@ -1,6 +1,6 @@
-# Testing Guide
+<!-- Copyright 2026, Datadog, Inc. -->
 
-<!-- Copyright 2026, Datadog, Inc -->
+# Testing Guide
 
 This document describes the complete test strategy for the java-profiler project:
 what runs where, what each tier is designed to catch, and how to run each tier
@@ -20,75 +20,6 @@ they require. The memory overhead check runs next to them:
 | **Memory overhead check** | GitLab | Every PR pipeline | None | Native-memory budget of the profiler; see [MemoryOverheadCheck](MemoryOverheadCheck.md) |
 
 ---
-
-## Bounded Local Container Runs
-
-`utils/run-containers-tests.sh` mirrors supported CI libc/JDK/architecture/configuration cells.
-See the [complete CLI reference](../../utils/README.md#run-containers-testssh).
-
-Defaults remain clean local cloning, image build on cache miss, container networking and Gradle parallelism.
-Matrix cells run sequentially; unset dimensions with `--matrix` expand to all.
-Unsupported cells are skipped, not executed.
-
-For an exact staged or unstaged candidate in another worktree:
-
-```bash
-./utils/run-containers-tests.sh --mount --source-root=/absolute/path/to/worktree \
-  --offline --max-workers=1 --libc=glibc --arch=aarch64 --jdk=17 --config=debug \
-  --gtest-task=vmEntry_ut
-```
-
-### Source and Metadata
-
-`--source-root` requires `--mount` and an absolute Git working-tree root.
-Source/build outputs are read-write at `/workspace`; no cloning or index rewrite occurs.
-Paths with volume delimiters (`:` or newline) are rejected.
-
-Git common metadata is read-only at its original absolute path so linked-worktree pointers resolve.
-Ordinary checkouts also mount `/workspace/.git` read-only. Source mounts are not relabeled;
-on enforcing SELinux with Podman the script disables container label separation instead.
-The script does not override Git trust, fabricate metadata, change host Git configuration or relabel metadata.
-Hosts that deny the metadata mount remain blocked.
-
-### Cache-only Execution
-
-`--offline` requires mount mode and rejects shell mode and both rebuild flags.
-Missing base/JDK images fail before an image build.
-
-Runtime `--pull=never --network=none` forbids pulls and network access, including wrapper downloads.
-Gradle also receives `--offline`. Cached images alone do not prove compiler or dependency availability.
-Missing prerequisites fail without repair; no host cache is automatically mounted.
-
-### Workers and Resources
-
-`--max-workers=N` accepts positive integers and replaces `--parallel` with `--no-parallel --max-workers=N`.
-It does not limit JVM heap, compiler threads, test threads or container memory.
-
-Check resources and obtain any required serialized execution lease before launching.
-These flags grant no execution permission. Existing TSan privileged/sysctl behavior needs separate approval.
-
-### Retained Evidence
-
-`--artifacts-dir=/absolute/existing/directory` requires mount mode and rejects shell mode.
-Missing, non-directory, relative and volume-delimited roots are rejected.
-
-Each `<libc>-jdk<jdk>-<arch>-<config>` child has gtest XML at `/qualification-gtest` and JFRs at `/tmp/recordings`.
-`GTEST_OUTPUT=xml:/qualification-gtest/` requests native XML; Java fixtures write under `/tmp/recordings`.
-Evidence mounts use shared SELinux labels with Podman on enforcing hosts.
-
-Linux native Exec stdout can bypass Gradle's console through daemon file descriptors.
-Inspect actual XML names, nonzero cases and skips; Gradle success is not coverage.
-Mounts preserve output after `--rm` but do not guarantee tests or recordings were produced.
-
-Use a fresh approved evidence-only root under the selected source's `build/logs/`.
-Archive files and hashes before cell reuse; never mount credentials, caches or unrelated directories.
-This option exports no daemon logs and does not change source, assertions or defaults.
-
-All four flags propagate through matrices. Supported cells, confirmation and fail-fast behavior are unchanged.
-Single cells accept full `--gtest-task` paths; matrix tasks require short names.
-
-Launcher-only tests use `python3 utils/test_run_containers_tests.py` with inert runtime/Git fixtures.
-They execute no Linux compilation or native tests. Native qualification needs nonzero XML case counts.
 
 ## Tier 1 — C++ Unit Tests (Every Branch Push)
 
@@ -248,25 +179,37 @@ as artifacts.
 
 ---
 
-### Real-VM Qualification
-
-The shared workflow's `qualify-real-vm` job runs debug qualification on HotSpot 25 and
-OpenJ9 17 (`17-j9`). `DDPROF_EXPECTED_VM` enables the tests, which assert the running VM identity.
-The plain HotSpot lifecycle/classifier and both OpenJ9 producers/classifier must pass without skips.
-
-Delegated JVM-stack qualification probes the selected engine before creating JVM recordings.
-Stock JDKs lack the unreleased extension ([upstream work](https://github.com/openjdk/jdk/pull/31059));
-the test records that limitation as a skip, not passed coverage.
-
-`assert_vm_qualification.py` rejects missing methods, failures and skips except that specific
-capability skip with its retained reason. A mandatory delegated cell awaits an extension-capable JDK.
-The job retains XML, wrapper logs/summaries and JFR recordings even on failure.
-
 ## Tier 3 — dd-trace Integration Tests (GitLab, Every Push)
 
 **Pipeline:** `.gitlab/dd-trace-integration/.gitlab-ci.yml`
 
-**Runs on:** amd64 and aarch64 × glibc and musl × HotSpot + OpenJ9, JDK 8–25
+**Runtime matrix:** JDK 8, 11, 17, 21 and 25 on each applicable platform.
+
+| Architecture | libc | HotSpot | OpenJ9 |
+|--------------|------|---------|--------|
+| amd64 | glibc | Scheduled | Scheduled (IBM Semeru) |
+| aarch64 | glibc | Scheduled | Scheduled (IBM Semeru) |
+| amd64 | musl | Scheduled | Not applicable (no upstream runtime) |
+| aarch64 | musl | Scheduled | Not applicable (no upstream runtime) |
+
+[Upstream OpenJ9 platform support](https://github.com/eclipse-openj9/openj9-docs/blob/e2f1f05b69b04b45c262ea9ed3527e1bb861df08/docs/openj9_support.md)
+requires glibc on Linux for all five JDK lines. Upstream publishes no musl runtime.
+
+The musl integration matrices omit OpenJ9, so those ten combinations are not scheduled.
+The PR reporter counts them as not applicable, not as passes, failures or missing results.
+The other 30 configurations still require validation logs; missing results fail the report.
+
+OpenJ9 glibc cells install pinned IBM Semeru JDKs, not distro OpenJDK packages.
+The installer makes up to five download attempts within a shared 300-second deadline.
+It retries a curl failure, HTTP 408, 429 or 5xx, and a body that is not a gzip tar archive.
+A transfer that stays under 100 KiB/s for 30 seconds is aborted and retried.
+Any other HTTP status, or the spent deadline, fails the cell.
+Each archive must match the SHA-256 that upstream publishes for it; a mismatch fails the cell without a retry.
+Direct musl/OpenJ9 provisioning still fails closed, as do failed downloads and invalid JDK archives.
+
+`verify-jvm.sh` checks `java.vm.name` and the JDK major (`25` or `25.*`; `1.8.*` for JDK 8) before prerequisites and tests.
+A mismatch or failed identity query fails the cell. The verified identity is in the job log.
+Selector and identity regression tests run in `shell-unit-tests`.
 
 **Triggers:** every branch push; skipped on `release/*` branches, when
 `CI_PIPELINE_SOURCE` is `merge_request_event` (GitLab merge-request pipeline), or when
@@ -278,7 +221,7 @@ replaces the bundled (relocated) profiler classes inside the agent with the vers
 under test, keeping the classloader/relocation path identical to production.
 
 It tests end-to-end agent startup, profiling data collection, and tracer/profiler
-co-existence across the full JDK × libc matrix. Failures are posted as PR comments
+co-existence across the applicable runtime matrix. Failures are posted as PR comments
 and published to GitHub Pages as a compatibility matrix.
 
 **Gating and quarantine.** The integration jobs themselves run with `allow_failure`,
@@ -290,7 +233,7 @@ logs before reporting). A flaky cell+scenario gets an entry in
 added | review_by | reason`, same ticket and expiry discipline as
 `ddprof-test/quarantine.txt` — rendered as quarantined in the PR comment instead of
 turning the pipeline red. `validate-dd-trace-quarantine` validates the list (format,
-ticket, dates, cell globs against the known matrix) in the same pipelines and fails
+ticket, dates, cell globs against scheduled cells only, so musl/OpenJ9 entries fail) in the same pipelines and fails
 them on a malformed, ticketless, or expired entry.
 
 No sanitizers are applied here. The goal is compatibility verification, not crash
@@ -449,6 +392,9 @@ The C++ report covers only the `-O0 -DDEBUG` build. Prerequisites and limits are
 Cached images are reused until `--rebuild-base` (or `--rebuild`) is passed. Use it
 after the base image's package list changes, e.g. to pick up gcovr for coverage runs:
 it rebuilds the base image and the JDK image built on it.
+Clone mode (the default) builds the committed HEAD, also from a git worktree. On macOS,
+the checkout must be in a host directory that the runtime's VM shares, or the script stops
+with an error. See [utils/README.md](../../utils/README.md#run-containers-testssh) for the details.
 
 ```bash
 # Matches the nightly configuration
