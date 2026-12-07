@@ -121,19 +121,20 @@ static sigjmp_buf* prevJmpCtxOf(ProfiledThread* pt) {
     return pt->getJmpCtx();
 }
 
-JmpCtxScope::JmpCtxScope(ProfiledThread* pt) : _pt(pt), _prev(prevJmpCtxOf(pt)) {}
+JmpCtxScope::JmpCtxScope(ProfiledThread* pt)
+    : _pt(pt), _prev(prevJmpCtxOf(pt)), _mask(OS::captureSignalMask()) {}
 
 // Unconditional store, deliberately not guarded by an "already restored" flag;
 // see restore().
 JmpCtxScope::~JmpCtxScope() {
-   restore();
+   restoreCtx();
 }
 
 void JmpCtxScope::install(sigjmp_buf* ctx) {
     _pt->setJmpCtx(ctx);
 }
 
-// Idempotent with the destructor by construction: _prev is const, so this is
+// Idempotent by construction: _prev is const, so this is
 // the same store every time it runs. No mutable "restored" flag is used -- and
 // none may be added -- because this object is an automatic local of the frame
 // that owns the sigjmp_buf, so any member mutated between sigsetjmp() and
@@ -143,6 +144,13 @@ void JmpCtxScope::install(sigjmp_buf* ctx) {
 // construction/destruction is strictly LIFO and each constructor snapshots
 // getJmpCtx() at its own construction time. An outer scope's destructor can
 // therefore never clobber a context installed by an inner one.
-void JmpCtxScope::restore() {
+void JmpCtxScope::restoreCtx() {
     _pt->setJmpCtx(_prev);
+}
+
+// _mask is const and captured before the owning frame calls sigsetjmp(), so it is
+// well defined at the landing pad.
+void JmpCtxScope::restore() {
+    restoreCtx();
+    OS::applySignalMask(_mask);
 }

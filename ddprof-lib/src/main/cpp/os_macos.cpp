@@ -344,10 +344,14 @@ void OS::forwardForeignSignal(int /*signo*/, siginfo_t* /*siginfo*/, void* /*uco
     // No-op on macOS — see comment above.
 }
 
-// pthread_sigmask changes only the calling thread's mask; the sigprocmask that siglongjmp
-// uses for a savemask-1 buffer would pin every later process-directed SIGPROF to this thread.
-void OS::restoreSignalMaskBeforeLongjmp(void* ucontext) {
-    pthread_sigmask(SIG_SETMASK, &static_cast<ucontext_t*>(ucontext)->uc_sigmask, nullptr);
+SignalMaskSnapshot OS::captureSignalMask() {
+    SignalMaskSnapshot snapshot;
+    pthread_sigmask(SIG_BLOCK, nullptr, &snapshot.mask);
+    return snapshot;
+}
+
+void OS::applySignalMask(const SignalMaskSnapshot& snapshot) {
+    pthread_sigmask(SIG_SETMASK, &snapshot.mask, nullptr);
 }
 
 bool OS::signalOriginCheckEnabled() {

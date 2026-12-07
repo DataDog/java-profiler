@@ -95,6 +95,16 @@ class JitWriteProtection {
 };
 
 
+// A thread's signal mask as saved for a crash-protection jump. macOS only: its siglongjmp
+// restores a savemask-1 buffer with sigprocmask, which pins SIGPROF to the jumping thread.
+#ifdef __APPLE__
+struct SignalMaskSnapshot {
+    sigset_t mask;
+};
+#else
+struct SignalMaskSnapshot {};
+#endif
+
 class OS {
   public:
     static const size_t page_size;
@@ -187,10 +197,11 @@ class OS {
     // and never forwarded). signalOriginCheckEnabled() returns false on macOS.
     static void forwardForeignSignal(int signo, siginfo_t* siginfo, void* ucontext);
 
-    // Called by checkFault() before it siglongjmps to a crash-protection landing pad: applies
-    // the faulting code's mask (from `ucontext`) to the calling thread only. No-op on Linux,
-    // where the jump restores the mask itself. Async-signal-safe.
-    static void restoreSignalMaskBeforeLongjmp(void* ucontext);
+    // Captures the calling thread's signal mask, and reapplies it to the calling thread only.
+    // Empty and a no-op on Linux, where a savemask-1 siglongjmp restores the mask itself.
+    // Both are async-signal-safe.
+    static SignalMaskSnapshot captureSignalMask();
+    static void applySignalMask(const SignalMaskSnapshot& snapshot);
 
     // Runtime feature flag: is the signal origin check active? Reads
     // DDPROF_SIGNAL_ORIGIN_CHECK env var and caches the result. Default on;

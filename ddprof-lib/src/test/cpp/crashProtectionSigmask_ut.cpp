@@ -199,6 +199,50 @@ TEST(CrashProtectionSigmask, RecoveredFaultKeepsCpuSamplingOnOtherThreads) {
     EXPECT_TRUE(observerGetsSamples(5)) << "observer starved after the faulting thread exited";
 }
 
+// A handler that interrupts a protected region and faults before installing its own scope
+// jumps to the outer landing pad. The pad must get back the mask of the protected region, not
+// the faulting handler's mask, which has the handler's own signal blocked.
+void nestedFaultingHandler(int) {
+    faultOnNull();
+}
+
+TEST(CrashProtectionSigmask, NestedHandlerFaultRestoresLandingPadMask) {
+    struct sigaction usr_sa = {}, segv_sa = {}, old_usr, old_segv, old_bus;
+    usr_sa.sa_handler = nestedFaultingHandler;
+    sigemptyset(&usr_sa.sa_mask);
+    ASSERT_EQ(0, sigaction(SIGUSR1, &usr_sa, &old_usr));
+    segv_sa.sa_sigaction = segvHandler;
+    segv_sa.sa_flags = SA_SIGINFO;
+    sigemptyset(&segv_sa.sa_mask);
+    ASSERT_EQ(0, sigaction(SIGSEGV, &segv_sa, &old_segv));
+    ASSERT_EQ(0, sigaction(SIGBUS, &segv_sa, &old_bus));
+    ProfiledThread::initCurrentThread();
+
+    volatile bool recovered = false;
+    sigjmp_buf ctx;
+    JmpCtxScope scope(ProfiledThread::current());
+    if (sigsetjmp(ctx, CRASH_PROTECTION_SAVEMASK) != 0) {
+        scope.restore();
+        recovered = true;
+    } else {
+        scope.install(&ctx);
+        raise(SIGUSR1);
+    }
+    sigset_t cur;
+    pthread_sigmask(SIG_BLOCK, nullptr, &cur);
+    bool usr1_blocked = sigismember(&cur, SIGUSR1) == 1;
+    bool segv_blocked = sigismember(&cur, SIGSEGV) == 1;
+
+    ProfiledThread::release();
+    sigaction(SIGUSR1, &old_usr, nullptr);
+    sigaction(SIGSEGV, &old_segv, nullptr);
+    sigaction(SIGBUS, &old_bus, nullptr);
+
+    EXPECT_TRUE(recovered) << "landing pad was not taken";
+    EXPECT_FALSE(usr1_blocked) << "the handler's own signal stays blocked at the landing pad";
+    EXPECT_FALSE(segv_blocked) << "SIGSEGV stays blocked at the landing pad";
+}
+
 #else
 
 // A binary with no test registered leaves libgtest unreferenced, and libgtest_main then

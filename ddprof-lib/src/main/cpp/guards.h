@@ -27,6 +27,7 @@
 #include "common.h"
 #include "counters.h"
 #include "debugSupport.h"
+#include "os.h"
 
 class ProfiledThread;
 
@@ -198,8 +199,8 @@ public:
 };
 
 // The jump leaves SIGSEGV blocked unless the mask is restored, or the next fault is fatal.
-// macOS: savemask 0, since siglongjmp's sigprocmask pins SIGPROF to this thread; checkFault()
-// restores the mask with pthread_sigmask instead.
+// macOS: savemask 0, since siglongjmp's sigprocmask pins SIGPROF to this thread; the scope
+// reapplies the mask captured at construction with pthread_sigmask instead.
 #ifdef __APPLE__
 constexpr int CRASH_PROTECTION_SAVEMASK = 0;
 #else
@@ -246,15 +247,18 @@ public:
     // Publish `ctx` as this thread's landing pad; call after sigsetjmp()
     // returns 0.
     void install(sigjmp_buf* ctx);
-    // Reinstate the previous landing pad now. Idempotent with the destructor,
-    // so it is safe (and required) to call from the sigsetjmp landing pad
-    // before touching anything that could fault again.
+    // Reinstate the previous landing pad now, and the signal mask captured at
+    // construction (a no-op on Linux). Required at the sigsetjmp landing pad,
+    // before touching anything that could fault again. The destructor reinstates
+    // only the landing pad.
     void restore();
     JmpCtxScope(const JmpCtxScope&)            = delete;
     JmpCtxScope& operator=(const JmpCtxScope&) = delete;
 private:
     ProfiledThread* const _pt;
     sigjmp_buf* const _prev;
+    const SignalMaskSnapshot _mask;
+    void restoreCtx();
 };
 
 /**

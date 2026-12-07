@@ -1668,8 +1668,11 @@ void OS::resetSignalHandlersForTesting() {
     // _real_sigaction is intentionally not reset: safe to reuse across tests
 }
 
-void OS::restoreSignalMaskBeforeLongjmp(void* /*ucontext*/) {
-    // siglongjmp from a savemask-1 buffer restores the calling thread's mask (glibc, musl).
+SignalMaskSnapshot OS::captureSignalMask() {
+    return SignalMaskSnapshot();
+}
+
+void OS::applySignalMask(const SignalMaskSnapshot&) {
 }
 
 #endif // __linux__
