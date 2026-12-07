@@ -827,6 +827,8 @@ EOF
   expect "pi adapter ignores unrelated bash" 0 "" pi_hook bash "ls -la"
   expect "pi adapter blocks pr create without marker" 2 "Run the pre-pr-review skill" pi_hook bash "gh pr create --fill"
   expect "pi adapter allows a checkout without the hook" 0 "" pi_hook bash "gh pr create" "$TEMP_DIR/nogit"
+  mkdir -p sub/dir
+  expect "pi adapter blocks pr create from a subdirectory" 2 "Run the pre-pr-review skill" pi_hook bash "gh pr create --fill" "$PWD/sub/dir"
   marker write --tool t >/dev/null
   expect "pi adapter allows pr create when fresh" 0 "" pi_hook bash "gh pr create --fill"
 else
