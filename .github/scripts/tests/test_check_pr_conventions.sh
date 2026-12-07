@@ -74,6 +74,18 @@ expect_grep "placeholder JIRA-XXXX is rejected" "unfilled template placeholder" 
 expect "unchecked security checklist is rejected" 1 \
   "$(full '- **Human review:** not needed — none.' | sed "s/^- \[x\] This PR doesn't/- [ ] This PR doesn't/")" \
   '[]' alice
+expect "security checklist with the none line deleted is rejected" 1 \
+  "$(full '- **Human review:** not needed — none.' | grep -v 'doesn.t touch any of that')" \
+  '[]' alice
+expect_grep "placeholder outside the Jira line is rejected" "unfilled template placeholder" \
+  "$(full '- **Human review:** not needed — none.' | sed 's/^Tests pass.$/Sets [JIRA-XXXX] config./')" \
+  '[]' alice
+expect "placeholder inside a code fence is accepted" 0 \
+  "$(full '- **Human review:** not needed — none.' | sed 's/^Tests pass.$/Example:\n\n```\n- [ ] JIRA: [JIRA-XXXX]\n```/')" \
+  '[]' alice
+expect_grep "a code fence is not a reason" "must include a reason" \
+  "$(full "$(printf -- '- **Human review:** Recommended (human_review:recommended)\n\n```text\nReasonable default for now.\n```')")" \
+  '["human_review:recommended"]' alice
 
 # --- markdown headings accepted ---
 MD_BODY='## What does this PR do?
