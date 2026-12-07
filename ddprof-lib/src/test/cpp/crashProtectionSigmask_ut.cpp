@@ -57,7 +57,9 @@ void faultInsideHandler() {
     pthread_sigmask(SIG_BLOCK, nullptr, &cur);
     g_phase.segv_unblocked.store(sigismember(&cur, SIGSEGV) == 0);
     g_phase.recovered_ok.store(recovered);
-    g_phase.stage.store(1);
+    // On a timed-out test, keeps the stop (stage 2) its cleanup published during recovery.
+    int expected_stage = 0;
+    g_phase.stage.compare_exchange_strong(expected_stage, 1);
 }
 
 void sigprofHandler(int) {
@@ -102,6 +104,12 @@ bool observerGetsSamples(int delta) {
 void* faulterMain(void*) {
     ProfiledThread::initCurrentThread();
     t_role = 1;  // after init: the handler needs this thread's ProfiledThread
+    // The creator blocked SIGPROF before pthread_create; unblock only now that this
+    // thread's ProfiledThread and t_role exist, which the handler reads.
+    sigset_t prof;
+    sigemptyset(&prof);
+    sigaddset(&prof, SIGPROF);
+    pthread_sigmask(SIG_UNBLOCK, &prof, nullptr);
     // Keep burning CPU so a pinned timer has this thread as its target.
     while (g_phase.stage.load() < 2) {
     }
@@ -158,7 +166,13 @@ TEST(CrashProtectionSigmask, RecoveredFaultKeepsCpuSamplingOnOtherThreads) {
     // Precondition: the observer is sampled before any fault.
     EXPECT_TRUE(observerGetsSamples(5)) << "observer received no SIGPROF before the fault";
 
-    ASSERT_EQ(0, pthread_create(&state.faulter, nullptr, faulterMain, nullptr));
+    sigset_t prof, prev;
+    sigemptyset(&prof);
+    sigaddset(&prof, SIGPROF);
+    pthread_sigmask(SIG_BLOCK, &prof, &prev);
+    int create_rc = pthread_create(&state.faulter, nullptr, faulterMain, nullptr);
+    pthread_sigmask(SIG_SETMASK, &prev, nullptr);
+    ASSERT_EQ(0, create_rc);
     state.faulter_started = true;
     timespec t0;
     clock_gettime(CLOCK_MONOTONIC, &t0);
@@ -183,6 +197,14 @@ TEST(CrashProtectionSigmask, RecoveredFaultKeepsCpuSamplingOnOtherThreads) {
 
     // After the faulter exits, sampling must still reach the observer.
     EXPECT_TRUE(observerGetsSamples(5)) << "observer starved after the faulting thread exited";
+}
+
+#else
+
+// A binary with no test registered leaves libgtest unreferenced, and libgtest_main then
+// fails to link on Linux.
+TEST(CrashProtectionSigmask, RecoveredFaultKeepsCpuSamplingOnOtherThreads) {
+    GTEST_SKIP() << "macOS-only: Linux does not pin SIGPROF after a savemask-1 siglongjmp";
 }
 
 #endif  // __APPLE__
