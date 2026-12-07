@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 
 UTILS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ROOT = os.path.dirname(UTILS)
@@ -392,6 +393,8 @@ class PolicyTest(unittest.TestCase):
         s["pr"]["head"] = HEAD  # the head the session itself replaced
         d = P.decide(base_state(expected_head="b" * 40, previous_heads=[HEAD]), s, trusted, 0)
         self.assertEqual((d["outcome"], d["actions"], d["events"]), ("continue", [], []))
+        # The replaced head's CI and Bits state must not be recorded as the watched head's.
+        self.assertEqual(d["facts"], {"head_lag": True})
 
     def test_pending_review_is_not_an_event(self):
         reviews = [{"id": 30, "user": WRITER, "state": "PENDING", "body": "draft finding"},
@@ -402,8 +405,8 @@ class PolicyTest(unittest.TestCase):
         self.assertEqual(d["facts"]["open_threads"], 0)
 
     def test_idle_backoff(self):
-        self.assertEqual(P.next_interval(P.IDLE_AFTER - 1), P.POLL_S)
-        self.assertEqual(P.next_interval(P.IDLE_AFTER), P.IDLE_POLL_S)
+        # Literal seconds: the third idle poll is the one that backs off to 20 minutes.
+        self.assertEqual([P.next_interval(n) for n in range(5)], [600, 600, 600, 1200, 1200])
 
 
 def sh(*cmd, cwd, env=None, check=True):
@@ -426,8 +429,13 @@ class CliTest(unittest.TestCase):
         sh("git", "clone", "-q", self.origin, self.repo, **g)
         key = os.path.join(self.tmp, "key")
         sh("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key, **g)
+        # Signatures must verify, not merely exist: the fixture key is the one allowed signer.
+        self.allowed = os.path.join(self.tmp, "allowed_signers")
+        with open(key + ".pub") as pub, open(self.allowed, "w") as f:
+            f.write('t@t namespaces="git" %s' % pub.read())
         for k, v in (("user.email", "t@t"), ("user.name", "t"), ("commit.gpgsign", "true"),
-                     ("gpg.format", "ssh"), ("user.signingkey", key + ".pub")):
+                     ("gpg.format", "ssh"), ("user.signingkey", key + ".pub"),
+                     ("gpg.ssh.allowedSignersFile", self.allowed)):
             sh("git", "config", k, v, cwd=self.repo)
         os.makedirs(os.path.join(self.repo, "utils"))
         os.makedirs(os.path.join(self.repo, "ddprof-lib/src/main/cpp"))
@@ -448,7 +456,8 @@ class CliTest(unittest.TestCase):
         self.git("push", "-q", "origin", "topic:refs/pull/1/head")
         self.head = self.git("rev-parse", "HEAD")
         self.env = dict(os.environ, BABYSIT_GH=os.path.join(UTILS, "tests", "fake_gh.py"),
-                        FAKE_GH_DIR=self.gh_dir, BABYSIT_REPO="o/r", BABYSIT_SLEEP_SCALE="0")
+                        FAKE_GH_DIR=self.gh_dir, BABYSIT_REPO="o/r", BABYSIT_SLEEP_SCALE="0",
+                        BABYSIT_ALLOW_LOCAL_REMOTE="1")
         self.routes({})
 
     def write(self, path, text, root=None):
@@ -458,10 +467,10 @@ class CliTest(unittest.TestCase):
     def git(self, *args, cwd=None):
         return sh("git", *args, cwd=cwd or self.repo).stdout.strip()
 
-    def routes(self, extra, head=None, pr_state="open"):
+    def routes(self, extra, head=None, pr_state="open", base_ref="main"):
         pr = {"state": pr_state, "merged": False, "head": {"sha": head or self.head, "ref": "topic",
               "repo": {"full_name": "o/r"}},
-              "base": {"ref": "main", "repo": {"full_name": "o/r"}},
+              "base": {"ref": base_ref, "repo": {"full_name": "o/r", "default_branch": "main"}},
               "user": {"login": "alice", "id": AUTHOR_ID}, "mergeable_state": "clean", "draft": False}
         r = {"GET repos/o/r/pulls/1": pr, "GET user": {"id": SELF},
              "GET repos/o/r/pulls/1/comments": [], "GET repos/o/r/pulls/1/reviews": [],
@@ -602,6 +611,30 @@ class CliTest(unittest.TestCase):
         self.assertTrue(C.remote_hosts_repo("ssh://git@github.com/o/r.git", "o/r"))
         self.assertFalse(C.remote_hosts_repo("https://github.com/someone/other.git", "o/r"))
         self.assertFalse(C.remote_hosts_repo("git@github.com:someone/other.git", "o/r"))
+        # scp-like syntax is [user@]host:path for any user, or none at all.
+        self.assertTrue(C.remote_hosts_repo("org-7@github.com:o/r.git", "o/r"))
+        self.assertTrue(C.remote_hosts_repo("github.com:o/r", "o/r"))
+        self.assertFalse(C.remote_hosts_repo("org-7@github.com:someone/other.git", "o/r"))
+        self.assertTrue(C.remote_hosts_repo("ssh://git@github.com:22/o/r.git", "o/r"))
+        self.assertFalse(C.remote_hosts_repo("ssh://git@github.com:o/r.git", "o/r"))
+        # GitHub owner and repository names are case-insensitive; hosts are compared too.
+        self.assertTrue(C.remote_hosts_repo("https://github.com/O/R.git", "o/r"))
+        self.assertTrue(C.remote_hosts_repo("git@GitHub.com:o/R.git", "O/r"))
+        self.assertFalse(C.remote_hosts_repo("https://evil.example/o/r.git", "o/r"))
+        self.assertFalse(C.remote_hosts_repo("git@evil.example:o/r.git", "o/r"))
+        self.assertFalse(C.remote_hosts_repo("ftp://github.com/o/r.git", "o/r"))
+
+    def test_local_remote_needs_the_opt_in_and_an_existing_path(self):
+        C = load_cli()
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        with unittest.mock.patch.dict(os.environ, {"BABYSIT_ALLOW_LOCAL_REMOTE": ""}):
+            self.assertFalse(C.remote_hosts_repo(tmp, "o/r"))
+            self.assertFalse(C.remote_hosts_repo("file://" + tmp, "o/r"))
+        with unittest.mock.patch.dict(os.environ, {"BABYSIT_ALLOW_LOCAL_REMOTE": "1"}):
+            self.assertTrue(C.remote_hosts_repo(tmp, "o/r"))
+            self.assertTrue(C.remote_hosts_repo("file://" + tmp, "o/r"))
+            self.assertFalse(C.remote_hosts_repo(os.path.join(tmp, "missing"), "o/r"))
 
     def test_trusted_remote_ignores_a_pushurl_that_names_the_base(self):
         # The trust source is what we FETCH from: a remote fetching from a fork must not
@@ -1042,7 +1075,8 @@ class CliTest(unittest.TestCase):
             json.dump({"POST repos/o/r/pulls/1/comments/11/replies": ["gh: HTTP 500", 1]}, f)
         self.cli("push-and-reply", rc=2)
         st = self.cli("status")
-        self.assertEqual((st["pending_handoff"]["phase"], st["pending_handoff"]["posted"]), ("pushed", [10]))
+        self.assertEqual((st["pending_handoff"]["phase"], st["pending_handoff"]["posted"]),
+                         ("pushed", ["inline:10"]))
         self.assertEqual(self.cli("stop", "--reason", "x", rc=1)["result"], "refused")
         self.cli("push-and-reply")
         keys = [c["key"] for c in self.calls()]
@@ -1513,6 +1547,243 @@ class CliTest(unittest.TestCase):
         with open(os.path.join(wt, "build", "babysit-pr-1.json")) as f:
             self.assertEqual(json.load(f), {"pr": 1, "branch": "topic-babysit", "status": "running", "scope": []})
         self.assertFalse(os.path.exists(os.path.join(self.repo, "build")))
+
+    def handoff_files(self, replies=None):
+        for name, text in (("sum", "fix the bug\n"), ("msg", "Fix a\n"), ("rep", json.dumps(replies or []))):
+            self.write(os.path.join(self.tmp, name), text, root="/")
+        return ["--summary-file", os.path.join(self.tmp, "sum"), "--message-file",
+                os.path.join(self.tmp, "msg"), "--replies-file", os.path.join(self.tmp, "rep")]
+
+    def test_dead_lettered_reply_is_not_posted_again(self):
+        self.cli("start")
+        replies = [{"to": 10, "kind": "inline", "body": "Fixed in {commit}."},
+                   {"to": 11, "kind": "inline", "body": "Also {commit}."}]
+        self.stage_fix(self.worker(), replies=replies)
+        self.cli("apply-handoff")
+        self.write_marker()
+        with open(os.path.join(self.gh_dir, "fail.json"), "w") as f:
+            json.dump({"POST repos/o/r/pulls/1/comments/10/replies": ["gh: HTTP 404", 1],
+                       "POST repos/o/r/pulls/1/comments/11/replies": ["gh: HTTP 500", 1]}, f)
+        self.cli("push-and-reply", rc=2)  # 10 dead-lettered, 11 failed transiently
+        self.assertEqual([d["key"] for d in self.cli("status")["pending_handoff"]["dead"]], ["inline:10"])
+        out = self.cli("push-and-reply")
+        self.assertEqual(out["replies_posted"], ["inline:11"])
+        keys = [c["key"] for c in self.calls()]
+        self.assertEqual(keys.count("POST repos/o/r/pulls/1/comments/10/replies"), 1)
+        self.assertEqual(keys.count("POST repos/o/r/pulls/1/comments/11/replies"), 2)
+
+    def test_same_numbered_inline_and_review_replies_both_post(self):
+        self.cli("start")
+        replies = [{"to": 10, "kind": "inline", "body": "Fixed in {commit}."},
+                   {"to": 10, "kind": "review", "body": "Addressed in {commit}."}]
+        self.stage_fix(self.worker(), replies=replies)
+        self.cli("apply-handoff")
+        self.write_marker()
+        # The review reply fails transiently after the inline one posted; the resumed run
+        # must still post it although both answer id 10.
+        with open(os.path.join(self.gh_dir, "fail.json"), "w") as f:
+            json.dump({"POST repos/o/r/issues/1/comments": ["gh: HTTP 502", 1]}, f)
+        self.cli("push-and-reply", rc=2)
+        self.assertEqual(self.cli("status")["pending_handoff"]["posted"], ["inline:10"])
+        out = self.cli("push-and-reply")
+        self.assertEqual(out["replies_posted"], ["inline:10", "review:10"])
+        self.assertEqual([c["key"] for c in self.calls()].count("POST repos/o/r/pulls/1/comments/10/replies"), 1)
+        review = [c for c in self.calls() if c["key"] == "POST repos/o/r/issues/1/comments"
+                  and "reply-to:review:10" in (c["body"] or {}).get("body", "")]
+        self.assertEqual(len(review), 2)  # the failed attempt and the resumed post
+
+    def test_trust_anchor_is_the_default_branch_not_the_pr_base(self):
+        # A PR targeting another branch must not make that branch's policy the trust source.
+        self.git("checkout", "-qb", "release", "main")
+        self.write(".github/scripts/bits_review_gate_policy.py", "TRUSTED_BOT_IDS = compute()\n")
+        self.git("commit", "-qam", "policy without ids")
+        self.git("push", "-q", "origin", "release")
+        self.git("checkout", "-q", "topic")
+        self.routes({}, base_ref="release")
+        self.cli("start")
+        self.assertEqual(self.cli("status")["trusted_branch"], "main")
+        self.assertEqual(self.cli("wait", "--immediate", "--max-wait", "0")["outcome"], "continue")
+
+    def test_trusted_branch_falls_back_to_the_repository_default(self):
+        self.cli("start")
+        self.edit_state(trusted_branch=None)
+        self.routes({"GET repos/o/r": {}})
+        out = self.cli("wait", "--immediate", "--max-wait", "0", rc=2)
+        self.assertIn("cannot resolve the default branch of o/r", out["reason"])
+        self.routes({"GET repos/o/r": {"default_branch": "main"}})
+        self.cli("wait", "--immediate", "--max-wait", "0")
+        self.assertEqual(self.cli("status")["trusted_branch"], "main")
+
+    def test_handoff_patch_is_byte_exact_for_non_utf8_text(self):
+        self.cli("start")
+        wt = self.worker()
+        raw = b"int a = 2; // caf\xe9\n"  # Latin-1, not valid UTF-8
+        with open(os.path.join(wt, "ddprof-lib/src/main/cpp/a.cpp"), "wb") as f:
+            f.write(raw)
+        self.cli("stage-handoff", "--kind", "fix", *self.handoff_files(),
+                 "--scope", "ddprof-lib/src/main/cpp/a.cpp", cwd=wt)
+        with open(self.cli("status")["pending_handoff"]["patch"], "rb") as f:
+            self.assertIn(b"+" + raw, f.read())
+        commit = self.cli("apply-handoff")["commit"]
+        blob = subprocess.run(["git", "show", commit + ":ddprof-lib/src/main/cpp/a.cpp"],
+                              cwd=self.repo, capture_output=True, check=True).stdout
+        self.assertEqual(blob, raw)
+
+    def test_raw_diffs_time_out_and_refuse(self):
+        self.cli("start")
+        self.stage_fix(self.worker())
+        patch = self.cli("status")["pending_handoff"]["patch"]
+        self.git("apply", "--index", patch)
+        self.edit_state(pending_handoff=dict(self.cli("status")["pending_handoff"], applying=True))
+        mod = self.load_cli()
+        real, timeouts = mod.subprocess.run, []
+
+        def run(cmd, *a, **kw):
+            if cmd[:4] == ["git", "diff", "--binary", "--full-index"]:
+                timeouts.append(kw.get("timeout"))
+                raise subprocess.TimeoutExpired(cmd, kw.get("timeout"))
+            return real(cmd, *a, **kw)
+        # mod.subprocess is the process-wide module: restore it before any assertion.
+        mod.subprocess.run = run
+        try:
+            # A timed-out comparison proves nothing: the adoption check refuses...
+            same = mod.same_patch(self.head, self.head, patch)
+            # ...and the crash-resume path falls back to the dirty-tree refusal.
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                rc = mod.main(["apply-handoff", "--pr", "1"])
+        finally:
+            mod.subprocess.run = real
+        self.assertFalse(same)
+        self.assertEqual(rc, 1)
+        self.assertIn("dirty with something other than this handoff", json.loads(out.getvalue())["reason"])
+        self.assertEqual(len(timeouts), 2)
+        self.assertTrue(all(t == mod.GIT_TIMEOUT_S for t in timeouts))
+
+    def test_is_signed_verifies_the_signature_not_the_header(self):
+        mod = self.load_cli()
+        self.assertTrue(mod.is_signed(self.head))
+        raw = self.git("cat-file", "commit", self.head) + "\n"
+        forged = subprocess.run(["git", "hash-object", "-t", "commit", "-w", "--stdin"], cwd=self.repo,
+                                input=raw.replace("\n\ntopic\n", "\n\nforged\n"), text=True,
+                                capture_output=True, check=True).stdout.strip()
+        self.assertIn("\ngpgsig ", self.git("cat-file", "commit", forged))
+        self.assertFalse(mod.is_signed(forged))
+        # A valid signature by a key outside the allowed signers is not trusted either.
+        key2 = os.path.join(self.tmp, "key2")
+        sh("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key2, cwd=self.tmp)
+        self.git("-c", "user.signingkey=%s.pub" % key2, "commit", "-q", "--allow-empty", "-m", "other key")
+        other = self.git("rev-parse", "HEAD")
+        self.assertIn("\ngpgsig ", self.git("cat-file", "commit", other))
+        self.assertFalse(mod.is_signed(other))
+
+    def test_rebase_signature_check_skips_the_fetched_base(self):
+        # The base gained a commit this run never signed; the rebased replay above it is
+        # all the push adds, so only the replay's signatures count.
+        self.cli("start")
+        other = os.path.join(self.tmp, "other")
+        sh("git", "clone", "-q", self.origin, other, cwd=self.tmp)
+        sh("git", "-c", "user.email=x@x", "-c", "user.name=x", "-c", "commit.gpgsign=false",
+           "commit", "-q", "--allow-empty", "-m", "upstream", cwd=other)
+        sh("git", "push", "-q", "origin", "main", cwd=other)
+        self.write(os.path.join(self.tmp, "sum"), "conflict\n", root="/")
+        self.cli("stage-handoff", "--kind", "rebase", "--summary-file", os.path.join(self.tmp, "sum"))
+        self.git("fetch", "-q", "origin", "main")
+        self.git("rebase", "-q", "origin/main")
+        upstream = self.git("rev-parse", "origin/main")
+        self.assertIn(upstream, self.git("rev-list", "%s..HEAD" % self.head).split())
+        self.write_marker()
+        self.assertEqual(self.cli("push-and-reply")["result"], "pushed")
+
+    def test_push_destination_without_a_url_is_an_environment_error(self):
+        mod = self.load_cli()
+        with self.assertRaises(mod.EnvError) as cm:
+            mod.push_destination({"remote": "nowhere"})
+        self.assertIn("0 push URLs", str(cm.exception))
+
+    def test_staging_refuses_a_failed_index_seed_or_add(self):
+        self.cli("start")
+        wt = self.worker()
+        self.write("ddprof-lib/src/main/cpp/a.cpp", "int a = 2;\n", root=wt)
+        mod = self.load_cli()
+        os.chdir(wt)
+        real = mod.run
+        for verb in ("read-tree", "add"):
+            def run(cmd, *a, verb=verb, **kw):
+                if cmd[:2] == ["git", verb]:
+                    return 1, "", "simulated %s failure" % verb
+                return real(cmd, *a, **kw)
+            mod.run = run
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                rc = mod.main(["stage-handoff", "--pr", "1", "--kind", "fix", *self.handoff_files(),
+                               "--scope", "ddprof-lib/src/main/cpp/a.cpp"])
+            self.assertEqual(rc, 1)
+            self.assertIn("git %s failed: simulated %s failure" % (verb, verb),
+                          json.loads(out.getvalue())["reason"])
+            st = self.cli("status")
+            self.assertEqual((st["status"], st["pending_handoff"]), ("running", None))
+
+    def test_start_resumes_only_a_heartbeat_older_than_45_minutes(self):
+        self.cli("start")
+        self.edit_state(heartbeat_at=time.time() - 45 * 60 + 60)
+        self.assertEqual(self.cli("start", rc=3)["result"], "live")
+        self.edit_state(heartbeat_at=time.time() - 45 * 60 - 60)
+        self.assertEqual(self.cli("start")["result"], "resumed")
+
+    def test_wait_slice_is_clamped_below_the_bash_tool_timeout(self):
+        mod = self.load_cli()
+        seen = {}
+
+        def loop(a, end):
+            seen.update(end=end, budget=mod._budget_end)
+            return 0
+        mod.wait_loop = loop
+        t0 = time.time()
+        self.assertEqual(mod.main(["wait", "--pr", "1", "--max-wait", "10000"]), 0)
+        # Eight minutes in literal seconds, under the 600 s default bash tool timeout.
+        for k in ("end", "budget"):
+            self.assertGreaterEqual(seen[k] - t0, 480)
+            self.assertLess(seen[k] - t0, 485)
+
+    def test_worker_writes_refuse_past_the_cap(self):
+        self.cli("start")
+        self.edit_state(deadline_at=time.time() - 1)
+        n = len(self.calls())
+        self.assertIn("two-hour cap is reached", self.cli("trigger-bits", "--reason", "r", rc=1)["reason"])
+        self.write(os.path.join(self.tmp, "b"), "answer", root="/")
+        out = self.cli("reply", "--to", "20", "--kind", "issue", "--body-file", os.path.join(self.tmp, "b"), rc=1)
+        self.assertIn("two-hour cap is reached", out["reason"])
+        self.assertFalse([c for c in self.calls()[n:] if c["key"].startswith("POST ")])
+
+    def test_push_stops_when_the_cap_passes_during_the_rebase_fetch(self):
+        self.cli("start")
+        self.write("ddprof-lib/src/main/cpp/b.cpp", "int b;\n")
+        self.git("add", "ddprof-lib/src/main/cpp/b.cpp")
+        self.git("commit", "-qm", "second")
+        self.write(os.path.join(self.tmp, "sum"), "ok\n", root="/")
+        self.cli("stage-handoff", "--kind", "rebase", "--summary-file", os.path.join(self.tmp, "sum"))
+        self.write_marker()
+        mod = self.load_cli()
+        real_time, real_git, offset, fetched = mod.time, mod.git, [0], []
+
+        class Clock:
+            def __getattr__(self, name):
+                return getattr(real_time, name)
+
+            def time(self):
+                return real_time.time() + offset[0]
+
+        def git(*args, **kw):
+            out = real_git(*args, **kw)
+            if args[0] == "fetch":  # the rebase guard's base fetch
+                fetched.append(args)
+                offset[0] = 3 * 3600
+            return out
+        mod.time, mod.git = Clock(), git
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(mod.main(["push-and-reply", "--pr", "1"]), 1)
+        self.assertTrue(fetched)
+        self.assertIn("two-hour cap has passed", json.loads(out.getvalue())["reason"])
+        self.assertEqual(self.git("ls-remote", "origin", "refs/heads/topic").split()[0], self.head)
 
 
 if __name__ == "__main__":
