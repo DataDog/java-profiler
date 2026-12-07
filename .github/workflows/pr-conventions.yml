@@ -15,8 +15,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      # refs/heads/main, never the PR's merge ref: a PR must not judge itself with its
+      # own copy of the validator, the same trust model the require-fresh-review hook
+      # uses (origin/main's script).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: refs/heads/main
           persist-credentials: false
       - name: Check PR template sections and human-review label agreement
         env:
@@ -25,4 +29,9 @@ jobs:
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
           PR_IS_BOT: ${{ github.event.pull_request.user.type == 'Bot' }}
           PR_IS_FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
-        run: python3 .github/scripts/check_pr_conventions.py
+        run: |
+          if [ ! -f .github/scripts/check_pr_conventions.py ]; then
+            echo "pr conventions: the gate is not on main yet; skipped"
+            exit 0
+          fi
+          python3 .github/scripts/check_pr_conventions.py

@@ -329,9 +329,12 @@ Records that the agentic pre-PR review covered a branch, and checks it. Used by 
   `--body-file`) or the labels (`--add-label`, `--remove-label`): it resolves the PR's
   live description and labels, applies the flags, and runs `check_pr_conventions.py`
   on the resulting state, so a label swap and its matching assessment change must land
-  in one `gh pr edit` call. Edits the parse or gh cannot pin down fail open (CI checks
-  the result); an edit that certainly targets another repository is not gated, and the
-  review marker and description-freshness checks do not apply to edits.
+  in one `gh pr edit` call. Edits the parse cannot pin down fail open (CI checks the
+  result); a PR gh cannot resolve blocks instead, because silently passing would let
+  the edit land unjudged. An edit that certainly targets another repository is not
+  gated, and the review marker and description-freshness checks do not apply to edits.
+  Draft PRs are judged like any other, as the ticket-reference check already does;
+  `gh pr ready` re-judges the live state when the draft is marked ready.
 - Exit codes: 0 fresh, written or installed; 1 missing or stale; 2 usage or environment error (e.g. missing base ref, git older than 2.39).
 - Known limits, all accepted:
   - An edit moved between two places whose surrounding lines are identical keeps the same digest, because hunk positions are left out so that rebases stay fresh.

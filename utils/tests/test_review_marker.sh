@@ -895,6 +895,18 @@ expect "hook allows an edit that keeps the conventions" 0 "" \
 expect "hook blocks an edit that drops the assessment" 2 "$CONV_MSG" \
   hook "gh pr edit 12 --body-file no-review.md"
 expect "hook judges a literal --body edit" 2 "$CONV_MSG" hook 'gh pr edit 12 --body "no sections here"'
+expect "hook parses --repo before the selector" 2 "$CONV_MSG" \
+  hook "gh pr edit --repo DataDog/java-profiler 12 --body-file no-review.md"
+expect "hook allows -R naming this repository" 0 "" \
+  hook "gh pr edit 12 -R DataDog/java-profiler --body-file conv-body.md"
+expect "hook allows -R naming another repository" 0 "" \
+  hook "gh pr edit 12 -R DataDog/speedlab --body x"
+expect "hook judges a lone - selector" 2 "$CONV_MSG" \
+  hook "gh pr edit - --body-file no-review.md"
+expect "hook leaves an unknown short flag to CI" 0 "" hook "gh pr edit 12 -w --body x"
+expect "hook reads a bare short flag with a value" 2 "$CONV_MSG" \
+  hook 'gh pr edit 12 -b "no sections here"'
+expect "hook leaves a trailing value flag to CI" 0 "" hook "gh pr edit 12 --body"
 expect "hook blocks an edit that removes the label" 2 "$CONV_MSG" \
   hook "gh pr edit 12 --remove-label human_review:recommended"
 VIEW_EDIT_JSON=$(mk_edit_json conv-body.md '["human_review:mandatory"]')

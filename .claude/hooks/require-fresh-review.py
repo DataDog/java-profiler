@@ -112,12 +112,12 @@ FILL_FLAGS = ("-f", "--fill", "--fill-first", "--fill-verbose")
 # --dry-run in any spelling, a combined short flag, a stray word) makes the text unknown.
 JUDGED_FLAGS = FILL_FLAGS + ("-d", "--draft")
 # `gh pr edit` flags with a value; only --body/--body-file and --add-label/--remove-label
-# can move the description or labels the conventions check judges, so only edits carrying
-# one of those are gated.
+# can move the description or labels the conventions check judges, and only --repo can
+# retarget the edit, so only edits carrying one of those are gated or exempted.
 EDIT_VALUE_FLAGS = {"--add-assignee", "--add-label", "--add-project", "--add-reviewer",
                     "--remove-assignee", "--remove-label", "--remove-project",
                     "--remove-reviewer", "--attach", "--title", "--body", "--body-file",
-                    "--milestone", "--base"}
+                    "--milestone", "--base", "--repo"}
 EDIT_SHORT = {"-b": "--body", "-F": "--body-file", "-t": "--title", "-B": "--base",
               "-m": "--milestone", "-R": "--repo"}
 
@@ -224,10 +224,7 @@ def foreign_target(command, top):
     if target is None:
         return None
     # Every fetch and push URL git uses, after url.<base>.insteadOf/pushInsteadOf.
-    urls = [u for r in (git_out(["remote"], top) or "").split()
-            for args in (["--all"], ["--push", "--all"])
-            for u in (git_out(["remote", "get-url", *args, r], top) or "").splitlines()]
-    remotes = [REMOTE_URL.fullmatch(u) for u in urls]
+    remotes = [REMOTE_URL.fullmatch(u) for u in remote_urls(top)]
     if not remotes or not all(remotes):
         return None
     names = {m.group(1).lower() for m in remotes} | {PROTECTED_REPO}
@@ -259,7 +256,7 @@ def gh_time(text):
 
 
 PR_READY_QUERY = ('query($i:ID!){node(id:$i){... on PullRequest{lastEditedAt createdAt'
-                  ' headRefOid body isCrossRepository author{login}'
+                  ' headRefOid body isCrossRepository author{login __typename}'
                   ' labels(first:100){nodes{name}}'
                   ' commits(last:1){nodes{commit{committedDate}}}}}}')
 
@@ -271,9 +268,10 @@ def ready_block(pr_id, approved_oid, top):
     must postdate the head commit (GitHub's updatedAt also moves on comments and pushed
     commits, so the body's own timestamps are compared, lastEditedAt with a createdAt
     fallback), and the live description and labels must satisfy the pr-writing
-    conventions. None (fail open) when gh fails, the PR has no commits, a timestamp is
-    unparseable, a committer date is in the future (a broken clock), or the PR is a
-    fork — CI exempts fork PRs too."""
+    conventions. Labels are capped at the first 100 (GitHub's page size); a PR with
+    more is pathological and CI judges its full label set. None (fail open) when gh
+    fails, the PR has no commits, a timestamp is unparseable, a committer date is in
+    the future (a broken clock), or the PR is a fork — CI exempts fork PRs too."""
     out = gh_query(["api", "graphql", "-f", "query=" + PR_READY_QUERY,
                     "-f", "i=" + pr_id, "--jq", "."], top)
     try:
@@ -282,9 +280,10 @@ def ready_block(pr_id, approved_oid, top):
         return None
     if not isinstance(node, dict) or node.get("headRefOid") != approved_oid:
         return None
-    commits = (node.get("commits") or {}).get("nodes") or [{}]
+    commits = (node.get("commits") or {}).get("nodes") or []
+    first = commits[0] if commits and isinstance(commits[0], dict) else {}
     times = [gh_time(node.get("lastEditedAt") or node.get("createdAt") or ""),
-             gh_time(commits[0].get("commit", {}).get("committedDate") or "")]
+             gh_time((first.get("commit") or {}).get("committedDate") or "")]
     if None in times:
         return None
     if times[1] > datetime.now(timezone.utc) + COMMIT_DATE_SKEW:
@@ -295,9 +294,12 @@ def ready_block(pr_id, approved_oid, top):
                "against the current diff, update or re-save it, then retry."
     if node.get("isCrossRepository"):
         return None  # another repository's PR: CI exempts fork PRs too
-    author = (node.get("author") or {}).get("login") or ""
-    labels = [l.get("name") for l in (node.get("labels") or {}).get("nodes") or []]
-    return conventions_reason(top, node.get("body"), labels, author=author)
+    author_node = node.get("author") or {}
+    author = author_node.get("login") or ""
+    labels = [l.get("name") for l in (node.get("labels") or {}).get("nodes") or []
+              if isinstance(l, dict)]
+    return conventions_reason(top, node.get("body"), labels, author=author,
+                              is_bot=author_node.get("__typename") == "Bot")
 
 
 def network_root(name, top):
@@ -401,16 +403,24 @@ def conventions_reason(top, body, labels, author="", is_bot=False, is_fork=False
             % (prefix, res.stderr.decode(errors="replace").strip()))
 
 
-def known_repo(name, top):
-    """True when `name` is the protected repository or one of the checkout's remotes
-    (every fetch and push URL git uses, after url.<base>.insteadOf, lowercased)."""
-    names = {PROTECTED_REPO.lower()}
+def remote_urls(top):
+    """Every fetch and push URL git uses for the checkout's remotes, after
+    url.<base>.insteadOf/pushInsteadOf (one URL per line, possibly several per remote)."""
+    urls = []
     for r in (git_out(["remote"], top) or "").split():
         for opts in (["--all"], ["--push", "--all"]):
-            url = git_out(["remote", "get-url", *opts, r], top)
-            m = url and REMOTE_URL.fullmatch(url)
-            if m:
-                names.add(m.group(1).lower())
+            urls.extend((git_out(["remote", "get-url", *opts, r], top) or "").splitlines())
+    return urls
+
+
+def known_repo(name, top):
+    """True when `name` is the protected repository or one of the checkout's remotes
+    (lowercased owner/repo)."""
+    names = {PROTECTED_REPO.lower()}
+    for url in remote_urls(top):
+        m = REMOTE_URL.fullmatch(url)
+        if m:
+            names.add(m.group(1).lower())
     return name.lower() in names
 
 
@@ -447,12 +457,13 @@ def edit_flags(tokens):
     return values, selectors
 
 
-def edit_reason(top, cwd, args_text, match_text):
+def edit_reason(top, cwd, args_text):
     """Reason to block `gh pr edit`, or None. Only an edit that touches the description
     (--body/--body-file) or the labels (--add-label/--remove-label) is gated: gh's
     resulting state is computed from the PR's live state and the flags, then judged by
-    the conventions script exactly as CI judges the edited PR. Anything the parse or gh
-    cannot pin down fails open (CI checks the result). An edit that certainly targets
+    the conventions script exactly as CI judges the edited PR. A parse the hook cannot
+    pin down fails open (CI checks the result); a PR gh cannot resolve blocks, because
+    silently passing would let the edit land unjudged. An edit that certainly targets
     another repository is not this repo's policy."""
     tokens = shell_words(args_text)
     if tokens is None:
@@ -461,18 +472,18 @@ def edit_reason(top, cwd, args_text, match_text):
     if parsed is None:
         return None
     values, selectors = parsed
+    repo = last(values.pop("--repo", []))
     touches_body = "--body" in values or "--body-file" in values
     touches_labels = "--add-label" in values or "--remove-label" in values
     if not touches_body and not touches_labels:
         return None
     if len(selectors) > 1:
         return None  # gh takes one selector; refuse the guess
-    repo = repo_flag(words(match_text))
-    if selectors:
-        url = PR_URL.fullmatch(selectors[0])
-        if url and not known_repo(url.group(1), top):
-            return None
-    elif repo and not known_repo(repo, top):
+    # gh's target: a PR URL selector names its own repository, over -R; else -R; else the
+    # current branch's repository.
+    url = PR_URL.fullmatch(selectors[0]) if selectors else None
+    target = (url.group(1) if url else None) or repo
+    if target and not known_repo(target, top):
         return None
     gh_args = ["pr", "view", *selectors, "--json", "body,labels,author,isCrossRepository"]
     if repo:
@@ -615,7 +626,7 @@ def main():
             if sub == "edit":
                 # From the flags to the end: a quoted body may span lines.
                 reason = edit_reason(top, payload.get("cwd") or os.getcwd(),
-                                     command[m.start(2):], m.group(0))
+                                     command[m.start(2):])
             else:
                 reason = evaluate(source, top, sub, args, command, m.group(0))
                 if not reason and sub == "create":
