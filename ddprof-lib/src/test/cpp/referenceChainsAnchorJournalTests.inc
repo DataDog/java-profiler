@@ -512,6 +512,48 @@ TEST_F(ReferenceChainsBfsTest, StaticSweepRetrySequenceWindowRecognizesEverySequ
         kBit | 65536U, true, nullptr, /*static_sweep=*/true,
         /*retry_base_id=*/kBit | 65534U));
 
+    // Exact u16 retry-window cutoff (< 65,534U): span 65,533 still suppresses the base stamp
+    // without matching the excluded bucket just below base; span 65,534 disables sequence-wide
+    // suppression while preserving current- and previous-attempt suppression.
+    const jlong outside_tag = 21118;
+    const jlong prev_tag = 21119;
+    const jlong now_tag = 21121;
+    insertAnchorEntry(frontier, outside_tag, 0, JVMTI_HEAP_REFERENCE_STATIC_FIELD);
+    insertAnchorEntry(frontier, prev_tag, 0, JVMTI_HEAP_REFERENCE_STATIC_FIELD);
+    insertAnchorEntry(frontier, now_tag, 0, JVMTI_HEAP_REFERENCE_STATIC_FIELD);
+    frontier->markRootReportObserved(
+        outside_tag, JVMTI_HEAP_REFERENCE_STATIC_FIELD, kBit | 9U,
+        /*static_sweep=*/true);
+    frontier->markRootReportObserved(
+        prev_tag, JVMTI_HEAP_REFERENCE_STATIC_FIELD, kBit | 65543U,
+        /*static_sweep=*/true);
+    frontier->markRootReportObserved(
+        now_tag, JVMTI_HEAP_REFERENCE_STATIC_FIELD, kBit | 65544U,
+        /*static_sweep=*/true);
+    // Span 65,533 (65,543 - 10): base (10) stays suppressed, bucket 9 stays excluded.
+    EXPECT_TRUE(frontier->rootReportCompleted(
+        root_tag, JVMTI_HEAP_REFERENCE_STATIC_FIELD, false, kBit | 65543U,
+        kBit | 65542U, true, nullptr, /*static_sweep=*/true,
+        /*retry_base_id=*/kBit | 10U));
+    EXPECT_FALSE(frontier->rootReportCompleted(
+        outside_tag, JVMTI_HEAP_REFERENCE_STATIC_FIELD, false, kBit | 65543U,
+        kBit | 65542U, true, nullptr, /*static_sweep=*/true,
+        /*retry_base_id=*/kBit | 10U));
+    // Span 65,534 (65,544 - 10): sequence window stops (base 10 not suppressed), while
+    // previous-attempt (65,543) and current-attempt (65,544) stamps remain suppressed.
+    EXPECT_FALSE(frontier->rootReportCompleted(
+        root_tag, JVMTI_HEAP_REFERENCE_STATIC_FIELD, false, kBit | 65544U,
+        kBit | 65543U, true, nullptr, /*static_sweep=*/true,
+        /*retry_base_id=*/kBit | 10U));
+    EXPECT_TRUE(frontier->rootReportCompleted(
+        prev_tag, JVMTI_HEAP_REFERENCE_STATIC_FIELD, false, kBit | 65544U,
+        kBit | 65543U, true, nullptr, /*static_sweep=*/true,
+        /*retry_base_id=*/kBit | 10U));
+    EXPECT_TRUE(frontier->rootReportCompleted(
+        now_tag, JVMTI_HEAP_REFERENCE_STATIC_FIELD, false, kBit | 65544U,
+        kBit | 65543U, true, nullptr, /*static_sweep=*/true,
+        /*retry_base_id=*/kBit | 10U));
+
     // Chain-attached entry (referrer_class_tag u32 stamp): same sequence window.
     const jlong chain_tag = 21120;
     insertAnchorEntry(frontier, chain_tag, root_tag,
