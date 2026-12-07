@@ -120,6 +120,10 @@ public:
     // Name-based fallback for hidden/anonymous classes (".0x<hex>", "/0x<hex>",
     // "/<digits>", or normalized LambdaForm$MH/BMH/DMH). Returns false for arrays.
     static bool isHiddenClassName(const char* name, size_t len);
+
+    // Rewrites HotSpot's raw JDK 15+ hidden-class suffix ("+0x<hex>") in-place
+    // to JVMTI's ".0x<hex>" spelling. No-op for arrays or non-matching names.
+    static void normalizeHiddenClassName(char* name, size_t len);
 };
 
 #endif // _JVMSUPPORT_H

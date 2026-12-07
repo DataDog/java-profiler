@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <set>
 #include <string>
 #include <vector>
@@ -899,6 +900,86 @@ TEST_F(HotspotLazyResolveTest, Jdk11AnonymousAndOrdinaryClassesWithSameRawNameSt
         EXPECT_TRUE(result.isHiddenClass());
     }
     anon_cls.klass.name = saved_name;
+    VMTestAccessor::setHotspotVersion(saved_version);
+}
+
+// BCI_VTABLE_RECEIVER stores a raw Klass::_name VMSymbol*. On JDK 15+, hidden
+// receivers carry "+0x<hex>" and must normalize to ".0x<hex>" so they share
+// the ordinary method frame's class ID and serialize with Class.hidden=true.
+TEST_F(HotspotLazyResolveTest, VTableReceiverNormalizesHiddenClassNames) {
+    static constexpr uint32_t JVM_ACC_IS_HIDDEN_CLASS = 0x04000000;
+    FakeClass::setSymbol(_cls.klass_name, "app/Work$$Lambda+0x123");
+    _cls.klass.access_flags = JVM_ACC_IS_HIDDEN_CLASS;
+    registerClass(_old_mirror);
+
+    int saved_version = VMTestAccessor::getHotspotVersion();
+    VMTestAccessor::setHotspotVersion(21);
+    beginDump();
+
+    MethodMap method_map;
+    StringDictionary classes;
+    ClassHiddenMap class_hidden;
+    Lookup lookup(/*rec=*/nullptr, &method_map, &classes, &class_hidden);
+
+    auto resolveVtable = [&](const void* sym) {
+        ASGCT_CallFrame frame{};
+        frame.bci = BCI_VTABLE_RECEIVER;
+        frame.method_id = reinterpret_cast<jmethodID>(const_cast<void*>(sym));
+        return lookup.resolveMethod(frame);
+    };
+
+    // Resolve vtable receiver BEFORE the ordinary method frame.
+    MethodInfo* vtable_mi = resolveVtable(&_cls.klass_name);
+    ASSERT_NE(nullptr, vtable_mi);
+
+    ASGCT_CallFrame method_frame = sample();
+    MethodInfo* method_mi = lookup.resolveMethod(method_frame);
+    ASSERT_NE(nullptr, method_mi);
+
+    EXPECT_EQ(vtable_mi->_class, method_mi->_class);
+    EXPECT_TRUE(method_mi->isHidden());
+    EXPECT_FALSE(vtable_mi->isHidden());
+
+    // LambdaForm$MH+0x... collapses to LambdaForm$MH without leaking the raw name.
+    struct WideFakeSymbol {
+        uint16_t length;
+        char body[64];
+    } lf_sym{};
+    const char lf_name[] = "java/lang/invoke/LambdaForm$MH+0x456";
+    lf_sym.length = static_cast<uint16_t>(sizeof(lf_name) - 1);
+    memcpy(lf_sym.body, lf_name, lf_sym.length);
+    MethodInfo* lf_mi = resolveVtable(&lf_sym);
+    ASSERT_NE(nullptr, lf_mi);
+
+    // Ordinary receiver stays non-hidden.
+    FakeSymbol ordinary_sym{};
+    FakeClass::setSymbol(ordinary_sym, "app/Work");
+    MethodInfo* ordinary_mi = resolveVtable(&ordinary_sym);
+    ASSERT_NE(nullptr, ordinary_mi);
+
+    std::map<u32, const char*> collected;
+    classes.standby()->collect(collected);
+    // 4 entries: resolveMethod()'s "" class for _unknown_method + 3 receivers.
+    EXPECT_EQ(4u, collected.size());
+    EXPECT_STREQ("app/Work$$Lambda.0x123", collected[vtable_mi->_class]);
+    EXPECT_TRUE(lookup.isClassHidden(vtable_mi->_class, collected[vtable_mi->_class]));
+    EXPECT_STREQ("java/lang/invoke/LambdaForm$MH", collected[lf_mi->_class]);
+    EXPECT_TRUE(lookup.isClassHidden(lf_mi->_class, collected[lf_mi->_class]));
+    EXPECT_STREQ("app/Work", collected[ordinary_mi->_class]);
+    EXPECT_FALSE(lookup.isClassHidden(ordinary_mi->_class, collected[ordinary_mi->_class]));
+
+    // On JDK 11 (< 15), "+0x<hex>" is not HotSpot's hidden-class separator.
+    VMTestAccessor::setHotspotVersion(11);
+    FakeSymbol jdk11_sym{};
+    FakeClass::setSymbol(jdk11_sym, "app/Plus+0x789");
+    MethodInfo* jdk11_mi = resolveVtable(&jdk11_sym);
+    ASSERT_NE(nullptr, jdk11_mi);
+    collected.clear();
+    classes.standby()->collect(collected);
+    EXPECT_STREQ("app/Plus+0x789", collected[jdk11_mi->_class]);
+    EXPECT_FALSE(lookup.isClassHidden(jdk11_mi->_class, collected[jdk11_mi->_class]));
+
+    _cls.klass.access_flags = 0;
     VMTestAccessor::setHotspotVersion(saved_version);
 }
 

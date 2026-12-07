@@ -490,3 +490,36 @@ TEST(JvmSupportHiddenClassNameTest, RespectsExplicitLengthSlice) {
     EXPECT_TRUE(JVMSupport::isHiddenClassName(buf, strlen("a/Foo$$Lambda.0x1234")));
     EXPECT_FALSE(JVMSupport::isHiddenClassName(buf, strlen(buf)));
 }
+
+TEST(JvmSupportHiddenClassNameTest, NormalizesRawHiddenClassSuffixInPlace) {
+    char valid1[] = "app/Work$$Lambda+0x0000000800c01000";
+    JVMSupport::normalizeHiddenClassName(valid1, strlen(valid1));
+    EXPECT_STREQ("app/Work$$Lambda.0x0000000800c01000", valid1);
+    EXPECT_TRUE(JVMSupport::isHiddenClassName(valid1, strlen(valid1)));
+
+    char minimal[] = "a+0x1";
+    JVMSupport::normalizeHiddenClassName(minimal, strlen(minimal));
+    EXPECT_STREQ("a.0x1", minimal);
+
+    // Non-NUL-terminated slice inside a longer buffer
+    char sliced[] = "app/Work$$Lambda+0x123TRAILING";
+    JVMSupport::normalizeHiddenClassName(sliced, strlen("app/Work$$Lambda+0x123"));
+    EXPECT_STREQ("app/Work$$Lambda.0x123TRAILING", sliced);
+
+    JVMSupport::normalizeHiddenClassName(nullptr, 0);
+
+    const char* unchanged[] = {
+        "+0x123",
+        "app/Work+0x",
+        "app/Work+0x12g",
+        "app/Work+bar",
+        "app/a+0x1/Foo",
+        "[Lapp/Work+0x123;",
+        "app/Work$$Lambda.0x123",
+    };
+    for (const char* input : unchanged) {
+        std::string copy(input);
+        JVMSupport::normalizeHiddenClassName(&copy[0], copy.size());
+        EXPECT_EQ(input, copy) << input;
+    }
+}
