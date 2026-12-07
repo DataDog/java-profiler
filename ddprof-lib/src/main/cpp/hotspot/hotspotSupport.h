@@ -215,8 +215,9 @@ private:
     static const uint32_t TRACE_ID_TAG = 1u << (FrameType::RAW_TAG_BITS - 1);
     static const uint32_t TAG_VALUE_MASK = TRACE_ID_TAG - 1;
 
-    // The tag to store with a lazy-mode raw frame of `method`; false if the
-    // holder's trace ID is unreadable. Signal safe.
+    // The tag to store with a lazy-mode raw frame of `method`. Signal safe;
+    // plain loads, so only inside a sigsetjmp window, which an unreadable
+    // holder faults into.
     static bool lazyFrameTag(const VMMethod* method, uint32_t* tag);
 
     // fjmethodid=lazy: does nothing instead of allocating `klass`'s
@@ -420,7 +421,7 @@ public:
     // fjmethodid=true the sentinel is used instead to avoid deferring a
     // raw Method* dereference to the dump thread. The rejected-ID sentinel
     // is always stored as an ordinary frame, resolved to the shared unknown
-    // method at dump time.
+    // method at dump time. Only inside a sigsetjmp window: see lazyFrameTag().
     static void fillJavaFrame(ASGCT_CallFrame& frame, FrameTypeId type, int bci,
                               jmethodID method_id, const VMMethod* method);
 };

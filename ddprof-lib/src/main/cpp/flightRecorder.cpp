@@ -542,16 +542,20 @@ void Lookup::fillJavaMethodInfo(MethodInfo *mi, ResolvedMethod &resolved) {
 
 bool Lookup::resolveVTableReceiver(VMSymbol *sym, char *buf, size_t bufsize,
                                     u32 *out_class_id) {
-  if (sym == nullptr) {
+  if (sym == nullptr || !SafeAccess::isReadable(sym)) {
     return false;
   }
   // Read the 4-byte word containing the u2 length field. In all HotSpot
   // versions we support the length is at offset 0 of Symbol; we still go
   // through VMStructs in case that ever changes. The low 16 bits hold the
-  // length on little-endian targets (all supported platforms). A plain load:
-  // this runs inside fillMethod()'s sigsetjmp window, which recovers a fault.
-  assert(ProfiledThread::current() != nullptr && ProfiledThread::current()->isProtected());
-  int32_t w1 = *(const int32_t *)((char *)sym + VMSymbol::lengthOffset());
+  // length on little-endian targets (all supported platforms).
+  int32_t *len_word_addr =
+      (int32_t *)((char *)sym + VMSymbol::lengthOffset());
+  int32_t w1 = SafeAccess::safeFetch32(len_word_addr, -1);
+  int32_t w2 = SafeAccess::safeFetch32(len_word_addr, 0);
+  if (w1 == -1 && w2 == 0) {
+    return false;
+  }
   unsigned len = (unsigned)(w1 & 0xFFFF);
   // Bounds: a usable internal class name needs at least 1 byte (single-char
   // descriptors like "B"/"C" for primitives never appear as vtable receivers

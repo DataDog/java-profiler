@@ -729,6 +729,33 @@ TEST_P(AsgctVtableReceiverTest, VmWalkIssuesNoSafeFetchInsideItsWindow) {
 }
 #endif
 
+// A compiled frame whose Method* slot is null gets an unknown-method frame;
+// walkVM must not read through the null pointer, which would end the walk in a fault.
+TEST_P(AsgctVtableReceiverTest, VmCompiledFrameWithNullMethodDoesNotFault) {
+    if (GetParam()) {
+        GTEST_SKIP() << "needs the CodeHeap-only nmethod blob";
+    }
+    ProfilerFaultHandlersScope handlers;
+    _thread.anchor = {};
+    _layout.set(TYPE_SIZE_NAME(VMMethod), uint64_t(sizeof(void*)));
+    _layout.set(_nmethod_method_offset, offset(offsetof(Blob, method)));
+    _layout.set(_nmethod_state_offset, offset(offsetof(Blob, state)));
+    // The blob size lies past every code pc, so the frame reads as incomplete.
+    _layout.set(_frame_complete_offset, offset(offsetof(Blob, size)));
+    // Any zero word reads as "no vframe array", i.e. not in deoptimization.
+    _layout.set(_thread_vframe_offset, offset(offsetof(Thread, anchor) + offsetof(Anchor, fp)));
+    _layout.set(_blocks[1].blob.name, static_cast<const char*>("nmethod"));
+    _layout.set(_blocks[1].blob.method, static_cast<void*>(nullptr));
+    auto* nmethod = reinterpret_cast<VMNMethod*>(&_blocks[1].blob);
+    ASSERT_TRUE(nmethod->isNMethod());
+    prepareWalk();
+    long long recovered = Counters::getCounter(STACKWALK_LONGJMP_RECOVERED);
+    int depth = HotspotSupportTestAccessor::walkVM(&_ctx, _frames, 3, _features, false);
+    EXPECT_EQ(recovered, Counters::getCounter(STACKWALK_LONGJMP_RECOVERED)) << "the null Method* was read";
+    ASSERT_GE(depth, 1);
+    EXPECT_EQ(JMETHODID_NOT_WALKABLE, _frames[0].method_id);
+}
+
 TEST_P(AsgctVtableReceiverTest, CompiledPrefixSaturationDoesNotRetryWithZeroBudget) {
     struct Klass { jmethodID* ids; };
     struct Pool { Klass* holder; };

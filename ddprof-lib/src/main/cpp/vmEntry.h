@@ -34,8 +34,8 @@ enum ASGCT_CallFrameType {
   BCI_NATIVE_MALLOC = -20,       // native malloc/free sample (size stored in counter)
   // method_id holds a VMSymbol* (the receiver class's name Symbol),
   // NOT a jmethodID. The pointer is captured in the signal handler
-  // (hotspotSupport.cpp:walkVM) and resolved at dump time under crash
-  // protection in Lookup::resolveVTableReceiver. Same precedent as BCI_NATIVE_FRAME
+  // (hotspotSupport.cpp:walkVM) and resolved at dump time via SafeAccess
+  // in Lookup::resolveVTableReceiver. Same precedent as BCI_NATIVE_FRAME
   // (const char* in method_id) and BCI_NATIVE_FRAME_REMOTE (packed
   // 64-bit blob). Any reader iterating frames must check bci BEFORE
   // dereferencing method_id as a jmethodID.

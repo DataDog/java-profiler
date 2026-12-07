@@ -130,6 +130,15 @@ TEST_F(VMStructsSafeTemplateTest, PlainRangeCheckFaultsOnTheUnreadablePage) {
     EXPECT_FALSE(_pt->isProtected());
 }
 
+// A range that would wrap past UINTPTR_MAX is rejected before any page is touched.
+TEST_F(VMStructsSafeTemplateTest, PlainRangeCheckRejectsAWrappingRange) {
+    bool readable = true;
+    ASSERT_TRUE(runInProtectedWindow(_pt, [&] {
+        readable = vmReadableRange<false>(reinterpret_cast<const void*>(UINTPTR_MAX - 2), 8);
+    })) << "the wrapping range was touched";
+    EXPECT_FALSE(readable);
+}
+
 TEST_F(VMStructsSafeTemplateTest, KlassTraceIdReadHonorsSafe) {
     struct RestoreOffset {
         int saved = KlassTraceId::offset();

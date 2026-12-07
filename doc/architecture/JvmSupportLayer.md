@@ -243,7 +243,7 @@ Capture reserves space for the stub and, with ASGCT, a retry or error frame.
 If an ASGCT recovery prefix fills the frame budget, the trace is marked truncated.
 
 Receiver frames store a raw `VMSymbol*`, not a `jmethodID`.
-Dump-time resolution reads the symbol inside `Lookup::fillMethod`'s `sigsetjmp` window to assign the declaring class.
+Dump-time resolution reads the symbol with `SafeAccess` to assign the declaring class.
 
 ### `j9/`
 

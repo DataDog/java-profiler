@@ -13,6 +13,7 @@
 #include <stdint.h>
 #include <type_traits>
 #include "codeCache.h"
+#include "common.h"
 #include "counters.h"
 #include "faultInjection.h"
 #include "jvmThread.h"
@@ -48,11 +49,19 @@ template <typename T>
 inline T* cast_to(const void* ptr);
 
 
+// Under ASan the safe=false loads stay out of line and uninstrumented: they may
+// read a freed C-heap VM object (a stale Symbol), which must fault, not report.
+#ifdef ASAN_ENABLED
+#define VM_PLAIN_LOAD NOINLINE NOADDRSANITIZE
+#else
+#define VM_PLAIN_LOAD
+#endif
+
 // Range check behind the `safe` template parameter of the accessors below.
 // safe=true probes with SafeAccess. safe=false, for callers inside a sigsetjmp
 // window, reads one byte per page: an unreadable page faults into the window.
 template <bool safe>
-inline bool vmReadableRange(const void* ptr, size_t size) {
+VM_PLAIN_LOAD inline bool vmReadableRange(const void* ptr, size_t size) {
     if (safe) {
         return SafeAccess::isReadableRange(ptr, size);
     }
@@ -568,7 +577,7 @@ class VMStructs {
     // goes through SafeAccess and returns `fallback` on a fault; safe=false is
     // a plain load, legal only inside a sigsetjmp window (asserted).
     template <bool safe>
-    static void* loadPtr(const void* addr, void* fallback) {
+    VM_PLAIN_LOAD static void* loadPtr(const void* addr, void* fallback) {
         if (safe) {
             return SafeAccess::loadPtr((void**)addr, fallback);
         }
@@ -577,7 +586,7 @@ class VMStructs {
     }
 
     template <bool safe>
-    static int32_t load32(const void* addr, int32_t fallback) {
+    VM_PLAIN_LOAD static int32_t load32(const void* addr, int32_t fallback) {
         if (safe) {
             return SafeAccess::load32((int32_t*)addr, fallback);
         }

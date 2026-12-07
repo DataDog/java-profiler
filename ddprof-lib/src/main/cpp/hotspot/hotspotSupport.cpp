@@ -499,7 +499,9 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
             //   frozen (pc == cont_returnBarrier): the saved caller FP at *fp
             //     leads to the enterSpecial frame on the carrier stack.
             // Nested continuation tracking is unavailable without type_size().
-            entry_fp = contBoundaryEntryFpIsCurrentFp(kind) ? fp : *(uintptr_t*)fp;
+            // An invalid fp gives entry_fp = 0, which the check below reports.
+            entry_fp = contBoundaryEntryFpIsCurrentFp(kind) ? fp
+                     : StackWalkValidation::isValidFP(fp) ? *(uintptr_t*)fp : 0;
         }
 
         if (!StackWalkValidation::isValidFP(entry_fp)) {
@@ -707,8 +709,9 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                 int level = nm->level();
                 FrameTypeId type = details && level >= 1 && level <= 3 ? FRAME_C1_COMPILED : FRAME_JIT_COMPILED;
 
+                // method() can be null: then there is no Method* to read through.
                 VMMethod* method = nm->method<false>();
-                jmethodID method_id = method->id<false>();
+                jmethodID method_id = method != nullptr ? method->id<false>() : JMETHODID_NOT_WALKABLE;
                 HotspotSupport::fillJavaFrame(frames[depth++], type, 0, method_id, method);
 
                 if (nm->isFrameCompleteAt(walk_pc.raw())) {
@@ -729,7 +732,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                                        level >= 1 && level <= 3 ? FRAME_C1_COMPILED : FRAME_JIT_COMPILED;
                             }
                             VMMethod* method = scope.method();
-                            jmethodID method_id = method->id<false>();
+                            jmethodID method_id = method != nullptr ? method->id<false>() : JMETHODID_NOT_WALKABLE;
                             HotspotSupport::fillJavaFrame(frames[depth++], type, scope.bci(), method_id, method);
                         } while (scope_offset > 0 && depth < max_depth);
                     }
@@ -793,7 +796,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                     VMSymbol* symbol = captureVtableReceiver(frame, reinterpret_cast<uintptr_t>(walk_pc.raw()), sp, fp, features);
                     if (symbol != nullptr) {
                         // BCI_VTABLE_RECEIVER stores a raw VMSymbol*, not a jmethodID.
-                        // Lookup::resolveVTableReceiver reads it at dump time under crash protection.
+                        // Lookup::resolveVTableReceiver uses SafeAccess at dump time.
                         fillFrame(frames[depth++], BCI_VTABLE_RECEIVER, symbol);
                     }
                 }
