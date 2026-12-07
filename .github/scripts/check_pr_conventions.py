@@ -54,7 +54,9 @@ SECTION_PATTERNS = [
 HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 FENCE = re.compile(r"^\s*(```|~~~)")
 EMPTY_LINE_NOISE = re.compile(r"^[\s\-*_:=#]*$")
-JIRA_PLACEHOLDER = re.compile(r"\bJIRA-XXXX\b", re.IGNORECASE)
+# A template-shaped Jira line (`- [ ] JIRA: [JIRA-XXXX]`), the only form the placeholder
+# scan flags: prose or inline code that merely mentions the placeholder stays valid.
+JIRA_TEMPLATE_LINE = re.compile(r"\bJIRA:\s*\[?JIRA-XXXX", re.IGNORECASE)
 SECURITY_SIGNING_ITEM = re.compile(
     r"^\s*-\s*\[([ xX])\]\s*If this PR touches code that signs or publishes",
     re.IGNORECASE | re.MULTILINE,
@@ -101,20 +103,9 @@ def parse_sections(body):
     cleaned = strip_comments(body)
     sections = {}
     current = None
-    in_fence = False
-    fence_char = ""
-    for line in cleaned.splitlines():
-        m_fence = FENCE.match(line)
-        if m_fence:
-            marker = m_fence.group(1)[0]
-            if not in_fence:
-                in_fence, fence_char = True, marker
-            elif marker == fence_char:
-                in_fence = False
-            if current is not None:
-                sections[current].append(line)
-            continue
-        if not in_fence:
+    fenced = fence_flags(cleaned.splitlines())
+    for line, is_fenced in zip(cleaned.splitlines(), fenced):
+        if not is_fenced:
             matched = None
             for key, _title, pat in SECTION_PATTERNS:
                 m = pat.match(line)
@@ -135,14 +126,15 @@ def parse_sections(body):
 def fence_flags(lines):
     """Per-line booleans: True when the line sits inside a fenced block (the opening
     fence line included). Both the assessment scan and the placeholder scan skip fenced
-    lines: quoted template text is not an assessment or a placeholder."""
+    lines: quoted template text is not an assessment or a placeholder. The closer must
+    match the opener's full marker (CommonMark: ``` does not close a ~~~ block)."""
     flags = []
     in_fence = False
     fence_char = ""
     for line in lines:
         m_fence = FENCE.match(line)
         if m_fence:
-            marker = m_fence.group(1)[0]
+            marker = m_fence.group(1)
             if not in_fence:
                 in_fence, fence_char = True, marker
             elif marker == fence_char:
@@ -263,20 +255,26 @@ def validate(body, labels):
             )
 
     if "datadog_employees" in sections:
-        emp_text = "\n".join(sections["datadog_employees"])
-        m_sign = SECURITY_SIGNING_ITEM.search(emp_text)
-        m_none = SECURITY_NONE_ITEM.search(emp_text)
-        checked = (m_sign and m_sign.group(1) != " ") or (m_none and m_none.group(1) != " ")
+        emp_lines = sections["datadog_employees"]
+        emp_fenced = fence_flags(emp_lines)
+        # Quoted template lines in a code fence document the checklist; they are not
+        # the author's answers.
+        unfenced = [l for l, f in zip(emp_lines, emp_fenced) if not f]
+        m_sign = [m for m in map(SECURITY_SIGNING_ITEM.search, unfenced) if m]
+        m_none = [m for m in map(SECURITY_NONE_ITEM.search, unfenced) if m]
+        checked = any(m.group(1) != " " for m in m_sign + m_none)
         if (m_sign or m_none) and not checked:
             violations.append(
                 "security review checklist in **For Datadog employees** has no option checked."
             )
 
-    # An unfilled JIRA-XXXX placeholder anywhere outside a code fence is a leftover
-    # template line, whatever section it landed in.
+    # An unfilled JIRA-XXXX placeholder on a template-shaped Jira line (the template's
+    # own entry) outside a code fence is a leftover template line; prose or inline code
+    # that merely mentions the placeholder is not.
     plain_lines = strip_comments(body).splitlines()
     fenced = fence_flags(plain_lines)
-    if any(JIRA_PLACEHOLDER.search(line) for line, f in zip(plain_lines, fenced) if not f):
+    if any(JIRA_TEMPLATE_LINE.search(line)
+           for line, f in zip(plain_lines, fenced) if not f):
         violations.append("unfilled template placeholder JIRA-XXXX in the PR description.")
 
     level = None
