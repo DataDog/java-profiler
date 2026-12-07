@@ -71,4 +71,19 @@ TEST(TscTest, TickNeverRunsBehindAPublishedTick) {
   EXPECT_EQ(0u, behind) << behind << " of " << reads << " reads were behind a published tick";
 }
 
+#else
+
+#include "tsc.h"
+
+// Keeps the binary referencing gtest on targets where the x86 test above is compiled out;
+// without a reference, link order leaves libgtest_main's main() with unresolved symbols.
+TEST(TscTest, TicksNeverDecreaseOnOneThread) {
+  u64 prev = TSC::ticks();
+  for (int i = 0; i < 100000; i++) {
+    u64 cur = TSC::ticks();
+    ASSERT_GE(cur, prev);
+    prev = cur;
+  }
+}
+
 #endif
