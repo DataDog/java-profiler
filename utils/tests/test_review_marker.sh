@@ -597,6 +597,8 @@ VIEW_NUMBER=12 VIEW_HEAD=wt VIEW_OID=$WT_TIP VIEW_BASE=main VIEW_GRAPHQL="$(gq 2
   expect "hook fails open when the description timestamp lacks a UTC designator" 0 "" hook "gh pr ready 12"
 VIEW_NUMBER=12 VIEW_HEAD=wt VIEW_OID=$WT_TIP VIEW_BASE=main \
   expect "hook fails open when the description probe fails" 0 "" hook "gh pr ready 12"
+VIEW_NUMBER=12 VIEW_HEAD=wt VIEW_OID=$WT_TIP VIEW_BASE=main VIEW_GRAPHQL="{\"data\":{\"node\":{\"lastEditedAt\":\"2019-06-01T00:00:00Z\",\"createdAt\":\"2018-01-01T00:00:00Z\",\"headRefOid\":\"$WT_TIP\",\"commits\":{\"nodes\":[null]}}}}" \
+  expect "hook fails open on a null commit node" 0 "" hook "gh pr ready 12"
 VIEW_NUMBER=12 VIEW_HEAD=wt VIEW_OID=$WT_TIP VIEW_BASE=main VIEW_GRAPHQL="$(gq not-a-date $WT_TIP 2020-01-01T00:00:00Z)" \
   expect "hook fails open when the description timestamp is unparseable" 0 "" hook "gh pr ready 12"
 VIEW_NUMBER=12 VIEW_HEAD=wt VIEW_OID=$WT_TIP VIEW_BASE=main VIEW_GRAPHQL="{\"data\":{\"node\":{\"lastEditedAt\":\"2019-06-01T00:00:00Z\",\"createdAt\":\"2018-01-01T00:00:00Z\",\"headRefOid\":\"$WT_TIP\",\"commits\":{\"nodes\":[]}}}}" \
@@ -901,9 +903,13 @@ expect "hook allows -R naming this repository" 0 "" \
   hook "gh pr edit 12 -R DataDog/java-profiler --body-file conv-body.md"
 expect "hook allows -R naming another repository" 0 "" \
   hook "gh pr edit 12 -R DataDog/speedlab --body x"
+expect "hook allows -R given before pr" 0 "" \
+  hook "gh -R DataDog/speedlab pr edit 12 --body x"
+expect "hook merges labels under --repo" 2 "$CONV_MSG" \
+  hook "gh pr edit 12 --repo DataDog/java-profiler --remove-label human_review:recommended --body-file conv-body.md"
 expect "hook judges a lone - selector" 2 "$CONV_MSG" \
   hook "gh pr edit - --body-file no-review.md"
-expect "hook leaves an unknown short flag to CI" 0 "" hook "gh pr edit 12 -w --body x"
+expect "hook leaves an unknown short flag to CI" 0 "" hook "gh pr edit -w --body x"
 expect "hook reads a bare short flag with a value" 2 "$CONV_MSG" \
   hook 'gh pr edit 12 -b "no sections here"'
 expect "hook leaves a trailing value flag to CI" 0 "" hook "gh pr edit 12 --body"

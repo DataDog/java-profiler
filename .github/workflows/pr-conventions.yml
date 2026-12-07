@@ -15,9 +15,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      # refs/heads/main, never the PR's merge ref: a PR must not judge itself with its
-      # own copy of the validator, the same trust model the require-fresh-review hook
-      # uses (origin/main's script).
+      # The validator script runs from refs/heads/main, so a PR cannot soften the check
+      # by editing its own copy. Residual: for same-repo PRs GitHub takes this workflow
+      # definition itself from the PR's merge ref, so a branch pusher can neuter this
+      # gate in their own PR; internal sessions are covered by the local hook, which
+      # loads everything from origin/main.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: refs/heads/main
@@ -29,9 +31,17 @@ jobs:
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
           PR_IS_BOT: ${{ github.event.pull_request.user.type == 'Bot' }}
           PR_IS_FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
+          PR_MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
         run: |
           if [ ! -f .github/scripts/check_pr_conventions.py ]; then
-            echo "pr conventions: the gate is not on main yet; skipped"
-            exit 0
+            # Bootstrap: this PR introduces the gate, so main cannot carry it yet. A
+            # later main that loses the script without the PR adding it is a real
+            # misconfiguration and must fail, not skip.
+            if git cat-file -e "$PR_MERGE_SHA:.github/scripts/check_pr_conventions.py" 2>/dev/null; then
+              echo "pr conventions: the gate is not on main yet; skipped (bootstrap)"
+              exit 0
+            fi
+            echo "error: check_pr_conventions.py is on neither main nor the PR head" >&2
+            exit 1
           fi
           python3 .github/scripts/check_pr_conventions.py

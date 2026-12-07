@@ -457,7 +457,7 @@ def edit_flags(tokens):
     return values, selectors
 
 
-def edit_reason(top, cwd, args_text):
+def edit_reason(top, cwd, args_text, match_text):
     """Reason to block `gh pr edit`, or None. Only an edit that touches the description
     (--body/--body-file) or the labels (--add-label/--remove-label) is gated: gh's
     resulting state is computed from the PR's live state and the flags, then judged by
@@ -472,7 +472,9 @@ def edit_reason(top, cwd, args_text):
     if parsed is None:
         return None
     values, selectors = parsed
-    repo = last(values.pop("--repo", []))
+    # gh's -R may sit before `pr` (outside the flag parse) or after it; gh's own docs
+    # take one value, so the last spelling wins.
+    repo = last(values.pop("--repo", [])) or repo_flag(words(match_text))
     touches_body = "--body" in values or "--body-file" in values
     touches_labels = "--add-label" in values or "--remove-label" in values
     if not touches_body and not touches_labels:
@@ -510,7 +512,7 @@ def edit_reason(top, cwd, args_text):
             return None
     elif "--body" in values:
         body = last(values.get("--body"))
-    labels = {l.get("name") for l in pr.get("labels") or []}
+    labels = {l.get("name") for l in pr.get("labels") or [] if isinstance(l, dict)}
     for v in values.get("--remove-label", []):
         labels -= set(v.split(","))
     for v in values.get("--add-label", []):
@@ -626,7 +628,7 @@ def main():
             if sub == "edit":
                 # From the flags to the end: a quoted body may span lines.
                 reason = edit_reason(top, payload.get("cwd") or os.getcwd(),
-                                     command[m.start(2):])
+                                     command[m.start(2):], m.group(0))
             else:
                 reason = evaluate(source, top, sub, args, command, m.group(0))
                 if not reason and sub == "create":
