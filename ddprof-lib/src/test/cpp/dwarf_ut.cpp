@@ -1305,4 +1305,40 @@ TEST(DwarfEhFrame, PcValExpressionOverrunningRecordStopsAtRecordEnd) {
     delete dwarf;
 }
 
+// The register LEB of DW_CFA_val_expression is section-bounded, not
+// record-bounded: it can push _ptr past the record end before the expression
+// length is read. A bound that computes `end - _ptr` there underflows and
+// still forms the long pointer: the trailing bytes then decode as expression
+// ops for this FDE (DW_OP_breg_pc(-63) below). Ordering the check stops at
+// the record end instead.
+TEST(DwarfEhFrame, PcValExpressionRegisterLebOverrunStopsAtRecordEnd) {
+    std::vector<uint8_t> buf;
+    appendCieWithCodeAlign(buf, 4);
+    // FDE body: [4-len=14][4-cie_offset][4-pcrel=0][4-range_len=100]
+    //            [0x16][register LEB first byte]
+    // The register LEB's first byte is the record's last byte; its
+    // continuation byte is the first trailing byte, so _ptr lands one past
+    // the record end (still inside the section) when parseExpression runs.
+    uint32_t cie_id_field_offset = static_cast<uint32_t>(buf.size()) + 4;
+    put32(buf, 14);
+    put32(buf, cie_id_field_offset);
+    put32(buf, 0);
+    put32(buf, 100);
+    put8(buf, 0x16);
+    put8(buf, static_cast<uint8_t>((DW_REG_PC & 0x7f) | 0x80));
+    // Trailing bytes, never parsed as a record (their u32 length overruns the
+    // section): [0x00] terminates the register LEB at DW_REG_PC; then the
+    // expression length (2) and DW_OP_breg_pc(-63).
+    put8(buf, 0x00);
+    put8(buf, 0x02);
+    put8(buf, OP_BREG_PC);
+    put8(buf, 0x41);
+    DwarfParser* dwarf = parseBuf(buf);
+    EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), SKIP_TEST_RANGE_START));
+    EXPECT_EQ(fpOffAtLoc(dwarf->table(), dwarf->count(), SKIP_TEST_RANGE_START), DW_SAME_FP)
+        << "bytes past the record end must not decode as expression ops for this FDE";
+    free(dwarf->table());
+    delete dwarf;
+}
+
 #endif  // DWARF_SUPPORTED
