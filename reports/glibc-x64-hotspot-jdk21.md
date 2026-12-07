@@ -5,7 +5,7 @@ title: glibc-x64-hotspot-jdk21
 
 ## glibc-x64-hotspot-jdk21 - ✅ PASS
 
-**Date:** 2026-12-06 20:30:27 EST
+**Date:** 2026-12-07 00:03:41 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: glibc-x64-hotspot-jdk21
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 121 |
-| Sample Rate | 2.02/sec |
-| Health Score | 126% |
+| CPU Samples | 131 |
+| Sample Rate | 2.18/sec |
+| Health Score | 136% |
 | Threads | 10 |
-| Allocations | 34 |
+| Allocations | 69 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 26 |
-| Sample Rate | 0.43/sec |
-| Health Score | 27% |
+| CPU Samples | 22 |
+| Sample Rate | 0.37/sec |
+| Health Score | 23% |
 | Threads | 8 |
-| Allocations | 8 |
+| Allocations | 11 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 21-21 cores)</summary>
 
 ```
-1796606848 21
-1796606853 21
-1796606858 21
-1796606863 21
-1796606868 21
-1796606873 21
-1796606878 21
-1796606883 21
-1796606888 21
-1796606893 21
-1796606898 21
-1796606903 21
-1796606908 21
-1796606913 21
-1796606918 21
-1796606923 21
-1796606928 21
-1796606933 21
-1796606938 21
-1796606943 21
+1796619559 21
+1796619564 21
+1796619569 21
+1796619574 21
+1796619579 21
+1796619584 21
+1796619589 21
+1796619594 21
+1796619599 21
+1796619604 21
+1796619609 21
+1796619614 21
+1796619619 21
+1796619624 21
+1796619629 21
+1796619634 21
+1796619639 21
+1796619644 21
+1796619649 21
+1796619654 21
 ```
 </details>
 
