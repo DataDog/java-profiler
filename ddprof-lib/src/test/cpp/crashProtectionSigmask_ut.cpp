@@ -111,11 +111,13 @@ void* faulterMain(void*) {
 
 // Undoes the test's process-wide state on every exit path, including a failed ASSERT.
 struct TestState {
-    struct sigaction old_prof, old_segv, old_bus;
+    struct sigaction old_prof = {}, old_segv = {}, old_bus = {};
+    bool saved_prof = false, saved_segv = false, saved_bus = false;
     pthread_t faulter;
     bool faulter_started = false;
 
     ~TestState() {
+        // The timer stops before SIGPROF is reset, so no new signal can arrive after it.
         itimerval off = {};
         setitimer(ITIMER_PROF, &off, nullptr);
         g_phase.stage.store(2);
@@ -126,9 +128,9 @@ struct TestState {
         // SIG_IGN first: it discards a SIGPROF that is still pending, which the restored
         // default action would otherwise turn into a process kill.
         signal(SIGPROF, SIG_IGN);
-        sigaction(SIGPROF, &old_prof, nullptr);
-        sigaction(SIGSEGV, &old_segv, nullptr);
-        sigaction(SIGBUS, &old_bus, nullptr);
+        if (saved_prof) sigaction(SIGPROF, &old_prof, nullptr);
+        if (saved_segv) sigaction(SIGSEGV, &old_segv, nullptr);
+        if (saved_bus) sigaction(SIGBUS, &old_bus, nullptr);
     }
 };
 
@@ -140,11 +142,14 @@ TEST(CrashProtectionSigmask, RecoveredFaultKeepsCpuSamplingOnOtherThreads) {
     prof_sa.sa_handler = sigprofHandler;
     sigemptyset(&prof_sa.sa_mask);
     ASSERT_EQ(0, sigaction(SIGPROF, &prof_sa, &state.old_prof));
+    state.saved_prof = true;
     segv_sa.sa_sigaction = segvHandler;
     segv_sa.sa_flags = SA_SIGINFO;
     sigemptyset(&segv_sa.sa_mask);
     ASSERT_EQ(0, sigaction(SIGSEGV, &segv_sa, &state.old_segv));
+    state.saved_segv = true;
     ASSERT_EQ(0, sigaction(SIGBUS, &segv_sa, &state.old_bus));
+    state.saved_bus = true;
 
     itimerval tv = {{0, 1000}, {0, 1000}};
     t_role = 2;  // the test thread is the observer
