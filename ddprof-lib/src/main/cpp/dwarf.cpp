@@ -300,19 +300,17 @@ void DwarfParser::parseEhFrame(const char *eh_frame, size_t size) {
       u32 range_start = (u32)(getPtr() - _image_base);
       u32 range_len = get32();
       if (cie.has_z_augmentation) {
-        // An unreadable length leaves _ptr at record_end (the failed read's
-        // contract), so this FDE is skipped and the scan resumes at the next
-        // record: later valid FDEs keep their unwind rows. A length that
-        // overruns the record marks the record itself as malformed; it ends
-        // the walk. Check in integer space before the advance (an unchecked
+        // An unreadable length leaves _ptr at the record end (the failed
+        // read's contract); an overrunning one marks only this record
+        // malformed. Either way the record boundary is known: skip the record
+        // and resume the scan, so later valid FDEs keep their unwind rows.
+        // Check in integer space before the advance (an unchecked
         // `_ptr += aug_len` is UB past the section); a successful read leaves
         // _ptr <= record_end, so the difference cannot underflow.
         u32 aug_len;
-        if (!getLeb(record_end, aug_len)) {
+        if (!getLeb(record_end, aug_len) || aug_len > (size_t)(record_end - _ptr)) {
+          _ptr = record_end;
           continue;
-        }
-        if (aug_len > (size_t)(record_end - _ptr)) {
-          break;
         }
         _ptr += aug_len;
       }
