@@ -124,7 +124,8 @@ static sigjmp_buf* prevJmpCtxOf(ProfiledThread* pt) {
 JmpCtxScope::JmpCtxScope(ProfiledThread* pt)
     : _pt(pt), _prev(prevJmpCtxOf(pt)), _mask(OS::captureSignalMask()) {}
 
-// Unconditional store, deliberately not guarded by an "already restored" flag;
+// Reinstates only the landing pad; the signal mask comes back only through an explicit
+// restore(). Unconditional store, deliberately not guarded by an "already restored" flag;
 // see restoreCtx().
 JmpCtxScope::~JmpCtxScope() {
    restoreCtx();

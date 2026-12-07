@@ -799,10 +799,8 @@ MethodInfo *Lookup::fillMethod(ASGCT_CallFrame &frame, jmethodID method_id,
   ResolveMethodState state;
 
   sigjmp_buf crash_protection_ctx;
-  // savemask must be 1: the siglongjmp originates inside segvHandler, where
-  // the kernel has SIGSEGV blocked, so without restoring the saved mask the
-  // signal would stay blocked and the next fault on this thread would be
-  // fatal.
+  // The savemask is CRASH_PROTECTION_SAVEMASK; restore() below reapplies the mask
+  // on macOS (see guards.h).
   if (sigsetjmp(crash_protection_ctx, CRASH_PROTECTION_SAVEMASK) != 0) {
     // checkFault() absorbed a fault raised somewhere in fillMethod() and
     // jumped back here, bypassing the SIGNAL_HANDLER_GUARD() destructor in
