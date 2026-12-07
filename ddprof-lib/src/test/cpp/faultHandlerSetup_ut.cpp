@@ -9,20 +9,10 @@
 #include "os.h"
 #include "profiler.h"
 #include "safeAccess.h"
-#include "vmEntry.h"
 
 #include <signal.h>
 #include <sys/mman.h>
 #include <unistd.h>
-
-class VMTestAccessor {
- public:
-  static void pretendZing() {
-    VM::_hotspot = false;
-    VM::_openj9 = false;
-    VM::_zing = true;
-  }
-};
 
 namespace {
 
@@ -36,10 +26,11 @@ constexpr int CHILD_NOT_CHAINED = 5;
 constexpr int CHILD_NO_SIGINFO = 6;
 constexpr int CHILD_WRONG_HANDLER = 7;
 constexpr int CHILD_NO_CHAIN_TARGET = 8;
+constexpr int CHILD_SEGV_HANDLER_MISSING = 9;
+constexpr int CHILD_BUS_HANDLER_MISSING = 10;
 
 // setupSignalHandlers() looks up the profiler's own code range among the libraries.
-int installOnZing() {
-  VMTestAccessor::pretendZing();
+int installFaultHandlers() {
   Libraries::instance()->updateSymbols(false);
   if (Profiler::faultHandlersInstalled()) return CHILD_INSTALLED_EARLY;
   Profiler::setupSignalHandlers();
@@ -52,8 +43,8 @@ const char* unreadablePage() {
 }
 
 // Runs in the death-test child: installing the handlers cannot be undone.
-int installOnZingAndReadUnmappedPage() {
-  int rc = installOnZing();
+int installAndReadUnmappedPage() {
+  int rc = installFaultHandlers();
   if (rc != CHILD_OK) return rc;
   const char* page = unreadablePage();
   if (page == nullptr) return CHILD_MMAP_FAILED;
@@ -70,13 +61,29 @@ void installExitOkHandler(int signo) {
   sigaction(signo, &sa, nullptr);
 }
 
+#ifdef __APPLE__
+// OS::replaceSigbusHandler() installs its action for both signals on macOS.
+constexpr auto EXPECTED_SEGV_HANDLER = Profiler::busHandler;
+#else
+constexpr auto EXPECTED_SEGV_HANDLER = Profiler::segvHandler;
+#endif
+
+bool handlerIs(int signo, void (*expected)(int, siginfo_t*, void*)) {
+  struct sigaction sa;
+  sigaction(signo, nullptr, &sa);
+  return (sa.sa_flags & SA_SIGINFO) != 0 && sa.sa_sigaction == expected;
+}
+
 // The handler installed before ours stands in for the JVM's. macOS may raise either
 // signal for a PROT_NONE page.
-int chainUnrecoveredFaultOnZing() {
+int chainUnrecoveredFault() {
   installExitOkHandler(SIGSEGV);
   installExitOkHandler(SIGBUS);
-  int rc = installOnZing();
+  int rc = installFaultHandlers();
   if (rc != CHILD_OK) return rc;
+  // exitOk would end the child on its own, so check that our handlers are actually installed.
+  if (!handlerIs(SIGSEGV, EXPECTED_SEGV_HANDLER)) return CHILD_SEGV_HANDLER_MISSING;
+  if (!handlerIs(SIGBUS, Profiler::busHandler)) return CHILD_BUS_HANDLER_MISSING;
   const volatile char* page = unreadablePage();
   if (page == nullptr) return CHILD_MMAP_FAILED;
   (void)*page;  // not a SafeAccess read, so only the chained handler can end the child
@@ -98,14 +105,13 @@ int replaceDefaultSigbusHandler() {
 
 }  // namespace
 
-// Zing gets the handlers too, so a SafeAccess read of an unreadable page fails
-// instead of crashing the process.
-TEST(FaultHandlerSetupTest, RecoversSafeAccessFaultOnZing) {
-  EXPECT_EXIT(_exit(installOnZingAndReadUnmappedPage()), ::testing::ExitedWithCode(CHILD_OK), "");
+// A SafeAccess read of an unreadable page fails instead of crashing the process.
+TEST(FaultHandlerSetupTest, RecoversSafeAccessFault) {
+  EXPECT_EXIT(_exit(installAndReadUnmappedPage()), ::testing::ExitedWithCode(CHILD_OK), "");
 }
 
-TEST(FaultHandlerSetupTest, ChainsUnrecoveredFaultOnZing) {
-  EXPECT_EXIT(_exit(chainUnrecoveredFaultOnZing()), ::testing::ExitedWithCode(CHILD_OK), "");
+TEST(FaultHandlerSetupTest, ChainsUnrecoveredFault) {
+  EXPECT_EXIT(_exit(chainUnrecoveredFault()), ::testing::ExitedWithCode(CHILD_OK), "");
 }
 
 // A JVM that leaves SIGBUS at its default must still give our handler a siginfo and a
