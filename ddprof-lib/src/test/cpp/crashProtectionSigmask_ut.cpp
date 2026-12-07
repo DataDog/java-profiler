@@ -111,26 +111,47 @@ void* faulterMain(void*) {
 
 }  // namespace
 
+// Undoes the test's process-wide state on every exit path, including a failed ASSERT.
+struct TestState {
+    struct sigaction old_prof, old_segv, old_bus;
+    pthread_t faulter;
+    bool faulter_started = false;
+
+    ~TestState() {
+        itimerval off = {};
+        setitimer(ITIMER_PROF, &off, nullptr);
+        g_phase.stage.store(2);
+        if (faulter_started) {
+            pthread_join(faulter, nullptr);
+        }
+        t_role = 0;
+        sigaction(SIGPROF, &old_prof, nullptr);
+        sigaction(SIGSEGV, &old_segv, nullptr);
+        sigaction(SIGBUS, &old_bus, nullptr);
+    }
+};
+
 TEST(CrashProtectionSigmask, RecoveredFaultKeepsCpuSamplingOnOtherThreads) {
-    struct sigaction prof_sa = {}, segv_sa = {}, old_prof, old_segv, old_bus;
+    TestState state;
+    struct sigaction prof_sa = {}, segv_sa = {};
     prof_sa.sa_handler = sigprofHandler;
     sigemptyset(&prof_sa.sa_mask);
-    ASSERT_EQ(0, sigaction(SIGPROF, &prof_sa, &old_prof));
+    ASSERT_EQ(0, sigaction(SIGPROF, &prof_sa, &state.old_prof));
     segv_sa.sa_sigaction = segvHandler;
     segv_sa.sa_flags = SA_SIGINFO;
     sigemptyset(&segv_sa.sa_mask);
-    ASSERT_EQ(0, sigaction(SIGSEGV, &segv_sa, &old_segv));
-    ASSERT_EQ(0, sigaction(SIGBUS, &segv_sa, &old_bus));
+    ASSERT_EQ(0, sigaction(SIGSEGV, &segv_sa, &state.old_segv));
+    ASSERT_EQ(0, sigaction(SIGBUS, &segv_sa, &state.old_bus));
 
-    itimerval tv = {{0, 1000}, {0, 1000}}, off = {};
-    pthread_t faulter;
+    itimerval tv = {{0, 1000}, {0, 1000}};
     t_role = 2;  // the test thread is the observer
     ASSERT_EQ(0, setitimer(ITIMER_PROF, &tv, nullptr));
 
     // Precondition: the observer is sampled before any fault.
     EXPECT_TRUE(observerGetsSamples(5)) << "observer received no SIGPROF before the fault";
 
-    ASSERT_EQ(0, pthread_create(&faulter, nullptr, faulterMain, nullptr));
+    ASSERT_EQ(0, pthread_create(&state.faulter, nullptr, faulterMain, nullptr));
+    state.faulter_started = true;
     timespec t0;
     clock_gettime(CLOCK_MONOTONIC, &t0);
     while (g_phase.stage.load() < 1) {
@@ -149,16 +170,11 @@ TEST(CrashProtectionSigmask, RecoveredFaultKeepsCpuSamplingOnOtherThreads) {
     EXPECT_TRUE(observerGetsSamples(5)) << "observer starved while the faulting thread was alive";
 
     g_phase.stage.store(2);
-    pthread_join(faulter, nullptr);
+    pthread_join(state.faulter, nullptr);
+    state.faulter_started = false;
 
     // After the faulter exits, sampling must still reach the observer.
     EXPECT_TRUE(observerGetsSamples(5)) << "observer starved after the faulting thread exited";
-
-    setitimer(ITIMER_PROF, &off, nullptr);
-    t_role = 0;
-    sigaction(SIGPROF, &old_prof, nullptr);
-    sigaction(SIGSEGV, &old_segv, nullptr);
-    sigaction(SIGBUS, &old_bus, nullptr);
 }
 
 #endif  // __APPLE__

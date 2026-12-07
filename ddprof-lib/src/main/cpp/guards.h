@@ -197,6 +197,15 @@ public:
     bool entered() const { return _entered; }
 };
 
+// The jump leaves SIGSEGV blocked unless the mask is restored, or the next fault is fatal.
+// macOS: savemask 0, since siglongjmp's sigprocmask pins SIGPROF to this thread; checkFault()
+// restores the mask with pthread_sigmask instead.
+#ifdef __APPLE__
+constexpr int CRASH_PROTECTION_SAVEMASK = 0;
+#else
+constexpr int CRASH_PROTECTION_SAVEMASK = 1;
+#endif
+
 // RAII for the per-thread siglongjmp landing pad (ProfiledThread::_jmp_buf)
 // that Profiler::checkFault() jumps through.
 //
@@ -230,15 +239,6 @@ public:
 // guard only ever reinstates the context that was live when it was
 // constructed, so use one scope per sigjmp_buf.
 //
-// The jump leaves SIGSEGV blocked unless the mask is restored, or the next fault is fatal.
-// macOS: savemask 0, since siglongjmp's sigprocmask pins SIGPROF to this thread; checkFault()
-// restores the mask with pthread_sigmask instead.
-#ifdef __APPLE__
-constexpr int CRASH_PROTECTION_SAVEMASK = 0;
-#else
-constexpr int CRASH_PROTECTION_SAVEMASK = 1;
-#endif
-
 class JmpCtxScope {
 public:
     // `pt` must be non-null.
