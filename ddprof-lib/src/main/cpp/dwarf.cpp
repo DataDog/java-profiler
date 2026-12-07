@@ -633,8 +633,11 @@ int DwarfParser::parseExpression(const char *end) {
 
   u32 len = getLeb();
   // Bound in integer space: `_ptr + len` with an image-supplied len can point
-  // past the record, which is UB before any comparison can run.
-  const char *expr_end = len <= (size_t)(end - _ptr) ? _ptr + len : end;
+  // past the record, which is UB before any comparison can run. The register
+  // LEB before this call is section-bounded, not record-bounded, so `_ptr`
+  // can already sit past `end`: order the check, or `end - _ptr` underflows
+  // and the sum is formed anyway.
+  const char *expr_end = _ptr < end && len <= (size_t)(end - _ptr) ? _ptr + len : end;
 
   while (_ptr < expr_end) {
     u8 op = get8();
