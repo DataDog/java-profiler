@@ -341,7 +341,8 @@ private:
   RecordingOutput::Delivery closeOutput();
   off_t _chunk_start;
   MethodMap _method_map;
-  // Normal-thread writers hold _rec_lock exclusively; signals never access this map.
+  // The sampling-epoch mutex serializes access; shared _rec_lock pins the Recording.
+  // Signals never access this map.
   // Pruning keeps only closed epochs still referenced by retained wall segments.
   std::map<u64, WallClockEpochEvent, std::less<u64>,
            CountingAllocator<std::pair<const u64, WallClockEpochEvent>, NM_WALLCLOCK>> _wall_epochs;
@@ -427,7 +428,7 @@ public:
 #endif
   bool outputGood() const { return _output.good(); }
   bool prepareDumpTarget(int fd) const { return _output.prepareTarget(fd); }
-  // Caller holds _rec_lock exclusively; pending is sorted and covers every
+  // Caller holds _rec_lock (shared or exclusive); pending is sorted and covers every
   // segment that can still reference a closed epoch.
   void pruneWallEpochs(const WallClockBlockTracker::EpochStarts& pending);
 
