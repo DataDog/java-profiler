@@ -445,11 +445,9 @@ def remote_urls(top):
 
 
 def known_repo(name, top):
-    """True when `name` certainly is the protected repository or one of the checkout's
-    remotes (scheme-qualified URLs, host-qualified or bare owner/repo spellings), None
-    for anything else. gh's -R spellings cannot all be enumerated, so no spelling is
-    ever classified as certainly foreign: the caller keeps the command gated and the
-    query's isCrossRepository exempts a real foreign PR authoritatively."""
+    """True when the bare owner/repo `name` is the protected repository or one of the
+    checkout's remotes, False when it certainly is not. Callers pass a name gh itself
+    resolved (from the PR's URL), so no -R spelling enumeration happens here."""
     n = name.strip().rstrip("/")
     if n.endswith(".git"):
         n = n[:-4]
@@ -597,12 +595,15 @@ def edit_reason(top, cwd, args_text, pre_text):
     if not isinstance(pr, dict):
         return "cannot resolve the PR's current description and labels (gh failed); " \
                "retry when gh works, or edit on the web UI."
-    # gh itself resolved the target, so the PR's URL names its repository without any
-    # -R spelling enumeration; a repository that is neither the protected one nor a
-    # checkout remote is not this repo's policy.
+    # A fork PR's url names the upstream repository, so isCrossRepository is the only
+    # fork signal; CI exempts fork PRs too. For a non-fork PR on another repository,
+    # gh itself resolved the target, so the PR's url names it without any -R spelling
+    # enumeration.
+    if pr.get("isCrossRepository"):
+        return None  # a fork PR: CI exempts fork PRs
     m_url = PR_URL.fullmatch(pr.get("url") or "")
     if m_url and not known_repo(m_url.group(1), top):
-        return None
+        return None  # another repository's non-fork PR
     if not touches_body:
         body = pr.get("body") or ""  # only the labels changed: judge the live description
     labels = {l.get("name") for l in pr.get("labels") or [] if isinstance(l, dict)}
