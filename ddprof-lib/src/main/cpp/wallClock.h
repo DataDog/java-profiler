@@ -163,6 +163,8 @@ class BaseWallClock : public Engine {
         // The new population is known before dispatch. Settle its predecessor
         // first so old retained units cannot acquire the new population's scale.
         if (pool_changed) closeSamplingEpoch(pass_start);
+        // Suppressions counted before this pass belong to the epoch still open here.
+        epoch.addNumSuppressedSampledRun(WallClockCounters::drainSuppressedSampledRun());
 
         if (_timer_diagnostics) {
           u64 now = OS::nanotime();
@@ -220,6 +222,8 @@ class BaseWallClock : public Engine {
           Counters::increment(WC_PRECHECK_REGISTRY_LOOKUPS, registry_lookups);
         }
 
+        // Taken before any close so closeSamplingEpoch() cannot charge this pass to the old epoch.
+        const u64 pass_suppressed = WallClockCounters::drainSuppressedSampledRun();
         const bool outcomes_changed = _have_epoch_stats &&
             (epoch._num_successful_samples != num_successful_samples ||
              epoch._num_failed_samples != static_cast<u32>(num_failures) ||
@@ -236,7 +240,7 @@ class BaseWallClock : public Engine {
         epoch.updateNumSuccessfulSamples(num_successful_samples);
         epoch.updateNumExitedThreads(threads_already_exited);
         epoch.updateNumPermissionDenied(permission_denied);
-        epoch.addNumSuppressedSampledRun(WallClockCounters::drainSuppressedSampledRun());
+        epoch.addNumSuppressedSampledRun(pass_suppressed);
         // The statistics that open an epoch must not close it in the same pass.
         if (opens_epoch) epoch.clean();
 #ifdef UNIT_TEST
