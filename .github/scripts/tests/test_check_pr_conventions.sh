@@ -118,6 +118,26 @@ Quoting the template:
 ```
 ````'
 expect "a four-backtick block keeps inner fences fenced" 0 "$QUOTED_MD" '[]' alice
+FENCED_COMMENT='**What does this PR do?**:
+Example showing the marker syntax:
+
+```text
+<!-- this is not a real comment -->
+```
+
+**Motivation**:
+Because.
+
+**Additional Notes**:
+- **Human review:** not needed — docs only.
+<!-- Anything else we should know when reviewing? -->
+
+**How to test the change?**:
+N/A.
+
+**For Datadog employees**:
+- [x] This PR doesn'\''t touch any of that.'
+expect "a literal comment marker inside a fence is kept" 0 "$FENCED_COMMENT" '[]' alice
 NESTED_CLOSE=$(cat <<'EOF'
 **What does this PR do?**:
 x
