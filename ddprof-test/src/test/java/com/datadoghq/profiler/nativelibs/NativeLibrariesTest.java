@@ -11,6 +11,7 @@ import com.datadoghq.profiler.AbstractProfilerTest;
 import com.datadoghq.profiler.Platform;
 import com.github.luben.zstd.Zstd;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.util.HashMap;
 import java.util.Map;
@@ -35,6 +36,8 @@ import org.xerial.snappy.Snappy;
  * segfaulting and we should be able to unwind the native stacks
  */
 public class NativeLibrariesTest extends AbstractProfilerTest {
+  private static final int SNAPPY_ROUND_TRIPS_PER_CALL = 100;
+
   @Override
   protected String getProfilerCommand() {
     return "cpu=1ms,cstack=" + (Platform.isMac() ? "fp" : "dwarf");
@@ -194,30 +197,25 @@ public class NativeLibrariesTest extends AbstractProfilerTest {
     return blackhole;
   }
 
+  // Snappy skips ahead on incompressible input, so one 256 KiB round trip spends about 12us in
+  // native code, a few percent of the buffer allocation and fill around it. Reusing the buffers
+  // keeps
+  // most of this phase inside libsnappyjava, where the test looks for samples.
   private int snappyJava() {
+    ByteBuffer data = fill(ByteBuffer.allocateDirect(256 << 10));
+    ByteBuffer compressed = ByteBuffer.allocateDirect(Snappy.maxCompressedLength(data.limit()));
+    ByteBuffer target = ByteBuffer.allocateDirect(data.limit());
     int blackhole = 0;
-    for (int i = 0; i < 10; i++) {
-      blackhole ^=
-          roundTrip(
-              fill(ByteBuffer.allocateDirect(256 << 10)),
-              bb -> Snappy.maxCompressedLength(bb.limit()),
-              ByteBuffer::allocateDirect,
-              (source, dest) -> {
-                try {
-                  int limit = Snappy.compress(source, dest);
-                  dest.position(limit);
-                } catch (IOException e) {
-                  e.printStackTrace(System.err);
-                }
-              },
-              (source, dest) -> {
-                try {
-                  int limit = Snappy.uncompress(source, dest);
-                  dest.position(limit);
-                } catch (IOException e) {
-                  e.printStackTrace(System.err);
-                }
-              });
+    for (int i = 0; i < SNAPPY_ROUND_TRIPS_PER_CALL; i++) {
+      data.rewind();
+      compressed.clear();
+      target.clear();
+      try {
+        Snappy.compress(data, compressed);
+        blackhole += Snappy.uncompress(compressed, target);
+      } catch (IOException e) {
+        throw new UncheckedIOException(e);
+      }
     }
     return blackhole;
   }
