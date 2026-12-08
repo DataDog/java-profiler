@@ -2,14 +2,16 @@
 
 # Copyright 2026, Datadog, Inc
 
-# Hermetic tests for union_jfr() in .gitlab/dd-trace-integration/run-integration-test.sh.
+# Hermetic tests for union_jfr() and min_windows() in
+# .gitlab/dd-trace-integration/run-integration-test.sh.
 # Run with: bash .gitlab/dd-trace-integration/tests/union_jfr_test.sh
 #
-# union_jfr is extracted with sed and eval'd: the script body runs on execution.
-# Pinned: every .jfr snapshot under the directory is concatenated oldest-first
-# (the newest snapshot alone no longer decides what gets validated); the window
-# count is printed; an empty or missing directory yields a count of 0 without
-# failing a set -e caller.
+# Both functions are extracted with sed and eval'd: the script body runs on
+# execution. Pinned: every .jfr snapshot under the directory is concatenated
+# oldest-first (the newest snapshot alone no longer decides what gets
+# validated); the window count is printed; an empty or missing directory
+# yields a count of 0 without failing a set -e caller; the guaranteed window
+# floor never drops to a vacuous 0 or below.
 
 set -euo pipefail
 
@@ -29,11 +31,15 @@ pass() {
   echo "  ok: $*"
 }
 
-# Extract the union_jfr definition from the script so the test pins the
-# shipped implementation, not a copy that can drift.
+# Extract the union_jfr and min_windows definitions from the script so the
+# test pins the shipped implementations, not a copy that can drift.
 UNION_JFR_DEF=$(sed -n '/^union_jfr() {$/,/^}$/p' "${SCRIPT}")
 [ -n "${UNION_JFR_DEF}" ] || { fail "union_jfr() definition not found in run-integration-test.sh"; exit 1; }
 eval "${UNION_JFR_DEF}"
+
+MIN_WINDOWS_DEF=$(sed -n '/^min_windows() {$/,/^}$/p' "${SCRIPT}")
+[ -n "${MIN_WINDOWS_DEF}" ] || { fail "min_windows() definition not found in run-integration-test.sh"; exit 1; }
+eval "${MIN_WINDOWS_DEF}"
 
 OUT="${WORK}/union.jfr"
 
@@ -130,13 +136,33 @@ pass "both scenario call sites build the union and keep the window guards"
 
 # The expected window count must stay derived from the upload period that the
 # java invocation actually passes, so a changed period cannot silently detach
-# MIN_WINDOWS from reality.
-grep -qF 'MIN_WINDOWS=$(( TEST_DURATION / UPLOAD_PERIOD - 1 ))' "${SCRIPT}" \
-  || fail "MIN_WINDOWS must stay derived from TEST_DURATION and UPLOAD_PERIOD"
+# MIN_WINDOWS from reality. min_windows is evaluated here, not grepped: the
+# boundary behavior (default run, short but multi-window run, and durations
+# at or below one period that must clamp to 1 instead of turning the
+# window-count gate vacuous) is what the grep pins cannot check.
+[ "$(min_windows 60 10)" = 5 ] || fail "min_windows 60 10 should be 5, got: $(min_windows 60 10)"
+[ "$(min_windows 30 10)" = 2 ] || fail "min_windows 30 10 should be 2, got: $(min_windows 30 10)"
+[ "$(min_windows 19 10)" = 1 ] || fail "min_windows 19 10 should be 1, got: $(min_windows 19 10)"
+[ "$(min_windows 10 10)" = 1 ] \
+  || fail "min_windows 10 10 must clamp to 1 (an unclamped 0 disables the gate), got: $(min_windows 10 10)"
+[ "$(min_windows 5 10)" = 1 ] \
+  || fail "min_windows 5 10 must clamp to 1 (an unclamped -1 disables the gate), got: $(min_windows 5 10)"
+pass "min_windows computes the guaranteed floor and never turns vacuous"
+
+grep -qF 'MIN_WINDOWS=$(min_windows "${TEST_DURATION}" "${UPLOAD_PERIOD}")' "${SCRIPT}" \
+  || fail "MIN_WINDOWS must stay derived through min_windows from TEST_DURATION and UPLOAD_PERIOD"
 grep -qF -- "-Ddd.profiling.upload.period=\${UPLOAD_PERIOD}" "${SCRIPT}" \
   || fail "the java invocation must pass UPLOAD_PERIOD as dd.profiling.upload.period"
 [ "$(grep -c -- '-Ddd.profiling.upload.period=' "${SCRIPT}")" = 2 ] \
   || fail "both scenario java invocations must set dd.profiling.upload.period"
+
+# A re-run in the same container must not validate a previous run's windows:
+# both scenario dump directories are cleared before the run, not just created.
+for dir in SCENARIO1_JFR_DIR SCENARIO2_JFR_DIR; do
+  grep -qF "rm -rf \"\${${dir}}\"" "${SCRIPT}" \
+    || fail "${dir} must be removed before the run so stale windows cannot enter the union"
+done
+pass "both scenario dump directories are cleared before the run"
 pass "MIN_WINDOWS stays derived from the upload period both scenarios pass"
 
 [ "${FAILED}" -eq 0 ] || exit 1

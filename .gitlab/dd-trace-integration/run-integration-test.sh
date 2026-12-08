@@ -17,7 +17,7 @@ set -euo pipefail
 # Optional:
 # - CI_PROJECT_DIR: Project root (auto-detected if not set)
 # - JAVA_HOME: Java installation (must be set)
-# - TEST_DURATION: Test duration in seconds (default: 30)
+# - TEST_DURATION: Test duration in seconds (default: 60)
 
 # ========================================
 # Configuration
@@ -352,13 +352,23 @@ THRESHOLD_MULTIPLIER=$(awk "BEGIN {print ${PLATFORM_MULT} * ${JVM_MULT} * ${LIBC
 
 log_info "Threshold multiplier: ${THRESHOLD_MULTIPLIER} (platform=${PLATFORM_MULT}, jvm=${JVM_MULT}, libc=${LIBC_MULT})"
 
-# One debug dump per upload period is expected. The agent randomizes the
-# profiling start by up to one full period (ProfilingSystem's
-# startupDelayRandomRange), so the guaranteed window count is
-# TEST_DURATION/UPLOAD_PERIOD - 1.
-MIN_WINDOWS=$(( TEST_DURATION / UPLOAD_PERIOD - 1 ))
+# min_windows <duration> <period> — the guaranteed dump count for a run of
+# <duration> seconds at one snapshot per <period>. The recording start is not
+# phase-locked to the app's duration clock (premain start, or a startup delay
+# of up to one upload period when the JVM disables start-force-first — JDK 8
+# does), so the first window can be lost; <duration>/<period> - 1 bounds every
+# phase. Clamped at 1 so a short duration cannot disable the window-count gate.
+min_windows() {
+  local n=$(( $1 / $2 - 1 ))
+  if [ "${n}" -lt 1 ]; then
+    n=1
+  fi
+  printf '%d\n' "${n}"
+}
 
-log_info "Expected upload windows: >=${MIN_WINDOWS} (${TEST_DURATION}s at ${UPLOAD_PERIOD}s each, minus one for the randomized start)"
+MIN_WINDOWS=$(min_windows "${TEST_DURATION}" "${UPLOAD_PERIOD}")
+
+log_info "Expected upload windows: >=${MIN_WINDOWS} (${TEST_DURATION}s at ${UPLOAD_PERIOD}s each, minus one for the unaligned start)"
 
 # ========================================
 # Find Patched Agent
@@ -426,6 +436,9 @@ echo ""
 SCENARIO1_JFR_DIR="/tmp/jfr-profiler-only-${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}"
 SCENARIO1_LOG="/tmp/profiler-only-agent.log"
 
+# The dump path is a fixed /tmp location, so a re-run in the same container
+# would otherwise mix a previous run's windows into the union.
+rm -rf "${SCENARIO1_JFR_DIR}"
 mkdir -p "${SCENARIO1_JFR_DIR}"
 
 # Collect system metrics at test start
@@ -575,6 +588,8 @@ echo ""
 SCENARIO2_JFR_DIR="/tmp/jfr-tracer-profiler-${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}"
 SCENARIO2_LOG="/tmp/tracer-profiler-agent.log"
 
+# Same fixed-path cleanup as scenario 1.
+rm -rf "${SCENARIO2_JFR_DIR}"
 mkdir -p "${SCENARIO2_JFR_DIR}"
 
 log_info "Running tracer+profiler test (${TEST_DURATION}s)..."
