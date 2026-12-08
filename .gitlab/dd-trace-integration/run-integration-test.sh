@@ -520,7 +520,8 @@ log_info "✓ Profiler-only test completed"
 collect_system_metrics "mid"
 
 # Collect the run's upload windows (see union_jfr): each debug dump holds one
-# upload period's chunk; the union covers the whole run.
+# upload period's chunk, so the union is a non-overlapping sum and the
+# duration-scaled thresholds below apply to that sum, not one window.
 log_info "Collecting JFR upload windows in ${SCENARIO1_JFR_DIR}..."
 
 SCENARIO1_JFR="${RESULTS_DIR}/profiler-only-${CONFIG_NAME}.union.jfr"
@@ -661,7 +662,8 @@ log_info "Log output: ${SCENARIO2_LOG}"
 log_info "✓ Tracer+profiler test completed"
 
 # Collect the run's upload windows, as in scenario 1 (see union_jfr): the
-# dump directory accumulates one chunk per upload period.
+# dump directory accumulates one chunk per upload period, and the thresholds
+# below apply to the non-overlapping sum.
 log_info "Collecting JFR upload windows in ${SCENARIO2_JFR_DIR}..."
 
 SCENARIO2_JFR="${RESULTS_DIR}/tracer-profiler-${CONFIG_NAME}.union.jfr"
