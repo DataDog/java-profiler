@@ -53,13 +53,16 @@ function log_info() {
   echo -e "${GREEN}[INFO]${NC} $*"
 }
 
-# union_jfr <dir> <out-file> — concatenate every .jfr snapshot under <dir>,
-# oldest first, into <out-file>; prints the number of concatenated files (0 for
-# a missing or empty directory, without failing a set -e caller). Mtime order
-# because each chunk carries its own start time and readers take chunks in file
-# order; -ot selection sort stays portable where `sort -z` and `find -printf`
-# are not (busybox, macOS). Dumps are one upload period apart, so the 1-second
-# mtime granularity of -ot on bash 3.2 cannot reorder them.
+# union_jfr <dir> <out-file> — concatenate every non-empty .jfr snapshot
+# under <dir>, oldest first, into <out-file>; prints the number of
+# concatenated files (0 for a missing or empty directory, without failing a
+# set -e caller). Mtime order because each chunk carries its own start time
+# and readers take chunks in file order; -ot selection sort stays portable
+# where `sort -z` and `find -printf` are not (busybox, macOS). Dumps are one
+# upload period apart, so the 1-second mtime granularity of -ot on bash 3.2
+# cannot reorder them. A 0-byte snapshot is a broken dump: it adds nothing to
+# the union and must not count as a window — min_windows already budgets a
+# lost window through its two-window subtraction.
 union_jfr() {
   local dir="$1" out="$2" f i j tmp count=0
   local -a files=()
@@ -68,7 +71,11 @@ union_jfr() {
   # the function always exits 0, and the caller's set -e assignment survives;
   # a count of 0 drives the caller's not-found branch.
   while IFS= read -r -d '' f; do
-    files+=("$f")
+    if [ -s "${f}" ]; then
+      files+=("${f}")
+    else
+      echo "union_jfr: skipping empty snapshot: ${f}" >&2
+    fi
   done < <(find "${dir}" -name '*.jfr' -type f -print0 2>/dev/null)
   count=${#files[@]}
   # ~TEST_DURATION/UPLOAD_PERIOD files, so O(N^2) selection sort is cheap.

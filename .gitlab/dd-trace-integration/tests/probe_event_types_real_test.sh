@@ -133,5 +133,40 @@ EVENT_PROBE=$(cat "${WORK}/probe-stdout.log")
   || fail "has_event_type semantics must flag an absent type false"
 pass "the shipped has_event_type grep semantics agree with the real probe output"
 
+# Validate-jfr.jfrs must enforce the min_execution_samples floor ($3) that
+# validate-jfr-conformance.sh computes and logs as a requirement: presence
+# alone would pass a union whose sampling stopped early. The fixture holds
+# exactly 3 datadog.ExecutionSample events, so a floor of 5 must fail and the
+# exact floor of 3 must pass.
+VALIDATOR="${REPO_ROOT}/test-validation/validate-jfr.jfrs"
+run_validator() {
+  # shellcheck disable=SC2086  # empty or one --repos option
+  env -u JAVA_HOME jbang --java 25 ${JBANG_REPOS_OPT} \
+    "${REPO_ROOT}/test-validation/jfr-shell.java" script --continue-on-error \
+    "${VALIDATOR}" "${RECORDING}" "$@" \
+    > "${WORK}/validator-stdout.log" 2> "${WORK}/validator-stderr.log"
+}
+# After the recording: $2 scenario, $3 min_exec, $4 min_alloc, $5 min_threads,
+# $6 expected_cpu=any (auto-detect; conformance mode would reject the
+# fixture's jdk events), $7 expected_alloc, $8 endpoints off, $9-$13
+# unexpected off, $14-$19 HAS flags matching the fixture: datadog.ObjectSample
+# is the one tracked custom type absent from the recording. The engine renders
+# the interpolated count as 3.0, hence the pin's exact message.
+run_validator threshold-fail 5 1 1 any any false false false false false false true true true false true true
+grep -qF "ExecutionSample events below the minimum (3.0 < 5)" "${WORK}/validator-stdout.log" \
+  || fail "a floor above the fixture's 3 events must report the below-minimum error"
+grep -qF "VALIDATION_FAILED" "${WORK}/validator-stdout.log" \
+  || fail "a floor above the fixture's 3 events must fail the validation"
+pass "min_execution_samples above the event count fails the validation"
+
+# Auto-detect mode (any): the fixture holds both jdk and datadog events, and
+# conformance-mode purity would reject the 2 jdk ones before the floor runs.
+run_validator threshold-pass 3 1 1 any any false false false false false false true true true false true true
+if grep -qF "SUCCESS: All validations passed" "${WORK}/validator-stdout.log"; then
+  pass "min_execution_samples at the event count passes the validation"
+else
+  fail "the exact floor of 3 events must pass the validation (got: $(tail -5 "${WORK}/validator-stdout.log"))"
+fi
+
 [ "${FAILED}" -eq 0 ] || exit 1
 echo "probe-event-types real-probe tests passed."

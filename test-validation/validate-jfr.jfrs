@@ -148,7 +148,7 @@ echo "✓ JFR recording opened successfully"
 echo ""
 
 echo "Validation requirements:"
-echo "  ExecutionSample: >=1 (presence check)"
+echo "  ExecutionSample: >=${min_execution_samples}"
 echo "  Stack traces: 100% coverage (all present events)"
 echo "  ObjectAllocationSample: >=${min_allocation_samples} (soft threshold)"
 echo "  Unique threads: >=${min_thread_count}"
@@ -242,6 +242,14 @@ else
       echo "  ✓ ExecutionSample events present (${dd_exec_count.count})"
     endif
   endif
+endif
+
+# The floor is the caller's platform-scaled count: a recording under it
+# under-samples the whole run — presence alone would pass a recording whose
+# sampling stopped early.
+if ${exec_count} < ${min_execution_samples}
+  echo "  ERROR: ExecutionSample events below the minimum (${exec_count} < ${min_execution_samples})"
+  set validation_failed = "true"
 endif
 
 # ========================================

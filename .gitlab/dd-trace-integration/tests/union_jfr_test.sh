@@ -65,6 +65,36 @@ COUNT=$(union_jfr "$D" "${OUT}")
   || fail "union_jfr should concatenate oldest-first, got: $(cat "${OUT}")"
 pass "every snapshot is concatenated oldest-first and the count is reported"
 
+# A 0-byte snapshot is a broken dump: it must not count as a window (the
+# min_windows gate budgets lost windows, and a run of empty files would
+# otherwise pass it), contributes nothing to the union, and the skip is
+# visible on stderr.
+Z="${WORK}/zeroes"
+mkdir -p "${Z}"
+echo -n ONE > "${Z}/a.jfr"
+: > "${Z}/b-empty.jfr"
+echo -n TWO > "${Z}/c.jfr"
+touch -t 202601010000 "${Z}/a.jfr"
+touch -t 202601010100 "${Z}/b-empty.jfr"
+touch -t 202601010200 "${Z}/c.jfr"
+COUNT=$(union_jfr "${Z}" "${OUT}" 2>"${WORK}/skip-stderr.log")
+[ "${COUNT}" = 2 ] || fail "an empty snapshot must not count as a window, got: ${COUNT}"
+[ "$(cat "${OUT}")" = "ONETWO" ] \
+  || fail "an empty snapshot must not contribute bytes, got: $(cat "${OUT}")"
+grep -qF "skipping empty snapshot" "${WORK}/skip-stderr.log" \
+  || fail "a skipped empty snapshot must be reported on stderr"
+pass "empty snapshots are skipped, not counted as windows"
+
+# All snapshots empty: the count is 0 and the caller's not-found branch fires.
+AZ="${WORK}/all-zeroes"
+mkdir -p "${AZ}"
+: > "${AZ}/a.jfr"
+: > "${AZ}/b.jfr"
+COUNT=$(union_jfr "${AZ}" "${OUT}" 2>/dev/null)
+[ "${COUNT}" = 0 ] \
+  || fail "a directory of only empty snapshots must report 0 windows, got: ${COUNT}"
+pass "a directory of only empty snapshots yields a count of 0"
+
 # Re-running into the same output file must not append a second copy.
 COUNT=$(union_jfr "$D" "${OUT}")
 [ "${COUNT}" = 3 ] || fail "union_jfr should still report 3 windows, got: ${COUNT}"
