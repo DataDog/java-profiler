@@ -52,7 +52,8 @@ SECTION_PATTERNS = [
 ]
 
 HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
-FENCE = re.compile(r"^\s*(```|~~~)")
+# A full fence delimiter run: the opener may carry an info string, the closer may not.
+FENCE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
 EMPTY_LINE_NOISE = re.compile(r"^[\s\-*_:=#]*$")
 # A template-shaped Jira line (`- [ ] JIRA: [JIRA-XXXX]`), the only form the placeholder
 # scan flags: prose or inline code that merely mentions the placeholder stays valid.
@@ -134,10 +135,14 @@ def fence_flags(lines):
     for line in lines:
         m_fence = FENCE.match(line)
         if m_fence:
-            marker = m_fence.group(1)
+            marker, info = m_fence.group(1), m_fence.group(2)
+            # CommonMark: the closer needs the same fence character, at least the
+            # opener's length, and no info string — so an inner ``` cannot close a
+            # ```` block that quotes Markdown.
             if not in_fence:
                 in_fence, fence_char = True, marker
-            elif marker == fence_char:
+            elif marker[0] == fence_char[0] and len(marker) >= len(fence_char) \
+                    and not info.strip():
                 in_fence = False
         flags.append(in_fence)
     return flags

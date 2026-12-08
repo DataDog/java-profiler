@@ -92,6 +92,32 @@ expect_grep "a code fence is not a reason" "must include a reason" \
 expect "a quoted checklist in a fence is not an answer" 0 \
   "$(full '- **Human review:** not needed — none.' | sed 's/^Tests pass.$/Template:\n\n```\n- [ ] If this PR touches code that signs or publishes.\n```/')" \
   '[]' alice
+QUOTED_MD='**What does this PR do?**:
+Does the thing.
+
+**Motivation**:
+Because.
+
+**Additional Notes**:
+- **Human review:** not needed — docs only.
+
+**How to test the change?**:
+N/A.
+
+**For Datadog employees**:
+- [x] This PR doesn'\''t touch any of that.
+
+Quoting the template:
+
+````markdown
+**Additional Notes**:
+- Human review: required because signals.
+
+```text
+- [ ] JIRA: [JIRA-XXXX]
+```
+````'
+expect "a four-backtick block keeps inner fences fenced" 0 "$QUOTED_MD" '[]' alice
 
 # --- markdown headings accepted ---
 MD_BODY='## What does this PR do?
