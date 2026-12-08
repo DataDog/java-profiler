@@ -96,7 +96,37 @@ EXPECTED_LABELS = {
 
 
 def strip_comments(text):
-    return HTML_COMMENT.sub("", text)
+    """Remove HTML comments outside fenced blocks, line by line: a literal <!-- inside
+    a code example must not swallow the following template comments and with them the
+    sections they sit in. Comment state carries across lines; fenced lines are kept
+    verbatim, so the fence scan on the stripped text sees the same fences."""
+    out = []
+    in_comment = False
+    raw_lines = text.splitlines(keepends=True)
+    fenced = fence_flags([line.rstrip("\n") for line in raw_lines])
+    for line, is_fenced in zip(raw_lines, fenced):
+        if is_fenced:
+            out.append(line)
+            continue
+        while True:
+            if in_comment:
+                end = line.find("-->")
+                if end == -1:
+                    line = "\n" if line.endswith("\n") else ""
+                    break
+                line = line[end + 3:]
+                in_comment = False
+            start = line.find("<!--")
+            if start == -1:
+                break
+            end = line.find("-->", start + 4)
+            if end == -1:
+                line = line[:start] + ("\n" if line.endswith("\n") else "")
+                in_comment = True
+                break
+            line = line[:start] + line[end + 3:]
+        out.append(line)
+    return "".join(out)
 
 
 def parse_sections(body):

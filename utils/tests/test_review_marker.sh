@@ -922,6 +922,17 @@ expect "hook gates when the pre-pr segment spans two commands" 2 "$CONV_MSG" \
   hook "gh api x -R evil/repo; gh pr edit 12 --body-file no-review.md"
 expect "hook reads -R=value on edit" 2 "$CONV_MSG" \
   hook "gh pr edit -R=DataDog/java-profiler 12 --body-file no-review.md"
+: > "$GH_LOG"
+expect "hook passes a host-qualified global repo to the query" 2 "$CONV_MSG" \
+  hook "gh --repo github.com/other/project pr edit 12 --body-file no-review.md"
+grep -q -- "-R github.com/other/project" "$GH_LOG" && pass || \
+  fail "the host-qualified global repo did not reach the query"
+expect "hook reads the -R= global spelling" 2 "$CONV_MSG" \
+  hook "gh -R=other/project pr edit 12 --body-file no-review.md"
+expect "hook leaves an expanded selector to CI" 0 "" \
+  hook 'gh pr edit "$PR_NUMBER" --add-label bug'
+expect "hook leaves an expanded post-pr repo to CI" 0 "" \
+  hook 'gh pr edit 12 --repo "$TARGET_REPO" --add-label bug'
 VIEW_EDIT_JSON=$(mk_edit_json no-review.md '["human_review:recommended"]' true)
 expect "hook exempts a foreign -R=value edit via isCrossRepository" 0 "" \
   hook "gh pr edit -R=DataDog/speedlab 12 --body-file no-review.md"

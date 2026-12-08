@@ -414,24 +414,26 @@ def pre_repo(text):
     if len(tokens) >= 2 and tokens[-2] == "pr" and \
             tokens[-1] in ("create", "new", "ready", "edit"):
         tokens = tokens[:-2]
-    repo, i = None, 0
+    repo, saw_repo, i = None, False, 0
     while i < len(tokens):
         t = tokens[i]
         if t in ("-R", "--repo"):
             i += 1
-            if i == len(tokens) or not OWNER_REPO.fullmatch(tokens[i]):
+            if i == len(tokens):
                 return None
-            repo = tokens[i]
-        elif t.startswith("--repo=") and OWNER_REPO.fullmatch(t[7:]):
-            repo = t[7:]
-        elif t.startswith("-R") and len(t) > 2 and OWNER_REPO.fullmatch(t[2:]):
-            repo = t[2:]
+            repo, saw_repo = tokens[i], True
+        elif t.startswith("--repo="):
+            repo, saw_repo = t[7:], True
+        elif t.startswith("-R") and len(t) > 2:
+            # -Ro/r and -R=o/r; the value passes through raw: gh resolves it, and the
+            # query's PR url — not this parse — decides whose repository it is.
+            repo, saw_repo = (t[3:] if t[2:3] == "=" else t[2:]), True
         elif t.startswith("-"):
             pass  # another global flag; gh takes no repository from it here
         else:
             return None  # a word or operator: not a pure global-flag segment
         i += 1
-    return repo
+    return repo if saw_repo else None
 
 
 def remote_urls(top):
@@ -583,6 +585,8 @@ def edit_reason(top, cwd, args_text, pre_text):
             return None  # a label the shell will expand: CI judges the result
     if len(selectors) > 1:
         return None  # gh takes one selector; refuse the guess
+    if any("$" in v or "`" in v for v in [*selectors, repo or "", pre_text]):
+        return None  # shell-expanded targets cannot be resolved before the command runs
     gh_args = ["pr", "view", *selectors, "--json",
                "body,labels,author,url,isCrossRepository"]
     if repo:
