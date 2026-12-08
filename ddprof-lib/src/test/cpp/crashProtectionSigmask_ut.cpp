@@ -26,7 +26,10 @@ namespace {
 
 std::atomic<int> g_faulter_hits{0};
 std::atomic<int> g_observer_hits{0};
-thread_local int t_role = 0;  // 1 = faulting thread, 2 = observer (test thread)
+// The handler tells the threads apart by pthread_self(): a first thread_local access can
+// allocate the thread's TLS on macOS, which a signal handler must not do.
+std::atomic<pthread_t> g_faulter_thread{nullptr};
+std::atomic<pthread_t> g_observer_thread{nullptr};
 std::atomic<bool> g_segv_handled{false};
 std::atomic<bool> g_fault_started{false};
 
@@ -62,13 +65,18 @@ void faultInsideHandler() {
     g_phase.stage.compare_exchange_strong(expected_stage, 1);
 }
 
+bool isThread(const std::atomic<pthread_t>& thread) {
+    pthread_t t = thread.load();
+    return t != nullptr && pthread_equal(t, pthread_self());
+}
+
 void sigprofHandler(int) {
-    if (t_role == 1) {
+    if (isThread(g_faulter_thread)) {
         g_faulter_hits.fetch_add(1, std::memory_order_relaxed);
         if (g_phase.stage.load() == 0 && !g_fault_started.exchange(true)) {
             faultInsideHandler();
         }
-    } else if (t_role == 2) {
+    } else if (isThread(g_observer_thread)) {
         g_observer_hits.fetch_add(1, std::memory_order_relaxed);
     }
 }
@@ -103,9 +111,9 @@ bool observerGetsSamples(int delta) {
 
 void* faulterMain(void*) {
     ProfiledThread::initCurrentThread();
-    t_role = 1;  // after init: the handler needs this thread's ProfiledThread
+    g_faulter_thread.store(pthread_self());  // after init: the handler needs this thread's ProfiledThread
     // The creator blocked SIGPROF before pthread_create; unblock only now that this
-    // thread's ProfiledThread and t_role exist, which the handler reads.
+    // thread's ProfiledThread and role exist, which the handler reads.
     sigset_t prof;
     sigemptyset(&prof);
     sigaddset(&prof, SIGPROF);
@@ -132,7 +140,8 @@ struct TestState {
         if (faulter_started) {
             pthread_join(faulter, nullptr);
         }
-        t_role = 0;
+        g_faulter_thread.store(nullptr);
+        g_observer_thread.store(nullptr);
         // SIG_IGN first: it discards a SIGPROF that is still pending, which the restored
         // default action would otherwise turn into a process kill.
         signal(SIGPROF, SIG_IGN);
@@ -141,6 +150,15 @@ struct TestState {
         if (saved_bus) sigaction(SIGBUS, &old_bus, nullptr);
     }
 };
+
+// ProfiledThread::release() runs freeValue(), which blocks the profiling signals on this
+// thread for good; keep the mask so a later test on the gtest main thread still gets SIGPROF.
+void releaseKeepingMask() {
+    sigset_t before_release;
+    pthread_sigmask(SIG_BLOCK, nullptr, &before_release);
+    ProfiledThread::release();
+    pthread_sigmask(SIG_SETMASK, &before_release, nullptr);
+}
 
 }  // namespace
 
@@ -160,7 +178,7 @@ TEST(CrashProtectionSigmask, RecoveredFaultKeepsCpuSamplingOnOtherThreads) {
     state.saved_bus = true;
 
     itimerval tv = {{0, 1000}, {0, 1000}};
-    t_role = 2;  // the test thread is the observer
+    g_observer_thread.store(pthread_self());  // the test thread is the observer
     ASSERT_EQ(0, setitimer(ITIMER_PROF, &tv, nullptr));
 
     // Precondition: the observer is sampled before any fault.
@@ -235,7 +253,7 @@ TEST(CrashProtectionSigmask, NestedHandlerFaultRestoresLandingPadMask) {
     bool usr1_blocked = sigismember(&cur, SIGUSR1) == 1;
     bool segv_blocked = sigismember(&cur, SIGSEGV) == 1;
 
-    ProfiledThread::release();
+    releaseKeepingMask();
     sigaction(SIGUSR1, &old_usr, nullptr);
     sigaction(SIGSEGV, &old_segv, nullptr);
     sigaction(SIGBUS, &old_bus, nullptr);
@@ -243,6 +261,33 @@ TEST(CrashProtectionSigmask, NestedHandlerFaultRestoresLandingPadMask) {
     EXPECT_TRUE(recovered) << "landing pad was not taken";
     EXPECT_FALSE(usr1_blocked) << "the handler's own signal stays blocked at the landing pad";
     EXPECT_FALSE(segv_blocked) << "SIGSEGV stays blocked at the landing pad";
+}
+
+// disarm() is for exits that did not jump: it reinstates the previous landing pad and leaves
+// the thread's current mask alone, where restore() would reapply the captured one.
+TEST(CrashProtectionSigmask, DisarmKeepsTheCurrentMask) {
+    ProfiledThread::initCurrentThread();
+    ProfiledThread* pt = ProfiledThread::current();
+    ASSERT_NE(nullptr, pt);
+    sigjmp_buf* outer = pt->getJmpCtx();
+    sigset_t usr2, original, cur;
+    sigemptyset(&usr2);
+    sigaddset(&usr2, SIGUSR2);
+    pthread_sigmask(SIG_BLOCK, nullptr, &original);
+    bool usr2_blocked = false;
+    {
+        sigjmp_buf ctx;
+        JmpCtxScope scope(pt);
+        scope.install(&ctx);
+        pthread_sigmask(SIG_BLOCK, &usr2, nullptr);
+        scope.disarm();
+        EXPECT_EQ(outer, pt->getJmpCtx()) << "disarm() did not reinstate the previous landing pad";
+        pthread_sigmask(SIG_BLOCK, nullptr, &cur);
+        usr2_blocked = sigismember(&cur, SIGUSR2) == 1;
+    }
+    pthread_sigmask(SIG_SETMASK, &original, nullptr);
+    releaseKeepingMask();
+    EXPECT_TRUE(usr2_blocked) << "disarm() reapplied the mask captured at construction";
 }
 
 #else

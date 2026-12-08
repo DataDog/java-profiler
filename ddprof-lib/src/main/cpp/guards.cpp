@@ -126,9 +126,9 @@ JmpCtxScope::JmpCtxScope(ProfiledThread* pt)
 
 // Reinstates only the landing pad; the signal mask comes back only through an explicit
 // restore(). Unconditional store, deliberately not guarded by an "already restored" flag;
-// see restoreCtx().
+// see disarm().
 JmpCtxScope::~JmpCtxScope() {
-   restoreCtx();
+   disarm();
 }
 
 void JmpCtxScope::install(sigjmp_buf* ctx) {
@@ -145,13 +145,13 @@ void JmpCtxScope::install(sigjmp_buf* ctx) {
 // construction/destruction is strictly LIFO and each constructor snapshots
 // getJmpCtx() at its own construction time. An outer scope's destructor can
 // therefore never clobber a context installed by an inner one.
-void JmpCtxScope::restoreCtx() {
+void JmpCtxScope::disarm() {
     _pt->setJmpCtx(_prev);
 }
 
 // _mask is const and captured before the owning frame calls sigsetjmp(), so it is
 // well defined at the landing pad.
 void JmpCtxScope::restore() {
-    restoreCtx();
+    disarm();
     OS::applySignalMask(_mask);
 }

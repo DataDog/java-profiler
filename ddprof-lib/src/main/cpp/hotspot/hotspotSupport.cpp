@@ -1072,7 +1072,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
     }
 
     done:
-    jmp_scope.restore();
+    jmp_scope.disarm();
 
     // Drop unknown leaf frame - it provides no useful information and breaks
     // aggregation by lumping unrelated samples under a single "unknown" entry
@@ -1515,7 +1515,7 @@ int HotspotSupport::walkCurrentJavaStack(StackWalkRequest& request) {
   features.mixed = 0;
   features.carrier_frames = 0;
   // walkVM() chains its own crash protection onto the previous context.
-  jmp_scope.restore();
+  jmp_scope.disarm();
   // The anchor pc is where the last Java frame resumes, i.e. a return address.
   int depth = walkVM(nullptr, frames, max_depth, features, eventTypeFromBCI(event_type),
                      pc, /*pc_is_return_address=*/true, sp, fp, lock_index, truncated,

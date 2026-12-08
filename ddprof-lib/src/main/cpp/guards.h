@@ -249,16 +249,17 @@ public:
     void install(sigjmp_buf* ctx);
     // Reinstate the previous landing pad now, and the signal mask captured at
     // construction (a no-op on Linux). Required at the sigsetjmp landing pad,
-    // before touching anything that could fault again. The destructor reinstates
-    // only the landing pad.
+    // before touching anything that could fault again.
     void restore();
+    // Reinstate only the previous landing pad, as the destructor does. For exits that
+    // did not jump, where the mask is already the one captured at construction.
+    void disarm();
     JmpCtxScope(const JmpCtxScope&)            = delete;
     JmpCtxScope& operator=(const JmpCtxScope&) = delete;
 private:
     ProfiledThread* const _pt;
     sigjmp_buf* const _prev;
     const SignalMaskSnapshot _mask;
-    void restoreCtx();
 };
 
 /**
