@@ -499,6 +499,21 @@ class JvmSelectionTest(unittest.TestCase):
             'HAS datadog.Endpoint 2\\nHAS jdk.ObjectAllocationSample 0\\n'
             'HAS jdk.ThreadAllocationStatistics 0\\nPROBE_COMPLETE\\n"\n'
             '    ;;\n'
+            '  --java\\ 25\\ *validate-jfr.jfrs*\\ threshold-fail*)\n'
+            '    if [ -n "${JAVA_HOME:-}" ]; then\n'
+            '      echo "JAVA_HOME leaked to validator" >&2\n'
+            '      exit 1\n'
+            '    fi\n'
+            '    echo "  ERROR: ExecutionSample events below the minimum (3.0 < 5)"\n'
+            '    echo "VALIDATION_FAILED: One or more checks did not pass"\n'
+            '    ;;\n'
+            '  --java\\ 25\\ *validate-jfr.jfrs*\\ threshold-pass*)\n'
+            '    if [ -n "${JAVA_HOME:-}" ]; then\n'
+            '      echo "JAVA_HOME leaked to validator" >&2\n'
+            '      exit 1\n'
+            '    fi\n'
+            '    echo "SUCCESS: All validations passed"\n'
+            '    ;;\n'
             'esac\n',
         )
         run_dir = self.path / "prereq-work"
