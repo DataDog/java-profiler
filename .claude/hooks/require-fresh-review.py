@@ -445,20 +445,38 @@ def remote_urls(top):
 
 
 def known_repo(name, top):
-    """True when `name` is the protected repository or one of the checkout's remotes
-    (lowercased owner/repo). A host-qualified spelling (`github.com/o/r`, as gh accepts
-    for -R) is normalized first, so it cannot pose as a foreign repository."""
-    m = REMOTE_URL.fullmatch(name)
+    """True when `name` certainly is the protected repository or one of the checkout's
+    remotes, False when it certainly is not (e.g. another host), None when the spelling
+    cannot be parsed confidently. gh accepts many -R spellings and they cannot all be
+    enumerated; the caller keeps an unparseable target gated and the query's
+    isCrossRepository then decides for real."""
+    n = name.strip().rstrip("/")
+    if n.endswith(".git"):
+        n = n[:-4]
+    m = REMOTE_URL.fullmatch(n)  # scheme-qualified URLs (https://, ssh://git@, git@)
     if m:
-        name = m.group(1)
-    elif name.lower().startswith("github.com/"):
-        name = name[len("github.com/"):]
+        target = m.group(1).lower()
+    else:
+        host, sep, rest = n.partition("/")
+        if not sep:
+            return None
+        if host.lower() in ("github.com", "www.github.com"):
+            if re.fullmatch(r"[\w.-]+/[\w.-]+", rest):
+                target = rest.lower()
+            else:
+                return None
+        elif re.fullmatch(r"[\w.-]+", host) and ("." in host or ":" in host):
+            return False  # another host: certainly foreign
+        elif re.fullmatch(r"[\w.-]+/[\w.-]+", n):
+            target = n.lower()  # bare owner/repo
+        else:
+            return None
     names = {PROTECTED_REPO.lower()}
     for url in remote_urls(top):
-        m = REMOTE_URL.fullmatch(url)
-        if m:
-            names.add(m.group(1).lower())
-    return name.lower() in names
+        mu = REMOTE_URL.fullmatch(url)
+        if mu:
+            names.add(mu.group(1).lower())
+    return target in names
 
 
 def flag_repo(tokens):
@@ -566,8 +584,8 @@ def edit_reason(top, cwd, args_text, pre_text):
     # current branch's repository.
     url = PR_URL.fullmatch(selectors[0]) if selectors else None
     target = (url.group(1) if url else None) or repo
-    if target and not known_repo(target, top):
-        return None
+    if target is not None and known_repo(target, top) is False:
+        return None  # certainly another repository; None keeps the edit gated
     gh_args = ["pr", "view", *selectors, "--json", "body,labels,author,isCrossRepository"]
     if repo:
         gh_args[2:2] = ["-R", repo]
