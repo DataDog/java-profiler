@@ -236,6 +236,7 @@ void HotspotSupport::fillJavaFrame(ASGCT_CallFrame& frame, FrameTypeId type, int
         } else {
             // Written first: the caller already counted this slot, and a fault in
             // lazyFrameTag()'s plain loads lands in the walk's pad with it kept.
+            // Such a frame counts only in STACKWALK_LONGJMP_RECOVERED.
             fillFrame(frame, type, bci, JMETHODID_NOT_WALKABLE);
             if (lazyFrameTag(method, &tag)) {
                 fillFrameRawTagged(frame, type, bci, method, tag);

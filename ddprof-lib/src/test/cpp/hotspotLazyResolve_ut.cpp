@@ -702,9 +702,6 @@ TEST_F(HotspotLazyResolveTest, PartialModeFramesAreStoredUntagged) {
     EXPECT_EQ(static_cast<const void*>(_cls.vmMethod()), HotspotSupport::rawFrameMethod(frame.bci, frame.method));
 }
 
-// A raw frame is later looked up by its Method* with the bits above 2^48
-// masked off, so a Method* that uses them is stored as an unknown frame in
-// every mode instead of one that would resolve to another address.
 // The walker counts the slot before fillJavaFrame() writes it, so a fault in the
 // lazy tag's plain loads must leave an unknown-method frame there, not garbage.
 TEST_F(HotspotLazyResolveTest, FaultWhileTaggingLeavesTheSlotUnknown) {
@@ -731,6 +728,9 @@ TEST_F(HotspotLazyResolveTest, FaultWhileTaggingLeavesTheSlotUnknown) {
     EXPECT_EQ(JMETHODID_NOT_WALKABLE, frame.method_id);
 }
 
+// A raw frame is later looked up by its Method* with the bits above 2^48
+// masked off, so a Method* that uses them is stored as an unknown frame in
+// every mode instead of one that would resolve to another address.
 TEST_F(HotspotLazyResolveTest, RawFrameAboveTaggableAddressesIsStoredUnknown) {
     const VMMethod* high = reinterpret_cast<const VMMethod*>((uintptr_t)1 << 52 | (uintptr_t)_cls.vmMethod());
     for (bool lazy : {true, false}) {

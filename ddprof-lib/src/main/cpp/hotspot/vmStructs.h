@@ -599,10 +599,11 @@ class VMStructs {
     template <bool safe>
     VM_PLAIN_LOAD static uint16_t loadU16(const void* addr, uint16_t fallback) {
         if (safe) {
-            return (uint16_t)SafeAccess::load32((int32_t*)addr, fallback);
+            int32_t* word = reinterpret_cast<int32_t*>(const_cast<void*>(addr));
+            return static_cast<uint16_t>(SafeAccess::load32(word, fallback));
         }
         assert(crashProtectionActive());
-        return *(const uint16_t*)addr;
+        return *reinterpret_cast<const uint16_t*>(addr);
     }
 
     static bool goodPtr(const void* ptr) {

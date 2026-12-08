@@ -150,7 +150,8 @@ jmethodID VMMethod::id() {
     }
 
     const char* cpool = (const char*) loadPtr<safe>(const_method + _constmethod_constants_offset, nullptr);
-    unsigned short num = loadU16<safe>(const_method + _constmethod_idnum_offset, 0);
+    // 0xFFFF on a SafeAccess fault: never below the cache length check below.
+    unsigned short num = loadU16<safe>(const_method + _constmethod_idnum_offset, 0xFFFF);
     if (goodPtr(cpool)) {
         VMKlass* holder = (VMKlass*) loadPtr<safe>(cpool + _pool_holder_offset, nullptr);
         if (goodPtr(holder)) {

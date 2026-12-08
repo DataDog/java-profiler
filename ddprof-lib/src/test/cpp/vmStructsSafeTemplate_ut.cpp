@@ -141,15 +141,20 @@ TEST_F(VMStructsSafeTemplateTest, PlainRangeCheckRejectsAWrappingRange) {
     EXPECT_FALSE(readable);
 }
 
-// A u16 field is only 2-byte aligned: loadU16 reads exactly those 16 bits.
-// Under UBSan a 4-byte read here is reported as a misaligned load.
-TEST_F(VMStructsSafeTemplateTest, U16LoadsReadA2ByteAlignedField) {
-    alignas(8) unsigned char bytes[8] = {0, 0, 0x34, 0x12, 0x78, 0x56, 0, 0};
-    const void* field = bytes + 2;
-    EXPECT_EQ(0x1234, VMStructsLoads::loadU16<true>(field, 0));
+// A u16 field is only 2-byte aligned, and may end a mapped page: loadU16<false>
+// reads exactly those 16 bits, so a field right before the guard page reads fine.
+TEST_F(VMStructsSafeTemplateTest, U16LoadReadsOnlyTheField) {
+    unsigned char* field = reinterpret_cast<unsigned char*>(guard()) - 2;
+    field[0] = 0x34;
+    field[1] = 0x12;
     uint16_t plain = 0;
-    ASSERT_TRUE(runInProtectedWindow(_pt, [&] { plain = VMStructsLoads::loadU16<false>(field, 0); }));
+    ASSERT_TRUE(runInProtectedWindow(_pt, [&] { plain = VMStructsLoads::loadU16<false>(field, 0); }))
+        << "a read wider than the field ran into the guard page";
     EXPECT_EQ(0x1234, plain);
+    alignas(8) unsigned char bytes[4] = {0x34, 0x12, 0x78, 0x56};
+    EXPECT_EQ(0x1234, VMStructsLoads::loadU16<true>(bytes, 0));
+    // SafeAccess has no 16-bit fetch: its 4-byte read here faults to the fallback.
+    EXPECT_EQ(0xFFFF, VMStructsLoads::loadU16<true>(field, 0xFFFF));
 }
 
 TEST_F(VMStructsSafeTemplateTest, KlassTraceIdReadHonorsSafe) {
