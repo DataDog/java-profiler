@@ -5,7 +5,7 @@ title: glibc-arm64-hotspot-jdk25
 
 ## glibc-arm64-hotspot-jdk25 - ✅ PASS
 
-**Date:** 2026-12-08 13:50:19 EST
+**Date:** 2026-12-08 13:57:30 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: glibc-arm64-hotspot-jdk25
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 81 |
-| Sample Rate | 1.35/sec |
-| Health Score | 84% |
-| Threads | 8 |
-| Allocations | 76 |
+| CPU Samples | 1207 |
+| Sample Rate | 20.12/sec |
+| Health Score | 1258% |
+| Threads | 15 |
+| Allocations | 806 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 22 |
-| Sample Rate | 0.37/sec |
-| Health Score | 23% |
-| Threads | 10 |
-| Allocations | 13 |
+| CPU Samples | 1426 |
+| Sample Rate | 23.77/sec |
+| Health Score | 1486% |
+| Threads | 18 |
+| Allocations | 932 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 47-47 cores)</summary>
 
 ```
-1796755583 47
-1796755588 47
-1796755593 47
-1796755598 47
-1796755603 47
-1796755608 47
-1796755613 47
-1796755618 47
-1796755623 47
-1796755628 47
-1796755633 47
-1796755638 47
-1796755643 47
-1796755648 47
-1796755653 47
-1796755658 47
-1796755663 47
-1796755668 47
-1796755673 47
-1796755678 47
+1796755953 47
+1796755958 47
+1796755963 47
+1796755968 47
+1796755973 47
+1796755978 47
+1796755983 47
+1796755988 47
+1796755993 47
+1796755998 47
+1796756003 47
+1796756008 47
+1796756013 47
+1796756018 47
+1796756023 47
+1796756028 47
+1796756033 47
+1796756038 47
+1796756043 47
+1796756048 47
 ```
 </details>
 
