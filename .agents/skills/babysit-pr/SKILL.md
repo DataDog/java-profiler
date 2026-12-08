@@ -83,14 +83,17 @@ the worker needs:
      into the fix (amend, then review again) or to the user.
   3. `push-and-reply --pr <n>`. It checks that the PR is open, that the outgoing
      commits are signed, that the review marker is fresh for the PR's base, and both
-     caps; pushes `HEAD:<branch>` to the PR head repository's push URL with
-     `--force-with-lease` against the handoff base; and only after the push succeeds,
-     posts the queued replies with `{commit}` replaced by the pushed SHA (a reply whose
-     target is permanently gone is dead-lettered in `replies_dead` and never blocks
-     the rest) and re-requests the listed reviewers. If it is interrupted after the
-     push, run it again, also past the caps: it does not push twice and posts only the
-     missing replies. A lease rejection means the branch moved: fetch, tell the user,
-     do not force.
+     caps. It saves the reviewed SHA in the handoff (`pushing`), then pushes that SHA
+     to the PR head repository with a lease on the handoff base. It records the landing
+     and charges one round before posting replies or re-requesting reviewers. `{commit}`
+     names that SHA; a permanently rejected reply goes to `replies_dead`.
+
+     After interruption, rerun `push-and-reply`. A confirmed landing needs no new push,
+     even past the caps. If the remote is still at the base, a retry needs the same
+     candidate checked out and must pass the push checks again. If the outcome cannot
+     be established, use `stop --park-push --reason <reason>` to stop without discarding
+     the handoff. A parked run permits recovery of a confirmed landing, not a new push.
+     Bring unresolved outcomes to the user. Do not force.
 - **`decision`** — a design question with options and a recommendation. Bring it to
   the user, then post the decided reply with `reply`. What happens next depends on the
   outcome:

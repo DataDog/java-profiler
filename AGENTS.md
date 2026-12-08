@@ -323,6 +323,9 @@ it must be disclosed per the rule at the top of this file. These rules always ap
   a GitHub issue `#<n>`. Enforced in CI: the `PR ticket reference` workflow
   (`.github/workflows/pr-ticket.yml`) fails the PR otherwise; bot PRs are exempt.
 
+For an interrupted babysitter push, use [PR handoff recovery](doc/WorkTracking.md#pr-handoff-recovery).
+Do not use the current checkout as proof that a fix landed.
+
 The `bits-review-gate` workflow publishes the `bits-review/head` commit status
 for PR heads targeting `main`; see [doc/BitsReviewMergeGateDesign.md](doc/BitsReviewMergeGateDesign.md)
 for the design and its current activation status.

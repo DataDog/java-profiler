@@ -402,7 +402,8 @@ def cmd_start(a):
         if st and st["status"] == "running" and now - st["heartbeat_at"] < DEAD_AFTER_S:
             emit({"result": "live", "heartbeat_age_s": int(now - st["heartbeat_at"])})
             return 3
-        if st and st["status"] == "waiting_parent":
+        if st and (st["status"] == "waiting_parent"
+                   or (st["status"] == "stopped" and push_pending(st))):
             emit({"result": "handoff_pending", "handoff": st["pending_handoff"]})
             return 4
         fresh = st is None or st["status"] == "stopped"
@@ -963,9 +964,14 @@ def cmd_stage_handoff(a):
     return 0
 
 
-def pending(st, kinds):
+def push_pending(st):
+    return (st.get("pending_handoff") or {}).get("phase") in ("pushing", "pushed")
+
+
+def pending(st, kinds, allow_parked=False):
     h = st.get("pending_handoff")
-    if st["status"] != "waiting_parent" or not h or h["kind"] not in kinds:
+    ready = st["status"] == "waiting_parent" or (allow_parked and st["status"] == "stopped" and push_pending(st))
+    if not ready or not h or h["kind"] not in kinds:
         raise Refused("no pending %s handoff" % "/".join(kinds))
     return h
 
@@ -974,6 +980,8 @@ def cmd_apply_handoff(a):
     with locked(a.pr) as (box, save):
         st = require(box, a.pr)
         h = pending(st, ("fix",))
+        if h["phase"] == "pushing":
+            raise Refused("a push attempt is pending; reconcile it with push-and-reply")
         if h["phase"] != "staged":
             if h["phase"] == "committed":
                 emit({"result": "already_applied", "commit": h["commit"],
@@ -1105,13 +1113,13 @@ def commit_handoff(h):
     return commit
 
 
-def review_marker_fresh(st, branch):
+def review_marker_fresh(st, branch, commit):
     src = trusted_source("utils/review-marker.py", fetch_trusted_rev(st))
     fetch_branch(st, st["base"])  # the --base range below reads this tracking ref
     # The base is pinned explicitly: without --base, review-marker.py picks the base
     # recorded in the marker itself, so a marker written against a different range
     # (stacked or retargeted PR) would pass this guard.
-    rc, out, err = run(["python3", "-I", "-", "check", "--branch", branch, "--commit", "HEAD",
+    rc, out, err = run(["python3", "-I", "-", "check", "--branch", branch, "--commit", commit,
                         "--base", "%s/%s" % (trusted_remote(st), st["base"])],
                        GIT_TIMEOUT_S, stdin=src)
     return rc == 0, (err or out).strip()
@@ -1130,9 +1138,10 @@ def guard_push(st, h, head):
         # The base comes from the base repository's remote, not the head remote: a fork's
         # copy of the base branch can be stale or absent.
         git("fetch", "-q", trusted_remote(st), st["base"], timeout=PUSH_TIMEOUT_S)
-        if run(["git", "merge-base", "--is-ancestor", "FETCH_HEAD", head], GIT_TIMEOUT_S)[0] != 0:
+        base = git("rev-parse", "FETCH_HEAD")
+        if run(["git", "merge-base", "--is-ancestor", base, head], GIT_TIMEOUT_S)[0] != 0:
             raise Refused("HEAD is not rebased onto %s/%s; rebase first" % (st["remote"], st["base"]))
-        if git("rev-list", "--min-parents=2", "FETCH_HEAD..HEAD"):
+        if git("rev-list", "--min-parents=2", "%s..%s" % (base, head)):
             # A merge of the fetched base into the old branch reaches the base through
             # its second parent and would satisfy the ancestor check above; a rebase of
             # any number of commits carries no merge commit in the replayed range.
@@ -1140,7 +1149,7 @@ def guard_push(st, h, head):
                           % (st["remote"], st["base"]))
         # A rebase pushes only the replay above the fetched base; the base's own new
         # commits are already upstream and their signatures are not this push's to vouch.
-        outgoing = "FETCH_HEAD..%s" % head
+        outgoing = "%s..%s" % (base, head)
     # The signature requirement covers the commits actually pushed, not only the one
     # apply-handoff made: an unsigned amendment or replay must not slip through.
     commits = git("rev-list", "--no-merges", outgoing).split()
@@ -1148,96 +1157,171 @@ def guard_push(st, h, head):
     if unsigned:
         raise Refused("outgoing commits are unsigned or unverified: %s"
                       % ", ".join(c[:9] for c in unsigned))
-    # The push itself is the point of no return: a deadline that passed during the
-    # fetch (five minutes on its own) must stop it here, not after the push.
-    if time.time() >= st["deadline_at"]:
-        raise Refused("the run's two-hour cap has passed; start a new run to push")
+
+
+def push_tip(st):
+    # Probe the push URL, not the fetch URL. Only the repository the lease targets
+    # can supply evidence that the candidate landed.
+    dest = push_destination(st)
+    if not st.get("head_repo") or not remote_hosts_repo(dest, st["head_repo"]):
+        raise Refused("remote %s does not identify the PR's head repository %s"
+                      % (st["remote"], st.get("head_repo")))
+    ref = "refs/heads/" + st["branch"]
+    rows = git("ls-remote", "--refs", dest, ref, timeout=GH_TIMEOUT_S)
+    # The pattern also matches ref-name tails. Only the exact ref proves which
+    # commit is on the PR branch, even if Git returns a lookalike first.
+    for row in rows.splitlines():
+        sha, _, remote_ref = row.partition("\t")
+        if remote_ref == ref:
+            return dest, sha
+    return dest, ""
+
+
+def merge_contains(pr, candidate):
+    if not (candidate and pr.get("merged") and pr.get("merge_commit_sha")):
+        return False
+    # compare/candidate...merge describes the merge relative to the candidate.
+    # Only ahead/identical proves the merged history contains that commit.
+    cmp = gh_api("repos/%s/compare/%s...%s" % (REPO, candidate, pr["merge_commit_sha"]), ok404=True)
+    return (cmp or {}).get("status") in ("ahead", "identical")
+
+
+def is_ancestor(ancestor, descendant):
+    rc, _, err = run(["git", "merge-base", "--is-ancestor", ancestor, descendant], GIT_TIMEOUT_S)
+    if rc not in (0, 1):
+        raise EnvError("cannot check commit ancestry: " + err.strip()[-300:])
+    return rc == 0
+
+
+def probe_landing(st, h, pr, candidate):
+    """Return (confirmed, push URL, tip). A merge can prove landing without the
+    head repository. An advanced tip must contain a candidate absent from the base."""
+    error = None
+    try:
+        dest, tip = push_tip(st)
+    except (EnvError, Refused) as e:
+        error, dest, tip = e, None, None
+    if candidate and tip == candidate:
+        return True, dest, tip
+    if candidate and (pr.get("merged") or (tip and tip != h["base_head"])) \
+            and not is_ancestor(candidate, h["base_head"]):
+        if merge_contains(pr, candidate):
+            return True, dest, tip
+        if tip:
+            # Fetch the observed object, not the branch again: a concurrent write
+            # may have changed the branch after ls-remote established the tip.
+            if git("cat-file", "-e", tip + "^{commit}", check=False) is None:
+                git("fetch", "-q", "--no-tags", "--no-write-fetch-head", dest, tip, timeout=PUSH_TIMEOUT_S)
+            if is_ancestor(candidate, tip):
+                return True, dest, tip
+    if error is not None:
+        raise error
+    return False, dest, tip
+
+
+def require_reviewed(st, candidate):
+    fresh, why = review_marker_fresh(st, st["branch"], candidate)
+    if not fresh:
+        raise Refused("review marker not fresh for %s; run pre-pr-review first: %s" % (candidate[:9], why))
+
+
+def prepare_candidate(st, h):
+    if current_branch_ref() != "refs/heads/" + st["branch"]:
+        raise Refused("check out %s in the session checkout first" % st["branch"])
+    head = git("rev-parse", "HEAD")
+    if h["phase"] == "pushing" and head != h["candidate"]:
+        raise Refused("push intent is for %s, not the current checkout; no new candidate may replace it"
+                      % h["candidate"][:9])
+    if head == h["base_head"]:
+        raise Refused("HEAD is still the handoff base: nothing to push (not rebased?)")
+    if h["kind"] == "fix" and head != h["commit"]:
+        # An amendment or one appended commit may refine a reviewed fix, but must
+        # preserve its declared file set and parentage to use the handoff's lease.
+        parents = git("rev-list", "--parents", "-n", "1", head).split()[1:]
+        if parents not in ([h["base_head"]], [h["commit"]]) or not is_signed(head) \
+                or committed_files(h["base_head"], head) != sorted(h["files"]):
+            raise Refused("HEAD is neither the handoff commit %s nor a signed, file-set-preserving "
+                          "amendment or append to it on the handoff base; re-stage the fix" % h["commit"][:9])
+    require_reviewed(st, head)
+    guard_push(st, h, head)
+    return head
+
+
+def landing_recorded(st, h):
+    # Older closed-PR recoveries could save reply progress without accounting for
+    # the push. Do not resume replies on the strength of the phase alone.
+    return h.get("phase") == "pushed" and h["base_head"] != h["pushed"] == st["expected_head"] \
+        and st["pushed"][-1:] == [h["pushed"]]
+
+
+def saved_candidate(h):
+    if h["phase"] == "pushing":
+        return h["candidate"]
+    # A legacy incomplete receipt is recoverable only against the stored fix commit,
+    # not a rebase SHA inferred by the old driver from the checkout.
+    if h["phase"] == "pushed" and h.get("commit") != h["pushed"]:
+        return None
+    return h.get("commit")
+
+
+def ensure_landed(st, h, save):
+    """Persist the exact push intent before Git, and the landing with its accounting
+    before any reply. A process restart sees one side of each atomic state replacement."""
+    if landing_recorded(st, h):
+        return
+    ready = "committed" if h["kind"] == "fix" else "staged"
+    if h["phase"] not in (ready, "pushing", "pushed"):
+        raise Refused("handoff phase %s cannot be pushed; run apply-handoff first" % h["phase"])
+    pr = gh_api("repos/%s/pulls/%d" % (REPO, st["pr"]))
+    # A staged rebase has no known candidate. Guessing from the local checkout
+    # can credit a rebase nobody performed.
+    candidate = saved_candidate(h)
+    landed, dest, tip = probe_landing(st, h, pr, candidate)
+    if landed:
+        if h["phase"] == "committed" and pr["state"] == "open":
+            require_reviewed(st, candidate)
+    else:
+        if st["status"] == "stopped" or h["phase"] == "pushed" or pr["state"] != "open":
+            raise Refused("landing cannot be confirmed; handoff retained, no reply posted")
+        if pr["base"]["ref"] != st["base"] or pr["head"]["ref"] != st["branch"] \
+                or ((pr["head"].get("repo") or {}).get("full_name") or "").lower() != st["head_repo"].lower():
+            raise Refused("PR base or head target changed since start; no push attempted")
+        if tip != h["base_head"]:
+            raise Refused("push refused: remote tip is not the lease base or a confirmed candidate; handoff retained")
+        candidate = prepare_candidate(st, h)
+        h["phase"], h["candidate"] = "pushing", candidate
+        save(st)
+        # The deadline can pass during the fetch or intent save. Never send a new
+        # push past the cap, even when retrying the same candidate.
+        if time.time() >= st["deadline_at"]:
+            raise Refused("the run's two-hour cap has passed; no push attempted")
+        ref = "refs/heads/" + st["branch"]
+        # The lease covers one branch, not tags. Pin the source as well: HEAD may
+        # move after the review check or after an interrupted attempt.
+        rc, _, err = run(["git", "push", "--no-follow-tags", dest, "--force-with-lease=%s:%s" % (ref, h["base_head"]),
+                          "%s:%s" % (candidate, ref)], PUSH_TIMEOUT_S)
+        if rc != 0:
+            raise Refused("push not confirmed; retry push-and-reply to reconcile: " + err.strip()[-500:])
+
+    old = st["expected_head"]
+    if old != candidate and old not in st.setdefault("previous_heads", []):
+        st["previous_heads"].append(old)
+        del st["previous_heads"][:-8]
+    h["phase"], h["pushed"] = "pushed", candidate
+    # Record what this handoff landed, not a maintainer's later commit. The next
+    # poll must still surface that head move for an explicit adoption decision.
+    st["expected_head"] = candidate
+    st["fix_rounds_used"] += 1
+    st["pushed"].append(candidate)
+    log(st, "pushed", "`%s` — %s" % (candidate[:9], h["summary"].strip().splitlines()[0][:100]))
+    save(st)
 
 
 def cmd_push_and_reply(a):
     with locked(a.pr) as (box, save):
         st = require(box, a.pr)
-        h = pending(st, ("fix", "rebase"))
-        pushable = h["phase"] in ("staged", "committed") and not (h["kind"] == "fix" and h["phase"] == "staged")
-        if pushable:
-            pr_state = gh_api("repos/%s/pulls/%d" % (REPO, a.pr))
-            candidate = h.get("commit")
-            if candidate is None and current_branch_ref() == "refs/heads/" + st["branch"]:
-                candidate = git("rev-parse", "HEAD")
-            if pr_state["state"] != "open":
-                # Recovery of an already-landed push never pushes again: a branch tip
-                # already at the candidate head adopts the push directly; on a merged PR
-                # the candidate counts as landed only when GitHub's compare says it is
-                # an ancestor of the merge commit (a squash or an unrelated merge never
-                # carried the fix, and the replies would claim a landing that did not
-                # happen); anything else refuses without new writes.
-                tip = git("ls-remote", push_destination(st), "refs/heads/" + st["branch"],
-                          timeout=GH_TIMEOUT_S).split("\t")[0]
-                merged = False
-                if candidate is not None and pr_state.get("merged") and pr_state.get("merge_commit_sha"):
-                    # compare/candidate...merge describes the merge commit relative to the
-                    # candidate: ahead/identical means the merge carries the candidate.
-                    cmp = gh_api("repos/%s/compare/%s...%s"
-                                 % (REPO, candidate, pr_state["merge_commit_sha"]), ok404=True) or {}
-                    merged = cmp.get("status") in ("ahead", "identical")
-                if candidate is None or not (merged or tip == candidate):
-                    raise Refused("PR is no longer open and the handoff's push did not "
-                                  "land; no reply is posted")
-                h["phase"], h["pushed"] = "pushed", candidate
-                log(st, "pushed", "adopted on closed PR: %s" % candidate[:9])
-            else:
-                if current_branch_ref() != "refs/heads/" + st["branch"]:
-                    raise Refused("check out %s in the session checkout first" % st["branch"])
-                fresh, why = review_marker_fresh(st, st["branch"])
-                if not fresh:
-                    raise Refused("review marker not fresh for HEAD; run pre-pr-review first: " + why)
-                head = git("rev-parse", "HEAD")
-                if head == h["base_head"]:
-                    raise Refused("HEAD is still the handoff base: nothing to push (not rebased?)")
-                if h["kind"] == "fix" and head != h.get("commit"):
-                # A fix push is the handoff commit, a signed single-commit amendment of it
-                # on the handoff base, or a signed commit appended to the handoff commit —
-                # always within exactly the handoff's declared file set. Any other history
-                # replacement, or an appended commit reaching outside the declared files,
-                # must not ride the handoff's lease and replies.
-                    parents = git("rev-list", "--parents", "-n", "1", head).split()[1:]
-                    if parents not in ([h["base_head"]], [h.get("commit")]) or not is_signed(head) \
-                            or committed_files(h["base_head"], head) != sorted(h["files"]):
-                        raise Refused("HEAD is neither the handoff commit %s nor a signed, "
-                                      "file-set-preserving amendment or append to it on the "
-                                      "handoff base; re-stage the fix" % (h.get("commit") or "?")[:9])
-                # Tip check and push both target the push URL: ls-remote on the fetch URL
-                # would verify a different repository than the one the push lands in.
-                dest = push_destination(st)
-                if not remote_hosts_repo(dest, st.get("head_repo")):
-                    raise Refused("remote %s pushes to %s, not the PR's head repository %s"
-                                  % (st["remote"], dest, st.get("head_repo")))
-                remote_tip = git("ls-remote", dest, "refs/heads/" + st["branch"], timeout=GH_TIMEOUT_S)
-                # Equal: pushed before a crash lost the save. The push guards below apply
-                # only to a push still to make, so recovering the replies works past caps.
-                if remote_tip.split("\t")[0] != head:
-                    guard_push(st, h, head)
-                    # --no-follow-tags: the lease constrains the branch only; without the
-                    # flag a push.followTags setting would publish tags the handoff never
-                    # covered.
-                    rc, _, err = run(["git", "push", "--no-follow-tags", dest,
-                                      "--force-with-lease=refs/heads/%s:%s" % (st["branch"], h["base_head"]),
-                                      "HEAD:refs/heads/%s" % st["branch"]], PUSH_TIMEOUT_S)
-                    if rc != 0:
-                        raise Refused("push refused; no reply was posted: " + err.strip()[-500:])
-                h["phase"], h["pushed"] = "pushed", head
-                old = st["expected_head"]
-                if old != head:
-                    st.setdefault("previous_heads", [])
-                    if old not in st["previous_heads"]:
-                        st["previous_heads"].append(old)
-                        del st["previous_heads"][:-8]
-                st["expected_head"], st["fix_rounds_used"] = head, st["fix_rounds_used"] + 1
-                st["pushed"].append(head)
-                log(st, "pushed", "`%s` — %s" % (head[:9], h["summary"].strip().splitlines()[0][:100]))
-                save(st)
-        if not pushable and h["phase"] != "pushed":
-            raise Refused("handoff phase %s cannot be pushed; run apply-handoff first" % h["phase"])
+        h = pending(st, ("fix", "rebase"), allow_parked=True)
+        ensure_landed(st, h, save)
         short = h["pushed"][:9]
         # Keyed kind:id like replied: an inline comment and a review can share a number.
         settled = set(h["posted"]) | {d.get("key") for d in h.get("dead", [])}
@@ -1276,8 +1360,10 @@ def cmd_push_and_reply(a):
                     st["flags"].append("re-request of %s rejected: %s" % (login, e))
                 done.append(login)
                 save(st)
-        st["pending_handoff"], st["status"], st["heartbeat_at"] = None, "running", 0
-        st["next_poll_at"], st["idle_polls"] = 0, 0
+        st["pending_handoff"], st["heartbeat_at"] = None, 0
+        if st["status"] == "waiting_parent":
+            st["status"] = "running"
+            st["next_poll_at"], st["idle_polls"] = 0, 0
         publish(st, save)
     emit({"result": "pushed", "commit": h["pushed"], "replies_posted": h["posted"],
           "replies_dead": h.get("dead", []),
@@ -1299,10 +1385,14 @@ def cmd_resolve_handoff(a):
     with locked(a.pr) as (box, save):
         st = require(box, a.pr)
         h = pending(st, ("decision", "rebase", "fix"))
-        if h.get("phase") == "pushed":
+        if landing_recorded(st, h):
             raise Refused("the fix is pushed; finish it with push-and-reply")
-        # An explicit session decision may adopt the head the PR has now; anything else
-        # keeps the recorded head and lets the normal head_moved flow decide.
+        if push_pending(st):
+            # The subprocess or server can still complete after a negative probe.
+            # Parking stops the run without deleting the only recovery record.
+            raise Refused("push outcome not recorded; reconcile with push-and-reply or stop --park-push")
+        # An explicit session decision may adopt the current PR head; otherwise
+        # preserve the expected head and let the normal head-move flow decide.
         current = gh_api("repos/%s/pulls/%d" % (REPO, a.pr))["head"]["sha"]
         if current != st["expected_head"] and not a.adopt_head:
             raise Refused("the PR head moved to %s; resolving would silently adopt it. "
@@ -1353,10 +1443,12 @@ def stop_summary(st):
 def cmd_stop(a):
     with locked(a.pr) as (box, save):
         st = require(box, a.pr)
-        phase = (st.get("pending_handoff") or {}).get("phase")
-        if phase == "pushed":
+        h = st.get("pending_handoff") or {}
+        if landing_recorded(st, h):
             raise Refused("the fix is pushed but its replies are not; run push-and-reply first")
-        if phase == "committed":
+        if push_pending(st) and st["status"] != "stopped" and not a.park_push:
+            raise Refused("the push outcome is not recorded; reconcile with push-and-reply or stop --park-push")
+        if h.get("phase") == "committed":
             raise Refused("the fix is committed but not pushed; run push-and-reply, or resolve-handoff "
                           "and drop the local commit first")
         summary = finish(st, a.reason, save)
@@ -1413,6 +1505,7 @@ def main(argv):
                         "head_moved decision")
     p = add("stop", cmd_stop, "stop the run")
     p.add_argument("--reason", required=True)
+    p.add_argument("--park-push", action="store_true", help="stop without clearing an unconfirmed push")
     add("status", cmd_status, "print the run state")
     a = ap.parse_args(argv)
     try:

@@ -693,9 +693,8 @@ class CliTest(unittest.TestCase):
         self.assertEqual(self.cli("push-and-reply")["result"], "pushed")
 
     def test_closed_pr_adopts_only_a_push_that_landed_in_the_merge(self):
-        # A merged PR adopts the handoff's push only when the candidate commit is an
-        # ancestor of the merge commit (GitHub compare status behind/identical); a
-        # squash merge or an unrelated merge never carried the fix.
+        # With no matching branch tip, the merge must contain the saved candidate.
+        # A squash can contain the change without proving that ancestry.
         self.cli("start")
         wt = self.worker()
         self.stage_fix(wt)
@@ -709,7 +708,7 @@ class CliTest(unittest.TestCase):
                                                "base": {"ref": "main", "repo": {"full_name": "o/r"}}},
                      "GET repos/o/r/compare/%s...%s" % (cand, merge_sha): {"status": "diverged"}})
         out = self.cli("push-and-reply", rc=1)
-        self.assertIn("did not land", out["reason"])
+        self.assertIn("landing cannot be confirmed", out["reason"])
         # compare/candidate...merge describes the merge commit relative to the candidate:
         # behind/diverged never carried the candidate, ahead (or identical) did.
         self.routes({"GET repos/o/r/pulls/1": {"state": "closed", "merged": True,
@@ -718,17 +717,251 @@ class CliTest(unittest.TestCase):
                                                         "repo": {"full_name": "o/r"}},
                                                "base": {"ref": "main", "repo": {"full_name": "o/r"}}},
                      "GET repos/o/r/compare/%s...%s" % (cand, merge_sha): {"status": "behind"}})
-        self.assertIn("did not land", self.cli("push-and-reply", rc=1)["reason"])
+        self.assertIn("landing cannot be confirmed", self.cli("push-and-reply", rc=1)["reason"])
         self.routes({"GET repos/o/r/pulls/1": {"state": "closed", "merged": True,
                                                "merge_commit_sha": merge_sha,
                                                "head": {"sha": self.head, "ref": "topic",
                                                         "repo": {"full_name": "o/r"}},
                                                "base": {"ref": "main", "repo": {"full_name": "o/r"}}},
                      "GET repos/o/r/compare/%s...%s" % (cand, merge_sha): {"status": "ahead"}})
+        self.git("remote", "remove", "origin")  # the head repository is no longer available
         out = self.cli("push-and-reply")
         self.assertEqual(out["result"], "pushed")
         # The recovery completed: replies posted, handoff cleared.
         self.assertIsNone(self.cli("status")["pending_handoff"])
+
+    def test_closed_pr_recovery_records_the_push_before_retrying_replies(self):
+        self.cli("start")
+        self.stage_fix(self.worker())
+        commit = self.cli("apply-handoff")["commit"]
+        self.write_marker()
+        self.git("push", "-q", "origin", "HEAD:topic")
+        self.routes({}, head=commit, pr_state="closed")
+        reply = "POST repos/o/r/pulls/1/comments/10/replies"
+        with open(os.path.join(self.gh_dir, "fail.json"), "w") as f:
+            json.dump({reply: ["gh: HTTP 503", 1]}, f)
+        self.assertIn("HTTP 503", self.cli("push-and-reply", rc=2)["reason"])
+        interrupted = self.cli("status")
+        with self.subTest(boundary="first reply failed"):
+            self.assertEqual(interrupted["pending_handoff"]["phase"], "pushed")
+            self.assertEqual(interrupted["expected_head"], commit)
+        self.cli("push-and-reply")
+        final = self.cli("status")
+        with self.subTest(boundary="retry completed"):
+            self.assertEqual((final["expected_head"], final["previous_heads"], final["pushed"],
+                              final["fix_rounds_used"]), (commit, [self.head], [commit], 1))
+            self.assertIsNone(final["pending_handoff"])
+
+    def test_closed_pr_does_not_adopt_an_unperformed_rebase(self):
+        self.cli("start")
+        summary = os.path.join(self.tmp, "plan")
+        self.write(summary, "Rebase onto main.\n")
+        self.cli("stage-handoff", "--kind", "rebase", "--summary-file", summary)
+        self.routes({}, pr_state="closed")
+        self.assertEqual(self.git("ls-remote", "origin", "refs/heads/topic").split()[0], self.head)
+        self.assertEqual(self.cli("push-and-reply", rc=1)["result"], "refused")
+        st = self.cli("status")
+        self.assertEqual((st["pending_handoff"]["phase"], st["pushed"], st["fix_rounds_used"]),
+                         ("staged", [], 0))
+        # The previous driver could have saved this false landing after a reply.
+        self.edit_state(pending_handoff=dict(st["pending_handoff"], phase="pushed", pushed=self.head))
+        self.assertIn("landing cannot be confirmed", self.cli("push-and-reply", rc=1)["reason"])
+        self.assertIn("stop --park-push", self.cli("resolve-handoff", "--note", "No rebase occurred", rc=1)["reason"])
+        self.assertEqual(self.cli("stop", "--park-push", "--reason", "Legacy receipt unconfirmed")["result"], "stopped")
+        st = self.cli("status")
+        self.assertEqual((st["pending_handoff"]["pushed"], st["pushed"]), (self.head, []))
+
+    def test_repair_partial_closed_receipt_without_repeating_a_reply(self):
+        self.cli("start")
+        replies = [{"to": n, "kind": "inline", "body": "Fixed in {commit}"} for n in (10, 11)]
+        self.stage_fix(self.worker(), replies=replies)
+        commit = self.cli("apply-handoff")["commit"]
+        self.git("push", "-q", "origin", "HEAD:topic")
+        self.routes({}, head=commit, pr_state="closed")
+        h = self.cli("status")["pending_handoff"]
+        self.edit_state(pending_handoff=dict(h, phase="pushed", pushed=commit, posted=["inline:10"]),
+                        replied=["inline:10"])
+        self.cli("push-and-reply")
+        self.assertEqual([c["key"] for c in self.calls() if c["key"].endswith("/replies")],
+                         ["POST repos/o/r/pulls/1/comments/11/replies"])
+        st = self.cli("status")
+        self.assertEqual((st["expected_head"], st["previous_heads"], st["pushed"], st["fix_rounds_used"]),
+                         (commit, [self.head], [commit], 1))
+
+    def interrupt_push(self, mod, at_send):
+        real_run = mod.run
+
+        def run(cmd, *args, **kwargs):
+            if cmd[:2] == ["git", "push"]:
+                with open(self.state_path()) as f:
+                    h = json.load(f)["pending_handoff"]
+                self.assertEqual(h["phase"], "pushing")
+                self.assertIn(h["candidate"] + ":refs/heads/topic", cmd)
+                at_send(cmd, real_run, args, kwargs)
+                raise RuntimeError("driver interrupted")
+            return real_run(cmd, *args, **kwargs)
+
+        with unittest.mock.patch.object(mod, "run", run), self.assertRaisesRegex(RuntimeError, "driver interrupted"):
+            mod.main(["push-and-reply", "--pr", "1"])
+        self.assertFalse([c for c in self.calls() if c["key"].endswith("/replies")])
+
+    def test_restart_before_git_push_rechecks_lease_caps_and_candidate(self):
+        self.cli("start")
+        self.write(os.path.join(self.tmp, "sum"), "Replay topic\n")
+        self.cli("stage-handoff", "--kind", "rebase", "--summary-file", os.path.join(self.tmp, "sum"))
+        self.git("commit", "-q", "--amend", "-m", "replayed topic")
+        candidate = self.git("rev-parse", "HEAD")
+        self.write_marker()
+        self.interrupt_push(self.load_cli(), lambda *_: None)
+        st = self.cli("status")
+        self.assertEqual((st["pending_handoff"]["candidate"], st["pushed"], st["fix_rounds_used"]),
+                         (candidate, [], 0))
+        self.assertIn("outcome is not recorded", self.cli("stop", "--reason", "stop", rc=1)["reason"])
+        self.git("commit", "--allow-empty", "-qm", "not the candidate")
+        self.assertIn("push intent", self.cli("push-and-reply", rc=1)["reason"])
+        self.git("reset", "--hard", candidate)
+        self.edit_state(deadline_at=1)
+        self.assertIn("two-hour cap", self.cli("push-and-reply", rc=1)["reason"])
+        self.edit_state(deadline_at=st["deadline_at"])
+        self.routes({}, pr_state="closed")
+        self.assertIn("landing cannot be confirmed", self.cli("push-and-reply", rc=1)["reason"])
+        self.routes({}, base_ref="release")
+        self.assertIn("target changed", self.cli("push-and-reply", rc=1)["reason"])
+        self.routes({})
+        self.assertEqual(self.git("ls-remote", "origin", "refs/heads/topic").split()[0], self.head)
+        self.assertEqual(self.cli("push-and-reply")["commit"], candidate)
+        self.assertEqual(self.git("ls-remote", "origin", "refs/heads/topic").split()[0], candidate)
+        self.assertEqual(self.cli("status")["fix_rounds_used"], 1)
+
+    def test_restart_after_remote_accepts_amended_sha_uses_saved_candidate(self):
+        self.cli("start")
+        self.stage_fix(self.worker())
+        original = self.cli("apply-handoff")["commit"]
+        self.git("commit", "-q", "--amend", "-m", "amended fix")
+        candidate = self.git("rev-parse", "HEAD")
+        self.assertNotEqual(candidate, original)
+        self.write_marker()
+
+        def accepted(cmd, real_run, args, kwargs):
+            self.git("checkout", "-q", "main")  # after review, before Git reads the refspec
+            rc, _, err = real_run(cmd, *args, **kwargs)
+            self.assertEqual(rc, 0, err)
+
+        self.interrupt_push(self.load_cli(), accepted)
+        self.assertEqual(self.git("ls-remote", "origin", "refs/heads/topic").split()[0], candidate)
+        self.edit_state(deadline_at=1)
+        self.routes({}, head=candidate, pr_state="closed")
+        self.assertIn("stop --park-push", self.cli("resolve-handoff", "--note", "drop", "--adopt-head", rc=1)["reason"])
+        self.assertIn("push attempt", self.cli("apply-handoff", rc=1)["reason"])
+        self.assertEqual(self.cli("push-and-reply")["commit"], candidate)
+        replies = [c["body"]["body"] for c in self.calls() if c["key"].endswith("/replies")]
+        self.assertEqual(len(replies), 1)
+        self.assertIn(candidate[:9], replies[0])
+        st = self.cli("status")
+        self.assertEqual((st["expected_head"], st["previous_heads"], st["pushed"], st["fix_rounds_used"]),
+                         (candidate, [self.head], [candidate], 1))
+
+    def test_recovery_requires_the_exact_pr_branch_ref(self):
+        self.cli("start")
+        self.stage_fix(self.worker())
+        candidate = self.cli("apply-handoff")["commit"]
+        self.write_marker()
+        self.interrupt_push(self.load_cli(), lambda *_: None)
+        self.routes({}, pr_state="closed")
+        ref = "refs/heads/topic"
+        lookalike = "refs/heads/archive/" + ref
+        self.git("push", "-q", "origin", "%s:%s" % (candidate, lookalike))
+        reply = "POST repos/o/r/pulls/1/comments/10/replies"
+
+        def assert_landing_unconfirmed():
+            out = self.cli("push-and-reply", rc=1)
+            self.assertIn("landing cannot be confirmed", out["reason"])
+            st = self.cli("status")
+            self.assertEqual((st["pending_handoff"]["candidate"], st["expected_head"],
+                              st["fix_rounds_used"], st["pushed"]), (candidate, self.head, 0, []))
+            self.assertNotIn(reply, [c["key"] for c in self.calls()])
+
+        assert_landing_unconfirmed()  # exact ref exists at the original head
+        self.git("--git-dir", self.origin, "update-ref", "-d", ref)
+        assert_landing_unconfirmed()  # only the suffix matches now
+
+        self.git("--git-dir", self.origin, "update-ref", lookalike, self.head)
+        self.git("--git-dir", self.origin, "update-ref", ref, candidate)
+        self.assertEqual(self.cli("push-and-reply")["commit"], candidate)
+        st = self.cli("status")
+        self.assertEqual((st["pending_handoff"], st["expected_head"], st["fix_rounds_used"], st["pushed"]),
+                         (None, candidate, 1, [candidate]))
+        posted = [c["body"]["body"] for c in self.calls() if c["key"] == reply]
+        self.assertEqual(len(posted), 1)
+        self.assertIn(candidate[:9], posted[0])
+
+    def test_parked_push_retains_intent_and_can_reconcile_without_sending(self):
+        self.cli("start")
+        self.stage_fix(self.worker())
+        candidate = self.cli("apply-handoff")["commit"]
+        self.write_marker()
+        self.interrupt_push(self.load_cli(), lambda *_: None)
+        intent = self.cli("status")["pending_handoff"]
+        self.git("remote", "rename", "origin", "temporarily-unavailable")
+        self.assertIn("0 push URLs", self.cli("push-and-reply", rc=2)["reason"])
+        self.assertIn("stop --park-push", self.cli("resolve-handoff", "--note", "drop", rc=1)["reason"])
+        out = self.cli("stop", "--park-push", "--reason", "Cannot observe the remote")
+        self.assertEqual((out["result"], out["summary"]["pending_handoff"]), ("stopped", intent))
+        self.git("remote", "rename", "temporarily-unavailable", "origin")
+        self.assertEqual(self.cli("start", rc=4)["handoff"], intent)
+        self.assertIn("landing cannot be confirmed", self.cli("push-and-reply", rc=1)["reason"])
+        self.assertEqual(self.git("ls-remote", "origin", "refs/heads/topic").split()[0], self.head)
+        self.assertFalse([c for c in self.calls() if c["key"].endswith("/replies")])
+
+        self.git("push", "-q", "origin", "%s:refs/heads/topic" % candidate)
+        self.assertEqual(self.cli("push-and-reply")["commit"], candidate)
+        st = self.cli("status")
+        self.assertEqual((st["status"], st["pending_handoff"], st["pushed"], st["fix_rounds_used"]),
+                         ("stopped", None, [candidate], 1))
+        self.assertEqual(len([c for c in self.calls() if c["key"].endswith("/replies")]), 1)
+
+    def test_recovery_fetches_fast_forward_without_adopting_it(self):
+        self.cli("start")
+        self.stage_fix(self.worker())
+        candidate = self.cli("apply-handoff")["commit"]
+        self.write_marker()
+        self.interrupt_push(self.load_cli(), lambda cmd, run, args, kw:
+                            self.assertEqual(run(cmd, *args, **kw)[0], 0))
+        other = os.path.join(self.tmp, "another-clone")
+        self.git("clone", "-q", "--no-local", "-b", "topic", self.origin, other)
+        self.git("-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=true",
+                 "-c", "gpg.format=ssh", "-c", "user.signingkey=" + self.git("config", "user.signingkey"),
+                 "commit", "-q", "--allow-empty", "-m", "Maintainer follow-up", cwd=other)
+        advanced = self.git("rev-parse", "HEAD", cwd=other)
+        self.git("push", "-q", "origin", "topic", cwd=other)
+        self.assertNotEqual(sh("git", "cat-file", "-e", advanced, cwd=self.repo, check=False).returncode, 0)
+        self.routes({}, head=advanced)
+        self.edit_state(deadline_at=1)
+        self.assertEqual(self.cli("push-and-reply")["commit"], candidate)
+        self.assertEqual(self.git("ls-remote", "origin", "refs/heads/topic").split()[0], advanced)
+        st = self.cli("status")
+        self.assertEqual((st["expected_head"], st["pushed"], st["fix_rounds_used"]), (candidate, [candidate], 1))
+        replies = [c["body"]["body"] for c in self.calls() if c["key"].endswith("/replies")]
+        self.assertEqual(len(replies), 1)
+        self.assertIn(candidate[:9], replies[0])
+
+    def test_recovery_does_not_attribute_old_ancestry_to_the_handoff(self):
+        self.cli("start")
+        summary = os.path.join(self.tmp, "sum")
+        self.write(summary, "Rebase onto main.\n")
+        self.cli("stage-handoff", "--kind", "rebase", "--summary-file", summary)
+        candidate = self.git("rev-parse", "origin/main")
+        self.git("reset", "--hard", candidate)
+        self.write_marker()
+        self.interrupt_push(self.load_cli(), lambda *_: None)
+        self.git("checkout", "--detach", self.head)
+        self.git("commit", "--allow-empty", "-qm", "Follow-up on the original branch tip")
+        self.git("push", "-q", "origin", "HEAD:refs/heads/topic")
+        advanced = self.git("rev-parse", "HEAD")
+        self.assertNotEqual(advanced, self.head)
+        self.routes({}, head=advanced, pr_state="closed")
+        self.assertIn("landing cannot be confirmed", self.cli("push-and-reply", rc=1)["reason"])
+        self.assertEqual(self.cli("status")["pushed"], [])
 
     def test_rebase_guard_accepts_a_multi_commit_rebase(self):
         # A rebase of several commits has HEAD's parent inside the replayed series, not
@@ -1063,6 +1296,33 @@ class CliTest(unittest.TestCase):
         self.assertIn("push refused", out["reason"])
         self.assertFalse([c for c in self.calls() if c["key"].endswith("/replies")])
         self.assertEqual(self.cli("status")["pending_handoff"]["phase"], "committed")
+
+    def test_leased_send_loses_race_after_intent_save(self):
+        self.cli("start")
+        wt = self.worker()
+        self.stage_fix(wt)
+        candidate = self.cli("apply-handoff")["commit"]
+        self.write_marker()
+        self.git("commit", "--allow-empty", "-qm", "parallel update", cwd=wt)
+        rival = self.git("rev-parse", "HEAD", cwd=wt)
+        mod = self.load_cli()
+        real = mod.run
+
+        def race(cmd, *args, **kwargs):
+            if cmd[:2] == ["git", "push"]:
+                self.git("push", "-q", "origin", rival + ":refs/heads/topic")
+            return real(cmd, *args, **kwargs)
+
+        with unittest.mock.patch.object(mod, "run", race), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(mod.main(["push-and-reply", "--pr", "1"]), 1)
+        self.assertIn("push not confirmed", json.loads(out.getvalue())["reason"])
+        self.routes({}, head=rival)
+        self.assertIn("push refused", self.cli("push-and-reply", rc=1)["reason"])
+        st = self.cli("status")
+        self.assertEqual((st["pending_handoff"]["candidate"], st["fix_rounds_used"], st["pushed"]),
+                         (candidate, 0, []))
+        self.assertEqual(self.git("ls-remote", "origin", "refs/heads/topic").split()[0], rival)
+        self.assertFalse([c for c in self.calls() if c["key"].endswith("/replies")])
 
     def test_interrupted_replies_resume_without_repush(self):
         self.cli("start")
@@ -1753,6 +2013,33 @@ class CliTest(unittest.TestCase):
         out = self.cli("reply", "--to", "20", "--kind", "issue", "--body-file", os.path.join(self.tmp, "b"), rc=1)
         self.assertIn("two-hour cap is reached", out["reason"])
         self.assertFalse([c for c in self.calls()[n:] if c["key"].startswith("POST ")])
+
+    def test_push_stops_when_intent_save_reaches_the_exact_deadline(self):
+        self.cli("start")
+        self.stage_fix(self.worker())
+        self.cli("apply-handoff")
+        self.write_marker()
+        mod = self.load_cli()
+        real_lock = mod.locked
+        now = [time.time()]
+
+        @contextlib.contextmanager
+        def locked(pr):
+            with real_lock(pr) as (box, save):
+                def save_at_deadline(st):
+                    save(st)
+                    if st["pending_handoff"]["phase"] == "pushing":
+                        now[0] = st["deadline_at"]
+                yield box, save_at_deadline
+
+        with unittest.mock.patch.object(mod, "locked", locked), \
+                unittest.mock.patch.object(mod.time, "time", side_effect=lambda: now[0]), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(mod.main(["push-and-reply", "--pr", "1"]), 1)
+        self.assertIn("no push attempted", json.loads(out.getvalue())["reason"])
+        self.assertEqual(self.git("ls-remote", "origin", "refs/heads/topic").split()[0], self.head)
+        st = self.cli("status")
+        self.assertEqual((st["pending_handoff"]["phase"], st["fix_rounds_used"]), ("pushing", 0))
 
     def test_push_stops_when_the_cap_passes_during_the_rebase_fetch(self):
         self.cli("start")
