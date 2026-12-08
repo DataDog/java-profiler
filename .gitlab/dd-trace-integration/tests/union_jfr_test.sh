@@ -155,6 +155,9 @@ grep -qF "TEST_DURATION must be a number of seconds" "${SCRIPT}" \
   || fail "run-integration-test.sh must reject a non-numeric TEST_DURATION before using it in arithmetic"
 pass "a non-numeric TEST_DURATION is rejected before the arithmetic uses it"
 
+# The single quotes are deliberate: grep -F matches the script's literal
+# source text, and $(...) is not an expansion here.
+# shellcheck disable=SC2016
 grep -qF 'MIN_WINDOWS=$(min_windows "${TEST_DURATION}" "${UPLOAD_PERIOD}")' "${SCRIPT}" \
   || fail "MIN_WINDOWS must stay derived through min_windows from TEST_DURATION and UPLOAD_PERIOD"
 grep -qF -- "-Ddd.profiling.upload.period=\${UPLOAD_PERIOD}" "${SCRIPT}" \
