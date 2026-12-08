@@ -219,7 +219,7 @@ result alone does not confirm coverage of the required checks.
 
 | Change kind | Production verification |
 | --- | --- |
-| Ships in the library artifact | The [release train](building/ReleaseTrain.md) publishes the release containing the change to Maven Central. Verification completes only when that release's dd-trace-java dependency bump PR merges with green CI, including profiling integration tests. Track customer telemetry at release level, not per ticket. |
+| Ships in the library artifact | The [release train](building/ReleaseTrain.md) publishes the release containing the change to Maven Central. Verification completes when that release's dd-trace-java dependency bump PR merges with green CI, including profiling integration tests. When the bump is skipped because the release is older than dd-trace-java's pin, verify on publication instead: confirm the change is present in the published release and record the skip warning on the ticket. Track customer telemetry at release level, not per ticket. |
 | Repository machinery (CI, hooks, release automation, `utils/` scripts) | Verify the machinery's next real run on `main` after merge. |
 | Agent configuration (`AGENTS.md`, skills) | The ticket assignee checks the changed behavior on `main` in a fresh session with normal harness settings and a representative task. Use a real follow-up ticket if the rule only applies during real tracked work. Record the result and session on the original ticket. |
 | Docs only, with no operational effect | No `production-check` criteria by default. |
@@ -235,10 +235,13 @@ The assignee tracks the artifact check for their ticket:
    release. A skipped train alone does not change the target version.
 2. **When the release is published:** Confirm that it contains the change.
    Correct `fixVersion` if the version differs. Follow the matching dd-trace-java
-   bump PR.
+   bump PR, if one opens.
 3. **When the bump PR merges with green CI:** Link it on the ticket and mark the
-   artifact check as passed. Close the ticket only when every acceptance
-   criterion has passing evidence.
+   artifact check as passed. When the bump is skipped because the release is older
+   than dd-trace-java's pin, record the skip warning and mark the artifact check as
+   passed on the confirmed publication. A change that must also reach the newer pin
+   is filed as a new Intent ticket linked to the original change. Close the
+   ticket only when every acceptance criterion has passing evidence.
 
 This optional Jira filter shows tickets with an assigned release version,
 including published versions:
