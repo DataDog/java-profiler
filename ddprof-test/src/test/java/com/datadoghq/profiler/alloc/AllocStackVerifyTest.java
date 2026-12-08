@@ -126,7 +126,9 @@ public class AllocStackVerifyTest extends AbstractProfilerTest {
    */
   @Test
   public void deoptimizedFramesMatchGetStackTrace() throws Exception {
-    assumeTrue(Platform.isLinux(), "The deoptimization test requires Linux profiler counters");
+    assumeTrue(
+        Platform.isLinux() || !profiler.getDebugCounters().isEmpty(),
+        "This build does not expose profiler counters");
     // More task classes than the JIT profiles at task.run(): with fewer, Graal inlines the
     // profiled ones behind a type check and traps on the deopt task before the CHA break.
     Runnable[] warmUp = {
