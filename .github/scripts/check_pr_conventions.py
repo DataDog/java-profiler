@@ -199,20 +199,18 @@ def parse_human_review(lines):
                 continue
             level = "mandatory" if m_label.group(1).lower() == "mandatory" else "recommended"
             # The reason may surround the label mention ("...because it changes signal
-            # handlers (label human_review:mandatory).") — keep both sides, and drop a
-            # parenthetical that merely echoes the label, so "(label human_review:x)"
-            # alone cannot pass as a reason.
-            # Removing the mention keeps prose on both sides ("...because it changes
-            # signal handlers (label human_review:mandatory).").
+            # handlers (label human_review:mandatory).") — keep both sides; the shared
+            # cleanup below drops a parenthetical that merely echoes the label.
             remainder = rest[: m_label.start()] + rest[m_label.end() :]
         levels.append(level)
         remainder = LABEL_ECHO.sub("", remainder)
 
         def _drop_empty_echo(m):
-            # A parenthetical that holds no reason text once the label mention is gone
-            # ("(label `x`)") is dropped, so the echo alone cannot pass as a reason;
-            # "(label x; the real reason)" keeps its reason.
+            # A parenthetical that holds no reason text once the label mention and any
+            # human_review:* echo are gone ("(label `x`)") is dropped, so the echo alone
+            # cannot pass as a reason; "(label x; the real reason)" keeps its reason.
             inner = re.sub(r"\blabel\b", "", m.group(1), flags=re.IGNORECASE)
+            inner = LABEL_ONLY.sub(" ", inner)
             return m.group(0) if REASON_CONTENT.search(inner) else " "
         remainder = re.sub(r"\(([^()]*)\)", _drop_empty_echo, remainder,
                            flags=re.IGNORECASE)
