@@ -198,7 +198,9 @@ def parse_human_review(lines):
                 )
                 continue
             level = "mandatory" if m_label.group(1).lower() == "mandatory" else "recommended"
-            remainder = rest[m_label.end() :]
+            # The reason may surround the label mention ("...because it changes signal
+            # handlers (label human_review:mandatory).") — keep both sides.
+            remainder = rest[: m_label.start()] + rest[m_label.end() :]
         levels.append(level)
         remainder = LABEL_ECHO.sub("", remainder)
         if not REASON_CONTENT.search(remainder):
