@@ -83,7 +83,8 @@ return to the seed and must meet exactly one arena that fails the check.
 
 All reads of arena memory use `SafeAccess::safeCopy`. A fault becomes the
 status `fault`. The walk needs the SIGSEGV/SIGBUS handler that
-`Profiler::setupSignalHandlers()` installs on HotSpot and OpenJ9.
+`Profiler::setupSignalHandlers()` installs. `Profiler::faultHandlersInstalled()` tells
+the walk whether the handler is in place.
 
 For each arena, `system_mem` must be non-zero and a multiple of 4096, and
 `max_system_mem` must not be smaller than `system_mem`.
@@ -116,7 +117,7 @@ for layout `2.17-2.22`, which has no such field.
 |---|---|
 | `ok` | The walk is trustworthy |
 | `unsupported-platform` | Not Linux with glibc (walker stub) |
-| `unsupported-jvm` | The JVM is neither HotSpot nor OpenJ9 (for example Zing) |
+| `unsupported-jvm` | The SIGSEGV/SIGBUS handler is not installed, so a fault cannot be recovered. `VM::ready()` installs it before any recording starts, so a running profiler does not report this value |
 | `replaced-allocator` | A replacement allocator is active, or an ASan/TSan build |
 | `hugetlb-tunable` | `glibc.malloc.hugetlb` is 2 or more in `GLIBC_TUNABLES`, so the heap size is not 64 MiB |
 | `no-seed` | No non-main-arena chunk was available |
@@ -288,7 +289,7 @@ written, and the walk still runs.
 
 | Situation | Result |
 |---|---|
-| Zing, or any JVM other than HotSpot and OpenJ9 | `walkStatus=unsupported-jvm`, no walk, no warning |
+| SIGSEGV/SIGBUS handler not installed | `walkStatus=unsupported-jvm`, no walk, no warning |
 | Replacement allocator (`mallctl` or `tc_malloc_size` symbol found), ASan or TSan build | `replaced-allocator`, no walk, no warning |
 | `glibc.malloc.hugetlb` 2 or more | `hugetlb-tunable`, no walk, no warning |
 | No CPU quota | Condition 1 is false. Stats are still written |

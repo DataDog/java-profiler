@@ -1,5 +1,6 @@
 /*
  * Copyright 2020 Andrei Pangin
+ * Copyright 2026, Datadog, Inc.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -53,6 +54,7 @@ private:
   volatile unsigned int _base_index;
   volatile int _size;
 #ifdef UNIT_TEST
+  static inline bool _fail_root_alloc_for_test = false;
   bool _fail_table_alloc_for_test = false;
   int _table_alloc_failures_for_test = 0;
   bool _fail_key_alloc_for_test = false;
@@ -64,6 +66,7 @@ private:
     }
     return false;
   }
+  bool failRootAlloc() const { return _fail_root_alloc_for_test; }
   bool failTableAlloc() {
     if (_fail_table_alloc_for_test) {
       _table_alloc_failures_for_test++;
@@ -72,6 +75,7 @@ private:
     return false;
   }
 #else
+  bool failRootAlloc() const { return false; }
   bool failTableAlloc() const { return false; }
   bool failKeyAlloc() const { return false; }
 #endif
@@ -89,13 +93,24 @@ private:
 public:
   Dictionary() : Dictionary(0) {}
   Dictionary(int id) : _id(id) {
-    _table = (DictTable *)calloc(1, sizeof(DictTable));
+    _table = failRootAlloc() ? NULL : static_cast<DictTable *>(calloc(1, sizeof(DictTable)));
+    _size = 0;
+    _base_index = 1;
+    if (_table == NULL) {
+      // Every lookup then fails like a failed insert and collect() is empty.
+      // No counter is touched: they are shared by id with live sibling dictionaries.
+      return;
+    }
     Counters::set(DICTIONARY_PAGES, 1, id);
     Counters::set(DICTIONARY_BYTES, sizeof(DictTable), id);
-    NativeMem::record(NM_DICTIONARY, (long long)sizeof(DictTable));
-    _table->base_index = _base_index = 1;
-    _size = 0;
+    NativeMem::record(NM_DICTIONARY, static_cast<long long>(sizeof(DictTable)));
+    _table->base_index = 1;
   }
+  // Owns _table: a copy would share it and free it twice.
+  Dictionary(const Dictionary &) = delete;
+  Dictionary &operator=(const Dictionary &) = delete;
+  Dictionary(Dictionary &&) = delete;
+  Dictionary &operator=(Dictionary &&) = delete;
   ~Dictionary();
 
   void clear();
@@ -106,13 +121,16 @@ public:
   }
   int tableAllocFailuresForTest() const { return _table_alloc_failures_for_test; }
   void failKeyAllocationForTest(bool fail) { _fail_key_alloc_for_test = fail; }
+  static void failRootAllocationForTest(bool fail) { _fail_root_alloc_for_test = fail; }
+  bool hasTableForTest() const { return _table != NULL; }
   int keyAllocFailuresForTest() const { return _key_alloc_failures_for_test; }
 #endif
 
   bool         check(const char* key);
   // NOT signal-safe: inserting lookups malloc/calloc on miss. Signal handlers use
   // bounded_lookup(key, length, 0), which never inserts and returns INT_MAX on
-  // miss. A failed insert allocation returns 0 (lookup) or INT_MAX (bounded).
+  // miss. A failed key, overflow-table or constructor root-table allocation makes
+  // lookup return 0 and bounded_lookup return INT_MAX.
   unsigned int lookup(const char *key);
   unsigned int lookup(const char *key, size_t length);
   unsigned int bounded_lookup(const char *key, size_t length, int size_limit);

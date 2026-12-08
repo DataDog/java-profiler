@@ -305,13 +305,16 @@ log_info ""
 # recordings and makes registered types look absent.
 
 # jfr-shell (jafar) requires Java 25 (class file version 69.0)
-# Always use --java 25 to let jbang download the correct JDK
-unset JAVA_VERSION  # Prevent jbang from picking up test JDK version
+# Unset JAVA_HOME and JAVA_VERSION so jbang uses its managed JDK 25 rather than the test JVM
+unset JAVA_VERSION JAVA_HOME
 
 log_info "Using Java 25 for jbang (required by jfr-shell)"
 
 # jbang resolves jafar-shell from Maven Central, which CI runners can't reach directly.
 # Route it through the same internal Maven proxy Gradle uses (MAVEN_REPOSITORY_PROXY).
+# test-validation/jfr-shell.java pins jafar-shell to 0.30.0 (the catalog alias
+# re-resolves its launcher per runner); see that file for why the pin must not
+# follow the catalog.
 JBANG_REPOS_OPT=""
 if [ -n "${MAVEN_REPOSITORY_PROXY:-}" ]; then
   JBANG_REPOS_OPT="--repos=\"central=${MAVEN_REPOSITORY_PROXY}\""
@@ -322,12 +325,19 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROBE_SCRIPT="${SCRIPT_DIR}/probe-event-types.jfrs"
 if [ ! -f "${PROBE_SCRIPT}" ]; then
   log_warn "Probe script not found at ${PROBE_SCRIPT}; assuming all event types are present"
-elif ! EVENT_PROBE=$(eval "jbang --java 25 ${JBANG_REPOS_OPT} jfr-shell@btraceio script \"${PROBE_SCRIPT}\" \"${JFR_FILE}\"" 2>/dev/null) \
-    || ! echo "${EVENT_PROBE}" | grep -q "PROBE_COMPLETE"; then
-  # An incomplete probe (recording unreadable, jfr-shell failure) must not
-  # gate real queries off: default to present, as when no probe ran at all.
-  log_warn "Event-type probe did not complete on ${JFR_FILE}; assuming all event types are present"
-  EVENT_PROBE=""
+else
+  # --continue-on-error: a type the engine cannot resolve fails its `set` by
+  # design (the absent-type HAS line is suppressed) and must not abort the
+  # probe. 0.30.0 then exits 1 whenever a tracked custom type is absent, so the
+  # completeness signal is PROBE_COMPLETE in the output, never the exit code.
+  EVENT_PROBE=$(eval "jbang --java 25 ${JBANG_REPOS_OPT} \"${SCRIPT_DIR}/jfr-shell.java\" script --continue-on-error \"${PROBE_SCRIPT}\" \"${JFR_FILE}\"" 2>/dev/null) || true
+  if ! echo "${EVENT_PROBE}" | grep -q "PROBE_COMPLETE"; then
+    # An incomplete probe (recording unreadable, jfr-shell failure) must not
+    # silently gate the queries off: default to all-present. A genuinely
+    # absent type then fails its validation `set` and the run fails loudly.
+    log_warn "Event-type probe did not complete on ${JFR_FILE}; assuming all event types are present"
+    EVENT_PROBE=""
+  fi
 fi
 
 has_event_type() {
@@ -382,7 +392,7 @@ if [ -f /tmp/skip-jfr-validation ]; then
 fi
 
 # Pass calculated thresholds directly (single source of truth - no duplicate logic in jfrs)
-VALIDATION_CMD="jbang --java 25 ${JBANG_REPOS_OPT} jfr-shell@btraceio script \"${VALIDATION_SCRIPT}\" \"${JFR_FILE}\" \"${PROFILE}\" \"${MIN_EXECUTION_SAMPLES}\" \"${MIN_ALLOCATION_SAMPLES}\" \"${MIN_THREAD_COUNT}\" \"${EXPECTED_CPU_EVENT}\" \"${EXPECTED_ALLOC_EVENT}\" \"${CHECK_ENDPOINT}\" \"${UNEXPECTED_JDK_EXEC}\" \"${UNEXPECTED_JDK_ALLOC}\" \"${UNEXPECTED_DD_EXEC}\" \"${UNEXPECTED_DD_ALLOC}\" \"${UNEXPECTED_ENDPOINT}\" \"${HAS_JDK_EXEC}\" \"${HAS_DD_EXEC}\" \"${HAS_JDK_ALLOC}\" \"${HAS_DD_ALLOC}\" \"${HAS_JDK_THREAD_ALLOC}\" \"${HAS_DD_ENDPOINT}\""
+VALIDATION_CMD="jbang --java 25 ${JBANG_REPOS_OPT} \"${SCRIPT_DIR}/jfr-shell.java\" script \"${VALIDATION_SCRIPT}\" \"${JFR_FILE}\" \"${PROFILE}\" \"${MIN_EXECUTION_SAMPLES}\" \"${MIN_ALLOCATION_SAMPLES}\" \"${MIN_THREAD_COUNT}\" \"${EXPECTED_CPU_EVENT}\" \"${EXPECTED_ALLOC_EVENT}\" \"${CHECK_ENDPOINT}\" \"${UNEXPECTED_JDK_EXEC}\" \"${UNEXPECTED_JDK_ALLOC}\" \"${UNEXPECTED_DD_EXEC}\" \"${UNEXPECTED_DD_ALLOC}\" \"${UNEXPECTED_ENDPOINT}\" \"${HAS_JDK_EXEC}\" \"${HAS_DD_EXEC}\" \"${HAS_JDK_ALLOC}\" \"${HAS_DD_ALLOC}\" \"${HAS_JDK_THREAD_ALLOC}\" \"${HAS_DD_ENDPOINT}\""
 
 if [ -n "${OUTPUT_FILE}" ]; then
   # Set up trap to write failure marker if script is killed/crashes
