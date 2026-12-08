@@ -594,6 +594,17 @@ class VMStructs {
         return *(const int32_t*)addr;
     }
 
+    // A u16 field such as ConstMethod::_method_idnum is only 2-byte aligned, so the
+    // plain load reads exactly 16 bits; SafeAccess has no 16-bit fetch (little-endian).
+    template <bool safe>
+    VM_PLAIN_LOAD static uint16_t loadU16(const void* addr, uint16_t fallback) {
+        if (safe) {
+            return (uint16_t)SafeAccess::load32((int32_t*)addr, fallback);
+        }
+        assert(crashProtectionActive());
+        return *(const uint16_t*)addr;
+    }
+
     static bool goodPtr(const void* ptr) {
         return (uintptr_t)ptr >= 0x1000 && ((uintptr_t)ptr & (sizeof(uintptr_t) - 1)) == 0;
     }

@@ -25,6 +25,8 @@ public:
     static void* loadPtr(const void* addr, void* fallback) { return VMStructs::loadPtr<safe>(addr, fallback); }
     template <bool safe>
     static int32_t load32(const void* addr, int32_t fallback) { return VMStructs::load32<safe>(addr, fallback); }
+    template <bool safe>
+    static uint16_t loadU16(const void* addr, uint16_t fallback) { return VMStructs::loadU16<safe>(addr, fallback); }
 };
 
 class VMStructsSafeTemplateTest : public ::testing::Test {
@@ -137,6 +139,17 @@ TEST_F(VMStructsSafeTemplateTest, PlainRangeCheckRejectsAWrappingRange) {
         readable = vmReadableRange<false>(reinterpret_cast<const void*>(UINTPTR_MAX - 2), 8);
     })) << "the wrapping range was touched";
     EXPECT_FALSE(readable);
+}
+
+// A u16 field is only 2-byte aligned: loadU16 reads exactly those 16 bits.
+// Under UBSan a 4-byte read here is reported as a misaligned load.
+TEST_F(VMStructsSafeTemplateTest, U16LoadsReadA2ByteAlignedField) {
+    alignas(8) unsigned char bytes[8] = {0, 0, 0x34, 0x12, 0x78, 0x56, 0, 0};
+    const void* field = bytes + 2;
+    EXPECT_EQ(0x1234, VMStructsLoads::loadU16<true>(field, 0));
+    uint16_t plain = 0;
+    ASSERT_TRUE(runInProtectedWindow(_pt, [&] { plain = VMStructsLoads::loadU16<false>(field, 0); }));
+    EXPECT_EQ(0x1234, plain);
 }
 
 TEST_F(VMStructsSafeTemplateTest, KlassTraceIdReadHonorsSafe) {

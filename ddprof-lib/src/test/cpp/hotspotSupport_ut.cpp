@@ -742,6 +742,8 @@ TEST_P(AsgctVtableReceiverTest, VmCompiledFrameWithNullMethodDoesNotFault) {
     _layout.set(_nmethod_state_offset, offset(offsetof(Blob, state)));
     // The blob size lies past every code pc, so the frame reads as incomplete.
     _layout.set(_frame_complete_offset, offset(offsetof(Blob, size)));
+    // The prologue unwinder reads entry(): point it at the null, aligned method slot.
+    _layout.set(_nmethod_entry_address, offset(offsetof(Blob, method)));
     // Any zero word reads as "no vframe array", i.e. not in deoptimization.
     _layout.set(_thread_vframe_offset, offset(offsetof(Thread, anchor) + offsetof(Anchor, fp)));
     _layout.set(_blocks[1].blob.name, static_cast<const char*>("nmethod"));

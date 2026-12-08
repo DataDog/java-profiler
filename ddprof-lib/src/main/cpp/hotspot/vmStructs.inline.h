@@ -150,7 +150,7 @@ jmethodID VMMethod::id() {
     }
 
     const char* cpool = (const char*) loadPtr<safe>(const_method + _constmethod_constants_offset, nullptr);
-    unsigned short num = (unsigned short) load32<safe>(const_method + _constmethod_idnum_offset, 0);
+    unsigned short num = loadU16<safe>(const_method + _constmethod_idnum_offset, 0);
     if (goodPtr(cpool)) {
         VMKlass* holder = (VMKlass*) loadPtr<safe>(cpool + _pool_holder_offset, nullptr);
         if (goodPtr(holder)) {

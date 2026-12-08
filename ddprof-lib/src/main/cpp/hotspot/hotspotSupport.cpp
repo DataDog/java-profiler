@@ -233,15 +233,18 @@ void HotspotSupport::fillJavaFrame(ASGCT_CallFrame& frame, FrameTypeId type, int
             fillFrame(frame, type, bci, JMETHODID_NOT_WALKABLE);
         } else if (JVMSupport::getLoadState() != JVMSupport::Lazy_loaded) {
             fillFrameRaw(frame, type, bci, method);
-        } else if (!lazyFrameTag(method, &tag)) {
-            // fjmethodid=lazy, but the holder is null or the trace ID offset unknown.
-            // Without a tag the frame could be mistaken for one of a later
-            // class at the same address, so keep it structurally but resolve
-            // it as unknown.
-            Counters::increment(WALKVM_RAW_FRAME_UNTAGGABLE);
-            fillFrame(frame, type, bci, JMETHODID_NOT_WALKABLE);
         } else {
-            fillFrameRawTagged(frame, type, bci, method, tag);
+            // Written first: the caller already counted this slot, and a fault in
+            // lazyFrameTag()'s plain loads lands in the walk's pad with it kept.
+            fillFrame(frame, type, bci, JMETHODID_NOT_WALKABLE);
+            if (lazyFrameTag(method, &tag)) {
+                fillFrameRawTagged(frame, type, bci, method, tag);
+            } else {
+                // fjmethodid=lazy, but the holder is null or the trace ID offset unknown.
+                // Without a tag the frame could be mistaken for one of a later class
+                // at the same address, so keep it structurally but resolve it as unknown.
+                Counters::increment(WALKVM_RAW_FRAME_UNTAGGABLE);
+            }
         }
     } else {
         // fjmethodid=true: all jmethodIDs should be preloaded, so nullptr is
