@@ -160,13 +160,14 @@ pass "both scenario call sites build the union and keep the window guards"
 # java invocation actually passes, so a changed period cannot silently detach
 # MIN_WINDOWS from reality. min_windows is evaluated here, not grepped: the
 # boundary behavior (default run, short but multi-window run, and durations
-# at or below one period that must clamp to 1 instead of turning the
+# at or below two periods that must clamp to 1 instead of turning the
 # window-count gate vacuous) is what the grep pins cannot check.
-[ "$(min_windows 60 10)" = 5 ] || fail "min_windows 60 10 should be 5, got: $(min_windows 60 10)"
-[ "$(min_windows 30 10)" = 2 ] || fail "min_windows 30 10 should be 2, got: $(min_windows 30 10)"
-[ "$(min_windows 19 10)" = 1 ] || fail "min_windows 19 10 should be 1, got: $(min_windows 19 10)"
+[ "$(min_windows 60 10)" = 4 ] || fail "min_windows 60 10 should be 4, got: $(min_windows 60 10)"
+[ "$(min_windows 40 10)" = 2 ] || fail "min_windows 40 10 should be 2, got: $(min_windows 40 10)"
+[ "$(min_windows 29 10)" = 1 ] \
+  || fail "min_windows 29 10 must clamp to 1 (an unclamped 0 disables the gate), got: $(min_windows 29 10)"
 [ "$(min_windows 10 10)" = 1 ] \
-  || fail "min_windows 10 10 must clamp to 1 (an unclamped 0 disables the gate), got: $(min_windows 10 10)"
+  || fail "min_windows 10 10 must clamp to 1 (an unclamped -1 disables the gate), got: $(min_windows 10 10)"
 [ "$(min_windows 5 10)" = 1 ] \
   || fail "min_windows 5 10 must clamp to 1 (an unclamped -1 disables the gate), got: $(min_windows 5 10)"
 pass "min_windows computes the guaranteed floor and never turns vacuous"

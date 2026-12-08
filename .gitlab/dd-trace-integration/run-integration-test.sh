@@ -357,15 +357,15 @@ log_info "Threshold multiplier: ${THRESHOLD_MULTIPLIER} (platform=${PLATFORM_MUL
 
 # min_windows <duration> <period> — the guaranteed dump count for a run of
 # <duration> seconds at one snapshot per <period>. The recording start is not
-# phase-locked to the app's duration clock (premain start, or a startup delay
-# of up to one upload period when the JVM disables start-force-first — JDK 8
-# does), so the first window can be lost; <duration>/<period> - 1 bounds every
-# phase. The floor of 1 keeps the count well-defined for a duration below two
-# periods, where no more than one window is guaranteed anyway.
+# phase-locked to the app's duration clock: the JDK-8 startup delay of up to
+# one upload period and the shutdown race together can cost two windows (an
+# arm64 hotspot-8 run delivered duration/period - 2 with a healthy profiler),
+# so <duration>/<period> - 2 bounds every phase. The floor of 1 keeps the
+# count well-defined for a duration below three periods.
 min_windows() {
   # 10# forces base 10: a leading-zero TEST_DURATION (08, 09) is otherwise
   # parsed as octal and aborts the arithmetic.
-  local n=$(( 10#$1 / $2 - 1 ))
+  local n=$(( 10#$1 / $2 - 2 ))
   if [ "${n}" -lt 1 ]; then
     n=1
   fi
@@ -384,7 +384,7 @@ esac
 
 MIN_WINDOWS=$(min_windows "${TEST_DURATION}" "${UPLOAD_PERIOD}")
 
-log_info "Expected upload windows: >=${MIN_WINDOWS} (${TEST_DURATION}s at ${UPLOAD_PERIOD}s each, minus one for the unaligned start)"
+log_info "Expected upload windows: >=${MIN_WINDOWS} (${TEST_DURATION}s at ${UPLOAD_PERIOD}s each, minus two for the unaligned start and shutdown slip)"
 
 # ========================================
 # Find Patched Agent
