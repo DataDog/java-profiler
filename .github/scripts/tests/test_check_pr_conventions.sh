@@ -118,6 +118,28 @@ Quoting the template:
 ```
 ````'
 expect "a four-backtick block keeps inner fences fenced" 0 "$QUOTED_MD" '[]' alice
+NESTED_CLOSE=$(cat <<'EOF'
+**What does this PR do?**:
+x
+
+**Motivation**:
+y
+
+**Additional Notes**:
+- **Human review:** not needed — none.
+
+**How to test the change?**:
+```text
+- [ ] JIRA: [JIRA-XXXX]
+````
+
+- [ ] JIRA: [JIRA-XXXX]
+
+**For Datadog employees**:
+- [x] JIRA: PROF-7
+EOF
+)
+expect "a longer close fence ends the block (pins >= over >)" 1 "$NESTED_CLOSE" '[]' alice
 
 # --- markdown headings accepted ---
 MD_BODY='## What does this PR do?
