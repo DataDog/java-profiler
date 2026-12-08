@@ -733,8 +733,8 @@ MethodInfo *Lookup::resolveMethod(ASGCT_CallFrame &frame) {
   // nothing here that can fault, hence nothing to recover from. Worth
   // special-casing because it is the common case once a chunk is warm, and
   // arming the protection below is not free: initCurrentThreadSignalSafe()
-  // blocks and unblocks signals and sigsetjmp(..., 1) reads the signal mask,
-  // three syscalls on a loop that runs once per frame per trace.
+  // blocks and unblocks signals and arming reads the signal mask (sigsetjmp,
+  // or JmpCtxScope on macOS), three syscalls on a loop that runs once per frame per trace.
   if (bci != BCI_VTABLE_RECEIVER) {
     MethodMap::iterator it = _method_map->find(methodKey(frame, method_id, bci, 0));
     if (it != _method_map->end() && it->second._mark) {

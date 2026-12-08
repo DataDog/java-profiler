@@ -53,7 +53,7 @@ public class TlsPrimingTest extends AbstractProfilerTest {
 
   private static final String HOTSPOT_COMPILER_THREAD_PREFIX = "C1 CompilerThre";
   private static final String J9_COMPILER_THREAD_PREFIX = "JIT Compilation Thread";
-  // HotSpot on macOS prefixes the native thread names the profiler records.
+  // HotSpot's BSD port prefixes the native thread names the profiler records on macOS.
   private static final String MACOS_NATIVE_THREAD_NAME_PREFIX = "Java: ";
 
   // Distinct methods, each invoked enough times to individually cross the
@@ -100,7 +100,9 @@ public class TlsPrimingTest extends AbstractProfilerTest {
     String compilerPrefix =
         Platform.isJ9() ? J9_COMPILER_THREAD_PREFIX : HOTSPOT_COMPILER_THREAD_PREFIX;
     String expectedPrefix =
-        Platform.isMac() ? MACOS_NATIVE_THREAD_NAME_PREFIX + compilerPrefix : compilerPrefix;
+        Platform.isMac() && !Platform.isJ9()
+            ? MACOS_NATIVE_THREAD_NAME_PREFIX + compilerPrefix
+            : compilerPrefix;
 
     Set<String> observedThreadNames = new TreeSet<>();
     long totalSamples = 0;

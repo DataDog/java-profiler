@@ -10,6 +10,7 @@
 #include "threadLocalDataPool.h"
 #include "threadLocalData.inline.h"
 
+#include <mutex>
 #include <pthread.h>
 #include <signal.h>
 
@@ -37,6 +38,27 @@ void* unregisteredThread(void* arg) {
   return nullptr;
 }
 
+// Restores the previous SIGPROF disposition on every exit, including a failed ASSERT.
+class SigprofHandlerScope {
+ public:
+  explicit SigprofHandlerScope(void (*handler)(int)) {
+    struct sigaction sa = {};
+    sa.sa_handler = handler;
+    sigemptyset(&sa.sa_mask);
+    _installed = sigaction(SIGPROF, &sa, &_old) == 0;
+  }
+  ~SigprofHandlerScope() {
+    if (_installed) sigaction(SIGPROF, &_old, nullptr);
+  }
+  bool installed() const { return _installed; }
+  SigprofHandlerScope(const SigprofHandlerScope&) = delete;
+  SigprofHandlerScope& operator=(const SigprofHandlerScope&) = delete;
+
+ private:
+  struct sigaction _old = {};
+  bool _installed = false;
+};
+
 }  // namespace
 
 // Without priming, every CPU sample on such a thread is dropped as samples_dropped_thread_local.
@@ -50,19 +72,18 @@ TEST(ThreadLocalPrimingTest, SignalHandlerAttachesPoolSlotReleasedAtThreadExit) 
   ASSERT_TRUE(ProfiledThread::supportPriming());
 #endif
   // Mirrors JVMSupport::initialize(), which creates the pool only when priming is supported.
-  ThreadLocalDataPool::initialize();
-
-  struct sigaction sa = {};
-  sa.sa_handler = primingHandler;
-  sigemptyset(&sa.sa_mask);
-  struct sigaction old_sa;
-  ASSERT_EQ(0, sigaction(SIGPROF, &sa, &old_sa));
+  // initialize() is not idempotent, and --gtest_repeat reruns this test in one process.
+  static std::once_flag pool_once;
+  std::call_once(pool_once, [] { ThreadLocalDataPool::initialize(); });
 
   PrimingProbe probe;
-  pthread_t thread;
-  ASSERT_EQ(0, pthread_create(&thread, nullptr, unregisteredThread, &probe));
-  ASSERT_EQ(0, pthread_join(thread, nullptr));
-  sigaction(SIGPROF, &old_sa, nullptr);
+  {
+    SigprofHandlerScope handler(primingHandler);
+    ASSERT_TRUE(handler.installed());
+    pthread_t thread;
+    ASSERT_EQ(0, pthread_create(&thread, nullptr, unregisteredThread, &probe));
+    ASSERT_EQ(0, pthread_join(thread, nullptr));
+  }
 
   ASSERT_TRUE(probe.unprimed_before_signal);
   ASSERT_NE(nullptr, probe.acquired_in_handler);
