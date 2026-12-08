@@ -198,9 +198,9 @@ public class NativeLibrariesTest extends AbstractProfilerTest {
     return blackhole;
   }
 
-  // Snappy skips ahead on incompressible input, so a fresh allocation and fill per round trip
-  // dominated this phase and few samples landed in libsnappyjava. Reusing the buffers keeps most
-  // of the phase in snappy's native code, where the test looks for samples.
+  // Snappy skips ahead on incompressible input, so a per-round-trip allocation and fill would
+  // outweigh the native work. Reusing the buffers keeps most of the phase in libsnappyjava, where
+  // the test looks for samples.
   private int snappyJava() {
     ByteBuffer data = fill(ByteBuffer.allocateDirect(256 << 10));
     ByteBuffer compressed = ByteBuffer.allocateDirect(Snappy.maxCompressedLength(data.limit()));
