@@ -737,7 +737,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                     }
 
                     // Handle situations when sp is temporarily changed in the compiled code
-                    frame.adjustSP(nm->entry(), scope_pc, sp);
+                    frame.adjustSP(nm->entry(), walk_pc.raw(), sp);
 
                     // Validate NMethod metadata before using frameSize()
                     int frame_size = nm->frameSize();

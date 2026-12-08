@@ -6,7 +6,9 @@
 package com.datadoghq.profiler.alloc;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import com.datadoghq.profiler.AbstractProfilerTest;
 import com.datadoghq.profiler.Platform;
@@ -124,6 +126,7 @@ public class AllocStackVerifyTest extends AbstractProfilerTest {
    */
   @Test
   public void deoptimizedFramesMatchGetStackTrace() throws Exception {
+    assumeTrue(Platform.isLinux(), "The deoptimization test requires Linux profiler counters");
     // More task classes than the JIT profiles at task.run(): with fewer, Graal inlines the
     // profiled ones behind a type check and traps on the deopt task before the CHA break.
     Runnable[] warmUp = {
@@ -187,15 +190,19 @@ public class AllocStackVerifyTest extends AbstractProfilerTest {
     }
     stopProfiler();
     Map<String, Long> counters = profiler.getDebugCounters();
-    if (counters.containsKey("alloc_stack_verified")) {
-      assertTrue(deoptimizedWalks > 0, "no deoptimized frame was walked: " + counters);
-      assertTrue(counters.get("alloc_stack_verified") >= 100, counters.toString());
-      assertEquals(0L, counters.get("alloc_stack_mismatch"), counters.toString());
-    }
+    assertTrue(deoptimizedWalks > 0, "no deoptimized frame was walked: " + counters);
+    assertTrue(requireCounter(counters, "alloc_stack_verified") >= 100, counters.toString());
+    assertEquals(0L, requireCounter(counters, "alloc_stack_mismatch"), counters.toString());
   }
 
   private long deoptOriginalPcWalks() {
-    return profiler.getDebugCounters().getOrDefault("walkvm_deopt_original_pc", 0L);
+    return requireCounter(profiler.getDebugCounters(), "walkvm_deopt_original_pc");
+  }
+
+  private static long requireCounter(Map<String, Long> counters, String name) {
+    Long value = counters.get(name);
+    assertNotNull(value, () -> "missing profiler counter: " + name);
+    return value;
   }
 
   /** Defines its own copy of the DeoptCaller classes, so each copy has an unbroken hierarchy. */
