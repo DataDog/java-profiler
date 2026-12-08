@@ -5,7 +5,7 @@ title: glibc-arm64-openj9-jdk25
 
 ## glibc-arm64-openj9-jdk25 - ✅ PASS
 
-**Date:** 2026-12-08 11:30:57 EST
+**Date:** 2026-12-08 12:19:18 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: glibc-arm64-openj9-jdk25
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 1503 |
-| Sample Rate | 25.05/sec |
-| Health Score | 1566% |
-| Threads | 15 |
+| CPU Samples | 238 |
+| Sample Rate | 3.97/sec |
+| Health Score | 248% |
+| Threads | 6 |
 | Allocations | 0 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 1679 |
-| Sample Rate | 27.98/sec |
-| Health Score | 1749% |
-| Threads | 18 |
+| CPU Samples | 142 |
+| Sample Rate | 2.37/sec |
+| Health Score | 148% |
+| Threads | 8 |
 | Allocations | 0 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 47-47 cores)</summary>
 
 ```
-1796747196 47
-1796747201 47
-1796747206 47
-1796747211 47
-1796747216 47
-1796747221 47
-1796747226 47
-1796747231 47
-1796747236 47
-1796747241 47
-1796747246 47
-1796747251 47
-1796747256 47
-1796747261 47
-1796747266 47
-1796747271 47
-1796747276 47
-1796747281 47
-1796747286 47
-1796747291 47
+1796750110 47
+1796750115 47
+1796750120 47
+1796750125 47
+1796750130 47
+1796750135 47
+1796750140 47
+1796750145 47
+1796750150 47
+1796750155 47
+1796750160 47
+1796750165 47
+1796750170 47
+1796750175 47
+1796750180 47
+1796750185 47
+1796750190 47
+1796750195 47
+1796750200 47
+1796750205 47
 ```
 </details>
 
