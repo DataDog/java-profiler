@@ -202,6 +202,9 @@ expect_grep "unknown human_review label rejected" "unknown human_review label" \
 expect "label mention in prose states the level" 0 \
   "$(full '- Human review: a human reviewer must review this PR (label `human_review:mandatory`); the code was largely agent-written.')" \
   '["human_review:mandatory"]' alice
+expect "prose before the label mention is a reason" 0 \
+  "$(full '- Human review: a human reviewer must review this PR because it changes signal handlers (label human_review:mandatory).')" \
+  '["human_review:mandatory"]' alice
 expect "label mention without a matching label" 1 \
   "$(full '- Human review: a human reviewer must review this PR (label `human_review:mandatory`); the code was largely agent-written.')" \
   '[]' alice
