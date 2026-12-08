@@ -357,7 +357,8 @@ log_info "Threshold multiplier: ${THRESHOLD_MULTIPLIER} (platform=${PLATFORM_MUL
 # phase-locked to the app's duration clock (premain start, or a startup delay
 # of up to one upload period when the JVM disables start-force-first — JDK 8
 # does), so the first window can be lost; <duration>/<period> - 1 bounds every
-# phase. Clamped at 1 so a short duration cannot disable the window-count gate.
+# phase. The floor of 1 keeps the count well-defined for a duration below two
+# periods, where no more than one window is guaranteed anyway.
 min_windows() {
   local n=$(( $1 / $2 - 1 ))
   if [ "${n}" -lt 1 ]; then
@@ -365,6 +366,16 @@ min_windows() {
   fi
   printf '%d\n' "${n}"
 }
+
+# min_windows divides by UPLOAD_PERIOD and the log line interpolates the
+# value, so a non-numeric duration must fail here rather than become a
+# silent zero.
+case "${TEST_DURATION}" in
+  ''|*[!0-9]*)
+    log_error "TEST_DURATION must be a number of seconds, got: '${TEST_DURATION}'"
+    exit 2
+    ;;
+esac
 
 MIN_WINDOWS=$(min_windows "${TEST_DURATION}" "${UPLOAD_PERIOD}")
 
@@ -437,7 +448,12 @@ SCENARIO1_JFR_DIR="/tmp/jfr-profiler-only-${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jd
 SCENARIO1_LOG="/tmp/profiler-only-agent.log"
 
 # The dump path is a fixed /tmp location, so a re-run in the same container
-# would otherwise mix a previous run's windows into the union.
+# would otherwise mix a previous run's windows into the union. The guard keeps
+# env-derived components from turning that cleanup into an arbitrary delete.
+if [[ "${SCENARIO1_JFR_DIR}" != /tmp/jfr-profiler-only-* || "${SCENARIO1_JFR_DIR}" == *..* ]]; then
+  log_error "Dump path must stay a fixed /tmp location, refusing: ${SCENARIO1_JFR_DIR}"
+  exit 1
+fi
 rm -rf "${SCENARIO1_JFR_DIR}"
 mkdir -p "${SCENARIO1_JFR_DIR}"
 
@@ -589,6 +605,10 @@ SCENARIO2_JFR_DIR="/tmp/jfr-tracer-profiler-${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-
 SCENARIO2_LOG="/tmp/tracer-profiler-agent.log"
 
 # Same fixed-path cleanup as scenario 1.
+if [[ "${SCENARIO2_JFR_DIR}" != /tmp/jfr-tracer-profiler-* || "${SCENARIO2_JFR_DIR}" == *..* ]]; then
+  log_error "Dump path must stay a fixed /tmp location, refusing: ${SCENARIO2_JFR_DIR}"
+  exit 1
+fi
 rm -rf "${SCENARIO2_JFR_DIR}"
 mkdir -p "${SCENARIO2_JFR_DIR}"
 

@@ -149,6 +149,12 @@ pass "both scenario call sites build the union and keep the window guards"
   || fail "min_windows 5 10 must clamp to 1 (an unclamped -1 disables the gate), got: $(min_windows 5 10)"
 pass "min_windows computes the guaranteed floor and never turns vacuous"
 
+# A non-numeric TEST_DURATION must fail the run, not become a silent zero in
+# the arithmetic: the script validates it right after min_windows is defined.
+grep -qF "TEST_DURATION must be a number of seconds" "${SCRIPT}" \
+  || fail "run-integration-test.sh must reject a non-numeric TEST_DURATION before using it in arithmetic"
+pass "a non-numeric TEST_DURATION is rejected before the arithmetic uses it"
+
 grep -qF 'MIN_WINDOWS=$(min_windows "${TEST_DURATION}" "${UPLOAD_PERIOD}")' "${SCRIPT}" \
   || fail "MIN_WINDOWS must stay derived through min_windows from TEST_DURATION and UPLOAD_PERIOD"
 grep -qF -- "-Ddd.profiling.upload.period=\${UPLOAD_PERIOD}" "${SCRIPT}" \
@@ -157,12 +163,15 @@ grep -qF -- "-Ddd.profiling.upload.period=\${UPLOAD_PERIOD}" "${SCRIPT}" \
   || fail "both scenario java invocations must set dd.profiling.upload.period"
 
 # A re-run in the same container must not validate a previous run's windows:
-# both scenario dump directories are cleared before the run, not just created.
+# both scenario dump directories are cleared before the run (behind a path
+# guard that keeps the /tmp prefix and rejects traversal), not just created.
 for dir in SCENARIO1_JFR_DIR SCENARIO2_JFR_DIR; do
   grep -qF "rm -rf \"\${${dir}}\"" "${SCRIPT}" \
     || fail "${dir} must be removed before the run so stale windows cannot enter the union"
+  grep -qF "if [[ \"\${${dir}}\" != /tmp/jfr-" "${SCRIPT}" \
+    || fail "${dir} cleanup must be guarded so env-derived components cannot redirect the delete"
 done
-pass "both scenario dump directories are cleared before the run"
+pass "both scenario dump directories are guarded and cleared before the run"
 pass "MIN_WINDOWS stays derived from the upload period both scenarios pass"
 
 [ "${FAILED}" -eq 0 ] || exit 1
