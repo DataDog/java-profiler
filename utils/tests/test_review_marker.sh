@@ -903,6 +903,10 @@ expect "hook allows -R naming this repository" 0 "" \
   hook "gh pr edit 12 -R DataDog/java-profiler --body-file conv-body.md"
 expect "hook allows -R naming another repository" 0 "" \
   hook "gh pr edit 12 -R DataDog/speedlab --body x"
+expect "hook leaves a shell-expanded edit body to CI" 0 "" \
+  hook 'gh pr edit 12 --body "$PR_BODY"'
+expect "hook leaves a shell-expanded create body to CI (regression)" 0 "" \
+  hook 'gh pr create --title Fix --body "$PR_BODY"'
 expect "hook allows -R given before pr" 0 "" \
   hook "gh -R DataDog/speedlab pr edit 12 --body x"
 expect "hook judges a -R hidden in a flag value" 2 "$CONV_MSG" \

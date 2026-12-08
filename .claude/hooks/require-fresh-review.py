@@ -558,6 +558,8 @@ def edit_reason(top, cwd, args_text, pre_text):
             return None
     elif "--body" in values:
         body = last(values.get("--body"))
+        if "$" in body or "`" in body:
+            return None  # shell expansions cannot be known before gh runs
     labels = {l.get("name") for l in pr.get("labels") or [] if isinstance(l, dict)}
     for v in values.get("--remove-label", []):
         labels -= set(v.split(","))
