@@ -132,7 +132,9 @@ class BaseWallClock : public Engine {
         u64 now = OS::nanotime();
         tick_deadline = nextWallClockTick(tick_deadline, static_cast<u64>(period), now);
         if (tick_deadline > now) {
-          OS::sleep(tick_deadline - now);
+          // Resumes after a signal interrupts it: an early return would fire the tick early and
+          // still advance the deadline, pushing the schedule into the future.
+          OS::sleepWhile(tick_deadline - now, _running);
         }
       }
 
