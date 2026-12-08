@@ -202,11 +202,11 @@ def parse_human_review(lines):
             # handlers (label human_review:mandatory).") — keep both sides, and drop a
             # parenthetical that merely echoes the label, so "(label human_review:x)"
             # alone cannot pass as a reason.
-            m_par = re.search(r"\([^()]*" + re.escape(m_label.group(0)) + r"[^()]*\)", rest)
-            if m_par:
-                remainder = rest[: m_par.start()] + " " + rest[m_par.end() :]
-            else:
-                remainder = rest[: m_label.start()] + rest[m_label.end() :]
+            # Removing the mention keeps prose on both sides; a parenthetical that
+            # then holds no reason text ("(label `x`)") is dropped, so the echo alone
+            # cannot pass, while "(label x; the real reason)" keeps its reason.
+            remainder = rest[: m_label.start()] + rest[m_label.end() :]
+            remainder = re.sub(r"\(\s*label[^()]*\)", " ", remainder, flags=re.IGNORECASE)
         levels.append(level)
         remainder = LABEL_ECHO.sub("", remainder)
         if not REASON_CONTENT.search(remainder):

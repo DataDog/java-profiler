@@ -47,7 +47,7 @@ case "$1 $2" in
   "pr list") for b in $OPEN_PRS; do [ "$b" = "$4" ] && { echo 1; exit 0; }; done
              echo 0; exit 0 ;;
   "pr view") case "$*" in
-               *"--json body,labels,author,isCrossRepository"*)
+               *"--json body,labels,author,url,isCrossRepository"*)
                  # printf, not echo: the body holds literal \n escapes that a POSIX
                  # echo would turn into raw newlines and break the JSON.
                  [ -n "$VIEW_EDIT_JSON" ] && printf '%s\n' "$VIEW_EDIT_JSON" && exit 0; exit 1 ;;
@@ -860,8 +860,12 @@ mk_graphql() {
                   commits:{nodes:[{commit:{committedDate:$co}}]}}}}'
 }
 mk_edit_json() { # mk_edit_json <bodyfile> <labels-json> [crossrepo]
+  # crossrepo=true stands in for a foreign repository: the PR's gh-resolved url names
+  # DataDog/speedlab, which the URL-based exemption reads.
   jq -n --rawfile b "$1" --argjson l "$2" --arg x "${3:-false}" \
-    '{body:$b, labels:[$l[]|{name:.}], author:{login:"t", is_bot:false}, isCrossRepository:($x=="true")}'
+    '{body:$b, labels:[$l[]|{name:.}], author:{login:"t", is_bot:false},
+      url:("https://github.com/" + (if $x=="true" then "DataDog/speedlab" else "DataDog/java-profiler" end) + "/pull/12"),
+      isCrossRepository:($x=="true")}'
 }
 HEAD_OID=$(git rev-parse HEAD)
 

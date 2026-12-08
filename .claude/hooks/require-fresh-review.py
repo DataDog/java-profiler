@@ -458,10 +458,21 @@ def known_repo(name, top):
         target = m.group(1).lower()
     else:
         host, sep, rest = n.partition("/")
-        if not sep or host.lower() not in ("github.com", "www.github.com") or \
-                not re.fullmatch(r"[\w.-]+/[\w.-]+", rest):
+        if not sep:
             return None
-        target = rest.lower()
+        if host.lower() in ("github.com", "www.github.com"):
+            if re.fullmatch(r"[\w.-]+/[\w.-]+", rest):
+                target = rest.lower()
+            else:
+                return None
+        elif "." in host or ":" in host:
+            # Another host: not confidently ours. The caller keeps the command gated
+            # and the query's isCrossRepository decides for real.
+            return None
+        elif re.fullmatch(r"[\w.-]+/[\w.-]+", n):
+            target = n.lower()  # bare owner/repo
+        else:
+            return None
     names = {PROTECTED_REPO.lower()}
     for url in remote_urls(top):
         mu = REMOTE_URL.fullmatch(url)
@@ -569,15 +580,13 @@ def edit_reason(top, cwd, args_text, pre_text):
         # from expanded text needs a second, diverging parser.
         if "$" in body or "`" in body:
             return None
+    for v in values.get("--remove-label", []) + values.get("--add-label", []):
+        if "$" in v or "`" in v:
+            return None  # a label the shell will expand: CI judges the result
     if len(selectors) > 1:
         return None  # gh takes one selector; refuse the guess
-    # gh's target: a PR URL selector names its own repository, over -R; else -R; else the
-    # current branch's repository.
-    url = PR_URL.fullmatch(selectors[0]) if selectors else None
-    target = (url.group(1) if url else None) or repo
-    # A foreign target is not exempted here: the query's isCrossRepository is the
-    # authority, so every spelling gh accepts is judged correctly without enumeration.
-    gh_args = ["pr", "view", *selectors, "--json", "body,labels,author,isCrossRepository"]
+    gh_args = ["pr", "view", *selectors, "--json",
+               "body,labels,author,url,isCrossRepository"]
     if repo:
         gh_args[2:2] = ["-R", repo]
     out = gh_query(gh_args, cwd)
@@ -588,13 +597,14 @@ def edit_reason(top, cwd, args_text, pre_text):
     if not isinstance(pr, dict):
         return "cannot resolve the PR's current description and labels (gh failed); " \
                "retry when gh works, or edit on the web UI."
-    if pr.get("isCrossRepository"):
-        return None  # another repository's PR: CI exempts fork PRs too
+    # gh itself resolved the target, so the PR's URL names its repository without any
+    # -R spelling enumeration; a repository that is neither the protected one nor a
+    # checkout remote is not this repo's policy.
+    m_url = PR_URL.fullmatch(pr.get("url") or "")
+    if m_url and not known_repo(m_url.group(1), top):
+        return None
     if not touches_body:
         body = pr.get("body") or ""  # only the labels changed: judge the live description
-    for v in values.get("--remove-label", []) + values.get("--add-label", []):
-        if "$" in v or "`" in v:
-            return None  # a label the shell will expand: CI judges the result
     labels = {l.get("name") for l in pr.get("labels") or [] if isinstance(l, dict)}
     for v in values.get("--remove-label", []):
         labels -= set(v.split(","))
