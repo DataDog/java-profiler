@@ -804,8 +804,8 @@ MethodInfo *Lookup::fillMethod(ASGCT_CallFrame &frame, jmethodID method_id,
   if (sigsetjmp(crash_protection_ctx, CRASH_PROTECTION_SAVEMASK) != 0) {
     // checkFault() absorbed a fault raised somewhere in fillMethod() and
     // jumped back here, bypassing the SIGNAL_HANDLER_GUARD() destructor in
-    // segvHandler()/busHandler(); compensate for it, then disarm before
-    // touching anything else.
+    // segvHandler()/busHandler(); compensate for it, then restore() the landing
+    // pad and mask before touching anything else.
     SIGNAL_HANDLER_UNWIND_AFTER_LONGJMP();
     jmp_scope.restore();
     Counters::increment(METHOD_RESOLVE_FAULT_RECOVERED);

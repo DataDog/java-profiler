@@ -274,6 +274,7 @@ TEST(CrashProtectionSigmask, DisarmKeepsTheCurrentMask) {
     sigemptyset(&usr2);
     sigaddset(&usr2, SIGUSR2);
     pthread_sigmask(SIG_BLOCK, nullptr, &original);
+    ASSERT_EQ(0, sigismember(&original, SIGUSR2)) << "SIGUSR2 must start unblocked";
     bool usr2_blocked = false;
     {
         sigjmp_buf ctx;

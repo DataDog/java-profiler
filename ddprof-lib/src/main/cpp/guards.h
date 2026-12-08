@@ -229,11 +229,12 @@ constexpr int CRASH_PROTECTION_SAVEMASK = 1;
 //   JmpCtxScope jmp_scope(prof_thread);       // pt must be non-null
 //   if (sigsetjmp(ctx, CRASH_PROTECTION_SAVEMASK) != 0) {  // see CRASH_PROTECTION_SAVEMASK
 //     SIGNAL_HANDLER_UNWIND_AFTER_LONGJMP();
-//     jmp_scope.restore();                    // disarm before anything else
+//     jmp_scope.restore();                    // landing pad and mask, before anything else
 //     return recovery_value;
 //   }
 //   jmp_scope.install(&ctx);
 //   ... risky work ...
+//   jmp_scope.disarm();                       // optional early exit that did not jump
 //
 // The one unsupported pattern: calling restore() and then installing a
 // different sigjmp_buf in the same frame without a fresh JmpCtxScope. The

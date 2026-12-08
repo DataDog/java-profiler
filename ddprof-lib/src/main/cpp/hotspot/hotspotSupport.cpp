@@ -2159,8 +2159,8 @@ static bool protectedWalk(ProfiledThread* prof_thread, ResolvedMethod& result, W
     // on macOS (see guards.h).
     if (sigsetjmp(crash_protection_ctx, CRASH_PROTECTION_SAVEMASK) != 0) {
       // checkFault() does a siglongjmp from inside segvHandler, bypassing
-      // segvHandler's SignalHandlerScope destructor. Compensate, then disarm
-      // before touching anything that could fault again.
+      // segvHandler's SignalHandlerScope destructor. Compensate, then restore()
+      // the landing pad and mask before touching anything that could fault again.
       SIGNAL_HANDLER_UNWIND_AFTER_LONGJMP();
       jmp_scope.restore();
       result.release();
