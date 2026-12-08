@@ -5,6 +5,7 @@
 
 package com.datadoghq.profiler.nativelibs;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.datadoghq.profiler.AbstractProfilerTest;
@@ -197,10 +198,9 @@ public class NativeLibrariesTest extends AbstractProfilerTest {
     return blackhole;
   }
 
-  // Snappy skips ahead on incompressible input, so one 256 KiB round trip spends about 12us in
-  // native code, a few percent of the buffer allocation and fill around it. Reusing the buffers
-  // keeps
-  // most of this phase inside libsnappyjava, where the test looks for samples.
+  // Snappy skips ahead on incompressible input, so a fresh allocation and fill per round trip
+  // dominated this phase and few samples landed in libsnappyjava. Reusing the buffers keeps most
+  // of the phase in snappy's native code, where the test looks for samples.
   private int snappyJava() {
     ByteBuffer data = fill(ByteBuffer.allocateDirect(256 << 10));
     ByteBuffer compressed = ByteBuffer.allocateDirect(Snappy.maxCompressedLength(data.limit()));
@@ -212,7 +212,9 @@ public class NativeLibrariesTest extends AbstractProfilerTest {
       target.clear();
       try {
         Snappy.compress(data, compressed);
-        blackhole += Snappy.uncompress(compressed, target);
+        int uncompressed = Snappy.uncompress(compressed, target);
+        assertEquals(data.limit(), uncompressed, "snappy round trip changed the data size");
+        blackhole += uncompressed;
       } catch (IOException e) {
         throw new UncheckedIOException(e);
       }
