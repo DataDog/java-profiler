@@ -20,6 +20,14 @@
 #include "wallClockCounters.h"
 #include "xorshift.h"
 
+// Next tick of the wall-clock timer loop, on an absolute schedule: a relative sleep after each
+// tick adds the tick's work and nanosleep's overshoot (on macOS, ~0.25ms per 1ms sleep) to every
+// period. A schedule already a period behind restarts from `now` instead of bursting.
+inline u64 nextWallClockTick(u64 deadline, u64 period, u64 now) {
+  u64 next = deadline + period;
+  return next < now ? now : next;
+}
+
 class BaseWallClock : public Engine {
   private:
     static std::atomic<bool> _enabled;
@@ -77,6 +85,7 @@ class BaseWallClock : public Engine {
       WallClockEpochEvent epoch(startTime);
 
       ReservoirSampler<ThreadType> reservoir(reservoirSize, TSC::ticks());
+      u64 tick_deadline = OS::nanotime();
 
       while (_running.load(std::memory_order_relaxed)) {
         collectThreads(threads);
@@ -113,12 +122,17 @@ class BaseWallClock : public Engine {
         threads.clear();
         cleanThreads();
 
-        // Get a random sleep duration
+        // Get a random period
         // clamp the random interval to <1,2N-1>
         // the probability of clamping is extremely small, close to zero
-        OS::sleep(std::min(std::max((long int)1,
-                                    static_cast<long int>(xorshift::nextNormal(rng, (double)interval, stddev))),
-                           ((_interval * 2) - 1)));
+        long period = std::min(std::max((long int)1,
+                                        static_cast<long int>(xorshift::nextNormal(rng, (double)interval, stddev))),
+                               ((_interval * 2) - 1));
+        u64 now = OS::nanotime();
+        tick_deadline = nextWallClockTick(tick_deadline, static_cast<u64>(period), now);
+        if (tick_deadline > now) {
+          OS::sleep(tick_deadline - now);
+        }
       }
 
       // `threads` goes out of scope (and frees its buffer) when this function
