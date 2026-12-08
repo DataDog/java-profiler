@@ -907,6 +907,8 @@ expect "hook allows -R given before pr" 0 "" \
   hook "gh -R DataDog/speedlab pr edit 12 --body x"
 expect "hook judges a -R hidden in a flag value" 2 "$CONV_MSG" \
   hook "gh pr edit 12 --milestone \"-R\" --body-file no-review.md"
+expect "hook gates when the pre-pr segment spans two commands" 2 "$CONV_MSG" \
+  hook "gh api x -R evil/repo; gh pr edit 12 --body-file no-review.md"
 expect "hook merges labels under --repo" 2 "$CONV_MSG" \
   hook "gh pr edit 12 --repo DataDog/java-profiler --remove-label human_review:recommended --body-file conv-body.md"
 expect "hook judges a lone - selector" 2 "$CONV_MSG" \

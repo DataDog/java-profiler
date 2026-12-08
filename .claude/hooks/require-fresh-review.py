@@ -31,9 +31,6 @@ GIT_STATE_CHANGE = re.compile(r"\bgit\b[^\n;&|]*?\s(commit|switch|checkout|rebas
 # What an exempted command must spell its target as: no host aliases or other forms.
 OWNER_REPO = re.compile(r"[\w.-]+/[\w.-]+")
 PR_URL = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/\d+/?")
-# A global `-R OWNER/REPO` between `gh` and `pr` (`gh -R o/r pr edit`), the only place
-# outside the subcommand's flags where gh takes a repository for `pr edit`.
-PRE_PR_REPO = re.compile(r"(?:^|\s)(?:-R|--repo)\s*=?\s*([\w.-]+/[\w.-]+)(?=\s|$)")
 # A committer date further ahead than this is a broken clock, not a push from the future:
 # the description gate fails open because no description edit can ever postdate it.
 COMMIT_DATE_SKEW = timedelta(minutes=5)
@@ -407,11 +404,38 @@ def conventions_reason(top, body, labels, author="", is_bot=False, is_fork=False
 
 
 def pre_repo(text):
-    """The global `-R OWNER/REPO` gh accepts between `gh` and `pr`, or None. Only that
-    segment is scanned: a `-R` inside a subcommand flag's value (e.g. `--milestone
-    "-R"`) must not be mistaken for the repository."""
-    m = PRE_PR_REPO.search(text)
-    return m.group(1) if m else None
+    """The global `-R OWNER/REPO` gh accepts between `gh` and `pr`, or None. The
+    segment must be made of global flags alone: an operator or a plain word (as in
+    `gh api x -R evil/repo; gh pr edit ...`, where PR_CMD's lazy middle spans both
+    commands) means the -R belongs to another command, and the edit stays gated."""
+    body = text.strip()
+    if not body.startswith("gh"):
+        return None
+    tokens = shell_words(body[2:])
+    if tokens is None:
+        return None
+    # The matched subcommand (… pr edit) ends the segment; it is not a global flag.
+    if len(tokens) >= 2 and tokens[-2] == "pr" and \
+            tokens[-1] in ("create", "new", "ready", "edit"):
+        tokens = tokens[:-2]
+    repo, i = None, 0
+    while i < len(tokens):
+        t = tokens[i]
+        if t in ("-R", "--repo"):
+            i += 1
+            if i == len(tokens) or not OWNER_REPO.fullmatch(tokens[i]):
+                return None
+            repo = tokens[i]
+        elif t.startswith("--repo=") and OWNER_REPO.fullmatch(t[7:]):
+            repo = t[7:]
+        elif t.startswith("-R") and len(t) > 2 and OWNER_REPO.fullmatch(t[2:]):
+            repo = t[2:]
+        elif t.startswith("-"):
+            pass  # another global flag; gh takes no repository from it here
+        else:
+            return None  # a word or operator: not a pure global-flag segment
+        i += 1
+    return repo
 
 
 def remote_urls(top):
