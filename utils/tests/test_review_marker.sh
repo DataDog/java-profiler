@@ -943,6 +943,8 @@ expect "hook normalizes a URL-qualified -R on edit" 2 "$CONV_MSG" \
   hook "gh pr edit -R https://github.com/DataDog/java-profiler 12 --body-file no-review.md"
 expect "hook leaves an expandable create label to CI" 0 "" \
   hook 'gh pr create --title Fix --body-file conv-body.md -l "$REVIEW_LABEL"'
+expect "hook keeps the ticket check for an expandable create label" 2 "$TICKET_MSG" \
+  hook 'gh pr create --title Fix --body Details -l "$REVIEW_LABEL"'
 expect "hook reads the -l=value spelling" 0 "" \
   hook "gh pr create --title Fix --body-file conv-body.md -l=human_review:recommended"
 expect "hook leaves an expandable edit label to CI" 0 "" \

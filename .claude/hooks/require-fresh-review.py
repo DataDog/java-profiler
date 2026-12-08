@@ -352,10 +352,6 @@ def pr_text(rest, cwd):
         return None
     labels = []
     for v in values.get("--label", []):
-        # A label the shell will expand cannot be known before gh runs; leave the
-        # conventions agreement to CI, as with expanded bodies.
-        if "$" in v or "`" in v:
-            return None
         labels.extend(s for s in v.split(",") if s)
     return title, body, labels
 
@@ -738,7 +734,11 @@ def main():
                     text = pr_text(command[m.start(2):], payload.get("cwd") or os.getcwd())
                     reason = ticket_reason(top, text)
                     if reason is None and text is not None:
-                        reason = conventions_reason(top, text[1], text[2])
+                        # A label the shell will expand cannot be judged before gh runs:
+                        # the conventions agreement fails open to CI, but the ticket
+                        # check above still ran on the known title and body.
+                        if not any("$" in v or "`" in v for v in text[2]):
+                            reason = conventions_reason(top, text[1], text[2])
         if reason:
             print("Blocked `gh pr %s`: %s" % (sub, reason), file=sys.stderr)
             return 2
