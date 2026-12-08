@@ -732,9 +732,9 @@ MethodInfo *Lookup::resolveMethod(ASGCT_CallFrame &frame) {
   // comment) and an already-marked row needs no symbolication -- there is
   // nothing here that can fault, hence nothing to recover from. Worth
   // special-casing because it is the common case once a chunk is warm, and
-  // arming the protection below is not free: initCurrentThreadSignalSafe()
-  // blocks and unblocks signals and arming reads the signal mask (sigsetjmp,
-  // or JmpCtxScope on macOS), three syscalls on a loop that runs once per frame per trace.
+  // arming the protection below is not free: it reads the signal mask
+  // (sigsetjmp, or JmpCtxScope on macOS), a syscall on a loop that runs once
+  // per frame per trace.
   if (bci != BCI_VTABLE_RECEIVER) {
     MethodMap::iterator it = _method_map->find(methodKey(frame, method_id, bci, 0));
     if (it != _method_map->end() && it->second._mark) {
