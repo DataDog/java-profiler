@@ -159,7 +159,9 @@ jobs:
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-path: ${{ steps.subject.outputs.path }}
-          create-storage-record: false
+          # Keep the default storage record: the release verifiers fetch the
+          # attestation by digest with `gh attestation verify` (no --bundle),
+          # which requires a fetchable record on a private repository.
       - name: Attach certification note
         id: certify
         env:

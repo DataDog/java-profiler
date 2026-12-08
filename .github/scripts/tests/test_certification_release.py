@@ -49,6 +49,9 @@ sys.exit(int(os.environ.get('GH_EXIT', 0)))
         self.assertEqual(path.name, 'certified-commit.txt')
         self.assertEqual(path.read_bytes(), (SHA + '\n').encode())
         self.assertIn('subject-path: ${{ steps.subject.outputs.path }}', certify)
+        # The verifier fetches the attestation by digest; without a storage
+        # record `gh attestation verify` finds nothing on a private repository.
+        self.assertNotIn('create-storage-record: false', certify)
         self.assertLess(certify.index('uses: actions/attest@'), certify.index('.github/scripts/certify.sh'))
         result = self.verify(SHA)
         self.assertEqual(result.returncode, 0, result.stderr)
