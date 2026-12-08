@@ -730,7 +730,6 @@ enable_failed:
 // initLibrary() followed by a JNI-triggered attach) -- the VMStructs init below only
 // ever runs once.
 void VM::ready(jvmtiEnv *jvmti, JNIEnv *jni) {
-  // Hotspot specific
   static bool init_signal = false;
   static SpinLock lock;
   ExclusiveLockGuard guard(&lock);

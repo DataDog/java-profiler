@@ -140,6 +140,7 @@ private:
   static void clearSkippedUnregistrations();
   // signal handlers
   static volatile bool _signals_initialized;
+  static std::atomic<bool> _fault_handlers_installed;
 
   // JDK_8313796 workaround for unfixed versions
   static volatile bool _need_JDK_8313796_workaround;
@@ -908,6 +909,11 @@ public:
   // True iff a fault at pc can be one crashHandlerInternal() handles.
   static bool isProfilerOwnedFault(uintptr_t pc);
   static void setupSignalHandlers();
+  // True once setupSignalHandlers() has installed the SIGSEGV/SIGBUS handlers
+  // through which SafeAccess and sigsetjmp-protected walks recover from faults.
+  static bool faultHandlersInstalled() {
+    return _fault_handlers_installed.load(std::memory_order_acquire);
+  }
   static void checkFault(ProfiledThread* thrd, siginfo_t *siginfo, void *ucontext);
 
   static int registerThread(int tid);
