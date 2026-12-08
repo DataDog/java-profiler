@@ -5,7 +5,7 @@ title: glibc-arm64-hotspot-jdk8
 
 ## glibc-arm64-hotspot-jdk8 - ✅ PASS
 
-**Date:** 2026-12-08 08:15:43 EST
+**Date:** 2026-12-08 09:32:31 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,9 +28,9 @@ title: glibc-arm64-hotspot-jdk8
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 88 |
-| Sample Rate | 1.47/sec |
-| Health Score | 92% |
+| CPU Samples | 101 |
+| Sample Rate | 1.68/sec |
+| Health Score | 105% |
 | Threads | 10 |
 | Allocations | 0 |
 
@@ -38,36 +38,36 @@ title: glibc-arm64-hotspot-jdk8
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 72 |
-| Sample Rate | 1.20/sec |
-| Health Score | 75% |
-| Threads | 10 |
+| CPU Samples | 90 |
+| Sample Rate | 1.50/sec |
+| Health Score | 94% |
+| Threads | 13 |
 | Allocations | 0 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 18-18 cores)</summary>
 
 ```
-1796735460 18
-1796735465 18
-1796735470 18
-1796735475 18
-1796735480 18
-1796735485 18
-1796735490 18
-1796735495 18
-1796735500 18
-1796735505 18
-1796735510 18
-1796735515 18
-1796735520 18
-1796735525 18
-1796735530 18
-1796735535 18
-1796735540 18
-1796735545 18
-1796735550 18
-1796735555 18
+1796740043 18
+1796740048 18
+1796740053 18
+1796740058 18
+1796740063 18
+1796740068 18
+1796740073 18
+1796740078 18
+1796740083 18
+1796740088 18
+1796740093 18
+1796740098 18
+1796740103 18
+1796740108 18
+1796740114 18
+1796740119 18
+1796740124 18
+1796740129 18
+1796740134 18
+1796740139 18
 ```
 </details>
 
