@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstring>
 #include "hotspot/vmStructs.h"
+#include "hotspot/vmStructs.inline.h"
 
 // Scoped override of the process-global VMStructs offsets scopePc reads; vmStructs.h
 // befriends this name, and each test translation unit defines its own.
