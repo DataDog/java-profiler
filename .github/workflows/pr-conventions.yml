@@ -24,6 +24,14 @@ jobs:
         with:
           ref: refs/heads/main
           persist-credentials: false
+      - name: "Check out the PR head (bootstrap: main lacks the validator)"
+        if: ${{ github.event.pull_request.number != 0 }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/pull/${{ github.event.pull_request.number }}/head
+          path: pr-head
+          persist-credentials: false
+          sparse-checkout: .github/scripts/check_pr_conventions.py
       - name: Check PR template sections and human-review label agreement
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
@@ -31,13 +39,12 @@ jobs:
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
           PR_IS_BOT: ${{ github.event.pull_request.user.type == 'Bot' }}
           PR_IS_FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
-          PR_MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
         run: |
           if [ ! -f .github/scripts/check_pr_conventions.py ]; then
-            # Bootstrap: this PR introduces the gate, so main cannot carry it yet. A
-            # later main that loses the script without the PR adding it is a real
-            # misconfiguration and must fail, not skip.
-            if git cat-file -e "$PR_MERGE_SHA:.github/scripts/check_pr_conventions.py" 2>/dev/null; then
+            # Bootstrap: this PR introduces the gate, so main cannot carry it yet; the
+            # PR head proves the script ships with the change. A main that loses the
+            # script without a PR adding it is a real misconfiguration and must fail.
+            if [ -f pr-head/.github/scripts/check_pr_conventions.py ]; then
               echo "pr conventions: the gate is not on main yet; skipped (bootstrap)"
               exit 0
             fi
