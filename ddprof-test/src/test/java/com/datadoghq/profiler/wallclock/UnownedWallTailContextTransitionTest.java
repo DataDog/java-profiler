@@ -252,7 +252,10 @@ public class UnownedWallTailContextTransitionTest extends AbstractProfilerTest {
     throw new AssertionError(SPAN_PRECONDITION + "; observed " + misses);
   }
 
-  /** Stops one attempt's recording; a null recording is the base class's own. Idempotent once stop succeeds. */
+  /**
+   * Stops one attempt's recording; a null recording is the base class's own. Idempotent once stop
+   * succeeds.
+   */
   private void stopAttemptRecording(Path recording) {
     if (recording == null) {
       stopProfiler();
