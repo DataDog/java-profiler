@@ -468,6 +468,20 @@ notify-slack-on-failure:
   script:
     - .gitlab/build-deploy/notify_channel.sh alert $(cat version.txt)
 
+watch-github-release:
+  extends: .deploy-sa
+  stage: notify
+  # Watch while assets build; waiting for deploy-artifact would miss the early handoff.
+  needs: []
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_TAG =~ /^v_[0-9]+\.[0-9]+\.[0-9]+$/'
+  allow_failure: true
+  timeout: 50m
+  image: registry.ddbuild.io/slack-notifier:v91289620-4ec922a-latest@sha256:06b24f392ccc383d371c72001520a254edef523bc0bfdc445f487106107b4202
+  tags: ["arch:amd64"]
+  script:
+    - python3 .gitlab/build-deploy/watch_release.py
+
 include:
   - local: .gitlab/common.yml
   - local: .gitlab/dd-trace-integration/.gitlab-ci.yml
