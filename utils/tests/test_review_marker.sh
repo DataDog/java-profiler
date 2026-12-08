@@ -918,6 +918,9 @@ VIEW_NUMBER=12 VIEW_HEAD=feature VIEW_OID=$HEAD_OID VIEW_BASE=main VIEW_REPO=Dat
 VIEW_NUMBER=12 VIEW_HEAD=feature VIEW_OID=$HEAD_OID VIEW_BASE=main VIEW_REPO=DataDog/java-profiler \
   expect "hook passes the ready --repo value to the target check" 2 "cannot resolve" \
   hook "gh pr ready 12 --repo DataDog/speedlab"
+VIEW_NUMBER=12 VIEW_HEAD=feature VIEW_OID=$HEAD_OID VIEW_BASE=main VIEW_REPO=DataDog/java-profiler \
+  expect "hook applies the last -R on ready" 0 "" \
+  hook "gh -R DataDog/speedlab pr ready 12 --repo DataDog/java-profiler"
 unset VIEW_NUMBER VIEW_HEAD VIEW_OID VIEW_BASE VIEW_REPO
 expect "hook merges labels under --repo" 2 "$CONV_MSG" \
   hook "gh pr edit 12 --repo DataDog/java-profiler --remove-label human_review:recommended --body-file conv-body.md"

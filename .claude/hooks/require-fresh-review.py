@@ -606,7 +606,8 @@ def evaluate(source, cwd, sub, args, command, pre):
     if sub == "ready":
         # The repo flag may sit before `pr` (a global -R, from the strict pre-pr
         # segment) or after it (a value-aware scan of the subcommand's args).
-        target = ready_target(args, pre_repo(pre) or flag_repo(args), cwd)
+        # gh applies the last -R: the post-pr flag wins over the global one.
+        target = ready_target(args, flag_repo(args) or pre_repo(pre), cwd)
         if target is None:
             return "cannot resolve the PR's head commit (gh failed); retry when gh works."
         number, pr_id, approved_oid, extra = target
