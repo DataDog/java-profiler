@@ -528,8 +528,9 @@ loop while _running:
 ```
 
 The loop sleeps until an absolute deadline, so per-tick work and `nanosleep`
-overshoot do not lengthen the average period. A loop more than one period
-behind its schedule waits one full period from now.
+overshoot do not lengthen the average period. A tick less than one period late
+fires at once and keeps the schedule. A tick one full period late waits one
+period from now.
 
 `stop()` clears `_running`, wakes the thread with `pthread_kill(WAKEUP_SIGNAL)`
 (`SIGIO`, `os.h:23`), and joins it (`wallClock.cpp:330-339`).

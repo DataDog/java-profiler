@@ -22,11 +22,11 @@
 
 // Next tick of the wall-clock timer loop, on an absolute schedule: a relative sleep after each
 // tick adds the tick's work and nanosleep's overshoot (on macOS, ~0.25ms per 1ms sleep) to every
-// period. A schedule more than a period behind waits one full period from `now`, so a tick whose
-// work outlasts the period cannot spin the timer thread.
+// period. A tick less than a period late fires at once and keeps the schedule; one a full period
+// late waits a period from `now`, so overlong work still pauses the thread once per period of lag.
 inline u64 nextWallClockTick(u64 deadline, u64 period, u64 now) {
   u64 next = deadline + period;
-  return next < now ? now + period : next;
+  return next + period > now ? next : now + period;
 }
 
 class BaseWallClock : public Engine {

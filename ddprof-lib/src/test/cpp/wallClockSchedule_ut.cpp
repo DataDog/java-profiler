@@ -24,27 +24,41 @@ TEST(WallClockScheduleTest, LateTickKeepsTheAbsoluteSchedule) {
   EXPECT_EQ(start + 1000 * PERIOD, deadline);
 }
 
-// A deadline that is already due but not a full period late stays on the schedule.
-TEST(WallClockScheduleTest, NextDeadlineReachedExactlyStaysOnSchedule) {
-  EXPECT_EQ(2 * PERIOD, nextWallClockTick(PERIOD, PERIOD, 2 * PERIOD));
-  EXPECT_EQ(2 * PERIOD, nextWallClockTick(PERIOD, PERIOD, 2 * PERIOD - 1));
+// A next deadline that has passed by less than a period stays on the schedule and fires at once.
+TEST(WallClockScheduleTest, TickLessThanAPeriodLateStaysOnSchedule) {
+  EXPECT_EQ(2 * PERIOD, nextWallClockTick(PERIOD, PERIOD, 2 * PERIOD + 1));
+  EXPECT_EQ(2 * PERIOD, nextWallClockTick(PERIOD, PERIOD, 3 * PERIOD - 1));
 }
 
-// A loop more than a period behind sleeps a full period, however long its work took.
-TEST(WallClockScheduleTest, ScheduleAPeriodBehindWaitsAFullPeriod) {
-  EXPECT_EQ(2 * PERIOD + 1 + PERIOD, nextWallClockTick(PERIOD, PERIOD, 2 * PERIOD + 1));
+// At a full period late the loop waits a period from now instead of catching up.
+TEST(WallClockScheduleTest, TickAFullPeriodLateWaitsAPeriod) {
+  EXPECT_EQ(4 * PERIOD, nextWallClockTick(PERIOD, PERIOD, 3 * PERIOD));
   const u64 now = 10 * PERIOD;
   EXPECT_EQ(now + PERIOD, nextWallClockTick(PERIOD, PERIOD, now));
 }
 
-// Every tick's work outlasting the period must still leave a full-period sleep each time.
-TEST(WallClockScheduleTest, OverlongWorkNeverSkipsTheSleep) {
-  u64 deadline = 0;
-  u64 now = 0;
-  for (int tick = 0; tick < 100; tick++) {
-    now += 3 * PERIOD;  // each tick's work takes three periods
-    deadline = nextWallClockTick(deadline, PERIOD, now);
-    ASSERT_EQ(now + PERIOD, deadline) << "tick " << tick;
-    now = deadline;
+// Work that always outlasts the period runs back to back only until it is a period behind, then
+// waits a full period: at most ceil(period / overrun) ticks in a row skip the sleep.
+TEST(WallClockScheduleTest, OverlongWorkPausesOncePerPeriodOfLag) {
+  for (u64 work : {PERIOD * 3 / 2, 2 * PERIOD, 3 * PERIOD}) {
+    const u64 overrun = work - PERIOD;
+    const int max_run = static_cast<int>((PERIOD + overrun - 1) / overrun);
+    u64 deadline = 0;
+    u64 now = 0;
+    int ticks_without_sleep = 0;
+    int sleeps = 0;
+    for (int tick = 0; tick < 100; tick++) {
+      now += work;
+      deadline = nextWallClockTick(deadline, PERIOD, now);
+      if (deadline > now) {
+        ASSERT_EQ(now + PERIOD, deadline) << "work " << work << ", tick " << tick;
+        now = deadline;
+        ticks_without_sleep = 0;
+        sleeps++;
+      } else {
+        ASSERT_LE(++ticks_without_sleep, max_run) << "work " << work << ", tick " << tick;
+      }
+    }
+    EXPECT_GE(sleeps, 100 / (max_run + 1)) << "work " << work;
   }
 }
