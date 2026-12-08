@@ -919,6 +919,8 @@ expect "hook allows a foreign -R=value on edit" 0 "" \
   hook "gh pr edit -R=DataDog/speedlab 12 --body-file no-review.md"
 expect "hook normalizes a host-qualified -R on edit" 2 "$CONV_MSG" \
   hook "gh pr edit -R github.com/DataDog/java-profiler 12 --body-file no-review.md"
+expect "hook normalizes a URL-qualified -R on edit" 2 "$CONV_MSG" \
+  hook "gh pr edit -R https://github.com/DataDog/java-profiler 12 --body-file no-review.md"
 expect "hook leaves an expandable create label to CI" 0 "" \
   hook 'gh pr create --title Fix --body-file conv-body.md -l "$REVIEW_LABEL"'
 expect "hook reads the -l=value spelling" 0 "" \

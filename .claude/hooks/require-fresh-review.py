@@ -448,7 +448,10 @@ def known_repo(name, top):
     """True when `name` is the protected repository or one of the checkout's remotes
     (lowercased owner/repo). A host-qualified spelling (`github.com/o/r`, as gh accepts
     for -R) is normalized first, so it cannot pose as a foreign repository."""
-    if name.lower().startswith("github.com/"):
+    m = REMOTE_URL.fullmatch(name)
+    if m:
+        name = m.group(1)
+    elif name.lower().startswith("github.com/"):
         name = name[len("github.com/"):]
     names = {PROTECTED_REPO.lower()}
     for url in remote_urls(top):
