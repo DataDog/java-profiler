@@ -9,6 +9,7 @@
 #include "context.h"
 #include "counters.h"
 #include "event.h"
+#include "jniHelper.h"
 #include "profiler.h"
 #include "tsc.h"
 
@@ -76,6 +77,22 @@ bool finishTaskBlockAtExit(ProfiledThread* current,
                            const Context& context, u64 blocker,
                            u64 unblocking_span_id, u64 end_ticks = 0);
 
+// Records a park of the current, remounted virtual thread. elapsed_nanos comes from the
+// caller's System.nanoTime() pair; the interval ends at end_ticks (zero samples TSC::ticks())
+// and is rejected if it starts before this recording enabled TaskBlocks. Leaves carrier state alone.
+bool recordVirtualParkExit(int tid, jthread thread, const VirtualThreadIdentity& identity,
+                           u64 elapsed_nanos, u64 blocker, u64 unblocking_span_id,
+                           u64 end_ticks = 0);
+
+// Records a wait of the current thread inside a trace context, for CPA ("cpa=true"). The caller
+// times the wait with System.nanoTime(), as for recordVirtualParkExit(), so it works for a
+// platform thread and for a remounted virtual thread (identity non-null) alike. Only Java-timed
+// waits with a trace context are recorded here; owned-block producers keep the others. Leaves
+// the block tracker and every carrier state alone, so sampling of the wait is unchanged.
+bool recordTracedTaskBlock(int tid, jthread thread, const VirtualThreadIdentity* identity,
+                           OSThreadState state, u64 elapsed_nanos, u64 blocker,
+                           u64 unblocking_span_id, u32 blocked_task_id, u32 unblocking_task_id);
+
 // JVMTI event callbacks for the native monitor-contention/Object.wait task-block
 // producer. Registered directly into jvmtiEventCallbacks by vmEntry.cpp.
 void JNICALL MonitorContendedEnter(jvmtiEnv *jvmti, JNIEnv *jni, jthread thread,
@@ -90,6 +107,43 @@ void JNICALL MonitorWaited(jvmtiEnv *jvmti, JNIEnv *jni, jthread thread,
 // Returns actual native monitor-event enablement for the caller's admission flag.
 // Disabling is a no-op when the capability was never enabled.
 bool setNativeMonitorTaskBlockEventsEnabled(bool enabled);
+
+// Resolves JavaProfiler.admitCpaWait(int), which the monitor callbacks call on the waiting thread
+// before they record a CPA wait, and the Thread accessors that name a virtual thread. Idempotent;
+// false (exception cleared) when a lookup fails, and then no CPA wait is admitted.
+bool resolveCpaWaitAdmission(JNIEnv *env, jclass profiler_class);
+
+#ifdef UNIT_TEST
+// Replaces the admitCpaWait upcall; nullptr restores it.
+using CpaWaitAdmissionForTest = bool (*)(u32 task_id);
+void setCpaWaitAdmissionForTest(CpaWaitAdmissionForTest admission);
+#endif
+
+// A virtual thread's name, copied into this frame by GetStringRegion, which does not allocate.
+// JFR strings are standard UTF-8, unlike GetStringUTFRegion's modified UTF-8, so the name is
+// encoded here (at most 3 bytes per UTF-16 unit) and keeps its first 128 units.
+class VirtualThreadName {
+  static constexpr jsize CHARS = 128;
+  jchar _units[CHARS];
+  char _utf8[3 * CHARS];
+  size_t _length = 0;
+
+ public:
+  // False when a pending exception forbids the JVMTI stack capture that follows.
+  bool load(JNIEnv *env, jstring name) {
+    if (name == nullptr) return true;
+    jsize total = env->GetStringLength(name);
+    jsize chars = total < CHARS ? total : CHARS;
+    env->GetStringRegion(name, 0, chars, _units);
+    if (env->ExceptionCheck()) return false;
+    _length = utf16ToUtf8(_units, utf16TruncatedLength(_units, chars, total), _utf8);
+    return true;
+  }
+
+  VirtualThreadIdentity identity(jlong javaThreadId) const {
+    return VirtualThreadIdentity{static_cast<u64>(javaThreadId), _utf8, _length};
+  }
+};
 
 class TaskBlockActivity {
  private:
@@ -118,10 +172,19 @@ class TaskBlockActivity {
   bool active() const { return _active; }
 };
 
+// CPA logical task ids of a TaskBlock recorded inside a trace context; 0 = none.
+struct TaskBlockCpaLinks {
+  u32 blocked_task_id;
+  u32 unblocking_task_id;
+};
+
+// A non-null cpa_links admits a block inside a trace context, which the owned-block
+// producers never record: that wait is already sampled, and CPA reads the interval itself.
 static inline bool taskBlockPassesBasicEligibility(u64 start_ticks, u64 end_ticks,
-                                                   const Context& ctx
+                                                   const Context& ctx,
+                                                   const TaskBlockCpaLinks* cpa_links = nullptr
                                                    TASK_BLOCK_DIAGNOSTIC_ONLY(, const TaskBlockDiagnosticRecord* diagnostic = nullptr)) {
-  if (ctx.spanId != 0) {
+  if (ctx.spanId != 0 && cpa_links == nullptr) {
     TASK_BLOCK_DIAGNOSTIC(REJECT_TRACE_CONTEXT, diagnostic, ctx.spanId);
     Counters::increment(TASK_BLOCK_SKIPPED_TRACE_CONTEXT);
     return false;
@@ -150,7 +213,9 @@ static inline bool taskBlockPassesBasicEligibility(u64 start_ticks, u64 end_tick
 static inline bool recordTaskBlockIfEligible(
     int tid, jthread thread, int start_depth, u64 start_ticks, u64 end_ticks,
     const Context& ctx, u64 blocker, u64 unblocking_span_id,
-    OSThreadState observed_state, bool activity_already_held = false
+    OSThreadState observed_state, bool activity_already_held = false,
+    const VirtualThreadIdentity* virtual_thread = nullptr,
+    const TaskBlockCpaLinks* cpa_links = nullptr
     TASK_BLOCK_DIAGNOSTIC_ONLY(, const TaskBlockDiagnosticRecord* diagnostic = nullptr)) {
 #if defined(DEBUG) || defined(UNIT_TEST)
   TaskBlockDiagnosticRecord interval = diagnostic == nullptr ? TaskBlockDiagnosticRecord{} : *diagnostic;
@@ -164,7 +229,7 @@ static inline bool recordTaskBlockIfEligible(
 #endif
   TaskBlockActivity activity(activity_already_held TASK_BLOCK_DIAGNOSTIC_ONLY(, diagnostic));
   if (!activity.active() ||
-      !taskBlockPassesBasicEligibility(start_ticks, end_ticks, ctx TASK_BLOCK_DIAGNOSTIC_ONLY(, diagnostic))) {
+      !taskBlockPassesBasicEligibility(start_ticks, end_ticks, ctx, cpa_links TASK_BLOCK_DIAGNOSTIC_ONLY(, diagnostic))) {
     return false;
   }
   TaskBlockEvent event{};
@@ -172,8 +237,13 @@ static inline bool recordTaskBlockIfEligible(
   event._end = end_ticks;
   event._blocker = blocker;
   event._unblockingSpanId = unblocking_span_id;
+  if (cpa_links != nullptr) {
+    event._blockedTaskId = cpa_links->blocked_task_id;
+    event._unblockingTaskId = cpa_links->unblocking_task_id;
+  }
   event._ctx = ctx;
   event._observedBlockingState = observed_state;
+  event._virtualThread = virtual_thread;
 #if defined(DEBUG) || defined(UNIT_TEST)
   TaskBlockStage rejection = TaskBlockStage::COUNT;
 #endif
@@ -182,6 +252,7 @@ static inline bool recordTaskBlockIfEligible(
   if (result == Profiler::TaskBlockRecordResult::RECORDED) {
     TASK_BLOCK_DIAGNOSTIC(TERMINAL_BUFFER_ACCEPTED, diagnostic, 0);
     Counters::increment(TASK_BLOCK_EMITTED);
+    if (virtual_thread != nullptr) Counters::increment(TASK_BLOCK_VIRTUAL_EMITTED);
     return true;
   }
 #if defined(DEBUG) || defined(UNIT_TEST)

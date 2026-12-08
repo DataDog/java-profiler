@@ -713,7 +713,11 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                         continue;
                     }
 
-                    int scope_offset = nm->findScopeOffset(walk_pc.raw());
+                    const void* scope_pc = nm->scopePc(walk_pc.raw(), sp);
+                    if (scope_pc != walk_pc.raw()) {
+                        Counters::increment(WALKVM_DEOPT_ORIGINAL_PC);
+                    }
+                    int scope_offset = nm->findScopeOffset(scope_pc);
                     if (scope_offset > 0) {
                         depth--;
                         ScopeDesc scope(nm);
@@ -730,7 +734,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                     }
 
                     // Handle situations when sp is temporarily changed in the compiled code
-                    frame.adjustSP(nm->entry(), walk_pc.raw(), sp);
+                    frame.adjustSP(nm->entry(), scope_pc, sp);
 
                     // Validate NMethod metadata before using frameSize()
                     int frame_size = nm->frameSize();

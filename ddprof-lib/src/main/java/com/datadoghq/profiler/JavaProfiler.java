@@ -26,6 +26,7 @@ import java.nio.ByteOrder;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.function.IntPredicate;
 
 /**
  * Java API for in-process profiling. Serves as a wrapper around java-profiler native library. This
@@ -515,6 +516,83 @@ public final class JavaProfiler {
   }
 
   /**
+   * Internal hook called on a virtual thread after {@code LockSupport.park} returned. The caller
+   * times the park with {@link System#nanoTime()}, because the thread may have unmounted and moved
+   * to another carrier. The event is attributed to the virtual thread, not to its carrier. Returns
+   * {@code false} without a native call on a platform thread or a JDK without virtual threads. The
+   * recorded thread name keeps at most its first 128 UTF-16 units.
+   *
+   * @param elapsedNanos park duration measured by the caller
+   * @param blocker stable identifier describing the blocking resource, or {@code 0}
+   * @param unblockingSpanId span responsible for unblocking the interval, or {@code 0}
+   * @return {@code true} when a {@code TaskBlock} event was recorded
+   */
+  boolean virtualParkExit(long elapsedNanos, long blocker, long unblockingSpanId) {
+    Thread thread = Thread.currentThread();
+    if (!isVirtualThread(thread)) {
+      return false;
+    }
+    return virtualParkExit0(
+        thread, thread.getId(), thread.getName(), elapsedNanos, blocker, unblockingSpanId);
+  }
+
+  /** TaskBlock state of a {@code synchronized} contention wait ({@code MONITOR_WAIT}). */
+  static final int TASK_BLOCK_MONITOR = 3;
+
+  /** TaskBlock state of a {@code LockSupport.park*} wait ({@code CONDVAR_WAIT}). */
+  static final int TASK_BLOCK_PARK = 4;
+
+  /** TaskBlock state of an {@code Object.wait} ({@code OBJECT_WAIT}). */
+  static final int TASK_BLOCK_OBJECT_WAIT = 5;
+
+  /** TaskBlock state of a {@code Thread.sleep} ({@code SLEEPING}). */
+  static final int TASK_BLOCK_SLEEP = 7;
+
+  /** TaskBlock state of a blocking I/O wait ({@code IO_WAIT}). */
+  static final int TASK_BLOCK_IO = 10;
+
+  /**
+   * Records a {@code TaskBlock} for a wait of the current thread that ran inside a trace context,
+   * with the logical task ids that critical-path analysis joins on. Such waits never get an owned
+   * TaskBlock, because the wall-clock sampler already samples them; this hook adds the interval and
+   * the ids and leaves sampling alone. Records nothing unless the profiler runs with {@code
+   * cpa=true} and the current thread has a span, so an untraced wait is never reported twice. The
+   * caller times the wait with {@link System#nanoTime()}: on a virtual thread the carrier may have
+   * changed, and the event is attributed to the virtual thread, not to its carrier.
+   *
+   * @param state one of the {@code TASK_BLOCK_*} states; any other value records nothing
+   * @param elapsedNanos wait duration measured by the caller; waits under 1 ms record nothing
+   * @param blocker stable identifier describing the blocking resource, or {@code 0}
+   * @param unblockingSpanId span that ended the wait, or {@code 0}
+   * @param blockedTaskId logical task of the waiting thread, or {@code 0}
+   * @param unblockingTaskId logical task of the same trace that ended the wait; {@code 0} when none
+   *     did (timeout, interrupt, or the task woke itself), {@code -1} when a thread outside the
+   *     trace ended it. The value is stored as a signed 32-bit field
+   * @return {@code true} when a {@code TaskBlock} event was recorded
+   */
+  boolean recordTracedTaskBlock(
+      int state,
+      long elapsedNanos,
+      long blocker,
+      long unblockingSpanId,
+      int blockedTaskId,
+      int unblockingTaskId) {
+    Thread thread = Thread.currentThread();
+    boolean virtual = isVirtualThread(thread);
+    return recordTracedTaskBlock0(
+        thread,
+        virtual,
+        virtual ? thread.getId() : 0L,
+        virtual ? thread.getName() : null,
+        state,
+        elapsedNanos,
+        blocker,
+        unblockingSpanId,
+        blockedTaskId,
+        unblockingTaskId);
+  }
+
+  /**
    * Internal hook marking the current platform thread as entering an explicitly instrumented
    * blocked interval. The public paired API is {@link #beginTaskBlock()}.
    *
@@ -538,6 +616,212 @@ public final class JavaProfiler {
   void blockExit(long token, long blocker, long unblockingSpanId) {
     Thread thread = Thread.currentThread();
     blockExit0(isVirtualThread(thread), token, blocker, unblockingSpanId);
+  }
+
+  // ---- Critical-path analysis (CPA) PoC hooks -------------------------------------------------
+  // Package-private: reached by tracers through a bridge class in this package. None of them
+  // writes JFR data or counts a thread unless the profiler was started with "cpa=true".
+
+  /** datadog.LogicalEdge kind: the source task forked the target task. */
+  static final byte EDGE_FORK = 1;
+
+  /** datadog.LogicalEdge kind: the target task's single input completed. */
+  static final byte EDGE_COMPLETE = 2;
+
+  /** datadog.LogicalEdge kind: one of the target task's inputs, all of which it waits for. */
+  static final byte EDGE_JOIN_AND = 3;
+
+  /** datadog.LogicalEdge kind: one of the target task's inputs, the first of which releases it. */
+  static final byte EDGE_JOIN_OR = 4;
+
+  /** datadog.LogicalTask flag: the event spans the root task's lifetime, not an active segment. */
+  static final byte FLAG_ANCHOR = 1;
+
+  /** datadog.LogicalTask flag: {@code readyTime} is valid; consumers ignore it when unset. */
+  static final byte FLAG_READY_KNOWN = 2;
+
+  /**
+   * datadog.LogicalTask flag, on an anchor: the tracer's event budget refused events of the trace,
+   * so its task graph is incomplete.
+   */
+  static final byte FLAG_BUDGET_EXHAUSTED = 4;
+
+  /**
+   * datadog.LogicalTask flag, on a segment of the root task: the tracer ran it in a context that
+   * names no task of the trace and credited it to the root by fallback.
+   */
+  static final byte FLAG_ROOT_FALLBACK = 8;
+
+  /**
+   * datadog.LogicalTask flag, on a segment of a summary task of remote calls: the event spans a
+   * window in which a remote call was outstanding, not time the task was busy.
+   */
+  static final byte FLAG_OUTSTANDING_WINDOW = 16;
+
+  /**
+   * Sets the logical task id written as {@code taskId} on this thread's CPU and wall-clock samples
+   * while its trace context is set. The caller resets it to 0 when the task ends.
+   *
+   * @param taskId logical task id, 0 for none
+   */
+  void setCurrentTaskId(int taskId) {
+    setCurrentTaskId0(taskId);
+  }
+
+  // Read by admitCpaWait on the waiting thread; null admits no wait.
+  private static volatile IntPredicate cpaWaitAdmission;
+
+  /**
+   * Records the monitor and {@code Object.wait} waits (1 ms or more) of a {@link #setCurrentTaskId}
+   * task as traced TaskBlocks once {@code admission} (null: none) accepts its id on the waiting
+   * thread; it must not block or throw. Returns {@code false} if the native callback failed.
+   */
+  boolean setCpaWaitAdmission(IntPredicate admission) {
+    cpaWaitAdmission = admission;
+    return setCpaWaitAdmission0(admission != null);
+  }
+
+  // Called by the native monitor callbacks on the waiting thread.
+  private static boolean admitCpaWait(int taskId) {
+    IntPredicate admission = cpaWaitAdmission;
+    try {
+      return admission != null && admission.test(taskId);
+    } catch (Throwable t) {
+      return false;
+    }
+  }
+
+  /**
+   * Adds to the {@code cpa_unpark_states_refused} counter: unpark targets the tracer's bounded
+   * unpark-state map refused. Counters restart with each recording; non-positive deltas are
+   * ignored.
+   *
+   * @param delta refusals since the last call
+   */
+  void addCpaUnparkStatesRefused(long delta) {
+    addCpaUnparkStatesRefused0(delta);
+  }
+
+  /**
+   * Stops counting the calling thread in the {@code activeCount} of its local root span until the
+   * matching {@link #resumeActiveRoot()}, for a thread about to block on other threads of its
+   * request. Calls nest: a nested call finds the thread uncounted, unless a context set inside the
+   * outer wait counted it again. While uncounted, the thread's own samples carry the count of the
+   * root's other threads. A no-op for a thread with no counted root.
+   */
+  void suspendActiveRoot() {
+    suspendActiveRoot0();
+  }
+
+  /**
+   * Ends the wait of the matching {@link #suspendActiveRoot()}: the outermost one counts the
+   * calling thread again on its current local root span, if it still has one. A call without a
+   * pending suspend is a no-op.
+   */
+  void resumeActiveRoot() {
+    resumeActiveRoot0();
+  }
+
+  /**
+   * Records one active segment of a logical task, or with {@link #FLAG_ANCHOR} the root task's
+   * lifetime, as a {@code datadog.LogicalTask} event on the calling thread. All times are {@link
+   * #getCurrentTicks()} values.
+   *
+   * @param localRootSpanId local root span the task belongs to
+   * @param spanId span active while the task ran
+   * @param taskId per-trace logical task id
+   * @param taskType stable task kind name; {@code null} is recorded as an empty string
+   * @param poolId executor or pool name; {@code null} is recorded as an empty string
+   * @param readyTicks when the task became runnable; read only with {@link #FLAG_READY_KNOWN}
+   * @param startTicks segment start
+   * @param endTicks segment end; an end before {@code startTicks} (ticks read on different CPUs can
+   *     disagree) is recorded as {@code startTicks} and counted, never rejected
+   * @param flags {@link #FLAG_ANCHOR}, {@link #FLAG_READY_KNOWN}, {@link #FLAG_BUDGET_EXHAUSTED},
+   *     {@link #FLAG_ROOT_FALLBACK} and {@link #FLAG_OUTSTANDING_WINDOW}, or 0
+   * @throws IllegalArgumentException if {@code flags} has any other bit set
+   */
+  void recordLogicalTask(
+      long localRootSpanId,
+      long spanId,
+      int taskId,
+      String taskType,
+      String poolId,
+      long readyTicks,
+      long startTicks,
+      long endTicks,
+      byte flags) {
+    if ((flags
+            & ~(FLAG_ANCHOR
+                | FLAG_READY_KNOWN
+                | FLAG_BUDGET_EXHAUSTED
+                | FLAG_ROOT_FALLBACK
+                | FLAG_OUTSTANDING_WINDOW))
+        != 0) {
+      throw new IllegalArgumentException("invalid logical task flags");
+    }
+    recordLogicalTask0(
+        localRootSpanId,
+        spanId,
+        taskId,
+        taskType == null ? "" : taskType,
+        poolId == null ? "" : poolId,
+        readyTicks,
+        startTicks,
+        endTicks,
+        flags);
+  }
+
+  /**
+   * Records a {@code datadog.LogicalEdge} event stamped with the current ticks.
+   *
+   * @param localRootSpanId local root span both tasks belong to
+   * @param fromTaskId source task id, 0 for an external, unsampled or already-completed input
+   * @param toTaskId target task id
+   * @param kind one of {@link #EDGE_FORK}, {@link #EDGE_COMPLETE}, {@link #EDGE_JOIN_AND}, {@link
+   *     #EDGE_JOIN_OR}
+   * @throws IllegalArgumentException if {@code kind} is not one of those values
+   */
+  void recordLogicalEdge(long localRootSpanId, int fromTaskId, int toTaskId, byte kind) {
+    if (kind < EDGE_FORK || kind > EDGE_JOIN_OR) {
+      throw new IllegalArgumentException("invalid logical edge kind");
+    }
+    recordLogicalEdge0(localRootSpanId, fromTaskId, toTaskId, kind);
+  }
+
+  /**
+   * Records a {@code datadog.LogicalEdge} event stamped with the current ticks, for an input that
+   * the calling thread has just completed: the event names the calling thread as its {@code
+   * completerThread}. A virtual thread is named by its carrier platform thread.
+   *
+   * @throws IllegalArgumentException if {@code kind} is not one of the {@code EDGE_*} values
+   * @see #recordLogicalEdge(long, int, int, byte)
+   */
+  void recordLogicalEdgeByCompleter(long localRootSpanId, int fromTaskId, int toTaskId, byte kind) {
+    if (kind < EDGE_FORK || kind > EDGE_JOIN_OR) {
+      throw new IllegalArgumentException("invalid logical edge kind");
+    }
+    recordLogicalEdgeByCompleter0(localRootSpanId, fromTaskId, toTaskId, kind);
+  }
+
+  /**
+   * Records a {@code datadog.LogicalEdge} event stamped with {@code ticks}, for an edge whose
+   * moment is earlier than the call that reports it.
+   *
+   * @param ticks the edge's time, a {@link #getCurrentTicks()} value; it is not checked against the
+   *     current ticks
+   * @throws IllegalArgumentException if {@code kind} is not one of the {@code EDGE_*} values or
+   *     {@code ticks} is not positive
+   * @see #recordLogicalEdge(long, int, int, byte)
+   */
+  void recordLogicalEdge(
+      long localRootSpanId, int fromTaskId, int toTaskId, byte kind, long ticks) {
+    if (kind < EDGE_FORK || kind > EDGE_JOIN_OR) {
+      throw new IllegalArgumentException("invalid logical edge kind");
+    }
+    if (ticks <= 0) {
+      throw new IllegalArgumentException("invalid logical edge ticks");
+    }
+    recordLogicalEdgeAt0(localRootSpanId, fromTaskId, toTaskId, kind, ticks);
   }
 
   /**
@@ -715,6 +999,26 @@ public final class JavaProfiler {
   private static native void parkExit0(
       Thread thread, boolean isVirtual, long blocker, long unblockingSpanId);
 
+  private static native boolean virtualParkExit0(
+      Thread thread,
+      long javaThreadId,
+      String name,
+      long elapsedNanos,
+      long blocker,
+      long unblockingSpanId);
+
+  private static native boolean recordTracedTaskBlock0(
+      Thread thread,
+      boolean isVirtual,
+      long javaThreadId,
+      String name,
+      int state,
+      long elapsedNanos,
+      long blocker,
+      long unblockingSpanId,
+      int blockedTaskId,
+      int unblockingTaskId);
+
   private static native long blockEnter0(boolean isVirtual, int state);
 
   private static native void blockExit0(
@@ -732,6 +1036,36 @@ public final class JavaProfiler {
       Thread thread, long token, long blocker, long unblockingSpanId);
 
   private static native long currentTicks0();
+
+  private static native void setCurrentTaskId0(int taskId);
+
+  private static native void addCpaUnparkStatesRefused0(long delta);
+
+  private static native boolean setCpaWaitAdmission0(boolean enabled);
+
+  private static native void suspendActiveRoot0();
+
+  private static native void resumeActiveRoot0();
+
+  private static native void recordLogicalTask0(
+      long localRootSpanId,
+      long spanId,
+      int taskId,
+      String taskType,
+      String poolId,
+      long readyTicks,
+      long startTicks,
+      long endTicks,
+      byte flags);
+
+  private static native void recordLogicalEdge0(
+      long localRootSpanId, int fromTaskId, int toTaskId, byte kind);
+
+  private static native void recordLogicalEdgeByCompleter0(
+      long localRootSpanId, int fromTaskId, int toTaskId, byte kind);
+
+  private static native void recordLogicalEdgeAt0(
+      long localRootSpanId, int fromTaskId, int toTaskId, byte kind, long ticks);
 
   private static native long tscFrequency0();
 

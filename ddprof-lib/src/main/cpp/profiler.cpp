@@ -7,6 +7,7 @@
 #include <cassert>
 #include <climits>
 #include "profiler.h"
+#include "activeRootTable.h"
 #include "signalSafety.h"
 #include "asyncSampleMutex.h"
 #include "mallocTracer.h"
@@ -985,9 +986,9 @@ bool Profiler::flushWallTail(ThreadFilter::SlotID slot_id, int tid, bool blockin
 }
 
 void Profiler::flushUnownedTailsAtStop() {
-  // The wall timer closes epochs (exclusive _rec_lock) only under this mutex, and _state_lock
-  // excludes dump(), so _rec_lock stays shareable. Signal writers are drained and the stop
-  // thread holds no stripe, so waiting for one only waits out a normal-thread writer.
+  // Exclusive _rec_lock holders: epoch closes need this mutex, _state_lock excludes dump(), and a
+  // logical-event writer only tryLocks it for a bounded recovery. Signal writers are drained and
+  // the stop thread holds no stripe, so waiting for one only waits out a normal-thread writer.
   auto epoch_lock = BaseWallClock::samplingEpochLock();
   bool flushed = _thread_filter.flushUnownedTails(true);
   // Reuse full tables without losing old event references; bound retries against concurrent refills.
@@ -1119,6 +1120,7 @@ WallSampleResult Profiler::recordWallSample(void* ucontext, u64 counter, u64 cal
   result.ordinary_recorded = recordSampleLocked(stripe.index(), ucontext, counter,
       request.tid, BCI_WALL, call_trace_id, event, &recorded_id,
       request.context_captured ? &request.context : nullptr);
+  result.recorded_call_trace_id = recorded_id;
   if (block == nullptr || wallSampleSlot(request) != block) {
     return result;
   }
@@ -1235,10 +1237,6 @@ bool Profiler::recordSampleLocked(u32 lock_index, void* ucontext, u64 counter, i
 
     call_trace_id =
         _call_trace_storage.put(num_frames, frames, truncated, counter);
-    ProfiledThread *thread = ProfiledThread::current();
-    if (thread != nullptr) {
-      thread->recordCallTraceId(call_trace_id);
-    }
 #ifdef COUNTERS
     u64 duration = TSC::ticks() - startTime;
     if (duration > 0) {
@@ -1361,6 +1359,76 @@ void Profiler::recordQueueTime(int tid, QueueTimeEvent *event) {
   }
   _jfr.recordQueueTime(lock_index, tid, event);
   _locks[lock_index].unlock();
+}
+
+// Unlike TraceRoot/QueueTime, which drop on a busy lock, a lost logical event
+// breaks its trace's task graph. A waiter holds no stripe while it sleeps; stop()
+// drains _intern_lock holders only after _jfr.stop(), so they find no recording.
+template <typename WriteFn>
+bool Profiler::recordLogicalEvent(int tid, WriteFn try_write) {
+  DEBUG_ASSERT_NOT_IN_SIGNAL();
+  const u64 deadline = OS::nanotime() + LOGICAL_EVENT_WAIT_NS;
+  u64 backoff = LOGICAL_EVENT_MIN_BACKOFF_NS;
+  bool delayed = false;
+  bool recovered = false;
+  while (true) {
+    FlightRecorder::LogicalWrite result = FlightRecorder::LogicalWrite::LOCK_BUSY;
+    {
+      StripeTryLock stripe(this, tid);
+      if (stripe.index() >= 0) {
+        result = try_write(stripe.index());
+      }
+    }
+    if (result == FlightRecorder::LogicalWrite::WRITTEN) {
+      return true;
+    }
+    // Waiting for rotation to free a full table would stall the JNI caller: recover once,
+    // outside the stripe since recovery takes _rec_lock exclusively, retry, then drop.
+    // A held _rec_lock fails the recovery's tryLock; it is waited out like LOCK_BUSY below.
+    if (result == FlightRecorder::LogicalWrite::THREAD_TABLE_FULL) {
+      if (recovered) {
+        Counters::increment(CPA_LOGICAL_EVENTS_THREAD_TABLE_FULL);
+        Counters::increment(CPA_LOGICAL_EVENTS_DROPPED);
+        return false;
+      }
+      if (_jfr.tryRecoverThreadTableCapacity()) {
+        recovered = true;
+#ifdef UNIT_TEST
+        if (logicalTableRecoveryHookForTest != nullptr) {
+          logicalTableRecoveryHookForTest(logicalTableRecoveryHookArgForTest);
+        }
+#endif
+        continue;
+      }
+    }
+    if (result == FlightRecorder::LogicalWrite::NO_RECORDING || OS::nanotime() >= deadline) {
+      Counters::increment(CPA_LOGICAL_EVENTS_DROPPED);
+      return false;
+    }
+    if (!delayed) {
+      delayed = true;
+      Counters::increment(CPA_LOGICAL_EVENTS_DELAYED);
+    }
+    OS::sleep(backoff);
+    backoff = std::min(backoff * 2, LOGICAL_EVENT_MAX_BACKOFF_NS);
+  }
+}
+
+bool Profiler::recordLogicalTask(int tid, LogicalTaskEvent *event) {
+  // The JFR duration is end - start, written unsigned: an inverted pair would wrap to ~2^64.
+  if (event->_end < event->_start) {
+    Counters::increment(CPA_LOGICAL_TASK_CLAMPED);
+    event->_end = event->_start;
+  }
+  return recordLogicalEvent(tid, [&](int lock_index) {
+    return _jfr.recordLogicalTask(lock_index, tid, event);
+  });
+}
+
+bool Profiler::recordLogicalEdge(int tid, LogicalEdgeEvent *event) {
+  return recordLogicalEvent(tid, [&](int lock_index) {
+    return _jfr.recordLogicalEdge(lock_index, event);
+  });
 }
 
 Profiler::TaskBlockRecordResult Profiler::recordTaskBlock(
@@ -2378,22 +2446,33 @@ Error Profiler::init() {
   return Error::OK;
 }
 
-void Profiler::setTaskBlockEnabled(bool enabled) {
-  if (enabled) {
+void Profiler::setTaskBlockEnabled(bool enabled, bool cpa_waits) {
+  if (enabled || cpa_waits) {
     // Keep callback admission closed until native setup has either completed
     // or rolled back, so partial event enablement cannot create paired state.
     bool monitor_events_enabled = setNativeMonitorTaskBlockEventsEnabled(true);
-    _task_block_monitor_events_enabled.store(monitor_events_enabled,
+    _task_block_monitor_events_enabled.store(enabled && monitor_events_enabled,
                                              std::memory_order_release);
-    _task_block_enabled.store(true, std::memory_order_release);
+    _cpa_monitor_waits_enabled.store(cpa_waits && monitor_events_enabled,
+                                     std::memory_order_release);
+    _task_block_enabled.store(enabled, std::memory_order_release);
     return;
   }
 
   _task_block_enabled.store(false, std::memory_order_release);
+  _cpa_monitor_waits_enabled.store(false, std::memory_order_release);
   // Clear callback admission before teardown. Failed setup and rollback can leave
   // JVMTI events enabled while this flag is false, so teardown is unconditional.
   _task_block_monitor_events_enabled.exchange(false, std::memory_order_acq_rel);
   setNativeMonitorTaskBlockEventsEnabled(false);
+}
+
+void Profiler::setCpaWaitsAdmitted(bool admitted) {
+  MutexLocker ml(_state_lock);
+  _cpa_waits_admitted.store(admitted, std::memory_order_release);
+  if (state() == RUNNING && ActiveRootTable::enabled()) {
+    setTaskBlockEnabled(taskBlockEnabled(), admitted);
+  }
 }
 
 Error Profiler::start(Arguments &args, bool reset) {
@@ -2845,12 +2924,19 @@ Error Profiler::start(Arguments &args, bool reset) {
     // it only if the CPU engine itself started.
     enableCpuEngine(activated);
 
+    // After _jfr.start() selected the clock: intervals measured before this tick are rejected.
+    _task_block_start_ticks.store(TSC::ticks(), std::memory_order_release);
     setTaskBlockEnabled(
-        (activated & EM_WALL) && args._wall_precheck && track_unfiltered_wall);
+        (activated & EM_WALL) && args._wall_precheck && track_unfiltered_wall,
+        args._cpa && _cpa_waits_admitted.load(std::memory_order_acquire));
     if (taskBlockEnabled()) {
       Error native_io_error = NativeSocketInterposer::instance()->start();
       if (native_io_error) Log::warn("%s", native_io_error.message());
     }
+
+    // Last, once JFR is up: recordLogicalTask0/recordLogicalEdge0 gate on it too.
+    ActiveRootTable::setEnabled(args._cpa);
+
     _state.store(RUNNING, std::memory_order_release);
     _start_time = time(NULL);
     // What the recording allocated on top of "before start".
@@ -2877,6 +2963,8 @@ Error Profiler::stop() {
   // path. Only once those are gone is it safe to run the rest of the teardown
   // (engine stops, JFR teardown) without risking use-after-free.
   disableEngines();
+  // Threads keep their held slots across stop(); only new increments stop.
+  ActiveRootTable::setEnabled(false);
 
   if (!SignalInflight::drain()) {
     // Signal handlers stuck past the timeout. Leave state == RUNNING so the

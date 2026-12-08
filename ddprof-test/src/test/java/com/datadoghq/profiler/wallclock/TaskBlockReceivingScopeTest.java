@@ -38,6 +38,8 @@ public class TaskBlockReceivingScopeTest extends AbstractProfilerTest {
   private static final long QUANTUM_NS = 10_000_000L;
   // Must match T_TASK_BLOCK in jfrMetadata.h.
   private static final long TASK_BLOCK_TYPE = 133;
+  // Must match T_THREAD (JFR_POOL_TYPE_BASE + 2) in jfrMetadata.h.
+  private static final long THREAD_POOL_TYPE = (1 << 20) + 2;
 
   /** An earlier dump's observation is subtracted after its own chunk clock conversion. */
   @Test
@@ -327,7 +329,8 @@ public class TaskBlockReceivingScopeTest extends AbstractProfilerTest {
       byte[]... events)
       throws Exception {
     ByteArrayOutputStream pool = new ByteArrayOutputStream();
-    for (long field : new long[] {1, tickOrigin, 0, 0, 1, 1, 22, rows.length}) put(pool, field);
+    for (long field : new long[] {1, tickOrigin, 0, 0, 1, 1, THREAD_POOL_TYPE, rows.length})
+      put(pool, field);
     for (ThreadRow row : rows) {
       put(pool, row.key);
       string(pool, row.name);

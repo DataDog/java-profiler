@@ -104,6 +104,8 @@ static const Multiplier UNIVERSAL[] = {
 //     stacktraces (default: true)
 //     remotesym[=BOOL]   - enable remote symbolication for native frames
 //                          (stores build-id and PC offset instead of symbol names)
+//     cpa[=BOOL]         - (off by default) count threads per local root span
+//                          and record datadog.LogicalTask/LogicalEdge events
 //     jfr                - dump events in Java
 //     Flight Recorder format interval=N         - sampling interval in ns
 //     (default: 10'000'000, i.e. 10 ms) jstackdepth=N      - maximum Java stack
@@ -432,6 +434,12 @@ Error Arguments::parse(const char *args) {
           } else {
               msg = "Invalid wallsampler value";
           }
+      }
+
+      CASE("cpa")
+      // No value means enable.
+      if (!parseBoolOption(value, _cpa)) {
+        msg = "Invalid cpa value";
       }
 
       CASE("nosanity")

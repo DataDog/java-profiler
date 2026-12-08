@@ -23,6 +23,11 @@
 #include <string>
 #include <vector>
 
+// Pool type ids sit above every id in a JDK JFR chunk (JDK 8 numbers its pool types from 20):
+// jdk.jfr shares one pool per type id across chunks, so a shared id feeds our values to the JDK
+// type's factory. Reference simple types only as pool fields: jdk.jfr resolves inline ones by hash order.
+constexpr int JFR_POOL_TYPE_BASE = 1 << 20;
+
 enum JfrType {
   T_METADATA = 0,
   T_CPOOL = 1,
@@ -36,21 +41,20 @@ enum JfrType {
   T_INT = 10,
   T_LONG = 11,
 
-  T_STRING = 20,
-  T_CLASS = 21,
-  T_THREAD = 22,
-  T_CLASS_LOADER = 23,
-  T_FRAME_TYPE = 24,
-  T_THREAD_STATE = 25,
-  T_STACK_TRACE = 26,
-  T_STACK_FRAME = 27,
-  T_METHOD = 28,
-  T_PACKAGE = 29,
-  T_SYMBOL = 30,
-  T_LOG_LEVEL = 31,
-  T_ATTRIBUTE_VALUE = 32,
-  T_EXECUTION_MODE = 33,
-  T_COUNTER_NAME = 34,
+  T_STRING = JFR_POOL_TYPE_BASE + 0,
+  T_CLASS = JFR_POOL_TYPE_BASE + 1,
+  T_THREAD = JFR_POOL_TYPE_BASE + 2,
+  T_CLASS_LOADER = JFR_POOL_TYPE_BASE + 3,
+  T_FRAME_TYPE = JFR_POOL_TYPE_BASE + 4,
+  T_THREAD_STATE = JFR_POOL_TYPE_BASE + 5,
+  T_STACK_TRACE = JFR_POOL_TYPE_BASE + 6,
+  T_STACK_FRAME = JFR_POOL_TYPE_BASE + 7,
+  T_METHOD = JFR_POOL_TYPE_BASE + 8,
+  T_PACKAGE = JFR_POOL_TYPE_BASE + 9,
+  T_SYMBOL = JFR_POOL_TYPE_BASE + 10,
+  T_LOG_LEVEL = JFR_POOL_TYPE_BASE + 11,
+  T_ATTRIBUTE_VALUE = JFR_POOL_TYPE_BASE + 12,
+  T_EXECUTION_MODE = JFR_POOL_TYPE_BASE + 13,
 
   T_EVENT = 100,
   T_EXECUTION_SAMPLE = 101,
@@ -91,6 +95,9 @@ enum JfrType {
   T_MALLOC_ARENA_WARNING = 131,
   T_MALLOC_ARENA_STATS = 132,
   T_TASK_BLOCK = 133,
+  // 136 is reserved for datadog.LogicalWait.
+  T_LOGICAL_TASK = 134,
+  T_LOGICAL_EDGE = 135,
   T_ANNOTATION = 200,
   T_LABEL = 201,
   T_CATEGORY = 202,
@@ -203,10 +210,12 @@ private:
     e.attribute("id", id);
     if (simple) {
       e.attribute("simpleType", "true");
-    } else if (id > T_ANNOTATION) {
-      e.attribute("superType", "java.lang.annotation.Annotation");
-    } else if (id > T_EVENT) {
-      e.attribute("superType", "jdk.jfr.Event");
+    } else if (id < JFR_POOL_TYPE_BASE) { // pool types have no supertype
+      if (id > T_ANNOTATION) {
+        e.attribute("superType", "java.lang.annotation.Annotation");
+      } else if (id > T_EVENT) {
+        e.attribute("superType", "jdk.jfr.Event");
+      }
     }
     if (label != NULL) {
       e << annotation(T_LABEL, label);

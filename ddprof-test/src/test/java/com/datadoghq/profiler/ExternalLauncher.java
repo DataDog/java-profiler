@@ -108,6 +108,10 @@ import java.util.regex.Pattern;
  *       in turn, starts the profiler, runs the same JDK-heavy workload, prints the {@code
  *       method_resolve_lazy_resolved} counter and stops the profiler; see {@code
  *       LazyLineNumberConsistencyTest}
+ *   <li>ticks-across-start &lt;comma delimited profiler command list, required&gt; - reads {@link
+ *       JavaProfiler#getCurrentTicks()}, starts the profiler, reads the ticks again, stops the
+ *       profiler and prints {@code TICKS <before> <after> <frequency>}; see {@code
+ *       TscTimelineAcrossStartTest}
  * </ul>
  */
 public class ExternalLauncher {
@@ -616,6 +620,19 @@ public class ExternalLauncher {
         // Steps are separated by ';' and each step can be passed one ':'-delimited argument.
         // The child prints outcomes and exits so the parent can assert the admission result.
         runNativememExclusionScenario(args.length > 1 ? args[1] : "");
+        System.out.flush();
+        System.exit(0);
+      } else if (args[0].equals("ticks-across-start")) {
+        if (args.length < 2 || args[1].isEmpty()) {
+          throw new IllegalArgumentException("ticks-across-start requires a profiler command list");
+        }
+        JavaProfiler instance = JavaProfiler.getInstance();
+        long before = instance.getCurrentTicks();
+        instance.execute(args[1]);
+        long after = instance.getCurrentTicks();
+        long frequency = CpaTestHooks.tscFrequency();
+        instance.stop();
+        System.out.println("TICKS " + before + " " + after + " " + frequency);
         System.out.flush();
         System.exit(0);
       } else if (args[0].equals("profiler-sequence")) {

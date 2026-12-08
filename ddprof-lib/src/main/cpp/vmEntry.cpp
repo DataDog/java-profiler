@@ -414,6 +414,11 @@ bool VM::initLibrary(JavaVM *vm) {
     return false;
   }
   ready(jvmti(), jni());
+  // Java callers read TSC::ticks() through getCurrentTicks() from now on, possibly long before
+  // the first recording starts. Without this, those ticks come from OS::nanotime() and the ones
+  // read after FlightRecorder::start() from the JVM-aligned counter: a span of ticks that
+  // straddles the start ends before it begins.
+  TSC::enable(CLK_DEFAULT);
   return true;
 }
 

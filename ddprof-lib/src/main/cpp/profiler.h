@@ -118,6 +118,8 @@ struct WallSampleRequest {
 struct WallSampleResult {
   bool ordinary_recorded = false;
   bool tail_recorded = false;
+  // The ordinary sample's call trace id, 0 unless ordinary_recorded.
+  u64 recorded_call_trace_id = 0;
 };
 
 // Aligned to satisfy SpinLock member alignment requirement (64 bytes)
@@ -252,7 +254,12 @@ private:
   // onThreadStart()/onThreadEnd() on JVMTI thread-lifecycle callbacks.
   std::atomic<bool> _reference_chains_active{false};
   std::atomic<bool> _task_block_enabled{false};
+  // TSC::ticks() when start() enabled TaskBlocks, published before _task_block_enabled.
+  std::atomic<u64> _task_block_start_ticks{0};
   std::atomic<bool> _task_block_monitor_events_enabled{false};
+  // The tracer admits CPA monitor waits (setCpaWaitsAdmitted); a cpa=true recording then times them.
+  std::atomic<bool> _cpa_waits_admitted{false};
+  std::atomic<bool> _cpa_monitor_waits_enabled{false};
   static constexpr u64 TASK_BLOCK_CLOSED = 1ULL << 63;
   std::atomic<u64> _task_block_activity_state{0};
 
@@ -413,7 +420,8 @@ private:
   // that turns it into DICTIONARY_DRAIN_TIMEOUTS and a warning.
   void reportDrainTimeout(const char *what);
   void unlockAll();
-  void setTaskBlockEnabled(bool enabled);
+  // enabled: owned TaskBlock producers; cpa_waits: CPA monitor waits. Either needs the JVMTI monitor events.
+  void setTaskBlockEnabled(bool enabled, bool cpa_waits = false);
   bool beginTaskBlockRotation();
   void endTaskBlockRotation();
 
@@ -426,6 +434,40 @@ private:
     AllStripesLock(const AllStripesLock &) = delete;
     AllStripesLock &operator=(const AllStripesLock &) = delete;
   };
+  // Takes the first free stripe of tid's and the two after it; index() is -1
+  // when all three are held. Releases the stripe it took.
+  class StripeTryLock {
+    SpinLock *_lock = nullptr;
+    int _index = -1;
+  public:
+    StripeTryLock(Profiler *profiler, int tid) {
+      u32 first = profiler->getLockIndex(tid);
+      for (u32 k = 0; k < 3; k++) {
+        u32 i = (first + k) % CONCURRENCY_LEVEL;
+        if (profiler->_locks[i].tryLock()) {
+          _lock = &profiler->_locks[i];
+          _index = static_cast<int>(i);
+          return;
+        }
+      }
+    }
+    ~StripeTryLock() {
+      if (_lock != nullptr) {
+        _lock->unlock();
+      }
+    }
+    int index() const { return _index; }
+    StripeTryLock(const StripeTryLock &) = delete;
+    StripeTryLock &operator=(const StripeTryLock &) = delete;
+  };
+
+  // How long a logical event waits out dump()/stop() before it is dropped, and
+  // the bounds of its exponential backoff between attempts.
+  static constexpr u64 LOGICAL_EVENT_WAIT_NS = 1000000000ULL;
+  static constexpr u64 LOGICAL_EVENT_MIN_BACKOFF_NS = 10000;
+  static constexpr u64 LOGICAL_EVENT_MAX_BACKOFF_NS = 1000000;
+  template <typename WriteFn>
+  bool recordLogicalEvent(int tid, WriteFn try_write);
 
   // Rotate dictionaries and run jfr_op under lockAll(); failed output retains roots.
   //
@@ -567,6 +609,9 @@ public:
   // Runs before each stop-time tail flush backoff sleep.
   void (*stopTailBackoffHookForTest)(void*) = nullptr;
   void* stopTailBackoffHookArgForTest = nullptr;
+  // Runs after a logical event's thread-table recovery, before its retry.
+  void (*logicalTableRecoveryHookForTest)(void*) = nullptr;
+  void* logicalTableRecoveryHookArgForTest = nullptr;
   u32 exchangeNumContextAttributesForTest(u32 count);
 #endif
 #if defined(DEBUG) || defined(UNIT_TEST)
@@ -853,6 +898,10 @@ public:
   void pruneClosedWallEpochs();
   void recordTraceRoot(int tid, TraceRootEvent *event);
   void recordQueueTime(int tid, QueueTimeEvent *event);
+  // Return whether the event was written; an event not written is counted in
+  // cpa_logical_events_dropped. Called from JNI only: they may sleep.
+  bool recordLogicalTask(int tid, LogicalTaskEvent *event);
+  bool recordLogicalEdge(int tid, LogicalEdgeEvent *event);
   enum class TaskBlockRecordResult {
     RECORDED,
     STACK_CAPTURE_FAILED,
@@ -866,6 +915,9 @@ public:
 #ifdef UNIT_TEST
   using TaskBlockRecordOverride = TaskBlockRecordResult (*)(
       int tid, jthread thread, int start_depth, TaskBlockEvent *event);
+  void setTaskBlockStartTicksForTest(u64 ticks) {
+    _task_block_start_ticks.store(ticks, std::memory_order_release);
+  }
   bool setTaskBlockEnabledForTest(bool enabled) {
     return _task_block_enabled.exchange(enabled, std::memory_order_acq_rel);
   }
@@ -885,9 +937,18 @@ public:
   bool taskBlockEnabled() const {
     return _task_block_enabled.load(std::memory_order_acquire);
   }
+  // Read after an acquire taskBlockEnabled() that returned true, under TaskBlockActivity.
+  u64 taskBlockStartTicks() const {
+    return _task_block_start_ticks.load(std::memory_order_acquire);
+  }
   bool nativeMonitorTaskBlockEnabled() const {
     return _task_block_monitor_events_enabled.load(std::memory_order_acquire);
   }
+  bool cpaMonitorWaitsEnabled() const {
+    return _cpa_monitor_waits_enabled.load(std::memory_order_acquire);
+  }
+  // Called by the tracer; a running cpa=true recording takes the change at once, others at start().
+  void setCpaWaitsAdmitted(bool admitted);
   void writeLog(LogLevel level, const char *message);
   void writeLog(LogLevel level, const char *message, size_t len);
   void writeDatadogProfilerSetting(int tid, int length, const char *name,

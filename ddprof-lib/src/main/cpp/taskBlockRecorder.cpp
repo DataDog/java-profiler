@@ -5,12 +5,16 @@
 
 #include "taskBlockRecorder.h"
 
+#include "activeRootTable.h"
 #include "context_api.h"
 #include "jvmSupport.h"
+#include "mutex.h"
+#include "signalSafety.h"
 #include "threadLocalData.inline.h"
 #include "tsc.h"
 
 #include <atomic>
+#include <cstdint>
 
 static const u64 kMinTaskBlockNanos = 1000000;
 static std::atomic<u64> g_min_task_block_ticks{0};
@@ -240,7 +244,65 @@ bool finishTaskBlockAtExit(ProfiledThread* current,
   TASK_BLOCK_DIAGNOSTIC(EXIT_ELIGIBLE, diagnostic_ptr, 0);
   return recordTaskBlockIfEligible(
       current->tid(), thread, start_depth, start_ticks, end_ticks, context,
-      blocker, unblocking_span_id, snapshot.active_state, true TASK_BLOCK_DIAGNOSTIC_ONLY(, diagnostic_ptr));
+      blocker, unblocking_span_id, snapshot.active_state, true, nullptr, nullptr
+      TASK_BLOCK_DIAGNOSTIC_ONLY(, diagnostic_ptr));
+}
+
+// The caller measured elapsed_nanos with System.nanoTime(); only the duration crosses clocks.
+// Saturates: a frequency above 1 GHz can push the product past 64 bits.
+static u64 nanosToTicks(u64 nanos) {
+  unsigned __int128 ticks =
+      static_cast<unsigned __int128>(nanos) * taskBlockTscFrequency() / NANOTIME_FREQ;
+  return ticks > UINT64_MAX ? UINT64_MAX : static_cast<u64>(ticks);
+}
+
+bool recordVirtualParkExit(int tid, jthread thread, const VirtualThreadIdentity& identity,
+                           u64 elapsed_nanos, u64 blocker, u64 unblocking_span_id,
+                           u64 end_ticks) {
+  DEBUG_ASSERT_NOT_IN_SIGNAL();
+  Profiler* profiler = Profiler::instance();
+  // Held through the record, so stop() cannot finish and a later start() cannot move the
+  // start tick between the check below and the write.
+  TaskBlockActivity activity;
+  if (!activity.active() || !profiler->taskBlockEnabled()) return false;
+  if (end_ticks == 0) end_ticks = TSC::ticks();
+  u64 recording_start = profiler->taskBlockStartTicks();
+  u64 elapsed_ticks = nanosToTicks(elapsed_nanos);
+  if (end_ticks < recording_start || end_ticks - recording_start < elapsed_ticks) {
+    Counters::increment(TASK_BLOCK_VIRTUAL_SKIPPED_BEFORE_RECORDING);
+    return false;
+  }
+  // The carrier's TLS context belongs to this virtual thread while it is mounted.
+  Context context = ContextApi::snapshot();
+  // start_depth 1 skips the native hook frame, as the platform park exit does.
+  return recordTaskBlockIfEligible(tid, thread, 1, end_ticks - elapsed_ticks, end_ticks, context,
+                                   blocker, unblocking_span_id, OSThreadState::CONDVAR_WAIT,
+                                   true, &identity);
+}
+
+bool recordTracedTaskBlock(int tid, jthread thread, const VirtualThreadIdentity* identity,
+                           OSThreadState state, u64 elapsed_nanos, u64 blocker,
+                           u64 unblocking_span_id, u32 blocked_task_id, u32 unblocking_task_id) {
+  DEBUG_ASSERT_NOT_IN_SIGNAL();
+  if (!ActiveRootTable::enabled()) return false;
+  Profiler* profiler = Profiler::instance();
+  // Held through the record, so stop() cannot finish between the start check and the write.
+  TaskBlockActivity activity;
+  if (!activity.active()) return false;
+  u64 end_ticks = TSC::ticks();
+  u64 recording_start = profiler->taskBlockStartTicks();
+  u64 elapsed_ticks = nanosToTicks(elapsed_nanos);
+  if (end_ticks < recording_start || end_ticks - recording_start < elapsed_ticks) {
+    if (identity != nullptr) Counters::increment(TASK_BLOCK_VIRTUAL_SKIPPED_BEFORE_RECORDING);
+    return false;
+  }
+  Context context = ContextApi::snapshot();
+  // An untraced wait belongs to the owned-block producers: recording it here would repeat it.
+  if (context.spanId == 0) return false;
+  TaskBlockCpaLinks links{blocked_task_id, unblocking_task_id};
+  // start_depth 1 skips the native hook frame, as the platform park exit does.
+  return recordTaskBlockIfEligible(tid, thread, 1, end_ticks - elapsed_ticks, end_ticks, context,
+                                   blocker, unblocking_span_id, state, true, identity, &links);
 }
 
 #ifdef UNIT_TEST
@@ -265,11 +327,151 @@ static u64 monitorBlockerHash(jvmtiEnv *jvmti, jobject object) {
   return static_cast<u64>(static_cast<uint32_t>(hash));
 }
 
+static Mutex g_cpa_admission_lock;
+static jclass g_cpa_admission_class = nullptr;
+static jmethodID g_cpa_admit = nullptr;
+static jmethodID g_thread_get_name = nullptr;
+static jmethodID g_thread_get_id = nullptr;
+// Released after the four handles above are set; they are never cleared.
+static std::atomic<bool> g_cpa_admission_ready{false};
+
+#ifdef UNIT_TEST
+static std::atomic<CpaWaitAdmissionForTest> g_cpa_admission_for_test{nullptr};
+
+void setCpaWaitAdmissionForTest(CpaWaitAdmissionForTest admission) {
+  g_cpa_admission_for_test.store(admission, std::memory_order_release);
+}
+#endif
+
+bool resolveCpaWaitAdmission(JNIEnv *env, jclass profiler_class) {
+  MutexLocker ml(g_cpa_admission_lock);
+  if (g_cpa_admission_ready.load(std::memory_order_acquire)) return true;
+  // Each lookup runs only after the previous one succeeded: a failed one leaves an exception pending.
+  jmethodID admit = env->GetStaticMethodID(profiler_class, "admitCpaWait", "(I)Z");
+  jclass thread_class = admit == nullptr ? nullptr : env->FindClass("java/lang/Thread");
+  jmethodID get_name = thread_class == nullptr
+      ? nullptr : env->GetMethodID(thread_class, "getName", "()Ljava/lang/String;");
+  jmethodID get_id = get_name == nullptr ? nullptr : env->GetMethodID(thread_class, "getId", "()J");
+  jclass global = get_id == nullptr ? nullptr : static_cast<jclass>(env->NewGlobalRef(profiler_class));
+  if (thread_class != nullptr) env->DeleteLocalRef(thread_class);
+  if (env->ExceptionCheck()) env->ExceptionClear();
+  if (global == nullptr) return false;
+  g_cpa_admission_class = global;
+  g_cpa_admit = admit;
+  g_thread_get_name = get_name;
+  g_thread_get_id = get_id;
+  g_cpa_admission_ready.store(true, std::memory_order_release);
+  return true;
+}
+
+// Marks the thread as running admission Java: a monitor event that Java raises is not the task's wait.
+class CpaWaitAdmissionScope {
+  ProfiledThread *_current;
+
+ public:
+  explicit CpaWaitAdmissionScope(ProfiledThread *current) : _current(current) {
+    _current->setInCpaWaitAdmission(true);
+  }
+  ~CpaWaitAdmissionScope() { _current->setInCpaWaitAdmission(false); }
+  CpaWaitAdmissionScope(const CpaWaitAdmissionScope &) = delete;
+  CpaWaitAdmissionScope &operator=(const CpaWaitAdmissionScope &) = delete;
+};
+
+// Asks the tracer, on the waiting thread, whether task_id still runs there and its trace budget
+// has a slot for the wait. Never called with a pending exception, which the call would clear.
+static bool admitCpaWait(JNIEnv *jni, ProfiledThread *current, u32 task_id) {
+  CpaWaitAdmissionScope scope(current);
+#ifdef UNIT_TEST
+  CpaWaitAdmissionForTest admission = g_cpa_admission_for_test.load(std::memory_order_acquire);
+  if (admission != nullptr) return admission(task_id);
+#endif
+  if (!g_cpa_admission_ready.load(std::memory_order_acquire) || jni->ExceptionCheck()) return false;
+  jboolean admitted = jni->CallStaticBooleanMethod(g_cpa_admission_class, g_cpa_admit,
+                                                   static_cast<jint>(task_id));
+  if (jni->ExceptionCheck()) {
+    jni->ExceptionClear();
+    return false;
+  }
+  return admitted != JNI_FALSE;
+}
+
+// Names a virtual thread's wait after the virtual thread, not its carrier.
+static bool loadVirtualIdentity(JNIEnv *jni, ProfiledThread *current, jthread thread,
+                                VirtualThreadName &name, VirtualThreadIdentity &identity) {
+  if (!g_cpa_admission_ready.load(std::memory_order_acquire)) return false;
+  CpaWaitAdmissionScope scope(current);
+  jlong java_id = jni->CallLongMethod(thread, g_thread_get_id);
+  jstring java_name = jni->ExceptionCheck()
+      ? nullptr : static_cast<jstring>(jni->CallObjectMethod(thread, g_thread_get_name));
+  bool loaded = !jni->ExceptionCheck() && name.load(jni, java_name);
+  if (jni->ExceptionCheck()) jni->ExceptionClear();
+  if (java_name != nullptr) jni->DeleteLocalRef(java_name);
+  if (loaded) identity = name.identity(java_id);
+  return loaded;
+}
+
+// Arms a CPA wait: a monitor wait of the thread's sampled CPA task inside a trace context, which the
+// owned producer skips. Unlike it, needs no wall precheck or thread filter, and admits virtual
+// threads. False leaves the callback to the owned producer.
+static bool cpaWaitEnter(ProfiledThread *current, OSThreadState state) {
+  u32 task_id = current->cpaTaskId();
+  u64 span_id = 0;
+  u64 root_span_id = 0;
+  if (task_id == 0 || !ContextApi::get(span_id, root_span_id) || span_id == 0) return false;
+  if (current->inCpaWaitAdmission()) return true;
+  // Contention to re-enter the monitor after Object.wait belongs to the wait interval.
+  if (state == OSThreadState::MONITOR_WAIT &&
+      current->cpaWaitState() == OSThreadState::OBJECT_WAIT) {
+    return true;
+  }
+  current->cpaWaitEnter(monitorTicks(), task_id, state);
+  return true;
+}
+
+// Ends the CPA wait in `state` and records it as a traced TaskBlock when it lasted 1 ms, started in
+// this recording and the tracer admits it. False when no CPA wait in `state` is pending.
+static bool cpaWaitExit(jvmtiEnv *jvmti, JNIEnv *jni, jthread thread, jobject object,
+                        OSThreadState state) {
+  ProfiledThread *current = ProfiledThread::current();
+  u64 start_ticks = 0;
+  u32 task_id = 0;
+  if (current == nullptr || !current->cpaWaitExit(state, start_ticks, task_id)) return false;
+  u64 end_ticks = monitorTicks();
+  Profiler *profiler = Profiler::instance();
+  if (!profiler->cpaMonitorWaitsEnabled() ||
+      checkTaskBlockDuration(start_ticks, end_ticks) != TaskBlockDurationCheck::ELIGIBLE) {
+    return true;
+  }
+  // Off HotSpot at JNI >= 19 a virtual thread cannot be told apart: record nothing.
+  bool platform = JVMSupport::isPlatformThread(jni, thread);
+  if (!platform && !VM::isHotspot()) return true;
+  if (!admitCpaWait(jni, current, task_id)) {
+    Counters::increment(TASK_BLOCK_CPA_WAIT_REFUSED);
+    return true;
+  }
+  VirtualThreadName name;
+  VirtualThreadIdentity identity{};
+  if (!platform && !loadVirtualIdentity(jni, current, thread, name, identity)) return true;
+  // Held through the record, so stop() cannot finish between the start check and the write.
+  TaskBlockActivity activity;
+  if (!activity.active() || start_ticks < profiler->taskBlockStartTicks()) return true;
+  TaskBlockCpaLinks links{task_id, 0};
+  recordTaskBlockIfEligible(current->tid(), thread, 0, start_ticks, end_ticks,
+                            ContextApi::snapshot(), monitorBlockerHash(jvmti, object), 0, state,
+                            true, platform ? nullptr : &identity, &links);
+  return true;
+}
+
 // Entry takes no jvmtiEnv: monitorBlockExit resolves the blocker hash after filtering.
 // GetObjectHashCode mutates HotSpot's object mark word, so short intervals avoid it.
 static void monitorBlockEnter(JNIEnv *jni, jthread thread,
                               OSThreadState state) {
   Profiler *profiler = Profiler::instance();
+  if (profiler->cpaMonitorWaitsEnabled()) {
+    // current(), not initCurrentThreadSignalSafe(): a thread with a CPA task already has one.
+    ProfiledThread *existing = ProfiledThread::current();
+    if (existing != nullptr && cpaWaitEnter(existing, state)) return;
+  }
   if (!profiler->taskBlockEnabled() ||
       !profiler->nativeMonitorTaskBlockEnabled()) {
     return;
@@ -327,6 +529,7 @@ static void monitorBlockEnter(JNIEnv *jni, jthread thread,
 
 static void monitorBlockExit(jvmtiEnv *jvmti, JNIEnv *jni, jthread thread,
                              jobject object, OSThreadState state) {
+  if (cpaWaitExit(jvmti, jni, thread, object, state)) return;
   Profiler *profiler = Profiler::instance();
   ProfiledThread *current = ProfiledThread::current();
   if (current == nullptr) return;

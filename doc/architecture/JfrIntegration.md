@@ -35,6 +35,7 @@ Profiler
      └─ Recording* _rec           one open file descriptor (_fd)
          ├─ RecordingBuffer _buf[CONCURRENCY_LEVEL]     event buffers, one per lock stripe
          ├─ ThreadIdTable _thread_ids[CONCURRENCY_LEVEL][2]  threads seen, per stripe
+         ├─ VirtualThreadMap _virtual_threads[CONCURRENCY_LEVEL]  virtual threads seen, per stripe
          ├─ Buffer _cpu_monitor_buf
          └─ MethodMap _method_map  method constant pool, kept across chunks
 ```
@@ -92,6 +93,8 @@ Stop retries full thread tables without a dump while output is healthy. Under ex
 `_rec_lock`, it archives IDs before clearing full table slots. Bounded retries admit
 retained tails, and stop counts a tail it still cannot write as dropped; `writeThreads()`
 unions archived and current IDs without duplicates.
+A `datadog.LogicalTask` writer that finds its table full also runs one recovery while
+recording, outside its stripe and only if `_rec_lock` is free (see [CriticalPathAnalysis](CriticalPathAnalysis.md#delivery-during-a-chunk-rotation)).
 
 The archive vector is allocated only during recovery and charged to `NM_JFR_BUFFERS`.
 Serialization clears its IDs; recording destruction frees its capacity before the next start.
@@ -160,7 +163,9 @@ and execution mode by small enum IDs. All of these are constant-pool
 references, resolved when the chunk is finished (see
 [Constant Pools](#constant-pools)). Most sample events end with the tracing
 context: span ID, local-root span ID, and one varint per configured context
-attribute (`writeCurrentContext()`, `flightRecorder.cpp:2354-2368`). Liveness
+attribute (`writeCurrentContext()`, `flightRecorder.cpp:2354-2368`).
+`datadog.ExecutionSample` and `datadog.MethodSample` also write `activeCount` and
+`taskId` before the attributes (see [CriticalPathAnalysis](CriticalPathAnalysis.md)). Liveness
 events write the context snapshot taken when the allocation was tracked
 (`writeContextSnapshot()`, `flightRecorder.cpp:2345-2352`,
 `livenessTracker.cpp:2411`).
@@ -190,7 +195,7 @@ See [TLSContext](TLSContext.md#retained-unowned-wall-context).
 ### Writers outside `recordEvent()`
 
 - `wallClockEpoch()`, `recordTraceRoot()`, `recordQueueTime()`,
-  `recordDatadogSetting()`, `recordHeapUsage()` and the reference-chain writers
+  `recordLogicalTask()`, `recordLogicalEdge()`, `recordDatadogSetting()`, `recordHeapUsage()` and the reference-chain writers
   use `_buf[lock_index]`; their `Profiler` callers take the stripe lock first
   (`Profiler::writeDatadogProfilerSetting()`, `writeHeapUsage()`, and the
   reference-chain drains in `dump()` and `stop()`).
@@ -363,7 +368,15 @@ annotation types and a `region` element (`jfrMetadata.cpp:431-452`).
 
 Type IDs are the `JfrType` enum (`jfrMetadata.h:26-99`). Event serializers write
 the same enum value as their first field, so the enum ties each `record*()`
-function to its metadata entry.
+function to its metadata entry. The constant-pool types (`T_STRING`..`T_EXECUTION_MODE`)
+start at `JFR_POOL_TYPE_BASE`, above every JDK chunk id: `jdk.jfr` keeps one pool per type id
+across the chunks of a file, and a JDK 8 chunk numbers `java.lang.Class` 20, which made it read
+the profiler's string pool through the JDK `Class` factory.
+
+Ticks come from `TSC::ticks()`. When the JVM's JFR counter is a nanosecond clock (macOS,
+Linux aarch64) the ticks are `OS::nanotime()` minus the offset to that counter, so a chunk
+appended to a JDK chunk converts to the right epoch time: `jdk.jfr` reuses the first chunk's start
+ticks for every later chunk.
 
 Element names, attribute keys and attribute values are stored as IDs into a
 static string table filled by `getId()` (`jfrMetadata.h:114-122`);
@@ -403,7 +416,7 @@ the pool count is not known up front. A 1-byte placeholder is written and
 | `jdk.types.ThreadState` | `writeThreadStates()` | fixed list of 11 | yes |
 | `datadog.types.ExecutionMode` | `writeExecutionModes()` | fixed list of 6 | yes |
 | `profiler.types.LogLevel` | `writeLogLevels()` | fixed list | yes |
-| `java.lang.Thread` | `writeThreads()` | `_thread_ids` + stop-time archived IDs + `ThreadInfo` | yes (contains the recording thread) |
+| `java.lang.Thread` | `writeThreads()` | `_thread_ids` + stop-time archived IDs + `ThreadInfo`, then `_virtual_threads` | yes (contains the recording thread) |
 | `jdk.types.StackTrace` | `writeStackTraces()` | `CallTraceStorage` | no |
 | `jdk.types.Method` | `writeMethods()` | `MethodMap` rows marked this chunk | no |
 | `java.lang.Class` | `writeClasses()` | `Profiler::classMap()->standby()` | no |
@@ -439,6 +452,24 @@ Each pool has its own deduplication:
   `writeThreads()` flips `_active_index`, collects and clears the previous set,
   and names each thread from `ThreadInfo`, or `[tid=N]` if unknown
   (`flightRecorder.cpp:1873-1923`).
+- **Virtual threads:** a TaskBlock event that carries a `VirtualThreadIdentity`
+  references a separate key space. `addVirtualThread()` stores the Java thread
+  id and name in `_virtual_threads[lock_index]`. It does not add the carrier tid.
+  The key is `virtualThreadKey(id)`, which is `2^32 + id` for an id in
+  `[1, 2^62)`. No key can equal an `int` tid, even a negative tid that is
+  sign-extended to 64 bits. The entry has a null `osName`, `osThreadId` 0, the
+  Java name as `javaName` and the id as `javaThreadId`. The type has no
+  `virtual` field, so `osThreadId` 0 identifies a virtual thread. Platform
+  entries keep their encoding.
+  `writeThreads()` writes each id once, after the platform entries, and then
+  clears the maps. It runs under the exclusive `_rec_lock`, and writers hold
+  the stripe and the shared `_rec_lock`, so the maps need no double buffer.
+  A chunk admits about `VIRTUAL_THREAD_POOL_CAPACITY` (16384) new entries.
+  Concurrent stripes can each add one more, and a virtual thread seen on two
+  stripes uses two entries. Past the limit, a new
+  id is rejected before any event bytes and `task_block_virtual_thread_pool_full`
+  is incremented. The maps allocate (charged to `NM_JFR_BUFFERS`), so this path
+  is not signal-safe.
 
 ### Method pool
 
@@ -562,6 +593,8 @@ metadata tree above. The Java API reaches the writer through JNI:
 | `recordSetting(...)` (`JavaProfiler.java:358-370`) | `recordSettingEvent0` (`javaApi.cpp:311-328`) | `datadog.ProfilerSetting` |
 | `recordTraceRoot(...)` (`JavaProfiler.java:198-208`) | `recordTrace0` (`javaApi.cpp:242-266`) | `datadog.Endpoint` |
 | `recordQueueTime(...)` (`JavaProfiler.java:386-393`) | `recordQueueEnd0` (`javaApi.cpp:337-375`) | `datadog.QueueTime` |
+| `recordLogicalTask(...)` (package-private) | `recordLogicalTask0` | `datadog.LogicalTask` |
+| `recordLogicalEdge(...)` (package-private) | `recordLogicalEdge0`, `recordLogicalEdgeAt0`, `recordLogicalEdgeByCompleter0` | `datadog.LogicalEdge` |
 
 Values for the context-attribute fields come from Java as dictionary encodings:
 `ContextValueCache.registerConstant0()` interns a value in

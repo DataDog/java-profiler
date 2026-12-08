@@ -34,6 +34,10 @@ public class JavaProfilerApiSurfaceTest {
     assertNotPublic(parkEnter);
     assertEquals(boolean.class, parkEnter.getReturnType());
     assertNotPublic(JavaProfiler.class.getDeclaredMethod("parkExit", long.class, long.class));
+    Method virtualParkExit =
+        JavaProfiler.class.getDeclaredMethod("virtualParkExit", long.class, long.class, long.class);
+    assertNotPublic(virtualParkExit);
+    assertEquals(boolean.class, virtualParkExit.getReturnType());
     assertNotPublic(JavaProfiler.class.getDeclaredMethod("blockEnter", int.class));
     assertNotPublic(
         JavaProfiler.class.getDeclaredMethod("blockExit", long.class, long.class, long.class));
@@ -44,6 +48,37 @@ public class JavaProfilerApiSurfaceTest {
             JavaProfiler.class
                 .getDeclaredMethod("endTaskBlock", long.class, long.class, long.class)
                 .getModifiers()));
+  }
+
+  @Test
+  public void cpaHooksAreNotPublicApi() throws Exception {
+    Method[] hooks = {
+      JavaProfiler.class.getDeclaredMethod("setCurrentTaskId", int.class),
+      JavaProfiler.class.getDeclaredMethod("suspendActiveRoot"),
+      JavaProfiler.class.getDeclaredMethod("resumeActiveRoot"),
+      JavaProfiler.class.getDeclaredMethod(
+          "recordLogicalTask",
+          long.class,
+          long.class,
+          int.class,
+          String.class,
+          String.class,
+          long.class,
+          long.class,
+          long.class,
+          byte.class),
+      JavaProfiler.class.getDeclaredMethod(
+          "recordLogicalEdge", long.class, int.class, int.class, byte.class),
+      JavaProfiler.class.getDeclaredMethod(
+          "recordLogicalEdge", long.class, int.class, int.class, byte.class, long.class),
+      JavaProfiler.class.getDeclaredMethod(
+          "recordLogicalEdgeByCompleter", long.class, int.class, int.class, byte.class)
+    };
+    for (Method hook : hooks) {
+      assertFalse(
+          Modifier.isPublic(hook.getModifiers()),
+          hook.getName() + " is reached by tracers through a bridge class, not public API");
+    }
   }
 
   // State-mutating hooks into the process-wide profiler singleton: reachable from tests only

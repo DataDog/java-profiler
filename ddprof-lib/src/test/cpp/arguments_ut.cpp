@@ -354,3 +354,27 @@ TEST_F(ArgumentsTest, ArenaWarnSurvivesSave) {
     args.save(saved);
     EXPECT_EQ(saved._arena_warn_percent, 40);
 }
+
+TEST_F(ArgumentsTest, CpaIsOffByDefaultAndParsesAsBoolean) {
+    EXPECT_FALSE(Arguments()._cpa);
+    {
+        Arguments args;
+        EXPECT_FALSE(args.parse("cpa"));
+        EXPECT_TRUE(args._cpa);
+    }
+    {
+        Arguments args;
+        EXPECT_FALSE(args.parse("cpa=true"));
+        EXPECT_TRUE(args._cpa);
+        Arguments saved;
+        args.save(saved);
+        EXPECT_TRUE(saved._cpa);
+    }
+    {
+        Arguments args;
+        EXPECT_FALSE(args.parse("cpa=false"));
+        EXPECT_FALSE(args._cpa);
+    }
+    Arguments invalid;
+    EXPECT_TRUE(invalid.parse("cpa=maybe"));
+}

@@ -17,9 +17,12 @@
 
 #include <assert.h>
 
+#include "activeRootTable.h"
+#include "jniHelper.h"
 #include "arch.h"
 #include "context.h"
 #include "context_api.h"
+#include "cpaNames.h"
 #include "guards.h"
 #include "counters.h"
 #include "common.h"
@@ -658,6 +661,201 @@ Java_com_datadoghq_profiler_JavaProfiler_parkExit0(
                         1, park_block_token, start_ticks, context,
                         static_cast<u64>(blocker),
                         static_cast<u64>(unblockingSpanId));
+}
+
+
+extern "C" DLLEXPORT jboolean JNICALL
+Java_com_datadoghq_profiler_JavaProfiler_virtualParkExit0(
+    JNIEnv *env, jclass unused, jthread thread, jlong javaThreadId, jstring name,
+    jlong elapsedNanos, jlong blocker, jlong unblockingSpanId) {
+  // The caller verified that thread is the current, virtual thread.
+  ProfiledThread *current = ProfiledThread::initCurrentThreadSignalSafe();
+  if (current == nullptr || !Profiler::instance()->taskBlockEnabled()) {
+    return JNI_FALSE;
+  }
+  VirtualThreadName thread_name;
+  if (!thread_name.load(env, name)) return JNI_FALSE;
+  VirtualThreadIdentity identity = thread_name.identity(javaThreadId);
+  return recordVirtualParkExit(current->tid(), thread, identity,
+                               elapsedNanos > 0 ? static_cast<u64>(elapsedNanos) : 0,
+                               static_cast<u64>(blocker),
+                               static_cast<u64>(unblockingSpanId))
+             ? JNI_TRUE
+             : JNI_FALSE;
+}
+
+// The wait states a tracer may report for a thread inside a trace context.
+static bool decodeTracedBlockState(jint state, OSThreadState &decoded) {
+  switch (static_cast<OSThreadState>(state)) {
+  case OSThreadState::MONITOR_WAIT:
+  case OSThreadState::CONDVAR_WAIT:
+  case OSThreadState::OBJECT_WAIT:
+  case OSThreadState::SLEEPING:
+  case OSThreadState::IO_WAIT:
+    decoded = static_cast<OSThreadState>(state);
+    return true;
+  default:
+    decoded = OSThreadState::UNKNOWN;
+    return false;
+  }
+}
+
+extern "C" DLLEXPORT jboolean JNICALL
+Java_com_datadoghq_profiler_JavaProfiler_recordTracedTaskBlock0(
+    JNIEnv *env, jclass unused, jthread thread, jboolean isVirtual, jlong javaThreadId,
+    jstring name, jint state, jlong elapsedNanos, jlong blocker, jlong unblockingSpanId,
+    jint blockedTaskId, jint unblockingTaskId) {
+  OSThreadState decoded;
+  if (!decodeTracedBlockState(state, decoded)) return JNI_FALSE;
+  ProfiledThread *current = ProfiledThread::initCurrentThreadSignalSafe();
+  if (current == nullptr) return JNI_FALSE;
+  VirtualThreadName thread_name;
+  VirtualThreadIdentity identity{};
+  if (isVirtual != JNI_FALSE) {
+    if (!thread_name.load(env, name)) return JNI_FALSE;
+    identity = thread_name.identity(javaThreadId);
+  }
+  return recordTracedTaskBlock(current->tid(), thread,
+                               isVirtual != JNI_FALSE ? &identity : nullptr, decoded,
+                               elapsedNanos > 0 ? static_cast<u64>(elapsedNanos) : 0,
+                               static_cast<u64>(blocker), static_cast<u64>(unblockingSpanId),
+                               static_cast<u32>(blockedTaskId),
+                               static_cast<u32>(unblockingTaskId))
+             ? JNI_TRUE
+             : JNI_FALSE;
+}
+
+extern "C" DLLEXPORT void JNICALL
+Java_com_datadoghq_profiler_JavaProfiler_setCurrentTaskId0(JNIEnv *env, jclass unused,
+                                                          jint taskId) {
+  ProfiledThread *current = ProfiledThread::initCurrentThreadSignalSafe();
+  if (current != nullptr && current->setCpaTaskId(static_cast<u32>(taskId))) {
+    Counters::increment(TASK_BLOCK_CPA_WAIT_DROPPED);
+  }
+}
+
+extern "C" DLLEXPORT void JNICALL
+Java_com_datadoghq_profiler_JavaProfiler_addCpaUnparkStatesRefused0(JNIEnv *env, jclass unused,
+                                                                   jlong delta) {
+  if (delta > 0) {
+    Counters::increment(CPA_UNPARK_STATES_REFUSED, delta);
+  }
+}
+
+extern "C" DLLEXPORT jboolean JNICALL
+Java_com_datadoghq_profiler_JavaProfiler_setCpaWaitAdmission0(JNIEnv *env, jclass cls,
+                                                             jboolean enabled) {
+  if (enabled != JNI_FALSE && !resolveCpaWaitAdmission(env, cls)) return JNI_FALSE;
+  Profiler::instance()->setCpaWaitsAdmitted(enabled != JNI_FALSE);
+  return JNI_TRUE;
+}
+
+// current(), not initCurrentThreadSignalSafe(): a thread without a ProfiledThread is not
+// counted, and its unmatched resume is a no-op, so neither call needs to create one.
+extern "C" DLLEXPORT void JNICALL
+Java_com_datadoghq_profiler_JavaProfiler_suspendActiveRoot0(JNIEnv *env, jclass unused) {
+  ProfiledThread *current = ProfiledThread::current();
+  if (current != nullptr) {
+    ActiveRootTable::suspend(current->activeRoot());
+  }
+}
+
+extern "C" DLLEXPORT void JNICALL
+Java_com_datadoghq_profiler_JavaProfiler_resumeActiveRoot0(JNIEnv *env, jclass unused) {
+  ProfiledThread *current = ProfiledThread::current();
+  if (current != nullptr) {
+    ActiveRootTable::resume(current->activeRoot());
+  }
+}
+
+extern "C" DLLEXPORT void JNICALL
+Java_com_datadoghq_profiler_JavaProfiler_recordLogicalTask0(
+    JNIEnv *env, jclass unused, jlong localRootSpanId, jlong spanId, jint taskId,
+    jstring taskType, jstring poolId, jlong readyTicks, jlong startTicks, jlong endTicks,
+    jbyte flags) {
+  Profiler *profiler = Profiler::instance();
+  // Same session/intern protocol as recordQueueEnd0. Java passes "" for absent names.
+  const u32 session = profiler->recordingSession();
+  if (!ActiveRootTable::enabled() || !profiler->internOpen() || taskType == NULL ||
+      poolId == NULL) {
+    return;
+  }
+  ProfiledThread *current = ProfiledThread::initCurrentThreadSignalSafe();
+  int tid = current != nullptr ? current->tid() : OS::threadId();
+  if (tid < 0) {
+    return;
+  }
+  JniString type_str(env, taskType);
+  if (type_str.c_str() == nullptr) {
+    return;
+  }
+  JniString pool_str(env, poolId);
+  if (pool_str.c_str() == nullptr) {
+    return;
+  }
+
+  OptionalSharedLockGuard api(profiler->internLock(), SpinLock::NO_SPIN_BUDGET);
+  if (!api.ownsLock() || !profiler->internOpen() ||
+      profiler->recordingSession() != session) {
+    return;
+  }
+  LogicalTaskEvent event;
+  event._local_root_span_id = static_cast<u64>(localRootSpanId);
+  event._span_id = static_cast<u64>(spanId);
+  event._ready = static_cast<u64>(readyTicks);
+  event._start = static_cast<u64>(startTicks);
+  event._end = static_cast<u64>(endTicks);
+  event._task_id = static_cast<u32>(taskId);
+  event._flags = static_cast<u8>(flags);
+  // Inserts run under the intern lock held by `api`.
+  event._task_type = internCpaName(profiler->contextValueMap(), type_str.c_str(), type_str.length());
+  event._pool_id = internCpaName(profiler->contextValueMap(), pool_str.c_str(), pool_str.length());
+  profiler->recordLogicalTask(tid, &event);
+}
+
+static void recordEdgeAt(u64 time, jlong localRootSpanId, jint fromTaskId, jint toTaskId, jbyte kind,
+                         bool by_completer) {
+  // JavaProfiler.recordLogicalEdge has already rejected a kind outside 1..4.
+  if (!ActiveRootTable::enabled()) {
+    return;
+  }
+  ProfiledThread *current = ProfiledThread::initCurrentThreadSignalSafe();
+  int tid = current != nullptr ? current->tid() : OS::threadId();
+  if (tid < 0) {
+    return;
+  }
+  LogicalEdgeEvent event;
+  event._time = time;
+  event._local_root_span_id = static_cast<u64>(localRootSpanId);
+  event._from_task_id = static_cast<u32>(fromTaskId);
+  event._to_task_id = static_cast<u32>(toTaskId);
+  event._kind = static_cast<u8>(kind);
+  // The caller completed the input, so its own tid names the completer; a virtual thread reports its carrier.
+  event._completer_tid = by_completer ? static_cast<u32>(tid) : 0;
+  Profiler::instance()->recordLogicalEdge(tid, &event);
+}
+
+extern "C" DLLEXPORT void JNICALL
+Java_com_datadoghq_profiler_JavaProfiler_recordLogicalEdge0(
+    JNIEnv *env, jclass unused, jlong localRootSpanId, jint fromTaskId, jint toTaskId,
+    jbyte kind) {
+  // Stamped first, so thread initialization in recordEdgeAt does not delay the edge time.
+  recordEdgeAt(TSC::ticks(), localRootSpanId, fromTaskId, toTaskId, kind, false);
+}
+
+extern "C" DLLEXPORT void JNICALL
+Java_com_datadoghq_profiler_JavaProfiler_recordLogicalEdgeByCompleter0(
+    JNIEnv *env, jclass unused, jlong localRootSpanId, jint fromTaskId, jint toTaskId,
+    jbyte kind) {
+  recordEdgeAt(TSC::ticks(), localRootSpanId, fromTaskId, toTaskId, kind, true);
+}
+
+extern "C" DLLEXPORT void JNICALL
+Java_com_datadoghq_profiler_JavaProfiler_recordLogicalEdgeAt0(
+    JNIEnv *env, jclass unused, jlong localRootSpanId, jint fromTaskId, jint toTaskId,
+    jbyte kind, jlong ticks) {
+  // Java passes ticks > 0 from the same clock as getCurrentTicks(); the edge keeps them verbatim.
+  recordEdgeAt(static_cast<u64>(ticks), localRootSpanId, fromTaskId, toTaskId, kind, false);
 }
 
 static bool decodeJavaBlockState(jint state, OSThreadState &decoded) {
@@ -1370,6 +1568,10 @@ Java_com_datadoghq_profiler_JavaProfiler_setTraceContext0(JNIEnv* env, jclass un
   __atomic_store_n(&record->valid, (uint8_t)0, __ATOMIC_RELAXED);
   __atomic_thread_fence(__ATOMIC_RELEASE);
 
+  // Inside the detached window so a sample never pairs the new root's count with the old
+  // context. The tracked root always equals the sidecar LRS (*lrs) written below.
+  ActiveRootTable::transition(thrd->activeRoot(), static_cast<u64>(localRootSpanId));
+
   // scalar context: trace_id / span_id are big-endian byte arrays (little-endian hosts only).
   uint64_t beHi = __builtin_bswap64((uint64_t)traceIdHigh);
   uint64_t beLo = __builtin_bswap64((uint64_t)traceIdLow);
@@ -1406,6 +1608,8 @@ Java_com_datadoghq_profiler_JavaProfiler_clearTraceContext0(JNIEnv* env, jclass 
 
   __atomic_store_n(&record->valid, (uint8_t)0, __ATOMIC_RELAXED);
   __atomic_thread_fence(__ATOMIC_RELEASE);
+
+  thrd->clearCpaState();
 
   memset(record->trace_id, 0, sizeof(record->trace_id));
   memset(record->span_id, 0, sizeof(record->span_id));

@@ -207,6 +207,14 @@ typedef void* address;
         field(_scopes_pcs_offset, offset, MATCH_SYMBOLS("_scopes_pcs_offset"))                                      \
         field_with_version(_scopes_data_offset, offset, 23, MAX_VERSION, MATCH_SYMBOLS("_scopes_data_offset"))      \
         field_with_version(_scopes_data_address, offset, 9, 22, MATCH_SYMBOLS("_scopes_data_begin"))                \
+        field(_nmethod_orig_pc_offset, offset, MATCH_SYMBOLS("_orig_pc_offset"))                                    \
+        field_with_version(_nmethod_deopt_handler_address, offset, 9, 22, MATCH_SYMBOLS("_deopt_handler_begin"))    \
+        field_with_version(_nmethod_deopt_mh_handler_address, offset, 9, 22,                                        \
+                           MATCH_SYMBOLS("_deopt_mh_handler_begin"))                                                \
+        field_with_version(_nmethod_deopt_handler_offset, offset, 23, MAX_VERSION,                                  \
+                           MATCH_SYMBOLS("_deopt_handler_offset", "_deopt_handler_entry_offset"))                   \
+        field_with_version(_nmethod_deopt_mh_handler_offset, offset, 23, 25,                                        \
+                           MATCH_SYMBOLS("_deopt_mh_handler_offset"))                                               \
     type_end()                                                                                                      \
     type_begin(VMMethod, MATCH_SYMBOLS("Method"))                                                                   \
         field(_method_constmethod_offset, offset, MATCH_SYMBOLS("_constMethod"))                                    \
@@ -1248,6 +1256,32 @@ DECLARE(VMNMethod)
     }
 
     int findScopeOffset(const void* pc);
+
+    // True if pc is a deopt handler entry that frame::deoptimize() writes over
+    // the return address of a frame of this nmethod still on a stack.
+    bool isDeoptPc(const void* pc) {
+        if (_nmethod_deopt_handler_offset >= 0) {  // JDK 23+: offsets from the nmethod header
+            return pc == at(*reinterpret_cast<const int*>(at(_nmethod_deopt_handler_offset))) ||
+                   (_nmethod_deopt_mh_handler_offset >= 0 &&
+                    pc == at(*reinterpret_cast<const int*>(at(_nmethod_deopt_mh_handler_offset))));
+        }
+        return (_nmethod_deopt_handler_address >= 0 &&
+                pc == *reinterpret_cast<const void* const*>(at(_nmethod_deopt_handler_address))) ||
+               (_nmethod_deopt_mh_handler_address >= 0 &&
+                pc == *reinterpret_cast<const void* const*>(at(_nmethod_deopt_mh_handler_address)));
+    }
+
+    // The pc to decode the scopes of a frame of this nmethod at pc with stack pointer sp.
+    // The deopt handler has no PcDesc, so a deoptimized frame decodes from the original pc
+    // HotSpot saved in the frame, unless it is null, outside this nmethod or in its prologue.
+    const void* scopePc(const void* pc, uintptr_t sp) {
+        if (_nmethod_orig_pc_offset < 0 || !isDeoptPc(pc)) {
+            return pc;
+        }
+        const void* original_pc = SafeAccess::load(
+            reinterpret_cast<void**>(sp + *reinterpret_cast<const int*>(at(_nmethod_orig_pc_offset))));
+        return original_pc != nullptr && contains(original_pc) && isFrameCompleteAt(original_pc) ? original_pc : pc;
+    }
 DECLARE_END
 
 class CodeHeap : VMStructs {

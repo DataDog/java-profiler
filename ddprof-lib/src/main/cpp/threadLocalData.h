@@ -6,6 +6,7 @@
 #ifndef THREAD_LOCAL_DATA_H
 #define THREAD_LOCAL_DATA_H
 
+#include "activeRootTable.h"
 #include "common.h"
 #include "taskBlockDiagnostics.h"
 #include "context.h"
@@ -84,6 +85,7 @@ private:
   u64 _pc;
   u64 _sp;
   u64 _span_id;  // Wall-clock collapsing cache: last-seen span ID (not a context store — read from _otel_ctx_record on each signal, cached here to detect "same as last time")
+  u32 _wall_task_id;  // Wall-clock collapsing cache: CPA task id of the cached sample
 
   // The counter should be updated atomically, as signal can interrupt the updates
   volatile u32 _crash_depth;
@@ -153,6 +155,18 @@ private:
   // Read invariant: sidecar readers must gate on record->valid (see ContextApi::get).
   alignas(8) u32 _otel_tag_encodings[DD_TAGS_CAPACITY];
   u64 _otel_local_root_span_id;
+  // CPA Layer 1 membership and Layer 2 task id; both read by this thread's own signal handlers.
+  ActiveRootRef _active_root;
+  u32 _cpa_task_id;
+  // A JVMTI monitor wait of the CPA task, timed by taskBlockRecorder.cpp; UNKNOWN state = none.
+  // Owner-thread only: JVMTI callbacks and JNI calls of this thread, never signal handlers.
+  struct CpaWaitSlot {
+    u64 start_ticks{0};
+    u32 task_id{0};
+    OSThreadState state{OSThreadState::UNKNOWN};
+  };
+  CpaWaitSlot _cpa_wait;
+  bool _in_cpa_wait_admission;
 
   // Native-owner lifetime, not recording lifetime. Only the owner's normal
   // context hooks transition this packed (version << 1) | membership word.
@@ -162,7 +176,7 @@ private:
                 "Logical membership publication must be lock-free");
 
   ProfiledThread(int tid)
-      : ThreadLocalData(), _jmp_buf(nullptr), _pc(0), _sp(0), _span_id(0), _crash_depth(0), _tid(tid), _cpu_epoch(0),
+      : ThreadLocalData(), _jmp_buf(nullptr), _pc(0), _sp(0), _span_id(0), _wall_task_id(0), _crash_depth(0), _tid(tid), _cpu_epoch(0),
         _wall_epoch(0), _call_trace_id(0), _recording_epoch(0), _misc_flags(0),
         _block_slots(), _block_recording_epoch(0),
         _filter_slot_id(-1),
@@ -170,6 +184,7 @@ private:
         _signal_depth(0),
         _otel_ctx_initialized(false),
         _otel_ctx_record{}, _otel_tag_encodings{}, _otel_local_root_span_id(0),
+        _active_root(), _cpa_task_id(0), _cpa_wait{}, _in_cpa_wait_admission(false),
         _logical_context_window_state(0) {
 #ifdef __FAULT_INJECTION__
     _fi_rng = xorshift::seed((u64)(uintptr_t)this, (u64)tid);
@@ -184,6 +199,8 @@ private:
     // to `delete pt` instead. Always the current thread's own ProfiledThread,
     // for the same reason given there.
     __atomic_store_n(&otel_thread_ctx_v1, nullptr, __ATOMIC_SEQ_CST);
+    // Same teardown contract as unclaimAndReset(): an exiting thread leaves its root.
+    ActiveRootTable::clear(_active_root);
   }
 
   inline bool isClaimed() const {
@@ -248,6 +265,7 @@ public:
     bool unwinding_java;
     sigjmp_buf* jmp_buf;
     u64 pc, sp, span_id;
+    u32 wall_task_id;
     u32 crash_depth;
     u32 cpu_epoch, wall_epoch;
     u64 call_trace_id;
@@ -267,6 +285,8 @@ public:
     bool in_critical_section;
     bool otel_ctx_initialized;
     u64 otel_local_root_span_id;
+    CpaWaitSlot cpa_wait;
+    bool in_cpa_wait_admission;
   };
 
   // Normal-thread-only seed for version-wrap tests; no concurrent handlers.
@@ -279,14 +299,15 @@ public:
     const BlockSlots empty{};
     const BlockSlots& view = slots != nullptr ? *slots : empty;
     return ResetStateForTest{
-      _unwinding_Java, _jmp_buf.load(), _pc, _sp, _span_id,
+      _unwinding_Java, _jmp_buf.load(), _pc, _sp, _span_id, _wall_task_id,
       __atomic_load_n(&_crash_depth, __ATOMIC_RELAXED),
       _cpu_epoch, _wall_epoch, _call_trace_id, _recording_epoch,
       __atomic_load_n(&_misc_flags, __ATOMIC_RELAXED),
       slots != nullptr, view.park, view.monitor, view.task_block.start_ticks,
       view.task_block.block_token, view.task_block.context, _block_recording_epoch, _filter_slot_id, logicalContextWindowState(), _init_window,
       __atomic_load_n(&_signal_depth, __ATOMIC_RELAXED),
-      _in_critical_section, _otel_ctx_initialized, _otel_local_root_span_id
+      _in_critical_section, _otel_ctx_initialized, _otel_local_root_span_id,
+      _cpa_wait, _in_cpa_wait_admission
     };
   }
 
@@ -342,8 +363,10 @@ public:
 
   /**
    * Attempts to reuse a cached call trace ID for wallclock sample collapsing.
-   * Collapsing is allowed only when the execution state (PC, SP) and trace
-   * context (spanId, rootSpanId) are identical to the previous sample.
+   * Collapsing is allowed only when the execution state (PC, SP), trace
+   * context (spanId, rootSpanId) and CPA task id are identical to the previous
+   * sample. The task id is part of the key because a virtual-thread carrier can
+   * reach the same PC and SP in another task's frames.
    *
    * @param pc Program counter from ucontext
    * @param sp Stack pointer from ucontext
@@ -355,7 +378,8 @@ public:
    */
   u64 lookupWallclockCallTraceId(u64 pc, u64 sp, u32 recording_epoch,
                                   bool context_valid, u64 span_id, u64 root_span_id) {
-    if (_pc == pc && _sp == sp && _span_id == span_id &&
+    u32 task_id = cpaTaskId();
+    if (_pc == pc && _sp == sp && _span_id == span_id && _wall_task_id == task_id &&
         _otel_local_root_span_id == root_span_id && _recording_epoch == recording_epoch &&
         _call_trace_id != 0) {
       return _call_trace_id;
@@ -363,6 +387,7 @@ public:
     _pc = pc;
     _sp = sp;
     _span_id = span_id;
+    _wall_task_id = task_id;
     // Only update the sidecar when context is valid (valid=1). If the signal fires
     // between detach() and attach() in Java, ContextApi::get returns valid=0 with
     // root_span_id=0; writing that would clobber the value Java just stored.
@@ -376,6 +401,8 @@ public:
     return 0;
   }
 
+  // Only the wall-clock path stores it: an id from another event would pair this
+  // key with a stack that sample did not have.
   inline void recordCallTraceId(u64 call_trace_id) {
     _call_trace_id = call_trace_id;
   }
@@ -521,6 +548,38 @@ public:
     return idx < DD_TAGS_CAPACITY ? _otel_tag_encodings[idx] : 0;
   }
   inline u64 getOtelLocalRootSpanId() const { return _otel_local_root_span_id; }
+
+  // CPA state. activeRoot() is mutated only by this thread outside signal context.
+  inline ActiveRootRef &activeRoot() { return _active_root; }
+  inline u32 cpaActiveCount() const { return ActiveRootTable::activeCount(_active_root); }
+  // A pending CPA wait belongs to the task it started in: any publication drops it, so a
+  // virtual thread remounted mid-wait cannot end another task's wait. Returns whether one was dropped.
+  inline bool setCpaTaskId(u32 task_id) {
+    bool dropped = _cpa_wait.state != OSThreadState::UNKNOWN;
+    _cpa_wait = {};
+    __atomic_store_n(&_cpa_task_id, task_id, __ATOMIC_RELAXED);
+    return dropped;
+  }
+  inline u32 cpaTaskId() const { return __atomic_load_n(&_cpa_task_id, __ATOMIC_RELAXED); }
+  inline OSThreadState cpaWaitState() const { return _cpa_wait.state; }
+  inline void cpaWaitEnter(u64 start_ticks, u32 task_id, OSThreadState state) {
+    _cpa_wait = {start_ticks, task_id, state};
+  }
+  // Takes the pending wait when it is in `state`, so nested contention cannot end an Object.wait.
+  inline bool cpaWaitExit(OSThreadState state, u64& start_ticks, u32& task_id) {
+    if (_cpa_wait.state != state) return false;
+    start_ticks = _cpa_wait.start_ticks;
+    task_id = _cpa_wait.task_id;
+    _cpa_wait = {};
+    return true;
+  }
+  inline bool inCpaWaitAdmission() const { return _in_cpa_wait_admission; }
+  inline void setInCpaWaitAdmission(bool in_admission) { _in_cpa_wait_admission = in_admission; }
+  // Leaves the thread's root and task: a cleared context must not carry a task into the next.
+  inline void clearCpaState() {
+    ActiveRootTable::clear(_active_root);
+    setCpaTaskId(0);
+  }
 
   inline void clearOtelSidecar() {
     memset(_otel_tag_encodings, 0, sizeof(_otel_tag_encodings));

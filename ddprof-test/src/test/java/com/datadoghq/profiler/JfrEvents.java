@@ -256,12 +256,12 @@ public final class JfrEvents implements Iterable<JfrEvent> {
    * lone value, recursively. JFR's own metadata marks certain constant-pool-referenced types
    * "simple" (JDK's own {@code jdk.types.Symbol}/{@code java.lang.String} CPOOL entries, and this
    * profiler's own {@code jdk.types.ThreadState}/{@code datadog.types.ExecutionMode}/ {@code
-   * profiler.types.CounterName}/{@code profiler.types.AttributeValue} single-field wrapper types)
-   * meaning they should read as a plain scalar, not a wrapper struct. jafar's {@code
-   * MetadataClass.isSimpleType()} tracks this internally, but the untyped/{@code Values} API
-   * doesn't expose or apply it — so we collapse structurally instead: every "simple" type this
-   * profiler emits happens to be single-field, and no genuine multi-field JFR type is ever
-   * single-field, so "exactly one entry" is an exact (not heuristic) match for "simple".
+   * profiler.types.AttributeValue} single-field wrapper types) meaning they should read as a plain
+   * scalar, not a wrapper struct. jafar's {@code MetadataClass.isSimpleType()} tracks this
+   * internally, but the untyped/{@code Values} API doesn't expose or apply it — so we collapse
+   * structurally instead: every "simple" type this profiler emits happens to be single-field, and
+   * no genuine multi-field JFR type is ever single-field, so "exactly one entry" is an exact (not
+   * heuristic) match for "simple".
    */
   private static Map<String, Object> collapseSimpleTypes(Map<String, Object> root) {
     for (Map.Entry<String, Object> e : root.entrySet()) {

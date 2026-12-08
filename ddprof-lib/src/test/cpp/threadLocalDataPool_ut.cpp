@@ -253,7 +253,8 @@ TEST(ProfiledThreadTest, UnclaimAndResetMatchesFreshInstance) {
     dirty->set_unwinding_Java(true);
     dirty->setJmpCtx(&fake_jmp_buf);
     // Falls through to the cache-miss path (fresh _call_trace_id is 0),
-    // unconditionally dirtying pc/sp/span_id/recording_epoch/otel_local_root_span_id.
+    // unconditionally dirtying pc/sp/span_id/wall_task_id/recording_epoch/otel_local_root_span_id.
+    dirty->setCpaTaskId(5);
     dirty->lookupWallclockCallTraceId(/*pc*/0x1000, /*sp*/0x2000, /*recording_epoch*/7,
                                        /*context_valid*/true, /*span_id*/0x3000, /*root_span_id*/0x4000);
     dirty->recordCallTraceId(0x5000);
@@ -271,6 +272,8 @@ TEST(ProfiledThreadTest, UnclaimAndResetMatchesFreshInstance) {
     dirty->setMonitorBlockToken(0x7400);
     ASSERT_TRUE(dirty->taskBlockEnter(0x8000, 0x9000, task_block_context));
     dirty->setFilterSlotId(42);
+    dirty->cpaWaitEnter(0x7500, 6, OSThreadState::MONITOR_WAIT);
+    dirty->setInCpaWaitAdmission(true);
     ASSERT_TRUE(dirty->enterLogicalContextWindow());
     dirty->startInitWindow();
     dirty->enterSignalScope();
@@ -302,6 +305,7 @@ TEST(ProfiledThreadTest, UnclaimAndResetMatchesFreshInstance) {
     EXPECT_EQ(reset_snapshot.pc, fresh_snapshot.pc);
     EXPECT_EQ(reset_snapshot.sp, fresh_snapshot.sp);
     EXPECT_EQ(reset_snapshot.span_id, fresh_snapshot.span_id);
+    EXPECT_EQ(reset_snapshot.wall_task_id, fresh_snapshot.wall_task_id);
     EXPECT_EQ(reset_snapshot.crash_depth, fresh_snapshot.crash_depth);
     EXPECT_EQ(reset_snapshot.cpu_epoch, fresh_snapshot.cpu_epoch);
     // _wall_epoch has no public mutator anywhere in the codebase today, so
@@ -328,6 +332,10 @@ TEST(ProfiledThreadTest, UnclaimAndResetMatchesFreshInstance) {
     EXPECT_EQ(reset_snapshot.in_critical_section, fresh_snapshot.in_critical_section);
     EXPECT_EQ(reset_snapshot.otel_ctx_initialized, fresh_snapshot.otel_ctx_initialized);
     EXPECT_EQ(reset_snapshot.otel_local_root_span_id, fresh_snapshot.otel_local_root_span_id);
+    EXPECT_EQ(reset_snapshot.cpa_wait.start_ticks, fresh_snapshot.cpa_wait.start_ticks);
+    EXPECT_EQ(reset_snapshot.cpa_wait.task_id, fresh_snapshot.cpa_wait.task_id);
+    EXPECT_EQ(reset_snapshot.cpa_wait.state, fresh_snapshot.cpa_wait.state);
+    EXPECT_EQ(reset_snapshot.in_cpa_wait_admission, fresh_snapshot.in_cpa_wait_admission);
 
     OtelThreadContextRecord zero_record{};
     EXPECT_EQ(memcmp(dirty->getOtelContextRecord(), &zero_record, sizeof(OtelThreadContextRecord)), 0);

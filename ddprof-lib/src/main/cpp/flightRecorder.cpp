@@ -10,6 +10,7 @@
 #include <memory>
 #include <limits>
 
+#include "activeRootTable.h"
 #include "buffers.h"
 #include "callTraceHashTable.h"
 #include "context.h"
@@ -2052,13 +2053,19 @@ void Recording::writeThreads(Buffer *buf) {
     _thread_ids[i][old_index].clear();
   }
 
+  // A virtual thread recorded on several stripes is written once.
+  std::unordered_map<u64, const VirtualThreadName *> virtual_threads;
+  for (int i = 0; i < CONCURRENCY_LEVEL; ++i) {
+    for (auto &entry : _virtual_threads[i]) virtual_threads.emplace(entry.first, &entry.second);
+  }
+
   Profiler *profiler = Profiler::instance();
   ThreadInfo *t_info = &profiler->_thread_info;
 
   char name_buf[32];
 
   buf->putVar64(T_THREAD);
-  buf->putVar64(threads.size());
+  buf->putVar64(threads.size() + virtual_threads.size());
   for (auto tid : threads) {
     const char *thread_name;
     jlong thread_id;
@@ -2088,6 +2095,18 @@ void Recording::writeThreads(Buffer *buf) {
     buf->putVar64(thread_id);
     flushIfNeeded(buf);
   }
+  for (auto &entry : virtual_threads) {
+    const VirtualThreadName &name = *entry.second;
+    flushIfNeeded(buf, RECORDING_BUFFER_LIMIT - static_cast<int>(name.length()) - 4 * 10);
+    buf->putVar64(virtualThreadKey(entry.first));
+    buf->put8(0);  // osName: null, as for an unnamed platform thread's javaName
+    buf->putVar64(0);  // osThreadId
+    buf->putUtf8(name.c_str(), name.length());
+    buf->putVar64(entry.first);
+    flushIfNeeded(buf);
+  }
+  for (int i = 0; i < CONCURRENCY_LEVEL; ++i) _virtual_threads[i].clear();
+  _virtual_thread_count.store(0, std::memory_order_relaxed);
 }
 
 void Recording::writeStackTraceHeader(Buffer *buf, const CallTrace *trace,
@@ -2647,16 +2666,21 @@ void Recording::writeUnwindFailures(Buffer *buf) {
 #endif // DEBUG
 }
 
-void Recording::writeContextSnapshot(Buffer *buf, const Context &context) {
+void Recording::writeContextSnapshot(Buffer *buf, const Context &context,
+                                     const ExecutionEvent *cpa_event) {
   buf->putVar64(context.spanId);
   buf->putVar64(context.rootSpanId);
+  if (cpa_event != nullptr) {
+    buf->putVar32(cpa_event->_cpa_active_count);
+    buf->putVar32(cpa_event->_cpa_task_id);
+  }
 
   for (size_t i = 0; i < Profiler::instance()->numContextAttributes(); i++) {
     buf->putVar32(context.getTag(i));
   }
 }
 
-void Recording::writeCurrentContext(Buffer *buf) {
+void Recording::writeCurrentContext(Buffer *buf, bool cpa_fields) {
   u64 spanId = 0;
   u64 rootSpanId = 0;
   bool hasContext = ContextApi::get(spanId, rootSpanId);
@@ -2667,6 +2691,12 @@ void Recording::writeCurrentContext(Buffer *buf) {
 
   size_t numAttrs = Profiler::instance()->numContextAttributes();
   ProfiledThread* thrd = hasContext ? ProfiledThread::current() : nullptr;
+  if (cpa_fields) {
+    // Gated like spanId: no valid context (or cpa off) means no root and no task.
+    bool cpa = thrd != nullptr && ActiveRootTable::enabled();
+    buf->putVar32(cpa ? thrd->cpaActiveCount() : 0);
+    buf->putVar32(cpa ? thrd->cpaTaskId() : 0);
+  }
   for (size_t i = 0; i < numAttrs; i++) {
     buf->putVar32(thrd != nullptr ? thrd->getOtelTagEncoding(i) : 0);
   }
@@ -2695,7 +2725,7 @@ void Recording::recordExecutionSample(Buffer *buf, int tid, u64 call_trace_id,
                                       ExecutionEvent *event) {
   int start = buf->skip(1);
   writeSampleHeader(buf, T_EXECUTION_SAMPLE, tid, call_trace_id, correlation_id, event);
-  writeCurrentContext(buf);
+  writeCurrentContext(buf, true);
   writeEventSizePrefix(buf, start);
   flushIfNeeded(buf);
 }
@@ -2706,22 +2736,24 @@ void Recording::recordMethodSample(Buffer *buf, int tid, u64 call_trace_id,
   int start = buf->skip(1);
   writeSampleHeader(buf, T_METHOD_SAMPLE, tid, call_trace_id, correlation_id, event);
   if (context != nullptr) {
-    writeContextSnapshot(buf, *context);
+    writeContextSnapshot(buf, *context, event);
   } else {
-    writeCurrentContext(buf);
+    writeCurrentContext(buf, true);
   }
   writeEventSizePrefix(buf, start);
   flushIfNeeded(buf);
 }
 
-void Recording::recordTaskBlock(Buffer *buf, int tid, TaskBlockEvent *event) {
+void Recording::recordTaskBlock(Buffer *buf, u64 thread_key, TaskBlockEvent *event) {
   int start = buf->skip(1);
   buf->putVar64(T_TASK_BLOCK);
   buf->putVar64(event->_start);
   buf->putVar64(event->_end - event->_start);
-  buf->putVar64(tid);
+  buf->putVar64(thread_key);
   buf->putVar64(event->_blocker);
   buf->putVar64(event->_unblockingSpanId);
+  buf->putVar32(event->_blockedTaskId);
+  buf->putVar32(event->_unblockingTaskId);
   buf->putVar64(event->_callTraceId);
   buf->put8(static_cast<int>(event->_observedBlockingState));
   writeContextSnapshot(buf, event->_ctx);
@@ -2773,6 +2805,36 @@ void Recording::recordQueueTime(Buffer *buf, int tid, QueueTimeEvent *event) {
   buf->putVar64(event->_queueType);
   buf->putVar64(event->_queueLength);
   writeCurrentContext(buf);
+  writeEventSizePrefix(buf, start);
+  flushIfNeeded(buf);
+}
+
+void Recording::recordLogicalTask(Buffer *buf, int tid, LogicalTaskEvent *event) {
+  int start = buf->skip(1);
+  buf->putVar64(T_LOGICAL_TASK);
+  buf->putVar64(event->_start);
+  buf->putVar64(event->_end - event->_start);
+  buf->putVar64(tid);
+  buf->putVar64(event->_local_root_span_id);
+  buf->putVar64(event->_span_id);
+  buf->putVar32(event->_task_id);
+  buf->putVar32(event->_task_type);
+  buf->putVar32(event->_pool_id);
+  buf->putVar64(event->_ready);
+  buf->put8(event->_flags);
+  writeEventSizePrefix(buf, start);
+  flushIfNeeded(buf);
+}
+
+void Recording::recordLogicalEdge(Buffer *buf, LogicalEdgeEvent *event) {
+  int start = buf->skip(1);
+  buf->putVar64(T_LOGICAL_EDGE);
+  buf->putVar64(event->_time);
+  buf->putVar64(event->_local_root_span_id);
+  buf->putVar32(event->_from_task_id);
+  buf->putVar32(event->_to_task_id);
+  buf->put8(event->_kind);
+  buf->putVar32(event->_completer_tid);
   writeEventSizePrefix(buf, start);
   flushIfNeeded(buf);
 }
@@ -3057,6 +3119,26 @@ bool Recording::addThread(int lock_index, int tid) {
     return false;
 }
 
+bool Recording::addVirtualThread(int lock_index, const VirtualThreadIdentity &identity) {
+  DEBUG_ASSERT_NOT_IN_SIGNAL();
+  u64 id = identity.java_thread_id;
+  if (id == 0 || id >= MAX_VIRTUAL_THREAD_ID) return false;
+  VirtualThreadMap &threads = _virtual_threads[lock_index];
+  if (threads.find(id) != threads.end()) return true;
+  // Relaxed: the counter only bounds memory; writeThreads() resets it under the exclusive lock.
+  if (_virtual_thread_count.load(std::memory_order_relaxed) >= VIRTUAL_THREAD_POOL_CAPACITY) {
+    Counters::increment(TASK_BLOCK_VIRTUAL_THREAD_POOL_FULL);
+    return false;
+  }
+  size_t max_length = static_cast<size_t>(MAX_STRING_LENGTH);
+  size_t length = identity.name_length < max_length ? identity.name_length : max_length;
+  threads.emplace(id, VirtualThreadName(identity.name != nullptr ? identity.name : "",
+                                        identity.name != nullptr ? length : 0));
+  // Counted only once the entry exists.
+  _virtual_thread_count.fetch_add(1, std::memory_order_relaxed);
+  return true;
+}
+
 bool Recording::recoverThreadTableCapacity() {
   DEBUG_ASSERT_NOT_IN_SIGNAL();
   u32 overflow = _thread_table_overflow.load(std::memory_order_acquire);
@@ -3079,6 +3161,16 @@ bool FlightRecorder::recoverThreadTableCapacity() {
   DEBUG_ASSERT_NOT_IN_SIGNAL();
   ExclusiveLockGuard locker(&_rec_lock);
   return _rec != nullptr && _rec->recoverThreadTableCapacity();
+}
+
+bool FlightRecorder::tryRecoverThreadTableCapacity() {
+  DEBUG_ASSERT_NOT_IN_SIGNAL();
+  OptionalExclusiveLockGuard locker(&_rec_lock);
+  if (!locker.ownsLock()) return false;
+  if (_rec != nullptr && _rec->recoverThreadTableCapacity()) {
+    Counters::increment(CPA_THREAD_TABLE_RECOVERIES);
+  }
+  return true;
 }
 
 Error FlightRecorder::start(Arguments &args, bool reset) {
@@ -3231,6 +3323,46 @@ void FlightRecorder::recordQueueTime(int lock_index, int tid,
   }
 }
 
+FlightRecorder::LogicalWrite FlightRecorder::recordLogicalTask(int lock_index, int tid,
+                                                               LogicalTaskEvent *event) {
+  OptionalSharedLockGuard locker(&_rec_lock, SpinLock::NO_SPIN_BUDGET);
+  if (!locker.ownsLock()) {
+    return LogicalWrite::LOCK_BUSY;
+  }
+  Recording* rec = _rec;
+  if (rec == nullptr || !rec->outputGood()) {
+    return LogicalWrite::NO_RECORDING;
+  }
+  // eventThread must resolve in this chunk's thread pool: admit it before the bytes.
+  if (!rec->addThread(lock_index, tid)) {
+    return LogicalWrite::THREAD_TABLE_FULL;
+  }
+  Buffer *buf = rec->buffer(lock_index);
+  rec->recordLogicalTask(buf, tid, event);
+  return LogicalWrite::WRITTEN;
+}
+
+FlightRecorder::LogicalWrite FlightRecorder::recordLogicalEdge(int lock_index,
+                                                               LogicalEdgeEvent *event) {
+  OptionalSharedLockGuard locker(&_rec_lock, SpinLock::NO_SPIN_BUDGET);
+  if (!locker.ownsLock()) {
+    return LogicalWrite::LOCK_BUSY;
+  }
+  Recording* rec = _rec;
+  if (rec == nullptr || !rec->outputGood()) {
+    return LogicalWrite::NO_RECORDING;
+  }
+  // A full thread table must not cost the edge: the event is written with a null completer.
+  LogicalEdgeEvent written = *event;
+  if (written._completer_tid != 0 && !rec->addThread(lock_index, static_cast<int>(written._completer_tid))) {
+    written._completer_tid = 0;
+    Counters::increment(CPA_LOGICAL_EDGE_COMPLETER_DROPPED);
+  }
+  Buffer *buf = rec->buffer(lock_index);
+  rec->recordLogicalEdge(buf, &written);
+  return LogicalWrite::WRITTEN;
+}
+
 bool FlightRecorder::recordTaskBlock(int lock_index, int tid,
                                      TaskBlockEvent *event
                                      TASK_BLOCK_DIAGNOSTIC_ONLY(, const TaskBlockDiagnosticRecord* diagnostic, TaskBlockStage* rejection)) {
@@ -3246,13 +3378,21 @@ bool FlightRecorder::recordTaskBlock(int lock_index, int tid,
   }
   if (!rec->outputGood()) return false;
   Buffer *buf = rec->buffer(lock_index);
+  const VirtualThreadIdentity *virtual_thread = event->_virtualThread;
   // Thread admission must precede bytes that reference this chunk's thread pool.
-  if (!rec->addThread(lock_index, tid)) {
+  bool admitted = virtual_thread != nullptr
+                      ? rec->addVirtualThread(lock_index, *virtual_thread)
+                      : rec->addThread(lock_index, tid);
+  if (!admitted) {
     TASK_BLOCK_REJECTION(REJECT_EVENT_THREAD_ADMISSION, diagnostic, tid, rejection);
     return false;
   }
   TASK_BLOCK_DIAGNOSTIC(BUFFER_SERIALIZATION_BEGIN, diagnostic, lock_index);
-  rec->recordTaskBlock(buf, tid, event);
+  rec->recordTaskBlock(buf,
+                       virtual_thread != nullptr
+                           ? Recording::virtualThreadKey(virtual_thread->java_thread_id)
+                           : static_cast<u64>(tid),
+                       event);
   TASK_BLOCK_DIAGNOSTIC(BUFFER_ACCEPTED, diagnostic, lock_index);
   return rec->outputGood();
 }

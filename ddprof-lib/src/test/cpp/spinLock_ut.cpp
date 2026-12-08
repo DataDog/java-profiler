@@ -163,3 +163,31 @@ TEST_F(SpinLockTest, OptionalGuard_NoSpinBudget_ReaderContention_AlwaysOwned) {
     }
     EXPECT_EQ(0, failures);
 }
+
+// OptionalExclusiveLockGuard owns a free lock and releases it on destruction.
+TEST_F(SpinLockTest, OptionalExclusiveGuard_FreeLockAcquiredAndReleased) {
+    {
+        OptionalExclusiveLockGuard g(&lock);
+        EXPECT_TRUE(g.ownsLock());
+        EXPECT_FALSE(lock.tryLockShared());
+    }
+    EXPECT_TRUE(lock.tryLock());
+    lock.unlock();
+}
+
+// A shared or exclusive holder makes the guard fail at once, and its destructor leaves the holder's lock.
+TEST_F(SpinLockTest, OptionalExclusiveGuard_HeldLockFailsWithoutWaiting) {
+    lock.lockShared();
+    {
+        OptionalExclusiveLockGuard g(&lock);
+        EXPECT_FALSE(g.ownsLock());
+    }
+    lock.unlockShared();
+    lock.lock();
+    {
+        OptionalExclusiveLockGuard g(&lock);
+        EXPECT_FALSE(g.ownsLock());
+    }
+    EXPECT_FALSE(lock.tryLock());
+    lock.unlock();
+}

@@ -51,6 +51,29 @@
   X(CONTEXT_BOUNDS_MISS_GETS, "context_bounds_miss_gets")                      \
   X(CONTEXT_NULL_PAGE_GETS, "context_null_page_gets")                          \
   X(CONTEXT_ALLOC_FAILS, "context_alloc_fails")                                \
+  /* ActiveRootTable acquisitions that joined a group as an alien (all ways    \
+   * held by other roots, or owners saturated): the group reports 0. */        \
+  X(CPA_ROOT_SLOT_CONTENDED, "cpa_root_slot_contended")                        \
+  /* Acquisitions that also found the alien count saturated. The thread        \
+   * retries on each activation, so this counts attempts, not threads. */      \
+  X(CPA_ROOT_UNTRACKED, "cpa_root_untracked")                                  \
+  /* LogicalTask/LogicalEdge writes. DELAYED: retried past a held lock.        \
+   * DROPPED: not written; THREAD_TABLE_FULL: of those, still full after one   \
+   * recovery. RECOVERIES: thread-table recoveries these writers ran. */       \
+  X(CPA_LOGICAL_EVENTS_DELAYED, "cpa_logical_events_delayed")                  \
+  X(CPA_LOGICAL_EVENTS_DROPPED, "cpa_logical_events_dropped")                  \
+  X(CPA_LOGICAL_EVENTS_THREAD_TABLE_FULL,                                      \
+    "cpa_logical_events_thread_table_full")                                    \
+  X(CPA_THREAD_TABLE_RECOVERIES, "cpa_thread_table_recoveries")                \
+  /* LogicalTask events that arrived with end before start and were written    \
+   * with end = start (clock skew between the threads that took the ticks). */ \
+  X(CPA_LOGICAL_TASK_CLAMPED, "cpa_logical_task_clamped")                      \
+  /* Unpark targets the tracer's bounded unpark-state map refused; the tracer   \
+   * adds one per refusal, so a trace's unlinked waits can be told from drops. */ \
+  X(CPA_UNPARK_STATES_REFUSED, "cpa_unpark_states_refused")                    \
+  /* LogicalEdge events written without their completer thread because the     \
+   * stripe's thread table was full: the edge is kept, the field reads null. */ \
+  X(CPA_LOGICAL_EDGE_COMPLETER_DROPPED, "cpa_logical_edge_completer_dropped")  \
   X(CALLTRACE_STORAGE_BYTES, "calltrace_storage_bytes")                        \
   X(CALLTRACE_STORAGE_TRACES, "calltrace_storage_traces")                      \
   X(LINEAR_ALLOCATOR_BYTES, "linear_allocator_bytes")                          \
@@ -126,6 +149,11 @@
   X(TASK_BLOCK_ROTATION_TIMEOUT, "task_block_rotation_timeout")               \
   X(TASK_BLOCK_VIRTUAL_THREAD_DETECTION_FAILED, "task_block_virtual_thread_detection_failed") \
   X(TASK_BLOCK_RECOVERED_ABANDONED, "task_block_recovered_abandoned")         \
+  X(TASK_BLOCK_VIRTUAL_THREAD_POOL_FULL, "task_block_virtual_thread_pool_full") \
+  X(TASK_BLOCK_VIRTUAL_EMITTED, "task_block_virtual_emitted")                 \
+  X(TASK_BLOCK_VIRTUAL_SKIPPED_BEFORE_RECORDING, "task_block_virtual_skipped_before_recording") \
+  X(TASK_BLOCK_CPA_WAIT_REFUSED, "task_block_cpa_wait_refused")               \
+  X(TASK_BLOCK_CPA_WAIT_DROPPED, "task_block_cpa_wait_dropped")               \
   X(TASK_BLOCK_STATE_ALLOC_FAILED, "task_block_state_alloc_failed")           \
   X(BLOCK_ENTER_SKIPPED_TRACE_CONTEXT, "block_enter_skipped_trace_context")   \
   X(UNWINDING_TIME_ASYNC, "unwinding_ticks_async")                             \
@@ -157,6 +185,7 @@
   X(WALKVM_CODEH_NO_VM, "walkvm_codeh_no_vm")                                  \
   X(WALKVM_DEPTH_ZERO, "walkvm_depth_zero")                                    \
   X(WALKVM_HIT_CODEHEAP, "walkvm_hit_codeheap")                                \
+  X(WALKVM_DEOPT_ORIGINAL_PC, "walkvm_deopt_original_pc")                      \
   X(WALKVM_ANCHOR_FALLBACK_FAIL, "walkvm_anchor_fallback_fail")                \
   X(WALKVM_ANCHOR_CONSUMED, "walkvm_anchor_consumed")                          \
   X(WALKVM_BREAK_INTERPRETED, "walkvm_break_interpreted")                      \
@@ -317,6 +346,11 @@
    * bounded cache or queue was full, or invalidation overflow cleared the    \
    * resolved-chain cache to avoid emitting stale output. */                  \
   X(REFERENCE_CHAIN_EVENTS_DROPPED, "reference_chain_events_dropped")         \
+  /* A deferred REBUILD invalidation was dropped because the pending buffer   \
+   * was full - unlike an EVICT, this is self-healing (a later path change or \
+   * correlation re-queues it) and keeps the cached chain, so it is counted   \
+   * separately from REFERENCE_CHAIN_EVENTS_DROPPED. */                      \
+  X(REFERENCE_CHAIN_REBUILDS_DROPPED, "reference_chain_rebuilds_dropped")     \
   /* ReferenceChainTracker::releaseSearchTags() (referenceChains.cpp) failed  \
    * to call GetObjectsWithTags() for at least one batch - the search's tag   \
    * release is retried on a later call rather than proceeding, but this     \

@@ -205,6 +205,7 @@ void ProfiledThread::unclaimAndReset() {
   _pc = 0;
   _sp = 0;
   _span_id = 0;
+  _wall_task_id = 0;
   _crash_depth = 0;
   _tid = 0;
   _cpu_epoch = 0;
@@ -221,6 +222,7 @@ void ProfiledThread::unclaimAndReset() {
   _init_window = 0;
   _signal_depth = 0;
   _in_critical_section = false;
+  _in_cpa_wait_admission = false;
 
   _otel_ctx_initialized = false;
   _otel_ctx_record = {};
@@ -228,6 +230,10 @@ void ProfiledThread::unclaimAndReset() {
   for (int index = 0; index < DD_TAGS_CAPACITY; index++) {
     _otel_tag_encodings[index] = 0;
   }
+  // The slot is decremented here, not left for a later chunk-epoch sweep: a pooled
+  // instance is reused by another thread, which must start uncounted and outside any wait.
+  ActiveRootTable::reset(_active_root);
+  setCpaTaskId(0);
 
   // otel_thread_ctx_v1 is a genuine thread_local pointer (not the custom
   // ThreadLocal in this file) that external OTel profilers dereference

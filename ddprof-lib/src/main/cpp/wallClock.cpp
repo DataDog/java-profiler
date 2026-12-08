@@ -6,6 +6,7 @@
 
 #include "wallClock.h"
 
+#include "activeRootTable.h"
 #include "counters.h"
 #include "stackFrame.h"
 #include "context.h"
@@ -606,8 +607,22 @@ void WallClockASGCT::signalHandler(int signo, siginfo_t *siginfo, void *ucontext
     event._thread_state = state;
     event._execution_mode = mode;
     event._weight = 1;
-    Profiler::instance()->recordWallSample(ucontext, last_sample, call_trace_id,
-                                           &event, precheck.transaction);
+    // The context-snapshot path writes these instead of reading TLS at write time,
+    // so a tail written later for this slot cannot take this moment's CPA state.
+    if (ActiveRootTable::enabled()) {
+      u64 cpa_span_id = 0, cpa_root_span_id = 0;
+      if (ContextApi::get(cpa_span_id, cpa_root_span_id)) {
+        event._cpa_active_count = current->cpaActiveCount();
+        event._cpa_task_id = current->cpaTaskId();
+      }
+    }
+    WallSampleResult result = Profiler::instance()->recordWallSample(
+        ucontext, last_sample, call_trace_id, &event, precheck.transaction);
+    if (_collapsing) {
+      // 0 when the sample was dropped: the key was already moved to this sample,
+      // so keeping the previous id would pair it with a stack it never had.
+      current->recordCallTraceId(result.recorded_call_trace_id);
+    }
   }
 }
 

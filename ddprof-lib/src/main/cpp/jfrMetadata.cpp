@@ -132,9 +132,6 @@ void JfrMetadata::initialize(
                    true)
               << field("value", T_STRING, "Value"))
 
-          << (type("profiler.types.CounterName", T_COUNTER_NAME, "Value", true)
-              << field("value", T_STRING, "Value"))
-
           << (type("datadog.ExecutionSample", T_EXECUTION_SAMPLE,
                    "Method CPU Profiling Sample")
                   << category("Datadog", "Profiling")
@@ -146,7 +143,9 @@ void JfrMetadata::initialize(
                   << field("weight", T_LONG, "Sample weight")
                   << field("correlationId", T_LONG, "Async Stack Trace Correlation ID")
                   << field("spanId", T_LONG, "Span ID")
-                  << field("localRootSpanId", T_LONG, "Local Root Span ID") ||
+                  << field("localRootSpanId", T_LONG, "Local Root Span ID")
+                  << field("activeCount", T_INT, "Threads Active on Local Root Span")
+                  << field("taskId", T_INT, "Logical Task ID") ||
               contextAttributes)
 
           << (type("datadog.MethodSample", T_METHOD_SAMPLE,
@@ -160,7 +159,9 @@ void JfrMetadata::initialize(
                   << field("weight", T_LONG, "Sample weight")
                   << field("correlationId", T_LONG, "Async Stack Trace Correlation ID")
                   << field("spanId", T_LONG, "Span ID")
-                  << field("localRootSpanId", T_LONG, "Local Root Span ID") ||
+                  << field("localRootSpanId", T_LONG, "Local Root Span ID")
+                  << field("activeCount", T_INT, "Threads Active on Local Root Span")
+                  << field("taskId", T_INT, "Logical Task ID") ||
               contextAttributes)
 
           << (type("datadog.WallClockSamplingEpoch", T_WALLCLOCK_SAMPLE_EPOCH,
@@ -271,6 +272,28 @@ void JfrMetadata::initialize(
               << field("layout", T_STRING, "malloc_state Layout")
               << field("walkStatus", T_STRING, "Arena Walk Status"))
 
+          << (type("datadog.LogicalTask", T_LOGICAL_TASK, "Logical Task")
+                  << category("Datadog")
+                  << field("startTime", T_LONG, "Start Time", F_TIME_TICKS)
+                  << field("duration", T_LONG, "Duration", F_DURATION_TICKS)
+                  << field("eventThread", T_THREAD, "Event Thread", F_CPOOL)
+                  << field("localRootSpanId", T_LONG, "Local Root Span ID")
+                  << field("spanId", T_LONG, "Span ID")
+                  << field("taskId", T_INT, "Logical Task ID")
+                  << field("taskType", T_ATTRIBUTE_VALUE, "Task Type", F_CPOOL)
+                  << field("poolId", T_ATTRIBUTE_VALUE, "Pool ID", F_CPOOL)
+                  << field("readyTime", T_LONG, "Ready Time", F_TIME_TICKS)
+                  << field("flags", T_BYTE, "Logical Task Flags"))
+
+          << (type("datadog.LogicalEdge", T_LOGICAL_EDGE, "Logical Edge")
+                  << category("Datadog")
+                  << field("startTime", T_LONG, "Start Time", F_TIME_TICKS)
+                  << field("localRootSpanId", T_LONG, "Local Root Span ID")
+                  << field("fromTaskId", T_INT, "From Logical Task ID")
+                  << field("toTaskId", T_INT, "To Logical Task ID")
+                  << field("kind", T_BYTE, "Edge Kind")
+                  << field("completerThread", T_THREAD, "Completer Thread", F_CPOOL))
+
           << (type("datadog.MallocArenaStats", T_MALLOC_ARENA_STATS,
                    "glibc Malloc Arena Statistics")
               << category("Datadog", "Profiling")
@@ -318,6 +341,8 @@ void JfrMetadata::initialize(
                   << field("eventThread", T_THREAD, "Event Thread", F_CPOOL)
                   << field("blocker", T_LONG, "Blocker Identity Hash")
                   << field("unblockingSpanId", T_LONG, "Unblocking Span ID")
+                  << field("blockedTaskId", T_INT, "Blocked Logical Task ID")
+                  << field("unblockingTaskId", T_INT, "Unblocking Logical Task ID")
                   << field("stackTrace", T_STACK_TRACE, "Stack Trace", F_CPOOL)
                   << field("observedBlockingState", T_THREAD_STATE,
                            "Observed Blocking State", F_CPOOL)
@@ -409,7 +434,7 @@ void JfrMetadata::initialize(
                    "Datadog Profiler Internal Counter")
               << category("Datadog")
               << field("startTime", T_LONG, "Start Time", F_TIME_TICKS)
-              << field("name", T_COUNTER_NAME, "Name")
+              << field("name", T_STRING, "Name")
               << field("count", T_LONG, "Count"))
 
           << (type("datadog.UnwindFailure", T_UNWIND_FAILURE, "Unwind Failure")

@@ -9,6 +9,7 @@
 
 #include <functional>
 #include <map>
+#include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -314,6 +315,15 @@ private:
   std::atomic<u32> _thread_table_overflow{0};
   // Stop archives full tables before reusing their slots; writeThreads unions the saved IDs.
   std::vector<int, CountingAllocator<int, NM_JFR_BUFFERS>> _archived_thread_ids;
+  using VirtualThreadName =
+      std::basic_string<char, std::char_traits<char>, CountingAllocator<char, NM_JFR_BUFFERS>>;
+  using VirtualThreadMap = std::unordered_map<
+      u64, VirtualThreadName, std::hash<u64>, std::equal_to<u64>,
+      CountingAllocator<std::pair<const u64, VirtualThreadName>, NM_JFR_BUFFERS>>;
+  // Java thread id -> name, per stripe like _thread_ids. Writers hold the stripe and a shared
+  // _rec_lock; writeThreads() drains under the exclusive _rec_lock, so no double buffer is needed.
+  VirtualThreadMap _virtual_threads[CONCURRENCY_LEVEL];
+  std::atomic<u32> _virtual_thread_count{0};
 
   int _fd;
   RecordingOutput _output;
@@ -540,8 +550,13 @@ public:
 
   void writeUnwindFailures(Buffer *buf);
 
-  void writeContextSnapshot(Buffer *buf, const Context &context);
-  void writeCurrentContext(Buffer *buf);
+  // cpa_event: also write its activeCount and taskId, which ExecutionSample and
+  // MethodSample place between localRootSpanId and the custom attributes.
+  void writeContextSnapshot(Buffer *buf, const Context &context,
+                            const ExecutionEvent *cpa_event = nullptr);
+  // cpa_fields: also write the ExecutionSample/MethodSample activeCount and taskId fields,
+  // read from the writing thread's TLS.
+  void writeCurrentContext(Buffer *buf, bool cpa_fields = false);
 
   void recordExecutionSample(Buffer *buf, int tid, u64 call_trace_id,
                              u64 correlation_id, ExecutionEvent *event);
@@ -554,7 +569,9 @@ public:
   }
   void recordTraceRoot(Buffer *buf, int tid, TraceRootEvent *event);
   void recordQueueTime(Buffer *buf, int tid, QueueTimeEvent *event);
-  void recordTaskBlock(Buffer *buf, int tid, TaskBlockEvent *event);
+  void recordLogicalTask(Buffer *buf, int tid, LogicalTaskEvent *event);
+  void recordLogicalEdge(Buffer *buf, LogicalEdgeEvent *event);
+  void recordTaskBlock(Buffer *buf, u64 thread_key, TaskBlockEvent *event);
   void recordAllocation(RecordingBuffer *buf, int tid, u64 call_trace_id,
                         AllocEvent *event);
   void recordMallocSample(Buffer *buf, int tid, u64 call_trace_id,
@@ -574,6 +591,19 @@ public:
                      float machine_total);
 
   bool addThread(int lock_index, int tid);
+  // Thread-pool key of a virtual thread. Valid ids are in [1, MAX_VIRTUAL_THREAD_ID), so a key
+  // never equals an int tid, positive or sign-extended negative.
+  static constexpr u64 VIRTUAL_THREAD_KEY_BASE = 1ULL << 32;
+  static constexpr u64 MAX_VIRTUAL_THREAD_ID = 1ULL << 62;
+  // Bounds the per-chunk virtual-thread entries; concurrent stripes can overshoot by one each,
+  // and a cross-stripe duplicate counts twice.
+  static constexpr u32 VIRTUAL_THREAD_POOL_CAPACITY = 16384;
+  static u64 virtualThreadKey(u64 java_thread_id) {
+    return VIRTUAL_THREAD_KEY_BASE + java_thread_id;
+  }
+  // Same locking contract as addThread(); not signal-safe (allocates the entry and its name).
+  // False for an invalid id, or for a new id once the chunk holds VIRTUAL_THREAD_POOL_CAPACITY.
+  bool addVirtualThread(int lock_index, const VirtualThreadIdentity &identity);
   // Normal thread, exclusive recording lock: preserve old event references before clearing capacity.
   bool recoverThreadTableCapacity();
 
@@ -743,6 +773,9 @@ private:
 
   Error newRecording(bool reset);
   bool recoverThreadTableCapacity();
+  // recoverThreadTableCapacity() for a logical-event writer, an application thread: false only
+  // when _rec_lock is held, since lock() would spin unbounded. Counts CPA_THREAD_TABLE_RECOVERIES.
+  bool tryRecoverThreadTableCapacity();
 
 public:
   FlightRecorder() : _rec(NULL) {}
@@ -756,6 +789,12 @@ public:
   void pruneWallEpochs(const WallClockBlockTracker::EpochStarts& pending);
   void recordTraceRoot(int lock_index, int tid, TraceRootEvent *event);
   void recordQueueTime(int lock_index, int tid, QueueTimeEvent *event);
+  // Outcome of a logical-event write. LOCK_BUSY: start(), stop() or dump() holds
+  // _rec_lock exclusively; the caller may retry. THREAD_TABLE_FULL: the stripe's thread
+  // table cannot admit eventThread until recoverThreadTableCapacity() or a rotation.
+  enum class LogicalWrite { WRITTEN, LOCK_BUSY, THREAD_TABLE_FULL, NO_RECORDING };
+  LogicalWrite recordLogicalTask(int lock_index, int tid, LogicalTaskEvent *event);
+  LogicalWrite recordLogicalEdge(int lock_index, LogicalEdgeEvent *event);
   bool recordTaskBlock(int lock_index, int tid, TaskBlockEvent *event
                        TASK_BLOCK_DIAGNOSTIC_ONLY(, const TaskBlockDiagnosticRecord* diagnostic = nullptr,
                                                   TaskBlockStage* rejection = nullptr));
