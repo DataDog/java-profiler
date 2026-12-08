@@ -156,8 +156,8 @@ the MethodSample schema is unchanged.
 
 `Recording` keeps closed wall epochs; the sampling-epoch mutex serializes access and
 shared `_rec_lock` pins the `Recording`, so signal writers keep recording during a publish.
-Dump locks the normal timer's epoch mutex before all recording stripes and closes
-the open window before sealing. Timer exit closes its final window before JFR stop.
+After rotating the dictionaries, dump locks the normal timer's epoch mutex before all
+recording stripes and closes the open window before sealing. Timer exit closes its final window before JFR stop.
 
 After extraction, the writer prunes epochs with no pending tail and replays the
 rest into its new chunk. Repeated dumps keep each retained tail's scale available.

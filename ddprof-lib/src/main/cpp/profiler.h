@@ -389,6 +389,11 @@ private:
     AllStripesLock &operator=(const AllStripesLock &) = delete;
   };
 
+  // Placeholder outer lock for callers that need none (stop()).
+  struct NoOuterLock {
+    int operator()() const { return 0; }
+  };
+
   // Rotate all three dictionaries, then run jfr_op under lockAll().
   //
   // rotate() drains concurrent JNI readers itself (RefCountGuard), and
@@ -402,8 +407,13 @@ private:
   // and JNI paths that write to CallTraceStorage) from racing with the dump.
   // Dictionary writers that bypass lockAll() (e.g. recordTrace0) are handled
   // by the dictionary's own RefCountGuard protocol, not by lockAll().
-  template<typename F>
-  void rotateDictsAndRun(F jfr_op) {
+  //
+  // make_outer_lock returns a guard that is held across lockAll() and jfr_op
+  // only, so the wall timer (which touches no dictionary) is never blocked by
+  // the RefCountGuard drains in rotate() and clearStandby().  Lock order:
+  // outer lock -> stripes -> _rec_lock.
+  template<typename F, typename L = NoOuterLock>
+  void rotateDictsAndRun(F jfr_op, L make_outer_lock = L()) {
     SignalBlocker blocker;
     if (!_class_map.rotate()) {
       reportDrainTimeout("Class map reused a standby buffer it could not clear");
@@ -415,6 +425,7 @@ private:
       reportDrainTimeout("Context value map reused a standby buffer it could not clear");
     }
     {
+      [[maybe_unused]] auto outer = make_outer_lock();
       AllStripesLock stripes(this);
       jfr_op();
     }

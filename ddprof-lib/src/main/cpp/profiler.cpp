@@ -2851,14 +2851,13 @@ Error Profiler::dump(const char *path, const int length) {
 
     Error err = Error::OK;
     // Normal-thread order: epoch mutex -> all recording stripes -> _rec_lock.
-    // rotateDictsAndRun excludes signal writers before settlement and sealing.
-    // Dictionary readers drain separately through RefCountGuard.
-    auto epoch_lock = BaseWallClock::samplingEpochLock();
+    // The mutex is taken after dictionary rotation, so the timer never waits on
+    // a RefCountGuard drain, and is held through settlement and sealing.
     rotateDictsAndRun([&]{
       BaseWallClock::settleSamplingEpoch();
       err = _jfr.dump(path, length);
       __atomic_add_fetch(&_epoch, 1, __ATOMIC_SEQ_CST);
-    });
+    }, BaseWallClock::samplingEpochLock);
     if (err) {
       TEST_LOG("Profiler::dump _jfr.dump failed: %s", err.message());
     }
