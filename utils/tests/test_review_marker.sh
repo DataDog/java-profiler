@@ -909,6 +909,16 @@ expect "hook judges a -R hidden in a flag value" 2 "$CONV_MSG" \
   hook "gh pr edit 12 --milestone \"-R\" --body-file no-review.md"
 expect "hook gates when the pre-pr segment spans two commands" 2 "$CONV_MSG" \
   hook "gh api x -R evil/repo; gh pr edit 12 --body-file no-review.md"
+expect "hook reads -R=value on edit" 2 "$CONV_MSG" \
+  hook "gh pr edit -R=DataDog/java-profiler 12 --body-file no-review.md"
+expect "hook allows a foreign -R=value on edit" 0 "" \
+  hook "gh pr edit -R=DataDog/speedlab 12 --body-file no-review.md"
+VIEW_NUMBER=12 VIEW_HEAD=feature VIEW_OID=$HEAD_OID VIEW_BASE=main VIEW_REPO=DataDog/java-profiler \
+  expect "hook resolves a ready --repo after pr" 0 "" hook "gh pr ready 12 --repo DataDog/java-profiler"
+VIEW_NUMBER=12 VIEW_HEAD=feature VIEW_OID=$HEAD_OID VIEW_BASE=main VIEW_REPO=DataDog/java-profiler \
+  expect "hook passes the ready --repo value to the target check" 2 "cannot resolve" \
+  hook "gh pr ready 12 --repo DataDog/speedlab"
+unset VIEW_NUMBER VIEW_HEAD VIEW_OID VIEW_BASE VIEW_REPO
 expect "hook merges labels under --repo" 2 "$CONV_MSG" \
   hook "gh pr edit 12 --repo DataDog/java-profiler --remove-label human_review:recommended --body-file conv-body.md"
 expect "hook judges a lone - selector" 2 "$CONV_MSG" \

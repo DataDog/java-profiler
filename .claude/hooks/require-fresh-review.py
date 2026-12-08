@@ -76,18 +76,6 @@ def origin(name):
     return name if name.startswith("origin/") else "origin/" + name
 
 
-def repo_flag(tokens):
-    """Value of -R/--repo in any of gh's spellings (`-R x`, `-Rx`, `--repo x`, `--repo=x`)."""
-    for i, t in enumerate(tokens):
-        if t in ("-R", "--repo"):
-            return tokens[i + 1] if i + 1 < len(tokens) else None
-        if t.startswith("--repo="):
-            return t[len("--repo="):]
-        if t.startswith("-R") and len(t) > 2:
-            return t[2:]
-    return None
-
-
 def ready_target(args, repo, cwd):
     """(PR number, node id, head oid, check arguments) for the PR the PR-ready subcommand
     targets, from GitHub so the commits the PR holds are checked; ("", "", "", []) means
@@ -459,6 +447,26 @@ def known_repo(name, top):
     return name.lower() in names
 
 
+def flag_repo(tokens):
+    """The -R/--repo value of a `gh pr` argument list, value-aware (`-R o/r`, `-Ro/r`,
+    `-R=o/r`, `--repo o/r`, `--repo=o/r`), gh taking the last one."""
+    repo, i = None, 0
+    while i < len(tokens):
+        t = tokens[i]
+        if t in ("-R", "--repo"):
+            i += 1
+            if i < len(tokens):
+                repo = tokens[i]
+        elif t.startswith("--repo="):
+            repo = t[7:]
+        elif t.startswith("-R=") and len(t) > 3:
+            repo = t[3:]
+        elif t.startswith("-R") and len(t) > 2:
+            repo = t[2:]
+        i += 1
+    return repo
+
+
 def edit_flags(tokens):
     """({long flag: [values]}, [selectors]) for a `gh pr edit` argument list, or None
     when a value flag lacks its value, or an unknown short flag or cluster appears — a
@@ -479,7 +487,9 @@ def edit_flags(tokens):
             short = EDIT_SHORT.get(t[:2])
             if short is None:
                 return None
-            if len(t) > 2:
+            if t[2:3] == "=":  # pflag's -f=value spelling
+                values.setdefault(short, []).append(t[3:])
+            elif len(t) > 2:
                 values.setdefault(short, []).append(t[2:])
             else:
                 i += 1
@@ -591,11 +601,12 @@ def default_base(cwd):
     return origin(default) if default else None
 
 
-def evaluate(source, cwd, sub, args, command, match_text):
+def evaluate(source, cwd, sub, args, command, pre):
     """Return None to allow, else the reason to block."""
     if sub == "ready":
-        # The repo flag may sit before `pr` (`gh -R o/r pr ready`), so read it from the whole match.
-        target = ready_target(args, repo_flag(words(match_text)), cwd)
+        # The repo flag may sit before `pr` (a global -R, from the strict pre-pr
+        # segment) or after it (a value-aware scan of the subcommand's args).
+        target = ready_target(args, pre_repo(pre) or flag_repo(args), cwd)
         if target is None:
             return "cannot resolve the PR's head commit (gh failed); retry when gh works."
         number, pr_id, approved_oid, extra = target
@@ -667,7 +678,8 @@ def main():
                 reason = edit_reason(top, payload.get("cwd") or os.getcwd(),
                                      command[m.start(2):], command[m.start(0):m.start(2)])
             else:
-                reason = evaluate(source, top, sub, args, command, m.group(0))
+                reason = evaluate(source, top, sub, args, command,
+                                  command[m.start(0):m.start(2)])
                 if not reason and sub == "create":
                     # From the flags to the end: a quoted body may span lines.
                     text = pr_text(command[m.start(2):], payload.get("cwd") or os.getcwd())
