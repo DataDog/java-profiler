@@ -122,7 +122,11 @@ def parse_flags(tokens):
             if name in VALUE_FLAGS.values():
                 long = name
         elif t[:2] in VALUE_FLAGS:
-            long, value = VALUE_FLAGS[t[:2]], t[2:]
+            long = VALUE_FLAGS[t[:2]]
+            # pflag accepts -f=value; the equals sign is a separator, not value text.
+            value = t[2:]
+            if value.startswith("=") and len(value) > 1:
+                value = value[1:]
             attached = value
         if long is None:
             others.add(t)
@@ -348,6 +352,10 @@ def pr_text(rest, cwd):
         return None
     labels = []
     for v in values.get("--label", []):
+        # A label the shell will expand cannot be known before gh runs; leave the
+        # conventions agreement to CI, as with expanded bodies.
+        if "$" in v or "`" in v:
+            return None
         labels.extend(s for s in v.split(",") if s)
     return title, body, labels
 
@@ -438,7 +446,10 @@ def remote_urls(top):
 
 def known_repo(name, top):
     """True when `name` is the protected repository or one of the checkout's remotes
-    (lowercased owner/repo)."""
+    (lowercased owner/repo). A host-qualified spelling (`github.com/o/r`, as gh accepts
+    for -R) is normalized first, so it cannot pose as a foreign repository."""
+    if name.lower().startswith("github.com/"):
+        name = name[len("github.com/"):]
     names = {PROTECTED_REPO.lower()}
     for url in remote_urls(top):
         m = REMOTE_URL.fullmatch(url)
@@ -569,6 +580,9 @@ def edit_reason(top, cwd, args_text, pre_text):
         return None  # another repository's PR: CI exempts fork PRs too
     if not touches_body:
         body = pr.get("body") or ""  # only the labels changed: judge the live description
+    for v in values.get("--remove-label", []) + values.get("--add-label", []):
+        if "$" in v or "`" in v:
+            return None  # a label the shell will expand: CI judges the result
     labels = {l.get("name") for l in pr.get("labels") or [] if isinstance(l, dict)}
     for v in values.get("--remove-label", []):
         labels -= set(v.split(","))

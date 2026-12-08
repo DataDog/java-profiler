@@ -917,6 +917,14 @@ expect "hook reads -R=value on edit" 2 "$CONV_MSG" \
   hook "gh pr edit -R=DataDog/java-profiler 12 --body-file no-review.md"
 expect "hook allows a foreign -R=value on edit" 0 "" \
   hook "gh pr edit -R=DataDog/speedlab 12 --body-file no-review.md"
+expect "hook normalizes a host-qualified -R on edit" 2 "$CONV_MSG" \
+  hook "gh pr edit -R github.com/DataDog/java-profiler 12 --body-file no-review.md"
+expect "hook leaves an expandable create label to CI" 0 "" \
+  hook 'gh pr create --title Fix --body-file conv-body.md -l "$REVIEW_LABEL"'
+expect "hook reads the -l=value spelling" 0 "" \
+  hook "gh pr create --title Fix --body-file conv-body.md -l=human_review:recommended"
+expect "hook leaves an expandable edit label to CI" 0 "" \
+  hook 'gh pr edit 12 --add-label "$REVIEW_LABEL"'
 VIEW_NUMBER=12 VIEW_HEAD=feature VIEW_OID=$HEAD_OID VIEW_BASE=main VIEW_REPO=DataDog/java-profiler \
   expect "hook resolves a ready --repo after pr" 0 "" hook "gh pr ready 12 --repo DataDog/java-profiler"
 VIEW_NUMBER=12 VIEW_HEAD=feature VIEW_OID=$HEAD_OID VIEW_BASE=main VIEW_REPO=DataDog/java-profiler \
