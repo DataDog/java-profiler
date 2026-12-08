@@ -14,9 +14,9 @@ slf4j = "2.0.20"
 # Profiler runtime
 jmc = "8.3.1"
 jol = "0.17"
-lz4 = "1.14.1"
+lz4 = "1.15.0"
 snappy = "1.1.10.12"
-zstd = "1.5.7-28"
+zstd = "1.6.0-1"
 
 # JFR parsing for test verification (replaces JMC's FlightRecordingLoader, which can hang
 # forever if one of its internal parallel chunk-parsing workers dies from OOM)
