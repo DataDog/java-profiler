@@ -5,7 +5,7 @@ title: musl-arm64-hotspot-jdk8
 
 ## musl-arm64-hotspot-jdk8 - ✅ PASS
 
-**Date:** 2026-12-08 09:32:33 EST
+**Date:** 2026-12-08 09:42:28 EST
 
 ### Configuration
 | Setting | Value |
@@ -31,43 +31,43 @@ title: musl-arm64-hotspot-jdk8
 | CPU Samples | 108 |
 | Sample Rate | 1.80/sec |
 | Health Score | 112% |
-| Threads | 11 |
+| Threads | 10 |
 | Allocations | 0 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 42 |
-| Sample Rate | 0.70/sec |
-| Health Score | 44% |
-| Threads | 7 |
+| CPU Samples | 106 |
+| Sample Rate | 1.77/sec |
+| Health Score | 111% |
+| Threads | 10 |
 | Allocations | 0 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 64-64 cores)</summary>
 
 ```
-1796740036 64
-1796740041 64
-1796740046 64
-1796740051 64
-1796740056 64
-1796740062 64
-1796740067 64
-1796740072 64
-1796740077 64
-1796740082 64
-1796740087 64
-1796740092 64
-1796740097 64
-1796740102 64
-1796740107 64
-1796740112 64
-1796740117 64
-1796740122 64
-1796740127 64
-1796740132 64
+1796740325 64
+1796740330 64
+1796740335 64
+1796740340 64
+1796740345 64
+1796740350 64
+1796740355 64
+1796740360 64
+1796740365 64
+1796740370 64
+1796740375 64
+1796740380 64
+1796740385 64
+1796740390 64
+1796740395 64
+1796740400 64
+1796740405 64
+1796740410 64
+1796740415 64
+1796740420 64
 ```
 </details>
 
