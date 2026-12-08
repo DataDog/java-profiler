@@ -120,10 +120,6 @@ public class MallocArenaWarningTest extends AbstractProfilerTest {
     JfrEvent last = lastStatsEvent();
     assertWithinRecording(last);
     String status = last.getString("walkStatus");
-    if (Platform.isZing()) {
-      assertEquals("unsupported-jvm", status);
-      return;
-    }
     Assumptions.assumeFalse(
         "replaced-allocator".equals(status)
             || "hugetlb-tunable".equals(status)
@@ -141,7 +137,7 @@ public class MallocArenaWarningTest extends AbstractProfilerTest {
     Integer envMax = arenaCap();
     Assumptions.assumeTrue(
         envMax == null || envMax > recommended, "the arena cap is already " + envMax);
-    Assumptions.assumeFalse(Platform.isZing() || Platform.isMusl(), "arena walk is not available");
+    Assumptions.assumeFalse(Platform.isMusl(), "arena walk is not available");
 
     try (MallocArenaChurn churn = new MallocArenaChurn(recommended + 32, CHURN_BLOCKS)) {
       churn.start();
@@ -182,7 +178,7 @@ public class MallocArenaWarningTest extends AbstractProfilerTest {
     Assumptions.assumeTrue(
         envMax != null && envMax == recommended,
         "needs MALLOC_ARENA_MAX=" + recommended + " in the test JVM environment");
-    Assumptions.assumeFalse(Platform.isZing() || Platform.isMusl(), "arena walk is not available");
+    Assumptions.assumeFalse(Platform.isMusl(), "arena walk is not available");
 
     try (MallocArenaChurn churn = new MallocArenaChurn(recommended + 32, CHURN_BLOCKS)) {
       churn.start();

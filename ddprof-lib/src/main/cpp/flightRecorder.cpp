@@ -2278,7 +2278,7 @@ ArenaWalkStatus Recording::gateStatus(bool fault_recovery, bool glibc_active,
 
 // Runs once per chunk on the flush path. The walk reads arena memory only
 // through SafeAccess, which needs the SIGSEGV handler that
-// Profiler::setupSignalHandlers() installs on HotSpot and OpenJ9.
+// Profiler::setupSignalHandlers() installs.
 void Recording::writeMallocArenaEvents(Buffer *buf) {
 #if defined(__linux__) && defined(__GLIBC__)
   const bool reemit = _arena_reemit;
@@ -2287,7 +2287,7 @@ void Recording::writeMallocArenaEvents(Buffer *buf) {
   memset(&res, 0, sizeof(res));
   res.layoutIndex = -1;
   res.threadPrivateArenas = -1;
-  res.status = gateStatus(VM::isHotspot() || VM::isOpenJ9(),
+  res.status = gateStatus(Profiler::faultHandlersInstalled(),
                           glibcMallocActive(), _arena_inputs.hugetlbHeaps);
   if (res.status == ARENA_WALK_OK) {
     // mallopt() and glibc tunables can make the live arena limit differ from

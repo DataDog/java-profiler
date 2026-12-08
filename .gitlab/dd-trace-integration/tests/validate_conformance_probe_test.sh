@@ -35,6 +35,7 @@ pass() {
 # has_event_type flips the validation verdict instead of hiding behind SUCCESS.
 install_stub_jbang() {
   local probe_out="$1"
+  local stub_exit="${2:-0}"
   mkdir -p "${WORK}/bin"
   cat > "${WORK}/bin/jbang" <<STUB
 #! /bin/bash
@@ -43,7 +44,9 @@ for arg in "\${args[@]}"; do
   case "\${arg}" in
     *probe-event-types.jfrs*)
       printf '%b\n' '${probe_out}'
-      exit 0
+      # The probe invocation gets the same exit code as the validation one, so
+      # a test can pin caller behavior for an exit-1 probe.
+      exit "${stub_exit}"
       ;;
   esac
 done
@@ -61,7 +64,7 @@ if [ "\${expected_cpu}" = "datadog" ] && [ "\${dd_exec_flag}" != "true" ]; then
   exit 1
 fi
 echo '"SUCCESS: All validations passed"'
-exit 0
+exit "${stub_exit}"
 STUB
   chmod +x "${WORK}/bin/jbang"
   echo "dummy recording" > "${WORK}/recording.jfr"
@@ -112,12 +115,28 @@ fi
   || fail "the flag log should report datadog.ExecutionSample as false when the probe omits it"
 pass "an absent type is flagged false in the flag log"
 
+# 2b. The probe's exit code carries no completeness signal: jafar-shell 0.30.0
+#     exits 1 whenever a tracked custom type is absent, because its `set` fails
+#     by design. An exit-1 probe WITH PROBE_COMPLETE must still drive the flags
+#     — only a missing PROBE_COMPLETE triggers the all-present fallback.
+install_stub_jbang 'HAS jdk.ExecutionSample 0\nHAS jdk.ObjectAllocationSample 0\nHAS jdk.ThreadAllocationStatistics 45\nPROBE_COMPLETE' 1
+if run_validate; then
+  fail "an exit-1 probe with PROBE_COMPLETE should still drive the flags (absent type must fail the validation)"
+else
+  pass "an exit-1 probe with PROBE_COMPLETE still drives the flags"
+fi
+[ "$(flag_of datadog.ExecutionSample)" = "false" ] \
+  || fail "an exit-1 probe with PROBE_COMPLETE must not fall back to all-present"
+pass "an exit-1 probe with PROBE_COMPLETE does not trigger the fallback"
+
 # 3. An incomplete probe (PROBE_COMPLETE missing) must fall back to "all types
-#    present" so the real queries still run -- the degraded-metadata case must
-#    never silently gate the validation off.
+#    present" so the real queries still run rather than being silently gated
+#    off. On 0.30.0 a type that is genuinely absent then fails its validation
+#    `set` and the run fails loudly; the stubbed validation completes either
+#    way, so this pins the fallback itself, not the validation verdict.
 install_stub_jbang 'HAS jdk.ExecutionSample 0'
 if run_validate; then
-  pass "an incomplete probe falls back to all-present and validates"
+  pass "an incomplete probe falls back to all-present"
 else
   fail "an incomplete probe should fall back to all-present (exit $?)"
 fi
@@ -142,7 +161,7 @@ NOPROBE="${WORK}/noprobe"
 mkdir -p "${NOPROBE}"
 cp "${SCRIPT}" "${HERE}/../../../test-validation/validate-jfr.jfrs" "${NOPROBE}/"
 install_stub_jbang 'HAS jdk.ExecutionSample 0\nPROBE_COMPLETE'
-# shellcheck disable=SC2031  # deliberate: the stub PATH must not leak past this run
+# shellcheck disable=SC2030,SC2031  # deliberate: the stub PATH must not leak past this run
 ( export PATH="${WORK}/bin:${PATH}"
   bash "${NOPROBE}/validate-jfr-conformance.sh" "${WORK}/recording.jfr" \
     --ddprof-enabled=true --tracer-enabled=false --test-duration=60 \
@@ -165,6 +184,36 @@ for t in ${TYPES}; do
   grep -qF "echo \"HAS ${t} " "${PROBE}" || fail "probe script has no HAS line for ${t}"
 done
 pass "the probe script covers every type the conformance script checks"
+
+# 8. JAVA_HOME from the JVM under test (e.g., OpenJ9 JDK 25) must not leak to
+#    jbang, which needs its managed HotSpot JDK 25 for tooling.
+mkdir -p "${WORK}/bin-env"
+cat > "${WORK}/bin-env/jbang" <<'STUB'
+#! /bin/bash
+if [ -n "${JAVA_HOME:-}" ]; then
+  echo "ERROR: JAVA_HOME leaked to jbang: ${JAVA_HOME}" >&2
+  exit 99
+fi
+for arg in "$@"; do
+  case "${arg}" in
+    *probe-event-types.jfrs*)
+      printf 'HAS jdk.ExecutionSample 0\nHAS datadog.ExecutionSample 10\nHAS jdk.ObjectAllocationSample 0\nHAS datadog.ObjectSample 5\nHAS jdk.ThreadAllocationStatistics 1\nHAS datadog.Endpoint 0\nPROBE_COMPLETE\n'
+      exit 0
+      ;;
+  esac
+done
+echo '"SUCCESS: All validations passed"'
+exit 0
+STUB
+chmod +x "${WORK}/bin-env/jbang"
+# shellcheck disable=SC2031  # prior subshell PATH overrides are deliberately isolated
+PATH="${WORK}/bin-env:${PATH}" JAVA_HOME="/opt/java/openj9-25" \
+  bash "${SCRIPT}" "${WORK}/recording.jfr" \
+    --ddprof-enabled=true --tracer-enabled=false --test-duration=60 \
+    --arch=x64 --libc=glibc --jvm-type=openj9 \
+    --output="${WORK}/validation-out.log" > "${WORK}/stdout.log" 2>&1 \
+  || fail "JAVA_HOME leaked to jbang during conformance validation"
+pass "conformance validation unsets JAVA_HOME before invoking jbang"
 
 [ "${FAILED}" -eq 0 ] || exit 1
 echo "All validate-jfr-conformance probe tests passed."
