@@ -467,6 +467,25 @@ def flag_repo(tokens):
     return repo
 
 
+def literal_value(text, flag):
+    """The last value `flag` takes in `text`, with a literal flag: True when the shell
+    passes the value through unexpanded (single-quoted, or bare/double-quoted without
+    expansion characters). None when the spelling cannot be judged; a double-quoted
+    escape stays escaped, and anything the regex cannot parse fails toward judging."""
+    pat = re.compile(r"(?:^|\s)" + flag + r"(?:=|\s+)"
+                     r"('((?:[^'])*)'|\"((?:[^\"\\]|\\.)*)\"|(\S+))")
+    value = None
+    literal = False
+    for m in pat.finditer(text):
+        if m.group(2) is not None:
+            value, literal = m.group(2), True
+        else:
+            raw = m.group(3) if m.group(3) is not None else m.group(4)
+            value = raw.replace('\\"', '"')
+            literal = "$" not in raw and "`" not in raw
+    return (value, literal) if value is not None else None
+
+
 def edit_flags(tokens):
     """({long flag: [values]}, [selectors]) for a `gh pr edit` argument list, or None
     when a value flag lacks its value, or an unknown short flag or cluster appears — a
@@ -525,6 +544,24 @@ def edit_reason(top, cwd, args_text, pre_text):
     touches_labels = "--add-label" in values or "--remove-label" in values
     if not touches_body and not touches_labels:
         return None
+    # The judged body, computed before anything else: a value the shell will expand
+    # (not literal_value-literal) cannot be known before gh runs, so the edit fails
+    # open instead of being judged on the pre-expansion text.
+    body = None
+    if "--body-file" in values:
+        name = last(values.get("--body-file"))
+        if name == "-":
+            return None  # a stdin body cannot be known before the command runs
+        try:
+            with open(os.path.join(cwd, name), errors="replace") as f:
+                body = f.read()
+        except OSError:
+            return None
+    elif "--body" in values:
+        res = literal_value(args_text, "(?:--body|-b)")
+        if res is None or not res[1]:
+            return None
+        body = res[0]
     if len(selectors) > 1:
         return None  # gh takes one selector; refuse the guess
     # gh's target: a PR URL selector names its own repository, over -R; else -R; else the
@@ -546,20 +583,8 @@ def edit_reason(top, cwd, args_text, pre_text):
                "retry when gh works, or edit on the web UI."
     if pr.get("isCrossRepository"):
         return None  # another repository's PR: CI exempts fork PRs too
-    body = pr.get("body") or ""
-    if "--body-file" in values:
-        name = last(values.get("--body-file"))
-        if name == "-":
-            return None  # a stdin body cannot be known before the command runs
-        try:
-            with open(os.path.join(cwd, name), errors="replace") as f:
-                body = f.read()
-        except OSError:
-            return None
-    elif "--body" in values:
-        body = last(values.get("--body"))
-        if "$" in body or "`" in body:
-            return None  # shell expansions cannot be known before gh runs
+    if not touches_body:
+        body = pr.get("body") or ""  # only the labels changed: judge the live description
     labels = {l.get("name") for l in pr.get("labels") or [] if isinstance(l, dict)}
     for v in values.get("--remove-label", []):
         labels -= set(v.split(","))

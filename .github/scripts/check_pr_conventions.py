@@ -127,8 +127,9 @@ def parse_sections(body):
 def fence_flags(lines):
     """Per-line booleans: True when the line sits inside a fenced block (the opening
     fence line included). Both the assessment scan and the placeholder scan skip fenced
-    lines: quoted template text is not an assessment or a placeholder. The closer must
-    match the opener's full marker (CommonMark: ``` does not close a ~~~ block)."""
+    lines: quoted template text is not an assessment or a placeholder. CommonMark
+    closing rule: same fence character, at least the opener's length, no info string
+    (and a backtick fence's info string cannot hold backticks)."""
     flags = []
     in_fence = False
     fence_char = ""
@@ -138,8 +139,12 @@ def fence_flags(lines):
             marker, info = m_fence.group(1), m_fence.group(2)
             # CommonMark: the closer needs the same fence character, at least the
             # opener's length, and no info string — so an inner ``` cannot close a
-            # ```` block that quotes Markdown.
+            # ```` block that quotes Markdown. A backtick fence's info string cannot
+            # contain backticks; such a line is ordinary prose, not an opener.
             if not in_fence:
+                if marker[0] == "`" and "`" in info:
+                    flags.append(False)
+                    continue
                 in_fence, fence_char = True, marker
             elif marker[0] == fence_char[0] and len(marker) >= len(fence_char) \
                     and not info.strip():
