@@ -565,7 +565,8 @@ recording stripe. Contention records normally. A weight-1 observation keeps its
 serialization timestamp; only a roll-up uses the matching pending window start.
 
 The normal timer holds an epoch mutex during each pass, not during sleep.
-Dump takes that mutex, then all stripes, and settles the open window before sealing.
+After rotating the dictionaries, dump takes that mutex, then all stripes, and settles
+the open window before sealing.
 Timer exit settles the final window. Signals never access this mutex or timer state.
 
 A changed population closes the preceding window before dispatch. Changed send
