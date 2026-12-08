@@ -423,10 +423,6 @@ def pr_text(rest, cwd):
         return None
     labels = []
     for v in values.get("--label", []):
-        # A label the shell will expand cannot be known before gh runs; leave the
-        # conventions agreement to CI, as with expanded bodies.
-        if "$" in v or "`" in v:
-            return None
         labels.extend(s for s in v.split(",") if s)
     return title, body, labels
 
