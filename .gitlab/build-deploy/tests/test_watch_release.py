@@ -83,15 +83,18 @@ class WatchReleaseTest(unittest.TestCase):
         self.notify.assert_not_called()
         self.sleep.assert_not_called()
 
-    def test_failed_marker_or_alert_job_fails_watch_without_pinging(self):
-        for failed in (jobs("failure"), [{"name": "record-new-draft / alert", "conclusion": "timed_out"}]):
+    def test_incomplete_marker_or_alert_job_fails_watch_without_pinging(self):
+        cases = (jobs("failure"), jobs("cancelled"),
+                 [{"name": "record-new-draft / alert", "conclusion": "timed_out"}],
+                 [{"name": "record-new-draft / alert", "conclusion": "cancelled"}])
+        for failed in cases:
             with self.subTest(failed=failed):
                 self.log.truncate(0)
                 self.log.seek(0)
                 self.fetch.side_effect = [[run(DRAFT, 11), run(ASSETS, 22)], failed, []]
                 self.assertEqual(watcher.watch(TAG, SHA, deadline=180), 1)
                 self.notify.assert_not_called()
-                self.assertIn("GitHub failed to record the release alert:", self.log.getvalue())
+                self.assertIn("GitHub did not finish recording the release alert:", self.log.getvalue())
                 self.assertIn("https://github.com/DataDog/java-profiler/actions/runs/11", self.log.getvalue())
 
     def test_failed_draft_lookup_alerts_without_claiming_release_is_blocked(self):
@@ -123,12 +126,19 @@ class WatchReleaseTest(unittest.TestCase):
 
     def test_retries_failed_api_requests_without_reposting(self):
         runs = [run(DRAFT, 11), run(ASSETS, 22)]
-        self.fetch.side_effect = [IncompleteRead(b""), runs, IncompleteRead(b""), jobs("success"), runs, jobs("success")]
-        self.assertEqual(watcher.watch(TAG, SHA, deadline=180), 0)
-        self.assertEqual(self.sleep.call_args_list, [call(60), call(60)])
-        self.assertEqual(self.notify.call_count, 2)
-        self.assertIn("Could not read GitHub release runs", self.log.getvalue())
-        self.assertIn("Could not read jobs for run 11", self.log.getvalue())
+        for list_error, jobs_error in ((TimeoutError(), OSError()), (IncompleteRead(b""), IncompleteRead(b""))):
+            with self.subTest(list_error=type(list_error), jobs_error=type(jobs_error)):
+                self.now = 0
+                self.log.seek(0)
+                self.log.truncate()
+                self.sleep.reset_mock()
+                self.notify.reset_mock()
+                self.fetch.side_effect = [list_error, runs, jobs_error, jobs("success"), runs, jobs("success")]
+                self.assertEqual(watcher.watch(TAG, SHA, deadline=180), 0)
+                self.assertEqual(self.sleep.call_args_list, [call(60), call(60)])
+                self.assertEqual(self.notify.call_count, 2)
+                self.assertIn("Could not read GitHub release runs", self.log.getvalue())
+                self.assertIn("Could not read jobs for run 11", self.log.getvalue())
 
     def test_deadline_does_not_report_a_pending_workflow_as_failed(self):
         self.fetch.side_effect = [[run(DRAFT, 11), run(ASSETS, 22, status="queued")], jobs("success"), []]
