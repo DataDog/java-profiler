@@ -467,25 +467,6 @@ def flag_repo(tokens):
     return repo
 
 
-def literal_value(text, flag):
-    """The last value `flag` takes in `text`, with a literal flag: True when the shell
-    passes the value through unexpanded (single-quoted, or bare/double-quoted without
-    expansion characters). None when the spelling cannot be judged; a double-quoted
-    escape stays escaped, and anything the regex cannot parse fails toward judging."""
-    pat = re.compile(r"(?:^|\s)" + flag + r"(?:=|\s+)"
-                     r"('((?:[^'])*)'|\"((?:[^\"\\]|\\.)*)\"|(\S+))")
-    value = None
-    literal = False
-    for m in pat.finditer(text):
-        if m.group(2) is not None:
-            value, literal = m.group(2), True
-        else:
-            raw = m.group(3) if m.group(3) is not None else m.group(4)
-            value = raw.replace('\\"', '"')
-            literal = "$" not in raw and "`" not in raw
-    return (value, literal) if value is not None else None
-
-
 def edit_flags(tokens):
     """({long flag: [values]}, [selectors]) for a `gh pr edit` argument list, or None
     when a value flag lacks its value, or an unknown short flag or cluster appears — a
@@ -558,10 +539,13 @@ def edit_reason(top, cwd, args_text, pre_text):
         except OSError:
             return None
     elif "--body" in values:
-        res = literal_value(args_text, "(?:--body|-b)")
-        if res is None or not res[1]:
+        body = last(values.get("--body"))
+        # Same rule as pr_text: a value containing an expansion character cannot be
+        # known before the shell runs, so the edit is left to CI instead of being
+        # judged on the pre-expansion text. Blunt on purpose: telling quoted-literal
+        # from expanded text needs a second, diverging parser.
+        if "$" in body or "`" in body:
             return None
-        body = res[0]
     if len(selectors) > 1:
         return None  # gh takes one selector; refuse the guess
     # gh's target: a PR URL selector names its own repository, over -R; else -R; else the
