@@ -41,6 +41,13 @@ MIN_WINDOWS_DEF=$(sed -n '/^min_windows() {$/,/^}$/p' "${SCRIPT}")
 [ -n "${MIN_WINDOWS_DEF}" ] || { fail "min_windows() definition not found in run-integration-test.sh"; exit 1; }
 eval "${MIN_WINDOWS_DEF}"
 
+# require_component is extracted the same way; log_error is stubbed because
+# the real definition lives outside the extracted region.
+REQUIRE_COMPONENT_DEF=$(sed -n '/^require_component() {$/,/^}$/p' "${SCRIPT}")
+[ -n "${REQUIRE_COMPONENT_DEF}" ] || { fail "require_component() definition not found in run-integration-test.sh"; exit 1; }
+log_error() { echo "log_error: $*" >&2; }
+eval "${REQUIRE_COMPONENT_DEF}"
+
 OUT="${WORK}/union.jfr"
 
 # All snapshots are concatenated, oldest first, and the count is printed.
@@ -172,11 +179,34 @@ pass "both scenario call sites build the union and keep the window guards"
   || fail "min_windows 5 10 must clamp to 1 (an unclamped -1 disables the gate), got: $(min_windows 5 10)"
 pass "min_windows computes the guaranteed floor and never turns vacuous"
 
+# require_component is evaluated here, not grepped: only a component that is
+# a plain filename fragment may reach the rm -rf dump paths built from it.
+# The subshells contain the rejection exit; without them the suite itself ends.
+( require_component JVM_TYPE hotspot ) \
+  || fail "require_component must accept 'hotspot'"
+( require_component JAVA_VERSION 8 ) \
+  || fail "require_component must accept '8'"
+for BAD in "a/b" "" "a b" "../x"; do
+  if ( require_component JVM_TYPE "${BAD}" 2>/dev/null ); then
+    fail "require_component must reject '${BAD}'"
+  fi
+done
+pass "require_component rejects separator, empty and space components"
+
 # A non-numeric TEST_DURATION must fail the run, not become a silent zero in
-# the arithmetic: the script validates it right after min_windows is defined.
+# the arithmetic: the script validates it during environment validation,
+# before any setup runs.
 grep -qF "TEST_DURATION must be a number of seconds" "${SCRIPT}" \
   || fail "run-integration-test.sh must reject a non-numeric TEST_DURATION before using it in arithmetic"
 pass "a non-numeric TEST_DURATION is rejected before the arithmetic uses it"
+
+# The union's size floor must scale with the window count, not stay at the
+# 1KB a single newest dump used to satisfy: one non-trivial window among
+# several tiny ones must still fail.
+SIZE_GATES=$(grep -c '1024 \* SCENARIO' "${SCRIPT}")
+[ "${SIZE_GATES}" -eq 2 ] \
+  || fail "both scenarios must gate the union size at 1KB per upload window, found ${SIZE_GATES}"
+pass "the size floor holds per upload window in both scenarios"
 
 # The single quotes are deliberate: grep -F matches the script's literal
 # source text, and $(...) is not an expansion here.

@@ -58,7 +58,8 @@ function log_info() {
 # a missing or empty directory, without failing a set -e caller). Mtime order
 # because each chunk carries its own start time and readers take chunks in file
 # order; -ot selection sort stays portable where `sort -z` and `find -printf`
-# are not (busybox, macOS).
+# are not (busybox, macOS). Dumps are one upload period apart, so the 1-second
+# mtime granularity of -ot on bash 3.2 cannot reorder them.
 union_jfr() {
   local dir="$1" out="$2" f i j tmp count=0
   local -a files=()
@@ -117,6 +118,30 @@ if [ -z "${LIBC_VARIANT:-}" ] || [ -z "${ARCH:-}" ] || [ -z "${JVM_TYPE:-}" ] ||
   log_error "Required: LIBC_VARIANT, ARCH, JVM_TYPE, JAVA_VERSION"
   exit 1
 fi
+
+# require_component <name> <value> — the dump directories are rm -rf targets
+# built from env components, so a value must be a plain filename fragment:
+# no path separator and no empty string.
+require_component() {
+  if ! [[ "$2" =~ ^[A-Za-z0-9._-]+$ ]]; then
+    log_error "Invalid $1: '$2' (must match [A-Za-z0-9._-]+)"
+    exit 2
+  fi
+}
+require_component LIBC_VARIANT "${LIBC_VARIANT}"
+require_component ARCH "${ARCH}"
+require_component JVM_TYPE "${JVM_TYPE}"
+require_component JAVA_VERSION "${JAVA_VERSION}"
+
+# min_windows divides by UPLOAD_PERIOD and the log line interpolates the
+# value, so a non-numeric duration must fail before any setup runs, not
+# become a silent zero later.
+case "${TEST_DURATION}" in
+  ''|*[!0-9]*)
+    log_error "TEST_DURATION must be a number of seconds, got: '${TEST_DURATION}'"
+    exit 2
+    ;;
+esac
 
 # Validate JAVA_HOME
 if [ -z "${JAVA_HOME:-}" ]; then
@@ -372,16 +397,6 @@ min_windows() {
   printf '%d\n' "${n}"
 }
 
-# min_windows divides by UPLOAD_PERIOD and the log line interpolates the
-# value, so a non-numeric duration must fail here rather than become a
-# silent zero.
-case "${TEST_DURATION}" in
-  ''|*[!0-9]*)
-    log_error "TEST_DURATION must be a number of seconds, got: '${TEST_DURATION}'"
-    exit 2
-    ;;
-esac
-
 MIN_WINDOWS=$(min_windows "${TEST_DURATION}" "${UPLOAD_PERIOD}")
 
 log_info "Expected upload windows: >=${MIN_WINDOWS} (${TEST_DURATION}s at ${UPLOAD_PERIOD}s each, minus two for the unaligned start and shutdown slip)"
@@ -525,8 +540,10 @@ log_info "Concatenated ${SCENARIO1_WINDOWS} upload window(s) into ${SCENARIO1_JF
 JFR_SIZE=$(stat -f%z "${SCENARIO1_JFR}" 2>/dev/null || stat -c%s "${SCENARIO1_JFR}" 2>/dev/null)
 log_info "JFR recording size: ${JFR_SIZE} bytes"
 
-if [ "${JFR_SIZE}" -lt 1024 ]; then
-  log_error "JFR recording is too small (< 1KB)"
+# The union's size must hold up per window: one non-trivial window must not
+# pass a check the single newest dump used to satisfy.
+if [ "${JFR_SIZE}" -lt $(( 1024 * SCENARIO1_WINDOWS )) ]; then
+  log_error "JFR recording is too small (< 1KB per upload window on average)"
   exit 1
 fi
 
@@ -661,8 +678,9 @@ log_info "Concatenated ${SCENARIO2_WINDOWS} upload window(s) into ${SCENARIO2_JF
 JFR_SIZE=$(stat -f%z "${SCENARIO2_JFR}" 2>/dev/null || stat -c%s "${SCENARIO2_JFR}" 2>/dev/null)
 log_info "JFR recording size: ${JFR_SIZE} bytes"
 
-if [ "${JFR_SIZE}" -lt 1024 ]; then
-  log_error "JFR recording is too small (< 1KB)"
+# Per-window floor as in scenario 1: one non-trivial window must not pass.
+if [ "${JFR_SIZE}" -lt $(( 1024 * SCENARIO2_WINDOWS )) ]; then
+  log_error "JFR recording is too small (< 1KB per upload window on average)"
   exit 1
 fi
 
