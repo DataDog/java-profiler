@@ -3133,15 +3133,14 @@ Error Profiler::dump(const char *path, const int length) {
     Error err = Error::OK;
     // Normal-thread order: epoch mutex -> all recording stripes -> _rec_lock.
     // TaskBlock rotation drains paired writers before settlement and sealing.
+    // The epoch mutex is taken after dictionary rotation, so the timer never waits on
+    // a RefCountGuard drain, and is held through settlement and sealing.
     if (beginTaskBlockRotation()) {
-      {
-        auto epoch_lock = BaseWallClock::samplingEpochLock();
-        rotateDictsAndRun([&]{
-          BaseWallClock::settleSamplingEpoch();
-          err = _jfr.dump(path, length);
-          __atomic_add_fetch(&_epoch, 1, __ATOMIC_SEQ_CST);
-        });
-      }
+      rotateDictsAndRun([&]{
+        BaseWallClock::settleSamplingEpoch();
+        err = _jfr.dump(path, length);
+        __atomic_add_fetch(&_epoch, 1, __ATOMIC_SEQ_CST);
+      }, BaseWallClock::samplingEpochLock);
       endTaskBlockRotation();
     } else {
       err = Error("task-block rotation did not drain; dump skipped");

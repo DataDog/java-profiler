@@ -44,6 +44,11 @@ public:
     return Profiler::instance()->_jfr.recordTaskBlock(stripe, tid, event);
   }
   static SpinLock& recLock() { return Profiler::instance()->_jfr._rec_lock; }
+  static FlightRecorder& jfr() { return Profiler::instance()->_jfr; }
+  template <typename F, typename L>
+  static void rotateAndRun(F op, L outer) { Profiler::instance()->rotateDictsAndRun(op, outer); }
+  template <typename F>
+  static void rotateAndRun(F op) { Profiler::instance()->rotateDictsAndRun(op); }
 };
 
 class RecordingTestAccessor {
@@ -477,6 +482,114 @@ TEST_P(WallEpochRecordingTest, ClosePruneWaitsForInFlightDeferral) {
       << "The threshold-reaching close must prune";
   EXPECT_TRUE(RecordingTestAccessor::hasEpoch(recording, closing))
       << "A closed epoch read by an in-flight deferral must survive pruning";
+}
+
+// Signal writers drop samples while _rec_lock is held exclusively, so publishing an
+// epoch or pruning must only pin the recording shared. The probe thread holds a shared
+// reader, which makes an exclusive acquisition block until the probe releases it.
+TEST_P(WallEpochRecordingTest, EpochPublishAndPruneDoNotExcludeSharedReaders) {
+  WallEpochFile continuous;
+  ASSERT_GE(continuous.fd, 0);
+  Arguments args;
+  args._jfr_options = JFR_SYNC_OPTS;
+  const int recording_fd = dup(continuous.fd);
+  ASSERT_GE(recording_fd, 0);
+  Recording recording(recording_fd, args);
+  RecorderRestore restore;
+  ProfilerTestAccessor::recording() = &recording;
+  FlightRecorder& jfr = ProfilerTestAccessor::jfr();
+  const u64 start = TSC::ticks();
+  auto completesWhileShared = [&](auto operation) {
+    SpinLock& rec_lock = ProfilerTestAccessor::recLock();
+    rec_lock.lockShared();
+    std::atomic<bool> done{false};
+    std::thread worker([&] { operation(); done.store(true, std::memory_order_release); });
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (!done.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::yield();
+    }
+    const bool finished = done.load(std::memory_order_acquire);
+    rec_lock.unlockShared();
+    worker.join();
+    return finished;
+  };
+  EXPECT_TRUE(completesWhileShared([&] {
+    WallClockEpochEvent epoch(start);
+    epoch.endEpoch(1);
+    jfr.wallClockEpoch(0, &epoch);
+  })) << "wallClockEpoch must not wait for shared _rec_lock holders";
+  ASSERT_TRUE(RecordingTestAccessor::hasEpoch(recording, start));
+  EXPECT_TRUE(completesWhileShared([&] {
+    WallClockBlockTracker::EpochStarts none;
+    jfr.pruneWallEpochs(none);
+  })) << "pruneWallEpochs must not wait for shared _rec_lock holders";
+  EXPECT_FALSE(RecordingTestAccessor::hasEpoch(recording, start));
+}
+
+// A thread that blocks on the epoch mutex; "acquired" shows whether it got in.
+struct EpochMutexAcquirer {
+  std::atomic<bool> acquired{false};
+  std::thread thread;
+  void start() {
+    thread = std::thread([this] {
+      auto lock = BaseWallClock::samplingEpochLock();
+      acquired.store(true, std::memory_order_release);
+    });
+  }
+  bool awaitAcquired(std::chrono::milliseconds budget) {
+    const auto deadline = std::chrono::steady_clock::now() + budget;
+    while (!acquired.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::yield();
+    }
+    return acquired.load(std::memory_order_acquire);
+  }
+};
+
+struct RotationProbe {
+  EpochMutexAcquirer acquirer;
+  bool acquired_during_rotation = false;
+};
+
+static void probeEpochMutexDuringRotation(StringDictionary::RotateStage stage, void* arg) {
+  if (stage != StringDictionary::ROTATE_BEFORE_DRAIN) return;
+  auto* probe = static_cast<RotationProbe*>(arg);
+  probe->acquirer.start();
+  probe->acquired_during_rotation = probe->acquirer.awaitAcquired(std::chrono::seconds(2));
+}
+
+// The wall timer touches no dictionary, so a drain stuck in rotate() must not hold
+// the epoch mutex; the mutex must still cover the stripes-held operation.
+TEST(ProfilerRotateEpochMutexTest, EpochMutexIsTakenAfterDictionaryRotation) {
+  Profiler* profiler = Profiler::instance();
+  RotationProbe rotation;
+  profiler->classMap()->setRotateHookForTest(probeEpochMutexDuringRotation, &rotation);
+  EpochMutexAcquirer during_op;
+  bool op_ran = false;
+  bool acquired_during_op = true;
+  ProfilerTestAccessor::rotateAndRun([&] {
+    op_ran = true;
+    during_op.start();
+    acquired_during_op = during_op.awaitAcquired(std::chrono::milliseconds(100));
+  }, BaseWallClock::samplingEpochLock);
+  profiler->classMap()->setRotateHookForTest(nullptr, nullptr);
+  rotation.acquirer.thread.join();
+  during_op.thread.join();
+  ASSERT_TRUE(op_ran);
+  EXPECT_TRUE(rotation.acquired_during_rotation)
+      << "Dictionary rotation must run before the epoch mutex is taken";
+  EXPECT_FALSE(acquired_during_op) << "The epoch mutex must be held while the operation runs";
+  EXPECT_TRUE(during_op.acquired.load()) << "The epoch mutex must be released after the operation";
+}
+
+TEST(ProfilerRotateEpochMutexTest, DefaultOuterLockLeavesEpochMutexUntouched) {
+  EpochMutexAcquirer acquirer;
+  bool acquired_during_op = false;
+  ProfilerTestAccessor::rotateAndRun([&] {
+    acquirer.start();
+    acquired_during_op = acquirer.awaitAcquired(std::chrono::seconds(2));
+  });
+  acquirer.thread.join();
+  EXPECT_TRUE(acquired_during_op) << "stop() must not hold the epoch mutex";
 }
 
 class WallEpochTimer : public BaseWallClock {
