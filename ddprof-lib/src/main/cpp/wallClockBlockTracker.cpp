@@ -311,11 +311,20 @@ bool WallClockBlockTracker::deferUnownedWeight(ThreadFilter::SlotID slot_id, u64
     auto* cell = unownedContextCell(slot_id);
     auto* block = slotForId(slot_id);
     if (cell == nullptr || block == nullptr || epoch_start == 0) return false;
+    // A matching live segment wins over an empty one so a partial tail flush
+    // cannot split the open epoch across two segments.
     for (auto& segment : cell->segments) {
         u64 weight = segment.weight.load(std::memory_order_acquire);
-        if (weight == 0 || segment.epoch_start.load(std::memory_order_acquire) == epoch_start) {
-            segment.epoch_start.store(epoch_start, std::memory_order_release);
+        if (weight != 0 && segment.epoch_start.load(std::memory_order_acquire) == epoch_start) {
             segment.weight.store(weight + 1, std::memory_order_release);
+            block->unowned_blocked_pending_weight.fetch_add(1, std::memory_order_release);
+            return true;
+        }
+    }
+    for (auto& segment : cell->segments) {
+        if (segment.weight.load(std::memory_order_acquire) == 0) {
+            segment.epoch_start.store(epoch_start, std::memory_order_release);
+            segment.weight.store(1, std::memory_order_release);
             block->unowned_blocked_pending_weight.fetch_add(1, std::memory_order_release);
             return true;
         }

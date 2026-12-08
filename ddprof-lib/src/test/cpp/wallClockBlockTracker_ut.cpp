@@ -716,6 +716,24 @@ TEST_F(UnownedContextSidecarTest, CleanOwnedPayloadRetainsContextAndEpochSegment
     EXPECT_EQ(1ULL, segments[1].weight);
 }
 
+TEST_F(UnownedContextSidecarTest, DeferReusesMatchingEpochSegmentBeforeEmptyOne) {
+    const int id = filter->registerThread(9011);
+    ASSERT_GE(id, 0);
+    CallTraceStorage traces;
+    ASSERT_TRUE(traces.acquire());
+    ASSERT_TRUE(tracker->publishUnownedTrace(id, realTrace(traces), OSThreadState::SLEEPING, context(0xA400)));
+    ASSERT_TRUE(tracker->deferUnownedWeight(id, 110));
+    ASSERT_TRUE(tracker->deferUnownedWeight(id, 220));
+    WallClockBlockTracker::WeightSegment segments[WallClockBlockTracker::kMaxWeightSegments];
+    ASSERT_EQ(2U, tracker->copyUnownedWeightSegments(id, segments));
+    ASSERT_EQ(110ULL, segments[0].epoch_start);
+    tracker->commitUnownedWeightSegment(id, segments[0]);
+    ASSERT_TRUE(tracker->deferUnownedWeight(id, 220));
+    ASSERT_EQ(1U, tracker->copyUnownedWeightSegments(id, segments));
+    EXPECT_EQ(220ULL, segments[0].epoch_start);
+    EXPECT_EQ(2ULL, segments[0].weight);
+}
+
 TEST_F(UnownedContextSidecarTest, RoundTripAllTenTags) {
     int id = filter->registerThread(7751);
     ASSERT_GE(id, 0);
