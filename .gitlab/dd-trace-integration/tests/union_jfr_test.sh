@@ -171,6 +171,11 @@ for dir in SCENARIO1_JFR_DIR SCENARIO2_JFR_DIR; do
   grep -qF "if [[ \"\${${dir}}\" != /tmp/jfr-" "${SCRIPT}" \
     || fail "${dir} cleanup must be guarded so env-derived components cannot redirect the delete"
 done
+# The traversal half of the guard is the security-critical half: pin it
+# separately, in both scenarios, or a regression deleting only that branch
+# keeps the prefix pin above green.
+[ "$(grep -cF -- '== *..* ]]' "${SCRIPT}")" = 2 ] \
+  || fail "both guards must reject .. traversal, not just check the /tmp prefix"
 pass "both scenario dump directories are guarded and cleared before the run"
 pass "MIN_WINDOWS stays derived from the upload period both scenarios pass"
 

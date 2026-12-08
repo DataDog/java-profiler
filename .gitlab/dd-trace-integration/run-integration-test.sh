@@ -360,7 +360,9 @@ log_info "Threshold multiplier: ${THRESHOLD_MULTIPLIER} (platform=${PLATFORM_MUL
 # phase. The floor of 1 keeps the count well-defined for a duration below two
 # periods, where no more than one window is guaranteed anyway.
 min_windows() {
-  local n=$(( $1 / $2 - 1 ))
+  # 10# forces base 10: a leading-zero TEST_DURATION (08, 09) is otherwise
+  # parsed as octal and aborts the arithmetic.
+  local n=$(( 10#$1 / $2 - 1 ))
   if [ "${n}" -lt 1 ]; then
     n=1
   fi
