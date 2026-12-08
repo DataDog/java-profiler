@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import time
+from http.client import HTTPException
 from pathlib import Path
 from urllib.parse import urlencode
 from urllib.request import urlopen
@@ -74,7 +75,7 @@ def watch(tag, sha, deadline):
     while time.monotonic() < deadline:
         try:
             runs = latest_runs(fetch("/runs?" + query, "workflow_runs"), tag, sha)
-        except (OSError, ValueError, KeyError) as error:
+        except (HTTPException, OSError, ValueError, KeyError) as error:
             print(f"Could not read GitHub release runs ({type(error).__name__}); will retry.", flush=True)
             runs = {}
         for path, title in WORKFLOWS.items():
@@ -85,7 +86,7 @@ def watch(tag, sha, deadline):
             attempt = run["run_attempt"]
             try:
                 jobs = fetch(f"/runs/{run_id}/attempts/{attempt}/jobs?per_page=100", "jobs")
-            except (OSError, ValueError, KeyError) as error:
+            except (HTTPException, OSError, ValueError, KeyError) as error:
                 print(f"Could not read jobs for run {run_id} ({type(error).__name__}); will retry.", flush=True)
                 continue
             steps = [step for job in jobs for step in job.get("steps", [])]
@@ -97,6 +98,12 @@ def watch(tag, sha, deadline):
                 # A failed lookup is not a verified no-draft result.
                 if not post(tag, UNVERIFIED, run_id):
                     alerts_ok = False
+            elif any(job.get("name", "").endswith(" / alert") and job.get("conclusion") in {"failure", "timed_out"}
+                     for job in jobs) or any(step.get("name") == "Release alert ready"
+                                             and step.get("conclusion") in {"failure", "timed_out"} for step in steps):
+                print(f"GitHub failed to record the release alert: https://github.com/{REPO}/actions/runs/{run_id}",
+                      flush=True)
+                alerts_ok = False
             seen.add(path)
         if len(seen) == len(WORKFLOWS):
             return 0 if alerts_ok else 1

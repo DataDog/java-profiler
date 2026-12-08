@@ -148,15 +148,21 @@ esac
 
     def test_asset_download_retries_until_jar_is_available(self):
         script = step_script("update_assets.yml", "Download Assets")
-        self.stub("bin/wget", '''[[ $# == 2 && "$1" == -q ]]
-printf '%s\\n' "$2" >> downloads
-[[ $(wc -l < downloads) -eq 2 ]]
+        self.stub("bin/wget", '''[[ $# == 4 && "$1" == -q && "$2" == -O && "$3" == ddprof-1.53.0.jar.part ]] || exit 97
+printf '%s\\n' "$4" >> downloads
+if [[ $(wc -l < downloads) -eq 1 ]]; then
+  printf partial > "$3"
+  exit 1
+fi
+printf complete > "$3"
 ''')
-        self.stub("bin/sleep", 'printf "%s\\n" "$*" >> sleeps\n')
+        self.stub("bin/sleep", '[[ ! -e ddprof-1.53.0.jar ]]\nprintf "%s\\n" "$*" >> sleeps\n')
         self.run_step(script, VERSION="1.53.0")
         url = "https://repo1.maven.org/maven2/com/datadoghq/ddprof/1.53.0/ddprof-1.53.0.jar"
         self.assertEqual((self.sandbox / "downloads").read_text().splitlines(), [url, url])
         self.assertEqual((self.sandbox / "sleeps").read_text(), "30\n")
+        self.assertEqual((self.sandbox / "ddprof-1.53.0.jar").read_text(), "complete")
+        self.assertFalse((self.sandbox / "ddprof-1.53.0.jar.part").exists())
 
     def test_alert_marker_requires_known_draft(self):
         script = step_script("release-alert.yml", "Find release draft")

@@ -43,11 +43,14 @@ jobs:
         id: download-assets
         timeout-minutes: 30
         run: |
-          ASSET_URL="https://repo1.maven.org/maven2/com/datadoghq/ddprof/${VERSION}/ddprof-${VERSION}.jar"
-          until wget -q "$ASSET_URL"; do
+          JAR="ddprof-${VERSION}.jar"
+          ASSET_URL="https://repo1.maven.org/maven2/com/datadoghq/ddprof/${VERSION}/${JAR}"
+          # Wget must overwrite partial data on retry; downstream reads the canonical JAR.
+          until wget -q -O "${JAR}.part" "$ASSET_URL"; do
             echo "Artifact not available. Retrying in 30 seconds."
             sleep 30
           done
+          mv -- "${JAR}.part" "$JAR"
       - name: Prepare Assets
         id: prepare-assets
         run: |

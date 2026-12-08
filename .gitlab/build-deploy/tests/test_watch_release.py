@@ -6,6 +6,7 @@ import io
 import sys
 import unittest
 from contextlib import redirect_stdout
+from http.client import IncompleteRead
 from pathlib import Path
 from unittest.mock import Mock, call, patch
 from urllib.parse import parse_qs, urlsplit
@@ -76,13 +77,22 @@ class WatchReleaseTest(unittest.TestCase):
         self.assertEqual(self.fetch.call_args_list[3], call("/runs/22/attempts/2/jobs?per_page=100", "jobs"))
         self.assertIn("Do not publish while assets are missing", self.notify.call_args.args[0][3])
 
-    def test_skipped_missing_or_failed_marker_does_not_notify(self):
-        for draft_steps, asset_steps in ((jobs("skipped"), []), ([], jobs("failure"))):
-            with self.subTest(draft=draft_steps, assets=asset_steps):
-                self.fetch.side_effect = [[run(DRAFT, 11), run(ASSETS, 22)], draft_steps, asset_steps]
-                self.assertEqual(watcher.watch(TAG, SHA, deadline=180), 0)
+    def test_skipped_or_missing_marker_does_not_notify(self):
+        self.fetch.side_effect = [[run(DRAFT, 11), run(ASSETS, 22)], jobs("skipped"), []]
+        self.assertEqual(watcher.watch(TAG, SHA, deadline=180), 0)
+        self.notify.assert_not_called()
+        self.sleep.assert_not_called()
+
+    def test_failed_marker_or_alert_job_fails_watch_without_pinging(self):
+        for failed in (jobs("failure"), [{"name": "record-new-draft / alert", "conclusion": "timed_out"}]):
+            with self.subTest(failed=failed):
+                self.log.truncate(0)
+                self.log.seek(0)
+                self.fetch.side_effect = [[run(DRAFT, 11), run(ASSETS, 22)], failed, []]
+                self.assertEqual(watcher.watch(TAG, SHA, deadline=180), 1)
                 self.notify.assert_not_called()
-                self.sleep.assert_not_called()
+                self.assertIn("GitHub failed to record the release alert:", self.log.getvalue())
+                self.assertIn("https://github.com/DataDog/java-profiler/actions/runs/11", self.log.getvalue())
 
     def test_failed_draft_lookup_alerts_without_claiming_release_is_blocked(self):
         for conclusion in ("failure", "timed_out"):
@@ -113,7 +123,7 @@ class WatchReleaseTest(unittest.TestCase):
 
     def test_retries_failed_api_requests_without_reposting(self):
         runs = [run(DRAFT, 11), run(ASSETS, 22)]
-        self.fetch.side_effect = [TimeoutError(), runs, OSError(), jobs("success"), runs, jobs("success")]
+        self.fetch.side_effect = [IncompleteRead(b""), runs, IncompleteRead(b""), jobs("success"), runs, jobs("success")]
         self.assertEqual(watcher.watch(TAG, SHA, deadline=180), 0)
         self.assertEqual(self.sleep.call_args_list, [call(60), call(60)])
         self.assertEqual(self.notify.call_count, 2)
