@@ -39,7 +39,7 @@ fi
 [ -f "${PROBE}" ] || { fail "probe script not found: ${PROBE}"; exit 1; }
 [ -f "${FIXTURE}" ] || { fail "fixture not found: ${FIXTURE}"; exit 1; }
 
-# Same Maven routing as validate-jfr-conformance.sh: jfr-shell resolves from
+# Same Maven routing as validate-jfr-conformance.sh: jafar-shell resolves from
 # Maven Central, unreachable directly from CI runners.
 JBANG_REPOS_OPT=""
 if [ -n "${MAVEN_REPOSITORY_PROXY:-}" ]; then
@@ -47,8 +47,10 @@ if [ -n "${MAVEN_REPOSITORY_PROXY:-}" ]; then
 fi
 
 RECORDING="${WORK}/synthetic.jfr"
+# Unset JAVA_HOME so jbang uses its managed HotSpot JDK 25 rather than an
+# OpenJ9 JDK 25 under test, which lacks jdk.jfr.Recording support.
 # shellcheck disable=SC2086  # empty or one --repos option
-if ! jbang run --java 25 ${JBANG_REPOS_OPT} "${FIXTURE}" "${RECORDING}" > "${WORK}/gen.log" 2>&1; then
+if ! env -u JAVA_HOME jbang run --java 25 ${JBANG_REPOS_OPT} "${FIXTURE}" "${RECORDING}" > "${WORK}/gen.log" 2>&1; then
   cat "${WORK}/gen.log" >&2
   fail "fixture recording generation failed"
   exit 1
@@ -57,14 +59,21 @@ fi
 
 # stderr is not silenced: the absent-type queries print "Event type ... not
 # found" there by design; only stdout drives the HAS contract.
+# test-validation/jfr-shell.java pins jafar-shell to 0.30.0: the jfr-shell@btraceio
+# catalog alias re-resolves its launcher on every fresh runner and its pinned
+# version moved upstream, silently switching versions under CI.
+# --continue-on-error: a type the engine cannot resolve fails its `set` by design
+# (the absent-type HAS line is suppressed); on 0.30.0 the probe then exits 1
+# whenever a tracked custom type is absent, so completeness is PROBE_COMPLETE in
+# the output, never the exit code.
 # shellcheck disable=SC2086  # empty or one --repos option
-jbang --java 25 ${JBANG_REPOS_OPT} jfr-shell@btraceio script "${PROBE}" "${RECORDING}" \
+env -u JAVA_HOME jbang --java 25 ${JBANG_REPOS_OPT} "${REPO_ROOT}/test-validation/jfr-shell.java" script --continue-on-error "${PROBE}" "${RECORDING}" \
   > "${WORK}/probe-stdout.log" 2> "${WORK}/probe-stderr.log"
 PROBE_EXIT=$?
 
-[ "${PROBE_EXIT}" -eq 0 ] \
-  || fail "the probe exited ${PROBE_EXIT}; it must exit 0 when tracked types are absent"
-pass "the probe exits 0 when tracked types are absent"
+[ "${PROBE_EXIT}" -le 1 ] \
+  || fail "the probe exited ${PROBE_EXIT}; only 0 (all types resolvable) or 1 (a tracked type failed its set) are valid"
+pass "the probe exits 0 or 1; exit code carries no completeness signal"
 
 grep -qF "HAS jdk.ExecutionSample 2" "${WORK}/probe-stdout.log" \
   || fail "expected HAS jdk.ExecutionSample 2 in the probe output"

@@ -9,9 +9,9 @@
 #
 #   <cell-glob>/<scenario> | ticket | added | review_by | reason
 #
-#   cell-glob   Bash glob against a known matrix cell
+#   cell-glob   Bash glob against a scheduled matrix cell
 #               <libc>-<arch>-<jvm>-jdk<version> (e.g. glibc-x64-openj9-jdk25).
-#               Must match at least one known cell or validation fails - a
+#               Must match at least one scheduled cell or validation fails - a
 #               glob naming a cell CI never builds quarantines nothing.
 #               Prefer the narrowest glob with evidence: the same flake on the
 #               cell's other scenario, or on sibling cells, still gates.
@@ -32,5 +32,4 @@
 # time to fix right now. It is not for a scenario that is simply wrong - fix
 # that one. The intended exit from this file is a fix and a deleted line.
 #
-# Example (commented out - delete this paragraph when the first entry lands):
-# glibc-x64-openj9-jdk25/profiler-only | PROF-16618 | 2026-11-12 | 2027-02-10 | VALIDATION_FAILED on tracer patch verification, 1 in ~5 runs
+musl-x64-hotspot-jdk8/tracer-profiler | PROF-17089 | 2026-12-08 | 2027-03-08 | intermittent tracer+profiler failure: zero ObjectAllocationSample events, one sampled thread; reproduces on main (pipeline 158300370)
