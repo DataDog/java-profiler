@@ -446,10 +446,10 @@ def remote_urls(top):
 
 def known_repo(name, top):
     """True when `name` certainly is the protected repository or one of the checkout's
-    remotes, False when it certainly is not (e.g. another host), None when the spelling
-    cannot be parsed confidently. gh accepts many -R spellings and they cannot all be
-    enumerated; the caller keeps an unparseable target gated and the query's
-    isCrossRepository then decides for real."""
+    remotes (scheme-qualified URLs, host-qualified or bare owner/repo spellings), None
+    for anything else. gh's -R spellings cannot all be enumerated, so no spelling is
+    ever classified as certainly foreign: the caller keeps the command gated and the
+    query's isCrossRepository exempts a real foreign PR authoritatively."""
     n = name.strip().rstrip("/")
     if n.endswith(".git"):
         n = n[:-4]
@@ -458,19 +458,10 @@ def known_repo(name, top):
         target = m.group(1).lower()
     else:
         host, sep, rest = n.partition("/")
-        if not sep:
+        if not sep or host.lower() not in ("github.com", "www.github.com") or \
+                not re.fullmatch(r"[\w.-]+/[\w.-]+", rest):
             return None
-        if host.lower() in ("github.com", "www.github.com"):
-            if re.fullmatch(r"[\w.-]+/[\w.-]+", rest):
-                target = rest.lower()
-            else:
-                return None
-        elif re.fullmatch(r"[\w.-]+", host) and ("." in host or ":" in host):
-            return False  # another host: certainly foreign
-        elif re.fullmatch(r"[\w.-]+/[\w.-]+", n):
-            target = n.lower()  # bare owner/repo
-        else:
-            return None
+        target = rest.lower()
     names = {PROTECTED_REPO.lower()}
     for url in remote_urls(top):
         mu = REMOTE_URL.fullmatch(url)
@@ -584,8 +575,8 @@ def edit_reason(top, cwd, args_text, pre_text):
     # current branch's repository.
     url = PR_URL.fullmatch(selectors[0]) if selectors else None
     target = (url.group(1) if url else None) or repo
-    if target is not None and known_repo(target, top) is False:
-        return None  # certainly another repository; None keeps the edit gated
+    # A foreign target is not exempted here: the query's isCrossRepository is the
+    # authority, so every spelling gh accepts is judged correctly without enumeration.
     gh_args = ["pr", "view", *selectors, "--json", "body,labels,author,isCrossRepository"]
     if repo:
         gh_args[2:2] = ["-R", repo]

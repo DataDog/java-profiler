@@ -859,9 +859,9 @@ mk_graphql() {
                   labels:{nodes:[$l[]|{name:.}]},
                   commits:{nodes:[{commit:{committedDate:$co}}]}}}}'
 }
-mk_edit_json() { # mk_edit_json <bodyfile> <labels-json>
-  jq -n --rawfile b "$1" --argjson l "$2" \
-    '{body:$b, labels:[$l[]|{name:.}], author:{login:"t", is_bot:false}, isCrossRepository:false}'
+mk_edit_json() { # mk_edit_json <bodyfile> <labels-json> [crossrepo]
+  jq -n --rawfile b "$1" --argjson l "$2" --arg x "${3:-false}" \
+    '{body:$b, labels:[$l[]|{name:.}], author:{login:"t", is_bot:false}, isCrossRepository:($x=="true")}'
 }
 HEAD_OID=$(git rev-parse HEAD)
 
@@ -901,22 +901,27 @@ expect "hook parses --repo before the selector" 2 "$CONV_MSG" \
   hook "gh pr edit --repo DataDog/java-profiler 12 --body-file no-review.md"
 expect "hook allows -R naming this repository" 0 "" \
   hook "gh pr edit 12 -R DataDog/java-profiler --body-file conv-body.md"
-expect "hook allows -R naming another repository" 0 "" \
-  hook "gh pr edit 12 -R DataDog/speedlab --body x"
+VIEW_EDIT_JSON=$(mk_edit_json conv-body.md '["human_review:recommended"]' true)
+expect "hook exempts a foreign edit via isCrossRepository" 0 "" \
+  hook "gh pr edit 12 -R DataDog/speedlab --body-file conv-body.md"
 expect "hook leaves a shell-expanded edit body to CI" 0 "" \
   hook 'gh pr edit 12 --body "$PR_BODY"'
 expect "hook leaves a shell-expanded create body to CI (regression)" 0 "" \
   hook 'gh pr create --title Fix --body "$PR_BODY"'
-expect "hook allows -R given before pr" 0 "" \
-  hook "gh -R DataDog/speedlab pr edit 12 --body x"
+VIEW_EDIT_JSON=$(mk_edit_json conv-body.md '["human_review:recommended"]' true)
+expect "hook exempts a foreign edit via isCrossRepository (-R before pr)" 0 "" \
+  hook "gh -R DataDog/speedlab pr edit 12 --body-file conv-body.md"
+VIEW_EDIT_JSON=$(mk_edit_json no-review.md '["human_review:recommended"]' false)
 expect "hook judges a -R hidden in a flag value" 2 "$CONV_MSG" \
   hook "gh pr edit 12 --milestone \"-R\" --body-file no-review.md"
 expect "hook gates when the pre-pr segment spans two commands" 2 "$CONV_MSG" \
   hook "gh api x -R evil/repo; gh pr edit 12 --body-file no-review.md"
 expect "hook reads -R=value on edit" 2 "$CONV_MSG" \
   hook "gh pr edit -R=DataDog/java-profiler 12 --body-file no-review.md"
-expect "hook allows a foreign -R=value on edit" 0 "" \
+VIEW_EDIT_JSON=$(mk_edit_json no-review.md '["human_review:recommended"]' true)
+expect "hook exempts a foreign -R=value edit via isCrossRepository" 0 "" \
   hook "gh pr edit -R=DataDog/speedlab 12 --body-file no-review.md"
+VIEW_EDIT_JSON=$(mk_edit_json no-review.md '["human_review:recommended"]' false)
 expect "hook normalizes a host-qualified -R on edit" 2 "$CONV_MSG" \
   hook "gh pr edit -R github.com/DataDog/java-profiler 12 --body-file no-review.md"
 expect "hook normalizes a URL-qualified -R on edit" 2 "$CONV_MSG" \
@@ -954,8 +959,10 @@ expect "hook allows a stdin-body edit (CI checks it)" 0 "" hook "gh pr edit 12 -
 VIEW_EDIT_JSON=""  # the stub answers nothing: gh_query fails, so the edit cannot be resolved
 expect "hook blocks an edit it cannot resolve" 2 "cannot resolve" \
   hook "gh pr edit 12 --body x"
-expect "hook allows an edit of another repository's PR" 0 "" \
-  hook "gh pr edit https://github.com/DataDog/speedlab/pull/9 --body x"
+VIEW_EDIT_JSON=$(mk_edit_json conv-body.md '["human_review:recommended"]' true)
+expect "hook exempts another repository's PR edit via isCrossRepository" 0 "" \
+  hook "gh pr edit https://github.com/DataDog/speedlab/pull/9 --body-file conv-body.md"
+VIEW_EDIT_JSON=$(mk_edit_json conv-body.md '["human_review:recommended"]' false)
 unset VIEW_NUMBER VIEW_HEAD VIEW_OID VIEW_BASE VIEW_EDIT_JSON VIEW_GRAPHQL
 rm conv-body.md mandatory.md no-review.md
 
