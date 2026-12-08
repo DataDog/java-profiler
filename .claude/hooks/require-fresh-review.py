@@ -32,6 +32,9 @@ GIT_STATE_CHANGE = re.compile(r"\bgit\b[^\n;&|]*?\s(commit|switch|checkout|rebas
 # What an exempted command must spell its target as: no host aliases or other forms.
 OWNER_REPO = re.compile(r"[\w.-]+/[\w.-]+")
 PR_URL = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/\d+/?")
+# A global `-R OWNER/REPO` between `gh` and `pr` (`gh -R o/r pr edit`), the only place
+# outside the subcommand's flags where gh takes a repository for `pr edit`.
+PRE_PR_REPO = re.compile(r"(?:^|\s)(?:-R|--repo)\s*=?\s*([\w.-]+/[\w.-]+)(?=\s|$)")
 # A committer date further ahead than this is a broken clock, not a push from the future:
 # the description gate fails open because no description edit can ever postdate it.
 COMMIT_DATE_SKEW = timedelta(minutes=5)
@@ -475,6 +478,14 @@ def conventions_reason(top, body, labels, author="", is_bot=False, is_fork=False
             % (prefix, res.stderr.decode(errors="replace").strip()))
 
 
+def pre_repo(text):
+    """The global `-R OWNER/REPO` gh accepts between `gh` and `pr`, or None. Only that
+    segment is scanned: a `-R` inside a subcommand flag's value (e.g. `--milestone
+    "-R"`) must not be mistaken for the repository."""
+    m = PRE_PR_REPO.search(text)
+    return m.group(1) if m else None
+
+
 def remote_urls(top):
     """Every fetch and push URL git uses for the checkout's remotes, after
     url.<base>.insteadOf/pushInsteadOf (one URL per line, possibly several per remote)."""
@@ -529,7 +540,7 @@ def edit_flags(tokens):
     return values, selectors
 
 
-def edit_reason(top, cwd, args_text, match_text, policy_commit=None):
+def edit_reason(top, cwd, args_text, pre_text, policy_commit=None):
     """Reason to block `gh pr edit`, or None. Only an edit that touches the description
     (--body/--body-file) or the labels (--add-label/--remove-label) is gated: gh's
     resulting state is computed from the PR's live state and the flags, then judged by
@@ -544,9 +555,10 @@ def edit_reason(top, cwd, args_text, match_text, policy_commit=None):
     if parsed is None:
         return None
     values, selectors = parsed
-    # gh's -R may sit before `pr` (outside the flag parse) or after it; gh's own docs
-    # take one value, so the last spelling wins.
-    repo = last(values.pop("--repo", [])) or repo_flag(words(match_text))
+    # gh's -R may sit before `pr` (in `pre_text`, outside the flag parse) or after it;
+    # only the segment before `pr` is scanned for a global -R, so a flag value like
+    # --milestone "-R" can never be mistaken for the repository.
+    repo = last(values.pop("--repo", [])) or pre_repo(pre_text)
     touches_body = "--body" in values or "--body-file" in values
     touches_labels = "--add-label" in values or "--remove-label" in values
     if not touches_body and not touches_labels:
@@ -710,9 +722,11 @@ def main():
                      "command." % sub
         else:
             if sub == "edit":
-                # From the flags to the end: a quoted body may span lines.
+                # From the flags to the end: a quoted body may span lines. The prefix
+                # (`gh [-R o/r] pr edit`) is passed separately for the global -R.
                 reason = edit_reason(top, payload.get("cwd") or os.getcwd(),
-                                     command[m.start(2):], m.group(0), policy_commit)
+                                     command[m.start(2):],
+                                     command[m.start(0):m.start(2)], policy_commit)
             else:
                 reason = evaluate(source, top, sub, args, command, m.group(0),
                                   policy_commit)
