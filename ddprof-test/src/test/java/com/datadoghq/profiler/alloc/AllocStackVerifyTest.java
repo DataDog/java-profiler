@@ -17,6 +17,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 
@@ -123,7 +124,22 @@ public class AllocStackVerifyTest extends AbstractProfilerTest {
    */
   @Test
   public void deoptimizedFramesMatchGetStackTrace() throws Exception {
-    Runnable[] warmUp = {() -> DeoptCaller.sink++, () -> DeoptCaller.sink--, () -> {}};
+    // More task classes than the JIT profiles at task.run(): with fewer, Graal inlines the
+    // profiled ones behind a type check and traps on the deopt task before the CHA break.
+    Runnable[] warmUp = {
+      () -> DeoptCaller.sink += 1,
+      () -> DeoptCaller.sink += 2,
+      () -> DeoptCaller.sink += 3,
+      () -> DeoptCaller.sink += 4,
+      () -> DeoptCaller.sink += 5,
+      () -> DeoptCaller.sink += 6,
+      () -> DeoptCaller.sink += 7,
+      () -> DeoptCaller.sink += 8,
+      () -> DeoptCaller.sink += 9,
+      () -> DeoptCaller.sink += 10,
+      () -> DeoptCaller.sink += 11,
+      () -> DeoptCaller.sink += 12
+    };
     long deoptimizedWalks = 0;
     // call() compiles in the background, so an attempt may run it interpreted; each retry
     // loads a fresh copy of DeoptCaller, whose CHA dependency has not been broken yet.
@@ -140,18 +156,33 @@ public class AllocStackVerifyTest extends AbstractProfilerTest {
       }
       Thread.sleep(1000);
       long before = deoptOriginalPcWalks();
-      caller.accept(
-          () -> {
-            try {
-              // Loading a second Shape subclass breaks the CHA dependency of the compiled
-              // call() frame running this task, so HotSpot deoptimizes that frame in place.
-              Class.forName(DeoptCaller.class.getName() + "$Circle", true, loader);
-            } catch (ClassNotFoundException e) {
-              throw new IllegalStateException(e);
-            }
-            new AllocStackWorkload().run();
-          });
-      // Other threads' walks count too: only this attempt's increment shows its frame was walked.
+      // A fresh thread keeps the test runner's frames, which can be deoptimized on the test
+      // worker's stack, out of this attempt's count.
+      Thread worker =
+          new Thread(
+              () ->
+                  caller.accept(
+                      () -> {
+                        try {
+                          // Loading a second Shape subclass breaks the CHA dependency of the
+                          // compiled call() frame running this task, so HotSpot deoptimizes
+                          // that frame in place.
+                          Class.forName(DeoptCaller.class.getName() + "$Circle", true, loader);
+                        } catch (ClassNotFoundException e) {
+                          throw new IllegalStateException(e);
+                        }
+                        new AllocStackWorkload().run();
+                      }),
+              "deopt-walk-" + attempt);
+      AtomicReference<Throwable> failure = new AtomicReference<>();
+      worker.setUncaughtExceptionHandler((t, e) -> failure.set(e));
+      worker.start();
+      worker.join();
+      if (failure.get() != null) {
+        throw new AssertionError("deopt attempt " + attempt + " failed", failure.get());
+      }
+      // Other threads add to the delta only if they allocate with a deoptimized frame on their
+      // stack; the test worker waits in join().
       deoptimizedWalks = deoptOriginalPcWalks() - before;
     }
     stopProfiler();
