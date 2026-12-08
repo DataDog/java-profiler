@@ -36,6 +36,8 @@ public:
   static State exchangeState(State state) { return Profiler::instance()->_state.exchange(state); }
   static SpinLock& stripe(u32 index) { return Profiler::instance()->_locks[index]; }
   static u32 lockIndex(int tid) { return Profiler::instance()->getLockIndex(tid); }
+  static SpinLock& recLock() { return Profiler::instance()->_jfr._rec_lock; }
+  static FlightRecorder& jfr() { return Profiler::instance()->_jfr; }
 };
 
 class RecordingTestAccessor {
@@ -429,6 +431,48 @@ TEST_P(WallEpochRecordingTest, ClosePruneWaitsForInFlightDeferral) {
       << "The threshold-reaching close must prune";
   EXPECT_TRUE(RecordingTestAccessor::hasEpoch(recording, closing))
       << "A closed epoch read by an in-flight deferral must survive pruning";
+}
+
+// Signal writers drop samples while _rec_lock is held exclusively, so publishing an
+// epoch or pruning must only pin the recording shared. The probe thread holds a shared
+// reader, which makes an exclusive acquisition block until the probe releases it.
+TEST_P(WallEpochRecordingTest, EpochPublishAndPruneDoNotExcludeSharedReaders) {
+  WallEpochFile continuous;
+  ASSERT_GE(continuous.fd, 0);
+  Arguments args;
+  args._jfr_options = JFR_SYNC_OPTS;
+  const int recording_fd = dup(continuous.fd);
+  ASSERT_GE(recording_fd, 0);
+  Recording recording(recording_fd, args);
+  RecorderRestore restore;
+  ProfilerTestAccessor::recording() = &recording;
+  FlightRecorder& jfr = ProfilerTestAccessor::jfr();
+  const u64 start = TSC::ticks();
+  auto completesWhileShared = [&](auto operation) {
+    SpinLock& rec_lock = ProfilerTestAccessor::recLock();
+    rec_lock.lockShared();
+    std::atomic<bool> done{false};
+    std::thread worker([&] { operation(); done.store(true, std::memory_order_release); });
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (!done.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::yield();
+    }
+    const bool finished = done.load(std::memory_order_acquire);
+    rec_lock.unlockShared();
+    worker.join();
+    return finished;
+  };
+  EXPECT_TRUE(completesWhileShared([&] {
+    WallClockEpochEvent epoch(start);
+    epoch.endEpoch(1);
+    jfr.wallClockEpoch(0, &epoch);
+  })) << "wallClockEpoch must not wait for shared _rec_lock holders";
+  ASSERT_TRUE(RecordingTestAccessor::hasEpoch(recording, start));
+  EXPECT_TRUE(completesWhileShared([&] {
+    WallClockBlockTracker::EpochStarts none;
+    jfr.pruneWallEpochs(none);
+  })) << "pruneWallEpochs must not wait for shared _rec_lock holders";
+  EXPECT_FALSE(RecordingTestAccessor::hasEpoch(recording, start));
 }
 
 class WallEpochTimer : public BaseWallClock {
