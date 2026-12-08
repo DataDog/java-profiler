@@ -599,9 +599,8 @@ public final class JavaProfiler {
   /**
    * Test-only: whether this process's TLS priming pool actually exists, i.e. whether {@code
    * JVMSupport::initialize()} found a valid {@code ProfiledThread} key that also passed {@code
-   * ProfiledThread::supportPriming()} (see jvmSupport.cpp). On glibc this can be false even outside
-   * macOS/Zing, since it depends on where in the process's pthread key space this profiler's key
-   * happened to land.
+   * ProfiledThread::supportPriming()} (see jvmSupport.cpp). On glibc this can be false, since it
+   * depends on where in the process's pthread key space this profiler's key happened to land.
    */
   public static native boolean testTlsPrimingAvailable();
 

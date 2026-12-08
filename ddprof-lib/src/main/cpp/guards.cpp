@@ -94,8 +94,8 @@ CriticalSection::CriticalSection(ProfiledThread* pt) : _entered(false), _thread_
     // acquireCurrent() falls back to ThreadLocalDataPool::acquire() (a
     // pre-allocated, async-signal-safe pool) when the calling thread has
     // not been primed yet. _thread_ptr can still legitimately be nullptr
-    // here if priming is unsupported (e.g. macOS) and the pool is
-    // exhausted; treat that as "did not enter" rather than dereferencing.
+    // here if priming is unsupported or the pool is exhausted; treat that
+    // as "did not enter" rather than dereferencing.
     if (_thread_ptr == nullptr) {
         _thread_ptr = ProfiledThread::acquireCurrent();
     }

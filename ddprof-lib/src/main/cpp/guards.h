@@ -150,7 +150,7 @@ void signalHandlerUnwindAfterLongjmp();
  * overhead). ProfiledThread::acquireCurrent() is used instead of current()
  * so that a not-yet-primed thread can still get a ProfiledThread from
  * ThreadLocalDataPool's pre-allocated pool. If priming is unsupported
- * (e.g. macOS) and the pool is exhausted, acquireCurrent() returns
+ * or the pool is exhausted, acquireCurrent() returns
  * nullptr and entered() is simply false — there is no unguarded thread
  * pointer dereference in that case.
  *

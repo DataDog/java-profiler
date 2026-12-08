@@ -245,7 +245,7 @@ public class ProfilerLifecycleTest {
 
     Path recordings = Files.createDirectories(Paths.get("/tmp/recordings/lifecycle"));
     JavaProfiler profiler = JavaProfiler.getInstance();
-    // The workers start while the profiler is idle; without the priming pool (macOS) their
+    // The workers start while the profiler is idle; without the priming pool their
     // CPU samples are dropped as samples_dropped_thread_local.
     // Only the sample-presence assertion needs it; the lifecycle churn runs regardless.
     final boolean tlsPrimed = JavaProfiler.testTlsPrimingAvailable();
