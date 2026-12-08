@@ -3193,7 +3193,7 @@ Error FlightRecorder::dump(const char *filename, const int length) {
 
 bool FlightRecorder::wallClockEpoch(int lock_index, WallClockEpochEvent *event) {
   DEBUG_ASSERT_NOT_IN_SIGNAL();
-  ExclusiveLockGuard locker(&_rec_lock);
+  SharedLockGuard locker(&_rec_lock);
   if (_rec == nullptr || !_rec->outputGood()) return false;
   _rec->recordWallClockEpoch(_rec->buffer(lock_index), event);
   return _rec->wallEpochPruneDue();
@@ -3201,7 +3201,7 @@ bool FlightRecorder::wallClockEpoch(int lock_index, WallClockEpochEvent *event) 
 
 void FlightRecorder::pruneWallEpochs(const WallClockBlockTracker::EpochStarts& pending) {
   DEBUG_ASSERT_NOT_IN_SIGNAL();
-  ExclusiveLockGuard locker(&_rec_lock);
+  SharedLockGuard locker(&_rec_lock);
   if (_rec != nullptr) _rec->pruneWallEpochs(pending);
 }
 
