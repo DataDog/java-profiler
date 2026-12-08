@@ -21,6 +21,7 @@
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <type_traits>
 
 // ── Dictionary ─────────────────────────────────────────────────────────────
 
@@ -272,3 +273,106 @@ TEST(DictionaryTest, SymbolDictionaryLookupSignatureMatchesLookup) {
     EXPECT_EQ(id, d.lookupSignature("(J)V"));
     EXPECT_EQ(id, d.lookupSignature("(J)V", 4));
 }
+
+// A failed root-table calloc must leave an empty dictionary whose every
+// operation is safe; removing a NULL check in the constructor, lookup, clear,
+// collect or destructor crashes here.
+namespace {
+struct RootAllocFailure {
+    RootAllocFailure() { Dictionary::failRootAllocationForTest(true); }
+    ~RootAllocFailure() { Dictionary::failRootAllocationForTest(false); }
+    // A copy's destructor would disarm the injection under a live guard.
+    RootAllocFailure(const RootAllocFailure &) = delete;
+    RootAllocFailure &operator=(const RootAllocFailure &) = delete;
+};
+}
+
+TEST(DictionaryTest, RootTableAllocationFailureLeavesAnEmptyDictionary) {
+    long long live_before = NativeMem::live(NM_DICTIONARY);
+    {
+        RootAllocFailure fail;
+        Dictionary d(0);
+        ASSERT_FALSE(d.hasTableForTest());  // the failure path was reached
+        EXPECT_EQ(live_before, NativeMem::live(NM_DICTIONARY));
+
+        EXPECT_EQ(0U, d.lookup("x", 1));
+        EXPECT_EQ((unsigned int)INT_MAX, d.bounded_lookup("x", 1, 10));
+        EXPECT_FALSE(d.check("x"));
+        std::map<unsigned int, const char*> m;
+        d.collect(m);
+        EXPECT_TRUE(m.empty());
+        d.clear();
+    }
+    EXPECT_EQ(live_before, NativeMem::live(NM_DICTIONARY));  // the destructor did not under-count
+}
+
+TEST(DictionaryTest, SymbolDictionaryResolvesToReservedIdsWithoutRootTable) {
+    RootAllocFailure fail;
+    SymbolDictionary failed_root;
+    ASSERT_FALSE(failed_root.hasTableForTest());
+    EXPECT_EQ(SymbolDictionary::UNRESOLVED_ID, failed_root.lookup("name", 4));
+    EXPECT_EQ(SymbolDictionary::UNRESOLVED_SIG_ID, failed_root.lookupSignature("()V", 3));
+    EXPECT_TRUE(failed_root.failed());
+    std::map<unsigned int, const char*> m;
+    failed_root.collect(m);
+    ASSERT_EQ(2U, m.size());  // only the reserved entries
+    ASSERT_EQ(1U, m.count(SymbolDictionary::UNRESOLVED_ID));
+    ASSERT_EQ(1U, m.count(SymbolDictionary::UNRESOLVED_SIG_ID));
+    EXPECT_STREQ("<unresolved>", m[SymbolDictionary::UNRESOLVED_ID]);
+    EXPECT_STREQ("()V", m[SymbolDictionary::UNRESOLVED_SIG_ID]);  // a valid descriptor
+}
+
+TEST(DictionaryTest, ConstructorAfterRootFailureAllocatesAgain) {
+    {
+        RootAllocFailure fail;
+        Dictionary failed(0);
+        ASSERT_FALSE(failed.hasTableForTest());  // the failure path was reached
+    }
+    Dictionary d(0);
+    EXPECT_TRUE(d.hasTableForTest());
+    EXPECT_NE(0U, mustLookup(d, "ok", 2));
+}
+
+// The counters are shared by id with live sibling dictionaries (Lookup builds two
+// with id 0), so a failed construction must neither reset nor change them.
+TEST(DictionaryTest, RootTableAllocationFailureLeavesSharedCountersAlone) {
+    Dictionary sibling(0);
+    // Earlier tests leave values in the id-0 counters, so assert growth, not > 0.
+    long long keys_before = Counters::getCounter(DICTIONARY_KEYS, 0);
+    long long key_bytes_before = Counters::getCounter(DICTIONARY_KEYS_BYTES, 0);
+    char key[32];
+    for (int i = 0; i < 5000; i++) {  // enough keys to grow overflow tables
+        snprintf(key, sizeof(key), "live_%d", i);
+        ASSERT_NE(0U, mustLookup(sibling, key, strlen(key)));
+    }
+    long long pages = Counters::getCounter(DICTIONARY_PAGES, 0);
+    long long bytes = Counters::getCounter(DICTIONARY_BYTES, 0);
+    long long keys = Counters::getCounter(DICTIONARY_KEYS, 0);
+    long long key_bytes = Counters::getCounter(DICTIONARY_KEYS_BYTES, 0);
+    // A constructor or clear() rewrite (1 page / sizeof(DictTable) / 0 keys) would differ.
+    ASSERT_GT(pages, 1);
+    ASSERT_GT(bytes, static_cast<long long>(sizeof(DictTable)));
+    ASSERT_GT(keys, keys_before);
+    ASSERT_GT(key_bytes, key_bytes_before);
+    auto expectCountersUnchanged = [&]() {
+        EXPECT_EQ(pages, Counters::getCounter(DICTIONARY_PAGES, 0));
+        EXPECT_EQ(bytes, Counters::getCounter(DICTIONARY_BYTES, 0));
+        EXPECT_EQ(keys, Counters::getCounter(DICTIONARY_KEYS, 0));
+        EXPECT_EQ(key_bytes, Counters::getCounter(DICTIONARY_KEYS_BYTES, 0));
+    };
+    {
+        RootAllocFailure fail;
+        Dictionary failed(0);
+        ASSERT_FALSE(failed.hasTableForTest());
+        expectCountersUnchanged();
+        failed.clear();
+        expectCountersUnchanged();
+    }
+    expectCountersUnchanged();
+}
+
+static_assert(!std::is_copy_constructible<Dictionary>::value &&
+                  !std::is_copy_assignable<Dictionary>::value &&
+                  !std::is_move_constructible<Dictionary>::value &&
+                  !std::is_move_assignable<Dictionary>::value,
+              "Dictionary owns its root table and must not be copied or moved");
