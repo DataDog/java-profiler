@@ -24,14 +24,27 @@ TEST(WallClockScheduleTest, LateTickKeepsTheAbsoluteSchedule) {
   EXPECT_EQ(start + 1000 * PERIOD, deadline);
 }
 
-TEST(WallClockScheduleTest, NextDeadlineEqualToNowIsKept) {
+// A deadline that is already due but not a full period late stays on the schedule.
+TEST(WallClockScheduleTest, NextDeadlineReachedExactlyStaysOnSchedule) {
   EXPECT_EQ(2 * PERIOD, nextWallClockTick(PERIOD, PERIOD, 2 * PERIOD));
+  EXPECT_EQ(2 * PERIOD, nextWallClockTick(PERIOD, PERIOD, 2 * PERIOD - 1));
 }
 
-// A loop that fell a whole period behind fires now, then resumes one period at a time.
-TEST(WallClockScheduleTest, ScheduleAPeriodBehindRestartsFromNow) {
+// A loop more than a period behind sleeps a full period, however long its work took.
+TEST(WallClockScheduleTest, ScheduleAPeriodBehindWaitsAFullPeriod) {
+  EXPECT_EQ(2 * PERIOD + 1 + PERIOD, nextWallClockTick(PERIOD, PERIOD, 2 * PERIOD + 1));
   const u64 now = 10 * PERIOD;
-  u64 deadline = nextWallClockTick(PERIOD, PERIOD, now);
-  EXPECT_EQ(now, deadline);
-  EXPECT_EQ(now + PERIOD, nextWallClockTick(deadline, PERIOD, now));
+  EXPECT_EQ(now + PERIOD, nextWallClockTick(PERIOD, PERIOD, now));
+}
+
+// Every tick's work outlasting the period must still leave a full-period sleep each time.
+TEST(WallClockScheduleTest, OverlongWorkNeverSkipsTheSleep) {
+  u64 deadline = 0;
+  u64 now = 0;
+  for (int tick = 0; tick < 100; tick++) {
+    now += 3 * PERIOD;  // each tick's work takes three periods
+    deadline = nextWallClockTick(deadline, PERIOD, now);
+    ASSERT_EQ(now + PERIOD, deadline) << "tick " << tick;
+    now = deadline;
+  }
 }

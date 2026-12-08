@@ -523,8 +523,13 @@ loop while _running:
   for each: sampleThreads(t)    OS::sendSignalWithCookie(tid, SIGVTALRM,
                                 SignalCookie::wallclock())
   update WallClockEpochEvent; emit it on change or every >= 1 s
-  OS::sleep(normal(interval, interval/10)), clamped to [1, 2*interval-1] ns
+  period = normal(interval, interval/10), clamped to [1, 2*interval-1] ns
+  deadline = nextWallClockTick(deadline, period, now); sleep until deadline
 ```
+
+The loop sleeps until an absolute deadline, so per-tick work and `nanosleep`
+overshoot do not lengthen the average period. A loop more than one period
+behind its schedule waits one full period from now.
 
 `stop()` clears `_running`, wakes the thread with `pthread_kill(WAKEUP_SIGNAL)`
 (`SIGIO`, `os.h:23`), and joins it (`wallClock.cpp:330-339`).
