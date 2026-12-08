@@ -18,6 +18,7 @@ CHANNEL = "C07AM7GD8AG"  # #profiling-java-dev
 NEW_DRAFT = "Release draft created"
 BLOCKED = "Release blocked"
 UNVERIFIED = "Release status unverified"
+ALERT_INCOMPLETE = {"failure", "timed_out", "cancelled"}
 WORKFLOWS = {
     ".github/workflows/gh_release.yml": NEW_DRAFT,
     ".github/workflows/update_assets.yml": BLOCKED,
@@ -98,10 +99,10 @@ def watch(tag, sha, deadline):
                 # A failed lookup is not a verified no-draft result.
                 if not post(tag, UNVERIFIED, run_id):
                     alerts_ok = False
-            elif any(job.get("name", "").endswith(" / alert") and job.get("conclusion") in {"failure", "timed_out"}
+            elif any(job.get("name", "").endswith(" / alert") and job.get("conclusion") in ALERT_INCOMPLETE
                      for job in jobs) or any(step.get("name") == "Release alert ready"
-                                             and step.get("conclusion") in {"failure", "timed_out"} for step in steps):
-                print(f"GitHub failed to record the release alert: https://github.com/{REPO}/actions/runs/{run_id}",
+                                             and step.get("conclusion") in ALERT_INCOMPLETE for step in steps):
+                print(f"GitHub did not finish recording the release alert: https://github.com/{REPO}/actions/runs/{run_id}",
                       flush=True)
                 alerts_ok = False
             seen.add(path)
