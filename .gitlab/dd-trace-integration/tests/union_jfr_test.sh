@@ -10,8 +10,8 @@
 # execution. Pinned: every .jfr snapshot under the directory is concatenated
 # oldest-first (the newest snapshot alone no longer decides what gets
 # validated); the window count is printed; an empty or missing directory
-# yields a count of 0 without failing a set -e caller; the guaranteed window
-# floor never drops to a vacuous 0 or below.
+# yields a count of 0 without failing a set -e caller; a failed snapshot read
+# aborts the caller; the guaranteed window floor never drops to a vacuous 0.
 
 set -euo pipefail
 
@@ -82,6 +82,28 @@ REACHED=$(bash -c 'set -euo pipefail; eval "$1"; x=$(union_jfr "$2" "$3"); echo 
           _ "${UNION_JFR_DEF}" "${WORK}/does-not-exist" "${OUT}" 2>/dev/null || true)
 [ "${REACHED}" = "reached:0" ] || fail "union_jfr must not abort a set -e caller on a missing directory and must report 0, got: ${REACHED}"
 pass "a missing directory yields a count of 0 and does not abort a set -e caller"
+
+# A failed snapshot read must abort the caller: printf would otherwise report
+# the full window count over a truncated union, passing the gate with missing
+# data. The cat override simulates the read failure (root ignores chmod).
+U="${WORK}/readfail"
+mkdir -p "${U}"
+echo -n JFR > "${U}/ok.jfr"
+echo -n BAD > "${U}/bad.jfr"
+if bash -c 'set -euo pipefail; eval "$1"; eval "$2"; x=$(union_jfr "$3" "$4"); echo "reached:$x"' \
+   _ "${UNION_JFR_DEF}" 'cat() { case "$1" in *bad.jfr) return 1;; esac; command cat "$@"; }' \
+   "${U}" "${OUT}" >/dev/null 2>&1; then
+  fail "a failing snapshot read must abort a set -e caller, not report its window count"
+fi
+pass "a failing snapshot read aborts the set -e caller instead of reporting the full count"
+
+# The truncate guard fails the caller the same way when the output path's
+# directory is missing: ENOENT for any uid, so no permission trickery needed.
+if bash -c 'set -euo pipefail; eval "$1"; x=$(union_jfr "$2" "$3"); echo "reached:$x"' \
+   _ "${UNION_JFR_DEF}" "${U}" "${WORK}/no-such-dir/out.jfr" >/dev/null 2>&1; then
+  fail "an output path that cannot be truncated must abort a set -e caller"
+fi
+pass "a failed truncate aborts the set -e caller"
 
 # Snapshots in a subdirectory are found and concatenated in mtime order too.
 N="${WORK}/nested"

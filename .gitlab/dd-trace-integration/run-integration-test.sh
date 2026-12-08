@@ -78,11 +78,14 @@ union_jfr() {
       fi
     done
   done
-  : > "${out}"
+  # A failed truncate or read must fail the caller: printf would report the
+  # full count over a truncated union and pass the window gate. Errexit is
+  # not in force inside the command substitution, so each write guards itself.
+  : > "${out}" || return 1
   # Guarded by count so an empty array never expands under set -u on bash 3.2.
   if [ "${count}" -gt 0 ]; then
     for f in "${files[@]}"; do
-      cat "${f}" >> "${out}"
+      cat "${f}" >> "${out}" || return 1
     done
   fi
   printf '%d\n' "${count}"
