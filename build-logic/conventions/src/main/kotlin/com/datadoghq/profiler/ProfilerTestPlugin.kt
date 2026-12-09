@@ -97,6 +97,12 @@ class ProfilerTestPlugin : Plugin<Project> {
                 ?: task.project.objects.listProperty(String::class.java).also {
                     task.extensions.add(ADDITIONAL_JVM_ARGS_EXTENSION, it)
                 }
+
+        // Zing allocates its fixed-size PermGen (128m default even on JDK 17/21)
+        // inside -Xmx; full-suite JFR parsing on multi-core x64 hosts OOMs at 512m/128m.
+        // Appended before extraJvmArgs so -PtestMaxHeap overrides -Xmx when set.
+        internal fun zingTestJvmArgs(isZing: Boolean): List<String> =
+            if (isZing) listOf("-Xmx1024m", "-XX:MaxPermSize=512m") else emptyList()
     }
 
     override fun apply(project: Project) {
@@ -303,13 +309,7 @@ class ProfilerTestPlugin : Plugin<Project> {
             testTask.doFirst {
                 val allArgs = mutableListOf<String>()
                 allArgs.addAll(testConfig.standardJvmArgs)
-                if (PlatformUtils.isTestJvmZing()) {
-                    // Zing allocates its fixed-size PermGen (128m default even on JDK 17/21)
-                    // inside -Xmx; full-suite JFR parsing on multi-core x64 hosts OOMs at 512m/128m.
-                    // Added before extraJvmArgs so -PtestMaxHeap overrides it when set.
-                    allArgs.add("-Xmx1024m")
-                    allArgs.add("-XX:MaxPermSize=512m")
-                }
+                allArgs.addAll(zingTestJvmArgs(PlatformUtils.isTestJvmZing()))
 
                 if (extension.nativeLibDir.isPresent) {
                     allArgs.add("-Djava.library.path=${extension.nativeLibDir.get().asFile.absolutePath}")

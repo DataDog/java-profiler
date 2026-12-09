@@ -28,6 +28,7 @@ DEST=""
 PRINT_URL=false
 PRINT_SHA256=false
 PRINT_ENV=false
+DEST_EXPLICIT=false
 
 usage() {
   cat >&2 <<'EOF'
@@ -51,7 +52,7 @@ while [[ $# -gt 0 ]]; do
     --version=*)    VERSION="${1#*=}"; shift ;;
     --arch=*)       ARCH="${1#*=}"; shift ;;
     --libc=*)       LIBC="${1#*=}"; shift ;;
-    --dest=*)       DEST="${1#*=}"; shift ;;
+    --dest=*)       DEST="${1#*=}"; DEST_EXPLICIT=true; shift ;;
     --env)          PRINT_ENV=true; shift ;;
     --print-url)    PRINT_URL=true; shift ;;
     --print-sha256) PRINT_SHA256=true; shift ;;
@@ -66,6 +67,7 @@ if [[ ${#POSITIONAL[@]} -ge 1 ]]; then
 fi
 if [[ ${#POSITIONAL[@]} -ge 2 ]]; then
   DEST="${POSITIONAL[1]}"
+  DEST_EXPLICIT=true
 fi
 if [[ ${#POSITIONAL[@]} -gt 2 ]]; then
   echo "ERROR: Too many positional arguments" >&2
@@ -154,7 +156,7 @@ else
   fi
 fi
 
-if [[ -z "${DEST}" ]]; then
+if ! $DEST_EXPLICIT && [[ -z "${DEST}" ]]; then
   CACHE_ROOT="${ZING_CACHE_DIR:-${HOME}/.cache/ddprof-jdks}"
   DEST="${CACHE_ROOT}/zing-${VERSION}-${ARCH}"
 fi
@@ -164,6 +166,19 @@ fi
 if [[ "${DEST}" == "/" || -z "${DEST}" ]]; then
   echo "ERROR: Invalid destination directory: '${DEST}'" >&2
   exit 1
+fi
+
+# Never rm -rf an existing path unless it is an empty directory or a prior
+# install-zing.sh target (marked with .zing-sha256).
+if [[ -e "${DEST}" || -L "${DEST}" ]]; then
+  if [[ ! -d "${DEST}" || -L "${DEST}" ]]; then
+    echo "ERROR: Destination exists and is not a directory: ${DEST}" >&2
+    exit 1
+  fi
+  if [[ ! -f "${DEST}/.zing-sha256" ]] && [[ -n "$(ls -A "${DEST}")" ]]; then
+    echo "ERROR: Refusing to overwrite non-empty directory without .zing-sha256 marker: ${DEST}" >&2
+    exit 1
+  fi
 fi
 
 verify_sha256() {

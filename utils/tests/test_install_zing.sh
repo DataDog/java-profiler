@@ -280,7 +280,35 @@ assert_eq 1 "$rc" "exhausted budget exits 1"
 assert_eq 0 "$(wc -l < "$CALLS_BUDGET" | tr -d ' ')" "exhausted budget skips curl"
 assert_contains "$out" "did not finish within 0 s" "budget message"
 
-# 9. Sync check: .github/workflows/cache_java.yml pins match utils/install-zing.sh
+# 9. Destination safety and incomplete-cache guards
+rc=0
+out=$(ZING_HOST_OS=Linux bash "$INSTALLER" --version=21 --arch=x64 --dest="" 2>&1) || rc=$?
+assert_eq 1 "$rc" "empty --dest= exits 1"
+assert_contains "$out" "Invalid destination directory" "empty --dest= message"
+
+UNMANAGED_DIR="$TEMP_DIR/unmanaged-dir"
+mkdir -p "$UNMANAGED_DIR"
+echo "keep-me" > "$UNMANAGED_DIR/precious.txt"
+rc=0
+out=$(PATH="$FAKE_BIN:/usr/bin:/bin" ZING_HOST_OS=Linux FAKE_CURL_CALLS="$TEMP_DIR/calls-unmanaged" \
+  FAKE_CURL_SCRIPT="$TEMP_DIR/default-curl" FAKE_GOOD_SHA="$GOOD_SHA" FAKE_NOJAVA_SHA="$NOJAVA_SHA" \
+  bash "$INSTALLER" --version=21 --arch=x64 --dest="$UNMANAGED_DIR" 2>&1) || rc=$?
+assert_eq 1 "$rc" "non-empty non-Zing dest exits 1"
+assert_contains "$out" "Refusing to overwrite non-empty directory" "unmanaged dest message"
+assert_eq "keep-me" "$(cat "$UNMANAGED_DIR/precious.txt")" "unmanaged dest files preserved"
+
+MARKER_ONLY="$TEMP_DIR/marker-only"
+mkdir -p "$MARKER_ONLY"
+bash "$INSTALLER" --print-sha256 --version=21 --arch=x64 > "$MARKER_ONLY/.zing-sha256"
+CALLS_MO="$TEMP_DIR/calls-marker-only"
+: > "$CALLS_MO"
+PATH="$FAKE_BIN:/usr/bin:/bin" ZING_HOST_OS=Linux FAKE_CURL_CALLS="$CALLS_MO" \
+  FAKE_CURL_SCRIPT="$TEMP_DIR/default-curl" FAKE_GOOD_SHA="$GOOD_SHA" FAKE_NOJAVA_SHA="$NOJAVA_SHA" \
+  bash "$INSTALLER" --version=21 --arch=x64 --dest="$MARKER_ONLY" >/dev/null 2>&1
+assert_eq 1 "$(wc -l < "$CALLS_MO" | tr -d ' ')" "marker without bin/java triggers reinstall"
+test -x "$MARKER_ONLY/bin/java" && pass || fail "marker-only dest reinstalled bin/java"
+
+# 10. Sync check: .github/workflows/cache_java.yml pins match utils/install-zing.sh
 CACHE_YML="$SCRIPT_DIR/../../.github/workflows/cache_java.yml"
 if [[ -f "$CACHE_YML" ]]; then
   for spec in \
