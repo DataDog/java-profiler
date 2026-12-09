@@ -925,6 +925,12 @@ expect "hook reads -R=value on edit" 2 "$CONV_MSG" \
 : > "$GH_LOG"
 expect "hook passes a host-qualified global repo to the query" 2 "$CONV_MSG" \
   hook "gh --repo github.com/other/project pr edit 12 --body-file no-review.md"
+git remote set-url origin https://github.com/contributor/java-profiler.git
+expect "hook exempts a fork checkout's create from conventions" 0 "" \
+  hook "gh pr create --title Fix --body-file no-review.md -l human_review:recommended"
+git remote set-url origin "$TEMP_DIR/c-origin.git"
+expect "hook still gates a non-fork checkout's create" 2 "$CONV_MSG" \
+  hook "gh pr create --title Fix --body-file no-review.md -l human_review:recommended"
 grep -q -- "-R github.com/other/project" "$GH_LOG" && pass || \
   fail "the host-qualified global repo did not reach the query"
 expect "hook reads the -R= global spelling" 2 "$CONV_MSG" \

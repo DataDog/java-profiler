@@ -477,6 +477,15 @@ def known_repo(name, top):
     return target in names
 
 
+def origin_repo(top):
+    """The bare owner/repo of the checkout's origin remote, or None when the URL is not
+    a github.com URL. A fork checkout's origin names the fork, which is how a create
+    command can know the PR it opens will be cross-repository."""
+    url = git_out(["remote", "get-url", "origin"], top)
+    m = url and REMOTE_URL.fullmatch(url)
+    return m.group(1).lower() if m else None
+
+
 def flag_repo(tokens):
     """The -R/--repo value of a `gh pr` argument list, value-aware (`-R o/r`, `-Ro/r`,
     `-R=o/r`, `--repo o/r`, `--repo=o/r`), gh taking the last one."""
@@ -737,7 +746,11 @@ def main():
                         # A label the shell will expand cannot be judged before gh runs:
                         # the conventions agreement fails open to CI, but the ticket
                         # check above still ran on the known title and body.
-                        if not any("$" in v or "`" in v for v in text[2]):
+                        # A fork checkout's origin names the fork, so the PR it opens
+                        # is cross-repository and CI exempts it like a fork PR.
+                        org = origin_repo(top)
+                        is_fork = org is not None and org != PROTECTED_REPO.lower()
+                        if not any("$" in v or "`" in v for v in text[2]) and not is_fork:
                             reason = conventions_reason(top, text[1], text[2])
         if reason:
             print("Blocked `gh pr %s`: %s" % (sub, reason), file=sys.stderr)

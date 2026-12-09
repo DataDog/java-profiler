@@ -51,7 +51,6 @@ SECTION_PATTERNS = [
     for key, title in REQUIRED_SECTIONS
 ]
 
-HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 # A full fence delimiter run: the opener may carry an info string, the closer may not.
 FENCE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
 EMPTY_LINE_NOISE = re.compile(r"^[\s\-*_:=#]*$")
@@ -95,27 +94,40 @@ EXPECTED_LABELS = {
 }
 
 
-def strip_comments(text):
-    """Remove HTML comments outside fenced blocks, line by line: a literal <!-- inside
-    a code example must not swallow the following template comments and with them the
-    sections they sit in. Comment state carries across lines; fenced lines are kept
-    verbatim, so the fence scan on the stripped text sees the same fences."""
-    out = []
+def scan_fences_and_comments(text):
+    """One pass over the raw lines tracking HTML comments and fences together: fence
+    markers are inert inside a comment and comment syntax is inert inside a fence, so
+    neither state can swallow the other's delimiter (a fenced example inside a comment
+    must not leave an unclosed fence behind). Returns (stripped_lines, fenced_flags):
+    comment text is removed outside fences, fenced lines are kept verbatim."""
+    stripped, flags = [], []
+    in_fence = False
+    fence_char = ""
     in_comment = False
-    raw_lines = text.splitlines(keepends=True)
-    fenced = fence_flags([line.rstrip("\n") for line in raw_lines])
-    for line, is_fenced in zip(raw_lines, fenced):
-        if is_fenced:
-            out.append(line)
+    for line in text.splitlines(keepends=True):
+        if in_fence:
+            m = FENCE.match(line)
+            if m and m.group(1)[0] == fence_char[0] and len(m.group(1)) >= len(fence_char) \
+                    and not m.group(2).strip():
+                in_fence = False
+            stripped.append(line)
+            flags.append(True)
+            continue
+        if in_comment:
+            end = line.find("-->")
+            if end == -1:
+                stripped.append("")
+                flags.append(False)
+                continue
+            line = line[end + 3:]
+            in_comment = False
+        m = FENCE.match(line)
+        if m:
+            in_fence, fence_char = True, m.group(1)
+            stripped.append(line)
+            flags.append(True)
             continue
         while True:
-            if in_comment:
-                end = line.find("-->")
-                if end == -1:
-                    line = "\n" if line.endswith("\n") else ""
-                    break
-                line = line[end + 3:]
-                in_comment = False
             start = line.find("<!--")
             if start == -1:
                 break
@@ -125,17 +137,17 @@ def strip_comments(text):
                 in_comment = True
                 break
             line = line[:start] + line[end + 3:]
-        out.append(line)
-    return "".join(out)
+        stripped.append(line)
+        flags.append(False)
+    return stripped, flags
 
 
 def parse_sections(body):
     """Return {section_key: [lines]} for each matched template section."""
-    cleaned = strip_comments(body)
+    cleaned_lines, fenced = scan_fences_and_comments(body)
     sections = {}
     current = None
-    fenced = fence_flags(cleaned.splitlines())
-    for line, is_fenced in zip(cleaned.splitlines(), fenced):
+    for line, is_fenced in zip(cleaned_lines, fenced):
         if not is_fenced:
             matched = None
             for key, _title, pat in SECTION_PATTERNS:
@@ -167,10 +179,6 @@ def fence_flags(lines):
         m_fence = FENCE.match(line)
         if m_fence:
             marker, info = m_fence.group(1), m_fence.group(2)
-            # CommonMark: the closer needs the same fence character, at least the
-            # opener's length, and no info string — so an inner ``` cannot close a
-            # ```` block that quotes Markdown. A backtick fence's info string cannot
-            # contain backticks; such a line is ordinary prose, not an opener.
             if not in_fence:
                 if marker[0] == "`" and "`" in info:
                     flags.append(False)
@@ -324,8 +332,7 @@ def validate(body, labels):
     # An unfilled JIRA-XXXX placeholder on a template-shaped Jira line (the template's
     # own entry) outside a code fence is a leftover template line; prose or inline code
     # that merely mentions the placeholder is not.
-    plain_lines = strip_comments(body).splitlines()
-    fenced = fence_flags(plain_lines)
+    plain_lines, fenced = scan_fences_and_comments(body)
     if any(JIRA_TEMPLATE_LINE.search(line)
            for line, f in zip(plain_lines, fenced) if not f):
         violations.append("unfilled template placeholder JIRA-XXXX in the PR description.")
