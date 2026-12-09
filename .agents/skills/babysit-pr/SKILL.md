@@ -148,7 +148,11 @@ heads.
    supersedes every completed run for that name, so a stale completed result can
    never drive a green verdict or a stop while a rerun is pending — among in-flight
    runs the newest `started_at`, and among completed runs the newest `started_at`;
-   a head carries cancelled runs of earlier
+   a completed check with conclusion `skipped` never supersedes a non-skipped
+   completed check of the same name (an unrelated-label event makes CI Opt-In
+   publish a fresh skipped opt-in check that would otherwise mask an older
+   failure; the skipped check stands only when it is the sole completed result
+   for the name). A head carries cancelled runs of earlier
    retries beside their reruns. A check is red only when its `status` is `completed`
    and its `conclusion` is none of success/skipped/neutral — a queued or running
    check has `conclusion` null and is pending, never red; it is pending while
@@ -214,10 +218,15 @@ heads.
    poll. Before any rerun, run
    `python3 utils/babysit-retry-guard.py --run <run> --repo datadog/java-profiler`
    (it resolves `gh` like this loop does): it decides from run state, not
-   checks — a newer queued or running run of the same workflow, PR and head SHA
-   is invisible to check dedupe until it publishes a check, and rerunning the
-   older run would re-enter the workflow's concurrency group and cancel it. On
-   `wait`, or on any guard error, skip the rerun this poll and log it under CI
+   checks — a newer not-yet-completed run of the same workflow, PR and head
+   SHA whose non-skipped job names overlap the failed run's (a job-level
+   concurrency group is entered only by a job that runs, so opt-in runs with
+   disjoint jobs never share one; empty, skipped-only or truncated job lists
+   hide whether the run holds a run-level group, and a failed run with no job
+   that ran likewise exposes no provable group — all fail safe to `wait`) is
+   invisible to check dedupe until it publishes
+   a check, and rerunning the older run would re-enter that group and cancel
+   it. On `wait`, or on any guard error, skip the rerun this poll and log it under CI
    red; on `wait` the replacement's checks drive the next poll and the
    one-rerun bound is not consumed. Only a `retry` decision proceeds to the
    rerun. For `dd-gitlab/*`, the

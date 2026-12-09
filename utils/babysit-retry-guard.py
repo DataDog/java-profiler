@@ -4,10 +4,17 @@
 
 Decides, from run state alone, whether rerunning a failed workflow run is safe.
 Check-name dedupe cannot see a newer replacement run before it publishes a
-check, and rerunning the older run would re-enter the workflow's concurrency
-group and cancel that replacement. Prints one line starting with `wait` or
-`retry` and exits 0 for either decision; a failed API call exits 1 with the
-error on stderr — the caller then also skips the rerun that poll.
+check, and rerunning the older run would re-enter the shared concurrency
+group and cancel that replacement. A candidate run blocks the retry when
+its non-skipped job names overlap the failed run's — a job enters a
+job-level group (the four CI Opt-In opt-ins) only when it runs, so
+opt-in runs with disjoint jobs never share a group. Empty, skipped-only
+or truncated job lists leave a run's groups unknown (a run-level group
+like the baseline CI Run is held by the run itself, not its jobs) and
+fail safe to `wait`. Prints one line starting
+with `wait` or `retry` and exits 0 for either decision; a failed API call
+exits 1 with the error on stderr — the caller then also skips the rerun
+that poll.
 """
 
 import argparse
@@ -17,8 +24,15 @@ import subprocess
 import sys
 from urllib.parse import quote
 
-# REST run statuses; a run in either state will publish fresh checks.
-ACTIVE = ("queued", "in_progress")
+
+def non_skipped_jobs(repo, run_id):
+    """Non-skipped job names of a run; None when the page cannot prove the
+    full set. Only these names can enter a job-level concurrency group; an
+    empty or unknown set hides whether the run holds a run-level group."""
+    jobs = gh_api("repos/%s/actions/runs/%s/jobs?per_page=100" % (repo, run_id))
+    if jobs.get("total_count", 0) > len(jobs.get("jobs", [])):
+        return None
+    return set(j["name"] for j in jobs["jobs"] if j.get("conclusion") != "skipped")
 
 
 def gh_path():
@@ -60,25 +74,43 @@ def main():
     active = [
         r
         for r in listing["workflow_runs"]
-        if r["status"] in ACTIVE
+        # REST documents no closed status set, so anything not completed may
+        # still publish fresh checks ("pending" occurs in the wild).
+        if r["status"] != "completed"
         and r["event"] == "pull_request"
         and r["head_sha"] == sha
     ]
 
     where = "%s@%s" % (branch, sha[:8])
-    if active:
-        # An active run of this PR on this head SHA — its checks supersede the
-        # failed run's. This includes the failed run itself being re-run by
-        # someone else; rerunning it again would be refused or redundant.
+    if not active:
+        print(
+            "retry: no active run of workflow %s on %s; safe to rerun failed run %s"
+            % (failed["name"], where, args.run)
+        )
+        return 0
+    failed_jobs = non_skipped_jobs(args.repo, args.run)
+    if not failed_jobs:
+        # A run that failed before any job ran, or whose jobs page is
+        # truncated, exposes no provable group: no active run is safe to race.
         run = active[0]
+    else:
+        run = None
+        for r in active:
+            jobs = non_skipped_jobs(args.repo, r["id"])
+            # An empty or truncated candidate leaves its groups unknown —
+            # a run-level group is held by the run, not its jobs — so wait.
+            if jobs is None or not jobs or jobs & failed_jobs:
+                run = r
+                break
+    if run is not None:
         print(
             "wait: run %s (%s) of workflow %s on %s supersedes failed run %s; not retrying"
             % (run["id"], run["status"], failed["name"], where, args.run)
         )
     else:
         print(
-            "retry: no queued or running run of workflow %s on %s; safe to rerun failed run %s"
-            % (failed["name"], where, args.run)
+            "retry: no active run of workflow %s shares a concurrency group with failed run %s on %s"
+            % (failed["name"], args.run, where)
         )
     return 0
 
