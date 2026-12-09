@@ -13,7 +13,6 @@ import sys
 import tempfile
 
 workflow = Path(sys.argv[1]).read_text()
-optin = Path(sys.argv[1]).with_name("ci-opt-in.yml").read_text()
 
 
 def job(name):
@@ -25,6 +24,8 @@ def job(name):
 
 
 def optin_job(name):
+    # Read lazily so a missing ci-opt-in.yml fails only this check, not the whole script.
+    optin = Path(sys.argv[1]).with_name("ci-opt-in.yml").read_text()
     matches = re.findall(
         rf"^  {re.escape(name)}:\n(.*?)(?=^  [\w-]+:|\Z)", optin, re.M | re.S
     )
@@ -54,6 +55,8 @@ checkout, java, tests, artifacts = steps
 for step, action, reference in (
     (checkout, "checkout", job("check-formatting")),
     (java, "setup-java", job("check-formatting")),
+    # The failure-artifacts pin must stay in lockstep with the fuzz job's, which
+    # lives in ci-opt-in.yml since the opt-in split.
     (artifacts, "upload-artifact", optin_job("fuzz")),
 ):
     pin = rf"actions/{action}@[0-9a-f]{{40}}"
