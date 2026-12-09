@@ -24,7 +24,8 @@ def job(name):
 
 
 def optin_job(name):
-    # Read lazily so a missing ci-opt-in.yml fails only this check, not the whole script.
+    # Deferred read so a missing ci-opt-in.yml fails at the fuzz pin check, after the
+    # earlier ci.yml assertions.
     optin = Path(sys.argv[1]).with_name("ci-opt-in.yml").read_text()
     matches = re.findall(
         rf"^  {re.escape(name)}:\n(.*?)(?=^  [\w-]+:|\Z)", optin, re.M | re.S
