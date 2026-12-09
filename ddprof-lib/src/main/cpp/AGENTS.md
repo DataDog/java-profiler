@@ -97,9 +97,9 @@ accessor by context:
 - thread teardown and read-only checks: `ProfiledThread::current()` (never creates).
 
 **Crash protection.** Stack walks and VM-structure reads fault by design. Recovery is
-done by our SIGSEGV/SIGBUS handler, which is installed **only on HotSpot and OpenJ9**
-(`Profiler::setupSignalHandlers()`); elsewhere treat any fault in profiler code as
-fatal.
+done by our SIGSEGV/SIGBUS handler. `Profiler::setupSignalHandlers()` installs it on
+every JVM when the VM is ready. Before that, and in gtest binaries that do not install
+it, treat any fault in profiler code as fatal.
 - Single reads/writes of untrusted memory: `SafeAccess::load*/store*/safeCopy`. They
   must stay `NOINLINE` (the fault is matched by PC). Check an untrusted C string with
   `SafeAccess::isReadableCString()` before any `strlen`/`strncmp` on it; the check does
@@ -110,7 +110,7 @@ fatal.
   `<false>`. `SafeAccess::safeCopy`/`isReadableCString` stay, since libc faults are not recovered;
   other SafeAccess reads inside a window say why at the call site.
 - Whole walks: `sigsetjmp` + `JmpCtxScope` (`guards.h`), used exactly as documented
-  there — construct the scope before `sigsetjmp(ctx, 1)` (savemask must be 1); at the
+  there — construct the scope before `sigsetjmp(ctx, ::CRASH_PROTECTION_SAVEMASK)`; at the
   landing pad call `SIGNAL_HANDLER_UNWIND_AFTER_LONGJMP()` then `restore()` before
   anything else; locals written after `sigsetjmp` and read at the landing pad must be
   `volatile`. `Profiler::checkFault()` only `siglongjmp`s when the faulting PC is
@@ -118,7 +118,7 @@ fatal.
   `memcpy` for a struct copy) or in JVM code inside a protected region is **not**
   recovered and crashes the JVM. Use inline loads or `SafeAccess::safeCopy` on
   untrusted memory. Enforced in CI: the `qualityChecks` task verifies every
-  `sigsetjmp` site uses the `JmpCtxScope` shape (scope before the call, savemask 1,
+  `sigsetjmp` site uses the `JmpCtxScope` shape (scope before the call, `::CRASH_PROTECTION_SAVEMASK`,
   `SIGNAL_HANDLER_UNWIND_AFTER_LONGJMP()` + `restore()` at the landing pad).
 - `siglongjmp` skips every C++ destructor between the fault and the landing pad. No
   RAII guard, held lock, or counter may be live across it unless the landing pad

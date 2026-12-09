@@ -170,16 +170,18 @@ void OS::sleep(u64 nanos) {
 }
 
 void OS::sleepWhile(u64 max_nanos, std::atomic<bool>& keep_sleeping) {
-    // Compute the deadline once and reuse it across EINTR retries so
-    // unrelated signals don't shorten the wait.
+    // Re-evaluate the deadline after every wake-up, so a signal cannot end the wait early.
+    // A nanosleep that keeps failing busy-loops until the deadline instead of returning early.
     u64 deadline = OS::nanotime() + max_nanos;
-    struct timespec ts;
-    ts.tv_sec  = (time_t)(deadline / 1000000000ULL);
-    ts.tv_nsec = (long)(deadline % 1000000000ULL);
-    while (keep_sleeping.load(std::memory_order_acquire) &&
-           clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr) == EINTR) {
-        // Re-issue against the same absolute deadline.  EINTR absorbs
-        // SIGCHLD, SIGSTOP/CONT, etc. without arithmetic on remaining time.
+    while (keep_sleeping.load(std::memory_order_acquire)) {
+        u64 now = OS::nanotime();
+        if (now >= deadline) {
+            return;
+        }
+        u64 remaining = deadline - now;
+        struct timespec ts = {static_cast<time_t>(remaining / 1000000000ULL),
+                              static_cast<long>(remaining % 1000000000ULL)};
+        nanosleep(&ts, nullptr);
     }
 }
 
@@ -365,15 +367,21 @@ static void restoreSignalHandler(int signo, siginfo_t* siginfo, void* ucontext) 
     signal(signo, SIG_DFL);
 }
 
-SigAction OS::replaceCrashHandler(SigAction action) {
+// Installs action as a 3-argument handler for signo. A default disposition comes back as
+// restoreSignalHandler, so an unrecovered fault chained to it repeats with the default action.
+static SigAction replaceFaultHandler(int signo, SigAction action) {
     struct sigaction sa;
-    sigaction(SIGSEGV, NULL, &sa);
+    sigaction(signo, NULL, &sa);
     SigAction old_action = sa.sa_handler == SIG_DFL ? restoreSignalHandler : sa.sa_sigaction;
     sigemptyset(&sa.sa_mask);
     sa.sa_sigaction = action;
     sa.sa_flags |= SA_SIGINFO | SA_RESTART | SA_NODEFER;
-    sigaction(SIGSEGV, &sa, NULL);
+    sigaction(signo, &sa, NULL);
     return old_action;
+}
+
+SigAction OS::replaceCrashHandler(SigAction action) {
+    return replaceFaultHandler(SIGSEGV, action);
 }
 
 int OS::getProfilingSignal(int mode) {
@@ -1461,12 +1469,7 @@ SigAction OS::replaceSigsegvHandler(SigAction action) {
 }
 
 SigAction OS::replaceSigbusHandler(SigAction action) {
-    struct sigaction sa;
-    sigaction(SIGBUS, NULL, &sa);
-    SigAction old_action = sa.sa_sigaction;
-    sa.sa_sigaction = action;
-    sigaction(SIGBUS, &sa, NULL);
-    return old_action;
+    return replaceFaultHandler(SIGBUS, action);
 }
 
 // ============================================================================
@@ -1666,6 +1669,13 @@ void OS::resetSignalHandlersForTesting() {
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
 
     // _real_sigaction is intentionally not reset: safe to reuse across tests
+}
+
+SignalMaskSnapshot OS::captureSignalMask() {
+    return SignalMaskSnapshot();
+}
+
+void OS::applySignalMask(const SignalMaskSnapshot&) {
 }
 
 #endif // __linux__
