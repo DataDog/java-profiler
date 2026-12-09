@@ -209,7 +209,10 @@ result alone does not confirm coverage of the required checks.
 2. **Ship and verify.** After merge, follow the row below for the kind of change.
    Record the result and link to the evidence on the ticket. For a library
    artifact change, follow [Release tracking](#release-tracking).
-3. **Close.** Clean up temporary flags, code and validation resources. The
+3. **Recover.** If a production check fails, the responsible engineer or on-call
+   team follows the rollout plan's stop and recovery steps. After recovery, rerun
+   the affected production checks and record the outcome on the ticket.
+4. **Close.** Clean up temporary flags, code and validation resources. The
    engineer closes the ticket once every acceptance criterion is verified,
    including any `production-check` criteria. File new findings as new Intent
    tickets linked to the original change. Do not reopen closed tickets to absorb
@@ -221,7 +224,7 @@ result alone does not confirm coverage of the required checks.
 | --- | --- |
 | Ships in the library artifact | The [release train](building/ReleaseTrain.md) publishes the release containing the change to Maven Central. Verification completes when that release's dd-trace-java dependency bump PR merges with green CI, including profiling integration tests. When the bump is skipped because the release is older than dd-trace-java's pin, verify on publication instead: confirm the change is present in the published release and record the skip warning on the ticket. Track customer telemetry at release level, not per ticket. |
 | Repository machinery (CI, hooks, release automation, `utils/` scripts) | Verify the machinery's next real run on `main` after merge. |
-| Agent configuration (`AGENTS.md`, skills) | The ticket assignee checks the changed behavior on `main` in a fresh session with normal harness settings and a representative task. Use a real follow-up ticket if the rule only applies during real tracked work. Record the result and session on the original ticket. |
+| Agent configuration (`AGENTS.md`, skills) | The ticket assignee checks the changed behavior on `main` in a fresh agent session doing real tracked work on another ticket, with normal harness settings. Record the result and session on the original ticket. |
 | Docs only, with no operational effect | No `production-check` criteria by default. |
 
 If more than one kind applies, use the strictest verification that applies.
