@@ -5,7 +5,7 @@ title: glibc-arm64-openj9-jdk11
 
 ## glibc-arm64-openj9-jdk11 - ✅ PASS
 
-**Date:** 2026-12-09 11:27:23 EST
+**Date:** 2026-12-09 11:30:05 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,9 +28,9 @@ title: glibc-arm64-openj9-jdk11
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 25 |
-| Sample Rate | 0.42/sec |
-| Health Score | 26% |
+| CPU Samples | 23 |
+| Sample Rate | 0.38/sec |
+| Health Score | 24% |
 | Threads | 7 |
 | Allocations | 0 |
 
@@ -38,27 +38,16 @@ title: glibc-arm64-openj9-jdk11
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 9 |
-| Sample Rate | 0.15/sec |
-| Health Score | 9% |
-| Threads | 5 |
+| CPU Samples | 8 |
+| Sample Rate | 0.13/sec |
+| Health Score | 8% |
+| Threads | 6 |
 | Allocations | 0 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 47-47 cores)</summary>
 
 ```
-1796833265 47
-1796833270 47
-1796833275 47
-1796833280 47
-1796833285 47
-1796833290 47
-1796833295 47
-1796833300 47
-1796833305 47
-1796833310 47
-1796833315 47
 1796833320 47
 1796833325 47
 1796833330 47
@@ -68,6 +57,17 @@ title: glibc-arm64-openj9-jdk11
 1796833350 47
 1796833355 47
 1796833360 47
+1796833365 47
+1796833370 47
+1796833375 47
+1796833380 47
+1796833385 47
+1796833390 47
+1796833395 47
+1796833400 47
+1796833405 47
+1796833410 47
+1796833415 47
 ```
 </details>
 
