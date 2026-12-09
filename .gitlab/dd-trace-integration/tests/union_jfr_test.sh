@@ -303,11 +303,11 @@ grep -qF 'MIN_WINDOWS=$(min_windows "${TEST_DURATION}" "${UPLOAD_PERIOD}")' "${S
 grep -qF 'MIN_EXEC_DURATION=$((MIN_WINDOWS * UPLOAD_PERIOD))' "${SCRIPT}" \
   || fail "MIN_EXEC_DURATION must be the window gate's guaranteed coverage (MIN_WINDOWS x UPLOAD_PERIOD)"
 # shellcheck disable=SC2016
-[ "$(grep -c -- '--test-duration="${MIN_EXEC_DURATION}"' "${SCRIPT}")" = 2 ] \
-  || fail "both scenario validators must scale their sample floor on MIN_EXEC_DURATION"
+[ "$(grep -c -- '--sample-budget="${MIN_EXEC_DURATION}"' "${SCRIPT}")" = 2 ] \
+  || fail "both scenario validators must scale their sample floor on the MIN_EXEC_DURATION budget"
 # shellcheck disable=SC2016
-[ "$(grep -c -- '--test-duration="${TEST_DURATION}"' "${SCRIPT}")" = 0 ] \
-  || fail "no scenario validator may scale its sample floor on the full TEST_DURATION"
+[ "$(grep -c -- '--test-duration="${TEST_DURATION}"' "${SCRIPT}")" = 2 ] \
+  || fail "both scenario validators must report on the configured TEST_DURATION, not the floor budget"
 grep -qF -- "-Ddd.profiling.upload.period=\${UPLOAD_PERIOD}" "${SCRIPT}" \
   || fail "the java invocation must pass UPLOAD_PERIOD as dd.profiling.upload.period"
 [ "$(grep -c -- '-Ddd.profiling.upload.period=' "${SCRIPT}")" = 2 ] \

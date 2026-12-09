@@ -622,7 +622,8 @@ else
     "${SCENARIO1_JFR}" \
     --ddprof-enabled=true \
     --tracer-enabled=false \
-    --test-duration="${MIN_EXEC_DURATION}" \
+    --test-duration="${TEST_DURATION}" \
+    --sample-budget="${MIN_EXEC_DURATION}" \
     --arch="${ARCH}" \
     --libc="${LIBC_VARIANT}" \
     --jvm-type="${JVM_TYPE}" \
@@ -758,7 +759,8 @@ else
     "${SCENARIO2_JFR}" \
     --ddprof-enabled=true \
     --tracer-enabled=true \
-    --test-duration="${MIN_EXEC_DURATION}" \
+    --test-duration="${TEST_DURATION}" \
+    --sample-budget="${MIN_EXEC_DURATION}" \
     --arch="${ARCH}" \
     --libc="${LIBC_VARIANT}" \
     --jvm-type="${JVM_TYPE}" \

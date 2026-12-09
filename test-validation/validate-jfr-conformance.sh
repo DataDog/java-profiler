@@ -12,6 +12,9 @@
 #   --ddprof-enabled=<true|false>     Whether dd.profiling.ddprof.enabled (default: auto-detect)
 #   --tracer-enabled=<true|false>     Whether dd.trace.enabled (default: false)
 #   --test-duration=<seconds>         Test duration in seconds (default: 60)
+#   --sample-budget=<seconds>         Seconds of guaranteed union coverage the
+#                                     sample floor scales on (default: the test
+#                                     duration — a full-length recording)
 #   --arch=<x64|arm64>                Architecture (default: x64)
 #   --libc=<glibc|musl>               libc variant (default: glibc)
 #   --jvm-type=<hotspot|openj9>       JVM type (default: hotspot)
@@ -32,6 +35,7 @@ JFR_FILE=""
 DDPROF_ENABLED="auto"
 TRACER_ENABLED="false"
 TEST_DURATION="60"
+SAMPLE_BUDGET=""
 ARCH="x64"
 LIBC="glibc"
 JVM_TYPE="hotspot"
@@ -68,6 +72,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --test-duration=*)
       TEST_DURATION="${1#*=}"
+      shift
+      ;;
+    --sample-budget=*)
+      SAMPLE_BUDGET="${1#*=}"
       shift
       ;;
     --arch=*)
@@ -183,7 +191,13 @@ BASE_ALLOC_RATE=10
 BASE_THREAD_COUNT=3
 
 # Calculate minimum thresholds based on test duration and multiplier
-MIN_EXECUTION_SAMPLES=$(awk "BEGIN {val = ${BASE_EXEC_RATE} * ${TEST_DURATION} * ${THRESHOLD_MULTIPLIER}; print (val < 2) ? 2 : int(val)}")
+# The floor scales on the sample budget — the union's guaranteed coverage —
+# not the configured test duration: a floor scaled on the full duration
+# would demand more samples than a union at the window floor can hold.
+if [ -z "${SAMPLE_BUDGET}" ]; then
+  SAMPLE_BUDGET="${TEST_DURATION}"
+fi
+MIN_EXECUTION_SAMPLES=$(awk "BEGIN {val = ${BASE_EXEC_RATE} * ${SAMPLE_BUDGET} * ${THRESHOLD_MULTIPLIER}; print (val < 2) ? 2 : int(val)}")
 # Allocation sampling is unreliable - just sanity check that at least 1 event exists
 MIN_ALLOCATION_SAMPLES=1
 
@@ -196,7 +210,7 @@ fi
 
 log_info ""
 log_info "Calculated thresholds (single source of truth):"
-log_info "  ExecutionSample: >=${MIN_EXECUTION_SAMPLES} (${BASE_EXEC_RATE}/sec × ${TEST_DURATION}s × ${THRESHOLD_MULTIPLIER})"
+log_info "  ExecutionSample: >=${MIN_EXECUTION_SAMPLES} (${BASE_EXEC_RATE}/sec × ${SAMPLE_BUDGET}s × ${THRESHOLD_MULTIPLIER})"
 log_info "  AllocationSample: >=${MIN_ALLOCATION_SAMPLES} (sanity check only)"
 log_info "  Thread count: >=${MIN_THREAD_COUNT}"
 
@@ -528,7 +542,7 @@ if [ "${HAVE_DIAGNOSTICS}" = "true" ]; then
       CLASSIFICATION="POOR"
     fi
 
-    log_info "  Sample rate: ${ACTUAL_RATE}/sec over the ${TEST_DURATION}s budget (expected: ${EXPECTED_ADJUSTED}/sec)"
+    log_info "  Sample rate: ${ACTUAL_RATE}/sec over the ${TEST_DURATION}s run (expected: ${EXPECTED_ADJUSTED}/sec)"
     log_info "  Health score: ${HEALTH_SCORE}% (${CLASSIFICATION})"
   fi
 fi
