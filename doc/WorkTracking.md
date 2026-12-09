@@ -211,10 +211,11 @@ result alone does not confirm coverage of the required checks.
    artifact change, follow [Release tracking](#release-tracking).
 3. **Recover.** If a production check fails, the responsible engineer or on-call
    team follows the rollout plan's stop and recovery steps. Record the recovery
-   outcome on the ticket. Checks on the restored revision verify recovery only.
+   outcome on the ticket. Checks that only show recovery do not verify the change.
 
    Rerun affected production checks on a deployed revision that contains the
-   change. Record the results before closing the ticket.
+   change, under the conditions required by each acceptance criterion. Record
+   the results before closing the ticket.
 4. **Close.** Clean up temporary flags, code and validation resources. The
    engineer closes the ticket once every acceptance criterion is verified,
    including any `production-check` criteria. File new findings as new Intent
