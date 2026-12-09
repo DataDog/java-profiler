@@ -60,4 +60,30 @@ public final class ProfilerOwnedBlockHooks {
       JavaProfiler profiler, Thread thread, long token, long blocker, long unblockingSpanId) {
     return profiler.endTaskBlockForThread(thread, token, blocker, unblockingSpanId);
   }
+
+  /** Blocker that makes {@code parkExit} calibrate the park exit depth instead of exiting. */
+  public static final long PARK_EXIT_PROBE_BLOCKER = JavaProfiler.PARK_EXIT_PROBE_BLOCKER;
+
+  /** Token that makes {@code endTaskBlock} calibrate the paired exit depth instead of ending. */
+  public static final long PAIRED_EXIT_PROBE_TOKEN = JavaProfiler.PAIRED_EXIT_PROBE_TOKEN;
+
+  /** Exit kinds accepted by {@link #exitStartDepth(int)}. */
+  public static final int EXIT_KIND_PARK = 0;
+
+  public static final int EXIT_KIND_PAIRED = 1;
+
+  /** Returns the native start depth of exits of {@code kind}; 1 when uncalibrated. */
+  public static int exitStartDepth(int kind) {
+    return JavaProfiler.exitStartDepthForTest(kind);
+  }
+
+  /** Forces the start depth of exits of {@code kind}, as a calibration would. */
+  public static boolean setExitStartDepth(int kind, int depth) {
+    return JavaProfiler.setExitStartDepthForTest(kind, depth);
+  }
+
+  /** Forgets calibrated exit depths so later exits behave as with an uncalibrated bridge. */
+  public static void resetExitStartDepths() {
+    JavaProfiler.resetExitStartDepthsForTest();
+  }
 }

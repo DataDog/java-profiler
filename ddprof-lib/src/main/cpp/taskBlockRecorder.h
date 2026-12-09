@@ -62,9 +62,41 @@ u64 enterOwnedBlockRun(ProfiledThread* current, ThreadFilter::SlotID slot_id,
                        OSThreadState state, BlockRunOwner owner = BlockRunOwner::JAVA
                        TASK_BLOCK_DIAGNOSTIC_ONLY(, TaskBlockDiagnosticRecord* diagnostic = nullptr));
 
+// Exit paths whose JVMTI stack starts below instrumentation frames: dd-trace-java
+// reaches the park and paired-API exits through helper frames and method-handle
+// LambdaForms whose count varies by JDK.
+enum class ExitStackKind : int { PARK = 0, PAIRED = 1 };
+static const int kExitStackKinds = 2;
+
+// Name of the frame a calibration probe's call chain ends in; the exit stack
+// then starts at that frame.
+static const char kExitStackMarker[] = "ddprofExitStackMarker";
+
+// Start depth of exits of this kind: 1 (skip the native frame) until calibrated.
+int exitStartDepth(ExitStackKind kind);
+
+// Depth and anchor methods of exits of this kind; no anchors until calibrated.
+StackStart exitStackStart(ExitStackKind kind);
+
+// Returns the index of the first frame named kExitStackMarker, or -1 when absent or
+// when it sits within the two innermost frames (the native and the JavaProfiler
+// entry), which no real exit chain can place it in.
+int exitMarkerDepth(const char* const* method_names, int count);
+
+// Records the calibrated depth and adds the anchor to its list (a new depth first clears the
+// list); rejects depths below 2. Returns whether stored.
+bool setExitStartDepth(ExitStackKind kind, int depth, jmethodID anchor = nullptr);
+
+// Walks the calling thread's stack for kExitStackMarker and stores its index as the
+// start depth of `kind`, with the method of the frame below it as anchor. Leaves the
+// previous calibration when the marker is not found.
+bool calibrateExitStartDepth(jvmtiEnv* jvmti, ExitStackKind kind);
+
+void resetExitStartDepthsForTest();
+
 bool recordTaskBlockAtExit(ProfiledThread* current, ThreadFilter* thread_filter,
                            WallClockBlockTracker* tracker, jthread thread,
-                           int start_depth, u64 block_token, u64 blocker,
+                           StackStart start_depth, u64 block_token, u64 blocker,
                            u64 unblocking_span_id);
 
 // Cleans up an exited producer even if dump/stop rotation rejects recording work.
@@ -72,7 +104,7 @@ bool recordTaskBlockAtExit(ProfiledThread* current, ThreadFilter* thread_filter,
 bool finishTaskBlockAtExit(ProfiledThread* current,
                            ThreadFilter* thread_filter,
                            WallClockBlockTracker* tracker, jthread thread,
-                           int start_depth, u64 block_token, u64 start_ticks,
+                           StackStart start_depth, u64 block_token, u64 start_ticks,
                            const Context& context, u64 blocker,
                            u64 unblocking_span_id, u64 end_ticks = 0);
 
@@ -148,7 +180,7 @@ static inline bool taskBlockPassesBasicEligibility(u64 start_ticks, u64 end_tick
 }
 
 static inline bool recordTaskBlockIfEligible(
-    int tid, jthread thread, int start_depth, u64 start_ticks, u64 end_ticks,
+    int tid, jthread thread, StackStart start_depth, u64 start_ticks, u64 end_ticks,
     const Context& ctx, u64 blocker, u64 unblocking_span_id,
     OSThreadState observed_state, bool activity_already_held = false
     TASK_BLOCK_DIAGNOSTIC_ONLY(, const TaskBlockDiagnosticRecord* diagnostic = nullptr)) {

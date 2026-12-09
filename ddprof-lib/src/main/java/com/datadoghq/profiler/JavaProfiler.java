@@ -495,6 +495,17 @@ public final class JavaProfiler {
   }
 
   /**
+   * Calibration probe values: an exit through them, ending in a method named {@code
+   * ddprofExitStackMarker}, sets where later exits of that kind start. No real exit passes them.
+   */
+  static final long PARK_EXIT_PROBE_BLOCKER = 0x7DD0F0DE00000001L;
+
+  static final long PAIRED_EXIT_PROBE_TOKEN = 1L;
+
+  private static final int EXIT_KIND_PARK = 0;
+  private static final int EXIT_KIND_PAIRED = 1;
+
+  /**
    * Internal hook called before {@code LockSupport.park}. Park-specific TaskBlock production is
    * intentionally separate from the public paired API.
    *
@@ -510,6 +521,10 @@ public final class JavaProfiler {
    * and {@code unblockingSpanId} are reserved for park instrumentation.
    */
   void parkExit(long blocker, long unblockingSpanId) {
+    if (blocker == PARK_EXIT_PROBE_BLOCKER) {
+      calibrateExitStartDepth0(EXIT_KIND_PARK);
+      return;
+    }
     Thread thread = Thread.currentThread();
     parkExit0(thread, isVirtualThread(thread), blocker, unblockingSpanId);
   }
@@ -581,7 +596,28 @@ public final class JavaProfiler {
    * @return {@code true} when an event was recorded; virtual threads always return {@code false}
    */
   public boolean endTaskBlock(long token, long blocker, long unblockingSpanId) {
+    if (token == PAIRED_EXIT_PROBE_TOKEN) {
+      return calibrateExitStartDepth0(EXIT_KIND_PAIRED);
+    }
     return endTaskBlock0(Thread.currentThread(), token, blocker, unblockingSpanId);
+  }
+
+  /**
+   * Test-only: the start depth used by exits of {@code kind} (0 park, 1 paired); 1 when
+   * uncalibrated.
+   */
+  static int exitStartDepthForTest(int kind) {
+    return exitStartDepthForTest0(kind);
+  }
+
+  /** Test-only: forces the start depth of {@code kind}; false when {@code depth} is below 2. */
+  static boolean setExitStartDepthForTest(int kind, int depth) {
+    return setExitStartDepthForTest0(kind, depth);
+  }
+
+  /** Test-only: forgets calibrated exit depths. */
+  static void resetExitStartDepthsForTest() {
+    resetExitStartDepthsForTest0();
   }
 
   /** Test-only probe of default wall-engine and current platform-thread support. */
@@ -714,6 +750,14 @@ public final class JavaProfiler {
 
   private static native void parkExit0(
       Thread thread, boolean isVirtual, long blocker, long unblockingSpanId);
+
+  private static native boolean calibrateExitStartDepth0(int kind);
+
+  private static native int exitStartDepthForTest0(int kind);
+
+  private static native boolean setExitStartDepthForTest0(int kind, int depth);
+
+  private static native void resetExitStartDepthsForTest0();
 
   private static native long blockEnter0(boolean isVirtual, int state);
 

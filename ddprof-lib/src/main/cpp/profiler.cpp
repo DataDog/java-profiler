@@ -777,24 +777,26 @@ int Profiler::convertNativeTrace(int native_frames, const void **callchain,
 }
 
 int Profiler::captureJVMTIFrames(jthread thread, int start_depth,
-                                 CallTraceBuffer* buffer, bool& truncated) {
+                                 CallTraceBuffer* buffer, bool& truncated,
+                                 int extra_frames) {
   truncated = false;
   ASGCT_CallFrame *frames = buffer->_asgct_frames;
   jvmtiFrameInfo *jvmti_frames = buffer->_jvmti_frames;
   jint num_frames = 0;
-  int limit = _max_stack_depth + (_max_stack_depth < INT_MAX);
+  int max_frames = _max_stack_depth + (_max_stack_depth <= INT_MAX - extra_frames ? extra_frames : 0);
+  int limit = max_frames + (max_frames < INT_MAX);
   if (VM::jvmti()->GetStackTrace(thread, start_depth, limit,
                                  jvmti_frames, &num_frames) != JVMTI_ERROR_NONE ||
       num_frames <= 0) {
     return 0;
   }
-  truncated = num_frames > _max_stack_depth;
-  if (truncated) num_frames = _max_stack_depth;
+  truncated = num_frames > max_frames;
+  if (truncated) num_frames = max_frames;
   copyJvmtiFrames(frames, jvmti_frames, num_frames);
   // A VT's logical stack omits carrier frames. Mark a detected continuation
   // boundary when there is room, rather than reporting it as missing frames.
   if (VM::isHotspot() && VM::hotspot_version() >= 21 &&
-      num_frames < _max_stack_depth) {
+      num_frames < max_frames) {
     VMThread* carrier = VMThread::current();
     if (carrier != nullptr && carrier->isCarryingVirtualThread()) {
       frames[num_frames].bci = BCI_NATIVE_FRAME;
@@ -1365,14 +1367,14 @@ void Profiler::recordQueueTime(int tid, QueueTimeEvent *event) {
 }
 
 Profiler::TaskBlockRecordResult Profiler::recordTaskBlock(
-    int tid, jthread thread, int start_depth, TaskBlockEvent *event
+    int tid, jthread thread, StackStart start, TaskBlockEvent *event
     TASK_BLOCK_DIAGNOSTIC_ONLY(, const TaskBlockDiagnosticRecord* diagnostic, TaskBlockStage* rejection)) {
   TASK_BLOCK_DIAGNOSTIC(RECORD_REQUEST, diagnostic, 0);
 #ifdef UNIT_TEST
   TaskBlockRecordOverride override =
       g_test_task_block_record_override.load(std::memory_order_acquire);
   if (override != nullptr) {
-    return override(tid, thread, start_depth, event);
+    return override(tid, thread, start.depth, event);
   }
 #endif
   CriticalSection cs;
@@ -1400,14 +1402,35 @@ Profiler::TaskBlockRecordResult Profiler::recordTaskBlock(
     u64 stack_start = TSC::ticks();
 #endif
     bool truncated = false;
-    int num_frames = captureJVMTIFrames(thread, start_depth, buffer, truncated);
+    int num_frames;
+    int first_frame = 0;
+    if (start.anchored()) {
+      // Calibrated: capture the anchor frame too, so one capture both proves the stack has the
+      // calibrated shape and yields the trace once the anchor is dropped.
+      num_frames = captureJVMTIFrames(thread, start.depth - 1, buffer, truncated, 1);
+      if (num_frames > 1 && start.matches(buffer->_asgct_frames[0].method_id)) {
+        first_frame = 1;
+        num_frames--;
+      } else {
+        // A shallower stack or another call chain: keep the event with the uncalibrated stack.
+        Counters::increment(num_frames > 0 ? TASK_BLOCK_EXIT_DEPTH_MISMATCH
+                                           : TASK_BLOCK_EXIT_DEPTH_FALLBACK);
+        num_frames = captureJVMTIFrames(thread, 1, buffer, truncated);
+      }
+    } else {
+      num_frames = captureJVMTIFrames(thread, start.depth, buffer, truncated);
+      if (num_frames <= 0 && start.depth > 1) {
+        Counters::increment(TASK_BLOCK_EXIT_DEPTH_FALLBACK);
+        num_frames = captureJVMTIFrames(thread, 1, buffer, truncated);
+      }
+    }
     if (num_frames <= 0) {
       TASK_BLOCK_REJECTION(REJECT_STACK_CAPTURE_EMPTY_OR_ERROR, diagnostic, num_frames, rejection);
       return TaskBlockRecordResult::STACK_CAPTURE_FAILED;
     }
 
     u64 call_trace_id =
-        _call_trace_storage.put(num_frames, buffer->_asgct_frames, truncated, 1);
+        _call_trace_storage.put(num_frames, buffer->_asgct_frames + first_frame, truncated, 1);
 #ifdef COUNTERS
     u64 stack_duration = TSC::ticks() - stack_start;
     if (stack_duration > 0) {
