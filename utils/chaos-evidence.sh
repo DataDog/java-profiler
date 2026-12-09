@@ -39,16 +39,14 @@ chaos_store_core() {
   out="${evidence_dir}/$(basename "${core}").gz"
   # head -c cap+1 stops the compressor early, so an oversized core never fills the disk.
   gzip -1 -c "${core}" 2>/dev/null | head -c $(( cap + 1 )) > "${out}"
-  # gzip killed by SIGPIPE (141) is the oversized case; any other failure is an unreadable core.
   local rc=${PIPESTATUS[0]}
-  if [ "${rc}" != 0 ] && [ "${rc}" != 141 ]; then
-    rm -f "${out}"
-    echo "core: ${core} unreadable (gzip rc=${rc}); not uploaded"
-    return
-  fi
   local size
   size=$(wc -c < "${out}" | tr -d ' ')
-  if [ "${size}" -gt "${cap}" ]; then
+  # rc 141 is gzip's SIGPIPE when head stops at the cap; size > cap decides, not rc.
+  if [ "${size}" -le "${cap}" ] && [ "${rc}" != 0 ] && [ "${rc}" != 141 ]; then
+    rm -f "${out}"
+    echo "core: ${core} unreadable (gzip rc=${rc}); not uploaded"
+  elif [ "${size}" -gt "${cap}" ]; then
     rm -f "${out}"
     echo "core ${core} (raw $(wc -c < "${core}" | tr -d ' ') bytes) exceeds ${CHAOS_CORE_MAX_MB:-512} MiB compressed; not uploaded" \
       > "${evidence_dir}/$(basename "${core}").skipped"
@@ -61,7 +59,7 @@ chaos_store_core() {
 # True unless CHAOS_NEWER_THAN names a file that <path> is not newer than, so cores
 # left by an earlier job in a shared directory are not attributed to this run.
 chaos_is_current() {
-  [ -z "${CHAOS_NEWER_THAN:-}" ] || [ "$1" -nt "${CHAOS_NEWER_THAN}" ]
+  [ -z "${CHAOS_NEWER_THAN:-}" ] || [ ! -e "${CHAOS_NEWER_THAN}" ] || [ "$1" -nt "${CHAOS_NEWER_THAN}" ]
 }
 
 # Copy cores, replay_pid*.log and hs_err_pid*.jfr from the given directories.
@@ -74,7 +72,7 @@ chaos_collect_crash_files() {
   for dir in "$@"; do
     [ -n "${dir}" ] && [ -d "${dir}" ] || continue
     # Callers pass overlapping directories (cwd, error-file dir); scan each once.
-    dir=$(cd "${dir}" && pwd)
+    dir=$(CDPATH='' cd -- "${dir}" >/dev/null && pwd -P)
     case "${seen}" in *" ${dir} "*) continue ;; esac
     seen="${seen}${dir} "
     for f in "${dir}"/core "${dir}"/core.* "${dir}"/core_*; do
@@ -139,8 +137,8 @@ chaos_start_sampler() {
 
 chaos_stop_sampler() {
   [ -n "${CHAOS_SAMPLER_PID:-}" ] || return 0
-  pkill -P "${CHAOS_SAMPLER_PID}" 2>/dev/null
   kill "${CHAOS_SAMPLER_PID}" 2>/dev/null
-  wait "${CHAOS_SAMPLER_PID}" 2>/dev/null
+  pkill -P "${CHAOS_SAMPLER_PID}" 2>/dev/null
+  { wait "${CHAOS_SAMPLER_PID}"; } 2>/dev/null
   CHAOS_SAMPLER_PID=
 }
