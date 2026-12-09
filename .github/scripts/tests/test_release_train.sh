@@ -4,9 +4,10 @@ set -euo pipefail
 
 # Copyright 2026, Datadog, Inc
 
-# Hermetic tests for the release-train certification flow:
-#   .github/scripts/certify.sh            — note creation, idempotency
+# Hermetic tests for the release-train scripts:
+#   .github/scripts/certify.sh                — note creation, idempotency
 #   .github/scripts/pick-release-candidate.sh — candidate selection rules
+#   .github/scripts/bump-ddtrace.sh           — dd-trace-java bump & edge paths
 # Run with: .github/scripts/tests/test_release_train.sh
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
@@ -56,6 +57,20 @@ assert_contains() {
     *"$2"*) pass ;;
     *) fail "$3: '$1' does not contain '$2'" ;;
   esac
+}
+
+assert_not_contains() {
+  case "$1" in
+    *"$2"*) fail "$3: '$1' unexpectedly contains '$2'" ;;
+    *) pass ;;
+  esac
+}
+
+assert_ne() {
+  if [ "$1" = "$2" ]; then
+    fail "$3: expected value different from '$1'"
+  fi
+  pass
 }
 
 # --- Fixture -----------------------------------------------------------------
@@ -192,6 +207,88 @@ PICK_RC=$(cat "$TEMP_DIR/pick.rc")
 assert_eq "$PICK_RC" "0" "pick survives multiple certified commits"
 assert_eq "$OUT" "$C3" "pick candidate is the tip-most certified commit"
 
+# 8. Maintenance-branch tag exclusion: a higher patch tag on a side branch
+#    off C2 is not an ancestor of origin/main and must not stall C3 on main.
+git tag -a v_1.53.0 -m "mainline 1.53.0" "$C2"
+git checkout -q -b release/1.53._ "$C2"
+echo "m1-patch" > maint.txt
+git add maint.txt
+git commit -qm "m1-patch"
+M1=$(git rev-parse HEAD)
+git tag -a v_1.53.1 -m "maintenance patch 1.53.1" "$M1"
+git checkout -q main
+run_pick
+OUT=$(cat "$TEMP_DIR/pick.out")
+PICK_RC=$(cat "$TEMP_DIR/pick.rc")
+assert_eq "$PICK_RC" "0" "pick ignores higher maintenance-branch tag"
+assert_eq "$OUT" "$C3" "pick still selects mainline certified commit over maintenance tag"
+
+# 9. Only a maintenance-branch tag exists (no mainline tag) -> still picks C3
+git tag -d v_1.53.0 >/dev/null
+run_pick
+OUT=$(cat "$TEMP_DIR/pick.out")
+PICK_RC=$(cat "$TEMP_DIR/pick.rc")
+assert_eq "$PICK_RC" "0" "pick succeeds when only a maintenance-branch tag exists"
+assert_eq "$OUT" "$C3" "pick selects C3 when no mainline tag exists"
+
+# 10. Numeric version sort: v_1.10.0 on C2 sorts newer than v_1.9.0 on C1.
+#     Lexicographic sort would pick v_1.9.0 and falsely re-release C2.
+git tag -d v_1.53.1 >/dev/null
+git tag -a v_1.9.0 -m "1.9.0" "$C1"
+git tag -a v_1.10.0 -m "1.10.0" "$C2"
+git update-ref -d refs/notes/certification
+git push -q origin :refs/notes/certification 2>/dev/null || true
+"$CERTIFY" "$C2" --run-url "https://example/run/8" >/dev/null 2>&1
+run_pick
+OUT=$(cat "$TEMP_DIR/pick.out")
+PICK_RC=$(cat "$TEMP_DIR/pick.rc")
+assert_eq "$PICK_RC" "10" "numeric sort recognizes v_1.10.0 as newer than v_1.9.0"
+assert_contains "$OUT" "already released (v_1.10.0)" "numeric sort cites v_1.10.0"
+git tag -d v_1.9.0 v_1.10.0 >/dev/null
+
+# 11. Certified commit unreachable from origin/main (on maintenance branch only) -> skip
+git update-ref -d refs/notes/certification
+git push -q origin :refs/notes/certification 2>/dev/null || true
+"$CERTIFY" "$M1" --run-url "https://example/run/9" >/dev/null 2>&1
+run_pick
+OUT=$(cat "$TEMP_DIR/pick.out")
+PICK_RC=$(cat "$TEMP_DIR/pick.rc")
+assert_eq "$PICK_RC" "10" "pick skips certified commit unreachable from origin/main"
+assert_contains "$OUT" "no certified commit is reachable from origin/main" "unreachable commit explains skip"
+
+# 12. Merged side-branch commit is not on origin/main's --first-parent line:
+#     never picked alone, and mainline C3 wins when both are certified.
+git checkout -q -b feature-side "$C2"
+echo "side" > side.txt
+git add side.txt
+git commit -qm "side-commit"
+S1=$(git rev-parse HEAD)
+git checkout -q main
+git merge --no-ff -qm "merge feature-side" feature-side
+git push -q origin main
+git update-ref -d refs/notes/certification
+git push -q origin :refs/notes/certification 2>/dev/null || true
+"$CERTIFY" "$S1" --run-url "https://example/run/10" >/dev/null 2>&1
+run_pick
+OUT=$(cat "$TEMP_DIR/pick.out")
+PICK_RC=$(cat "$TEMP_DIR/pick.rc")
+assert_eq "$PICK_RC" "10" "pick ignores certified commit on merged side branch"
+assert_contains "$OUT" "no certified commit is reachable from origin/main" "side-branch skip reason"
+"$CERTIFY" "$C3" --run-url "https://example/run/11" >/dev/null 2>&1
+run_pick
+OUT=$(cat "$TEMP_DIR/pick.out")
+PICK_RC=$(cat "$TEMP_DIR/pick.rc")
+assert_eq "$PICK_RC" "0" "pick selects mainline first-parent commit over merged side branch"
+assert_eq "$OUT" "$C3" "pick returns C3 rather than S1"
+
+# 13. Origin fetch transport failure (non-missing ref) fails loudly with exit 1
+git remote set-url origin "$TEMP_DIR/nonexistent-origin.git"
+run_pick
+PICK_RC=$(cat "$TEMP_DIR/pick.rc")
+assert_eq "$PICK_RC" "1" "origin transport failure exits 1"
+assert_contains "$(cat "$TEMP_DIR/pick.err")" "failed to fetch refs/notes/certification" "origin transport failure reports fetch error"
+git remote set-url origin "$ORIGIN"
+
 # --- bump-ddtrace.sh ----------------------------------------------------------
 # The script clones DataDog/dd-trace-java through gh; a stub gh serves a local
 # bare remote clone and records the PR operations. Everything else runs for
@@ -217,8 +314,8 @@ git add -A
 git commit -qm "dd-trace-java baseline"
 git push -q origin main
 
-# gh stub: `gh repo clone` copies the local bare repo; `gh pr list` reports
-# no open PR; `gh pr create` prints a URL; `gh auth setup-git` succeeds.
+# gh stub: `gh repo clone` copies the local bare repo; `gh pr list` honors
+# GH_PR_LIST_FAIL / GH_EXISTING_PR; `gh pr create` prints a URL; `gh auth` succeeds.
 cat > "$GH_STUB_BIN/gh" <<EOF
 #!/usr/bin/env bash
 echo "gh stub: \$*" >> "$TEMP_DIR/gh.log"
@@ -227,7 +324,10 @@ case "\$1" in
   repo) shift; [ "\$1" == clone ] && git clone -q "$DDORIGIN" "\$3" --depth 1 --no-tags && exit 0 ;;
   pr)
     case "\$2" in
-      list) exit 0 ;;
+      list)
+        [ "\${GH_PR_LIST_FAIL:-0}" = 1 ] && { echo "simulated gh pr list failure" >&2; exit 1; }
+        [ -n "\${GH_EXISTING_PR:-}" ] && echo "\$GH_EXISTING_PR"
+        exit 0 ;;
       create) echo "https://example/dd-trace-java/pull/1" ; exit 0 ;;
     esac ;;
 esac
@@ -287,5 +387,107 @@ assert_contains "$(git -C "$DDORIGIN" show ddprof/bump-1.50.1:gradle/libs.versio
   echo $? > "$TEMP_DIR/bump4.rc"
 )
 assert_eq "$(cat "$TEMP_DIR/bump4.rc")" "3" "missing token skips with exit 3"
+
+# Restore ddrepo to a standard baseline with both TOML and lockfile at 1.49.0.
+git -C "$TEMP_DIR/ddrepo" checkout -q main
+mkdir -p "$TEMP_DIR/ddrepo/dd-java-agent/ddprof-lib"
+printf 'ddprof = "1.49.0"\n' > "$TEMP_DIR/ddrepo/gradle/libs.versions.toml"
+printf 'com.datadoghq:ddprof:1.49.0=runtimeClasspath\n' > "$TEMP_DIR/ddrepo/dd-java-agent/ddprof-lib/gradle.lockfile"
+git -C "$TEMP_DIR/ddrepo" add -A
+git -C "$TEMP_DIR/ddrepo" commit -qm "restore 1.49.0 baseline"
+git -C "$TEMP_DIR/ddrepo" push -q origin HEAD:refs/heads/main
+
+# 5. Existing open PR skip path: exits 0 without pushing branch or creating PR.
+: > "$TEMP_DIR/gh.log"
+GH_EXISTING_PR=42 run_bump "1.53.0" "$TEMP_DIR/bump5.rc" "$TEMP_DIR/bump5.out"
+assert_eq "$(cat "$TEMP_DIR/bump5.rc")" "0" "existing open PR skips with exit 0"
+assert_contains "$(cat "$TEMP_DIR/bump5.out")" "Open bump PR already exists: #42" "existing open PR reports PR number"
+if git -C "$DDORIGIN" show-ref --verify --quiet refs/heads/ddprof/bump-1.53.0; then
+  fail "existing open PR skip must not push bump branch"
+fi
+pass
+assert_contains "$(cat "$TEMP_DIR/gh.log")" "pr list --head ddprof/bump-1.53.0 --state open" "checks open PR for exact bump branch"
+assert_not_contains "$(cat "$TEMP_DIR/gh.log")" "pr create" "existing open PR skip does not create a PR"
+
+# 6. Already pinned to the exact same version -> skip exit 0, no push, no PR.
+: > "$TEMP_DIR/gh.log"
+run_bump "1.49.0" "$TEMP_DIR/bump6.rc" "$TEMP_DIR/bump6.out"
+assert_eq "$(cat "$TEMP_DIR/bump6.rc")" "0" "same-version pin skips with exit 0"
+assert_contains "$(cat "$TEMP_DIR/bump6.out")" "already pins ddprof 1.49.0; nothing to do" "same-version skip explains itself"
+if git -C "$DDORIGIN" show-ref --verify --quiet refs/heads/ddprof/bump-1.49.0; then
+  fail "same-version skip must not push a branch"
+fi
+pass
+assert_not_contains "$(cat "$TEMP_DIR/gh.log")" "pr create" "same-version skip does not create a PR"
+
+# 7. Stale remote branch from a closed PR: non-fast-forward reject triggers
+#    delete-and-recreate, then opens a fresh PR.
+git -C "$TEMP_DIR/ddrepo" checkout -q -b stale-1.54 main
+echo "stale" > "$TEMP_DIR/ddrepo/stale.txt"
+git -C "$TEMP_DIR/ddrepo" add stale.txt
+git -C "$TEMP_DIR/ddrepo" commit -qm "stale previous attempt"
+STALE_SHA=$(git -C "$TEMP_DIR/ddrepo" rev-parse HEAD)
+git -C "$TEMP_DIR/ddrepo" push -q origin HEAD:refs/heads/ddprof/bump-1.54.0
+git -C "$TEMP_DIR/ddrepo" checkout -q main
+: > "$TEMP_DIR/gh.log"
+run_bump "1.54.0" "$TEMP_DIR/bump7.rc" "$TEMP_DIR/bump7.out"
+assert_eq "$(cat "$TEMP_DIR/bump7.rc")" "0" "stale remote branch is recreated on non-fast-forward"
+NEW_SHA=$(git -C "$DDORIGIN" rev-parse refs/heads/ddprof/bump-1.54.0)
+assert_ne "$STALE_SHA" "$NEW_SHA" "recreated branch replaces stale commit"
+assert_contains "$(git -C "$DDORIGIN" show ddprof/bump-1.54.0:gradle/libs.versions.toml)" 'ddprof = "1.54.0"' "recreated branch updates TOML"
+assert_contains "$(git -C "$DDORIGIN" show ddprof/bump-1.54.0:dd-java-agent/ddprof-lib/gradle.lockfile)" 'com.datadoghq:ddprof:1.54.0=' "recreated branch updates lockfile"
+assert_contains "$(cat "$TEMP_DIR/gh.log")" "pr create" "recreated branch opens a PR"
+
+# 8. gh pr list lookup failure aborts without touching an existing remote branch.
+git -C "$TEMP_DIR/ddrepo" checkout -q -b existing-1.55 main
+echo "keep" > "$TEMP_DIR/ddrepo/keep.txt"
+git -C "$TEMP_DIR/ddrepo" add keep.txt
+git -C "$TEMP_DIR/ddrepo" commit -qm "open PR branch"
+KEEP_SHA=$(git -C "$TEMP_DIR/ddrepo" rev-parse HEAD)
+git -C "$TEMP_DIR/ddrepo" push -q origin HEAD:refs/heads/ddprof/bump-1.55.0
+git -C "$TEMP_DIR/ddrepo" checkout -q main
+: > "$TEMP_DIR/gh.log"
+GH_PR_LIST_FAIL=1 run_bump "1.55.0" "$TEMP_DIR/bump8.rc" "$TEMP_DIR/bump8.out"
+assert_ne "0" "$(cat "$TEMP_DIR/bump8.rc")" "gh pr list failure aborts non-zero"
+assert_eq "$KEEP_SHA" "$(git -C "$DDORIGIN" rev-parse refs/heads/ddprof/bump-1.55.0)" "gh pr list failure leaves remote branch untouched"
+assert_not_contains "$(cat "$TEMP_DIR/gh.log")" "pr create" "gh pr list failure does not open a PR"
+
+# 9. Push failure other than non-fast-forward fails loudly without deleting branch.
+PROTECTED_SHA=$(git -C "$DDORIGIN" rev-parse refs/heads/main)
+git -C "$TEMP_DIR/ddrepo" push -q origin main:refs/heads/ddprof/bump-1.56.0
+PRERECEIVE_LOG="$TEMP_DIR/prereceive.log"
+: > "$PRERECEIVE_LOG"
+cat > "$DDORIGIN/hooks/pre-receive" <<EOF
+#!/usr/bin/env bash
+cat >> "$PRERECEIVE_LOG"
+echo "remote rejected: permission denied" >&2
+exit 1
+EOF
+chmod +x "$DDORIGIN/hooks/pre-receive"
+: > "$TEMP_DIR/gh.log"
+run_bump "1.56.0" "$TEMP_DIR/bump9.rc" "$TEMP_DIR/bump9.out"
+rm -f "$DDORIGIN/hooks/pre-receive"
+assert_ne "0" "$(cat "$TEMP_DIR/bump9.rc")" "non-FF-unrelated push failure aborts non-zero"
+assert_contains "$(cat "$TEMP_DIR/bump.err")" "permission denied" "push error is surfaced on stderr"
+assert_eq "$PROTECTED_SHA" "$(git -C "$DDORIGIN" rev-parse refs/heads/ddprof/bump-1.56.0)" "non-FF-unrelated push failure keeps remote branch"
+assert_eq "1" "$(wc -l < "$PRERECEIVE_LOG" | tr -d ' ')" "non-FF-unrelated push failure never attempts branch deletion"
+assert_not_contains "$(cat "$TEMP_DIR/gh.log")" "pr create" "push failure does not open a PR"
+
+# 10. Usage error (missing version arg) -> exit 2; missing TOML entry -> exit 1.
+( set +e
+  cd "$TEMP_DIR/ddrepo"
+  PATH="$GH_STUB_BIN:$PATH" DDTRACE_GH_TOKEN=stub-token "$BUMP" \
+    >"$TEMP_DIR/bump10a.out" 2>"$TEMP_DIR/bump10a.err"
+  echo $? > "$TEMP_DIR/bump10a.rc"
+)
+assert_eq "2" "$(cat "$TEMP_DIR/bump10a.rc")" "missing version argument exits 2"
+
+printf 'other = "1.0.0"\n' > "$TEMP_DIR/ddrepo/gradle/libs.versions.toml"
+git -C "$TEMP_DIR/ddrepo" add gradle/libs.versions.toml
+git -C "$TEMP_DIR/ddrepo" commit -qm "drop ddprof entry"
+git -C "$TEMP_DIR/ddrepo" push -q origin HEAD:refs/heads/main
+run_bump "1.57.0" "$TEMP_DIR/bump10b.rc" "$TEMP_DIR/bump10b.out"
+assert_eq "1" "$(cat "$TEMP_DIR/bump10b.rc")" "missing ddprof TOML entry exits 1"
+assert_contains "$(cat "$TEMP_DIR/bump.err")" "no ddprof version entry found" "missing ddprof TOML entry explains failure"
 
 echo "PASS: $TESTS assertions"
