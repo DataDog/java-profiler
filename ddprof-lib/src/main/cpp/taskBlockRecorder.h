@@ -62,6 +62,10 @@ u64 enterOwnedBlockRun(ProfiledThread* current, ThreadFilter::SlotID slot_id,
                        OSThreadState state, BlockRunOwner owner = BlockRunOwner::JAVA
                        TASK_BLOCK_DIAGNOSTIC_ONLY(, TaskBlockDiagnosticRecord* diagnostic = nullptr));
 
+// Weight to record a virtual-thread TaskBlock ending at end_ticks with, or 0 to sample it
+// out. Counts the sampled-out events in TASK_BLOCK_VIRTUAL_RATE_SAMPLED_OUT.
+u32 admitVirtualParkTaskBlock(u64 end_ticks);
+
 bool recordTaskBlockAtExit(ProfiledThread* current, ThreadFilter* thread_filter,
                            WallClockBlockTracker* tracker, jthread thread,
                            int start_depth, u64 block_token, u64 blocker,
@@ -175,7 +179,15 @@ static inline bool recordTaskBlockIfEligible(
       !taskBlockPassesBasicEligibility(start_ticks, end_ticks, ctx TASK_BLOCK_DIAGNOSTIC_ONLY(, diagnostic))) {
     return false;
   }
+  // After the eligibility checks, so only eligible events count toward the budget, and before
+  // the stack capture, which is the cost being bounded. Independent of the duration.
+  u32 weight = 1;
+  if (virtual_thread != nullptr) {
+    weight = admitVirtualParkTaskBlock(end_ticks);
+    if (weight == 0) return false;
+  }
   TaskBlockEvent event{};
+  event._weight = weight;
   event._start = start_ticks;
   event._end = end_ticks;
   event._blocker = blocker;
@@ -201,6 +213,11 @@ static inline bool recordTaskBlockIfEligible(
     TASK_BLOCK_DIAGNOSTIC(TERMINAL_RECORD_FAILED, diagnostic, static_cast<u64>(rejection));
   }
 #endif
+  if (virtual_thread != nullptr) {
+    // The admitted event stood for `weight` eligible ones; account for all of them.
+    Counters::increment(TASK_BLOCK_VIRTUAL_RATE_FAILED);
+    Counters::increment(TASK_BLOCK_VIRTUAL_RATE_WEIGHT_LOST, weight);
+  }
   Counters::increment(
       result == Profiler::TaskBlockRecordResult::STACK_CAPTURE_FAILED
           ? TASK_BLOCK_STACK_CAPTURE_FAILED

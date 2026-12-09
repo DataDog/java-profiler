@@ -254,6 +254,12 @@ static u64 nanosToTicks(u64 nanos) {
   return ticks > UINT64_MAX ? UINT64_MAX : static_cast<u64>(ticks);
 }
 
+u32 admitVirtualParkTaskBlock(u64 end_ticks) {
+  u32 weight = Profiler::instance()->virtualParkLimiter().admit(end_ticks, taskBlockTscFrequency());
+  if (weight == 0) Counters::increment(TASK_BLOCK_VIRTUAL_RATE_SAMPLED_OUT);
+  return weight;
+}
+
 bool recordVirtualParkExit(int tid, jthread thread, const VirtualThreadIdentity& identity,
                            u64 elapsed_nanos, u64 blocker, u64 unblocking_span_id,
                            u64 end_ticks) {

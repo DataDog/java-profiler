@@ -2742,6 +2742,7 @@ void Recording::recordTaskBlock(Buffer *buf, u64 thread_key, TaskBlockEvent *eve
   buf->putVar64(event->_unblockingSpanId);
   buf->putVar64(event->_callTraceId);
   buf->put8(static_cast<int>(event->_observedBlockingState));
+  buf->putVar32(event->_weight);
   writeContextSnapshot(buf, event->_ctx);
   writeEventSizePrefix(buf, start);
   flushIfNeeded(buf);

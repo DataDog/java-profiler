@@ -308,6 +308,8 @@ typedef struct TaskBlockEvent {
   OSThreadState _observedBlockingState;
   // Null for platform threads, whose eventThread is the recording tid.
   const VirtualThreadIdentity *_virtualThread;
+  // Number of eligible events this one stands for; the backend multiplies duration by it.
+  u32 _weight = 1;
 } TaskBlockEvent;
 
 #endif // _EVENT_H

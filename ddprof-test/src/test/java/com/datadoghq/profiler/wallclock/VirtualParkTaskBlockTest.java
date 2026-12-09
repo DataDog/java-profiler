@@ -63,6 +63,7 @@ public class VirtualParkTaskBlockTest extends AbstractProfilerTest {
         event.getLong("duration") >= TimeUnit.MILLISECONDS.toNanos(PARK_MILLIS),
         "duration must cover the measured park");
     assertEquals("PARKED", event.getString("observedBlockingState"));
+    assertEquals(Long.valueOf(1L), event.getLong("weight"), "under budget: weight 1");
     assertEquals(Long.valueOf(0L), event.getLong("spanId"));
     assertEquals(Long.valueOf(UNBLOCKING_SPAN_ID), event.getLong("unblockingSpanId"));
     String stack = event.getStackTraceString();
