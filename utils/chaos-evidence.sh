@@ -70,7 +70,7 @@ chaos_collect_crash_files() {
   mkdir -p "${evidence_dir}"
   local dir f found=0 seen=" "
   for dir in "$@"; do
-    [ -n "${dir}" ] && [ -d "${dir}" ] || continue
+    if [ -z "${dir}" ] || [ ! -d "${dir}" ]; then continue; fi
     # Callers pass overlapping directories (cwd, error-file dir); scan each once.
     dir=$(CDPATH='' cd -- "${dir}" >/dev/null && pwd -P)
     case "${seen}" in *" ${dir} "*) continue ;; esac
