@@ -1103,6 +1103,20 @@ expect "hook keeps the blunt behavior on an unterminated quote" 2 "changes git s
   hook "gh pr edit 12 --title 'fix git checkout bug"
 expect "hook still blocks a path that could point at another checkout" 2 "may act on another checkout" \
   hook "gh pr edit 12 --title cd --body-file ../elsewhere/no-review.md"
+expect "hook keeps gating the quote-parity shift bypass" 2 "changes git state" \
+  hook "gh pr edit 12 --title 'x'\\''y'; git checkout main"
+expect "hook lets an escaped quote outside quotes through to the edit gate" 0 "" \
+  hook "gh pr edit 12 --title it\\'s fine"
+expect "hook keeps gating an escaped quote outside quotes with code after" 2 "changes git state" \
+  hook "gh pr edit 12 --title it\\'s fine; git checkout main"
+expect "hook keeps gating an escaped quote inside double quotes with code after" 2 "changes git state" \
+  hook "gh pr edit 12 --title \"a\\\"b\"; git checkout main"
+expect "hook lets an escaped quote inside double quotes through to the edit gate" 0 "" \
+  hook "gh pr edit 12 --title \"a\\\"b\""
+expect "hook keeps gating ANSI-C quoting with code" 2 "changes git state" \
+  hook "gh pr edit 12 --title $'a\\'b'; git checkout main"
+expect "hook lets a single-quoted cd through to the edit gate" 0 "" \
+  hook "gh pr edit 12 --title 'cd /tmp; rm -rf .'"
 git remote set-url origin https://github.com/contributor/java-profiler.git
 expect "hook exempts a fork checkout's create from conventions" 0 "" \
   hook "gh pr create --title Fix --body-file no-review.md -l human_review:recommended"
