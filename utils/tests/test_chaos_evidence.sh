@@ -71,8 +71,13 @@ check "core settings log the core_pattern" grep -q 'core_pattern=/var/crash/core
 check "core settings log ulimit -c" grep -q 'ulimit -c=' <<< "$out"
 rm "$PROC/sys/kernel/core_pattern"
 check "core settings report an unknown core_pattern" grep -q 'core_pattern=unknown' <<< "$(chaos_log_core_settings 2>&1)"
-soft=$(ulimit -Hc 8 && ulimit -Sc 0 && chaos_log_core_settings >/dev/null 2>&1; ulimit -Sc)
-check "soft core limit is raised to a finite hard limit" [ "$soft" = 8 ]
+# Root may raise the hard limit itself; any other user ends at the finite hard limit.
+if [ "$(id -u)" = 0 ]; then expected="unlimited unlimited"; else expected="8 8"; fi
+limits=$( { ulimit -Sc 0 && ulimit -Hc 8; } || { echo "setup failed"; exit; }
+  chaos_log_core_settings >/dev/null 2>&1; echo "$(ulimit -Sc) $(ulimit -Hc)")
+check "soft core limit is raised to a finite hard limit" [ "$limits" = "$expected" ]
+out=$(ulimit() { return 1; }; chaos_log_core_settings 2>&1)
+check "core limit failure is reported" grep -q "could not raise the soft 'ulimit -c'" <<< "$out"
 
 # --- chaos_prepare_evidence_dir -----------------------------------------------------------
 d="$TEMP_DIR/prep/new"
@@ -89,7 +94,8 @@ check "non-empty unstamped dir is refused" [ "$rc" != 0 ]
 check "refusal is reported with a FAIL: reason" grep -q '^FAIL:evidence dir' <<< "$out"
 check "refused dir keeps its files" [ -f "$d/agent.jar" ]
 f="$TEMP_DIR/prep/file"; echo keep > "$f"
-check "regular file at the evidence path is refused" fails chaos_prepare_evidence_dir "$f"
+out=$(chaos_prepare_evidence_dir "$f" 2>&1); rc=$?
+check "regular file at the evidence path is refused" bash -c '[ "$1" != 0 ] && grep -q "is not a directory" <<< "$2"' _ "$rc" "$out"
 check "refused regular file is kept" [ -f "$f" ]
 
 # --- chaos_collect_crash_files ----------------------------------------------------------

@@ -15,11 +15,12 @@
 CHAOS_PROC_ROOT="${CHAOS_PROC_ROOT:-/proc}"
 CHAOS_CGROUP_ROOT="${CHAOS_CGROUP_ROOT:-/sys/fs/cgroup}"
 
-# Raise the soft core limit and log the settings that decide whether a core can exist.
-# Only the soft limit: `ulimit -c unlimited` also raises the hard limit, which fails
-# for a non-root user under a finite hard limit and leaves the soft limit unchanged.
+# Raise the core limit and log the settings that decide whether a core can exist.
+# `ulimit -c unlimited` also raises the hard limit, which only root can do; otherwise
+# raise the soft limit to the hard limit.
 chaos_log_core_settings() {
-  ulimit -Sc "$(ulimit -Hc)" 2>/dev/null || echo "core: could not raise the soft 'ulimit -c' to the hard limit ($(ulimit -Hc))"
+  ulimit -c unlimited 2>/dev/null || ulimit -Sc "$(ulimit -Hc)" 2>/dev/null \
+    || echo "core: could not raise the soft 'ulimit -c' to the hard limit ($(ulimit -Hc))"
   echo "core: ulimit -c=$(ulimit -c) core_pattern=$(cat "${CHAOS_PROC_ROOT}/sys/kernel/core_pattern" 2>/dev/null || echo unknown)"
 }
 
@@ -28,8 +29,12 @@ chaos_log_core_settings() {
 chaos_prepare_evidence_dir() {
   local dir=$1
   if [ -e "${dir}" ] && [ ! -e "${dir}/.run-start" ]; then
-    if [ ! -d "${dir}" ] || [ -n "$(ls -A "${dir}")" ]; then
-      echo "FAIL:evidence dir ${dir} exists, is not empty and has no .run-start stamp; not clearing it" >&2
+    if [ ! -d "${dir}" ]; then
+      echo "FAIL:evidence dir ${dir} exists and is not a directory; not removing it" >&2
+      return 1
+    fi
+    if [ -n "$(ls -A "${dir}")" ]; then
+      echo "FAIL:evidence dir ${dir} is not empty and has no .run-start stamp; not clearing it" >&2
       return 1
     fi
   fi
