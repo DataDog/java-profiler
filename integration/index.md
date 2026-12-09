@@ -13,6 +13,24 @@ Tests dd-trace-java compatibility with ddprof across multiple JDK versions and p
 
 <details markdown="1">
 <summary>
+<strong>2026-12-09 18:39</strong> | ⚠️ | main | Pipeline [#159248930](https://gitlab.ddbuild.io/DataDog/java-profiler/-/pipelines/159248930)
+</summary>
+
+**Version:** unknown
+**Commit:** 7eee8b70
+
+| Metric | Value |
+|--------|-------|
+| Jobs | 30 |
+| Passed | 29 |
+| Failed | 1 |
+
+**Failed Configs:** glibc-x64-hotspot-jdk17
+
+</details>
+
+<details markdown="1">
+<summary>
 <strong>2026-12-09 18:29</strong> | ✅ | main | Pipeline [#159235618](https://gitlab.ddbuild.io/DataDog/java-profiler/-/pipelines/159235618)
 </summary>
 
@@ -154,24 +172,6 @@ Tests dd-trace-java compatibility with ddprof across multiple JDK versions and p
 | Jobs | 30 |
 | Passed | 30 |
 | Failed | 0 |
-
-</details>
-
-<details markdown="1">
-<summary>
-<strong>2026-12-09 17:26</strong> | ⚠️ | main | Pipeline [#159211168](https://gitlab.ddbuild.io/DataDog/java-profiler/-/pipelines/159211168)
-</summary>
-
-**Version:** unknown
-**Commit:** d22e2d39
-
-| Metric | Value |
-|--------|-------|
-| Jobs | 34 |
-| Passed | 30 |
-| Failed | 4 |
-
-**Failed Configs:** glibc-arm64-zing-jdk17, glibc-arm64-zing-jdk21, glibc-x64-zing-jdk17, glibc-x64-zing-jdk21
 
 </details>
 
