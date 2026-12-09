@@ -69,13 +69,12 @@ echo '/var/crash/core_%e_%p_%t' > "$PROC/sys/kernel/core_pattern"
 out=$(chaos_log_core_settings 2>&1)
 check "core settings log the core_pattern" grep -q 'core_pattern=/var/crash/core_%e_%p_%t' <<< "$out"
 check "core settings log ulimit -c" grep -q 'ulimit -c=' <<< "$out"
+check "core settings print no failure when the limit is raised" fails grep -q 'could not raise' <<< "$out"
 rm "$PROC/sys/kernel/core_pattern"
 check "core settings report an unknown core_pattern" grep -q 'core_pattern=unknown' <<< "$(chaos_log_core_settings 2>&1)"
-# Root may raise the hard limit itself; any other user ends at the finite hard limit.
-if [ "$(id -u)" = 0 ]; then expected="unlimited unlimited"; else expected="8 8"; fi
 limits=$( { ulimit -Sc 0 && ulimit -Hc 8; } || { echo "setup failed"; exit; }
   chaos_log_core_settings >/dev/null 2>&1; echo "$(ulimit -Sc) $(ulimit -Hc)")
-check "soft core limit is raised to a finite hard limit" [ "$limits" = "$expected" ]
+check "soft core limit is raised to a finite hard limit" [ "$limits" = "8 8" ]
 out=$(ulimit() { return 1; }; chaos_log_core_settings 2>&1)
 check "core limit failure is reported" grep -q "could not raise the soft 'ulimit -c'" <<< "$out"
 

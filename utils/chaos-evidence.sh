@@ -15,12 +15,11 @@
 CHAOS_PROC_ROOT="${CHAOS_PROC_ROOT:-/proc}"
 CHAOS_CGROUP_ROOT="${CHAOS_CGROUP_ROOT:-/sys/fs/cgroup}"
 
-# Raise the core limit and log the settings that decide whether a core can exist.
-# `ulimit -c unlimited` also raises the hard limit, which only root can do; otherwise
-# raise the soft limit to the hard limit.
+# Raise the soft core limit to the hard limit, and log the settings that decide whether
+# a core can exist. The hard limit is the runner's disk budget for a core; it is kept.
 chaos_log_core_settings() {
-  ulimit -c unlimited 2>/dev/null || ulimit -Sc "$(ulimit -Hc)" 2>/dev/null \
-    || echo "core: could not raise the soft 'ulimit -c' to the hard limit ($(ulimit -Hc))"
+  ulimit -Sc "$(ulimit -Hc)" 2>/dev/null \
+    || echo "core: could not raise the soft 'ulimit -c' to the hard limit (soft $(ulimit -Sc), hard $(ulimit -Hc))"
   echo "core: ulimit -c=$(ulimit -c) core_pattern=$(cat "${CHAOS_PROC_ROOT}/sys/kernel/core_pattern" 2>/dev/null || echo unknown)"
 }
 
