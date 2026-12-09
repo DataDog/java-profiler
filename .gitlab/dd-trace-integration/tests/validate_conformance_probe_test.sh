@@ -231,8 +231,10 @@ grep -qF 'MIN_RECENT_SAMPLES=2' "${SCRIPT}" \
 # shellcheck disable=SC2016
 grep -qF '\"${RECENCY_CUTOFF}\" \"${MIN_RECENT_SAMPLES}\"' "${SCRIPT}" \
   || fail "the jbang invocation must forward the recency cutoff and floor"
+# shellcheck disable=SC2016
 grep -qF 'if ${recency_cutoff} > 0' "${JFRS}" \
   || fail "the validator must gate the recency check on a positive cutoff"
+# shellcheck disable=SC2016
 [ "$(grep -cF 'startTime > ${recency_cutoff}' "${JFRS}")" = 2 ] \
   || fail "both event-type branches must filter samples on the recency cutoff"
 [ "$(grep -cF 'set recent_exec = 0' "${JFRS}")" = 2 ] \
