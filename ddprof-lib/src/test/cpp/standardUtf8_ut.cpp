@@ -80,6 +80,8 @@ TEST(ToStandardUtf8Test, SequenceCutByEndOfInputIsDropped) {
     EXPECT_EQ("a", convert("a\xED\xA0\xBD\xED"));      // pair cut after 4 bytes
     EXPECT_EQ("a", convert("a\xED\xA0\xBD\xED\xB8"));  // pair cut after 5 bytes
     EXPECT_EQ("a", convert("a\xED\xA0\xBD\xED\xB0"));  // same, B0: the lowest low-half byte
+    EXPECT_EQ("a", convert("a\xED\xA0\xBD\xED\xBF"));  // same, BF: the highest low-half byte
+    EXPECT_EQ("a", convert("a\xED\xAF\xBF"));          // AF: the highest high-half byte
     // Cut by len, not by a NUL: the continuation byte after len is not copied.
     const std::array<char, 4> untouched{'#', '#', '#', '#'};
     std::array<char, 4> out = untouched;

@@ -127,8 +127,11 @@ Every string is written by `putUtf8()` as JFR string encoding 3, a UTF-8 byte ar
 Strings from the JVM, JNI and JVMTI are modified UTF-8: U+0000 is `C0 80` and a
 supplementary character is a 6-byte surrogate pair. JFR readers decode standard UTF-8 and
 show these bytes as replacement characters. `putUtf8()` therefore converts every string
-with `toStandardUtf8()` (`standardUtf8.h`). Valid standard UTF-8 is copied unchanged. The
-output is never longer than the input, so callers size their flushes from the input length.
+with `toStandardUtf8()` (`standardUtf8.h`). Valid standard UTF-8 is copied unchanged. A
+lone surrogate becomes U+FFFD, and a malformed byte becomes `?`. A character cut off by the
+end of the input is dropped. A lone high surrogate at the end is also dropped, because it
+looks the same as a cut pair. The output is never longer than the input, so callers size
+their flushes from the input length.
 
 `datadog.UnwindFailure` events are emitted only in `DEBUG` builds.
 `Recording::writeUnwindFailureEvent()` reserves `MAX_VAR32_LENGTH` (5) bytes

@@ -75,8 +75,8 @@ inline size_t toStandardUtf8(const char *in, size_t len, char *out, size_t cap) 
       } else if (p[i + 1] <= 0xAF &&
                  (rest == 0 ||
                   (q[0] == 0xED && (rest == 1 || (rest == 2 && q[1] >= 0xB0 && q[1] <= 0xBF))))) {
-        // A pair cut by len. A lone high half at the end takes this path too: a /proc name cut at
-        // 15 bytes can end in one, and the bytes cannot tell the two cases apart.
+        // A pair cut by len, or a lone high half that ends any string: a /proc name cut at 15
+        // bytes can end in one, and the bytes cannot tell the two cases apart.
         break;
       } else {
         buf[0] = static_cast<char>(0xEF);
