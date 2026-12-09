@@ -5,7 +5,7 @@ title: glibc-arm64-openj9-jdk21
 
 ## glibc-arm64-openj9-jdk21 - ✅ PASS
 
-**Date:** 2026-12-09 12:36:50 EST
+**Date:** 2026-12-09 12:48:59 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: glibc-arm64-openj9-jdk21
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 22 |
-| Sample Rate | 0.37/sec |
-| Health Score | 23% |
-| Threads | 5 |
+| CPU Samples | 17 |
+| Sample Rate | 0.28/sec |
+| Health Score | 18% |
+| Threads | 8 |
 | Allocations | 0 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 10 |
-| Sample Rate | 0.17/sec |
-| Health Score | 11% |
-| Threads | 7 |
+| CPU Samples | 7 |
+| Sample Rate | 0.12/sec |
+| Health Score | 8% |
+| Threads | 6 |
 | Allocations | 0 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 64-64 cores)</summary>
 
 ```
-1796837552 64
-1796837557 64
-1796837562 64
-1796837567 64
-1796837572 64
-1796837577 64
-1796837582 64
-1796837587 64
-1796837592 64
-1796837597 64
-1796837602 64
-1796837607 64
-1796837612 64
-1796837617 64
-1796837622 64
-1796837627 64
-1796837632 64
-1796837637 64
-1796837642 64
-1796837647 64
+1796838319 64
+1796838324 64
+1796838329 64
+1796838334 64
+1796838339 64
+1796838344 64
+1796838349 64
+1796838354 64
+1796838359 64
+1796838364 64
+1796838369 64
+1796838374 64
+1796838379 64
+1796838384 64
+1796838389 64
+1796838394 64
+1796838399 64
+1796838404 64
+1796838409 64
+1796838414 64
 ```
 </details>
 
