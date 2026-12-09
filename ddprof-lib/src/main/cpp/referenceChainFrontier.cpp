@@ -470,6 +470,11 @@ bool FrontierTable::improveChain(jlong tag, jlong parent_tag,
   ExclusiveLockGuard guard(&_table_lock);
   bool improved = false;
   if (idx < _table_size && depth > _table[idx].depth) {
+    // Reparenting changes the static-sweep action (root-attached REENLIST_ELIGIBLE ->
+    // chain-attached AT_RISK); clear the sweep stamp so a retry can stage AT_RISK.
+    if (parent_tag != 0) {
+      _table[idx].root_report_sweep_attempt = 0;
+    }
     _table[idx].parent_tag = parent_tag;
     _table[idx].referrer_klass = referrer_klass;
     _table[idx].depth = depth;

@@ -529,6 +529,42 @@ TEST_F(ReferenceChainsBfsTest, StaticSweepRetrySequenceWindowRecognizesEverySequ
         kBit | 65556U, true, nullptr, /*static_sweep=*/true,
         /*retry_base_id=*/kBit | 65554U));
 
+    // Reparenting a root-attached entry to chain-attached via improveChain() clears the
+    // static-sweep stamp so an in-flight retry stages AT_RISK instead of suppressing it.
+    const jlong reparent_parent = 21130;
+    const jlong reparent_holder = 21131;
+    insertAnchorEntry(frontier, reparent_parent, 0,
+                      JVMTI_HEAP_REFERENCE_STATIC_FIELD);
+    insertAnchorEntry(frontier, reparent_holder, 0,
+                      JVMTI_HEAP_REFERENCE_STATIC_FIELD);
+    frontier->markRootReportObserved(
+        reparent_holder, JVMTI_HEAP_REFERENCE_STATIC_FIELD, kBit | 30U,
+        /*static_sweep=*/true);
+    ASSERT_TRUE(frontier->rootReportCompleted(
+        reparent_holder, JVMTI_HEAP_REFERENCE_STATIC_FIELD, false, kBit | 31U,
+        kBit | 30U, true, nullptr, /*static_sweep=*/true,
+        /*retry_base_id=*/kBit | 30U));
+    ASSERT_TRUE(frontier->improveChain(
+        reparent_holder, reparent_parent, 0, 1, 0, -1,
+        JVMTI_HEAP_REFERENCE_FIELD, 0));
+    EXPECT_FALSE(frontier->rootReportCompleted(
+        reparent_holder, JVMTI_HEAP_REFERENCE_STATIC_FIELD, false, kBit | 31U,
+        kBit | 30U, true, nullptr, /*static_sweep=*/true,
+        /*retry_base_id=*/kBit | 30U))
+        << "improveChain() reparenting must clear the prior root-attached sweep stamp";
+    {
+        AnchorScopedPass retry(tracker, frontier);
+        retry.ctx.static_field_seed = true;
+        retry.ctx.root_report_retry_base_id = kBit | 30U;
+        retry.ctx.root_report_previous_attempt_id = kBit | 30U;
+        retry.ctx.root_report_attempt_id = kBit | 31U;
+        retry.ctx.root_report_retrying_incomplete = true;
+        jlong reported = reparent_holder;
+        EXPECT_EQ(JVMTI_VISIT_OBJECTS, retry.staticEdge(&reported));
+        EXPECT_EQ(1u, AnchorAcc::journalCountForTest())
+            << "reparented holder must stage AT_RISK on the retry instead of being suppressed";
+    }
+
     tracker->stop();
 }
 
