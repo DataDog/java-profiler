@@ -1203,6 +1203,25 @@ TEST(DwarfEhFrame, FdeAugDataOverrunKeepsParsingLaterRecords) {
     delete dwarf;
 }
 
+// A rejected record that ends exactly at the section end (no terminator) leaves
+// the cursor at the end of an exactly sized buffer; the record loop must stop
+// there without testing a pointer past the section.
+TEST(DwarfEhFrame, RejectedRecordEndingTheSectionStopsTheLoop) {
+    std::vector<uint8_t> buf;
+    appendCie(buf);  // "z" CIE at 0
+
+    uint32_t bad_fde_offset = static_cast<uint32_t>(buf.size());
+    put32(buf, 13);
+    put32(buf, bad_fde_offset + 4);
+    put32(buf, 0);
+    put32(buf, 128);
+    put8(buf, 100);  // aug_data_len overruns; the record is the last bytes of the section
+    DwarfParser* dwarf = parseBuf(buf);
+    EXPECT_EQ(dwarf->count(), 0);
+    free(dwarf->table());
+    delete dwarf;
+}
+
 // The same recovery for an augmentation length that never terminates: the
 // accumulated bits would read as 0 and let the bytes after it decode as CFI.
 TEST(DwarfEhFrame, FdeAugDataLengthLebCutOffKeepsParsingLaterRecords) {
