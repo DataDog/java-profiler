@@ -84,14 +84,14 @@ and the correlation ID (`flightRecorder.cpp:2914-2943`, `flightRecorder.h:646-65
 
 | Constant | Value | Source |
 |----------|-------|--------|
-| `RECORDING_BUFFER_SIZE` | 65536 | `buffers.h:29` |
-| `RECORDING_BUFFER_LIMIT` (= `JFR_EVENT_FLUSH_THRESHOLD`) | 65536 − 4096 | `buffers.h:30`, `flightRecorder.h:44` |
-| `RECORDING_BUFFER_OVERFLOW` | 8192 bytes of slack past the buffer | `buffers.h:28` |
-| `MAX_STRING_LENGTH` | 8191; `putUtf8()` truncates to it without splitting a character | `buffers.h:31`, `177-197` |
+| `RECORDING_BUFFER_SIZE` | 65536 | `buffers.h` |
+| `RECORDING_BUFFER_LIMIT` (= `JFR_EVENT_FLUSH_THRESHOLD`) | 65536 − 4096 | `buffers.h`, `flightRecorder.h` |
+| `RECORDING_BUFFER_OVERFLOW` | 8192 bytes of slack past the buffer | `buffers.h` |
+| `MAX_STRING_LENGTH` | 8191; `putUtf8()` truncates to it without splitting a character | `buffers.h`, `Buffer::putUtf8()` |
 
 The overflow area exists so that a serializer overrunning the limit corrupts
-the recording rather than the neighbouring buffer (`buffers.h:21-28`,
-`213-235`).
+the recording rather than the neighbouring buffer (`RECORDING_BUFFER_OVERFLOW`
+and `RecordingBuffer` in `buffers.h`).
 
 `Recording::flushIfNeeded(buf, limit)` flushes when `offset() >= limit`, with
 `limit` defaulting to `JFR_EVENT_FLUSH_THRESHOLD` (`flightRecorder.cpp:1368-1372`).
@@ -110,7 +110,7 @@ events reserve room first by flushing against a reduced limit, for example
 
 Every event starts with a size prefix and its `JfrType` ID, followed by fields
 in the order the metadata declares them. Integers are LEB128
-(`putVar32`/`putVar64`, `buffers.h:133-163`); fixed-width values are big-endian.
+(`Buffer::putVar32()`/`putVar64()` in `buffers.h`); fixed-width values are big-endian.
 
 - **Sample events** (`recordExecutionSample()`, `recordAllocation()`, ...)
   reserve a 1-byte size with `skip(1)` and patch it with
@@ -121,7 +121,7 @@ in the order the metadata declares them. Integers are LEB128
   `profiler.Log`, debug unwind failures, the metadata and constant-pool events)
   reserve 5 bytes and patch them with the fixed-width form
   `putVar32(offset, v)`, which always writes 5 LEB128 bytes
-  (`buffers.h:203-210`, `flightRecorder.cpp:1582-1597`).
+  (`Buffer::putVar32(int, u32)` in `buffers.h`, `flightRecorder.cpp:1582-1597`).
 
 Every string is written by `putUtf8()` as JFR string encoding 3, a UTF-8 byte array.
 Strings from the JVM, JNI and JVMTI are modified UTF-8: U+0000 is `C0 80` and a

@@ -11,8 +11,8 @@
 #include <cstring>
 
 // Writes in[0..len) as standard UTF-8 to out (null: measure only), at most cap bytes and never
-// splitting a character; returns the byte count. Converts JVM modified UTF-8 (C0 80, 6-byte pairs),
-// copies valid UTF-8, and writes U+FFFD or '?' for bad input, so output never exceeds input length.
+// splitting a character; returns the byte count (<= len). Converts JVM modified UTF-8 (C0 80,
+// 6-byte pairs), copies valid UTF-8, writes U+FFFD or '?' for bad input, drops a char cut by len.
 inline size_t toStandardUtf8(const char *in, size_t len, char *out, size_t cap) {
   const unsigned char *p = reinterpret_cast<const unsigned char *>(in);
   auto cont = [](unsigned char b) { return (b & 0xC0) == 0x80; };
@@ -75,7 +75,9 @@ inline size_t toStandardUtf8(const char *in, size_t len, char *out, size_t cap) 
       } else if (p[i + 1] <= 0xAF &&
                  (rest == 0 ||
                   (q[0] == 0xED && (rest == 1 || (rest == 2 && q[1] >= 0xB0 && q[1] <= 0xBF))))) {
-        break;  // a pair cut off by the end of the input
+        // A pair cut by len. A lone high half at the end takes this path too: a /proc name cut at
+        // 15 bytes can end in one, and the bytes cannot tell the two cases apart.
+        break;
       } else {
         buf[0] = static_cast<char>(0xEF);
         buf[1] = static_cast<char>(0xBF);
