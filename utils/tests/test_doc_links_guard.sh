@@ -323,6 +323,73 @@ expect "pi: write with broken link is blocked" 2 "broken link" \
   expect "pi: nonexistent-parent write resolves through the real ancestor" 0 "" \
     node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
     "$ROOT/.pi/extensions/doc-links-guard.ts" "$TEMP_REPO" write "$TEMP_REPO/new/docs/guide.md" '[x](../../fenced-real.md)' content
+
+  # The checker runs isolated (python3 -I): a PYTHONPATH naming an untrusted checkout must
+  # not get a module of its own loaded into the verified checker. The planted
+  # sitecustomize records the script each interpreter starts; the hook itself starts
+  # un-isolated (and is recorded), but the checker must never be.
+  PLANT="$TEMP_DIR/plant"
+  mkdir -p "$PLANT"
+  cat > "$PLANT/sitecustomize.py" <<PY
+import sys
+with open("$TEMP_DIR/pythonpath-hits", "a") as fh:
+    fh.write(sys.argv[0] + "\n")
+PY
+  : > "$TEMP_DIR/pythonpath-hits"
+  claude_plant() { PYTHONPATH="$PLANT" claude_repo "$1"; }
+  expect "claude: a broken link is still blocked under PYTHONPATH" 2 "broken link" \
+    claude_plant '{"tool_name":"Write","tool_input":{"file_path":"'"$TEMP_REPO"'/guide.md","content":"[x](absent.md)\n"}}'
+  expect "pi: a broken link is still blocked under PYTHONPATH" 2 "broken link" \
+    env PYTHONPATH="$PLANT" node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
+    "$ROOT/.pi/extensions/doc-links-guard.ts" "$TEMP_REPO" write "$TEMP_REPO/guide.md" '[x](absent.md)' content
+  TESTS=$((TESTS + 1))
+  if grep -q "check-doc-links" "$TEMP_DIR/pythonpath-hits"; then
+    fail "the checker loaded PYTHONPATH modules: $(cat "$TEMP_DIR/pythonpath-hits")"
+  else
+    pass
+  fi
+
+  # pi's edit tool matches on LF-normalized text and falls back to fuzzy matching
+  # (trailing whitespace, smart quotes): an edit pi accepts must be checked, not skipped
+  # because the guard's literal lookup missed.
+  printf 'first\r\nsecond\r\n' > "$TEMP_REPO/crlf.md"
+  expect "pi: LF oldText spanning two lines of a CRLF file is checked" 2 "broken link" \
+    node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
+    "$ROOT/.pi/extensions/doc-links-guard.ts" "$TEMP_REPO" edit "$TEMP_REPO/crlf.md" $'first [x](docs/absent.md)\nsecond' edits $'first\nsecond'
+  expect "pi: a resolvable CRLF edit is allowed" 0 "" \
+    node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
+    "$ROOT/.pi/extensions/doc-links-guard.ts" "$TEMP_REPO" edit "$TEMP_REPO/crlf.md" $'first [x](fenced-real.md)\nsecond' edits $'first\nsecond'
+  printf 'it\xe2\x80\x99s quoted   \nsecond\n' > "$TEMP_REPO/fuzzy.md"
+  expect "pi: an edit pi applies through fuzzy matching is checked" 2 "broken link" \
+    node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
+    "$ROOT/.pi/extensions/doc-links-guard.ts" "$TEMP_REPO" edit "$TEMP_REPO/fuzzy.md" "it's [x](docs/absent.md)" edits "it's quoted"
+  expect "pi: a resolvable fuzzy edit is allowed" 0 "" \
+    node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
+    "$ROOT/.pi/extensions/doc-links-guard.ts" "$TEMP_REPO" edit "$TEMP_REPO/fuzzy.md" "it's [x](fenced-real.md)" edits "it's quoted"
+  expect "pi: an edit that matches nowhere is allowed (pi's edit fails)" 0 "" \
+    node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
+    "$ROOT/.pi/extensions/doc-links-guard.ts" "$TEMP_REPO" edit "$TEMP_REPO/fuzzy.md" '[x](docs/absent.md)' edits 'no such text'
+  rm -f "$TEMP_REPO/crlf.md" "$TEMP_REPO/fuzzy.md"
+
+  # Link shapes the checker must see through every adapter: a repository-root /path
+  # link, a destination on the next line, an unquoted HTML attribute value.
+  expect "claude: a missing repository-root link is blocked" 2 "broken link" \
+    claude_repo '{"tool_name":"Write","tool_input":{"file_path":"'"$TEMP_REPO"'/guide.md","content":"[x](/absent.md)\n"}}'
+  expect "claude: a resolvable repository-root link is allowed" 0 "" \
+    claude_repo '{"tool_name":"Write","tool_input":{"file_path":"'"$TEMP_REPO"'/guide.md","content":"[x](/fenced-real.md)\n"}}'
+  expect "claude: a destination on the next line is checked" 2 "broken link" \
+    claude_repo '{"tool_name":"Write","tool_input":{"file_path":"'"$TEMP_REPO"'/guide.md","content":"[x](\nabsent.md)\n"}}'
+  expect "claude: an unquoted HTML attribute value is checked" 2 "broken link" \
+    claude_repo '{"tool_name":"Write","tool_input":{"file_path":"'"$TEMP_REPO"'/guide.md","content":"<img src=absent.png>\n"}}'
+  expect "pi: a missing repository-root link is blocked" 2 "broken link" \
+    node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
+    "$ROOT/.pi/extensions/doc-links-guard.ts" "$TEMP_REPO" write "$TEMP_REPO/guide.md" '[x](/absent.md)' content
+  expect "pi: a destination on the next line is checked" 2 "broken link" \
+    node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
+    "$ROOT/.pi/extensions/doc-links-guard.ts" "$TEMP_REPO" write "$TEMP_REPO/guide.md" $'[x](\nabsent.md)' content
+  expect "pi: an unquoted HTML attribute value is checked" 2 "broken link" \
+    node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
+    "$ROOT/.pi/extensions/doc-links-guard.ts" "$TEMP_REPO" write "$TEMP_REPO/guide.md" '<img src=absent.png>' content
 else
   echo "SKIP: pi doc-links-guard cases (node with --experimental-strip-types not found)"
 fi

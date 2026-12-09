@@ -3,8 +3,9 @@
 """Check that every relative link in a tracked Markdown file resolves to a repository path.
 
 A link to a path the repository does not have is a false claim to every reader, agents
-included. Checked: inline links and images, reference definitions, HTML href/src. Skipped:
-absolute URLs, protocol-relative //host URLs, site-absolute /path links, pure
+included. Checked: inline links and images, reference definitions, HTML href/src. A
+repository-root /path link resolves against the repository root, as GitHub renders it.
+Skipped: absolute URLs, protocol-relative //host URLs, pure
 #anchors, and anything inside a code span or fenced code block. A
 target resolves when it is a tracked or untracked-but-not-ignored file, or a directory
 holding one; build outputs do not count. KNOWN_BROKEN lists the links that were already
@@ -18,6 +19,7 @@ Exit codes: 0 clean, 1 violations, 2 environment error or self-test failure.
 """
 
 import argparse
+import bisect
 import html.entities
 import os
 import posixpath
@@ -34,6 +36,16 @@ KNOWN_BROKEN = {
 
 _REF_DEF = re.compile(r"^ {0,3}\[[^\]]+\]:\s*(?:<([^>]*)>|(\S+))")
 _HTML = re.compile(r"""(?:href|src)\s*=\s*["']([^"']+)["']""")
+# unquoted attribute values are valid HTML: scan tags attribute by attribute so a quoted
+# value that merely mentions src=... is not read as an attribute of its own
+_HTML_TAG = re.compile(r"<[A-Za-z][^<>]*>")
+_HTML_ATTR = re.compile(r"""\s([^\s"'<>/=]+)(?:\s*=\s*(?:"[^"]*"|'[^']*'|([^\s"'=<>`]+)))?""")
+# a block ends at a blank line, a fence, or a line that opens a new block (heading, list
+# item, quote, thematic break, table row); links are parsed across the lines of one block
+_BLOCK_START = re.compile(r"^ {0,3}(?:#{1,6}(?:[ \t]|$)|[-*+](?:[ \t]|$)|\d{1,9}[.)](?:[ \t]|$)|>|(?:[-*_][ \t]*){3,}$|\|)")
+# a link may span at most this many lines: the scan of an unterminated destination runs
+# to the end of the block, so an unbounded block would make a run of `[a](((` quadratic
+_BLOCK_MAX_LINES = 16
 _FENCE = re.compile(r"^ {0,3}(```+|~~~+)")
 _SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.\-]*:")
 _CHAR_REF = re.compile(r"&(#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[a-zA-Z][a-zA-Z0-9]*);")
@@ -87,16 +99,21 @@ def targets(text):
     """(line number, link text, raw target) for every link outside code; split on \\n
     only so line numbers match grep and editors. The text is quoted in diagnostics so
     a rejection names the offending line, not just the target. Link text may nest one
-    level of brackets and the destination may hold balanced parentheses (CommonMark);
-    a destination spanning lines is not recognized, because targets() is line-based so
-    diagnostics name the offending line. A fence closes only on
+    level of brackets and the destination may hold balanced parentheses (CommonMark).
+    Inline links are parsed across the lines of one block (a run of non-blank lines
+    that no heading, list item, quote, rule, table row or fence interrupts), so a
+    wrapped label or a destination on the next line is checked; the diagnostic names
+    the line the link opens on. A fence closes only on
     a bare marker line of the same character and at least the opening length
     (CommonMark forbids an info string on a closing fence); lines past an unclosed
     fence are skipped and reported by unbalanced()."""
     fence = None  # (char, opening length, opening line number)
+    block = []  # (line number, line) of the open block
     for lineno, line in enumerate(text.split("\n"), 1):
         m = _FENCE.match(line)
         if m:
+            yield from _block_targets(block)
+            block = []
             ch, size = m.group(1)[0], len(m.group(1))
             if fence is None:
                 fence = (ch, size, lineno)
@@ -105,22 +122,48 @@ def targets(text):
             continue
         if fence is not None:
             continue
-        # an escaped backtick is literal punctuation (CommonMark) and opens no span, but
-        # a backslash inside a span is literal too: there the backtick closes the span
-        # regardless of a preceding backslash, so only openers honor escapes
-        spans = _code_spans(line)
-        for label, raw in _inline_links(line, spans):
-            yield lineno, label, raw
+        if not line.strip() or _BLOCK_START.match(line) or len(block) >= _BLOCK_MAX_LINES:
+            yield from _block_targets(block)
+            block = []
+        if line.strip():
+            block.append((lineno, line))
+    yield from _block_targets(block)
+
+
+def _block_targets(block):
+    """targets() for one block of (line number, line) pairs."""
+    if not block:
+        return
+    starts, off = [], 0
+    for _, line in block:
+        starts.append(off)
+        off += len(line) + 1
+    body = "\n".join(line for _, line in block)
+    # an escaped backtick is literal punctuation (CommonMark) and opens no span, but
+    # a backslash inside a span is literal too: there the backtick closes the span
+    # regardless of a preceding backslash, so only openers honor escapes
+    spans = _code_spans(body)
+    found = [(block[bisect.bisect_right(starts, pos) - 1][0], label, raw)
+             for pos, label, raw in _inline_links(body, spans)]
+    for (lineno, line), start in zip(block, starts):
         m = _REF_DEF.match(line)
-        if m and not _in_spans(m.start(), spans):
+        if m and not _in_spans(start + m.start(), spans):
             # `<>` is a valid empty reference destination: `or` would collapse it
             # to None and crash resolve()
             raw = m.group(1) if m.group(1) is not None else m.group(2)
-            yield lineno, "[%s]" % m.group(0)[1:m.group(0).find("]")], raw
+            found.append((lineno, "[%s]" % m.group(0)[1:m.group(0).find("]")], raw))
         for m in _HTML.finditer(line):
-            if _in_spans(m.start(), spans):
+            if not _in_spans(start + m.start(), spans):
+                found.append((lineno, m.group(0), m.group(1)))
+        for tag in _HTML_TAG.finditer(line):
+            if _in_spans(start + tag.start(), spans):
                 continue
-            yield lineno, m.group(0), m.group(1)
+            for attr in _HTML_ATTR.finditer(tag.group(0)):
+                if attr.group(2) is not None and attr.group(1).lower() in ("href", "src"):
+                    found.append((lineno, "%s=%s" % (attr.group(1), attr.group(2)), attr.group(2)))
+    # stable: per line, inline links first, then the reference definition, then HTML
+    found.sort(key=lambda t: t[0])
+    yield from found
 
 
 def _in_spans(i, spans):
@@ -128,11 +171,39 @@ def _in_spans(i, spans):
     return any(a <= i < b for a, b in spans)
 
 
+def _bracket_matches(line, spans):
+    """{index of [: index of its matching ]} with escaped brackets literal and code spans
+    atomic (a bracket inside one neither opens nor closes); unmatched brackets are
+    absent."""
+    out, stack = {}, []
+    i, n, sp = 0, len(line), 0
+    while i < n:
+        while sp < len(spans) and spans[sp][1] <= i:
+            sp += 1
+        if sp < len(spans) and spans[sp][0] <= i:
+            i = spans[sp][1]
+            continue
+        c = line[i]
+        if c == "\\":
+            i += 2
+            continue
+        if c == "[":
+            stack.append(i)
+        elif c == "]" and stack:
+            out[stack.pop()] = i
+        i += 1
+    return out
+
+
 def _inline_links(line, spans=(), depth=0):
-    """(link text, raw destination) for [text](dest) and ![alt](dest), with balanced
-    brackets in the text and a destination parsed with full parenthesis nesting
-    ([x](doc((1)).md) names doc((1)).md, not doc). Escaped brackets are literal."""
+    """(offset of the opening bracket, link text, raw destination) for [text](dest) and
+    ![alt](dest), with balanced brackets in the text and a destination parsed with full
+    parenthesis nesting ([x](doc((1)).md) names doc((1)).md, not doc). Escaped brackets
+    are literal. `line` may span several lines of one block: a line ending is whitespace
+    around the destination and title, and the text may wrap. A link nested in a label
+    reports the offset of the outermost opening bracket."""
     i, n = 0, len(line)
+    match = _bracket_matches(line, spans)
     while i < n:
         if line[i] == "\\":
             i += 2
@@ -144,46 +215,32 @@ def _inline_links(line, spans=(), depth=0):
         if span_end is not None:
             i = span_end  # a code span is atomic: no link starts or ends inside it
             continue
-        # bd counts label brackets; depth stays the recursion level. A code span is
-        # atomic here too: a literal ] inside backticks is not a label delimiter.
-        # spans is sorted by start and j never moves backwards, so a cursor suffices
-        bd, j = 1, i + 1
-        sp = 0
-        while j < n and bd:
-            while sp < len(spans) and spans[sp][1] <= j:
-                sp += 1
-            if sp < len(spans) and spans[sp][0] <= j:
-                j = spans[sp][1]
-                continue
-            if line[j] == "\\":
-                j += 1
-            elif line[j] == "[":
-                bd += 1
-            elif line[j] == "]":
-                bd -= 1
-            j += 1
-        if bd or j >= n or line[j] != "(":
+        # the matching bracket comes from one precomputed pass, so an unclosed [ costs
+        # nothing and a block of them stays linear
+        close = match.get(i)
+        j = close + 1 if close is not None else n
+        if close is None or j >= n or line[j] != "(":
             # not a link: the bracket contents are ordinary text and are re-parsed
             # (a link nested in prose brackets is still a link); an unclosed one
             # re-parses the same way (CommonMark)
             i = i + 1
             continue
         k = j + 1
-        while k < n and line[k] in " \t":
+        while k < n and line[k] in " \t\n":
             k += 1
         if k < n and line[k] in "\"'":
             i = i + 1  # a destination cannot start with a quote; re-parse the contents
             continue
         if k < n and line[k] == "<":
             end = line.find(">", k + 1)
-            if end == -1:
+            if end == -1 or "\n" in line[k + 1:end]:  # a <destination> holds no line ending
                 i = i + 1
                 continue
             label = line[i + 1:j - 1]
-            yield label, line[k + 1:end]
+            yield i, label, line[k + 1:end]
             if depth < 16:  # an image nested in a link label is itself a link
                 inner = [(a - i - 1, b - i - 1) for a, b in spans if a >= i + 1 and b <= j - 1]
-                yield from _inline_links(label, inner, depth + 1)
+                yield from ((i, lb, rw) for _, lb, rw in _inline_links(label, inner, depth + 1))
             i = end + 1
             continue
         paren, k2 = 1, k
@@ -205,7 +262,7 @@ def _inline_links(line, spans=(), depth=0):
             # (parentheses inside the quotes are literal), up to the ")" that closes
             # the link's own opening parenthesis
             k3 = k2
-            while k3 < n and line[k3] in " \t":
+            while k3 < n and line[k3] in " \t\n":
                 k3 += 1
             if k3 < n and line[k3] in "\"'":
                 q = line[k3]
@@ -231,23 +288,23 @@ def _inline_links(line, spans=(), depth=0):
                 if pd:
                     i = i + 1  # unterminated title: CommonMark re-parses the contents
                     continue
-            while k3 < n and line[k3] in " \t":
+            while k3 < n and line[k3] in " \t\n":
                 k3 += 1
             if k3 >= n or line[k3] != ")":
                 i = i + 1  # garbage after the title: not a link, re-parse as text
                 continue
             label = line[i + 1:j - 1]
-            yield label, line[k:k2]
+            yield i, label, line[k:k2]
             if depth < 16:
                 inner = [(a - i - 1, b - i - 1) for a, b in spans if a >= i + 1 and b <= j - 1]
-                yield from _inline_links(label, inner, depth + 1)
+                yield from ((i, lb, rw) for _, lb, rw in _inline_links(label, inner, depth + 1))
             i = k3 + 1
             continue
         label = line[i + 1:j - 1]
-        yield label, line[k:k2]
+        yield i, label, line[k:k2]
         if depth < 16:
             inner = [(a - i - 1, b - i - 1) for a, b in spans if a >= i + 1 and b <= j - 1]
-            yield from _inline_links(label, inner, depth + 1)
+            yield from ((i, lb, rw) for _, lb, rw in _inline_links(label, inner, depth + 1))
         i = k2 + 1
 
 
@@ -268,9 +325,9 @@ def unbalanced(text):
 
 def resolve(doc, raw):
     """Repo-relative path the link names, or None when it is not a repository-relative
-    link. A protocol-relative //host/path URL names a site, and a site-absolute /path
-    link resolves against the site root on GitHub, not the repository — both are
-    skipped rather than guessed at. Fragments and queries split before percent-decoding:
+    link. A protocol-relative //host/path URL names a site and is skipped rather than
+    guessed at; a /path link resolves against the repository root, as GitHub renders
+    it. Fragments and queries split before percent-decoding:
     README.md%23x.md names the file README.md#x.md, not a fragment of README.md."""
     raw = raw.strip()
     # the fragment/query split happens only at unescaped delimiters, and CommonMark
@@ -285,8 +342,10 @@ def resolve(doc, raw):
         return None
     target = re.split(r"(?<!\\)[#?]", decoded, maxsplit=1)[0]
     target = unquote(re.sub(r"\\([!-/:-@\[-`{-~])", r"\1", target))
-    if not target or target.startswith("/"):
+    if not target or target.startswith("//"):
         return None
+    if target.startswith("/"):
+        return posixpath.normpath(target[1:] or ".")
     return posixpath.normpath(posixpath.join(posixpath.dirname(doc), target))
 
 
@@ -435,6 +494,28 @@ def self_test():
         ]),
         "doc/B.md": "",
         "doc/Missing(12).md": "",
+        # blocks: each case below shares one paragraph with the next, so the separating
+        # lines are chosen to end or continue it
+        "doc/C.md": "\n".join([
+            '<img src=MissingU.png> <a title="see src=NotAttr.md" href=B.md>',  # EXPECT MissingU: an unquoted attribute value; the quoted title is not an attribute
+            "[rootbad](/doc/MissingRoot.md) [rootok](/doc/README.md) [cdn2](//cdn.example.com/x.js)",  # EXPECT MissingRoot: /path resolves from the repository root
+            "[wrapped label",
+            "continues](MissingML1.md)",  # EXPECT MissingML1 (reported at line 3): the label wraps
+            "[dest](",
+            "MissingML2.md)",  # EXPECT MissingML2 (line 5): the destination starts on the next line
+            "[dest2](MissingML3.md",
+            ")",  # EXPECT MissingML3 (line 7): the closing parenthesis is on the next line
+            "[dest3](MissingML4.md",
+            '"title")',  # EXPECT MissingML4 (line 9): the title is on the next line
+            "[dest4](B.md",
+            '"title") [ok](',
+            "B.md)",  # EXPECT none: resolvable across lines
+            "- item [open",
+            "- next](MissingBlk.md)",  # EXPECT none: a list item ends the block, so no link spans it
+            "[brk](",
+            "",
+            "MissingBlank.md)",  # EXPECT none: a blank line ends the block
+        ]),
     }
     paths = {"doc/A.md", "doc/B.md", "doc/sub/C.md", "top.md", "deep/x/y/Z.md", "doc/D(2).md",
              "doc/README.md",
@@ -468,6 +549,12 @@ def self_test():
             "doc/A.md:33: broken link 'MissingEB2.md' (link text 'after') (no such path in the repository)",
             "doc/A.md:34: broken link 'MissingCS.md' (link text 'inside') (no such path in the repository)",
             "doc/A.md:34: broken link 'MissingCS2.md' (link text 'out') (no such path in the repository)",
+            "doc/C.md:1: broken link 'MissingU.png' (link text 'src=MissingU.png') (no such path in the repository)",
+            "doc/C.md:2: broken link '/doc/MissingRoot.md' (link text 'rootbad') (no such path in the repository)",
+            "doc/C.md:3: broken link 'MissingML1.md' (link text 'wrapped label\\ncontinues') (no such path in the repository)",
+            "doc/C.md:5: broken link 'MissingML2.md' (link text 'dest') (no such path in the repository)",
+            "doc/C.md:7: broken link 'MissingML3.md' (link text 'dest2') (no such path in the repository)",
+            "doc/C.md:9: broken link 'MissingML4.md' (link text 'dest3') (no such path in the repository)",
             "doc/A.md: KNOWN_BROKEN entry 'Fixed.md' is no longer broken; remove it"]
     if got != want:
         return False, got

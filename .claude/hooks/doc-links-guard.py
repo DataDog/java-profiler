@@ -22,7 +22,7 @@ _MD_EXTS = (".md", ".markdown")
 # copy runs only when it matches this digest; otherwise origin/main's blob runs if it
 # matches; otherwise the check is skipped with a diagnostic. Update the digest whenever
 # utils/check-doc-links.py changes (test_doc_links_guard.sh fails on drift).
-CHECKER_SHA256 = "df2653dfa4beb3e309b7d5745f1f3028d6c961aae6f93426d9e65510006d041f"
+CHECKER_SHA256 = "32bbedbc6b8619ed386bb903774c36c6ff0fbf1bca08e3f3ea67ac0e3733ba72"
 TRUSTED_REF = "refs/remotes/origin/main"
 
 
@@ -140,7 +140,9 @@ def main():
     rel_arg = "./" + rel if rel.startswith("-") else rel
     try:
         res = subprocess.run(
-            ["python3", checker, "--root", root, "--check-file", rel_arg],
+            # -I: no PYTHON* variables, user site or script directory on sys.path, so a
+            # PYTHONPATH naming an untrusted checkout cannot shadow a stdlib module
+            ["python3", "-I", checker, "--root", root, "--check-file", rel_arg],
             cwd=root, input=content, text=True, capture_output=True, timeout=15)
     except (OSError, subprocess.TimeoutExpired):
         return 0

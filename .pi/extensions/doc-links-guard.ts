@@ -14,7 +14,91 @@ import { homedir } from "node:os";
 // matches this digest; otherwise origin/main's blob runs if it matches; otherwise the
 // check is skipped with a diagnostic. Update the digest whenever check-doc-links.py
 // changes (test_doc_links_guard.sh fails on drift).
-const CHECKER_SHA256 = "df2653dfa4beb3e309b7d5745f1f3028d6c961aae6f93426d9e65510006d041f";
+const CHECKER_SHA256 = "32bbedbc6b8619ed386bb903774c36c6ff0fbf1bca08e3f3ea67ac0e3733ba72";
+
+// pi's edit tool matches against LF-normalized content and falls back to fuzzy matching
+// (edit-diff.ts): trailing whitespace, smart quotes, Unicode dashes and spaces compare
+// equal, all edits match the same original text, and when any edit needed the fuzzy
+// fallback the touched lines are rewritten from the normalized text while every other
+// line keeps its original bytes. previewEdits() reproduces that result so the checker
+// sees the document pi would write; null means pi's own edit would fail (allow).
+const toLF = (t: string) => t.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+const fuzzyNorm = (t: string) =>
+  t.normalize("NFKC").split("\n").map((l) => l.trimEnd()).join("\n")
+    .replace(/[\u2018\u2019\u201A\u201B]/g, "'")
+    .replace(/[\u201C\u201D\u201E\u201F]/g, '"')
+    .replace(/[\u2010\u2011\u2012\u2013\u2014\u2015\u2212]/g, "-")
+    .replace(/[\u00A0\u2002-\u200A\u202F\u205F\u3000]/g, " ");
+const lineSpans = (t: string) => {
+  let o = 0;
+  return (t.match(/[^\n]*\n|[^\n]+/g) ?? []).map((l) => ({ start: o, end: (o += l.length) }));
+};
+type Repl = { index: number; length: number; text: string };
+const applyRepls = (content: string, repls: Repl[], offset = 0) => {
+  let out = content;
+  for (const r of [...repls].sort((a, b) => b.index - a.index)) {
+    out = out.slice(0, r.index - offset) + r.text + out.slice(r.index - offset + r.length);
+  }
+  return out;
+};
+export function previewEdits(original: string, edits: Record<string, unknown>[]): string | null {
+  const content = toLF(original);
+  const olds: string[] = [];
+  const news: string[] = [];
+  for (const e of edits) {
+    if (typeof e?.oldText !== "string" || e.oldText === "") return null;
+    olds.push(toLF(e.oldText));
+    news.push(typeof e.newText === "string" ? toLF(e.newText) : "");
+  }
+  if (olds.length === 0) return null;
+  const fuzzy = !olds.every((o) => content.includes(o));
+  const base = fuzzy ? fuzzyNorm(content) : content;
+  const repls: Repl[] = [];
+  for (let n = 0; n < olds.length; n++) {
+    let needle = olds[n]!;
+    let index = base.indexOf(needle);
+    if (index === -1) {
+      needle = fuzzyNorm(needle);
+      index = base.indexOf(needle);
+    }
+    if (index === -1) return null;
+    if (fuzzyNorm(base).split(fuzzyNorm(olds[n]!)).length - 1 > 1) return null; // not unique
+    repls.push({ index, length: needle.length, text: news[n]! });
+  }
+  repls.sort((a, b) => a.index - b.index);
+  for (let n = 1; n < repls.length; n++) {
+    if (repls[n - 1]!.index + repls[n - 1]!.length > repls[n]!.index) return null; // overlap
+  }
+  if (!fuzzy) return applyRepls(base, repls);
+  // widen each replacement to the lines it touches and rewrite those from the normalized
+  // text; every other line keeps its original text
+  const ol = lineSpans(content);
+  const bl = lineSpans(base);
+  if (ol.length !== bl.length) return null;
+  const groups: { start: number; end: number; repls: Repl[] }[] = [];
+  for (const r of repls) {
+    const start = bl.findIndex((l) => r.index >= l.start && r.index < l.end);
+    if (start === -1) return null;
+    let end = start;
+    while (end < bl.length && bl[end]!.end < r.index + r.length) end++;
+    if (end >= bl.length) return null;
+    const last = groups[groups.length - 1];
+    if (last && start < last.end) {
+      last.end = Math.max(last.end, end + 1);
+      last.repls.push(r);
+    } else {
+      groups.push({ start, end: end + 1, repls: [r] });
+    }
+  }
+  let out = "";
+  let pos = 0;
+  for (const g of groups) {
+    out += content.slice(pos, ol[g.start]!.start);
+    out += applyRepls(base.slice(bl[g.start]!.start, bl[g.end - 1]!.end), g.repls, bl[g.start]!.start);
+    pos = ol[g.end - 1]!.end;
+  }
+  return out + content.slice(pos);
+}
 
 // In-loop floor for the doc-reference constraint that utils/check-doc-links.py enforces
 // repo-wide: markdown an agent writes may not introduce a link to a path the repository
@@ -147,20 +231,12 @@ export default function (pi: ExtensionAPI) {
         return undefined; // unreadable target: allow, the edit call itself will fail
       }
       // pi's edit tool carries {edits: [{oldText, newText}]}; other harnesses use a
-      // single old/new pair. oldText matches at most once (pi's unique-match contract);
-      // a function replacement keeps `$` sequences in newText literal.
+      // single old/new pair. previewEdits() applies pi's matching semantics (LF
+      // normalization, fuzzy fallback), so a call pi would accept is checked too.
       const edits = Array.isArray(input.edits)
         ? (input.edits as Record<string, unknown>[])
         : [{ oldText: input.oldText ?? input.old_string, newText: input.newText ?? input.new_string }];
-      for (const e of edits) {
-        const oldText = typeof e?.oldText === "string" ? e.oldText : null;
-        if (oldText === null || !doc.includes(oldText)) {
-          doc = null; // cannot reconstruct the result: allow, the edit call will fail
-          break;
-        }
-        const newText = typeof e?.newText === "string" ? e.newText : "";
-        doc = doc.replace(oldText, () => newText);
-      }
+      doc = previewEdits(doc, edits); // null: pi's edit would fail, so allow
     }
     if (doc === null) return undefined;
     const checker = checkerFile(root);
@@ -170,7 +246,9 @@ export default function (pi: ExtensionAPI) {
     let res;
     try {
       res = spawnSync(
-        "python3", [checker, "--root", root, "--check-file", relArg],
+        // -I: no PYTHON* variables, user site or script directory on sys.path, so a
+        // PYTHONPATH naming an untrusted checkout cannot shadow a stdlib module
+        "python3", ["-I", checker, "--root", root, "--check-file", relArg],
         { cwd: root, input: doc, encoding: "utf8", timeout: 15_000 },
       );
     } finally {
