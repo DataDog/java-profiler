@@ -576,17 +576,32 @@ class CliTest(unittest.TestCase):
         self.assertIn("cannot push another fix", out["reason"])
         self.assertIsNone(self.cli("status")["pending_handoff"])
 
-    def test_trigger_bits_consumes_the_bits_red_event(self):
+    def bits_routes(self, state="failure"):
+        return {"GET repos/o/r/commits/%s/status" % self.head:
+                {"statuses": [{"context": P.BITS_CONTEXT, "state": state}]}}
+
+    def test_trigger_bits_needs_a_live_failure_and_consumes_its_event_once(self):
         self.cli("start")
-        self.assertEqual(self.cli("trigger-bits", "--reason", "r")["result"], "requested")
-        self.assertEqual(self.cli("status")["bits_rerequested"], [self.head])
-        # Simulate the bits_red event waiting in the inbox, then the retry path: both the
-        # fresh request and the already-requested recovery consume the event.
-        self.edit_state(inbox={"bits:" + self.head:
-                               {"kind": "bits_red", "key": "bits:" + self.head, "head": self.head}})
-        self.assertEqual(self.cli("trigger-bits", "--reason", "r")["result"], "already_requested")
-        self.assertEqual(self.cli("status")["inbox"], {})
-        self.assertIn("bits:" + self.head, self.cli("status")["surfaced"])
+        args = ("trigger-bits", "--head", self.head, "--reason", "all-refuted")
+        self.assertIn("no pending failed Bits review", self.cli(*args, rc=1)["reason"])
+        url = "GET repos/o/r/issues/1/comments"
+        self.routes(dict(self.bits_routes(), **{url: [{"id": 30, "user": AUTHOR, "body": "finding"}]}))
+        events = self.cli("wait", "--immediate", "--max-wait", "0")["events"]
+        self.assertEqual({ev["key"] for ev in events}, {"bits:" + self.head, "comment:30"})
+        self.assertIn("handle the queued review findings", self.cli(*args, rc=1)["reason"])
+        self.cli("ack", "comment:30")
+        self.routes(self.bits_routes("success"))
+        self.assertIn("not failing", self.cli(*args, rc=1)["reason"])
+        self.routes(self.bits_routes(), pr_state="closed")
+        self.assertIn("no longer open", self.cli(*args, rc=1)["reason"])
+        self.routes(self.bits_routes())
+        self.assertEqual(self.cli(*args)["result"], "requested")
+        self.assertEqual(self.cli(*args)["result"], "already_requested")
+        st = self.cli("status")
+        self.assertEqual((st["inbox"], st["bits_rerequested"]), ({}, [self.head]))
+        self.assertIn("bits:" + self.head, st["surfaced"])
+        self.assertEqual(sum(c["key"].startswith("POST ") and (c["body"] or {}).get("body") == P.BITS_TRIGGER
+                             for c in self.calls()), 1)
 
     def test_trusted_remote_resolved_by_base_repo_url(self):
         # A fork-style clone: two remotes, only one hosts the base repository. `start`
@@ -690,10 +705,10 @@ class CliTest(unittest.TestCase):
         self.routes({key: {"permission": "write", "user": WRITER}, url: [comment]})
         self.assertEqual(self.cli("wait", "--immediate")["events"][0]["key"], "comment:30")
         grant = self.cli("status")["perm_cache"]["2"]
-        self.edit_state(perm_cache={"2": dict(grant, until=1)})
+        self.edit_state(perm_cache={"2": dict(grant, until=1)}, next_poll_at=0)
         self.routes({url: [comment]})  # the permission endpoint now returns 404
-        for _ in range(2):
-            self.assertEqual(self.cli("wait", "--immediate", "--max-wait", "0")["outcome"], "continue")
+        self.assertEqual(self.cli("wait", "--max-wait", "0")["outcome"], "continue")
+        self.assertEqual(self.cli("wait", "--immediate", "--max-wait", "0")["outcome"], "continue")
         st = self.cli("status")
         self.assertNotIn("comment:30", st["inbox"])
         self.assertIn("30", st["untrusted"])
@@ -1019,6 +1034,20 @@ class CliTest(unittest.TestCase):
         self.write_marker()
         self.assertEqual(self.cli("push-and-reply")["result"], "pushed")
 
+    def test_undeclared_ignored_source_blocks_staging(self):
+        self.cli("start")
+        wt = self.worker()
+        name = "ddprof-lib/src/main/cpp/ghost.cpp"
+        self.write(name, "int ghost;\n", root=wt)
+        excluded = self.git("rev-parse", "--path-format=absolute", "--git-path", "info/exclude", cwd=wt)
+        with open(excluded, "a") as f:
+            f.write("\n" + name + "\n")
+        self.assertNotIn(name, self.git("status", "--porcelain", cwd=wt))
+        self.assertIn(name, self.stage_fix(wt, rc=1)["reason"])
+        self.assertIsNone(self.cli("status")["pending_handoff"])
+        os.unlink(os.path.join(wt, name))
+        self.assertEqual(self.stage_fix(wt)["result"], "staged")
+
     def test_staging_seeds_the_index_from_the_head(self):
         # A file tracked in the head but matched by a local ignore rule must still stage:
         # an empty temp index would make git add -A skip it and the patch would delete it.
@@ -1212,7 +1241,7 @@ class CliTest(unittest.TestCase):
         self.write(os.path.join(self.tmp, "b"), "answer", root="/")
         self.assertEqual(self.cli("reply", "--to", "20", "--kind", "issue",
                                   "--body-file", os.path.join(self.tmp, "b"), rc=1)["result"], "refused")
-        self.assertEqual(self.cli("trigger-bits", "--reason", "r", rc=1)["result"], "refused")
+        self.assertEqual(self.cli("trigger-bits", "--head", self.head, "--reason", "r", rc=1)["result"], "refused")
 
     def test_trigger_bits_refuses_a_moved_head(self):
         self.cli("start")
@@ -1225,7 +1254,17 @@ class CliTest(unittest.TestCase):
         out = self.cli("trigger-bits", "--reason", "r", "--head", old)
         self.assertEqual((out["result"], out["event_head"]), ("head_moved", old))
         self.assertEqual(self.cli("status")["bits_rerequested"], [])
-        self.assertEqual(self.cli("trigger-bits", "--reason", "r", "--head", new)["result"], "requested")
+        self.assertEqual(self.cli("trigger-bits", "--reason", "r", "--head", new)["result"], "head_moved")
+
+    def test_due_poll_delivers_only_the_head_move_with_an_old_inbox(self):
+        self.cli("start")
+        self.routes({"GET repos/o/r/issues/1/comments": [{"id": 30, "user": AUTHOR, "body": "old head"}]})
+        self.assertEqual(self.cli("wait", "--immediate")["events"][0]["key"], "comment:30")
+        self.edit_state(next_poll_at=0)
+        moved = "c" * 40
+        self.routes({}, head=moved)
+        for _ in range(2):
+            self.assertEqual([e["key"] for e in self.cli("wait", "--max-wait", "0")["events"]], ["head:" + moved])
 
     def test_wait_stops_at_the_cap_even_with_a_full_inbox(self):
         self.cli("start")
@@ -1447,7 +1486,9 @@ class CliTest(unittest.TestCase):
         self.cli("start")
         wt = self.worker()
         self.assertIn("CHANGES_REQUESTED", self.stage_fix(wt, reviewers=["eve"], rc=1)["reason"])
-        self.routes({"GET repos/o/r/pulls/1/reviews": [{"id": 1, "user": WRITER, "state": "CHANGES_REQUESTED"}]})
+        self.routes({"GET repos/o/r/pulls/1/reviews": [
+            {"id": 1, "user": WRITER, "state": "CHANGES_REQUESTED"},
+            {"id": 2, "user": WRITER, "state": "COMMENTED"}]})
         self.stage_fix(wt, reviewers=["bob"])
         self.assertEqual(self.cli("status")["pending_handoff"]["reviewers"], ["bob"])
 
@@ -1773,10 +1814,12 @@ class CliTest(unittest.TestCase):
 
     def test_failed_status_update_keeps_command_work(self):
         self.cli("start")
+        self.routes(self.bits_routes())
+        self.cli("wait", "--immediate", "--max-wait", "0")
         with open(os.path.join(self.gh_dir, "fail.json"), "w") as f:
             json.dump({"PATCH repos/o/r/issues/comments/%d" % self.cli("status")["status_comment_id"]:
                        ["gh: HTTP 502", 1]}, f)
-        out = self.cli("trigger-bits", "--reason", "x")
+        out = self.cli("trigger-bits", "--head", self.head, "--reason", "x")
         self.assertEqual((out["result"], out["status_update"]), ("requested", "deferred"))
         st = self.cli("status")
         self.assertEqual((st["bits_rerequested"], st["status_dirty"]), ([self.head], True))
@@ -2069,11 +2112,51 @@ class CliTest(unittest.TestCase):
         self.cli("start")
         self.edit_state(deadline_at=time.time() - 1)
         n = len(self.calls())
-        self.assertIn("two-hour cap is reached", self.cli("trigger-bits", "--reason", "r", rc=1)["reason"])
+        self.assertIn("two-hour cap is reached", self.cli("trigger-bits", "--head", self.head, "--reason", "r", rc=1)["reason"])
         self.write(os.path.join(self.tmp, "b"), "answer", root="/")
         out = self.cli("reply", "--to", "20", "--kind", "issue", "--body-file", os.path.join(self.tmp, "b"), rc=1)
         self.assertIn("two-hour cap is reached", out["reason"])
         self.assertFalse([c for c in self.calls()[n:] if c["key"].startswith("POST ")])
+
+    def test_handoff_not_saved_when_the_deadline_passes_during_preparation(self):
+        self.cli("start")
+        wt = self.worker()
+        self.write("ddprof-lib/src/main/cpp/a.cpp", "int a = 42;\n", root=wt)
+        self.routes({"GET repos/o/r/issues/1/comments": [{"id": 30, "user": AUTHOR, "body": "fix"}]})
+        self.cli("wait", "--immediate")
+        mod = self.load_cli()
+        os.chdir(wt)
+        real_api, real_run = mod.gh_api, mod.run
+        before = time.time()
+        deadline = self.cli("status")["deadline_at"]
+        stage = ["stage-handoff", "--pr", "1", "--kind", "fix", *self.handoff_files(),
+                 "--scope", "ddprof-lib/src/main/cpp/a.cpp", "--ack", "comment:30"]
+        for boundary in ("reviews", "diff"):
+            with self.subTest(boundary=boundary):
+                now = [before]
+
+                def api(path, method="GET", *args, **kw):
+                    result = real_api(path, method, *args, **kw)
+                    if boundary == "reviews" and path.split("?")[0].endswith("/reviews"):
+                        now[0] = deadline
+                    return result
+
+                def run(cmd, *args, **kw):
+                    result = real_run(cmd, *args, **kw)
+                    if boundary == "diff" and cmd[:2] == ["git", "diff"] and "--binary" in cmd:
+                        now[0] = deadline
+                    return result
+
+                with unittest.mock.patch.object(mod, "gh_api", api), \
+                        unittest.mock.patch.object(mod, "run", run), \
+                        unittest.mock.patch.object(mod.time, "time", side_effect=lambda: now[0]), \
+                        contextlib.redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(mod.main(stage), 1)
+                self.assertIn("two-hour cap", json.loads(out.getvalue())["reason"])
+                st = self.cli("status")
+                self.assertEqual((st["status"], st["pending_handoff"]), ("running", None))
+                self.assertIn("comment:30", st["inbox"])
+                self.assertFalse([name for name in os.listdir(os.path.dirname(self.state_path())) if name.endswith(".patch")])
 
     def test_worker_deadline_is_rechecked_after_preparatory_reads(self):
         self.cli("start")
@@ -2083,7 +2166,10 @@ class CliTest(unittest.TestCase):
         deadline = self.cli("status")["deadline_at"]
         path = os.path.join(self.tmp, "body")
         self.write(path, "answer\n")
-        for args, read_path in ((["trigger-bits", "--reason", "all reviewed"], "repos/o/r/pulls/1"),
+        self.routes(self.bits_routes())
+        self.cli("wait", "--immediate", "--max-wait", "0")
+        for args, read_path in ((["trigger-bits", "--head", self.head, "--reason", "all reviewed"],
+                                 "repos/o/r/commits/%s/status" % self.head),
                                 (["reply", "--to", "20", "--kind", "issue", "--body-file", path],
                                  "repos/o/r/issues/1/comments")):
             with self.subTest(command=args[0]):
@@ -2129,7 +2215,11 @@ class CliTest(unittest.TestCase):
         self.assertIn("no push attempted", json.loads(out.getvalue())["reason"])
         self.assertEqual(self.git("ls-remote", "origin", "refs/heads/topic").split()[0], self.head)
         st = self.cli("status")
-        self.assertEqual((st["pending_handoff"]["phase"], st["fix_rounds_used"]), ("pushing", 0))
+        self.assertEqual((st["pending_handoff"]["phase"], st["fix_rounds_used"]), ("committed", 0))
+        self.assertNotIn("candidate", st["pending_handoff"])
+        self.cli("resolve-handoff", "--note", "No push was attempted")
+        self.cli("stop", "--reason", "Start with a fresh cap")
+        self.assertEqual(self.cli("start")["result"], "started")
 
     def test_push_stops_when_the_cap_passes_during_the_rebase_fetch(self):
         self.cli("start")

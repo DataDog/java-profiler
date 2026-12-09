@@ -166,9 +166,9 @@ function passes every argument through untouched.
      failed.
    - `ci_cancelled`: only cancelled checks keep CI from green, and no newer run replaces
      them. Do not rerun; `ack` it and leave it for the summary.
-   - `bits_red`: handle every finding as a thread. When all are refuted and replied,
-     run `b trigger-bits --pr <n> --head <the event's head> --reason all-refuted`
-     (the event carries the head; the command refuses a PR that has moved on).
+   - `bits_red`: handle the findings first. When all are refuted and acknowledged,
+     run `b trigger-bits --pr <n> --head <the event's head> --reason all-refuted`.
+     The command requires the pending event and a current failure on the watched head.
    - `conflict`: stage a `rebase` with your resolution plan.
    - `head_moved`: someone else pushed. Stage a `decision` naming the new head and exit.
 3. **Fix.** Edit only files inside the scope-guard allowlist
@@ -186,8 +186,8 @@ function passes every argument through untouched.
    [--reviewers <logins>]`.
 
    `--reviewers` names the authors of `CHANGES_REQUESTED` reviews the fix addresses.
-   The CLI refuses files outside the allowlist or the scope, declared files a local
-   ignore rule kept out of the patch, staging from the session checkout, and reviewers
+   The CLI refuses files outside the allowlist or scope, ignored untracked source files,
+   staging from the session checkout, and reviewers
    who did not request changes. Exit after it succeeds.
    Never post a reply that names the fix before the session pushed it (`reply`
    refuses `{commit}`).
