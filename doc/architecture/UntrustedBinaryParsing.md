@@ -21,21 +21,25 @@ index and LEB128 value read from the image is attacker-controlled.
    size before dereferencing the entry. Before finishing, grep the file for the raw form
    (`strtab +`, `_ptr +=`, `e_phoff`) and route or justify each hit.
 3. **Validate a decoded advance in integer space, then move the pointer.** Read the
-   decoded length into a local with the record-bounded overload (`getLeb(end)`,
-   `getSLeb(end)`): it clamps `end` to `_section_end` on entry and its byte reads stop at
-   the record boundary. Then check `_ptr <= end` before the remaining-bytes check
-   (`len <= (size_t)(end - _ptr)`), and only then `_ptr += len`: a section-bounded read
-   (`getLeb()`, `skipLeb()`, `get32()`) can leave `_ptr` past `end`, and `end - _ptr`
-   then underflows to a huge `size_t` that passes the check. Never fold the read and the
-   advance into one expression (`_ptr += getLeb()`): the unchecked value forms the
-   out-of-bounds pointer before any check, which is the pattern that rule 1 forbids.
+   decoded length into a local with the record-bounded overload (`getLeb(end, out)`,
+   `getSLeb(end, out)`): it clamps `end` to `_section_end` on entry, its byte reads stop at
+   the record boundary, and it returns `false` (leaving `out` unusable and `_ptr` at `end`)
+   when no terminating byte arrives in time or the value does not fit 32 bits. Reject the
+   field on `false`; the accumulated bits of a cut-off LEB are not a length. Then check
+   `_ptr <= end` before the remaining-bytes check (`len <= (size_t)(end - _ptr)`), and only
+   then `_ptr += len`: a section-bounded read (`getLeb()`, `skipLeb()`, `get32()`) can
+   leave `_ptr` past `end`, and `end - _ptr` then underflows to a huge `size_t` that passes
+   the check. Never fold the read and the advance into one expression
+   (`_ptr += getLeb()`): the unchecked value forms the out-of-bounds pointer before any
+   check, which is the pattern that rule 1 forbids. A block whose payload does not fit is
+   rejected whole, before any rule is selected from its length or any prefix is evaluated.
    Operands decoded inside a length-delimited block are bounded by the block end, not
    the record end. Reference: `DwarfParser::skipBytes()`, which every expression-length
-   skip in `parseInstructions()` goes through; `DwarfParser::parseExpression()`, whose
-   length read does not go through `skipBytes()` and repeats the guard (bounded
-   `getLeb(end)`, ordered `_ptr < end` check, every operand read bounded by the
-   expression end); and the augmentation-data-length reads in `parseEhFrame()` and
-   `parseFde()`.
+   skip in `parseInstructions()` goes through and which reports whether the block fit;
+   `DwarfParser::parseExpression()`, whose length read does not go through `skipBytes()`
+   and repeats the guard (bounded `getLeb(end, len)`, a payload that must fit the record,
+   every operand read bounded by the expression end); and the augmentation-data-length
+   reads in `parseEhFrame()` and `parseFde()`.
 4. **A missing size field gets a finite, logged fallback.** When a size the bounds depend
    on is absent (e.g. no `DT_STRSZ`), fall back to a named finite cap and log it with
    `Log::warn`; never fall back to `SIZE_MAX` (unbounded `memchr`) and never let a zero size

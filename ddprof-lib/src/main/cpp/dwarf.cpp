@@ -257,14 +257,15 @@ void DwarfParser::parseEhFrame(const char *eh_frame, size_t size) {
         _ptr = record_end;
         continue;
       }
-      cie.code_align = getLeb(record_end);
-      cie.data_align = getSLeb(record_end);
-      // Same terms as parseCie(): a zero factor is either a malformed value or
-      // a record that ended before the field.
-      cie.valid = cie.code_align != 0 && cie.data_align != 0;
-      if (!cie.valid) {
-        cie.code_align = sizeof(instruction_t);
-        cie.data_align = -(int)sizeof(void *);
+      // Same terms as parseCie(): a factor that is unreadable (the record ended
+      // or the LEB is unterminated) or zero leaves the platform defaults, invalid.
+      u32 code_align;
+      int data_align;
+      if (getLeb(record_end, code_align) && getSLeb(record_end, data_align) &&
+          code_align != 0 && data_align != 0) {
+        cie.code_align = code_align;
+        cie.data_align = data_align;
+        cie.valid = true;
       }
     } else {
       // FDE: parse frame description for the covered PC range. Without a
@@ -286,10 +287,12 @@ void DwarfParser::parseEhFrame(const char *eh_frame, size_t size) {
       u32 range_start = (u32)(getPtr() - _image_base);
       u32 range_len = get32();
       if (cie.has_z_augmentation) {
-        u32 aug_len = getLeb(record_end);  // getLeb reads the length; the value is image-supplied
-        // Check in integer space before the advance (an unchecked `_ptr += aug_len` is UB
-        // past the section); `_ptr > record_end` first keeps the difference from underflowing.
-        if (_ptr > record_end || aug_len > (size_t)(record_end - _ptr)) {
+        // An unreadable length, or one that overruns the record, ends the walk. Check in
+        // integer space before the advance (an unchecked `_ptr += aug_len` is UB past the
+        // section); a successful read leaves _ptr <= record_end, so the difference
+        // cannot underflow.
+        u32 aug_len;
+        if (!getLeb(record_end, aug_len) || aug_len > (size_t)(record_end - _ptr)) {
           break;
         }
         _ptr += aug_len;
@@ -352,19 +355,20 @@ DwarfParser::CieInfo DwarfParser::parseCie() {
     _ptr += 2;  // address_size, segment_selector_size
   }
 
-  cie.code_align = getLeb(cie_end);
-  cie.data_align = getSLeb(cie_end);
   // Neither factor is ever legitimately zero: code_align multiplies every
   // DW_CFA_advance_loc delta (zero collapses all rows onto range_start) and
   // data_align multiplies every register offset (zero makes walkDwarf read
-  // the caller pc from sp+0). Zero is also what getLeb()/getSLeb() return
-  // when the CIE's declared length stops before the field, so this one check
-  // covers both the malformed-value and the truncated-record cases.
-  if (cie.code_align == 0 || cie.data_align == 0) {
-    cie.code_align = sizeof(instruction_t);
-    cie.data_align = -(int)sizeof(void *);
+  // the caller pc from sp+0). A factor the read could not decode (the CIE's
+  // declared length stops before it, or the LEB never terminates) is rejected
+  // the same way: the defaults stay and the CIE stays invalid.
+  u32 code_align;
+  int data_align;
+  if (!getLeb(cie_end, code_align) || !getSLeb(cie_end, data_align) ||
+      code_align == 0 || data_align == 0) {
     return cie;
   }
+  cie.code_align = code_align;
+  cie.data_align = data_align;
 
   _ptr = cie_end;
   cie.valid = true;
@@ -422,8 +426,8 @@ void DwarfParser::parseFde() {
   if (cie.has_z_augmentation) {
     // Same integer-space check as parseEhFrame(): an unchecked advance by the
     // image-supplied aug-data length forms a pointer past the section (UB).
-    u32 aug_len = getLeb(fde_end);
-    if (_ptr > fde_end || aug_len > (size_t)(fde_end - _ptr)) {
+    u32 aug_len;
+    if (!getLeb(fde_end, aug_len) || aug_len > (size_t)(fde_end - _ptr)) {
       return;
     }
     _ptr += aug_len;
@@ -533,16 +537,22 @@ void DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         cfa_off = getLeb();
         break;
       case DW_CFA_def_cfa_expression: {
-        u32 len = getLeb(end);
-        cfa_reg = len == 11 ? DW_REG_PLT : DW_REG_INVALID;
+        // The PLT rule is selected by the payload length, so only a payload that
+        // is wholly inside the record may select it. An unreadable length or a
+        // payload overrunning the record leaves the CFA unknown, as any other
+        // expression does, and ends the record (both reads leave _ptr at `end`).
+        u32 len;
+        bool fits = getLeb(end, len) && skipBytes(len, end);
+        cfa_reg = fits && len == 11 ? DW_REG_PLT : DW_REG_INVALID;
         cfa_off = DW_STACK_SLOT;
-        skipBytes(len, end);
         break;
       }
       case DW_CFA_expression: {
         skipLeb();
-        u32 len = getLeb(end);
-        skipBytes(len, end);
+        u32 len;
+        if (getLeb(end, len)) {
+          skipBytes(len, end);
+        }
         break;
       }
       case DW_CFA_offset_extended_sf:
@@ -569,17 +579,24 @@ void DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         skipLeb();
         skipLeb();
         break;
-      case DW_CFA_val_expression:
-        if (getLeb(end) == DW_REG_PC) {
+      case DW_CFA_val_expression: {
+        u32 reg;
+        if (!getLeb(end, reg)) {
+          break;  // unreadable register: the record ends, no rule changes
+        }
+        if (reg == DW_REG_PC) {
           int pc_off = parseExpression(end);
           if (pc_off != 0) {
             fp_off = DW_PC_OFFSET | (pc_off << 1);
           }
         } else {
-          u32 len = getLeb(end);
-          skipBytes(len, end);
+          u32 len;
+          if (getLeb(end, len)) {
+            skipBytes(len, end);
+          }
         }
         break;
+      }
 #ifdef __aarch64__
       case DW_CFA_AARCH64_negate_ra_state:
         break;
@@ -640,7 +657,11 @@ static size_t fixedOperandSize(u8 op) {
 
 // Parse a limited subset of DWARF expressions, which is used in
 // DW_CFA_val_expression to point to the previous PC relative to the current PC.
-// Returns the offset of the previous PC from the current PC.
+// Returns the offset of the previous PC from the current PC, or 0 when the
+// expression is rejected: an unreadable length, a payload that does not fit
+// the record, or an operand that cannot be decoded. A rejected expression is
+// never evaluated, and _ptr is left at the end of the window the failure
+// concerns, so the caller resumes at (or past the end of) its record.
 // `end` is the enclosing record's end: an image-supplied expression length
 // overrunning the record must not feed the next record's bytes into the
 // expression decoder.
@@ -649,11 +670,21 @@ int DwarfParser::parseExpression(const char *end) {
   int tos = 0;
 
   if (end > _section_end) end = _section_end;
-  u32 len = getLeb(end);
+  u32 len;
+  if (!getLeb(end, len)) {
+    Log::warn("Unreadable DWARF expression length in %s", _name);
+    return 0;
+  }
   // Bound in integer space, as skipBytes() does: `_ptr + len` with an
-  // image-supplied len can point past the record (UB before any comparison),
-  // and `_ptr < end` first keeps `end - _ptr` from underflowing.
-  const char *expr_end = _ptr < end && len <= (size_t)(end - _ptr) ? _ptr + len : end;
+  // image-supplied len can point past the record (UB before any comparison).
+  // A successful read leaves _ptr <= end, so `end - _ptr` cannot underflow. An
+  // expression cut off by the record end is not a prefix to evaluate.
+  if (len > (size_t)(end - _ptr)) {
+    Log::warn("DWARF expression overruns its record in %s", _name);
+    _ptr = end;
+    return 0;
+  }
+  const char *expr_end = _ptr + len;
 
   // Every operand read is bounded by expr_end, so an operand cannot consume
   // the CFI bytes that follow the expression.
@@ -667,7 +698,7 @@ int DwarfParser::parseExpression(const char *end) {
     }
     switch (op) {
     case DW_OP_breg_pc:
-      pc_off = getSLeb(expr_end);
+      if (!getSLeb(expr_end, pc_off)) return 0;
       break;
     case DW_OP_const1u:
       tos = get8();
@@ -685,11 +716,14 @@ int DwarfParser::parseExpression(const char *end) {
     case DW_OP_const4s:
       tos = get32();
       break;
-    case DW_OP_constu:
-      tos = getLeb(expr_end);
+    case DW_OP_constu: {
+      u32 v;
+      if (!getLeb(expr_end, v)) return 0;
+      tos = v;
       break;
+    }
     case DW_OP_consts:
-      tos = getSLeb(expr_end);
+      if (!getSLeb(expr_end, tos)) return 0;
       break;
     case DW_OP_minus:
       pc_off -= tos;
