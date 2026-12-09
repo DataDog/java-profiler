@@ -38,7 +38,7 @@ extern "C" int64_t safestore64_impl(int64_t* adr, int64_t value);
 #define NOSANALIGSANITIZE __attribute__((no_sanitize("alignment")))
 // Plain loads of untrusted memory: a sanitizer report from a signal handler unwinds
 // through libgcc, which can fault where no landing pad recovers it.
-#define NOSANITIZE_UNTRUSTED_LOAD __attribute__((no_sanitize("address", "undefined")))
+#define NOSANITIZE_UNTRUSTED_LOAD __attribute__((no_sanitize("address", "alignment", "null")))
 
 class SafeAccess {
 public:

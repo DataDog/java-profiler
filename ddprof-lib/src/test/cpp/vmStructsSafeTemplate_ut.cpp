@@ -104,6 +104,9 @@ TEST_F(VMStructsSafeTemplateTest, PlainLoadsInsideAWindowReadWithoutSafeAccess) 
 // The sanitizer builds abort on a checked misaligned load; walk-path plain loads
 // read untrusted slots, so they must load instead of reporting from a signal handler.
 TEST_F(VMStructsSafeTemplateTest, PlainLoadsReadMisalignedMemory) {
+#ifndef ASAN_ENABLED
+    GTEST_SKIP() << "only the sanitizer builds check alignment";
+#endif
     alignas(16) unsigned char bytes[32] = {};
     for (size_t i = 0; i < sizeof(bytes); i++) {
         bytes[i] = static_cast<unsigned char>(i + 1);
