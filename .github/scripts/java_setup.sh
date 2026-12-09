@@ -86,10 +86,6 @@ function prepareJdk() {
       exit 1
     fi
     fetchAndExtract "${URL}" "${target_path}" 1 sudo || exit 1
-    if [[ "${arch}" != "aarch64" ]]; then
-      # rename the bundled libstdc++.so to avoid conflicts with the system one
-      sudo mv ${target_path}/etc/libc++/libstdc++.so.6 ${target_path}/etc/libc++/libstdc++.so.6.bak
-    fi
     return
   fi
 

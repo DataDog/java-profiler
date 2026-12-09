@@ -72,7 +72,7 @@ ARCH_LIKE_RE = re.compile(r"(?:x86|x64|amd|arm|aarch|i386|ppc|s390)[\w_]*")
 # glob matching nothing synthetic, so a JDK variant missing from here makes two
 # genuinely disjoint entries look like duplicates and fail validation.
 _SYNTHETIC_JDK_BASES = ("8", "11", "17", "21", "25")
-_SYNTHETIC_JDK_SUFFIXES = ("", "-orcl", "-j9", "-ibm", "-graal")
+_SYNTHETIC_JDK_SUFFIXES = ("", "-orcl", "-j9", "-ibm", "-graal", "-zing")
 _SYNTHETIC_JDKS = tuple(
     base + suffix
     for base in _SYNTHETIC_JDK_BASES

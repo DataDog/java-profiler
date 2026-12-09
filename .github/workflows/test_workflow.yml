@@ -63,9 +63,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # java_version: [ "8", "8-orcl", "8-j9", "8-zing", "8-ibm", "11", "11-j9", "11-zing", "17", "17-j9", "17-zing", "17-graal", "21", "21-zing", "21-graal", "25", "25-graal" ]
-        # FIXME: Zing disabled - Azul pulled public CDN access
-        java_version: [ "8", "8-orcl", "8-j9", "8-ibm", "11", "11-j9", "17", "17-j9", "17-graal", "21", "21-graal", "25", "25-graal" ]
+        java_version: [ "8", "8-orcl", "8-j9", "8-ibm", "11", "11-j9", "17", "17-j9", "17-zing", "17-graal", "21", "21-zing", "21-graal", "25", "25-graal" ]
         config: ${{ fromJson(inputs.configuration) }}
     runs-on: ubuntu-latest
     timeout-minutes: 180
@@ -114,11 +112,6 @@ jobs:
           sudo apt-get install -y curl zip unzip libgtest-dev libgmock-dev binutils gdb
           # Install debug symbols for system libraries
           sudo apt-get install -y libc6-dbg
-          if [[ ${{ matrix.java_version }} =~ "-zing" ]]; then
-            sudo apt-get install -y g++-9 gcc-9
-            sudo update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-9 100 --slave /usr/bin/g++ g++ /usr/bin/g++-9
-            sudo update-alternatives --set gcc /usr/bin/gcc-9
-          fi
       - name: Extract Versions
         if: steps.set_enabled.outputs.enabled == 'true'
         uses: ./.github/actions/extract_versions
@@ -443,11 +436,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # java_version: [ "8", "8-j9", "8-zing", "11", "11-j9", "11-zing", "17", "17-j9", "17-zing", "17-graal", "21", "21-zing", "21-graal", "23", "23-graal" ]
         # FIXME: Hotspot 8 and 11 versions are rather crashy in ASGCT on aarch64, so we are skipping them for now
-        # java_version: [ "8-j9", "8-zing", "11-j9", "11-zing", "17", "17-j9", "17-zing", "17-graal", "21", "21-zing", "21-graal", "25", "25-graal" ]
-        # FIXME: Zing disabled - Azul pulled public CDN access
-        java_version: [ "8-j9", "11-j9", "17", "17-j9", "17-graal", "21", "21-graal", "25", "25-graal" ]
+        java_version: [ "8-j9", "11-j9", "17", "17-j9", "17-zing", "17-graal", "21", "21-zing", "21-graal", "25", "25-graal" ]
         config: ${{ fromJson(inputs.configuration) }}
     runs-on:
       group: ARM LINUX SHARED
@@ -504,11 +494,6 @@ jobs:
           sudo apt install -y curl zip unzip clang make build-essential binutils gdb libgtest-dev libgmock-dev
           # Install debug symbols for system libraries
           sudo apt install -y libc6-dbg
-          if [[ ${{ matrix.java_version }} =~ "-zing" ]]; then
-            sudo apt -y install g++-9 gcc-9
-            sudo update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-9 100 --slave /usr/bin/g++ g++ /usr/bin/g++-9
-            sudo update-alternatives --set gcc /usr/bin/gcc-9
-          fi
       - name: Extract Versions
         if: steps.set_enabled.outputs.enabled == 'true'
         uses: ./.github/actions/extract_versions
