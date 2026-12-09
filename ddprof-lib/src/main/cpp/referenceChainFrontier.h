@@ -35,6 +35,9 @@ constexpr u8 FIRST_LOOK_SERVED = 2;
 namespace FrontierRootReport {
 constexpr u8 STATIC_FIELD_MASK = 1u << 0;
 constexpr u8 JNI_GLOBAL_MASK = 1u << 1;
+constexpr u8 SWEEP_REENLIST_MASK = 1u << 0;
+constexpr u8 SWEEP_AT_RISK_MASK = 1u << 1;
+constexpr u8 SWEEP_ALL_ACTIONS = SWEEP_REENLIST_MASK | SWEEP_AT_RISK_MASK;
 constexpr u32 STATIC_SWEEP_ATTEMPT_BIT = 1u << 31;
 } // namespace FrontierRootReport
 
@@ -109,6 +112,7 @@ typedef struct FrontierEntry {
   u8 edge_kind;
   u8 root_report_kind_mask; // STATIC_FIELD and JNI_GLOBAL reports accepted in the stamped attempt
   u8 anchor_rotation_flags; // fresh-queue pending and first-look-served bits
+  u8 root_report_sweep_actions; // SWEEP_* actions accepted in the stamped static-sweep sequence
 } FrontierEntry;
 
 static_assert(sizeof(FrontierEntry) == 64,
@@ -222,15 +226,17 @@ public:
   void updateRootKind(jlong tag, u8 root_kind);
 
   // Records an accepted durable-root report in a root or static-sweep attempt.
-  void markRootReportObserved(jlong tag, u8 root_kind, u32 attempt_id,
-                              bool static_sweep = false);
+  void markRootReportObserved(
+      jlong tag, u8 root_kind, u32 attempt_id, bool static_sweep = false,
+      u8 sweep_actions = FrontierRootReport::SWEEP_ALL_ACTIONS);
   // Checks current/prior-incomplete attempt stamps or index membership for a durable-root report.
   bool rootReportCompleted(jlong tag, u8 root_kind, bool anchor_indexed,
                            u32 attempt_id, u32 previous_attempt_id,
                            bool retrying_incomplete,
                            bool *weaker_root_noop = nullptr,
                            bool static_sweep = false,
-                           u32 retry_base_id = 0);
+                           u32 retry_base_id = 0,
+                           u8 *observed_sweep_actions = nullptr);
 
   // Fresh-turn flags share FrontierEntry's existing padding.
   // Pending turns survive index eviction; served turns do not regain fresh-lane priority.
