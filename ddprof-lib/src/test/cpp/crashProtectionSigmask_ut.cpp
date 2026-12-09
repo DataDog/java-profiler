@@ -309,6 +309,7 @@ TEST(CrashProtectionSigmask, DisarmKeepsTheCurrentMask) {
 // unblocks it. If its handler faults before arming a scope of its own, that fault must still
 // reach this landing pad rather than find no pad at all.
 constexpr int PAD_MISSING_EXIT = 3;
+constexpr int USR2_BLOCKED_EXIT = 4;
 std::atomic<int> g_pending_handler_runs{0};
 
 void pendingFaultingHandler(int) {
@@ -335,6 +336,11 @@ int faultWithSignalPendingAtLandingPad() {
     if (sigaction(SIGUSR2, &usr_sa, nullptr) != 0 || sigaction(SIGSEGV, &segv_sa, nullptr) != 0 ||
         sigaction(SIGBUS, &segv_sa, nullptr) != 0) {
         return 1;
+    }
+    sigset_t start_mask;
+    pthread_sigmask(SIG_BLOCK, nullptr, &start_mask);
+    if (sigismember(&start_mask, SIGUSR2) == 1) {
+        return USR2_BLOCKED_EXIT;  // restore() could not unblock it, so nothing would be tested
     }
     ProfiledThread::initCurrentThread();
     volatile int landings = 0;

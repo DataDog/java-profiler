@@ -248,9 +248,9 @@ public:
     // Publish `ctx` as this thread's landing pad; call after sigsetjmp()
     // returns 0.
     void install(sigjmp_buf* ctx);
-    // Reinstate the previous landing pad now, and the signal mask captured at
-    // construction (a no-op on Linux). Required at the sigsetjmp landing pad,
-    // before touching anything that could fault again.
+    // Reapply the signal mask captured at construction (a no-op on Linux) while this
+    // landing pad is still armed, then reinstate the previous one. Required at the
+    // sigsetjmp landing pad, before touching anything that could fault again.
     void restore();
     // Reinstate only the previous landing pad, as the destructor does. For exits that
     // did not jump, where the mask is already the one captured at construction.
