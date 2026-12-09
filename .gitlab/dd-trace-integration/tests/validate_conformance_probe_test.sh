@@ -213,6 +213,25 @@ PATH="${WORK}/bin-env:${PATH}" JAVA_HOME="/opt/java/openj9-25" \
     --arch=x64 --libc=glibc --jvm-type=openj9 \
     --output="${WORK}/validation-out.log" > "${WORK}/stdout.log" 2>&1 \
   || fail "JAVA_HOME leaked to jbang during conformance validation"
+
+# The jfrs validator prints decimal event counts ("83.0 events"); the
+# diagnostics rate parsers must consume the full number or a rerun's summary
+# reads only the trailing digit and reports 0.00/sec / 0% (POOR) while the
+# verdict itself passes. Pin the regex on both parser lines.
+[ "$(grep -cF -- "grep -oE '[0-9]+([.][0-9]+)? events'" "${SCRIPT}")" = 2 ] \
+  || fail "both ExecutionSample count parsers must accept decimal counts (e.g. 83.0 events)"
+pass "both count parsers accept decimal event counts"
+
+# The PR-comment report reads the same decimal counts from the same logs;
+# its sample, alloc and thread parsers (two scenarios each) need the
+# same full-number regex or the published report shows 0 samples/threads.
+REPORT_SCRIPT="${HERE}/../generate-report.sh"
+[ "$(grep -cF -- "grep -oE '[0-9]+([.][0-9]+)? events'" "${REPORT_SCRIPT}")" = 4 ] \
+  || fail "the report's four event-count parsers must accept decimal counts"
+[ "$(grep -cF -- "grep -oE '[0-9]+([.][0-9]+)? threads'" "${REPORT_SCRIPT}")" = 2 ] \
+  || fail "the report's two thread-count parsers must accept decimal counts"
+pass "all report count parsers accept decimal counts"
+
 pass "conformance validation unsets JAVA_HOME before invoking jbang"
 
 [ "${FAILED}" -eq 0 ] || exit 1

@@ -507,9 +507,9 @@ if [ "${HAVE_DIAGNOSTICS}" = "true" ]; then
   # Calculate actual sample rate from validation output
   # Read from OUTPUT_FILE if set, otherwise use VALIDATION_OUTPUT variable
   if [ -n "${OUTPUT_FILE}" ] && [ -f "${OUTPUT_FILE}" ]; then
-    ACTUAL_SAMPLES=$(grep "ExecutionSample:" "${OUTPUT_FILE}" | grep -oE '[0-9]+ events' | awk '{print $1}')
+    ACTUAL_SAMPLES=$(grep "ExecutionSample:" "${OUTPUT_FILE}" | grep -oE '[0-9]+([.][0-9]+)? events' | awk '{print $1}')
   else
-    ACTUAL_SAMPLES=$(echo "${VALIDATION_OUTPUT}" | grep "ExecutionSample:" | grep -oE '[0-9]+ events' | awk '{print $1}')
+    ACTUAL_SAMPLES=$(echo "${VALIDATION_OUTPUT}" | grep "ExecutionSample:" | grep -oE '[0-9]+([.][0-9]+)? events' | awk '{print $1}')
   fi
   if [ -n "${ACTUAL_SAMPLES}" ]; then
     ACTUAL_RATE=$(awk "BEGIN {printf \"%.2f\", ${ACTUAL_SAMPLES} / ${TEST_DURATION}}")

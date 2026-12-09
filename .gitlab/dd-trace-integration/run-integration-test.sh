@@ -294,12 +294,16 @@ CONFIG_NAME="${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}"
 # /tmp/jfr-validation on exit, and a rerun that aborts before a validator
 # writes its log (union write failure, zero windows, any early exit) would
 # otherwise re-publish the stale pass, which the gate reads as this run's
-# result. Clear this cell's verdict logs up front so such a rerun has no log
-# and the gates fail closed as "without a result".
+# result. Clear this cell's verdict logs and both scenario unions up front
+# so an aborted rerun leaves no log and the always-on artifact upload ships
+# no earlier run's union (each scenario clears its dump directory at
+# its own start).
 rm -f "/tmp/jfr-validation/profiler-only-${CONFIG_NAME}.log" \
       "/tmp/jfr-validation/tracer-profiler-${CONFIG_NAME}.log" \
       "${RESULTS_DIR}/profiler-only-${CONFIG_NAME}.log" \
-      "${RESULTS_DIR}/tracer-profiler-${CONFIG_NAME}.log"
+      "${RESULTS_DIR}/tracer-profiler-${CONFIG_NAME}.log" \
+      "${RESULTS_DIR}/profiler-only-${CONFIG_NAME}.union.jfr" \
+      "${RESULTS_DIR}/tracer-profiler-${CONFIG_NAME}.union.jfr"
 
 log_info "Results directory: ${RESULTS_DIR}"
 log_info "Java version:"

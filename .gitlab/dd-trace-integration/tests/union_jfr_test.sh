@@ -259,26 +259,29 @@ grep -qF "TEST_DURATION must be a number of seconds" "${SCRIPT}" \
   || fail "run-integration-test.sh must reject a non-numeric TEST_DURATION before using it in arithmetic"
 pass "a non-numeric TEST_DURATION is rejected before the arithmetic uses it"
 
-# A rerun that aborts before a validator writes its log must not re-publish
-# the previous invocation's verdicts: the run clears this cell's four verdict
-# logs before any scenario work runs. The pins match the rm's own text because
-# the bare log-path literals also appear in the VALIDATION_LOG writers, so
+# A rerun that aborts before rebuilding a scenario's output must not
+# re-publish the previous invocation's results: the run clears this cell's
+# four verdict logs and both stale unions before any scenario work runs.
+# The pins match the rm's own text because the bare path literals also
+# appear in the later VALIDATION_LOG, SCENARIO*_JFR and copy lines, so
 # greps for those alone stay green without the rm.
 # shellcheck disable=SC2016
 RM_FIRST='rm -f "/tmp/jfr-validation/profiler-only-${CONFIG_NAME}.log"'
 grep -qF "${RM_FIRST}" "${SCRIPT}" \
   || fail "run-integration-test.sh must clear the stale profiler-only verdict log before the run starts"
-RM_BLOCK=$(grep -F -A3 "${RM_FIRST}" "${SCRIPT}")
+RM_BLOCK=$(grep -F -A5 "${RM_FIRST}" "${SCRIPT}")
 # shellcheck disable=SC2016
 for op in '"/tmp/jfr-validation/tracer-profiler-${CONFIG_NAME}.log"' \
           '"${RESULTS_DIR}/profiler-only-${CONFIG_NAME}.log"' \
-          '"${RESULTS_DIR}/tracer-profiler-${CONFIG_NAME}.log"'; do
+          '"${RESULTS_DIR}/tracer-profiler-${CONFIG_NAME}.log"' \
+          '"${RESULTS_DIR}/profiler-only-${CONFIG_NAME}.union.jfr"' \
+          '"${RESULTS_DIR}/tracer-profiler-${CONFIG_NAME}.union.jfr"'; do
   case "${RM_BLOCK}" in
     *"${op}"*) ;;
     *) fail "the verdict-log clear must also remove ${op}" ;;
   esac
 done
-pass "all four stale verdict logs are cleared before any scenario work runs"
+pass "the four stale verdict logs and both stale unions are cleared before any scenario work runs"
 
 # The union's size floor must scale with the window count, not stay at the
 # 1KB a single newest dump used to satisfy: one non-trivial window among
