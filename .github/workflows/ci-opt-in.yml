@@ -1,0 +1,92 @@
+name: CI Opt-In
+
+# Coverage requested through PR labels, split from the baseline CI Run workflow so
+# label events never cancel the baseline run of the same commit. A label event
+# admits only the job its own label names; a synchronize or reopened event admits
+# the opt-ins the PR already carries, so a new commit re-runs them. Concurrency is
+# per PR and opt-in: only a newer run of the same opt-in on the same PR is
+# superseded, never the baseline run or another opt-in.
+
+on:
+  pull_request:
+    types: [synchronize, reopened, labeled]
+
+permissions:
+  contents: read
+  pull-requests: read
+  actions: read
+
+jobs:
+  test-release:
+    if: >-
+      (github.event.action == 'labeled' && github.event.label.name == 'test:release') ||
+      (github.event.action != 'labeled' && contains(github.event.pull_request.labels.*.name, 'test:release'))
+    concurrency:
+      group: pr-ci-optin-${{ github.event.pull_request.number }}-release
+      cancel-in-progress: true
+    uses: ./.github/workflows/test_workflow.yml
+    with:
+      configuration: '["release"]'
+
+  test-asan:
+    if: >-
+      (github.event.action == 'labeled' && github.event.label.name == 'test:asan') ||
+      (github.event.action != 'labeled' && contains(github.event.pull_request.labels.*.name, 'test:asan'))
+    concurrency:
+      group: pr-ci-optin-${{ github.event.pull_request.number }}-asan
+      cancel-in-progress: true
+    uses: ./.github/workflows/test_workflow.yml
+    with:
+      configuration: '["asan"]'
+
+  test-tsan:
+    if: >-
+      (github.event.action == 'labeled' && github.event.label.name == 'test:tsan') ||
+      (github.event.action != 'labeled' && contains(github.event.pull_request.labels.*.name, 'test:tsan'))
+    concurrency:
+      group: pr-ci-optin-${{ github.event.pull_request.number }}-tsan
+      cancel-in-progress: true
+    uses: ./.github/workflows/test_workflow.yml
+    with:
+      configuration: '["tsan"]'
+
+  fuzz:
+    if: >-
+      (github.event.action == 'labeled' && github.event.label.name == 'test:fuzz') ||
+      (github.event.action != 'labeled' && contains(github.event.pull_request.labels.*.name, 'test:fuzz'))
+    concurrency:
+      group: pr-ci-optin-${{ github.event.pull_request.number }}-fuzz
+      cancel-in-progress: true
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Cache Gradle Wrapper Binaries
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/wrapper/dists
+          key: gradle-wrapper-${{ runner.os }}-${{ hashFiles('gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-wrapper-${{ runner.os }}-
+      - name: Cache Gradle User Home
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/caches
+          key: gradle-caches-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-caches-${{ runner.os }}-
+      - name: Setup OS
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang
+      - name: Fuzz
+        run: ./gradlew :ddprof-lib:fuzz:fuzz -Pfuzz-duration=120 --no-daemon
+      - name: Upload crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-crashes
+          path: ddprof-lib/fuzz/build/fuzz-crashes/

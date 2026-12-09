@@ -14,7 +14,10 @@ on:
     tags-ignore:
       - v*
   pull_request:
-    types: [opened, synchronize, reopened, labeled]
+    # Label events never run baseline CI: a label addition would cancel the
+    # in-flight run of the same commit in the concurrency group above. Label-requested
+    # coverage is admitted by .github/workflows/ci-opt-in.yml instead.
+    types: [opened, synchronize, reopened]
   workflow_dispatch:
 
 permissions:
@@ -347,46 +350,13 @@ jobs:
     if: needs.check-for-pr.outputs.skip != 'true'
     outputs:
       configurations: ${{ steps.compute.outputs.configurations }}
-      run_fuzz: ${{ steps.compute.outputs.run_fuzz }}
     steps:
-      - name: Debounce label events
-        if: github.event.action == 'labeled'
-        run: |
-          echo "Waiting 30s to allow adding multiple labels..."
-          sleep 30
-      - name: Compute test configurations from PR labels
+      - name: Compute test configurations
         id: compute
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          # Always include debug
-          configs='["debug"'
-
-          # For PRs, check labels; for push/workflow_dispatch, use debug only
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            labels=$(gh api repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }} --jq '.labels[].name' 2>/dev/null) || labels=""
-
-            if echo "$labels" | grep -Fq "test:release"; then
-              configs="$configs"',"release"'
-            fi
-            if echo "$labels" | grep -Fq "test:asan"; then
-              configs="$configs"',"asan"'
-            fi
-            if echo "$labels" | grep -Fq "test:tsan"; then
-              configs="$configs"',"tsan"'
-            fi
-            if echo "$labels" | grep -Fq "test:fuzz"; then
-              echo "run_fuzz=true" >> "$GITHUB_OUTPUT"
-            else
-              echo "run_fuzz=false" >> "$GITHUB_OUTPUT"
-            fi
-          else
-            echo "run_fuzz=false" >> "$GITHUB_OUTPUT"
-          fi
-
-          configs="$configs]"
-          echo "configurations=$configs" >> "$GITHUB_OUTPUT"
-          echo "Test configurations: $configs"
+          # Baseline always tests debug; release, asan, tsan and fuzz are label
+          # opt-ins admitted by .github/workflows/ci-opt-in.yml.
+          echo "configurations=[\"debug\"]" >> "$GITHUB_OUTPUT"
 
   test-matrix:
     needs: [check-for-pr, check-formatting, compute-configurations]
@@ -422,40 +392,3 @@ jobs:
         with:
           body-file: test-summary.md
           comment-id: ci-test-results
-
-  fuzz:
-    needs: [check-for-pr, compute-configurations]
-    if: needs.check-for-pr.outputs.skip != 'true' && needs.compute-configurations.outputs.run_fuzz == 'true'
-    runs-on: ubuntu-latest
-    continue-on-error: true
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - name: Cache Gradle Wrapper Binaries
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.gradle/wrapper/dists
-          key: gradle-wrapper-${{ runner.os }}-${{ hashFiles('gradle/wrapper/gradle-wrapper.properties') }}
-          restore-keys: |
-            gradle-wrapper-${{ runner.os }}-
-      - name: Cache Gradle User Home
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.gradle/caches
-          key: gradle-caches-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
-          restore-keys: |
-            gradle-caches-${{ runner.os }}-
-      - name: Setup OS
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang
-      - name: Fuzz
-        run: ./gradlew :ddprof-lib:fuzz:fuzz -Pfuzz-duration=120 --no-daemon
-      - name: Upload crash artifacts
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: fuzz-crashes
-          path: ddprof-lib/fuzz/build/fuzz-crashes/

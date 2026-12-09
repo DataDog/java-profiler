@@ -59,26 +59,10 @@ class WorkflowShellTest(unittest.TestCase):
         return result.stdout
 
     def test_configurations_write_outputs_to_path_with_spaces(self):
-        script = step_script("ci.yml", "Compute test configurations from PR labels")
-        self.stub("bin/gh", 'printf "%s\\n" "$LABELS"\nexit "$GH_EXIT"\n')
+        script = step_script("ci.yml", "Compute test configurations")
         output = self.sandbox / "github outputs"
-        cases = (
-            ("push", "", "0", "false", '["debug"]'),
-            ("pull_request", "test:release\ntest:asan\ntest:tsan\ntest:fuzz", "0",
-             "true", '["debug","release","asan","tsan"]'),
-            ("pull_request", "unrelated", "0", "false", '["debug"]'),
-            ("pull_request", "test:release", "1", "false", '["debug"]'),
-        )
-        for event, labels, status, fuzz, configurations in cases:
-            with self.subTest(event=event, labels=labels, gh_status=status):
-                output.unlink(missing_ok=True)
-                self.run_step(script, {
-                    "github.event_name": event,
-                    "github.repository": "example/profiler",
-                    "github.event.pull_request.number": "42" if event == "pull_request" else "",
-                }, GITHUB_OUTPUT=str(output), LABELS=labels, GH_EXIT=status)
-                self.assertEqual(output.read_text(),
-                                 f"run_fuzz={fuzz}\nconfigurations={configurations}\n")
+        self.run_step(script, {}, GITHUB_OUTPUT=str(output))
+        self.assertEqual(output.read_text(), 'configurations=["debug"]\n')
 
     def test_jira_filing_publishes_key_or_warns(self):
         script = step_script("certification.yml", "File PROF ticket")
@@ -100,6 +84,76 @@ class WorkflowShellTest(unittest.TestCase):
                 else:
                     self.assertIn("::warning::Jira ticket could not be filed", stdout)
                     self.assertEqual(step_summary.read_text(), "")
+
+
+class WorkflowTriggerSplitTest(unittest.TestCase):
+    """Stdlib text assertions pinning the baseline/opt-in CI split: baseline CI
+    must never admit label events (any re-admission restarts baseline CI on a
+    label addition), each opt-in is admitted only by its own label event or the
+    labels a synchronize/reopened PR carries, and concurrency is isolated per
+    PR and opt-in so no opt-in — and no bookkeeping label — cancels another
+    run."""
+
+    # label -> concurrency-group suffix (also the test_workflow.yml config)
+    OPTINS = {"test:release": "release", "test:asan": "asan",
+              "test:tsan": "tsan", "test:fuzz": "fuzz"}
+
+    def setUp(self):
+        self.ci = (WORKFLOWS / "ci.yml").read_text()
+        self.optin = (WORKFLOWS / "ci-opt-in.yml").read_text()
+
+    def test_baseline_has_no_label_trigger(self):
+        self.assertIn("    types: [opened, synchronize, reopened]\n", self.ci)
+        self.assertNotIn("labeled", self.ci)
+
+    def test_baseline_matrix_is_debug_only(self):
+        self.assertIn('          echo "configurations=[\\"debug\\"]" >> "$GITHUB_OUTPUT"', self.ci)
+        self.assertNotIn("run_fuzz", self.ci)
+
+    def test_baseline_keeps_check_names(self):
+        self.assertIn("  compute-configurations:\n", self.ci)
+        self.assertIn("  test-matrix:\n", self.ci)
+        self.assertIn("      configuration: ${{ needs.compute-configurations.outputs.configurations }}\n", self.ci)
+
+    def test_baseline_fuzz_job_moved_out(self):
+        self.assertNotIn("  fuzz:\n", self.ci)
+
+    def test_optin_triggers(self):
+        self.assertIn("    types: [synchronize, reopened, labeled]\n", self.optin)
+
+    def test_optin_has_no_workflow_level_concurrency(self):
+        # A workflow-level group would make different opt-ins cancel each other.
+        self.assertNotIn("\nconcurrency:", self.optin)
+
+    def test_optin_gating_and_concurrency(self):
+        for label, optin in self.OPTINS.items():
+            with self.subTest(label=label):
+                self.assertIn(
+                    "    if: >-\n"
+                    f"      (github.event.action == 'labeled' && github.event.label.name == '{label}') ||\n"
+                    f"      (github.event.action != 'labeled' && contains(github.event.pull_request.labels.*.name, '{label}'))\n",
+                    self.optin)
+                self.assertIn(
+                    "    concurrency:\n"
+                    f"      group: pr-ci-optin-${{{{ github.event.pull_request.number }}}}-{optin}\n"
+                    "      cancel-in-progress: true\n",
+                    self.optin)
+
+    def test_optin_test_jobs_call_the_shared_workflow(self):
+        for optin in ("release", "asan", "tsan"):
+            with self.subTest(optin=optin):
+                self.assertIn(f"      configuration: '[\"{optin}\"]'\n", self.optin)
+        self.assertIn("    uses: ./.github/workflows/test_workflow.yml\n", self.optin)
+
+    def test_optin_fuzz_job(self):
+        self.assertIn("  fuzz:\n", self.optin)
+        self.assertIn("        run: ./gradlew :ddprof-lib:fuzz:fuzz -Pfuzz-duration=120 --no-daemon\n", self.optin)
+
+    def test_bookkeeping_labels_admit_nothing(self):
+        # dog-sitter and any other non-opt-in label match no gate: it must not
+        # appear as a gate anywhere in either workflow.
+        self.assertNotIn("dog-sitter", self.optin)
+        self.assertNotIn("dog-sitter", self.ci)
 
 
 if __name__ == "__main__":

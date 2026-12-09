@@ -211,7 +211,16 @@ heads.
    one `$GH run rerun --failed <run>` per workflow RUN, not per failing check —
    when two checks fail in the same run, a second rerun is refused while the
    first is in progress, so classify that run's other failed checks on a later
-   poll. For `dd-gitlab/*`, the
+   poll. Before any rerun, run
+   `python3 utils/babysit-retry-guard.py --run <run> --repo datadog/java-profiler`
+   (it resolves `gh` like this loop does): it decides from run state, not
+   checks — a newer queued or running run of the same workflow, PR and head SHA
+   is invisible to check dedupe until it publishes a check, and rerunning the
+   older run would re-enter the workflow's concurrency group and cancel it. On
+   `wait`, or on any guard error, skip the rerun this poll and log it under CI
+   red; on `wait` the replacement's checks drive the next poll and the
+   one-rerun bound is not consumed. Only a `retry` decision proceeds to the
+   rerun. For `dd-gitlab/*`, the
    `default-pipeline` check is a pipeline summary, not a job — follow its
    details link to the failed jobs and retry each underlying job once (the
    mosaic job page, or the GitLab API). A failure that
