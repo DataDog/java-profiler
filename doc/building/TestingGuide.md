@@ -294,6 +294,16 @@ See `Main.create()` for the complete list (`bounded-pool`, `context-hop`,
 Failure criterion: a non-zero exit code (JVM crash), captured as an `hs_err.log`
 artifact. Crashes are also reported to Slack.
 
+Every chaos job uploads a `chaos-evidence/` directory (`utils/chaos-evidence.sh`):
+
+- `native-memory.log`: every 30 s (`CHAOS_SAMPLE_INTERVAL`), the JVM's RSS and thread
+  count, the cgroup memory counters and `jcmd VM.native_memory summary` (the harness
+  runs the JVM with `-XX:NativeMemoryTracking=summary`).
+- On failure only: cores found in the working directory or the `core_pattern` directory
+  (gzip, dropped with a `.skipped` note if over `CHAOS_CORE_MAX_MB`, default 1024 MiB
+  compressed), plus `replay_pid*.log` and `hs_err_pid*.jfr`. Whether a core exists
+  depends on the runner's `ulimit -c` and `core_pattern`; the job log prints both.
+
 No sanitizers are used. Tier 4 catches races that require hours at production-scale
 concurrency to trigger with meaningful probability.
 

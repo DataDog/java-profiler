@@ -13,5 +13,7 @@ ROOT="$( cd "${HERE}/../.." >/dev/null 2>&1 && pwd )"
 export CHAOS_JDK_DIR="${CHAOS_JDK_DIR:-/opt/jdk-${CHAOS_JDK}}"
 export CHAOS_WORK_DIR="${CHAOS_WORK_DIR:-/var/lib/datadog}"
 export CHAOS_ERROR_FILE="${ROOT}/hs_err.log"
+# Matches the `chaos-evidence/` entry in the pipeline's `artifacts:` block.
+export CHAOS_EVIDENCE_DIR="${ROOT}/chaos-evidence"
 
 exec "${ROOT}/utils/run-chaos-harness.sh" "$@"

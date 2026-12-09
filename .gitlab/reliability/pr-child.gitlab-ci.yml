@@ -110,6 +110,7 @@ reliability-aarch64:
       - hs_err.log
       - err.log
       - out.log
+      - chaos-evidence/
     reports:
       dotenv: build.env
     expire_in: 1 day

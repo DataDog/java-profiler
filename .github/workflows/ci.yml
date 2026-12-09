@@ -86,7 +86,10 @@ jobs:
             .github/scripts/java_setup.sh \
             .github/scripts/tests/test_check_jdk_urls.sh \
             .gitlab/dd-trace-integration/tests/newest_jfr_test.sh \
-            .gitlab/dd-trace-integration/tests/validate_conformance_probe_test.sh
+            .gitlab/dd-trace-integration/tests/validate_conformance_probe_test.sh \
+            utils/chaos-evidence.sh \
+            utils/run-chaos-harness.sh \
+            utils/tests/test_chaos_evidence.sh
           shellcheck \
             .gitlab/scripts/check-abi-floor.sh \
             .gitlab/scripts/tests/check_abi_floor_test.sh \
@@ -100,7 +103,9 @@ jobs:
             .github/scripts/tests/test_check_jdk_urls.sh \
             .gitlab/dd-trace-integration/tests/newest_jfr_test.sh \
             .gitlab/dd-trace-integration/tests/validate_conformance_probe_test.sh \
-            .gitlab/dd-trace-integration/tests/probe_event_types_real_test.sh
+            .gitlab/dd-trace-integration/tests/probe_event_types_real_test.sh \
+            utils/chaos-evidence.sh \
+            utils/tests/test_chaos_evidence.sh
           bash .gitlab/scripts/tests/check_abi_floor_test.sh
           bash .gitlab/scripts/tests/includes_test.sh
           bash .gitlab/scripts/tests/test_run_gtest_quarantine.sh
@@ -108,6 +113,7 @@ jobs:
           bash .gitlab/dd-trace-integration/tests/validate_quarantine_test.sh
           bash .gitlab/dd-trace-integration/tests/newest_jfr_test.sh
           bash .gitlab/dd-trace-integration/tests/validate_conformance_probe_test.sh
+          bash utils/tests/test_chaos_evidence.sh
           bash .github/scripts/tests/test_check_jdk_urls.sh
 
   # Fails when a quarantine entry is malformed, ticketless, or past its

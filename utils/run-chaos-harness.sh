@@ -22,11 +22,16 @@
 #   CHAOS_WORK_DIR    scratch dir for the patched agent, downloaded jars, and
 #                     hs_err.log (default: <repo>/.chaos-harness).
 #   CHAOS_REFRESH_AGENT=1  force re-download of dd-java-agent.jar even if cached.
+#   CHAOS_EVIDENCE_DIR  where crash evidence (cores, replay/JFR crash files,
+#                     native-memory samples) is written (default: <work dir>/evidence).
+#                     See utils/chaos-evidence.sh for the sampling/core-size knobs.
 
 set +e
 
 HERE="$( cd "$( dirname "${BASH_SOURCE[0]}" )" >/dev/null 2>&1 && pwd )"
 ROOT="$( cd "${HERE}/.." >/dev/null 2>&1 && pwd )"
+# shellcheck source=utils/chaos-evidence.sh
+. "${HERE}/chaos-evidence.sh"
 
 RUNTIME=${1}
 CONFIG=${2:-profiler+tracer}
@@ -257,7 +262,7 @@ rm -f "${HS_ERR}"
 # future disk-full crash is diagnosable from the job log directly.
 DDPROF_ROOT="/tmp/ddprof_root"
 rm -rf "${DDPROF_ROOT}"
-trap 'rm -rf "${DDPROF_ROOT}"' EXIT
+trap 'chaos_stop_sampler; rm -rf "${DDPROF_ROOT}"' EXIT
 echo "disk usage ($(dirname "${DDPROF_ROOT}")): $(df -h "$(dirname "${DDPROF_ROOT}")" | awk 'NR==2{print $3" used / "$2" total ("$5" full)"}')"
 
 # -XX:+ExitOnOutOfMemoryError: without it, a heap OOME is "recoverable" and
@@ -266,7 +271,12 @@ echo "disk usage ($(dirname "${DDPROF_ROOT}")): $(df -h "$(dirname "${DDPROF_ROO
 # that cascade into a java.lang.instrument allocation-failure assertion and
 # then a SIGSEGV with no hs_err.log at all — exit immediately on the first
 # OOME instead, so a failure is a single, diagnosable event.
+EVIDENCE_DIR="${CHAOS_EVIDENCE_DIR:-${WORK_DIR}/evidence}"
+rm -rf "${EVIDENCE_DIR}"
+mkdir -p "${EVIDENCE_DIR}"
+chaos_log_core_settings
 CHAOS_START=$(date +%s)
+# Backgrounded (then waited on) so the sampler can follow the JVM's lifetime.
 timeout "$((RUNTIME + 300))" \
 java -javaagent:"${PATCHED_AGENT}" \
      --add-opens java.base/java.lang=ALL-UNNAMED \
@@ -286,9 +296,12 @@ java -javaagent:"${PATCHED_AGENT}" \
      -XX:+ExitOnOutOfMemoryError \
      -jar "${CHAOS_JAR}" \
      --duration ${RUNTIME}s \
-     --antagonists "${ANTAGONISTS}"
-
+     --antagonists "${ANTAGONISTS}" &
+CHAOS_TIMEOUT_PID=$!
+chaos_start_sampler "${CHAOS_TIMEOUT_PID}" "${EVIDENCE_DIR}/native-memory.log"
+wait "${CHAOS_TIMEOUT_PID}"
 RC=$?
+chaos_stop_sampler
 CHAOS_ELAPSED=$(( $(date +%s) - CHAOS_START ))
 echo "RC=$RC (elapsed ${CHAOS_ELAPSED}s of ${RUNTIME}s requested)"
 
@@ -309,6 +322,8 @@ if [ $RC -ne 0 ]; then
   if [ $RC -eq 3 ]; then
     CRASH_MSG="Chaos harness hit heap OOME too early (RC=3 at ${CHAOS_ELAPSED}s/${RUNTIME}s) — antagonists didn't get a fair run"
   fi
+  # Crash side files land in the JVM's cwd (this shell's) or the core_pattern directory.
+  chaos_collect_crash_files "${EVIDENCE_DIR}" "$(pwd)" "$(dirname "${HS_ERR}")" "$(chaos_core_pattern_dir)"
   if [ -f "${HS_ERR}" ]; then
     SIG=$(grep -m1 '^siginfo:' "${HS_ERR}" 2>/dev/null | tr -d '\n' | cut -c1-120)
     FRAME=$(grep -m1 'libjavaProfiler\|AsyncProfiler' "${HS_ERR}" 2>/dev/null | sed 's/^[[:space:]]*//' | tr -d '\n' | cut -c1-120)
