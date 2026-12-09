@@ -103,19 +103,40 @@ public class TaskBlockSegmentCaptureCapTest extends AbstractProfilerTest {
     long exitDrops = exitDrops() - dropsBefore;
     stopProfiler();
 
-    List<JfrEvent> inFirst = workerEvents(JfrEvents.load(first, "datadog.TaskBlock"));
+    JfrEvents firstAll = JfrEvents.load(first, "datadog.TaskBlock");
+    int firstTotal = 0;
+    for (JfrEvent event : firstAll) {
+      if (event.getBoolean("continued")) firstTotal++;
+    }
+    List<JfrEvent> inFirst = workerEvents(firstAll);
     List<JfrEvent> inSecond = workerEvents(JfrEvents.load(second, "datadog.TaskBlock"));
     List<JfrEvent> atEnd = workerEvents(verifyEvents("datadog.TaskBlock", false));
-    assertEquals(CAP, inFirst.size(), "first dump captures exactly the cap");
-    assertEquals(THREADS - CAP, deferredByFirst, "deferred candidates are counted");
-    Set<String> expectedFirst = new HashSet<>();
-    Set<String> deferredThreads = new HashSet<>();
+    // The cap covers every thread of the JVM (parked test-infrastructure threads included).
+    assertEquals(CAP, firstTotal, "first dump captures exactly the cap");
+    Set<String> capturedWorkers = threads(inFirst);
+    Set<String> deferredWorkers = new HashSet<>();
+    int oldestCaptured = THREADS;
+    int newestDeferred = -1;
     for (int i = 0; i < THREADS; i++) {
-      (i >= THREADS - CAP ? expectedFirst : deferredThreads).add(PREFIX + i);
+      if (capturedWorkers.contains(PREFIX + i)) {
+        oldestCaptured = Math.min(oldestCaptured, i);
+      } else {
+        deferredWorkers.add(PREFIX + i);
+        newestDeferred = Math.max(newestDeferred, i);
+      }
     }
-    assertEquals(expectedFirst, threads(inFirst), "the oldest segments are captured first");
+    assertTrue(deferredWorkers.size() >= THREADS - CAP, "workers beyond the cap are deferred");
+    assertTrue(deferredByFirst >= deferredWorkers.size(), "deferred candidates are counted");
+    // Workers entered in descending index order: every captured one is older than every
+    // deferred one, which a slot-order selection would not guarantee.
     assertTrue(
-        threads(inSecond).containsAll(deferredThreads),
+        newestDeferred < oldestCaptured,
+        "captured workers must be older than deferred: newest deferred "
+            + newestDeferred
+            + " vs oldest captured "
+            + oldestCaptured);
+    assertTrue(
+        threads(inSecond).containsAll(deferredWorkers),
         "threads deferred by the first dump are reported by the second");
     assertEquals(
         THREADS - exitRecorded.size(), exitDrops, "every unrecorded exit is a counted drop");
