@@ -71,13 +71,14 @@ for c in 'rm -rf build' 'rm' 'sudo ls' 'cd x && rm -f y' 'true; rm y' 'ls | sudo
          'echo "$( (echo "$(true)"); rm y)"' 'printf %s foo\ #bar; rm y' \
          $'cat <<\\EOF\nrm y\nEOF\nrm -rf build' \
          $'(( x = 1 << 4 ))\nrm -rf build' \
-         $'(cat <<\'EOF\'\ndon\'t\nEOF\n)\nrm y'; do
+         $'(cat <<\'EOF\'\ndon\'t\nEOF\n)\nrm y' \
+         'rm>/dev/null y' 'rm</dev/null y' 'sudo>/dev/null ls' 'true; rm>out y' 'FOO=1 rm>out y'; do
   expect "floor denies: $c" 2 "$BLOCK_MSG" pi_hook bash "$c"
 done
 for c in 'ls -la' 'rmdir x' 'grep rm file' 'git rm --cached f' 'echo sudo' 'sudoedit f' '' \
          'times' 'environ x' 'time ls' "grep 'rm;rm y' file" 'echo "a && rm b"' \
          $'cat <<\'EOF\'\nrm -rf build\nEOF' $'cat <<EOF\nrm y\nEOF' 'cat <<< "rm y"' \
-         'echo foo#bar' 'git log # rm y'; do
+         'echo foo#bar' 'git log # rm y' 'rmdir>out x' 'rm2>out y'; do
   expect "floor allows: $c" 0 "" pi_hook bash "$c"
 done
 expect "floor ignores other tools" 0 "" pi_hook read "rm -rf build"

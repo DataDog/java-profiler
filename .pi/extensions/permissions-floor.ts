@@ -232,7 +232,9 @@ export default function (pi: ExtensionAPI) {
       // so a deny rule for the bare command and for an intermediate form both hit.
       let words = segment.trim().replace(/\s+/g, " ");
       for (;;) {
-        const hit = denied.find((c) => words === c || words.startsWith(c + " "));
+        // an unquoted redirection operator ends the command word as a space does:
+        // `rm>log y` and `rm</dev/null y` run rm
+        const hit = denied.find((c) => words === c || (words.startsWith(c) && /[ <>]/.test(words.charAt(c.length))));
         if (hit) {
           return {
             block: true,
