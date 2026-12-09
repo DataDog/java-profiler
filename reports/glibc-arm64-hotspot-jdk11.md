@@ -5,7 +5,7 @@ title: glibc-arm64-hotspot-jdk11
 
 ## glibc-arm64-hotspot-jdk11 - ✅ PASS
 
-**Date:** 2026-12-09 11:49:21 EST
+**Date:** 2026-12-09 12:01:00 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: glibc-arm64-hotspot-jdk11
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 105 |
-| Sample Rate | 1.75/sec |
-| Health Score | 109% |
-| Threads | 9 |
-| Allocations | 59 |
+| CPU Samples | 106 |
+| Sample Rate | 1.77/sec |
+| Health Score | 111% |
+| Threads | 8 |
+| Allocations | 75 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 36 |
-| Sample Rate | 0.60/sec |
-| Health Score | 37% |
-| Threads | 12 |
-| Allocations | 10 |
+| CPU Samples | 29 |
+| Sample Rate | 0.48/sec |
+| Health Score | 30% |
+| Threads | 8 |
+| Allocations | 23 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 30-30 cores)</summary>
 
 ```
-1796834658 30
-1796834663 30
-1796834668 30
-1796834673 30
-1796834678 30
-1796834683 30
-1796834688 30
-1796834693 30
-1796834698 30
-1796834703 30
-1796834708 30
-1796834713 30
-1796834718 30
-1796834723 30
-1796834728 30
-1796834733 30
-1796834738 30
-1796834743 30
-1796834748 30
-1796834753 30
+1796835420 30
+1796835425 30
+1796835430 30
+1796835435 30
+1796835440 30
+1796835445 30
+1796835450 30
+1796835455 30
+1796835460 30
+1796835465 30
+1796835470 30
+1796835475 30
+1796835480 30
+1796835485 30
+1796835490 30
+1796835495 30
+1796835500 30
+1796835505 30
+1796835510 30
+1796835515 30
 ```
 </details>
 

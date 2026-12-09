@@ -5,7 +5,7 @@ title: musl-arm64-hotspot-jdk17
 
 ## musl-arm64-hotspot-jdk17 - ✅ PASS
 
-**Date:** 2026-12-09 11:49:23 EST
+**Date:** 2026-12-09 12:01:02 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: musl-arm64-hotspot-jdk17
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 86 |
-| Sample Rate | 1.43/sec |
-| Health Score | 89% |
-| Threads | 8 |
-| Allocations | 67 |
+| CPU Samples | 87 |
+| Sample Rate | 1.45/sec |
+| Health Score | 91% |
+| Threads | 10 |
+| Allocations | 64 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 21 |
-| Sample Rate | 0.35/sec |
-| Health Score | 22% |
-| Threads | 9 |
-| Allocations | 20 |
+| CPU Samples | 18 |
+| Sample Rate | 0.30/sec |
+| Health Score | 19% |
+| Threads | 7 |
+| Allocations | 11 |
 
 <details>
-<summary>CPU Timeline (2 unique values: 29-34 cores)</summary>
+<summary>CPU Timeline (1 unique values: 29-29 cores)</summary>
 
 ```
-1796834708 29
-1796834713 29
-1796834718 29
-1796834723 29
-1796834728 34
-1796834733 34
-1796834738 34
-1796834743 34
-1796834748 34
-1796834753 34
-1796834758 34
-1796834763 34
-1796834768 34
-1796834773 34
-1796834778 34
-1796834783 34
-1796834788 34
-1796834793 34
-1796834798 34
-1796834803 34
+1796835444 29
+1796835449 29
+1796835454 29
+1796835459 29
+1796835464 29
+1796835469 29
+1796835474 29
+1796835479 29
+1796835484 29
+1796835489 29
+1796835494 29
+1796835499 29
+1796835504 29
+1796835509 29
+1796835514 29
+1796835519 29
+1796835524 29
+1796835529 29
+1796835534 29
+1796835539 29
 ```
 </details>
 
