@@ -85,10 +85,12 @@ class SleepWhileInterrupted {
     return true;
   }
 
-  // Repeats run() until the signal lands inside the sleep: a descheduled sleeper can take it
-  // before the sleep starts, which would pass the assertions without an interrupted sleep.
+  // ThreadFailed: the helper thread did not start. MissedSleep: five attempts all took the signal
+  // before the sleep began.
   enum class Outcome { InSleep, ThreadFailed, MissedSleep };
 
+  // Repeats run() until the signal lands inside the sleep: a descheduled sleeper can take it
+  // before the sleep starts, which would pass the assertions without an interrupted sleep.
   Outcome runInSleep(bool clear_flag, u64* elapsed, int* signals, bool* sent) {
     for (int attempt = 0; attempt < 5; attempt++) {
       std::atomic<bool> keep_sleeping{true};
