@@ -140,6 +140,7 @@ private:
   static void clearSkippedUnregistrations();
   // signal handlers
   static volatile bool _signals_initialized;
+  static std::atomic<bool> _fault_handlers_installed;
 
   // JDK_8313796 workaround for unfixed versions
   static volatile bool _need_JDK_8313796_workaround;
@@ -427,6 +428,11 @@ private:
     AllStripesLock &operator=(const AllStripesLock &) = delete;
   };
 
+  // Placeholder outer lock for callers that need none (stop()).
+  struct NoOuterLock {
+    int operator()() const { return 0; }
+  };
+
   // Rotate dictionaries and run jfr_op under lockAll(); failed output retains roots.
   //
   // rotate() drains concurrent JNI readers itself (RefCountGuard), and
@@ -440,8 +446,13 @@ private:
   // and JNI paths that write to CallTraceStorage) from racing with the dump.
   // Dictionary writers that bypass lockAll() (e.g. recordTrace0) are handled
   // by the dictionary's own RefCountGuard protocol, not by lockAll().
-  template<typename F>
-  Error rotateDictsAndRun(F jfr_op) {
+  //
+  // make_outer_lock returns a guard that is held across lockAll() and jfr_op
+  // only, so the wall timer (which touches no dictionary) is never blocked by
+  // the RefCountGuard drains in rotate() and clearStandby().  Lock order:
+  // outer lock -> stripes -> _rec_lock.
+  template<typename F, typename L = NoOuterLock>
+  Error rotateDictsAndRun(F jfr_op, L make_outer_lock = L()) {
     SignalBlocker blocker;
     if (!_class_map.rotate()) {
       reportDrainTimeout("Class map reused a standby buffer it could not clear");
@@ -454,6 +465,7 @@ private:
     }
     Error error = Error::OK;
     {
+      [[maybe_unused]] auto outer = make_outer_lock();
       AllStripesLock stripes(this);
       error = jfr_op();
     }
@@ -908,6 +920,11 @@ public:
   // True iff a fault at pc can be one crashHandlerInternal() handles.
   static bool isProfilerOwnedFault(uintptr_t pc);
   static void setupSignalHandlers();
+  // True once setupSignalHandlers() has installed the SIGSEGV/SIGBUS handlers
+  // through which SafeAccess and sigsetjmp-protected walks recover from faults.
+  static bool faultHandlersInstalled() {
+    return _fault_handlers_installed.load(std::memory_order_acquire);
+  }
   static void checkFault(ProfiledThread* thrd, siginfo_t *siginfo, void *ucontext);
 
   static int registerThread(int tid);
