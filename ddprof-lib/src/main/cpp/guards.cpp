@@ -150,8 +150,9 @@ void JmpCtxScope::disarm() {
 }
 
 // _mask is const and captured before the owning frame calls sigsetjmp(), so it is
-// well defined at the landing pad.
+// well defined at the landing pad. The mask goes first: a signal it unblocks runs inside
+// pthread_sigmask, and a fault there must still find this landing pad, as on Linux.
 void JmpCtxScope::restore() {
-    disarm();
     OS::applySignalMask(_mask);
+    disarm();
 }

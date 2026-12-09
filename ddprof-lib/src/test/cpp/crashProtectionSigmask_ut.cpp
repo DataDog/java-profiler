@@ -17,6 +17,7 @@
 #include <pthread.h>
 #include <signal.h>
 #include <sys/time.h>
+#include <unistd.h>
 
 #include "guards.h"
 #include "profiler.h"
@@ -302,6 +303,60 @@ TEST(CrashProtectionSigmask, DisarmKeepsTheCurrentMask) {
     pthread_sigmask(SIG_SETMASK, &original, nullptr);
     releaseKeepingMask();
     EXPECT_TRUE(usr2_blocked) << "disarm() reapplied the mask captured at construction";
+}
+
+// A signal that stayed pending while the first fault was handled is delivered when restore()
+// unblocks it. If its handler faults before arming a scope of its own, that fault must still
+// reach this landing pad rather than find no pad at all.
+constexpr int PAD_MISSING_EXIT = 3;
+std::atomic<int> g_pending_handler_runs{0};
+
+void pendingFaultingHandler(int) {
+    g_pending_handler_runs.fetch_add(1);
+    faultOnNull();
+}
+
+// Exits instead of returning when no landing pad is armed: returning would re-run the fault.
+void segvRequiringPad(int, siginfo_t* si, void* uc) {
+    ProfiledThread* pt = ProfiledThread::current();
+    if (pt == nullptr || !pt->isProtected()) {
+        _exit(PAD_MISSING_EXIT);
+    }
+    Profiler::checkFault(pt, si, uc);
+}
+
+int faultWithSignalPendingAtLandingPad() {
+    struct sigaction usr_sa = {}, segv_sa = {};
+    usr_sa.sa_handler = pendingFaultingHandler;
+    sigemptyset(&usr_sa.sa_mask);
+    segv_sa.sa_sigaction = segvRequiringPad;
+    segv_sa.sa_flags = SA_SIGINFO;
+    sigemptyset(&segv_sa.sa_mask);
+    if (sigaction(SIGUSR2, &usr_sa, nullptr) != 0 || sigaction(SIGSEGV, &segv_sa, nullptr) != 0 ||
+        sigaction(SIGBUS, &segv_sa, nullptr) != 0) {
+        return 1;
+    }
+    ProfiledThread::initCurrentThread();
+    volatile int landings = 0;
+    sigjmp_buf ctx;
+    JmpCtxScope scope(ProfiledThread::current());  // SIGUSR2 is unblocked in the captured mask
+    if (sigsetjmp(ctx, CRASH_PROTECTION_SAVEMASK) != 0) {
+        landings = landings + 1;
+        scope.restore();  // the first pass unblocks SIGUSR2, whose handler faults back here
+    } else {
+        scope.install(&ctx);
+        sigset_t usr2;
+        sigemptyset(&usr2);
+        sigaddset(&usr2, SIGUSR2);
+        pthread_sigmask(SIG_BLOCK, &usr2, nullptr);
+        raise(SIGUSR2);  // stays pending until restore()
+        faultOnNull();
+    }
+    return landings == 2 && g_pending_handler_runs.load() == 1 ? 0 : 10 + landings;
+}
+
+TEST(CrashProtectionSigmask, SignalPendingAtLandingPadFaultsBackToThePad) {
+    EXPECT_EXIT(_exit(faultWithSignalPendingAtLandingPad()), ::testing::ExitedWithCode(0), "");
 }
 
 #else
