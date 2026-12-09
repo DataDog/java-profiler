@@ -5,7 +5,7 @@ title: glibc-x64-zing-jdk21
 
 ## glibc-x64-zing-jdk21 - ❌ FAIL
 
-**Date:** 2026-12-09 12:26:53 EST
+**Date:** 2026-12-09 13:18:45 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: glibc-x64-zing-jdk21
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 50 |
-| CPU Cores (end) | 50 |
+| CPU Cores (start) | 87 |
+| CPU Cores (end) | 89 |
 | Throttling | 0% |
 
 ### Test Results
@@ -38,36 +38,36 @@ title: glibc-x64-zing-jdk21
 | Metric | Value |
 |--------|-------|
 | Status | FAIL |
-| CPU Samples | 19 |
-| Sample Rate | 0.32/sec |
-| Health Score | 20% |
-| Threads | 1 |
-| Allocations | 14 |
+| CPU Samples | N/A |
+| Sample Rate | N/A/sec |
+| Health Score | N/A% |
+| Threads | N/A |
+| Allocations | N/A |
 
 <details>
-<summary>CPU Timeline (1 unique values: 50-50 cores)</summary>
+<summary>CPU Timeline (2 unique values: 87-89 cores)</summary>
 
 ```
-1796836960 50
-1796836965 50
-1796836970 50
-1796836975 50
-1796836980 50
-1796836985 50
-1796836990 50
-1796836995 50
-1796837000 50
-1796837005 50
-1796837010 50
-1796837015 50
-1796837020 50
-1796837025 50
-1796837030 50
-1796837035 50
-1796837040 50
-1796837045 50
-1796837050 50
-1796837055 50
+1796840051 87
+1796840056 87
+1796840061 87
+1796840066 87
+1796840071 87
+1796840076 87
+1796840081 87
+1796840086 87
+1796840091 87
+1796840096 87
+1796840101 87
+1796840106 87
+1796840111 87
+1796840116 87
+1796840121 87
+1796840126 87
+1796840131 87
+1796840136 87
+1796840141 89
+1796840146 89
 ```
 </details>
 
