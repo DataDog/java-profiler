@@ -744,7 +744,8 @@ TEST_P(AsgctVtableReceiverTest, VmCompiledFrameWithNullMethodDoesNotFault) {
     _layout.set(_nmethod_state_offset, offset(offsetof(Blob, state)));
     // The blob size lies past every code pc, so the frame reads as incomplete.
     _layout.set(_frame_complete_offset, offset(offsetof(Blob, size)));
-    // The aarch64 prologue unwinder computes entry() + 16, so entry() must not be null.
+    // The aarch64 prologue unwinder offsets entry(): a null entry is UB (UBSan aborts).
+    _layout.set(_nmethod_entry_offset, offset(-1));
     _layout.set(_nmethod_entry_address, offset(offsetof(Blob, entry)));
     // Any zero word reads as "no vframe array", i.e. not in deoptimization.
     _layout.set(_thread_vframe_offset, offset(offsetof(Thread, anchor) + offsetof(Anchor, fp)));
