@@ -95,6 +95,7 @@ TEST(ToStandardUtf8Test, SequenceCutByEndOfInputIsDropped) {
     // Not cut pairs: ED then a byte that cannot start a low half, and a low half at the end.
     EXPECT_EQ("a" + FFFD + "?A", convert("a\xED\xA0\xBD\xED" "A"));
     EXPECT_EQ("a" + FFFD + "?", convert("a\xED\xA0\xBD\xED\xC0"));  // C0 is above a low half
+    EXPECT_EQ("a" + FFFD, convert("a\xED\xA0\xBD\xED\xAF"));  // AF: no low half; ED AF is cut
     EXPECT_EQ("a" + FFFD, convert("a\xED\xB8\x80"));
 }
 
