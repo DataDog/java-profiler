@@ -206,7 +206,10 @@ void DwarfParser::parseEhFrame(const char *eh_frame, size_t size) {
 
   CieInfo cie = defaultCieInfo();
 
-  while (_ptr + 4 <= _section_end) {
+  // canRead(), not `_ptr + 4 <= _section_end`: a per-record `continue` can leave
+  // _ptr at the section end, and forming _ptr + 4 from there is a pointer past
+  // one-past-the-end (UB) even though it is never dereferenced.
+  while (canRead(4)) {
     const char *record_start = _ptr;
     u32 length = get32();
     if (length == 0) {
@@ -221,6 +224,14 @@ void DwarfParser::parseEhFrame(const char *eh_frame, size_t size) {
     }
     const char *record_end = record_start + 4 + length;
 
+    // The CIE id / CIE pointer is the first four bytes of the record. A shorter
+    // record is neither a CIE nor an FDE: reading the id anyway would take bytes
+    // from the next record, and a zero there would pass for a CIE and clear the
+    // active one, so every later FDE would be skipped.
+    if (length < 4) {
+      _ptr = record_end;
+      continue;
+    }
     u32 cie_id = get32();
 
     if (cie_id == 0) {

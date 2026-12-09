@@ -1176,62 +1176,116 @@ static const std::vector<uint8_t> ADVANCE_THEN_STATE_CHANGE = {0x02, 10, 0x0e, 1
 
 // An FDE whose aug-data-length overruns its record must not stop the section
 // parse: later records in the same section still produce rows, matching
-// parseFde()'s per-FDE rejection on the .eh_frame_hdr path. The second FDE
-// needs a non-z CIE, so one is appended after the malformed record (the
-// linear parser resolves each FDE against the last-seen CIE).
+// parseFde()'s per-FDE rejection on the .eh_frame_hdr path. Both FDEs reference
+// the one "z" CIE, so the follow-up row also shows recovery kept the active CIE.
 TEST(DwarfEhFrame, FdeAugDataOverrunKeepsParsingLaterRecords) {
     std::vector<uint8_t> buf;
-    appendCie(buf);  // 15 bytes; CIE advertises a "z" augmentation
+    appendCie(buf);  // CIE at offset 0, 15 bytes; advertises a "z" augmentation
 
-    // Malformed FDE: aug_data_len = 100, no aug data follows. Record spans
-    // 17 bytes (13..29).
-    uint32_t cie_id_field_offset = static_cast<uint32_t>(buf.size()) + 4;
+    // Malformed FDE at 15..31: aug_data_len = 100, no aug data follows.
+    uint32_t bad_fde_offset = static_cast<uint32_t>(buf.size());
     put32(buf, 13);
-    put32(buf, cie_id_field_offset);
+    put32(buf, bad_fde_offset + 4);  // cie_offset back to the CIE at 0
     put32(buf, 0);
     put32(buf, 128);
     put8(buf, 100);
 
-    // Non-z CIE (30..42) so the following FDE reads no augmentation length.
-    appendCieWithCodeAlign(buf, 4);
-
-    // Well-formed FDE right after it: the malformed record's rows are dropped
-    // but this one's are not (fails on the previous whole-section stop).
-    // It starts at 45; its range_start (pcrel field) is 45 + 8 = 53 and the
-    // advance lands at 53 + 10*4 = 93.
-    appendFdeWithInstructions(buf, 30, 100, ADVANCE_THEN_STATE_CHANGE);
+    // Well-formed FDE against the same CIE: the malformed record's rows are
+    // dropped but this one's are not (fails on the previous whole-section stop).
+    uint32_t good_fde_offset = static_cast<uint32_t>(buf.size());
+    appendFdeWithAugData(buf, 0, 100, 10, {});
     appendTerminator(buf);
     DwarfParser* dwarf = parseBuf(buf);
-    EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), 93));
+    EXPECT_FALSE(hasLoc(dwarf->table(), dwarf->count(), bad_fde_offset + 8))
+        << "the rejected FDE must emit no rows";
+    EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), good_fde_offset + 8 + 10 * 4));
+    free(dwarf->table());
+    delete dwarf;
+}
+
+// The same recovery for an augmentation length that never terminates: the
+// accumulated bits would read as 0 and let the bytes after it decode as CFI.
+TEST(DwarfEhFrame, FdeAugDataLengthLebCutOffKeepsParsingLaterRecords) {
+    std::vector<uint8_t> buf;
+    appendCie(buf);  // "z" CIE at 0
+
+    // Malformed FDE: five continuation bytes where the aug-data-length LEB goes,
+    // then an advance_loc1 that would decode if the length were taken as 0.
+    uint32_t bad_fde_offset = static_cast<uint32_t>(buf.size());
+    put32(buf, 12 + 5 + 2);
+    put32(buf, bad_fde_offset + 4);
+    put32(buf, 0);
+    put32(buf, 128);
+    for (int i = 0; i < 5; i++) put8(buf, 0x80);
+    put8(buf, 0x02);  // DW_CFA_advance_loc1
+    put8(buf, 10);
+
+    uint32_t good_fde_offset = static_cast<uint32_t>(buf.size());
+    appendFdeWithAugData(buf, 0, 100, 10, {});
+    appendTerminator(buf);
+    DwarfParser* dwarf = parseBuf(buf);
+    EXPECT_FALSE(hasLoc(dwarf->table(), dwarf->count(), bad_fde_offset + 8))
+        << "the rejected FDE must emit no rows";
+    EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), good_fde_offset + 8 + 10 * 4));
     free(dwarf->table());
     delete dwarf;
 }
 
 // A truncated FDE header (fewer than 8 bytes after the CIE pointer) must not
 // stop the section parse either: the record boundary is known, so later
-// records still produce rows.
+// records still produce rows. The CIE is non-"z" so the augmentation-length
+// read cannot reject the record: only the header guard stands between the
+// section-bounded range reads and rows built from the next record's bytes.
 TEST(DwarfEhFrame, TruncatedFdeHeaderKeepsParsingLaterRecords) {
     std::vector<uint8_t> buf;
-    appendCie(buf);  // 15 bytes; CIE advertises a "z" augmentation
+    appendCieWithCodeAlign(buf, 4);  // non-z CIE at 0, 13 bytes
 
-    // Malformed FDE: 4-byte length claims a body with only 2 bytes after the
-    // CIE pointer (range_start + range_len cannot fit). Record spans 10 bytes
-    // (15..24); record_end = 25.
-    uint32_t cie_id_field_offset = static_cast<uint32_t>(buf.size()) + 4;
+    // Malformed FDE at 13..22: the length claims a body with only 2 bytes after
+    // the CIE pointer, so range_start and range_len cannot fit.
+    uint32_t bad_fde_offset = static_cast<uint32_t>(buf.size());
     put32(buf, 6);
-    put32(buf, cie_id_field_offset);
+    put32(buf, bad_fde_offset + 4);  // cie_offset back to the CIE at 0
     put8(buf, 0x41);
     put8(buf, 0x42);
 
-    // Non-z CIE (25..37) so the following FDE reads no augmentation length.
-    appendCieWithCodeAlign(buf, 4);
-
-    // Well-formed FDE: starts at 38, range_start = 38 + 8 = 46, the advance
-    // lands at 46 + 10*4 = 86.
-    appendFdeWithInstructions(buf, 25, 100, ADVANCE_THEN_STATE_CHANGE);
+    // Well-formed FDE against the same CIE: rows at its range_start and the
+    // advance, plus the sentinel, and nothing from the rejected record.
+    uint32_t good_fde_offset = static_cast<uint32_t>(buf.size());
+    appendFdeWithInstructions(buf, 0, 100, ADVANCE_THEN_STATE_CHANGE);
     appendTerminator(buf);
     DwarfParser* dwarf = parseBuf(buf);
-    EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), 86));
+    EXPECT_EQ(dwarf->count(), 3) << "the rejected FDE must emit no rows";
+    EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), good_fde_offset + 8));
+    EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), good_fde_offset + 8 + 10 * 4));
+    free(dwarf->table());
+    delete dwarf;
+}
+
+// A record too short to hold the CIE id is skipped without being read as a CIE:
+// its id read would take two bytes of the next record, and a zero there would
+// pass for a CIE and clear the active one. The next record's length is 256 so
+// its low byte is zero; the following FDE must still decode against the CIE
+// that was active before the short record.
+TEST(DwarfEhFrame, ShortRecordDoesNotClearTheActiveCie) {
+    std::vector<uint8_t> buf;
+    appendCieWithCodeAlign(buf, 4);  // non-z CIE at 0, 13 bytes
+
+    // Short record at 13..19: length 3, body 0 0 0; the id read would end on the
+    // next record's first length byte (0x00).
+    put32(buf, 3);
+    put8(buf, 0);
+    put8(buf, 0);
+    put8(buf, 0);
+
+    // FDE of length 256: the instructions, then no-ops to pad it out.
+    uint32_t good_fde_offset = static_cast<uint32_t>(buf.size());
+    std::vector<uint8_t> instrs = ADVANCE_THEN_STATE_CHANGE;
+    instrs.resize(256 - 12, 0x00);
+    appendFdeWithInstructions(buf, 0, 100, instrs);
+    appendTerminator(buf);
+    DwarfParser* dwarf = parseBuf(buf);
+    EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), good_fde_offset + 8 + 10 * 4))
+        << "the FDE after a short record must still resolve the earlier CIE";
     free(dwarf->table());
     delete dwarf;
 }
