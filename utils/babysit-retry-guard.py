@@ -5,34 +5,120 @@
 Decides, from run state alone, whether rerunning a failed workflow run is safe.
 Check-name dedupe cannot see a newer replacement run before it publishes a
 check, and rerunning the older run would re-enter the shared concurrency
-group and cancel that replacement. A candidate run blocks the retry when
-its non-skipped job names overlap the failed run's — a job enters a
-job-level group (the four CI Opt-In opt-ins) only when it runs, so
-opt-in runs with disjoint jobs never share a group. Empty, skipped-only
-or truncated job lists leave a run's groups unknown (a run-level group
-like the baseline CI Run is held by the run itself, not its jobs) and
-fail safe to `wait`. Prints one line starting
-with `wait` or `retry` and exits 0 for either decision; a failed API call
-exits 1 with the error on stderr — the caller then also skips the rerun
-that poll.
+group and cancel that replacement. A candidate blocks the retry when it
+belongs to the same PR and a job of the same caller failed in the failed
+run and is still running in the candidate — matrix cells of one caller
+share its job-level group (the four CI Opt-In opt-ins), a job-level group
+is held only while the job runs, and rerun --failed re-executes every
+job that neither succeeded nor was skipped — or when the revision of
+the workflow file GitHub ran (the PR merge ref for pull_request runs)
+declares a top-level group,
+which the run itself holds, so even disjoint rerun jobs (rerun --failed)
+cancel each other. Runs of another PR that share the branch name hold
+their own PR-scoped group and never block. Empty, skipped-only,
+completed-only or page-capped job lists leave the groups unknown and fail safe to `wait`.
+Prints one line starting with `wait` or `retry` and exits 0 for either
+decision; a failed API call exits 1 with the error on stderr — the caller
+then also skips the rerun that poll.
 """
 
 import argparse
+import base64
 import json
 import os
+import re
 import subprocess
 import sys
 from urllib.parse import quote
 
 
-def non_skipped_jobs(repo, run_id):
-    """Non-skipped job names of a run; None when the page cannot prove the
-    full set. Only these names can enter a job-level concurrency group; an
-    empty or unknown set hides whether the run holds a run-level group."""
-    jobs = gh_api("repos/%s/actions/runs/%s/jobs?per_page=100" % (repo, run_id))
-    if jobs.get("total_count", 0) > len(jobs.get("jobs", [])):
-        return None
-    return set(j["name"] for j in jobs["jobs"] if j.get("conclusion") != "skipped")
+def group_key(name):
+    """The caller a job belongs to: matrix cells of one caller share its
+    job-level concurrency group (every cell of test-asan holds
+    pr-ci-optin-<pr>-asan), so jobs compare by caller — the segment before
+    ' / ' with the trailing parenthesised suffix (nested parens included)
+    dropped."""
+    key = name.split(" / ")[0]
+    while key.endswith(")"):
+        depth = 0
+        for i in range(len(key) - 1, -1, -1):
+            if key[i] == ")":
+                depth += 1
+            elif key[i] == "(":
+                depth -= 1
+                if depth == 0:
+                    key = key[:i].rstrip()
+                    break
+        else:
+            return key  # unbalanced: no trailing group to drop
+    return key
+
+
+def run_jobs(repo, run_id):
+    """Every job of a run, following pages — opt-in runs carry ~200 cells,
+    more than one page. None when the page cap still leaves the list short
+    (the set of groups is then unknown)."""
+    jobs = []
+    for page in range(1, 11):
+        data = gh_api("repos/%s/actions/runs/%s/jobs?per_page=100&page=%d" % (repo, run_id, page))
+        total = data.get("total_count")
+        if total is None:
+            return None
+        jobs.extend(data.get("jobs", []))
+        if len(jobs) >= total:
+            return jobs
+    return None
+
+
+def pr_numbers(run):
+    """The run's PR numbers, skipping malformed entries."""
+    numbers = set()
+    for pr in run.get("pull_requests") or []:
+        if isinstance(pr, dict) and isinstance(pr.get("number"), int):
+            numbers.add(pr["number"])
+    return numbers
+
+
+def run_level_group(repo, run, sha):
+    """True when the workflow revision GitHub ran declares a top-level
+    concurrency group: the run itself holds it, so even disjoint rerun jobs
+    of the same PR cancel each other. Pull-request runs execute the PR merge
+    ref, where a file absent from the branch head can still exist (a branch
+    predating the opt-in workflow), so that ref decides for pull-request runs
+    and the branch head for every other event. The run payload carries no
+    merge-commit SHA, so this reads the merge ref at poll time — the best
+    available approximation of the executed revision. Fails safe (True) when the
+    revision that ran cannot be read or carries no inline content (large
+    blobs serve none). Detects the plain and quoted key forms."""
+    path = run.get("path")
+    if not path:
+        return True
+    ref = sha
+    try:
+        if run.get("event") not in ("push", "pull_request"):
+            # Other events execute revisions the guard cannot name (e.g.
+            # pull_request_target runs the base branch's workflow).
+            return True
+        if run.get("event") == "pull_request":
+            # A fork run's payload carries no PR number, so the merge ref
+            # it executed cannot be named — its run-level group is unknown.
+            numbers = pr_numbers(run)
+            # Several PRs share this branch: the payload order does not say
+            # which merge ref ran, so no revision can be named.
+            if len(numbers) != 1:
+                return True
+            ref = "refs/pull/%d/merge" % next(iter(numbers))
+        blob = gh_api("repos/%s/contents/%s?ref=%s"
+                      % (repo, quote(path, safe="/"), ref))
+        text = blob.get("content") or ""
+        if blob.get("encoding") == "base64":
+            text = base64.b64decode(text).decode("utf-8", "replace")
+        if not text.strip():
+            return True
+        text = text.lstrip("\ufeff")
+        return re.search(r"(?m)^['\"]?concurrency['\"]?\s*:", text) is not None
+    except Exception:
+        return True
 
 
 def gh_path():
@@ -82,26 +168,69 @@ def main():
     ]
 
     where = "%s@%s" % (branch, sha[:8])
-    if not active:
+    failed_prs = pr_numbers(failed)
+    # A run of another PR that shares the branch name and SHA holds its own
+    # PR-scoped group (both group kinds embed the PR number); a payload
+    # without PR numbers cannot be excluded, so such runs stay candidates.
+    same_pr = [r for r in active if not failed_prs or not pr_numbers(r)
+               or failed_prs & pr_numbers(r)]
+    if not same_pr:
         print(
             "retry: no active run of workflow %s on %s; safe to rerun failed run %s"
             % (failed["name"], where, args.run)
         )
         return 0
-    failed_jobs = non_skipped_jobs(args.repo, args.run)
-    if not failed_jobs:
-        # A run that failed before any job ran, or whose jobs page is
-        # truncated, exposes no provable group: no active run is safe to race.
-        run = active[0]
-    else:
-        run = None
-        for r in active:
-            jobs = non_skipped_jobs(args.repo, r["id"])
-            # An empty or truncated candidate leaves its groups unknown —
-            # a run-level group is held by the run, not its jobs — so wait.
-            if jobs is None or not jobs or jobs & failed_jobs:
+    # rerun --failed re-executes every job that neither succeeded nor was
+    # skipped (failure, cancelled, timed_out, startup_failure). A skipped
+    # job needs no entry of its own: a failed-dependency skip reruns, but
+    # its failed upstream carries the same "caller / callee" prefix, so
+    # the caller group is already in failed_keys; a label-gated top-level
+    # skip (bare name, no prefix) re-evaluates the false gate and never
+    # reruns.
+    failed_keys = set()
+    failed_jobs = run_jobs(args.repo, args.run)
+    if failed_jobs is not None:
+        failed_keys = {group_key(j["name"]) for j in failed_jobs
+                       if j.get("conclusion") not in ("success", "skipped")}
+    run = None
+    if failed_keys:
+        for r in same_pr:
+            jobs = run_jobs(args.repo, r["id"])
+            if jobs is None:
                 run = r
                 break
+            # A job-level group is held only while the job runs, so only the
+            # candidate's not-yet-completed jobs can collide — except a
+            # caller whose setup jobs are all visible and complete but whose
+            # cells are not created yet: the matrix is still being
+            # materialised, the cells are coming, and the group stays held.
+            # Cells are the caller's two-segment matrix-suffixed jobs; its
+            # setup ("caller / cache-jdks / …", "caller / filter-…") is
+            # three-segment or unsuffixed. An empty or skipped-only set
+            # leaves the groups unknown — a run-level group is held by the
+            # run, not its jobs — so wait either way.
+            active_keys = {group_key(j["name"]) for j in jobs
+                           if j.get("status") != "completed" and j.get("conclusion") != "skipped"}
+            nested = {group_key(j["name"]) for j in jobs if " / " in j["name"]}
+            # Skipped cells do not count: a skipped job never ran, and the
+            # caller is only proven materialised once a cell that runs
+            # exists — relying on glibc cells materialising before musl
+            # skips (their needs chains differ) would tie safety to a
+            # scheduling detail, not a guarantee.
+            cells = {group_key(j["name"]) for j in jobs
+                     if j.get("conclusion") != "skipped"
+                     and len(j["name"].split(" / ")) == 2
+                     and j["name"].split(" / ")[1].rstrip().endswith(")")}
+            active_keys |= nested - cells
+            if not active_keys or active_keys & failed_keys:
+                run = r
+                break
+        if run is None and same_pr and run_level_group(args.repo, failed, sha):
+            run = same_pr[0]
+    else:
+        # A run that failed before any job ran exposes no provable group:
+        # no active run is safe to race.
+        run = same_pr[0]
     if run is not None:
         print(
             "wait: run %s (%s) of workflow %s on %s supersedes failed run %s; not retrying"

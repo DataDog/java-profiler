@@ -218,16 +218,28 @@ heads.
    poll. Before any rerun, run
    `python3 utils/babysit-retry-guard.py --run <run> --repo datadog/java-profiler`
    (it resolves `gh` like this loop does): it decides from run state, not
-   checks — a newer not-yet-completed run of the same workflow, PR and head
-   SHA whose non-skipped job names overlap the failed run's (a job-level
-   concurrency group is entered only by a job that runs, so opt-in runs with
-   disjoint jobs never share one; empty, skipped-only or truncated job lists
-   hide whether the run holds a run-level group, and a failed run with no job
-   that ran likewise exposes no provable group — all fail safe to `wait`) is
-   invisible to check dedupe until it publishes
-   a check, and rerunning the older run would re-enter that group and cancel
-   it. On `wait`, or on any guard error, skip the rerun this poll and log it under CI
-   red; on `wait` the replacement's checks drive the next poll and the
+   checks, because a newer run is invisible to check dedupe until it
+   publishes a check — and rerunning the older run would re-enter its
+   concurrency group and cancel it. The guard says `wait` when either:
+   - a newer not-yet-completed run of the same workflow, PR and head SHA
+     holds a group the rerun would re-enter: runs of another PR sharing
+     the branch name hold their own PR-scoped group and never block; a
+     candidate blocks when a job of the same caller failed in the failed
+     run and still runs in the candidate, or when the candidate's caller
+     has finished setup but not yet created its cells (the pre-matrix
+     window: matrix cells of one caller share its job-level group, a
+     job-level group is held from cell creation while the job runs, and
+     rerun --failed re-executes every job that neither succeeded nor was
+     skipped);
+   - the revision of the workflow file that GitHub actually ran (the PR
+     merge ref for pull_request runs, the branch head otherwise) declares
+     a top-level run-level group, which the run itself holds, so even
+     disjoint rerun jobs cancel each other.
+   Empty, skipped-only, completed-only or page-capped job lists, and a
+   failed run with no job that ran, leave the groups unknown and also
+   fail safe to `wait`. On `wait`, or on any guard error, skip the rerun
+   this poll and log it under CI red; on `wait` the replacement's checks
+   drive the next poll and the
    one-rerun bound is not consumed. Only a `retry` decision proceeds to the
    rerun. For `dd-gitlab/*`, the
    `default-pipeline` check is a pipeline summary, not a job — follow its
