@@ -162,7 +162,7 @@ TEST_F(SignalFrameTest, ExplicitSignalCfiTakesPrecedenceOverAbiFallback) {
 TEST_F(SignalFrameTest, DecoderLeavesOutputUnchangedWhenRestorerIsInvalid) {
     alignas(16) SignalStack stack{};
     savedContext(stack);
-    SignalFrame result{stack.data(), caller_pc, 16, 32};
+    SignalFrame result{stack.data(), caller_pc, 16, 32, leaf_code};
     EXPECT_EQ(SignalFrame::Result::INVALID,
               SignalFrame::decode(custom_restorer + 1, reinterpret_cast<uintptr_t>(stack.data()),
                                   reinterpret_cast<uintptr_t>(stack.data() + stack.size()), nullptr, result));
@@ -170,6 +170,7 @@ TEST_F(SignalFrameTest, DecoderLeavesOutputUnchangedWhenRestorerIsInvalid) {
     EXPECT_EQ(caller_pc, result.pc);
     EXPECT_EQ(16u, result.sp);
     EXPECT_EQ(32u, result.fp);
+    EXPECT_EQ(static_cast<const void*>(leaf_code), result.lr);
 }
 
 TEST_F(SignalFrameTest, RejectsIncompleteOrMisalignedSignalFrame) {
@@ -423,13 +424,14 @@ TEST_F(SignalFrameTest, NonRecoveringVmsDoNotProbeUnmappedCode) {
 #else
 TEST(SignalFrameTest, UnsupportedAbiDoesNotProbeOrChangeOutput) {
     void* sentinel = reinterpret_cast<void*>(uintptr_t(1));
-    SignalFrame result{sentinel, sentinel, 16, 32};
+    SignalFrame result{sentinel, sentinel, 16, 32, sentinel};
     EXPECT_EQ(SignalFrame::Result::NOT_SIGNAL,
               SignalFrame::decode(sentinel, 1, 0, nullptr, result));
     EXPECT_EQ(sentinel, result.context);
     EXPECT_EQ(sentinel, result.pc);
     EXPECT_EQ(16u, result.sp);
     EXPECT_EQ(32u, result.fp);
+    EXPECT_EQ(sentinel, result.lr);
 }
 
 TEST(SignalFrameTest, RequiresLinuxAarch64SignalAbi) {
