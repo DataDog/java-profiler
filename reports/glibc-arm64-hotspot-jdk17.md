@@ -5,7 +5,7 @@ title: glibc-arm64-hotspot-jdk17
 
 ## glibc-arm64-hotspot-jdk17 - ✅ PASS
 
-**Date:** 2026-12-08 19:40:58 EST
+**Date:** 2026-12-08 19:42:28 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: glibc-arm64-hotspot-jdk17
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 79 |
-| Sample Rate | 1.32/sec |
-| Health Score | 82% |
-| Threads | 10 |
-| Allocations | 69 |
+| CPU Samples | 74 |
+| Sample Rate | 1.23/sec |
+| Health Score | 77% |
+| Threads | 8 |
+| Allocations | 56 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 14 |
-| Sample Rate | 0.23/sec |
-| Health Score | 14% |
+| CPU Samples | 15 |
+| Sample Rate | 0.25/sec |
+| Health Score | 16% |
 | Threads | 7 |
-| Allocations | 18 |
+| Allocations | 10 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 19-19 cores)</summary>
 
 ```
-1796776665 19
-1796776670 19
-1796776675 19
-1796776680 19
-1796776685 19
-1796776690 19
-1796776695 19
-1796776700 19
-1796776705 19
-1796776710 19
-1796776715 19
-1796776720 19
-1796776725 19
-1796776730 19
-1796776735 19
-1796776740 19
-1796776745 19
-1796776750 19
-1796776755 19
-1796776760 19
+1796776692 19
+1796776697 19
+1796776702 19
+1796776707 19
+1796776712 19
+1796776717 19
+1796776722 19
+1796776727 19
+1796776732 19
+1796776737 19
+1796776742 19
+1796776747 19
+1796776752 19
+1796776757 19
+1796776762 19
+1796776767 19
+1796776772 19
+1796776777 19
+1796776782 19
+1796776787 19
 ```
 </details>
 
