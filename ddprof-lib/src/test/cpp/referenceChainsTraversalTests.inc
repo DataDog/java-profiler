@@ -1678,9 +1678,9 @@ TEST_F(ReferenceChainsBfsTest, StaticSweepEndToEndChunkExceedingCapPlusJournalCo
 
     // Pre-admit the chunk-0 holders as root-attached STATIC_FIELD entries so the sweep exercises
     // the REENLIST_ELIGIBLE staging + FIFO eviction path without hitting admission budget.
-    const jlong first_tag = 1;
+    // Allocate tags through nextTag() so chunk 1's fresh admission receives a distinct tag.
     for (size_t i = 0; i < kChunkHolders; i++) {
-        jlong tag = first_tag + (jlong)i;
+        const jlong tag = tracker->nextTag();
         ASSERT_TRUE(T8Acc::insertFrontierEntry(frontier, tag, 0, 0,
                                                FrontierEntryState::EXPANDED,
                                                JVMTI_HEAP_REFERENCE_STATIC_FIELD));
@@ -1688,6 +1688,8 @@ TEST_F(ReferenceChainsBfsTest, StaticSweepEndToEndChunkExceedingCapPlusJournalCo
         script.push_back({JVMTI_HEAP_REFERENCE_STATIC_FIELD, class_nodes[0],
                           holder_nodes[i], -1});
     }
+    const jlong first_tag = node_tags[holder_nodes.front()];
+    const jlong last_tag = node_tags[holder_nodes.back()];
     // Chunk 1 has one fresh static-field holder to prove discovery reaches subsequent chunks.
     script.push_back({JVMTI_HEAP_REFERENCE_STATIC_FIELD,
                       class_nodes[kClasses - 1], chunk1_holder, -1});
@@ -1715,15 +1717,14 @@ TEST_F(ReferenceChainsBfsTest, StaticSweepEndToEndChunkExceedingCapPlusJournalCo
                                         &truncated);
     EXPECT_FALSE(truncated);
     EXPECT_EQ(kLapChunk, T8Acc::staticFieldSweepCursorForTest());
-    EXPECT_TRUE(T8Acc::anchorIndexContainsForTest(
-        first_tag + (jlong)(kChunkHolders - 1)));
+    EXPECT_TRUE(T8Acc::anchorIndexContainsForTest(last_tag));
 
-    // Attempt 4: sweeps chunk 1 and discovers its fresh static holder.
+    // Attempt 4: sweeps chunk 1 and discovers its fresh static holder under a distinct tag.
     T8Acc::admitStaticFieldRootsForTest(&mock_jvmti, &mock_jni, 1000, &edges,
                                         &truncated);
     EXPECT_FALSE(truncated);
     EXPECT_EQ(0, T8Acc::staticFieldSweepCursorForTest());
-    ASSERT_GT(tags_ever_assigned[chunk1_holder], 0);
+    ASSERT_GT(tags_ever_assigned[chunk1_holder], last_tag);
     EXPECT_TRUE(T8Acc::anchorIndexContainsForTest(
         tags_ever_assigned[chunk1_holder]));
 
@@ -1750,11 +1751,10 @@ TEST_F(ReferenceChainsBfsTest, StaticSweepEndToEndReorderedRetriesAvoidPingPong)
     node_tags[class_node] = -200;
     addClass((void *)&node_tags[class_node], "Lcom/rc/e2e/Reordered;");
 
-    const jlong first_tag = 1;
     std::vector<int> holder_nodes(kChunkHolders);
     for (size_t i = 0; i < kChunkHolders; i++) {
         holder_nodes[i] = addNode();
-        jlong tag = first_tag + (jlong)i;
+        const jlong tag = tracker->nextTag();
         ASSERT_TRUE(T8Acc::insertFrontierEntry(frontier, tag, 0, 0,
                                                FrontierEntryState::EXPANDED,
                                                JVMTI_HEAP_REFERENCE_STATIC_FIELD));
@@ -1789,7 +1789,7 @@ TEST_F(ReferenceChainsBfsTest, StaticSweepEndToEndReorderedRetriesAvoidPingPong)
     EXPECT_FALSE(truncated)
         << "attempt 3 must suppress both attempt 1 and attempt 2 stamps without ping-ponging";
     EXPECT_TRUE(T8Acc::anchorIndexContainsForTest(
-        first_tag + (jlong)kJournalCap));
+        node_tags[holder_nodes[kJournalCap]]));
 
     tracker->stop();
 }

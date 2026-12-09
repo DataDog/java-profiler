@@ -115,6 +115,7 @@ bool FrontierTable::insert(jlong tag, jlong parent_tag, u32 referrer_klass,
       _table[idx].root_report_attempt = 0;
       _table[idx].root_report_kind_mask = 0;
       _table[idx].root_report_sweep_attempt = 0;
+      _table[idx].root_report_sweep_actions = 0;
       _table[idx].anchor_rotation_flags = 0;
       _table[idx].class_tag = class_tag;
       _table[idx].leak_tag = 0;
@@ -224,7 +225,8 @@ void FrontierTable::updateRootKind(jlong tag, u8 root_kind) {
 
 void FrontierTable::markRootReportObserved(jlong tag, u8 root_kind,
                                            u32 attempt_id,
-                                           bool static_sweep) {
+                                           bool static_sweep,
+                                           u8 sweep_actions) {
   u8 kind_bit = root_kind == JVMTI_HEAP_REFERENCE_STATIC_FIELD
                     ? FrontierRootReport::STATIC_FIELD_MASK
                     : root_kind == JVMTI_HEAP_REFERENCE_JNI_GLOBAL
@@ -237,17 +239,27 @@ void FrontierTable::markRootReportObserved(jlong tag, u8 root_kind,
   }
   int idx = (int)(tag - 1);
   if (static_sweep) {
+    if (sweep_actions == 0) {
+      return;
+    }
     {
       SharedLockGuard guard(&_table_lock);
       if (idx >= _table_size ||
-          _table[idx].root_report_sweep_attempt == attempt_id) {
+          (_table[idx].root_report_sweep_attempt == attempt_id &&
+           (_table[idx].root_report_sweep_actions & sweep_actions) ==
+               sweep_actions)) {
         return;
       }
     }
     ExclusiveLockGuard guard(&_table_lock);
     if (idx < _table_size) {
       // Never touches root_report_attempt so sweep stamps cannot displace enumeration stamps.
-      _table[idx].root_report_sweep_attempt = attempt_id;
+      if (_table[idx].root_report_sweep_attempt == attempt_id) {
+        _table[idx].root_report_sweep_actions |= sweep_actions;
+      } else {
+        _table[idx].root_report_sweep_attempt = attempt_id;
+        _table[idx].root_report_sweep_actions = sweep_actions;
+      }
     }
     return;
   }
@@ -276,9 +288,13 @@ bool FrontierTable::rootReportCompleted(jlong tag, u8 root_kind,
                                         bool retrying_incomplete,
                                         bool *weaker_root_noop,
                                         bool static_sweep,
-                                        u32 retry_base_id) {
+                                        u32 retry_base_id,
+                                        u8 *observed_sweep_actions) {
   if (weaker_root_noop != nullptr) {
     *weaker_root_noop = false;
+  }
+  if (observed_sweep_actions != nullptr) {
+    *observed_sweep_actions = 0;
   }
   if (tag <= 0 || tag - 1 >= (jlong)INT_MAX) {
     return false;
@@ -342,11 +358,18 @@ bool FrontierTable::rootReportCompleted(jlong tag, u8 root_kind,
         (attempt_id & FrontierRootReport::STATIC_SWEEP_ATTEMPT_BIT) != 0 &&
         retry_base_id <= attempt_id &&
         stamped >= retry_base_id && stamped <= attempt_id;
-    return anchor_indexed ||
-           (attempt_id != 0 && stamped == attempt_id) ||
-           (retrying_incomplete && previous_attempt_id != 0 &&
-            stamped == previous_attempt_id) ||
-           sweep_sequence_seen;
+    const bool stamp_in_window =
+        (attempt_id != 0 && stamped == attempt_id) ||
+        (retrying_incomplete && previous_attempt_id != 0 &&
+         stamped == previous_attempt_id) ||
+        sweep_sequence_seen;
+    if (observed_sweep_actions != nullptr) {
+      *observed_sweep_actions =
+          anchor_indexed ? FrontierRootReport::SWEEP_ALL_ACTIONS
+                         : (stamp_in_window ? entry.root_report_sweep_actions
+                                            : 0);
+    }
+    return anchor_indexed || stamp_in_window;
   }
   u8 kind_bit = root_kind == JVMTI_HEAP_REFERENCE_STATIC_FIELD
                     ? FrontierRootReport::STATIC_FIELD_MASK
@@ -474,6 +497,7 @@ bool FrontierTable::improveChain(jlong tag, jlong parent_tag,
     // chain-attached AT_RISK); clear the sweep stamp so a retry can stage AT_RISK.
     if (parent_tag != 0) {
       _table[idx].root_report_sweep_attempt = 0;
+      _table[idx].root_report_sweep_actions = 0;
     }
     _table[idx].parent_tag = parent_tag;
     _table[idx].referrer_klass = referrer_klass;
