@@ -5,7 +5,7 @@ title: glibc-arm64-openj9-jdk11
 
 ## glibc-arm64-openj9-jdk11 - ✅ PASS
 
-**Date:** 2026-12-08 19:38:16 EST
+**Date:** 2026-12-08 19:40:59 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,9 +28,9 @@ title: glibc-arm64-openj9-jdk11
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 25 |
-| Sample Rate | 0.42/sec |
-| Health Score | 26% |
+| CPU Samples | 26 |
+| Sample Rate | 0.43/sec |
+| Health Score | 27% |
 | Threads | 6 |
 | Allocations | 0 |
 
@@ -38,36 +38,36 @@ title: glibc-arm64-openj9-jdk11
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 10 |
-| Sample Rate | 0.17/sec |
-| Health Score | 11% |
-| Threads | 6 |
+| CPU Samples | 5 |
+| Sample Rate | 0.08/sec |
+| Health Score | 5% |
+| Threads | 5 |
 | Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (1 unique values: 64-64 cores)</summary>
+<summary>CPU Timeline (2 unique values: 59-64 cores)</summary>
 
 ```
-1796776472 64
-1796776477 64
-1796776482 64
-1796776487 64
-1796776492 64
-1796776497 64
-1796776502 64
-1796776507 64
-1796776512 64
-1796776517 64
-1796776522 64
-1796776527 64
-1796776532 64
-1796776537 64
-1796776542 64
-1796776547 64
-1796776552 64
-1796776557 64
-1796776562 64
-1796776567 64
+1796776651 64
+1796776656 64
+1796776661 64
+1796776666 64
+1796776671 64
+1796776676 64
+1796776681 64
+1796776686 64
+1796776691 64
+1796776696 64
+1796776701 64
+1796776706 59
+1796776711 59
+1796776716 59
+1796776721 59
+1796776726 59
+1796776731 59
+1796776736 59
+1796776741 59
+1796776746 59
 ```
 </details>
 
