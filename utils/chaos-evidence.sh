@@ -16,9 +16,39 @@ CHAOS_PROC_ROOT="${CHAOS_PROC_ROOT:-/proc}"
 CHAOS_CGROUP_ROOT="${CHAOS_CGROUP_ROOT:-/sys/fs/cgroup}"
 
 # Raise the soft core limit and log the settings that decide whether a core can exist.
+# Only the soft limit: `ulimit -c unlimited` also raises the hard limit, which fails
+# for a non-root user under a finite hard limit and leaves the soft limit unchanged.
 chaos_log_core_settings() {
-  ulimit -c unlimited 2>/dev/null || echo "core: could not raise 'ulimit -c' (hard limit $(ulimit -Hc))"
+  ulimit -Sc "$(ulimit -Hc)" 2>/dev/null || echo "core: could not raise the soft 'ulimit -c' to the hard limit ($(ulimit -Hc))"
   echo "core: ulimit -c=$(ulimit -c) core_pattern=$(cat "${CHAOS_PROC_ROOT}/sys/kernel/core_pattern" 2>/dev/null || echo unknown)"
+}
+
+# Empty <dir> for a new run and stamp the run start in <dir>/.run-start. A non-empty
+# directory without that stamp was not written by this harness, so it is left untouched.
+chaos_prepare_evidence_dir() {
+  local dir=$1
+  if [ -e "${dir}" ] && [ ! -e "${dir}/.run-start" ]; then
+    if [ ! -d "${dir}" ] || [ -n "$(ls -A "${dir}")" ]; then
+      echo "FAIL:evidence dir ${dir} exists, is not empty and has no .run-start stamp; not clearing it" >&2
+      return 1
+    fi
+  fi
+  rm -rf "${dir}" && mkdir -p "${dir}" && touch "${dir}/.run-start"
+}
+
+# Set CHAOS_JVM_ENV to NAME=value for each exported variable the chaos JVM needs: the
+# allocator, locale, Java and loader settings. A JVM core holds its environment, so CI
+# job variables (tokens, credentials) must not reach the JVM.
+chaos_jvm_env() {
+  CHAOS_JVM_ENV=()
+  local name
+  for name in $(compgen -e); do
+    case "${name}" in
+      PATH|HOME|USER|LANG|TZ|TMPDIR|JAVA_HOME|JAVA_TOOL_OPTIONS|JDK_JAVA_OPTIONS|_JAVA_OPTIONS|\
+      LD_PRELOAD|LD_LIBRARY_PATH|GLIBC_TUNABLES|LC_*|MALLOC_*|TCMALLOC_*)
+        CHAOS_JVM_ENV+=("${name}=${!name}") ;;
+    esac
+  done
 }
 
 # Print the directory of an absolute core_pattern, nothing for a pipe or relative pattern.
@@ -39,11 +69,17 @@ chaos_store_core() {
   out="${evidence_dir}/$(basename "${core}").gz"
   # head -c cap+1 stops the compressor early, so an oversized core never fills the disk.
   gzip -1 -c "${core}" 2>/dev/null | head -c $(( cap + 1 )) > "${out}"
-  local rc=${PIPESTATUS[0]}
+  local rc=${PIPESTATUS[0]} head_rc=${PIPESTATUS[1]}
+  # A failed write (disk full, file-size limit) leaves a truncated archive.
+  if [ "${head_rc}" != 0 ]; then
+    rm -f "${out}"
+    echo "core: could not write ${out} (head rc=${head_rc}); not uploaded"
+    return
+  fi
   local size
   size=$(wc -c < "${out}" | tr -d ' ')
-  # rc 141 is gzip's SIGPIPE when head stops at the cap; size > cap decides, not rc.
-  if [ "${size}" -le "${cap}" ] && [ "${rc}" != 0 ] && [ "${rc}" != 141 ]; then
+  # head stops early only at cap+1 bytes, so gzip's SIGPIPE (rc 141) implies size > cap.
+  if [ "${size}" -le "${cap}" ] && [ "${rc}" != 0 ]; then
     rm -f "${out}"
     echo "core: ${core} unreadable (gzip rc=${rc}); not uploaded"
   elif [ "${size}" -gt "${cap}" ]; then

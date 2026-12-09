@@ -52,6 +52,7 @@ export CHAOS_PROC_ROOT="$PROC" CHAOS_CGROUP_ROOT="$CGROUP"
 . "$ROOT/utils/chaos-evidence.sh"
 
 new_dir() { mktemp -d "$TEMP_DIR/case.XXXXXX"; }
+fails() { ! "$@" 2>/dev/null; }
 
 # --- chaos_core_pattern_dir -----------------------------------------------------------
 echo '/var/crash/core_%e_%p_%t' > "$PROC/sys/kernel/core_pattern"
@@ -70,6 +71,26 @@ check "core settings log the core_pattern" grep -q 'core_pattern=/var/crash/core
 check "core settings log ulimit -c" grep -q 'ulimit -c=' <<< "$out"
 rm "$PROC/sys/kernel/core_pattern"
 check "core settings report an unknown core_pattern" grep -q 'core_pattern=unknown' <<< "$(chaos_log_core_settings 2>&1)"
+soft=$(ulimit -Hc 8 && ulimit -Sc 0 && chaos_log_core_settings >/dev/null 2>&1; ulimit -Sc)
+check "soft core limit is raised to a finite hard limit" [ "$soft" = 8 ]
+
+# --- chaos_prepare_evidence_dir -----------------------------------------------------------
+d="$TEMP_DIR/prep/new"
+chaos_prepare_evidence_dir "$d"
+check "new evidence dir is created and stamped" [ -f "$d/.run-start" ]
+echo old > "$d/native-memory.log"
+chaos_prepare_evidence_dir "$d"
+check "stamped evidence dir is cleared for the next run" bash -c '[ -f "$1/.run-start" ] && [ ! -e "$1/native-memory.log" ]' _ "$d"
+d="$TEMP_DIR/prep/empty"; mkdir -p "$d"
+check "empty unstamped dir is accepted" chaos_prepare_evidence_dir "$d"
+d="$TEMP_DIR/prep/foreign"; mkdir -p "$d"; echo keep > "$d/agent.jar"
+out=$(chaos_prepare_evidence_dir "$d" 2>&1); rc=$?
+check "non-empty unstamped dir is refused" [ "$rc" != 0 ]
+check "refusal is reported with a FAIL: reason" grep -q '^FAIL:evidence dir' <<< "$out"
+check "refused dir keeps its files" [ -f "$d/agent.jar" ]
+f="$TEMP_DIR/prep/file"; echo keep > "$f"
+check "regular file at the evidence path is refused" fails chaos_prepare_evidence_dir "$f"
+check "refused regular file is kept" [ -f "$f" ]
 
 # --- chaos_collect_crash_files ----------------------------------------------------------
 src=$(new_dir); ev="$TEMP_DIR/ev1"
@@ -130,6 +151,13 @@ if [ "$(id -u)" != 0 ]; then
   out=$(chaos_collect_crash_files "$ev" "$src" 2>&1)
   check "unreadable core is reported, no empty gz kept" bash -c 'grep -q unreadable <<< "$1" && [ ! -e "$2/core.8.gz" ]' _ "$out" "$ev"
 fi
+
+# write failure (disk full, file-size limit): no truncated archive is kept
+src=$(new_dir); ev="$TEMP_DIR/ev9"
+head -c 3000000 /dev/urandom > "$src/core.9"
+out=$(ulimit -f 100; chaos_collect_crash_files "$ev" "$src" 2>&1)
+check "failed core write is reported" grep -q 'could not write' <<< "$out"
+check "failed core write keeps no truncated archive" [ ! -e "$ev/core.9.gz" ]
 
 # --- chaos_sample_native_memory_once ------------------------------------------------------
 mkdir -p "$PROC/77"
@@ -198,9 +226,30 @@ kill "$parent"; wait "$parent" 2>/dev/null
 check "sampler exits on its own when the parent exits" wait_for 8 pid_gone "$sampler"
 chaos_stop_sampler
 
+# --- chaos_jvm_env --------------------------------------------------------------------------
+(
+  export CI_JOB_TOKEN=secret-token DD_API_KEY=secret-key LD_PRELOAD=/lib/fake.so \
+    MALLOC_CONF=narenas:1 TCMALLOC_RELEASE_RATE=10 LC_ALL=C JAVA_TOOL_OPTIONS=-Dx=1
+  # shellcheck disable=SC2034 # set but deliberately not exported
+  NOT_EXPORTED=1
+  chaos_jvm_env
+  printf '%s\n' "${CHAOS_JVM_ENV[@]}"
+) > "$TEMP_DIR/jvm-env"
+check "JVM env keeps PATH" grep -q '^PATH=' "$TEMP_DIR/jvm-env"
+check "JVM env keeps the preloaded allocator" grep -qx 'LD_PRELOAD=/lib/fake.so' "$TEMP_DIR/jvm-env"
+check "JVM env keeps MALLOC_* tuning" grep -qx 'MALLOC_CONF=narenas:1' "$TEMP_DIR/jvm-env"
+check "JVM env keeps TCMALLOC_* tuning" grep -qx 'TCMALLOC_RELEASE_RATE=10' "$TEMP_DIR/jvm-env"
+check "JVM env keeps LC_* locale" grep -qx 'LC_ALL=C' "$TEMP_DIR/jvm-env"
+check "JVM env keeps JAVA_TOOL_OPTIONS" grep -qx 'JAVA_TOOL_OPTIONS=-Dx=1' "$TEMP_DIR/jvm-env"
+check "JVM env drops CI job variables" fails grep -q 'CI_JOB_TOKEN' "$TEMP_DIR/jvm-env"
+check "JVM env drops DD_* variables" fails grep -q 'DD_API_KEY' "$TEMP_DIR/jvm-env"
+check "JVM env drops unexported variables" fails grep -q 'NOT_EXPORTED' "$TEMP_DIR/jvm-env"
+
 # --- wiring --------------------------------------------------------------------------------
 check "harness sources the evidence helpers" grep -q 'chaos-evidence.sh' "$ROOT/utils/run-chaos-harness.sh"
 check "harness collects crash files on failure" grep -q 'chaos_collect_crash_files' "$ROOT/utils/run-chaos-harness.sh"
+check "harness guards the evidence dir before clearing it" grep -q 'chaos_prepare_evidence_dir "${EVIDENCE_DIR}" || exit 1' "$ROOT/utils/run-chaos-harness.sh"
+check "harness starts the JVM with only the allowlisted environment" grep -qF 'env -i "${CHAOS_JVM_ENV[@]}"' "$ROOT/utils/run-chaos-harness.sh"
 check "harness starts and stops the sampler" bash -c 'grep -q chaos_start_sampler "$1" && grep -q chaos_stop_sampler "$1"' _ "$ROOT/utils/run-chaos-harness.sh"
 check "CI wrapper exports the evidence dir" grep -q 'CHAOS_EVIDENCE_DIR="${ROOT}/chaos-evidence"' "$ROOT/.gitlab/reliability/chaos_check.sh"
 for f in .gitlab/reliability/.gitlab-ci.yml .gitlab/reliability/pr-child.gitlab-ci.yml; do

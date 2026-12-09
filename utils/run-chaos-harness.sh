@@ -24,7 +24,8 @@
 #   CHAOS_REFRESH_AGENT=1  force re-download of dd-java-agent.jar even if cached.
 #   CHAOS_EVIDENCE_DIR  where crash evidence (cores, replay/JFR crash files,
 #                     native-memory samples) is written (default: <work dir>/evidence).
-#                     See utils/chaos-evidence.sh for the sampling/core-size knobs.
+#                     Cleared at start; a non-empty directory a previous run did not
+#                     stamp is refused. See utils/chaos-evidence.sh for the knobs.
 
 set +e
 
@@ -266,12 +267,12 @@ trap 'chaos_stop_sampler; rm -rf "${DDPROF_ROOT}"' EXIT
 echo "disk usage ($(dirname "${DDPROF_ROOT}")): $(df -h "$(dirname "${DDPROF_ROOT}")" | awk 'NR==2{print $3" used / "$2" total ("$5" full)"}')"
 
 EVIDENCE_DIR="${CHAOS_EVIDENCE_DIR:-${WORK_DIR}/evidence}"
-rm -rf "${EVIDENCE_DIR}"
-mkdir -p "${EVIDENCE_DIR}"
+chaos_prepare_evidence_dir "${EVIDENCE_DIR}" || exit 1
 chaos_log_core_settings
 CHAOS_NEWER_THAN="${EVIDENCE_DIR}/.run-start"
 export CHAOS_NEWER_THAN
-touch "${CHAOS_NEWER_THAN}"
+chaos_jvm_env
+echo "chaos JVM environment: ${CHAOS_JVM_ENV[*]%%=*}"
 
 # -XX:+ExitOnOutOfMemoryError: without it, a heap OOME is "recoverable" and
 # every other allocating thread throws its own OutOfMemoryError over the
@@ -281,8 +282,9 @@ touch "${CHAOS_NEWER_THAN}"
 # OOME instead, so a failure is a single, diagnosable event.
 CHAOS_START=$(date +%s)
 # Backgrounded (then waited on) so the sampler can follow the JVM's lifetime.
+# `env -i` keeps only CHAOS_JVM_ENV and execs java, so the JVM stays timeout's child.
 timeout "$((RUNTIME + 300))" \
-java -javaagent:"${PATCHED_AGENT}" \
+env -i "${CHAOS_JVM_ENV[@]}" "$(command -v java)" -javaagent:"${PATCHED_AGENT}" \
      --add-opens java.base/java.lang=ALL-UNNAMED \
      ${ENABLEMENT} \
      -Ddd.profiling.upload.period=10 \

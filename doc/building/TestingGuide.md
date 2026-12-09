@@ -303,7 +303,10 @@ Every chaos job uploads a `chaos-evidence/` directory (`utils/chaos-evidence.sh`
 - On failure only: cores found in the working directory or the `core_pattern` directory
   (gzip, dropped with a `.skipped` note if over `CHAOS_CORE_MAX_MB`, default 512 MiB
   compressed), only if newer than the run start, plus `replay_pid*.log` and `hs_err_pid*.jfr`. Whether a core exists
-  depends on the runner's `ulimit -c` and `core_pattern`; the job log prints both.
+  depends on the runner's `ulimit -c` and `core_pattern`; the harness prints both (in CI, to `out.log`).
+
+The JVM starts with an allowlisted environment (`chaos_jvm_env`): allocator, locale, Java
+and loader variables only. A core holds the JVM's environment, so CI job variables stay out.
 
 No sanitizers are used. Tier 4 catches races that require hours at production-scale
 concurrency to trigger with meaningful probability.
