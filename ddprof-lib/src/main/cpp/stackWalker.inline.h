@@ -17,10 +17,10 @@
 inline constexpr uintptr_t MAX_WALK_SIZE = 0x100000;
 
 // Reads a stack slot from inside a walker's sigsetjmp window, whose landing pad
-// recovers a fault. Under ASan it stays out of line and uninstrumented: the
-// FP heuristics may read poisoned memory, and an inlined load would be checked.
+// recovers a fault. Under the sanitizers it stays out of line and uninstrumented:
+// the FP heuristics may read poisoned or misaligned memory.
 #ifdef ASAN_ENABLED
-NOINLINE NOADDRSANITIZE
+NOINLINE NOSANITIZE_UNTRUSTED_LOAD
 #endif
 inline void* loadStackSlot(void** slot) {
     return *slot;

@@ -9,11 +9,13 @@
 #include "../../main/cpp/hotspot/klassTraceId.h"
 #include "../../main/cpp/hotspot/vmStructs.inline.h"
 #include "../../main/cpp/profiler.h"
+#include "../../main/cpp/stackWalker.inline.h"
 #include "../../main/cpp/threadLocalData.inline.h"
 #include "protectedWindowTestSupport.h"
 #include "safeAccessTestSupport.h"
 
 #include <cstdint>
+#include <cstring>
 
 // The `template <bool safe>` contract: safe=true reads through SafeAccess and
 // returns the fallback on a fault; safe=false is a plain load that only a
@@ -97,6 +99,36 @@ TEST_F(VMStructsSafeTemplateTest, PlainLoadsInsideAWindowReadWithoutSafeAccess) 
     EXPECT_EQ(fetches, Counters::getCounter(SAFEFETCH_WHILE_PROTECTED))
         << "a safe=false load must not go through SafeAccess";
 #endif
+}
+
+// The sanitizer builds abort on a checked misaligned load; walk-path plain loads
+// read untrusted slots, so they must load instead of reporting from a signal handler.
+TEST_F(VMStructsSafeTemplateTest, PlainLoadsReadMisalignedMemory) {
+    alignas(16) unsigned char bytes[32] = {};
+    for (size_t i = 0; i < sizeof(bytes); i++) {
+        bytes[i] = static_cast<unsigned char>(i + 1);
+    }
+    const unsigned char* misaligned = bytes + 1;
+    uintptr_t expected_ptr = 0;
+    int32_t expected32 = 0;
+    uint16_t expected16 = 0;
+    memcpy(&expected_ptr, misaligned, sizeof(expected_ptr));
+    memcpy(&expected32, misaligned, sizeof(expected32));
+    memcpy(&expected16, misaligned, sizeof(expected16));
+    void* ptr = nullptr;
+    void* slot = nullptr;
+    int32_t value32 = 0;
+    uint16_t value16 = 0;
+    ASSERT_TRUE(runInProtectedWindow(_pt, [&] {
+        ptr = VMStructsLoads::loadPtr<false>(misaligned, nullptr);
+        value32 = VMStructsLoads::load32<false>(misaligned, -1);
+        value16 = VMStructsLoads::loadU16<false>(misaligned, 0);
+        slot = loadStackSlot(reinterpret_cast<void**>(const_cast<unsigned char*>(misaligned)));
+    }));
+    EXPECT_EQ(expected_ptr, reinterpret_cast<uintptr_t>(ptr));
+    EXPECT_EQ(expected32, value32);
+    EXPECT_EQ(expected16, value16);
+    EXPECT_EQ(expected_ptr, reinterpret_cast<uintptr_t>(slot));
 }
 
 TEST_F(VMStructsSafeTemplateTest, PlainLoadFaultReachesTheLandingPad) {

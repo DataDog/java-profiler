@@ -49,10 +49,11 @@ template <typename T>
 inline T* cast_to(const void* ptr);
 
 
-// Under ASan these safe=false helpers stay out of line and uninstrumented: they
-// may read a freed C-heap VM object (a stale Symbol), which must fault, not report.
+// Under the sanitizers these safe=false helpers stay out of line and uninstrumented:
+// they may read a freed C-heap VM object or a misaligned field, which must fault or
+// load, not report.
 #ifdef ASAN_ENABLED
-#define VM_PLAIN_LOAD NOINLINE NOADDRSANITIZE
+#define VM_PLAIN_LOAD NOINLINE NOSANITIZE_UNTRUSTED_LOAD
 #else
 #define VM_PLAIN_LOAD
 #endif

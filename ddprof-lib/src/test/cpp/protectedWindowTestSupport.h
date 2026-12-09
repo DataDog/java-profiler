@@ -18,7 +18,7 @@ template <typename Fn>
 bool runInProtectedWindow(ProfiledThread* pt, Fn fn) {
     sigjmp_buf ctx;
     JmpCtxScope scope(pt);
-    if (sigsetjmp(ctx, 1) != 0) {
+    if (sigsetjmp(ctx, ::CRASH_PROTECTION_SAVEMASK) != 0) {
         SIGNAL_HANDLER_UNWIND_AFTER_LONGJMP();
         scope.restore();
         return false;
