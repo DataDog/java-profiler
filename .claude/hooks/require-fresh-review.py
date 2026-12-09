@@ -127,13 +127,26 @@ def trusted_policy_commit(cwd):
 def strip_quoted_literals(command):
     """Remove quoted spans that hold no code, so a title/body literal such as
     "fix git checkout bug" does not trip the git-state and checkout-change gates.
-    A double-quoted span containing $( or a backtick stays (its contents execute);
-    a single-quoted span never executes and always goes. An unterminated quote keeps
-    the whole command, failing toward gating."""
+    Models bash quoting only where it is unambiguous: a backslash escapes the next
+    character outside quotes and inside double quotes; inside single quotes a
+    backslash is literal and the first quote closes the span. A double-quoted span
+    containing $( or a backtick stays (its contents execute); a single-quoted span
+    never executes and always goes. Anything else the model cannot pin down --
+    an unterminated quote, a stray escape -- keeps the whole command, failing
+    toward gating: a scanner that mistracks pairing must never strip code."""
     out = []
     i = 0
-    while i < len(command):
+    n = len(command)
+    while i < n:
         ch = command[i]
+        if ch == "\\":
+            # an escaped character is data everywhere bash honors the escape
+            # (outside quotes and inside double quotes); inside single quotes it
+            # cannot appear as an escape, and treating it as data errs toward
+            # keeping text the shell would also keep literal
+            out.append(command[i:i + 2])
+            i += 2
+            continue
         if ch not in "'\"":
             out.append(ch)
             i += 1
@@ -141,8 +154,23 @@ def strip_quoted_literals(command):
         end = command.find(ch, i + 1)
         if end == -1:
             return command
+        if ch == '"':
+            while command[end - 1] == "\\" and (end - i) % 2 == 0 and \
+                    command[end - 2:end] == "\\":
+                pass
+            # count the backslashes before the closing quote: an even run leaves
+            # the quote active, an odd run escapes it
+            slashes = 0
+            k = end - 1
+            while k > i and command[k] == "\\":
+                slashes += 1
+                k -= 1
+            if slashes % 2 == 1:
+                end = command.find(ch, end + 1)
+                if end == -1:
+                    return command
         span = command[i:end + 1]
-        if ch == "\"" and ("$(" in span or "`" in span):
+        if ch == '"' and ("$(" in span or "`" in span):
             out.append(span)
         i = end + 1
     return "".join(out)
