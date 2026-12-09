@@ -801,7 +801,7 @@ MethodInfo *Lookup::fillMethod(ASGCT_CallFrame &frame, jmethodID method_id,
   sigjmp_buf crash_protection_ctx;
   // The savemask is CRASH_PROTECTION_SAVEMASK; restore() below reapplies the mask
   // on macOS (see guards.h).
-  if (sigsetjmp(crash_protection_ctx, CRASH_PROTECTION_SAVEMASK) != 0) {
+  if (sigsetjmp(crash_protection_ctx, ::CRASH_PROTECTION_SAVEMASK) != 0) {
     // checkFault() absorbed a fault raised somewhere in fillMethod() and
     // jumped back here, bypassing the SIGNAL_HANDLER_GUARD() destructor in
     // segvHandler()/busHandler(); compensate for it, then restore() the landing

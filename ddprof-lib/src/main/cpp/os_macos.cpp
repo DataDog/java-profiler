@@ -128,9 +128,8 @@ void OS::sleep(u64 nanos) {
 }
 
 void OS::sleepWhile(u64 max_nanos, std::atomic<bool>& keep_sleeping) {
-    // macOS does not expose clock_nanosleep(TIMER_ABSTIME).  Recompute the
-    // remaining interval against OS::nanotime() each iteration so spurious
-    // wake-ups don't shorten the wait, mirroring the Linux semantics.
+    // Recompute the remaining interval against OS::nanotime() each iteration
+    // so spurious wake-ups don't shorten the wait (same loop as Linux).
     u64 deadline = OS::nanotime() + max_nanos;
     while (keep_sleeping.load(std::memory_order_acquire)) {
         u64 now = OS::nanotime();

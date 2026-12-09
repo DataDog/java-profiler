@@ -227,7 +227,7 @@ constexpr int CRASH_PROTECTION_SAVEMASK = 1;
 // Usage:
 //   sigjmp_buf ctx;
 //   JmpCtxScope jmp_scope(prof_thread);       // pt must be non-null
-//   if (sigsetjmp(ctx, CRASH_PROTECTION_SAVEMASK) != 0) {  // see CRASH_PROTECTION_SAVEMASK
+//   if (sigsetjmp(ctx, ::CRASH_PROTECTION_SAVEMASK) != 0) {  // see CRASH_PROTECTION_SAVEMASK
 //     SIGNAL_HANDLER_UNWIND_AFTER_LONGJMP();
 //     jmp_scope.restore();                    // landing pad and mask, before anything else
 //     return recovery_value;

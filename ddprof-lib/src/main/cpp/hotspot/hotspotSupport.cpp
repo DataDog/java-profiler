@@ -344,7 +344,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
     volatile int depth = 0;
     int actual_max_depth = truncated ? max_depth + 1 : max_depth;
 
-    if (sigsetjmp(crash_protection_ctx, CRASH_PROTECTION_SAVEMASK) != 0) {
+    if (sigsetjmp(crash_protection_ctx, ::CRASH_PROTECTION_SAVEMASK) != 0) {
         // checkFault() does a siglongjmp from inside segvHandler, bypassing
         // segvHandler's SignalHandlerScope destructor.  Compensate.
         SIGNAL_HANDLER_UNWIND_AFTER_LONGJMP();
@@ -1481,7 +1481,7 @@ int HotspotSupport::walkCurrentJavaStack(StackWalkRequest& request) {
   // JVMTI callbacks keep this thread's anchor stable while it is inspected.
   sigjmp_buf crash_protection_ctx;
   JmpCtxScope jmp_scope(prof_thread);
-  if (sigsetjmp(crash_protection_ctx, CRASH_PROTECTION_SAVEMASK) != 0) {
+  if (sigsetjmp(crash_protection_ctx, ::CRASH_PROTECTION_SAVEMASK) != 0) {
     // checkFault() does a siglongjmp from inside segvHandler, bypassing
     // segvHandler's SignalHandlerScope destructor.  Compensate.
     SIGNAL_HANDLER_UNWIND_AFTER_LONGJMP();
@@ -2157,7 +2157,7 @@ static bool protectedWalk(ProfiledThread* prof_thread, ResolvedMethod& result, W
     JmpCtxScope jmp_scope(prof_thread);
     // The savemask is CRASH_PROTECTION_SAVEMASK; restore() below reapplies the mask
     // on macOS (see guards.h).
-    if (sigsetjmp(crash_protection_ctx, CRASH_PROTECTION_SAVEMASK) != 0) {
+    if (sigsetjmp(crash_protection_ctx, ::CRASH_PROTECTION_SAVEMASK) != 0) {
       // checkFault() does a siglongjmp from inside segvHandler, bypassing
       // segvHandler's SignalHandlerScope destructor. Compensate, then restore()
       // the landing pad and mask before touching anything that could fault again.

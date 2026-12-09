@@ -20,8 +20,10 @@ constexpr u64 INTERRUPT_AFTER_NS = 20ull * 1000 * 1000;
 
 std::atomic<int> g_signals{0};
 std::atomic<bool> g_sleep_started{false};
+std::atomic<u64> g_signal_ns{0};
 
 void countingHandler(int) {
+  g_signal_ns.store(OS::nanotime());
   g_signals.fetch_add(1);
 }
 
@@ -60,8 +62,10 @@ class SleepWhileInterrupted {
   bool installed() const { return _installed; }
 
   // Returns false if the helper thread could not start.
+  // `*in_sleep` is true when the handler ran after the call to sleepWhile() began, so the
+  // signal could not have been absorbed before the sleep started.
   bool run(std::atomic<bool>& keep_sleeping, bool clear_flag, u64* elapsed, int* signals,
-           bool* sent) {
+           bool* sent, bool* in_sleep) {
     g_signals.store(0);
     g_sleep_started.store(false);
     Interrupter in = {pthread_self(), clear_flag ? &keep_sleeping : nullptr};
@@ -71,12 +75,30 @@ class SleepWhileInterrupted {
     }
     u64 start = OS::nanotime();
     g_sleep_started.store(true);
+    u64 call_ns = OS::nanotime();
     OS::sleepWhile(SLEEP_NS, keep_sleeping);
     *elapsed = OS::nanotime() - start;
     pthread_join(helper, nullptr);
     *signals = g_signals.load();
     *sent = in.signal_sent;
+    *in_sleep = g_signal_ns.load() >= call_ns;
     return true;
+  }
+
+  // Repeats run() until the signal lands inside the sleep: a descheduled sleeper can take it
+  // before the sleep starts, which would pass the assertions without an interrupted sleep.
+  bool runInSleep(bool clear_flag, u64* elapsed, int* signals, bool* sent) {
+    for (int attempt = 0; attempt < 5; attempt++) {
+      std::atomic<bool> keep_sleeping{true};
+      bool in_sleep = false;
+      if (!run(keep_sleeping, clear_flag, elapsed, signals, sent, &in_sleep)) {
+        return false;
+      }
+      if (in_sleep) {
+        return true;
+      }
+    }
+    return false;
   }
 
   SleepWhileInterrupted(const SleepWhileInterrupted&) = delete;
@@ -93,11 +115,11 @@ class SleepWhileInterrupted {
 TEST(OsSleepWhileTest, InterruptedSleepLastsTheFullDuration) {
   SleepWhileInterrupted sleeper;
   ASSERT_TRUE(sleeper.installed());
-  std::atomic<bool> keep_sleeping{true};
   u64 elapsed = 0;
   int signals = 0;
   bool sent = false;
-  ASSERT_TRUE(sleeper.run(keep_sleeping, false, &elapsed, &signals, &sent));
+  ASSERT_TRUE(sleeper.runInSleep(false, &elapsed, &signals, &sent))
+      << "the signal never landed inside the sleep";
   ASSERT_TRUE(sent);
   ASSERT_EQ(1, signals) << "the signal never reached the sleeping thread";
   EXPECT_GE(elapsed, SLEEP_NS);
@@ -107,11 +129,11 @@ TEST(OsSleepWhileTest, InterruptedSleepLastsTheFullDuration) {
 TEST(OsSleepWhileTest, ClearedFlagEndsTheSleepAtTheSignal) {
   SleepWhileInterrupted sleeper;
   ASSERT_TRUE(sleeper.installed());
-  std::atomic<bool> keep_sleeping{true};
   u64 elapsed = 0;
   int signals = 0;
   bool sent = false;
-  ASSERT_TRUE(sleeper.run(keep_sleeping, true, &elapsed, &signals, &sent));
+  ASSERT_TRUE(sleeper.runInSleep(true, &elapsed, &signals, &sent))
+      << "the signal never landed inside the sleep";
   ASSERT_EQ(1, signals) << "the signal never reached the sleeping thread";
   EXPECT_LT(elapsed, SLEEP_NS / 2);
 }
