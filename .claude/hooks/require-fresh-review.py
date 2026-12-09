@@ -127,23 +127,22 @@ def trusted_policy_commit(cwd):
 def strip_quoted_literals(command):
     """Remove quoted spans that hold no code, so a title/body literal such as
     "fix git checkout bug" does not trip the git-state and checkout-change gates.
-    Models bash quoting only where it is unambiguous: a backslash escapes the next
-    character outside quotes and inside double quotes; inside single quotes a
-    backslash is literal and the first quote closes the span. A double-quoted span
-    containing $( or a backtick stays (its contents execute); a single-quoted span
-    never executes and always goes. Anything else the model cannot pin down --
-    an unterminated quote, a stray escape -- keeps the whole command, failing
-    toward gating: a scanner that mistracks pairing must never strip code."""
+    One forward pass models the quoting it can pin down: a backslash escapes the
+    next character outside quotes and inside double quotes; inside single quotes
+    a backslash is literal and the first quote closes the span. A double-quoted
+    span containing $( or a backtick stays (its contents execute); a single-quoted
+    span never executes and always goes. Anything else -- an unterminated quote,
+    a trailing escape -- keeps the whole command, failing toward gating: a
+    scanner that mistracks pairing must never strip code."""
     out = []
     i = 0
     n = len(command)
     while i < n:
         ch = command[i]
         if ch == "\\":
-            # an escaped character is data everywhere bash honors the escape
-            # (outside quotes and inside double quotes); inside single quotes it
-            # cannot appear as an escape, and treating it as data errs toward
-            # keeping text the shell would also keep literal
+            # an escaped pair is data everywhere bash honors the escape (outside
+            # quotes and inside double quotes); treating it as data inside single
+            # quotes cannot happen -- the single-quote branch never skips escapes
             out.append(command[i:i + 2])
             i += 2
             continue
@@ -151,28 +150,22 @@ def strip_quoted_literals(command):
             out.append(ch)
             i += 1
             continue
-        end = command.find(ch, i + 1)
-        if end == -1:
+        j = i + 1
+        while j < n:
+            if ch == "'":
+                if command[j] == "'":
+                    break
+            elif command[j] == "\\":
+                j += 1
+            elif command[j] == '"':
+                break
+            j += 1
+        if j >= n:
             return command
-        if ch == '"':
-            while command[end - 1] == "\\" and (end - i) % 2 == 0 and \
-                    command[end - 2:end] == "\\":
-                pass
-            # count the backslashes before the closing quote: an even run leaves
-            # the quote active, an odd run escapes it
-            slashes = 0
-            k = end - 1
-            while k > i and command[k] == "\\":
-                slashes += 1
-                k -= 1
-            if slashes % 2 == 1:
-                end = command.find(ch, end + 1)
-                if end == -1:
-                    return command
-        span = command[i:end + 1]
+        span = command[i:j + 1]
         if ch == '"' and ("$(" in span or "`" in span):
             out.append(span)
-        i = end + 1
+        i = j + 1
     return "".join(out)
 
 
