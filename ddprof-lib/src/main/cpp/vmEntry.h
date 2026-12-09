@@ -50,7 +50,7 @@ enum ASGCT_CallFrameType {
   // MethodMap::makeKey(u32)), so the synthetic <vtable_receiver>
   // MethodInfo collapses across distinct Symbol* addresses even though
   // the CallTrace itself does not.
-  BCI_VTABLE_RECEIVER = -21,          // hidden status unknown (JDK 24+ or no VMStructs)
+  BCI_VTABLE_RECEIVER = -21,          // hidden status unknown (JDK 11-14, 24+, or unreadable flags)
   BCI_NATIVE_SOCKET = -22,            // native socket I/O sample (bytes stored in counter)
   BCI_VTABLE_RECEIVER_ORDINARY = -23, // VMStructs confirmed non-hidden (or array) receiver
   BCI_VTABLE_RECEIVER_HIDDEN = -24,   // VMStructs confirmed hidden receiver (JDK 15-23)

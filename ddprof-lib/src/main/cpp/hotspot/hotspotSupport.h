@@ -87,6 +87,7 @@ public:
   bool setMethodSignature(VMSymbol* sym);
   bool setKlassName(VMSymbol* sym);
   bool setKlassNameStr(const char* name, size_t len);
+  bool isAnonymousClass() const { return _is_anonymous_class; }
 
   // Gives a hidden class the name JVMTI GetClassSignature() reports for it,
   // so frames are named the same in every fjmethodid mode. HotSpot names a
@@ -98,9 +99,11 @@ public:
   // character, but bytecode generators may) is reported with '.' instead of '+'.
   void useHiddenClassSignatureName();
 
-  // Fallback suffix ("/0x<klass_addr>", matching Klass::external_name()) for
-  // JDK 11-16 VM anonymous classes when JVMTI GetClassSignature() is
-  // unavailable so they stay distinct from ordinary classes sharing Klass::_name.
+  // Appends "/0x<klass_addr>" (the address-suffix form of
+  // Klass::external_name(), but on the raw Klass::_name) for JDK 11-14 VM
+  // anonymous classes so they stay distinct from ordinary classes sharing
+  // Klass::_name. Only the partial-mode fallback: lazy resolution replaces
+  // the name with the exact JVMTI GetClassSignature() output.
   bool useAnonymousClassSignatureName(const void* klass);
 
   // Internal (slash-separated) class name, e.g. "java/lang/Thread".

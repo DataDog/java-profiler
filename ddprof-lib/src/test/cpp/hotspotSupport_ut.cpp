@@ -30,8 +30,9 @@ static HotspotSupportGlobalSetup hotspot_support_global_setup;
 class HotspotSupportTestAccessor {
 public:
     static VMSymbol* captureVtableReceiver(HotspotStackFrame& frame, uintptr_t pc,
-                                          uintptr_t sp, uintptr_t fp, StackWalkFeatures features) {
-        return HotspotSupport::captureVtableReceiver(frame, pc, sp, fp, features);
+                                          uintptr_t sp, uintptr_t fp, StackWalkFeatures features,
+                                          jint* out_bci = nullptr) {
+        return HotspotSupport::captureVtableReceiver(frame, pc, sp, fp, features, out_bci);
     }
 
     static int getJavaTraceAsync(void* context, ASGCT_CallFrame* frames, int max_depth,
@@ -143,6 +144,17 @@ public:
     VMStructsTestAccessor& operator=(const VMStructsTestAccessor&) = delete;
     void disableClassNames() { VMStructs::_has_class_names = false; }
 
+    // Field-offset and version overrides for the vtable-receiver tri-state tests.
+    void setKlassNameOffset(int v) { set(VMStructs::_klass_name_offset, v); }
+    void setKlassAccessFlagsOffset(int v) { set(VMStructs::_klass_access_flags_offset, v); }
+    void setInstanceKlassMiscFlagsOffset(int v) { set(VMStructs::_instance_klass_misc_flags_offset, v); }
+    void setSymbolLengthOffset(int v) { set(VMStructs::_symbol_length_offset, v); }
+    void setSymbolBodyOffset(int v) { set(VMStructs::_symbol_body_offset, v); }
+    void setMiscIsAnonymousConstants(int anonymous, int unsafe_anonymous) {
+        set(VMStructs::_InstanceKlass__misc_is_anonymous, anonymous);
+        set(VMStructs::_InstanceKlass__misc_is_unsafe_anonymous, unsafe_anonymous);
+    }
+
     template<typename T> void set(T& field, T value) {
         T previous = field;
         _restores.emplace_back([&field, previous] { field = previous; });
@@ -179,11 +191,16 @@ public:
 
 class VMTestAccessor {
     bool _hotspot = VM::_hotspot;
+    int _hotspot_version = VM::_hotspot_version;
 public:
     VMTestAccessor() { VM::_hotspot = true; }
-    ~VMTestAccessor() { VM::_hotspot = _hotspot; }
+    ~VMTestAccessor() {
+        VM::_hotspot = _hotspot;
+        VM::_hotspot_version = _hotspot_version;
+    }
     VMTestAccessor(const VMTestAccessor&) = delete;
     VMTestAccessor& operator=(const VMTestAccessor&) = delete;
+    void setHotspotVersion(int v) { VM::_hotspot_version = v; }
     static JavaVM*& javaVM() { return VM::_vm; }
     static AsyncGetCallTrace& asgct() { return VM::_asyncGetCallTrace; }
 };
@@ -226,9 +243,10 @@ protected:
 #endif
     }
 
-    VMSymbol* capture(uintptr_t pc = 0x1000, uintptr_t sp = 0x2000, uintptr_t fp = 0x3000) {
+    VMSymbol* capture(uintptr_t pc = 0x1000, uintptr_t sp = 0x2000, uintptr_t fp = 0x3000,
+                      jint* out_bci = nullptr) {
         HotspotStackFrame frame(&_ctx);
-        return HotspotSupportTestAccessor::captureVtableReceiver(frame, pc, sp, fp, _features);
+        return HotspotSupportTestAccessor::captureVtableReceiver(frame, pc, sp, fp, _features, out_bci);
     }
 
     static constexpr int kNarrowKlassShift = 3;
@@ -387,6 +405,73 @@ TEST_F(VtableReceiverCaptureTest, UnknownInflatedMarkIsNotDecoded) {
     ASSERT_EQ(reinterpret_cast<VMSymbol*>(&_symbol), capture());
     layout.useUnknownInflatedMark();
     EXPECT_EQ(nullptr, capture());
+}
+
+// The capture records the receiver's hidden status in the frame bci: JDK 15-23
+// reads the access flags (HIDDEN / ORDINARY); JDK 11-14, 24+, and unreadable
+// flags leave the unknown BCI_VTABLE_RECEIVER.
+TEST_F(VtableReceiverCaptureTest, TriStateBciFromAccessFlags) {
+    static constexpr uint32_t JVM_ACC_IS_HIDDEN_CLASS = 0x04000000;
+    struct FakeSym { uint16_t len; char body[8]; };
+    struct FakeKlass { void* name; uint32_t access_flags; uint16_t misc_flags; };
+    FakeSym sym{5, {'a', 'p', 'p', '/', 'W'}};
+    FakeKlass fk{&sym, 0, 0};
+    _oop[1] = reinterpret_cast<uintptr_t>(&fk);
+    _layout.setKlassNameOffset((int)offsetof(FakeKlass, name));
+    _layout.setKlassAccessFlagsOffset((int)offsetof(FakeKlass, access_flags));
+    _layout.setSymbolLengthOffset((int)offsetof(FakeSym, len));
+    _layout.setSymbolBodyOffset((int)offsetof(FakeSym, body));
+    _vm.setHotspotVersion(21);
+
+    jint bci = 0;
+    EXPECT_EQ(reinterpret_cast<VMSymbol*>(&sym), capture(0x1000, 0x2000, 0x3000, &bci));
+    EXPECT_EQ(BCI_VTABLE_RECEIVER_ORDINARY, bci);
+
+    fk.access_flags = JVM_ACC_IS_HIDDEN_CLASS;
+    EXPECT_EQ(reinterpret_cast<VMSymbol*>(&sym), capture(0x1000, 0x2000, 0x3000, &bci));
+    EXPECT_EQ(BCI_VTABLE_RECEIVER_HIDDEN, bci);
+
+    // JDK 24+ and JDK 13 cannot read the access flags -> unknown state.
+    _vm.setHotspotVersion(24);
+    EXPECT_EQ(reinterpret_cast<VMSymbol*>(&sym), capture(0x1000, 0x2000, 0x3000, &bci));
+    EXPECT_EQ(BCI_VTABLE_RECEIVER, bci);
+    _vm.setHotspotVersion(13);
+    EXPECT_EQ(reinterpret_cast<VMSymbol*>(&sym), capture(0x1000, 0x2000, 0x3000, &bci));
+    EXPECT_EQ(BCI_VTABLE_RECEIVER, bci);
+}
+
+// JDK 11-16 VM-anonymous receivers are dropped: the signal handler cannot
+// fetch their per-class identity, and the raw Klass::_name would mislabel
+// ordinary classes.
+TEST_F(VtableReceiverCaptureTest, Jdk11To16AnonymousReceiverIsDropped) {
+    static constexpr uint16_t MISC_IS_UNSAFE_ANONYMOUS = 1 << 5;
+    struct FakeSym { uint16_t len; char body[8]; };
+    struct FakeKlass { void* name; uint32_t access_flags; uint16_t misc_flags; };
+    FakeSym sym{5, {'a', 'p', 'p', '/', 'W'}};
+    FakeKlass fk{&sym, 0, 0};
+    _oop[1] = reinterpret_cast<uintptr_t>(&fk);
+    _layout.setKlassNameOffset((int)offsetof(FakeKlass, name));
+    _layout.setInstanceKlassMiscFlagsOffset((int)offsetof(FakeKlass, misc_flags));
+    _layout.setSymbolLengthOffset((int)offsetof(FakeSym, len));
+    _layout.setSymbolBodyOffset((int)offsetof(FakeSym, body));
+    // JDK 11-14 exports InstanceKlass::_misc_is_anonymous.
+    _layout.setMiscIsAnonymousConstants(1 << 5, -1);
+    _vm.setHotspotVersion(13);
+
+    jint bci = 0;
+    EXPECT_EQ(reinterpret_cast<VMSymbol*>(&sym), capture(0x1000, 0x2000, 0x3000, &bci));
+    EXPECT_EQ(BCI_VTABLE_RECEIVER, bci);
+
+    fk.misc_flags = MISC_IS_UNSAFE_ANONYMOUS;
+    EXPECT_EQ(nullptr, capture(0x1000, 0x2000, 0x3000, &bci));
+
+    // An array receiver (name '[') skips the InstanceKlass-only misc-flags read
+    // and is never dropped.
+    FakeSym array_sym{15, {'[', 'L', 'j', 'a', 'v', 'a'}};
+    fk.name = &array_sym;
+    fk.misc_flags = MISC_IS_UNSAFE_ANONYMOUS;
+    EXPECT_EQ(reinterpret_cast<VMSymbol*>(&array_sym), capture(0x1000, 0x2000, 0x3000, &bci));
+    EXPECT_EQ(BCI_VTABLE_RECEIVER, bci);
 }
 
 TEST_F(VtableReceiverCaptureTest, MarkedCompactHeaderIsNotDecoded) {
