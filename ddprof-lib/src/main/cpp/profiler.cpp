@@ -84,6 +84,7 @@ static const long HOOK_CALLS_DRAIN_TIMEOUT_NS = 1000000000L;
 Profiler *const Profiler::_instance = new Profiler();
 long long Profiler::_hook_drain_timeout_ns = HOOK_CALLS_DRAIN_TIMEOUT_NS;
 volatile bool Profiler::_signals_initialized = false;
+std::atomic<bool> Profiler::_fault_handlers_installed{false};
 volatile bool Profiler::_need_JDK_8313796_workaround = true;
 
 static void (*orig_segvHandler)(int signo, siginfo_t *siginfo, void *ucontext);
@@ -2044,8 +2045,9 @@ void Profiler::setupSignalHandlers() {
       // Eagerly initialize the Counters singleton off the signal path, before any
       // handler that increments counters is installed. The crash handler
       // (crashHandlerInternal -> SafeAccess::handle_safefetch) bumps
-      // SAFEFETCH_FAILED / SAFESTORE_FAILED / SAFECOPY_FAILED, and other async
-      // handlers bump the STACKWALK* counters. The first touch of the singleton lazily runs
+      // SAFEFETCH_FAILED / SAFESTORE_FAILED / SAFECOPY_FAILED /
+      // SAFECSTRING_FAILED, and other async handlers bump the STACKWALK*
+      // counters. The first touch of the singleton lazily runs
       // aligned_alloc + memset and takes the C++ static-init guard lock — none of
       // which are async-signal-safe. Forcing that construction here guarantees the
       // signal path only ever performs lock-free atomic increments on the
@@ -2068,18 +2070,18 @@ void Profiler::setupSignalHandlers() {
       faultinj::init();
       #endif
 
-      if (VM::isHotspot() || VM::isOpenJ9()) {
-        // HotSpot and J9 tolerate interposed SIGSEGV/SIGBUS handler; other JVMs probably not
-        // IMPORTANT: protectSignalHandlers must be called BEFORE replaceSigsegvHandler so that
-        // the original (JVM's) handlers are saved before we install ours. This way, when we
-        // intercept other libraries' sigaction calls and return oldact, we return the JVM's
-        // handler (not ours), preventing infinite chaining loops.
-        OS::protectSignalHandlers(segvHandler, busHandler);
-        orig_segvHandler = OS::replaceSigsegvHandler(segvHandler);
-        orig_busHandler = OS::replaceSigbusHandler(busHandler);
-        // Patch sigaction GOT in libraries with broken signal handlers (already loaded)
-        LibraryPatcher::patch_sigaction();
-      }
+      // Installed on every JVM: SafeAccess reads and sigsetjmp-protected walks recover only
+      // here, and run on every JVM. A fault we do not recover is chained to the next handler.
+      // IMPORTANT: protectSignalHandlers must be called BEFORE replaceSigsegvHandler so that
+      // the original (JVM's) handlers are saved before we install ours. This way, when we
+      // intercept other libraries' sigaction calls and return oldact, we return the JVM's
+      // handler (not ours), preventing infinite chaining loops.
+      OS::protectSignalHandlers(segvHandler, busHandler);
+      orig_segvHandler = OS::replaceSigsegvHandler(segvHandler);
+      orig_busHandler = OS::replaceSigbusHandler(busHandler);
+      // Patch sigaction GOT in libraries with broken signal handlers (already loaded)
+      LibraryPatcher::patch_sigaction();
+      _fault_handlers_installed.store(true, std::memory_order_release);
   }
 }
 
@@ -2718,6 +2720,9 @@ Error Profiler::start(Arguments &args, bool reset) {
   // signal-context branch only marks dirty and relies on the refresher
   // to call refresh() within REFRESH_INTERVAL_NS (500 ms).
   _libs->startRefresher();
+  // The refresher's pthread_create() binds the profiler's own PLT slot, which
+  // updateSymbols() may have found unbound (see capture_plt_binding()).
+  LibraryPatcher::patch_libraries_awaiting_plt_binding();
 
   // Always enable library trap to catch wasmtime loading and patch its broken sigaction
   switchLibraryTrap(true);
@@ -3265,18 +3270,17 @@ Error Profiler::dump(const char *path, const int length) {
     if (taskBlockEnabled()) open_segments.collect(&_thread_filter, &_block_tracker);
     // Normal-thread order: epoch mutex -> all recording stripes -> _rec_lock.
     // TaskBlock rotation drains paired writers before settlement and sealing.
+    // The epoch mutex is taken after dictionary rotation, so the timer never waits on
+    // a RefCountGuard drain, and is held through settlement and sealing.
     if (beginTaskBlockRotation()) {
-      {
-        auto epoch_lock = BaseWallClock::samplingEpochLock();
-        err = rotateDictsAndRun([&]{
-          ProfilerSegmentSink sink(this);
-          open_segments.emit(&sink, &_thread_filter, &_block_tracker, TSC::ticks(), false);
-          BaseWallClock::settleSamplingEpoch();
-          Error delivered = _jfr.dump(path, length);
-          __atomic_add_fetch(&_epoch, 1, __ATOMIC_SEQ_CST);
-          return delivered;
-        });
-      }
+      err = rotateDictsAndRun([&]{
+        ProfilerSegmentSink sink(this);
+        open_segments.emit(&sink, &_thread_filter, &_block_tracker, TSC::ticks(), false);
+        BaseWallClock::settleSamplingEpoch();
+        Error delivered = _jfr.dump(path, length);
+        __atomic_add_fetch(&_epoch, 1, __ATOMIC_SEQ_CST);
+        return delivered;
+      }, BaseWallClock::samplingEpochLock);
       endTaskBlockRotation();
     } else {
       err = Error("task-block rotation did not drain; dump skipped");

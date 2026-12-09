@@ -190,7 +190,6 @@ Per buffer:
 
 Total allocation:
 - 16 buffers × 73,728 bytes = 1,179,648 bytes (~1.1 MB)
-- plus one cold-failure holding buffer (73,728 bytes): 17 × 73,728 = 1,253,376 bytes (~1.2 MB)
 ```
 
 **Lifecycle:**
@@ -271,6 +270,15 @@ charge is `H × S`. Successful default pool backing adds `64 × S +
 sizeof(ThreadLocalDataPool)`, including all reserved owners, not just claimed ones.
 Pool backing has process lifetime; returning an owner resets its state without
 freeing the backing. Separately allocated owners are released at thread teardown.
+
+TaskBlock producer state is not part of `S`. Each owner holds one pointer to its
+park, task-block and monitor slots. The first producer enter that holds an owner
+registry slot allocates the slots. A park without an owner registry slot sets only
+the parked flag and allocates nothing. The allocation adds `sizeof(BlockSlots)` to
+`NM_THREAD_LOCAL`: 576 bytes on LP64, because each `Context` is cache-line aligned.
+Owners that never enter a producer with an owner registry slot, including all idle
+pool owners, pay no slot bytes. Pool reuse and thread teardown free the slots. A failed allocation drops the
+interval and increments `task_block_state_alloc_failed`; a later enter retries.
 
 `Context` is a normalized value containing two IDs and ten tag encodings, with
 56 bytes of fields and cache-line alignment. It has no checksum and is not the

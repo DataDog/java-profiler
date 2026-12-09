@@ -308,6 +308,8 @@ static void monitorBlockEnter(JNIEnv *jni, jthread thread,
   current->refreshBlockState(tf->slotForId(slot_id)->recordingEpoch());
   u64 enter_ticks = monitorTicks();
   if (!current->monitorEnter(enter_ticks, context, /*blocker=*/0, state)) {
+    // No slots means the allocation just failed and was counted; retrying would count it twice.
+    if (!current->hasBlockSlots()) return;
     u64 token = current->monitorBlockToken();
     bool current_owner = false;
     if (token != 0) {
