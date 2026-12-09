@@ -982,9 +982,9 @@ bool Profiler::flushWallTail(ThreadFilter::SlotID slot_id, int tid, bool blockin
 }
 
 void Profiler::flushUnownedTailsAtStop() {
-  // The wall timer closes epochs (exclusive _rec_lock) only under this mutex, and _state_lock
-  // excludes dump(), so _rec_lock stays shareable. Signal writers are drained and the stop
-  // thread holds no stripe, so waiting for one only waits out a normal-thread writer.
+  // The timer closes and prunes epochs only under this mutex, so the origin epoch of a tail
+  // being flushed cannot change under it. The stop thread holds no stripe and signal writers
+  // are drained, so waiting here only waits out a normal-thread writer.
   auto epoch_lock = BaseWallClock::samplingEpochLock();
   bool flushed = _thread_filter.flushUnownedTails(true);
   // Reuse full tables without losing old event references; bound retries against concurrent refills.
