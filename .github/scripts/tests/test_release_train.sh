@@ -461,6 +461,7 @@ PROTECTED_SHA=$(git -C "$DDORIGIN" rev-parse refs/heads/main)
 git -C "$TEMP_DIR/ddrepo" push -q origin main:refs/heads/ddprof/bump-1.56.0
 PRERECEIVE_LOG="$TEMP_DIR/prereceive.log"
 : > "$PRERECEIVE_LOG"
+mkdir -p "$DDORIGIN/hooks"
 git -C "$DDORIGIN" config core.hooksPath "$DDORIGIN/hooks"
 cat > "$DDORIGIN/hooks/pre-receive" <<EOF
 #!/usr/bin/env bash
