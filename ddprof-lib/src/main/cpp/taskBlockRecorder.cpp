@@ -11,6 +11,7 @@
 #include "tsc.h"
 
 #include <atomic>
+#include <string.h>
 
 static const u64 kMinTaskBlockNanos = 1000000;
 static std::atomic<u64> g_min_task_block_ticks{0};
@@ -131,6 +132,53 @@ static TaskBlockDiagnosticRecord taskBlockExitIdentity(ProfiledThread* current, 
   return diagnostic;
 }
 #endif
+
+static std::atomic<int> g_exit_start_depth[kExitStackKinds] = {{1}, {1}};
+
+int exitStartDepth(ExitStackKind kind) {
+  return g_exit_start_depth[static_cast<int>(kind)].load(std::memory_order_relaxed);
+}
+
+int exitMarkerDepth(const char* const* method_names, int count) {
+  for (int i = 2; i < count; i++) {
+    if (method_names[i] != nullptr && strcmp(method_names[i], kExitStackMarker) == 0) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+bool setExitStartDepth(ExitStackKind kind, int depth) {
+  if (depth < 2) return false;
+  g_exit_start_depth[static_cast<int>(kind)].store(depth, std::memory_order_relaxed);
+  return true;
+}
+
+bool calibrateExitStartDepth(jvmtiEnv* jvmti, ExitStackKind kind) {
+  static const int kMaxProbeFrames = 64;
+  jvmtiFrameInfo frames[kMaxProbeFrames];
+  char* names[kMaxProbeFrames] = {};
+  jint count = 0;
+  if (jvmti->GetStackTrace(nullptr, 0, kMaxProbeFrames, frames, &count) != JVMTI_ERROR_NONE) {
+    return false;
+  }
+  for (int i = 0; i < count; i++) {
+    if (jvmti->GetMethodName(frames[i].method, &names[i], nullptr, nullptr) != JVMTI_ERROR_NONE) {
+      names[i] = nullptr;
+    }
+  }
+  int depth = exitMarkerDepth(names, count);
+  for (int i = 0; i < count; i++) {
+    if (names[i] != nullptr) jvmti->Deallocate(reinterpret_cast<unsigned char*>(names[i]));
+  }
+  return depth >= 0 && setExitStartDepth(kind, depth);
+}
+
+void resetExitStartDepthsForTest() {
+  for (int i = 0; i < kExitStackKinds; i++) {
+    g_exit_start_depth[i].store(1, std::memory_order_relaxed);
+  }
+}
 
 bool recordTaskBlockAtExit(ProfiledThread* current, ThreadFilter* thread_filter,
                            WallClockBlockTracker* tracker, jthread thread,

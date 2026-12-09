@@ -694,6 +694,15 @@ The exit captures the workload stack synchronously and writes blocker,
 unblocking span, entry context, duration and observed state. `OBJECT_WAIT`
 serializes as `WAITING`; monitor contention serializes as `CONTENDED`.
 
+Park and paired-API exits start their stack below the native frame. An
+instrumentation bridge can calibrate a deeper start once per JVM: it calls
+`JavaProfiler.parkExit` with `PARK_EXIT_PROBE_BLOCKER`, and `endTaskBlock` with
+`PAIRED_EXIT_PROBE_TOKEN`, through the call chain of its real exits ending in a
+method named `ddprofExitStackMarker`. The native side stores that frame's index
+as the start depth of the kind (`ExitStackKind`); uncalibrated, it stays 1. The
+probe chain must keep the frame count of the real chain, because the stored
+depth is not rechecked at capture.
+
 A live dump does not emit a prefix for an open interval. A later eligible exit
 writes one completed event, so its start may precede an earlier dump. Stop/start
 invalidates open owners instead of attributing them to a new recording.

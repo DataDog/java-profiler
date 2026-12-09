@@ -1,0 +1,190 @@
+/*
+ * Copyright 2026, Datadog, Inc.
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+package com.datadoghq.profiler.wallclock;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.datadoghq.profiler.AbstractProfilerTest;
+import com.datadoghq.profiler.ExitStackTestBridge;
+import com.datadoghq.profiler.JfrEvent;
+import com.datadoghq.profiler.JfrEvents;
+import com.datadoghq.profiler.JfrFrame;
+import com.datadoghq.profiler.ProfilerOwnedBlockHooks;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+/**
+ * Exit TaskBlocks must start their stack at the instrumented call site once the bridge has
+ * calibrated the exit depth, and keep the profiler's own frames when it has not.
+ */
+public class ExitStackDepthTest extends AbstractProfilerTest {
+  private static final long PARK_BLOCKER = 0x4101L;
+  private static final long PAIRED_BLOCKER = 0x4102L;
+  private static final long UNBLOCKING_SPAN_ID = 0x4103L;
+
+  private ExitStackTestBridge bridge;
+
+  @BeforeEach
+  public void resetCalibration() {
+    ProfilerOwnedBlockHooks.resetExitStartDepths();
+    bridge = new ExitStackTestBridge(profiler);
+  }
+
+  @AfterEach
+  public void forgetCalibration() {
+    ProfilerOwnedBlockHooks.resetExitStartDepths();
+  }
+
+  @Test
+  public void parkExitStackStartsAtCallerAfterCalibration() {
+    ddprofExitStackMarker(true);
+    assertTrue(ProfilerOwnedBlockHooks.exitStartDepth(ProfilerOwnedBlockHooks.EXIT_KIND_PARK) > 1);
+
+    assertTrue(ProfilerOwnedBlockHooks.parkEnter(profiler));
+    parkSite();
+    stopProfiler();
+
+    JfrEvent event = singleEvent(PARK_BLOCKER);
+    assertEquals("parkSite", topFrame(event).methodName());
+    assertEquals(ExitStackDepthTest.class.getName(), topFrame(event).className());
+  }
+
+  @Test
+  public void pairedExitStackStartsAtCallerAfterCalibration() {
+    ddprofExitStackMarker(false);
+    assertTrue(
+        ProfilerOwnedBlockHooks.exitStartDepth(ProfilerOwnedBlockHooks.EXIT_KIND_PAIRED) > 1);
+
+    sleepSite();
+    stopProfiler();
+
+    JfrEvent event = singleEvent(PAIRED_BLOCKER);
+    assertEquals("sleepSite", topFrame(event).methodName());
+    assertEquals(ExitStackDepthTest.class.getName(), topFrame(event).className());
+  }
+
+  @Test
+  public void uncalibratedExitsKeepProfilerFrames() {
+    assertEquals(1, ProfilerOwnedBlockHooks.exitStartDepth(ProfilerOwnedBlockHooks.EXIT_KIND_PARK));
+    assertEquals(
+        1, ProfilerOwnedBlockHooks.exitStartDepth(ProfilerOwnedBlockHooks.EXIT_KIND_PAIRED));
+
+    assertTrue(ProfilerOwnedBlockHooks.parkEnter(profiler));
+    parkSite();
+    sleepSite();
+    stopProfiler();
+
+    JfrEvents events = verifyEvents("datadog.TaskBlock");
+    assertEquals("parkExit", topFrame(onlyEvent(events, PARK_BLOCKER)).methodName());
+    assertEquals("endTaskBlock", topFrame(onlyEvent(events, PAIRED_BLOCKER)).methodName());
+  }
+
+  @Test
+  public void kindsAreCalibratedIndependently() {
+    ddprofExitStackMarker(true);
+    assertTrue(ProfilerOwnedBlockHooks.exitStartDepth(ProfilerOwnedBlockHooks.EXIT_KIND_PARK) > 1);
+    assertEquals(
+        1, ProfilerOwnedBlockHooks.exitStartDepth(ProfilerOwnedBlockHooks.EXIT_KIND_PAIRED));
+  }
+
+  @Test
+  public void probeWithoutMarkerFrameLeavesDepthUncalibrated() {
+    bridge.parkExit(ProfilerOwnedBlockHooks.PARK_EXIT_PROBE_BLOCKER, 0L);
+    assertFalse(bridge.endTaskBlock(ProfilerOwnedBlockHooks.PAIRED_EXIT_PROBE_TOKEN, 0L, 0L));
+
+    assertEquals(1, ProfilerOwnedBlockHooks.exitStartDepth(ProfilerOwnedBlockHooks.EXIT_KIND_PARK));
+    assertEquals(
+        1, ProfilerOwnedBlockHooks.exitStartDepth(ProfilerOwnedBlockHooks.EXIT_KIND_PAIRED));
+  }
+
+  @Test
+  public void calibratedDepthIsStableAfterMethodHandleWarmup() {
+    ddprofExitStackMarker(true);
+    ddprofExitStackMarker(false);
+    int park = ProfilerOwnedBlockHooks.exitStartDepth(ProfilerOwnedBlockHooks.EXIT_KIND_PARK);
+    int paired = ProfilerOwnedBlockHooks.exitStartDepth(ProfilerOwnedBlockHooks.EXIT_KIND_PAIRED);
+
+    // Enough calls to customize and JIT-compile the method-handle path.
+    for (int i = 0; i < 20_000; i++) {
+      bridge.parkExit(1L, 0L);
+      bridge.endTaskBlock(Long.MAX_VALUE, 0L, 0L);
+    }
+    ProfilerOwnedBlockHooks.resetExitStartDepths();
+    ddprofExitStackMarker(true);
+    ddprofExitStackMarker(false);
+
+    assertEquals(
+        park, ProfilerOwnedBlockHooks.exitStartDepth(ProfilerOwnedBlockHooks.EXIT_KIND_PARK));
+    assertEquals(
+        paired, ProfilerOwnedBlockHooks.exitStartDepth(ProfilerOwnedBlockHooks.EXIT_KIND_PAIRED));
+  }
+
+  /** The probe's chain ends in the method named like the profiler's marker, as in dd-trace-java. */
+  private void ddprofExitStackMarker(boolean park) {
+    if (park) {
+      bridge.parkExit(ProfilerOwnedBlockHooks.PARK_EXIT_PROBE_BLOCKER, 0L);
+    } else {
+      bridge.endTaskBlock(ProfilerOwnedBlockHooks.PAIRED_EXIT_PROBE_TOKEN, 0L, 0L);
+    }
+  }
+
+  /** Stands for LockSupport.park*: the frame an exit TaskBlock stack must start at. */
+  private void parkSite() {
+    LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(200));
+    bridge.parkExit(PARK_BLOCKER, UNBLOCKING_SPAN_ID);
+  }
+
+  /** Stands for the application's Thread.sleep call site. */
+  private void sleepSite() {
+    long token = profiler.beginTaskBlock();
+    assertTrue(token != 0, "interval was not armed");
+    try {
+      Thread.sleep(200L);
+    } catch (InterruptedException e) {
+      throw new AssertionError(e);
+    } finally {
+      assertTrue(bridge.endTaskBlock(token, PAIRED_BLOCKER, UNBLOCKING_SPAN_ID));
+    }
+  }
+
+  private JfrEvent singleEvent(long blocker) {
+    return onlyEvent(verifyEvents("datadog.TaskBlock"), blocker);
+  }
+
+  private static JfrEvent onlyEvent(JfrEvents events, long blocker) {
+    JfrEvent found = null;
+    for (JfrEvent event : events) {
+      if (event.getLong("blocker", Long.MIN_VALUE) != blocker) continue;
+      assertTrue(found == null, "Exactly one event per completed block");
+      found = event;
+    }
+    assertNotNull(found, "TaskBlock for blocker " + blocker + " was not produced");
+    return found;
+  }
+
+  private static JfrFrame topFrame(JfrEvent event) {
+    List<JfrFrame> frames = event.getStackTrace().frames();
+    assertFalse(frames.isEmpty(), "TaskBlock must carry a stack");
+    return frames.get(0);
+  }
+
+  @Override
+  protected boolean isPlatformSupported() {
+    return TaskBlockAssertions.isSupported();
+  }
+
+  @Override
+  protected String getProfilerCommand() {
+    return "wall=1ms,filter=,wallprecheck=true";
+  }
+}

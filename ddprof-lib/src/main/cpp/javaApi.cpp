@@ -655,7 +655,7 @@ Java_com_datadoghq_profiler_JavaProfiler_parkExit0(
   }
   finishTaskBlockAtExit(current, Profiler::instance()->threadFilter(),
                         Profiler::instance()->blockTracker(), thread,
-                        1, park_block_token, start_ticks, context,
+                        exitStartDepth(ExitStackKind::PARK), park_block_token, start_ticks, context,
                         static_cast<u64>(blocker),
                         static_cast<u64>(unblockingSpanId));
 }
@@ -785,6 +785,30 @@ Java_com_datadoghq_profiler_JavaProfiler_blockExit0(
   }
 }
 
+// Entered from the calibration probe, whose frames mirror the real exit chain
+// (JavaProfiler.parkExit/endTaskBlock then this native), so the marker index is
+// the start_depth of the matching real exit.
+extern "C" DLLEXPORT jboolean JNICALL
+Java_com_datadoghq_profiler_JavaProfiler_calibrateExitStartDepth0(
+    JNIEnv *env, jclass unused, jint kind) {
+  if (kind < 0 || kind >= kExitStackKinds) return JNI_FALSE;
+  return calibrateExitStartDepth(VM::jvmti(), static_cast<ExitStackKind>(kind))
+      ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" DLLEXPORT jint JNICALL
+Java_com_datadoghq_profiler_JavaProfiler_exitStartDepthForTest0(
+    JNIEnv *env, jclass unused, jint kind) {
+  if (kind < 0 || kind >= kExitStackKinds) return -1;
+  return exitStartDepth(static_cast<ExitStackKind>(kind));
+}
+
+extern "C" DLLEXPORT void JNICALL
+Java_com_datadoghq_profiler_JavaProfiler_resetExitStartDepthsForTest0(
+    JNIEnv *env, jclass unused) {
+  resetExitStartDepthsForTest();
+}
+
 extern "C" DLLEXPORT jlong JNICALL
 Java_com_datadoghq_profiler_JavaProfiler_beginTaskBlock0(
     JNIEnv *env, jclass unused, jthread thread) {
@@ -868,8 +892,8 @@ Java_com_datadoghq_profiler_JavaProfiler_endTaskBlock0(
 
   Profiler *profiler = Profiler::instance();
   bool recorded = recordTaskBlockAtExit(
-      current, profiler->threadFilter(), profiler->blockTracker(), thread, 1,
-      block_token, static_cast<u64>(blocker),
+      current, profiler->threadFilter(), profiler->blockTracker(), thread,
+      exitStartDepth(ExitStackKind::PAIRED), block_token, static_cast<u64>(blocker),
       static_cast<u64>(unblockingSpanId));
   return recorded ? JNI_TRUE : JNI_FALSE;
 }

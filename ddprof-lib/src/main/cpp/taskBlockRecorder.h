@@ -62,6 +62,33 @@ u64 enterOwnedBlockRun(ProfiledThread* current, ThreadFilter::SlotID slot_id,
                        OSThreadState state, BlockRunOwner owner = BlockRunOwner::JAVA
                        TASK_BLOCK_DIAGNOSTIC_ONLY(, TaskBlockDiagnosticRecord* diagnostic = nullptr));
 
+// Exit paths whose JVMTI stack starts below instrumentation frames: dd-trace-java
+// reaches the park and paired-API exits through helper frames and method-handle
+// LambdaForms whose count varies by JDK.
+enum class ExitStackKind : int { PARK = 0, PAIRED = 1 };
+static const int kExitStackKinds = 2;
+
+// Name of the frame a calibration probe's call chain ends in; the exit stack
+// then starts at that frame.
+static const char kExitStackMarker[] = "ddprofExitStackMarker";
+
+// start_depth for exits of this kind: 1 (skip the native frame) until calibrated.
+int exitStartDepth(ExitStackKind kind);
+
+// Returns the index of the first frame named kExitStackMarker, or -1 when absent or
+// when it sits within the two innermost frames (the native and the JavaProfiler
+// entry), which no real exit chain can place it in.
+int exitMarkerDepth(const char* const* method_names, int count);
+
+// Records the calibrated depth; rejects depths below 2. Returns whether stored.
+bool setExitStartDepth(ExitStackKind kind, int depth);
+
+// Walks the calling thread's stack for kExitStackMarker and stores its index as the
+// start depth of `kind`. Leaves the previous depth when the marker is not found.
+bool calibrateExitStartDepth(jvmtiEnv* jvmti, ExitStackKind kind);
+
+void resetExitStartDepthsForTest();
+
 bool recordTaskBlockAtExit(ProfiledThread* current, ThreadFilter* thread_filter,
                            WallClockBlockTracker* tracker, jthread thread,
                            int start_depth, u64 block_token, u64 blocker,
