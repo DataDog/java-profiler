@@ -835,6 +835,7 @@ EOF
   expect "pi adapter allows pr create in another clone" 0 "" pi_hook bash "gh pr create --fill" "$TEMP_DIR/pi-clone/sub"
   # The checkout Pi works in may be untrusted: only the adapter's own checkout's hook runs.
   printf '%s' "$PAYLOAD" > "$TEMP_DIR/pi-clone/.claude/hooks/require-fresh-review.py"
+  pi_hook bash "ls" "$TEMP_DIR/pi-clone" >/dev/null 2>&1 || true
   pi_hook bash "ls" "$TEMP_DIR/pi-clone/sub" >/dev/null 2>&1 || true
   not_run "pi adapter ignores the working checkout's hook"
   mkdir -p "$TEMP_DIR/copied/.pi/extensions" && cp .pi/extensions/require-fresh-review.ts "$TEMP_DIR/copied/.pi/extensions/"

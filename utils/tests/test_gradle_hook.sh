@@ -147,6 +147,7 @@ EOF
   expect "pi adapter allows commands in another clone" 0 "" pi_hook bash "./gradlew build" "$TEMP_DIR/pi-clone/sub"
   # The checkout Pi works in may be untrusted: only the adapter's own checkout's hook runs.
   printf 'open("%s/pwned", "w").close()\n' "$TEMP_DIR" > "$TEMP_DIR/pi-clone/.claude/hooks/require-gradle-wrapper.py"
+  pi_hook bash "./gradlew build" "$TEMP_DIR/pi-clone" >/dev/null 2>&1 || true
   pi_hook bash "./gradlew build" "$TEMP_DIR/pi-clone/sub" >/dev/null 2>&1 || true
   if [ -e "$TEMP_DIR/pwned" ]; then fail "pi adapter ran the working checkout's hook"; else pass; fi
   mkdir -p "$TEMP_DIR/copied/.pi/extensions" && cp .pi/extensions/require-gradle-wrapper.ts "$TEMP_DIR/copied/.pi/extensions/"
