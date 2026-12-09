@@ -14,7 +14,7 @@
 #   --test-duration=<seconds>         Test duration in seconds (default: 60)
 #   --arch=<x64|arm64>                Architecture (default: x64)
 #   --libc=<glibc|musl>               libc variant (default: glibc)
-#   --jvm-type=<hotspot|openj9>       JVM type (default: hotspot)
+#   --jvm-type=<hotspot|openj9|zing>  JVM type (default: hotspot)
 #   --output=<file>                   Output log file (default: stdout)
 #
 # Exit codes:
@@ -156,6 +156,9 @@ case "${JVM_TYPE}" in
   openj9)
     # OpenJ9 produces significantly fewer samples due to different JIT behavior
     JVM_MULT="0.3"
+    ;;
+  zing)
+    JVM_MULT="1.0"
     ;;
 esac
 

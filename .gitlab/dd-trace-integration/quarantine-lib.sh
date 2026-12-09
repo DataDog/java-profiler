@@ -33,23 +33,36 @@
 # below, it drives the completeness check in post-pr-comment.sh and the
 # cell-glob validation here, so the two cannot drift.
 QUARANTINE_PLATFORMS=(
-  glibc-x64-hotspot glibc-x64-openj9 glibc-arm64-hotspot glibc-arm64-openj9
-  musl-x64-hotspot musl-x64-openj9 musl-arm64-hotspot musl-arm64-openj9
+  glibc-x64-hotspot glibc-x64-openj9 glibc-x64-zing glibc-arm64-hotspot glibc-arm64-openj9 glibc-arm64-zing
+  musl-x64-hotspot musl-x64-openj9 musl-x64-zing musl-arm64-hotspot musl-arm64-openj9 musl-arm64-zing
 )
 QUARANTINE_JDKS=(8 11 17 21 25)
 
-# Platforms omitted from the CI integration matrices. The gate renders them
-# as N/A; they are not cells, so no quarantine glob can match them.
-# test_jvm_selection.py fails if this and the CI matrices disagree.
+# Platforms omitted entirely from the CI integration matrices.
 quarantine_platform_not_applicable() {
   case "$1" in
-    musl-x64-openj9|musl-arm64-openj9) return 0 ;;
+    musl-x64-openj9|musl-arm64-openj9|musl-x64-zing|musl-arm64-zing) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Cells omitted from the CI integration matrices (non-applicable platforms plus
+# Zing JDKs outside 17/21). Rendered as N/A and rejected as quarantine globs;
+# test_jvm_selection.py fails if this and the CI matrices disagree.
+quarantine_cell_not_applicable() {
+  local platform="$1" jdk="$2"
+  if quarantine_platform_not_applicable "${platform}"; then
+    return 0
+  fi
+  case "${platform}:${jdk}" in
+    *-zing:17|*-zing:21) return 1 ;;
+    *-zing:*) return 0 ;;
     *) return 1 ;;
   esac
 }
 # Consumed by post-pr-comment.sh.
 # shellcheck disable=SC2034
-QUARANTINE_NOT_APPLICABLE_REASON="OpenJ9 requires glibc; upstream publishes no musl runtime."
+QUARANTINE_NOT_APPLICABLE_REASON="OpenJ9 and Zing require glibc (no upstream musl runtime); Zing public CI covers JDK 17 and 21 only."
 
 # Consumed by validate-quarantine.sh, which sources this lib.
 # shellcheck disable=SC2034
@@ -192,8 +205,8 @@ quarantine_date_valid() {
 quarantine_known_cells() {
   local platform jdk
   for platform in "${QUARANTINE_PLATFORMS[@]}"; do
-    quarantine_platform_not_applicable "${platform}" && continue
     for jdk in "${QUARANTINE_JDKS[@]}"; do
+      quarantine_cell_not_applicable "${platform}" "${jdk}" && continue
       printf '%s-jdk%s\n' "${platform}" "${jdk}"
     done
   done

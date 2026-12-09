@@ -238,14 +238,19 @@ run_validator "${L}"
 assert_exit "a glob matching no known cell fails" 1
 assert_out_contains "the glob error explains the cell shape" "matches no scheduled matrix cell"
 
-# musl/OpenJ9 is in the rendered matrix but never scheduled, so it is no cell.
-for cell in musl-x64-openj9-jdk17 musl-arm64-openj9-jdk8 "musl-*-openj9-*"; do
+# musl/OpenJ9, musl/Zing, and Zing JDKs outside 17/21 are not scheduled cells.
+for cell in musl-x64-openj9-jdk17 musl-arm64-openj9-jdk8 "musl-*-openj9-*" musl-x64-zing-jdk21 glibc-x64-zing-jdk25 glibc-arm64-zing-jdk8; do
   L=$(new_list "unscheduled-${cell//\*/star}")
   add "${L}" "${cell}/profiler-only" "PROF-16618" "${TODAY}" "${FUTURE}"
   run_validator "${L}"
   assert_exit "a glob matching only unscheduled ${cell} fails" 1
   assert_out_contains "the unscheduled ${cell} error names the glob" "cell glob '${cell}' matches no scheduled matrix cell"
 done
+
+L=$(new_list zing-scheduled)
+add "${L}" "glibc-x64-zing-jdk21/profiler-only" "PROF-16618" "${TODAY}" "${FUTURE}"
+run_validator "${L}"
+assert_exit "a scheduled Zing cell validates" 0
 
 L=$(new_list runner-tag-glob)
 add "${L}" "glibc-*/profiler-only" "PROF-16618" "${TODAY}" "${FUTURE}"

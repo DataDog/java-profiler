@@ -11,7 +11,7 @@ set -euo pipefail
 # Expected environment variables:
 # - LIBC_VARIANT: glibc or musl
 # - ARCH: x64 or arm64
-# - JVM_TYPE: hotspot or openj9
+# - JVM_TYPE: hotspot, openj9, or zing
 # - JAVA_VERSION: 8, 11, 17, 21, 25
 #
 # Optional:
@@ -318,6 +318,9 @@ case "${JVM_TYPE}" in
     ;;
   openj9)
     JVM_MULT=0.5  # OpenJ9 typically produces fewer samples
+    ;;
+  zing)
+    JVM_MULT=1.0
     ;;
   *)
     log_warn "Unknown JVM type: ${JVM_TYPE}, using default multiplier"

@@ -114,6 +114,9 @@ prepare-patched-agent:
 
       if [ "${JVM_TYPE}" = "openj9" ]; then
         source .gitlab/dd-trace-integration/install-openj9.sh /opt/java
+      elif [ "${JVM_TYPE}" = "zing" ]; then
+        JAVA_HOME=$(./utils/install-zing.sh --version="${JAVA_VERSION}" --arch="${ARCH}" --libc="${LIBC_VARIANT}" --dest="${JAVA_INSTALL_ROOT:-/opt/java}/zing-${JAVA_VERSION}")
+        export JAVA_HOME
       elif [ "${JVM_TYPE}" = "hotspot" ]; then
         JDK_INSTALLED=false
         if command -v apt-get &> /dev/null; then
@@ -263,6 +266,8 @@ integration-test-x64-glibc:
         JAVA_VERSION: [8, 11, 17, 21, 25]
       - JVM_TYPE: openj9
         JAVA_VERSION: [8, 11, 17, 21, 25]
+      - JVM_TYPE: zing
+        JAVA_VERSION: [17, 21]
   variables:
     LIBC_VARIANT: glibc
     ARCH: x64
@@ -271,8 +276,8 @@ integration-test-x64-musl:
   extends: .integration_test_base
   tags: [ "arch:amd64" ]
   image: ${BUILD_IMAGE_X64_MUSL}
-  # OpenJ9 requires glibc and publishes no musl runtime; omit it from musl matrices
-  # so downstream `needs:` do not expand to unscheduled jobs.
+  # OpenJ9 and Zing require glibc and publish no musl runtimes; omit them from
+  # musl matrices so downstream `needs:` do not expand to unscheduled jobs.
   parallel:
     matrix:
       - JVM_TYPE: hotspot
@@ -291,6 +296,8 @@ integration-test-arm64-glibc:
         JAVA_VERSION: [8, 11, 17, 21, 25]
       - JVM_TYPE: openj9
         JAVA_VERSION: [8, 11, 17, 21, 25]
+      - JVM_TYPE: zing
+        JAVA_VERSION: [17, 21]
   variables:
     LIBC_VARIANT: glibc
     ARCH: arm64

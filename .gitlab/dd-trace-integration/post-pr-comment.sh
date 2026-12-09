@@ -127,7 +127,7 @@ for config_dir in "${RESULTS_DIR}"/*; do
   [ -d "${config_dir}" ] || continue
   config_name=$(basename "${config_dir}")
   # Stale artifacts must not turn a not-scheduled combination into test coverage.
-  if quarantine_platform_not_applicable "${config_name%-jdk*}"; then
+  if quarantine_cell_not_applicable "${config_name%-jdk*}" "${config_name##*-jdk}"; then
     continue
   fi
 
@@ -206,7 +206,7 @@ INCOMPLETE_CONFIGS=""
 for platform in "${PLATFORMS[@]}"; do
   for jdk in "${JDKS[@]}"; do
     config="${platform}-jdk${jdk}"
-    if quarantine_platform_not_applicable "${platform}"; then
+    if quarantine_cell_not_applicable "${platform}" "${jdk}"; then
       result_set "${config}" "not-applicable"
       TOTAL_NOT_APPLICABLE=$((TOTAL_NOT_APPLICABLE + 1))
       continue

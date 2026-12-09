@@ -33,9 +33,9 @@ if [ -x "${SCRIPT_DIR}/../common/lookup-pr.sh" ]; then
 fi
 
 # Non-chaos: 2 configs x 2 variants x 3 allocators x 2 architectures = 24
-# Chaos:     2 configs x 3 allocators x 2 architectures = 12
-# Total = 36
-EXPECTED_CONFIGS=36
+# Chaos:     2 configs x 3 allocators x 3 JDKs (21-tem, 25-tem, 21-zing) x 2 architectures = 36
+# Total = 60
+EXPECTED_CONFIGS=60
 
 # Parse reliability results
 python3 <<EOF
@@ -74,17 +74,20 @@ def parse_build_env(base_dir):
                             # Parse: REASON_profiler_tcmalloc_amd64Xjit=Memory usage is trending up
                             key, value = line.split('=', 1)
                             # Extract config details from key
-                            # Format: REASON_{config}_{allocator}_{arch}X{variant}
-                            match = re.match(r'REASON_([^_]+)_([^_]+)_(\w+)X(\w+)', key)
+                            # Format: REASON_{config}_{allocator}_{arch}[_{jdk}]X{variant}
+                            match = re.match(r'REASON_(profiler_tracer|profiler)_([^_]+)_(amd64|aarch64)(?:_(.+))?X(\w+)', key)
                             if match:
-                                config, allocator, arch, variant = match.groups()
-                                failures.append({
+                                config, allocator, arch, jdk, variant = match.groups()
+                                entry = {
                                     "config": config,
                                     "allocator": allocator,
                                     "arch": arch,
                                     "variant": variant,
                                     "reason": value
-                                })
+                                }
+                                if jdk:
+                                    entry["jdk"] = jdk
+                                failures.append(entry)
                             else:
                                 failures.append({
                                     "config": "unknown",
@@ -110,7 +113,8 @@ def analyze_results(base_dir):
     # Format failures for display
     for f in failures:
         if f.get("config") != "unknown":
-            label = f"{f['config']}-{f['allocator']}-{f['arch']}-{f['variant']}"
+            jdk_part = f"-{f['jdk']}" if f.get("jdk") else ""
+            label = f"{f['config']}-{f['allocator']}-{f['arch']}{jdk_part}-{f['variant']}"
         else:
             label = f.get("reason", "Unknown")
 

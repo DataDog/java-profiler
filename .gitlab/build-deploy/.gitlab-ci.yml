@@ -257,6 +257,104 @@ functional:x64-el7-jdk21:
   variables:
     TEST_JDK: "21"
 
+# Runs ddprof-test on Azul Prime (Zing) against shipped release artifacts using
+# BUILD_IMAGE_{X64,ARM64} (Debian glibc + python3 for quarantine classification).
+# JDK 21 runs on every PR; JDK 17 runs on scheduled pipelines.
+.functional_zing_job:
+  extends:
+    - .retry-config
+  stage: stresstest
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+      when: always
+    - when: never
+  variables:
+    TEST_JVM: zing
+  cache:
+    - key:
+        files:
+          - gradle/wrapper/gradle-wrapper.properties
+        prefix: build-v2-${CI_COMMIT_REF_SLUG}
+      fallback_keys:
+        - build-v2-${CI_DEFAULT_BRANCH}
+        - build-v2-main
+      paths:
+        - .gradle/caches/
+        - .gradle/wrapper/
+        - .m2/repository/
+      policy: pull
+    - key: jdk-cache-v1-zing-${TARGET}-${TEST_JDK}
+      paths:
+        - .jdk-cache/
+      policy: pull-push
+  script:
+    - .gitlab/scripts/functional-tests.sh
+  artifacts:
+    when: always
+    paths:
+      - functional/$TARGET/jdk${TEST_JDK}-zing/reports
+      - functional/$TARGET/jdk${TEST_JDK}-zing/logs
+      - flake-evidence
+      - ci-outcome
+      - build/logs/attempt.log
+    expire_in: 2 weeks
+
+functional:x64-zing-jdk21:
+  extends: .functional_zing_job
+  tags: [ "arch:amd64" ]
+  image: ${BUILD_IMAGE_X64}
+  needs:
+    - job: prepare:start
+      artifacts: true
+    - job: build:x64
+      artifacts: true
+  rules:
+    - when: on_success
+  variables:
+    TARGET: linux-x64
+    TEST_JDK: "21"
+
+functional:arm64-zing-jdk21:
+  extends: .functional_zing_job
+  tags: [ "arch:arm64" ]
+  image: ${BUILD_IMAGE_ARM64}
+  needs:
+    - job: prepare:start
+      artifacts: true
+    - job: build:arm64
+      artifacts: true
+  rules:
+    - when: on_success
+  variables:
+    TARGET: linux-arm64
+    TEST_JDK: "21"
+
+functional:x64-zing-jdk17:
+  extends: .functional_zing_job
+  tags: [ "arch:amd64" ]
+  image: ${BUILD_IMAGE_X64}
+  needs:
+    - job: prepare:start
+      artifacts: true
+    - job: build:x64
+      artifacts: true
+  variables:
+    TARGET: linux-x64
+    TEST_JDK: "17"
+
+functional:arm64-zing-jdk17:
+  extends: .functional_zing_job
+  tags: [ "arch:arm64" ]
+  image: ${BUILD_IMAGE_ARM64}
+  needs:
+    - job: prepare:start
+      artifacts: true
+    - job: build:arm64
+      artifacts: true
+  variables:
+    TARGET: linux-arm64
+    TEST_JDK: "17"
+
 # Builds the chaos reliability harness once per pipeline so the per-cell
 # reliability jobs can pull it as an artifact instead of compiling inline.
 # Schedule-only because reliability cells are schedule-only.

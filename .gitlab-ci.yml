@@ -157,6 +157,8 @@ shell-unit-tests:
     - bash .gitlab/dd-trace-integration/tests/validate_quarantine_test.sh
     - bash .gitlab/dd-trace-integration/tests/newest_jfr_test.sh
     - bash .gitlab/dd-trace-integration/tests/validate_conformance_probe_test.sh
+    - bash utils/tests/test_install_zing.sh
+    - bash utils/tests/test_zing_ci_wiring.sh
 
 # Shared version detection used by benchmarks and reliability pipelines
 get-versions:
