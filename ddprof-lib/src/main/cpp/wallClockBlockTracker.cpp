@@ -80,6 +80,17 @@ void WallClockBlockTracker::openSegment(ThreadFilter::SlotID slot_id, u64 genera
     u64 index = segment->control.fetch_and(kSegmentIndexBit, std::memory_order_acq_rel) & kSegmentIndexBit;
     segment->start[index].store(start_ticks, std::memory_order_release);
     segment->control.store((generation << kSegmentGenerationShift) | index, std::memory_order_release);
+    segment->last_attempt.store(0, std::memory_order_relaxed);
+}
+
+u64 WallClockBlockTracker::segmentAttempt(ThreadFilter::SlotID slot_id) const {
+    SegmentState* segment = segmentForId(slot_id);
+    return segment != nullptr ? segment->last_attempt.load(std::memory_order_relaxed) : 0;
+}
+
+void WallClockBlockTracker::stampSegmentAttempt(ThreadFilter::SlotID slot_id, u64 dump_seq) {
+    SegmentState* segment = segmentForId(slot_id);
+    if (segment != nullptr) segment->last_attempt.store(dump_seq, std::memory_order_relaxed);
 }
 
 void WallClockBlockTracker::closeSegment(ThreadFilter::SlotID slot_id, u64 generation,

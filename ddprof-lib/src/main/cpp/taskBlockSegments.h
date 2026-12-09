@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <jvmti.h>
+#include <utility>
 #include <vector>
 
 #include "threadFilter.h"
@@ -36,13 +37,13 @@ class OpenTaskBlockSegments {
   OpenTaskBlockSegments(const OpenTaskBlockSegments&) = delete;
   OpenTaskBlockSegments& operator=(const OpenTaskBlockSegments&) = delete;
 
-  // The batched stack call's pause grows with the thread count on every JVM; 64 is an
-  // unmeasured default for the overhead campaign to tune.
+  // A thread list runs in one safepoint operation on HotSpot 17/21/25 (J9, Zing unverified),
+  // so its pause grows with the list; every JVM is capped. 64 is an unmeasured default.
   static constexpr size_t kCaptureCap = 64;
 
-  // Step 1, before any recording stripe: selects open segments of at least 1 ms on
-  // live registry slots (oldest first, at most kCaptureCap unless final_dump) and
-  // captures their stacks in one GetThreadListStackTraces call. Needs a JNI-attached caller.
+  // Step 1, before any recording stripe: selects open segments of at least 1 ms whose slot,
+  // state, generation and context window qualify, at most kCaptureCap unless final_dump
+  // (least recently captured, then oldest), and captures their stacks. Needs a JNI-attached caller.
   void collect(ThreadFilter* registry, WallClockBlockTracker* tracker, bool final_dump);
 
   // Candidates a dump captures; stop closes every segment, so it captures all.
@@ -61,6 +62,8 @@ class OpenTaskBlockSegments {
   void collectWithoutStacksForTest(ThreadFilter* registry, WallClockBlockTracker* tracker,
                                    u64 now_ticks, bool final_dump = false,
                                    size_t cap = kCaptureCap);
+  // Candidates of these tids are rejected at emit as a stack check would (an idle abandoned run).
+  void rejectStacksOfForTest(std::vector<int> tids) { _stack_rejected_tids = std::move(tids); }
 #endif
 
  private:
@@ -68,6 +71,8 @@ class OpenTaskBlockSegments {
     ThreadFilter::SlotID slot;
     int tid;
     WallClockBlockTracker::OpenSegment segment;
+    // The run's last capturing dump sequence (0 for never); orders the cap's selection.
+    u64 attempt;
     // Index into _stacks, or -1 without a captured stack.
     int stack;
   };
@@ -75,6 +80,9 @@ class OpenTaskBlockSegments {
   std::vector<Candidate> _candidates;
   jvmtiStackInfo* _stacks = nullptr;
   bool _stackless = false;
+#ifdef UNIT_TEST
+  std::vector<int> _stack_rejected_tids;
+#endif
 
   void selectCandidates(ThreadFilter* registry, WallClockBlockTracker* tracker, u64 now_ticks,
                         size_t capture_limit);

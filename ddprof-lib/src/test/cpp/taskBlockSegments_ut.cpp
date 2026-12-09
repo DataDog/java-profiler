@@ -425,6 +425,43 @@ TEST_F(TaskBlockSegmentsTest, RejectedRunsDoNotTakeCapSlotsFromEligibleOnes) {
   EXPECT_TRUE(exitRun(token).segment_advanced);
 }
 
+// Runs that only the stack check rejects (an idle abandoned interval) keep the oldest starts.
+// Without rotation by last capture they would take every cap slot at every dump.
+TEST_F(TaskBlockSegmentsTest, StackRejectedRunsYieldCapSlotsToEligibleOnesAtLaterDumps) {
+  constexpr size_t kCap = 2;
+  constexpr int kAbandoned = 4;
+  constexpr int kEligible = 3;
+  const u64 base = 10 * kMs;
+  std::vector<int> abandoned_tids;
+  for (int i = 0; i < kAbandoned + kEligible; i++) {
+    int tid = kTid + 400 + i;
+    ThreadFilter::SlotID s = filter.registerThread(tid);
+    ASSERT_GE(s, 0);
+    ASSERT_NE(0ULL, tracker.enterBlockedRun(&filter, s, OSThreadState::SLEEPING,
+                                            BlockRunOwner::TASK_BLOCK, base + i * kMs));
+    if (i < kAbandoned) abandoned_tids.push_back(tid);
+  }
+  constexpr int kDumps = (kAbandoned + kEligible + kCap - 1) / kCap;
+  RecordingSink sink;
+  std::vector<int> reported;
+  for (int dump = 1; dump <= kDumps; dump++) {
+    const u64 now = base + 100 * kMs + dump * 10 * kMs;
+    OpenTaskBlockSegments segments(64);
+    segments.collectWithoutStacksForTest(&filter, &tracker, now, false, kCap);
+    segments.rejectStacksOfForTest(abandoned_tids);
+    segments.emit(&sink, &filter, &tracker, now, false);
+  }
+  for (const RecordedSegment& segment : sink.segments) reported.push_back(segment.tid);
+  std::sort(reported.begin(), reported.end());
+  for (int i = kAbandoned; i < kAbandoned + kEligible; i++) {
+    EXPECT_TRUE(std::binary_search(reported.begin(), reported.end(), kTid + 400 + i))
+        << "eligible run " << i << " was starved within " << kDumps << " dumps";
+  }
+  for (int tid : abandoned_tids) {
+    EXPECT_FALSE(std::binary_search(reported.begin(), reported.end(), tid));
+  }
+}
+
 // Stop captures every candidate: collect() must not cap a final dump, and emit() reports all.
 TEST_F(TaskBlockSegmentsTest, FinalDumpBeyondTheCapEmitsEveryOpenSegment) {
   const int kThreads = static_cast<int>(OpenTaskBlockSegments::kCaptureCap) + 3;

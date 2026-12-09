@@ -706,13 +706,18 @@ elapsed part of the segment, so a long block contributes to every chunk it spans
    of at least 1 ms on live registry slots. It captures their threads' stacks with
    one `GetThreadListStackTraces` call. The jthreads come from `GetAllThreads`,
    matched by native tid.
-   The call's pause grows with the thread count on every JVM, so a non-final dump
-   captures at most 64 candidates (an unmeasured default for the overhead campaign to
-   tune), oldest segment first. Segments that emit() would reject without advancing
-   are excluded before the cap. The others keep their open segment, which a later dump or
-   their exit reports. `task_block_segments_deferred` adds, per dump, the candidates
-   that dump deferred; a segment deferred by several dumps counts each time. Stop
-   captures all.
+   A thread list runs in one safepoint operation on HotSpot 17, 21 and 25 (J9 and Zing are
+   unverified), so the pause grows with the list and every JVM is capped. A non-final
+   dump captures at most 64 candidates, an unmeasured default. Before the cap, selection drops
+   runs without a live registry slot, without a block state, with a changed generation or
+   with a crossed context window. Of the rest it keeps the least recently captured, then the
+   oldest, so a run that `emit()` rejects after capture, such as an abandoned interval
+   idling elsewhere, yields its slot at the next dump. The tracker stamps each run with the
+   sequence number of the dump that captured it; only the dump thread writes it, under
+   `_state_lock`, and a new run resets it. Deferred segments keep their open segment, which a later
+   dump or their exit reports. `task_block_segments_deferred` adds, per dump, the
+   candidates that dump deferred; a segment deferred by several dumps counts each time.
+   Stop captures all.
 2. Under the stripes, `emit()` writes `[start, dump_ticks)` for each candidate
    whose segment is unchanged. The segment must also pass the exit's context-window
    check. JVMTI must report the state that matches the block state: SLEEPING,

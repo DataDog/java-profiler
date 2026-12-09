@@ -65,16 +65,23 @@ void OpenTaskBlockSegments::selectCandidates(ThreadFilter* registry, WallClockBl
     int tid = identity != nullptr ? identity->nativeTid() : -1;
     OSThreadState state;
     if (tid < 0 || !reportableSegment(registry, tracker, slot, tid, segment, state)) continue;
-    _candidates.push_back({slot, tid, segment, -1});
+    _candidates.push_back({slot, tid, segment, tracker->segmentAttempt(slot), -1});
   }
-  if (_candidates.size() <= capture_limit) return;
-  // Oldest first: an advanced segment moves to the back, so dumps rotate through the
-  // candidates. A dropped one is not advanced; a later dump or its exit reports it.
-  std::stable_sort(_candidates.begin(), _candidates.end(), [](const Candidate& a, const Candidate& b) {
-    return a.segment.start < b.segment.start;
-  });
-  Counters::increment(TASK_BLOCK_SEGMENTS_DEFERRED, static_cast<long long>(_candidates.size() - capture_limit));
-  _candidates.resize(capture_limit);
+  const u64 dump_seq = tracker->beginSegmentDump();
+  if (_candidates.size() > capture_limit) {
+    // Least recently captured first, then oldest segment: a run that emit() rejects after
+    // capture (an idle abandoned interval) is stamped and yields to the others next dump.
+    // A deferred run is not advanced; a later dump or its exit reports it.
+    std::stable_sort(_candidates.begin(), _candidates.end(),
+                     [](const Candidate& a, const Candidate& b) {
+                       return a.attempt != b.attempt ? a.attempt < b.attempt
+                                                     : a.segment.start < b.segment.start;
+                     });
+    Counters::increment(TASK_BLOCK_SEGMENTS_DEFERRED,
+                        static_cast<long long>(_candidates.size() - capture_limit));
+    _candidates.resize(capture_limit);
+  }
+  for (const Candidate& candidate : _candidates) tracker->stampSegmentAttempt(candidate.slot, dump_seq);
 }
 
 void OpenTaskBlockSegments::captureStacks() {
@@ -137,6 +144,12 @@ static jint expectedJvmtiState(OSThreadState state) {
 }
 
 bool OpenTaskBlockSegments::blockedInJvmti(const Candidate& candidate, OSThreadState state) const {
+#ifdef UNIT_TEST
+  if (std::find(_stack_rejected_tids.begin(), _stack_rejected_tids.end(), candidate.tid) !=
+      _stack_rejected_tids.end()) {
+    return false;
+  }
+#endif
   if (_stackless) return true;
   if (candidate.stack < 0) return false;
   const jvmtiStackInfo& info = _stacks[candidate.stack];
