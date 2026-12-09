@@ -114,6 +114,7 @@ assert_not_contains() {
 reset_stub() {
   : > "$CURL_LOG"
   : > "$CURL_ARGS_LOG"
+  rm -f "$TEMP_DIR/status" "$TEMP_DIR/jira.out" "$TEMP_DIR/jira.err" "$TEMP_DIR/jira.rc"
   unset FAKE_SEARCH_FAIL FAKE_SEARCH_RAW FAKE_COMMENT_FAIL FAKE_CREATE_FAIL FAKE_CREATE_KEY JIRA_PROJECT
   export ATLASSIAN_BASE_URL="https://jira.example.invalid"
   export ATLASSIAN_USER_EMAIL="bot@example.invalid"
@@ -274,7 +275,6 @@ assert_contains "$(cat "$CURL_LOG")" "POST https://jira.example.invalid/rest/api
 # 13. Unverifiable skip lookup: issueKeys without summaries -> exit 1, files nothing
 reset_stub
 export FAKE_SEARCH_RAW='{"issueKeys":["PROF-12"]}'
-rm -f "$TEMP_DIR/status"
 run_file_jira --summary "fresh" --body-file "$BODY_FILE" --on-duplicate skip --status-file "$TEMP_DIR/status"
 assert_eq "1" "$(cat "$TEMP_DIR/jira.rc")" "skip fails on issueKeys without summaries"
 assert_contains "$(cat "$TEMP_DIR/jira.err")" "issue keys without summaries" "skip explains issueKeys failure"

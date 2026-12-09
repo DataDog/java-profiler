@@ -17,8 +17,20 @@ TEMP_DIR=$(mktemp -d)
 TESTS=0
 
 # This suite must never mutate GitHub or any other network remote. Restrict Git
-# to filesystem transports and shadow every network-capable command.
+# to filesystem transports, isolate Git and stub config from the caller's
+# environment, and shadow every network-capable command.
+mkdir -p "$TEMP_DIR/home"
+export HOME="$TEMP_DIR/home"
 export GIT_ALLOW_PROTOCOL=file
+export GIT_CONFIG_GLOBAL=/dev/null
+export GIT_CONFIG_NOSYSTEM=1
+unset GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS \
+  GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
+  GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR \
+  GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_AUTHOR_DATE \
+  GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL GIT_COMMITTER_DATE \
+  GIT_TEMPLATE_DIR GIT_SSH GIT_SSH_COMMAND GIT_ASKPASS \
+  GH_PR_LIST_FAIL GH_EXISTING_PR DDTRACE_GH_TOKEN GH_TOKEN GITHUB_TOKEN
 NETWORK_GUARD_BIN="$TEMP_DIR/network-guard-bin"
 mkdir "$NETWORK_GUARD_BIN"
 for command in gh ssh scp curl wget; do
@@ -266,7 +278,7 @@ git add side.txt
 git commit -qm "side-commit"
 S1=$(git rev-parse HEAD)
 git checkout -q main
-git merge --no-ff -qm "merge feature-side" feature-side
+git merge --no-ff --no-verify-signatures -qm "merge feature-side" feature-side
 git push -q origin main
 git update-ref -d refs/notes/certification
 git push -q origin :refs/notes/certification 2>/dev/null || true
@@ -355,6 +367,7 @@ run_bump() {
 }
 
 # 1. Forward bump: updates both files, commits, pushes, opens a PR.
+: > "$TEMP_DIR/gh.log"
 run_bump "1.50.0" "$TEMP_DIR/bump.rc" "$TEMP_DIR/bump.out"
 assert_eq "$(cat "$TEMP_DIR/bump.rc")" "0" "bump succeeds on a forward version"
 assert_contains "$(cat "$TEMP_DIR/bump.out")" "https://example/dd-trace-java/pull/1" "bump opens the PR"

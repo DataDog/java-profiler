@@ -585,9 +585,11 @@ export RUN_URL="https://github.example.invalid/run/1"
 reset_fakes
 with_jira
 echo "body" > "$TEMP_DIR/body.txt"
-assert_eq "" "$("$RESOLVE_JIRA" --summary 'a "quoted" \ path \" end' --comment-file "$TEMP_DIR/body.txt")" "resolve quotes/backslashes succeeds"
+output=$("$RESOLVE_JIRA" --summary 'a "quoted" \ path \" end' --comment-file "$TEMP_DIR/body.txt")
+assert_eq "" "$output" "resolve quotes/backslashes succeeds"
+jql=$(grep '/rest/api/3/search/jql ' "$FAKE_CURL_LOG" | tail -n 1 | cut -d ' ' -f 3- | jq -r '.jql')
 assert_eq 'project = PROF AND summary ~ "\"a \\\"quoted\\\" \\\\ path \\\\\\\" end\"" AND resolution = Unresolved AND statusCategory != Done' \
-  "$(grep '/rest/api/3/search/jql ' "$FAKE_CURL_LOG" | tail -n 1 | cut -d ' ' -f 3- | jq -r '.jql')" \
+  "$jql" \
   "resolve double-escapes quotes and backslashes for JQL + Lucene"
 : > "$FAKE_CURL_LOG"
 assert_eq "" "$("$RESOLVE_JIRA" --summary "nothing open" --comment-file "$TEMP_DIR/body.txt")" "nothing open resolves nothing"
