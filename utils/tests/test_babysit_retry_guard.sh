@@ -137,5 +137,19 @@ GUARD_OUT=$(GH="$TEMP_DIR/bin/gh" python3 "$GUARD" --run not-a-number 2>/dev/nul
 if [ $? -ne 0 ] && [ -z "$GUARD_OUT" ]; then pass; else
   fail "non-numeric run id must be a usage error (out=$GUARD_OUT)"; fi
 
+# 11. A branch name with URL-sensitive characters must reach the API encoded
+#     (raw '+', '#', '&' or '%' would silently change the branch filter), and
+#     the encoded query is what the stub sees — pinned against CALLS.
+SPECIAL_BRANCH='fix/c++-alloc'
+detail "$FAILED_RUN" "{\"id\":$FAILED_RUN,\"workflow_id\":123456,\"name\":\"CI Run\",\
+\"head_branch\":\"$SPECIAL_BRANCH\",\"head_sha\":\"$SHA\",\"event\":\"pull_request\",\
+\"status\":\"completed\"}"
+list "{\"workflow_runs\":[$(run_json 46878498705 in_progress pull_request "$SHA")]}"
+run_guard "$FAILED_RUN"
+if [ $GUARD_RC -eq 0 ] && [[ "$GUARD_OUT" == wait:* ]] \
+  && grep -q "branch=fix%2Fc%2B%2B-alloc" "$CALLS"; then pass; else
+  fail "special-chars branch must be encoded and still wait (rc=$GUARD_RC out=$GUARD_OUT)"; fi
+detail "$FAILED_RUN" "$DETAIL"
+
 echo "babysit-retry-guard: $((TESTS - FAILED))/$TESTS passed"
 [ $FAILED -eq 0 ]

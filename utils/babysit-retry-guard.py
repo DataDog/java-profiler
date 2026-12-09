@@ -15,6 +15,7 @@ import json
 import os
 import subprocess
 import sys
+from urllib.parse import quote
 
 # REST run statuses; a run in either state will publish fresh checks.
 ACTIVE = ("queued", "in_progress")
@@ -49,11 +50,12 @@ def main():
 
     failed = gh_api("repos/%s/actions/runs/%s" % (args.repo, args.run))
     branch, sha = failed["head_branch"], failed["head_sha"]
-    # One page of 100 recent runs: any active replacement is among the newest
-    # runs of this workflow on the branch.
+    # One page of 100 recent runs: any active replacement is among the newest.
+    # The branch is quoted: git allows '+', '#', '&' and '%' in names, and a
+    # raw name would silently change the filter instead of failing the call.
     listing = gh_api(
         "repos/%s/actions/workflows/%s/runs?branch=%s&per_page=100"
-        % (args.repo, failed["workflow_id"], branch)
+        % (args.repo, failed["workflow_id"], quote(branch, safe=""))
     )
     active = [
         r

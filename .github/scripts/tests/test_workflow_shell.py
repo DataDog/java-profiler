@@ -143,6 +143,9 @@ class WorkflowTriggerSplitTest(unittest.TestCase):
         for optin in ("release", "asan", "tsan"):
             with self.subTest(optin=optin):
                 self.assertIn(f"      configuration: '[\"{optin}\"]'\n", self.optin)
+                # Distinct per caller: callers sharing one run must differ, or
+                # the shared cache artifact name collides.
+                self.assertIn(f"      artifact_suffix: optin-{optin}\n", self.optin)
         self.assertIn("    uses: ./.github/workflows/test_workflow.yml\n", self.optin)
 
     def test_optin_fuzz_job(self):

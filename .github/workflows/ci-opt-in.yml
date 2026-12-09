@@ -27,6 +27,9 @@ jobs:
     uses: ./.github/workflows/test_workflow.yml
     with:
       configuration: '["release"]'
+      # Distinct per caller: two opt-ins in one run would otherwise upload the
+      # same cache artifact name and fail (upload-artifact v4 rejects duplicates).
+      artifact_suffix: optin-release
 
   test-asan:
     if: >-
@@ -38,6 +41,7 @@ jobs:
     uses: ./.github/workflows/test_workflow.yml
     with:
       configuration: '["asan"]'
+      artifact_suffix: optin-asan
 
   test-tsan:
     if: >-
@@ -49,6 +53,7 @@ jobs:
     uses: ./.github/workflows/test_workflow.yml
     with:
       configuration: '["tsan"]'
+      artifact_suffix: optin-tsan
 
   fuzz:
     if: >-
