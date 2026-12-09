@@ -33,12 +33,11 @@ import org.objectweb.asm.Opcodes;
  * threadLocalData.cpp/ThreadLocalDataPool).
  *
  * <p>The presence of compiler-thread samples is itself the proof that priming worked on those
- * threads. CTimer::signalHandler (the engine behind "cpu=") opens with
- * SIGNAL_HANDLER_GUARD_OR_DROP_WITH_ERRNO(saved_errno), which returns before recordSample() is ever
- * reached whenever ProfiledThread::acquireCurrent() comes back null (see ctimer_linux.cpp and
- * guards.h). A compiler thread whose priming failed therefore contributes no
- * datadog.ExecutionSample at all, so counting those samples is a direct, per-thread observation
- * rather than a proxy.
+ * threads. The CPU engine behind "cpu=" (CTimer on Linux, ITimer on macOS) opens its signal handler
+ * with the SIGNAL_HANDLER_GUARD_OR_DROP family of guards, which returns before recordSample() is
+ * ever reached whenever ProfiledThread::acquireCurrent() comes back null (see guards.h). A compiler
+ * thread whose priming failed therefore contributes no datadog.ExecutionSample at all, so counting
+ * those samples is a direct, per-thread observation rather than a proxy.
  *
  * <p>Note that these samples legitimately carry an empty frame list -- a compiler thread has no
  * Java stack to unwind -- so the stack contents cannot be used as a priming signal, only the

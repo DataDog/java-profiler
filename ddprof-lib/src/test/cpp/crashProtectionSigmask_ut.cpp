@@ -160,9 +160,22 @@ void releaseKeepingMask() {
     pthread_sigmask(SIG_SETMASK, &before_release, nullptr);
 }
 
+// The previous run's teardown leaves stage 2 and the fault latch set, which would keep
+// sigprofHandler() from faulting again under --gtest_repeat.
+void resetRunState() {
+    g_faulter_hits.store(0);
+    g_observer_hits.store(0);
+    g_segv_handled.store(false);
+    g_fault_started.store(false);
+    g_phase.stage.store(0);
+    g_phase.recovered_ok.store(false);
+    g_phase.segv_unblocked.store(false);
+}
+
 }  // namespace
 
 TEST(CrashProtectionSigmask, RecoveredFaultKeepsCpuSamplingOnOtherThreads) {
+    resetRunState();  // before the handler and the timer, so no SIGPROF sees the old state
     TestState state;
     struct sigaction prof_sa = {}, segv_sa = {};
     prof_sa.sa_handler = sigprofHandler;
