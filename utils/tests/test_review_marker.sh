@@ -1117,6 +1117,12 @@ expect "hook keeps gating ANSI-C quoting with code" 2 "changes git state" \
   hook "gh pr edit 12 --title $'a\\'b'; git checkout main"
 expect "hook lets a single-quoted cd through to the edit gate" 0 "" \
   hook "gh pr edit 12 --title 'cd /tmp; rm -rf .'"
+# a hang here would stall the suite: bound it with a watchdog and fail fast
+WATCHDOG=$( ( hook 'gh pr edit 12 --title "a\\\\b' >/dev/null 2>&1 & p=$!
+  ( sleep 10; kill -9 "$p" 2>/dev/null ) & w=$!
+  rc=0; wait "$p" || rc=$?; kill "$w" 2>/dev/null || true; wait "$w" 2>/dev/null || true
+  echo "rc=$rc" ) )
+if [ "$WATCHDOG" = "rc=0" ]; then pass; else fail "the escaped-backslash close must pass and terminate, got $WATCHDOG"; fi
 git remote set-url origin https://github.com/contributor/java-profiler.git
 expect "hook exempts a fork checkout's create from conventions" 0 "" \
   hook "gh pr create --title Fix --body-file no-review.md -l human_review:recommended"
