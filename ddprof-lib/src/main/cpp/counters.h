@@ -241,6 +241,10 @@
    * their Klass*s. */                                                        \
   X(LAZY_DUMP_CLASSES, "lazy_dump_classes")                                   \
   X(LAZY_DUMP_PIN_NS, "lazy_dump_pin_ns")                                     \
+  /* Dumps on JDK 11-16 where the mirrors for JVMTI signature lookup of VM  \
+   * anonymous classes could not be allocated: their anonymous lazy frames   \
+   * fall back to the /0x<addr> name suffix. */                               \
+  X(LAZY_DUMP_MIRRORS_UNAVAILABLE, "lazy_dump_mirrors_unavailable")           \
   /* Raw Method* frame occurrences answered from Lookup's per-dump cache    \
    * instead of resolving them again. */                                     \
   X(RAW_FRAME_RESOLVE_CACHE_HITS, "raw_frame_resolve_cache_hits")             \

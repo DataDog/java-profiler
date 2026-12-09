@@ -254,8 +254,31 @@ void HotspotSupport::fillJavaFrame(ASGCT_CallFrame& frame, FrameTypeId type, int
     }
 }
 
+// JVM_ACC_IS_HIDDEN_CLASS (Klass::_access_flags, JDK 15+).
+static constexpr uint32_t JVM_ACC_IS_HIDDEN_CLASS = 0x04000000;
+
+// The klass behind a vtable receiver oop may be an ArrayKlass; isAnonymous()
+// must only run on an InstanceKlass, whose _misc_flags offset lies past the
+// ArrayKlass layout. The name Symbol's leading '[' is the discriminator.
+static bool isReceiverArrayName(VMSymbol* name) {
+    if (VMSymbol::lengthOffset() < 0 || VMSymbol::bodyOffset() < 0) {
+        return false;
+    }
+    uint16_t len = 0;
+    if (!SafeAccess::safeCopy(&len, (const char*)name + VMSymbol::lengthOffset(),
+                              sizeof(len))) {
+        return false;
+    }
+    char first = 0;
+    if (len == 0 || !SafeAccess::safeCopy(&first, (const char*)name + VMSymbol::bodyOffset(), 1)) {
+        return false;
+    }
+    return first == '[';
+}
+
 VMSymbol* HotspotSupport::captureVtableReceiver(HotspotStackFrame& frame, uintptr_t pc,
-                                              uintptr_t sp, uintptr_t fp, StackWalkFeatures features) {
+                                              uintptr_t sp, uintptr_t fp, StackWalkFeatures features,
+                                              jint* out_bci) {
     if (!features.vtable_target || !VMStructs::hasClassNames()
             || frame.pc() != pc || frame.sp() != sp || frame.fp() != fp) {
         return nullptr;
@@ -265,7 +288,38 @@ VMSymbol* HotspotSupport::captureVtableReceiver(HotspotStackFrame& frame, uintpt
         return nullptr;
     }
     VMKlass* klass = VMKlass::fromOop(receiver);
-    return klass != nullptr ? klass->name() : nullptr;
+    if (klass == nullptr) {
+        return nullptr;
+    }
+    VMSymbol* name = klass->name();
+    if (name == nullptr) {
+        return nullptr;
+    }
+    if (out_bci != nullptr) {
+        // Unknown unless VMStructs can decide below; the dump then falls back
+        // to the name-based hidden heuristic.
+        *out_bci = BCI_VTABLE_RECEIVER;
+    }
+    // Everything below is SafeAccess-only: this runs in the signal handler.
+    int version = VM::hotspot_version();
+    if (version >= 11 && version <= 16 && !isReceiverArrayName(name)) {
+        bool anonymous = false;
+        if (klass->isAnonymous(&anonymous) && anonymous) {
+            // JDK 11-16 VM anonymous classes: the receiver frame would need a
+            // JVMTI-provided name the signal handler must not fetch, and the
+            // raw Klass::_name mislabels ordinary classes; drop the frame.
+            return nullptr;
+        }
+    }
+    if (out_bci != nullptr && version >= 15 && version <= 23) {
+        uint32_t flags = 0;
+        if (klass->accessFlags(&flags)) {
+            *out_bci = (flags & JVM_ACC_IS_HIDDEN_CLASS) != 0
+                ? BCI_VTABLE_RECEIVER_HIDDEN
+                : BCI_VTABLE_RECEIVER_ORDINARY;
+        }
+    }
+    return name;
 }
 
 static ucontext_t empty_ucontext{};
@@ -791,11 +845,12 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                 // Reserve against max_depth: the truncation clamp drops the slot past it.
                 if (nm->isVTableStub() && depth == 0 && !walk_pc.isReturnAddress()
                         && depth + 1 < max_depth) {
-                    VMSymbol* symbol = captureVtableReceiver(frame, reinterpret_cast<uintptr_t>(walk_pc.raw()), sp, fp, features);
+                    jint receiver_bci = BCI_VTABLE_RECEIVER;
+                    VMSymbol* symbol = captureVtableReceiver(frame, reinterpret_cast<uintptr_t>(walk_pc.raw()), sp, fp, features, &receiver_bci);
                     if (symbol != nullptr) {
-                        // BCI_VTABLE_RECEIVER stores a raw VMSymbol*, not a jmethodID.
+                        // BCI_VTABLE_RECEIVER* stores a raw VMSymbol*, not a jmethodID.
                         // Lookup::resolveVTableReceiver uses SafeAccess at dump time.
-                        fillFrame(frames[depth++], BCI_VTABLE_RECEIVER, symbol);
+                        fillFrame(frames[depth++], receiver_bci, symbol);
                     }
                 }
 
@@ -1212,6 +1267,7 @@ int HotspotSupport::getJavaTraceAsync(void *ucontext, ASGCT_CallFrame *frames,
        trace.num_frames == ticks_not_walkable_Java) &&
       !(safe_mode & UNKNOWN_JAVA) && ucontext != NULL) {
     VMSymbol* receiver_symbol = nullptr;
+    jint receiver_bci = BCI_VTABLE_RECEIVER;
     StackWalkFeatures features = Profiler::instance()->stackWalkFeatures();
     if (cstack != CSTACK_NO && max_depth >= 3 && features.vtable_target) {
       VMNMethod* leaf = CodeHeap::findNMethod(reinterpret_cast<const void*>(frame.pc()));
@@ -1219,7 +1275,7 @@ int HotspotSupport::getJavaTraceAsync(void *ucontext, ASGCT_CallFrame *frames,
         // A java_ctx redirect leaves the interrupted argument registers behind.
         // Only matching pc/sp/fp can use them as the leaf stub's receiver;
         // unwindStub changes that context for the ASGCT retry.
-        receiver_symbol = captureVtableReceiver(frame, ctx_snapshot.pc(), ctx_snapshot.sp(), ctx_snapshot.fp(), features);
+        receiver_symbol = captureVtableReceiver(frame, ctx_snapshot.pc(), ctx_snapshot.sp(), ctx_snapshot.fp(), features, &receiver_bci);
       }
     }
     const void* stub_start;
@@ -1232,7 +1288,7 @@ int HotspotSupport::getJavaTraceAsync(void *ucontext, ASGCT_CallFrame *frames,
 #endif
       if (cstack != CSTACK_NO) {
         if (receiver_symbol != nullptr) {
-          max_depth -= makeFrame(trace.frames++, BCI_VTABLE_RECEIVER, reinterpret_cast<jmethodID>(receiver_symbol));
+          max_depth -= makeFrame(trace.frames++, receiver_bci, reinterpret_cast<jmethodID>(receiver_symbol));
         }
         max_depth -= makeFrame(trace.frames++, BCI_NATIVE_FRAME, stub_name);
         if (max_depth == 0) {
@@ -1276,7 +1332,7 @@ int HotspotSupport::getJavaTraceAsync(void *ucontext, ASGCT_CallFrame *frames,
       } else if (nmethod != NULL) {
         if (cstack != CSTACK_NO) {
           if (receiver_symbol != nullptr) {
-            max_depth -= makeFrame(trace.frames++, BCI_VTABLE_RECEIVER, reinterpret_cast<jmethodID>(receiver_symbol));
+            max_depth -= makeFrame(trace.frames++, receiver_bci, reinterpret_cast<jmethodID>(receiver_symbol));
           }
           max_depth -=
               makeFrame(trace.frames++, BCI_NATIVE_FRAME, nmethod->name());
@@ -1636,6 +1692,7 @@ bool HotspotSupport::_redefinitions_untracked = false;
 const jclass* HotspotSupport::_dump_jclasses = nullptr;
 int HotspotSupport::_dump_jclass_count = 0;
 const void** HotspotSupport::_dump_classes = nullptr;
+jclass* HotspotSupport::_dump_class_mirrors = nullptr;
 size_t HotspotSupport::_dump_classes_capacity = 0;
 
 bool HotspotSupport::canResolveLazily() {
@@ -1785,7 +1842,10 @@ bool HotspotSupport::registerClass(jvmtiEnv *jvmti, JNIEnv *jni, jclass klass) {
     return true;
 }
 
-bool HotspotSupport::isDumpClass(const void* klass) {
+bool HotspotSupport::isDumpClass(const void* klass, jclass* out_mirror) {
+    if (out_mirror != nullptr) {
+        *out_mirror = nullptr;
+    }
     if (_dump_classes == nullptr) {
         buildDumpClasses();
     }
@@ -1795,6 +1855,9 @@ bool HotspotSupport::isDumpClass(const void* klass) {
     size_t mask = _dump_classes_capacity - 1;
     for (size_t i = klassSlot(klass, _dump_classes_capacity); ; i = (i + 1) & mask) {
         if (_dump_classes[i] == klass) {
+            if (out_mirror != nullptr && _dump_class_mirrors != nullptr) {
+                *out_mirror = _dump_class_mirrors[i];
+            }
             return true;
         }
         if (_dump_classes[i] == nullptr) {
@@ -1830,6 +1893,17 @@ void HotspotSupport::buildDumpClasses() {
         _dump_jclasses = nullptr;  // every lazy frame of this dump resolves as unknown
         return;
     }
+    // JDK 11-16 only: resolveLazily() queries JVMTI GetClassSignature() on the
+    // mirror of every VM anonymous class it resolves, for its exact signature.
+    jclass* mirrors = nullptr;
+    if (VM::hotspot_version() >= 11 && VM::hotspot_version() <= 16) {
+        mirrors = (jclass*)OS::safeAlloc(capacity * sizeof(jclass));
+        if (mirrors == nullptr) {
+            // The table still works; anonymous classes fall back to the
+            // /0x<addr> name suffix.
+            Counters::increment(LAZY_DUMP_MIRRORS_UNAVAILABLE);
+        }
+    }
     JNIEnv* jni = VM::jni();
     size_t mask = capacity - 1;
     long long beyond_tag_range = 0;
@@ -1848,6 +1922,9 @@ void HotspotSupport::buildDumpClasses() {
             }
             if (table[i] == nullptr) {
                 table[i] = klass;
+                if (mirrors != nullptr) {
+                    mirrors[i] = _dump_jclasses[c];
+                }
                 break;
             }
         }
@@ -1860,13 +1937,18 @@ void HotspotSupport::buildDumpClasses() {
     Counters::set(LAZY_DUMP_PIN_NS, (long long)(OS::nanotime() - start));
     _dump_classes_capacity = capacity;
     _dump_classes = table;
+    _dump_class_mirrors = mirrors;
 }
 
 void HotspotSupport::endDump() {
     if (_dump_classes != nullptr) {
         OS::safeFree(_dump_classes, _dump_classes_capacity * sizeof(const void*));
     }
+    if (_dump_class_mirrors != nullptr) {
+        OS::safeFree(_dump_class_mirrors, _dump_classes_capacity * sizeof(jclass));
+    }
     _dump_classes = nullptr;
+    _dump_class_mirrors = nullptr;
     _dump_classes_capacity = 0;
     _dump_jclasses = nullptr;
     _dump_jclass_count = 0;
@@ -1880,7 +1962,8 @@ ResolvedMethod::ResolvedMethod() :
   _line_number_table_size(0),
   _is_thread_run(false),
   _is_hidden_class(false),
-  _has_authoritative_hidden_class(false) {
+  _has_authoritative_hidden_class(false),
+  _is_anonymous_class(false) {
   _method_name[0] = '\0';
   _method_signature[0] = '\0';
   _klass_name[0] = '\0';
@@ -1911,6 +1994,7 @@ void ResolvedMethod::release() {
   _is_thread_run = false;
   _is_hidden_class = false;
   _has_authoritative_hidden_class = false;
+  _is_anonymous_class = false;
 }
 
 bool ResolvedMethod::setName(char* short_name, char* volatile& long_name, size_t short_limit, VMSymbol* sym) {
@@ -1948,6 +2032,29 @@ bool ResolvedMethod::setMethodSignature(VMSymbol* sym) {
 
 bool ResolvedMethod::setKlassName(VMSymbol* sym) {
   return setName(_klass_name, _long_klass_name, MAX_KLASS_NAME_LEN, sym);
+}
+
+bool ResolvedMethod::setKlassNameStr(const char* name, size_t len) {
+  if (len == 0 || len >= MAX_SYMBOL_LEN) {
+    return false;
+  }
+  char* dest = _klass_name;
+  if (len >= MAX_KLASS_NAME_LEN) {
+    dest = static_cast<char*>(malloc(len + 1));
+    if (dest == nullptr) {
+      return false;
+    }
+  }
+  memcpy(dest, name, len);
+  dest[len] = '\0';
+  if (dest != _klass_name) {
+    free(_long_klass_name);
+    _long_klass_name = dest;
+  } else {
+    free(_long_klass_name);
+    _long_klass_name = nullptr;
+  }
+  return true;
 }
 
 void ResolvedMethod::useHiddenClassSignatureName() {
@@ -1998,21 +2105,30 @@ static bool symbolEquals(VMSymbol* sym, const char* expected, size_t expected_le
 }
 
 // Authoritative hidden/anonymous check via HotSpot VMStructs: JDK 15-23 reads
-// Klass::_access_flags (JVM_ACC_IS_HIDDEN_CLASS); JDK 11-14 reads
-// InstanceKlass::_misc_flags (InstanceKlass only). Returns false elsewhere.
+// Klass::_access_flags (JVM_ACC_IS_HIDDEN_CLASS; JDK 15-16 also treats VM
+// anonymous classes as hidden); JDK 11-16 reads InstanceKlass::_misc_flags
+// (InstanceKlass only). Returns false elsewhere.
 static bool tryIsHiddenKlass(VMKlass* klass, bool* out) {
-  static constexpr uint32_t JVM_ACC_IS_HIDDEN_CLASS = 0x04000000;
   if (klass == nullptr) {
     return false;
   }
   int version = VM::hotspot_version();
   if (version >= 15 && version <= 23) {
     uint32_t flags = 0;
-    if (klass->accessFlags(&flags)) {
-      *out = (flags & JVM_ACC_IS_HIDDEN_CLASS) != 0;
-      return true;
+    if (!klass->accessFlags(&flags)) {
+      return false;
     }
-    return false;
+    bool hidden = (flags & JVM_ACC_IS_HIDDEN_CLASS) != 0;
+    if (!hidden && version <= 16) {
+      // JDK 15-16: Unsafe.defineAnonymousClass classes carry no hidden access
+      // flag; their _misc_is_unsafe_anonymous bit marks them.
+      bool anonymous = false;
+      if (klass->isAnonymous(&anonymous) && anonymous) {
+        hidden = true;
+      }
+    }
+    *out = hidden;
+    return true;
   }
   if (version >= 11 && version <= 14) {
     return klass->isAnonymous(out);
@@ -2104,7 +2220,8 @@ static bool readLineNumberTable(VMConstMethod* const_method,
 // whole protected region stays inside this library, where
 // Profiler::checkFault() can recover. Allocations it makes are owned by
 // `result` as soon as they are made, so the landing pad can free them.
-bool HotspotSupport::readMethod(const void* method, ResolvedMethod* result) {
+bool HotspotSupport::readMethod(const void* method, ResolvedMethod* result,
+                                bool append_anon_suffix) {
   VMMethod* vm_method = VMMethod::cast_or_null(method);
   if (vm_method == nullptr) {
     return false;
@@ -2139,21 +2256,34 @@ bool HotspotSupport::readMethod(const void* method, ResolvedMethod* result) {
   }
   bool vm_hidden = false;
   bool has_vm_hidden = tryIsHiddenKlass(klass, &vm_hidden);
-  // Match JVMTI GetClassSignature(): JDK 15+ hidden classes replace "+0x" with
-  // ".0x"; JDK 11-14 VM anonymous classes append "/0x<klass_addr>" so they do
-  // not collide in _classes with ordinary classes sharing raw Klass::_name.
   int version = VM::hotspot_version();
+  // JDK 11-16 VM anonymous classes (Unsafe.defineAnonymousClass and, pre-15,
+  // every VM-generated class): their raw Klass::_name carries no per-class
+  // suffix, so classes sharing it collide in _classes unless a suffix is
+  // appended. The exact JVMTI-reported signature is applied in resolveLazily();
+  // here it is only detected.
+  bool vm_anonymous = false;
+  bool has_vm_anonymous = false;
+  if (version >= 11 && version <= 16) {
+    has_vm_anonymous = klass->isAnonymous(&vm_anonymous);
+  }
+  // Match JVMTI GetClassSignature(): JDK 15+ hidden classes replace "+0x" with
+  // ".0x"; JDK 11-16 VM anonymous classes append a per-class suffix (exact one
+  // via JVMTI in resolveLazily(), else Klass::external_name()'s /0x<addr>).
   if (version >= 15 && (!has_vm_hidden || vm_hidden)) {
     result->useHiddenClassSignatureName();
-  } else if (version >= 11 && version <= 14 && has_vm_hidden && vm_hidden) {
+  } else if (append_anon_suffix && has_vm_anonymous) {
     if (!result->useAnonymousClassSignatureName(klass)) {
       Counters::increment(METHOD_RESOLVE_SYMBOL_UNREADABLE);
       return false;
     }
   }
+  result->_is_anonymous_class = has_vm_anonymous && vm_anonymous;
   result->_has_authoritative_hidden_class = has_vm_hidden;
   if (has_vm_hidden) {
     result->_is_hidden_class = vm_hidden;
+  } else if (result->_is_anonymous_class) {
+    result->_is_hidden_class = true;
   } else {
     const char* kname = result->klassName();
     result->_is_hidden_class = JVMSupport::isHiddenClassName(kname, strlen(kname));
@@ -2283,6 +2413,37 @@ bool HotspotSupport::resolve(const void* tagged_method, int bci, ResolvedMethod&
   }
   return resolveLazily(prof_thread, vm_method, holder, idnum, tag & TAG_VALUE_MASK, result);
 }
+// Replaces the resolved klass name with the one JVMTI GetClassSignature()
+// reports for `mirror` (InstanceKlass::signature_name(), e.g. "Lapp/Work/123;"
+// stripped to "app/Work/123"). Runs on the dump thread, outside crash
+// protection -- no VM memory is dereferenced, only JVMTI-allocated strings.
+// Returns false (keeping the caller's name) when JVMTI cannot provide a
+// usable signature.
+static bool overrideWithJVMTISignature(jvmtiEnv* jvmti, jclass mirror,
+                                       ResolvedMethod& result) {
+  char* sig = nullptr;
+  char* generic = nullptr;
+  jvmtiError err = jvmti->GetClassSignature(mirror, &sig, &generic);
+  bool ok = err == JVMTI_ERROR_NONE && sig != nullptr;
+  size_t len = 0;
+  if (ok) {
+    len = strlen(sig);
+    ok = len >= 3 && sig[0] == 'L' && sig[len - 1] == ';';
+  }
+  if (ok) {
+    ok = result.setKlassNameStr(sig + 1, len - 2);
+  }
+  if (sig != nullptr) {
+    jvmti->Deallocate(reinterpret_cast<unsigned char*>(sig));
+  }
+  if (generic != nullptr) {
+    jvmti->Deallocate(reinterpret_cast<unsigned char*>(generic));
+  }
+  if (!ok) {
+    Counters::increment(METHOD_RESOLVE_SYMBOL_UNREADABLE);
+  }
+  return ok;
+}
 
 // Runs on the dump thread between beginDump() and endDump(), so every class in
 // _dump_classes stays loaded throughout. Nothing here dereferences vm_method
@@ -2292,7 +2453,8 @@ bool HotspotSupport::resolve(const void* tagged_method, int bci, ResolvedMethod&
 bool HotspotSupport::resolveLazily(ProfiledThread* prof_thread, VMMethod* vm_method,
                                    const void* holder, int idnum, uint32_t trace_id_bits,
                                    ResolvedMethod& result) {
-  if (!isDumpClass(holder)) {
+  jclass mirror = nullptr;
+  if (!isDumpClass(holder, &mirror)) {
     // The class was unloaded after the sample was taken, or `holder` was read
     // from a freed Method* and is garbage.
     Counters::increment(METHOD_RESOLVE_LAZY_UNLOADED);
@@ -2324,7 +2486,11 @@ bool HotspotSupport::resolveLazily(ProfiledThread* prof_thread, VMMethod* vm_met
     // While the class is pinned its metadata stays allocated, except what a
     // concurrent redefinition frees; protectedWalk() covers that case, and
     // the mark check below rejects whatever it read.
-    resolved = protectedWalk(prof_thread, result, [&] { return readMethod(vm_method, &result); });
+    resolved = protectedWalk(prof_thread, result, [&] {
+      // The exact JVMTI signature (if any) is applied below; do not append
+      // the /0x<addr> fallback here.
+      return readMethod(vm_method, &result, /*append_anon_suffix=*/false);
+    });
   }
   // The class is marked before a redefinition swaps its methods. If the mark
   // is still absent now, every read above happened before that swap, so the
@@ -2343,6 +2509,28 @@ bool HotspotSupport::resolveLazily(ProfiledThread* prof_thread, VMMethod* vm_met
   }
   if (resolved) {
     Counters::increment(METHOD_RESOLVE_LAZY_RESOLVED);
+    if (result._is_anonymous_class) {
+      // JDK 11-16 VM anonymous class: name it exactly as JVMTI
+      // GetClassSignature() reports it (InstanceKlass::signature_name(),
+      // e.g. "Lapp/Work/123;" stripped to "app/Work/123"), so lazy-mode
+      // frames match the JVMTI-sourced class records and two anonymous
+      // classes sharing Klass::_name stay distinct. JVMTI runs outside the
+      // protected walk; the class is pinned for the whole dump.
+      bool named = false;
+      if (mirror != nullptr) {
+        named = overrideWithJVMTISignature(VM::jvmti(), mirror, result);
+      }
+      if (!named) {
+        resolved = result.useAnonymousClassSignatureName(holder);
+        if (!resolved) {
+          Counters::increment(METHOD_RESOLVE_SYMBOL_UNREADABLE);
+        }
+      }
+      if (resolved) {
+        result._is_hidden_class = true;
+        result._has_authoritative_hidden_class = true;
+      }
+    }
     // For CI only: LazyTraceIdJfrValidationTest compares this with the class
     // ID JFR records for the same class.
     TEST_LOG("Lazy resolution of %s, trace id %llu", result.klassName(), (unsigned long long)trace_id);

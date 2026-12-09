@@ -365,15 +365,29 @@ that flags hidden and VM-anonymous classes (such as `$$Lambda` proxies,
 `LambdaForm` classes, and `Lookup.defineHiddenClass` classes). Frames stay in
 the raw JFR recording; downstream consumers filter them from these flags.
 HotSpot JDK 11–23 reads the status from VMStructs (`InstanceKlass::_misc_flags`
-on JDK 11–14, `Klass::_access_flags` on JDK 15–23); on the `jmethodID` path
+on JDK 11–16 — JDK 15–16 also treat the `_misc_is_unsafe_anonymous` bit as
+hidden — and `Klass::_access_flags` on JDK 15–23); on the `jmethodID` path
 (`tryIsHiddenClass`), active `-Xcheck:jni` skips the injected-field `_klass`
 JNI read and falls back to `JVMSupport::isHiddenClassName()`, as do other
-HotSpot versions, OpenJ9, Zing, and non-frame class entries. Under
-`fjmethodid=lazy`, JDK 11–14 VM-anonymous classes also append `/0x<klass_addr>`
-to match JVMTI `GetClassSignature()` so they stay distinct from ordinary
-classes sharing a raw `Klass::_name`. `Recording::_class_hidden` stores any
-authoritative VMStructs verdict that disagrees with the name fallback for the
-lifetime of the recording.
+HotSpot versions, OpenJ9, Zing, and non-frame class entries.
+
+`JVMSupport::isHiddenClassName()` accepts only the suffix forms the VMs
+actually emit: `.0x<hex>` (HotSpot 17+ hidden classes, and OpenJ9 17+),
+dot-separated names with a `/0x<hex>` tail (the `Klass::external_name()` form
+of JDK 11–16 VM-anonymous classes), `/<decimal>` (HotSpot pre-17 and the
+`InstanceKlass::signature_name()` anonymous form of JDK 11–16), OpenJ9 pre-17
+`/0x` with the ROM address width, and the `LambdaForm$MH`/`BMH`/`DMH` family.
+A slash-internal name with a `/0x<hex>` tail is a legal ordinary class name on
+HotSpot and is not hidden.
+
+Under `fjmethodid=lazy`, JDK 11–16 VM-anonymous classes are named exactly as
+JVMTI `GetClassSignature()` reports them (queried on the dump's pinned class
+mirrors), so their frames join the JVMTI-sourced class records; when JVMTI
+cannot provide the signature they fall back to the `Klass::external_name()`
+form `/0x<klass_addr>` so they stay distinct from ordinary classes sharing a
+raw `Klass::_name`. `Recording::_class_hidden` stores any authoritative
+VMStructs verdict that disagrees with the name fallback for the lifetime of
+the recording.
 
 ### Unresolved frames
 

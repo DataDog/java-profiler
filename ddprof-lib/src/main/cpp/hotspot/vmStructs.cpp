@@ -230,12 +230,8 @@ void VMStructs::init_type_sizes() {
             }
 
 
-void VMStructs::init_constants() {
-    // Int constants
-    uintptr_t entry = readSymbol("gHotSpotVMIntConstants");
-    uintptr_t stride = readSymbol("gHotSpotVMIntConstantEntryArrayStride");
-    uintptr_t name_offset = readSymbol("gHotSpotVMIntConstantEntryNameOffset");
-    uintptr_t value_offset = readSymbol("gHotSpotVMIntConstantEntryValueOffset");
+void VMStructs::readIntConstants(uintptr_t entry, uintptr_t stride,
+                                 uintptr_t name_offset, uintptr_t value_offset) {
     if (entry != 0 && stride != 0) {
         for (;; entry += stride) {
             const char* type_name = *(const char**)(entry + name_offset);
@@ -246,15 +242,24 @@ void VMStructs::init_constants() {
             DECLARE_INT_CONSTANTS_DO(READ_CONSTANT, READ_CONSTANT)
         }
     }
+}
+
+void VMStructs::init_constants() {
+    // Int constants
+    readIntConstants(
+        readSymbol("gHotSpotVMIntConstants"),
+        readSymbol("gHotSpotVMIntConstantEntryArrayStride"),
+        readSymbol("gHotSpotVMIntConstantEntryNameOffset"),
+        readSymbol("gHotSpotVMIntConstantEntryValueOffset"));
     // Special case
     _frame_entry_frame_call_wrapper_offset *= sizeof(uintptr_t);
 
 
     // Long constants
-    entry = readSymbol("gHotSpotVMLongConstants");
-    stride = readSymbol("gHotSpotVMLongConstantEntryArrayStride");
-    name_offset = readSymbol("gHotSpotVMLongConstantEntryNameOffset");
-    value_offset = readSymbol("gHotSpotVMLongConstantEntryValueOffset");
+    uintptr_t entry = readSymbol("gHotSpotVMLongConstants");
+    uintptr_t stride = readSymbol("gHotSpotVMLongConstantEntryArrayStride");
+    uintptr_t name_offset = readSymbol("gHotSpotVMLongConstantEntryNameOffset");
+    uintptr_t value_offset = readSymbol("gHotSpotVMLongConstantEntryValueOffset");
 
     if (entry != 0 && stride != 0) {
         for (;; entry += stride) {

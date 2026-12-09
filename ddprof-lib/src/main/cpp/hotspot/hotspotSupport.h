@@ -57,6 +57,7 @@ class ResolvedMethod {
   volatile bool _is_thread_run;
   volatile bool _is_hidden_class;
   volatile bool _has_authoritative_hidden_class;
+  volatile bool _is_anonymous_class;
 
   char _method_name[MAX_METHOD_NAME_LEN];
   char _method_signature[MAX_SIGNATURE_LEN];
@@ -85,6 +86,7 @@ public:
   bool setMethodName(VMSymbol* sym);
   bool setMethodSignature(VMSymbol* sym);
   bool setKlassName(VMSymbol* sym);
+  bool setKlassNameStr(const char* name, size_t len);
 
   // Gives a hidden class the name JVMTI GetClassSignature() reports for it,
   // so frames are named the same in every fjmethodid mode. HotSpot names a
@@ -96,9 +98,9 @@ public:
   // character, but bytecode generators may) is reported with '.' instead of '+'.
   void useHiddenClassSignatureName();
 
-  // Appends "/0x<klass_addr>" for JDK 11-14 VM anonymous classes to match
-  // JVMTI GetClassSignature() (InstanceKlass::signature_name()) so they stay
-  // distinct from ordinary classes sharing the same raw Klass::_name.
+  // Fallback suffix ("/0x<klass_addr>", matching Klass::external_name()) for
+  // JDK 11-16 VM anonymous classes when JVMTI GetClassSignature() is
+  // unavailable so they stay distinct from ordinary classes sharing Klass::_name.
   bool useAnonymousClassSignatureName(const void* klass);
 
   // Internal (slash-separated) class name, e.g. "java/lang/Thread".
@@ -173,8 +175,11 @@ private:
     // The caller identifies a vtable stub; pc/sp/fp must still describe that leaf, whose
     // argument registers supply the receiver. Unreadable memory yields nullptr, and the
     // caller's crash-protection scope covers a concurrent unmap. Resolved at dump time.
+    // Sets *out_bci to BCI_VTABLE_RECEIVER_{ORDINARY,HIDDEN} when VMStructs is
+    // authoritative, and returns nullptr for JDK 11-16 VM-anonymous receivers.
     static VMSymbol* captureVtableReceiver(HotspotStackFrame& frame, uintptr_t pc,
-                                         uintptr_t sp, uintptr_t fp, StackWalkFeatures features);
+                                         uintptr_t sp, uintptr_t fp, StackWalkFeatures features,
+                                         jint* out_bci = nullptr);
 
     static bool loadMethodIDsIfNeededImpl(jvmtiEnv *jvmti, JNIEnv *jni, jclass klass, bool load_all);
 
@@ -209,12 +214,15 @@ private:
 
     // Their Klass*s (open addressing, power-of-two capacity), built by the
     // dump's first lazy resolution, so a dump without lazy frames never
-    // builds it. nullptr until then.
+    // builds it. nullptr until then. _dump_class_mirrors parallels it on
+    // JDK 11-16 so lazy anonymous-class resolution can query JVMTI for the
+    // exact /<identity_hash> signature.
     static const void** _dump_classes;
+    static jclass* _dump_class_mirrors;
     static size_t _dump_classes_capacity;
 
     // Whether `klass` is one of the classes pinned by the current dump.
-    static bool isDumpClass(const void* klass);
+    static bool isDumpClass(const void* klass, jclass* out_mirror = nullptr);
     static void buildDumpClasses();
 
     // Raw frame tags (frame.h). fjmethodid=lazy frames set the top tag bit
@@ -270,7 +278,8 @@ private:
     // The raw metadata walk behind resolve(): names, signature, Thread.run
     // detection and line number table of `method`. Must run with crash
     // protection installed; uses no JNI or JVMTI.
-    static bool readMethod(const void* method, ResolvedMethod* result);
+    static bool readMethod(const void* method, ResolvedMethod* result,
+                           bool append_anon_suffix = true);
 
     // Runs getJavaTraceAsync() under withUcontextFaultRecovery(), then layers
     // on its two post-processing steps: resolving frame types for the top

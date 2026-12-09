@@ -310,6 +310,8 @@ bool JVMSupport::isHiddenClassName(const char* name, size_t len) {
     if (name == nullptr || len == 0 || name[0] == '[') {
         return false;
     }
+    int version = VM::java_version();
+    bool is_j9 = VM::isOpenJ9();
     for (size_t i = len; i > 0; i--) {
         char c = name[i - 1];
         if (c == '.') {
@@ -325,9 +327,15 @@ bool JVMSupport::isHiddenClassName(const char* name, size_t len) {
                 size_t tail_len = len - i;
                 if (tail_len >= 3 && tail[0] == '0' && tail[1] == 'x' &&
                     isHexDigits(tail + 2, tail_len - 2)) {
-                    return true;
-                }
-                if (isDecimalDigits(tail, tail_len)) {
+                    size_t hex_len = tail_len - 2;
+                    // Packaged Class.getName() strings have '.' before '/'; internal
+                    // names never do. OpenJ9 < 17 uses /0x<ROM_ADDRESS_LENGTH>.
+                    bool has_dot_before = memchr(name, '.', i - 1) != nullptr;
+                    if (has_dot_before ||
+                        (is_j9 && version < 17 && (hex_len == 8 || hex_len == 16))) {
+                        return true;
+                    }
+                } else if (!is_j9 && version < 17 && isDecimalDigits(tail, tail_len)) {
                     return true;
                 }
             }

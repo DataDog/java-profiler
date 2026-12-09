@@ -568,7 +568,7 @@ void Lookup::fillJavaMethodInfo(MethodInfo *mi, ResolvedMethod &resolved) {
 }
 
 bool Lookup::resolveVTableReceiver(VMSymbol *sym, char *buf, size_t bufsize,
-                                    u32 *out_class_id) {
+                                    u32 *out_class_id, bool normalize_hidden) {
   if (sym == nullptr || !SafeAccess::isReadable(sym)) {
     return false;
   }
@@ -608,8 +608,11 @@ bool Lookup::resolveVTableReceiver(VMSymbol *sym, char *buf, size_t bufsize,
   }
   // Normalize JDK 15+ hidden-class "+0x<hex>" to JVMTI's ".0x<hex>" before
   // interning so receiver entries share the same class ID and hidden status as
-  // ordinary method frames.
-  if (VM::hotspot_version() >= 15) {
+  // ordinary method frames. Only done when the signal handler confirmed the
+  // receiver hidden, or could not decide: renaming an ordinary class whose own
+  // name ends in "+0x<hex>" would break its join with the JVMTI-sourced class
+  // record (which keeps the raw name).
+  if (normalize_hidden && VM::hotspot_version() >= 15) {
     JVMSupport::normalizeHiddenClassName(buf, len);
   }
   // Apply synthetic-accessor/LambdaForm normalisation so that the many
@@ -669,7 +672,7 @@ bool Lookup::resolveVTableReceiver(VMSymbol *sym, char *buf, size_t bufsize,
   return true;
 }
 
-u32 Lookup::resolveVTableReceiverCached(void *sym) {
+u32 Lookup::resolveVTableReceiverCached(void *sym, jint bci) {
   auto cached = _vtable_receiver_cache.find(sym);
   if (cached != _vtable_receiver_cache.end()) {
     return cached->second;
@@ -680,7 +683,10 @@ u32 Lookup::resolveVTableReceiverCached(void *sym) {
   // recorded as resolve failures via the sentinel below.
   char buf[4096];
   u32 class_id = 0;
-  if (!resolveVTableReceiver((VMSymbol *)sym, buf, sizeof(buf), &class_id)) {
+  // Only the confirmed-hidden and unknown states rename; an ordinary receiver
+  // keeps its raw name.
+  if (!resolveVTableReceiver((VMSymbol *)sym, buf, sizeof(buf), &class_id,
+                             /*normalize_hidden=*/bci != BCI_VTABLE_RECEIVER_ORDINARY)) {
     Counters::increment(VTABLE_RECEIVER_RESOLVE_FAILED);
     // Explicit sentinel so JFR renders an obvious "we couldn't read it"
     // marker instead of an empty class name (which is indistinguishable
@@ -726,7 +732,7 @@ unsigned long Lookup::methodKey(const ASGCT_CallFrame &frame,
   if (bci == BCI_NATIVE_FRAME_REMOTE) {
     return MethodMap::makeKey(frame.packed_remote_frame);
   }
-  if (bci == BCI_VTABLE_RECEIVER) {
+  if (isVTableReceiverBci(bci)) {
     return MethodMap::makeVTableReceiverKey(vtable_class_id);
   }
   [[maybe_unused]] FrameTypeId frame_type = FrameType::decode(bci);
@@ -770,14 +776,14 @@ MethodInfo *Lookup::resolveMethod(ASGCT_CallFrame &frame) {
   }
 
   // Fast path, deliberately unprotected. For anything but a
-  // BCI_VTABLE_RECEIVER frame, methodKey() reads no VM metadata (see its
+  // BCI_VTABLE_RECEIVER* frame, methodKey() reads no VM metadata (see its
   // comment) and an already-marked row needs no symbolication -- there is
   // nothing here that can fault, hence nothing to recover from. Worth
   // special-casing because it is the common case once a chunk is warm, and
   // arming the protection below is not free: it reads the signal mask
   // (sigsetjmp, or JmpCtxScope on macOS), a syscall on a loop that runs once
   // per frame per trace.
-  if (bci != BCI_VTABLE_RECEIVER) {
+  if (!isVTableReceiverBci(bci)) {
     MethodMap::iterator it = _method_map->find(methodKey(frame, method_id, bci, 0));
     if (it != _method_map->end() && it->second._mark) {
       return &it->second;
@@ -873,8 +879,8 @@ MethodInfo *Lookup::fillMethod(ASGCT_CallFrame &frame, jmethodID method_id,
   // name (class unload + reload within a chunk) collapse to one MethodInfo
   // row.
   u32 vtable_class_id = 0;
-  if (bci == BCI_VTABLE_RECEIVER) {
-    vtable_class_id = resolveVTableReceiverCached((void *)method_id);
+  if (isVTableReceiverBci(bci)) {
+    vtable_class_id = resolveVTableReceiverCached((void *)method_id, bci);
   }
 
   MethodInfo *mi = &(*_method_map)[methodKey(frame, method_id, bci, vtable_class_id)];
@@ -922,7 +928,7 @@ MethodInfo *Lookup::fillMethod(ASGCT_CallFrame &frame, jmethodID method_id,
         TEST_LOG("WARNING: Library lookup failed for index %u", lib_index);
         fillNativeMethodInfo(mi, "unknown_library", nullptr, state);
       }
-    } else if (bci == BCI_VTABLE_RECEIVER) {
+    } else if (isVTableReceiverBci(bci)) {
       // HotSpot walkers store a raw VMSymbol* in method_id for this frame.
       // resolveVTableReceiverCached supplies the class id or the unresolved
       // fallback and counts VTABLE_RECEIVER_RESOLVE_FAILED on resolution failure.
@@ -931,6 +937,10 @@ MethodInfo *Lookup::fillMethod(ASGCT_CallFrame &frame, jmethodID method_id,
       mi->_sig = _symbols.lookupSignature("()V");
       mi->_type = FRAME_NATIVE;
       mi->_is_entry = false;
+      // Authoritative only when the signal handler could read the access
+      // flags; for the unknown state the class record still carries the
+      // name-based hidden status, which the class-level check covers.
+      mi->_hidden = bci == BCI_VTABLE_RECEIVER_HIDDEN;
     } else {
       filled = fillJavaMethodInfo(mi, method_id, first_time, state);
     }

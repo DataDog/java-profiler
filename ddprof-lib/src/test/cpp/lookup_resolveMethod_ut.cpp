@@ -1033,7 +1033,9 @@ TEST_F(LookupResolveMethodJavaFrameTest, MarksHiddenClassMethodsAndClasses) {
     } cases[] = {
         {"Lcom/example/Foo$$Lambda.0x0000000800c01000;", "com/example/Foo$$Lambda.0x0000000800c01000", true},
         {"Lcom/example/Foo$$Lambda$1/123456789;", "com/example/Foo$$Lambda$1/123456789", true},
-        {"Lcom/example/Foo$$Lambda$1/0x0000000012345678;", "com/example/Foo$$Lambda$1/0x0000000012345678", true},
+        // Klass::external_name() of a JDK 11-16 VM anonymous class: dotted
+        // name + "/0x<addr>".
+        {"Lcom.example.Foo$$Lambda$1/0x0000000012345678;", "com.example.Foo$$Lambda$1/0x0000000012345678", true},
         {"Ljava/lang/invoke/LambdaForm$MH.0x0000000100040000;", "java/lang/invoke/LambdaForm$MH", true},
         {"Lcom/example/RegularClass;", "com/example/RegularClass", false},
         {"Ljdk/internal/reflect/GeneratedMethodAccessor1;", "jdk/internal/reflect/GeneratedMethodAccessor", false},

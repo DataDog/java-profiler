@@ -621,23 +621,26 @@ private:
     return buf_len >= plen && strncmp(buf, prefix, plen) == 0;
   }
 
-  // Resolves a VMSymbol* captured at sample time (BCI_VTABLE_RECEIVER) into a
+  // Resolves a VMSymbol* captured at sample time (BCI_VTABLE_RECEIVER*) into a
   // class id in _classes, applying the synthetic-accessor/LambdaForm
   // normalisation inline. Crash-safe under concurrent class unloading: all
   // reads of the Symbol go through SafeAccess (safefetch + bounded copy), so
   // a Symbol freed and its page unmapped between sample and dump cannot
-  // SIGSEGV the dump thread. On success returns true and fills *out_class_id
-  // with the normalised class id. `buf` is a working area used internally;
+  // SIGSEGV the dump thread. `normalize_hidden` renames "+0x<hex>" to
+  // ".0x<hex>" and must be false for a receiver the signal handler confirmed
+  // ordinary. On success returns true and fills *out_class_id with the
+  // normalised class id. `buf` is a working area used internally;
   // its contents on return are unspecified.
   bool resolveVTableReceiver(VMSymbol *sym, char *buf, size_t bufsize,
-                             u32 *out_class_id);
+                             u32 *out_class_id, bool normalize_hidden);
 
   // Cache wrapper: look up Symbol* in _vtable_receiver_cache; on miss,
-  // resolve via resolveVTableReceiver and cache the result. On any
+  // resolve via resolveVTableReceiver and cache the result (`bci` decides
+  // whether the hidden-name normalisation runs). On any
   // resolution failure (SafeAccess fault, length out of range, non-printable
   // bytes) returns the sentinel "<unresolved_vtable_receiver>" class_id and
   // increments VTABLE_RECEIVER_RESOLVE_FAILED.
-  u32 resolveVTableReceiverCached(void *sym);
+  u32 resolveVTableReceiverCached(void *sym, jint bci);
 
   // The MethodMap entry `frame` belongs to. Factored out so resolveMethod()'s
   // unprotected fast path and fillMethod()'s protected slow path can never

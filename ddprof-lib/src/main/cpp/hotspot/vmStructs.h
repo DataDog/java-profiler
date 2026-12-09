@@ -232,7 +232,7 @@ typedef void* address;
         field(_jmethod_ids_offset, offset, MATCH_SYMBOLS("_methods_jmethod_ids"))                                   \
     type_end()                                                                                                      \
     type_begin(VMInstanceKlass, MATCH_SYMBOLS("InstanceKlass"))                                                     \
-        field_with_version(_instance_klass_misc_flags_offset, offset, 11, 14, MATCH_SYMBOLS("_misc_flags"))         \
+        field_with_version(_instance_klass_misc_flags_offset, offset, 11, 16, MATCH_SYMBOLS("_misc_flags"))         \
     type_end()                                                                                                      \
     type_begin(VMClassLoaderData, MATCH_SYMBOLS("ClassLoaderData"))                                                 \
         field(_class_loader_data_next_offset, offset, MATCH_SYMBOLS("_next"))                                       \
@@ -341,7 +341,8 @@ typedef void* address;
     constant(frame, entry_frame_call_wrapper_offset)                             \
     constant_with_version(ConstMethod, _has_linenumber_table, 8, 20)             \
     constant_with_version(ConstMethodFlags, _misc_has_linenumber_table, 21, MAX_VERSION) \
-    constant_with_version(InstanceKlass, _misc_is_anonymous, 11, 14)
+    constant_with_version(InstanceKlass, _misc_is_anonymous, 11, 11)             \
+    constant_with_version(InstanceKlass, _misc_is_unsafe_anonymous, 12, 16)
 
 #define DECLARE_LONG_CONSTANTS_DO(constant, constant_with_version)  \
     constant_with_version(markWord, klass_shift, 24, MAX_VERSION)   \
@@ -520,6 +521,8 @@ class VMStructs {
     // Read VM information from vmStructs
     static void init_type_sizes();
     static void init_offsets_and_addresses();
+    static void readIntConstants(uintptr_t entry, uintptr_t stride,
+                                 uintptr_t name_offset, uintptr_t value_offset);
     static void init_constants();
     static void initOffsets();
 
@@ -840,18 +843,20 @@ DECLARE(VMKlass)
         return SafeAccess::safeCopy(flags, at(_klass_access_flags_offset), sizeof(*flags));
     }
 
-    // InstanceKlass::_misc_flags & _misc_is_anonymous (JDK 11-14 VM anonymous classes).
-    // Caller must pass an InstanceKlass (never an array klass), because _misc_flags
-    // lies past sizeof(Klass).
+    // InstanceKlass::_misc_flags anonymous bit (JDK 11 _misc_is_anonymous,
+    // JDK 12-16 _misc_is_unsafe_anonymous). Caller must pass an InstanceKlass.
     bool isAnonymous(bool* out) {
-        if (_instance_klass_misc_flags_offset < 0 || _InstanceKlass__misc_is_anonymous == -1) {
+        int mask = _InstanceKlass__misc_is_anonymous != -1
+            ? _InstanceKlass__misc_is_anonymous
+            : _InstanceKlass__misc_is_unsafe_anonymous;
+        if (_instance_klass_misc_flags_offset < 0 || mask == -1) {
             return false;
         }
         uint16_t misc = 0;
         if (!SafeAccess::safeCopy(&misc, at(_instance_klass_misc_flags_offset), sizeof(misc))) {
             return false;
         }
-        *out = (misc & static_cast<uint16_t>(_InstanceKlass__misc_is_anonymous)) != 0;
+        *out = (misc & static_cast<uint16_t>(mask)) != 0;
         return true;
     }
 
