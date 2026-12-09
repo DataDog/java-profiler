@@ -736,6 +736,13 @@ dump that read a stale run fails its CAS. Generations restart only after a
 saturated slot's owner exits, so the CAS has no practical ABA. Signal handlers never
 read segments.
 
+Dumps observe the same boundary as the exit: a context-window transition, not a span.
+Span JNI writes change no membership state, and only the owner thread writes its own
+context, so a span activated inside a paired interval is invisible to both. Park, monitor
+and native owners run no user code during the interval, so this arises only when a
+caller wraps more than the blocking call. The dump segments and the exit then report the
+whole interval span-free; `addThread()` inside the interval stops both.
+
 Each tick is reported at most once. An exit that claims its segment and is then
 dropped, for example during a dump or stop rotation, loses its remainder as before.
 A `continued` chain can therefore lack its closing segment.

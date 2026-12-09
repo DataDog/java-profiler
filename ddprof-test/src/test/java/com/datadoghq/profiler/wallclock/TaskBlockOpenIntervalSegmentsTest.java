@@ -169,6 +169,90 @@ public class TaskBlockOpenIntervalSegmentsTest extends AbstractProfilerTest {
     eventsFor(dump, name, 0);
   }
 
+  /**
+   * Span JNI writes do not change context-window membership, so neither a dump nor the exit sees a
+   * span activated inside a paired interval. Both report the whole interval as span-free segments
+   * (the exit contract of traceContextRejectionKeepsOpenInterval); the chain stays contiguous.
+   */
+  @Test
+  public void spanActivatedInsidePairedIntervalIsReportedLikeTheExit() throws Exception {
+    String name = "taskblock-segments-span-inside";
+    AtomicBoolean activate = new AtomicBoolean();
+    CountDownLatch inSpan = new CountDownLatch(1);
+    AtomicBoolean finish = new AtomicBoolean();
+    AtomicBoolean recorded = new AtomicBoolean();
+    Thread worker =
+        worker(
+            name,
+            () -> {
+              long token = profiler.beginTaskBlock();
+              assertTrue(token != 0, "interval was not armed");
+              while (!activate.get()) Thread.sleep(5L);
+              profiler.setTraceContext(0x1L, 0x2L, 0L, 0x1L, -1, null, -1, null);
+              inSpan.countDown();
+              while (!finish.get()) Thread.sleep(5L);
+              profiler.clearTraceContext();
+              recorded.set(profiler.endTaskBlock(token, BLOCKER, UNBLOCKING_SPAN_ID));
+            });
+    AtomicReference<Throwable> error = start(worker);
+    Path before = dumpAfter(300L);
+    activate.set(true);
+    assertTrue(inSpan.await(5, TimeUnit.SECONDS));
+    Path during = dumpAfter(300L);
+    finish.set(true);
+    join(worker, error);
+    stopProfiler();
+
+    assertTrue(recorded.get(), "the exit reports the interval, as for any enclosed span");
+    List<JfrEvent> segments = new ArrayList<>();
+    segments.addAll(eventsFor(before, name, 1));
+    segments.addAll(eventsFor(during, name, 1));
+    segments.addAll(eventsIn(verifyEvents("datadog.TaskBlock", false), name, 1));
+    assertContiguous(segments);
+    for (JfrEvent segment : segments) {
+      assertEquals(0L, segment.getLong("spanId"), "a segment never carries a span");
+    }
+  }
+
+  /**
+   * A context-window transition (addThread inside the interval) is the observable boundary: dumps
+   * stop reporting the run and its exit rejects it, so no span-attributed time leaks into segments.
+   */
+  @Test
+  public void contextWindowEntryInsidePairedIntervalStopsDumpSegmentsAndExit() throws Exception {
+    String name = "taskblock-segments-window-inside";
+    AtomicBoolean enter = new AtomicBoolean();
+    CountDownLatch inWindow = new CountDownLatch(1);
+    AtomicBoolean finish = new AtomicBoolean();
+    AtomicBoolean recorded = new AtomicBoolean(true);
+    Thread worker =
+        worker(
+            name,
+            () -> {
+              long token = profiler.beginTaskBlock();
+              assertTrue(token != 0, "interval was not armed");
+              while (!enter.get()) Thread.sleep(5L);
+              profiler.addThread();
+              inWindow.countDown();
+              while (!finish.get()) Thread.sleep(5L);
+              profiler.removeThread();
+              recorded.set(profiler.endTaskBlock(token, BLOCKER, UNBLOCKING_SPAN_ID));
+            });
+    AtomicReference<Throwable> error = start(worker);
+    Path before = dumpAfter(300L);
+    enter.set(true);
+    assertTrue(inWindow.await(5, TimeUnit.SECONDS));
+    Path during = dumpAfter(300L);
+    finish.set(true);
+    join(worker, error);
+    stopProfiler();
+
+    assertEquals(1, eventsFor(before, name, -1).size(), "the part before the window is reported");
+    eventsFor(during, name, 0);
+    assertFalse(recorded.get(), "the exit rejects a run that crossed a context window");
+    eventsIn(verifyEvents("datadog.TaskBlock", false), name, 0);
+  }
+
   @Test
   public void stopReportsOpenPartAndRestartDoesNotReReportIt() throws Exception {
     String name = "taskblock-segments-stop";
