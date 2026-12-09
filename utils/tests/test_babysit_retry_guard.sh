@@ -139,7 +139,10 @@ if [ $? -ne 0 ] && [ -z "$GUARD_OUT" ]; then pass; else
 
 # 11. A branch name with URL-sensitive characters must reach the API encoded
 #     (raw '+', '#', '&' or '%' would silently change the branch filter), and
-#     the encoded query is what the stub sees — pinned against CALLS.
+#     the full query the stub sees is pinned against CALLS: the workflow id
+#     (the detail fixture's workflow_id, not its run id), the encoded branch
+#     and per_page — so a guard that queried the wrong workflow, dropped the
+#     branch filter or lost per_page would still pass case 1 but fail here.
 SPECIAL_BRANCH='fix/c++-alloc'
 detail "$FAILED_RUN" "{\"id\":$FAILED_RUN,\"workflow_id\":123456,\"name\":\"CI Run\",\
 \"head_branch\":\"$SPECIAL_BRANCH\",\"head_sha\":\"$SHA\",\"event\":\"pull_request\",\
@@ -147,7 +150,7 @@ detail "$FAILED_RUN" "{\"id\":$FAILED_RUN,\"workflow_id\":123456,\"name\":\"CI R
 list "{\"workflow_runs\":[$(run_json 46878498705 in_progress pull_request "$SHA")]}"
 run_guard "$FAILED_RUN"
 if [ $GUARD_RC -eq 0 ] && [[ "$GUARD_OUT" == wait:* ]] \
-  && grep -q "branch=fix%2Fc%2B%2B-alloc" "$CALLS"; then pass; else
+  && grep -q "actions/workflows/123456/runs?branch=fix%2Fc%2B%2B-alloc&per_page=100" "$CALLS"; then pass; else
   fail "special-chars branch must be encoded and still wait (rc=$GUARD_RC out=$GUARD_OUT)"; fi
 detail "$FAILED_RUN" "$DETAIL"
 
