@@ -1188,6 +1188,46 @@ TEST_F(HotspotLazyResolveTest, PartialModeFramesAreStoredUntagged) {
     EXPECT_EQ(static_cast<const void*>(_cls.vmMethod()), HotspotSupport::rawFrameMethod(frame.bci, frame.method));
 }
 
+// Partial mode (no JVMTI mirror available) names JDK 11-16 VM anonymous
+// classes with the /0x<addr> suffix, and leaves every ordinary class name
+// untouched: the anonymous verdict must come from the misc-flags bit, not
+// from the fact that it was readable.
+TEST_F(HotspotLazyResolveTest, PartialModeSuffixesOnlyAnonymousClasses) {
+    static constexpr uint16_t MISC_IS_ANONYMOUS = 1 << 5;
+    registerClass(_old_mirror);
+    FakeClass::setSymbol(_cls.klass_name, "a/Spin$$Lambda$1");
+    int saved_version = VMTestAccessor::getHotspotVersion();
+    JVMSupportTestAccessor::setLoadState(JVMSupportTestAccessor::PartialLoaded());
+    VMTestAccessor::setHotspotVersion(13);
+
+    _cls.klass.misc_flags = 0;
+    {
+        ASGCT_CallFrame frame = sample();
+        ResolvedMethod result;
+        ASSERT_TRUE(HotspotSupport::resolve(frame.method, frame.bci, result));
+        EXPECT_STREQ("a/Spin$$Lambda$1", result.klassName());
+        EXPECT_FALSE(result.isHiddenClass());
+        EXPECT_FALSE(result.isAnonymousClass());
+    }
+
+    char expected_anon[64];
+    snprintf(expected_anon, sizeof(expected_anon), "a/Spin$$Lambda$1/0x%0*" PRIxPTR,
+             static_cast<int>(sizeof(uintptr_t) * 2),
+             reinterpret_cast<uintptr_t>(_cls.klassPtr()));
+    _cls.klass.misc_flags = MISC_IS_ANONYMOUS;
+    {
+        ASGCT_CallFrame frame = sample();
+        ResolvedMethod result;
+        ASSERT_TRUE(HotspotSupport::resolve(frame.method, frame.bci, result));
+        EXPECT_STREQ(expected_anon, result.klassName());
+        EXPECT_TRUE(result.isHiddenClass());
+        EXPECT_TRUE(result.isAnonymousClass());
+    }
+
+    _cls.klass.misc_flags = 0;
+    VMTestAccessor::setHotspotVersion(saved_version);
+}
+
 // A raw frame is later looked up by its Method* with the bits above 2^48
 // masked off, so a Method* that uses them is stored as an unknown frame in
 // every mode instead of one that would resolve to another address.

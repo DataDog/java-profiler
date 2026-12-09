@@ -372,22 +372,22 @@ JNI read and falls back to `JVMSupport::isHiddenClassName()`, as do other
 HotSpot versions, OpenJ9, Zing, and non-frame class entries.
 
 `JVMSupport::isHiddenClassName()` accepts only the suffix forms the VMs
-actually emit: `.0x<hex>` (HotSpot 17+ hidden classes, and OpenJ9 17+),
+actually emit: `.0x<hex>` (HotSpot 15+ hidden classes, and OpenJ9 17+),
 dot-separated names with a `/0x<hex>` tail (the `Klass::external_name()` form
-of JDK 11–16 VM-anonymous classes), `/<decimal>` (HotSpot pre-17 and the
-`InstanceKlass::signature_name()` anonymous form of JDK 11–16), OpenJ9 pre-17
-`/0x` with the ROM address width, and the `LambdaForm$MH`/`BMH`/`DMH` family.
-A slash-internal name with a `/0x<hex>` tail is a legal ordinary class name on
-HotSpot and is not hidden.
+of JDK 11–16 VM-anonymous classes), `/<decimal>` (the
+`InstanceKlass::signature_name()` anonymous form of HotSpot pre-17 and JDK
+11–16), OpenJ9 pre-17 `/0x` with the ROM address width, and the
+`LambdaForm$MH`/`BMH`/`DMH` family. A slash-internal name with a `/0x<hex>`
+tail is a legal ordinary class name on HotSpot and is not hidden.
 
 Under `fjmethodid=lazy`, JDK 11–16 VM-anonymous classes are named exactly as
 JVMTI `GetClassSignature()` reports them (queried on the dump's pinned class
 mirrors), so their frames join the JVMTI-sourced class records; when JVMTI
-cannot provide the signature they fall back to the `Klass::external_name()`
-form `/0x<klass_addr>` so they stay distinct from ordinary classes sharing a
-raw `Klass::_name`. `Recording::_class_hidden` stores any authoritative
-VMStructs verdict that disagrees with the name fallback for the lifetime of
-the recording.
+cannot provide the signature they fall back to appending `/0x<klass_addr>` to
+the raw `Klass::_name` so they stay distinct from ordinary classes sharing it
+(the same fallback is the partial mode's only option). `Recording::_class_hidden`
+stores any authoritative VMStructs verdict that disagrees with the name
+fallback for the lifetime of the recording.
 
 ### Unresolved frames
 

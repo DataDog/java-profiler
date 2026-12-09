@@ -164,7 +164,7 @@ public:
 //   00 - jmethodID, or with bit 61 set a raw Method* (see makeRawKey())
 //   10 - void* address (native frame names)
 //   01 - RemoteFrameInfo (packed remote symbolication)
-//   11 - vtable_receiver class_id (BCI_VTABLE_RECEIVER frames)
+//   11 - vtable_receiver class_id (BCI_VTABLE_RECEIVER* frames)
 class MethodMap
     : public std::map<unsigned long, MethodInfo, std::less<unsigned long>,
                        CountingAllocator<std::pair<const unsigned long, MethodInfo>,
@@ -210,7 +210,7 @@ public:
            ((unsigned long)(tag & RAW_METHOD_TAG_MASK) << RAW_METHOD_TAG_SHIFT);
   }
 
-  // BCI_VTABLE_RECEIVER frames key by the resolved class_id (not by the
+  // BCI_VTABLE_RECEIVER* frames key by the resolved class_id (not by the
   // VMSymbol* captured at sample time), so two distinct Symbol addresses
   // for the same class name collapse to a single MethodInfo row.
   static unsigned long makeVTableReceiverKey(u32 class_id) {
@@ -538,7 +538,7 @@ public:
   MethodMap *_method_map;
   StringDictionary *_classes;
   ClassHiddenMap *_class_hidden;
-  // Per-dump VMSymbol* -> resolved class_id cache for BCI_VTABLE_RECEIVER
+  // Per-dump VMSymbol* -> resolved class_id cache for BCI_VTABLE_RECEIVER*
   // frames. Two purposes: (1) amortise the SafeAccess work to once per
   // distinct Symbol pointer per dump; (2) the resolved class_id is used
   // as the MethodMap key, so distinct Symbol* addresses for the same
@@ -649,7 +649,7 @@ private:
   // the bci branching below is the only thing that gives the payload a meaning.
   //
   // Reads the union's *value* only: MethodMap::makeKey() hashes a pointer, it
-  // never dereferences it. So for every bci except BCI_VTABLE_RECEIVER -- whose
+  // never dereferences it. So for every bci except BCI_VTABLE_RECEIVER* -- whose
   // class_id the caller must resolve from a VMSymbol* first -- computing a key
   // touches no VM metadata and cannot fault.
   unsigned long methodKey(const ASGCT_CallFrame &frame, jmethodID method_id,

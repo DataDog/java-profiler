@@ -260,20 +260,24 @@ static constexpr uint32_t JVM_ACC_IS_HIDDEN_CLASS = 0x04000000;
 // The klass behind a vtable receiver oop may be an ArrayKlass; isAnonymous()
 // must only run on an InstanceKlass, whose _misc_flags offset lies past the
 // ArrayKlass layout. The name Symbol's leading '[' is the discriminator.
-static bool isReceiverArrayName(VMSymbol* name) {
+// Returns 1 for an array name, 0 otherwise, and -1 when the Symbol could not
+// be read (the caller must then skip the misc-flags read entirely: on an
+// ArrayKlass it would read past the klass layout and SafeAccess only guards
+// against the fault, not against garbage).
+static int receiverNameArrayState(VMSymbol* name) {
     if (VMSymbol::lengthOffset() < 0 || VMSymbol::bodyOffset() < 0) {
-        return false;
+        return -1;
     }
     uint16_t len = 0;
     if (!SafeAccess::safeCopy(&len, (const char*)name + VMSymbol::lengthOffset(),
                               sizeof(len))) {
-        return false;
+        return -1;
     }
     char first = 0;
     if (len == 0 || !SafeAccess::safeCopy(&first, (const char*)name + VMSymbol::bodyOffset(), 1)) {
-        return false;
+        return -1;
     }
-    return first == '[';
+    return first == '[' ? 1 : 0;
 }
 
 VMSymbol* HotspotSupport::captureVtableReceiver(HotspotStackFrame& frame, uintptr_t pc,
@@ -302,7 +306,7 @@ VMSymbol* HotspotSupport::captureVtableReceiver(HotspotStackFrame& frame, uintpt
     }
     // Everything below is SafeAccess-only: this runs in the signal handler.
     int version = VM::hotspot_version();
-    if (version >= 11 && version <= 16 && !isReceiverArrayName(name)) {
+    if (version >= 11 && version <= 16 && receiverNameArrayState(name) == 0) {
         bool anonymous = false;
         if (klass->isAnonymous(&anonymous) && anonymous) {
             // JDK 11-16 VM anonymous classes: the receiver frame would need a
@@ -2268,11 +2272,13 @@ bool HotspotSupport::readMethod(const void* method, ResolvedMethod* result,
     has_vm_anonymous = klass->isAnonymous(&vm_anonymous);
   }
   // Match JVMTI GetClassSignature(): JDK 15+ hidden classes replace "+0x" with
-  // ".0x"; JDK 11-16 VM anonymous classes append a per-class suffix (exact one
-  // via JVMTI in resolveLazily(), else Klass::external_name()'s /0x<addr>).
+  // ".0x"; JDK 11-14 VM anonymous classes append a per-class suffix (the exact
+  // JVMTI-reported signature is applied in resolveLazily(); this is the
+  // partial-mode fallback). JDK 15-16 anonymous classes keep the "+0x" ->
+  // ".0x" form here; their exact signature is also applied lazily.
   if (version >= 15 && (!has_vm_hidden || vm_hidden)) {
     result->useHiddenClassSignatureName();
-  } else if (append_anon_suffix && has_vm_anonymous) {
+  } else if (append_anon_suffix && vm_anonymous) {
     if (!result->useAnonymousClassSignatureName(klass)) {
       Counters::increment(METHOD_RESOLVE_SYMBOL_UNREADABLE);
       return false;
@@ -2439,9 +2445,6 @@ static bool overrideWithJVMTISignature(jvmtiEnv* jvmti, jclass mirror,
   if (generic != nullptr) {
     jvmti->Deallocate(reinterpret_cast<unsigned char*>(generic));
   }
-  if (!ok) {
-    Counters::increment(METHOD_RESOLVE_SYMBOL_UNREADABLE);
-  }
   return ok;
 }
 
@@ -2507,30 +2510,29 @@ bool HotspotSupport::resolveLazily(ProfiledThread* prof_thread, VMMethod* vm_met
     Counters::increment(METHOD_RESOLVE_LAZY_REDEFINED);
     return false;
   }
+  if (resolved && result._is_anonymous_class) {
+    // JDK 11-16 VM anonymous class: name it exactly as JVMTI
+    // GetClassSignature() reports it (InstanceKlass::signature_name(),
+    // e.g. "Lapp/Work/123;" stripped to "app/Work/123"), so lazy-mode
+    // frames match the JVMTI-sourced class records and two anonymous
+    // classes sharing Klass::_name stay distinct. JVMTI runs outside the
+    // protected walk; the class is pinned for the whole dump.
+    bool named = false;
+    if (mirror != nullptr) {
+      named = overrideWithJVMTISignature(VM::jvmti(), mirror, result);
+    }
+    if (!named) {
+      resolved = result.useAnonymousClassSignatureName(holder);
+    }
+    if (resolved) {
+      result._is_hidden_class = true;
+      result._has_authoritative_hidden_class = true;
+    } else {
+      Counters::increment(METHOD_RESOLVE_SYMBOL_UNREADABLE);
+    }
+  }
   if (resolved) {
     Counters::increment(METHOD_RESOLVE_LAZY_RESOLVED);
-    if (result._is_anonymous_class) {
-      // JDK 11-16 VM anonymous class: name it exactly as JVMTI
-      // GetClassSignature() reports it (InstanceKlass::signature_name(),
-      // e.g. "Lapp/Work/123;" stripped to "app/Work/123"), so lazy-mode
-      // frames match the JVMTI-sourced class records and two anonymous
-      // classes sharing Klass::_name stay distinct. JVMTI runs outside the
-      // protected walk; the class is pinned for the whole dump.
-      bool named = false;
-      if (mirror != nullptr) {
-        named = overrideWithJVMTISignature(VM::jvmti(), mirror, result);
-      }
-      if (!named) {
-        resolved = result.useAnonymousClassSignatureName(holder);
-        if (!resolved) {
-          Counters::increment(METHOD_RESOLVE_SYMBOL_UNREADABLE);
-        }
-      }
-      if (resolved) {
-        result._is_hidden_class = true;
-        result._has_authoritative_hidden_class = true;
-      }
-    }
     // For CI only: LazyTraceIdJfrValidationTest compares this with the class
     // ID JFR records for the same class.
     TEST_LOG("Lazy resolution of %s, trace id %llu", result.klassName(), (unsigned long long)trace_id);

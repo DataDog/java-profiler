@@ -238,13 +238,14 @@ Dump-time resolution reads the symbol with `SafeAccess` to assign the declaring 
 The capture also records what the signal handler could learn about the
 receiver's hidden status in the frame's `bci` (`BCI_VTABLE_RECEIVER_HIDDEN`,
 `BCI_VTABLE_RECEIVER_ORDINARY`, or unknown via `BCI_VTABLE_RECEIVER`): on
-HotSpot JDK 15–23 the `Klass::_access_flags` hidden bit is authoritative, on
-JDK 24+ and read failures the dump falls back to the name heuristic. Only
-hidden or unknown receivers get the `+0x` → `.0x` name normalization, so an
-ordinary class whose own name ends in `+0x<hex>` keeps its raw name and joins
-its JVMTI-sourced class record. JDK 11–16 VM-anonymous receivers are dropped
-entirely: their per-class identity needs a JVMTI call the signal handler must
-not make, and the raw `Klass::_name` would mislabel ordinary classes.
+HotSpot JDK 15–23 the `Klass::_access_flags` hidden bit is authoritative; JDK
+11–14, JDK 24+, and unreadable flags leave the state unknown and the dump
+falls back to the name heuristic. Only hidden or unknown receivers get the
+`+0x` → `.0x` name normalization, so an ordinary class whose own name ends in
+`+0x<hex>` keeps its raw name and joins its JVMTI-sourced class record. JDK
+11–16 VM-anonymous receivers are dropped entirely: their per-class identity
+needs a JVMTI call the signal handler must not make, and the raw
+`Klass::_name` would mislabel ordinary classes.
 
 ### `j9/`
 
