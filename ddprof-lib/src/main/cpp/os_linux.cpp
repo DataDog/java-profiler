@@ -170,8 +170,8 @@ void OS::sleep(u64 nanos) {
 }
 
 void OS::sleepWhile(u64 max_nanos, std::atomic<bool>& keep_sleeping) {
-    // Re-evaluate the deadline after every wake-up: a signal (EINTR) or any other nanosleep
-    // failure cannot end the wait before the deadline unless keep_sleeping is cleared.
+    // Re-evaluate the deadline after every wake-up, so a signal cannot end the wait early.
+    // A nanosleep that keeps failing degrades to polling until the deadline.
     u64 deadline = OS::nanotime() + max_nanos;
     while (keep_sleeping.load(std::memory_order_acquire)) {
         u64 now = OS::nanotime();
@@ -179,7 +179,8 @@ void OS::sleepWhile(u64 max_nanos, std::atomic<bool>& keep_sleeping) {
             return;
         }
         u64 remaining = deadline - now;
-        struct timespec ts = {(time_t)(remaining / 1000000000ULL), (long)(remaining % 1000000000ULL)};
+        struct timespec ts = {static_cast<time_t>(remaining / 1000000000ULL),
+                              static_cast<long>(remaining % 1000000000ULL)};
         nanosleep(&ts, nullptr);
     }
 }

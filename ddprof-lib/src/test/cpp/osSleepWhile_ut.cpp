@@ -62,8 +62,8 @@ class SleepWhileInterrupted {
   bool installed() const { return _installed; }
 
   // Returns false if the helper thread could not start.
-  // `*in_sleep` is true when the handler ran after the call to sleepWhile() began, so the
-  // signal could not have been absorbed before the sleep started.
+  // `*in_sleep` is true when the handler ran after the call to sleepWhile() began. It excludes
+  // a signal taken before the call, not one taken between the call and the sleep itself.
   bool run(std::atomic<bool>& keep_sleeping, bool clear_flag, u64* elapsed, int* signals,
            bool* sent, bool* in_sleep) {
     g_signals.store(0);
@@ -87,18 +87,20 @@ class SleepWhileInterrupted {
 
   // Repeats run() until the signal lands inside the sleep: a descheduled sleeper can take it
   // before the sleep starts, which would pass the assertions without an interrupted sleep.
-  bool runInSleep(bool clear_flag, u64* elapsed, int* signals, bool* sent) {
+  enum class Outcome { InSleep, ThreadFailed, MissedSleep };
+
+  Outcome runInSleep(bool clear_flag, u64* elapsed, int* signals, bool* sent) {
     for (int attempt = 0; attempt < 5; attempt++) {
       std::atomic<bool> keep_sleeping{true};
       bool in_sleep = false;
       if (!run(keep_sleeping, clear_flag, elapsed, signals, sent, &in_sleep)) {
-        return false;
+        return Outcome::ThreadFailed;
       }
       if (in_sleep) {
-        return true;
+        return Outcome::InSleep;
       }
     }
-    return false;
+    return Outcome::MissedSleep;
   }
 
   SleepWhileInterrupted(const SleepWhileInterrupted&) = delete;
@@ -118,8 +120,9 @@ TEST(OsSleepWhileTest, InterruptedSleepLastsTheFullDuration) {
   u64 elapsed = 0;
   int signals = 0;
   bool sent = false;
-  ASSERT_TRUE(sleeper.runInSleep(false, &elapsed, &signals, &sent))
-      << "the signal never landed inside the sleep";
+  auto outcome = sleeper.runInSleep(false, &elapsed, &signals, &sent);
+  ASSERT_NE(SleepWhileInterrupted::Outcome::ThreadFailed, outcome) << "the helper thread could not start";
+  ASSERT_EQ(SleepWhileInterrupted::Outcome::InSleep, outcome) << "the signal never landed inside the sleep";
   ASSERT_TRUE(sent);
   ASSERT_EQ(1, signals) << "the signal never reached the sleeping thread";
   EXPECT_GE(elapsed, SLEEP_NS);
@@ -132,8 +135,9 @@ TEST(OsSleepWhileTest, ClearedFlagEndsTheSleepAtTheSignal) {
   u64 elapsed = 0;
   int signals = 0;
   bool sent = false;
-  ASSERT_TRUE(sleeper.runInSleep(true, &elapsed, &signals, &sent))
-      << "the signal never landed inside the sleep";
+  auto outcome = sleeper.runInSleep(true, &elapsed, &signals, &sent);
+  ASSERT_NE(SleepWhileInterrupted::Outcome::ThreadFailed, outcome) << "the helper thread could not start";
+  ASSERT_EQ(SleepWhileInterrupted::Outcome::InSleep, outcome) << "the signal never landed inside the sleep";
   ASSERT_EQ(1, signals) << "the signal never reached the sleeping thread";
   EXPECT_LT(elapsed, SLEEP_NS / 2);
 }

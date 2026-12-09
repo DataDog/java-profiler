@@ -118,7 +118,7 @@ class OS {
 
     // Sleep for up to max_nanos, re-evaluating the monotonic deadline after
     // every wake-up so signals (SIGCHLD, debugger SIGSTOP/SIGCONT, a profiling
-    // signal) and nanosleep failures do not shorten the wait.  Returns early when
+    // signal) do not shorten the wait.  Returns early when
     // keep_sleeping becomes false — used by background threads (e.g. the
     // Libraries refresher) to respond to a stop request without waiting
     // out the full interval.  Pair with pthread_kill(thread, SOMESIG) +
