@@ -78,8 +78,10 @@ assert_ne() {
 ORIGIN="$TEMP_DIR/origin.git"
 CLONE="$TEMP_DIR/clone"
 git init -q --bare "$ORIGIN"
+git --git-dir="$ORIGIN" config core.hooksPath /dev/null
 git init -q "$CLONE"
 cd "$CLONE"
+git config core.hooksPath /dev/null
 git config user.email "test@example.com"
 git config user.name "Test"
 git remote add origin "$ORIGIN"
@@ -302,8 +304,10 @@ mkdir "$GH_STUB_BIN"
 # main or the clone's working tree is empty (unborn HEAD) and the script's
 # TOML read fails.
 git init -q --bare -b main "$DDORIGIN"
+git -C "$DDORIGIN" config core.hooksPath /dev/null
 git init -q -b main "$TEMP_DIR/ddrepo"
 cd "$TEMP_DIR/ddrepo"
+git config core.hooksPath /dev/null
 git config user.email "test@example.com"
 git config user.name "Test"
 git remote add origin "$DDORIGIN"
@@ -457,6 +461,7 @@ PROTECTED_SHA=$(git -C "$DDORIGIN" rev-parse refs/heads/main)
 git -C "$TEMP_DIR/ddrepo" push -q origin main:refs/heads/ddprof/bump-1.56.0
 PRERECEIVE_LOG="$TEMP_DIR/prereceive.log"
 : > "$PRERECEIVE_LOG"
+git -C "$DDORIGIN" config core.hooksPath "$DDORIGIN/hooks"
 cat > "$DDORIGIN/hooks/pre-receive" <<EOF
 #!/usr/bin/env bash
 cat >> "$PRERECEIVE_LOG"
@@ -467,6 +472,7 @@ chmod +x "$DDORIGIN/hooks/pre-receive"
 : > "$TEMP_DIR/gh.log"
 run_bump "1.56.0" "$TEMP_DIR/bump9.rc" "$TEMP_DIR/bump9.out"
 rm -f "$DDORIGIN/hooks/pre-receive"
+git -C "$DDORIGIN" config core.hooksPath /dev/null
 assert_ne "0" "$(cat "$TEMP_DIR/bump9.rc")" "non-FF-unrelated push failure aborts non-zero"
 assert_contains "$(cat "$TEMP_DIR/bump.err")" "permission denied" "push error is surfaced on stderr"
 assert_eq "$PROTECTED_SHA" "$(git -C "$DDORIGIN" rev-parse refs/heads/ddprof/bump-1.56.0)" "non-FF-unrelated push failure keeps remote branch"
