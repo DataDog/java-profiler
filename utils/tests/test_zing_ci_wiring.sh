@@ -56,6 +56,29 @@ assert any("profiler-gmalloc-amd64-21_zing-chaos" in f for f in s["failures"]), 
 assert any("profiler_tracer-tcmalloc-aarch64-21_0_3_tem-chaos" in f for f in s["failures"]), s["failures"]
 PY
 
+# Env-only dotenv failure (as injected by GitLab reports: dotenv) + dedupe with build.env
+EMPTY_REL="$TEMP_DIR/rel-empty"
+mkdir -p "$EMPTY_REL"
+env_only_json=$(REASON_profiler_gmalloc_amd64_21_zingXchaos="OOM from env" \
+  bash "$REPO_ROOT/.gitlab/reliability/generate-run-json.sh" "$EMPTY_REL")
+python3 - "$env_only_json" <<'PY' && pass || fail "generate-run-json.sh env-only Zing failure"
+import json, sys
+s = json.loads(sys.argv[1])["summary"]
+assert s["total_configs"] == 60, s
+assert s["failed"] == 1, s
+assert s["passed"] == 59, s
+assert any("profiler-gmalloc-amd64-21_zing-chaos" in f for f in s["failures"]), s["failures"]
+PY
+
+dedup_json=$(REASON_profiler_gmalloc_amd64_21_zingXchaos="Duplicate env reason" \
+  bash "$REPO_ROOT/.gitlab/reliability/generate-run-json.sh" "$REL_DIR")
+python3 - "$dedup_json" <<'PY' && pass || fail "generate-run-json.sh deduplicates file+env REASON keys"
+import json, sys
+s = json.loads(sys.argv[1])["summary"]
+assert s["failed"] == 2, s
+assert s["passed"] == 58, s
+PY
+
 # --- 2. run-chaos-harness.sh uses install-zing.sh even when HotSpot 21 is on PATH ---
 CHAOS_REPO="$TEMP_DIR/chaos-repo"
 mkdir -p "$CHAOS_REPO/utils" "$CHAOS_REPO/ddprof-lib/build/libs" "$CHAOS_REPO/ddprof-stresstest/build/libs" "$CHAOS_REPO/bin"
@@ -118,7 +141,7 @@ chmod +x "$FUNC_REPO/utils/install-zing.sh"
 FUNC_RETRY_CALLS="$TEMP_DIR/func-retry-calls"
 cat > "$FUNC_REPO/.github/scripts/run_tests_with_retry.sh" <<EOF
 #!/usr/bin/env bash
-echo "CELL=\$1 JAVA_TEST_HOME=\$JAVA_TEST_HOME" >> "$FUNC_RETRY_CALLS"
+echo "CELL=\$1 JAVA_TEST_HOME=\$JAVA_TEST_HOME ARGS=\$*" >> "$FUNC_RETRY_CALLS"
 exit 0
 EOF
 chmod +x "$FUNC_REPO/.github/scripts/run_tests_with_retry.sh"
@@ -129,6 +152,7 @@ chmod +x "$FUNC_REPO/.github/scripts/run_tests_with_retry.sh"
   bash .gitlab/scripts/functional-tests.sh >/dev/null 2>&1)
 assert_contains "$(cat "$FUNC_ZING_CALLS")" "--version=21 --arch=x64 --libc=glibc" "functional-tests x64 calls install-zing.sh"
 assert_contains "$(cat "$FUNC_RETRY_CALLS")" "CELL=glibc-21-zing-release-amd64 JAVA_TEST_HOME=$ZING_FAKE_HOME" "functional-tests x64 cell name"
+assert_contains "$(cat "$FUNC_RETRY_CALLS")" "-PtestMaxHeap=2048m" "functional-tests Zing sets 2048m heap"
 
 # Run arm64 + jdk17
 : > "$FUNC_ZING_CALLS"; : > "$FUNC_RETRY_CALLS"
@@ -153,6 +177,18 @@ for yml in \
   grep -q 'beta.fabric.datadoghq.com/no-proxy-additions=cdn.azul.com' "$REPO_ROOT/$yml" \
     && pass || fail "$yml missing cdn.azul.com Fabric no-proxy annotation"
 done
+
+# --- 5. GitHub Actions glibc matrices exclude unsupported Zing x sanitizer combos ---
+python3 - "$REPO_ROOT/.github/workflows/test_workflow.yml" <<'PY' && pass || fail "test_workflow.yml excludes Zing sanitizers"
+import sys, yaml
+with open(sys.argv[1]) as f:
+    wf = yaml.safe_load(f)
+want = {(v, c) for v in ("17-zing", "21-zing") for c in ("asan", "tsan")}
+for job in ("test-linux-glibc-amd64", "test-linux-glibc-aarch64"):
+    excl = wf["jobs"][job]["strategy"]["matrix"].get("exclude", [])
+    got = {(e.get("java_version"), e.get("config")) for e in excl}
+    assert want <= got, f"{job}: missing {want - got}"
+PY
 
 echo "test_zing_ci_wiring.sh: $TESTS checks, $FAILED failed"
 [[ "$FAILED" -eq 0 ]]

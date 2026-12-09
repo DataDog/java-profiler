@@ -202,9 +202,27 @@ mkdir -p "${PARENT_DIR}"
   cleanup() {
     [[ -n "${archive}" ]] && rm -f "${archive}"
     [[ -n "${stage}" ]] && rm -rf "${stage}"
-    [[ -n "${lock_dir}" ]] && rmdir "${lock_dir}" 2>/dev/null || true
+    if [[ -n "${lock_dir}" ]]; then
+      rm -f "${lock_dir}/pid" 2>/dev/null || true
+      rmdir "${lock_dir}" 2>/dev/null || true
+    fi
   }
   trap cleanup EXIT
+
+  # Never rm -rf an existing path unless it is an empty directory or a prior
+  # install-zing.sh target (marked with .zing-sha256).
+  validate_dest_safe() {
+    if [[ -e "${DEST}" || -L "${DEST}" ]]; then
+      if [[ ! -d "${DEST}" || -L "${DEST}" ]]; then
+        echo "ERROR: Destination exists and is not a directory: ${DEST}" >&2
+        return 1
+      fi
+      if [[ ! -f "${DEST}/.zing-sha256" ]] && [[ -n "$(ls -A "${DEST}")" ]]; then
+        echo "ERROR: Refusing to overwrite non-empty directory without .zing-sha256 marker: ${DEST}" >&2
+        return 1
+      fi
+    fi
+  }
 
   budget="${ZING_DOWNLOAD_BUDGET_SECONDS:-300}"
   deadline=$((SECONDS + budget))
@@ -218,28 +236,36 @@ mkdir -p "${PARENT_DIR}"
     fi
   else
     lock_dir_path="${PARENT_DIR}/.${dest_base}.zing.lock.d"
+    missing_pid_since=""
     while ! mkdir "${lock_dir_path}" 2>/dev/null; do
       if [[ "${SECONDS}" -ge "${deadline}" ]]; then
         echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
         exit 1
       fi
+      if [[ -f "${lock_dir_path}/pid" ]]; then
+        missing_pid_since=""
+        owner_pid=$(cat "${lock_dir_path}/pid" 2>/dev/null || true)
+        if [[ "${owner_pid}" =~ ^[0-9]+$ ]] && ! kill -0 "${owner_pid}" 2>/dev/null; then
+          rm -f "${lock_dir_path}/pid" 2>/dev/null || true
+          rmdir "${lock_dir_path}" 2>/dev/null || true
+          continue
+        fi
+      else
+        if [[ -z "${missing_pid_since}" ]]; then
+          missing_pid_since="${SECONDS}"
+        elif [[ $((SECONDS - missing_pid_since)) -ge 5 ]]; then
+          rmdir "${lock_dir_path}" 2>/dev/null || true
+          missing_pid_since=""
+          continue
+        fi
+      fi
       sleep 0.2
     done
     lock_dir="${lock_dir_path}"
+    printf '%s\n' "${BASHPID:-$$}" > "${lock_dir}/pid"
   fi
 
-  # Never rm -rf an existing path unless it is an empty directory or a prior
-  # install-zing.sh target (marked with .zing-sha256).
-  if [[ -e "${DEST}" || -L "${DEST}" ]]; then
-    if [[ ! -d "${DEST}" || -L "${DEST}" ]]; then
-      echo "ERROR: Destination exists and is not a directory: ${DEST}" >&2
-      exit 1
-    fi
-    if [[ ! -f "${DEST}/.zing-sha256" ]] && [[ -n "$(ls -A "${DEST}")" ]]; then
-      echo "ERROR: Refusing to overwrite non-empty directory without .zing-sha256 marker: ${DEST}" >&2
-      exit 1
-    fi
-  fi
+  validate_dest_safe || exit 1
 
   # Reuse a matching cached installation without touching the network.
   if [[ -x "${DEST}/bin/java" && -f "${DEST}/.zing-sha256" ]] && \
@@ -289,7 +315,12 @@ mkdir -p "${PARENT_DIR}"
         exit 1
       fi
       printf '%s\n' "${ZING_SHA256}" > "${stage}/.zing-sha256"
-      rm -rf "${DEST}"
+      # Re-check immediately before replacement so unmanaged files created during
+      # the download are never deleted.
+      validate_dest_safe || exit 1
+      if [[ -e "${DEST}" ]]; then
+        rm -rf "${DEST}"
+      fi
       mv "${stage}" "${DEST}"
       stage=""
       echo "Installed Zing JDK ${VERSION} (${ARCH}) to ${DEST}" >&2

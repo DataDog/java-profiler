@@ -372,6 +372,51 @@ test -x "$CONC_DEST/bin/java" && pass || fail "concurrent install produced execu
 nested_stage=$(find "$CONC_DEST" -maxdepth 1 -name '.zing-stage.*' | wc -l | tr -d ' ')
 assert_eq 0 "$nested_stage" "concurrent install leaves no nested stage dir"
 
+# 9d. Unmanaged files created in DEST mid-download are preserved
+MID_DEST="$TEMP_DIR/dmid"
+MID_BIN="$TEMP_DIR/mid-bin"
+mkdir -p "$MID_BIN"
+cat > "$MID_BIN/curl" <<EOF
+#!/usr/bin/env bash
+mkdir -p "$MID_DEST"
+echo "mid-download" > "$MID_DEST/external.txt"
+exec "$FAKE_BIN/curl" "\$@"
+EOF
+chmod +x "$MID_BIN/curl"
+rc=0
+out=$(PATH="$MID_BIN:$FAKE_BIN:/usr/bin:/bin" ZING_HOST_OS=Linux FAKE_CURL_CALLS="$TEMP_DIR/calls-mid" \
+  FAKE_CURL_SCRIPT="$TEMP_DIR/default-curl" FAKE_GOOD_SHA="$GOOD_SHA" FAKE_NOJAVA_SHA="$NOJAVA_SHA" \
+  bash "$INSTALLER" --version=21 --arch=x64 --dest="$MID_DEST" 2>&1) || rc=$?
+assert_eq 1 "$rc" "mid-download unmanaged file aborts replacement"
+assert_contains "$out" "Refusing to overwrite non-empty directory" "mid-download unmanaged dest message"
+assert_eq "mid-download" "$(cat "$MID_DEST/external.txt")" "mid-download unmanaged file preserved"
+
+# 9e. Abandoned mkdir fallback lock with dead PID is recovered automatically
+NOFLOCK_BIN="$TEMP_DIR/noflock-bin"
+mkdir -p "$NOFLOCK_BIN"
+for tool in bash cat cp dirname basename grep ls mkdir mv mktemp printf rm rmdir seq sleep tar tr uname wc awk shasum sha256sum; do
+  tpath=$(command -v "$tool" 2>/dev/null || true)
+  [[ -n "$tpath" ]] && ln -sf "$tpath" "$NOFLOCK_BIN/$tool"
+done
+# Force cache hit on CONC_DEST after planting a stale fallback lock owned by a dead PID.
+(exit 0) &
+dead_pid=$!
+wait "$dead_pid"
+STALE_LOCK="$TEMP_DIR/.dconc.zing.lock.d"
+mkdir -p "$STALE_LOCK"
+printf '%s\n' "$dead_pid" > "$STALE_LOCK/pid"
+CALLS_STALE="$TEMP_DIR/calls-stale-lock"
+: > "$CALLS_STALE"
+rc=0
+out=$(PATH="$FAKE_BIN:$NOFLOCK_BIN" ZING_HOST_OS=Linux ZING_DOWNLOAD_BUDGET_SECONDS=5 \
+  FAKE_CURL_CALLS="$CALLS_STALE" FAKE_CURL_SCRIPT="$TEMP_DIR/default-curl" \
+  FAKE_GOOD_SHA="$GOOD_SHA" FAKE_NOJAVA_SHA="$NOJAVA_SHA" \
+  bash "$INSTALLER" --version=21 --arch=x64 --dest="$CONC_DEST" 2>"$TEMP_DIR/stale.err") || rc=$?
+assert_eq 0 "$rc" "abandoned fallback lock recovered and reused cache"
+assert_eq "$CONC_DEST" "$out" "abandoned fallback lock returns dest"
+assert_eq 0 "$(wc -l < "$CALLS_STALE" | tr -d ' ')" "abandoned fallback lock reused cache without curl"
+test ! -d "$STALE_LOCK" && pass || fail "abandoned fallback lock directory cleaned up"
+
 # 10. Sync check: .github/workflows/cache_java.yml pins match utils/install-zing.sh
 CACHE_YML="$SCRIPT_DIR/../../.github/workflows/cache_java.yml"
 if [[ -f "$CACHE_YML" ]]; then

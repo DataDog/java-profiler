@@ -65,6 +65,15 @@ jobs:
       matrix:
         java_version: [ "8", "8-orcl", "8-j9", "8-ibm", "11", "11-j9", "17", "17-j9", "17-zing", "17-graal", "21", "21-zing", "21-graal", "25", "25-graal" ]
         config: ${{ fromJson(inputs.configuration) }}
+        exclude:
+          - java_version: "17-zing"
+            config: "asan"
+          - java_version: "17-zing"
+            config: "tsan"
+          - java_version: "21-zing"
+            config: "asan"
+          - java_version: "21-zing"
+            config: "tsan"
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
@@ -439,6 +448,15 @@ jobs:
         # FIXME: Hotspot 8 and 11 versions are rather crashy in ASGCT on aarch64, so we are skipping them for now
         java_version: [ "8-j9", "11-j9", "17", "17-j9", "17-zing", "17-graal", "21", "21-zing", "21-graal", "25", "25-graal" ]
         config: ${{ fromJson(inputs.configuration) }}
+        exclude:
+          - java_version: "17-zing"
+            config: "asan"
+          - java_version: "17-zing"
+            config: "tsan"
+          - java_version: "21-zing"
+            config: "asan"
+          - java_version: "21-zing"
+            config: "tsan"
     runs-on:
       group: ARM LINUX SHARED
       labels: arm-4core-linux

@@ -145,11 +145,19 @@ CELL="${CELL_LIBC}-${CELL_JDK}-$(printf '%s' "${TEST_CONFIG}" | tr '[:upper:]' '
 # 2 attempts (see PR #805). Overridable via the job's own variables.
 export MAX_ATTEMPTS="${MAX_ATTEMPTS:-1}"
 
+# Zing carves its 512m PermGen out of -Xmx; give Zing 2048m so it gets the same
+# 1536m Java heap headroom HotSpot gets on high-core x64 runners.
+if [ "${TEST_JVM}" = "zing" ]; then
+  TEST_MAX_HEAP="${TEST_MAX_HEAP:-2048m}"
+else
+  TEST_MAX_HEAP="${TEST_MAX_HEAP:-1536m}"
+fi
+
 # Compile build-logic inside the Gradle process: the default Kotlin compile
 # daemon (~660MB RSS) otherwise stays resident through the whole test run in
 # this memory-limited pod. Not set globally -- under CodeQL's Kotlin extractor
 # an in-process compile thrashes Gradle's default 512m heap.
 .github/scripts/run_tests_with_retry.sh "${CELL}" -- \
   ./gradlew -Pddprof_version="$(get_version)" -Pskip-native=ddprof-lib,malloc-shim -Pwith-libs="$(pwd)/libs" -PCI \
-  -PtestMaxHeap=1536m -Pkotlin.compiler.execution.strategy=in-process \
+  -PtestMaxHeap="${TEST_MAX_HEAP}" -Pkotlin.compiler.execution.strategy=in-process \
   ":ddprof-test:test${TEST_CONFIG}" --max-workers=1 --build-cache --stacktrace --info --no-watch-fs --no-daemon

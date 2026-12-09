@@ -59,8 +59,33 @@ except json.JSONDecodeError:
     pr_info = {}
 
 def parse_build_env(base_dir):
-    """Parse build.env files for failure reasons."""
+    """Parse failure reasons from build.env files and inherited dotenv env vars."""
     failures = []
+    seen_keys = set()
+
+    def record(key, value):
+        if key in seen_keys:
+            return
+        seen_keys.add(key)
+        # Format: REASON_{config}_{allocator}_{arch}[_{jdk}]X{variant}
+        match = re.match(r'REASON_(profiler_tracer|profiler)_([^_]+)_(amd64|aarch64)(?:_(.+))?X(\w+)', key)
+        if match:
+            config, allocator, arch, jdk, variant = match.groups()
+            entry = {
+                "config": config,
+                "allocator": allocator,
+                "arch": arch,
+                "variant": variant,
+                "reason": value
+            }
+            if jdk:
+                entry["jdk"] = jdk
+            failures.append(entry)
+        else:
+            failures.append({
+                "config": "unknown",
+                "reason": f"{key}={value}"
+            })
 
     # Look for build.env in base directory and subdirectories
     for root, dirs, files in os.walk(base_dir):
@@ -73,28 +98,14 @@ def parse_build_env(base_dir):
                         if line.startswith('REASON_') and '=' in line:
                             # Parse: REASON_profiler_tcmalloc_amd64Xjit=Memory usage is trending up
                             key, value = line.split('=', 1)
-                            # Extract config details from key
-                            # Format: REASON_{config}_{allocator}_{arch}[_{jdk}]X{variant}
-                            match = re.match(r'REASON_(profiler_tracer|profiler)_([^_]+)_(amd64|aarch64)(?:_(.+))?X(\w+)', key)
-                            if match:
-                                config, allocator, arch, jdk, variant = match.groups()
-                                entry = {
-                                    "config": config,
-                                    "allocator": allocator,
-                                    "arch": arch,
-                                    "variant": variant,
-                                    "reason": value
-                                }
-                                if jdk:
-                                    entry["jdk"] = jdk
-                                failures.append(entry)
-                            else:
-                                failures.append({
-                                    "config": "unknown",
-                                    "reason": f"{key}={value}"
-                                })
+                            record(key, value)
             except Exception:
                 pass
+
+    # GitLab reports: dotenv injects build.env variables into the job environment.
+    for key, value in sorted(os.environ.items()):
+        if key.startswith('REASON_') and value:
+            record(key, value)
 
     return failures
 
