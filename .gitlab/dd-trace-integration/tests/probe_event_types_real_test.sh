@@ -168,5 +168,33 @@ else
   fail "the exact floor of 3 events must pass the validation (got: $(tail -5 "${WORK}/validator-stdout.log"))"
 fi
 
+# The recency gate ($20/$21): a cutoff past every fixture event must fail
+# with the sustained-sampling error, a cutoff below every fixture event
+# must pass, and a positive cutoff with both exec HAS flags false must take
+# the guarded zero-count path instead of aborting on the unregistered-type
+# query (the recording's exec types are present, so the flags alone drive it).
+run_validator recency-fail 1 1 1 any any false false false false false false true true true false true true 4000000000000000000 2
+grep -qF "ExecutionSample events stopped before the recency cutoff (0 recent of 3.0 total" "${WORK}/validator-stdout.log" \
+  || fail "a cutoff past every fixture event must report the sustained-sampling error"
+grep -qF "VALIDATION_FAILED" "${WORK}/validator-stdout.log" \
+  || fail "a cutoff past every fixture event must fail the validation"
+pass "a cutoff past every fixture event fails the validation"
+
+run_validator recency-pass 1 1 1 any any false false false false false false true true true false true true 1 2
+if grep -qF "SUCCESS: All validations passed" "${WORK}/validator-stdout.log"; then
+  pass "a cutoff below every fixture event passes the validation"
+else
+  fail "a tiny cutoff must pass the recency gate (got: $(tail -5 "${WORK}/validator-stdout.log"))"
+fi
+
+run_validator recency-guard 1 1 1 any any false false false false false false false false true false true true 1 2
+# The engine renders the guarded literal zero as 0.0, as with every
+# interpolated count.
+if grep -qF "ExecutionSample events stopped before the recency cutoff (0.0 recent of 0.0 total" "${WORK}/validator-stdout.log"; then
+  pass "the recency gate is flag-guarded and does not abort on unregistered types"
+else
+  fail "a positive cutoff with unregistered exec types must report the recency error, not abort on the missing-type query (got: $(tail -5 "${WORK}/validator-stdout.log"))"
+fi
+
 [ "${FAILED}" -eq 0 ] || exit 1
 echo "probe-event-types real-probe tests passed."

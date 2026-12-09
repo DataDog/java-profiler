@@ -308,6 +308,25 @@ grep -qF 'MIN_EXEC_DURATION=$((MIN_WINDOWS * UPLOAD_PERIOD))' "${SCRIPT}" \
 # shellcheck disable=SC2016
 [ "$(grep -c -- '--test-duration="${TEST_DURATION}"' "${SCRIPT}")" = 2 ] \
   || fail "both scenario validators must report on the configured TEST_DURATION, not the floor budget"
+
+# The sustained-sampling (recency) gate: both validators must anchor their
+# cutoff at the end of each scenario's own app phase, with a grace equal to
+# the two-window loss the window floor budgets — and the anchor must be
+# captured by a portable now_ns, not by raw date arithmetic.
+# shellcheck disable=SC2016
+grep -qF -- 'RECENT_WINDOW_GRACE=$((2 * UPLOAD_PERIOD))' "${SCRIPT}" \
+  || fail "the recency grace must mirror the window floor's two-upload-period loss budget"
+[ "$(grep -c -- '--recency-cutoff=' "${SCRIPT}")" = 2 ] \
+  || fail "both scenario validators must pass a recency cutoff"
+# shellcheck disable=SC2016
+grep -qF -- 'SCENARIO1_END_NS=$(now_ns)' "${SCRIPT}" \
+  || fail "scenario 1 must capture its recency anchor when the app phase ends"
+# shellcheck disable=SC2016
+grep -qF -- 'SCENARIO2_END_NS=$(now_ns)' "${SCRIPT}" \
+  || fail "scenario 2 must capture its recency anchor when the app phase ends"
+grep -qF 'now_ns()' "${SCRIPT}" \
+  || fail "the portable epoch-nanos helper now_ns must exist"
+pass "the recency gate is anchored and graced in both scenarios"
 grep -qF -- "-Ddd.profiling.upload.period=\${UPLOAD_PERIOD}" "${SCRIPT}" \
   || fail "the java invocation must pass UPLOAD_PERIOD as dd.profiling.upload.period"
 [ "$(grep -c -- '-Ddd.profiling.upload.period=' "${SCRIPT}")" = 2 ] \

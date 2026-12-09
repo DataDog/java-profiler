@@ -438,11 +438,27 @@ min_windows() {
   printf '%d\n' "${n}"
 }
 
+# now_ns — current epoch time in nanoseconds. GNU date prints %N natively;
+# non-GNU date (busybox, macOS) prints a literal N, which degrades to whole
+# seconds — the recency grace is measured in tens of seconds, so a
+# one-second anchor is precise enough for the cutoff arithmetic.
+now_ns() {
+  local t
+  t=$(date +%s%N)
+  case "${t}" in (*N) t="$(date +%s)000000000" ;; esac
+  printf '%s\n' "${t}"
+}
+
 MIN_WINDOWS=$(min_windows "${TEST_DURATION}" "${UPLOAD_PERIOD}")
 # The sample floor must budget the same coverage the window gate guarantees
 # (two lost windows): scaling it on the full TEST_DURATION would demand more
 # samples than a union at the window floor can hold.
 MIN_EXEC_DURATION=$((MIN_WINDOWS * UPLOAD_PERIOD))
+# The recency gate tolerates one isolated sparse window at the end of the
+# run: its grace is the same two-upload-period subtraction the window floor
+# budgets, so the budgeted shutdown-window loss cannot flake it while a
+# sampling stop that never resumed still fails (nothing lands after it).
+RECENT_WINDOW_GRACE=$((2 * UPLOAD_PERIOD))
 
 log_info "Expected upload windows: >=${MIN_WINDOWS} (${TEST_DURATION}s at ${UPLOAD_PERIOD}s each, minus two for the unaligned start and shutdown slip)"
 log_info "Sample-floor budget: ${MIN_EXEC_DURATION}s of guaranteed union coverage"
@@ -555,6 +571,10 @@ echo ""
     --cpu-iterations "${CPU_ITERATIONS}" \
     --alloc-rate "${ALLOC_RATE}" \
   > "${SCENARIO1_LOG}" 2>&1
+# Anchor the recency cutoff at the end of the app phase, before any artifact
+# work: validation happens later, but the cutoff must describe the run, not
+# the moment of validation.
+SCENARIO1_END_NS=$(now_ns)
 
 # Show agent startup logs
 log_info "Agent startup log (first 100 lines):"
@@ -624,6 +644,7 @@ else
     --tracer-enabled=false \
     --test-duration="${TEST_DURATION}" \
     --sample-budget="${MIN_EXEC_DURATION}" \
+    --recency-cutoff=$((SCENARIO1_END_NS - RECENT_WINDOW_GRACE * 1000000000)) \
     --arch="${ARCH}" \
     --libc="${LIBC_VARIANT}" \
     --jvm-type="${JVM_TYPE}" \
@@ -705,6 +726,8 @@ log_info "Log output: ${SCENARIO2_LOG}"
     --cpu-iterations "${CPU_ITERATIONS}" \
     --alloc-rate "${ALLOC_RATE}" \
   > "${SCENARIO2_LOG}" 2>&1
+# Anchor the recency cutoff at the end of the app phase, as in scenario 1.
+SCENARIO2_END_NS=$(now_ns)
 
 log_info "✓ Tracer+profiler test completed"
 
@@ -761,6 +784,7 @@ else
     --tracer-enabled=true \
     --test-duration="${TEST_DURATION}" \
     --sample-budget="${MIN_EXEC_DURATION}" \
+    --recency-cutoff=$((SCENARIO2_END_NS - RECENT_WINDOW_GRACE * 1000000000)) \
     --arch="${ARCH}" \
     --libc="${LIBC_VARIANT}" \
     --jvm-type="${JVM_TYPE}" \

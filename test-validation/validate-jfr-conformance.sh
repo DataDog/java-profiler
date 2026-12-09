@@ -15,6 +15,10 @@
 #   --sample-budget=<seconds>         Seconds of guaranteed union coverage the
 #                                     sample floor scales on (default: the test
 #                                     duration — a full-length recording)
+#   --recency-cutoff=<epoch-nanos>     Sustained-sampling gate anchor: the tail
+#                                     of the run (end minus the caller's grace)
+#                                     must still hold ExecutionSamples. 0 or
+#                                     unset disables the gate (legacy callers).
 #   --arch=<x64|arm64>                Architecture (default: x64)
 #   --libc=<glibc|musl>               libc variant (default: glibc)
 #   --jvm-type=<hotspot|openj9>       JVM type (default: hotspot)
@@ -36,6 +40,7 @@ DDPROF_ENABLED="auto"
 TRACER_ENABLED="false"
 TEST_DURATION="60"
 SAMPLE_BUDGET=""
+RECENCY_CUTOFF="0"
 ARCH="x64"
 LIBC="glibc"
 JVM_TYPE="hotspot"
@@ -76,6 +81,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --sample-budget=*)
       SAMPLE_BUDGET="${1#*=}"
+      shift
+      ;;
+    --recency-cutoff=*)
+      RECENCY_CUTOFF="${1#*=}"
       shift
       ;;
     --arch=*)
@@ -189,6 +198,13 @@ log_info "Threshold multiplier: ${THRESHOLD_MULTIPLIER} (arch=${PLATFORM_MULT}, 
 BASE_EXEC_RATE=2
 BASE_ALLOC_RATE=10
 BASE_THREAD_COUNT=3
+
+# The recency gate is an aliveness check, not a health check: the duration-
+# scaled aggregate floor owns health. A small constant keeps it immune to the
+# budgeted shutdown-window loss that thins the tail unpredictably, while any
+# healthy run clears it by orders of magnitude — the weakest cells observed
+# still deliver whole windows of samples inside a two-period grace span.
+MIN_RECENT_SAMPLES=2
 
 # Calculate minimum thresholds based on test duration and multiplier
 # The floor scales on the sample budget — the union's guaranteed coverage —
@@ -406,7 +422,7 @@ if [ -f /tmp/skip-jfr-validation ]; then
 fi
 
 # Pass calculated thresholds directly (single source of truth - no duplicate logic in jfrs)
-VALIDATION_CMD="jbang --java 25 ${JBANG_REPOS_OPT} \"${SCRIPT_DIR}/jfr-shell.java\" script \"${VALIDATION_SCRIPT}\" \"${JFR_FILE}\" \"${PROFILE}\" \"${MIN_EXECUTION_SAMPLES}\" \"${MIN_ALLOCATION_SAMPLES}\" \"${MIN_THREAD_COUNT}\" \"${EXPECTED_CPU_EVENT}\" \"${EXPECTED_ALLOC_EVENT}\" \"${CHECK_ENDPOINT}\" \"${UNEXPECTED_JDK_EXEC}\" \"${UNEXPECTED_JDK_ALLOC}\" \"${UNEXPECTED_DD_EXEC}\" \"${UNEXPECTED_DD_ALLOC}\" \"${UNEXPECTED_ENDPOINT}\" \"${HAS_JDK_EXEC}\" \"${HAS_DD_EXEC}\" \"${HAS_JDK_ALLOC}\" \"${HAS_DD_ALLOC}\" \"${HAS_JDK_THREAD_ALLOC}\" \"${HAS_DD_ENDPOINT}\""
+VALIDATION_CMD="jbang --java 25 ${JBANG_REPOS_OPT} \"${SCRIPT_DIR}/jfr-shell.java\" script \"${VALIDATION_SCRIPT}\" \"${JFR_FILE}\" \"${PROFILE}\" \"${MIN_EXECUTION_SAMPLES}\" \"${MIN_ALLOCATION_SAMPLES}\" \"${MIN_THREAD_COUNT}\" \"${EXPECTED_CPU_EVENT}\" \"${EXPECTED_ALLOC_EVENT}\" \"${CHECK_ENDPOINT}\" \"${UNEXPECTED_JDK_EXEC}\" \"${UNEXPECTED_JDK_ALLOC}\" \"${UNEXPECTED_DD_EXEC}\" \"${UNEXPECTED_DD_ALLOC}\" \"${UNEXPECTED_ENDPOINT}\" \"${HAS_JDK_EXEC}\" \"${HAS_DD_EXEC}\" \"${HAS_JDK_ALLOC}\" \"${HAS_DD_ALLOC}\" \"${HAS_JDK_THREAD_ALLOC}\" \"${HAS_DD_ENDPOINT}\" \"${RECENCY_CUTOFF}\" \"${MIN_RECENT_SAMPLES}\""
 
 if [ -n "${OUTPUT_FILE}" ]; then
   # Set up trap to write failure marker if script is killed/crashes

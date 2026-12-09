@@ -15,6 +15,7 @@ set -eo pipefail
 
 HERE=$( cd -- "$( dirname -- "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )
 SCRIPT="${HERE}/../../../test-validation/validate-jfr-conformance.sh"
+JFRS="${HERE}/../../../test-validation/validate-jfr.jfrs"
 
 FAILED=0
 WORK=$(mktemp -d)
@@ -220,6 +221,24 @@ PATH="${WORK}/bin-env:${PATH}" JAVA_HOME="/opt/java/openj9-25" \
 # verdict itself passes. Pin the regex on both parser lines.
 [ "$(grep -cF -- "grep -oE '[0-9]+([.][0-9]+)? events'" "${SCRIPT}")" = 2 ] \
   || fail "both ExecutionSample count parsers must accept decimal counts (e.g. 83.0 events)"
+# The sustained-sampling (recency) gate: the wrapper must forward the
+# caller's cutoff and the constant aliveness floor to the validator, and the
+# validator's gate must key on a positive cutoff (0 = legacy off) with
+# startTime filters on both event-type branches.
+# shellcheck disable=SC2016
+grep -qF 'MIN_RECENT_SAMPLES=2' "${SCRIPT}" \
+  || fail "the recency floor must stay the constant aliveness floor (2)"
+# shellcheck disable=SC2016
+grep -qF '\"${RECENCY_CUTOFF}\" \"${MIN_RECENT_SAMPLES}\"' "${SCRIPT}" \
+  || fail "the jbang invocation must forward the recency cutoff and floor"
+grep -qF 'if ${recency_cutoff} > 0' "${JFRS}" \
+  || fail "the validator must gate the recency check on a positive cutoff"
+[ "$(grep -cF 'startTime > ${recency_cutoff}' "${JFRS}")" = 2 ] \
+  || fail "both event-type branches must filter samples on the recency cutoff"
+[ "$(grep -cF 'set recent_exec = 0' "${JFRS}")" = 2 ] \
+  || fail "both recency branches must guard their query on the type's HAS flag"
+pass "the recency gate is wired through the wrapper into the validator"
+
 pass "both count parsers accept decimal event counts"
 
 # The PR-comment report reads the same decimal counts from the same logs;
