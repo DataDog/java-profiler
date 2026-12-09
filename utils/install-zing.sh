@@ -15,8 +15,8 @@
 # with --env). Status and diagnostics go to stderr.
 #
 # Example on a Linux workspace:
-#   eval "$(./utils/install-zing.sh --version=21 --env)"
-#   ./.claude/commands/build-and-summarize :ddprof-test:testDebug
+#   zing_env="$(./utils/install-zing.sh --version=21 --env)" && eval "$zing_env" && \
+#     ./.claude/commands/build-and-summarize :ddprof-test:testDebug
 
 set -euo pipefail
 
@@ -146,7 +146,9 @@ if [[ -n "${LIBC}" ]]; then
   fi
 else
   if command -v ldd >/dev/null 2>&1; then
-    if ldd --version 2>&1 | grep -qi musl; then
+    # musl's `ldd --version` prints its banner to stderr and exits 1; mask that
+    # exit status so `set -o pipefail` does not hide the grep match.
+    if grep -qi musl <<< "$(ldd --version 2>&1 || true)"; then
       echo "ERROR: Zing requires glibc; detected musl libc on this host" >&2
       exit 1
     fi
@@ -166,19 +168,6 @@ fi
 if [[ "${DEST}" == "/" || -z "${DEST}" ]]; then
   echo "ERROR: Invalid destination directory: '${DEST}'" >&2
   exit 1
-fi
-
-# Never rm -rf an existing path unless it is an empty directory or a prior
-# install-zing.sh target (marked with .zing-sha256).
-if [[ -e "${DEST}" || -L "${DEST}" ]]; then
-  if [[ ! -d "${DEST}" || -L "${DEST}" ]]; then
-    echo "ERROR: Destination exists and is not a directory: ${DEST}" >&2
-    exit 1
-  fi
-  if [[ ! -f "${DEST}/.zing-sha256" ]] && [[ -n "$(ls -A "${DEST}")" ]]; then
-    echo "ERROR: Refusing to overwrite non-empty directory without .zing-sha256 marker: ${DEST}" >&2
-    exit 1
-  fi
 fi
 
 verify_sha256() {
@@ -201,27 +190,69 @@ emit_result() {
   fi
 }
 
-# Reuse a matching cached installation without touching the network.
-if [[ -x "${DEST}/bin/java" && -f "${DEST}/.zing-sha256" ]] && \
-   [[ "$(cat "${DEST}/.zing-sha256")" == "${ZING_SHA256}" ]]; then
-  echo "Using cached Zing JDK ${VERSION} (${ARCH}) at ${DEST}" >&2
-  emit_result
-  exit 0
-fi
-
 PARENT_DIR=$(dirname "${DEST}")
 mkdir -p "${PARENT_DIR}"
 
-# Every retry starts from a truncated archive and shares one deadline so a
-# stalled transfer cannot exhaust a CI job timeout.
+# Serialize destination validation, cache check, download, and replacement per
+# DEST so concurrent callers cannot delete an in-use JDK or nest staging dirs.
 (
-  archive=$(mktemp)
+  archive=""
   stage=""
-  trap 'rm -rf "${archive}" ${stage:+"${stage}"}' EXIT
-  attempts=5
+  lock_dir=""
+  cleanup() {
+    [[ -n "${archive}" ]] && rm -f "${archive}"
+    [[ -n "${stage}" ]] && rm -rf "${stage}"
+    [[ -n "${lock_dir}" ]] && rmdir "${lock_dir}" 2>/dev/null || true
+  }
+  trap cleanup EXIT
+
   budget="${ZING_DOWNLOAD_BUDGET_SECONDS:-300}"
   deadline=$((SECONDS + budget))
+  dest_base=$(basename "${DEST}")
 
+  if command -v flock >/dev/null 2>&1; then
+    exec 9>"${PARENT_DIR}/.${dest_base}.zing.lock"
+    if ! flock -w "${budget}" 9; then
+      echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
+      exit 1
+    fi
+  else
+    lock_dir_path="${PARENT_DIR}/.${dest_base}.zing.lock.d"
+    while ! mkdir "${lock_dir_path}" 2>/dev/null; do
+      if [[ "${SECONDS}" -ge "${deadline}" ]]; then
+        echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
+        exit 1
+      fi
+      sleep 0.2
+    done
+    lock_dir="${lock_dir_path}"
+  fi
+
+  # Never rm -rf an existing path unless it is an empty directory or a prior
+  # install-zing.sh target (marked with .zing-sha256).
+  if [[ -e "${DEST}" || -L "${DEST}" ]]; then
+    if [[ ! -d "${DEST}" || -L "${DEST}" ]]; then
+      echo "ERROR: Destination exists and is not a directory: ${DEST}" >&2
+      exit 1
+    fi
+    if [[ ! -f "${DEST}/.zing-sha256" ]] && [[ -n "$(ls -A "${DEST}")" ]]; then
+      echo "ERROR: Refusing to overwrite non-empty directory without .zing-sha256 marker: ${DEST}" >&2
+      exit 1
+    fi
+  fi
+
+  # Reuse a matching cached installation without touching the network.
+  if [[ -x "${DEST}/bin/java" && -f "${DEST}/.zing-sha256" ]] && \
+     [[ "$(cat "${DEST}/.zing-sha256")" == "${ZING_SHA256}" ]]; then
+    echo "Using cached Zing JDK ${VERSION} (${ARCH}) at ${DEST}" >&2
+    exit 0
+  fi
+
+  archive=$(mktemp)
+  attempts=5
+
+  # Every retry starts from a truncated archive and shares one deadline so a
+  # stalled transfer cannot exhaust a CI job timeout.
   for attempt in $(seq 1 "${attempts}"); do
     remaining=$((deadline - SECONDS))
     if [[ "${remaining}" -le 0 ]]; then

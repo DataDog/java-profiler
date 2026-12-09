@@ -271,6 +271,8 @@ integration-test-x64-glibc:
   variables:
     LIBC_VARIANT: glibc
     ARCH: x64
+    # Fabric Egress Gateway blocks cdn.azul.com by default (CONNECT 403).
+    KUBERNETES_POD_ANNOTATIONS_ZING_NO_PROXY: "beta.fabric.datadoghq.com/no-proxy-additions=cdn.azul.com"
 
 integration-test-x64-musl:
   extends: .integration_test_base
@@ -301,6 +303,8 @@ integration-test-arm64-glibc:
   variables:
     LIBC_VARIANT: glibc
     ARCH: arm64
+    # Fabric Egress Gateway blocks cdn.azul.com by default (CONNECT 403).
+    KUBERNETES_POD_ANNOTATIONS_ZING_NO_PROXY: "beta.fabric.datadoghq.com/no-proxy-additions=cdn.azul.com"
 
 integration-test-arm64-musl:
   extends: .integration_test_base

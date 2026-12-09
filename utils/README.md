@@ -221,9 +221,9 @@ Examples:
 Downloads and caches a pinned Azul Prime (Zing) 17 or 21 tarball from Azul's public CDN with SHA-256 verification and bounded retries. Use it on bare Linux glibc hosts and workspaces where SDKMAN! cannot install Zing; `run-containers-tests.sh`, `run-chaos-harness.sh`, and GitLab CI scripts share its pins.
 
 ```bash
-# Install Zing 21 into the user cache and export JAVA_TEST_HOME
-eval "$(./utils/install-zing.sh --version=21 --env)"
-./.claude/commands/build-and-summarize :ddprof-test:testDebug
+# Install Zing 21 into the user cache, export JAVA_TEST_HOME, and run tests
+zing_env="$(./utils/install-zing.sh --version=21 --env)" && eval "$zing_env" && \
+  ./.claude/commands/build-and-summarize :ddprof-test:testDebug
 
 # Query the pinned URL or SHA-256 without downloading (works on macOS)
 ./utils/install-zing.sh --print-url --version=17 --arch=aarch64

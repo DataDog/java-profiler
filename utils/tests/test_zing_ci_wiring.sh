@@ -144,5 +144,15 @@ out=$(cd "$FUNC_REPO" && JAVA_HOME="$ZING_FAKE_HOME" TARGET=linux-x64 TEST_JDK=2
 assert_eq 1 "$rc" "functional-tests rejects unknown TEST_JVM"
 assert_contains "$out" "Unsupported TEST_JVM: bogus" "functional-tests unknown TEST_JVM message"
 
+# --- 4. GitLab Zing jobs exempt cdn.azul.com from Fabric Egress Gateway ---
+for yml in \
+  ".gitlab/build-deploy/.gitlab-ci.yml" \
+  ".gitlab/dd-trace-integration/.gitlab-ci.yml" \
+  ".gitlab/reliability/.gitlab-ci.yml" \
+  ".gitlab/reliability/pr-child.gitlab-ci.yml"; do
+  grep -q 'beta.fabric.datadoghq.com/no-proxy-additions=cdn.azul.com' "$REPO_ROOT/$yml" \
+    && pass || fail "$yml missing cdn.azul.com Fabric no-proxy annotation"
+done
+
 echo "test_zing_ci_wiring.sh: $TESTS checks, $FAILED failed"
 [[ "$FAILED" -eq 0 ]]

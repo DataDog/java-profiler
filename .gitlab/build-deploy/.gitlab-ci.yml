@@ -270,6 +270,8 @@ functional:x64-el7-jdk21:
     - when: never
   variables:
     TEST_JVM: zing
+    # Fabric Egress Gateway blocks cdn.azul.com by default (CONNECT 403).
+    KUBERNETES_POD_ANNOTATIONS_ZING_NO_PROXY: "beta.fabric.datadoghq.com/no-proxy-additions=cdn.azul.com"
   cache:
     - key:
         files:

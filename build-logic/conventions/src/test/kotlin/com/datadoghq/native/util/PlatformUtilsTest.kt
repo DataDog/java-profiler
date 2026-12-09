@@ -75,11 +75,15 @@ class PlatformUtilsTest {
     }
 
     @Test
-    fun `isTestJvmZing returns false for HotSpot and missing executable`(@TempDir tempDir: Path) {
+    fun `isTestJvmZing returns false for HotSpot, JAVA_TOOL_OPTIONS noise, and missing executable`(@TempDir tempDir: Path) {
         assertFalse(PlatformUtils.isTestJvmZing(tempDir.toString()))
         val binDir = Files.createDirectories(tempDir.resolve("bin"))
         val fakeJava = binDir.resolve("java").toFile()
-        fakeJava.writeText("#!/bin/sh\necho 'OpenJDK 64-Bit Server VM' >&2\n")
+        fakeJava.writeText(
+            "#!/bin/sh\n" +
+                "echo 'Picked up JAVA_TOOL_OPTIONS: -Dapp.name=ZingPlugin' >&2\n" +
+                "echo 'OpenJDK 64-Bit Server VM' >&2\n"
+        )
         fakeJava.setExecutable(true)
         assertFalse(PlatformUtils.isTestJvmZing(tempDir.toString()))
     }

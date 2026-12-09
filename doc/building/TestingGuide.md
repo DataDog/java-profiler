@@ -405,8 +405,8 @@ with an error. See [utils/README.md](../../utils/README.md#run-containers-testss
 ./utils/run-containers-tests.sh --config=debug --jdk=21-zing --libc=glibc
 
 # Install Zing on a bare Linux host or workspace (SDKMAN! cannot install Zing)
-eval "$(./utils/install-zing.sh --version=21 --env)"
-./.claude/commands/build-and-summarize :ddprof-test:testDebug
+zing_env="$(./utils/install-zing.sh --version=21 --env)" && eval "$zing_env" && \
+  ./.claude/commands/build-and-summarize :ddprof-test:testDebug
 
 # Musl build
 ./utils/run-containers-tests.sh --config=debug --jdk=21 --libc=musl

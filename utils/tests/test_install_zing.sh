@@ -308,6 +308,70 @@ PATH="$FAKE_BIN:/usr/bin:/bin" ZING_HOST_OS=Linux FAKE_CURL_CALLS="$CALLS_MO" \
 assert_eq 1 "$(wc -l < "$CALLS_MO" | tr -d ' ')" "marker without bin/java triggers reinstall"
 test -x "$MARKER_ONLY/bin/java" && pass || fail "marker-only dest reinstalled bin/java"
 
+# Symlink destination is refused before touching the target
+LINK_TARGET="$TEMP_DIR/link-target"
+mkdir -p "$LINK_TARGET"
+LINK_DEST="$TEMP_DIR/link-dest"
+ln -s "$LINK_TARGET" "$LINK_DEST"
+rc=0
+out=$(PATH="$FAKE_BIN:/usr/bin:/bin" ZING_HOST_OS=Linux FAKE_CURL_CALLS="$TEMP_DIR/calls-link" \
+  FAKE_CURL_SCRIPT="$TEMP_DIR/default-curl" FAKE_GOOD_SHA="$GOOD_SHA" FAKE_NOJAVA_SHA="$NOJAVA_SHA" \
+  bash "$INSTALLER" --version=21 --arch=x64 --dest="$LINK_DEST" 2>&1) || rc=$?
+assert_eq 1 "$rc" "symlink dest exits 1"
+assert_contains "$out" "is not a directory" "symlink dest message"
+
+# 9b. Musl detection when ldd --version prints musl banner and exits 1
+MUSL_BIN="$TEMP_DIR/musl-bin"
+mkdir -p "$MUSL_BIN"
+cat > "$MUSL_BIN/ldd" <<'EOF'
+#!/usr/bin/env bash
+echo "musl libc (x86_64)" >&2
+exit 1
+EOF
+chmod +x "$MUSL_BIN/ldd"
+CALLS_MUSL="$TEMP_DIR/calls-musl-ldd"
+: > "$CALLS_MUSL"
+rc=0
+out=$(PATH="$MUSL_BIN:$FAKE_BIN:/usr/bin:/bin" ZING_HOST_OS=Linux LIBC_VARIANT="" \
+  FAKE_CURL_CALLS="$CALLS_MUSL" FAKE_CURL_SCRIPT="$TEMP_DIR/default-curl" \
+  FAKE_GOOD_SHA="$GOOD_SHA" FAKE_NOJAVA_SHA="$NOJAVA_SHA" \
+  bash "$INSTALLER" --version=21 --arch=x64 --dest="$TEMP_DIR/dmusl" 2>&1) || rc=$?
+assert_eq 1 "$rc" "musl ldd exit 1 rejected"
+assert_contains "$out" "detected musl libc" "musl ldd rejection message"
+assert_eq 0 "$(wc -l < "$CALLS_MUSL" | tr -d ' ')" "musl ldd rejects before curl"
+
+# 9c. Concurrent installs sharing --dest serialize under lock and download once
+CONC_DEST="$TEMP_DIR/dconc"
+CALLS_CONC="$TEMP_DIR/calls-conc"
+: > "$CALLS_CONC"
+CONC_BIN="$TEMP_DIR/conc-bin"
+mkdir -p "$CONC_BIN"
+cat > "$CONC_BIN/curl" <<EOF
+#!/usr/bin/env bash
+sleep 0.4
+exec "$FAKE_BIN/curl" "\$@"
+EOF
+chmod +x "$CONC_BIN/curl"
+PATH="$CONC_BIN:$FAKE_BIN:/usr/bin:/bin" ZING_HOST_OS=Linux FAKE_CURL_CALLS="$CALLS_CONC" \
+  FAKE_CURL_SCRIPT="$TEMP_DIR/default-curl" FAKE_GOOD_SHA="$GOOD_SHA" FAKE_NOJAVA_SHA="$NOJAVA_SHA" \
+  bash "$INSTALLER" --version=21 --arch=x64 --dest="$CONC_DEST" >"$TEMP_DIR/conc1.out" 2>"$TEMP_DIR/conc1.err" &
+pid1=$!
+PATH="$CONC_BIN:$FAKE_BIN:/usr/bin:/bin" ZING_HOST_OS=Linux FAKE_CURL_CALLS="$CALLS_CONC" \
+  FAKE_CURL_SCRIPT="$TEMP_DIR/default-curl" FAKE_GOOD_SHA="$GOOD_SHA" FAKE_NOJAVA_SHA="$NOJAVA_SHA" \
+  bash "$INSTALLER" --version=21 --arch=x64 --dest="$CONC_DEST" >"$TEMP_DIR/conc2.out" 2>"$TEMP_DIR/conc2.err" &
+pid2=$!
+rc1=0; rc2=0
+wait "$pid1" || rc1=$?
+wait "$pid2" || rc2=$?
+assert_eq 0 "$rc1" "concurrent install #1 exits 0"
+assert_eq 0 "$rc2" "concurrent install #2 exits 0"
+assert_eq "$CONC_DEST" "$(cat "$TEMP_DIR/conc1.out")" "concurrent install #1 returns dest"
+assert_eq "$CONC_DEST" "$(cat "$TEMP_DIR/conc2.out")" "concurrent install #2 returns dest"
+assert_eq 1 "$(wc -l < "$CALLS_CONC" | tr -d ' ')" "concurrent installs invoke curl only once"
+test -x "$CONC_DEST/bin/java" && pass || fail "concurrent install produced executable bin/java"
+nested_stage=$(find "$CONC_DEST" -maxdepth 1 -name '.zing-stage.*' | wc -l | tr -d ' ')
+assert_eq 0 "$nested_stage" "concurrent install leaves no nested stage dir"
+
 # 10. Sync check: .github/workflows/cache_java.yml pins match utils/install-zing.sh
 CACHE_YML="$SCRIPT_DIR/../../.github/workflows/cache_java.yml"
 if [[ -f "$CACHE_YML" ]]; then

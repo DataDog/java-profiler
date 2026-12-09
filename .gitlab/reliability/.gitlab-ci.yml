@@ -70,6 +70,8 @@ reliability-aarch64:
   variables:
     # Default; a pipeline-schedule variable named RUNTIME overrides this.
     RUNTIME: "3600"
+    # Fabric Egress Gateway blocks cdn.azul.com by default (CONNECT 403).
+    KUBERNETES_POD_ANNOTATIONS_ZING_NO_PROXY: "beta.fabric.datadoghq.com/no-proxy-additions=cdn.azul.com"
   needs:
     - get-versions
     - job: chaos:build

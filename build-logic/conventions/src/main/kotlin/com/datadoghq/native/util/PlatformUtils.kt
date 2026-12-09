@@ -507,7 +507,7 @@ object PlatformUtils {
 
     /**
      * Returns true if the test JVM (from JAVA_TEST_HOME or JAVA_HOME) is Azul Prime (Zing).
-     * Probes `java -version` output for "Zing".
+     * Probes `java -version` for the Zing VM banner line.
      */
     fun isTestJvmZing(javaHome: String = testJavaHome()): Boolean {
         return try {
@@ -521,7 +521,8 @@ object PlatformUtils {
                     process.destroyForcibly()
                     return false
                 }
-                process.inputStream.bufferedReader().use { it.readText() }.contains("Zing")
+                process.inputStream.bufferedReader().use { it.readText() }
+                    .lineSequence().any { it.startsWith("Zing 64-Bit Tiered VM") }
             } finally {
                 if (process.isAlive) {
                     process.destroyForcibly()
