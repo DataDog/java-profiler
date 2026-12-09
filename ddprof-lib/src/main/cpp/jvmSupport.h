@@ -117,8 +117,9 @@ public:
     // Requires a non-array InstanceKlass mirror; not async-signal-safe.
     static bool tryIsHiddenClass(JNIEnv* jni, jclass cls, bool* out);
 
-    // Name-based fallback for hidden/anonymous classes (".0x<hex>", "/0x<hex>",
-    // "/<digits>", or normalized LambdaForm$MH/BMH/DMH). Returns false for arrays.
+    // Name-based fallback for hidden/anonymous classes (".0x<hex>", normalized
+    // LambdaForm$MH/BMH/DMH, dot-separated Class.getName() "/0x<hex>", plus
+    // legacy pre-17 slash suffixes). Returns false for arrays.
     static bool isHiddenClassName(const char* name, size_t len);
 
     // Rewrites HotSpot's raw JDK 15+ hidden-class suffix ("+0x<hex>") in-place

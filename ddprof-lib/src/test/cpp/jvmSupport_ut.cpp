@@ -50,6 +50,10 @@ public:
     static void setJvmti(jvmtiEnv* env) { VM::_jvmti = env; }
     static bool getHotspot() { return VM::_hotspot; }
     static void setHotspot(bool v) { VM::_hotspot = v; }
+    static bool getOpenJ9() { return VM::_openj9; }
+    static void setOpenJ9(bool v) { VM::_openj9 = v; }
+    static int getJavaVersion() { return VM::_java_version; }
+    static void setJavaVersion(int v) { VM::_java_version = v; }
 };
 
 // ---------------------------------------------------------------------------
@@ -436,8 +440,10 @@ TEST(JvmSupportHiddenClassNameTest, RecognizesHiddenAndAnonymousClassNames) {
         "a/B.0x1",
         "a/B.0xABCDEF0123456789",
         "com/example/Foo$$Lambda$1/1234567890",
-        "com/example/Foo$$Lambda$1/0x0000000012345678",
-        "com.example.Foo$$Lambda/0x0000000800c01000",
+        // Klass::external_name() of a JDK 11-16 VM anonymous class: dotted
+        // name + "/0x<addr>".
+        "com.example.Foo$$Lambda$1/0x0000000012345678",
+        "com/example/Foo$$Lambda$1.0x0000000012345678",
         "a/B/0",
         "java/lang/invoke/LambdaForm$MH",
         "java/lang/invoke/LambdaForm$BMH",
@@ -489,6 +495,31 @@ TEST(JvmSupportHiddenClassNameTest, RespectsExplicitLengthSlice) {
     const char buf[] = "a/Foo$$Lambda.0x1234TRAILING";
     EXPECT_TRUE(JVMSupport::isHiddenClassName(buf, strlen("a/Foo$$Lambda.0x1234")));
     EXPECT_FALSE(JVMSupport::isHiddenClassName(buf, strlen(buf)));
+}
+
+// OpenJ9 pre-17 JVMTI GetClassSignature() renders VM anonymous classes as
+// "<internal name>/0x<ROM address, 8 or 16 hex>" (J9Class::romClass->romAddress);
+// the slash form must NOT count as hidden on HotSpot, where a package segment
+// named e.g. "Foo$$Lambda$1" with class "0x0000000012345678" is legal.
+TEST(JvmSupportHiddenClassNameTest, OpenJ9Pre17SlashHexForm) {
+    bool saved_j9 = VMTestAccessor::getOpenJ9();
+    int saved_version = VMTestAccessor::getJavaVersion();
+    VMTestAccessor::setOpenJ9(true);
+    VMTestAccessor::setJavaVersion(11);
+    EXPECT_TRUE(JVMSupport::isHiddenClassName("com/example/Foo/0x12345678", strlen("com/example/Foo/0x12345678")));
+    EXPECT_TRUE(JVMSupport::isHiddenClassName("com/example/Foo/0x0000000012345678",
+                                              strlen("com/example/Foo/0x0000000012345678")));
+    // Not the ROM address width, and not the dotted Class.getName() form.
+    EXPECT_FALSE(JVMSupport::isHiddenClassName("com/example/Foo/0x123", strlen("com/example/Foo/0x123")));
+    EXPECT_TRUE(JVMSupport::isHiddenClassName("com.example.Foo/0x123", strlen("com.example.Foo/0x123")));
+    // OpenJ9 17+ emits the same dotted .0x form as HotSpot; the slash form no
+    // longer occurs.
+    VMTestAccessor::setJavaVersion(17);
+    EXPECT_FALSE(JVMSupport::isHiddenClassName("com/example/Foo/0x12345678", strlen("com/example/Foo/0x12345678")));
+    VMTestAccessor::setOpenJ9(false);
+    EXPECT_FALSE(JVMSupport::isHiddenClassName("com/example/Foo/0x12345678", strlen("com/example/Foo/0x12345678")));
+    VMTestAccessor::setOpenJ9(saved_j9);
+    VMTestAccessor::setJavaVersion(saved_version);
 }
 
 TEST(JvmSupportHiddenClassNameTest, NormalizesRawHiddenClassSuffixInPlace) {
