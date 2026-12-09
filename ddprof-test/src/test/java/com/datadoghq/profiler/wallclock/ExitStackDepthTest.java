@@ -50,8 +50,11 @@ public class ExitStackDepthTest extends AbstractProfilerTest {
     ddprofExitStackMarker(true);
     assertTrue(ProfilerOwnedBlockHooks.exitStartDepth(ProfilerOwnedBlockHooks.EXIT_KIND_PARK) > 1);
 
-    assertTrue(ProfilerOwnedBlockHooks.parkEnter(profiler));
-    parkSite();
+    onWorkerThread(
+        () -> {
+          assertTrue(ProfilerOwnedBlockHooks.parkEnter(profiler));
+          parkSite();
+        });
     stopProfiler();
 
     JfrEvent event = singleEvent(PARK_BLOCKER);
@@ -65,7 +68,7 @@ public class ExitStackDepthTest extends AbstractProfilerTest {
     assertTrue(
         ProfilerOwnedBlockHooks.exitStartDepth(ProfilerOwnedBlockHooks.EXIT_KIND_PAIRED) > 1);
 
-    sleepSite();
+    onWorkerThread(this::sleepSite);
     stopProfiler();
 
     JfrEvent event = singleEvent(PAIRED_BLOCKER);
@@ -79,9 +82,12 @@ public class ExitStackDepthTest extends AbstractProfilerTest {
     assertEquals(
         1, ProfilerOwnedBlockHooks.exitStartDepth(ProfilerOwnedBlockHooks.EXIT_KIND_PAIRED));
 
-    assertTrue(ProfilerOwnedBlockHooks.parkEnter(profiler));
-    parkSite();
-    sleepSite();
+    onWorkerThread(
+        () -> {
+          assertTrue(ProfilerOwnedBlockHooks.parkEnter(profiler));
+          parkSite();
+          sleepSite();
+        });
     stopProfiler();
 
     JfrEvents events = verifyEvents("datadog.TaskBlock");
@@ -140,7 +146,12 @@ public class ExitStackDepthTest extends AbstractProfilerTest {
 
   /** Stands for LockSupport.park*: the frame an exit TaskBlock stack must start at. */
   private void parkSite() {
-    LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(200));
+    // parkNanos may return early; the interval must still exceed the 1 ms TaskBlock threshold.
+    long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(200);
+    long remaining;
+    while ((remaining = deadline - System.nanoTime()) > 0) {
+      LockSupport.parkNanos(remaining);
+    }
     bridge.parkExit(PARK_BLOCKER, UNBLOCKING_SPAN_ID);
   }
 
@@ -154,6 +165,34 @@ public class ExitStackDepthTest extends AbstractProfilerTest {
       throw new AssertionError(e);
     } finally {
       assertTrue(bridge.endTaskBlock(token, PAIRED_BLOCKER, UNBLOCKING_SPAN_ID));
+    }
+  }
+
+  /**
+   * Runs {@code scenario} on a fresh platform thread: the reused test worker thread can carry
+   * profiler thread state from earlier test classes that rejects TaskBlock admission.
+   */
+  private static void onWorkerThread(Runnable scenario) {
+    Throwable[] failure = new Throwable[1];
+    Thread worker =
+        new Thread(
+            () -> {
+              try {
+                scenario.run();
+              } catch (Throwable t) {
+                failure[0] = t;
+              }
+            },
+            "exit-stack-depth");
+    worker.start();
+    try {
+      worker.join(10_000L);
+    } catch (InterruptedException e) {
+      throw new AssertionError(e);
+    }
+    assertFalse(worker.isAlive(), "scenario did not finish");
+    if (failure[0] != null) {
+      throw new AssertionError(failure[0]);
     }
   }
 
