@@ -405,8 +405,13 @@ min_windows() {
 }
 
 MIN_WINDOWS=$(min_windows "${TEST_DURATION}" "${UPLOAD_PERIOD}")
+# The sample floor must budget the same coverage the window gate guarantees
+# (two lost windows): scaling it on the full TEST_DURATION would demand more
+# samples than a union at the window floor can hold.
+MIN_EXEC_DURATION=$((MIN_WINDOWS * UPLOAD_PERIOD))
 
 log_info "Expected upload windows: >=${MIN_WINDOWS} (${TEST_DURATION}s at ${UPLOAD_PERIOD}s each, minus two for the unaligned start and shutdown slip)"
+log_info "Sample-floor budget: ${MIN_EXEC_DURATION}s of guaranteed union coverage"
 
 # ========================================
 # Find Patched Agent
@@ -583,7 +588,7 @@ else
     "${SCENARIO1_JFR}" \
     --ddprof-enabled=true \
     --tracer-enabled=false \
-    --test-duration="${TEST_DURATION}" \
+    --test-duration="${MIN_EXEC_DURATION}" \
     --arch="${ARCH}" \
     --libc="${LIBC_VARIANT}" \
     --jvm-type="${JVM_TYPE}" \
@@ -719,7 +724,7 @@ else
     "${SCENARIO2_JFR}" \
     --ddprof-enabled=true \
     --tracer-enabled=true \
-    --test-duration="${TEST_DURATION}" \
+    --test-duration="${MIN_EXEC_DURATION}" \
     --arch="${ARCH}" \
     --libc="${LIBC_VARIANT}" \
     --jvm-type="${JVM_TYPE}" \

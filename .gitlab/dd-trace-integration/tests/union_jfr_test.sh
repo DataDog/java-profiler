@@ -243,6 +243,16 @@ pass "the size floor holds per upload window in both scenarios"
 # shellcheck disable=SC2016
 grep -qF 'MIN_WINDOWS=$(min_windows "${TEST_DURATION}" "${UPLOAD_PERIOD}")' "${SCRIPT}" \
   || fail "MIN_WINDOWS must stay derived through min_windows from TEST_DURATION and UPLOAD_PERIOD"
+# The sample floor must budget the window gate's guaranteed coverage, not the
+# full TEST_DURATION: otherwise a union at the window floor (two lost
+# windows) is under-sampled by construction and can be falsely rejected.
+# shellcheck disable=SC2016
+grep -qF 'MIN_EXEC_DURATION=$((MIN_WINDOWS * UPLOAD_PERIOD))' "${SCRIPT}" \
+  || fail "MIN_EXEC_DURATION must be the window gate's guaranteed coverage (MIN_WINDOWS x UPLOAD_PERIOD)"
+[ "$(grep -c -- '--test-duration="${MIN_EXEC_DURATION}"' "${SCRIPT}")" = 2 ] \
+  || fail "both scenario validators must scale their sample floor on MIN_EXEC_DURATION"
+[ "$(grep -c -- '--test-duration="${TEST_DURATION}"' "${SCRIPT}")" = 0 ] \
+  || fail "no scenario validator may scale its sample floor on the full TEST_DURATION"
 grep -qF -- "-Ddd.profiling.upload.period=\${UPLOAD_PERIOD}" "${SCRIPT}" \
   || fail "the java invocation must pass UPLOAD_PERIOD as dd.profiling.upload.period"
 [ "$(grep -c -- '-Ddd.profiling.upload.period=' "${SCRIPT}")" = 2 ] \

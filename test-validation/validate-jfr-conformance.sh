@@ -528,7 +528,7 @@ if [ "${HAVE_DIAGNOSTICS}" = "true" ]; then
       CLASSIFICATION="POOR"
     fi
 
-    log_info "  Sample rate: ${ACTUAL_RATE}/sec (expected: ${EXPECTED_ADJUSTED}/sec)"
+    log_info "  Sample rate: ${ACTUAL_RATE}/sec over the ${TEST_DURATION}s budget (expected: ${EXPECTED_ADJUSTED}/sec)"
     log_info "  Health score: ${HEALTH_SCORE}% (${CLASSIFICATION})"
   fi
 fi
