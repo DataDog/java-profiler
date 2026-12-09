@@ -369,10 +369,11 @@ jobs:
             # must still carry the run coordinates.
             cat summary.txt 2>/dev/null || true
           } > body.txt
-          KEY=$(.github/scripts/file-jira-issue.sh \
+          if KEY=$(.github/scripts/file-jira-issue.sh \
             --summary "java-profiler nightly certification failed on ${GITHUB_SHA}" \
-            --body-file body.txt --priority High --label certification-failure) && echo "$KEY" || {
+            --body-file body.txt --priority High --label certification-failure) && echo "$KEY"; then
+            echo "Filed ${KEY}" >> "$GITHUB_STEP_SUMMARY"
+          else
             echo "::warning::Jira ticket could not be filed (missing or invalid ATLASSIAN_* secrets); Slack notification was sent"
             exit 0
-          }
-          echo "Filed ${KEY}" >> "$GITHUB_STEP_SUMMARY"
+          fi
