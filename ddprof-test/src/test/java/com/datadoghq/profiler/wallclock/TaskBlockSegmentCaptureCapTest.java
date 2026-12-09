@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
@@ -41,6 +42,7 @@ public class TaskBlockSegmentCaptureCapTest extends AbstractProfilerTest {
   public void dumpCapturesAtMostTheCapOnPreHandshakeHotspotAndDefersTheRest() throws Exception {
     boolean capped = !Platform.isJ9() && !Platform.isZing() && !Platform.isJavaVersionAtLeast(15);
     CountDownLatch began = new CountDownLatch(THREADS);
+    Set<String> exitRecorded = ConcurrentHashMap.newKeySet();
     List<Thread> workers = new ArrayList<>();
     for (int i = 0; i < THREADS; i++) {
       Thread worker =
@@ -53,7 +55,11 @@ public class TaskBlockSegmentCaptureCapTest extends AbstractProfilerTest {
                 } catch (InterruptedException released) {
                   // The test releases every worker once the dumps are taken.
                 }
-                if (token != 0) profiler.endTaskBlock(token, 0x16858L, 0L);
+                // An exit that finds its recording stripe busy is dropped by design, leaving the
+                // chain unclosed; only a recorded exit promises a closing segment.
+                if (token != 0 && profiler.endTaskBlock(token, 0x16858L, 0L)) {
+                  exitRecorded.add(Thread.currentThread().getName());
+                }
               },
               PREFIX + i);
       worker.start();
@@ -67,8 +73,12 @@ public class TaskBlockSegmentCaptureCapTest extends AbstractProfilerTest {
     long deferredByFirst = deferred() - deferredBefore;
     Thread.sleep(100L);
     Path second = dump();
-    for (Thread worker : workers) worker.interrupt();
-    for (Thread worker : workers) worker.join(10_000L);
+    // One exit at a time keeps the exits from contending for recording stripes with each other.
+    for (Thread worker : workers) {
+      worker.interrupt();
+      worker.join(10_000L);
+      assertFalse(worker.isAlive(), worker.getName() + " did not finish");
+    }
     stopProfiler();
 
     List<JfrEvent> inFirst = workerEvents(JfrEvents.load(first, "datadog.TaskBlock"));
@@ -98,8 +108,9 @@ public class TaskBlockSegmentCaptureCapTest extends AbstractProfilerTest {
       }
     }
     assertEquals(THREADS, perThread.size(), "every thread reports its interval");
+    assertTrue(exitRecorded.size() > THREADS / 2, "most exits must record: " + exitRecorded.size());
     for (Map.Entry<String, List<JfrEvent>> entry : perThread.entrySet()) {
-      assertContiguous(entry.getKey(), entry.getValue());
+      assertContiguous(entry.getKey(), entry.getValue(), exitRecorded.contains(entry.getKey()));
     }
   }
 
@@ -139,7 +150,8 @@ public class TaskBlockSegmentCaptureCapTest extends AbstractProfilerTest {
   }
 
   /** Segments of one thread chain without gap or overlap; only the last is not continued. */
-  private static void assertContiguous(String thread, List<JfrEvent> segments) {
+  private static void assertContiguous(
+      String thread, List<JfrEvent> segments, boolean exitWasRecorded) {
     segments.sort(Comparator.comparingLong(e -> e.getLong("startTime")));
     for (int i = 1; i < segments.size(); i++) {
       JfrEvent previous = segments.get(i - 1);
@@ -151,7 +163,9 @@ public class TaskBlockSegmentCaptureCapTest extends AbstractProfilerTest {
       assertTrue(Math.abs(gap) <= 100_000L, thread + ": gap or overlap of " + gap + " ns at " + i);
       assertTrue(previous.getBoolean("continued"), thread + ": segment " + (i - 1) + " continued");
     }
-    assertFalse(segments.get(segments.size() - 1).getBoolean("continued"), thread);
+    if (exitWasRecorded) {
+      assertFalse(segments.get(segments.size() - 1).getBoolean("continued"), thread);
+    }
     assertTrue(segments.get(0).getLong("duration") >= ONE_MS_NANOS || segments.size() == 1, thread);
   }
 }
