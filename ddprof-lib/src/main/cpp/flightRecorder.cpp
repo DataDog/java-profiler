@@ -732,9 +732,9 @@ MethodInfo *Lookup::resolveMethod(ASGCT_CallFrame &frame) {
   // comment) and an already-marked row needs no symbolication -- there is
   // nothing here that can fault, hence nothing to recover from. Worth
   // special-casing because it is the common case once a chunk is warm, and
-  // arming the protection below is not free: initCurrentThreadSignalSafe()
-  // blocks and unblocks signals and sigsetjmp(..., 1) reads the signal mask,
-  // three syscalls on a loop that runs once per frame per trace.
+  // arming the protection below is not free: it reads the signal mask
+  // (sigsetjmp, or JmpCtxScope on macOS), a syscall on a loop that runs once
+  // per frame per trace.
   if (bci != BCI_VTABLE_RECEIVER) {
     MethodMap::iterator it = _method_map->find(methodKey(frame, method_id, bci, 0));
     if (it != _method_map->end() && it->second._mark) {
@@ -799,15 +799,13 @@ MethodInfo *Lookup::fillMethod(ASGCT_CallFrame &frame, jmethodID method_id,
   ResolveMethodState state;
 
   sigjmp_buf crash_protection_ctx;
-  // savemask must be 1: the siglongjmp originates inside segvHandler, where
-  // the kernel has SIGSEGV blocked, so without restoring the saved mask the
-  // signal would stay blocked and the next fault on this thread would be
-  // fatal.
-  if (sigsetjmp(crash_protection_ctx, 1) != 0) {
+  // The savemask is CRASH_PROTECTION_SAVEMASK; restore() below reapplies the mask
+  // on macOS (see guards.h).
+  if (sigsetjmp(crash_protection_ctx, ::CRASH_PROTECTION_SAVEMASK) != 0) {
     // checkFault() absorbed a fault raised somewhere in fillMethod() and
     // jumped back here, bypassing the SIGNAL_HANDLER_GUARD() destructor in
-    // segvHandler()/busHandler(); compensate for it, then disarm before
-    // touching anything else.
+    // segvHandler()/busHandler(); compensate for it, then restore() the landing
+    // pad and mask before touching anything else.
     SIGNAL_HANDLER_UNWIND_AFTER_LONGJMP();
     jmp_scope.restore();
     Counters::increment(METHOD_RESOLVE_FAULT_RECOVERED);

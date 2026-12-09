@@ -33,10 +33,10 @@ import org.objectweb.asm.Opcodes;
  * threadLocalData.cpp/ThreadLocalDataPool).
  *
  * <p>The presence of compiler-thread samples is itself the proof that priming worked on those
- * threads. CTimer::signalHandler (the engine behind "cpu=") opens with
- * SIGNAL_HANDLER_GUARD_OR_DROP_WITH_ERRNO(saved_errno), which returns before recordSample() is ever
- * reached whenever ProfiledThread::acquireCurrent() comes back null (see ctimer_linux.cpp and
- * guards.h). A compiler thread whose priming failed therefore contributes no
+ * threads. The CPU engine Profiler::selectCpuEngine() picks for "cpu=" (CTimer by default on Linux,
+ * ITimer on macOS) opens its signal handler with SIGNAL_HANDLER_GUARD_OR_DROP(), which returns
+ * before recordSample() is ever reached whenever ProfiledThread::acquireCurrent() comes back null
+ * (see guards.h). A compiler thread whose priming failed therefore contributes no
  * datadog.ExecutionSample at all, so counting those samples is a direct, per-thread observation
  * rather than a proxy.
  *
@@ -53,6 +53,8 @@ public class TlsPrimingTest extends AbstractProfilerTest {
 
   private static final String HOTSPOT_COMPILER_THREAD_PREFIX = "C1 CompilerThre";
   private static final String J9_COMPILER_THREAD_PREFIX = "JIT Compilation Thread";
+  // HotSpot's BSD port prefixes the native thread names the profiler records on macOS.
+  private static final String MACOS_NATIVE_THREAD_NAME_PREFIX = "Java: ";
 
   // Distinct methods, each invoked enough times to individually cross the
   // JIT's cold-to-compiled invocation threshold, so the compiler queue has
@@ -72,8 +74,7 @@ public class TlsPrimingTest extends AbstractProfilerTest {
 
   @Override
   protected boolean isPlatformSupported() {
-    // TLS priming is not implemented on macOS. Zing is excluded separately:
-    // its compiler threads don't use either the HotSpot ("C1 CompilerThre")
+    // Zing is excluded: its compiler threads don't use either the HotSpot ("C1 CompilerThre")
     // or OpenJ9 ("JIT Compilation Thread") naming this test's assertion
     // recognizes, so it would fail here even when priming works correctly.
     //
@@ -81,7 +82,7 @@ public class TlsPrimingTest extends AbstractProfilerTest {
     // actually active depends on where this process's ProfiledThread pthread key landed
     // (see ProfiledThread::supportPriming()), which isn't known until the native library
     // is loaded. That's checked separately below, once the profiler is up.
-    return !Platform.isMac() && !Platform.isZing();
+    return !Platform.isZing();
   }
 
   @RetryingTest(3)
@@ -96,8 +97,12 @@ public class TlsPrimingTest extends AbstractProfilerTest {
     stopProfiler();
 
     JfrEvents events = verifyEvents("datadog.ExecutionSample");
-    String expectedPrefix =
+    String compilerPrefix =
         Platform.isJ9() ? J9_COMPILER_THREAD_PREFIX : HOTSPOT_COMPILER_THREAD_PREFIX;
+    String expectedPrefix =
+        Platform.isMac() && !Platform.isJ9()
+            ? MACOS_NATIVE_THREAD_NAME_PREFIX + compilerPrefix
+            : compilerPrefix;
 
     Set<String> observedThreadNames = new TreeSet<>();
     long totalSamples = 0;
