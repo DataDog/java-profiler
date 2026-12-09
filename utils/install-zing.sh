@@ -1,0 +1,262 @@
+#!/usr/bin/env bash
+# Copyright 2026, Datadog, Inc.
+#
+# Installs a pinned Azul Prime (Zing) JDK tarball from Azul's public CDN.
+# Shared by bare Linux workspaces, container builds, and GitLab CI jobs so the
+# version pins and SHA-256 digests live in one place.
+#
+# Usage:
+#   utils/install-zing.sh [17|21] [dest]
+#   utils/install-zing.sh [--version=17|21] [--arch=x64|aarch64] [--dest=<dir>] [--env]
+#   utils/install-zing.sh --print-url [--version=17|21] [--arch=x64|aarch64]
+#   utils/install-zing.sh --print-sha256 [--version=17|21] [--arch=x64|aarch64]
+#
+# Stdout is machine-readable: the installed JDK root path (or `export JAVA_TEST_HOME=...`
+# with --env). Status and diagnostics go to stderr.
+#
+# Example on a Linux workspace:
+#   eval "$(./utils/install-zing.sh --version=21 --env)"
+#   ./.claude/commands/build-and-summarize :ddprof-test:testDebug
+
+set -euo pipefail
+
+ZING_CDN_BASE="https://cdn.azul.com/zing/releases/tgz"
+VERSION="21"
+ARCH=""
+LIBC="${LIBC_VARIANT:-}"
+DEST=""
+PRINT_URL=false
+PRINT_SHA256=false
+PRINT_ENV=false
+
+usage() {
+  cat >&2 <<'EOF'
+Usage: utils/install-zing.sh [OPTIONS] [VERSION] [DEST]
+
+Options:
+  --version=17|21        Zing JDK major version (default: 21)
+  --arch=x64|aarch64     Target architecture (default: host uname -m; amd64/arm64 accepted)
+  --libc=glibc|musl      Target libc check (default: LIBC_VARIANT or detected from host)
+  --dest=<dir>           Installation directory (default: ${ZING_CACHE_DIR:-$HOME/.cache/ddprof-jdks}/zing-<ver>-<arch>)
+  --env                  Print `export JAVA_TEST_HOME=<dir>` on stdout instead of the bare path
+  --print-url            Print the pinned download URL and exit (no download)
+  --print-sha256         Print the pinned SHA-256 digest and exit (no download)
+  -h, --help             Show this help
+EOF
+}
+
+POSITIONAL=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --version=*)    VERSION="${1#*=}"; shift ;;
+    --arch=*)       ARCH="${1#*=}"; shift ;;
+    --libc=*)       LIBC="${1#*=}"; shift ;;
+    --dest=*)       DEST="${1#*=}"; shift ;;
+    --env)          PRINT_ENV=true; shift ;;
+    --print-url)    PRINT_URL=true; shift ;;
+    --print-sha256) PRINT_SHA256=true; shift ;;
+    -h|--help)      usage; exit 0 ;;
+    -*)             echo "ERROR: Unknown option: $1" >&2; usage; exit 2 ;;
+    *)              POSITIONAL+=("$1"); shift ;;
+  esac
+done
+
+if [[ ${#POSITIONAL[@]} -ge 1 ]]; then
+  VERSION="${POSITIONAL[0]}"
+fi
+if [[ ${#POSITIONAL[@]} -ge 2 ]]; then
+  DEST="${POSITIONAL[1]}"
+fi
+if [[ ${#POSITIONAL[@]} -gt 2 ]]; then
+  echo "ERROR: Too many positional arguments" >&2
+  usage
+  exit 2
+fi
+
+normalize_arch() {
+  case "$1" in
+    x64|x86_64|amd64) echo "x64" ;;
+    aarch64|arm64)    echo "aarch64" ;;
+    *)
+      echo "ERROR: Unsupported Zing architecture: $1 (supported: x64, aarch64)" >&2
+      exit 1
+      ;;
+  esac
+}
+
+if [[ -z "${ARCH}" ]]; then
+  ARCH=$(normalize_arch "$(uname -m)")
+else
+  ARCH=$(normalize_arch "${ARCH}")
+fi
+
+case "${VERSION}" in
+  17|21) ;;
+  *)
+    echo "ERROR: Unsupported Zing JDK version: ${VERSION} (supported: 17, 21)" >&2
+    exit 1
+    ;;
+esac
+
+# Archive names and digests for Azul Prime (Zing) 26.01.0.0-11 (public CDN).
+case "${VERSION}-${ARCH}" in
+  17-x64)
+    ZING_ARCHIVE="zing26.01.0.0-11-jdk17.0.17.0.101-linux_x64.tar.gz"
+    ZING_SHA256="e34d1949c1d2144152b2f4cd3c47ee63de2f0c4a050d12ac2ee6083d4ccaf018"
+    ;;
+  17-aarch64)
+    ZING_ARCHIVE="zing26.01.0.0-11-jdk17.0.17.0.101-linux_aarch64.tar.gz"
+    ZING_SHA256="fa030a57d535342817965cead8ba2d117770c1c817823fb49c351a6eaee00fbf"
+    ;;
+  21-x64)
+    ZING_ARCHIVE="zing26.01.0.0-11-jdk21.0.9.0.101-linux_x64.tar.gz"
+    ZING_SHA256="b0d835077d4b5cf2c3951280cb68e2d7bff1de7ddf637d7f6ff57a277b1d2bf7"
+    ;;
+  21-aarch64)
+    ZING_ARCHIVE="zing26.01.0.0-11-jdk21.0.9.0.101-linux_aarch64.tar.gz"
+    ZING_SHA256="0fc556dce8449e350173376e8151c48d46c717e7e31328ddfbea6df812c97867"
+    ;;
+esac
+
+DOWNLOAD_URL="${ZING_CDN_BASE}/${ZING_ARCHIVE}"
+
+if $PRINT_URL; then
+  printf '%s\n' "${DOWNLOAD_URL}"
+  exit 0
+fi
+
+if $PRINT_SHA256; then
+  printf '%s\n' "${ZING_SHA256}"
+  exit 0
+fi
+
+# Verify host/libc before downloading: Zing publishes Linux glibc binaries only.
+HOST_OS="${ZING_HOST_OS:-$(uname -s)}"
+if [[ "${HOST_OS}" != "Linux" ]]; then
+  echo "ERROR: Zing binaries require Linux glibc (current host OS: ${HOST_OS}). Use utils/run-containers-tests.sh --jdk=${VERSION}-zing on macOS." >&2
+  exit 1
+fi
+
+if [[ -n "${LIBC}" ]]; then
+  if [[ "${LIBC}" != "glibc" ]]; then
+    echo "ERROR: Zing requires glibc; no Zing ${LIBC} runtime is available" >&2
+    exit 1
+  fi
+else
+  if command -v ldd >/dev/null 2>&1; then
+    if ldd --version 2>&1 | grep -qi musl; then
+      echo "ERROR: Zing requires glibc; detected musl libc on this host" >&2
+      exit 1
+    fi
+  elif ls /lib/ld-musl-*.so* >/dev/null 2>&1; then
+    echo "ERROR: Zing requires glibc; detected musl loader on this host" >&2
+    exit 1
+  fi
+fi
+
+if [[ -z "${DEST}" ]]; then
+  CACHE_ROOT="${ZING_CACHE_DIR:-${HOME}/.cache/ddprof-jdks}"
+  DEST="${CACHE_ROOT}/zing-${VERSION}-${ARCH}"
+fi
+if [[ "${DEST}" != "/" ]]; then
+  DEST="${DEST%/}"
+fi
+if [[ "${DEST}" == "/" || -z "${DEST}" ]]; then
+  echo "ERROR: Invalid destination directory: '${DEST}'" >&2
+  exit 1
+fi
+
+verify_sha256() {
+  local expected=$1 file=$2
+  if command -v sha256sum >/dev/null 2>&1; then
+    printf '%s  %s\n' "${expected}" "${file}" | sha256sum -c --status -
+  elif command -v shasum >/dev/null 2>&1; then
+    printf '%s  %s\n' "${expected}" "${file}" | shasum -a 256 -c --status -
+  else
+    echo "ERROR: Neither sha256sum nor shasum is available to verify ${file}" >&2
+    return 1
+  fi
+}
+
+emit_result() {
+  if $PRINT_ENV; then
+    printf 'export JAVA_TEST_HOME=%q\n' "${DEST}"
+  else
+    printf '%s\n' "${DEST}"
+  fi
+}
+
+# Reuse a matching cached installation without touching the network.
+if [[ -x "${DEST}/bin/java" && -f "${DEST}/.zing-sha256" ]] && \
+   [[ "$(cat "${DEST}/.zing-sha256")" == "${ZING_SHA256}" ]]; then
+  echo "Using cached Zing JDK ${VERSION} (${ARCH}) at ${DEST}" >&2
+  emit_result
+  exit 0
+fi
+
+PARENT_DIR=$(dirname "${DEST}")
+mkdir -p "${PARENT_DIR}"
+
+# Every retry starts from a truncated archive and shares one deadline so a
+# stalled transfer cannot exhaust a CI job timeout.
+(
+  archive=$(mktemp)
+  stage=""
+  trap 'rm -rf "${archive}" ${stage:+"${stage}"}' EXIT
+  attempts=5
+  budget="${ZING_DOWNLOAD_BUDGET_SECONDS:-300}"
+  deadline=$((SECONDS + budget))
+
+  for attempt in $(seq 1 "${attempts}"); do
+    remaining=$((deadline - SECONDS))
+    if [[ "${remaining}" -le 0 ]]; then
+      echo "ERROR: Zing download did not finish within ${budget} s: ${DOWNLOAD_URL}" >&2
+      exit 1
+    fi
+
+    curl_status=0
+    http_code=$(curl --location --silent --show-error --connect-timeout 30 \
+      --speed-limit 102400 --speed-time 30 --max-time "${remaining}" \
+      --output "${archive}" --write-out '%{http_code}' "${DOWNLOAD_URL}") || curl_status=$?
+
+    if [[ "${curl_status}" -ne 0 ]]; then
+      echo "WARN: Zing download attempt ${attempt}/${attempts} failed with curl exit ${curl_status}: ${DOWNLOAD_URL}" >&2
+    elif [[ "${http_code}" != "200" ]]; then
+      case "${http_code}" in
+        408|429|5??)
+          echo "WARN: Zing download attempt ${attempt}/${attempts} got HTTP ${http_code}: ${DOWNLOAD_URL}" >&2
+          ;;
+        *)
+          echo "ERROR: Zing download failed with HTTP ${http_code}: ${DOWNLOAD_URL}" >&2
+          exit 1
+          ;;
+      esac
+    elif tar tzf "${archive}" >/dev/null 2>&1; then
+      if ! verify_sha256 "${ZING_SHA256}" "${archive}"; then
+        echo "ERROR: Zing archive SHA-256 does not match pinned ${ZING_SHA256}: ${DOWNLOAD_URL}" >&2
+        exit 1
+      fi
+      stage=$(mktemp -d "${PARENT_DIR}/.zing-stage.XXXXXXXX")
+      tar xzf "${archive}" -C "${stage}" --strip-components=1
+      if [[ ! -x "${stage}/bin/java" ]]; then
+        echo "ERROR: Zing archive does not contain an executable JDK (missing bin/java): ${DOWNLOAD_URL}" >&2
+        exit 1
+      fi
+      printf '%s\n' "${ZING_SHA256}" > "${stage}/.zing-sha256"
+      rm -rf "${DEST}"
+      mv "${stage}" "${DEST}"
+      stage=""
+      echo "Installed Zing JDK ${VERSION} (${ARCH}) to ${DEST}" >&2
+      exit 0
+    else
+      echo "WARN: Zing download attempt ${attempt}/${attempts} is not a gzip tar archive: ${DOWNLOAD_URL}" >&2
+    fi
+
+    [[ "${attempt}" -eq "${attempts}" ]] || sleep 5
+  done
+
+  echo "ERROR: Could not download a valid Zing archive after ${attempts} attempts: ${DOWNLOAD_URL}" >&2
+  exit 1
+)
+
+emit_result

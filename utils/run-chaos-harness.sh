@@ -15,7 +15,8 @@
 #   antagonists: comma-separated antagonist names; overrides the config default
 #
 # Env vars:
-#   CHAOS_JDK        sdkman-style version (e.g. 21.0.3-tem) to require/download.
+#   CHAOS_JDK        sdkman-style version (e.g. 21.0.3-tem) or Zing tag
+#                     (17-zing, 21-zing) to require/download.
 #                     If unset, uses whatever `java` is already on PATH.
 #   CHAOS_JDK_DIR     where to install a downloaded JDK (default: under
 #                     CHAOS_WORK_DIR; set to a persistent path to cache across runs).
@@ -47,26 +48,37 @@ echo "Chaos run: runtime=${RUNTIME}s config=${CONFIG} allocator=${ALLOCATOR}"
 # Only fetch a JDK if the caller explicitly pinned one via CHAOS_JDK and it
 # doesn't match what's already active; otherwise just use `java` as found.
 if [ -n "${CHAOS_JDK:-}" ]; then
-  JDK_MAJOR="${CHAOS_JDK%%.*}"
-  ACTIVE_MAJOR=$(java -version 2>&1 | grep -m1 'version "' | grep -oE '"[0-9]+' | tr -d '"')
-  if [ "${ACTIVE_MAJOR}" != "${JDK_MAJOR}" ]; then
-    JDK_ARCH=$(uname -m | sed 's/x86_64/x64/')
+  if [[ "${CHAOS_JDK}" == *-zing ]]; then
+    JDK_MAJOR="${CHAOS_JDK%%-*}"
     JDK_INSTALL_DIR="${CHAOS_JDK_DIR:-${WORK_DIR}/jdk-${CHAOS_JDK}}"
-    if [ ! -x "${JDK_INSTALL_DIR}/bin/java" ]; then
-      TMP=$(mktemp -d)
-      DL_URL="https://api.adoptium.net/v3/binary/latest/${JDK_MAJOR}/ga/linux/${JDK_ARCH}/jdk/hotspot/normal/eclipse"
-      echo "Downloading JDK ${CHAOS_JDK} (major ${JDK_MAJOR}) from Adoptium..."
-      if ! curl -fsSL --max-time 300 "${DL_URL}" -o "${TMP}/jdk.tar.gz"; then
-        echo "FAIL:JDK ${CHAOS_JDK} download failed" >&2
-        rm -rf "${TMP}"
-        exit 1
-      fi
-      mkdir -p "${JDK_INSTALL_DIR}"
-      tar -xzf "${TMP}/jdk.tar.gz" -C "${JDK_INSTALL_DIR}" --strip-components=1
-      rm -rf "${TMP}"
+    if ! ZING_HOME=$("${ROOT}/utils/install-zing.sh" --version="${JDK_MAJOR}" --dest="${JDK_INSTALL_DIR}"); then
+      echo "FAIL:JDK ${CHAOS_JDK} download failed" >&2
+      exit 1
     fi
-    export JAVA_HOME="${JDK_INSTALL_DIR}"
+    export JAVA_HOME="${ZING_HOME}"
     export PATH="${JAVA_HOME}/bin:${PATH}"
+  else
+    JDK_MAJOR="${CHAOS_JDK%%.*}"
+    ACTIVE_MAJOR=$(java -version 2>&1 | grep -m1 'version "' | grep -oE '"[0-9]+' | tr -d '"')
+    if [ "${ACTIVE_MAJOR}" != "${JDK_MAJOR}" ]; then
+      JDK_ARCH=$(uname -m | sed 's/x86_64/x64/')
+      JDK_INSTALL_DIR="${CHAOS_JDK_DIR:-${WORK_DIR}/jdk-${CHAOS_JDK}}"
+      if [ ! -x "${JDK_INSTALL_DIR}/bin/java" ]; then
+        TMP=$(mktemp -d)
+        DL_URL="https://api.adoptium.net/v3/binary/latest/${JDK_MAJOR}/ga/linux/${JDK_ARCH}/jdk/hotspot/normal/eclipse"
+        echo "Downloading JDK ${CHAOS_JDK} (major ${JDK_MAJOR}) from Adoptium..."
+        if ! curl -fsSL --max-time 300 "${DL_URL}" -o "${TMP}/jdk.tar.gz"; then
+          echo "FAIL:JDK ${CHAOS_JDK} download failed" >&2
+          rm -rf "${TMP}"
+          exit 1
+        fi
+        mkdir -p "${JDK_INSTALL_DIR}"
+        tar -xzf "${TMP}/jdk.tar.gz" -C "${JDK_INSTALL_DIR}" --strip-components=1
+        rm -rf "${TMP}"
+      fi
+      export JAVA_HOME="${JDK_INSTALL_DIR}"
+      export PATH="${JAVA_HOME}/bin:${PATH}"
+    fi
   fi
 fi
 
