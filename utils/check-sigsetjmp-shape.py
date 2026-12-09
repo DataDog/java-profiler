@@ -16,7 +16,7 @@
 
 For each sigsetjmp( / __sigsetjmp( call in tracked C/C++ sources under ddprof-lib/src/main/cpp:
   1. a JmpCtxScope is declared before it, in the same or an enclosing block;
-  2. savemask is the literal 1;
+  2. savemask is ::CRASH_PROTECTION_SAVEMASK (guards.h; the global qualifier rules out a shadowing local);
   3. the landing pad `if (sigsetjmp(...) != 0) {` starts with
      SIGNAL_HANDLER_UNWIND_AFTER_LONGJMP(); followed by <scope>.restore();
 
@@ -119,8 +119,8 @@ def check_file(path, text):
         scope = scope_in_effect(code, m.start())
         if scope is None:
             errors.append("%s: no JmpCtxScope declared before sigsetjmp(%s, ...); see guards.h" % (where, first))
-        if args[1] != "1":
-            errors.append("%s: savemask is '%s', must be 1 (SIGSEGV stays blocked after siglongjmp otherwise)"
+        if args[1] != "::CRASH_PROTECTION_SAVEMASK":
+            errors.append("%s: savemask is '%s', must be ::CRASH_PROTECTION_SAVEMASK (a literal 1 pins SIGPROF to one thread on macOS; an unqualified name could be shadowed)"
                           % (where, args[1]))
         pad = _PAD.match(code, end)
         if pad is None:

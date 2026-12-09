@@ -95,6 +95,16 @@ class JitWriteProtection {
 };
 
 
+// A thread's signal mask as saved for a crash-protection jump. macOS only: its siglongjmp
+// restores a savemask-1 buffer with sigprocmask, which pins SIGPROF to the jumping thread.
+#ifdef __APPLE__
+struct SignalMaskSnapshot {
+    sigset_t mask;
+};
+#else
+struct SignalMaskSnapshot {};
+#endif
+
 class OS {
   public:
     static const size_t page_size;
@@ -106,19 +116,14 @@ class OS {
     static u64 processStartTime();
     static void sleep(u64 nanos);
 
-    // Sleep for up to max_nanos, restarting against an absolute monotonic
-    // deadline on EINTR so unrelated signals (SIGCHLD, debugger
-    // SIGSTOP/SIGCONT, etc.) do not shorten the wait.  Returns early when
+    // Sleep for up to max_nanos, re-evaluating the monotonic deadline after
+    // every wake-up so signals (SIGCHLD, debugger SIGSTOP/SIGCONT, a profiling
+    // signal) do not shorten the wait.  Returns early when
     // keep_sleeping becomes false — used by background threads (e.g. the
     // Libraries refresher) to respond to a stop request without waiting
     // out the full interval.  Pair with pthread_kill(thread, SOMESIG) +
     // keep_sleeping=false in the caller's stop path: the signal triggers
     // EINTR, the loop re-checks the flag, and the function returns.
-    //
-    // On Linux this uses clock_nanosleep with TIMER_ABSTIME + CLOCK_MONOTONIC
-    // so the deadline is absolute and arithmetic-free.  On macOS we fall
-    // back to nanosleep with a recomputed remainder (clock_nanosleep with
-    // TIMER_ABSTIME is unavailable there).
     static void sleepWhile(u64 max_nanos, std::atomic<bool>& keep_sleeping);
 
     static u64 overrun(siginfo_t* siginfo);
@@ -186,6 +191,12 @@ class OS {
     // discrimination is possible; all signals are accepted by the engine handler
     // and never forwarded). signalOriginCheckEnabled() returns false on macOS.
     static void forwardForeignSignal(int signo, siginfo_t* siginfo, void* ucontext);
+
+    // Captures the calling thread's signal mask, and reapplies it to the calling thread only.
+    // Empty and a no-op on Linux, where a savemask-1 siglongjmp restores the mask itself.
+    // Both are async-signal-safe.
+    static SignalMaskSnapshot captureSignalMask();
+    static void applySignalMask(const SignalMaskSnapshot& snapshot);
 
     // Runtime feature flag: is the signal origin check active? Reads
     // DDPROF_SIGNAL_ORIGIN_CHECK env var and caches the result. Default on;

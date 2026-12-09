@@ -27,6 +27,7 @@
 #include "common.h"
 #include "counters.h"
 #include "debugSupport.h"
+#include "os.h"
 
 class ProfiledThread;
 
@@ -149,7 +150,7 @@ void signalHandlerUnwindAfterLongjmp();
  * overhead). ProfiledThread::acquireCurrent() is used instead of current()
  * so that a not-yet-primed thread can still get a ProfiledThread from
  * ThreadLocalDataPool's pre-allocated pool. If priming is unsupported
- * (e.g. macOS) and the pool is exhausted, acquireCurrent() returns
+ * or the pool is exhausted, acquireCurrent() returns
  * nullptr and entered() is simply false — there is no unguarded thread
  * pointer dereference in that case.
  *
@@ -197,6 +198,15 @@ public:
     bool entered() const { return _entered; }
 };
 
+// The jump leaves SIGSEGV blocked unless the mask is restored, or the next fault is fatal.
+// macOS: savemask 0, since siglongjmp's sigprocmask pins SIGPROF to this thread; the scope
+// reapplies the mask captured at construction with pthread_sigmask instead.
+#ifdef __APPLE__
+constexpr int CRASH_PROTECTION_SAVEMASK = 0;
+#else
+constexpr int CRASH_PROTECTION_SAVEMASK = 1;
+#endif
+
 // RAII for the per-thread siglongjmp landing pad (ProfiledThread::_jmp_buf)
 // that Profiler::checkFault() jumps through.
 //
@@ -217,22 +227,19 @@ public:
 // Usage:
 //   sigjmp_buf ctx;
 //   JmpCtxScope jmp_scope(prof_thread);       // pt must be non-null
-//   if (sigsetjmp(ctx, 1) != 0) {             // savemask=1: see note below
+//   if (sigsetjmp(ctx, ::CRASH_PROTECTION_SAVEMASK) != 0) {  // see CRASH_PROTECTION_SAVEMASK
 //     SIGNAL_HANDLER_UNWIND_AFTER_LONGJMP();
-//     jmp_scope.restore();                    // disarm before anything else
+//     jmp_scope.restore();                    // landing pad and mask, before anything else
 //     return recovery_value;
 //   }
 //   jmp_scope.install(&ctx);
 //   ... risky work ...
+//   jmp_scope.disarm();                       // optional early exit that did not jump
 //
 // The one unsupported pattern: calling restore() and then installing a
 // different sigjmp_buf in the same frame without a fresh JmpCtxScope. The
 // guard only ever reinstates the context that was live when it was
 // constructed, so use one scope per sigjmp_buf.
-//
-// savemask must be 1: the siglongjmp originates inside the SIGSEGV handler,
-// where the kernel has SIGSEGV blocked, so without restoring the saved mask the
-// signal would stay blocked and the next fault on this thread would be fatal.
 class JmpCtxScope {
 public:
     // `pt` must be non-null.
@@ -241,15 +248,19 @@ public:
     // Publish `ctx` as this thread's landing pad; call after sigsetjmp()
     // returns 0.
     void install(sigjmp_buf* ctx);
-    // Reinstate the previous landing pad now. Idempotent with the destructor,
-    // so it is safe (and required) to call from the sigsetjmp landing pad
-    // before touching anything that could fault again.
+    // Reapply the signal mask captured at construction (a no-op on Linux) while this
+    // landing pad is still armed, then reinstate the previous one. Required at the
+    // sigsetjmp landing pad, before touching anything that could fault again.
     void restore();
+    // Reinstate only the previous landing pad, as the destructor does. For exits that
+    // did not jump, where the mask is already the one captured at construction.
+    void disarm();
     JmpCtxScope(const JmpCtxScope&)            = delete;
     JmpCtxScope& operator=(const JmpCtxScope&) = delete;
 private:
     ProfiledThread* const _pt;
     sigjmp_buf* const _prev;
+    const SignalMaskSnapshot _mask;
 };
 
 /**
