@@ -707,6 +707,9 @@ and counts `task_block_exit_depth_fallback`; when the frame there is not the
 anchor (an exit from another call chain), it counts
 `task_block_exit_depth_mismatch` and also retries at depth 1, so calibration
 never drops an event or the caller's frames.
+A kind holds up to four anchors (one per entry method the probes see); a fifth is
+dropped and counted in `task_block_exit_anchor_overflow`. A depth without an
+anchor is never used.
 
 A live dump does not emit a prefix for an open interval. A later eligible exit
 writes one completed event, so its start may precede an earlier dump. Stop/start
