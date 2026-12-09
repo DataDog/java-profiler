@@ -179,8 +179,8 @@ result alone does not confirm coverage of the required checks.
   and limitations.
 - The accepted Build plan (or a link to it) and a link to the PR.
 - A rollout plan covering production checks, applicable flags and configuration,
-  initial exposure, promotion and stop criteria, and who handles recovery if a
-  check fails. Specify a corrective action when rollback is not available.
+  initial exposure, promotion and stop criteria, and recovery steps with a named
+  owner. Specify a corrective action when rollback is not available.
 
 ### Verification substrate
 
@@ -210,14 +210,17 @@ result alone does not confirm coverage of the required checks.
 2. **Ship and verify.** After merge, follow the row below for the kind of change.
    Record the result and link to the evidence on the ticket. For a library
    artifact change, follow [Release tracking](#release-tracking).
+3. **Recover.** If a production check fails, the assignee coordinates the stop
+   and recovery steps with the owner named in the rollout plan. Record recovery
+   results separately. A check that only confirms recovery does not verify the change.
 
-   After a candidate change or recovery, rerun the affected checks against a
-   candidate that contains the change. Use the verification path below and the
-   conditions specified in each acceptance criterion.
-3. **Recover.** If a production check fails, the ticket assignee coordinates the
-   stop and recovery actions with the owner named in the rollout plan. Record
-   recovery results separately. A pass that shows only that rollback or disabling
-   the change restored expected behavior does not count toward Done.
+   If the change proceeds, rerun affected production checks on the actual release,
+   run, or session that includes the change, as specified in the table below.
+   Use the conditions in each acceptance criterion and record the results.
+
+   If the engineer withdraws the change, record that decision and why on the
+   ticket. Do not mark it Done. Track any separate corrective work in a linked
+   Intent ticket.
 4. **Close.** Clean up temporary flags, code and validation resources. The
    engineer closes the ticket once every acceptance criterion is verified,
    including any `production-check` criteria. File new findings as new Intent
@@ -230,7 +233,7 @@ result alone does not confirm coverage of the required checks.
 | --- | --- |
 | Ships in the library artifact | The [release train](building/ReleaseTrain.md) publishes the release containing the change to Maven Central. Verification completes when that release's dd-trace-java dependency bump PR merges with green CI, including profiling integration tests. When the bump is skipped because the release is older than dd-trace-java's pin, verify on publication instead: confirm the change is present in the published release and record the skip warning on the ticket. Track customer telemetry at release level, not per ticket. |
 | Repository machinery (CI, hooks, release automation, `utils/` scripts) | Verify the machinery's next real run on `main` after merge. |
-| Agent configuration (`AGENTS.md`, skills) | The ticket assignee verifies the changed rule on `main` in a fresh agent session with normal harness settings. Use a different real ticket whose work exercises the rule. Record the result and session on the original ticket. |
+| Agent configuration (`AGENTS.md`, skills) | The assignee verifies the changed rule on `main` in a fresh agent session with normal harness settings. The session must do real tracked work on another ticket that exercises the rule. Leave the check pending until such a session occurs. Record the result and session on the original ticket. |
 | Docs only, with no operational effect | No `production-check` criteria by default. |
 
 If more than one kind applies, use the strictest verification that applies.
