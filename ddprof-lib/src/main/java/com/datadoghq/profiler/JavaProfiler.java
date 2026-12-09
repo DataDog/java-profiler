@@ -495,12 +495,8 @@ public final class JavaProfiler {
   }
 
   /**
-   * Calibration probe values. An instrumentation bridge calls {@link #parkExit} or {@link
-   * #endTaskBlock} once, through the call chain of its real exits, ending in a method named {@code
-   * ddprofExitStackMarker}. The profiler then starts the stacks of later exits of that kind at the
-   * marker's frame instead of at the first frame above the native method. Real park blockers are
-   * 32-bit identity hashes and block tokens carry a non-zero generation, so no real exit passes
-   * these values. The same literals are duplicated in dd-trace-java.
+   * Calibration probe values: an exit through them, ending in a method named {@code
+   * ddprofExitStackMarker}, sets where later exits of that kind start. No real exit passes them.
    */
   static final long PARK_EXIT_PROBE_BLOCKER = 0x7DD0F0DE00000001L;
 

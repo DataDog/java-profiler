@@ -134,9 +134,21 @@ static TaskBlockDiagnosticRecord taskBlockExitIdentity(ProfiledThread* current, 
 #endif
 
 static std::atomic<int> g_exit_start_depth[kExitStackKinds] = {{1}, {1}};
+static std::atomic<jmethodID> g_exit_anchors[kExitStackKinds][StackStart::kMaxAnchors] = {};
 
 int exitStartDepth(ExitStackKind kind) {
   return g_exit_start_depth[static_cast<int>(kind)].load(std::memory_order_relaxed);
+}
+
+// Relaxed is enough: depth and anchors are hints validated on every capture, so a read torn
+// by a concurrent recalibration is rejected by the anchor check and retried at depth 1.
+StackStart exitStackStart(ExitStackKind kind) {
+  int i = static_cast<int>(kind);
+  StackStart start(g_exit_start_depth[i].load(std::memory_order_relaxed));
+  for (int a = 0; a < StackStart::kMaxAnchors; a++) {
+    start.anchors[a] = g_exit_anchors[i][a].load(std::memory_order_relaxed);
+  }
+  return start;
 }
 
 int exitMarkerDepth(const char* const* method_names, int count) {
@@ -148,9 +160,25 @@ int exitMarkerDepth(const char* const* method_names, int count) {
   return -1;
 }
 
-bool setExitStartDepth(ExitStackKind kind, int depth) {
+bool setExitStartDepth(ExitStackKind kind, int depth, jmethodID anchor) {
   if (depth < 2) return false;
-  g_exit_start_depth[static_cast<int>(kind)].store(depth, std::memory_order_relaxed);
+  int i = static_cast<int>(kind);
+  std::atomic<jmethodID>* anchors = g_exit_anchors[i];
+  if (depth != g_exit_start_depth[i].load(std::memory_order_relaxed)) {
+    // A new depth invalidates the anchors recorded for the old one.
+    for (int a = 0; a < StackStart::kMaxAnchors; a++) anchors[a].store(nullptr, std::memory_order_relaxed);
+    g_exit_start_depth[i].store(depth, std::memory_order_relaxed);
+  }
+  // Probes through other entries of the same chain share the depth and add their anchor; a
+  // full list drops the extra one, whose exits then retry at depth 1.
+  for (int a = 0; anchor != nullptr && a < StackStart::kMaxAnchors; a++) {
+    jmethodID known = anchors[a].load(std::memory_order_relaxed);
+    if (known == anchor) break;
+    if (known == nullptr) {
+      anchors[a].store(anchor, std::memory_order_relaxed);
+      break;
+    }
+  }
   return true;
 }
 
@@ -171,18 +199,22 @@ bool calibrateExitStartDepth(jvmtiEnv* jvmti, ExitStackKind kind) {
   for (int i = 0; i < count; i++) {
     if (names[i] != nullptr) jvmti->Deallocate(reinterpret_cast<unsigned char*>(names[i]));
   }
-  return depth >= 0 && setExitStartDepth(kind, depth);
+  // The frame below the marker is the innermost one the probe shares with real exits.
+  return depth >= 0 && setExitStartDepth(kind, depth, frames[depth - 1].method);
 }
 
 void resetExitStartDepthsForTest() {
   for (int i = 0; i < kExitStackKinds; i++) {
     g_exit_start_depth[i].store(1, std::memory_order_relaxed);
+    for (int a = 0; a < StackStart::kMaxAnchors; a++) {
+      g_exit_anchors[i][a].store(nullptr, std::memory_order_relaxed);
+    }
   }
 }
 
 bool recordTaskBlockAtExit(ProfiledThread* current, ThreadFilter* thread_filter,
                            WallClockBlockTracker* tracker, jthread thread,
-                           int start_depth, u64 block_token, u64 blocker,
+                           StackStart start_depth, u64 block_token, u64 blocker,
                            u64 unblocking_span_id) {
 #if defined(DEBUG) || defined(UNIT_TEST)
   TaskBlockDiagnosticRecord diagnostic{};
@@ -212,7 +244,7 @@ bool recordTaskBlockAtExit(ProfiledThread* current, ThreadFilter* thread_filter,
 bool finishTaskBlockAtExit(ProfiledThread* current,
                            ThreadFilter* thread_filter,
                            WallClockBlockTracker* tracker, jthread thread,
-                           int start_depth, u64 block_token, u64 start_ticks,
+                           StackStart start_depth, u64 block_token, u64 start_ticks,
                            const Context& context, u64 blocker,
                            u64 unblocking_span_id, u64 end_ticks) {
   if (end_ticks == 0) end_ticks = TSC::ticks();

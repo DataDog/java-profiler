@@ -67,3 +67,70 @@ TEST_F(ExitStackDepthTest, KindsAreCalibratedIndependentlyAndReset) {
   EXPECT_EQ(1, exitStartDepth(ExitStackKind::PARK));
   EXPECT_EQ(1, exitStartDepth(ExitStackKind::PAIRED));
 }
+
+TEST_F(ExitStackDepthTest, StackStartCarriesTheCalibratedAnchorPerKind) {
+  jmethodID park_anchor = reinterpret_cast<jmethodID>(0x10);
+  jmethodID paired_anchor = reinterpret_cast<jmethodID>(0x20);
+  StackStart uncalibrated = exitStackStart(ExitStackKind::PARK);
+  EXPECT_EQ(1, uncalibrated.depth);
+  EXPECT_FALSE(uncalibrated.anchored());
+
+  ASSERT_TRUE(setExitStartDepth(ExitStackKind::PARK, 6, park_anchor));
+  ASSERT_TRUE(setExitStartDepth(ExitStackKind::PAIRED, 8, paired_anchor));
+  StackStart park = exitStackStart(ExitStackKind::PARK);
+  StackStart paired = exitStackStart(ExitStackKind::PAIRED);
+  EXPECT_EQ(6, park.depth);
+  EXPECT_TRUE(park.matches(park_anchor));
+  EXPECT_FALSE(park.matches(paired_anchor));
+  EXPECT_EQ(8, paired.depth);
+  EXPECT_TRUE(paired.matches(paired_anchor));
+  EXPECT_FALSE(paired.matches(park_anchor));
+}
+
+TEST_F(ExitStackDepthTest, AnchorsAtTheSameDepthAccumulateWithoutDuplicates) {
+  jmethodID a = reinterpret_cast<jmethodID>(0x10);
+  jmethodID b = reinterpret_cast<jmethodID>(0x20);
+  ASSERT_TRUE(setExitStartDepth(ExitStackKind::PAIRED, 6, a));
+  ASSERT_TRUE(setExitStartDepth(ExitStackKind::PAIRED, 6, b));
+  ASSERT_TRUE(setExitStartDepth(ExitStackKind::PAIRED, 6, a));
+  StackStart start = exitStackStart(ExitStackKind::PAIRED);
+  EXPECT_EQ(a, start.anchors[0]);
+  EXPECT_EQ(b, start.anchors[1]);
+  EXPECT_EQ(nullptr, start.anchors[2]);
+}
+
+TEST_F(ExitStackDepthTest, ANewDepthDropsTheAnchorsOfTheOldOne) {
+  jmethodID a = reinterpret_cast<jmethodID>(0x10);
+  jmethodID b = reinterpret_cast<jmethodID>(0x20);
+  ASSERT_TRUE(setExitStartDepth(ExitStackKind::PAIRED, 6, a));
+  ASSERT_TRUE(setExitStartDepth(ExitStackKind::PAIRED, 7, b));
+  StackStart start = exitStackStart(ExitStackKind::PAIRED);
+  EXPECT_EQ(7, start.depth);
+  EXPECT_FALSE(start.matches(a));
+  EXPECT_TRUE(start.matches(b));
+}
+
+TEST_F(ExitStackDepthTest, AnchorsBeyondTheCapacityAreDropped) {
+  for (int i = 1; i <= StackStart::kMaxAnchors + 1; i++) {
+    ASSERT_TRUE(setExitStartDepth(ExitStackKind::PAIRED, 6, reinterpret_cast<jmethodID>(i * 0x10)));
+  }
+  StackStart start = exitStackStart(ExitStackKind::PAIRED);
+  EXPECT_TRUE(start.matches(reinterpret_cast<jmethodID>(StackStart::kMaxAnchors * 0x10)));
+  EXPECT_FALSE(start.matches(reinterpret_cast<jmethodID>((StackStart::kMaxAnchors + 1) * 0x10)));
+}
+
+TEST_F(ExitStackDepthTest, RejectedDepthKeepsThePreviousAnchorsAndResetClearsThem) {
+  jmethodID anchor = reinterpret_cast<jmethodID>(0x10);
+  ASSERT_TRUE(setExitStartDepth(ExitStackKind::PARK, 6, anchor));
+  EXPECT_FALSE(setExitStartDepth(ExitStackKind::PARK, 1, nullptr));
+  EXPECT_TRUE(exitStackStart(ExitStackKind::PARK).matches(anchor));
+  resetExitStartDepthsForTest();
+  EXPECT_FALSE(exitStackStart(ExitStackKind::PARK).anchored());
+}
+
+TEST_F(ExitStackDepthTest, StackStartFromADepthHasNoAnchor) {
+  StackStart start = 5;
+  EXPECT_EQ(5, start.depth);
+  EXPECT_FALSE(start.anchored());
+  EXPECT_FALSE(start.matches(nullptr));
+}

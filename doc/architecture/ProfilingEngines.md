@@ -699,10 +699,14 @@ instrumentation bridge can calibrate a deeper start once per JVM: it calls
 `JavaProfiler.parkExit` with `PARK_EXIT_PROBE_BLOCKER`, and `endTaskBlock` with
 `PAIRED_EXIT_PROBE_TOKEN`, through the call chain of its real exits ending in a
 method named `ddprofExitStackMarker`. The native side stores that frame's index
-as the start depth of the kind (`ExitStackKind`); uncalibrated, it stays 1. The
-probe chain must keep the frame count of the real chain. When an exit's stack
-is shallower than the stored depth, the capture retries once at depth 1 and
-counts `task_block_exit_depth_fallback`, so calibration never drops an event.
+as the start depth of the kind (`ExitStackKind`) and the method of the frame just
+above it as the anchor; uncalibrated, the depth stays 1. A calibrated exit
+captures from the anchor's depth and drops the anchor frame when it matches the
+stored method. When the stack is shallower, the capture retries once at depth 1
+and counts `task_block_exit_depth_fallback`; when the frame there is not the
+anchor (an exit from another call chain), it counts
+`task_block_exit_depth_mismatch` and also retries at depth 1, so calibration
+never drops an event or the caller's frames.
 
 A live dump does not emit a prefix for an open interval. A later eligible exit
 writes one completed event, so its start may precede an earlier dump. Stop/start

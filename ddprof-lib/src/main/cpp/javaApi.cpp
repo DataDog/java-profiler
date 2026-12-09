@@ -655,7 +655,7 @@ Java_com_datadoghq_profiler_JavaProfiler_parkExit0(
   }
   finishTaskBlockAtExit(current, Profiler::instance()->threadFilter(),
                         Profiler::instance()->blockTracker(), thread,
-                        exitStartDepth(ExitStackKind::PARK), park_block_token, start_ticks, context,
+                        exitStackStart(ExitStackKind::PARK), park_block_token, start_ticks, context,
                         static_cast<u64>(blocker),
                         static_cast<u64>(unblockingSpanId));
 }
@@ -806,14 +806,20 @@ Java_com_datadoghq_profiler_JavaProfiler_exitStartDepthForTest0(
 extern "C" DLLEXPORT jboolean JNICALL
 Java_com_datadoghq_profiler_JavaProfiler_setExitStartDepthForTest0(
     JNIEnv *env, jclass unused, jint kind, jint depth) {
+#ifdef DEBUG
   if (kind < 0 || kind >= kExitStackKinds) return JNI_FALSE;
   return setExitStartDepth(static_cast<ExitStackKind>(kind), depth) ? JNI_TRUE : JNI_FALSE;
+#else
+  return JNI_FALSE;
+#endif // DEBUG
 }
 
 extern "C" DLLEXPORT void JNICALL
 Java_com_datadoghq_profiler_JavaProfiler_resetExitStartDepthsForTest0(
     JNIEnv *env, jclass unused) {
+#ifdef DEBUG
   resetExitStartDepthsForTest();
+#endif // DEBUG
 }
 
 extern "C" DLLEXPORT jlong JNICALL
@@ -900,7 +906,7 @@ Java_com_datadoghq_profiler_JavaProfiler_endTaskBlock0(
   Profiler *profiler = Profiler::instance();
   bool recorded = recordTaskBlockAtExit(
       current, profiler->threadFilter(), profiler->blockTracker(), thread,
-      exitStartDepth(ExitStackKind::PAIRED), block_token, static_cast<u64>(blocker),
+      exitStackStart(ExitStackKind::PAIRED), block_token, static_cast<u64>(blocker),
       static_cast<u64>(unblockingSpanId));
   return recorded ? JNI_TRUE : JNI_FALSE;
 }

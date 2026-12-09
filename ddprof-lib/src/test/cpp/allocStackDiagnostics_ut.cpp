@@ -168,7 +168,13 @@ protected:
             Profiler::instance()->recordingSession());
     }
 
-    u64 recordTaskTrace(int start_depth) {
+    static StackStart anchoredStart(int depth, jmethodID anchor) {
+        StackStart start(depth);
+        start.anchors[0] = anchor;
+        return start;
+    }
+
+    u64 recordTaskTrace(StackStart start_depth) {
         TaskBlockEvent event{};
         EXPECT_EQ(Profiler::TaskBlockRecordResult::RECORD_FAILED,
                   Profiler::instance()->recordTaskBlock(
@@ -339,15 +345,74 @@ TEST_F(AllocStackDiagnosticsTest, AllocationJvmtiErrorsAndZeroFramesRetainDroppe
 TEST_F(AllocStackDiagnosticsTest, TaskBlockJvmtiErrorsAndZeroFramesFailBeforeRecording) {
     for (jvmtiError error : {JVMTI_ERROR_INTERNAL, JVMTI_ERROR_NONE}) {
         stack_error = error;
+        stack_calls = 0;
         expected.clear();
         TaskBlockEvent event{};
         EXPECT_EQ(Profiler::TaskBlockRecordResult::STACK_CAPTURE_FAILED,
                   Profiler::instance()->recordTaskBlock(
                       1, reinterpret_cast<jthread>(1), 2, &event));
         EXPECT_EQ(0u, event._callTraceId);
-        EXPECT_EQ(2, last_start);
+        // The depth-2 capture is empty, so the exit retries once at depth 1.
+        EXPECT_EQ(1, last_start);
+        EXPECT_EQ(2, stack_calls);
         EXPECT_FALSE(ProfiledThread::current()->isProtected());
     }
+}
+
+TEST_F(AllocStackDiagnosticsTest, TaskBlockAnchorMatchDropsTheAnchorFrameInOneCapture) {
+    expected.resize(6);
+    for (int i = 0; i < 6; i++) expected[i] = {reinterpret_cast<jmethodID>(0x1000 + i), 7 + i};
+    Counters::set(TASK_BLOCK_EXIT_DEPTH_MISMATCH, 0);
+    Counters::set(TASK_BLOCK_EXIT_DEPTH_FALLBACK, 0);
+
+    // Calibrated depth 3: the anchor is the frame at index 2.
+    u64 id = recordTaskTrace(anchoredStart(3, expected[2].method));
+
+    EXPECT_EQ(1, stack_calls);
+    EXPECT_EQ(2, last_start);
+    assertTrace(id, 3, false, 3);
+    EXPECT_EQ(0, Counters::getCounter(TASK_BLOCK_EXIT_DEPTH_MISMATCH));
+    EXPECT_EQ(0, Counters::getCounter(TASK_BLOCK_EXIT_DEPTH_FALLBACK));
+}
+
+TEST_F(AllocStackDiagnosticsTest, TaskBlockAnchorMismatchRetriesAtDepthOneAndIsCounted) {
+    expected.resize(6);
+    for (int i = 0; i < 6; i++) expected[i] = {reinterpret_cast<jmethodID>(0x1000 + i), 7 + i};
+    Counters::set(TASK_BLOCK_EXIT_DEPTH_MISMATCH, 0);
+    Counters::set(TASK_BLOCK_EXIT_DEPTH_FALLBACK, 0);
+
+    u64 id = recordTaskTrace(anchoredStart(3, reinterpret_cast<jmethodID>(0x9999)));
+
+    EXPECT_EQ(2, stack_calls);
+    EXPECT_EQ(1, last_start);
+    assertTrace(id, 5, false, 1);
+    EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_EXIT_DEPTH_MISMATCH));
+    EXPECT_EQ(0, Counters::getCounter(TASK_BLOCK_EXIT_DEPTH_FALLBACK));
+}
+
+TEST_F(AllocStackDiagnosticsTest, TaskBlockAnchorBeyondTheStackCountsAFallbackNotAMismatch) {
+    expected.resize(3);
+    for (int i = 0; i < 3; i++) expected[i] = {reinterpret_cast<jmethodID>(0x1000 + i), 7 + i};
+    Counters::set(TASK_BLOCK_EXIT_DEPTH_MISMATCH, 0);
+    Counters::set(TASK_BLOCK_EXIT_DEPTH_FALLBACK, 0);
+
+    u64 id = recordTaskTrace(anchoredStart(10, expected[1].method));
+
+    assertTrace(id, 2, false, 1);
+    EXPECT_EQ(0, Counters::getCounter(TASK_BLOCK_EXIT_DEPTH_MISMATCH));
+    EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_EXIT_DEPTH_FALLBACK));
+}
+
+TEST_F(AllocStackDiagnosticsTest, TaskBlockAnchorAsTheOnlyFrameIsAMismatch) {
+    expected.resize(3);
+    for (int i = 0; i < 3; i++) expected[i] = {reinterpret_cast<jmethodID>(0x1000 + i), 7 + i};
+    Counters::set(TASK_BLOCK_EXIT_DEPTH_MISMATCH, 0);
+
+    // Depth 3 captures only frame 2: nothing would remain after dropping the anchor.
+    u64 id = recordTaskTrace(anchoredStart(3, expected[2].method));
+
+    assertTrace(id, 2, false, 1);
+    EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_EXIT_DEPTH_MISMATCH));
 }
 
 TEST_F(AllocStackDiagnosticsTest, BothJvmtiCallersRespectContinuationAndDepthBoundaries) {

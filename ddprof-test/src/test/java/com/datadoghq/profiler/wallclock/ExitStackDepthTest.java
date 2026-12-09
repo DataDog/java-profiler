@@ -15,11 +15,13 @@ import com.datadoghq.profiler.ExitStackTestBridge;
 import com.datadoghq.profiler.JfrEvent;
 import com.datadoghq.profiler.JfrEvents;
 import com.datadoghq.profiler.JfrFrame;
+import com.datadoghq.profiler.NativeBuildConfig;
 import com.datadoghq.profiler.ProfilerOwnedBlockHooks;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -97,6 +99,7 @@ public class ExitStackDepthTest extends AbstractProfilerTest {
 
   @Test
   public void parkExitKeepsEventWhenCalibratedDepthExceedsTheStack() {
+    requireDebugCounters();
     assertTrue(
         ProfilerOwnedBlockHooks.setExitStartDepth(ProfilerOwnedBlockHooks.EXIT_KIND_PARK, 10_000));
     long before = fallbackCount();
@@ -114,6 +117,7 @@ public class ExitStackDepthTest extends AbstractProfilerTest {
 
   @Test
   public void pairedExitKeepsEventWhenCalibratedDepthExceedsTheStack() {
+    requireDebugCounters();
     assertTrue(
         ProfilerOwnedBlockHooks.setExitStartDepth(
             ProfilerOwnedBlockHooks.EXIT_KIND_PAIRED, 10_000));
@@ -127,17 +131,38 @@ public class ExitStackDepthTest extends AbstractProfilerTest {
   }
 
   @Test
-  public void calibratedExitWithinTheStackDoesNotTakeTheFallback() {
+  public void calibratedExitWithinTheStackKeepsTheCallerAndTakesNoFallback() {
+    requireDebugCounters();
     ddprofExitStackMarker(true);
-    long before = fallbackCount();
+    long fallbacks = fallbackCount();
+    long mismatches = mismatchCount();
 
     onWorkerThread(
         () -> {
           assertTrue(ProfilerOwnedBlockHooks.parkEnter(profiler));
           parkSite();
         });
+    assertEquals(fallbacks, fallbackCount());
+    assertEquals(mismatches, mismatchCount());
+    stopProfiler();
 
-    assertEquals(before, fallbackCount());
+    assertEquals("parkSite", topFrame(singleEvent(PARK_BLOCKER)).methodName());
+  }
+
+  @Test
+  public void directExitAfterCalibrationKeepsItsInnermostFramesAndCountsAMismatch() {
+    requireDebugCounters();
+    ddprofExitStackMarker(false);
+    long mismatches = mismatchCount();
+
+    // Deeper than the calibrated depth, so the frame there is not the calibrated anchor.
+    onWorkerThread(() -> directSleepSite(40));
+    assertEquals(mismatches + 1, mismatchCount());
+    stopProfiler();
+
+    List<JfrFrame> frames = event(singleEvent(PAIRED_BLOCKER));
+    assertEquals("endTaskBlock", frames.get(0).methodName());
+    assertEquals("directSleepSite", frames.get(1).methodName());
   }
 
   @Test
@@ -178,6 +203,23 @@ public class ExitStackDepthTest extends AbstractProfilerTest {
         park, ProfilerOwnedBlockHooks.exitStartDepth(ProfilerOwnedBlockHooks.EXIT_KIND_PARK));
     assertEquals(
         paired, ProfilerOwnedBlockHooks.exitStartDepth(ProfilerOwnedBlockHooks.EXIT_KIND_PAIRED));
+  }
+
+  /** Ends the interval straight on the profiler, as an application would, from a deep stack. */
+  private void directSleepSite(int depth) {
+    if (depth > 0) {
+      directSleepSite(depth - 1);
+      return;
+    }
+    long token = profiler.beginTaskBlock();
+    assertTrue(token != 0, "interval was not armed; " + taskBlockCounters());
+    try {
+      Thread.sleep(200L);
+    } catch (InterruptedException e) {
+      throw new AssertionError(e);
+    } finally {
+      assertTrue(profiler.endTaskBlock(token, PAIRED_BLOCKER, UNBLOCKING_SPAN_ID));
+    }
   }
 
   /** The probe's chain ends in the method named like the profiler's marker, as in dd-trace-java. */
@@ -241,8 +283,21 @@ public class ExitStackDepthTest extends AbstractProfilerTest {
     }
   }
 
+  private static void requireDebugCounters() {
+    Assumptions.assumeTrue(
+        NativeBuildConfig.isDebugInstrumented(), "depth hooks and counters require DEBUG");
+  }
+
   private long fallbackCount() {
     return profiler.getDebugCounters().getOrDefault("task_block_exit_depth_fallback", 0L);
+  }
+
+  private long mismatchCount() {
+    return profiler.getDebugCounters().getOrDefault("task_block_exit_depth_mismatch", 0L);
+  }
+
+  private static List<JfrFrame> event(JfrEvent event) {
+    return event.getStackTrace().frames();
   }
 
   private String taskBlockCounters() {

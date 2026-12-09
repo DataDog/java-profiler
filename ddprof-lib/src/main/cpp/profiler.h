@@ -97,6 +97,24 @@ class VM;
 
 enum State { NEW, IDLE, RUNNING, TERMINATED, ERROR };
 
+// Where a TaskBlock exit's stack starts. A calibrated exit also lists the methods that may sit
+// at depth - 1 (one per call-chain entry the probes saw); the stack must show one of them.
+struct StackStart {
+  static const int kMaxAnchors = 4;
+  int depth;
+  jmethodID anchors[kMaxAnchors];
+  StackStart(int depth = 1) : depth(depth), anchors() {}
+
+  bool anchored() const { return anchors[0] != nullptr; }
+
+  bool matches(jmethodID method) const {
+    for (int i = 0; i < kMaxAnchors && anchors[i] != nullptr; i++) {
+      if (anchors[i] == method) return true;
+    }
+    return false;
+  }
+};
+
 struct WallSampleRequest {
   ThreadFilter::SlotID slot_id = -1;
   int tid = -1;
@@ -871,7 +889,7 @@ public:
     RECORD_FAILED,
   };
   TaskBlockRecordResult recordTaskBlock(int tid, jthread thread,
-                                        int start_depth,
+                                        StackStart start,
                                         TaskBlockEvent *event
                                         TASK_BLOCK_DIAGNOSTIC_ONLY(, const TaskBlockDiagnosticRecord* diagnostic = nullptr,
                                                                    TaskBlockStage* rejection = nullptr));
