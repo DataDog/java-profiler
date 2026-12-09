@@ -5,7 +5,7 @@ title: glibc-x64-openj9-jdk17
 
 ## glibc-x64-openj9-jdk17 - ✅ PASS
 
-**Date:** 2026-12-09 14:21:03 EST
+**Date:** 2026-12-09 14:47:48 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: glibc-x64-openj9-jdk17
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 68 |
-| CPU Cores (end) | 61 |
+| CPU Cores (start) | 45 |
+| CPU Cores (end) | 43 |
 | Throttling | 0% |
 
 ### Test Results
@@ -38,36 +38,36 @@ title: glibc-x64-openj9-jdk17
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 4 |
-| Sample Rate | 0.07/sec |
-| Health Score | 4% |
-| Threads | 4 |
+| CPU Samples | 7 |
+| Sample Rate | 0.12/sec |
+| Health Score | 8% |
+| Threads | 6 |
 | Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (3 unique values: 61-68 cores)</summary>
+<summary>CPU Timeline (2 unique values: 43-45 cores)</summary>
 
 ```
-1796843812 68
-1796843817 68
-1796843822 68
-1796843827 68
-1796843832 68
-1796843837 68
-1796843842 68
-1796843847 61
-1796843852 61
-1796843857 63
-1796843862 63
-1796843867 63
-1796843872 63
-1796843877 63
-1796843882 63
-1796843887 63
-1796843892 63
-1796843897 63
-1796843902 63
-1796843907 63
+1796845487 45
+1796845492 45
+1796845497 45
+1796845502 45
+1796845507 45
+1796845512 45
+1796845517 45
+1796845522 45
+1796845527 45
+1796845532 45
+1796845537 45
+1796845542 45
+1796845547 45
+1796845552 45
+1796845557 45
+1796845562 45
+1796845567 45
+1796845572 45
+1796845577 45
+1796845582 45
 ```
 </details>
 
