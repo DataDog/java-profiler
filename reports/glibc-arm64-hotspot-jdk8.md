@@ -5,7 +5,7 @@ title: glibc-arm64-hotspot-jdk8
 
 ## glibc-arm64-hotspot-jdk8 - ✅ PASS
 
-**Date:** 2026-12-08 19:53:01 EST
+**Date:** 2026-12-08 21:22:29 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: glibc-arm64-hotspot-jdk8
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 42 |
-| CPU Cores (end) | 64 |
+| CPU Cores (start) | 10 |
+| CPU Cores (end) | 10 |
 | Throttling | 0% |
 
 ### Test Results
@@ -38,36 +38,36 @@ title: glibc-arm64-hotspot-jdk8
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 15 |
-| Sample Rate | 0.25/sec |
-| Health Score | 16% |
-| Threads | 5 |
+| CPU Samples | 87 |
+| Sample Rate | 1.45/sec |
+| Health Score | 91% |
+| Threads | 10 |
 | Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (3 unique values: 42-64 cores)</summary>
+<summary>CPU Timeline (1 unique values: 10-10 cores)</summary>
 
 ```
-1796777391 42
-1796777396 59
-1796777401 59
-1796777406 59
-1796777411 59
-1796777416 59
-1796777421 59
-1796777426 59
-1796777431 59
-1796777436 59
-1796777441 59
-1796777446 59
-1796777451 59
-1796777456 64
-1796777461 64
-1796777466 64
-1796777471 64
-1796777476 64
-1796777481 64
-1796777486 64
+1796782701 10
+1796782706 10
+1796782711 10
+1796782716 10
+1796782721 10
+1796782726 10
+1796782731 10
+1796782736 10
+1796782741 10
+1796782746 10
+1796782751 10
+1796782756 10
+1796782761 10
+1796782766 10
+1796782771 10
+1796782776 10
+1796782781 10
+1796782786 10
+1796782791 10
+1796782796 10
 ```
 </details>
 
