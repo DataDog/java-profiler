@@ -579,8 +579,9 @@ TEST(ProfilerRotateEpochMutexTest, EpochMutexIsTakenAfterDictionaryRotation) {
     return Error::OK;
   }, BaseWallClock::samplingEpochLock);
   profiler->classMap()->setRotateHookForTest(nullptr, nullptr);
-  rotation.acquirer.thread.join();
   during_op.thread.join();
+  ASSERT_TRUE(rotation.acquirer.thread.joinable()) << "The rotate hook never fired";
+  rotation.acquirer.thread.join();
   ASSERT_TRUE(op_ran);
   EXPECT_TRUE(rotation.acquired_during_rotation)
       << "Dictionary rotation must run before the epoch mutex is taken";
@@ -596,6 +597,7 @@ TEST(ProfilerRotateEpochMutexTest, DefaultOuterLockLeavesEpochMutexUntouched) {
     acquired_during_op = acquirer.awaitAcquired(std::chrono::seconds(2));
     return Error::OK;
   });
+  ASSERT_TRUE(acquirer.thread.joinable()) << "The operation never ran";
   acquirer.thread.join();
   EXPECT_TRUE(acquired_during_op) << "stop() must not hold the epoch mutex";
 }
@@ -603,7 +605,16 @@ TEST(ProfilerRotateEpochMutexTest, DefaultOuterLockLeavesEpochMutexUntouched) {
 class WallEpochTimer : public BaseWallClock {
 public:
   std::atomic<int> passes{0};
+  // Set to the dump thread: its epoch close probes whether the epoch mutex is held.
+  std::atomic<std::thread::id> probe_thread{};
+  EpochMutexAcquirer closer;
+  bool mutex_free_during_close = true;
   const char* name() override { return "Wall epoch custody test"; }
+  void observeClosedEpochForTest(const WallClockEpochEvent&) override {
+    if (probe_thread.load() != std::this_thread::get_id() || closer.thread.joinable()) return;
+    closer.start();
+    mutex_free_during_close = closer.awaitAcquired(std::chrono::milliseconds(200));
+  }
   bool awaitPasses(int count) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while (passes.load(std::memory_order_acquire) < count) {
@@ -693,6 +704,33 @@ TEST_P(WallEpochRecordingTest, OpenEpochSurvivesDumpThenRetirementBeforeNormalCl
   const auto& fields = events.epochs.at(origin);
   EXPECT_EQ(32ULL, fields[1]);
   EXPECT_EQ(16ULL, fields[2]);
+}
+
+// dump() must pass the epoch mutex to rotateDictsAndRun so the settle-and-seal
+// runs under it; the close observed on the dump thread proves the mutex is held.
+TEST_P(WallEpochRecordingTest, DumpHoldsEpochMutexWhileSettlingEpoch) {
+  WallEpochFile continuous;
+  ASSERT_GE(continuous.fd, 0);
+  Arguments args;
+  args._jfr_options = JFR_SYNC_OPTS;
+  const int recording_fd = dup(continuous.fd);
+  ASSERT_GE(recording_fd, 0);
+  Recording recording(recording_fd, args);
+  target = &recording;
+  ScopedWallEpochTimer running(&recording);
+  args._wall = 10000000;
+  ASSERT_FALSE(running.timer.start(args));
+  ASSERT_TRUE(running.timer.awaitPasses(2));
+  running.timer.probe_thread.store(std::this_thread::get_id());
+  WallEpochFile sealed;
+  ASSERT_GE(sealed.fd, 0);
+  ASSERT_FALSE(profiler->dump(sealed.filename(), std::strlen(sealed.filename())));
+  running.timer.probe_thread.store(std::thread::id());
+  ASSERT_TRUE(running.timer.closer.thread.joinable()) << "dump() never closed the open epoch";
+  running.timer.closer.thread.join();
+  EXPECT_FALSE(running.timer.mutex_free_during_close)
+      << "dump() must hold the epoch mutex while it settles the open epoch";
+  EXPECT_TRUE(running.timer.closer.acquired.load()) << "The epoch mutex must be released after dump()";
 }
 
 TEST_P(WallEpochRecordingTest, TimerExitClosesFinalWindowBeforeFinalSeal) {
