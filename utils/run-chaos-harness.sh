@@ -265,16 +265,20 @@ rm -rf "${DDPROF_ROOT}"
 trap 'chaos_stop_sampler; rm -rf "${DDPROF_ROOT}"' EXIT
 echo "disk usage ($(dirname "${DDPROF_ROOT}")): $(df -h "$(dirname "${DDPROF_ROOT}")" | awk 'NR==2{print $3" used / "$2" total ("$5" full)"}')"
 
+EVIDENCE_DIR="${CHAOS_EVIDENCE_DIR:-${WORK_DIR}/evidence}"
+rm -rf "${EVIDENCE_DIR}"
+mkdir -p "${EVIDENCE_DIR}"
+chaos_log_core_settings
+CHAOS_NEWER_THAN="${EVIDENCE_DIR}/.run-start"
+export CHAOS_NEWER_THAN
+touch "${CHAOS_NEWER_THAN}"
+
 # -XX:+ExitOnOutOfMemoryError: without it, a heap OOME is "recoverable" and
 # every other allocating thread throws its own OutOfMemoryError over the
 # following seconds instead of the process exiting once. Job 1861521304 rode
 # that cascade into a java.lang.instrument allocation-failure assertion and
 # then a SIGSEGV with no hs_err.log at all — exit immediately on the first
 # OOME instead, so a failure is a single, diagnosable event.
-EVIDENCE_DIR="${CHAOS_EVIDENCE_DIR:-${WORK_DIR}/evidence}"
-rm -rf "${EVIDENCE_DIR}"
-mkdir -p "${EVIDENCE_DIR}"
-chaos_log_core_settings
 CHAOS_START=$(date +%s)
 # Backgrounded (then waited on) so the sampler can follow the JVM's lifetime.
 timeout "$((RUNTIME + 300))" \
@@ -298,6 +302,8 @@ java -javaagent:"${PATCHED_AGENT}" \
      --duration ${RUNTIME}s \
      --antagonists "${ANTAGONISTS}" &
 CHAOS_TIMEOUT_PID=$!
+# A cancelled job signals this shell; forward it so the JVM is not orphaned.
+trap 'kill "${CHAOS_TIMEOUT_PID}" 2>/dev/null' TERM INT
 chaos_start_sampler "${CHAOS_TIMEOUT_PID}" "${EVIDENCE_DIR}/native-memory.log"
 wait "${CHAOS_TIMEOUT_PID}"
 RC=$?

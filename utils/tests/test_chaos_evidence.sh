@@ -27,7 +27,7 @@ fail() {
 check() {
   local description=$1
   shift
-  if "$@"; then pass; else fail "$description"; fi
+  if "$@"; then pass; else fail "$description"; return 1; fi
 }
 
 # Fake /proc and cgroup trees; a fake jcmd and (when the host has none, e.g. macOS) a pass-through timeout.
@@ -75,7 +75,7 @@ check "core settings report an unknown core_pattern" grep -q 'core_pattern=unkno
 src=$(new_dir); ev="$TEMP_DIR/ev1"
 out=$(chaos_collect_crash_files "$ev" "$src" "" "$TEMP_DIR/missing" 2>&1)
 check "no crash files: reported" grep -q 'no core, replay_pid' <<< "$out"
-check "no crash files: evidence dir created and empty" [ -d "$ev" ] && [ -z "$(ls -A "$ev")" ]
+check "no crash files: evidence dir created and empty" bash -c '[ -d "$1" ] && [ -z "$(ls -A "$1")" ]' _ "$ev"
 
 src=$(new_dir); ev="$TEMP_DIR/ev2"
 head -c 200000 /dev/zero > "$src/core_java_123_1700000000"
@@ -99,12 +99,37 @@ check "oversized core leaves a .skipped note" grep -q 'exceeds 1 MiB' "$ev/core.
 src=$(new_dir); ev="$TEMP_DIR/ev4"
 head -c 500000 /dev/urandom > "$src/core.4242"
 CHAOS_CORE_MAX_MB=1 chaos_collect_crash_files "$ev" "$src" >/dev/null 2>&1
-check "core just under the cap is kept" [ -f "$ev/core.4242.gz" ] && [ ! -e "$ev/core.4242.skipped" ]
+check "core just under the cap is kept" bash -c '[ -f "$1/core.4242.gz" ] && [ ! -e "$1/core.4242.skipped" ]' _ "$ev"
 
 src1=$(new_dir); src2=$(new_dir); ev="$TEMP_DIR/ev5"
 echo a > "$src1/replay_pid1.log"; echo b > "$src2/replay_pid2.log"
 chaos_collect_crash_files "$ev" "$src1" "$src2" >/dev/null 2>&1
-check "every search directory is scanned" [ -f "$ev/replay_pid1.log" ] && [ -f "$ev/replay_pid2.log" ]
+check "every search directory is scanned" bash -c '[ -f "$1/replay_pid1.log" ] && [ -f "$1/replay_pid2.log" ]' _ "$ev"
+
+# stale files: only those newer than CHAOS_NEWER_THAN are collected
+src=$(new_dir); ev="$TEMP_DIR/ev6"
+echo old > "$src/replay_pid9.log"; head -c 1000 /dev/zero > "$src/core.9"
+touch -t 202001010000 "$src/replay_pid9.log" "$src/core.9"
+marker="$TEMP_DIR/marker6"; touch -t 202101010000 "$marker"
+echo new > "$src/replay_pid10.log"
+CHAOS_NEWER_THAN="$marker" chaos_collect_crash_files "$ev" "$src" >/dev/null 2>&1
+check "file newer than the marker is collected" [ -f "$ev/replay_pid10.log" ]
+check "older replay log is ignored" [ ! -e "$ev/replay_pid9.log" ]
+check "older core is ignored" [ ! -e "$ev/core.9.gz" ]
+
+# the same directory given twice is scanned once
+src=$(new_dir); ev="$TEMP_DIR/ev7"
+head -c 1000 /dev/zero > "$src/core.7"
+out=$(chaos_collect_crash_files "$ev" "$src" "$src/." 2>&1)
+check "duplicate directory scanned once" [ "$(grep -c 'core: stored' <<< "$out")" = 1 ]
+
+# unreadable core
+if [ "$(id -u)" != 0 ]; then
+  src=$(new_dir); ev="$TEMP_DIR/ev8"
+  head -c 1000 /dev/zero > "$src/core.8"; chmod 000 "$src/core.8"
+  out=$(chaos_collect_crash_files "$ev" "$src" 2>&1)
+  check "unreadable core is reported, no empty gz kept" bash -c 'grep -q unreadable <<< "$1" && [ ! -e "$2/core.8.gz" ]' _ "$out" "$ev"
+fi
 
 # --- chaos_sample_native_memory_once ------------------------------------------------------
 mkdir -p "$PROC/77"
@@ -125,9 +150,11 @@ mkdir -p "$CGROUP/memory"
 echo 123 > "$CGROUP/memory/memory.usage_in_bytes"
 chaos_sample_native_memory_once 77 "$TEMP_DIR/sample-v1.log"
 check "sample records cgroup v1 memory.usage_in_bytes" grep -q 'cgroup memory.usage_in_bytes=123' "$TEMP_DIR/sample-v1.log"
+CHAOS_SAMPLE_JCMD=0 chaos_sample_native_memory_once 77 "$TEMP_DIR/sample-off.log"
+check "CHAOS_SAMPLE_JCMD=0 skips jcmd" bash -c 'grep -q "jcmd sampling disabled" "$1" && ! grep -q "Native Memory Tracking" "$1"' _ "$TEMP_DIR/sample-off.log"
 NOJ="$TEMP_DIR/nojcmd"
 mkdir -p "$NOJ"
-for tool in date grep cat head wc tr sleep dirname basename mkdir kill pgrep bash; do
+for tool in date grep cat head wc tr sleep dirname basename mkdir kill pgrep pkill bash; do
   p=$(command -v "$tool") && ln -sf "$p" "$NOJ/$tool"
 done
 ( PATH="$NOJ"; chaos_sample_native_memory_once 77 "$TEMP_DIR/sample-nojcmd.log" )

@@ -7,7 +7,9 @@
 #
 # Env vars (all optional):
 #   CHAOS_SAMPLE_INTERVAL   seconds between native-memory samples (default 30)
-#   CHAOS_CORE_MAX_MB       cap for one compressed core, in MiB (default 1024)
+#   CHAOS_CORE_MAX_MB       cap for one compressed core, in MiB (default 512)
+#   CHAOS_SAMPLE_JCMD       0 skips the jcmd NMT sample (RSS/cgroup only); default 1
+#   CHAOS_NEWER_THAN        file; only crash files newer than it are collected
 #   CHAOS_PROC_ROOT / CHAOS_CGROUP_ROOT   /proc and /sys/fs/cgroup, overridable for tests
 
 CHAOS_PROC_ROOT="${CHAOS_PROC_ROOT:-/proc}"
@@ -32,21 +34,34 @@ chaos_core_pattern_dir() {
 # is dropped and replaced by a .skipped note, so artifact size stays bounded.
 chaos_store_core() {
   local core=$1 evidence_dir=$2
-  local cap=$(( ${CHAOS_CORE_MAX_MB:-1024} * 1024 * 1024 ))
+  local cap=$(( ${CHAOS_CORE_MAX_MB:-512} * 1024 * 1024 ))
   local out
   out="${evidence_dir}/$(basename "${core}").gz"
   # head -c cap+1 stops the compressor early, so an oversized core never fills the disk.
   gzip -1 -c "${core}" 2>/dev/null | head -c $(( cap + 1 )) > "${out}"
+  # gzip killed by SIGPIPE (141) is the oversized case; any other failure is an unreadable core.
+  local rc=${PIPESTATUS[0]}
+  if [ "${rc}" != 0 ] && [ "${rc}" != 141 ]; then
+    rm -f "${out}"
+    echo "core: ${core} unreadable (gzip rc=${rc}); not uploaded"
+    return
+  fi
   local size
   size=$(wc -c < "${out}" | tr -d ' ')
   if [ "${size}" -gt "${cap}" ]; then
     rm -f "${out}"
-    echo "core ${core} (raw $(wc -c < "${core}" | tr -d ' ') bytes) exceeds ${CHAOS_CORE_MAX_MB:-1024} MiB compressed; not uploaded" \
+    echo "core ${core} (raw $(wc -c < "${core}" | tr -d ' ') bytes) exceeds ${CHAOS_CORE_MAX_MB:-512} MiB compressed; not uploaded" \
       > "${evidence_dir}/$(basename "${core}").skipped"
     echo "core: ${core} skipped (over cap)"
   else
     echo "core: stored ${out} (${size} bytes)"
   fi
+}
+
+# True unless CHAOS_NEWER_THAN names a file that <path> is not newer than, so cores
+# left by an earlier job in a shared directory are not attributed to this run.
+chaos_is_current() {
+  [ -z "${CHAOS_NEWER_THAN:-}" ] || [ "$1" -nt "${CHAOS_NEWER_THAN}" ]
 }
 
 # Copy cores, replay_pid*.log and hs_err_pid*.jfr from the given directories.
@@ -55,16 +70,22 @@ chaos_collect_crash_files() {
   local evidence_dir=$1
   shift
   mkdir -p "${evidence_dir}"
-  local dir f found=0
+  local dir f found=0 seen=" "
   for dir in "$@"; do
     [ -n "${dir}" ] && [ -d "${dir}" ] || continue
+    # Callers pass overlapping directories (cwd, error-file dir); scan each once.
+    dir=$(cd "${dir}" && pwd)
+    case "${seen}" in *" ${dir} "*) continue ;; esac
+    seen="${seen}${dir} "
     for f in "${dir}"/core "${dir}"/core.* "${dir}"/core_*; do
       [ -f "${f}" ] || continue
+      chaos_is_current "${f}" || continue
       found=1
       chaos_store_core "${f}" "${evidence_dir}"
     done
     for f in "${dir}"/replay_pid*.log "${dir}"/hs_err_pid*.jfr; do
       [ -f "${f}" ] || continue
+      chaos_is_current "${f}" || continue
       found=1
       cp "${f}" "${evidence_dir}/" && echo "crash file: copied ${f}"
     done
@@ -84,7 +105,9 @@ chaos_sample_native_memory_once() {
       [ -r "${CHAOS_CGROUP_ROOT}/memory/${f}" ] && echo "cgroup ${f}=$(cat "${CHAOS_CGROUP_ROOT}/memory/${f}")"
     done
     # jcmd attach can hang on a wedged JVM, so bound it.
-    if command -v jcmd >/dev/null 2>&1; then
+    if [ "${CHAOS_SAMPLE_JCMD:-1}" = 0 ]; then
+      echo "jcmd sampling disabled"
+    elif command -v jcmd >/dev/null 2>&1; then
       timeout 20 jcmd "${pid}" VM.native_memory summary 2>&1 || echo "jcmd failed or timed out (rc=$?)"
     else
       echo "jcmd not available"
@@ -96,6 +119,8 @@ chaos_sample_native_memory_once() {
 # the parent's child when one exists, else the parent itself.
 chaos_sampler_loop() {
   local parent=$1 file=$2 interval=$3 pid
+  # Let `timeout` fork the JVM first, or the first sample targets `timeout` itself.
+  sleep 1
   while kill -0 "${parent}" 2>/dev/null; do
     pid=$(pgrep -P "${parent}" 2>/dev/null | head -1)
     chaos_sample_native_memory_once "${pid:-${parent}}" "${file}"
@@ -107,12 +132,14 @@ chaos_sampler_loop() {
 chaos_start_sampler() {
   local parent=$1 file=$2
   mkdir -p "$(dirname "${file}")"
-  chaos_sampler_loop "${parent}" "${file}" "${CHAOS_SAMPLE_INTERVAL:-30}" &
+  # Detached from the harness's stdout/stderr so a straggling sleep or jcmd cannot hold the job log open.
+  chaos_sampler_loop "${parent}" "${file}" "${CHAOS_SAMPLE_INTERVAL:-30}" >/dev/null 2>&1 &
   CHAOS_SAMPLER_PID=$!
 }
 
 chaos_stop_sampler() {
   [ -n "${CHAOS_SAMPLER_PID:-}" ] || return 0
+  pkill -P "${CHAOS_SAMPLER_PID}" 2>/dev/null
   kill "${CHAOS_SAMPLER_PID}" 2>/dev/null
   wait "${CHAOS_SAMPLER_PID}" 2>/dev/null
   CHAOS_SAMPLER_PID=
