@@ -374,15 +374,21 @@ static void restoreSignalHandler(int signo, siginfo_t* siginfo, void* ucontext) 
     signal(signo, SIG_DFL);
 }
 
-SigAction OS::replaceCrashHandler(SigAction action) {
+// Installs action as a 3-argument handler for signo. A default disposition comes back as
+// restoreSignalHandler, so an unrecovered fault chained to it repeats with the default action.
+static SigAction replaceFaultHandler(int signo, SigAction action) {
     struct sigaction sa;
-    sigaction(SIGSEGV, NULL, &sa);
+    sigaction(signo, NULL, &sa);
     SigAction old_action = sa.sa_handler == SIG_DFL ? restoreSignalHandler : sa.sa_sigaction;
     sigemptyset(&sa.sa_mask);
     sa.sa_sigaction = action;
     sa.sa_flags |= SA_SIGINFO | SA_RESTART | SA_NODEFER;
-    sigaction(SIGSEGV, &sa, NULL);
+    sigaction(signo, &sa, NULL);
     return old_action;
+}
+
+SigAction OS::replaceCrashHandler(SigAction action) {
+    return replaceFaultHandler(SIGSEGV, action);
 }
 
 int OS::getProfilingSignal(int mode) {
@@ -1470,12 +1476,7 @@ SigAction OS::replaceSigsegvHandler(SigAction action) {
 }
 
 SigAction OS::replaceSigbusHandler(SigAction action) {
-    struct sigaction sa;
-    sigaction(SIGBUS, NULL, &sa);
-    SigAction old_action = sa.sa_sigaction;
-    sa.sa_sigaction = action;
-    sigaction(SIGBUS, &sa, NULL);
-    return old_action;
+    return replaceFaultHandler(SIGBUS, action);
 }
 
 // ============================================================================

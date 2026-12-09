@@ -94,8 +94,6 @@ predicates. More detection-dependent setup:
   on `COMPILED_METHOD_LOAD` to turn it on.
 - `can_retransform_any_class` is disabled on J9 (`vmEntry.cpp:502`).
 - The JFR `RequestStackTrace` extension is probed only on HotSpot (`vmEntry.cpp:519-521`).
-- The profiler installs its SIGSEGV/SIGBUS handlers only on HotSpot and J9
-  (`Profiler::setupSignalHandlers()`).
 - On Zing, `GC_TRACES | LAST_JAVA_PC` is forced into `_safe_mode` (`Profiler::start()`).
 
 `JVMSupport::initialize()` (`jvmSupport.cpp:32-57`) runs after detection, from

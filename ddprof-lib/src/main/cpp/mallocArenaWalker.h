@@ -17,7 +17,7 @@
 enum ArenaWalkStatus {
   ARENA_WALK_OK,
   ARENA_WALK_UNSUPPORTED_PLATFORM,  // not Linux with glibc
-  ARENA_WALK_UNSUPPORTED_JVM,       // no SIGSEGV recovery on this JVM
+  ARENA_WALK_UNSUPPORTED_JVM,       // SIGSEGV/SIGBUS handler not installed
   ARENA_WALK_REPLACED_ALLOCATOR,    // malloc is not glibc's
   ARENA_WALK_HUGETLB_TUNABLE,       // heap size differs from HEAP_MAX_SIZE
   ARENA_WALK_NO_SEED,               // no non-main-arena chunk available

@@ -146,6 +146,7 @@ shell-unit-tests:
   image: ${PREPARE_IMAGE}
   script:
     - bash .gitlab/scripts/tests/includes_test.sh
+    - bash .gitlab/scripts/tests/test_fuzz_vault_checksum.sh
     - bash .gitlab/scripts/tests/test_check_stack_top.sh
     - bash .gitlab/scripts/tests/test_generate_benchmarks.sh
     - bash ddprof-lib/src/test/resources/native-libs/ddprof-admission/test_makefile_libc_gate.sh

@@ -102,8 +102,8 @@ protected:
     }
 
     static bool step(WalkPc& pc, uintptr_t& sp, uintptr_t& fp, uintptr_t bottom,
-                     int depth, StackFrame& frame, bool* truncated = nullptr) {
-        return advanceDwarfFrame(pc, sp, fp, bottom, depth, frame, Profiler::instance(), truncated);
+                     LeafLink& leaf, StackFrame& frame, bool* truncated = nullptr) {
+        return advanceDwarfFrame(pc, sp, fp, bottom, leaf, frame, Profiler::instance(), truncated);
     }
 };
 
@@ -115,19 +115,20 @@ TEST_F(SignalFrameTest, RestoresExactPcAndRegistersThenUsesInterruptedLr) {
         sampled.uc_mcontext.pc = reinterpret_cast<uintptr_t>(trampoline_code + instruction);
         sampled.uc_mcontext.regs[30] = 0x5a5f00000908ULL; // handler LR must not escape
         StackFrame frame(&sampled);
+        LeafLink leaf = LeafLink::fromContext(&sampled);
         WalkPc pc;
         pc.setReturnAddress(trampoline_code + instruction);
         uintptr_t sp = reinterpret_cast<uintptr_t>(stack.data()), fp = 0;
         uintptr_t bottom = reinterpret_cast<uintptr_t>(stack.data() + stack.size());
         bool truncated = false;
-        ASSERT_TRUE(step(pc, sp, fp, bottom, 2, frame, &truncated));
+        ASSERT_TRUE(step(pc, sp, fp, bottom, leaf, frame, &truncated));
         EXPECT_FALSE(truncated);
         EXPECT_EQ(static_cast<const void*>(leaf_code), pc.raw());
         EXPECT_FALSE(pc.isReturnAddress());
         EXPECT_EQ(saved->uc_mcontext.sp, sp);
         EXPECT_EQ(1u, fp);
         EXPECT_EQ(reinterpret_cast<uintptr_t>(caller_pc), frame.link());
-        ASSERT_TRUE(step(pc, sp, fp, bottom, 3, frame));
+        ASSERT_TRUE(step(pc, sp, fp, bottom, leaf, frame));
         EXPECT_EQ(caller_pc, pc.raw());
         EXPECT_TRUE(pc.isReturnAddress());
         EXPECT_EQ(reinterpret_cast<uintptr_t>(trampoline_code + instruction), sampled.uc_mcontext.pc);
@@ -145,11 +146,12 @@ TEST_F(SignalFrameTest, ExplicitSignalCfiTakesPrecedenceOverAbiFallback) {
     ucontext_t sampled{};
     sampled.uc_mcontext.pc = reinterpret_cast<uintptr_t>(cfi_restorer + 1);
     StackFrame frame(&sampled);
+    LeafLink leaf = LeafLink::fromContext(&sampled);
     WalkPc pc;
     pc.setExactAddress(cfi_restorer + 1);
     uintptr_t sp = reinterpret_cast<uintptr_t>(stack), fp = 0;
     bool truncated = false;
-    ASSERT_TRUE(step(pc, sp, fp, reinterpret_cast<uintptr_t>(stack + 4), 2, frame, &truncated));
+    ASSERT_TRUE(step(pc, sp, fp, reinterpret_cast<uintptr_t>(stack + 4), leaf, frame, &truncated));
     EXPECT_FALSE(truncated);
     EXPECT_EQ(caller_pc, pc.raw());
     EXPECT_FALSE(pc.isReturnAddress());
@@ -176,12 +178,13 @@ TEST_F(SignalFrameTest, RejectsIncompleteOrMisalignedSignalFrame) {
     for (int invalid : {0, 1}) {
         ucontext_t sampled{};
         StackFrame frame(&sampled);
+        LeafLink leaf = LeafLink::fromContext(&sampled);
         WalkPc pc;
         pc.setReturnAddress(trampoline_code + 1);
         uintptr_t sp = reinterpret_cast<uintptr_t>(stack.data()) + invalid, fp = 0;
         uintptr_t bottom = invalid == 0 ? sp + sizeof(siginfo_t) : reinterpret_cast<uintptr_t>(stack.data() + stack.size());
         bool truncated = false;
-        EXPECT_FALSE(step(pc, sp, fp, bottom, 2, frame, &truncated));
+        EXPECT_FALSE(step(pc, sp, fp, bottom, leaf, frame, &truncated));
         EXPECT_TRUE(truncated);
         EXPECT_EQ(static_cast<const void*>(trampoline_code + 1), pc.raw());
     }
@@ -196,11 +199,12 @@ TEST_F(SignalFrameTest, AcceptsFrameEndingAtSavedPc) {
     for (size_t span : {required, required - 1}) {
         ucontext_t sampled{};
         StackFrame frame(&sampled);
+        LeafLink leaf = LeafLink::fromContext(&sampled);
         WalkPc pc;
         pc.setReturnAddress(trampoline_code + 1);
         uintptr_t sp = base, fp = 0;
         bool truncated = false;
-        EXPECT_EQ(span == required, step(pc, sp, fp, base + span, 2, frame, &truncated));
+        EXPECT_EQ(span == required, step(pc, sp, fp, base + span, leaf, frame, &truncated));
         EXPECT_EQ(span != required, truncated);
     }
 }
@@ -213,10 +217,11 @@ TEST_F(SignalFrameTest, RejectsBackwardMisalignedOrOutOfRangeInterruptedSp) {
         saved->uc_mcontext.sp = interrupted_sp;
         ucontext_t sampled{};
         StackFrame frame(&sampled);
+        LeafLink leaf = LeafLink::fromContext(&sampled);
         WalkPc pc;
         pc.setReturnAddress(trampoline_code + 1);
         uintptr_t sp = base, fp = 0;
-        EXPECT_FALSE(step(pc, sp, fp, bottom, 2, frame));
+        EXPECT_FALSE(step(pc, sp, fp, bottom, leaf, frame));
         EXPECT_EQ(base, sp);
     }
 }
@@ -228,10 +233,11 @@ TEST_F(SignalFrameTest, RejectsMissingOrMisalignedInterruptedPc) {
         saved->uc_mcontext.pc = interrupted_pc;
         ucontext_t sampled{};
         StackFrame frame(&sampled);
+        LeafLink leaf = LeafLink::fromContext(&sampled);
         WalkPc pc;
         pc.setReturnAddress(trampoline_code + 1);
         uintptr_t sp = reinterpret_cast<uintptr_t>(stack.data()), fp = 0;
-        EXPECT_FALSE(step(pc, sp, fp, reinterpret_cast<uintptr_t>(stack.data() + stack.size()), 2, frame));
+        EXPECT_FALSE(step(pc, sp, fp, reinterpret_cast<uintptr_t>(stack.data() + stack.size()), leaf, frame));
     }
 }
 
@@ -241,10 +247,11 @@ TEST_F(SignalFrameTest, DoesNotRestoreAtUnrecognizedVdsoInstruction) {
     ucontext_t sampled{};
     sampled.uc_mcontext.pc = reinterpret_cast<uintptr_t>(trampoline_code + 3);
     StackFrame frame(&sampled);
+    LeafLink leaf = LeafLink::fromContext(&sampled);
     WalkPc pc;
     pc.setReturnAddress(trampoline_code + 3);
     uintptr_t sp = reinterpret_cast<uintptr_t>(stack.data()), fp = 0;
-    EXPECT_FALSE(step(pc, sp, fp, reinterpret_cast<uintptr_t>(stack.data() + stack.size()), 2, frame));
+    EXPECT_FALSE(step(pc, sp, fp, reinterpret_cast<uintptr_t>(stack.data() + stack.size()), leaf, frame));
     EXPECT_TRUE(frame.isInterruptedPC(trampoline_code + 3));
 }
 
@@ -254,11 +261,12 @@ TEST_F(SignalFrameTest, TruncatesAtRestorerOutsideVdso) {
     ucontext_t sampled{};
     sampled.uc_mcontext.pc = reinterpret_cast<uintptr_t>(custom_restorer + 1);
     StackFrame frame(&sampled);
+    LeafLink leaf = LeafLink::fromContext(&sampled);
     WalkPc pc;
     pc.setReturnAddress(custom_restorer + 1);
     uintptr_t sp = reinterpret_cast<uintptr_t>(stack.data()), fp = 0;
     bool truncated = false;
-    EXPECT_FALSE(step(pc, sp, fp, reinterpret_cast<uintptr_t>(stack.data() + stack.size()), 2, frame, &truncated));
+    EXPECT_FALSE(step(pc, sp, fp, reinterpret_cast<uintptr_t>(stack.data() + stack.size()), leaf, frame, &truncated));
     EXPECT_TRUE(truncated);
     EXPECT_TRUE(frame.isInterruptedPC(custom_restorer + 1));
 }
@@ -270,12 +278,13 @@ TEST_F(SignalFrameTest, RecoversAtTheTrustedRestorerOutsideVdso) {
         auto* saved = savedContext(stack);
         ucontext_t sampled{};
         StackFrame frame(&sampled);
+        LeafLink leaf = LeafLink::fromContext(&sampled);
         WalkPc pc;
         pc.setReturnAddress(kernel_restorer + instruction);
         ASSERT_EQ(nullptr, Profiler::instance()->findLibraryByAddress(pc.attribution()));
         uintptr_t sp = reinterpret_cast<uintptr_t>(stack.data()), fp = 0;
         bool truncated = false;
-        ASSERT_TRUE(step(pc, sp, fp, reinterpret_cast<uintptr_t>(stack.data() + stack.size()), 2, frame, &truncated));
+        ASSERT_TRUE(step(pc, sp, fp, reinterpret_cast<uintptr_t>(stack.data() + stack.size()), leaf, frame, &truncated));
         EXPECT_FALSE(truncated);
         EXPECT_EQ(static_cast<const void*>(leaf_code), pc.raw());
         EXPECT_EQ(saved->uc_mcontext.sp, sp);
@@ -341,11 +350,12 @@ TEST_F(SignalFrameTest, SuccessfulRecoveryPreservesPriorTruncation) {
     ucontext_t sampled{};
     sampled.uc_mcontext.pc = reinterpret_cast<uintptr_t>(trampoline_code + 1);
     StackFrame frame(&sampled);
+    LeafLink leaf = LeafLink::fromContext(&sampled);
     WalkPc pc;
     pc.setReturnAddress(trampoline_code + 1);
     uintptr_t sp = reinterpret_cast<uintptr_t>(stack.data()), fp = 0;
     bool truncated = true;
-    EXPECT_TRUE(step(pc, sp, fp, reinterpret_cast<uintptr_t>(stack.data() + stack.size()), 2, frame, &truncated));
+    EXPECT_TRUE(step(pc, sp, fp, reinterpret_cast<uintptr_t>(stack.data() + stack.size()), leaf, frame, &truncated));
     EXPECT_TRUE(truncated);
     EXPECT_EQ(static_cast<const void*>(leaf_code), pc.raw());
 }
@@ -354,13 +364,15 @@ TEST_F(SignalFrameTest, OtherSyscallsRetainNormalCfiWithoutTruncation) {
     alignas(16) SignalStack stack{};
     ucontext_t sampled{};
     sampled.uc_mcontext.pc = reinterpret_cast<uintptr_t>(other_syscall_code + 1);
+    sampled.uc_mcontext.sp = reinterpret_cast<uintptr_t>(stack.data());
     sampled.uc_mcontext.regs[30] = reinterpret_cast<uintptr_t>(caller_pc);
     StackFrame frame(&sampled);
+    LeafLink leaf = LeafLink::fromContext(&sampled);
     WalkPc pc;
     pc.setExactAddress(other_syscall_code + 1);
     uintptr_t sp = reinterpret_cast<uintptr_t>(stack.data()), fp = 0;
     bool truncated = false;
-    EXPECT_TRUE(step(pc, sp, fp, reinterpret_cast<uintptr_t>(stack.data() + stack.size()), 1, frame, &truncated));
+    EXPECT_TRUE(step(pc, sp, fp, reinterpret_cast<uintptr_t>(stack.data() + stack.size()), leaf, frame, &truncated));
     EXPECT_FALSE(truncated);
     EXPECT_EQ(caller_pc, pc.raw());
     EXPECT_TRUE(frame.isInterruptedPC(other_syscall_code + 1));
@@ -377,11 +389,12 @@ TEST_F(SignalFrameTest, UnregisteredRestorersStopWithTruncationOnRecoveringVms) 
             ucontext_t sampled{};
             sampled.uc_mcontext.pc = reinterpret_cast<uintptr_t>(unregistered_restorer + instruction);
             StackFrame frame(&sampled);
+            LeafLink leaf = LeafLink::fromContext(&sampled);
             WalkPc pc;
             pc.setExactAddress(unregistered_restorer + instruction);
             ASSERT_EQ(nullptr, Profiler::instance()->findLibraryByAddress(pc.attribution()));
             bool truncated = false;
-            EXPECT_FALSE(step(pc, sp, fp, reinterpret_cast<uintptr_t>(stack + 32), 2, frame, &truncated));
+            EXPECT_FALSE(step(pc, sp, fp, reinterpret_cast<uintptr_t>(stack + 32), leaf, frame, &truncated));
             EXPECT_TRUE(truncated);
             EXPECT_EQ(unregistered_restorer + instruction, pc.raw());
         }
@@ -397,11 +410,12 @@ TEST_F(SignalFrameTest, NonRecoveringVmsDoNotProbeUnmappedCode) {
     ucontext_t sampled{};
     sampled.uc_mcontext.pc = 0x5a5f00000908ULL; // deliberately has no readable backing
     StackFrame frame(&sampled);
+    LeafLink leaf = LeafLink::fromContext(&sampled);
     WalkPc pc;
     pc.setExactAddress(reinterpret_cast<const void*>(sampled.uc_mcontext.pc));
     ASSERT_EQ(nullptr, Profiler::instance()->findLibraryByAddress(pc.attribution()));
     bool truncated = false;
-    EXPECT_TRUE(step(pc, sp, fp, reinterpret_cast<uintptr_t>(stack + 32), 2, frame, &truncated));
+    EXPECT_TRUE(step(pc, sp, fp, reinterpret_cast<uintptr_t>(stack + 32), leaf, frame, &truncated));
     EXPECT_FALSE(truncated);
     EXPECT_EQ(caller_pc, pc.raw());
 }
