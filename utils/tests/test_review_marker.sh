@@ -826,9 +826,21 @@ EOF
   expect "pi adapter ignores other tools" 0 "" pi_hook read "gh pr create"
   expect "pi adapter ignores unrelated bash" 0 "" pi_hook bash "ls -la"
   expect "pi adapter blocks pr create without marker" 2 "Run the pre-pr-review skill" pi_hook bash "gh pr create --fill"
-  expect "pi adapter allows a checkout without the hook" 0 "" pi_hook bash "gh pr create" "$TEMP_DIR/nogit"
   mkdir -p sub/dir
   expect "pi adapter blocks pr create from a subdirectory" 2 "Run the pre-pr-review skill" pi_hook bash "gh pr create --fill" "$PWD/sub/dir"
+  git worktree add -q "$TEMP_DIR/pi-wt"
+  expect "pi adapter blocks pr create in a sibling worktree" 2 "Run the pre-pr-review skill" pi_hook bash "gh pr create --fill" "$TEMP_DIR/pi-wt"
+  expect "pi adapter allows commands outside any checkout" 0 "" pi_hook bash "gh pr create" "$TEMP_DIR/nogit"
+  git clone -q -b main "$TEMP_DIR/pi-origin.git" "$TEMP_DIR/pi-clone" && mkdir -p "$TEMP_DIR/pi-clone/sub"
+  expect "pi adapter allows pr create in another clone" 0 "" pi_hook bash "gh pr create --fill" "$TEMP_DIR/pi-clone/sub"
+  # The checkout Pi works in may be untrusted: only the adapter's own checkout's hook runs.
+  printf '%s' "$PAYLOAD" > "$TEMP_DIR/pi-clone/.claude/hooks/require-fresh-review.py"
+  pi_hook bash "ls" "$TEMP_DIR/pi-clone/sub" >/dev/null 2>&1 || true
+  not_run "pi adapter ignores the working checkout's hook"
+  mkdir -p "$TEMP_DIR/copied/.pi/extensions" && cp .pi/extensions/require-fresh-review.ts "$TEMP_DIR/copied/.pi/extensions/"
+  expect "pi adapter allows everything without a hook in its checkout" 0 "" \
+    node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
+    "$TEMP_DIR/copied/.pi/extensions/require-fresh-review.ts" "$PWD" bash "gh pr create --fill"
   marker write --tool t >/dev/null
   expect "pi adapter allows pr create when fresh" 0 "" pi_hook bash "gh pr create --fill"
 else

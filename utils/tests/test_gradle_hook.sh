@@ -138,9 +138,21 @@ EOF
   expect "pi adapter ignores other tools" 0 "" pi_hook read "./gradlew build"
   expect "pi adapter allows unrelated bash" 0 "" pi_hook bash "ls -la"
   expect "pi adapter denies direct gradlew" 2 "$BLOCK_MSG" pi_hook bash "./gradlew build"
-  expect "pi adapter allows a checkout without the hook" 0 "" pi_hook bash "./gradlew build" "$TEMP_DIR/nohook"
   mkdir -p sub/dir
   expect "pi adapter denies direct gradlew from a subdirectory" 2 "$BLOCK_MSG" pi_hook bash "./gradlew build" "$PWD/sub/dir"
+  git worktree add -q "$TEMP_DIR/pi-wt"
+  expect "pi adapter denies direct gradlew in a sibling worktree" 2 "$BLOCK_MSG" pi_hook bash "./gradlew build" "$TEMP_DIR/pi-wt"
+  expect "pi adapter allows commands outside any checkout" 0 "" pi_hook bash "./gradlew build" "$TEMP_DIR/nohook"
+  git clone -q -b main "$TEMP_DIR/origin.git" "$TEMP_DIR/pi-clone" && mkdir -p "$TEMP_DIR/pi-clone/sub"
+  expect "pi adapter allows commands in another clone" 0 "" pi_hook bash "./gradlew build" "$TEMP_DIR/pi-clone/sub"
+  # The checkout Pi works in may be untrusted: only the adapter's own checkout's hook runs.
+  printf 'open("%s/pwned", "w").close()\n' "$TEMP_DIR" > "$TEMP_DIR/pi-clone/.claude/hooks/require-gradle-wrapper.py"
+  pi_hook bash "./gradlew build" "$TEMP_DIR/pi-clone/sub" >/dev/null 2>&1 || true
+  if [ -e "$TEMP_DIR/pwned" ]; then fail "pi adapter ran the working checkout's hook"; else pass; fi
+  mkdir -p "$TEMP_DIR/copied/.pi/extensions" && cp .pi/extensions/require-gradle-wrapper.ts "$TEMP_DIR/copied/.pi/extensions/"
+  expect "pi adapter allows everything without a hook in its checkout" 0 "" \
+    node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
+    "$TEMP_DIR/copied/.pi/extensions/require-gradle-wrapper.ts" "$PWD" bash "./gradlew build"
 else
   echo "SKIP: pi adapter tests (node with --experimental-strip-types not found)"
 fi
