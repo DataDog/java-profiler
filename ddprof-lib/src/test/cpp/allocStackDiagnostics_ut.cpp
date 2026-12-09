@@ -390,6 +390,25 @@ TEST_F(AllocStackDiagnosticsTest, TaskBlockAnchorMismatchRetriesAtDepthOneAndIsC
     EXPECT_EQ(0, Counters::getCounter(TASK_BLOCK_EXIT_DEPTH_FALLBACK));
 }
 
+TEST_F(AllocStackDiagnosticsTest, TaskBlockAnchoredCaptureAtTheLimitIsNotMarkedTruncated) {
+    // The depth-8 limit leaves exactly 8 frames below the anchor: 2 skipped + anchor + 8.
+    expected.resize(11);
+    for (int i = 0; i < 11; i++) expected[i] = {reinterpret_cast<jmethodID>(0x1000 + i), 7 + i};
+
+    u64 id = recordTaskTrace(anchoredStart(3, expected[2].method));
+
+    assertTrace(id, 8, false, 3);
+}
+
+TEST_F(AllocStackDiagnosticsTest, TaskBlockAnchoredCaptureBeyondTheLimitIsTruncated) {
+    expected.resize(12);
+    for (int i = 0; i < 12; i++) expected[i] = {reinterpret_cast<jmethodID>(0x1000 + i), 7 + i};
+
+    u64 id = recordTaskTrace(anchoredStart(3, expected[2].method));
+
+    assertTrace(id, 8, true, 3);
+}
+
 TEST_F(AllocStackDiagnosticsTest, TaskBlockAnchorBeyondTheStackCountsAFallbackNotAMismatch) {
     expected.resize(3);
     for (int i = 0; i < 3; i++) expected[i] = {reinterpret_cast<jmethodID>(0x1000 + i), 7 + i};

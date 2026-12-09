@@ -777,24 +777,26 @@ int Profiler::convertNativeTrace(int native_frames, const void **callchain,
 }
 
 int Profiler::captureJVMTIFrames(jthread thread, int start_depth,
-                                 CallTraceBuffer* buffer, bool& truncated) {
+                                 CallTraceBuffer* buffer, bool& truncated,
+                                 int extra_frames) {
   truncated = false;
   ASGCT_CallFrame *frames = buffer->_asgct_frames;
   jvmtiFrameInfo *jvmti_frames = buffer->_jvmti_frames;
   jint num_frames = 0;
-  int limit = _max_stack_depth + (_max_stack_depth < INT_MAX);
+  int max_frames = _max_stack_depth + (_max_stack_depth <= INT_MAX - extra_frames ? extra_frames : 0);
+  int limit = max_frames + (max_frames < INT_MAX);
   if (VM::jvmti()->GetStackTrace(thread, start_depth, limit,
                                  jvmti_frames, &num_frames) != JVMTI_ERROR_NONE ||
       num_frames <= 0) {
     return 0;
   }
-  truncated = num_frames > _max_stack_depth;
-  if (truncated) num_frames = _max_stack_depth;
+  truncated = num_frames > max_frames;
+  if (truncated) num_frames = max_frames;
   copyJvmtiFrames(frames, jvmti_frames, num_frames);
   // A VT's logical stack omits carrier frames. Mark a detected continuation
   // boundary when there is room, rather than reporting it as missing frames.
   if (VM::isHotspot() && VM::hotspot_version() >= 21 &&
-      num_frames < _max_stack_depth) {
+      num_frames < max_frames) {
     VMThread* carrier = VMThread::current();
     if (carrier != nullptr && carrier->isCarryingVirtualThread()) {
       frames[num_frames].bci = BCI_NATIVE_FRAME;
@@ -1405,7 +1407,7 @@ Profiler::TaskBlockRecordResult Profiler::recordTaskBlock(
     if (start.anchored()) {
       // Calibrated: capture the anchor frame too, so one capture both proves the stack has the
       // calibrated shape and yields the trace once the anchor is dropped.
-      num_frames = captureJVMTIFrames(thread, start.depth - 1, buffer, truncated);
+      num_frames = captureJVMTIFrames(thread, start.depth - 1, buffer, truncated, 1);
       if (num_frames > 1 && start.matches(buffer->_asgct_frames[0].method_id)) {
         first_frame = 1;
         num_frames--;

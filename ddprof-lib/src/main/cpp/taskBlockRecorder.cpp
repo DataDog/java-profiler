@@ -137,17 +137,19 @@ static std::atomic<int> g_exit_start_depth[kExitStackKinds] = {{1}, {1}};
 static std::atomic<jmethodID> g_exit_anchors[kExitStackKinds][StackStart::kMaxAnchors] = {};
 
 int exitStartDepth(ExitStackKind kind) {
-  return g_exit_start_depth[static_cast<int>(kind)].load(std::memory_order_relaxed);
+  return g_exit_start_depth[static_cast<int>(kind)].load(std::memory_order_acquire);
 }
 
-// Relaxed is enough: depth and anchors are hints validated on every capture, so a read torn
-// by a concurrent recalibration is rejected by the anchor check and retried at depth 1.
+// The depth is published last (release) and read first (acquire), so a reader that sees a
+// calibrated depth also sees its anchors. A depth without anchors is not trusted: it reads as 1.
 StackStart exitStackStart(ExitStackKind kind) {
   int i = static_cast<int>(kind);
-  StackStart start(g_exit_start_depth[i].load(std::memory_order_relaxed));
+  int depth = g_exit_start_depth[i].load(std::memory_order_acquire);
+  StackStart start(1);
   for (int a = 0; a < StackStart::kMaxAnchors; a++) {
     start.anchors[a] = g_exit_anchors[i][a].load(std::memory_order_relaxed);
   }
+  if (start.anchored()) start.depth = depth;
   return start;
 }
 
@@ -164,21 +166,22 @@ bool setExitStartDepth(ExitStackKind kind, int depth, jmethodID anchor) {
   if (depth < 2) return false;
   int i = static_cast<int>(kind);
   std::atomic<jmethodID>* anchors = g_exit_anchors[i];
-  if (depth != g_exit_start_depth[i].load(std::memory_order_relaxed)) {
-    // A new depth invalidates the anchors recorded for the old one.
+  bool new_depth = depth != g_exit_start_depth[i].load(std::memory_order_relaxed);
+  if (new_depth) {
+    // Readers see depth 1 while the anchors of the old depth are replaced.
+    g_exit_start_depth[i].store(1, std::memory_order_release);
     for (int a = 0; a < StackStart::kMaxAnchors; a++) anchors[a].store(nullptr, std::memory_order_relaxed);
-    g_exit_start_depth[i].store(depth, std::memory_order_relaxed);
   }
-  // Probes through other entries of the same chain share the depth and add their anchor; a
-  // full list drops the extra one, whose exits then retry at depth 1.
-  for (int a = 0; anchor != nullptr && a < StackStart::kMaxAnchors; a++) {
-    jmethodID known = anchors[a].load(std::memory_order_relaxed);
-    if (known == anchor) break;
-    if (known == nullptr) {
-      anchors[a].store(anchor, std::memory_order_relaxed);
-      break;
-    }
+  // Probes through other entries of the same chain share the depth and add their anchor.
+  bool stored = anchor == nullptr;
+  for (int a = 0; !stored && a < StackStart::kMaxAnchors; a++) {
+    jmethodID expected = nullptr;
+    stored = anchors[a].compare_exchange_strong(expected, anchor, std::memory_order_relaxed) ||
+             expected == anchor;
   }
+  // A full list drops the extra anchor: its exits then retry at depth 1.
+  if (!stored) Counters::increment(TASK_BLOCK_EXIT_ANCHOR_OVERFLOW);
+  if (new_depth) g_exit_start_depth[i].store(depth, std::memory_order_release);
   return true;
 }
 
@@ -205,7 +208,7 @@ bool calibrateExitStartDepth(jvmtiEnv* jvmti, ExitStackKind kind) {
 
 void resetExitStartDepthsForTest() {
   for (int i = 0; i < kExitStackKinds; i++) {
-    g_exit_start_depth[i].store(1, std::memory_order_relaxed);
+    g_exit_start_depth[i].store(1, std::memory_order_release);
     for (int a = 0; a < StackStart::kMaxAnchors; a++) {
       g_exit_anchors[i][a].store(nullptr, std::memory_order_relaxed);
     }

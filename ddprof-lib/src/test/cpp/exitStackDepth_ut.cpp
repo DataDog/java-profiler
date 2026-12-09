@@ -5,6 +5,7 @@
 
 #include <gtest/gtest.h>
 
+#include "counters.h"
 #include "taskBlockRecorder.h"
 
 class ExitStackDepthTest : public ::testing::Test {
@@ -133,4 +134,25 @@ TEST_F(ExitStackDepthTest, StackStartFromADepthHasNoAnchor) {
   EXPECT_EQ(5, start.depth);
   EXPECT_FALSE(start.anchored());
   EXPECT_FALSE(start.matches(nullptr));
+}
+
+TEST_F(ExitStackDepthTest, DepthWithoutAnchorIsNotTrustedAndExitsStartAtOne) {
+  ASSERT_TRUE(setExitStartDepth(ExitStackKind::PARK, 9));
+  EXPECT_EQ(9, exitStartDepth(ExitStackKind::PARK));
+  StackStart start = exitStackStart(ExitStackKind::PARK);
+  EXPECT_EQ(1, start.depth);
+  EXPECT_FALSE(start.anchored());
+}
+
+TEST_F(ExitStackDepthTest, AnchorOverflowIsCountedOncePerDroppedAnchor) {
+  Counters::set(TASK_BLOCK_EXIT_ANCHOR_OVERFLOW, 0);
+  for (int i = 1; i <= StackStart::kMaxAnchors; i++) {
+    ASSERT_TRUE(setExitStartDepth(ExitStackKind::PAIRED, 6, reinterpret_cast<jmethodID>(i * 0x10)));
+  }
+  EXPECT_EQ(0, Counters::getCounter(TASK_BLOCK_EXIT_ANCHOR_OVERFLOW));
+  // A repeat of a stored anchor is not an overflow.
+  ASSERT_TRUE(setExitStartDepth(ExitStackKind::PAIRED, 6, reinterpret_cast<jmethodID>(0x10)));
+  EXPECT_EQ(0, Counters::getCounter(TASK_BLOCK_EXIT_ANCHOR_OVERFLOW));
+  ASSERT_TRUE(setExitStartDepth(ExitStackKind::PAIRED, 6, reinterpret_cast<jmethodID>(0x990)));
+  EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_EXIT_ANCHOR_OVERFLOW));
 }

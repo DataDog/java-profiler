@@ -808,7 +808,10 @@ Java_com_datadoghq_profiler_JavaProfiler_setExitStartDepthForTest0(
     JNIEnv *env, jclass unused, jint kind, jint depth) {
 #ifdef DEBUG
   if (kind < 0 || kind >= kExitStackKinds) return JNI_FALSE;
-  return setExitStartDepth(static_cast<ExitStackKind>(kind), depth) ? JNI_TRUE : JNI_FALSE;
+  // A depth without an anchor is not used, so tests publish a placeholder no frame matches.
+  jmethodID placeholder = reinterpret_cast<jmethodID>(static_cast<uintptr_t>(1));
+  return setExitStartDepth(static_cast<ExitStackKind>(kind), depth, placeholder)
+      ? JNI_TRUE : JNI_FALSE;
 #else
   return JNI_FALSE;
 #endif // DEBUG

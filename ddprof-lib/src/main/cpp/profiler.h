@@ -863,8 +863,9 @@ public:
   // Caller holds its stripe lock and supplies CallTraceBuffer::capacity() space,
   // including the one-extra-frame truncation probe. Converts to ASGCT format and
   // marks detected continuation roots; returns 0 on error/empty capture.
+  // extra_frames raises the limit for leading frames the caller drops afterwards.
   int captureJVMTIFrames(jthread thread, int start_depth, CallTraceBuffer* buffer,
-                         bool& truncated);
+                         bool& truncated, int extra_frames = 0);
   // recording_session: recordingSession() read before the caller resolved
   // anything recording-scoped in event (a class id); a moved one drops the sample.
   u64 recordJVMTISample(u64 weight, int tid, jthread thread, jint event_type, Event *event,
