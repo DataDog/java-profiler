@@ -249,8 +249,10 @@ grep -qF 'MIN_WINDOWS=$(min_windows "${TEST_DURATION}" "${UPLOAD_PERIOD}")' "${S
 # shellcheck disable=SC2016
 grep -qF 'MIN_EXEC_DURATION=$((MIN_WINDOWS * UPLOAD_PERIOD))' "${SCRIPT}" \
   || fail "MIN_EXEC_DURATION must be the window gate's guaranteed coverage (MIN_WINDOWS x UPLOAD_PERIOD)"
+# shellcheck disable=SC2016
 [ "$(grep -c -- '--test-duration="${MIN_EXEC_DURATION}"' "${SCRIPT}")" = 2 ] \
   || fail "both scenario validators must scale their sample floor on MIN_EXEC_DURATION"
+# shellcheck disable=SC2016
 [ "$(grep -c -- '--test-duration="${TEST_DURATION}"' "${SCRIPT}")" = 0 ] \
   || fail "no scenario validator may scale its sample floor on the full TEST_DURATION"
 grep -qF -- "-Ddd.profiling.upload.period=\${UPLOAD_PERIOD}" "${SCRIPT}" \
