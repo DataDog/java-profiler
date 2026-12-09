@@ -332,6 +332,75 @@ TEST_F(TaskBlockSegmentsTest, ShortRealEndBeforeRacingDumpEmitsNothing) {
   EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_SKIPPED_TOO_SHORT));
 }
 
+TEST(TaskBlockSegmentsCapTest, CapsOnlyNonFinalDumpsOnHotspotBeforeJdk15) {
+  constexpr size_t kCap = OpenTaskBlockSegments::kSafepointCaptureCap;
+  EXPECT_EQ(kCap, OpenTaskBlockSegments::captureLimit(8, false));
+  EXPECT_EQ(kCap, OpenTaskBlockSegments::captureLimit(11, false));
+  EXPECT_EQ(kCap, OpenTaskBlockSegments::captureLimit(14, false));
+  EXPECT_EQ(SIZE_MAX, OpenTaskBlockSegments::captureLimit(15, false)) << "handshake JVM";
+  EXPECT_EQ(SIZE_MAX, OpenTaskBlockSegments::captureLimit(21, false));
+  EXPECT_EQ(SIZE_MAX, OpenTaskBlockSegments::captureLimit(-1, false)) << "not HotSpot";
+  EXPECT_EQ(SIZE_MAX, OpenTaskBlockSegments::captureLimit(0, false)) << "version unknown";
+  EXPECT_EQ(SIZE_MAX, OpenTaskBlockSegments::captureLimit(8, true)) << "stop captures all";
+}
+
+// More candidates than the cap: the oldest `cap` advance, the rest keep their open
+// segment untouched, and later dumps and exits report every tick exactly once.
+TEST_F(TaskBlockSegmentsTest, CandidatesBeyondTheCapKeepTheirSegmentOpen) {
+  constexpr int kThreads = 5;
+  constexpr size_t kCap = 2;
+  ThreadFilter::SlotID slots[kThreads];
+  u64 tokens[kThreads];
+  const u64 base = 10 * kMs;
+  for (int i = 0; i < kThreads; i++) {
+    slots[i] = filter.registerThread(kTid + 100 + i);
+    ASSERT_GE(slots[i], 0);
+    // Entry order is the reverse of the slot order: slot kThreads-1 is the oldest.
+    tokens[i] = tracker.enterBlockedRun(&filter, slots[i], OSThreadState::SLEEPING,
+                                        BlockRunOwner::TASK_BLOCK, base + (kThreads - i) * kMs);
+    ASSERT_NE(0ULL, tokens[i]);
+  }
+  const u64 first_dump = base + 20 * kMs;
+  RecordingSink sink;
+  {
+    OpenTaskBlockSegments segments(64);
+    segments.collectWithoutStacksForTest(&filter, &tracker, first_dump, kCap);
+    EXPECT_EQ(static_cast<int>(kCap), segments.emit(&sink, &filter, &tracker, first_dump, false));
+  }
+  ASSERT_EQ(kCap, sink.segments.size());
+  EXPECT_EQ(kThreads - kCap, static_cast<size_t>(Counters::getCounter(TASK_BLOCK_SEGMENTS_DEFERRED)));
+  EXPECT_EQ(kTid + 100 + kThreads - 1, sink.segments[0].tid) << "oldest first";
+  EXPECT_EQ(kTid + 100 + kThreads - 2, sink.segments[1].tid);
+
+  const u64 second_dump = base + 40 * kMs;
+  {
+    OpenTaskBlockSegments segments(64);
+    segments.collectWithoutStacksForTest(&filter, &tracker, second_dump, kCap);
+    // The two advanced segments are now the newest: the deferred ones go next.
+    EXPECT_EQ(static_cast<int>(kCap), segments.emit(&sink, &filter, &tracker, second_dump, false));
+  }
+  ASSERT_EQ(2 * kCap, sink.segments.size());
+  EXPECT_EQ(kTid + 100 + kThreads - 3, sink.segments[2].tid);
+  EXPECT_EQ(kTid + 100 + kThreads - 4, sink.segments[3].tid);
+  EXPECT_EQ(base + 3 * kMs, sink.segments[2].event._start)
+      << "a deferred segment is reported from its entry, not lost";
+  EXPECT_EQ(second_dump, sink.segments[2].event._end);
+
+  // Exits: reported-once threads resume from the dump, the never-captured one from entry.
+  for (int i = 0; i < kThreads; i++) {
+    BlockRunSnapshot snapshot;
+    ASSERT_TRUE(tracker.snapshotAndExitBlockedRun(
+        &filter, slots[i], WallClockBlockTracker::tokenGeneration(tokens[i]), &snapshot));
+    u64 entry = base + (kThreads - i) * kMs;
+    if (i == 0) {
+      EXPECT_FALSE(snapshot.segment_advanced) << "slot 0 was deferred by both dumps";
+      EXPECT_EQ(entry, snapshot.segment_start);
+    } else {
+      EXPECT_TRUE(snapshot.segment_advanced) << "slot " << i;
+    }
+  }
+}
+
 namespace {
 struct Segment {
   u64 generation;

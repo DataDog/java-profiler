@@ -23,23 +23,34 @@ OpenTaskBlockSegments::~OpenTaskBlockSegments() {
   }
 }
 
-void OpenTaskBlockSegments::collect(ThreadFilter* registry, WallClockBlockTracker* tracker) {
+// GetThreadListStackTraces stops the VM once for the whole list before JDK 15,
+// so the pause grows with the thread count; 64 threads keep a typical pause in
+// the low milliseconds. Later JDKs walk each thread in its own handshake.
+static constexpr int kFirstHandshakeHotspotVersion = 15;
+
+size_t OpenTaskBlockSegments::captureLimit(int hotspot_version, bool final_dump) {
+  bool one_safepoint = hotspot_version > 0 && hotspot_version < kFirstHandshakeHotspotVersion;
+  return one_safepoint && !final_dump ? kSafepointCaptureCap : SIZE_MAX;
+}
+
+void OpenTaskBlockSegments::collect(ThreadFilter* registry, WallClockBlockTracker* tracker,
+                                    bool final_dump) {
   DEBUG_ASSERT_NOT_IN_SIGNAL();
-  selectCandidates(registry, tracker, TSC::ticks());
+  selectCandidates(registry, tracker, TSC::ticks(), captureLimit(VM::hotspot_version(), final_dump));
   captureStacks();
 }
 
 #ifdef UNIT_TEST
 void OpenTaskBlockSegments::collectWithoutStacksForTest(ThreadFilter* registry,
                                                         WallClockBlockTracker* tracker,
-                                                        u64 now_ticks) {
+                                                        u64 now_ticks, size_t capture_limit) {
   _stackless = true;
-  selectCandidates(registry, tracker, now_ticks);
+  selectCandidates(registry, tracker, now_ticks, capture_limit);
 }
 #endif
 
 void OpenTaskBlockSegments::selectCandidates(ThreadFilter* registry, WallClockBlockTracker* tracker,
-                                             u64 now_ticks) {
+                                             u64 now_ticks, size_t capture_limit) {
   for (ThreadFilter::SlotID slot = 0; slot < ThreadFilter::kMaxThreads; ++slot) {
     WallClockBlockTracker::OpenSegment segment;
     if (!tracker->readOpenSegment(slot, segment) ||
@@ -51,6 +62,15 @@ void OpenTaskBlockSegments::selectCandidates(ThreadFilter* registry, WallClockBl
     if (tid < 0 || registry->activeSlotForId(slot, tid) == nullptr) continue;
     _candidates.push_back({slot, tid, segment, -1});
   }
+  if (_candidates.size() <= capture_limit) return;
+  // The oldest segments are the furthest behind; an advanced one moves to the back, so
+  // successive dumps rotate through the candidates. A dropped candidate is never
+  // advanced, so its exit or a later dump still reports the whole elapsed time.
+  std::stable_sort(_candidates.begin(), _candidates.end(), [](const Candidate& a, const Candidate& b) {
+    return a.segment.start < b.segment.start;
+  });
+  Counters::increment(TASK_BLOCK_SEGMENTS_DEFERRED, static_cast<long long>(_candidates.size() - capture_limit));
+  _candidates.resize(capture_limit);
 }
 
 void OpenTaskBlockSegments::captureStacks() {

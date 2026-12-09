@@ -6,6 +6,7 @@
 #ifndef _TASK_BLOCK_SEGMENTS_H
 #define _TASK_BLOCK_SEGMENTS_H
 
+#include <cstdint>
 #include <jvmti.h>
 #include <vector>
 
@@ -35,10 +36,20 @@ class OpenTaskBlockSegments {
   OpenTaskBlockSegments(const OpenTaskBlockSegments&) = delete;
   OpenTaskBlockSegments& operator=(const OpenTaskBlockSegments&) = delete;
 
+  // Candidates one non-final dump captures on a HotSpot without thread handshakes.
+  static constexpr size_t kSafepointCaptureCap = 64;
+
   // Step 1, before any recording stripe: selects open segments of at least
   // 1 ms on live registry slots and captures their threads' stacks in one
-  // GetThreadListStackTraces call. Needs a JNI-attached caller.
-  void collect(ThreadFilter* registry, WallClockBlockTracker* tracker);
+  // GetThreadListStackTraces call. Needs a JNI-attached caller. On HotSpot
+  // before JDK 15 a non-final dump selects only the kSafepointCaptureCap oldest
+  // segments; the others stay open and are counted as deferred. A final dump
+  // captures all, because stop closes every segment.
+  void collect(ThreadFilter* registry, WallClockBlockTracker* tracker, bool final_dump);
+
+  // The most candidates a dump captures: bounded on HotSpot before JDK 15,
+  // where GetThreadListStackTraces runs inside one safepoint.
+  static size_t captureLimit(int hotspot_version, bool final_dump);
 
   // Step 2, with every recording stripe held: reports [start, dump_ticks) for
   // each candidate whose segment is unchanged and still eligible, then
@@ -49,7 +60,7 @@ class OpenTaskBlockSegments {
 #ifdef UNIT_TEST
   // Gtests have no JVM: candidates then emit with this state and no frames.
   void collectWithoutStacksForTest(ThreadFilter* registry, WallClockBlockTracker* tracker,
-                                   u64 now_ticks);
+                                   u64 now_ticks, size_t capture_limit = SIZE_MAX);
 #endif
 
  private:
@@ -65,7 +76,8 @@ class OpenTaskBlockSegments {
   jvmtiStackInfo* _stacks = nullptr;
   bool _stackless = false;
 
-  void selectCandidates(ThreadFilter* registry, WallClockBlockTracker* tracker, u64 now_ticks);
+  void selectCandidates(ThreadFilter* registry, WallClockBlockTracker* tracker, u64 now_ticks,
+                        size_t capture_limit);
   void captureStacks();
   bool blockedInJvmti(const Candidate& candidate, OSThreadState state) const;
 };

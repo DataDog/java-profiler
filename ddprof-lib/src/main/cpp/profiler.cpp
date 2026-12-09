@@ -2908,7 +2908,7 @@ Error Profiler::stop() {
   }
   // Stop is a final dump: capture open intervals before TaskBlock is disabled.
   OpenTaskBlockSegments open_segments(_max_stack_depth);
-  if (taskBlockEnabled()) open_segments.collect(&_thread_filter, &_block_tracker);
+  if (taskBlockEnabled()) open_segments.collect(&_thread_filter, &_block_tracker, true);
   setTaskBlockEnabled(false);
 
   // Order matters: disable engines first so the _enabled check inside signal
@@ -3267,7 +3267,7 @@ Error Profiler::dump(const char *path, const int length) {
     Error err = Error::OK;
     // Stacks of open TaskBlock intervals are captured before any stripe is held.
     OpenTaskBlockSegments open_segments(_max_stack_depth);
-    if (taskBlockEnabled()) open_segments.collect(&_thread_filter, &_block_tracker);
+    if (taskBlockEnabled()) open_segments.collect(&_thread_filter, &_block_tracker, false);
     // Normal-thread order: epoch mutex -> all recording stripes -> _rec_lock.
     // TaskBlock rotation drains paired writers before settlement and sealing.
     // The epoch mutex is taken after dictionary rotation, so the timer never waits on
