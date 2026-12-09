@@ -292,7 +292,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
     // reaching the MARK_JAVA_PROFILER boundary, and a shallow malloc/socket
     // sample can run out of depth before it gets there. Keep them inline.
     if (ucontext == NULL) {
-        return walkVM(&empty_ucontext, frames, max_depth, features, event_type,
+        return walkVM(nullptr, frames, max_depth, features, event_type,
                       callerPC(), CALLER_PC_IS_RETURN_ADDRESS,
                       (uintptr_t)callerSP(), (uintptr_t)callerFP(), lock_index, truncated);
     }
@@ -323,7 +323,10 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
     // path in DEBUG/ASan/TSan builds.
     DEBUG_ONLY(UnwindFailures* unwindFailures = prof_thread->unwindFailures(false);)
 
-    HotspotStackFrame frame(ucontext);
+    // A register-less walk reads its other registers from empty_ucontext; only
+    // `leaf` tells the DWARF step whether LR belongs to the walk.
+    HotspotStackFrame frame(ucontext != nullptr ? ucontext : &empty_ucontext);
+    const LeafLink leaf = LeafLink::fromContext(ucontext);
     uintptr_t bottom = (uintptr_t)&frame + MAX_WALK_SIZE;
 
     Profiler* profiler = Profiler::instance();
@@ -341,7 +344,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
     volatile int depth = 0;
     int actual_max_depth = truncated ? max_depth + 1 : max_depth;
 
-    if (sigsetjmp(crash_protection_ctx, 1) != 0) {
+    if (sigsetjmp(crash_protection_ctx, ::CRASH_PROTECTION_SAVEMASK) != 0) {
         // checkFault() does a siglongjmp from inside segvHandler, bypassing
         // segvHandler's SignalHandlerScope destructor.  Compensate.
         SIGNAL_HANDLER_UNWIND_AFTER_LONGJMP();
@@ -1012,8 +1015,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
         prev_native_walk_pc = walk_pc;
         have_prev_native_pc = true;
 
-        if (!advanceDwarfFrame(walk_pc, sp, fp, bottom, depth, frame,
-                               profiler)) {
+        if (!advanceDwarfFrame(walk_pc, sp, fp, bottom, leaf, profiler)) {
             break;
         }
     }
@@ -1070,7 +1072,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
     }
 
     done:
-    jmp_scope.restore();
+    jmp_scope.disarm();
 
     // Drop unknown leaf frame - it provides no useful information and breaks
     // aggregation by lumping unrelated samples under a single "unknown" entry
@@ -1479,7 +1481,7 @@ int HotspotSupport::walkCurrentJavaStack(StackWalkRequest& request) {
   // JVMTI callbacks keep this thread's anchor stable while it is inspected.
   sigjmp_buf crash_protection_ctx;
   JmpCtxScope jmp_scope(prof_thread);
-  if (sigsetjmp(crash_protection_ctx, 1) != 0) {
+  if (sigsetjmp(crash_protection_ctx, ::CRASH_PROTECTION_SAVEMASK) != 0) {
     // checkFault() does a siglongjmp from inside segvHandler, bypassing
     // segvHandler's SignalHandlerScope destructor.  Compensate.
     SIGNAL_HANDLER_UNWIND_AFTER_LONGJMP();
@@ -1513,9 +1515,9 @@ int HotspotSupport::walkCurrentJavaStack(StackWalkRequest& request) {
   features.mixed = 0;
   features.carrier_frames = 0;
   // walkVM() chains its own crash protection onto the previous context.
-  jmp_scope.restore();
+  jmp_scope.disarm();
   // The anchor pc is where the last Java frame resumes, i.e. a return address.
-  int depth = walkVM(&empty_ucontext, frames, max_depth, features, eventTypeFromBCI(event_type),
+  int depth = walkVM(nullptr, frames, max_depth, features, eventTypeFromBCI(event_type),
                      pc, /*pc_is_return_address=*/true, sp, fp, lock_index, truncated,
                      /*seeded_from_anchor=*/true);
   // Unlike a signal-time walk, this thread can still be walked by GetStackTrace,
@@ -2153,14 +2155,12 @@ static bool protectedWalk(ProfiledThread* prof_thread, ResolvedMethod& result, W
   {
     sigjmp_buf crash_protection_ctx;
     JmpCtxScope jmp_scope(prof_thread);
-    // savemask must be 1: the siglongjmp originates inside segvHandler, where
-    // the kernel has SIGSEGV blocked, so without restoring the saved mask the
-    // signal would stay blocked and the next fault on this thread would be
-    // fatal.
-    if (sigsetjmp(crash_protection_ctx, 1) != 0) {
+    // The savemask is CRASH_PROTECTION_SAVEMASK; restore() below reapplies the mask
+    // on macOS (see guards.h).
+    if (sigsetjmp(crash_protection_ctx, ::CRASH_PROTECTION_SAVEMASK) != 0) {
       // checkFault() does a siglongjmp from inside segvHandler, bypassing
-      // segvHandler's SignalHandlerScope destructor. Compensate, then disarm
-      // before touching anything that could fault again.
+      // segvHandler's SignalHandlerScope destructor. Compensate, then restore()
+      // the landing pad and mask before touching anything that could fault again.
       SIGNAL_HANDLER_UNWIND_AFTER_LONGJMP();
       jmp_scope.restore();
       result.release();

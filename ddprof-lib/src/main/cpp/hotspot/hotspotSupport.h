@@ -137,6 +137,8 @@ private:
     // pc_is_return_address describes the seed pc: a ucontext pc is the exact
     // interrupted address, while callerPC() is a real return address on every
     // architecture except the one where CALLER_PC_IS_RETURN_ADDRESS is false.
+    // ucontext is null when the walk has no interrupted registers; a non-null
+    // one must be readable, as its link register may supply the leaf's caller.
     static int walkVM(void* ucontext, ASGCT_CallFrame* frames, int max_depth,
                       StackWalkFeatures features, EventType event_type,
                       const void* pc, bool pc_is_return_address,
@@ -339,7 +341,7 @@ public:
         sigjmp_buf crash_protection_ctx;
         JmpCtxScope jmp_scope(prof_thread);
 
-        if (sigsetjmp(crash_protection_ctx, 1) != 0) {
+        if (sigsetjmp(crash_protection_ctx, ::CRASH_PROTECTION_SAVEMASK) != 0) {
             // checkFault() does a siglongjmp from inside segvHandler, bypassing
             // segvHandler's SignalHandlerScope destructor. Compensate.
             SIGNAL_HANDLER_UNWIND_AFTER_LONGJMP();

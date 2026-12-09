@@ -60,7 +60,7 @@ int StackWalker::walkFP(void* ucontext, const void** callchain, int max_depth, S
     sigjmp_buf crash_protection_ctx;
     JmpCtxScope jmp_scope(prof_thread);
 
-    if (sigsetjmp(crash_protection_ctx, 1) != 0) {
+    if (sigsetjmp(crash_protection_ctx, ::CRASH_PROTECTION_SAVEMASK) != 0) {
         // checkFault() does a siglongjmp from inside segvHandler, bypassing
         // segvHandler's SignalHandlerScope destructor. Compensate.
         SIGNAL_HANDLER_UNWIND_AFTER_LONGJMP();
@@ -141,6 +141,7 @@ int StackWalker::walkDwarf(void* ucontext, const void** callchain, int max_depth
         fp = frame.fp();
         sp = frame.sp();
     }
+    const LeafLink leaf = LeafLink::fromContext(ucontext);
 
     volatile int depth = 0;
     Profiler* profiler = Profiler::instance();
@@ -159,7 +160,7 @@ int StackWalker::walkDwarf(void* ucontext, const void** callchain, int max_depth
     sigjmp_buf crash_protection_ctx;
     JmpCtxScope jmp_scope(prof_thread);
 
-    if (sigsetjmp(crash_protection_ctx, 1) != 0) {
+    if (sigsetjmp(crash_protection_ctx, ::CRASH_PROTECTION_SAVEMASK) != 0) {
         // checkFault() does a siglongjmp from inside segvHandler, bypassing
         // segvHandler's SignalHandlerScope destructor. Compensate.
         SIGNAL_HANDLER_UNWIND_AFTER_LONGJMP();
@@ -193,8 +194,7 @@ int StackWalker::walkDwarf(void* ucontext, const void** callchain, int max_depth
         const void* attribution_pc = walk_pc.attribution();
         callchain[depth++] = attribution_pc;
 
-        if (!advanceDwarfFrame(walk_pc, sp, fp, bottom, depth, frame,
-                               profiler)) {
+        if (!advanceDwarfFrame(walk_pc, sp, fp, bottom, leaf, profiler)) {
             break;
         }
     }

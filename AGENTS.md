@@ -125,6 +125,10 @@ JAVA_TEST_HOME=/path/to/test/jdk ./.claude/commands/build-and-summarize :ddprof-
 - Native-memory budget: the `memcheck:*` GitLab jobs fail a PR whose profiler memory
   exceeds `utils/memcheck/budget.txt`; fix the regression or raise the limit with the
   reason in the PR (see [doc/building/MemoryOverheadCheck.md](doc/building/MemoryOverheadCheck.md)).
+- Pinned JDK download URLs (`JAVA_*_URL` in `.github/workflows/cache_java.yml`) are
+  probed daily by `.github/workflows/jdk-url-check.yml`: a stale pin fails the check
+  and files a PROF ticket; until the pin is fixed, a cache miss on it fails the jobs
+  that download it (see [doc/building/JdkUpgrades.md](doc/building/JdkUpgrades.md)).
 - Useful properties: `-Pskip-native`, `-Pskip-tests`, `-Pskip-gtest`, `-PkeepJFRs`,
   `-PenableFaultInjection`, `-PenableSamplerPerf` (the last two only affect
   release/debug builds). There is **no** `-Pskip-debug-extraction` property: debug-symbol
@@ -169,7 +173,7 @@ Details and troubleshooting:
 extraction, artifact layout),
 [doc/building/BuildSystemGuide.md](doc/building/BuildSystemGuide.md) (Java formatting and convention-test CI),
 [doc/building/Versioning.md](doc/building/Versioning.md) (version from git tags),
-[doc/building/JdkUpgrades.md](doc/building/JdkUpgrades.md) (JDK upgrade touchpoints).
+[doc/building/JdkUpgrades.md](doc/building/JdkUpgrades.md) (JDK upgrade touchpoints and the pinned JDK download URL check).
 
 ## Architecture
 
@@ -312,16 +316,15 @@ before starting tracked work** — it is the phase-by-phase process reference; s
 it must be disclosed per the rule at the top of this file. These rules always apply:
 
 - **Verification first.** No transition happens on claims: acceptance criteria before
-  code, tests and review before merge, production verification before closure. **Fix
-  the code, not the expectation**; a criterion changes only with the engineer's sign-off.
-  Agents own execution; humans approve the intent, the criteria, the merge and any
-  rollout.
-- **Evidence states.** Every check is reported as `passed` / `failed` / `blocked` /
-  `inconclusive` — never prose summaries; observed results are kept separate from
-  their interpretation; missing evidence means unverified. Evidence binds to the
-  exact candidate — a changed candidate invalidates it. "It merged" is not done:
-  closure requires the acceptance criteria demonstrably met and, for user-facing
-  changes, verified in production.
+  code, tests and review before merge. **Fix the code, not the expectation**; a criterion
+  changes only with the engineer's sign-off. Agents own execution; humans approve the
+  intent, the criteria, the merge and any rollout.
+- **Evidence states.** Report each check as `passed`, `failed`, `blocked` or `inconclusive`.
+  Keep observations separate from interpretation. Missing evidence means unverified.
+  Evidence binds to the exact candidate; a changed candidate invalidates it.
+- **Done requires evidence.** Every acceptance criterion must have passing evidence,
+  including any `production-check` criteria. [Work Tracking](doc/WorkTracking.md#production-verification-for-a-library)
+  defines production verification by change kind. Merge alone is not Done.
 - **Never weaken a gate.** The agent fixes failures — it never disables a required
   check, weakens an agreed expectation, or changes a tolerance to pass. Hooks,
   CI, and access control are authoritative even when a local hook does not fire;

@@ -46,7 +46,7 @@ This ensures:
    - Tracks `sigaction` imports in loaded libraries (via `im_sigaction`)
 
 4. **`profiler.cpp`** / **`libraries.cpp`** - Integration:
-   - `Profiler::setupSignalHandlers()` - Installs our handlers (HotSpot and OpenJ9 only) and calls `patch_sigaction()`
+   - `Profiler::setupSignalHandlers()` - Installs our handlers on every JVM and calls `patch_sigaction()`
    - `Profiler::dlopen_hook()` - After a successful `dlopen`, calls `Libraries::refresh()` (or, in a signal context, marks the library set dirty for the refresher thread)
    - `Libraries::refresh()` - Parses new libraries and calls `patch_sigaction()`
    - `Profiler::switchLibraryTrap()` - Enables/disables the dlopen hook
@@ -130,7 +130,7 @@ GOT patching allows us to intercept function calls from specific libraries witho
 
 ## Limitations
 
-1. Only works on Linux (uses ELF GOT patching), and only on HotSpot and OpenJ9, where our handlers are installed
+1. Only works on Linux (uses ELF GOT patching)
 2. Requires the library to call `sigaction()` via PLT (not inline)
 3. Library must be dynamically linked
 4. Only SA_SIGINFO (3-arg) handlers are chained; 1-arg handlers pass through
