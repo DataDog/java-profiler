@@ -1750,6 +1750,7 @@ TEST_F(VirtualParkExitTest, PlatformTaskBlocksAreNeverSampled) {
   EXPECT_TRUE(recordVirtualParkExit(1, nullptr, identity, tenMillisNanos(), 0, 0, end));
   for (int i = 0; i < 8; i++) recordVirtualParkExit(1, nullptr, identity, tenMillisNanos(), 0, 0, end);
   long sampled_out = Counters::getCounter(TASK_BLOCK_VIRTUAL_RATE_SAMPLED_OUT);
+  long virtual_emitted = Counters::getCounter(TASK_BLOCK_VIRTUAL_EMITTED);
   ASSERT_GT(sampled_out, 0) << "the limiter must have been exhausted";
   int calls = g_virtual_record_calls.load();
   u64 ticks = TSC::frequency() / 100;
@@ -1761,6 +1762,15 @@ TEST_F(VirtualParkExitTest, PlatformTaskBlocksAreNeverSampled) {
   }
   EXPECT_EQ(calls + 8, g_virtual_record_calls.load());
   EXPECT_EQ(sampled_out, Counters::getCounter(TASK_BLOCK_VIRTUAL_RATE_SAMPLED_OUT));
+  EXPECT_EQ(virtual_emitted, Counters::getCounter(TASK_BLOCK_VIRTUAL_EMITTED));
+  // A failed platform record is not a lost virtual weight.
+  g_record_result.store(Profiler::TaskBlockRecordResult::RECORD_FAILED);
+  for (int i = 0; i < 4; i++) {
+    EXPECT_FALSE(recordTaskBlockIfEligible(1, nullptr, 1, end - ticks, end, Context{}, 0, 0,
+                                           OSThreadState::SLEEPING, true));
+  }
+  EXPECT_EQ(0, Counters::getCounter(TASK_BLOCK_VIRTUAL_RATE_FAILED));
+  EXPECT_EQ(0, Counters::getCounter(TASK_BLOCK_VIRTUAL_RATE_WEIGHT_LOST));
 }
 
 TEST_F(VirtualParkExitTest, SamplingIgnoresTheParkDuration) {

@@ -715,11 +715,11 @@ one-second buckets of the TSC (one lock-free CAS on a packed bucket/count word).
 `vparkrate` events of a bucket are recorded at weight 1. Event n after that falls in step
 `N = pow2ceil(ceil(n / vparkrate))`, which covers `vparkrate * N / 2` arrivals. Each step cuts
 its arrivals into blocks of `N` and records the arrival at offset `phase` of every block with
-weight `N`, where `phase` is a hash of the bucket and `N`. A block that the bucket ends in the
+weight `N`, where `phase` is a hash of the bucket, `N` and the block index. A block that the bucket ends in the
 middle of is recorded with probability length / `N`, so the expected weight sum of a bucket
 equals its eligible count and each step adds less than `N` of error. The recorded count grows
 logarithmically with the load. The decision uses arrival order only, never the duration, and
-the hashed phase keeps periodic arrivals from aliasing, so `duration * weight` is an unbiased
+the per-block hashed phase keeps periodic arrivals from aliasing within a bucket, so `duration * weight` is an unbiased
 estimate of the blocked time. The `datadog.TaskBlock` field `weight` carries `N` (1 for every
 other TaskBlock, including platform parks); readers that predate it ignore the extra metadata
 field, and the backend multiplies the value and sample count by it, treating an absent field

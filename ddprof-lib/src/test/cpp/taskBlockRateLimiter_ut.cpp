@@ -35,17 +35,41 @@ TEST(TaskBlockRateLimiterTest, UnderBudgetEveryEventIsEmittedWithWeightOne) {
   for (int i = 0; i < 10; i++) EXPECT_EQ(1u, limiter.admit(5 * HZ, HZ)) << i;
 }
 
-TEST(TaskBlockRateLimiterTest, EachBlockOfNArrivalsEmitsExactlyOneWithWeightN) {
+// Every block of two arrivals emits exactly one at weight 2, and the emitted offset varies. The old
+// `count % N == 0` rule and a phase fixed at 0 always pick one offset, so the 35%..65% bounds fail.
+TEST(TaskBlockRateLimiterTest, EachBlockEmitsExactlyOneAtAVaryingOffset) {
   TaskBlockRateLimiter limiter;
-  limiter.configure(10);
-  drive(limiter, 0, 10);
-  // Events 11..20 are step 2: five blocks of two arrivals, one emitted per block.
-  for (int block = 0; block < 5; block++) {
-    u32 first = limiter.admit(0, HZ);
-    u32 second = limiter.admit(0, HZ);
-    EXPECT_EQ(2u, first + second) << "block " << block;
-    EXPECT_TRUE(first == 0 || second == 0) << "block " << block;
+  limiter.configure(200);
+  int at_offset_zero = 0, blocks = 0;
+  for (u64 bucket = 0; bucket < 10; bucket++) {
+    drive(limiter, bucket * HZ, 200);
+    for (int block = 0; block < 100; block++) {  // step 2 covers the next 200 arrivals
+      u32 first = limiter.admit(bucket * HZ, HZ);
+      u32 second = limiter.admit(bucket * HZ, HZ);
+      ASSERT_EQ(2u, first + second) << "bucket " << bucket << " block " << block;
+      ASSERT_TRUE(first == 0 || second == 0);
+      at_offset_zero += first != 0;
+      blocks++;
+    }
   }
+  EXPECT_GT(at_offset_zero, blocks * 35 / 100);
+  EXPECT_LT(at_offset_zero, blocks * 65 / 100);
+}
+
+// Alternating long and short parks inside ONE bucket (budget 1000, 16000 arrivals, steps 2..16).
+// With a phase fixed per step, every block of a step has the same parity, so each step reports
+// either all long or all short parks: the error is +-4.5 * range per step, at least 5.1% of the
+// true sum whatever the signs, so the 4% bound below kills it. Per-block hashing errs ~2.1% (1 sigma).
+TEST(TaskBlockRateLimiterTest, AlternatingArrivalsInOneBucketKeepTheWeightedDurationUnbiased) {
+  constexpr u64 LONG = 10, SHORT = 1, ARRIVALS = 16000;
+  TaskBlockRateLimiter limiter;
+  limiter.configure(1000);
+  double weighted = 0;
+  for (u64 i = 0; i < ARRIVALS; i++) {
+    weighted += static_cast<double>(limiter.admit(3 * HZ, HZ) * (i % 2 == 0 ? LONG : SHORT));
+  }
+  double truth = static_cast<double>(ARRIVALS / 2 * (LONG + SHORT));
+  EXPECT_NEAR(truth, weighted, truth * 0.04);
 }
 
 TEST(TaskBlockRateLimiterTest, OverBudgetEmitsOneInNWithWeightN) {
@@ -101,17 +125,19 @@ TEST(TaskBlockRateLimiterTest, PeriodicArrivalsDoNotAliasWithTheSelection) {
   EXPECT_NEAR(truth, weighted, truth * 0.03);
 }
 
-TEST(TaskBlockRateLimiterTest, PhaseIsInsideTheStepAndVariesAcrossBuckets) {
-  bool varied = false;
+TEST(TaskBlockRateLimiterTest, PhaseIsInsideTheStepAndVariesAcrossBucketsAndBlocks) {
+  bool across_buckets = false, across_blocks = false;
   for (u32 step : {2u, 4u, 64u}) {
-    u64 first = TaskBlockRateLimiter::phase(0, step);
-    for (u64 bucket = 0; bucket < 64; bucket++) {
-      u64 phase = TaskBlockRateLimiter::phase(bucket, step);
-      EXPECT_LT(phase, step);
-      varied |= phase != first;
+    u64 first = TaskBlockRateLimiter::phase(0, step, 0);
+    for (u64 i = 0; i < 64; i++) {
+      EXPECT_LT(TaskBlockRateLimiter::phase(i, step, 0), step);
+      EXPECT_LT(TaskBlockRateLimiter::phase(0, step, i), step);
+      across_buckets |= TaskBlockRateLimiter::phase(i, step, 0) != first;
+      across_blocks |= TaskBlockRateLimiter::phase(0, step, i) != first;
     }
   }
-  EXPECT_TRUE(varied);
+  EXPECT_TRUE(across_buckets);
+  EXPECT_TRUE(across_blocks);
 }
 
 static_assert(alignof(TaskBlockRateLimiter) == 64, "the limiter must not share a cache line");

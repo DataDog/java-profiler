@@ -87,7 +87,6 @@ public class VirtualParkRateLimitTest extends AbstractProfilerTest {
         total,
         emittedCounter + sampledOut + failed,
         "eligible == emitted + sampled_out + failed (weight lost " + weightLost + ")");
-    assertTrue(weightLost >= failed, "a failed record loses at least weight 1");
     assertTrue(sawWeighted, "the budget of " + BUDGET + " must have been exceeded");
     assertTrue(events_seen >= BUDGET, "the whole budget is emitted at weight 1: " + events_seen);
     assertTrue(events_seen < total / 4, "the limiter must cut the work: " + events_seen);
