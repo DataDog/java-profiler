@@ -96,6 +96,51 @@ public class ExitStackDepthTest extends AbstractProfilerTest {
   }
 
   @Test
+  public void parkExitKeepsEventWhenCalibratedDepthExceedsTheStack() {
+    assertTrue(
+        ProfilerOwnedBlockHooks.setExitStartDepth(ProfilerOwnedBlockHooks.EXIT_KIND_PARK, 10_000));
+    long before = fallbackCount();
+
+    onWorkerThread(
+        () -> {
+          assertTrue(ProfilerOwnedBlockHooks.parkEnter(profiler));
+          parkSite();
+        });
+    assertTrue(fallbackCount() > before, "the depth fallback must have been taken");
+    stopProfiler();
+
+    assertEquals("parkExit", topFrame(singleEvent(PARK_BLOCKER)).methodName());
+  }
+
+  @Test
+  public void pairedExitKeepsEventWhenCalibratedDepthExceedsTheStack() {
+    assertTrue(
+        ProfilerOwnedBlockHooks.setExitStartDepth(
+            ProfilerOwnedBlockHooks.EXIT_KIND_PAIRED, 10_000));
+    long before = fallbackCount();
+
+    onWorkerThread(this::sleepSite);
+    assertTrue(fallbackCount() > before, "the depth fallback must have been taken");
+    stopProfiler();
+
+    assertEquals("endTaskBlock", topFrame(singleEvent(PAIRED_BLOCKER)).methodName());
+  }
+
+  @Test
+  public void calibratedExitWithinTheStackDoesNotTakeTheFallback() {
+    ddprofExitStackMarker(true);
+    long before = fallbackCount();
+
+    onWorkerThread(
+        () -> {
+          assertTrue(ProfilerOwnedBlockHooks.parkEnter(profiler));
+          parkSite();
+        });
+
+    assertEquals(before, fallbackCount());
+  }
+
+  @Test
   public void kindsAreCalibratedIndependently() {
     ddprofExitStackMarker(true);
     assertTrue(ProfilerOwnedBlockHooks.exitStartDepth(ProfilerOwnedBlockHooks.EXIT_KIND_PARK) > 1);
@@ -194,6 +239,10 @@ public class ExitStackDepthTest extends AbstractProfilerTest {
     if (failure[0] != null) {
       throw new AssertionError(failure[0]);
     }
+  }
+
+  private long fallbackCount() {
+    return profiler.getDebugCounters().getOrDefault("task_block_exit_depth_fallback", 0L);
   }
 
   private String taskBlockCounters() {

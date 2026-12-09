@@ -700,8 +700,9 @@ instrumentation bridge can calibrate a deeper start once per JVM: it calls
 `PAIRED_EXIT_PROBE_TOKEN`, through the call chain of its real exits ending in a
 method named `ddprofExitStackMarker`. The native side stores that frame's index
 as the start depth of the kind (`ExitStackKind`); uncalibrated, it stays 1. The
-probe chain must keep the frame count of the real chain, because the stored
-depth is not rechecked at capture.
+probe chain must keep the frame count of the real chain. When an exit's stack
+is shallower than the stored depth, the capture retries once at depth 1 and
+counts `task_block_exit_depth_fallback`, so calibration never drops an event.
 
 A live dump does not emit a prefix for an open interval. A later eligible exit
 writes one completed event, so its start may precede an earlier dump. Stop/start

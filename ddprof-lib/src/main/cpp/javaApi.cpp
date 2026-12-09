@@ -803,6 +803,13 @@ Java_com_datadoghq_profiler_JavaProfiler_exitStartDepthForTest0(
   return exitStartDepth(static_cast<ExitStackKind>(kind));
 }
 
+extern "C" DLLEXPORT jboolean JNICALL
+Java_com_datadoghq_profiler_JavaProfiler_setExitStartDepthForTest0(
+    JNIEnv *env, jclass unused, jint kind, jint depth) {
+  if (kind < 0 || kind >= kExitStackKinds) return JNI_FALSE;
+  return setExitStartDepth(static_cast<ExitStackKind>(kind), depth) ? JNI_TRUE : JNI_FALSE;
+}
+
 extern "C" DLLEXPORT void JNICALL
 Java_com_datadoghq_profiler_JavaProfiler_resetExitStartDepthsForTest0(
     JNIEnv *env, jclass unused) {

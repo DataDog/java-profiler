@@ -614,6 +614,11 @@ public final class JavaProfiler {
     return exitStartDepthForTest0(kind);
   }
 
+  /** Test-only: forces the start depth of {@code kind}; false when {@code depth} is below 2. */
+  static boolean setExitStartDepthForTest(int kind, int depth) {
+    return setExitStartDepthForTest0(kind, depth);
+  }
+
   /** Test-only: forgets calibrated exit depths. */
   static void resetExitStartDepthsForTest() {
     resetExitStartDepthsForTest0();
@@ -753,6 +758,8 @@ public final class JavaProfiler {
   private static native boolean calibrateExitStartDepth0(int kind);
 
   private static native int exitStartDepthForTest0(int kind);
+
+  private static native boolean setExitStartDepthForTest0(int kind, int depth);
 
   private static native void resetExitStartDepthsForTest0();
 

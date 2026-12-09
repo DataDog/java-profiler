@@ -1401,6 +1401,12 @@ Profiler::TaskBlockRecordResult Profiler::recordTaskBlock(
 #endif
     bool truncated = false;
     int num_frames = captureJVMTIFrames(thread, start_depth, buffer, truncated);
+    if (num_frames <= 0 && start_depth > 1) {
+      // A calibrated start depth deeper than this exit's stack makes JVMTI fail or return
+      // nothing; keep the event with the uncalibrated stack instead of dropping it.
+      Counters::increment(TASK_BLOCK_EXIT_DEPTH_FALLBACK);
+      num_frames = captureJVMTIFrames(thread, 1, buffer, truncated);
+    }
     if (num_frames <= 0) {
       TASK_BLOCK_REJECTION(REJECT_STACK_CAPTURE_EMPTY_OR_ERROR, diagnostic, num_frames, rejection);
       return TaskBlockRecordResult::STACK_CAPTURE_FAILED;

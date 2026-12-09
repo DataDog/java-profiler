@@ -77,6 +77,11 @@ public final class ProfilerOwnedBlockHooks {
     return JavaProfiler.exitStartDepthForTest(kind);
   }
 
+  /** Forces the start depth of exits of {@code kind}, as a calibration would. */
+  public static boolean setExitStartDepth(int kind, int depth) {
+    return JavaProfiler.setExitStartDepthForTest(kind, depth);
+  }
+
   /** Forgets calibrated exit depths so later exits behave as with an uncalibrated bridge. */
   public static void resetExitStartDepths() {
     JavaProfiler.resetExitStartDepthsForTest();
