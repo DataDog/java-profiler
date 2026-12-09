@@ -13,6 +13,7 @@ import sys
 import tempfile
 
 workflow = Path(sys.argv[1]).read_text()
+optin = Path(sys.argv[1]).with_name("ci-opt-in.yml").read_text()
 
 
 def job(name):
@@ -20,6 +21,14 @@ def job(name):
         rf"^  {re.escape(name)}:\n(.*?)(?=^  [\w-]+:|\Z)", workflow, re.M | re.S
     )
     assert len(matches) == 1, f"expected one {name} job, found {len(matches)}"
+    return matches[0]
+
+
+def optin_job(name):
+    matches = re.findall(
+        rf"^  {re.escape(name)}:\n(.*?)(?=^  [\w-]+:|\Z)", optin, re.M | re.S
+    )
+    assert len(matches) == 1, f"expected one {name} job in ci-opt-in.yml, found {len(matches)}"
     return matches[0]
 
 
@@ -45,7 +54,7 @@ checkout, java, tests, artifacts = steps
 for step, action, reference in (
     (checkout, "checkout", job("check-formatting")),
     (java, "setup-java", job("check-formatting")),
-    (artifacts, "upload-artifact", job("fuzz")),
+    (artifacts, "upload-artifact", optin_job("fuzz")),
 ):
     pin = rf"actions/{action}@[0-9a-f]{{40}}"
     actual = re.findall(pin, step)
