@@ -505,4 +505,22 @@ object PlatformUtils {
         }
     }
 
+    /**
+     * Returns true if the test JVM (from JAVA_TEST_HOME or JAVA_HOME) is Azul Prime (Zing).
+     * Probes `java -version` output for "Zing".
+     */
+    fun isTestJvmZing(): Boolean {
+        val javaHome = testJavaHome()
+        return try {
+            val process = ProcessBuilder("$javaHome/bin/java", "-version")
+                .redirectErrorStream(true)
+                .start()
+            val output = process.inputStream.bufferedReader().readText()
+            process.waitFor(10, TimeUnit.SECONDS)
+            output.contains("Zing")
+        } catch (_: Exception) {
+            false
+        }
+    }
+
 }

@@ -303,6 +303,13 @@ class ProfilerTestPlugin : Plugin<Project> {
             testTask.doFirst {
                 val allArgs = mutableListOf<String>()
                 allArgs.addAll(testConfig.standardJvmArgs)
+                if (PlatformUtils.isTestJvmZing()) {
+                    // Zing allocates its fixed-size PermGen (128m default even on JDK 17/21)
+                    // inside -Xmx; full-suite JFR parsing on multi-core x64 hosts OOMs at 512m/128m.
+                    // Added before extraJvmArgs so -PtestMaxHeap overrides it when set.
+                    allArgs.add("-Xmx1024m")
+                    allArgs.add("-XX:MaxPermSize=512m")
+                }
 
                 if (extension.nativeLibDir.isPresent) {
                     allArgs.add("-Djava.library.path=${extension.nativeLibDir.get().asFile.absolutePath}")

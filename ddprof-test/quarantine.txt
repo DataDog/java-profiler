@@ -76,3 +76,9 @@ com.datadoghq.profiler.wallclock.CollapsingSleepTest.testSleep | PROF-16583 | 20
 # intentional dlclose-vs-parseLibraries race aborts the whole binary
 # (halt_on_error) before any XML is written, which quarantine cannot express.
 # See the GTEST_SKIP in ddprof-lib/src/test/cpp/elfparser_ut.cpp.
+
+# PROF-17119 -- JVMThread::nativeThreadId() returns -1 on Zing (VMThread is
+# never initialized there), dropping QueueTime events and skipping
+# updateJavaThreadNames() javaThreadId registration for pre-existing threads.
+com.datadoghq.profiler.queue.QueueTimeTest.* | PROF-17119 | 2026-12-09 | 2027-03-09 | *-zing-* | JVMThread::nativeThreadId() returns -1 on Zing, dropping datadog.QueueTime events
+com.datadoghq.profiler.wallclock.WallClockThreadFilterTest.* | PROF-17119 | 2026-12-09 | 2027-03-09 | *-zing-* | JVMThread::nativeThreadId() returns -1 on Zing, leaving javaThreadId=0 for pre-existing threads
