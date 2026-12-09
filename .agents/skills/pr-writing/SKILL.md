@@ -62,7 +62,11 @@ or say they are from an earlier commit.
   If a PR already carries `human_review:waived` and the assessment must change away
   from `human_review:recommended`, ask the human to remove `human_review:waived`
   before swapping the assessment label. Do not add the retired `AI` or
-  `AI: Author Signed-off` labels.
+  `AI: Author Signed-off` labels. Swap the
+  label and its matching assessment edit in one `gh pr edit` call; done as separate
+  GitHub events, the event between the two runs the `PR conventions` check on the
+  mismatched snapshot and fails it once — the final event's run clears the head check,
+  but the intermediate red is visible until then.
   The mechanical subset of this skill — the template sections, the Human review
   assessment, and the label agreement — is enforced, not advisory: the `PR conventions`
   workflow (`.github/workflows/pr-conventions.yml` running
