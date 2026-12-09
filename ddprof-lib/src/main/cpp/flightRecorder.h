@@ -134,12 +134,13 @@ public:
 class MethodInfo {
 public:
   MethodInfo()
-      : _mark(false), _is_entry(false), _referenced(false), _age(0), _key(0), _class(0),
+      : _mark(false), _is_entry(false), _referenced(false), _unloaded(false), _age(0), _key(0), _class(0),
         _name(0), _sig(0), _modifiers(0), _line_number_table(nullptr), _type() {}
 
   bool _mark;
   bool _is_entry;
   bool _referenced;  // Tracked during writeStackTraces() for cleanup
+  bool _unloaded;    // Last fill wrote the "<unloaded>" sentinel
   int _age;          // Consecutive chunks without reference (0 = recently used)
   u32 _key;
   u32 _class;
@@ -298,6 +299,12 @@ private:
   // completeness only when the walker has not already reported missing frames.
   static void writeStackTraceHeader(Buffer *buf, const CallTrace *trace,
                                    const MethodInfo *root);
+  // Writes one stack-pool record and counts each unresolved frame once: the
+  // root is resolved again for the header but counted only in the frame loop.
+  // flush(flush_ctx, buf) runs after every frame, as the buffer can fill mid-trace.
+  using FlushFn = void (*)(void *flush_ctx, Buffer *buf);
+  static void writeStackTrace(Buffer *buf, CallTrace *trace, Lookup *lookup,
+                              FlushFn flush, void *flush_ctx);
 
   RecordingBuffer _buf[CONCURRENCY_LEVEL];
   // we have several tables to avoid lock contention
@@ -311,12 +318,10 @@ private:
   int _fd;
   RecordingOutput _output;
   // Cold sequences (constructor, chunk finish, chunk restart) write only to
-  // _buf[0]. After their first failed flush, _buf[0] serves as scratch and its
-  // bytes at the failure wait in _cold_failure_buf until ColdIoScope ends.
-  // Preallocated: flush() is reachable from signal handlers, so it must not allocate.
+  // _buf[0]. After their first failed flush, _buf[0] serves as scratch and is
+  // left empty when ColdIoScope ends.
   bool _cold_io = true;
   bool _cold_failed = false;
-  RecordingBuffer _cold_failure_buf;
   class ColdIoScope {
     Recording& _rec;
   public:
@@ -336,7 +341,8 @@ private:
   RecordingOutput::Delivery closeOutput();
   off_t _chunk_start;
   MethodMap _method_map;
-  // Normal-thread writers hold _rec_lock exclusively; signals never access this map.
+  // The sampling-epoch mutex serializes access; shared _rec_lock pins the Recording.
+  // Signals never access this map.
   // Pruning keeps only closed epochs still referenced by retained wall segments.
   std::map<u64, WallClockEpochEvent, std::less<u64>,
            CountingAllocator<std::pair<const u64, WallClockEpochEvent>, NM_WALLCLOCK>> _wall_epochs;
@@ -422,7 +428,7 @@ public:
 #endif
   bool outputGood() const { return _output.good(); }
   bool prepareDumpTarget(int fd) const { return _output.prepareTarget(fd); }
-  // Caller holds _rec_lock exclusively; pending is sorted and covers every
+  // Caller holds _rec_lock (shared or exclusive); pending is sorted and covers every
   // segment that can still reference a closed epoch.
   void pruneWallEpochs(const WallClockBlockTracker::EpochStarts& pending);
 
@@ -712,6 +718,10 @@ public:
         _symbols() {}
 
   MethodInfo *resolveMethod(ASGCT_CallFrame &frame);
+  // Counts one written frame that resolved to mi, if it is the "<unloaded>"
+  // sentinel or the shared unknown row; per frame, not weighted by samples.
+  // Recording::writeStackTrace() calls it once per frame of each trace.
+  void countUnresolvedFrame(const MethodInfo *mi) const;
   u32 getPackage(const char *class_name);
   u32 getSymbol(const char *name);
 };

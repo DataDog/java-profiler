@@ -1387,6 +1387,20 @@ TEST(WallClockSamplingEpochTest, SuppressionsAccumulateIntoOpenEpoch) {
     EXPECT_EQ(1u, clock.closed[2]._num_failed_samples);
 }
 
+TEST(WallClockSamplingEpochTest, OutcomeChangeAttributesCurrentPassSuppressionToNewEpoch) {
+    SingleCloseWallClock clock;
+    // Pass 20 changes outcomes under an unchanged 16-thread pool.
+    clock.suppressed_passes = {20};
+    ASSERT_NO_FATAL_FAILURE(runSingleClose(clock));
+    ASSERT_GE(clock.closed.size(), 3u);
+    const auto& before_change = clock.closed[1];
+    const auto& after_change = clock.closed[2];
+    ASSERT_EQ(0u, before_change._num_failed_samples);
+    ASSERT_EQ(1u, after_change._num_failed_samples);
+    EXPECT_EQ(0u, before_change._num_suppressed_owned_block);
+    EXPECT_EQ(1u, after_change._num_suppressed_owned_block);
+}
+
 TEST(WallClockSamplingEpochTest, PopulationBoundaryClosesWithPriorScaleInBothDirections) {
     auto previous_handler = std::signal(WAKEUP_SIGNAL, +[](int) {});
     for (const auto& pools : {std::pair<int, int>{16, 160}, {160, 16}}) {
