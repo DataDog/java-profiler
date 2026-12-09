@@ -694,6 +694,13 @@ The exit captures the workload stack synchronously and writes blocker,
 unblocking span, entry context, duration and observed state. `OBJECT_WAIT`
 serializes as `WAITING`; monitor contention serializes as `CONTENDED`.
 
+If the thread's recording stripe and its two fallback stripes are all held, the
+exit retries them with `spinPause()` for 100 microseconds before dropping the
+event as `task_block_record_failed`. It holds no stripe while waiting, so lock
+order is unchanged, and it is bounded far below the 200 ms rotation drain.
+`task_block_stripe_waited` counts each exit that needed the retry, whether or not
+it then recorded. Signal-handler recording paths still try once and drop.
+
 A live dump does not emit a prefix for an open interval. A later eligible exit
 writes one completed event, so its start may precede an earlier dump. Stop/start
 invalidates open owners instead of attributing them to a new recording.
