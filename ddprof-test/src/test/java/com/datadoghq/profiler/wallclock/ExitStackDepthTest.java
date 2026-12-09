@@ -147,7 +147,7 @@ public class ExitStackDepthTest extends AbstractProfilerTest {
   /** Stands for the application's Thread.sleep call site. */
   private void sleepSite() {
     long token = profiler.beginTaskBlock();
-    assertTrue(token != 0, "interval was not armed");
+    assertTrue(token != 0, "interval was not armed; " + taskBlockCounters());
     try {
       Thread.sleep(200L);
     } catch (InterruptedException e) {
@@ -157,18 +157,32 @@ public class ExitStackDepthTest extends AbstractProfilerTest {
     }
   }
 
+  private String taskBlockCounters() {
+    StringBuilder sb = new StringBuilder();
+    profiler
+        .getDebugCounters()
+        .forEach(
+            (k, v) -> {
+              if (v != 0 && (k.contains("task_block") || k.contains("owner"))) {
+                sb.append(k).append('=').append(v).append(' ');
+              }
+            });
+    return sb.toString();
+  }
+
   private JfrEvent singleEvent(long blocker) {
     return onlyEvent(verifyEvents("datadog.TaskBlock"), blocker);
   }
 
-  private static JfrEvent onlyEvent(JfrEvents events, long blocker) {
+  private JfrEvent onlyEvent(JfrEvents events, long blocker) {
     JfrEvent found = null;
     for (JfrEvent event : events) {
       if (event.getLong("blocker", Long.MIN_VALUE) != blocker) continue;
       assertTrue(found == null, "Exactly one event per completed block");
       found = event;
     }
-    assertNotNull(found, "TaskBlock for blocker " + blocker + " was not produced");
+    assertNotNull(
+        found, "TaskBlock for blocker " + blocker + " was not produced; " + taskBlockCounters());
     return found;
   }
 
