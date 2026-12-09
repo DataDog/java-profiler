@@ -66,38 +66,30 @@ constexpr u8 ROOT_ENUM_ERROR = 5;
 // Metadata for one tagged frontier object.
 typedef struct FrontierEntry {
   jlong parent_tag;    // links back to the record that discovered this one
-  u32 referrer_klass;  // StringDictionary id, 0 = unresolved/none
-  u32 depth;           // hop count from the frontier's seed, for the hop cap
-  u8 state;            // one of FrontierEntryState's constants
-  // LivenessTracker::leakTagIncarnation(leak_tag) captured when leak_tag was bound to this entry
-  // (setLeakTag()): the ownership period of the tag this entry's object held. A leak tag is
-  // recycled after its object dies, so (leak_tag, leak_tag_incarnation) - not leak_tag alone -
-  // identifies the object. 0 while leak_tag == 0. It uses padding after `state`; report and
-  // rotation flags use padding after `root_kind` and `edge_kind`, preserving the 64-byte entry.
-  u32 leak_tag_incarnation;
   // The leak tag assigned by LivenessTracker to this specific tracked object, copied from the JVMTI
   // tag at admission time.
   jlong leak_tag;
-  // jvmtiHeapReferenceKind of the edge that admitted this entry, but only meaningful when
-  // parent_tag == 0 (this entry is root-attached) - 0 (no JVMTI_HEAP_REFERENCE_* value is 0) for
-  // every other entry, since a non-root entry's own referrer edge kind is not what
-  // reconstructChain()'s callers want to report (they want to label the chain's root, not every
-  // hop).
-  u8 root_kind;
-  // Static-sweep retry stamp for ROOT-ATTACHED entries (the chain-attached shape uses
-  // referrer_class_tag): (low 16 bits of the sweep attempt id) + 1, so 0 means never-stamped and
-  // the enumeration stamp in root_report_attempt is never displaced. A false suppression needs
-  // the same tag re-swept exactly 65,536 sweep attempts apart - one missed staging, bounded.
-  u16 root_report_sweep_attempt;
-  // Last accepted root-report attempt and its kinds; attempt ids distinguish traversal sources.
-  u32 root_report_attempt;
   // Raw JVMTI class tag of THIS entry's own object, from the shared, process-wide allocator
-  // (classTagAllocator.h) - NOT referrer_klass above (a classMap dictionary id, which can differ
+  // (classTagAllocator.h) - NOT referrer_klass below (a classMap dictionary id, which can differ
   // for the same class at different times if that dictionary gets compacted/regenerated - see
   // LivenessTracker::KlassPopulationEntry::stable_class_tag's own comment for the bug this was
   // found fixing).
   jlong class_tag;
+  // Declaring-class tag for root-attached static fields (0 when parent_tag != 0).
+  jlong referrer_class_tag;
 
+  u32 referrer_klass;  // StringDictionary id, 0 = unresolved/none
+  u32 depth;           // hop count from the frontier's seed, for the hop cap
+  // LivenessTracker::leakTagIncarnation(leak_tag) captured when leak_tag was bound to this entry
+  // (setLeakTag()): the ownership period of the tag this entry's object held. A leak tag is
+  // recycled after its object dies, so (leak_tag, leak_tag_incarnation) - not leak_tag alone -
+  // identifies the object. 0 while leak_tag == 0.
+  u32 leak_tag_incarnation;
+  // Last accepted root-report attempt from root enumeration.
+  u32 root_report_attempt;
+  // Last accepted static-sweep attempt id (32-bit, separate from root_report_attempt so sweep
+  // stamps never displace enumeration stamps or alias across 16-bit wraparound).
+  u32 root_report_sweep_attempt;
   // Retention-edge identity of the edge that admitted THIS entry, captured at admission time for
   // the same cannot-replay-the-callback reason as class_tag above: it lets the emitted
   // datadog.ReferenceChain name the field each hop is retained through, turning the bare class list
@@ -105,15 +97,18 @@ typedef struct FrontierEntry {
   // diagnostic point of the whole feature.
   jint referrer_field_index;
 
+  u8 state;            // one of FrontierEntryState's constants
+  // jvmtiHeapReferenceKind of the edge that admitted this entry, but only meaningful when
+  // parent_tag == 0 (this entry is root-attached) - 0 (no JVMTI_HEAP_REFERENCE_* value is 0) for
+  // every other entry, since a non-root entry's own referrer edge kind is not what
+  // reconstructChain()'s callers want to report (they want to label the chain's root, not every
+  // hop).
+  u8 root_kind;
   // jvmtiHeapReferenceKind of the admitting edge for an INTERIOR hop (an entry with parent_tag != 0
   // - "this object was reached from its parent via this kind of edge").
   u8 edge_kind;
   u8 root_report_kind_mask; // STATIC_FIELD and JNI_GLOBAL reports accepted in the stamped attempt
   u8 anchor_rotation_flags; // fresh-queue pending and first-look-served bits
-
-  // Declaring-class tag for root-attached static fields; chain entries reuse it for static retries.
-  // reconstructChain reads this value only when parent_tag is zero.
-  jlong referrer_class_tag;
 } FrontierEntry;
 
 static_assert(sizeof(FrontierEntry) == 64,
