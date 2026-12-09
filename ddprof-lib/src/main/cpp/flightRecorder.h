@@ -428,8 +428,8 @@ public:
 #endif
   bool outputGood() const { return _output.good(); }
   bool prepareDumpTarget(int fd) const { return _output.prepareTarget(fd); }
-  // Caller holds _rec_lock (shared or exclusive); pending is sorted and covers every
-  // segment that can still reference a closed epoch.
+  // Caller holds _rec_lock exclusively, or shared plus the sampling-epoch mutex;
+  // pending is sorted and covers every segment that can still reference a closed epoch.
   void pruneWallEpochs(const WallClockBlockTracker::EpochStarts& pending);
 
   void cpuMonitorCycle();

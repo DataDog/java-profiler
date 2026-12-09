@@ -1294,6 +1294,8 @@ class SingleCloseWallClock : public BaseWallClock {
 public:
     // Passes on which candidate 0 is suppressed; pass 10 opens the larger-pool epoch.
     std::vector<int> suppressed_passes{10};
+    // Passes on which one suppression arrives in collect, before dispatch.
+    std::vector<int> collect_suppressed_passes;
     std::atomic<bool> completed{false};
     std::vector<WallClockEpochEvent> closed;
     const char* name() override { return "Single close test timer"; }
@@ -1305,6 +1307,10 @@ private:
     void timerLoop() override {
         int pass = 0;
         auto collect = [&](std::vector<int>& entries) {
+            if (std::find(collect_suppressed_passes.begin(), collect_suppressed_passes.end(), pass) !=
+                collect_suppressed_passes.end()) {
+                WallClockCounters::incrementSuppressedOwnedBlock();
+            }
             int population = pass < 10 ? 8 : 16;
             for (int tid = 0; tid < population; ++tid) entries.push_back(tid);
         };
@@ -1398,6 +1404,22 @@ TEST(WallClockSamplingEpochTest, OutcomeChangeAttributesCurrentPassSuppressionTo
     ASSERT_EQ(0u, before_change._num_failed_samples);
     ASSERT_EQ(1u, after_change._num_failed_samples);
     EXPECT_EQ(0u, before_change._num_suppressed_owned_block);
+    EXPECT_EQ(1u, after_change._num_suppressed_owned_block);
+}
+
+// A suppression counted between passes belongs to the epoch open before the
+// outcome-change close, not to the successor opened by that pass.
+TEST(WallClockSamplingEpochTest, PreDispatchSuppressionStaysWithClosedPredecessorEpoch) {
+    SingleCloseWallClock clock;
+    clock.collect_suppressed_passes = {20};
+    clock.suppressed_passes = {20};
+    ASSERT_NO_FATAL_FAILURE(runSingleClose(clock));
+    ASSERT_GE(clock.closed.size(), 3u);
+    const auto& before_change = clock.closed[1];
+    const auto& after_change = clock.closed[2];
+    ASSERT_EQ(0u, before_change._num_failed_samples);
+    ASSERT_EQ(1u, after_change._num_failed_samples);
+    EXPECT_EQ(1u, before_change._num_suppressed_owned_block);
     EXPECT_EQ(1u, after_change._num_suppressed_owned_block);
 }
 
