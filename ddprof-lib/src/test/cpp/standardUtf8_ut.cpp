@@ -39,6 +39,7 @@ TEST(ToStandardUtf8Test, ModifiedUtf8IsConverted) {
     EXPECT_EQ(std::string("a\0b", 3), convert("a\xC0\x80" "b"));
     EXPECT_EQ("vt-\xF0\x9F\x98\x80", convert("vt-\xED\xA0\xBD\xED\xB8\x80"));  // U+1F600
     EXPECT_EQ("\xF4\x8F\xBF\xBF", convert("\xED\xAF\xBF\xED\xBF\xBF"));        // U+10FFFF
+    EXPECT_EQ("\xF0\x90\x80\x80", convert("\xED\xA0\x80\xED\xB0\x80"));        // U+10000
     EXPECT_EQ(std::string("worker-\xF0\x9F\x98\x80-\xC3\xA9\xE4\xB8\xAD-a\0b", 21),
               convert("worker-\xED\xA0\xBD\xED\xB8\x80-\xC3\xA9\xE4\xB8\xAD-a\xC0\x80" "b"));
 }
@@ -78,6 +79,7 @@ TEST(ToStandardUtf8Test, SequenceCutByEndOfInputIsDropped) {
     EXPECT_EQ("a", convert("a\xED\xA0\xBD"));          // high half at the end
     EXPECT_EQ("a", convert("a\xED\xA0\xBD\xED"));      // pair cut after 4 bytes
     EXPECT_EQ("a", convert("a\xED\xA0\xBD\xED\xB8"));  // pair cut after 5 bytes
+    EXPECT_EQ("a", convert("a\xED\xA0\xBD\xED\xB0"));  // same, B0: the lowest low-half byte
     // Cut by len, not by a NUL: the continuation byte after len is not copied.
     const std::array<char, 4> untouched{'#', '#', '#', '#'};
     std::array<char, 4> out = untouched;
@@ -121,6 +123,12 @@ TEST(PutUtf8Test, AsciiIsWrittenUnchanged) {
     auto buf = std::make_unique<RecordingBuffer>();
     buf->putUtf8("worker-1");
     EXPECT_EQ("worker-1", readJfrString(*buf));
+}
+
+TEST(PutUtf8Test, StrayContinuationByteLeavesAsciiPath) {
+    auto buf = std::make_unique<RecordingBuffer>();
+    buf->putUtf8("a\x80");
+    EXPECT_EQ("a?", readJfrString(*buf));
 }
 
 TEST(PutUtf8Test, ModifiedUtf8IsWrittenAsStandard) {

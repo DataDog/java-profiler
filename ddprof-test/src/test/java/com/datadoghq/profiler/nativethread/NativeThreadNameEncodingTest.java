@@ -27,6 +27,8 @@ public class NativeThreadNameEncodingTest extends AbstractProfilerTest {
   @Test
   public void cutNativeThreadNameKeepsWholeCharacters() throws Exception {
     Assumptions.assumeTrue(Platform.isLinux(), "native thread names are read from /proc on Linux");
+    Assumptions.assumeFalse(
+        Platform.isJ9(), "OpenJ9 can select a sampler that excludes unattached native threads");
     byte[] kept = KEPT.getBytes(StandardCharsets.UTF_8);
     byte[] cut = Arrays.copyOf(kept, kept.length + 2);
     cut[kept.length] = (byte) 0xE4; // the first two bytes of U+4E2D (E4 B8 AD)
