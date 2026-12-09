@@ -17,6 +17,7 @@ struct SignalFrame {
     const void* pc;
     uintptr_t sp;
     uintptr_t fp;
+    const void* lr;  // PAC bits stripped
 
     // Async-signal-safe ABI fallback for frames without signal CFI.
     // Only RECOVERED populates the output; INVALID identifies an unusable restorer.

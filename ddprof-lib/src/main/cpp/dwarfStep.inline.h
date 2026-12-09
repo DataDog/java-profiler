@@ -108,8 +108,7 @@ inline bool advanceDwarfFrame(WalkPc& walk_pc, uintptr_t& sp, uintptr_t& fp,
             walk_pc.setExactAddress(signal_frame.pc);
             frame = StackFrame(signal_frame.context);
             // The restored context's LR belongs to the walk while it stands at that pc and sp.
-            leaf = LeafLink{signal_frame.pc, signal_frame.sp,
-                            stripPointer(reinterpret_cast<const void*>(frame.link())), true};
+            leaf = LeafLink{signal_frame.pc, signal_frame.sp, signal_frame.lr, true};
             return true;
         }
     }
