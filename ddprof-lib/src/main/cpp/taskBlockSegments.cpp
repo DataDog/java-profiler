@@ -18,6 +18,9 @@
 #include "vmEntry.h"
 
 OpenTaskBlockSegments::~OpenTaskBlockSegments() {
+#ifdef UNIT_TEST
+  if (!_test_stack_infos.empty()) return;
+#endif
   if (_stacks != nullptr) {
     VM::jvmti()->Deallocate(reinterpret_cast<unsigned char*>(_stacks));
   }
@@ -33,9 +36,19 @@ void OpenTaskBlockSegments::collect(ThreadFilter* registry, WallClockBlockTracke
 #ifdef UNIT_TEST
 void OpenTaskBlockSegments::collectWithoutStacksForTest(ThreadFilter* registry,
                                                         WallClockBlockTracker* tracker,
-                                                        u64 now_ticks, bool final_dump, size_t cap) {
-  _stackless = true;
+                                                        u64 now_ticks, bool final_dump, size_t cap,
+                                                        const std::vector<int>& stack_rejected_tids) {
   selectCandidates(registry, tracker, now_ticks, captureLimit(final_dump, cap));
+  // Fake JVMTI infos through the production check: SLEEPING with a frame, or no frame.
+  _test_stack_infos.assign(_candidates.size(), jvmtiStackInfo{});
+  for (size_t i = 0; i < _candidates.size(); i++) {
+    bool rejected = std::find(stack_rejected_tids.begin(), stack_rejected_tids.end(),
+                              _candidates[i].tid) != stack_rejected_tids.end();
+    _test_stack_infos[i].state = JVMTI_THREAD_STATE_SLEEPING;
+    _test_stack_infos[i].frame_count = rejected ? 0 : 1;
+    _candidates[i].stack = static_cast<int>(i);
+  }
+  _stacks = _test_stack_infos.data();
 }
 #endif
 
@@ -65,7 +78,7 @@ void OpenTaskBlockSegments::selectCandidates(ThreadFilter* registry, WallClockBl
     int tid = identity != nullptr ? identity->nativeTid() : -1;
     OSThreadState state;
     if (tid < 0 || !reportableSegment(registry, tracker, slot, tid, segment, state)) continue;
-    _candidates.push_back({slot, tid, segment, tracker->segmentAttempt(slot), -1});
+    _candidates.push_back({slot, tid, segment, tracker->segmentAttempt(slot, segment.generation()), -1});
   }
   const u64 dump_seq = tracker->beginSegmentDump();
   if (_candidates.size() > capture_limit) {
@@ -81,7 +94,7 @@ void OpenTaskBlockSegments::selectCandidates(ThreadFilter* registry, WallClockBl
                         static_cast<long long>(_candidates.size() - capture_limit));
     _candidates.resize(capture_limit);
   }
-  for (const Candidate& candidate : _candidates) tracker->stampSegmentAttempt(candidate.slot, dump_seq);
+  for (const Candidate& candidate : _candidates) tracker->stampSegmentAttempt(candidate.slot, candidate.segment.generation(), dump_seq);
 }
 
 void OpenTaskBlockSegments::captureStacks() {
@@ -144,13 +157,6 @@ static jint expectedJvmtiState(OSThreadState state) {
 }
 
 bool OpenTaskBlockSegments::blockedInJvmti(const Candidate& candidate, OSThreadState state) const {
-#ifdef UNIT_TEST
-  if (std::find(_stack_rejected_tids.begin(), _stack_rejected_tids.end(), candidate.tid) !=
-      _stack_rejected_tids.end()) {
-    return false;
-  }
-#endif
-  if (_stackless) return true;
   if (candidate.stack < 0) return false;
   const jvmtiStackInfo& info = _stacks[candidate.stack];
   jint expected = expectedJvmtiState(state);

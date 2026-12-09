@@ -447,8 +447,7 @@ TEST_F(TaskBlockSegmentsTest, StackRejectedRunsYieldCapSlotsToEligibleOnesAtLate
   for (int dump = 1; dump <= kDumps; dump++) {
     const u64 now = base + 100 * kMs + dump * 10 * kMs;
     OpenTaskBlockSegments segments(64);
-    segments.collectWithoutStacksForTest(&filter, &tracker, now, false, kCap);
-    segments.rejectStacksOfForTest(abandoned_tids);
+    segments.collectWithoutStacksForTest(&filter, &tracker, now, false, kCap, abandoned_tids);
     segments.emit(&sink, &filter, &tracker, now, false);
   }
   for (const RecordedSegment& segment : sink.segments) reported.push_back(segment.tid);
@@ -460,6 +459,25 @@ TEST_F(TaskBlockSegmentsTest, StackRejectedRunsYieldCapSlotsToEligibleOnesAtLate
   for (int tid : abandoned_tids) {
     EXPECT_FALSE(std::binary_search(reported.begin(), reported.end(), tid));
   }
+}
+
+// A stamp written for run A (a dump that read A before A closed) must not mark the run B that
+// then opened on the same slot.
+TEST_F(TaskBlockSegmentsTest, StampOfAClosedRunDoesNotMarkTheNextRunOnTheSlot) {
+  u64 token_a = enter(10 * kMs);
+  WallClockBlockTracker::OpenSegment a;
+  ASSERT_TRUE(tracker.readOpenSegment(slot, a));
+  const u64 seq = tracker.beginSegmentDump();
+  exitRun(token_a);
+  u64 token_b = enter(20 * kMs);
+  WallClockBlockTracker::OpenSegment b;
+  ASSERT_TRUE(tracker.readOpenSegment(slot, b));
+  ASSERT_NE(a.generation(), b.generation());
+  tracker.stampSegmentAttempt(slot, a.generation(), seq);
+  EXPECT_EQ(0u, tracker.segmentAttempt(slot, b.generation())) << "B was never captured";
+  tracker.stampSegmentAttempt(slot, b.generation(), seq + 1);
+  EXPECT_EQ(seq + 1, tracker.segmentAttempt(slot, b.generation()));
+  exitRun(token_b);
 }
 
 // Stop captures every candidate: collect() must not cap a final dump, and emit() reports all.

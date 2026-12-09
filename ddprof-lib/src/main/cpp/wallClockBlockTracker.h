@@ -409,12 +409,12 @@ public:
     bool advanceOpenSegment(ThreadFilter::SlotID slot_id, const OpenSegment& segment,
                             u64 end_ticks, bool close_run);
 
-    // Dump rotation stamps. Callers hold Profiler::_state_lock, so the dump thread is the
-    // only writer of the sequence and of the stamps; the owner's openSegment() resets a
-    // stamp to 0 for a new run. Relaxed atomics: a lost race only reorders one capture.
-    u64 beginSegmentDump() { return _segment_dump_seq.fetch_add(1, std::memory_order_relaxed) + 1; }
-    u64 segmentAttempt(ThreadFilter::SlotID slot_id) const;
-    void stampSegmentAttempt(ThreadFilter::SlotID slot_id, u64 dump_seq);
+    // Dump rotation stamps, read and written only by the dump or stop thread under
+    // Profiler::_state_lock, so they need no atomics. A stamp carries the run generation it
+    // was written for, so a later run on the slot reads as never captured.
+    u64 beginSegmentDump() { return ++_segment_dump_seq; }
+    u64 segmentAttempt(ThreadFilter::SlotID slot_id, u64 generation) const;
+    void stampSegmentAttempt(ThreadFilter::SlotID slot_id, u64 generation, u64 dump_seq);
 
     using TailFlush = std::function<bool(ThreadFilter::SlotID, int, bool)>;
     // Wired once before registry use. Only the drained stop path passes blocking=true;
@@ -504,8 +504,9 @@ private:
     struct SegmentState {
         std::atomic<u64> control{0};
         std::atomic<u64> start[2]{};
-        // Sequence number of the last dump that captured this run; see stampSegmentAttempt().
-        std::atomic<u64> last_attempt{0};
+        // Dump-thread only: the run generation and dump sequence of the last capture.
+        u64 attempt_generation = 0;
+        u64 attempt_seq = 0;
     };
     SegmentState* segmentForId(ThreadFilter::SlotID slot_id) const;
     void openSegment(ThreadFilter::SlotID slot_id, u64 generation, u64 start_ticks);
@@ -547,7 +548,7 @@ private:
     };
     // Signal paths only load backing; only the destructor reclaims it.
     std::atomic<SlotStorage*> _storage{nullptr};
-    std::atomic<u64> _segment_dump_seq{0};
+    u64 _segment_dump_seq = 0;
 
 #ifdef UNIT_TEST
     std::atomic<bool> _allocation_failure{false};

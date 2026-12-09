@@ -102,7 +102,12 @@ public class TaskBlockSegmentCaptureCapTest extends AbstractProfilerTest {
     stopProfiler();
 
     List<JfrEvent> inFirst = workerEvents(JfrEvents.load(first, "datadog.TaskBlock"));
-    List<JfrEvent> inSecond = workerEvents(JfrEvents.load(second, "datadog.TaskBlock"));
+    JfrEvents secondAll = JfrEvents.load(second, "datadog.TaskBlock");
+    int secondTotal = 0;
+    for (JfrEvent event : secondAll) {
+      if (event.getBoolean("continued")) secondTotal++;
+    }
+    List<JfrEvent> inSecond = workerEvents(secondAll);
     List<JfrEvent> atEnd = workerEvents(verifyEvents("datadog.TaskBlock", false));
     // The cap covers every JVM thread, so only worker bounds are exact.
     Set<String> capturedWorkers = threads(inFirst);
@@ -127,6 +132,24 @@ public class TaskBlockSegmentCaptureCapTest extends AbstractProfilerTest {
             + newestDeferred
             + " vs oldest captured "
             + oldestCaptured);
+    // Rotation: workers the first dump deferred were never captured, so the second dump
+    // prefers them. Non-worker segments there (older, never captured) may take some slots.
+    Set<String> deferredWorkers = new HashSet<>();
+    for (int i = 0; i < THREADS; i++) {
+      if (!capturedWorkers.contains(PREFIX + i)) deferredWorkers.add(PREFIX + i);
+    }
+    Set<String> deferredInSecond = new HashSet<>(deferredWorkers);
+    deferredInSecond.retainAll(threads(inSecond));
+    int nonWorkersInSecond = secondTotal - inSecond.size();
+    assertTrue(
+        deferredInSecond.size() >= Math.min(deferredWorkers.size(), CAP - nonWorkersInSecond),
+        "second dump reported "
+            + deferredInSecond.size()
+            + " of "
+            + deferredWorkers.size()
+            + " deferred workers with "
+            + nonWorkersInSecond
+            + " other segments");
     assertEquals(THREADS, exitRecorded.size(), "exits are serialized, so every one records");
 
     Map<String, List<JfrEvent>> perThread = new TreeMap<>();

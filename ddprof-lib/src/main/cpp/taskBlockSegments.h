@@ -58,12 +58,12 @@ class OpenTaskBlockSegments {
            u64 dump_ticks, bool final_dump);
 
 #ifdef UNIT_TEST
-  // Gtests have no JVM: candidates then emit with this state and no frames.
+  // Gtests have no JVM: candidates get fake SLEEPING stack infos (no frames when listed in
+  // stack_rejected_tids, which makes emit() reject them as an idle abandoned run).
   void collectWithoutStacksForTest(ThreadFilter* registry, WallClockBlockTracker* tracker,
                                    u64 now_ticks, bool final_dump = false,
-                                   size_t cap = kCaptureCap);
-  // Candidates of these tids are rejected at emit as a stack check would (an idle abandoned run).
-  void rejectStacksOfForTest(std::vector<int> tids) { _stack_rejected_tids = std::move(tids); }
+                                   size_t cap = kCaptureCap,
+                                   const std::vector<int>& stack_rejected_tids = {});
 #endif
 
  private:
@@ -79,9 +79,8 @@ class OpenTaskBlockSegments {
   int _max_depth;
   std::vector<Candidate> _candidates;
   jvmtiStackInfo* _stacks = nullptr;
-  bool _stackless = false;
 #ifdef UNIT_TEST
-  std::vector<int> _stack_rejected_tids;
+  std::vector<jvmtiStackInfo> _test_stack_infos;
 #endif
 
   void selectCandidates(ThreadFilter* registry, WallClockBlockTracker* tracker, u64 now_ticks,
