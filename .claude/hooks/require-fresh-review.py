@@ -124,6 +124,30 @@ def trusted_policy_commit(cwd):
     return None, hint
 
 
+def strip_quoted_literals(command):
+    """Remove quoted spans that hold no code, so a title/body literal such as
+    "fix git checkout bug" does not trip the git-state and checkout-change gates.
+    A double-quoted span containing $( or a backtick stays (its contents execute);
+    a single-quoted span never executes and always goes. An unterminated quote keeps
+    the whole command, failing toward gating."""
+    out = []
+    i = 0
+    while i < len(command):
+        ch = command[i]
+        if ch not in "'\"":
+            out.append(ch)
+            i += 1
+            continue
+        end = command.find(ch, i + 1)
+        if end == -1:
+            return command
+        span = command[i:end + 1]
+        if ch == "\"" and ("$(" in span or "`" in span):
+            out.append(span)
+        i = end + 1
+    return "".join(out)
+
+
 def words(text):
     try:
         return shlex.split(text)
@@ -806,10 +830,10 @@ def main():
               % hint, file=sys.stderr)
         return 2
     for m, sub, args in gated:
-        if DIR_CHANGE.search(command):
+        if DIR_CHANGE.search(strip_quoted_literals(command)):
             reason = "the command may act on another checkout (cd, pushd, env -C or " \
                      "GIT_DIR).\nRun `gh pr %s` from the branch's worktree without it." % sub
-        elif GIT_STATE_CHANGE.search(command):
+        elif GIT_STATE_CHANGE.search(strip_quoted_literals(command)):
             reason = "the command also changes git state (commit, switch, rebase, ...), " \
                      "which the check cannot see beforehand.\nRun `gh pr %s` as its own " \
                      "command." % sub

@@ -1091,6 +1091,18 @@ expect "hook reads -R=value on edit" 2 "$CONV_MSG" \
 : > "$GH_LOG"
 expect "hook passes a host-qualified global repo to the query" 2 "$CONV_MSG" \
   hook "gh --repo github.com/other/project pr edit 12 --body-file no-review.md"
+expect "hook lets a title literal naming a git subcommand through to the edit gate" 0 "" \
+  hook "gh pr edit 12 --title 'fix git checkout bug'"
+expect "hook still blocks a bare git subcommand next to the edit" 2 "changes git state" \
+  hook "gh pr edit 12 --title Fix; git checkout main"
+expect "hook keeps gating a double-quoted span with command substitution" 2 "changes git state" \
+  hook "gh pr edit 12 --title \"see \$(git checkout main)\""
+expect "hook lets a single-quoted span with dollar-paren through to the edit gate" 0 "" \
+  hook "gh pr edit 12 --title 'literal \$(git checkout main) text'"
+expect "hook keeps the blunt behavior on an unterminated quote" 2 "changes git state" \
+  hook "gh pr edit 12 --title 'fix git checkout bug"
+expect "hook still blocks a path that could point at another checkout" 2 "may act on another checkout" \
+  hook "gh pr edit 12 --title cd --body-file ../elsewhere/no-review.md"
 git remote set-url origin https://github.com/contributor/java-profiler.git
 expect "hook exempts a fork checkout's create from conventions" 0 "" \
   hook "gh pr create --title Fix --body-file no-review.md -l human_review:recommended"
