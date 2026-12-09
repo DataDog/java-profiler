@@ -128,7 +128,7 @@ job log.
 slow tests), with `-Pskip-gtest` in the nightly runs
 
 **Runs on:** amd64 and aarch64 × glibc and musl ×
-HotSpot / OpenJ9 / GraalVM / IBM / Liberica across JDK 8–25. The exact JDK matrix
+HotSpot / OpenJ9 / Zing (17, 21 on glibc; debug/release only) / GraalVM / IBM / Liberica across JDK 8–25. The exact JDK matrix
 per platform lives in `test_workflow.yml`; musl jobs drop `asan`/`tsan` configs.
 
 **Triggers:**
@@ -183,29 +183,29 @@ as artifacts.
 
 **Pipeline:** `.gitlab/dd-trace-integration/.gitlab-ci.yml`
 
-**Runtime matrix:** JDK 8, 11, 17, 21 and 25 on each applicable platform.
+**Runtime matrix:** JDK 8, 11, 17, 21 and 25 on HotSpot and OpenJ9; JDK 17 and 21 on Zing.
 
-| Architecture | libc | HotSpot | OpenJ9 |
-|--------------|------|---------|--------|
-| amd64 | glibc | Scheduled | Scheduled (IBM Semeru) |
-| aarch64 | glibc | Scheduled | Scheduled (IBM Semeru) |
-| amd64 | musl | Scheduled | Not applicable (no upstream runtime) |
-| aarch64 | musl | Scheduled | Not applicable (no upstream runtime) |
+| Architecture | libc | HotSpot | OpenJ9 | Zing |
+|--------------|------|---------|--------|------|
+| amd64 | glibc | Scheduled | Scheduled (IBM Semeru) | Scheduled (JDK 17, 21) |
+| aarch64 | glibc | Scheduled | Scheduled (IBM Semeru) | Scheduled (JDK 17, 21) |
+| amd64 | musl | Scheduled | Not applicable (no upstream runtime) | Not applicable (no upstream runtime) |
+| aarch64 | musl | Scheduled | Not applicable (no upstream runtime) | Not applicable (no upstream runtime) |
 
 [Upstream OpenJ9 platform support](https://github.com/eclipse-openj9/openj9-docs/blob/e2f1f05b69b04b45c262ea9ed3527e1bb861df08/docs/openj9_support.md)
-requires glibc on Linux for all five JDK lines. Upstream publishes no musl runtime.
+and Azul Prime (Zing) both require glibc on Linux; neither publishes a musl runtime.
 
-The musl integration matrices omit OpenJ9, so those ten combinations are not scheduled.
+The musl integration matrices omit OpenJ9 and Zing, and Zing glibc schedules only JDK 17 and 21, so those 26 combinations are not scheduled.
 The PR reporter counts them as not applicable, not as passes, failures or missing results.
-The other 30 configurations still require validation logs; missing results fail the report.
+The other 34 configurations still require validation logs; missing results fail the report.
 
-OpenJ9 glibc cells install pinned IBM Semeru JDKs, not distro OpenJDK packages.
-The installer makes up to five download attempts within a shared 300-second deadline.
-It retries a curl failure, HTTP 408, 429 or 5xx, and a body that is not a gzip tar archive.
+OpenJ9 glibc cells install pinned IBM Semeru JDKs, and Zing glibc cells install pinned Azul Prime (Zing) tarballs through `utils/install-zing.sh`, not distro OpenJDK packages.
+Both installers make up to five download attempts within a shared 300-second deadline.
+They retry a curl failure, HTTP 408, 429 or 5xx, and a body that is not a gzip tar archive.
 A transfer that stays under 100 KiB/s for 30 seconds is aborted and retried.
 Any other HTTP status, or the spent deadline, fails the cell.
-Each archive must match the SHA-256 that upstream publishes for it; a mismatch fails the cell without a retry.
-Direct musl/OpenJ9 provisioning still fails closed, as do failed downloads and invalid JDK archives.
+Each archive must match its pinned SHA-256; a mismatch fails the cell without a retry.
+Direct musl provisioning for OpenJ9 or Zing fails closed, as do failed downloads and invalid JDK archives.
 
 `verify-jvm.sh` checks `java.vm.name` and the JDK major (`25` or `25.*`; `1.8.*` for JDK 8) before prerequisites and tests.
 A mismatch or failed identity query fails the cell. The verified identity is in the job log.
@@ -272,7 +272,7 @@ runs `memory_trend_check.py` to detect upward memory trends.
 `utils/run-chaos-harness.sh`, which patches a `dd-java-agent.jar` with the ddprof jar
 under test and runs the `ddprof-stresstest` chaos harness (`src/chaos`) under
 continuous antagonist load. Matrix: `profiler` / `profiler+tracer` × `gmalloc` /
-`jemalloc` / `tcmalloc` × `CHAOS_JDK` (`21.0.3-tem`, `25.0.3-tem`).
+`jemalloc` / `tcmalloc` × `CHAOS_JDK` (`21.0.3-tem`, `25.0.3-tem`, `21-zing`).
 
 Antagonists are implemented in `ddprof-stresstest/src/chaos/java/com/datadoghq/profiler/chaos/`
 and selected by name in `Main.create()`. The default set is defined in
@@ -402,6 +402,11 @@ with an error. See [utils/README.md](../../utils/README.md#run-containers-testss
 
 # Debug build against a specific JDK
 ./utils/run-containers-tests.sh --config=debug --jdk=17-j9 --libc=glibc
+./utils/run-containers-tests.sh --config=debug --jdk=21-zing --libc=glibc
+
+# Install Zing on a bare Linux host or workspace (SDKMAN! cannot install Zing)
+eval "$(./utils/install-zing.sh --version=21 --env)"
+./.claude/commands/build-and-summarize :ddprof-test:testDebug
 
 # Musl build
 ./utils/run-containers-tests.sh --config=debug --jdk=21 --libc=musl
