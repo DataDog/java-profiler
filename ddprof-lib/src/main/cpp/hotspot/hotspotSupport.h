@@ -100,10 +100,11 @@ public:
   void useHiddenClassSignatureName();
 
   // Appends "/0x<klass_addr>" (the address-suffix form of
-  // Klass::external_name(), but on the raw Klass::_name) for JDK 11-14 VM
+  // Klass::external_name(), but on the raw Klass::_name) for JDK 11-16 VM
   // anonymous classes so they stay distinct from ordinary classes sharing
-  // Klass::_name. Only the partial-mode fallback: lazy resolution replaces
-  // the name with the exact JVMTI GetClassSignature() output.
+  // Klass::_name. Partial mode uses it for JDK 11-14 only (JDK 15-16 partial
+  // mode keeps the "+0x" -> ".0x" form); lazy mode uses it as the fallback
+  // when JVMTI cannot provide the exact signature.
   bool useAnonymousClassSignatureName(const void* klass);
 
   // Internal (slash-separated) class name, e.g. "java/lang/Thread".
@@ -182,7 +183,7 @@ private:
     // authoritative, and returns nullptr for JDK 11-16 VM-anonymous receivers.
     static VMSymbol* captureVtableReceiver(HotspotStackFrame& frame, uintptr_t pc,
                                          uintptr_t sp, uintptr_t fp, StackWalkFeatures features,
-                                         jint* out_bci = nullptr);
+                                         jint* out_bci);
 
     static bool loadMethodIDsIfNeededImpl(jvmtiEnv *jvmti, JNIEnv *jni, jclass klass, bool load_all);
 

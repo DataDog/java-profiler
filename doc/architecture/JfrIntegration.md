@@ -385,9 +385,10 @@ JVMTI `GetClassSignature()` reports them (queried on the dump's pinned class
 mirrors), so their frames join the JVMTI-sourced class records; when JVMTI
 cannot provide the signature they fall back to appending `/0x<klass_addr>` to
 the raw `Klass::_name` so they stay distinct from ordinary classes sharing it
-(the same fallback is the partial mode's only option). `Recording::_class_hidden`
-stores any authoritative VMStructs verdict that disagrees with the name
-fallback for the lifetime of the recording.
+(partial mode applies the same suffix on JDK 11–14; on JDK 15–16 it keeps the
+`+0x` → `.0x` form, whose address tail already disambiguates).
+`Recording::_class_hidden` stores any authoritative VMStructs verdict that
+disagrees with the name fallback for the lifetime of the recording.
 
 ### Unresolved frames
 

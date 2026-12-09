@@ -459,11 +459,14 @@ TEST_F(VtableReceiverCaptureTest, Jdk11To16AnonymousReceiverIsDropped) {
     _vm.setHotspotVersion(13);
 
     jint bci = 0;
+    long long dropped = Counters::getCounter(VTABLE_RECEIVER_ANON_DROPPED);
     EXPECT_EQ(reinterpret_cast<VMSymbol*>(&sym), capture(0x1000, 0x2000, 0x3000, &bci));
     EXPECT_EQ(BCI_VTABLE_RECEIVER, bci);
+    EXPECT_EQ(dropped, Counters::getCounter(VTABLE_RECEIVER_ANON_DROPPED));
 
     fk.misc_flags = MISC_IS_UNSAFE_ANONYMOUS;
     EXPECT_EQ(nullptr, capture(0x1000, 0x2000, 0x3000, &bci));
+    EXPECT_EQ(dropped + 1, Counters::getCounter(VTABLE_RECEIVER_ANON_DROPPED));
 
     // An array receiver (name '[') skips the InstanceKlass-only misc-flags read
     // and is never dropped.
@@ -472,6 +475,7 @@ TEST_F(VtableReceiverCaptureTest, Jdk11To16AnonymousReceiverIsDropped) {
     fk.misc_flags = MISC_IS_UNSAFE_ANONYMOUS;
     EXPECT_EQ(reinterpret_cast<VMSymbol*>(&array_sym), capture(0x1000, 0x2000, 0x3000, &bci));
     EXPECT_EQ(BCI_VTABLE_RECEIVER, bci);
+    EXPECT_EQ(dropped + 1, Counters::getCounter(VTABLE_RECEIVER_ANON_DROPPED));
 }
 
 TEST_F(VtableReceiverCaptureTest, MarkedCompactHeaderIsNotDecoded) {

@@ -355,8 +355,9 @@ public:
     int throws = 0;
     // JNI forbids these calls while an exception is pending.
     int calls_with_exception_pending = 0;
-    // JVMTI GetClassSignature() payload; nullptr means the call fails.
-    const char* class_signature = nullptr;
+    // JVMTI GetClassSignature() payload, keyed by the jclass mirror the dump
+    // pins; a mirror absent from the map fails the call.
+    std::map<jclass, const char*> mirror_signatures;
 
     jclass mirror(FakeObject& obj) { return reinterpret_cast<jclass>(&obj); }
 
@@ -430,17 +431,18 @@ private:
         return JVMTI_ERROR_NONE;
     }
     // resolveLazily()'s anonymous-class signature lookup: returns a malloc'd
-    // copy of class_signature when set, otherwise JVMTI_ERROR_NOT_AVAILABLE so
-    // callers exercise the /0x<addr> fallback.
-    static jvmtiError JNICALL getClassSignature(jvmtiEnv*, jclass, char** sig, char** generic) {
-        if (s_instance->class_signature == nullptr) {
+    // copy of mirror_signatures[mirror] when present, otherwise
+    // JVMTI_ERROR_NOT_AVAILABLE so callers exercise the /0x<addr> fallback.
+    static jvmtiError JNICALL getClassSignature(jvmtiEnv*, jclass mirror, char** sig, char** generic) {
+        auto it = s_instance->mirror_signatures.find(mirror);
+        if (it == s_instance->mirror_signatures.end()) {
             *sig = nullptr;
             *generic = nullptr;
             return JVMTI_ERROR_NOT_AVAILABLE;
         }
-        size_t len = strlen(s_instance->class_signature);
+        size_t len = strlen(it->second);
         char* copy = static_cast<char*>(malloc(len + 1));
-        memcpy(copy, s_instance->class_signature, len + 1);
+        memcpy(copy, it->second, len + 1);
         *sig = copy;
         *generic = nullptr;
         return JVMTI_ERROR_NONE;
@@ -656,7 +658,14 @@ TEST_F(HotspotLazyResolveTest, OnlyClassesFlaggedHiddenAreRenamed) {
 // keeps classes sharing Klass::_name distinct.
 TEST_F(HotspotLazyResolveTest, Jdk11AnonymousKlassDetectedViaMiscFlags) {
     static constexpr uint16_t MISC_IS_ANONYMOUS = 1 << 5;
+    // A second anonymous class with its own mirror, so the per-mirror JVMTI
+    // signature mapping (Klass* -> mirror table slot) can be asserted.
+    FakeClass second_cls;
+    FakeClass::setSymbol(second_cls.klass_name, "a/Spin$$Lambda$2");
+    FakeObject second_mirror{7, second_cls.klassPtr(), false};
+    second_cls.klass.trace_id = (uint64_t)3000 << 16;
     registerClass(_old_mirror);
+    registerClass(second_mirror);
     FakeClass::setSymbol(_cls.klass_name, "a/Spin$$Lambda$1");
     int saved_version = VMTestAccessor::getHotspotVersion();
     VMTestAccessor::setHotspotVersion(11);
@@ -687,8 +696,11 @@ TEST_F(HotspotLazyResolveTest, Jdk11AnonymousKlassDetectedViaMiscFlags) {
     }
 
     // GetClassSignature() available: its signature ("La/Spin$$Lambda$1/123;"
-    // stripped) wins over the address fallback.
-    _jvm.class_signature = "La/Spin$$Lambda$1/123;";
+    // stripped) wins over the address fallback, and each registered mirror
+    // gets its OWN signature (the dump maps Klass* -> mirror by table slot).
+    second_cls.klass.misc_flags = MISC_IS_ANONYMOUS;
+    _jvm.mirror_signatures[reinterpret_cast<jclass>(&_old_mirror)] = "La/Spin$$Lambda$1/123;";
+    _jvm.mirror_signatures[reinterpret_cast<jclass>(&second_mirror)] = "La/Spin$$Lambda$2/456;";
     {
         ASGCT_CallFrame frame = sample();
         ResolvedMethod result;
@@ -697,7 +709,17 @@ TEST_F(HotspotLazyResolveTest, Jdk11AnonymousKlassDetectedViaMiscFlags) {
         EXPECT_TRUE(result.isHiddenClass());
         EXPECT_TRUE(result.hasAuthoritativeHiddenClass());
     }
-    _jvm.class_signature = nullptr;
+    {
+        ASGCT_CallFrame frame{};
+        HotspotSupport::fillJavaFrame(frame, FRAME_JIT_COMPILED, 7, nullptr, second_cls.vmMethod());
+        ASSERT_TRUE(FrameType::isRawPointer(frame.bci));
+        ResolvedMethod result;
+        ASSERT_TRUE(HotspotSupport::resolve(frame.method, frame.bci, result));
+        EXPECT_STREQ("a/Spin$$Lambda$2/456", result.klassName());
+        EXPECT_TRUE(result.isHiddenClass());
+        EXPECT_TRUE(result.hasAuthoritativeHiddenClass());
+    }
+    _jvm.mirror_signatures.clear();
 
     _cls.klass.misc_flags = 0;
     VMTestAccessor::setHotspotVersion(saved_version);
@@ -1027,9 +1049,8 @@ TEST_F(HotspotLazyResolveTest, VTableReceiverNormalizesHiddenClassNames) {
     EXPECT_TRUE(method_mi->isHidden());
     EXPECT_FALSE(vtable_mi->isHidden());
 
-    // The same Symbol with BCI_VTABLE_RECEIVER_HIDDEN resolves to the same
-    // row (keyed by class id); its method record is hidden when it fills the
-    // row. Use a distinct symbol so the HIDDEN bci gets its own row.
+    // The HIDDEN bci must get its own row: a distinct symbol, so the row
+    // filling below is not shared with the unknown-state receiver above.
     FakeSymbol hidden2_sym{};
     FakeClass::setSymbol(hidden2_sym, "app/Hidden2+0x9");
     MethodInfo* hidden2_mi = resolveVtable(&hidden2_sym, BCI_VTABLE_RECEIVER_HIDDEN);

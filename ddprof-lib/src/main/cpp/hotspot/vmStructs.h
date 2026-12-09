@@ -521,8 +521,6 @@ class VMStructs {
     // Read VM information from vmStructs
     static void init_type_sizes();
     static void init_offsets_and_addresses();
-    static void readIntConstants(uintptr_t entry, uintptr_t stride,
-                                 uintptr_t name_offset, uintptr_t value_offset);
     static void init_constants();
     static void initOffsets();
 

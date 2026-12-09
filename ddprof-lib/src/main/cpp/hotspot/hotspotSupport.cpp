@@ -312,6 +312,7 @@ VMSymbol* HotspotSupport::captureVtableReceiver(HotspotStackFrame& frame, uintpt
             // JDK 11-16 VM anonymous classes: the receiver frame would need a
             // JVMTI-provided name the signal handler must not fetch, and the
             // raw Klass::_name mislabels ordinary classes; drop the frame.
+            Counters::increment(VTABLE_RECEIVER_ANON_DROPPED);
             return nullptr;
         }
     }
