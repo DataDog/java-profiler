@@ -179,6 +179,35 @@ COUNT=$(union_jfr "$D2" "${OUT}")
 [ "$(cat "${OUT}")" = "JFR" ] || fail "a directory named *.jfr must not be concatenated, got: $(cat "${OUT}")"
 pass "directories named *.jfr are ignored"
 
+# A listing find cannot complete must abort the caller, not validate the
+# paths it happened to print before failing: a find that fails mid-walk over
+# the dump directory would otherwise pass the window gate on a partial
+# union. Root ignores the permission bit, so the check runs only for non-root.
+P="${WORK}/partial"
+mkdir -p "${P}/sub"
+echo -n ONE > "${P}/a.jfr"
+echo -n TWO > "${P}/sub/b.jfr"
+chmod 000 "${P}/sub"
+if [ "$(id -u)" != 0 ]; then
+  if bash -c 'set -euo pipefail; eval "$1"; x=$(union_jfr "$2" "$3"); echo "reached:$x"' \
+     _ "${UNION_JFR_DEF}" "${P}" "${OUT}" >/dev/null 2>&1; then
+    fail "an incomplete snapshot listing must abort a set -e caller, not report its partial count"
+  fi
+fi
+chmod 755 "${P}/sub"
+pass "a snapshot listing find cannot complete aborts the set -e caller"
+
+# A dangling symlink as the dump directory behaves like an absent directory,
+# not an error: find without -L lstats its argument, so the listing completes
+# with no records, the count is 0 and the caller's not-found branch fires —
+# the run still fails closed through the zero-window abort.
+ln -s "${WORK}/dangling-target" "${WORK}/dangling"
+DANGLING=$(bash -c 'set -euo pipefail; eval "$1"; x=$(union_jfr "$2" "$3"); echo "reached:$x"' \
+          _ "${UNION_JFR_DEF}" "${WORK}/dangling" "${OUT}" 2>/dev/null || true)
+[ "${DANGLING}" = "reached:0" ] \
+  || fail "a dangling symlink dump directory must yield a count of 0 without aborting the set -e caller, got: ${DANGLING}"
+pass "a dangling symlink dump directory yields a count of 0"
+
 # The scenario call sites must keep building the union (not selecting a single
 # window) and keep the guards: a regression that switches a scenario back to
 # one snapshot, drops the zero-window early abort, or drops the window-count
@@ -229,6 +258,27 @@ pass "require_component rejects separator, empty and space components"
 grep -qF "TEST_DURATION must be a number of seconds" "${SCRIPT}" \
   || fail "run-integration-test.sh must reject a non-numeric TEST_DURATION before using it in arithmetic"
 pass "a non-numeric TEST_DURATION is rejected before the arithmetic uses it"
+
+# A rerun that aborts before a validator writes its log must not re-publish
+# the previous invocation's verdicts: the run clears this cell's four verdict
+# logs before any scenario work runs. The pins match the rm's own text because
+# the bare log-path literals also appear in the VALIDATION_LOG writers, so
+# greps for those alone stay green without the rm.
+# shellcheck disable=SC2016
+RM_FIRST='rm -f "/tmp/jfr-validation/profiler-only-${CONFIG_NAME}.log"'
+grep -qF "${RM_FIRST}" "${SCRIPT}" \
+  || fail "run-integration-test.sh must clear the stale profiler-only verdict log before the run starts"
+RM_BLOCK=$(grep -F -A3 "${RM_FIRST}" "${SCRIPT}")
+# shellcheck disable=SC2016
+for op in '"/tmp/jfr-validation/tracer-profiler-${CONFIG_NAME}.log"' \
+          '"${RESULTS_DIR}/profiler-only-${CONFIG_NAME}.log"' \
+          '"${RESULTS_DIR}/tracer-profiler-${CONFIG_NAME}.log"'; do
+  case "${RM_BLOCK}" in
+    *"${op}"*) ;;
+    *) fail "the verdict-log clear must also remove ${op}" ;;
+  esac
+done
+pass "all four stale verdict logs are cleared before any scenario work runs"
 
 # The union's size floor must scale with the window count, not stay at the
 # 1KB a single newest dump used to satisfy: one non-trivial window among

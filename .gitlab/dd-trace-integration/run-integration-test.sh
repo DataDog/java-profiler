@@ -65,18 +65,36 @@ function log_info() {
 # lost window through its two-window subtraction.
 union_jfr() {
   local dir="$1" out="$2" f i j tmp count=0
+  local enumeration_complete=false
   local -a files=()
-  # The while loop reads find's output through a process substitution, so a
-  # missing <dir> fails only the substitution's find — the loop reads nothing,
-  # the function always exits 0, and the caller's set -e assignment survives;
-  # a count of 0 drives the caller's not-found branch.
+  # An absent dump directory must stay survivable: a missing <dir> never
+  # runs find (the guard short-circuits) and a dangling symlink is walked
+  # by find with no records — either way only the marker reaches the loop,
+  # the function exits 0, and a count of 0 drives the caller's not-found
+  # branch. A find that fails mid-walk after printing some paths would
+  # otherwise validate a partial listing and could pass the window gate
+  # over snapshots it did not see, so the marker is emitted when — and only
+  # when — find ran to completion: no marker means an incomplete listing
+  # and the caller fails instead of validating what was printed.
   while IFS= read -r -d '' f; do
+    if [ -z "${f}" ]; then
+      enumeration_complete=true
+      break
+    fi
     if [ -s "${f}" ]; then
       files+=("${f}")
     else
       echo "union_jfr: skipping empty snapshot: ${f}" >&2
     fi
-  done < <(find "${dir}" -name '*.jfr' -type f -print0 2>/dev/null)
+  done < <(
+    if [[ ! -e "${dir}" && ! -L "${dir}" ]] || find "${dir}" -name '*.jfr' -type f -print0 2>/dev/null; then
+      printf '\0'
+    fi
+  )
+  if [ "${enumeration_complete}" != true ]; then
+    printf 'union_jfr: incomplete snapshot listing: %s\n' "${dir}" >&2
+    return 1
+  fi
   count=${#files[@]}
   # ~TEST_DURATION/UPLOAD_PERIOD files, so O(N^2) selection sort is cheap.
   for ((i = 0; i < count; i++)); do
@@ -270,6 +288,18 @@ EOF
 RESULTS_DIR="${PROJECT_ROOT}/integration-test-results/${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}"
 mkdir -p "${RESULTS_DIR}"
 CONFIG_NAME="${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}"
+
+# A rerun in a reused container or checkout must not publish the previous
+# invocation's verdicts: collect_artifacts copies every log under
+# /tmp/jfr-validation on exit, and a rerun that aborts before a validator
+# writes its log (union write failure, zero windows, any early exit) would
+# otherwise re-publish the stale pass, which the gate reads as this run's
+# result. Clear this cell's verdict logs up front so such a rerun has no log
+# and the gates fail closed as "without a result".
+rm -f "/tmp/jfr-validation/profiler-only-${CONFIG_NAME}.log" \
+      "/tmp/jfr-validation/tracer-profiler-${CONFIG_NAME}.log" \
+      "${RESULTS_DIR}/profiler-only-${CONFIG_NAME}.log" \
+      "${RESULTS_DIR}/tracer-profiler-${CONFIG_NAME}.log"
 
 log_info "Results directory: ${RESULTS_DIR}"
 log_info "Java version:"
