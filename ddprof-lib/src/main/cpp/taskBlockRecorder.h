@@ -213,6 +213,11 @@ static inline bool recordTaskBlockIfEligible(
     TASK_BLOCK_DIAGNOSTIC(TERMINAL_RECORD_FAILED, diagnostic, static_cast<u64>(rejection));
   }
 #endif
+  if (virtual_thread != nullptr) {
+    // The admitted event stood for `weight` eligible ones; account for all of them.
+    Counters::increment(TASK_BLOCK_VIRTUAL_RATE_FAILED);
+    Counters::increment(TASK_BLOCK_VIRTUAL_RATE_WEIGHT_LOST, weight);
+  }
   Counters::increment(
       result == Profiler::TaskBlockRecordResult::STACK_CAPTURE_FAILED
           ? TASK_BLOCK_STACK_CAPTURE_FAILED

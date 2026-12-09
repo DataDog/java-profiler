@@ -712,17 +712,25 @@ Success also counts `task_block_virtual_emitted`.
 The rate limit bounds the stack-capture cost of a server that parks tens of thousands of
 virtual threads per second. `TaskBlockRateLimiter` counts eligible virtual parks in
 one-second buckets of the TSC (one lock-free CAS on a packed bucket/count word). The first
-`vparkrate` events of a bucket are recorded; event n after that is recorded only when
-`n % N == 0`, with `N = pow2ceil(ceil(n / vparkrate))`, so the recorded count grows
-logarithmically with the load. The decision uses arrival order only, never the duration,
-so `duration * weight` stays an unbiased estimate of the blocked time. The `datadog.TaskBlock`
-field `weight` carries `N` (1 for every other TaskBlock, including platform parks); readers
-that predate it ignore the extra metadata field, and the backend multiplies the value and
-sample count by it, treating an absent field as 1. The sum of weights in a bucket is within one
-step `N` of the eligible count. `vparkrate=<events/s>` sets the budget (default 1000, 0
-disables the limit); `Profiler::start()` resets the bucket. `task_block_virtual_rate_sampled_out`
-counts the events that were dropped; with `task_block_virtual_emitted` it adds up to the eligible
-parks.
+`vparkrate` events of a bucket are recorded at weight 1. Event n after that falls in step
+`N = pow2ceil(ceil(n / vparkrate))`, which covers `vparkrate * N / 2` arrivals. Each step cuts
+its arrivals into blocks of `N` and records the arrival at offset `phase` of every block with
+weight `N`, where `phase` is a hash of the bucket and `N`. A block that the bucket ends in the
+middle of is recorded with probability length / `N`, so the expected weight sum of a bucket
+equals its eligible count and each step adds less than `N` of error. The recorded count grows
+logarithmically with the load. The decision uses arrival order only, never the duration, and
+the hashed phase keeps periodic arrivals from aliasing, so `duration * weight` is an unbiased
+estimate of the blocked time. The `datadog.TaskBlock` field `weight` carries `N` (1 for every
+other TaskBlock, including platform parks); readers that predate it ignore the extra metadata
+field, and the backend multiplies the value and sample count by it, treating an absent field
+as 1. `vparkrate=<events/s>` sets the budget (default 1000, 0 disables the limit);
+`Profiler::start()` resets the bucket.
+
+Counters: every eligible virtual park is recorded (`task_block_virtual_emitted`), sampled out
+(`task_block_virtual_rate_sampled_out`) or admitted and then lost to a failed record
+(`task_block_virtual_rate_failed`), so `eligible == emitted + sampled_out + failed`. A failed
+record loses the `N` parks it stood for, added to `task_block_virtual_rate_weight_lost`; in
+expectation, the weights in the recording plus `weight_lost` equal the eligible count.
 
 A live dump does not emit a prefix for an open interval. A later eligible exit
 writes one completed event, so its start may precede an earlier dump. Stop/start

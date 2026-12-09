@@ -35,12 +35,17 @@ TEST(TaskBlockRateLimiterTest, UnderBudgetEveryEventIsEmittedWithWeightOne) {
   for (int i = 0; i < 10; i++) EXPECT_EQ(1u, limiter.admit(5 * HZ, HZ)) << i;
 }
 
-TEST(TaskBlockRateLimiterTest, FirstEventPastTheBudgetIsSampledOut) {
+TEST(TaskBlockRateLimiterTest, EachBlockOfNArrivalsEmitsExactlyOneWithWeightN) {
   TaskBlockRateLimiter limiter;
   limiter.configure(10);
   drive(limiter, 0, 10);
-  EXPECT_EQ(0u, limiter.admit(0, HZ)) << "event 11 has step 2 and is odd";
-  EXPECT_EQ(2u, limiter.admit(0, HZ)) << "event 12 stands for itself and the dropped one";
+  // Events 11..20 are step 2: five blocks of two arrivals, one emitted per block.
+  for (int block = 0; block < 5; block++) {
+    u32 first = limiter.admit(0, HZ);
+    u32 second = limiter.admit(0, HZ);
+    EXPECT_EQ(2u, first + second) << "block " << block;
+    EXPECT_TRUE(first == 0 || second == 0) << "block " << block;
+  }
 }
 
 TEST(TaskBlockRateLimiterTest, OverBudgetEmitsOneInNWithWeightN) {
@@ -53,18 +58,63 @@ TEST(TaskBlockRateLimiterTest, OverBudgetEmitsOneInNWithWeightN) {
   EXPECT_EQ(400u, total);
 }
 
-TEST(TaskBlockRateLimiterTest, WeightedTotalTracksEligibleCountWithinOneStep) {
+TEST(TaskBlockRateLimiterTest, WeightedTotalTracksEligibleCountWithinTwoStepsPerBucket) {
   for (u64 events : {1000ull, 12345ull, 100000ull}) {
-    TaskBlockRateLimiter limiter;
-    limiter.configure(100);
-    u64 emitted = 0;
-    u64 total = drive(limiter, 0, events, &emitted);
-    u32 max_step = TaskBlockRateLimiter::weightFor(events, 100);
-    EXPECT_LE(total, events);
-    EXPECT_GT(total + max_step, events) << events;
-    EXPECT_LT(emitted, events / 3) << "the limiter must actually cut the work at " << events;
+    for (u32 budget : {1u, 3u, 5u, 100u}) {
+      TaskBlockRateLimiter limiter;
+      limiter.configure(budget);
+      u64 emitted = 0;
+      u64 total = drive(limiter, 0, events, &emitted);
+      u64 max_step = TaskBlockRateLimiter::weightFor(events, budget);
+      u64 error = total > events ? total - events : events - total;
+      EXPECT_LT(error, 2 * max_step) << events << "/" << budget;
+      if (events > 10ull * budget) EXPECT_LT(emitted, events / 2) << "the limiter must cut the work";
+    }
   }
 }
+
+// Over many buckets the weight sum is unbiased for every budget, odd ones included.
+TEST(TaskBlockRateLimiterTest, ExpectedWeightSumEqualsEligibleCountForOddAndEvenBudgets) {
+  for (u32 budget : {1u, 2u, 3u, 5u, 7u, 100u}) {
+    TaskBlockRateLimiter limiter;
+    limiter.configure(budget);
+    constexpr u64 BUCKETS = 4000, PER_BUCKET = 100;
+    u64 total = 0;
+    for (u64 bucket = 0; bucket < BUCKETS; bucket++) total += drive(limiter, bucket * HZ, PER_BUCKET);
+    double expected = static_cast<double>(BUCKETS * PER_BUCKET);
+    EXPECT_NEAR(expected, static_cast<double>(total), expected * 0.02) << "budget " << budget;
+  }
+}
+
+// Alternating long and short arrivals: a fixed stride would always pick the same parity.
+TEST(TaskBlockRateLimiterTest, PeriodicArrivalsDoNotAliasWithTheSelection) {
+  constexpr u64 LONG = 10, SHORT = 1, BUCKETS = 4000, PER_BUCKET = 64;
+  TaskBlockRateLimiter limiter;
+  limiter.configure(2);
+  double weighted = 0;
+  for (u64 bucket = 0; bucket < BUCKETS; bucket++) {
+    for (u64 i = 0; i < PER_BUCKET; i++) {
+      weighted += static_cast<double>(limiter.admit(bucket * HZ, HZ) * (i % 2 == 0 ? LONG : SHORT));
+    }
+  }
+  double truth = static_cast<double>(BUCKETS * PER_BUCKET / 2 * (LONG + SHORT));
+  EXPECT_NEAR(truth, weighted, truth * 0.03);
+}
+
+TEST(TaskBlockRateLimiterTest, PhaseIsInsideTheStepAndVariesAcrossBuckets) {
+  bool varied = false;
+  for (u32 step : {2u, 4u, 64u}) {
+    u64 first = TaskBlockRateLimiter::phase(0, step);
+    for (u64 bucket = 0; bucket < 64; bucket++) {
+      u64 phase = TaskBlockRateLimiter::phase(bucket, step);
+      EXPECT_LT(phase, step);
+      varied |= phase != first;
+    }
+  }
+  EXPECT_TRUE(varied);
+}
+
+static_assert(alignof(TaskBlockRateLimiter) == 64, "the limiter must not share a cache line");
 
 TEST(TaskBlockRateLimiterTest, WeightForRoundsUpToPowersOfTwoAndCaps) {
   EXPECT_EQ(1u, TaskBlockRateLimiter::weightFor(1, 10));
@@ -87,7 +137,7 @@ TEST(TaskBlockRateLimiterTest, BucketRolloverRestoresTheFullBudget) {
   u64 emitted = 0;
   EXPECT_EQ(9u, drive(limiter, 1 * HZ, 9, &emitted));
   EXPECT_EQ(9u, emitted) << "the whole budget of the new bucket is available";
-  EXPECT_EQ(0u, limiter.admit(1 * HZ, HZ)) << "and it ends where the budget does";
+  EXPECT_EQ(2u, limiter.admit(1 * HZ, HZ) + limiter.admit(1 * HZ, HZ)) << "and the next block samples";
 }
 
 TEST(TaskBlockRateLimiterTest, LateCallerWithOlderBucketCountsInTheCurrentBucket) {
@@ -95,7 +145,10 @@ TEST(TaskBlockRateLimiterTest, LateCallerWithOlderBucketCountsInTheCurrentBucket
   limiter.configure(10);
   EXPECT_EQ(1u, limiter.admit(5 * HZ, HZ));
   drive(limiter, 5 * HZ, 9);
-  EXPECT_EQ(0u, limiter.admit(2 * HZ, HZ)) << "an older bucket must not reset the count";
+  u32 late = limiter.admit(2 * HZ, HZ);
+  u32 current = limiter.admit(5 * HZ, HZ);
+  EXPECT_EQ(2u, late + current) << "an older bucket must not reset the count";
+  EXPECT_TRUE(late == 0 || current == 0);
 }
 
 TEST(TaskBlockRateLimiterTest, ZeroBudgetDisablesLimiting) {
@@ -121,15 +174,14 @@ TEST(TaskBlockRateLimiterTest, DefaultBudgetApplies) {
   u64 emitted = 0;
   drive(limiter, 0, TaskBlockRateLimiter::DEFAULT_BUDGET, &emitted);
   EXPECT_EQ(TaskBlockRateLimiter::DEFAULT_BUDGET, emitted);
-  EXPECT_EQ(0u, limiter.admit(0, HZ));
+  EXPECT_EQ(2u, limiter.admit(0, HZ) + limiter.admit(0, HZ));
 }
 
 TEST(TaskBlockRateLimiterTest, ZeroFrequencyDoesNotDivideByZero) {
   TaskBlockRateLimiter limiter;
   limiter.configure(1);
   EXPECT_EQ(1u, limiter.admit(123, 0));
-  EXPECT_EQ(2u, limiter.admit(456, 0)) << "without a frequency all events share bucket 0";
-  EXPECT_EQ(0u, limiter.admit(789, 0));
+  EXPECT_EQ(2u, limiter.admit(456, 0) + limiter.admit(789, 0)) << "without a frequency all events share bucket 0";
 }
 
 TEST(TaskBlockRateLimiterTest, ConcurrentCallersCountEveryEventExactlyOnce) {
@@ -161,18 +213,26 @@ TEST(TaskBlockRateLimiterTest, ConcurrentCallersCountEveryEventExactlyOnce) {
   EXPECT_EQ(expected_weight, weight_sum.load());
 }
 
-TEST(TaskBlockRateLimiterTest, ConcurrentRolloverNeverLosesTheBudget) {
+// Four threads fill exactly the budget of each second, then the next eight arrivals form four
+// blocks of two with one emission each. Without rollover the second bucket is already over
+// budget; an admit() that always returns 1 emits eight instead of four.
+TEST(TaskBlockRateLimiterTest, ConcurrentRolloverGivesEverySecondItsWholeBudget) {
   TaskBlockRateLimiter limiter;
-  limiter.configure(1000000);
-  std::atomic<u64> emitted{0};
-  std::vector<std::thread> threads;
-  for (int t = 0; t < 4; t++) {
-    threads.emplace_back([&] {
-      for (u64 second = 0; second < 50; second++) {
-        if (limiter.admit(second * HZ, HZ) != 0) emitted.fetch_add(1);
-      }
-    });
+  limiter.configure(8);
+  for (u64 second = 0; second < 20; second++) {
+    std::atomic<int> not_one{0};
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 4; t++) {
+      threads.emplace_back([&] {
+        for (int i = 0; i < 2; i++) {
+          if (limiter.admit(second * HZ, HZ) != 1) not_one.fetch_add(1);
+        }
+      });
+    }
+    for (auto& thread : threads) thread.join();
+    EXPECT_EQ(0, not_one.load()) << "second " << second;
+    u64 emitted = 0;
+    EXPECT_EQ(8u, drive(limiter, second * HZ, 8, &emitted)) << "second " << second;
+    EXPECT_EQ(4u, emitted) << "second " << second;
   }
-  for (auto& thread : threads) thread.join();
-  EXPECT_EQ(4u * 50u, emitted.load()) << "far under budget, no event may be dropped";
 }

@@ -26,7 +26,7 @@ import org.junit.jupiter.api.Test;
 /** Above the per-second budget, virtual parks are sampled 1-in-N and carry weight N. */
 public class VirtualParkRateLimitTest extends AbstractProfilerTest {
   private static final long BLOCKER = 0x5801L;
-  private static final int BUDGET = 50;
+  private static final int BUDGET = 51;
   private static final int PARKS = 2000;
   private static final long PARK_MILLIS = 2;
 
@@ -34,6 +34,7 @@ public class VirtualParkRateLimitTest extends AbstractProfilerTest {
   public void weightedEmissionsAddUpToTheEligibleParks() throws Exception {
     // Intervals measured before the recording started are rejected.
     Thread.sleep(50);
+    long runStart = System.nanoTime();
     AtomicInteger eligible = new AtomicInteger();
     List<Thread> threads = new ArrayList<>();
     Method start = Thread.class.getMethod("startVirtualThread", Runnable.class);
@@ -54,6 +55,10 @@ public class VirtualParkRateLimitTest extends AbstractProfilerTest {
                       }));
     }
     for (Thread thread : threads) thread.join(30_000);
+    long runSeconds = TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - runStart);
+    long failed = profiler.getDebugCounters().getOrDefault("task_block_virtual_rate_failed", 0L);
+    long weightLost =
+        profiler.getDebugCounters().getOrDefault("task_block_virtual_rate_weight_lost", 0L);
     long sampledOut =
         profiler.getDebugCounters().getOrDefault("task_block_virtual_rate_sampled_out", 0L);
     long emittedCounter =
@@ -77,16 +82,29 @@ public class VirtualParkRateLimitTest extends AbstractProfilerTest {
     int total = eligible.get();
     assertTrue(total >= PARKS * 9 / 10, "most parks must be eligible: " + total);
     assertEquals(events_seen, emittedCounter, "emitted counter matches the recording");
+    // Every eligible park is recorded, sampled out, or admitted and then lost to a failed record.
     assertEquals(
-        total, emittedCounter + sampledOut, "every eligible park is emitted or sampled out");
+        total,
+        emittedCounter + sampledOut + failed,
+        "eligible == emitted + sampled_out + failed (weight lost " + weightLost + ")");
+    assertTrue(weightLost >= failed, "a failed record loses at least weight 1");
     assertTrue(sawWeighted, "the budget of " + BUDGET + " must have been exceeded");
     assertTrue(events_seen >= BUDGET, "the whole budget is emitted at weight 1: " + events_seen);
     assertTrue(events_seen < total / 4, "the limiter must cut the work: " + events_seen);
-    // Each second's bucket loses less than one step; the run spans at most a few buckets.
-    long slack = 4L * TaskBlockStep.maxStep(total, BUDGET);
+    // Per one-second bucket the weight sum is unbiased and each step adds less than its weight
+    // of error: one partial block at the end of the bucket and at most one more per odd-budget
+    // step, so less than 2 * the largest step. A run of s seconds touches at most s + 2 buckets.
+    long slack = (runSeconds + 2) * 2L * maxStep(total, BUDGET);
     assertTrue(
-        Math.abs(weightSum - total) <= slack,
-        "weight sum " + weightSum + " must match eligible " + total + " within " + slack);
+        Math.abs(weightSum + weightLost - total) <= slack,
+        "weight sum "
+            + weightSum
+            + " + lost "
+            + weightLost
+            + " must match eligible "
+            + total
+            + " within "
+            + slack);
   }
 
   @Override
@@ -105,12 +123,10 @@ public class VirtualParkRateLimitTest extends AbstractProfilerTest {
   }
 
   /** Largest sampling step the native limiter uses for a bucket of {@code count} events. */
-  private static final class TaskBlockStep {
-    static long maxStep(long count, long budget) {
-      long steps = (count + budget - 1) / budget;
-      long step = 1;
-      while (step < steps) step <<= 1;
-      return step;
-    }
+  private static long maxStep(long count, long budget) {
+    long steps = (count + budget - 1) / budget;
+    long step = 1;
+    while (step < steps) step <<= 1;
+    return step;
   }
 }

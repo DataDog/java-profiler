@@ -424,11 +424,19 @@ Error Arguments::parse(const char *args) {
       }
 
       CASE("vparkrate")
-      // Events per second; 0 disables the limit.
-      char *rate_end = NULL;
-      if (value == NULL || (_virtual_park_rate = strtol(value, &rate_end, 10)) < 0 ||
-          _virtual_park_rate > INT_MAX || rate_end == value || *rate_end != 0) {
-        msg = "vparkrate must be an integer >= 0";
+      // Eligible virtual-thread park TaskBlocks recorded per second at weight 1 before 1-in-N
+      // sampling starts; 0 disables the limit.
+      if (value == NULL) {
+        msg = "vparkrate requires a number of events per second";
+      } else {
+        char *end;
+        errno = 0;
+        long rate = strtol(value, &end, 10);
+        if (errno != 0 || end == value || *end != 0 || rate < 0 || rate > INT_MAX) {
+          msg = "vparkrate must be an integer in 0..INT_MAX";
+        } else {
+          _virtual_park_rate = rate;
+        }
       }
 
       CASE("wallsampler")
