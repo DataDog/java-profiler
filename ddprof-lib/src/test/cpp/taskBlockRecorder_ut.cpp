@@ -1006,7 +1006,9 @@ TEST_F(TaskBlockRealRecorderTest, ContendedStripeReleasedWithinBudgetIsRecorded)
     std::promise<bool> recorded;
     std::thread recorder_thread([&] { recorded.set_value(record()); });
     // The counter is bumped after the first full pass failed, before the spin starts.
-    while (Counters::getCounter(TASK_BLOCK_STRIPE_WAITED) == 0) std::this_thread::yield();
+    // Atomic load: getCounter() is a plain read that TSan reports against the increment.
+    long long* waited = &Counters::getCounters()[Counters::address(TASK_BLOCK_STRIPE_WAITED)];
+    while (__atomic_load_n(waited, __ATOMIC_RELAXED) == 0) std::this_thread::yield();
     // Busy-wait: sleep_for(20us) can oversleep past the 100us budget on macOS.
     auto release_at = std::chrono::steady_clock::now() + std::chrono::microseconds(20);
     while (std::chrono::steady_clock::now() < release_at) {}
