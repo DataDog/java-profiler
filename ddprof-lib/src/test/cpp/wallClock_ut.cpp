@@ -1309,7 +1309,7 @@ private:
         auto collect = [&](std::vector<int>& entries) {
             if (std::find(collect_suppressed_passes.begin(), collect_suppressed_passes.end(), pass) !=
                 collect_suppressed_passes.end()) {
-                WallClockCounters::incrementSuppressedSampledRun();
+                WallClockCounters::incrementSuppressedOwnedBlock();
             }
             int population = pass < 10 ? 8 : 16;
             for (int tid = 0; tid < population; ++tid) entries.push_back(tid);
@@ -1419,8 +1419,8 @@ TEST(WallClockSamplingEpochTest, PreDispatchSuppressionStaysWithClosedPredecesso
     const auto& after_change = clock.closed[2];
     ASSERT_EQ(0u, before_change._num_failed_samples);
     ASSERT_EQ(1u, after_change._num_failed_samples);
-    EXPECT_EQ(1u, before_change._num_suppressed_sampled_run);
-    EXPECT_EQ(1u, after_change._num_suppressed_sampled_run);
+    EXPECT_EQ(1u, before_change._num_suppressed_owned_block);
+    EXPECT_EQ(1u, after_change._num_suppressed_owned_block);
 }
 
 TEST(WallClockSamplingEpochTest, PopulationBoundaryClosesWithPriorScaleInBothDirections) {
