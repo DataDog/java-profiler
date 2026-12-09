@@ -23,31 +23,35 @@ OpenTaskBlockSegments::~OpenTaskBlockSegments() {
   }
 }
 
-// GetThreadListStackTraces stops the VM once for the whole list before JDK 15,
-// so the pause grows with the thread count; 64 threads keep a typical pause in
-// the low milliseconds. Later JDKs walk each thread in its own handshake.
-static constexpr int kFirstHandshakeHotspotVersion = 15;
-
-size_t OpenTaskBlockSegments::captureLimit(int hotspot_version, bool final_dump) {
-  bool one_safepoint = hotspot_version > 0 && hotspot_version < kFirstHandshakeHotspotVersion;
-  return one_safepoint && !final_dump ? kSafepointCaptureCap : SIZE_MAX;
-}
-
 void OpenTaskBlockSegments::collect(ThreadFilter* registry, WallClockBlockTracker* tracker,
                                     bool final_dump) {
   DEBUG_ASSERT_NOT_IN_SIGNAL();
-  selectCandidates(registry, tracker, TSC::ticks(), captureLimit(VM::hotspot_version(), final_dump));
+  selectCandidates(registry, tracker, TSC::ticks(), captureLimit(final_dump));
   captureStacks();
 }
 
 #ifdef UNIT_TEST
 void OpenTaskBlockSegments::collectWithoutStacksForTest(ThreadFilter* registry,
                                                         WallClockBlockTracker* tracker,
-                                                        u64 now_ticks, size_t capture_limit) {
+                                                        u64 now_ticks, bool final_dump, size_t cap) {
   _stackless = true;
-  selectCandidates(registry, tracker, now_ticks, capture_limit);
+  selectCandidates(registry, tracker, now_ticks, captureLimit(final_dump, cap));
 }
 #endif
+
+// The emit() rejections that need no stack. Selection applies them too, so a segment that
+// emit() would skip without advancing cannot take a cap slot ahead of an eligible one.
+static bool reportableSegment(ThreadFilter* registry, WallClockBlockTracker* tracker,
+                              ThreadFilter::SlotID slot, int tid,
+                              const WallClockBlockTracker::OpenSegment& segment,
+                              OSThreadState& state) {
+  ThreadFilter::Slot* identity = registry->activeSlotForId(slot, tid);
+  WallClockBlockTracker::BlockState* block = tracker->slotForId(slot);
+  state = block != nullptr ? block->activeBlockState() : OSThreadState::UNKNOWN;
+  return identity != nullptr && state != OSThreadState::UNKNOWN &&
+         block->blockGeneration() == segment.generation() &&
+         block->activeBlockRemainedOutsideContextWindow(identity);
+}
 
 void OpenTaskBlockSegments::selectCandidates(ThreadFilter* registry, WallClockBlockTracker* tracker,
                                              u64 now_ticks, size_t capture_limit) {
@@ -59,13 +63,13 @@ void OpenTaskBlockSegments::selectCandidates(ThreadFilter* registry, WallClockBl
     }
     ThreadFilter::Slot* identity = registry->slotForId(slot);
     int tid = identity != nullptr ? identity->nativeTid() : -1;
-    if (tid < 0 || registry->activeSlotForId(slot, tid) == nullptr) continue;
+    OSThreadState state;
+    if (tid < 0 || !reportableSegment(registry, tracker, slot, tid, segment, state)) continue;
     _candidates.push_back({slot, tid, segment, -1});
   }
   if (_candidates.size() <= capture_limit) return;
-  // The oldest segments are the furthest behind; an advanced one moves to the back, so
-  // successive dumps rotate through the candidates. A dropped candidate is never
-  // advanced, so its exit or a later dump still reports the whole elapsed time.
+  // Oldest first: an advanced segment moves to the back, so dumps rotate through the
+  // candidates. A dropped one is not advanced; a later dump or its exit reports it.
   std::stable_sort(_candidates.begin(), _candidates.end(), [](const Candidate& a, const Candidate& b) {
     return a.segment.start < b.segment.start;
   });
@@ -149,14 +153,10 @@ int OpenTaskBlockSegments::emit(TaskBlockSegmentSink* sink, ThreadFilter* regist
         segment.control != candidate.segment.control) {
       continue;
     }
-    ThreadFilter::Slot* identity = registry->activeSlotForId(candidate.slot, candidate.tid);
-    WallClockBlockTracker::BlockState* block = tracker->slotForId(candidate.slot);
-    OSThreadState state = block != nullptr ? block->activeBlockState() : OSThreadState::UNKNOWN;
+    OSThreadState state;
     // Same rejections as the exit: a context crossing or a too-short segment.
-    if (identity == nullptr || state == OSThreadState::UNKNOWN ||
+    if (!reportableSegment(registry, tracker, candidate.slot, candidate.tid, segment, state) ||
         !blockedInJvmti(candidate, state) ||
-        block->blockGeneration() != segment.generation() ||
-        !block->activeBlockRemainedOutsideContextWindow(identity) ||
         checkTaskBlockDuration(segment.start, dump_ticks) != TaskBlockDurationCheck::ELIGIBLE) {
       continue;
     }

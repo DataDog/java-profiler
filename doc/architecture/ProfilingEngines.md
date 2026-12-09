@@ -705,10 +705,14 @@ elapsed part of the segment, so a long block contributes to every chunk it spans
 1. Before taking the stripes, `OpenTaskBlockSegments::collect()` selects segments
    of at least 1 ms on live registry slots. It captures their threads' stacks with
    one `GetThreadListStackTraces` call. The jthreads come from `GetAllThreads`,
-   matched by native tid. HotSpot before JDK 15 runs that call in one safepoint, so a
-   dump captures at most 64 candidates there, oldest segment first. The others keep
-   their open segment, which a later dump or their exit reports; the
-   `task_block_segments_deferred` counter counts them. Stop captures all.
+   matched by native tid.
+   The call's pause grows with the thread count on every JVM, so a non-final dump
+   captures at most 64 candidates (an unmeasured default for the overhead campaign to
+   tune), oldest segment first. Segments that emit() would reject without advancing
+   are excluded before the cap. The others keep their open segment, which a later dump or
+   their exit reports. `task_block_segments_deferred` adds, per dump, the candidates
+   that dump deferred; a segment deferred by several dumps counts each time. Stop
+   captures all.
 2. Under the stripes, `emit()` writes `[start, dump_ticks)` for each candidate
    whose segment is unchanged. The segment must also pass the exit's context-window
    check. JVMTI must report the state that matches the block state: SLEEPING,

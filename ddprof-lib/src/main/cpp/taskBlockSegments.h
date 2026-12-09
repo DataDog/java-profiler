@@ -36,20 +36,19 @@ class OpenTaskBlockSegments {
   OpenTaskBlockSegments(const OpenTaskBlockSegments&) = delete;
   OpenTaskBlockSegments& operator=(const OpenTaskBlockSegments&) = delete;
 
-  // Candidates one non-final dump captures on a HotSpot without thread handshakes.
-  static constexpr size_t kSafepointCaptureCap = 64;
+  // The batched stack call's pause grows with the thread count on every JVM; 64 is an
+  // unmeasured default for the overhead campaign to tune.
+  static constexpr size_t kCaptureCap = 64;
 
-  // Step 1, before any recording stripe: selects open segments of at least
-  // 1 ms on live registry slots and captures their threads' stacks in one
-  // GetThreadListStackTraces call. Needs a JNI-attached caller. On HotSpot
-  // before JDK 15 a non-final dump selects only the kSafepointCaptureCap oldest
-  // segments; the others stay open and are counted as deferred. A final dump
-  // captures all, because stop closes every segment.
+  // Step 1, before any recording stripe: selects open segments of at least 1 ms on
+  // live registry slots (oldest first, at most kCaptureCap unless final_dump) and
+  // captures their stacks in one GetThreadListStackTraces call. Needs a JNI-attached caller.
   void collect(ThreadFilter* registry, WallClockBlockTracker* tracker, bool final_dump);
 
-  // The most candidates a dump captures: bounded on HotSpot before JDK 15,
-  // where GetThreadListStackTraces runs inside one safepoint.
-  static size_t captureLimit(int hotspot_version, bool final_dump);
+  // Candidates a dump captures; stop closes every segment, so it captures all.
+  static size_t captureLimit(bool final_dump, size_t cap = kCaptureCap) {
+    return final_dump ? SIZE_MAX : cap;
+  }
 
   // Step 2, with every recording stripe held: reports [start, dump_ticks) for
   // each candidate whose segment is unchanged and still eligible, then
@@ -60,7 +59,8 @@ class OpenTaskBlockSegments {
 #ifdef UNIT_TEST
   // Gtests have no JVM: candidates then emit with this state and no frames.
   void collectWithoutStacksForTest(ThreadFilter* registry, WallClockBlockTracker* tracker,
-                                   u64 now_ticks, size_t capture_limit = SIZE_MAX);
+                                   u64 now_ticks, bool final_dump = false,
+                                   size_t cap = kCaptureCap);
 #endif
 
  private:
