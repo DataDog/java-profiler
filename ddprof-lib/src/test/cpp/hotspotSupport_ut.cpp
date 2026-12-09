@@ -505,6 +505,7 @@ protected:
         int frame_size;
         void* method;
         signed char state;
+        const void* entry;
     };
     struct alignas(256) Block { uintptr_t used; Blob blob; };
     // Runtime-stub registration is append-only, so the registered code outlives every fixture.
@@ -524,6 +525,7 @@ public:
             block.blob.name = "vtable chunks test";
             block.blob.size = sizeof(Blob);
             block.blob.code_offset = offsetof(Blob, code);
+            block.blob.entry = block.blob.code;
 #ifdef __aarch64__
             block.blob.code[0] = 0xd65f03c0; // ret: unwind to the saved link register
 #else
@@ -742,8 +744,8 @@ TEST_P(AsgctVtableReceiverTest, VmCompiledFrameWithNullMethodDoesNotFault) {
     _layout.set(_nmethod_state_offset, offset(offsetof(Blob, state)));
     // The blob size lies past every code pc, so the frame reads as incomplete.
     _layout.set(_frame_complete_offset, offset(offsetof(Blob, size)));
-    // The prologue unwinder reads entry(): point it at the null, aligned method slot.
-    _layout.set(_nmethod_entry_address, offset(offsetof(Blob, method)));
+    // The aarch64 prologue unwinder computes entry() + 16, so entry() must not be null.
+    _layout.set(_nmethod_entry_address, offset(offsetof(Blob, entry)));
     // Any zero word reads as "no vframe array", i.e. not in deoptimization.
     _layout.set(_thread_vframe_offset, offset(offsetof(Thread, anchor) + offsetof(Anchor, fp)));
     _layout.set(_blocks[1].blob.name, static_cast<const char*>("nmethod"));
