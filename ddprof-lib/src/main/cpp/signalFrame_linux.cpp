@@ -85,6 +85,8 @@ SignalFrame::Result SignalFrame::decode(const void* pc, uintptr_t sp, uintptr_t 
     result.pc = interrupted_pc;
     result.sp = interrupted_sp;
     result.fp = interrupted_fp;
+    result.lr = stripPointer(reinterpret_cast<const void*>(
+        SafeAccess::safeFetch64(reinterpret_cast<int64_t*>(&context->uc_mcontext.regs[30]), 0)));
     return Result::RECOVERED;
 #else
     return Result::NOT_SIGNAL;

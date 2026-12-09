@@ -77,6 +77,7 @@ static const long HOOK_CALLS_DRAIN_TIMEOUT_NS = 1000000000L;
 Profiler *const Profiler::_instance = new Profiler();
 long long Profiler::_hook_drain_timeout_ns = HOOK_CALLS_DRAIN_TIMEOUT_NS;
 volatile bool Profiler::_signals_initialized = false;
+std::atomic<bool> Profiler::_fault_handlers_installed{false};
 volatile bool Profiler::_need_JDK_8313796_workaround = true;
 
 static void (*orig_segvHandler)(int signo, siginfo_t *siginfo, void *ucontext);
@@ -1499,18 +1500,18 @@ void Profiler::setupSignalHandlers() {
       faultinj::init();
       #endif
 
-      if (VM::isHotspot() || VM::isOpenJ9()) {
-        // HotSpot and J9 tolerate interposed SIGSEGV/SIGBUS handler; other JVMs probably not
-        // IMPORTANT: protectSignalHandlers must be called BEFORE replaceSigsegvHandler so that
-        // the original (JVM's) handlers are saved before we install ours. This way, when we
-        // intercept other libraries' sigaction calls and return oldact, we return the JVM's
-        // handler (not ours), preventing infinite chaining loops.
-        OS::protectSignalHandlers(segvHandler, busHandler);
-        orig_segvHandler = OS::replaceSigsegvHandler(segvHandler);
-        orig_busHandler = OS::replaceSigbusHandler(busHandler);
-        // Patch sigaction GOT in libraries with broken signal handlers (already loaded)
-        LibraryPatcher::patch_sigaction();
-      }
+      // Installed on every JVM: SafeAccess reads and sigsetjmp-protected walks recover only
+      // here, and run on every JVM. A fault we do not recover is chained to the next handler.
+      // IMPORTANT: protectSignalHandlers must be called BEFORE replaceSigsegvHandler so that
+      // the original (JVM's) handlers are saved before we install ours. This way, when we
+      // intercept other libraries' sigaction calls and return oldact, we return the JVM's
+      // handler (not ours), preventing infinite chaining loops.
+      OS::protectSignalHandlers(segvHandler, busHandler);
+      orig_segvHandler = OS::replaceSigsegvHandler(segvHandler);
+      orig_busHandler = OS::replaceSigbusHandler(busHandler);
+      // Patch sigaction GOT in libraries with broken signal handlers (already loaded)
+      LibraryPatcher::patch_sigaction();
+      _fault_handlers_installed.store(true, std::memory_order_release);
   }
 }
 

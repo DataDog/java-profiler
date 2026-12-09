@@ -99,9 +99,9 @@ accessor by context:
 - thread teardown and read-only checks: `ProfiledThread::current()` (never creates).
 
 **Crash protection.** Stack walks and VM-structure reads fault by design. Recovery is
-done by our SIGSEGV/SIGBUS handler, which is installed **only on HotSpot and OpenJ9**
-(`Profiler::setupSignalHandlers()`); elsewhere treat any fault in profiler code as
-fatal.
+done by our SIGSEGV/SIGBUS handler. `Profiler::setupSignalHandlers()` installs it on
+every JVM when the VM is ready. Before that, and in gtest binaries that do not install
+it, treat any fault in profiler code as fatal.
 - Single reads/writes of untrusted memory: `SafeAccess::load*/store*/safeCopy`. They
   must stay `NOINLINE` (the fault is matched by PC). Check an untrusted C string with
   `SafeAccess::isReadableCString()` before any `strlen`/`strncmp` on it; the check does

@@ -56,6 +56,7 @@ jobs:
             .github/scripts/tests/test_release_train.sh
           .github/scripts/tests/test_release_automation.sh
           .github/scripts/tests/test_release_train.sh
+          python3 .github/scripts/tests/test_workflow_shell.py
 
   ci-script-tests:
     runs-on: ubuntu-22.04
@@ -80,6 +81,10 @@ jobs:
             .gitlab/dd-trace-integration/post-pr-comment.sh \
             .gitlab/dd-trace-integration/tests/post_pr_comment_test.sh \
             .gitlab/dd-trace-integration/tests/validate_quarantine_test.sh \
+            .github/scripts/check_jdk_urls.sh \
+            .github/scripts/resolve-jira-issue.sh \
+            .github/scripts/java_setup.sh \
+            .github/scripts/tests/test_check_jdk_urls.sh \
             .gitlab/dd-trace-integration/tests/newest_jfr_test.sh \
             .gitlab/dd-trace-integration/tests/validate_conformance_probe_test.sh
           shellcheck \
@@ -90,6 +95,9 @@ jobs:
             .gitlab/dd-trace-integration/validate-quarantine.sh \
             .gitlab/dd-trace-integration/tests/post_pr_comment_test.sh \
             .gitlab/dd-trace-integration/tests/validate_quarantine_test.sh \
+            .github/scripts/check_jdk_urls.sh \
+            .github/scripts/resolve-jira-issue.sh \
+            .github/scripts/tests/test_check_jdk_urls.sh \
             .gitlab/dd-trace-integration/tests/newest_jfr_test.sh \
             .gitlab/dd-trace-integration/tests/validate_conformance_probe_test.sh \
             .gitlab/dd-trace-integration/tests/probe_event_types_real_test.sh
@@ -100,6 +108,7 @@ jobs:
           bash .gitlab/dd-trace-integration/tests/validate_quarantine_test.sh
           bash .gitlab/dd-trace-integration/tests/newest_jfr_test.sh
           bash .gitlab/dd-trace-integration/tests/validate_conformance_probe_test.sh
+          bash .github/scripts/tests/test_check_jdk_urls.sh
 
   # Fails when a quarantine entry is malformed, ticketless, or past its
   # review_by date. Without this the list only ever grows, and a quarantine
@@ -367,16 +376,16 @@ jobs:
               configs="$configs"',"tsan"'
             fi
             if echo "$labels" | grep -Fq "test:fuzz"; then
-              echo "run_fuzz=true" >> $GITHUB_OUTPUT
+              echo "run_fuzz=true" >> "$GITHUB_OUTPUT"
             else
-              echo "run_fuzz=false" >> $GITHUB_OUTPUT
+              echo "run_fuzz=false" >> "$GITHUB_OUTPUT"
             fi
           else
-            echo "run_fuzz=false" >> $GITHUB_OUTPUT
+            echo "run_fuzz=false" >> "$GITHUB_OUTPUT"
           fi
 
           configs="$configs]"
-          echo "configurations=$configs" >> $GITHUB_OUTPUT
+          echo "configurations=$configs" >> "$GITHUB_OUTPUT"
           echo "Test configurations: $configs"
 
   test-matrix:

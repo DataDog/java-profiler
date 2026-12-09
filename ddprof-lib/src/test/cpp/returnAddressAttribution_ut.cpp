@@ -1216,8 +1216,7 @@ asm(
 "prof_ra_pcoff_seed:\n"
     ".cfi_startproc\n"
     ".cfi_def_cfa sp, 16\n"
-    // This fabricated frame stores its caller PC in memory, not in LR.
-    ".cfi_offset 30, -8\n"
+    ".cfi_offset x30, -8\n"  // the planted return-address slot, not LR
     "nop\nnop\n"
     ".cfi_endproc\n"
     ".size prof_ra_pcoff_seed, .-prof_ra_pcoff_seed\n"
@@ -1360,9 +1359,9 @@ TEST_F(ReturnAddressAttributionTest, Test5b_DwPcOffsetAppliesOffsetToRawPc) {
 // ===========================================================================
 // Test 6 -- Link-register recovery sets the flag (coverage row 7).
 //
-// On aarch64 the FDE's initial return-address rule is LR. The parsed row
-// must preserve that rule so the real DWARF walker can recover and attribute
-// the sampled link register. x86_64 has a stack return-address slot instead.
+// The fixture's CFI never saves x30, so DwarfParser gives it a row with
+// pc_off == DW_LINK_REGISTER and walkDwarf must take the caller from LR.
+// x86_64 has no such row: EMPTY_FRAME_SIZE > 0 compiles the rule out.
 // ===========================================================================
 
 #if defined(__aarch64__)
@@ -1398,8 +1397,9 @@ TEST_F(ReturnAddressAttributionTest, Test6_LinkRegisterRecoverySetsFlag) {
         GTEST_SKIP() << "prof_ra_lr_fn not visible to findLibraryByAddress in this build";
     }
     FrameDesc row = lib->findFrameDesc((const void*)&prof_ra_lr_fn);
-    ASSERT_EQ(DW_LINK_REGISTER, row.pc_off);
-    ASSERT_EQ(0, row.fp_off & DW_PC_OFFSET);
+    ASSERT_EQ(DW_LINK_REGISTER, row.pc_off)
+        << "a function that never saves x30 must keep its return address in LR";
+    ASSERT_FALSE(row.fp_off & DW_PC_OFFSET);
     // Adjacency is not a precondition here: unlike Tests 1/3/4/5, the link
     // register below is set directly rather than derived from a real
     // call-site return address, so the fixture works wherever the assembler
@@ -1613,7 +1613,6 @@ TEST_F(ReturnAddressAttributionTest, Test8_SignalFrameRowKeepsExactAddress) {
 // none of the gating tests reached its assertions, surfacing that
 // degradation instead of letting it pass silently. Declared last so it runs
 // after all of them under gtest's default (registration-order) test order.
-// Test6 also gates the link-register path on aarch64.
 TEST(ReturnAddressAttributionGatingCoverageTest, AtLeastOneGatingAssertionRan) {
     EXPECT_GT(g_gating_assertions_reached, 0)
         << "every gating test in this file (Test1/2c/3/4/5/5b/6/8) skipped its precondition "
