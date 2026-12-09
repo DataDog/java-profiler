@@ -702,12 +702,27 @@ threads. `recordVirtualParkExit()` ends the interval at `TSC::ticks()` and subtr
 the converted duration; only the duration crosses clocks. Under `TaskBlockActivity`,
 it rejects an interval that starts before `start()` enabled TaskBlocks and counts
 `task_block_virtual_skipped_before_recording`. It then applies the trace-context and
-1 ms checks, captures the virtual thread's stack with JVMTI and writes `PARKED` with
+1 ms checks, applies the rate limit below, captures the virtual thread's stack with JVMTI and writes `PARKED` with
 the virtual-thread identity (see [JfrIntegration](JfrIntegration.md#deduplication)).
 The JNI entry copies at most 128 UTF-16 units of the thread name into a stack buffer,
 so the pool entry's `javaName` is truncated there. It does not touch the carrier's
 blocked run, so carrier wall samples are unchanged.
 Success also counts `task_block_virtual_emitted`.
+
+The rate limit bounds the stack-capture cost of a server that parks tens of thousands of
+virtual threads per second. `TaskBlockRateLimiter` counts eligible virtual parks in
+one-second buckets of the TSC (one lock-free CAS on a packed bucket/count word). The first
+`vparkrate` events of a bucket are recorded; event n after that is recorded only when
+`n % N == 0`, with `N = pow2ceil(ceil(n / vparkrate))`, so the recorded count grows
+logarithmically with the load. The decision uses arrival order only, never the duration,
+so `duration * weight` stays an unbiased estimate of the blocked time. The `datadog.TaskBlock`
+field `weight` carries `N` (1 for every other TaskBlock, including platform parks); readers
+that predate it ignore the extra metadata field, and the backend multiplies the value and
+sample count by it, treating an absent field as 1. The sum of weights in a bucket is within one
+step `N` of the eligible count. `vparkrate=<events/s>` sets the budget (default 1000, 0
+disables the limit); `Profiler::start()` resets the bucket. `task_block_virtual_rate_sampled_out`
+counts the events that were dropped; with `task_block_virtual_emitted` it adds up to the eligible
+parks.
 
 A live dump does not emit a prefix for an open interval. A later eligible exit
 writes one completed event, so its start may precede an earlier dump. Stop/start

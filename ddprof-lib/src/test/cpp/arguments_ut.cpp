@@ -354,3 +354,22 @@ TEST_F(ArgumentsTest, ArenaWarnSurvivesSave) {
     args.save(saved);
     EXPECT_EQ(saved._arena_warn_percent, 40);
 }
+
+TEST_F(ArgumentsTest, VirtualParkRateDefaultsAndParses) {
+    Arguments args;
+    EXPECT_EQ(DEFAULT_VIRTUAL_PARK_RATE, args._virtual_park_rate);
+    EXPECT_FALSE(args.parse("vparkrate=250"));
+    EXPECT_EQ(250, args._virtual_park_rate);
+    EXPECT_FALSE(args.parse("vparkrate=0"));
+    EXPECT_EQ(0, args._virtual_park_rate) << "0 disables the limit";
+}
+
+TEST_F(ArgumentsTest, VirtualParkRateRejectsInvalidValues) {
+    Arguments args;
+    EXPECT_TRUE(args.parse("vparkrate"));
+    EXPECT_TRUE(args.parse("vparkrate=-1"));
+    EXPECT_TRUE(args.parse("vparkrate=abc"));
+    EXPECT_TRUE(args.parse("vparkrate=12x"));
+    EXPECT_TRUE(args.parse("vparkrate="));
+    EXPECT_TRUE(args.parse("vparkrate=99999999999"));
+}

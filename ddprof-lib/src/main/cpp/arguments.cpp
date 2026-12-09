@@ -423,6 +423,14 @@ Error Arguments::parse(const char *args) {
         msg = "Invalid wallprecheck value";
       }
 
+      CASE("vparkrate")
+      // Events per second; 0 disables the limit.
+      char *rate_end = NULL;
+      if (value == NULL || (_virtual_park_rate = strtol(value, &rate_end, 10)) < 0 ||
+          _virtual_park_rate > INT_MAX || rate_end == value || *rate_end != 0) {
+        msg = "vparkrate must be an integer >= 0";
+      }
+
       CASE("wallsampler")
       if (value != NULL) {
           if (strcasecmp(value, "jvmti") == 0) {

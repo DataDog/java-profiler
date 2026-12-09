@@ -46,6 +46,7 @@ public class VirtualParkHookPlatformThreadTest extends AbstractProfilerTest {
       if (event.getLong("blocker", Long.MIN_VALUE) != control) continue;
       @SuppressWarnings("unchecked")
       Map<String, Object> thread = (Map<String, Object>) event.get("eventThread");
+      assertEquals(Long.valueOf(1L), event.getLong("weight"), "platform blocks are never sampled");
       assertTrue(((Number) thread.get("osThreadId")).longValue() > 0);
       assertEquals(Thread.currentThread().getName(), thread.get("osName"));
       assertEquals(
