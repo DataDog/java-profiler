@@ -699,7 +699,9 @@ exit retries them with `spinPause()` for 100 microseconds before dropping the
 event as `task_block_record_failed`. It holds no stripe while waiting, so lock
 order is unchanged, and it is bounded far below the 200 ms rotation drain.
 `task_block_stripe_waited` counts each exit that needed the retry, whether or not
-it then recorded. Signal-handler recording paths still try once and drop.
+it then recorded. The wait runs inside the exit's `CriticalSection`, so CPU and
+wall-clock samples that hit the waiting thread are dropped for its duration.
+Signal-handler recording paths still try once and drop.
 
 A live dump does not emit a prefix for an open interval. A later eligible exit
 writes one completed event, so its start may precede an earlier dump. Stop/start
