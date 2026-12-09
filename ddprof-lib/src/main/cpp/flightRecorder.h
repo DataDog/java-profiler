@@ -543,7 +543,10 @@ public:
   // distinct Symbol pointer per dump; (2) the resolved class_id is used
   // as the MethodMap key, so distinct Symbol* addresses for the same
   // class name (class unload/reload mid-chunk) collapse to a single
-  // MethodInfo row.
+  // MethodInfo row. The cached class id depends on the frame's tri-state
+  // bci (hidden-name normalization); hidden-class names embed their own
+  // address, so two live classes sharing one Symbol* with different
+  // verdicts are contrived and collapse to whichever resolved first.
   std::unordered_map<void*, u32, std::hash<void*>, std::equal_to<void*>,
                       CountingAllocator<std::pair<void* const, u32>, NM_JFR_BUFFERS>>
       _vtable_receiver_cache;

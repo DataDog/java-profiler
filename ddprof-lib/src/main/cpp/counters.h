@@ -117,6 +117,9 @@
   X(REMOTE_SYMBOLICATION_LIBS_WITH_BUILD_ID, "remote_symbolication_libs_with_build_id") \
   X(REMOTE_SYMBOLICATION_BUILD_ID_CACHE_HITS, "remote_symbolication_build_id_cache_hits") \
   X(VTABLE_RECEIVER_RESOLVE_FAILED, "vtable_receiver_resolve_failed")           \
+  /* JDK 11-16 VM-anonymous receivers dropped by the capture (no per-class   \
+   * identity the signal handler could fetch). */                             \
+  X(VTABLE_RECEIVER_ANON_DROPPED, "vtable_receiver_anon_dropped")              \
   X(THREAD_ENTRY_MARK_DETECTIONS, "thread_entry_mark_detections")              \
   X(WALKVM_THREAD_INACCESSIBLE, "walkvm_thread_inaccessible")                  \
   X(WALKVM_ANCHOR_NULL, "walkvm_anchor_null")                                  \
