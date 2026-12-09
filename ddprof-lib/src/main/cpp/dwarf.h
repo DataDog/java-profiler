@@ -212,17 +212,27 @@ class DwarfParser {
         return result;
     }
 
-    u32 getLeb(const char* end) {
+    // Record-bounded LEB128 reads of an image-supplied field. `end` is clamped to
+    // _section_end on entry. The decode status is separate from the value: false
+    // means no terminating byte lies before `end` within five bytes, or the
+    // value does not fit 32 bits, and `out` is then 0 and must not be used.
+    // A failed read leaves _ptr at `end`, so a caller that abandons the record
+    // needs no further advance.
+    bool getLeb(const char* end, u32& out) {
         if (end > _section_end) end = _section_end;
         u32 result = 0;
-        for (u32 shift = 0; _ptr < end && shift < 32; shift += 7) {
+        for (u32 shift = 0; _ptr < end && shift < 35; shift += 7) {
             u8 b = *_ptr++;
+            if (shift == 28 && (b & 0x70) != 0) break;  // bits above 32 would be lost
             result |= (u32)(b & 0x7f) << shift;
             if ((b & 0x80) == 0) {
-                return result;
+                out = result;
+                return true;
             }
         }
-        return result;
+        out = 0;
+        _ptr = end;
+        return false;
     }
 
     int getSLeb() {
@@ -242,11 +252,14 @@ class DwarfParser {
         return result;
     }
 
-    int getSLeb(const char* end) {
+    // Signed counterpart of getLeb(end, out); same status and failure contract.
+    bool getSLeb(const char* end, int& out) {
         if (end > _section_end) end = _section_end;
         int result = 0;
-        for (u32 shift = 0; _ptr < end && shift < 32; shift += 7) {
+        for (u32 shift = 0; _ptr < end && shift < 35; shift += 7) {
             u8 b = *_ptr++;
+            // A terminating fifth byte must be the sign extension of bit 31.
+            if (shift == 28 && (b & 0x80) == 0 && (b & 0x78) != 0 && (b & 0x78) != 0x78) break;
             // Compute in unsigned to avoid signed left-shift overflow (UB) for
             // large shift values; the result is reinterpreted as signed below.
             result |= (int)((u32)(b & 0x7f) << shift);
@@ -254,10 +267,13 @@ class DwarfParser {
                 if ((b & 0x40) != 0 && (shift += 7) < 32) {
                     result |= (int)(~0U << shift);
                 }
-                return result;
+                out = result;
+                return true;
             }
         }
-        return result;
+        out = 0;
+        _ptr = end;
+        return false;
     }
 
     void skipLeb() {
@@ -265,15 +281,17 @@ class DwarfParser {
     }
 
     // Advances _ptr by an image-supplied `len`, checked against `end` in integer
-    // space before the pointer moves. A length overrunning `end` (or _ptr
-    // already at or past it) leaves _ptr at `end`, never past it.
-    void skipBytes(u32 len, const char* end) {
+    // space before the pointer moves. Returns false when the block does not fit:
+    // a length overrunning `end` (or _ptr already past it) leaves _ptr at `end`,
+    // never past it.
+    bool skipBytes(u32 len, const char* end) {
         if (end > _section_end) end = _section_end;
-        if (_ptr >= end || len > (size_t)(end - _ptr)) {
+        if (_ptr > end || len > (size_t)(end - _ptr)) {
             _ptr = end;
-        } else {
-            _ptr += len;
+            return false;
         }
+        _ptr += len;
+        return true;
     }
 
     const char* getPtr() {
