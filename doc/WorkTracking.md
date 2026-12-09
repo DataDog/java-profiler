@@ -214,9 +214,13 @@ result alone does not confirm coverage of the required checks.
    and recovery steps with the owner named in the rollout plan. Record recovery
    results separately. A check that only confirms recovery does not verify the change.
 
-   If the change proceeds, rerun affected production checks on the actual release,
-   run, or session that includes the change, as specified in the table below.
-   Use the conditions in each acceptance criterion and record the results.
+   If the change proceeds on the same candidate, rerun the affected production
+   checks. If it proceeds on a replacement candidate, collect fresh passing
+   evidence for every acceptance criterion on that candidate.
+
+   Run production checks against the actual release, run, or session for the
+   candidate, as specified below. Use the agreed check conditions and record
+   the results.
 
    If the engineer withdraws the change, record that decision and why on the
    ticket. Do not mark it Done. Track any separate corrective work in a linked
@@ -232,7 +236,7 @@ result alone does not confirm coverage of the required checks.
 | Change kind | Production verification |
 | --- | --- |
 | Ships in the library artifact | The [release train](building/ReleaseTrain.md) publishes the release containing the change to Maven Central. Verification completes when that release's dd-trace-java dependency bump PR merges with green CI, including profiling integration tests. When the bump is skipped because the release is older than dd-trace-java's pin, verify on publication instead: confirm the change is present in the published release and record the skip warning on the ticket. Track customer telemetry at release level, not per ticket. |
-| Repository machinery (CI, hooks, release automation, `utils/` scripts) | Verify the machinery's next real run on `main` after merge. |
+| Repository machinery (CI, hooks, release automation, `utils/` scripts) | Verify the machinery's next real run on `main` after merge. After recovery, use a later real run on `main` that includes the change. |
 | Agent configuration (`AGENTS.md`, skills) | The assignee verifies the changed rule on `main` in a fresh agent session with normal harness settings. The session must do real tracked work on another ticket that exercises the rule. Leave the check pending until such a session occurs. Record the result and session on the original ticket. |
 | Docs only, with no operational effect | No `production-check` criteria by default. |
 
