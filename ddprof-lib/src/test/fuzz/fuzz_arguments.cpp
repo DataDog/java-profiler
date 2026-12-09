@@ -1,5 +1,5 @@
 /*
- * Copyright 2025, Datadog, Inc.
+ * Copyright 2025, 2026, Datadog, Inc.
  * SPDX-License-Identifier: Apache-2.0
  *
  * libFuzzer fuzz target for the profiler argument parser.
@@ -116,3 +116,5 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
 // "status"
 // "start,cstack=dwarf,jstackdepth=512"
 #endif
+
+#error "PROF-16995 live drive: controlled fuzz failure, reverted by the next commit"
