@@ -5,7 +5,7 @@ title: musl-arm64-hotspot-jdk11
 
 ## musl-arm64-hotspot-jdk11 - ✅ PASS
 
-**Date:** 2026-12-08 21:22:31 EST
+**Date:** 2026-12-09 00:06:37 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: musl-arm64-hotspot-jdk11
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 25 |
-| CPU Cores (end) | 25 |
+| CPU Cores (start) | 18 |
+| CPU Cores (end) | 18 |
 | Throttling | 0% |
 
 ### Test Results
@@ -28,46 +28,46 @@ title: musl-arm64-hotspot-jdk11
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 96 |
-| Sample Rate | 1.60/sec |
-| Health Score | 100% |
-| Threads | 10 |
-| Allocations | 65 |
+| CPU Samples | 99 |
+| Sample Rate | 1.65/sec |
+| Health Score | 103% |
+| Threads | 9 |
+| Allocations | 64 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 27 |
-| Sample Rate | 0.45/sec |
-| Health Score | 28% |
-| Threads | 7 |
-| Allocations | 14 |
+| CPU Samples | 28 |
+| Sample Rate | 0.47/sec |
+| Health Score | 29% |
+| Threads | 9 |
+| Allocations | 20 |
 
 <details>
-<summary>CPU Timeline (1 unique values: 25-25 cores)</summary>
+<summary>CPU Timeline (1 unique values: 18-18 cores)</summary>
 
 ```
-1796782714 25
-1796782719 25
-1796782724 25
-1796782729 25
-1796782734 25
-1796782739 25
-1796782744 25
-1796782749 25
-1796782754 25
-1796782759 25
-1796782764 25
-1796782769 25
-1796782774 25
-1796782779 25
-1796782784 25
-1796782789 25
-1796782794 25
-1796782799 25
-1796782804 25
-1796782809 25
+1796792545 18
+1796792550 18
+1796792555 18
+1796792560 18
+1796792565 18
+1796792570 18
+1796792575 18
+1796792580 18
+1796792585 18
+1796792590 18
+1796792595 18
+1796792600 18
+1796792605 18
+1796792610 18
+1796792615 18
+1796792620 18
+1796792625 18
+1796792630 18
+1796792635 18
+1796792640 18
 ```
 </details>
 
