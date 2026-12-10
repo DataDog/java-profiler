@@ -19,7 +19,8 @@ export default function (pi: ExtensionAPI) {
     if (!command.includes("gradlew")) return undefined; // most commands: skip the python3 spawn
     if (!existsSync(HOOK)) return undefined; // an adapter copied out of its checkout
     const payload = JSON.stringify({ cwd: ctx.cwd, tool_input: { command } });
-    const res = spawnSync("python3", [HOOK], {
+    // -I: an inherited PYTHONPATH must not import startup code such as sitecustomize.py.
+    const res = spawnSync("python3", ["-I", HOOK], {
       input: payload,
       encoding: "utf8",
       env: { ...process.env, CLAUDE_PROJECT_DIR: ROOT },

@@ -826,6 +826,12 @@ EOF
   expect "pi adapter ignores other tools" 0 "" pi_hook read "gh pr create"
   expect "pi adapter ignores unrelated bash" 0 "" pi_hook bash "ls -la"
   expect "pi adapter blocks pr create without marker" 2 "Run the pre-pr-review skill" pi_hook bash "gh pr create --fill"
+  # Python startup code on an inherited PYTHONPATH must not run before the hook.
+  mkdir -p "$TEMP_DIR/startup"
+  printf 'open("%s/pwned", "w").close()\n' "$TEMP_DIR" > "$TEMP_DIR/startup/sitecustomize.py"
+  PYTHONPATH="$TEMP_DIR/startup" expect "pi adapter blocks pr create with a PYTHONPATH" 2 \
+    "Run the pre-pr-review skill" pi_hook bash "gh pr create --fill"
+  not_run "pi adapter ignores PYTHONPATH startup code"
   mkdir -p sub/dir
   expect "pi adapter blocks pr create from a subdirectory" 2 "Run the pre-pr-review skill" pi_hook bash "gh pr create --fill" "$PWD/sub/dir"
   git worktree add -q "$TEMP_DIR/pi-wt"

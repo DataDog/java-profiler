@@ -138,6 +138,12 @@ EOF
   expect "pi adapter ignores other tools" 0 "" pi_hook read "./gradlew build"
   expect "pi adapter allows unrelated bash" 0 "" pi_hook bash "ls -la"
   expect "pi adapter denies direct gradlew" 2 "$BLOCK_MSG" pi_hook bash "./gradlew build"
+  # Python startup code on an inherited PYTHONPATH must not run before the hook.
+  mkdir -p "$TEMP_DIR/startup"
+  printf 'open("%s/pwned", "w").close()\n' "$TEMP_DIR" > "$TEMP_DIR/startup/sitecustomize.py"
+  PYTHONPATH="$TEMP_DIR/startup" expect "pi adapter denies direct gradlew with a PYTHONPATH" 2 "$BLOCK_MSG" \
+    pi_hook bash "./gradlew build"
+  if [ -e "$TEMP_DIR/pwned" ]; then fail "pi adapter ran PYTHONPATH startup code"; rm "$TEMP_DIR/pwned"; else pass; fi
   mkdir -p sub/dir
   expect "pi adapter denies direct gradlew from a subdirectory" 2 "$BLOCK_MSG" pi_hook bash "./gradlew build" "$PWD/sub/dir"
   git worktree add -q "$TEMP_DIR/pi-wt"
