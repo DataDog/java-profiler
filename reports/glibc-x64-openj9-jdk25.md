@@ -5,7 +5,7 @@ title: glibc-x64-openj9-jdk25
 
 ## glibc-x64-openj9-jdk25 - ✅ PASS
 
-**Date:** 2026-12-10 12:29:20 EST
+**Date:** 2026-12-10 12:43:18 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: glibc-x64-openj9-jdk25
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 72 |
-| CPU Cores (end) | 83 |
+| CPU Cores (start) | 62 |
+| CPU Cores (end) | 59 |
 | Throttling | 0% |
 
 ### Test Results
@@ -28,9 +28,9 @@ title: glibc-x64-openj9-jdk25
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 309 |
-| Sample Rate | 5.15/sec |
-| Health Score | 322% |
+| CPU Samples | 290 |
+| Sample Rate | 4.83/sec |
+| Health Score | 302% |
 | Threads | 7 |
 | Allocations | 0 |
 
@@ -38,36 +38,36 @@ title: glibc-x64-openj9-jdk25
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 62 |
-| Sample Rate | 1.03/sec |
-| Health Score | 64% |
-| Threads | 10 |
+| CPU Samples | 85 |
+| Sample Rate | 1.42/sec |
+| Health Score | 89% |
+| Threads | 17 |
 | Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (3 unique values: 72-83 cores)</summary>
+<summary>CPU Timeline (3 unique values: 59-62 cores)</summary>
 
 ```
-1796923510 72
-1796923515 72
-1796923520 72
-1796923525 72
-1796923530 72
-1796923535 72
-1796923540 72
-1796923545 72
-1796923550 72
-1796923555 81
-1796923560 81
-1796923565 81
-1796923570 81
-1796923575 81
-1796923580 81
-1796923585 81
-1796923590 81
-1796923595 83
-1796923600 83
-1796923605 83
+1796924364 62
+1796924369 62
+1796924374 62
+1796924379 62
+1796924384 62
+1796924389 62
+1796924394 62
+1796924399 62
+1796924404 60
+1796924409 60
+1796924414 60
+1796924419 60
+1796924424 60
+1796924429 60
+1796924434 59
+1796924439 59
+1796924444 59
+1796924449 59
+1796924454 59
+1796924459 59
 ```
 </details>
 
