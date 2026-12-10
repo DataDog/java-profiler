@@ -1358,9 +1358,12 @@ if [[ "$JDK_VERSION" == *-zing && -z "$GTEST_TASK" ]]; then
     GRADLE_CMD="MAX_ATTEMPTS=1 ./.github/scripts/run_tests_with_retry.sh ${QUARANTINE_CELL} -- ${GRADLE_CMD} -PtestMaxHeap=2048m"
     # run_tests_with_retry clears the shared evidence dirs before Gradle; in a
     # mounted developer checkout they may hold other runs' artifacts, so back
-    # them up instead of letting the wrapper delete them.
-    if ! $SHELL_MODE; then
+    # them up instead of letting the wrapper delete them. Mount mode only: a
+    # clone-mode run happens in a disposable clone, and the backup must be
+    # anchored to the checkout rather than the caller's working directory.
+    if ! $SHELL_MODE && $MOUNT_MODE; then
         for evidence_dir in ddprof-test/build/test-results flake-evidence ci-outcome; do
+            evidence_dir="${PROJECT_ROOT}/${evidence_dir}"
             if [ -e "$evidence_dir" ]; then
                 evidence_backup="${evidence_dir}.pre-zing-$(date +%s)"
                 mv "$evidence_dir" "$evidence_backup" \
