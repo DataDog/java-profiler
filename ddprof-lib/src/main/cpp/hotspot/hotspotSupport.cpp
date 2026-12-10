@@ -568,6 +568,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
             uintptr_t spill_bytes = 0;
 #ifdef __aarch64__
             if (kind != ContBoundary::Frozen && in_entry_nm) {
+                // An unknown spill (-1) wraps to an offset that the overflow check below rejects.
                 spill_bytes = ContEntryTable::spillWords(entry_nm, walk_pc.raw()) * sizeof(uintptr_t);
             }
 #endif

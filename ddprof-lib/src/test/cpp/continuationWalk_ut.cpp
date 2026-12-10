@@ -241,7 +241,8 @@ protected:
         LeafSpillBeforeSave, LeafSpillMove, LeafSpillCall, LeafSpillRestore, LeafSpillAfterRestore,
         LeafSpillOneMove, LeafSpillMovn, LeafSpillLogicalImmediate, LeafSpillFourMoves, LeafSpillNativePrefix,
         LeafSpillNativePrefixExportedNull, LeafSpillNativePrefixExportedParent, LeafSpillNativePrefixExportedTrackedChild,
-        LeafSpillNativePrefixExportedInvalidSize, LeafSpillNativePrefixTableBuilding, LeafSpillUnknownSequence,
+        LeafSpillNativePrefixExportedInvalidSize, LeafSpillNativePrefixTableBuilding, LeafSpillNativePrefixUnknownSequence,
+        LeafSpillUnknownSequence,
         BarrierInterior, BarrierInteriorRoot, BarrierInteriorNativePrefix, ThawStubInteriorNativePrefix,
         X64ExceptionNativePrefixExportedNull, X64ExceptionNativePrefixExportedParent,
         X64ExceptionSample, X64ExceptionSampleExportedNull, X64ExceptionSampleExportedParent,
@@ -286,7 +287,8 @@ protected:
                 test_case == EntryCase::SignalRestoredEntryWithoutCarrierFrames || unrecorded_leaf;
         bool invalid_exported_size = test_case == EntryCase::LeafSpillNativePrefixExportedInvalidSize;
         bool table_building = test_case == EntryCase::LeafSpillNativePrefixTableBuilding;
-        bool leaf_native_prefix = test_case == EntryCase::LeafSpillNativePrefix || table_building ||
+        bool native_unknown_spill = test_case == EntryCase::LeafSpillNativePrefixUnknownSequence;
+        bool leaf_native_prefix = test_case == EntryCase::LeafSpillNativePrefix || table_building || native_unknown_spill ||
                 test_case == EntryCase::LeafSpillNativePrefixExportedNull || test_case == EntryCase::LeafSpillNativePrefixExportedParent || tracked_child || invalid_exported_size;
         alignas(16) uintptr_t stack_storage[52]{};
         uintptr_t* stack = stack_storage + 4; // room for a native frame and the temporary VM-leaf spill
@@ -472,7 +474,7 @@ protected:
                 blob.nm.code[13] = 0xa8c133e8;
                 blob.nm.code[14] = 0xd503201f;
             }
-            if (test_case == EntryCase::LeafSpillUnknownSequence) blob.nm.code[11] = 0xd503201f;
+            if (test_case == EntryCase::LeafSpillUnknownSequence || native_unknown_spill) blob.nm.code[11] = 0xd503201f;
         }
 #endif
         if (test_case == EntryCase::UnsupportedPrologue) blob.nm.code[0] = 0;
@@ -808,7 +810,7 @@ protected:
             EXPECT_FALSE(truncated);
             return;
         }
-        if (invalid_exported_size) {
+        if (invalid_exported_size || native_unknown_spill) {
             ASSERT_EQ(2, depth);
             ASSERT_EQ(BCI_ERROR, frames[1].bci);
             EXPECT_STREQ("break_cont_entry_fp", (const char*)frames[1].method_id);
@@ -830,7 +832,8 @@ protected:
             ASSERT_EQ(BCI_ERROR, frames[0].bci);
             EXPECT_STREQ(test_case == EntryCase::MisalignedSp || test_case == EntryCase::OutOfBoundsSp ||
                          test_case == EntryCase::InvalidFrameSize || test_case == EntryCase::UnsupportedPrologue ||
-                         test_case == EntryCase::UnsupportedInterpretedEntry ? "break_cont_entry_fp" : "break_cont_carrier_sp",
+                         test_case == EntryCase::UnsupportedInterpretedEntry || test_case == EntryCase::LeafSpillUnknownSequence
+                         ? "break_cont_entry_fp" : "break_cont_carrier_sp",
                          (const char*)frames[0].method_id);
             EXPECT_TRUE(truncated);
         } else if (test_case == EntryCase::CompiledNonPointerFp) {
@@ -1707,6 +1710,10 @@ TEST_F(ContinuationWalkTest, EntryVmLeafSpillRetainsCarrier) {
 
 TEST_F(ContinuationWalkTest, EntryVmLeafSpillRequiresRecognizedSequence) {
     assertCarrierFromEntry(EntryPhase::Complete, EntryCase::LeafSpillUnknownSequence);
+}
+
+TEST_F(ContinuationWalkTest, EntryVmLeafSpillWithNativePrefixRequiresRecognizedSequence) {
+    assertCarrierFromEntry(EntryPhase::Complete, EntryCase::LeafSpillNativePrefixUnknownSequence);
 }
 
 TEST_F(ContinuationWalkTest, EntryVmLeafSpillAcceptsGeneratedConstantLoads) {

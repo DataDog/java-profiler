@@ -18,30 +18,31 @@ ContEntryTable::Entry ContEntryTable::_entries[MAX_ENTRIES];
 // Runs once, on the thread that won the EMPTY -> BUILDING transition. A fault while
 // decoding leaves the state BUILDING, so every later lookup finds no entry.
 void ContEntryTable::build(VMNMethod* nm) {
-    const char* code = nm->code();
-    const char* end = reinterpret_cast<const char*>(nm) + nm->size();
-    int count = end > code ? static_cast<int>((end - code) / sizeof(instruction_t)) : 0;
+    const HotspotStackFrame::ContinuationEntryCode wrapper(nm);
+    const char* code = wrapper.code;
+    int count = wrapper.end > code ? static_cast<int>((wrapper.end - code) / sizeof(instruction_t)) : 0;
     if (count > MAX_ENTRIES) count = MAX_ENTRIES;
     for (int i = 0; i < count; i++) {
         const void* pc = code + i * sizeof(instruction_t);
         Entry& entry = _entries[i];
-        entry.frame_words = static_cast<int16_t>(HotspotStackFrame::continuationEntryFrameWords(nm, pc));
+        entry.frame_words = static_cast<int16_t>(HotspotStackFrame::continuationEntryFrameWords(wrapper, pc));
 #ifdef __x86_64__
         entry.exception_saved_fp = 0;
         for (int return_address = 0; return_address < 2; return_address++) {
             HotspotStackFrame::ContinuationEntryLayout layout;
-            bool found = HotspotStackFrame::continuationEntryExceptionLayout(nm, pc, return_address != 0, layout);
+            bool found = HotspotStackFrame::continuationEntryExceptionLayout(wrapper, pc, return_address != 0, layout);
             entry.exception_words[return_address] = static_cast<int16_t>(found ? layout.words : -1);
             if (found && layout.saved_fp) entry.exception_saved_fp |= 1 << return_address;
         }
 #endif
 #ifdef __aarch64__
-        entry.spill_words = static_cast<int16_t>(HotspotStackFrame::continuationEntrySpillWords(nm, pc));
+        entry.spill_words = static_cast<int16_t>(HotspotStackFrame::continuationEntrySpillWords(wrapper, pc));
 #endif
     }
     // An unrecognized prologue at the verified entry, or a wrapper longer than the table,
     // leaves part of the layout unknown; counted once per JVM.
-    if (end - code > MAX_CODE_BYTES || HotspotStackFrame::continuationEntryFrameWords(nm, nm->entry()) < 0) {
+    if (wrapper.end - code > MAX_CODE_BYTES ||
+            HotspotStackFrame::continuationEntryFrameWords(wrapper, wrapper.entry) < 0) {
         Counters::increment(WALKVM_CONT_ENTRY_LAYOUT_UNKNOWN);
     }
     _nm = nm;
@@ -55,14 +56,20 @@ const ContEntryTable::Entry* ContEntryTable::entryAt(VMNMethod* nm, const void* 
     int state = __atomic_load_n(&_state, __ATOMIC_ACQUIRE);
     if (state == EMPTY) {
         int expected = EMPTY;
-        if (!__atomic_compare_exchange_n(&_state, &expected, static_cast<int>(BUILDING), false,
-                                         __ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE)) {
-            return nullptr;
+        if (__atomic_compare_exchange_n(&_state, &expected, static_cast<int>(BUILDING), false,
+                                        __ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE)) {
+            build(nm);
+            state = READY;
+        } else {
+            state = expected; // the failed exchange loads with acquire, so a READY table is visible
         }
-        build(nm);
-        state = READY;
     }
-    if (state != READY || _nm != nm) return nullptr;
+    if (state == BUILDING) {
+        // Briefly while another thread builds; on every lookup after an interrupted build.
+        Counters::increment(WALKVM_CONT_ENTRY_TABLE_PENDING);
+        return nullptr;
+    }
+    if (_nm != nm) return nullptr;
     uintptr_t offset = reinterpret_cast<uintptr_t>(pc) - reinterpret_cast<uintptr_t>(_code);
     if (reinterpret_cast<uintptr_t>(pc) < reinterpret_cast<uintptr_t>(_code) ||
         offset % sizeof(instruction_t) != 0 || offset / sizeof(instruction_t) >= static_cast<uintptr_t>(_entries_count)) {

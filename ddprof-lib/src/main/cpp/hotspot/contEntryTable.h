@@ -40,7 +40,7 @@ protected:
         uint8_t exception_saved_fp; // bit i: exception_words[i] uses the saved FP
 #endif
 #ifdef __aarch64__
-        int16_t spill_words;
+        int16_t spill_words;        // -1: a live spill with an unknown call sequence
 #endif
     };
 

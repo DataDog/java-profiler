@@ -119,10 +119,28 @@ public:
     bool unwindPrologue(VMNMethod* nm, uintptr_t& pc, uintptr_t& sp, uintptr_t& fp);
     bool unwindEpilogue(VMNMethod* nm, uintptr_t& pc, uintptr_t& sp, uintptr_t& fp);
 
+    // The enterSpecial fields the decoders below use, read once: decoding every
+    // offset of the wrapper then makes no VMStructs reads.
+    struct ContinuationEntryCode {
+        const char* blob;
+        const char* end;
+        const char* code;
+        const char* entry;
+        const char* frame_complete;
+        int frame_words;
+#ifdef __x86_64__
+        const unsigned char* normal_exit; // add rsp of the normal epilogue, or null
+        int normal_exit_size;             // bytes from normal_exit through ret
+#endif
+        explicit ContinuationEntryCode(VMNMethod* nm);
+        bool contains(const void* p) const { return p >= blob && p < end; }
+        bool validFrameWords() const { return frame_words >= 4 && frame_words <= 256 && (frame_words & 1) == 0; }
+    };
+
     // Stack words from a sampled enterSpecial PC to the carrier SP, or -1 when unknown.
     // Two or more words include the saved FP/PC; fewer leave PC in LR (arm64, 0) or at
     // SP (x64, 1). Only for sampled PCs: a return PC's instruction has not executed.
-    static int continuationEntryFrameWords(VMNMethod* nm, const void* pc);
+    static int continuationEntryFrameWords(const ContinuationEntryCode& c, const void* pc);
 
 #ifdef __x86_64__
     struct ContinuationEntryLayout {
@@ -134,14 +152,18 @@ public:
     // entry layout, its exception spill is not a saved FP. The PC is the last
     // stack word, or (zero words) interrupted RDX. Return-address mode accepts
     // only resolver call returns, never a phase requiring interrupted registers.
-    static bool continuationEntryExceptionLayout(VMNMethod* nm, const void* pc,
+    static bool continuationEntryExceptionLayout(const ContinuationEntryCode& c, const void* pc,
                                                  bool return_address, ContinuationEntryLayout& layout);
 #endif
 
 #ifdef __aarch64__
-    // Temporary SP adjustment from the entry's VM-leaf call. Reads code only,
-    // so it also applies to return PCs recovered while unwinding native frames.
-    static int continuationEntrySpillWords(VMNMethod* nm, const void* pc);
+    // Temporary SP adjustment from the entry's VM-leaf call, or -1 when a spill is
+    // live but its call sequence is unknown. Reads code only, so it also applies to
+    // return PCs recovered while unwinding native frames.
+    static int continuationEntrySpillWords(const ContinuationEntryCode& c, const void* pc);
+    static int continuationEntrySpillWords(VMNMethod* nm, const void* pc) {
+        return continuationEntrySpillWords(ContinuationEntryCode(nm), pc);
+    }
 #endif
 
     // Decodes only the return-barrier prefix that loads JavaThread::_cont_entry

@@ -142,13 +142,39 @@ int HotspotStackFrame::continuationEntryThreadOffset(const unsigned char* code, 
     return code[3] | (code[4] << 8) | (code[5] << 16) | (code[6] << 24);
 }
 
-int HotspotStackFrame::continuationEntryFrameWords(VMNMethod* nm, const void* pc) {
-    int words = nm->frameSize();
+HotspotStackFrame::ContinuationEntryCode::ContinuationEntryCode(VMNMethod* nm)
+        : blob(reinterpret_cast<const char*>(nm)), end(blob + nm->size()), code(nm->code()),
+          entry(static_cast<const char*>(nm->entry())), frame_complete(code + nm->frameCompleteOffset()),
+          frame_words(nm->frameSize()), normal_exit(nullptr), normal_exit_size(0) {
+    if (!validFrameWords() || !contains(entry)) return;
+    unsigned int storage = (frame_words - 2) * sizeof(uintptr_t);
+    // The first normal cleanup epilogue. Cleanup first restores JavaThread::_cont_entry
+    // from RBX; including that store ignores add/pop/ret bytes inside a movabs immediate.
+    for (size_t offset = 7; offset <= 1024; offset++) {
+        const unsigned char* scan = reinterpret_cast<const unsigned char*>(entry) + offset;
+        if (!contains(scan + 5)) return;
+        if (scan[-7] != 0x49 || scan[-6] != 0x89 || scan[-5] != 0x9f || scan[0] != 0x48 || scan[2] != 0xc4) continue;
+        if (storage < 128 && scan[1] == 0x83 && scan[3] == storage && scan[4] == 0x5d && scan[5] == 0xc3) {
+            normal_exit = scan;
+            normal_exit_size = 6;
+            return;
+        }
+        if (contains(scan + 8) && scan[1] == 0x81 && scan[3] == (storage & 0xff) &&
+                scan[4] == (storage >> 8) && scan[5] == 0 && scan[6] == 0 && scan[7] == 0x5d && scan[8] == 0xc3) {
+            normal_exit = scan;
+            normal_exit_size = 9;
+            return;
+        }
+    }
+}
+
+int HotspotStackFrame::continuationEntryFrameWords(const ContinuationEntryCode& c, const void* pc) {
+    int words = c.frame_words;
     instruction_t* ip = (instruction_t*)pc;
-    instruction_t* entry = (instruction_t*)nm->entry();
-    instruction_t* code = (instruction_t*)nm->code();
-    if (words < 4 || words > 256 || (words & 1) != 0) return -1;
-    if (!nm->contains(pc) || !nm->contains(entry) || entry < code || ip < code) return -1;
+    instruction_t* entry = (instruction_t*)c.entry;
+    instruction_t* code = (instruction_t*)c.code;
+    if (!c.validFrameWords()) return -1;
+    if (!c.contains(pc) || !c.contains(entry) || entry < code || ip < code) return -1;
     if (ip < entry) {
         // The interpreter-only adapter has its own frame setup before the
         // verified compiled entry. Keep the search within that earlier code.
@@ -164,9 +190,9 @@ int HotspotStackFrame::continuationEntryFrameWords(VMNMethod* nm, const void* pc
         entry = save;
     }
 
-    if (!nm->isFrameCompleteAt(pc)) {
+    if (static_cast<const char*>(pc) < c.frame_complete) {
         // MacroAssembler::enter followed by continuation_enter_setup's sub SP.
-        if (!nm->contains(entry + 7) || entry[0] != 0x55 || entry[1] != 0x48 ||
+        if (!c.contains(entry + 7) || entry[0] != 0x55 || entry[1] != 0x48 ||
             !((entry[2] == 0x8b && entry[3] == 0xec) ||
               (entry[2] == 0x89 && entry[3] == 0xe5)) ||
             entry[4] != 0x48 || entry[6] != 0xec) return -1;
@@ -175,7 +201,7 @@ int HotspotStackFrame::continuationEntryFrameWords(VMNMethod* nm, const void* pc
         if (entry[5] == 0x83) {
             storage = entry[7];
             allocated = 8;
-        } else if (entry[5] == 0x81 && nm->contains(entry + 10)) {
+        } else if (entry[5] == 0x81 && c.contains(entry + 10)) {
             storage = entry[7] | (entry[8] << 8) | (entry[9] << 16) | ((unsigned int)entry[10] << 24);
             allocated = 11;
         } else {
@@ -190,36 +216,17 @@ int HotspotStackFrame::continuationEntryFrameWords(VMNMethod* nm, const void* pc
     // The exception section after the normal add rsp; pop rbp; ret restores FP and
     // moves the return PC into RDX around a resolver call. This saved-FP/stack-PC
     // layout cannot describe it, so reject it rather than apply the full frame size.
-    size_t completed = ip - entry;
-    if (completed > 1024) return -1;
-    unsigned int storage = (words - 2) * sizeof(uintptr_t);
-    // Length of the normal cleanup epilogue at entry + offset, else 0. Cleanup first
-    // restores JavaThread::_cont_entry from RBX; including that store ignores
-    // add/pop/ret bytes inside a movabs immediate.
-    auto epilogueAt = [&](size_t offset) -> size_t {
-        instruction_t* scan = entry + offset;
-        if (offset < 7 || !nm->contains(scan + 5)) return 0;
-        if (scan[-7] != 0x49 || scan[-6] != 0x89 || scan[-5] != 0x9f || scan[0] != 0x48 || scan[2] != 0xc4) return 0;
-        if (storage < 128 && scan[1] == 0x83 && scan[3] == storage && scan[4] == 0x5d && scan[5] == 0xc3) return 6;
-        if (nm->contains(scan + 8) && scan[1] == 0x81 && scan[3] == (storage & 0xff) &&
-                scan[4] == (storage >> 8) && scan[5] == 0 && scan[6] == 0 && scan[7] == 0x5d && scan[8] == 0xc3) return 9;
-        return 0;
-    };
-    for (size_t offset = 7; offset < completed; offset++) {
-        size_t length = epilogueAt(offset);
-        if (length == 0) continue;
-        if (offset + length <= completed) return -1; // past the normal exit
-        size_t phase = completed - offset;
-        if (phase == length - 2) return 2;           // pop FP: storage already deallocated
-        if (phase == length - 1) return 1;           // ret: FP already restored
-        return words;
-    }
+    if (static_cast<size_t>(ip - entry) > 1024) return -1;
     // The complete frame size applies only before a recognized normal exit;
     // an unrecognized one could leave this PC in the exception section.
-    for (size_t offset = completed; offset <= 1024 && nm->contains(entry + offset + 5); offset++) {
-        if (epilogueAt(offset) != 0) return words;
-    }
-    return -1;
+    if (c.normal_exit == nullptr) return -1;
+    if (ip <= c.normal_exit) return words;
+    size_t phase = ip - c.normal_exit;
+    size_t length = c.normal_exit_size;
+    if (phase >= length) return -1;         // past the normal exit
+    if (phase == length - 2) return 2;      // pop FP: storage already deallocated
+    if (phase == length - 1) return 1;      // ret: FP already restored
+    return words;
 }
 
 // Inline reads of code bytes: checkFault() cannot recover a fault inside libc memcmp/memcpy.
@@ -261,37 +268,22 @@ static int continuationBranchSize(const unsigned char* p, const unsigned char* e
     return size;
 }
 
-bool HotspotStackFrame::continuationEntryExceptionLayout(VMNMethod* nm, const void* pc,
+bool HotspotStackFrame::continuationEntryExceptionLayout(const ContinuationEntryCode& c, const void* pc,
         bool return_address, ContinuationEntryLayout& layout) {
-    int words = nm->frameSize();
-    const unsigned char* entry = (const unsigned char*)nm->entry();
-    if (words < 4 || words > 256 || (words & 1) != 0 || !nm->contains(entry) || !nm->contains(pc)) return false;
-    size_t available = (uintptr_t)nm + nm->size() - (uintptr_t)entry;
+    int words = c.frame_words;
+    const unsigned char* entry = (const unsigned char*)c.entry;
+    if (!c.validFrameWords() || !c.contains(entry) || !c.contains(pc)) return false;
+    size_t available = (uintptr_t)c.end - (uintptr_t)entry;
     if (available > 1024) available = 1024;
     const unsigned char* end = entry + available;
     const unsigned char* ip = (const unsigned char*)pc;
     if (ip < entry || ip >= end) return false;
 
-    // Locate the same validated normal epilogue used by the scalar helper.
-    // The immediately following section is the separate exception cleanup.
-    const unsigned char* normal_add = nullptr;
-    const unsigned char* p = nullptr;
-    int add_size = 0;
-    unsigned int storage = (words - 2) * sizeof(uintptr_t);
-    for (size_t offset = 7; offset < available; offset++) {
-        const unsigned char* scan = entry + offset;
-        if (end - scan < 6 || scan[-7] != 0x49 || scan[-6] != 0x89 || scan[-5] != 0x9f ||
-                scan[0] != 0x48 || scan[2] != 0xc4) continue;
-        if (storage < 128 && scan[1] == 0x83 && scan[3] == storage && scan[4] == 0x5d && scan[5] == 0xc3) add_size = 4;
-        else if (end - scan >= 9 && scan[1] == 0x81 && scan[3] == (storage & 0xff) &&
-                scan[4] == (storage >> 8) && scan[5] == 0 && scan[6] == 0 && scan[7] == 0x5d && scan[8] == 0xc3) add_size = 7;
-        if (add_size != 0) {
-            normal_add = scan;
-            p = scan + add_size + 2;
-            break;
-        }
-    }
-    if (p == nullptr) return false;
+    // The separate exception cleanup immediately follows the normal epilogue.
+    if (c.normal_exit == nullptr) return false;
+    const unsigned char* normal_add = c.normal_exit;
+    int add_size = c.normal_exit_size - 2; // without pop rbp; ret
+    const unsigned char* p = normal_add + c.normal_exit_size;
 
     bool found = false;
     auto phase = [&](const unsigned char* at, int remaining, bool saved_fp, bool call_return = false) {
