@@ -452,7 +452,10 @@ class CliTest(unittest.TestCase):
             f.write('t@t namespaces="git" %s' % pub.read())
         for k, v in (("user.email", "t@t"), ("user.name", "t"), ("commit.gpgsign", "true"),
                      ("gpg.format", "ssh"), ("user.signingkey", key + ".pub"),
-                     ("gpg.ssh.allowedSignersFile", self.allowed)):
+                     ("gpg.ssh.allowedSignersFile", self.allowed),
+                     # Pin rename detection: the rename guard tests assume Git would
+                     # report a rename unless the guard forces --no-renames.
+                     ("diff.renames", "true")):
             sh("git", "config", k, v, cwd=self.repo)
         os.makedirs(os.path.join(self.repo, "utils"))
         os.makedirs(os.path.join(self.repo, "ddprof-lib/src/main/cpp"))
