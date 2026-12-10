@@ -151,7 +151,7 @@ chmod +x "$FUNC_REPO/.github/scripts/run_tests_with_retry.sh"
 (cd "$FUNC_REPO" && JAVA_HOME="$ZING_FAKE_HOME" TARGET=linux-x64 TEST_JDK=21 TEST_JVM=zing \
   bash .gitlab/scripts/functional-tests.sh >/dev/null 2>&1)
 assert_contains "$(cat "$FUNC_ZING_CALLS")" "--version=21 --arch=x64 --libc=glibc" "functional-tests x64 calls install-zing.sh"
-assert_contains "$(cat "$FUNC_RETRY_CALLS")" "CELL=glibc-21-zing-release-amd64 JAVA_TEST_HOME=$ZING_FAKE_HOME" "functional-tests x64 cell name"
+assert_contains "$(cat "$FUNC_RETRY_CALLS")" "CELL=deb-glibc-21-zing-release-amd64 JAVA_TEST_HOME=$ZING_FAKE_HOME" "functional-tests x64 cell name"
 assert_contains "$(cat "$FUNC_RETRY_CALLS")" "-PtestMaxHeap=2048m" "functional-tests Zing sets 2048m heap"
 
 # Run arm64 + jdk17
@@ -159,7 +159,7 @@ assert_contains "$(cat "$FUNC_RETRY_CALLS")" "-PtestMaxHeap=2048m" "functional-t
 (cd "$FUNC_REPO" && JAVA_HOME="$ZING_FAKE_HOME" TARGET=linux-arm64 TEST_JDK=17 TEST_JVM=zing \
   bash .gitlab/scripts/functional-tests.sh >/dev/null 2>&1)
 assert_contains "$(cat "$FUNC_ZING_CALLS")" "--version=17 --arch=aarch64 --libc=glibc" "functional-tests arm64 calls install-zing.sh"
-assert_contains "$(cat "$FUNC_RETRY_CALLS")" "CELL=glibc-17-zing-release-aarch64 JAVA_TEST_HOME=$ZING_FAKE_HOME" "functional-tests arm64 cell name"
+assert_contains "$(cat "$FUNC_RETRY_CALLS")" "CELL=deb-glibc-17-zing-release-aarch64 JAVA_TEST_HOME=$ZING_FAKE_HOME" "functional-tests arm64 cell name"
 
 # Reject unknown TEST_JVM
 rc=0

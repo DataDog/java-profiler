@@ -16,7 +16,7 @@
 #
 # Example on a Linux workspace:
 #   zing_env="$(./utils/install-zing.sh --version=21 --env)" && eval "$zing_env" && \
-#     ./.claude/commands/build-and-summarize :ddprof-test:testDebug -Ptests='ContendedCallTraceStorageTest'
+#     ./.claude/commands/build-and-summarize :ddprof-test:testDebug -Ptests='ContendedCallTraceStorageTest' -PtestMaxHeap=2048m
 # (the full testDebug suite still carries the known PROF-17119 Zing failures
 # until that fix lands; CI quarantines them)
 

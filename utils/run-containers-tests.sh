@@ -1366,8 +1366,11 @@ if [[ "$JDK_VERSION" == *-zing && -z "$GTEST_TASK" ]]; then
             evidence_dir="${PROJECT_ROOT}/${evidence_dir}"
             if [ -e "$evidence_dir" ]; then
                 evidence_backup="${evidence_dir}.pre-zing-$(date +%s)"
-                mv "$evidence_dir" "$evidence_backup" \
-                    && echo ">>> Backed up $evidence_dir to $evidence_backup"
+                if ! mv "$evidence_dir" "$evidence_backup"; then
+                    echo "Error: could not back up $evidence_dir to $evidence_backup; a rootful container run may have made it unwritable" >&2
+                    exit 1
+                fi
+                echo ">>> Backed up $evidence_dir to $evidence_backup"
             fi
         done
     fi

@@ -56,7 +56,11 @@ if [ "${TEST_JVM}" = "zing" ]; then
   JAVA_TEST_HOME=$("${REPO_ROOT}/utils/install-zing.sh" --version="${TEST_JDK}" --arch="${ZING_ARCH}" --libc=glibc --dest="${JDK_CACHE_DIR}")
   export JAVA_TEST_HOME
   ARTIFACT_JDK_DIR="jdk${TEST_JDK}-zing"
-  CELL_LIBC="${CELL_LIBC:-glibc}"
+  # "deb-glibc", not "glibc": these jobs run on Debian while GitHub Actions'
+  # Zing cells run on Ubuntu, and both feed the same Java-test quarantine
+  # matcher — distinct cell tokens keep an environment-exact quarantine from
+  # muting the other environment (same pattern as the "el7" OL7 token).
+  CELL_LIBC="${CELL_LIBC:-deb-glibc}"
   CELL_JDK="${TEST_JDK}-zing"
 else
   JDK_CACHE_DIR="${REPO_ROOT}/.jdk-cache/${TEST_JDK}"

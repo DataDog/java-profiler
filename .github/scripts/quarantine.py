@@ -56,7 +56,10 @@ BAD_TEST_WILDCARD_RE = re.compile(r"[*?]")
 # unrelated reasons. Sharing a cell string would let an entry meant to excuse
 # one silently excuse the other.
 KNOWN_ARCHES = ("amd64", "aarch64")
-KNOWN_LIBCS = ("glibc", "musl", "el7")
+# "deb-glibc": the GitLab functional Zing cells run on Debian while this
+# workflow's glibc cells run on Ubuntu; distinct tokens keep an environment-
+# exact quarantine from muting both (same pattern as "el7").
+KNOWN_LIBCS = ("glibc", "musl", "el7", "deb-glibc")
 # Anything that reads like an architecture. A glob naming one that CI never
 # builds silently quarantines nothing, which is how "*arm64*" shipped in this
 # file's own example: the arch is spelled aarch64.

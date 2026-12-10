@@ -106,11 +106,14 @@ quarantine_status() {
 total_jobs=0
 passed_jobs=0
 failed_jobs=0
+quarantined_jobs=0
 total_scenarios=0
 passed_scenarios=0
 failed_scenarios=0
+quarantined_scenarios=0
 unknown_scenarios=0
 failed_configs=""
+quarantined_configs=""
 
 # Parse test results if directory exists
 if [ -d "${RESULTS_BASE}" ]; then
@@ -136,12 +139,15 @@ if [ -d "${RESULTS_BASE}" ]; then
     s2_log="${config_dir}/tracer-profiler-${config_name}.log"
     s2_status=$(quarantine_status "$(parse_validation_log "$s2_log")" "${config_name}" "tracer-profiler" "${s2_log}")
 
-    # Count scenarios (quarantined is an observed, non-failing outcome)
+    # Count scenarios (quarantined is an observed, non-failing outcome but is
+    # counted separately so the dashboard does not render it as a plain pass)
     for status in "$s1_status" "$s2_status"; do
       if [ "$status" != "missing" ]; then
         total_scenarios=$((total_scenarios + 1))
-        if [ "$status" = "passed" ] || [ "$status" = "quarantined" ]; then
+        if [ "$status" = "passed" ]; then
           passed_scenarios=$((passed_scenarios + 1))
+        elif [ "$status" = "quarantined" ]; then
+          quarantined_scenarios=$((quarantined_scenarios + 1))
         elif [ "$status" = "failed" ]; then
           failed_scenarios=$((failed_scenarios + 1))
         elif [ "$status" = "unknown" ]; then
@@ -150,10 +156,16 @@ if [ -d "${RESULTS_BASE}" ]; then
       fi
     done
 
-    # Determine job status
+    # Determine job status: quarantined does not gate, but a cell with a
+    # quarantined scenario is counted separately from clean passes
     if { [ "$s1_status" = "passed" ] || [ "$s1_status" = "quarantined" ]; } && \
        { [ "$s2_status" = "passed" ] || [ "$s2_status" = "quarantined" ]; }; then
-      passed_jobs=$((passed_jobs + 1))
+      if [ "$s1_status" = "quarantined" ] || [ "$s2_status" = "quarantined" ]; then
+        quarantined_jobs=$((quarantined_jobs + 1))
+        quarantined_configs="${quarantined_configs}${quarantined_configs:+, }\"${config_name}\""
+      else
+        passed_jobs=$((passed_jobs + 1))
+      fi
     else
       failed_jobs=$((failed_jobs + 1))
       failed_configs="${failed_configs}${failed_configs:+, }\"${config_name}\""
@@ -237,11 +249,14 @@ cat <<EOF
     "total_jobs": $total_jobs,
     "passed_jobs": $passed_jobs,
     "failed_jobs": $failed_jobs,
+    "quarantined_jobs": $quarantined_jobs,
     "total_scenarios": $total_scenarios,
     "passed_scenarios": $passed_scenarios,
     "failed_scenarios": $failed_scenarios,
+    "quarantined_scenarios": $quarantined_scenarios,
     "unknown_scenarios": $unknown_scenarios,
-    "failed_configs": [$failed_configs]
+    "failed_configs": [$failed_configs],
+    "quarantined_configs": [$quarantined_configs]
   }
 }
 EOF
