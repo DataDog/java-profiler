@@ -57,22 +57,35 @@ page=$(gen benchmarks "$RUN")
 assert_has "benchmarks with history lists the run" "$page" "abcdef01"
 assert_lacks "benchmarks with history has no archive text" "$page" "This archive holds no stored runs."
 
-# The reliability publisher is the only caller left; the call must stay unconditional
-# so a fresh gh-pages branch still gets the page.
-line=$(grep -n 'generate-index.sh" benchmarks' "$PUBLISHER" | head -n 1 | cut -d: -f1)
-if [ -z "$line" ]; then
-  fail "reliability publisher does not generate the benchmarks index"
+# The reliability publisher is the only caller left. Run its benchmarks-index block,
+# the text between the block's leading comment and the commit step, in an empty
+# gh-pages directory: a guard around the call leaves no page (or breaks the
+# block's syntax), and both fail this check.
+START='# Keep the retired benchmarks archive page generated'
+END='# Commit and push'
+block=$(awk -v s="$START" -v e="$END" 'index($0, s) == 1 {on=1} index($0, e) == 1 {on=0} on' "$PUBLISHER")
+if [ -z "$block" ]; then
+  fail "reliability publisher has no benchmarks-index block between '$START' and '$END'"
 else
-  pass "reliability publisher generates the benchmarks index"
-  prev=$(sed -n "$((line - 1))p" "$PUBLISHER")
-  case "$prev" in
-    *'if [ -f'*) fail "benchmarks index generation is guarded by a file test" ;;
-    *) pass "benchmarks index generation is unconditional" ;;
-  esac
-  if sed -n "${line}p" "$PUBLISHER" | grep -q '2>/dev/null'; then
-    fail "benchmarks index generation hides stderr"
+  pages=$(mktemp -d "$WORK/pages.XXXXXX")
+  mkdir -p "$pages/_data" "$pages/benchmarks"
+  runner="$WORK/publisher-block.sh"
+  {
+    echo 'set -euo pipefail'
+    echo "SCRIPT_DIR='$(dirname "$PUBLISHER")'"
+    echo 'log_info() { :; }'
+    echo 'log_warn() { echo "WARN: $*" >&2; }'
+    echo "$block"
+  } > "$runner"
+  if (cd "$pages" && bash "$runner") >"$WORK/publisher.out" 2>&1; then
+    if [ -s "$pages/benchmarks/index.md" ]; then
+      pass "publisher block creates benchmarks/index.md without stored history"
+      assert_has "publisher block writes the archive page" "$(cat "$pages/benchmarks/index.md")" "This archive holds no stored runs."
+    else
+      fail "publisher block ran but created no benchmarks/index.md"
+    fi
   else
-    pass "benchmarks index generation keeps stderr visible"
+    fail "publisher block failed: $(cat "$WORK/publisher.out")"
   fi
 fi
 
