@@ -248,7 +248,16 @@ mkdir -p "${PARENT_DIR}"
   lock_owner_pid="${BASHPID:-$$}"
   lock_owned=""
   pid_of() { cat "${lock_file}" 2>/dev/null || true; }
-  holder_alive() { local h; h="$(pid_of)"; [[ "${h}" =~ ^[0-9]+$ ]] && kill -0 "${h}" 2>/dev/null; }
+  # A pid number can be reused by an unrelated process after a successful
+  # install left it behind; only a live process whose command line is this
+  # installer counts as a holder, on both lock paths.
+  holder_alive() {
+    local h
+    h="$(pid_of)"
+    [[ "${h}" =~ ^[0-9]+$ ]] || return 1
+    kill -0 "${h}" 2>/dev/null || return 1
+    ps -ww -p "${h}" -o command= 2>/dev/null | grep -q "install-zing.sh"
+  }
   if command -v flock >/dev/null 2>&1; then
     exec 9>>"${lock_file}"
     while :; do
@@ -256,18 +265,7 @@ mkdir -p "${PARENT_DIR}"
         echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
         exit 1
       fi
-      if holder_alive; then
-        # A pid in the file is not proof of a live installer: successful runs
-        # leave their pid behind and the number can be reused. If the kernel
-        # lock is free, no installer holds it — take over and refresh the pid.
-        if flock -n 9 2>/dev/null; then
-          printf '%s\n' "${lock_owner_pid}" > "${lock_file}"
-          lock_owned=1
-          break
-        fi
-        sleep 0.2
-        continue
-      fi
+      if holder_alive; then sleep 0.2; continue; fi
       if ! flock -w "$((deadline - SECONDS))" 9; then
         echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
         exit 1
@@ -289,8 +287,9 @@ mkdir -p "${PARENT_DIR}"
     owner_pid=$(cat "${lock_file}" 2>/dev/null || true)
     if [[ "${owner_pid}" =~ ^[0-9]+$ ]]; then
       ownerless_since=""
-      if ! kill -0 "${owner_pid}" 2>/dev/null; then
-        # Reclaim a dead owner: rename the lock aside (atomic), verify the
+      if ! holder_alive; then
+        # Reclaim a dead owner (or a pid reused by an unrelated process):
+        # rename the lock aside (atomic), verify the
         # renamed copy still holds the dead pid, then create ours. If the
         # renamed copy changed — a racing waiter acquired between our read
         # and the mv — give the lock back with its recorded pid; a third

@@ -420,9 +420,14 @@ else
   pass "stale pid reclaimed from the lock file"
 fi
 
-# 9f. A live lock is never reclaimed: the waiter times out and leaves it intact
+# 9f. A live installer's lock is never reclaimed: the waiter times out and
+# leaves it intact. The holder must look like an installer process (holder
+# liveness checks the command line), so a real sleeper with the installer's
+# argv[0] plays the owner.
 LIVE_LOCK="$TEMP_DIR/.dlive.zing.lock"
-printf '%s\n' "$$" > "$LIVE_LOCK"
+bash -c 'exec -a "$1" sleep 30' holder "utils/install-zing.sh" &
+live_holder_pid=$!
+printf '%s\n' "$live_holder_pid" > "$LIVE_LOCK"
 LIVE_DEST="$TEMP_DIR/dlive"
 mkdir -p "$LIVE_DEST"
 bash "$INSTALLER" --print-sha256 --version=21 --arch=x64 > "$LIVE_DEST/.zing-sha256"
@@ -433,8 +438,10 @@ out=$(PATH="$FAKE_BIN:/usr/bin:/bin" ZING_HOST_OS=Linux ZING_DOWNLOAD_BUDGET_SEC
   bash "$INSTALLER" --version=21 --arch=x64 --dest="$LIVE_DEST" 2>&1) || rc=$?
 assert_eq 1 "$rc" "live lock makes the waiter time out"
 assert_contains "$out" "Timed out waiting for Zing install lock" "live lock timeout message"
-assert_eq "$$" "$(cat "$LIVE_LOCK")" "live lock pid preserved"
+assert_eq "$live_holder_pid" "$(cat "$LIVE_LOCK")" "live lock pid preserved"
 test -e "$LIVE_LOCK" && pass || fail "live lock file preserved"
+kill "$live_holder_pid" 2>/dev/null || true
+wait "$live_holder_pid" 2>/dev/null || true
 rm -f "$LIVE_LOCK"
 
 # 9g. An ownerless lock file (installer killed between create and its pid
