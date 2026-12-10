@@ -1564,6 +1564,66 @@ TEST_F(ReferenceChainsBfsTest, StaticSweepMultiChunkTruncatedChunkRetriesWithout
     tracker->stop();
 }
 
+// A chunk whose first attempt truncates on a full journal but whose retry completes must still
+// let the lap publish completion: a resweep request raised before the lap is served by it, so the
+// gate stops re-running the sweep on every pass once the request is answered.
+TEST_F(ReferenceChainsBfsTest, StaticSweepRetriedTruncatedChunkStillCompletesLap) {
+    Arguments args;
+    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=5000:firstpassbudget=5000"));
+    ReferenceChainTracker *tracker = ReferenceChainTracker::instance();
+    ASSERT_FALSE(tracker->start(args));
+    t8KeepSearchRunning();
+
+    T8LapWorld w;
+    t8BuildLapWorld(*this, &w);
+
+    // A resweep request raised before the lap: the lap that completes must serve it.
+    t8FillDurableShareToCap(tracker, 10000);
+    t8CrossDurableCapOnce(tracker, 40000);
+    const u64 pre_lap_gen = T8Acc::durableAnchorResweepGenForTest();
+    ASSERT_TRUE(T8Acc::durableAnchorResweepUnservedForTest());
+
+    // Attempt 1 of chunk 0 meets the full journal on its first Follow call and truncates without
+    // admitting anything; the retry flags are set and the cursor stays at the chunk start.
+    T8JournalFill::reset(tracker);
+    T8JournalFill::seedHolder(tracker);
+    T8JournalFill::fill_on_follow_call = 0;
+    jvmti_tbl.FollowReferences = &t8FillingFollow;
+    bool truncated = true;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_TRUE(truncated);
+    EXPECT_EQ(0, T8Acc::staticFieldSweepCursorForTest())
+        << "the truncated first chunk must retry its own start";
+    // The class tags are minted by this pass's resolveLoadedClasses(); read the chunk order back.
+    t8PartitionChunks(*this, &w);
+    EXPECT_EQ(0u, t8AdmittedHolders(*this, w, w.chunk0));
+    EXPECT_TRUE(T8Acc::durableAnchorResweepUnservedForTest());
+
+    // The retry admits the whole chunk; the lap is still open (chunk 1 pending).
+    jvmti_tbl.FollowReferences = &mock_FollowReferences;
+    T8JournalFill::reset(tracker);
+    truncated = true;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_FALSE(truncated);
+    EXPECT_EQ((size_t)kLapChunk, T8Acc::staticFieldSweepCursorForTest());
+    EXPECT_EQ((size_t)kLapChunk, t8AdmittedHolders(*this, w, w.chunk0));
+    // The retried chunk is whole again, so the lap is no longer marked truncated.
+    EXPECT_FALSE(T8Acc::staticFieldLapTruncatedForTest());
+    EXPECT_TRUE(T8Acc::durableAnchorResweepUnservedForTest())
+        << "the lap must not serve the request before it completes";
+
+    // Chunk 1 completes the lap: the retried chunk made it whole, so the pre-lap request is
+    // served instead of the gate re-running full laps forever.
+    truncated = true;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_FALSE(truncated);
+    EXPECT_EQ(0, T8Acc::staticFieldSweepCursorForTest());
+    EXPECT_EQ(pre_lap_gen, T8Acc::staticFieldSweepServedGenForTest())
+        << "a lap whose truncated chunk completed on retry must publish completion";
+
+    tracker->stop();
+}
+
 // A FollowReferences error after a prefix of the FIRST chunk keeps the lap's original latch across
 // the chunk retry: a resweep request raised between the latch and the retry (stood in for here by
 // an at-cap eviction after the failed attempt) stays unserved until a fresh lap from class 0

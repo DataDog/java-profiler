@@ -1220,6 +1220,13 @@ void ReferenceChainTracker::admitStaticFieldRoots(jvmtiEnv *jvmti, JNIEnv *jni,
     // point for the rest of this lap), redo the chunk on the next pass.
     _static_field_sweep_cursor = chunk_start;
   } else {
+    if (retrying_static_chunk) {
+      // Only this chunk can have set the lap flag (a truncation pins the cursor on the chunk until
+      // a retry completes), so its completion makes the lap whole again. Serving the lap's
+      // original latch stays safe: requests raised after it hold a newer generation for the next
+      // fresh lap, whose attempts re-report their holders unsuppressed.
+      _static_field_sweep_cycle_truncated = false;
+    }
     _static_field_retry_chunk_start = -1;
     _static_field_retry_attempt_id = 0;
     _static_field_retry_base_attempt_id = 0;
