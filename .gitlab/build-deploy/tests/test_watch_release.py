@@ -194,11 +194,14 @@ class WatchReleaseTest(unittest.TestCase):
 
     def test_offsetless_pipeline_timestamp_does_not_anchor_the_floor(self):
         # A timestamp without a UTC offset must not anchor the floor: naive parsing
-        # yields an earlier floor that would accept this stale run.
+        # yields a timezone-dependent floor that would accept this stale run in UTC.
         stale = run(DRAFT, 11, created_at=rfc3339(EPOCH - 5000))
         self.fetch.side_effect = [[stale, run(ASSETS, 22, created_at=rfc3339(EPOCH - 5000))], [], []]
-        with patch.dict(os.environ, {"CI_PIPELINE_CREATED_AT": rfc3339(EPOCH - 7200).replace("Z", "")}):
-            self.assertEqual(watcher.watch(TAG, SHA, deadline=180), 1)
+        self.enterContext_compat(patch.dict(os.environ, {"CI_PIPELINE_CREATED_AT": rfc3339(EPOCH - 7200).replace("Z", ""),
+                                                         "TZ": "UTC"}))
+        time.tzset()
+        self.addCleanup(time.tzset)
+        self.assertEqual(watcher.watch(TAG, SHA, deadline=180), 1)
         self.notify.assert_not_called()
 
     def test_accepts_runs_created_shortly_before_the_watcher_started(self):
