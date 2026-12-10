@@ -2799,6 +2799,16 @@ jvmtiError JNICALL probeGetImplementedInterfaces(jvmtiEnv *env, jclass cls,
     return ReferenceChainsMockHeap::mock_GetImplementedInterfaces(
         env, cls, count_ptr, ifaces_ptr);
 }
+
+// Direct-interface-match superclass-skip probe (DirectInterfaceMatchSkipsSuperclassHop):
+// counts GetSuperclass calls and delegates to the mock, so the `if (!found)` guard after
+// the interface scan is asserted directly instead of through the walk's result.
+int g_superclass_probe_calls = 0;
+
+jclass JNICALL probeCountingGetSuperclass(JNIEnv *env, jclass cls) {
+    g_superclass_probe_calls++;
+    return ReferenceChainsMockHeap::mock_JniGetSuperclass(env, cls);
+}
 } // namespace
 
 TEST_F(ReferenceChainsBfsTest, DuplicateHierarchyVisitsDoNotConsumeBudget) {
@@ -2842,6 +2852,121 @@ TEST_F(ReferenceChainsBfsTest, DuplicateHierarchyVisitsDoNotConsumeBudget) {
         << "duplicate local refs must be released on enqueue before repeated is expanded";
     EXPECT_EQ(152, local_refs_deleted_ - local0)
         << "every minted local ref (carrier, 150 repeated, target) must be released";
+}
+
+// Diamond coverage the single-list test above cannot provide: `shared` is discovered through two
+// distinct parents (p1 and p2), and p1 queues map_holder (the Map match's only route) before its
+// duplicate copy of `shared`, so LIFO pops the duplicate first. Per-list deduplication would
+// re-expand shared's 62-leaf subtree there and exhaust the 128-visit budget before map_holder is
+// popped, classifying UNKNOWN_TRUNCATED; cross-list deduplication drops the duplicate on enqueue.
+TEST_F(ReferenceChainsBfsTest, DiamondSharedInterfaceDeduplicatedAcrossParents) {
+    constexpr jlong kCollectionTag = -9250;
+    constexpr jlong kMapTag = -9251;
+    void *root = reinterpret_cast<void *>(0xD000);
+    void *p1 = reinterpret_cast<void *>(0xD010);
+    void *p2 = reinterpret_cast<void *>(0xD020);
+    void *shared = reinterpret_cast<void *>(0xD030);
+    void *distractor = reinterpret_cast<void *>(0xD040);
+    void *map_iface = reinterpret_cast<void *>(0xD050);
+    void *map_holder = reinterpret_cast<void *>(0xD060);
+    std::vector<void *> leaves;
+    leaves.reserve(62);
+    for (int i = 0; i < 62; i++) {
+        leaves.push_back(reinterpret_cast<void *>(0xD100 + (i * 16)));
+        field_decode_hierarchy[leaves.back()] = {true, nullptr, {}, {}};
+        tags[leaves.back()] = -1300 - i;
+    }
+    field_decode_hierarchy[root] = {false, nullptr, {p1, p2}, {}};
+    field_decode_hierarchy[p1] = {true, nullptr, {map_holder, shared}, {}};
+    field_decode_hierarchy[p2] = {true, nullptr, {shared, distractor}, {}};
+    field_decode_hierarchy[shared] = {true, nullptr, leaves, {}};
+    field_decode_hierarchy[distractor] = {true, nullptr, {}, {}};
+    field_decode_hierarchy[map_iface] = {true, nullptr, {}, {}};
+    field_decode_hierarchy[map_holder] = {true, nullptr, {map_iface}, {}};
+    tags[root] = -1250;
+    tags[p1] = -1251;
+    tags[p2] = -1252;
+    tags[shared] = -1253;
+    tags[distractor] = -1254;
+    tags[map_iface] = kMapTag;
+    tags[map_holder] = -1255;
+
+    const int local0 = local_refs_deleted_;
+    DuplicateExpandProbe probe{shared, local0, -1, 0};
+    g_duplicate_expand_probe = &probe;
+    jvmtiInterface_1 probe_tbl = jvmti_tbl;
+    probe_tbl.GetImplementedInterfaces = &probeGetImplementedInterfaces;
+    _jvmtiEnv probe_jvmti{};
+    probe_jvmti.functions = &probe_tbl;
+
+    const u8 shape = ReferenceChainsTestAccessor::classifyAnchorClassForTest(
+        &probe_jvmti, &mock_jni, reinterpret_cast<jclass>(root),
+        kCollectionTag, kMapTag);
+    g_duplicate_expand_probe = nullptr;
+
+    EXPECT_TRUE(ReferenceChainsTestAccessor::isContainerClassShapeForTest(shape))
+        << "cross-list deduplication must leave budget for the Map match behind the diamond";
+    EXPECT_EQ(1, probe.expand_calls)
+        << "the shared superinterface must be expanded once despite two parents discovering it";
+    EXPECT_EQ(69, local_refs_deleted_ - local0)
+        << "every minted local ref (p1, p2, distractor, shared, 62 leaves, map_holder, "
+           "map_iface, plus p1's re-discovered shared ref) must be released";
+}
+
+// A wide direct-interface list must degrade safely: 300 non-matching interfaces queue past the
+// 256-ref budget (301 lookups and one pop stay under the other caps), and the walk reports
+// UNKNOWN_TRUNCATED - the safe cached shape - instead of claiming a conclusive NON_CONTAINER.
+TEST_F(ReferenceChainsBfsTest, PendingRefBudgetTruncatesWideInterfaceFanout) {
+    constexpr jlong kCollectionTag = -9400;
+    constexpr jlong kMapTag = -9401;
+    void *root = reinterpret_cast<void *>(0xE100);
+    std::vector<void *> leaves;
+    leaves.reserve(300);
+    for (int i = 0; i < 300; i++) {
+        leaves.push_back(reinterpret_cast<void *>(0xE200 + (i * 16)));
+        field_decode_hierarchy[leaves.back()] = {true, nullptr, {}, {}};
+        tags[leaves.back()] = -1600 - i;
+    }
+    field_decode_hierarchy[root] = {false, nullptr, leaves, {}};
+    tags[root] = -1950;
+
+    const u8 shape = ReferenceChainsTestAccessor::classifyAnchorClassForTest(
+        &mock_jvmti, &mock_jni, reinterpret_cast<jclass>(root),
+        kCollectionTag, kMapTag);
+    EXPECT_TRUE(ReferenceChainsTestAccessor::isUnknownTruncatedClassShapeForTest(shape))
+        << "a fan-out past the pending-ref budget leaves interfaces unexamined";
+}
+
+// The `if (!found)` guard after the interface scan exists to skip the superclass hop once the
+// shape is decided: removing it leaves every result unchanged but adds JNI work on the matched
+// path. The counting GetSuperclass probe asserts the skip directly.
+TEST_F(ReferenceChainsBfsTest, DirectInterfaceMatchSkipsSuperclassHop) {
+    constexpr jlong kCollectionTag = -9300;
+    constexpr jlong kMapTag = -9301;
+    void *root = reinterpret_cast<void *>(0xE000);
+    void *distractor = reinterpret_cast<void *>(0xE010);
+    void *map_iface = reinterpret_cast<void *>(0xE020);
+    field_decode_hierarchy[root] = {false, nullptr, {distractor, map_iface}, {}};
+    field_decode_hierarchy[distractor] = {true, nullptr, {}, {}};
+    field_decode_hierarchy[map_iface] = {true, nullptr, {}, {}};
+    tags[root] = -1400;
+    tags[distractor] = -1401;
+    tags[map_iface] = kMapTag;
+
+    g_superclass_probe_calls = 0;
+    JNINativeInterface_ probe_tbl = jni_tbl;
+    probe_tbl.GetSuperclass = &probeCountingGetSuperclass;
+    JNIEnv_ probe_jni{};
+    probe_jni.functions = &probe_tbl;
+
+    const u8 shape = ReferenceChainsTestAccessor::classifyAnchorClassForTest(
+        &mock_jvmti, &probe_jni, reinterpret_cast<jclass>(root),
+        kCollectionTag, kMapTag);
+
+    EXPECT_TRUE(ReferenceChainsTestAccessor::isContainerClassShapeForTest(shape))
+        << "the Map interface is a direct interface of the root";
+    EXPECT_EQ(0, g_superclass_probe_calls)
+        << "a direct-interface match must not spend a GetSuperclass call";
 }
 
 TEST_F(ReferenceChainsBfsTest, SuperclassChainWalkedBeforeInterfaces) {

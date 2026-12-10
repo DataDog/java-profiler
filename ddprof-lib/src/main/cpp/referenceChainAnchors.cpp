@@ -884,12 +884,32 @@ ReferenceChainTracker::classImplementsContainerOrMap(jvmtiEnv *jvmti,
                                                       jclass klass) {
   // Superclass-first LIFO walk over distinct classes and interfaces. Deduping on enqueue keeps
   // diamond hierarchies from consuming the visit budget or pinning duplicate JNI local refs.
+  // The visit cap bounds pops only: each enqueue also performs one GetTag lookup, and a queued
+  // ref lives until its entry is popped or the walk drains, so a wide direct-interface list
+  // multiplies both. The budgets below cap the two separately - 3x the visit cap for lookups,
+  // 2x for queued refs (inside the EnsureLocalCapacity(512) reservation
+  // reconcileAnchorClassShapes() makes); exceeding either degrades to UNKNOWN_TRUNCATED, which
+  // is cached and selected container-like, so the holder stays selectable.
   constexpr int kClassShapeWalkLimit = 128;
+  constexpr int kClassShapeTagLookupBudget = 3 * kClassShapeWalkLimit;
+  constexpr int kClassShapePendingRefLimit = 2 * kClassShapeWalkLimit;
   std::vector<jclass> work;
   std::unordered_set<jlong> visited;
   bool found = false;
   bool incomplete = false;
+  int lookups = 0;
   auto enqueue = [&](jclass ref) {
+    if (lookups >= kClassShapeTagLookupBudget) {
+      // The lookup budget is spent, so this ref stays unexamined and the walk cannot be conclusive.
+      if (!found) {
+        incomplete = true;
+      }
+      if (ref != klass) {
+        jni->DeleteLocalRef(ref);
+      }
+      return;
+    }
+    lookups++;
     jlong tag = 0;
     if (jvmti->GetTag(ref, &tag) != JVMTI_ERROR_NONE || tag == 0) {
       incomplete = true;
@@ -911,11 +931,23 @@ ReferenceChainTracker::classImplementsContainerOrMap(jvmtiEnv *jvmti,
       }
       return;
     }
+    if (work.size() >= static_cast<size_t>(kClassShapePendingRefLimit)) {
+      // The pending-ref budget is spent: refs queued behind this one stay unexamined, so the walk
+      // cannot be conclusive. klass is enqueued into an empty worklist and never reaches here.
+      if (!found) {
+        incomplete = true;
+      }
+      if (ref != klass) {
+        jni->DeleteLocalRef(ref);
+      }
+      return;
+    }
     work.push_back(ref);
   };
   enqueue(klass);
   int expanded = 0;
-  while (!found && !work.empty() && expanded++ < kClassShapeWalkLimit) {
+  while (!found && !work.empty() && expanded++ < kClassShapeWalkLimit &&
+         lookups < kClassShapeTagLookupBudget) {
     jclass cur = work.back();
     work.pop_back();
     // Push interfaces before the superclass so LIFO explores the superclass chain first.
@@ -1014,9 +1046,9 @@ void ReferenceChainTracker::reconcileAnchorClassShapes(jvmtiEnv *jvmti,
   if (!resolveContainerInterfaceTags(jvmti, jni)) {
     return;
   }
-  // The per-class interface walk below mints local refs (GetSuperclass, GetImplementedInterfaces)
-  // that are only deleted as the BFS pops them; bound the outstanding count explicitly rather than
-  // relying on the JVM to grow the local-ref table.
+  // EnsureLocalCapacity() pre-reserves table space so the walk's local-ref minting cannot fail on
+  // table growth; it does not cap outstanding refs. The walk's pending-ref budget caps queued
+  // refs, but one pop's GetImplementedInterfaces array transiently mints one ref per interface.
   if (jni->EnsureLocalCapacity(512) < 0 || jniExceptionCheck(jni)) {
     jni->ExceptionClear();
     return;
