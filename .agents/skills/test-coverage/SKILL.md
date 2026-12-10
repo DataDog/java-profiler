@@ -1,9 +1,14 @@
 ---
 name: test-coverage
-description: Measure C++ and Java test coverage of origin/main across every Linux platform (glibc/musl × x64/aarch64) and test JVM CI tests there (HotSpot, OpenJ9, GraalVM), one worktree and subagent per libc×arch, then merge everything into one report. Use when asked for full, merged or cross-platform coverage.
+description: Measure C++ and Java test coverage of origin/main on the host's native CPU architecture (glibc and musl, no emulation) with the oldest and newest JDK of each of OpenJ9, GraalVM and HotSpot, one worktree and subagent per libc, then merge everything into one report. Use when asked for full, merged or cross-platform coverage.
 ---
 
 # Test coverage across Linux platforms
+
+The run is deliberately small, to keep it fast: only the host's native architecture
+(no QEMU or Rosetta emulation), both libcs, the oldest and newest JDK of each of
+OpenJ9, GraalVM and HotSpot. Coverage of the other
+architecture and the in-between versions is not measured; say so in the report.
 
 Each cell runs `:ddprof-lib:coverageReport -PenableCoverage` in a container through
 `utils/run-containers-tests.sh --coverage-out`; `utils/merge-coverage.sh` merges the
@@ -23,6 +28,11 @@ Stop and report on the first failure:
   after step 2 create `python3 -m venv "$RUN/tools/venv"`, install
   `gcovr==<base image version>` into it, and put `$RUN/tools/venv/bin` first on `PATH`
   in step 4. Both are needed only for step 4, but check now.
+- Subagents cannot answer permission prompts. The agents need Bash allow rules for
+  `cd * && nohup bash -c './utils/run-containers-tests.sh*` and
+  `mv -f */build/test-coverage/*` (for example in `.claude/settings.local.json`). If
+  they are missing, tell the user before launching: otherwise every agent is denied
+  and reports nothing run.
 - Free disk: about 3 GB per worktree plus the container images.
 - Memory: `RT info --format '{{.Host.MemTotal}}'` (podman) or `'{{.MemTotal}}'`
   (docker), in bytes. Gradle, the `-O0` compile and the test JVMs of one cell need
@@ -32,14 +42,13 @@ Stop and report on the first failure:
   `colima start --memory`).
 - Other containers: list `RT ps`. Running containers share that memory; ask the
   user before stopping any.
-- Base images: for each `java-profiler-base:<libc>-<arch>` that exists, run
+- Base images: for each `java-profiler-base:<libc>-<ARCH>` that exists (`ARCH` as in step 2), run
   `RT run --rm --platform linux/<amd64|arm64> <image> gcovr --version`; note the
   newest version for the host check above. If it fails, that agent's first cell must
   pass `--rebuild-base`; the script then rebuilds the JDK images on top of it.
 
-The non-native architecture runs emulated (QEMU or Rosetta) and takes several times
-longer than the ~30 minutes of a native cell. Tell the user the slot count and that
-estimate before starting.
+Tell the user the slot count and that a native cell takes about 30 minutes before
+starting.
 
 ## 2. Worktrees
 
@@ -47,7 +56,12 @@ estimate before starting.
 git fetch origin   # <ref> may be any branch; a stale remote-tracking ref would measure an old commit
 COMMIT=$(git rev-parse <ref>)
 RUN=$(pwd)/build/test-coverage/$(git rev-parse --short=12 $COMMIT)-$(date -u +%Y%m%dT%H%M%SZ)
-for c in glibc-x64 glibc-aarch64 musl-x64 musl-aarch64; do
+case "$(uname -m)" in
+  x86_64|amd64) ARCH=x64 ;;
+  arm64|aarch64) ARCH=aarch64 ;;
+  *) echo "Unsupported host arch" >&2; exit 1 ;;
+esac   # on macOS the container VM runs the same architecture as the host
+for c in glibc-$ARCH musl-$ARCH; do
   git worktree add --detach "$RUN/wt-$c" $COMMIT
 done
 ```
@@ -62,31 +76,39 @@ Check that the worktree's `utils/run-containers-tests.sh` accepts `--coverage-ou
 
 Run at most `SLOTS` subagents at a time, in the background (general-purpose): launch
 the first `SLOTS` in one message, and launch the next one when an agent sends its
-final per-cell report (interim "waiting" notifications do not free a slot). Start
-with the emulated architecture's agents: they take longest.
-Cells per agent: the JVMs CI tests on each platform (`test_workflow.yml` matrices).
-CI's `8-orcl` and `8-ibm` (glibc x64) have no container image and are not covered;
-say so in the report. Keep this table in sync when the CI matrices change.
+final per-cell report (interim "waiting" notifications do not free a slot).
+
+Cells per agent: the oldest and newest JDK of each of HotSpot (`8`, `25`), OpenJ9
+(`8-j9`, `17-j9`) and GraalVM (`17-graal`, `25-graal`) that CI tests on that platform
+(`test_workflow.yml` matrices; musl has neither OpenJ9 nor GraalVM). Skipped on
+purpose: the in-between versions (HotSpot 11, 17, 21; `11-j9`; `21-graal`) and CI's
+`8-orcl` and `8-ibm`, which have no container image. Keep this table in sync when the
+CI matrices change: when the oldest or newest JDK of a family changes, update it.
 
 | Agent | JDKs |
 |---|---|
-| glibc-x64 | 8 8-j9 11 11-j9 17 17-j9 17-graal 21 21-graal 25 25-graal |
-| glibc-aarch64 | 8-j9 11-j9 17 17-j9 17-graal 21 21-graal 25 25-graal |
-| musl-x64 | 8 11 17 21 25 |
-| musl-aarch64 | 8 11 17 21 25 |
+| glibc-x64 | 8 25 8-j9 17-j9 17-graal 25-graal |
+| glibc-aarch64 | 25 8-j9 17-j9 17-graal 25-graal |
+| musl-`<ARCH>` | 8 25 |
+
+glibc-aarch64 has no `8`: CI skips HotSpot 8 and 11 there, and
+`run-containers-tests.sh` exits 1 with "matrix has no runnable cells". Never list a
+JDK the script skips.
 
 Give each agent this brief, filled in:
 
-> Run java-profiler coverage cells for libc=`<libc>`, arch=`<arch>`, one at a time,
-> in worktree `<RUN>/wt-<libc>-<arch>`. JDKs, in order: `<list>`. Runtime: `<RT>`.
-> For each JDK `<jdk>`, let `<cell>` be `<RUN>/cells/<libc>-<arch>-<jdk>` and `<log>`
-> be `<RUN>/logs/<libc>-<arch>-<jdk>.log` (absolute paths; `mkdir -p <RUN>/logs`).
-> Before every start, retries included, run `rm -f <cell>.exit <cell>.status` so the wait below
+> Run java-profiler coverage cells for libc=`<libc>`, arch=`<ARCH>`, one at a time,
+> in worktree `<RUN>/wt-<libc>-<ARCH>`. JDKs, in order: `<list>`. Runtime: `<RT>`.
+> For each JDK `<jdk>`, let `<cell>` be `<RUN>/cells/<libc>-<ARCH>-<jdk>` and `<log>`
+> be `<RUN>/logs/<libc>-<ARCH>-<jdk>.log` (absolute paths; `mkdir -p <RUN>/logs`).
+> Run `mkdir -p <RUN>/cells` once. Before every retry, move aside any earlier
+> `<cell>.exit` and `<cell>.status` with `mv -f <file> <file>.old` (the project denies
+> `rm`; skip the move when the file does not exist) so the wait below
 > cannot end on an earlier attempt's result. Do not delete `<cell>`: the script clears
 > an earlier attempt's export itself. Start the cell detached so no tool
 > timeout kills it:
 > `cd <wt> && nohup bash -c './utils/run-containers-tests.sh --container=<RT>
-> --libc=<libc> --arch=<arch> --jdk=<jdk> --coverage-out=<cell> [--tests=<pattern>];
+> --libc=<libc> --arch=<ARCH> --jdk=<jdk> --coverage-out=<cell> [--tests=<pattern>];
 > echo $? > <cell>.exit' > <log> 2>&1 &`.
 > Then wait until `<cell>.exit` exists (Monitor with an until-loop, or a background
 > `while [ ! -f <cell>.exit ]; do sleep 60; done`, re-armed if it times out). Do not
@@ -112,7 +134,7 @@ progress, list which `$RUN/cells/*.exit` files exist.
 
 ## 4. Merge
 
-After all four agents send their final reports, merge the cells they reported
+After both agents send their final reports, merge the cells they reported
 `passed` or `failed`. Leave out `blocked` cells: a killed Gradle still exports partial
 data with `cell.properties`. `merge-coverage.sh` also leaves out any cell whose
 `gradle_exit` is 128 or more. A `failed` cell still holds the Java coverage of the tests that ran,
@@ -149,7 +171,7 @@ host gcovr is the likely cause: recheck its version.
 
 ## 5. Report
 
-- The commit, and a per-cell table: libc, arch, jdk, `passed`/`failed`/`blocked`,
+- The commit, the architecture measured, and a per-cell table: libc, arch, jdk, `passed`/`failed`/`blocked`,
   failing tests or blocking error.
 - The merged totals from `$RUN/merged/summary.md`, and paths to
   `merged/cpp/index.html` and `merged/java/html/index.html`.

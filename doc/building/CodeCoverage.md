@@ -132,4 +132,5 @@ tracefiles with "Wrong format version". A cell whose Gradle was killed by a sign
 gcovr fails, the script leaves out the cells whose tracefile it rejects and merges the
 rest. There is no C++ report when gcovr is missing or the rest still fails to merge.
 The script still writes the Java report and `summary.md`, then exits with 2. The
-`test-coverage` skill runs the full Linux matrix and merges it.
+`test-coverage` skill runs the host's native architecture on glibc and musl
+(the oldest and newest JDK of OpenJ9, GraalVM and HotSpot, no emulation) and merges it.
