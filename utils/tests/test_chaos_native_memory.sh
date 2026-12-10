@@ -141,18 +141,20 @@ check "wait removes its signal traps" [ -z "$(trap -p TERM)" ]
 
 cat > "$TEMP_DIR/child.sh" <<'EOF2'
 trap 'kill "$s" 2>/dev/null; touch "$1"; exit 7' TERM
+touch "$2"
 sleep 30 & s=$!
 wait
 EOF2
-# A TERM that lands before chaos_wait_forwarding_signals sets its trap is swallowed by the
-# placeholder trap, so the test resends it until the child reports it.
+# TERM goes out only once the child has its trap (the ready file). One that lands before
+# chaos_wait_forwarding_signals sets its trap is swallowed by the placeholder, so it is resent.
 (
   trap ':' TERM
-  bash "$TEMP_DIR/child.sh" "$TEMP_DIR/got-term" &
+  bash "$TEMP_DIR/child.sh" "$TEMP_DIR/got-term" "$TEMP_DIR/child-ready" &
   chaos_wait_forwarding_signals $!
   echo "rc=$?" > "$TEMP_DIR/wait-rc"
 ) &
 waiter=$!
+wait_for 5 [ -f "$TEMP_DIR/child-ready" ]
 for _ in $(seq 50); do
   [ -f "$TEMP_DIR/got-term" ] && break
   kill -TERM "$waiter" 2>/dev/null
