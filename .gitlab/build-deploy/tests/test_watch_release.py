@@ -3,6 +3,7 @@
 """Test the tag watcher with GitHub Actions responses and a fake notifier."""
 
 import io
+import os
 import sys
 import time
 import unittest
@@ -161,6 +162,17 @@ class WatchReleaseTest(unittest.TestCase):
         self.fetch.side_effect = [[boundary, run(ASSETS, 22, created_at=rfc3339(EPOCH - watcher.RUN_CLOCK_GRACE))],
                                   jobs("success"), jobs("success")]
         self.assertEqual(watcher.watch(TAG, SHA, deadline=180), 0)
+        self.assertEqual(self.notify.call_count, 2)
+
+    def test_pipeline_creation_anchors_the_floor(self):
+        # A watcher queued long after the push still accepts runs created after the
+        # pipeline: the floor follows CI_PIPELINE_CREATED_AT, not the job start. A
+        # run 88 minutes before job start would be rejected by a job-start anchor.
+        recent = run(DRAFT, 11, created_at=rfc3339(EPOCH - 5300))
+        with patch.dict(os.environ, {"CI_PIPELINE_CREATED_AT": rfc3339(EPOCH - 3600)}):
+            self.fetch.side_effect = [[recent, run(ASSETS, 22, created_at=rfc3339(EPOCH - 5300))],
+                                      jobs("success"), jobs("success")]
+            self.assertEqual(watcher.watch(TAG, SHA, deadline=180), 0)
         self.assertEqual(self.notify.call_count, 2)
 
     def test_accepts_runs_created_shortly_before_the_watcher_started(self):

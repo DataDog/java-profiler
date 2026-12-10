@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import time
+from datetime import datetime
 from http.client import HTTPException
 from pathlib import Path
 from urllib.parse import urlencode
@@ -84,7 +85,12 @@ def watch(tag, sha, deadline):
     # One run-list request per poll for both workflows. Keep the request rate below
     # GitHub's unauthenticated quota for a single watcher; a shared IP can still hit it.
     query = urlencode({"branch": tag, "event": "push", "head_sha": sha, "per_page": 100})
-    floor = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - RUN_CLOCK_GRACE))
+    # Anchor the floor to the pipeline creation so runner queue time and job retries
+    # do not move the cutoff; fall back to the watcher start when the variable is unset.
+    started = time.time()
+    if os.environ.get("CI_PIPELINE_CREATED_AT"):
+        started = datetime.fromisoformat(os.environ["CI_PIPELINE_CREATED_AT"].replace("Z", "+00:00")).timestamp()
+    floor = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(started - RUN_CLOCK_GRACE))
     seen = set()
     alerts_ok = True
     while time.monotonic() < deadline:
