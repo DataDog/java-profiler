@@ -509,7 +509,8 @@ Q_SIG_PRESENT="${WORK}/q-sig-present.txt"
 : > "${Q_SIG_PRESENT}"
 add_signature_quarantine "${Q_SIG_PRESENT}" "glibc-x64-openj9-jdk25/profiler-only" "PROF-16618" "2027-02-10" "thread diversity" "narrow quarantine"
 build_matrix "${WORK}/sig-present"
-echo "VALIDATION_FAILED: Insufficient thread diversity" > "${WORK}/sig-present/glibc-x64-openj9-jdk25/profiler-only-glibc-x64-openj9-jdk25.log"
+echo "VALIDATION_FAILED: Insufficient thread diversity (eventThread/javaName matches nothing in the recording)" > "${WORK}/sig-present/glibc-x64-openj9-jdk25/profiler-only-glibc-x64-openj9-jdk25.log"
+echo "VALIDATION_FAILED: Validation checks did not pass" >> "${WORK}/sig-present/glibc-x64-openj9-jdk25/profiler-only-glibc-x64-openj9-jdk25.log"
 run_script "${WORK}/sig-present" "${Q_SIG_PRESENT}"
 assert_exit "a signature quarantine excuses the documented failure" 0
 assert_body_contains "the matching failure is rendered as quarantined" "PROF-16618"
@@ -530,5 +531,13 @@ echo "VALIDATION_FAILED: One or more checks did not pass" >> "${WORK}/sig-mixed/
 run_script "${WORK}/sig-mixed" "${Q_SIG_PRESENT}"
 assert_exit "a signature quarantine does not excuse a mixed-failure log" 1
 assert_body_lacks "the mixed failure is not rendered as quarantined" ":shield:"
+
+# A signed failure in a truncated log — no completion marker, as when the
+# validation subprocess is killed mid-run — keeps gating.
+build_matrix "${WORK}/sig-truncated"
+echo "ERROR: Insufficient thread diversity (eventThread/javaName matches nothing in the recording)" > "${WORK}/sig-truncated/glibc-x64-openj9-jdk25/profiler-only-glibc-x64-openj9-jdk25.log"
+run_script "${WORK}/sig-truncated" "${Q_SIG_PRESENT}"
+assert_exit "a signature quarantine does not excuse a truncated log" 1
+assert_body_lacks "the truncated failure is not rendered as quarantined" ":shield:"
 
 exit "${FAILED}"
