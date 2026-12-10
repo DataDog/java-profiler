@@ -148,10 +148,12 @@ else
   log_warn "Failed to generate reliability index"
 fi
 
-# Keep the retired benchmarks archive page generated from its stored history.
-if [ -f "_data/benchmarks.json" ]; then
-  "${SCRIPT_DIR}/../common/generate-index.sh" benchmarks "." 2>/dev/null \
-    || log_warn "Failed to generate benchmark index"
+# Keep the retired benchmarks archive page generated; it renders empty without history.
+log_info "Generating benchmarks archive index..."
+if "${SCRIPT_DIR}/../common/generate-index.sh" benchmarks "." 2>/dev/null; then
+  log_info "Generated benchmarks/index.md"
+else
+  log_warn "Failed to generate benchmarks archive index"
 fi
 
 # Commit and push
