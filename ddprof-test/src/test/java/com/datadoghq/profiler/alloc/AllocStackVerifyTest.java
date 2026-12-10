@@ -8,19 +8,14 @@ package com.datadoghq.profiler.alloc;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import com.datadoghq.profiler.AbstractProfilerTest;
+import com.datadoghq.profiler.DeoptScenario;
 import com.datadoghq.profiler.Platform;
-import java.io.ByteArrayOutputStream;
-import java.io.IOException;
-import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -126,155 +121,50 @@ public class AllocStackVerifyTest extends AbstractProfilerTest {
    */
   @Test
   public void deoptimizedFramesMatchGetStackTrace() throws Exception {
-    assumeTrue(
-        Platform.isLinux() || !profiler.getDebugCounters().isEmpty(),
-        "This build does not expose profiler counters");
-    // More task classes than the JIT profiles at task.run(): with fewer, Graal inlines the
-    // profiled ones behind a type check and traps on the deopt task before the CHA break.
-    Runnable[] warmUp = {
-      () -> DeoptCaller.sink += 1,
-      () -> DeoptCaller.sink += 2,
-      () -> DeoptCaller.sink += 3,
-      () -> DeoptCaller.sink += 4,
-      () -> DeoptCaller.sink += 5,
-      () -> DeoptCaller.sink += 6,
-      () -> DeoptCaller.sink += 7,
-      () -> DeoptCaller.sink += 8,
-      () -> DeoptCaller.sink += 9,
-      () -> DeoptCaller.sink += 10,
-      () -> DeoptCaller.sink += 11,
-      () -> DeoptCaller.sink += 12
-    };
     long deoptimizedWalks = 0;
-    // call() compiles in the background, so an attempt may run it interpreted; each retry
-    // loads a fresh copy of DeoptCaller, whose CHA dependency has not been broken yet.
+    long verifiedWalks = 0;
+    // The caller compiles in the background, so an attempt may run it interpreted; each retry
+    // warms up a fresh copy whose CHA dependency has not been broken yet.
     for (int attempt = 0; attempt < 5 && deoptimizedWalks <= 0; attempt++) {
-      ClassLoader loader = new DeoptCallerLoader();
-      @SuppressWarnings("unchecked")
-      Consumer<Runnable> caller =
-          (Consumer<Runnable>)
-              Class.forName(DeoptCaller.class.getName(), true, loader)
-                  .getConstructor()
-                  .newInstance();
-      for (int i = 0; i < 60_000; i++) {
-        caller.accept(warmUp[i % warmUp.length]);
-      }
-      Thread.sleep(1000);
-      long before = deoptOriginalPcWalks();
-      // A fresh thread keeps the test runner's frames, which can be deoptimized on the test
-      // worker's stack, out of this attempt's count.
-      Thread worker =
-          new Thread(
-              () ->
-                  caller.accept(
-                      () -> {
-                        try {
-                          // Loading a second Shape subclass breaks the CHA dependency of the
-                          // compiled call() frame running this task, so HotSpot deoptimizes
-                          // that frame in place.
-                          Class.forName(DeoptCaller.class.getName() + "$Circle", true, loader);
-                        } catch (ClassNotFoundException e) {
-                          throw new IllegalStateException(e);
-                        }
-                        new AllocStackWorkload().run();
-                      }),
-              "deopt-walk-" + attempt);
-      AtomicReference<Throwable> failure = new AtomicReference<>();
-      worker.setUncaughtExceptionHandler((t, e) -> failure.set(e));
-      worker.start();
-      worker.join();
-      if (failure.get() != null) {
-        throw new AssertionError("deopt attempt " + attempt + " failed", failure.get());
-      }
-      // Other threads add to the delta only if they allocate with a deoptimized frame on their
-      // stack; the test worker waits in join().
-      deoptimizedWalks = deoptOriginalPcWalks() - before;
+      DeoptScenario scenario = DeoptScenario.warmUp();
+      // Fresh threads keep the test runner's frames, which can be deoptimized on the test
+      // worker's stack, out of the counts: the test worker waits in join().
+      long before = counter(DEOPT_ORIGINAL_PC);
+      scenario.runInCaller("deopt-baseline-" + attempt, () -> new AllocStackWorkload().run());
+      assertEquals(
+          before, counter(DEOPT_ORIGINAL_PC), "a walk without a deoptimized frame used a saved pc");
+      long verifiedBefore = counter("alloc_stack_verified");
+      scenario.runInCaller(
+          "deopt-walk-" + attempt,
+          () -> {
+            scenario.deoptimizeCaller();
+            new AllocStackWorkload().run();
+          });
+      deoptimizedWalks = counter(DEOPT_ORIGINAL_PC) - before;
+      verifiedWalks = counter("alloc_stack_verified") - verifiedBefore;
     }
     stopProfiler();
     Map<String, Long> counters = profiler.getDebugCounters();
     assertTrue(deoptimizedWalks > 0, "no deoptimized frame was walked: " + counters);
+    // After the deopt, every walk of deopt-walk's stack crosses the deoptimized frame; a walk
+    // that breaks past it falls back to GetStackTrace without being verified.
+    assertTrue(
+        verifiedWalks >= deoptimizedWalks,
+        "deoptimized walks " + deoptimizedWalks + " > verified " + verifiedWalks + ": " + counters);
     assertTrue(requireCounter(counters, "alloc_stack_verified") >= 100, counters.toString());
     assertEquals(0L, requireCounter(counters, "alloc_stack_mismatch"), counters.toString());
   }
 
-  private long deoptOriginalPcWalks() {
-    return requireCounter(profiler.getDebugCounters(), "walkvm_deopt_original_pc");
+  private static final String DEOPT_ORIGINAL_PC = "walkvm_deopt_original_pc";
+
+  private long counter(String name) {
+    return requireCounter(profiler.getDebugCounters(), name);
   }
 
   private static long requireCounter(Map<String, Long> counters, String name) {
     Long value = counters.get(name);
     assertNotNull(value, () -> "missing profiler counter: " + name);
     return value;
-  }
-
-  /** Defines its own copy of the DeoptCaller classes, so each copy has an unbroken hierarchy. */
-  static final class DeoptCallerLoader extends ClassLoader {
-    DeoptCallerLoader() {
-      super(AllocStackVerifyTest.class.getClassLoader());
-    }
-
-    @Override
-    protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
-      String base = DeoptCaller.class.getName();
-      if (!name.equals(base) && !name.startsWith(base + "$")) {
-        return super.loadClass(name, resolve);
-      }
-      synchronized (getClassLoadingLock(name)) {
-        Class<?> loaded = findLoadedClass(name);
-        if (loaded != null) {
-          return loaded;
-        }
-        try (InputStream in = getParent().getResourceAsStream(name.replace('.', '/') + ".class")) {
-          if (in == null) {
-            throw new ClassNotFoundException(name);
-          }
-          ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-          byte[] buffer = new byte[4096];
-          for (int n; (n = in.read(buffer)) > 0; ) {
-            bytes.write(buffer, 0, n);
-          }
-          return defineClass(name, bytes.toByteArray(), 0, bytes.size());
-        } catch (IOException e) {
-          throw new ClassNotFoundException(name, e);
-        }
-      }
-    }
-  }
-
-  /** Calls a task from a frame that the JIT compiles with a CHA-devirtualized call. */
-  public static final class DeoptCaller implements Consumer<Runnable> {
-    abstract static class Shape {
-      abstract int sides();
-    }
-
-    static final class Square extends Shape {
-      @Override
-      int sides() {
-        return 4;
-      }
-    }
-
-    /** Never referenced: loading it is what invalidates the compiled call(). */
-    static final class Circle extends Shape {
-      @Override
-      int sides() {
-        return 0;
-      }
-    }
-
-    static Shape shape = new Square();
-    static volatile int sink;
-
-    @Override
-    public void accept(Runnable task) {
-      sink += call(task);
-    }
-
-    static int call(Runnable task) {
-      int before = shape.sides();
-      task.run();
-      return before + shape.sides();
-    }
   }
 
   @Test

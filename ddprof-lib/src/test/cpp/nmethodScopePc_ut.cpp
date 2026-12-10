@@ -5,7 +5,7 @@
 
 // VMNMethod::scopePc picks the pc walkVM decodes a compiled frame's bci and
 // inlined frames from. A byte buffer stands in for the nmethod, laid out as
-// the JDK 9-22 (deopt handler addresses) or JDK 23+ (header-relative offsets)
+// the JDK 9-22 (deopt handler addresses) or JDK 8 and 23+ (header-relative offsets)
 // vmStructs fields describe it; no JVM is started.
 
 #include <gtest/gtest.h>
@@ -65,12 +65,15 @@ class VMStructsTestAccessor {
 namespace {
 
 // Field slots in the fake nmethod header, then where its code and deopt handlers sit.
-constexpr int kBlobSizeField = 0;       // int
-constexpr int kFrameCompleteField = 4;  // short
-constexpr int kCodeField = 8;           // int offset (JDK 23+) or code address (JDK 9-22)
-constexpr int kOrigPcField = 16;        // int: saved pc slot, relative to the frame's sp
-constexpr int kDeoptField = 24;         // int offset (JDK 23+) or address (JDK 9-22)
-constexpr int kDeoptMhField = 32;       // same, for method handle call sites
+// Bytes -1 to 6 hold what an unguarded read of a missing (-1) field would return.
+constexpr int kMissingField = -1;
+constexpr int kBlobSizeField = 8;        // int
+constexpr int kFrameCompleteField = 12;  // short
+constexpr int kCodeField = 16;           // int offset (JDK 8, 23+) or code address (JDK 9-22)
+constexpr int kOrigPcField = 24;         // int: saved pc slot, relative to the frame's sp
+constexpr int kDeoptField = 32;          // int offset (JDK 8, 23+) or address (JDK 9-22)
+constexpr int kDeoptMhField = 40;        // same, for method handle call sites
+constexpr int kHeaderOffset = sizeof(uintptr_t);  // room for the bytes before the header
 constexpr int kNMethodSize = 512;
 constexpr int kCodeStart = 128;
 constexpr int kFrameComplete = 16;
@@ -82,7 +85,7 @@ constexpr int kOriginalPc = kCodeStart + 64;
 class NMethodScopePcTest : public ::testing::Test {
   protected:
     void SetUp() override {
-        memset(_nmethod, 0, sizeof(_nmethod));
+        memset(_storage, 0, sizeof(_storage));
         memset(_stack, 0, sizeof(_stack));
         put<int>(kBlobSizeField, kNMethodSize);
         put<short>(kFrameCompleteField, kFrameComplete);
@@ -92,11 +95,13 @@ class NMethodScopePcTest : public ::testing::Test {
         saveOriginalPc(at(kOriginalPc));
     }
 
-    // JDK 23+: code and deopt handlers are int offsets from the nmethod header.
+    // JDK 8 and 23+: code and deopt handlers are int offsets from the nmethod header.
     void useHeaderOffsets(bool with_mh_handler) {
         put<int>(kCodeField, kCodeStart);
         put<int>(kDeoptField, kDeoptHandler);
         put<int>(kDeoptMhField, kDeoptMhHandler);
+        // A dropped presence check on the MH field would read this offset and match.
+        put<int>(kMissingField, kDeoptMhHandler);
         _vm.setCode(kCodeField, -1);
         _vm.setDeoptAddresses(-1, -1);
         _vm.setDeoptOffsets(kDeoptField, with_mh_handler ? kDeoptMhField : -1);
@@ -113,10 +118,12 @@ class NMethodScopePcTest : public ::testing::Test {
     }
 
     template <typename T> void put(int field, T value) {
-        memcpy(reinterpret_cast<char*>(_nmethod) + field, &value, sizeof(T));
+        memcpy(nmethod() + field, &value, sizeof(T));
     }
 
-    const char* at(int offset) { return reinterpret_cast<const char*>(_nmethod) + offset; }
+    char* nmethod() { return reinterpret_cast<char*>(_storage) + kHeaderOffset; }
+
+    const char* at(int offset) { return nmethod() + offset; }
 
     void saveOriginalPc(const void* pc) {
         memcpy(reinterpret_cast<char*>(_stack) + kSavedPcSlot, &pc, sizeof(pc));
@@ -125,11 +132,11 @@ class NMethodScopePcTest : public ::testing::Test {
     const void* scopePc(int pc_offset) { return scopePc(at(pc_offset)); }
 
     const void* scopePc(const void* pc) {
-        return VMNMethod::cast_raw(_nmethod)->scopePc(pc, reinterpret_cast<uintptr_t>(_stack));
+        return VMNMethod::cast_raw(nmethod())->scopePc(pc, reinterpret_cast<uintptr_t>(_stack));
     }
 
     VMStructsTestAccessor _vm;
-    uintptr_t _nmethod[kNMethodSize / sizeof(uintptr_t)];
+    uintptr_t _storage[(kHeaderOffset + kNMethodSize) / sizeof(uintptr_t)];
     uintptr_t _stack[8];
 };
 
@@ -143,7 +150,7 @@ TEST_F(NMethodScopePcTest, HeaderOffsetsMhDeoptHandlerDecodesFromSavedPc) {
     EXPECT_EQ(at(kOriginalPc), scopePc(kDeoptMhHandler));
 }
 
-// JDK 26+ exports no method handle deopt handler: only the single entry matches.
+// JDK 8 (MH handler not mapped) and JDK 26+ (none exported): only the single entry matches.
 TEST_F(NMethodScopePcTest, HeaderOffsetsWithoutMhHandlerMatchOnlyTheDeoptHandler) {
     useHeaderOffsets(false);
     EXPECT_EQ(at(kOriginalPc), scopePc(kDeoptHandler));
@@ -167,10 +174,12 @@ TEST_F(NMethodScopePcTest, NonDeoptPcIsKept) {
     EXPECT_EQ(at(kCodeStart + 32), scopePc(kCodeStart + 32));
 }
 
-// JDK 8 exports no deopt handler field: the deopt pc is decoded as before.
+// Without deopt handler fields, the deopt pc is decoded as before.
 TEST_F(NMethodScopePcTest, MissingDeoptHandlerFieldsKeepThePc) {
     useAddresses();
     _vm.setDeoptAddresses(-1, -1);
+    // A dropped presence check on either address field would read this address and match.
+    put<const char*>(kMissingField, at(kDeoptMhHandler));
     EXPECT_EQ(at(kDeoptHandler), scopePc(kDeoptHandler));
     EXPECT_EQ(at(kDeoptMhHandler), scopePc(kDeoptMhHandler));
 }
