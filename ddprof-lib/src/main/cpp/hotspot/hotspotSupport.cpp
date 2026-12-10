@@ -472,7 +472,8 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
     // kind: how the caller classified the boundary (see hotspot/contBoundary.h).
     //   Completeness: unless kind proves completeness (verified Thawed), older
     //     Java callers may remain frozen in a heap StackChunk. Frozen boundaries
-    //     attempt heap recovery and clear the new truncation only on success;
+    //     attempt heap recovery unless recover_frozen is false (no verified Java origin
+    //     can precede them) and clear the new truncation only on success;
     //     Unverified crossings stay truncated without attempting heap recovery.
     //   Layout: exported ContinuationEntry metadata is followed when present. Without it,
     //     known boundaries use SP, stack arguments and enterSpecial's frame size, Frozen
@@ -480,7 +481,6 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
     //
     // Returns true to continue the walk, false to break. Interior return-barrier
     // PCs (use_thread_entry) read the thread's entry, because thaw has changed SP.
-    // recover_frozen is false where no verified Java origin can precede the boundary.
     auto walkThroughContinuation = [&](ContBoundary kind, bool use_thread_entry = false,
                                        bool recover_frozen = true) -> bool {
         // Crossing the continuation consumes its Java anchor. Replaying that

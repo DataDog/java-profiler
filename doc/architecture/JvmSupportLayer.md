@@ -362,8 +362,9 @@ truncation introduced by that boundary; an earlier truncation remains set.
 Unsupported states, layouts and collectors retain the truncation fallback.
 Missing carrier-entry metadata still rejects carrier recovery independently of
 whether the frozen Java callers were restored.
-A remount's `cont_thaw` stub recovers the carrier the same way, without heap recovery. On x64 it pops its return PC
-before calling into the VM, so its interior PCs cannot be unwound to `enterSpecial`.
+A remount's `cont_thaw` stub recovers the carrier the same way, without heap
+recovery. On x64 it pops its return PC before calling into the VM, so its
+interior PCs cannot be unwound to `enterSpecial`.
 The walker finds the stub's start through the `StubRoutines::_cont_thaw` symbol.
 
 Every continuation crossing retires both the live Java frame anchor and its saved
