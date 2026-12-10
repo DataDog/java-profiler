@@ -50,9 +50,12 @@ public class MethodNameEncodingTest extends AbstractProfilerTest {
             },
             "method-name-encoding");
     worker.start();
-    Thread.sleep(500);
-    stop.set(true);
-    worker.join();
+    try {
+      Thread.sleep(500);
+    } finally {
+      stop.set(true);
+      worker.join();
+    }
     stopProfiler();
 
     Set<String> seen = new TreeSet<>();

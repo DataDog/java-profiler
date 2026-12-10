@@ -35,9 +35,12 @@ public class ThreadNameEncodingTest extends AbstractProfilerTest {
             },
             NAME);
     worker.start();
-    Thread.sleep(500);
-    stop.set(true);
-    worker.join();
+    try {
+      Thread.sleep(500);
+    } finally {
+      stop.set(true);
+      worker.join();
+    }
     stopProfiler();
 
     JfrEvents events = verifyEvents("datadog.MethodSample", false);
