@@ -189,7 +189,6 @@ if "${SCRIPT_DIR}/../common/generate-index.sh" benchmarks "."; then
 else
   log_warn "Failed to generate benchmarks archive index"
 fi
-# End of benchmarks archive block
 
 # ============================================
 # DETAILED REPORTS (per-config reports for current run)

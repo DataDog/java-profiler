@@ -58,41 +58,41 @@ assert_lacks "benchmarks with history has no archive text" "$page" "This archive
 
 # Both publishers that generate the dashboard must also create the benchmarks archive
 # page, or the dashboard links to a missing page on a fresh gh-pages branch. Run each
-# publisher's block, the text between its leading comment and its end marker, in an
-# empty directory: a guard around the call, a moved comment or a wrong test type
-# fails the check.
-START='# Keep the retired benchmarks archive page generated'
-END='# End of benchmarks archive block'
-for publisher in "${HERE}/../../reliability/publish-gh-pages.sh" \
-                 "${HERE}/../../dd-trace-integration/publish-gh-pages.sh"; do
-  name=$(basename "$(dirname "$publisher")")
-  block=$(awk -v s="$START" -v e="$END" 'index($0, s) == 1 {on=1} index($0, e) == 1 {on=0} on' "$publisher")
-  if [ -z "$block" ]; then
-    fail "$name publisher has no benchmarks archive block between '$START' and '$END'"
-    continue
-  fi
-  case "$block" in
-    *'2>/dev/null'*) fail "$name publisher block hides generate-index.sh stderr" ;;
-    *) pass "$name publisher block keeps generate-index.sh stderr visible" ;;
-  esac
-  pages=$(mktemp -d "$WORK/pages.XXXXXX")
-  runner="$WORK/publisher-block-$name.sh"
-  {
-    echo 'set -euo pipefail'
-    printf 'SCRIPT_DIR=%q\n' "$(dirname "$publisher")"
-    echo 'log_info() { :; }'
-    echo 'log_warn() { echo "WARN: $*" >&2; }'
-    echo "$block"
-  } > "$runner"
-  if (cd "$pages" && bash "$runner") >"$WORK/publisher.out" 2>&1; then
-    if [ -s "$pages/benchmarks/index.md" ]; then
-      pass "$name publisher block creates benchmarks/index.md without stored history"
-      assert_has "$name publisher block writes the archive page" "$(cat "$pages/benchmarks/index.md")" "This archive holds no stored runs."
-    else
-      fail "$name publisher block ran but created no benchmarks/index.md"
-    fi
+# whole publisher against a stub `git` that fails the clone, ignores every other
+# command and, at the commit check, copies the pages directory out. Nothing is
+# cloned or pushed, and a guard anywhere around the archive step leaves no page.
+STUB="$WORK/stub-bin"
+mkdir -p "$STUB"
+cat > "$STUB/git" <<'STUB_GIT'
+#!/bin/bash
+case "$1" in
+  clone) exit 1 ;;
+  diff) rm -rf "$GIT_STUB_OUT"; cp -R "$PWD" "$GIT_STUB_OUT"; exit 0 ;;
+  *) exit 0 ;;
+esac
+STUB_GIT
+chmod +x "$STUB/git"
+
+for name in reliability dd-trace-integration; do
+  publisher="${HERE}/../../${name}/publish-gh-pages.sh"
+  if grep 'generate-index.sh" benchmarks' "$publisher" | grep -q '2>/dev/null'; then
+    fail "$name publisher hides generate-index.sh stderr"
   else
-    fail "$name publisher block failed: $(cat "$WORK/publisher.out")"
+    pass "$name publisher keeps generate-index.sh stderr visible"
+  fi
+  out="$WORK/stub-out-$name"
+  home=$(mktemp -d "$WORK/home.XXXXXX")
+  (cd "$home" && env -u DDOCTOSTS_ID_TOKEN HOME="$home" PATH="$STUB:$PATH" \
+      GITHUB_TOKEN=dummy-token GIT_STUB_OUT="$out" \
+      bash "$publisher" "$home/no-results") >"$WORK/publisher-$name.log" 2>&1
+  status=$?
+  if [ "$status" -ne 0 ]; then
+    fail "$name publisher exited $status: $(tail -n 5 "$WORK/publisher-$name.log")"
+  elif [ ! -s "$out/benchmarks/index.md" ]; then
+    fail "$name publisher created no benchmarks/index.md without stored history"
+  else
+    pass "$name publisher creates benchmarks/index.md without stored history"
+    assert_has "$name publisher writes the archive page" "$(cat "$out/benchmarks/index.md")" "This archive holds no stored runs."
   fi
 done
 
