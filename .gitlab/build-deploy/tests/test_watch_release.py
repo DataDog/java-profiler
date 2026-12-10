@@ -169,15 +169,28 @@ class WatchReleaseTest(unittest.TestCase):
         self.assertEqual(self.notify.call_count, 2)
 
     def test_pipeline_creation_anchors_the_floor(self):
-        # A watcher queued long after the push still accepts runs created after the
-        # pipeline: the floor follows CI_PIPELINE_CREATED_AT, not the job start. A
-        # run 88 minutes before job start would be rejected by a job-start anchor.
+        # A watcher queued long after the push still accepts a run created before the
+        # pipeline (mirror latency) but inside the grace: the floor follows
+        # CI_PIPELINE_CREATED_AT, not the job start. A job-start anchor at EPOCH
+        # would reject a run stamped EPOCH - 5300 as older than its 30-minute grace.
         recent = run(DRAFT, 11, created_at=rfc3339(EPOCH - 5300))
         with patch.dict(os.environ, {"CI_PIPELINE_CREATED_AT": rfc3339(EPOCH - 3600)}):
             self.fetch.side_effect = [[recent, run(ASSETS, 22, created_at=rfc3339(EPOCH - 5300))],
                                       jobs("success"), jobs("success")]
             self.assertEqual(watcher.watch(TAG, SHA, deadline=180), 0)
         self.assertEqual(self.notify.call_count, 2)
+
+    def test_malformed_pipeline_timestamp_falls_back_to_job_start(self):
+        for value in ("not-a-timestamp", "2026-13-45T99:99:99Z", rfc3339(EPOCH - 7200).replace("Z", "")):
+            with self.subTest(value=value):
+                self.now = 0
+                self.log.seek(0)
+                self.log.truncate()
+                self.notify.reset_mock()
+                self.fetch.side_effect = [[run(DRAFT, 11), run(ASSETS, 22)], jobs("success"), jobs("success")]
+                with patch.dict(os.environ, {"CI_PIPELINE_CREATED_AT": value}):
+                    self.assertEqual(watcher.watch(TAG, SHA, deadline=180), 0)
+                self.assertEqual(self.notify.call_count, 2)
 
     def test_accepts_runs_created_shortly_before_the_watcher_started(self):
         recent = run(DRAFT, 11, created_at=rfc3339(EPOCH - 60))
