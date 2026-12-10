@@ -3,9 +3,9 @@ layout: default
 title: glibc-x64-zing-jdk17
 ---
 
-## glibc-x64-zing-jdk17 - ❌ FAIL
+## glibc-x64-zing-jdk17 - ⚠️ QUARANTINED (non-gating)
 
-**Date:** 2026-12-10 09:31:16 EST
+**Date:** 2026-12-10 14:16:03 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: glibc-x64-zing-jdk17
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 68 |
-| CPU Cores (end) | 96 |
+| CPU Cores (start) | 72 |
+| CPU Cores (end) | 94 |
 | Throttling | 0% |
 
 ### Test Results
@@ -28,46 +28,46 @@ title: glibc-x64-zing-jdk17
 | Metric | Value |
 |--------|-------|
 | Status | QUARANTINED |
-| CPU Samples | 124 |
-| Sample Rate | 2.07/sec |
-| Health Score | 129% |
+| CPU Samples | 107 |
+| Sample Rate | 1.78/sec |
+| Health Score | 111% |
 | Threads | 0 |
 | Allocations | 60 |
 
-#### Scenario 2: Tracer+Profiler ❌
+#### Scenario 2: Tracer+Profiler ⚠️
 | Metric | Value |
 |--------|-------|
-| Status | FAIL |
-| CPU Samples | 24 |
-| Sample Rate | 0.40/sec |
-| Health Score | 25% |
-| Threads | 1 |
-| Allocations | 11 |
+| Status | QUARANTINED |
+| CPU Samples | 18 |
+| Sample Rate | 0.30/sec |
+| Health Score | 19% |
+| Threads | 0 |
+| Allocations | 13 |
 
 <details>
-<summary>CPU Timeline (2 unique values: 68-96 cores)</summary>
+<summary>CPU Timeline (4 unique values: 72-94 cores)</summary>
 
 ```
-1796912805 68
-1796912810 68
-1796912815 68
-1796912820 68
-1796912825 68
-1796912830 68
-1796912835 68
-1796912840 68
-1796912845 68
-1796912850 68
-1796912855 68
-1796912860 68
-1796912865 68
-1796912870 68
-1796912875 68
-1796912880 68
-1796912885 68
-1796912890 68
-1796912895 68
-1796912900 68
+1796929900 72
+1796929905 72
+1796929910 72
+1796929915 75
+1796929920 75
+1796929925 75
+1796929930 75
+1796929935 75
+1796929940 75
+1796929945 75
+1796929950 77
+1796929955 77
+1796929960 77
+1796929965 77
+1796929970 77
+1796929975 77
+1796929980 75
+1796929985 75
+1796929990 75
+1796929995 94
 ```
 </details>
 

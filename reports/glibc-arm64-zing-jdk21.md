@@ -3,9 +3,9 @@ layout: default
 title: glibc-arm64-zing-jdk21
 ---
 
-## glibc-arm64-zing-jdk21 - ✅ PASS
+## glibc-arm64-zing-jdk21 - ⚠️ QUARANTINED (non-gating)
 
-**Date:** 2026-12-10 09:31:15 EST
+**Date:** 2026-12-10 14:16:02 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: glibc-arm64-zing-jdk21
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 44 |
-| CPU Cores (end) | 44 |
+| CPU Cores (start) | 51 |
+| CPU Cores (end) | 51 |
 | Throttling | 0% |
 
 ### Test Results
@@ -28,46 +28,46 @@ title: glibc-arm64-zing-jdk21
 | Metric | Value |
 |--------|-------|
 | Status | QUARANTINED |
-| CPU Samples | 131 |
-| Sample Rate | 2.18/sec |
-| Health Score | 136% |
+| CPU Samples | 182 |
+| Sample Rate | 3.03/sec |
+| Health Score | 189% |
 | Threads | 0 |
-| Allocations | 59 |
+| Allocations | 51 |
 
 #### Scenario 2: Tracer+Profiler ⚠️
 | Metric | Value |
 |--------|-------|
 | Status | QUARANTINED |
-| CPU Samples | 28 |
-| Sample Rate | 0.47/sec |
-| Health Score | 29% |
+| CPU Samples | 47 |
+| Sample Rate | 0.78/sec |
+| Health Score | 49% |
 | Threads | 0 |
-| Allocations | 10 |
+| Allocations | 13 |
 
 <details>
-<summary>CPU Timeline (1 unique values: 44-44 cores)</summary>
+<summary>CPU Timeline (1 unique values: 51-51 cores)</summary>
 
 ```
-1796912803 44
-1796912808 44
-1796912813 44
-1796912818 44
-1796912823 44
-1796912828 44
-1796912833 44
-1796912838 44
-1796912843 44
-1796912848 44
-1796912853 44
-1796912858 44
-1796912863 44
-1796912868 44
-1796912873 44
-1796912878 44
-1796912883 44
-1796912888 44
-1796912893 44
-1796912898 44
+1796929906 51
+1796929911 51
+1796929917 51
+1796929922 51
+1796929927 51
+1796929932 51
+1796929937 51
+1796929942 51
+1796929947 51
+1796929952 51
+1796929957 51
+1796929962 51
+1796929967 51
+1796929972 51
+1796929977 51
+1796929982 51
+1796929987 51
+1796929992 51
+1796929997 51
+1796930002 51
 ```
 </details>
 

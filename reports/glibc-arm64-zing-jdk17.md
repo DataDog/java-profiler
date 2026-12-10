@@ -3,9 +3,9 @@ layout: default
 title: glibc-arm64-zing-jdk17
 ---
 
-## glibc-arm64-zing-jdk17 - ✅ PASS
+## glibc-arm64-zing-jdk17 - ⚠️ QUARANTINED (non-gating)
 
-**Date:** 2026-12-10 09:31:15 EST
+**Date:** 2026-12-10 14:16:02 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,11 +28,11 @@ title: glibc-arm64-zing-jdk17
 | Metric | Value |
 |--------|-------|
 | Status | QUARANTINED |
-| CPU Samples | 155 |
-| Sample Rate | 2.58/sec |
-| Health Score | 161% |
+| CPU Samples | 203 |
+| Sample Rate | 3.38/sec |
+| Health Score | 211% |
 | Threads | 0 |
-| Allocations | 75 |
+| Allocations | 68 |
 
 #### Scenario 2: Tracer+Profiler ⚠️
 | Metric | Value |
@@ -42,32 +42,32 @@ title: glibc-arm64-zing-jdk17
 | Sample Rate | 0.37/sec |
 | Health Score | 23% |
 | Threads | 0 |
-| Allocations | 13 |
+| Allocations | 14 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 64-64 cores)</summary>
 
 ```
-1796912823 64
-1796912828 64
-1796912833 64
-1796912838 64
-1796912843 64
-1796912848 64
-1796912853 64
-1796912858 64
-1796912863 64
-1796912868 64
-1796912873 64
-1796912878 64
-1796912883 64
-1796912888 64
-1796912893 64
-1796912898 64
-1796912903 64
-1796912908 64
-1796912913 64
-1796912918 64
+1796929930 64
+1796929935 64
+1796929940 64
+1796929945 64
+1796929950 64
+1796929955 64
+1796929960 64
+1796929965 64
+1796929970 64
+1796929975 64
+1796929980 64
+1796929985 64
+1796929990 64
+1796929995 64
+1796930000 64
+1796930005 64
+1796930010 64
+1796930015 64
+1796930020 64
+1796930025 64
 ```
 </details>
 
