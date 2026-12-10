@@ -2788,6 +2788,9 @@ TEST_F(ReferenceChainsBfsTest, ClassShapeFromIsAssignableFromAnswers) {
 // across retries: a transient FindClass failure on one interface defers only the classification,
 // never discards the other's resolved ref.
 TEST_F(ReferenceChainsBfsTest, ContainerInterfacesResolveToGlobalRefs) {
+    // Clear the singleton's cached refs first: an earlier test's resolve (or a full-pass
+    // reconcile) may have cached interface refs that would short-circuit the injected failure.
+    ReferenceChainsTestAccessor::setContainerInterfacesForTest(nullptr, nullptr);
     registerClassForFindClass(reinterpret_cast<void *>(0xF100), "java/util/Collection",
                               "Ljava/util/Collection;");
     fail_find_class_names.insert("java/util/Map");
@@ -2819,6 +2822,9 @@ TEST_F(ReferenceChainsBfsTest, ContainerInterfacesResolveToGlobalRefs) {
 // A NewGlobalRef OOM (null + pending OutOfMemoryError) must leave the slot null for the retry and
 // clear the pending exception - later JNI calls on the BFS thread must never run with one pending.
 TEST_F(ReferenceChainsBfsTest, GlobalRefFailureLeavesSlotNullAndClearsException) {
+    // Clear the singleton's cached refs first: cached refs short-circuit resolveContainerInterfaces
+    // before the injected NewGlobalRef failure can run.
+    ReferenceChainsTestAccessor::setContainerInterfacesForTest(nullptr, nullptr);
     registerClassForFindClass(reinterpret_cast<void *>(0xF100), "java/util/Collection",
                               "Ljava/util/Collection;");
     registerClassForFindClass(reinterpret_cast<void *>(0xF110), "java/util/Map",
