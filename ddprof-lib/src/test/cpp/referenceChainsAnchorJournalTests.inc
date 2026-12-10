@@ -708,6 +708,51 @@ TEST_F(ReferenceChainsBfsTest, StaticSweepRetrySequenceWindowRecognizesEverySequ
             << "attempt 4 must suppress once both REENLIST_ELIGIBLE and AT_RISK were observed";
     }
 
+    // Indexed with class_tag 0 on attempt 1, retry 2 aborts before reaching it, retry 3 sees
+    // the resolved class_tag: sequence-window suppression must still allow the 0 -> resolved
+    // class-tag refresh, while deduplicating a second sighting in the same retry attempt.
+    const jlong refresh_holder = 21160;
+    const jlong resolved_class_tag = -55160;
+    insertAnchorEntry(frontier, refresh_holder, 0,
+                      JVMTI_HEAP_REFERENCE_STATIC_FIELD);
+    {
+        AnchorScopedPass attempt1(tracker, frontier);
+        attempt1.ctx.static_field_seed = true;
+        attempt1.ctx.root_report_retry_base_id = kBit | 60U;
+        attempt1.ctx.root_report_attempt_id = kBit | 60U;
+        jlong reported = refresh_holder;
+        EXPECT_EQ(JVMTI_VISIT_OBJECTS,
+                  AnchorAcc::reportStaticFieldEdgeForTest(
+                      -556, &reported, &attempt1.ctx, /*class_tag=*/0));
+        ASSERT_EQ(1u, AnchorAcc::journalCountForTest());
+        attempt1.scope.flush();
+    }
+    ASSERT_TRUE(AnchorAcc::anchorIndexContainsForTest(refresh_holder));
+    ASSERT_EQ(0, AnchorAcc::indexedAnchorClassTagForTest(refresh_holder));
+    {
+        AnchorScopedPass retry3(tracker, frontier);
+        retry3.ctx.static_field_seed = true;
+        retry3.ctx.root_report_retry_base_id = kBit | 60U;
+        retry3.ctx.root_report_previous_attempt_id = kBit | 61U;
+        retry3.ctx.root_report_attempt_id = kBit | 62U;
+        retry3.ctx.root_report_retrying_incomplete = true;
+        jlong reported = refresh_holder;
+        EXPECT_EQ(JVMTI_VISIT_OBJECTS,
+                  AnchorAcc::reportStaticFieldEdgeForTest(
+                      -556, &reported, &retry3.ctx, resolved_class_tag));
+        EXPECT_EQ(1u, AnchorAcc::journalCountForTest())
+            << "retry with resolved class_tag must escape sweep-stamp suppression to refresh";
+        EXPECT_EQ(JVMTI_VISIT_OBJECTS,
+                  AnchorAcc::reportStaticFieldEdgeForTest(
+                      -556, &reported, &retry3.ctx, resolved_class_tag));
+        EXPECT_EQ(1u, AnchorAcc::journalCountForTest())
+            << "second sighting in the same retry attempt must be deduplicated";
+        retry3.scope.flush();
+    }
+    EXPECT_EQ(resolved_class_tag,
+              AnchorAcc::indexedAnchorClassTagForTest(refresh_holder))
+        << "flush must have upgraded the indexed class_tag from 0 to resolved";
+
     tracker->stop();
 }
 
