@@ -46,6 +46,10 @@ class WatchReleaseTest(unittest.TestCase):
         self.now = 0
         self.enterContext_compat(patch.object(watcher.time, "monotonic", lambda: self.now))
         self.enterContext_compat(patch.object(watcher.time, "time", lambda: EPOCH))
+        # GitLab CI exports CI_PIPELINE_CREATED_AT for the job running this suite;
+        # drop it so watch() anchors to the mocked clock unless a test sets it.
+        self.enterContext_compat(patch.dict(os.environ))
+        os.environ.pop("CI_PIPELINE_CREATED_AT", None)
         self.sleep = self.enterContext_compat(patch.object(watcher.time, "sleep", side_effect=self.advance))
         self.fetch = self.enterContext_compat(patch.object(watcher, "fetch"))
         self.notify = self.enterContext_compat(patch.object(watcher.subprocess, "run"))
