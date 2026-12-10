@@ -2791,6 +2791,7 @@ TEST_F(ReferenceChainsBfsTest, ContainerInterfacesResolveToGlobalRefs) {
     registerClassForFindClass(reinterpret_cast<void *>(0xF100), "java/util/Collection",
                               "Ljava/util/Collection;");
     fail_find_class_names.insert("java/util/Map");
+    const int created0 = global_refs_created_;
     const bool resolved_collection_only =
         ReferenceChainsTestAccessor::resolveContainerInterfacesForTest(&mock_jni);
     EXPECT_FALSE(resolved_collection_only)
@@ -2798,6 +2799,8 @@ TEST_F(ReferenceChainsBfsTest, ContainerInterfacesResolveToGlobalRefs) {
     EXPECT_EQ(reinterpret_cast<jclass>(0xF100),
               ReferenceChainsTestAccessor::collectionInterfaceForTest());
     EXPECT_EQ(nullptr, ReferenceChainsTestAccessor::mapInterfaceForTest());
+    EXPECT_EQ(1, global_refs_created_ - created0)
+        << "each resolved interface must be wrapped in a JNI global ref";
 
     fail_find_class_names.clear();
     registerClassForFindClass(reinterpret_cast<void *>(0xF110), "java/util/Map",
@@ -2807,6 +2810,7 @@ TEST_F(ReferenceChainsBfsTest, ContainerInterfacesResolveToGlobalRefs) {
     EXPECT_TRUE(resolved_both);
     EXPECT_EQ(reinterpret_cast<jclass>(0xF110),
               ReferenceChainsTestAccessor::mapInterfaceForTest());
+    EXPECT_EQ(2, global_refs_created_ - created0);
 
     // Reset the singleton's cached refs so later tests script their own interface objects.
     ReferenceChainsTestAccessor::setContainerInterfacesForTest(nullptr, nullptr);

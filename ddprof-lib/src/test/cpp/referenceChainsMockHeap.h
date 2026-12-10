@@ -173,6 +173,7 @@ public:
 
     // DeleteGlobalRef call count (see mock_DeleteGlobalRef).
     int global_refs_deleted_ = 0;
+    int global_refs_created_ = 0;
 
     // GetClassSignature call count (see mock_GetClassSignature).
     int class_signature_calls_ = 0;
@@ -537,9 +538,12 @@ public:
 
 
     // The production code wraps that fake jclass in a global ref (a real local ref would dangle
-    // across JNI-entered test seams - see _cached_object_class's own comment).
+    // across JNI-entered test seams - see _cached_object_class's own comment). Counted so tests
+    // can assert the ref wrap actually happened (an echoed local ref would be indistinguishable
+    // by pointer).
     static jobject JNICALL mock_NewGlobalRef(JNIEnv *, jobject obj) {
         MockAllocPause alloc_pause;
+        active_fixture->global_refs_created_++;
         return obj;
     }
 

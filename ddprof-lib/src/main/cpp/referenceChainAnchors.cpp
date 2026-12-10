@@ -847,6 +847,12 @@ bool ReferenceChainTracker::resolveContainerInterfaces(JNIEnv *jni) {
     }
     *slots[i] = (jclass)jni->NewGlobalRef(local);
     jni->DeleteLocalRef(local);
+    if (*slots[i] == nullptr) {
+      // NewGlobalRef failed (OOM) and pends OutOfMemoryError: clear it so the caller's later JNI
+      // calls (GetObjectsWithTags, IsAssignableFrom) never run with a pending exception, and
+      // leave the slot null - the next reconcile retries.
+      jni->ExceptionClear();
+    }
   }
   return _collection_iface_class != nullptr && _map_iface_class != nullptr;
 }
@@ -905,6 +911,14 @@ void ReferenceChainTracker::reconcileAnchorClassShapes(jvmtiEnv *jvmti,
     return;
   }
   if (!resolveContainerInterfaces(jni)) {
+    return;
+  }
+  // GetObjectsWithTags hands back one local ref per resolved class (up to
+  // ANCHOR_SHAPE_RECONCILE_BUDGET per batch) and the loop deletes them one at a time; JNI only
+  // guarantees 16 outstanding local refs, so reserve the batch explicitly.
+  if (jni->EnsureLocalCapacity(ANCHOR_SHAPE_RECONCILE_BUDGET + 16) < 0 ||
+      jniExceptionCheck(jni)) {
+    jni->ExceptionClear();
     return;
   }
   // One GetObjectsWithTags call resolves the class objects for the whole batch (class objects are
