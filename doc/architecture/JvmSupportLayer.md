@@ -207,7 +207,9 @@ Caveats:
   `getJavaTraceAsync`, `walkCurrentJavaStack` and `protectedWalk`. There, a
   fault ends the walk at that frame. Debug builds assert an active window on
   `<DIRECT_ACCESS>`. The vtable receiver capture keeps SafeAccess, so that a fault
-  drops only the receiver frame (see below). So does
+  drops only the receiver frame (see below). So does the CodeHeap probe for that
+  capture before the ASGCT retry in `getJavaTraceAsync`, so that a fault skips the
+  receiver instead of losing the retry. So does
   `VMThread::isThreadAccessible()` in `getJavaTraceAsync`: it gates `VM::jni()`,
   whose GetEnv runs in libjvm, where a fault is not recovered.
 - **`cstack=vm` needs `VMStructs`.** If `VMStructs::hasStackStructs()` is false,
