@@ -99,7 +99,8 @@ typedef struct {
     int max_depth;
     StackContext* java_ctx;
     bool* truncated;
-    // Set to true when the walk decoded a deoptimized frame from its saved pc; may be null.
+    // May be null. HotspotSupport::walkCurrentJavaStack sets it to true when its walk decoded
+    // a deoptimized frame from its saved pc; the other walks leave it unchanged.
     bool* deopt_recovered;
 } StackWalkRequest;
 

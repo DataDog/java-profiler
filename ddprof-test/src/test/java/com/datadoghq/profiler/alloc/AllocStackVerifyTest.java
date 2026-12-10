@@ -129,6 +129,20 @@ public class AllocStackVerifyTest extends AbstractProfilerTest {
     // warms up a fresh copy whose CHA dependency has not been broken yet.
     for (int attempt = 0; attempt < 5 && verifiedDeoptWalks <= 0; attempt++) {
       DeoptScenario scenario = DeoptScenario.warmUp();
+      // The baseline's own walks cross no deoptimized frame: other threads may add verified
+      // deopt walks, but they cannot account for every walk verified in the window.
+      Map<String, Long> start = profiler.getDebugCounters();
+      scenario.runInCaller("deopt-baseline-" + attempt, () -> new AllocStackWorkload().run());
+      Map<String, Long> end = profiler.getDebugCounters();
+      long baselineVerified = delta(start, end, "alloc_stack_verified");
+      long baselineDeopt = delta(start, end, VERIFIED_DEOPT);
+      assertTrue(
+          baselineDeopt < baselineVerified,
+          "walks without a deoptimized frame counted as deoptimized: "
+              + baselineDeopt
+              + " of "
+              + baselineVerified);
+      before += baselineDeopt;
       scenario.runInCaller(
           "deopt-walk-" + attempt,
           () -> {
@@ -148,6 +162,10 @@ public class AllocStackVerifyTest extends AbstractProfilerTest {
 
   private long counter(String name) {
     return requireCounter(profiler.getDebugCounters(), name);
+  }
+
+  private static long delta(Map<String, Long> start, Map<String, Long> end, String name) {
+    return requireCounter(end, name) - requireCounter(start, name);
   }
 
   private static long requireCounter(Map<String, Long> counters, String name) {
