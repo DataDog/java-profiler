@@ -343,7 +343,8 @@ Records that the agentic pre-PR review covered a branch, and checks it. Used by 
   broken committer clock) fails open, since no description edit can postdate it. The
   probes fail open.
 - For `gh pr edit`, the hook gates only edits that touch the description (`--body`,
-  `--body-file`) or the labels (`--add-label`, `--remove-label`): it resolves the PR's
+  `--body-file`) or a `human_review:*` label (`--add-label`, `--remove-label`): it
+  resolves the PR's
   live description and labels, applies the flags, and runs `check_pr_conventions.py`
   on the resulting state, so a label swap and its matching assessment change must land
   in one `gh pr edit` call. GitHub delivers the edit and each label change as separate

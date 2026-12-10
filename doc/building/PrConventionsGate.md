@@ -43,7 +43,7 @@ rules from one validator, so the local gate and CI cannot drift apart.
   (a new gate before its first merge), the workflow checks out the PR head and runs
   the script from there, so a gate is live from its first PR.
 - **The local hook** gates `gh pr create`, `gh pr ready` and `gh pr edit` that touch
-  the description or the labels. The hook loads the validator, the ticket checker and
+  the description or a `human_review:*` label. The hook loads the validator, the ticket checker and
   the review-marker script from `refs/remotes/origin/main` with `python3 -I`, so an
   untrusted checkout cannot change what the gate runs. A command the hook cannot parse
   passes; CI checks the result. A PR the hook cannot resolve is blocked instead,

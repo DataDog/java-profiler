@@ -675,12 +675,14 @@ def edit_flags(tokens):
 
 def edit_reason(top, cwd, args_text, pre_text, policy_commit=None):
     """Reason to block `gh pr edit`, or None. Only an edit that touches the description
-    (--body/--body-file) or the labels (--add-label/--remove-label) is gated: gh's
-    resulting state is computed from the PR's live state and the flags, then judged by
-    the conventions script exactly as CI judges the edited PR. A parse the hook cannot
-    pin down fails open (CI checks the result); a PR gh cannot resolve blocks, because
-    silently passing would let the edit land unjudged. An edit that certainly targets
-    another repository is not this repo's policy."""
+    (--body/--body-file) or a human_review:* label (--add-label/--remove-label) is
+    gated: those are the only inputs the conventions check reads, so an unrelated
+    label edit cannot change the judged state. gh's resulting state is computed from
+    the PR's live state and the flags, then judged by the conventions script exactly
+    as CI judges the edited PR. A parse the hook cannot pin down fails open (CI checks
+    the result); a PR gh cannot resolve blocks, because silently passing would let the
+    edit land unjudged. An edit that certainly targets another repository is not this
+    repo's policy."""
     tokens = shell_words(args_text)
     if tokens is None:
         return None
@@ -693,7 +695,12 @@ def edit_reason(top, cwd, args_text, pre_text, policy_commit=None):
     # --milestone "-R" can never be mistaken for the repository.
     repo = last(values.pop("--repo", [])) or pre_repo(pre_text)
     touches_body = "--body" in values or "--body-file" in values
-    touches_labels = "--add-label" in values or "--remove-label" in values
+    # Only human_review:* labels feed the conventions agreement; any other label edit
+    # cannot change the judged state, so it passes without re-judging the description
+    # (CI still re-validates the full state on the labeled/unlabeled events).
+    review_labels = [v for v in values.get("--remove-label", []) + values.get("--add-label", [])
+                     if any(part.startswith("human_review:") for part in v.split(","))]
+    touches_labels = bool(review_labels)
     if not touches_body and not touches_labels:
         return None
     # The judged body, computed before anything else: a value the shell will expand
