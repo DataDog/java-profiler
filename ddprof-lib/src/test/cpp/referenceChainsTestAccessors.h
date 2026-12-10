@@ -850,6 +850,14 @@ public:
     static u64 durableAnchorResweepGenForTest() {
         return ReferenceChainTracker::instance()->_durable_anchor_resweep_gen;
     }
+    // The lap's published-as-served request generation.
+    static u64 staticFieldSweepServedGenForTest() {
+        return ReferenceChainTracker::instance()->_static_field_sweep_served_gen;
+    }
+    // True while any chunk of the current lap is truncated-and-not-yet-completed-on-retry.
+    static bool staticFieldLapTruncatedForTest() {
+        return ReferenceChainTracker::instance()->_static_field_sweep_cycle_truncated;
+    }
     static void setStaticFieldSweepMemoForTest(int count) {
         ReferenceChainTracker::instance()->_last_static_field_class_count = count;
     }
