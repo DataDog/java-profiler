@@ -41,7 +41,7 @@ runs:
         with:
           path: |
             jdks/jdk${{ inputs.version }}
-          key: jdk${{ inputs.version }}-${{ inputs.arch }}--${{ hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}
+          key: jdk${{ inputs.version }}-${{ inputs.arch }}--${{ hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh', 'utils/install-zing.sh') }}
           restore-keys: |
             jdk${{ inputs.version }}-${{ inputs.arch }}--
           enableCrossOsArchive: true
@@ -50,27 +50,30 @@ runs:
         shell: bash
         run: |
           # well, the cache-hit is not alway set to 'true', even when cache is hit (but it is not freshly recreated, whatever that means)
-          if [ ! -d "jdks/jdk${{ inputs.version }}" ]; then
-            # Zing falls back to the shared installer: it verifies the pinned
-            # SHA-256 and fills the cache path directly, so a cold or evicted
-            # Zing entry does not abort the cell when the CDN is reachable.
-            if [[ "${{ inputs.version }}" == *-zing ]]; then
-              ZING_VERSION="${{ inputs.version }}"
+          if [[ "${{ inputs.version }}" == *-zing ]]; then
+            # Zing: the cache path is always validated against the installer's
+            # pinned SHA-256 — a missing directory, an installer-only pin
+            # update, or a prefix restore of an older pin all reinstall the
+            # pinned JDK instead of running tests on unverified content.
+            ZING_VERSION="${{ inputs.version }}"
+            EXPECTED_SHA=$(./utils/install-zing.sh --print-sha256 \
+              --version="${ZING_VERSION%-zing}" --arch="${{ inputs.arch }}")
+            if [ "$(cat "jdks/jdk${{ inputs.version }}/.zing-sha256" 2>/dev/null || true)" != "${EXPECTED_SHA}" ]; then
               ./utils/install-zing.sh --version="${ZING_VERSION%-zing}" \
                 --arch="${{ inputs.arch }}" --libc=glibc \
                 --dest="jdks/jdk${{ inputs.version }}"
-            else
-              OWNER=${{ github.repository_owner }}
-              REPO=${{ github.event.repository.name }}
-              BRANCH=${{ github.ref_name }}
-              WORKFLOW="cache_java.yml"
-
-              URL="https://github.com/$OWNER/$REPO/actions/workflows/$WORKFLOW"
-
-              echo "### ⚠️ JDK Cache Miss Detected" >> $GITHUB_STEP_SUMMARY
-              echo "🛠️ [Click here and select ${BRANCH} branch to manually refresh the cache](<$URL>)" >> $GITHUB_STEP_SUMMARY
-              exit 1
             fi
+          elif [ ! -d "jdks/jdk${{ inputs.version }}" ]; then
+            OWNER=${{ github.repository_owner }}
+            REPO=${{ github.event.repository.name }}
+            BRANCH=${{ github.ref_name }}
+            WORKFLOW="cache_java.yml"
+
+            URL="https://github.com/$OWNER/$REPO/actions/workflows/$WORKFLOW"
+
+            echo "### ⚠️ JDK Cache Miss Detected" >> $GITHUB_STEP_SUMMARY
+            echo "🛠️ [Click here and select ${BRANCH} branch to manually refresh the cache](<$URL>)" >> $GITHUB_STEP_SUMMARY
+            exit 1
           fi
       - name: Setup Environment
         shell: bash

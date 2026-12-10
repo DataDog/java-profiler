@@ -344,7 +344,16 @@ mkdir -p "${PARENT_DIR}"
           }
         fi
       fi
-      mv "${stage}" "${DEST}"
+      # mv -T replaces the destination atomically and refuses to nest (GNU);
+      # BSD mv lacks -T, so there the destination is re-checked before a plain
+      # mv — under the install lock only a foreign process could recreate it.
+      if ! mv -T -- "${stage}" "${DEST}" 2>/dev/null; then
+        [ ! -e "${DEST}" ] || {
+          echo "ERROR: Destination appeared during install: ${DEST}" >&2
+          exit 1
+        }
+        mv -- "${stage}" "${DEST}"
+      fi
       stage=""
       echo "Installed Zing JDK ${VERSION} (${ARCH}) to ${DEST}" >&2
       exit 0

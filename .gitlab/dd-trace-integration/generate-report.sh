@@ -29,6 +29,9 @@ fi
 CONFIG_NAME=$(basename "${RESULTS_DIR}")
 IFS='-' read -r LIBC ARCH JVM_TYPE JDK_VERSION <<< "${CONFIG_NAME}"
 
+# Quarantine matching needs the shared lib next to this script.
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &> /dev/null && pwd)"
+
 # Get timestamp
 TIMESTAMP=$(date -Iseconds 2>/dev/null || date +%Y-%m-%dT%H:%M:%S%z)
 DATE_HUMAN=$(date "+%Y-%m-%d %H:%M:%S %Z" 2>/dev/null || date)
@@ -65,7 +68,19 @@ if [ -f "${S1_LOG}" ]; then
   if grep -q "SUCCESS: All validations passed" "${S1_LOG}"; then
     S1_STATUS="PASS"
   elif grep -q "VALIDATION_FAILED" "${S1_LOG}"; then
+    # The shared quarantine matcher decides known-vs-regression so the
+    # dashboard renders the documented PROF-17119 Zing failures as
+    # quarantined, like the PR gate does.
     S1_STATUS="FAIL"
+    if [ -f "${QUARANTINE_LIST:-}" ] || [ -f "${SCRIPT_DIR}/quarantine.txt" ]; then
+      # shellcheck disable=SC1091  # same directory at runtime
+      . "${SCRIPT_DIR}/quarantine-lib.sh"
+      [ -n "${QUARANTINE_LIST:-}" ] || QUARANTINE_LIST="$(quarantine_default_list)"
+      quarantine_load "${QUARANTINE_LIST}"
+      if quarantine_find "${CONFIG_NAME}" "profiler-only" "${S1_LOG}" >/dev/null; then
+        S1_STATUS="QUARANTINED"
+      fi
+    fi
   fi
   S1_SAMPLES=$(grep "ExecutionSample:" "${S1_LOG}" | grep -oE '[0-9]+ events' | awk '{print $1}' | head -1 || echo "N/A")
   S1_THREADS=$(grep "Thread diversity:" "${S1_LOG}" | grep -oE '[0-9]+ threads' | awk '{print $1}' | head -1 || echo "N/A")
@@ -84,6 +99,15 @@ if [ -f "${S2_LOG}" ]; then
     S2_STATUS="PASS"
   elif grep -q "VALIDATION_FAILED" "${S2_LOG}"; then
     S2_STATUS="FAIL"
+    if [ -f "${QUARANTINE_LIST:-}" ] || [ -f "${SCRIPT_DIR}/quarantine.txt" ]; then
+      # shellcheck disable=SC1091  # same directory at runtime
+      . "${SCRIPT_DIR}/quarantine-lib.sh"
+      [ -n "${QUARANTINE_LIST:-}" ] || QUARANTINE_LIST="$(quarantine_default_list)"
+      quarantine_load "${QUARANTINE_LIST}"
+      if quarantine_find "${CONFIG_NAME}" "tracer-profiler" "${S2_LOG}" >/dev/null; then
+        S2_STATUS="QUARANTINED"
+      fi
+    fi
   fi
   S2_SAMPLES=$(grep "ExecutionSample:" "${S2_LOG}" | grep -oE '[0-9]+ events' | awk '{print $1}' | head -1 || echo "N/A")
   S2_THREADS=$(grep "Thread diversity:" "${S2_LOG}" | grep -oE '[0-9]+ threads' | awk '{print $1}' | head -1 || echo "N/A")
