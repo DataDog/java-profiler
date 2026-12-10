@@ -456,6 +456,7 @@ class VMStructs {
     static unsigned char _unsigned5_base;
     static const void* _call_stub_return;
     static const void* _cont_return_barrier;
+    static const void* _cont_thaw;
     static int _cont_entry_thread_offset;
     static const void* _cont_entry_return_pc;
     static address _cont_entry_return_pc_addr;
@@ -611,6 +612,12 @@ class VMStructs {
 
     static bool isContReturnBarrier(const void* pc) {
         return _cont_return_barrier != nullptr && pc == _cont_return_barrier;
+    }
+
+    // Start of StubRoutines::cont_thaw, the stub enterSpecial calls to remount a continuation.
+    static bool isContThaw(const void* pc) {
+        const void* thaw = __atomic_load_n(&_cont_thaw, __ATOMIC_ACQUIRE);
+        return thaw != nullptr && pc == thaw;
     }
 
     // Re-reads the JVM's static: the enterSpecial wrapper can be generated after init.

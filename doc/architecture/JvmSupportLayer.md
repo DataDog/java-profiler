@@ -291,6 +291,9 @@ start to the known return-barrier entry. They use the current thread's entry
 metadata, independently of any earlier Java frame's stack-argument count.
 Both stopping at the synthetic root and continuing onto the carrier retain the
 frozen-boundary truncation flag. Missing entry metadata still rejects recovery.
+A remount's `cont_thaw` stub recovers the same way. On x64 it pops its return PC
+before calling into the VM, so its interior PCs cannot be unwound to `enterSpecial`.
+The walker finds the stub's start through the `StubRoutines::_cont_thaw` symbol.
 
 Every continuation crossing retires both the live Java frame anchor and its saved
 recovery SP. The post-loop anchor fallback must not append frames from the consumed

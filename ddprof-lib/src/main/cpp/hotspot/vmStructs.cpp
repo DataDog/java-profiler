@@ -41,6 +41,7 @@ int VMStructs::_interpreter_frame_bcp_offset = 0;
 unsigned char VMStructs::_unsigned5_base = 0;
 const void* VMStructs::_call_stub_return = nullptr;
 const void* VMStructs::_cont_return_barrier   = nullptr;
+const void* VMStructs::_cont_thaw = nullptr;
 int VMStructs::_cont_entry_thread_offset = -1;
 const void* VMStructs::_cont_entry_return_pc  = nullptr;
 address VMStructs::_cont_entry_return_pc_addr = nullptr;
@@ -438,6 +439,12 @@ void VMStructs::resolveOffsets() {
     if (_cont_return_barrier == nullptr && VM::hotspot_version() >= 21) {
         const void** sym = (const void**)_libjvm->findSymbol("_ZN12StubRoutines19_cont_returnBarrierE");
         if (sym != nullptr) _cont_return_barrier = *sym;
+    }
+    // Resolved by symbol only; without it the walker unwinds cont_thaw generically,
+    // which recovers carrier frames only before the stub pops its return PC.
+    if (_cont_thaw == nullptr && VM::hotspot_version() >= 21) {
+        const void* const* sym = static_cast<const void* const*>(_libjvm->findSymbol("_ZN12StubRoutines10_cont_thawE"));
+        if (sym != nullptr) __atomic_store_n(&_cont_thaw, *sym, __ATOMIC_RELEASE);
     }
 
     // Since JDK 23, _metadata_offset is relative to _data_offset. See metadata()

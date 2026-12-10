@@ -235,7 +235,7 @@ protected:
         LeafSpillOneMove, LeafSpillMovn, LeafSpillLogicalImmediate, LeafSpillFourMoves, LeafSpillNativePrefix,
         LeafSpillNativePrefixExportedNull, LeafSpillNativePrefixExportedParent, LeafSpillNativePrefixExportedTrackedChild,
         LeafSpillNativePrefixExportedInvalidSize, LeafSpillUnknownSequence,
-        BarrierInterior, BarrierInteriorRoot, BarrierInteriorNativePrefix,
+        BarrierInterior, BarrierInteriorRoot, BarrierInteriorNativePrefix, ThawStubInteriorNativePrefix,
         X64ExceptionNativePrefixExportedNull, X64ExceptionNativePrefixExportedParent,
         X64ExceptionSample, X64ExceptionSampleExportedNull, X64ExceptionSampleExportedParent,
         X64ExceptionNativePrefix, X64ExceptionMalformed, X64ExceptionReturnPcAfterPop,
@@ -299,12 +299,14 @@ protected:
         struct Blob { uintptr_t used = 1; NMethod nm; };
         static_assert(offsetof(Blob, nm) == sizeof(uintptr_t), "CodeHeap header precedes the blob");
         static_assert(sizeof(Blob) <= 512, "Each blob occupies one CodeHeap segment");
+        // The thaw stub case returns inside cont_thaw after its return PC was popped.
+        bool thaw_interior = test_case == EntryCase::ThawStubInteriorNativePrefix;
         bool barrier_interior = test_case == EntryCase::BarrierInterior || test_case == EntryCase::BarrierInteriorRoot ||
-                test_case == EntryCase::BarrierInteriorNativePrefix;
+                test_case == EntryCase::BarrierInteriorNativePrefix || thaw_interior;
         alignas(16) unsigned char local_heap_memory[1024]{};
         // Runtime-stub registrations are never removed. Keep each registered
         // range alive and distinct so later cases cannot overlap a stale entry.
-        alignas(16) static unsigned char barrier_heap_memory[3][1024]{};
+        alignas(16) static unsigned char barrier_heap_memory[4][1024]{};
         unsigned char* heap_memory = barrier_interior
                 ? barrier_heap_memory[(int)test_case - (int)EntryCase::BarrierInterior] : local_heap_memory;
         Blob& blob = *new (heap_memory) Blob;
@@ -406,7 +408,7 @@ protected:
 #endif
         if (barrier_interior) {
             auto prefix = barrierInstructions();
-            memcpy(blob.nm.code, prefix.data(), prefix.size());
+            if (!thaw_interior) memcpy(blob.nm.code, prefix.data(), prefix.size());
             blob.nm.name = "StubRoutines";
         }
         blob.nm.frame_complete = offsets[(int)EntryPhase::Complete];
@@ -520,11 +522,14 @@ protected:
         ScopedValue<const void*> heap_high(_code_heap_high, heap.high);
         ScopedValue<VMNMethod*> entry_nm(_enter_special_nm, lazy_entry_nm ? nullptr :
                 reinterpret_cast<VMNMethod*>(barrier_interior ? &carrier.nm : &blob.nm));
-        ScopedValue<const void*> return_barrier(_cont_return_barrier, barrier_interior ? blob.nm.code : _cont_return_barrier);
+        ScopedValue<const void*> return_barrier(_cont_return_barrier, thaw_interior ? nullptr
+                : barrier_interior ? blob.nm.code : _cont_return_barrier);
+        ScopedValue<const void*> thaw(_cont_thaw, thaw_interior ? blob.nm.code : nullptr);
         ScopedValue<int> inferred_entry_offset(_cont_entry_thread_offset, barrier_interior ? 0 : _cont_entry_thread_offset);
         if (barrier_interior) {
             thread.entry = stack;
-            JitCodeCache::DynamicCodeGenerated(nullptr, "cont return barrier", blob.nm.code, sizeof(blob.nm.code));
+            JitCodeCache::DynamicCodeGenerated(nullptr, thaw_interior ? "cont_thaw" : "cont return barrier",
+                                               blob.nm.code, sizeof(blob.nm.code));
         }
         const void* sampled_pc = (const char*)blob.nm.code + offsets[(int)phase] + prefix;
 #ifdef __x86_64__
@@ -644,7 +649,7 @@ protected:
         } else
 #endif
         if (leaf_native_prefix || x64_exception_prefix || test_case == EntryCase::BarrierInteriorNativePrefix ||
-                signal_restored) {
+                thaw_interior || signal_restored) {
             stack[-4] = sampled_fp;
             stack[-3] = (uintptr_t)sampled_pc;
             frame.pc() = (uintptr_t)LEAF_PC;
@@ -717,6 +722,7 @@ protected:
         // A signal-frame leaf restores its caller's exact PC rather than a return address.
         if (signal_restored) leaf_row->flags = FrameDesc::FLAG_SIGNAL_FRAME;
         auto framesize_fallback_before = Counters::getCounter(WALKVM_STUB_FRAMESIZE_FALLBACK);
+        auto thaw_hits_before = Counters::getCounter(WALKVM_CONT_THAW_HIT);
         int depth = HotspotSupportTestAccessor::walk(&context, frames, features, MAX_DEPTH, truncated_out,
                                                      unrecorded_leaf ? MALLOC_SAMPLE : EXECUTION_SAMPLE);
         leaf_row->flags = 0;
@@ -752,7 +758,8 @@ protected:
             return;
         }
         if (barrier_interior) {
-            if (test_case == EntryCase::BarrierInteriorNativePrefix) assertCarrier(depth);
+            EXPECT_EQ(thaw_hits_before + (thaw_interior ? 1 : 0), Counters::getCounter(WALKVM_CONT_THAW_HIT));
+            if (test_case == EntryCase::BarrierInteriorNativePrefix || thaw_interior) assertCarrier(depth);
             else {
                 ASSERT_EQ(1, depth);
                 ASSERT_EQ(BCI_NATIVE_FRAME, frames[0].bci);
@@ -1496,6 +1503,10 @@ TEST_F(ContinuationWalkTest, ThawStubReturningToEntryIsTruncated) {
 
 TEST_F(ContinuationWalkTest, ThawStubUnwoundByFrameSizeIsTruncated) {
     assertCarrierFromEntry(EntryPhase::Complete, EntryCase::ThawStubFrameSizeFallback);
+}
+
+TEST_F(ContinuationWalkTest, ThawStubAfterItsReturnPcPopRetainsCarrier) {
+    assertCarrierFromEntry(EntryPhase::Complete, EntryCase::ThawStubInteriorNativePrefix);
 }
 
 TEST_F(ContinuationWalkTest, LateEntryWrapperLookupIsPublished) {

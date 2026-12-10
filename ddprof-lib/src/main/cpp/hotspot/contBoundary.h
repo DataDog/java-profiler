@@ -34,6 +34,7 @@ constexpr bool contBoundaryEntryFpIsCurrentFp(ContBoundary kind) {
 // Per-call-site classification used by walkVM. Call sites must pass one of
 // these, never a bare enumerator.
 inline constexpr ContBoundary CONT_BOUNDARY_AT_RETURN_BARRIER         = ContBoundary::Frozen;
+inline constexpr ContBoundary CONT_BOUNDARY_AT_THAW_STUB             = ContBoundary::Frozen;
 inline constexpr ContBoundary CONT_BOUNDARY_AT_ENTRY_RETURN_PC        = ContBoundary::Thawed;
 inline constexpr ContBoundary CONT_BOUNDARY_AT_ENTER_SPECIAL_NM       = ContBoundary::Thawed;
 inline constexpr ContBoundary CONT_BOUNDARY_AT_SPECULATIVE_UNKNOWN_NM = ContBoundary::Unverified;

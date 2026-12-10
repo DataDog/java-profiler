@@ -960,6 +960,13 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                     if (walkThroughContinuation(CONT_BOUNDARY_AT_RETURN_BARRIER, true)) continue;
                     break;
                 }
+                // x64 cont_thaw pops its return PC before calling into the VM, so recover the
+                // same way. The remount's callers stay frozen until the thaw copies them.
+                if (!CONT_UNWIND_DISABLED && VMStructs::isContThaw(start)) {
+                    Counters::increment(WALKVM_CONT_THAW_HIT);
+                    if (walkThroughContinuation(CONT_BOUNDARY_AT_THAW_STUB, true)) continue;
+                    break;
+                }
 
                 if (details) {
                     fillFrame(frames[depth++], BCI_NATIVE_FRAME, name);
