@@ -150,7 +150,7 @@ fi
 
 # Keep the retired benchmarks archive page generated; it renders empty without history.
 log_info "Generating benchmarks archive index..."
-if "${SCRIPT_DIR}/../common/generate-index.sh" benchmarks "." 2>/dev/null; then
+if "${SCRIPT_DIR}/../common/generate-index.sh" benchmarks "."; then
   log_info "Generated benchmarks/index.md"
 else
   log_warn "Failed to generate benchmarks archive index"

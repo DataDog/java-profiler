@@ -86,6 +86,12 @@ case "$TEST_TYPE" in
     ;;
 esac
 
+# The benchmarks archive is retired, so "no runs yet" would wrongly suggest pending runs.
+NO_RUNS_TEXT="*No test runs recorded yet.*"
+if [ "${TEST_TYPE}" = "benchmarks" ]; then
+  NO_RUNS_TEXT="*This archive holds no stored runs.*"
+fi
+
 # Generate the index page
 {
 cat <<EOF_HEADER
@@ -111,7 +117,7 @@ if [ -f "$history_file" ] && [ -s "$history_file" ]; then
   runs=$(jq -c '.runs[]' "$history_file" 2>/dev/null || echo "")
 
   if [ -z "$runs" ]; then
-    echo "*No test runs recorded yet.*"
+    echo "$NO_RUNS_TEXT"
   else
     echo "$runs" | while IFS= read -r run; do
       timestamp=$(echo "$run" | jq -r '.timestamp // ""')
@@ -228,7 +234,7 @@ EOF_RUN
     done
   fi
 else
-  echo "*No test runs recorded yet.*"
+  echo "$NO_RUNS_TEXT"
 fi
 
 cat <<'EOF_FOOTER'
