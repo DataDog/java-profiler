@@ -2112,7 +2112,8 @@ static bool symbolEquals(VMSymbol* sym, const char* expected, size_t expected_le
 // Authoritative hidden/anonymous check via HotSpot VMStructs: JDK 15-23 reads
 // Klass::_access_flags (JVM_ACC_IS_HIDDEN_CLASS; JDK 15-16 also treats VM
 // anonymous classes as hidden); JDK 11-16 reads InstanceKlass::_misc_flags
-// (InstanceKlass only). Returns false elsewhere.
+// (InstanceKlass only). Returns false when it cannot decide (read failure),
+// so callers keep the name fallback.
 static bool tryIsHiddenKlass(VMKlass* klass, bool* out) {
   if (klass == nullptr) {
     return false;
@@ -2123,16 +2124,23 @@ static bool tryIsHiddenKlass(VMKlass* klass, bool* out) {
     if (!klass->accessFlags(&flags)) {
       return false;
     }
-    bool hidden = (flags & JVM_ACC_IS_HIDDEN_CLASS) != 0;
-    if (!hidden && version <= 16) {
-      // JDK 15-16: Unsafe.defineAnonymousClass classes carry no hidden access
-      // flag; their _misc_is_unsafe_anonymous bit marks them.
-      bool anonymous = false;
-      if (klass->isAnonymous(&anonymous) && anonymous) {
-        hidden = true;
-      }
+    if ((flags & JVM_ACC_IS_HIDDEN_CLASS) != 0) {
+      *out = true;
+      return true;
     }
-    *out = hidden;
+    if (version <= 16) {
+      // JDK 15-16: Unsafe.defineAnonymousClass classes carry no hidden access
+      // flag; their _misc_is_unsafe_anonymous bit marks them. An unreadable
+      // bit leaves the status unknown: claiming an authoritative false would
+      // suppress the name fallback and could leave an anonymous frame visible.
+      bool anonymous = false;
+      if (!klass->isAnonymous(&anonymous)) {
+        return false;
+      }
+      *out = anonymous;
+      return true;
+    }
+    *out = false;
     return true;
   }
   if (version >= 11 && version <= 14) {

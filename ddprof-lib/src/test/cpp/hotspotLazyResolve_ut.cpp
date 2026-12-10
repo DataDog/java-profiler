@@ -774,6 +774,39 @@ TEST_F(HotspotLazyResolveTest, Jdk12To16UnsafeAnonymousKlassDetectedViaMiscFlags
     VMTestAccessor::setHotspotVersion(saved_version);
 }
 
+// JDK 15-16 with an unreadable _misc_flags: the anonymous status is unknown,
+// so readMethod() must not claim authority and the hidden status comes from
+// the name fallback after the "+0x" -> ".0x" normalization.
+TEST_F(HotspotLazyResolveTest, Jdk15UnknownAnonymousStatusKeepsNameFallback) {
+    VMStructsTestAccessor::State no_misc = LAYOUT;
+    no_misc.instance_klass_misc_flags = -1;
+    VMStructsTestAccessor override_layout(no_misc);
+
+    registerClass(_old_mirror);
+    FakeClass::setSymbol(_cls.klass_name, "a/Spin+0x123");
+    _cls.klass.access_flags = 0;
+    int saved_version = VMTestAccessor::getHotspotVersion();
+    VMTestAccessor::setHotspotVersion(16);
+    beginDump();
+
+    ASGCT_CallFrame frame = sample();
+    ResolvedMethod result;
+    ASSERT_TRUE(HotspotSupport::resolve(frame.method, frame.bci, result));
+    EXPECT_STREQ("a/Spin.0x123", result.klassName());
+    EXPECT_TRUE(result.isHiddenClass());
+    EXPECT_FALSE(result.hasAuthoritativeHiddenClass());
+
+    // A non-hidden-shaped name stays non-hidden without an authoritative verdict.
+    FakeClass::setSymbol(_cls.klass_name, "com/example/Spin");
+    frame = sample();
+    ASSERT_TRUE(HotspotSupport::resolve(frame.method, frame.bci, result));
+    EXPECT_STREQ("com/example/Spin", result.klassName());
+    EXPECT_FALSE(result.isHiddenClass());
+    EXPECT_FALSE(result.hasAuthoritativeHiddenClass());
+
+    VMTestAccessor::setHotspotVersion(saved_version);
+}
+
 // Under -Xcheck:jni / -XX:+CheckJNICalls, fabricated injected-field JNI reads
 // abort HotSpot. When CheckJNICalls is flagged, tryIsHiddenClass must bail out
 // before touching JNI so callers fall back to isHiddenClassName().
@@ -857,6 +890,17 @@ TEST_F(HotspotLazyResolveTest, TryIsHiddenClassViaJClassMirror) {
     _cls.klass.misc_flags = 0;
     EXPECT_TRUE(JVMSupport::tryIsHiddenClass(_jvm.jni(), mirror, &hidden));
     EXPECT_FALSE(hidden);
+
+    // JDK 15-16 with an unreadable _misc_flags offset: the secondary check
+    // cannot decide, so tryIsHiddenClass must return false (unknown) instead
+    // of an authoritative false, letting callers keep the name fallback.
+    VMStructsTestAccessor::State no_misc = LAYOUT;
+    no_misc.instance_klass_misc_flags = -1;
+    {
+        VMStructsTestAccessor override_layout(no_misc);
+        _cls.klass.misc_flags = MISC_IS_ANONYMOUS;
+        EXPECT_FALSE(JVMSupport::tryIsHiddenClass(_jvm.jni(), mirror, &hidden));
+    }
 
     // JDK 24+ and JDK 8 cannot decide via VMStructs -> false (use name fallback).
     _cls.klass.access_flags = JVM_ACC_IS_HIDDEN_CLASS;
