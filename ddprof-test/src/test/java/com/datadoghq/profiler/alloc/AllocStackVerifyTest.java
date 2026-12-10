@@ -127,21 +127,30 @@ public class AllocStackVerifyTest extends AbstractProfilerTest {
     // warms up a fresh copy whose CHA dependency has not been broken yet.
     for (int attempt = 0; attempt < 5 && deoptimizedWalks <= 0; attempt++) {
       DeoptScenario scenario = DeoptScenario.warmUp();
-      // Fresh threads keep the test runner's frames, which can be deoptimized on the test
-      // worker's stack, out of the counts: the test worker waits in join().
-      long before = counter(DEOPT_ORIGINAL_PC);
-      scenario.runInCaller("deopt-baseline-" + attempt, () -> new AllocStackWorkload().run());
-      assertEquals(
-          before, counter(DEOPT_ORIGINAL_PC), "a walk without a deoptimized frame used a saved pc");
-      long verifiedBefore = counter("alloc_stack_verified");
+      // Each worker reads the counters itself, while the test worker waits in join(): the test
+      // worker allocates to start a thread or read counters, and its frames may be deoptimized.
+      long[] baseline = new long[1];
+      scenario.runInCaller(
+          "deopt-baseline-" + attempt,
+          () -> {
+            long before = counter(DEOPT_ORIGINAL_PC);
+            new AllocStackWorkload().run();
+            baseline[0] = counter(DEOPT_ORIGINAL_PC) - before;
+          });
+      assertEquals(0L, baseline[0], "a walk without a deoptimized frame used a saved pc");
+      long[] deopt = new long[2];
       scenario.runInCaller(
           "deopt-walk-" + attempt,
           () -> {
+            long before = counter(DEOPT_ORIGINAL_PC);
+            long verifiedBefore = counter("alloc_stack_verified");
             scenario.deoptimizeCaller();
             new AllocStackWorkload().run();
+            deopt[0] = counter(DEOPT_ORIGINAL_PC) - before;
+            deopt[1] = counter("alloc_stack_verified") - verifiedBefore;
           });
-      deoptimizedWalks = counter(DEOPT_ORIGINAL_PC) - before;
-      verifiedWalks = counter("alloc_stack_verified") - verifiedBefore;
+      deoptimizedWalks = deopt[0];
+      verifiedWalks = deopt[1];
     }
     stopProfiler();
     Map<String, Long> counters = profiler.getDebugCounters();
