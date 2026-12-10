@@ -572,7 +572,11 @@ jint JNICALL ReferenceChainTracker::heapReferenceCallback(
             durable_report_complete &&
             (observed_sweep_actions &
              FrontierRootReport::SWEEP_AT_RISK_MASK) != 0;
-        if (!reenlist_observed) {
+        const bool refresh_class_tag =
+            reenlist_observed &&
+            current.root_report_sweep_attempt != ctx->root_report_attempt_id &&
+            ctx->tracker->indexedAnchorNeedsClassTagRefresh(*tag_ptr, class_tag);
+        if (!reenlist_observed || refresh_class_tag) {
           // Recorded for indexed tags too: the replay's dedup turns it into the 0 -> resolved
           // own-class-tag upgrade (main's repeated-sighting refresh), and into a plain no-op
           // once the stored tag is resolved.
