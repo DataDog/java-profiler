@@ -168,7 +168,10 @@ def trust_of(user, pr_author_id, self_id, permission, trusted_ids):
         return False
     uid = user.get("id")
     if user.get("type") == "Bot":
-        return uid in trusted_ids or PINNED_BOT_IDS.get(re.sub(r"\[bot\]$", "", user.get("login") or "")) == uid
+        # A Bot payload without an id must fail closed: get() returns None and
+        # None == None would trust every id-less bot.
+        return uid is not None and (uid in trusted_ids
+                                    or PINNED_BOT_IDS.get(re.sub(r"\[bot\]$", "", user.get("login") or "")) == uid)
     if pr_author_id is not None and uid == pr_author_id and uid == self_id:
         return True
     return permission in TRUSTED_PERMISSIONS

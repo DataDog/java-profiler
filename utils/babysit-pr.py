@@ -805,8 +805,8 @@ def validate_review_acks(st, keys, target=None):
         if event is None:
             raise Refused("no event %s in the inbox" % key)
         if event["kind"] in REVIEW_EVENTS:
-            selected[key] = event["source"]
-    if target is not None and selected and set(selected.values()) != {target}:
+            selected.setdefault(event["source"], set()).add(key)
+    if target is not None and selected and set(selected) != {target}:
         raise Refused("the acknowledgment does not match the reply target")
     if not selected:
         return
@@ -814,8 +814,11 @@ def validate_review_acks(st, keys, target=None):
     if pr["state"] != "open" or pr["head"]["sha"] != st["expected_head"]:
         raise Refused("PR closed or moved; review work is no longer current")
     versions = review_projection(st, pr)[4]
-    changed = {source for source in selected.values() if versions.get(source) not in selected}
-    if changed:
+    # One key per source, and it must be the current version: a stale key must not
+    # ride along under the cover of a current one.
+    stale = {source for source, seen in selected.items()
+             if len(seen) != 1 or versions.get(source) not in seen}
+    if stale:
         raise Refused("review work changed; refresh with wait --immediate before acting")
 
 
@@ -994,9 +997,13 @@ def stage_patch(st, top, scope):
                                  st["expected_head"]).splitlines() if line.startswith("T\t")]
         if typechanges:
             raise Refused("staged changes replace file types: " + ", ".join(typechanges[:5]))
-        summary = index_git("diff", "--cached", "--summary", st["expected_head"])
-        if summary:
-            raise Refused("staged changes alter file modes: " + summary.splitlines()[0])
+        # --summary also prints create/delete mode for plain additions and removals;
+        # only real mode flips and new symlinks are refused. Lines are indented.
+        modes = [line for line in index_git("diff", "--cached", "--summary",
+                                            st["expected_head"]).splitlines()
+                 if line.strip().startswith(("mode change ", "create mode 120000 "))]
+        if modes:
+            raise Refused("staged changes alter file modes: " + "; ".join(modes[:3]))
         check_files(files, scope)
         skipped = [p for p in scope if p not in files and os.path.exists(os.path.join(top, p))
                    and git("ls-files", "--error-unmatch", p, check=False, cwd=top) is None]
@@ -1542,6 +1549,9 @@ def cmd_resolve_handoff(a):
                           "head_moved decision first" % current[:9])
         if a.adopt_head:
             st["expected_head"] = current
+            # A snapshot read before the adoption must not commit after it and report
+            # the superseded head as a fresh move.
+            st["snapshot_at"] = time.time()
         st["pending_handoff"], st["status"], st["heartbeat_at"] = None, "running", 0
         st["next_poll_at"] = 0
         log(st, "asked", "%s resolved by the session" % h["kind"])

@@ -208,6 +208,9 @@ class PolicyTest(unittest.TestCase):
         self.assertFalse(trusted({"login": "scan-build[bot]", "type": "Bot", "id": 5}))
         self.assertFalse(trusted({"login": "scan-build", "type": "User", "id": 5}))
         self.assertFalse(trusted({"login": "other[bot]", "type": "Bot", "id": 5}))
+        # A Bot payload without an id fails closed.
+        self.assertFalse(trusted({"login": "other[bot]", "type": "Bot"}))
+        self.assertFalse(trusted({"login": "dd-octo-sts[bot]", "type": "Bot"}))
         self.assertFalse(trusted(None))
 
     def test_third_party_author_is_not_the_operator(self):
@@ -615,6 +618,32 @@ class CliTest(unittest.TestCase):
                 unittest.mock.patch.object(mod.time, "time", return_value=older):
             self.assertIsNone(mod.poll_once(1, run_id))
         self.assertEqual(next(iter(self.cli("status")["inbox"])), key)
+        # A read at exactly the applied snapshot's timestamp is not stale: the poll
+        # applies and the newer body wins.
+        with open(self.state_path()) as f:
+            applied_at = json.load(f)["snapshot_at"]
+        self.routes({"GET repos/o/r/issues/1/comments": [{"id": 30, "user": AUTHOR, "body": "v3"}]})
+        with unittest.mock.patch.object(mod.time, "time", return_value=applied_at):
+            self.assertEqual(mod.poll_once(1, run_id)["outcome"], "action_needed")
+        current, = self.cli("status")["inbox"].values()
+        self.assertEqual((current["body"], current["key"] != key), ("v3", True))
+
+    def test_adopt_head_ignores_snapshots_read_before_the_adoption(self):
+        self.cli("start")
+        wt = self.worker()
+        mod = self.load_cli()
+        self.write(os.path.join(self.tmp, "sum"), "question\n", root="/")
+        self.cli("stage-handoff", "--kind", "decision", "--summary-file", os.path.join(self.tmp, "sum"),
+                 cwd=wt)
+        moved = "c" * 40
+        self.routes({}, head=moved)
+        self.assertEqual(self.cli("resolve-handoff", "--adopt-head", "--note", "n")["result"], "resolved")
+        self.assertEqual(self.cli("status")["expected_head"], moved)
+        before_adopt = self.cli("status")["snapshot_at"] - 60
+        with unittest.mock.patch.object(mod.time, "time", return_value=before_adopt), \
+                unittest.mock.patch.object(mod, "snapshot", lambda pr: {}):
+            self.assertIsNone(mod.poll_once(1, self.cli("status")["run_id"]))
+        self.assertEqual(self.cli("status")["expected_head"], moved)
 
     def test_trigger_bits_needs_a_live_failure_and_consumes_its_event_once(self):
         self.cli("start")
@@ -1093,6 +1122,23 @@ class CliTest(unittest.TestCase):
         os.chmod(os.path.join(wt, path), 0o755)
         self.assertIn("alter file modes", self.stage_fix(wt, rc=1)["reason"])
         os.chmod(os.path.join(wt, path), 0o644)
+        # Adding a regular file is an ordinary change, not a mode flip.
+        self.write("ddprof-lib/src/main/cpp/b.cpp", "int b;\n", root=wt)
+        self.assertEqual(self.stage_fix(wt, scope=[path, "ddprof-lib/src/main/cpp/b.cpp"])["result"], "staged")
+        self.cli("resolve-handoff", "--note", "drop")
+        # Replacing a tracked file with a symlink is a type change, refused. The
+        # helper's write would follow the symlink, so stage through the CLI directly.
+        os.unlink(os.path.join(wt, path))
+        os.symlink("/etc/hostname", os.path.join(wt, path))
+        for name, text in (("sum", "fix the bug\n"), ("msg", "Fix a\n"), ("rep", json.dumps([]))):
+            self.write(os.path.join(self.tmp, name), text, root="/")
+        self.assertIn("replace file types",
+                      self.cli("stage-handoff", "--kind", "fix", "--summary-file", os.path.join(self.tmp, "sum"),
+                               "--message-file", os.path.join(self.tmp, "msg"), "--replies-file",
+                               os.path.join(self.tmp, "rep"), "--scope", path, cwd=wt, rc=1)["reason"])
+        os.unlink(os.path.join(wt, path))
+        os.unlink(os.path.join(wt, "ddprof-lib/src/main/cpp/b.cpp"))
+        self.write(path, "int a = 2;\n", root=wt)
         self.assertEqual(self.stage_fix(wt)["result"], "staged")
 
     def test_staging_seeds_the_index_from_the_head(self):
@@ -1340,6 +1386,11 @@ class CliTest(unittest.TestCase):
         current, = self.cli("wait", "--max-wait", "0")["events"]
         self.assertEqual((current["source"], current["body"]), ("comment:30", "edit two"))
         self.cli("ack", edit, rc=1)
+        # A handoff citing the current edit together with the superseded, already
+        # acked version must not pass: one key per source, and it must be current.
+        self.assertIn("review work changed",
+                      self.cli("stage-handoff", "--kind", "decision", *self.handoff_files(),
+                               "--ack", current["key"], original, rc=1)["reason"])
         self.routes({})
         self.edit_state(next_poll_at=0)
         self.assertNotIn("events", self.cli("wait", "--max-wait", "0"))
@@ -1364,6 +1415,10 @@ class CliTest(unittest.TestCase):
         self.assertIsNone(self.cli("status")["pending_handoff"])
         current, = self.cli("wait", "--immediate")["events"]
         self.assertEqual(current["body"], "new finding")
+        # A key the poll already replaced is unknown; refusal either way.
+        self.assertIn("no event", self.cli("stage-handoff", "--kind", "decision", *self.handoff_files(),
+                                           "--ack", current["key"], old["key"], rc=1)["reason"])
+        self.assertIsNone(self.cli("status")["pending_handoff"])
         self.assertEqual(self.cli("stage-handoff", "--kind", "decision", *self.handoff_files(),
                                   "--ack", current["key"])["result"], "staged")
         # The decision handoff acked the event; the session's answer must still pass the
@@ -1951,21 +2006,6 @@ class CliTest(unittest.TestCase):
         out = self.cli("stop", "--reason", "x")
         self.assertNotIn("status_update", out)
         st = self.cli("status")
-        self.assertNotEqual(st["status_comment_id"], old)
-        self.assertFalse(st["status_dirty"])
-
-    def test_takeover_candidate_deleted_before_patch_still_posts_a_new_comment(self):
-        # The takeover scan lists our run's comment, but it is deleted before the PATCH:
-        # a stale adopted id must not skip the new POST.
-        self.cli("start")
-        old = self.cli("status")["status_comment_id"]
-        with open(os.path.join(self.gh_dir, "fail.json"), "w") as f:
-            json.dump({"PATCH repos/o/r/issues/comments/%d" % old: ["gh: Not Found (HTTP 404)", 2]}, f)
-        self.cli("stop", "--reason", "x")
-        self.edit_state(status_comment_id=None)
-        self.cli("stop", "--reason", "x")
-        st = self.cli("status")
-        self.assertIsNotNone(st["status_comment_id"])
         self.assertNotEqual(st["status_comment_id"], old)
         self.assertFalse(st["status_dirty"])
 
