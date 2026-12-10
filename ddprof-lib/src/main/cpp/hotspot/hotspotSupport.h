@@ -143,7 +143,7 @@ private:
                       StackWalkFeatures features, EventType event_type,
                       const void* pc, bool pc_is_return_address,
                       uintptr_t sp, uintptr_t fp, int lock_index, bool* truncated,
-                      bool seeded_from_anchor = false);
+                      bool seeded_from_anchor = false, bool* deopt_recovered = nullptr);
     static int walkVM(void* ucontext, ASGCT_CallFrame* frames, int max_depth,
                       StackWalkFeatures features, EventType event_type,
                       int lock_index, bool* truncated = nullptr);

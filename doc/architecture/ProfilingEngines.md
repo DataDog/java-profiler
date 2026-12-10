@@ -617,7 +617,9 @@ engine produces it; `ObjectSampler` always records `BCI_ALLOC`.
      keeps that memory resident in those threads' arenas. `allocstack=jvmti`
      forces `GetStackTrace`; `allocstack=verify` cross-checks every VM walk
      against it (`alloc_stack_verified` counts comparisons, including mismatches;
-     `alloc_stack_mismatch` counts differing comparisons). When JVMTI fills the
+     `alloc_stack_mismatch` counts differing comparisons;
+     `alloc_stack_verified_deopt` counts comparisons of walks that decoded a
+     deoptimized frame from its saved pc). When JVMTI fills the
      verification window, only that prefix is compared.
      Verification reserves up to 1024 JVMTI frames per stripe beyond its captured
      frames; other modes reserve no verification space. Changing modes resizes

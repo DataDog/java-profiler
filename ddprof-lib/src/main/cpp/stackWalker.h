@@ -99,6 +99,8 @@ typedef struct {
     int max_depth;
     StackContext* java_ctx;
     bool* truncated;
+    // Set to true when the walk decoded a deoptimized frame from its saved pc; may be null.
+    bool* deopt_recovered;
 } StackWalkRequest;
 
 class StackWalker {
