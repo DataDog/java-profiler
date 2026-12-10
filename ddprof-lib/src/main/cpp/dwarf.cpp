@@ -292,7 +292,9 @@ void DwarfParser::parseEhFrame(const char *eh_frame, size_t size) {
       // Assumes DW_EH_PE_pcrel | DW_EH_PE_sdata4 encoding for range-start (clang macOS default).
       // The augmentation data length field (and the data itself) is only present when the CIE
       // augmentation string starts with 'z'.
-      if (_ptr + 8 > record_end) {
+      // rule 1: compare in integer space — `_ptr + 8` can form a pointer past
+      // one-past-the-end when the record ends at the backing buffer boundary
+      if (record_end - _ptr < 8) {
         // Same per-record granularity as the augmentation-length rejection
         // below: the record boundary is known, so skip it and keep parsing.
         _ptr = record_end;
@@ -437,7 +439,7 @@ void DwarfParser::parseFde() {
   if (!cie.valid) return;
   _ptr = fde_start + 4;
 
-  if (_ptr + 8 > fde_end) return;
+  if (fde_end - _ptr < 8) return;  // rule 1: integer-space bound, no pointer formed
   u32 range_start = getPtr() - _image_base;
   u32 range_len = get32();
   if (cie.has_z_augmentation) {
