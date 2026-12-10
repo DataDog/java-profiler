@@ -373,10 +373,10 @@ void VMStructs::publishContStubs() {
     }
     if (barrier != nullptr) __atomic_store_n(&_cont_return_barrier, barrier, __ATOMIC_RELEASE);
     // Resolved by symbol only; without it the walker unwinds cont_thaw generically,
-    // which recovers carrier frames only before the x64 stub pops its return PC.
+    // which on x64 works only before the stub pops its return PC.
     if (VM::hotspot_version() >= 21) {
         const void* const* sym = static_cast<const void* const*>(_libjvm->findSymbol("_ZN12StubRoutines10_cont_thawE"));
-        if (sym != nullptr) __atomic_store_n(&_cont_thaw, *sym, __ATOMIC_RELEASE);
+        if (sym != nullptr && *sym != nullptr) __atomic_store_n(&_cont_thaw, *sym, __ATOMIC_RELEASE);
     }
 }
 

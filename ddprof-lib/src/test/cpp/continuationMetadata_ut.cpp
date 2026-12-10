@@ -13,8 +13,6 @@
 #include <cstdint>
 #include <initializer_list>
 
-// Supplies exported table addresses through the real CodeCache/readSymbol path.
-// Derivation exposes protected metadata initialization without changing production code.
 class VMTestAccessor {
 public:
     static bool hotspot() { return VM::_hotspot; }
@@ -25,6 +23,8 @@ public:
     }
 };
 
+// Supplies exported table addresses through the real CodeCache/readSymbol path.
+// Derivation exposes protected metadata initialization without changing production code.
 class ContinuationMetadataTest : public ::testing::Test, protected VMStructs {
 protected:
     struct Field {

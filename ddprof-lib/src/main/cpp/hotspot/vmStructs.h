@@ -157,7 +157,8 @@ T* cast_or_null(const void* ptr) {
 //   - ContinuationEntry::_parent         -> _cont_entry_parent_offset
 // On JDK <27 these stay at their default (-1 / nullptr).  The stub
 // *addresses* (_cont_return_barrier, _cont_entry_return_pc, _cont_thaw) are
-// also resolved via Itanium-mangled symbol lookup in resolveOffsets() so the
+// also resolved via Itanium-mangled symbol lookup in publishContEntryReturnPc()
+// and publishContStubs() so the
 // cont_returnBarrier / cont_entry_return_pc frame-boundary checks still work
 // on JDK 21-26; the _offset fields have no such fallback.  All entries are
 // intentionally excluded from verify_offsets() so a missing entry causes
