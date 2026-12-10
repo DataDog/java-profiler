@@ -41,8 +41,10 @@ int VMStructs::_interpreter_frame_bcp_offset = 0;
 unsigned char VMStructs::_unsigned5_base = 0;
 const void* VMStructs::_call_stub_return = nullptr;
 const void* VMStructs::_cont_return_barrier   = nullptr;
+const void* VMStructs::_cont_thaw = nullptr;
 int VMStructs::_cont_entry_thread_offset = -1;
 const void* VMStructs::_cont_entry_return_pc  = nullptr;
+address VMStructs::_cont_entry_return_pc_addr = nullptr;
 VMNMethod*  VMStructs::_enter_special_nm       = nullptr;
 const void* VMStructs::_interpreter_start = nullptr;
 VMNMethod* VMStructs::_interpreter_nm = nullptr;
@@ -297,7 +299,7 @@ void VMStructs::verify_offsets() {
 // Verify offsets and addresses
 // Note: DECLARE_V27_TYPE_FIELD_DO is intentionally excluded here.
 // Continuation-related fields (_cont_entry_offset, _cont_return_barrier_addr,
-// _cont_entry_return_pc_addr, _cont_entry_parent_offset) are absent from
+// _cont_entry_return_pc_field, _cont_entry_parent_offset) are absent from
 // gHotSpotVMStructs in all JDK 21-26 builds: ContinuationEntry was not
 // exported in the vmStructs table until JDK 27 (JDK-8378985). walkVM degrades
 // gracefully when they are missing.
@@ -346,6 +348,36 @@ void VMStructs::initOffsets() {
      // Disable verifier for now
      verify_offsets();
 #endif
+}
+
+// VM::ready reruns the table reader, which stores plainly into the staging field; signal
+// handlers read only the address published here, so the rerun only republishes it.
+void VMStructs::publishContEntryReturnPc() {
+    address addr = _cont_entry_return_pc_field;
+    if (addr == nullptr && VM::hotspot_version() >= 21) {
+        addr = const_cast<void*>(_libjvm->findSymbol("_ZN17ContinuationEntry10_return_pcE"));
+    }
+    if (addr != nullptr) {
+        __atomic_store_n(&_cont_entry_return_pc, *static_cast<const void**>(addr), __ATOMIC_RELEASE);
+        __atomic_store_n(&_cont_entry_return_pc_addr, addr, __ATOMIC_RELEASE);
+    }
+}
+
+// Signal handlers acquire-load both stub starts, which a VM::ready rerun republishes.
+// Symbol names use Itanium C++ ABI mangling (GCC/Clang), the HotSpot build toolchain.
+void VMStructs::publishContStubs() {
+    const void* barrier = _cont_return_barrier_addr != nullptr ? *static_cast<const void**>(_cont_return_barrier_addr) : nullptr;
+    if (barrier == nullptr && VM::hotspot_version() >= 21) {
+        const void* const* sym = static_cast<const void* const*>(_libjvm->findSymbol("_ZN12StubRoutines19_cont_returnBarrierE"));
+        if (sym != nullptr) barrier = *sym;
+    }
+    if (barrier != nullptr) __atomic_store_n(&_cont_return_barrier, barrier, __ATOMIC_RELEASE);
+    // Resolved by symbol only; without it the walker unwinds cont_thaw generically,
+    // which on x64 works only before the stub pops its return PC.
+    if (VM::hotspot_version() >= 21) {
+        const void* const* sym = static_cast<const void* const*>(_libjvm->findSymbol("_ZN12StubRoutines10_cont_thawE"));
+        if (sym != nullptr && *sym != nullptr) __atomic_store_n(&_cont_thaw, *sym, __ATOMIC_RELEASE);
+    }
 }
 
 void VMStructs::resolveOffsets() {
@@ -413,28 +445,8 @@ void VMStructs::resolveOffsets() {
     if (_call_stub_return_addr != NULL) {
         _call_stub_return = *(const void**)_call_stub_return_addr;
     }
-    if (_cont_return_barrier_addr != NULL) {
-        _cont_return_barrier = *(const void**)_cont_return_barrier_addr;
-    }
-    if (_cont_entry_return_pc_addr != NULL) {
-        __atomic_store_n(&_cont_entry_return_pc, *(const void**)_cont_entry_return_pc_addr, __ATOMIC_RELEASE);
-    }
-    // Fallback for JDK 21-26: StubRoutines::_cont_returnBarrier and
-    // ContinuationEntry::_return_pc are absent from gHotSpotVMStructs before
-    // JDK 27 (added via JDK-8378985).  Resolve them via C++ symbol lookup.
-    // Symbol names use Itanium C++ ABI mangling (GCC/Clang), which matches
-    // the HotSpot build toolchain on all supported platforms.
-    if (_cont_return_barrier == nullptr && VM::hotspot_version() >= 21) {
-        const void** sym = (const void**)_libjvm->findSymbol("_ZN12StubRoutines19_cont_returnBarrierE");
-        if (sym != nullptr) _cont_return_barrier = *sym;
-    }
-    if (_cont_entry_return_pc == nullptr && VM::hotspot_version() >= 21) {
-        const void** sym = (const void**)_libjvm->findSymbol("_ZN17ContinuationEntry10_return_pcE");
-        if (sym != nullptr) {
-            __atomic_store_n(&_cont_entry_return_pc, *sym, __ATOMIC_RELEASE);
-            __atomic_store_n(&_cont_entry_return_pc_addr, (address)sym, __ATOMIC_RELEASE);
-        }
-    }
+    publishContEntryReturnPc();
+    publishContStubs();
 
     // Since JDK 23, _metadata_offset is relative to _data_offset. See metadata()
     if (_nmethod_immutable_offset < 0) {

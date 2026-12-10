@@ -12,6 +12,7 @@
 #include "frames.h"
 #include "guards.h"
 #include "hotspot/contBoundary.h"
+#include "hotspot/contEntryTable.h"
 #include "hotspot/hotspotSupport.h"
 #include "hotspot/jitCodeCache.h"
 #include "hotspot/klassTraceId.h"
@@ -497,17 +498,17 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
         uintptr_t carrier_fp, carrier_sp;
         const void* carrier_pc;
         bool valid_carrier_sp;
-        int words = sampled_entry ? frame.continuationEntryFrameWords(continuation_entry_nm, walk_pc.raw()) : -1;
+        int words = sampled_entry ? ContEntryTable::frameWords(continuation_entry_nm, walk_pc.raw()) : -1;
         bool saved_fp = words >= 2;
         bool exception_entry = false;
 #ifdef __x86_64__
         // A return to the exact entry return PC precedes cleanup, so its entry is still
         // published; it keeps the metadata recovery below without phase decoding.
         if (sampled_entry || (in_entry_nm && !VMStructs::isContEntryReturnPc(walk_pc.raw()))) {
-            if (!sampled_entry) words = frame.continuationEntryFrameWords(continuation_entry_nm, walk_pc.raw());
+            if (!sampled_entry) words = ContEntryTable::frameWords(continuation_entry_nm, walk_pc.raw());
             if (words < 0) {
                 HotspotStackFrame::ContinuationEntryLayout layout;
-                if (!HotspotStackFrame::continuationEntryExceptionLayout(continuation_entry_nm, walk_pc.raw(), !sampled_entry, layout)) {
+                if (!ContEntryTable::exceptionLayout(continuation_entry_nm, walk_pc.raw(), !sampled_entry, layout)) {
                     // enterSpecial publishes its entry at SP, and cleanup unlinks it, so
                     // the exported chain remains valid for an undecoded return only then.
                     VMContinuationEntry* next_entry = sampled_entry ? nullptr
@@ -567,7 +568,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
             uintptr_t spill_bytes = 0;
 #ifdef __aarch64__
             if (kind != ContBoundary::Frozen && in_entry_nm) {
-                spill_bytes = HotspotStackFrame::continuationEntrySpillWords(entry_nm, walk_pc.raw()) * sizeof(uintptr_t);
+                spill_bytes = ContEntryTable::spillWords(entry_nm, walk_pc.raw()) * sizeof(uintptr_t);
             }
 #endif
             if (spill_bytes != 0) {
@@ -580,11 +581,17 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                     else recovered_entry = entry;
                 }
             } else if (VMContinuationEntry::type_size() > 0) {
-                // Exported entries (JDK 27+) form a chain for nested continuations.
+                // Exported entries form a chain for nested continuations.
                 cont_entry = (cont_entry != nullptr) ? cont_entry->parent() : vm_thread->contEntry();
                 if (cont_entry == nullptr) {
                     Counters::increment(WALKVM_CONT_ENTRY_NULL);
                     fillFrame(frames[depth++], BCI_ERROR, "break_cont_entry_null");
+                    return false;
+                }
+                // Inside enterSpecial the live entry sits at SP. Once cleanup unlinks it,
+                // the chain names the parent, whose entry FP is not this frame's.
+                if (in_entry_nm && reinterpret_cast<uintptr_t>(cont_entry) != sp) {
+                    fillFrame(frames[depth++], BCI_ERROR, "break_cont_entry_fp");
                     return false;
                 }
                 entry_fp = cont_entry->entryFP();
@@ -951,6 +958,13 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                 if (!CONT_UNWIND_DISABLED && VMStructs::isContReturnBarrier(start)) {
                     Counters::increment(WALKVM_CONT_BARRIER_HIT);
                     if (walkThroughContinuation(CONT_BOUNDARY_AT_RETURN_BARRIER, true)) continue;
+                    break;
+                }
+                // cont_thaw runs with SP at the published entry (x64 has popped its return PC),
+                // so recover the same way. The remount's callers stay frozen until the thaw copies them.
+                if (!CONT_UNWIND_DISABLED && VMStructs::isContThaw(start)) {
+                    Counters::increment(WALKVM_CONT_THAW_HIT);
+                    if (walkThroughContinuation(CONT_BOUNDARY_AT_THAW_STUB, true)) continue;
                     break;
                 }
 
