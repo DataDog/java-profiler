@@ -361,21 +361,22 @@ HAS_DD_ALLOC=$(has_event_type "datadog.ObjectSample")
 HAS_JDK_THREAD_ALLOC=$(has_event_type "jdk.ThreadAllocationStatistics")
 HAS_DD_ENDPOINT=$(has_event_type "datadog.Endpoint")
 
-# Sampled-thread NAME field (eventThread/javaName for datadog events,
-# sampledThread/javaName for jdk events): grouping on it aborts the validation
-# when the recording carries no such field, so the main script must know
-# before it queries. Matched directly against the probe output — deliberately
-# not through has_event_type, whose probe-coverage test pairs types with
-# events/<type> queries.
-if [ "${EXPECTED_CPU_EVENT}" = "jdk" ]; then
-  THREAD_NAME_TYPE="jdk.ExecutionSample.threadName"
+# Sampled-thread NAME fields (eventThread/javaName for datadog events,
+# sampledThread/javaName for jdk events): grouping on an absent key aborts the
+# validation, so the main script must know before it queries. Both flags are
+# passed because the event type is auto-detected inside validate-jfr.jfrs from
+# the recording and the expected-CPU setting. Matched directly against the
+# probe output — deliberately not through has_event_type, whose probe-coverage
+# test pairs types with events/<type> queries.
+if [ -z "${EVENT_PROBE}" ] || echo "${EVENT_PROBE}" | grep -qF -- "HAS jdk.ExecutionSample.threadName "; then
+  HAS_JDK_THREAD_NAMES="true"
 else
-  THREAD_NAME_TYPE="datadog.ExecutionSample.threadName"
+  HAS_JDK_THREAD_NAMES="false"
 fi
-if [ -z "${EVENT_PROBE}" ] || echo "${EVENT_PROBE}" | grep -qF -- "HAS ${THREAD_NAME_TYPE} "; then
-  HAS_THREAD_NAMES="true"
+if [ -z "${EVENT_PROBE}" ] || echo "${EVENT_PROBE}" | grep -qF -- "HAS datadog.ExecutionSample.threadName "; then
+  HAS_DD_THREAD_NAMES="true"
 else
-  HAS_THREAD_NAMES="false"
+  HAS_DD_THREAD_NAMES="false"
 fi
 
 log_info "Event types registered in recording:"
@@ -412,7 +413,7 @@ if [ -f /tmp/skip-jfr-validation ]; then
 fi
 
 # Pass calculated thresholds directly (single source of truth - no duplicate logic in jfrs)
-VALIDATION_CMD="jbang --java 25 ${JBANG_REPOS_OPT} \"${SCRIPT_DIR}/jfr-shell.java\" script \"${VALIDATION_SCRIPT}\" \"${JFR_FILE}\" \"${PROFILE}\" \"${MIN_EXECUTION_SAMPLES}\" \"${MIN_ALLOCATION_SAMPLES}\" \"${MIN_THREAD_COUNT}\" \"${EXPECTED_CPU_EVENT}\" \"${EXPECTED_ALLOC_EVENT}\" \"${CHECK_ENDPOINT}\" \"${UNEXPECTED_JDK_EXEC}\" \"${UNEXPECTED_JDK_ALLOC}\" \"${UNEXPECTED_DD_EXEC}\" \"${UNEXPECTED_DD_ALLOC}\" \"${UNEXPECTED_ENDPOINT}\" \"${HAS_JDK_EXEC}\" \"${HAS_DD_EXEC}\" \"${HAS_JDK_ALLOC}\" \"${HAS_DD_ALLOC}\" \"${HAS_JDK_THREAD_ALLOC}\" \"${HAS_DD_ENDPOINT}\" \"${HAS_THREAD_NAMES}\""
+VALIDATION_CMD="jbang --java 25 ${JBANG_REPOS_OPT} \"${SCRIPT_DIR}/jfr-shell.java\" script \"${VALIDATION_SCRIPT}\" \"${JFR_FILE}\" \"${PROFILE}\" \"${MIN_EXECUTION_SAMPLES}\" \"${MIN_ALLOCATION_SAMPLES}\" \"${MIN_THREAD_COUNT}\" \"${EXPECTED_CPU_EVENT}\" \"${EXPECTED_ALLOC_EVENT}\" \"${CHECK_ENDPOINT}\" \"${UNEXPECTED_JDK_EXEC}\" \"${UNEXPECTED_JDK_ALLOC}\" \"${UNEXPECTED_DD_EXEC}\" \"${UNEXPECTED_DD_ALLOC}\" \"${UNEXPECTED_ENDPOINT}\" \"${HAS_JDK_EXEC}\" \"${HAS_DD_EXEC}\" \"${HAS_JDK_ALLOC}\" \"${HAS_DD_ALLOC}\" \"${HAS_JDK_THREAD_ALLOC}\" \"${HAS_DD_ENDPOINT}\" \"${HAS_JDK_THREAD_NAMES}\" \"${HAS_DD_THREAD_NAMES}\""
 
 if [ -n "${OUTPUT_FILE}" ]; then
   # Set up trap to write failure marker if script is killed/crashes

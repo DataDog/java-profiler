@@ -75,17 +75,17 @@ function prepareJdk() {
   fi
 
   if [[ ${qualifier} == "zing" ]]; then
-    URL_VAR="JAVA_${version}_ZING_URL"
+    # Route through the shared installer: it verifies the pinned SHA-256
+    # (prepareJdk otherwise streams the archive straight into tar) and owns
+    # the pins, so cache_java.yml and utils/install-zing.sh cannot drift.
+    local zing_arch="x64"
     if [[ "${arch}" == "aarch64" ]]; then
-      URL_VAR="JAVA_${version}_ZING_AARCH64_URL"
+      zing_arch="aarch64"
     fi
-
-    URL="${!URL_VAR}"
-    if [[ -z "${URL}" ]]; then
-      echo "Zing JDK URL not found for ${variant}"
-      exit 1
-    fi
-    fetchAndExtract "${URL}" "${target_path}" 1 sudo || exit 1
+    rm -rf "${target_path}"
+    "${GITHUB_WORKSPACE}/utils/install-zing.sh" \
+      --version="${version}" --arch="${zing_arch}" --libc=glibc \
+      --dest="${target_path}" >/dev/null || return 1
     return
   fi
 

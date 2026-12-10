@@ -327,6 +327,11 @@ quarantine_find() {
     if [ -n "${signature}" ]; then
       [ -n "${logfile}" ] && [ -f "${logfile}" ] || continue
       grep -qF -- "${signature}" "${logfile}" || continue
+      # A signed failure cannot excuse an incomplete validation: an abort
+      # marker means the checks after the failure never ran.
+      if grep -qE '^VALIDATION_FAILED: (Script terminated unexpectedly|jbang/jfr-shell exit code)' "${logfile}"; then
+        continue
+      fi
       # The signature excuses only its own failure: any other failure marker
       # in the log (an independent regression) keeps the scenario gating.
       if grep -E 'ERROR|Query evaluation failed' "${logfile}" | grep -qvF -- "${signature}"; then
