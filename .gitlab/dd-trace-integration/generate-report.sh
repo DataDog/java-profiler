@@ -115,10 +115,14 @@ if [ -f "${S2_LOG}" ]; then
 fi
 
 # Calculate overall status: a quarantined scenario is non-gating but the
-# heading must distinguish it from a clean pass, like the dashboard history.
+# heading must distinguish it from a clean pass, like the dashboard history;
+# a missing result is incomplete, not quarantined, so readers can tell a
+# known failure from a missing one.
 OVERALL_STATUS="PASS"
 if [ "${S1_STATUS}" = "FAIL" ] || [ "${S2_STATUS}" = "FAIL" ]; then
   OVERALL_STATUS="FAIL"
+elif [ "${S1_STATUS}" = "N/A" ] || [ "${S2_STATUS}" = "N/A" ]; then
+  OVERALL_STATUS="INCOMPLETE"
 elif [ "${S1_STATUS}" = "QUARANTINED" ] || [ "${S2_STATUS}" = "QUARANTINED" ]; then
   OVERALL_STATUS="QUARANTINED (non-gating)"
 fi
