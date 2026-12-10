@@ -178,6 +178,10 @@ N/A.
 - [x] This PR doesn'\''t touch any of that.
 - [x] JIRA: PROF-7'
 expect "markdown headings accepted" 0 "$MD_BODY" '[]' alice
+expect "backticks in a backtick opener's info string do not hide headings" 0 \
+  "$(printf '%s\n%s' '```lang`name' "$MD_BODY")" '[]' alice
+expect_grep "backticks in a tilde opener's info string do not prevent fencing" \
+  "missing required PR template section" "$(printf '%s\n%s' '~~~lang`name' "$MD_BODY")" '[]' alice
 
 # --- human review assessment and label agreement ---
 expect "required with mandatory label" 0 "$(full '- **Human review:** Required. Signal handling.')" \
