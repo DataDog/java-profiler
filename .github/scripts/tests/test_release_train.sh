@@ -10,7 +10,7 @@ set -euo pipefail
 #   .github/scripts/bump-ddtrace.sh           — dd-trace-java bump & edge paths
 # Run with: .github/scripts/tests/test_release_train.sh
 
-ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
+ROOT=$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 CERTIFY="$ROOT/.github/scripts/certify.sh"
 PICK="$ROOT/.github/scripts/pick-release-candidate.sh"
 TEMP_DIR=$(mktemp -d)
@@ -236,6 +236,15 @@ OUT=$(cat "$TEMP_DIR/pick.out")
 PICK_RC=$(cat "$TEMP_DIR/pick.rc")
 assert_eq "$PICK_RC" "0" "pick ignores higher maintenance-branch tag"
 assert_eq "$OUT" "$C3" "pick still selects mainline certified commit over maintenance tag"
+
+# The maintenance tag must not hide the mainline tag when the newest certified
+# commit already carries the mainline release tag.
+git tag -f -a v_1.53.0 -m "mainline 1.53.0" "$C3" >/dev/null
+run_pick
+OUT=$(cat "$TEMP_DIR/pick.out")
+PICK_RC=$(cat "$TEMP_DIR/pick.rc")
+assert_eq "$PICK_RC" "10" "pick skips released C3 with a higher maintenance tag"
+assert_contains "$OUT" "already released (v_1.53.0)" "pick cites the mainline release tag"
 
 # 9. Only a maintenance-branch tag exists (no mainline tag) -> still picks C3
 git tag -d v_1.53.0 >/dev/null

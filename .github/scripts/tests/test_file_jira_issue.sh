@@ -9,7 +9,7 @@
 
 set -euo pipefail
 
-ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
+ROOT=$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
 FILE_JIRA="$ROOT/.github/scripts/file-jira-issue.sh"
 TEMP_DIR=$(mktemp -d)
 TESTS=0

@@ -8,7 +8,7 @@
 
 set -euo pipefail
 
-SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 SCRIPTS=$(cd "$SCRIPT_DIR/.." && pwd)
 CHECK="$SCRIPTS/check_jdk_urls.sh"
 FILE_JIRA="$SCRIPTS/file-jira-issue.sh"
