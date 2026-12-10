@@ -155,9 +155,9 @@ T* cast_or_null(const void* ptr) {
 //   - StubRoutines::_cont_returnBarrier  -> _cont_return_barrier_addr
 //   - ContinuationEntry::_return_pc      -> _cont_entry_return_pc_field
 //   - ContinuationEntry::_parent         -> _cont_entry_parent_offset
-// On JDK <27 these stay at their default (-1 / nullptr).  The two stub
-// *addresses* (_cont_return_barrier, _cont_entry_return_pc) are separately
-// resolved via Itanium-mangled symbol lookup in resolveOffsets() so the
+// On JDK <27 these stay at their default (-1 / nullptr).  The stub
+// *addresses* (_cont_return_barrier, _cont_entry_return_pc, _cont_thaw) are
+// also resolved via Itanium-mangled symbol lookup in resolveOffsets() so the
 // cont_returnBarrier / cont_entry_return_pc frame-boundary checks still work
 // on JDK 21-26; the _offset fields have no such fallback.  All entries are
 // intentionally excluded from verify_offsets() so a missing entry causes
@@ -537,6 +537,7 @@ class VMStructs {
 
     static void resolveOffsets();
     static void publishContEntryReturnPc();
+    static void publishContStubs();
     static void initContEntryThreadOffset();
     static void patchSafeFetch();
     static void initJvmFunctions();
@@ -611,7 +612,8 @@ class VMStructs {
     }
 
     static bool isContReturnBarrier(const void* pc) {
-        return _cont_return_barrier != nullptr && pc == _cont_return_barrier;
+        const void* barrier = __atomic_load_n(&_cont_return_barrier, __ATOMIC_ACQUIRE);
+        return barrier != nullptr && pc == barrier;
     }
 
     // Start of StubRoutines::cont_thaw, the stub enterSpecial calls to remount a continuation.
@@ -622,8 +624,8 @@ class VMStructs {
 
     // Re-reads the JVM's static: the enterSpecial wrapper can be generated after init.
     static const void* contEntryReturnPc() {
-        // Acquire loads pair with resolveOffsets()'s release stores: VM::ready can run
-        // it again while an existing profiler instance is active.
+        // Acquire loads pair with publishContEntryReturnPc()'s release stores: VM::ready
+        // can run it again while an existing profiler instance is active.
         const void** addr = (const void**)__atomic_load_n(&_cont_entry_return_pc_addr, __ATOMIC_ACQUIRE);
         return addr != nullptr ? __atomic_load_n(addr, __ATOMIC_ACQUIRE)
                 : __atomic_load_n(&_cont_entry_return_pc, __ATOMIC_ACQUIRE);

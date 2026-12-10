@@ -15,6 +15,16 @@
 
 // Supplies exported table addresses through the real CodeCache/readSymbol path.
 // Derivation exposes protected metadata initialization without changing production code.
+class VMTestAccessor {
+public:
+    static bool hotspot() { return VM::_hotspot; }
+    static int version() { return VM::_hotspot_version; }
+    static void install(bool hotspot, int version) {
+        VM::_hotspot = hotspot;
+        VM::_hotspot_version = version;
+    }
+};
+
 class ContinuationMetadataTest : public ::testing::Test, protected VMStructs {
 protected:
     struct Field {
@@ -49,7 +59,8 @@ protected:
         saved = {_libjvm, _thread_state_offset, _cont_entry_offset,
                  _cont_entry_parent_offset, _cont_return_barrier_addr,
                  _cont_entry_return_pc_field, _cont_entry_return_pc_addr, _cont_entry_return_pc,
-                 TYPE_SIZE_NAME(VMContinuationEntry)};
+                 TYPE_SIZE_NAME(VMContinuationEntry), _cont_return_barrier, _cont_thaw,
+                 VMTestAccessor::hotspot(), VMTestAccessor::version()};
         _libjvm = &symbols;
         _thread_state_offset = -1;
         _cont_entry_offset = -1;
@@ -58,6 +69,8 @@ protected:
         _cont_entry_return_pc_field = nullptr;
         _cont_entry_return_pc_addr = nullptr;
         _cont_entry_return_pc = nullptr;
+        _cont_return_barrier = nullptr;
+        _cont_thaw = nullptr;
         TYPE_SIZE_NAME(VMContinuationEntry) = 0;
 
         addExport("gHotSpotVMStructs", structs_address);
@@ -82,6 +95,9 @@ protected:
         _cont_entry_return_pc_field = saved.return_pc_field;
         _cont_entry_return_pc_addr = saved.return_pc_addr;
         _cont_entry_return_pc = saved.return_pc;
+        _cont_return_barrier = saved.return_barrier;
+        _cont_thaw = saved.thaw;
+        VMTestAccessor::install(saved.hotspot, saved.version);
         TYPE_SIZE_NAME(VMContinuationEntry) = saved.entry_size;
     }
 
@@ -111,6 +127,10 @@ private:
         address return_pc_addr;
         const void* return_pc;
         uint64_t entry_size;
+        const void* return_barrier;
+        const void* thaw;
+        bool hotspot;
+        int version;
     } saved{};
 
     uintptr_t structs_address = 0;
@@ -125,6 +145,7 @@ private:
     uintptr_t type_name_offset = offsetof(Type, name);
     uintptr_t type_size_offset = offsetof(Type, size);
 
+protected:
     void addExport(const char* name, uintptr_t& value) {
         symbols.add(&value, sizeof(value), name);
     }
@@ -143,6 +164,22 @@ TEST_F(ContinuationMetadataTest, ReadsContinuationEntryFields) {
     EXPECT_EQ(offsetof(EntryLayout, parent), _cont_entry_parent_offset);
     EXPECT_EQ(&return_pc, _cont_entry_return_pc_field);
     EXPECT_EQ(nullptr, _cont_entry_return_pc_addr); // signal handlers read only the published copy
+}
+
+TEST_F(ContinuationMetadataTest, ResolvesUnexportedStubsBySymbol) {
+    // JVM statics that hold the generated stub addresses.
+    uintptr_t barrier_slot = 0x1000, thaw_slot = 0x2000, return_pc_slot = 0x3000;
+    addExport("_ZN12StubRoutines19_cont_returnBarrierE", barrier_slot);
+    addExport("_ZN12StubRoutines10_cont_thawE", thaw_slot);
+    addExport("_ZN17ContinuationEntry10_return_pcE", return_pc_slot);
+    VMTestAccessor::install(true, 21);
+    publishContEntryReturnPc();
+    publishContStubs();
+
+    EXPECT_TRUE(isContReturnBarrier(reinterpret_cast<const void*>(barrier_slot)));
+    EXPECT_TRUE(isContThaw(reinterpret_cast<const void*>(thaw_slot)));
+    EXPECT_EQ(reinterpret_cast<address>(&return_pc_slot), _cont_entry_return_pc_addr);
+    EXPECT_EQ(reinterpret_cast<const void*>(return_pc_slot), contEntryReturnPc());
 }
 
 TEST_F(ContinuationMetadataTest, PublishesTheExportedEntryReturnPc) {

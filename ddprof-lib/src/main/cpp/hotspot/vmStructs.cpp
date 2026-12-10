@@ -363,6 +363,23 @@ void VMStructs::publishContEntryReturnPc() {
     }
 }
 
+// Signal handlers acquire-load both stub starts, which a VM::ready rerun republishes.
+// Symbol names use Itanium C++ ABI mangling (GCC/Clang), the HotSpot build toolchain.
+void VMStructs::publishContStubs() {
+    const void* barrier = _cont_return_barrier_addr != nullptr ? *static_cast<const void**>(_cont_return_barrier_addr) : nullptr;
+    if (barrier == nullptr && VM::hotspot_version() >= 21) {
+        const void* const* sym = static_cast<const void* const*>(_libjvm->findSymbol("_ZN12StubRoutines19_cont_returnBarrierE"));
+        if (sym != nullptr) barrier = *sym;
+    }
+    if (barrier != nullptr) __atomic_store_n(&_cont_return_barrier, barrier, __ATOMIC_RELEASE);
+    // Resolved by symbol only; without it the walker unwinds cont_thaw generically,
+    // which recovers carrier frames only before the x64 stub pops its return PC.
+    if (VM::hotspot_version() >= 21) {
+        const void* const* sym = static_cast<const void* const*>(_libjvm->findSymbol("_ZN12StubRoutines10_cont_thawE"));
+        if (sym != nullptr) __atomic_store_n(&_cont_thaw, *sym, __ATOMIC_RELEASE);
+    }
+}
+
 void VMStructs::resolveOffsets() {
     assert(VM::isHotspot() && "Should not reach here");
 
@@ -428,24 +445,8 @@ void VMStructs::resolveOffsets() {
     if (_call_stub_return_addr != NULL) {
         _call_stub_return = *(const void**)_call_stub_return_addr;
     }
-    if (_cont_return_barrier_addr != NULL) {
-        _cont_return_barrier = *(const void**)_cont_return_barrier_addr;
-    }
     publishContEntryReturnPc();
-    // Fallback for JDK 21-26: StubRoutines::_cont_returnBarrier is absent from
-    // gHotSpotVMStructs before JDK 27 (added via JDK-8378985).  Resolve it via C++ symbol lookup.
-    // Symbol names use Itanium C++ ABI mangling (GCC/Clang), which matches
-    // the HotSpot build toolchain on all supported platforms.
-    if (_cont_return_barrier == nullptr && VM::hotspot_version() >= 21) {
-        const void** sym = (const void**)_libjvm->findSymbol("_ZN12StubRoutines19_cont_returnBarrierE");
-        if (sym != nullptr) _cont_return_barrier = *sym;
-    }
-    // Resolved by symbol only; without it the walker unwinds cont_thaw generically,
-    // which recovers carrier frames only before the stub pops its return PC.
-    if (_cont_thaw == nullptr && VM::hotspot_version() >= 21) {
-        const void* const* sym = static_cast<const void* const*>(_libjvm->findSymbol("_ZN12StubRoutines10_cont_thawE"));
-        if (sym != nullptr) __atomic_store_n(&_cont_thaw, *sym, __ATOMIC_RELEASE);
-    }
+    publishContStubs();
 
     // Since JDK 23, _metadata_offset is relative to _data_offset. See metadata()
     if (_nmethod_immutable_offset < 0) {
