@@ -302,7 +302,7 @@ Every chaos job also uploads:
   `-XX:NativeMemoryTracking=summary`). Each `jcmd` attach is extra load on the JVM under
   test; `CHAOS_SAMPLE_JCMD=0` turns it off.
 - `hs_*_pid*.jfr` (JFR emergency dumps such as `hs_err_pid*.jfr`) and `replay_pid*.log`,
-  which HotSpot writes to the JVM's working directory.
+  which HotSpot writes to the JVM's working directory on some failures.
 
 No sanitizers are used. Tier 4 catches races that require hours at production-scale
 concurrency to trigger with meaningful probability.
