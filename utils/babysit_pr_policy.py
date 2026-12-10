@@ -18,10 +18,12 @@ BITS_TRIGGER = "@datadog review"
 # The Bits gate publishes its status only for PRs whose base is main (its publisher
 # enumerates pulls?state=open&base=main); other bases must not wait for it.
 BITS_BASE = "main"
-# Pinned review bots trusted by login (trailing [bot] stripped) besides the Bits gate's
-# id allowlist; a login match counts only for user.type == "Bot", so a human account
-# registered under one of these names is rejected.
-PINNED_BOT_LOGINS = frozenset({"dd-octo-sts", "chatgpt-codex-connector", "scan-build"})
+# Bot accounts trusted besides the Bits gate's id allowlist, pinned by account id: a
+# login alone would keep trusting the name after the App is deleted and its slug
+# re-registered. dd-octo-sts posts CI summaries and the scan-build report through its
+# token; chatgpt-codex-connector posts the Codex review comments. "scan-build" is a
+# codecheck.yml job name, not an account, so it must not pin anything.
+PINNED_BOT_IDS = {"dd-octo-sts": 200755185, "chatgpt-codex-connector": 199175422}
 TRUSTED_PERMISSIONS = frozenset({"admin", "maintain", "write"})
 GHA_RUN = re.compile(r"/actions/runs/(\d+)(?:/|$)")
 # The one CI app whose failing runs the CLI may rerun with the operator's credentials:
@@ -108,7 +110,10 @@ def ci_summary(check_runs, statuses):
     pending, not green: an unregistered provider must not read as all-passing."""
     failing, pending, cancelled, running_runs = [], [], [], set()
     observed = 0
-    for key, run in sorted(dedupe_checks(check_runs).items()):
+    # Key tuples can mix None with ints (a run without an app); sort on their string
+    # form, the order is only for deterministic output.
+    for key, run in sorted(dedupe_checks(check_runs).items(),
+                           key=lambda kv: tuple(str(part) for part in kv[0])):
         if key[1] is not None:
             observed += 1
         gha = (run.get("app") or {}).get("slug") == GHA_APP_SLUG
@@ -163,7 +168,7 @@ def trust_of(user, pr_author_id, self_id, permission, trusted_ids):
         return False
     uid = user.get("id")
     if user.get("type") == "Bot":
-        return uid in trusted_ids or re.sub(r"\[bot\]$", "", user.get("login") or "") in PINNED_BOT_LOGINS
+        return uid in trusted_ids or PINNED_BOT_IDS.get(re.sub(r"\[bot\]$", "", user.get("login") or "")) == uid
     if pr_author_id is not None and uid == pr_author_id and uid == self_id:
         return True
     return permission in TRUSTED_PERMISSIONS
@@ -226,55 +231,76 @@ def review_event(kind, source, item, **facts):
 
 
 def review_work(state, snap, trusted):
-    """Project pending work from current reviews, not from the previous inbox."""
+    """Project deliverable review events, and record the current version of every
+    trusted source whether or not it is still deliverable, so acknowledgments can be
+    checked against edits, deletions and revocations."""
     self_id = state.get("self_id")
     replied = replied_keys(state)
     surfaced = set(state["surfaced"])
+    acked = set(state.get("acked") or {})
     handled = {key.rsplit(":", 1)[0] for key in surfaced if key.startswith("comment:")}
     pending = {r["id"] for r in snap["reviews"] if r.get("state") == "PENDING"}
     threads = census(snap["inline_comments"], replied, self_id, pending)
-    events, untrusted, baselines = {}, [], {}
+    events, versions, untrusted, baselines = {}, {}, [], {}
     open_threads = 0
 
-    def offer(event, item):
+    def version(event, item):
+        # An untrusted source contributes no version: its stale body is history,
+        # never work the worker may answer.
         if not trusted(item.get("user")):
             untrusted.append(_brief(item))
-            return False
-        if event["key"] not in surfaced:
+            return None
+        versions[event["source"]] = event["key"]
+        return event["key"]
+
+    def deliver(event, item):
+        if version(event, item) is not None and event["key"] not in surfaced:
             events[event["source"]] = event
-        return True
 
     for tid, thread in sorted(threads.items()):
         root = thread["root"]
-        if not thread["answered"] and not is_own(root, self_id):
-            open_threads += offer(review_event("thread", "thread:%d" % tid, root), root)
+        if is_own(root, self_id):
+            continue
+        ev = review_event("thread", "thread:%d" % tid, root)
+        if thread["answered"]:
+            version(ev, root)  # answered: version evidence only, never re-delivered
+        else:
+            deliver(ev, root)
+            if ev["source"] in versions and ev["key"] not in acked:
+                # Delivered or not, an unanswered trusted thread blocks green_done;
+                # an acked thread is the session's split-candidate decision and does
+                # not, its record rides the stop summary.
+                open_threads += 1
     for r in snap["reviews"]:
         key = "review:%d" % r["id"]
-        if r.get("state") != "PENDING" and (r.get("body") or r.get("state") == "CHANGES_REQUESTED") \
-                and not is_own(r, self_id) and key not in replied:
-            offer(review_event("review", key, r, state=r.get("state")), r)
+        if r.get("state") == "PENDING" or is_own(r, self_id) \
+                or not (r.get("body") or r.get("state") == "CHANGES_REQUESTED"):
+            continue
+        ev = review_event("review", key, r, state=r.get("state"))
+        if key in replied:
+            version(ev, r)  # already answered: version evidence only
+        else:
+            deliver(ev, r)
     digests = state.get("comment_digests") or {}
     for c in snap["issue_comments"]:
         if is_own(c, self_id) or (c.get("body") or "").strip() == BITS_TRIGGER:
             continue
         cid = str(c["id"])
-        key = "comment:" + cid
         answered = "issue:" + cid in replied
-        updated = answered or key in handled
-        ev = review_event("comment_updated" if updated else "comment", key, c)
+        ev = review_event("comment_updated" if answered or ("comment:" + cid) in handled
+                          else "comment", "comment:" + cid, c)
         digest = _digest(ev["body"])
-        # Carried replies can predate this run. The first trusted body is the fallback
-        # baseline; newer polls must not consume edits merely by observing them.
-        if answered and key not in handled and digests.get(cid, digest) == digest:
+        # A carried reply with no known digest adopts the first observed body as its
+        # baseline; a newer poll must not consume edits merely by observing them.
+        if answered and ("comment:" + cid) not in handled and digests.get(cid, digest) == digest:
+            version(ev, c)
             if cid not in digests:
-                if trusted(c.get("user")):
-                    baselines[cid] = digest
-                else:
-                    untrusted.append(_brief(c))
+                baselines[cid] = digest
             continue
-        if offer(ev, c) and cid not in digests:
+        deliver(ev, c)
+        if ev["source"] in versions and cid not in digests:
             baselines[cid] = digest
-    return list(events.values()), untrusted, baselines, open_threads
+    return events, untrusted, baselines, open_threads, versions
 
 
 def decide(state, snap, trusted, now, verify_run=None):
@@ -344,8 +370,8 @@ def decide(state, snap, trusted, now, verify_run=None):
             and head not in state["bits_triggered"] and head not in state.get("bits_rerequested", []):
         out["actions"].append(("trigger_bits", head))
 
-    reviews, out["untrusted"], out["baselines"], open_threads = review_work(state, snap, trusted)
-    events.extend(reviews)
+    reviews, out["untrusted"], out["baselines"], open_threads, _ = review_work(state, snap, trusted)
+    events.extend(reviews.values())
     ms = pr.get("mergeable_state")
     out["facts"]["open_threads"] = open_threads
     out["events"] = events

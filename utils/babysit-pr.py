@@ -220,9 +220,10 @@ def publish_status(st):
         for c in gh_api("repos/%s/issues/%d/comments" % (REPO, st["pr"]), jq=".[]", paginate=True):
             if status_run_tag(st) in (c.get("body") or "") \
                     and (c.get("user") or {}).get("id") == st.get("self_id"):
-                st["status_comment_id"] = c["id"]
+                # Adopt only on a successful update: a stale id would skip the POST.
                 if gh_api("repos/%s/issues/comments/%d" % (REPO, c["id"]), "PATCH",
                           {"body": body}, ok404=True) is not None:
+                    st["status_comment_id"] = c["id"]
                     return
                 break
         st["status_comment_id"] = st.get("status_comment_id") or \
@@ -582,15 +583,18 @@ def ensure_worker_marker(st):
 def poll_once(pr_number, run_id):
     """Read and project under one lock so a concurrent poll or adoption cannot
     publish an older snapshot over the state it just accepted."""
+    read_at = time.time()
+    snap = snapshot(pr_number)  # network reads stay outside the state lock
     with locked(pr_number) as (box, save):
         st = require(box, pr_number)
         if st["run_id"] != run_id or st["status"] != "running":
             return {"outcome": st["status"]} if st["status"] != "running" else None
-        snap = snapshot(pr_number)
         now = time.time()
         st["heartbeat_at"] = now
         if now >= st["deadline_at"]:
             return {"outcome": "stop", "summary": finish(st, "two-hour cap reached", save)}
+        if st.get("snapshot_at", 0) > read_at:
+            return None  # a concurrent poll already applied a newer snapshot
         st.setdefault("comment_digests", {})
         st.setdefault("previous_heads", [])
 
@@ -631,6 +635,7 @@ def poll_once(pr_number, run_id):
             raise
         # Commit the projection, its baselines and the observed head together. A later
         # action may checkpoint and fail before the poll updates its delivery deadline.
+        st["snapshot_at"] = read_at
         projected = {ev["key"]: ev for ev in d["events"]}
         changed = st["inbox"] != projected
         if d["outcome"] != "stop":
@@ -787,9 +792,9 @@ def ack_keys(st, keys):
             st["surfaced"].append(key)
 
 
-def current_review_work(st, pr):
-    """Refresh eligibility without advancing the polling cursor or consuming work."""
-    return policy.review_work(st, review_snapshot(st["pr"]), make_trusted(st, pr["user"]["id"]))[0]
+def review_projection(st, pr):
+    """Recompute review work without advancing the polling cursor or consuming work."""
+    return policy.review_work(st, review_snapshot(st["pr"]), make_trusted(st, pr["user"]["id"]))
 
 
 def validate_review_acks(st, keys, target=None):
@@ -808,7 +813,9 @@ def validate_review_acks(st, keys, target=None):
     pr = gh_api("repos/%s/pulls/%d" % (REPO, st["pr"]))
     if pr["state"] != "open" or pr["head"]["sha"] != st["expected_head"]:
         raise Refused("PR closed or moved; review work is no longer current")
-    if not selected.keys() <= {ev["key"] for ev in current_review_work(st, pr)}:
+    versions = review_projection(st, pr)[4]
+    changed = {source for source in selected.values() if versions.get(source) not in selected}
+    if changed:
         raise Refused("review work changed; refresh with wait --immediate before acting")
 
 
@@ -890,8 +897,6 @@ def cmd_reply(a):
         # run is the worker's own recovery path. Staging and Bits stay running-only.
         kinds = ("running", "waiting_parent")
         require_active(st, kinds=kinds)
-        if any(key not in st["inbox"] and key not in st["surfaced"] for key in a.ack or []):
-            raise Refused("reply refers to an event no longer in the inbox")
 
         def before_send():
             source = {"issue": "comment", "inline": "thread", "review": "review"}[a.kind]
@@ -930,7 +935,8 @@ def cmd_trigger_bits(a):
         key = "bits:" + head
         if (st["inbox"].get(key) or {}).get("kind") != "bits_red":
             raise Refused("no pending failed Bits review to re-request for this head")
-        if current_review_work(st, pr):
+        events, _, _, _, _ = review_projection(st, pr)
+        if events:
             raise Refused("handle the queued review findings before re-requesting Bits")
         statuses = gh_api("repos/%s/commits/%s/status?per_page=100" % (REPO, head), jq=".statuses[]", paginate=True)
         if policy.bits_state(statuses) != "failure":
@@ -983,6 +989,14 @@ def stage_patch(st, top, scope):
                                       st["expected_head"]).split("\0") if f]
         if not files:
             raise Refused("no changes to hand off")
+        typechanges = [line.split("\t", 1)[1] for line in
+                       index_git("diff", "--cached", "--name-status", "--no-renames",
+                                 st["expected_head"]).splitlines() if line.startswith("T\t")]
+        if typechanges:
+            raise Refused("staged changes replace file types: " + ", ".join(typechanges[:5]))
+        summary = index_git("diff", "--cached", "--summary", st["expected_head"])
+        if summary:
+            raise Refused("staged changes alter file modes: " + summary.splitlines()[0])
         check_files(files, scope)
         skipped = [p for p in scope if p not in files and os.path.exists(os.path.join(top, p))
                    and git("ls-files", "--error-unmatch", p, check=False, cwd=top) is None]
@@ -1488,6 +1502,7 @@ def cmd_push_and_reply(a):
                 done.append(login)
                 save(st)
         st["pending_handoff"], st["heartbeat_at"] = None, 0
+        st["replies_dead"] = st.get("replies_dead", []) + h.get("dead", [])
         if st["status"] == "waiting_parent":
             st["status"] = "running"
             st["next_poll_at"], st["idle_polls"] = 0, 0
@@ -1565,7 +1580,7 @@ def finish(st, reason, save):
 
 def stop_summary(st):
     return {k: st.get(k) for k in CARRIED + ("pushed", "flags", "untrusted", "stop_reason", "pending_handoff",
-                                               "acked", "inbox")}
+                                               "acked", "inbox", "replies_dead")}
 
 
 def cmd_stop(a):
