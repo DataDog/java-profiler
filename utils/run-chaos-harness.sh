@@ -297,16 +297,10 @@ java -javaagent:"${PATCHED_AGENT}" \
      --duration ${RUNTIME}s \
      --antagonists "${ANTAGONISTS}" &
 CHAOS_TIMEOUT_PID=$!
-# A cancelled job signals this shell; forward it so the JVM is not orphaned.
-trap 'kill "${CHAOS_TIMEOUT_PID}" 2>/dev/null' TERM INT
 chaos_start_sampler "${CHAOS_TIMEOUT_PID}" "${NATIVE_MEMORY_LOG}"
-# A trapped signal makes `wait` return early; keep waiting until the JVM is really gone.
-wait "${CHAOS_TIMEOUT_PID}"
+# A cancelled job signals this shell; forwarding it keeps the JVM from being orphaned.
+chaos_wait_forwarding_signals "${CHAOS_TIMEOUT_PID}"
 RC=$?
-while kill -0 "${CHAOS_TIMEOUT_PID}" 2>/dev/null; do
-  wait "${CHAOS_TIMEOUT_PID}"
-  RC=$?
-done
 chaos_stop_sampler
 CHAOS_ELAPSED=$(( $(date +%s) - CHAOS_START ))
 echo "RC=$RC (elapsed ${CHAOS_ELAPSED}s of ${RUNTIME}s requested)"

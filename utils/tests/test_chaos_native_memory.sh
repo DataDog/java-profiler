@@ -38,7 +38,9 @@ mkdir -p "$PROC" "$CGROUP" "$BIN"
 cat > "$BIN/jcmd" <<'EOF2'
 #!/usr/bin/env bash
 if [ "${FAKE_JCMD_FAIL:-0}" = 1 ]; then echo "attach failed" >&2; exit 1; fi
-echo "Native Memory Tracking: pid=$1 $2 $3"
+jflags=""
+while [ "${1#-J}" != "$1" ]; do jflags="$jflags $1"; shift; done
+echo "Native Memory Tracking: pid=$1 $2 $3 jflags=$jflags"
 EOF2
 chmod +x "$BIN/jcmd"
 if ! command -v timeout >/dev/null 2>&1; then
@@ -51,6 +53,8 @@ export CHAOS_PROC_ROOT="$PROC" CHAOS_CGROUP_ROOT="$CGROUP"
 # shellcheck source=utils/chaos-native-memory.sh
 . "$ROOT/utils/chaos-native-memory.sh"
 
+fails() { ! "$@" 2>/dev/null; }
+
 # --- chaos_sample_native_memory_once ------------------------------------------------------
 mkdir -p "$PROC/77"
 printf 'Name:\tjava\nVmRSS:\t  6291456 kB\nVmHWM:\t 6291456 kB\nThreads:\t42\n' > "$PROC/77/status"
@@ -62,6 +66,7 @@ check "sample records RSS" grep -q 'VmRSS:.*6291456 kB' "$log"
 check "sample records thread count" grep -q 'Threads:.*42' "$log"
 check "sample records cgroup v2 memory.current" grep -q 'cgroup memory.current=6442450944' "$log"
 check "sample records NMT summary" grep -q 'Native Memory Tracking: pid=77 VM.native_memory summary' "$log"
+check "jcmd runs with a capped heap" grep -q 'jflags=.*-J-Xmx32m' "$log"
 FAKE_JCMD_FAIL=1 chaos_sample_native_memory_once 77 "$log"
 check "jcmd failure is recorded, not fatal" grep -q 'jcmd failed or timed out' "$log"
 chaos_sample_native_memory_once 78 "$log"
@@ -112,11 +117,45 @@ sleep 60 &
 parent=$!
 log="$TEMP_DIR/loop2.log"
 CHAOS_SAMPLE_INTERVAL=1 chaos_start_sampler "$parent" "$log"
-check "sampler falls back to the parent pid without children" wait_for 8 grep -sq "pid=${parent}" "$log"
+check "sampler skips the sample when the parent has no child" wait_for 8 grep -sq "no JVM process under pid ${parent}" "$log"
+check "skipped sample does not target the parent" fails grep -q "pid=${parent}" "$log"
 sampler=$CHAOS_SAMPLER_PID
 kill "$parent"; wait "$parent" 2>/dev/null
 check "sampler exits on its own when the parent exits" wait_for 8 pid_gone "$sampler"
-chaos_stop_sampler
+chaos_stop_sampler 2> "$TEMP_DIR/stop.err"
+check "stop prints no job notice" [ ! -s "$TEMP_DIR/stop.err" ]
+
+bash -c 'sleep 60 & wait' 2>/dev/null &
+parent=$!
+wait_for 5 pgrep -P "$parent" >/dev/null
+CHAOS_SAMPLE_INTERVAL=1 chaos_start_sampler "$parent" "$TEMP_DIR/loop3.log"
+wait_for 8 sample_count "$TEMP_DIR/loop3.log" 1
+chaos_stop_sampler 2> "$TEMP_DIR/stop2.err"
+check "stopping a running sampler prints no job notice" [ ! -s "$TEMP_DIR/stop2.err" ]
+pkill -P "$parent" 2>/dev/null; kill "$parent" 2>/dev/null; wait "$parent" 2>/dev/null
+
+# --- chaos_wait_forwarding_signals ----------------------------------------------------------
+bash -c 'exit 5' &
+chaos_wait_forwarding_signals $!
+check "wait returns the child's exit status" [ $? = 5 ]
+check "wait removes its signal traps" [ -z "$(trap -p TERM)" ]
+
+cat > "$TEMP_DIR/child.sh" <<'EOF2'
+trap 'kill "$s" 2>/dev/null; touch "$1"; exit 7' TERM
+sleep 30 & s=$!
+wait
+EOF2
+(
+  bash "$TEMP_DIR/child.sh" "$TEMP_DIR/got-term" &
+  chaos_wait_forwarding_signals $!
+  echo "rc=$?" > "$TEMP_DIR/wait-rc"
+) &
+waiter=$!
+sleep 1
+kill -TERM "$waiter"
+wait "$waiter"
+check "TERM to the waiting shell is forwarded to the child" [ -f "$TEMP_DIR/got-term" ]
+check "wait goes on after the signal and returns the child's status" grep -qx 'rc=7' "$TEMP_DIR/wait-rc"
 
 # --- wiring --------------------------------------------------------------------------------
 H="$ROOT/utils/run-chaos-harness.sh"
@@ -124,9 +163,10 @@ check "harness sources the sampler" grep -q '\. "${HERE}/chaos-native-memory.sh"
 check "harness replaces the previous sample log" grep -q 'rm -f "${NATIVE_MEMORY_LOG}"' "$H"
 check "harness samples the JVM into the log" grep -q 'chaos_start_sampler "${CHAOS_TIMEOUT_PID}" "${NATIVE_MEMORY_LOG}"' "$H"
 check "harness stops the sampler" grep -q '^chaos_stop_sampler$' "$H"
+check "harness waits for the JVM with signal forwarding" grep -q '^chaos_wait_forwarding_signals "${CHAOS_TIMEOUT_PID}"$' "$H"
 check "CI wrapper writes the sample log into the project dir" grep -q 'CHAOS_NATIVE_MEMORY_LOG="${ROOT}/native-memory.log"' "$ROOT/.gitlab/reliability/chaos_check.sh"
 for f in .gitlab/reliability/.gitlab-ci.yml .gitlab/reliability/pr-child.gitlab-ci.yml; do
-  for path in native-memory.log 'hs_err_pid*.jfr' 'replay_pid*.log'; do
+  for path in native-memory.log 'hs_*_pid*.jfr' 'replay_pid*.log'; do
     check "$f uploads $path in the chaos job" \
       awk -v p="- $path" '/chaos-results-/{f=1} {sub(/^ +/, "")} f && $0 == p {ok=1} END{exit !ok}' "$ROOT/$f"
   done
