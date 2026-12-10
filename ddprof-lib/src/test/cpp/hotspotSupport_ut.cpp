@@ -438,6 +438,23 @@ TEST_F(VtableReceiverCaptureTest, TriStateBciFromAccessFlags) {
     _vm.setHotspotVersion(13);
     EXPECT_EQ(reinterpret_cast<VMSymbol*>(&sym), capture(0x1000, 0x2000, 0x3000, &bci));
     EXPECT_EQ(BCI_VTABLE_RECEIVER, bci);
+
+    // JDK 15-16 with an unreadable _misc_flags offset: the hidden access bit
+    // still wins when set; when clear, the anonymous verdict is unknown, so
+    // the state stays unknown instead of an authoritative ORDINARY (same rule
+    // as tryIsHiddenKlass()).
+    _vm.setHotspotVersion(16);
+    _layout.setInstanceKlassMiscFlagsOffset(-1);
+    EXPECT_EQ(reinterpret_cast<VMSymbol*>(&sym), capture(0x1000, 0x2000, 0x3000, &bci));
+    EXPECT_EQ(BCI_VTABLE_RECEIVER_HIDDEN, bci);
+    fk.access_flags = 0;
+    EXPECT_EQ(reinterpret_cast<VMSymbol*>(&sym), capture(0x1000, 0x2000, 0x3000, &bci));
+    EXPECT_EQ(BCI_VTABLE_RECEIVER, bci);
+    // A readable misc bit restores the authoritative verdict.
+    _layout.setInstanceKlassMiscFlagsOffset((int)offsetof(FakeKlass, misc_flags));
+    _layout.setMiscIsAnonymousConstants(1 << 5, -1);
+    EXPECT_EQ(reinterpret_cast<VMSymbol*>(&sym), capture(0x1000, 0x2000, 0x3000, &bci));
+    EXPECT_EQ(BCI_VTABLE_RECEIVER_ORDINARY, bci);
 }
 
 // JDK 11-16 VM-anonymous receivers are dropped: the signal handler cannot
