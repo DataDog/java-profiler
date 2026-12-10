@@ -1346,7 +1346,10 @@ if [[ "$JDK_VERSION" == *-zing && -z "$GTEST_TASK" ]]; then
         aarch64) CELL_ARCH="aarch64" ;;
     esac
     QUARANTINE_CELL="${LIBC}-${JDK_VERSION}-${CONFIG}-${CELL_ARCH}"
-    GRADLE_CMD="MAX_ATTEMPTS=1 ./.github/scripts/run_tests_with_retry.sh ${QUARANTINE_CELL} -- ${GRADLE_CMD}"
+    # Same 2048m heap as the CI Zing functional jobs: Zing keeps its 512m
+    # PermGen inside -Xmx, and the full JFR-parsing suite exhausts 1024m
+    # total on high-core hosts.
+    GRADLE_CMD="MAX_ATTEMPTS=1 ./.github/scripts/run_tests_with_retry.sh ${QUARANTINE_CELL} -- ${GRADLE_CMD} -PtestMaxHeap=2048m"
 fi
 
 # On aarch64 glibc TSan: reduce ASLR entropy so TSan's shadow doesn't conflict with

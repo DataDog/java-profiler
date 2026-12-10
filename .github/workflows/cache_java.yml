@@ -152,6 +152,11 @@ jobs:
       fail-fast: true
       matrix:
         java_variant: [ "8", "8-orcl", "8-j9", "8-ibm", "11", "11-j9", "17", "17-j9", "17-zing", "17-graal", "21", "21-j9", "21-zing", "21-graal", "25", "25-graal" ]
+    # A failed Zing download must not fail the shared cache job: that would
+    # skip every dependent Linux test cell, HotSpot and musl included. Zing
+    # test cells download on a cache miss in their own job and fail there, so
+    # the failure still gates its own cell.
+    continue-on-error: ${{ matrix.java_variant == '17-zing' || matrix.java_variant == '21-zing' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -265,6 +270,8 @@ jobs:
       fail-fast: true
       matrix:
         java_variant: [ "8", "8-j9", "11", "11-j9", "17", "17-j9", "17-zing", "17-graal", "21", "21-j9", "21-zing", "21-graal", "25", "25-graal" ]
+    # See the comment on cache-amd64's continue-on-error.
+    continue-on-error: ${{ matrix.java_variant == '17-zing' || matrix.java_variant == '21-zing' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

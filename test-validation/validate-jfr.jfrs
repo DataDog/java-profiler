@@ -23,6 +23,7 @@
 #  $17 - datadog.ObjectSample registered in recording: true|false (optional, default true)
 #  $18 - jdk.ThreadAllocationStatistics registered in recording: true|false (optional, default true)
 #  $19 - datadog.Endpoint registered in recording: true|false (optional, default true)
+#  $20 - sampled-thread NAME field present in recording: true|false (optional, default true)
 #
 # Thresholds are calculated by the calling bash script (validate-jfr-conformance.sh)
 # based on platform, JVM type, and libc variant. This eliminates duplicate
@@ -58,6 +59,7 @@ set has_jdk_alloc = "$16"
 set has_dd_alloc = "$17"
 set has_jdk_thread_alloc = "$18"
 set has_dd_endpoint = "$19"
+set has_thread_names = "$20"
 
 # Default min values if not provided (legacy compatibility)
 if "${min_execution_samples}" == ""
@@ -131,6 +133,10 @@ endif
 
 if "${has_dd_endpoint}" == ""
   set has_dd_endpoint = "true"
+endif
+
+if "${has_thread_names}" == ""
+  set has_thread_names = "true"
 endif
 
 echo "=== JFR Validation ==="
@@ -288,45 +294,63 @@ endif
 # ========================================
 echo "[3/8] Validating thread diversity..."
 
-# Use the event type we detected in step 1
-# Note: datadog.ExecutionSample uses eventThread, jdk.ExecutionSample uses sampledThread
-if "${exec_event_type}" == "jdk"
-  if "${has_jdk_exec}" == "true"
-    set unique_threads = events/jdk.ExecutionSample | groupBy(sampledThread/javaName) | count()
-  else
-    set unique_threads = 0
-  endif
-else
-  if "${has_dd_exec}" == "true"
-    set unique_threads = events/datadog.ExecutionSample | groupBy(eventThread/javaName) | count()
-  else
-    set unique_threads = 0
-  endif
-endif
-
-echo "  Unique threads sampled: ${unique_threads.count}"
-
-if ${unique_threads.count} < ${min_thread_count}
+# The sampled-thread NAME key (eventThread/javaName for datadog events,
+# sampledThread/javaName for jdk events) is absent from recordings produced by
+# JVMs that cannot report Java thread names; grouping on it aborts the whole
+# script. The thread-name probe reports the absence; record the diversity
+# failure here so the remaining checks still run instead of being lost to an
+# early abort.
+if "${has_thread_names}" == "false"
+  set unique_threads = 0
+  echo "  Unique threads sampled: 0"
   echo "  ERROR: Insufficient thread diversity"
-  echo "  Expected: >=${min_thread_count}, Got: ${unique_threads.count}"
+  echo "  Query key eventThread/javaName matches nothing in the recording"
   set validation_failed = "true"
 else
-  echo "  ✓ Thread diversity OK (${unique_threads.count} threads)"
+  # Use the event type we detected in step 1
+  # Note: datadog.ExecutionSample uses eventThread, jdk.ExecutionSample uses sampledThread
+  if "${exec_event_type}" == "jdk"
+    if "${has_jdk_exec}" == "true"
+      set unique_threads = events/jdk.ExecutionSample | groupBy(sampledThread/javaName) | count()
+    else
+      set unique_threads = 0
+    endif
+  else
+    if "${has_dd_exec}" == "true"
+      set unique_threads = events/datadog.ExecutionSample | groupBy(eventThread/javaName) | count()
+    else
+      set unique_threads = 0
+    endif
+  endif
+
+  echo "  Unique threads sampled: ${unique_threads.count}"
+
+  if ${unique_threads.count} < ${min_thread_count}
+    echo "  ERROR: Insufficient thread diversity"
+    echo "  Expected: >=${min_thread_count}, Got: ${unique_threads.count}"
+    set validation_failed = "true"
+  else
+    echo "  ✓ Thread diversity OK (${unique_threads.count} threads)"
+  endif
 endif
 
 # Show top threads by sample count
 echo "  Top threads by samples:"
-if "${exec_event_type}" == "jdk"
-  if "${has_jdk_exec}" == "true"
-    show events/jdk.ExecutionSample | groupBy(sampledThread/javaName) | top(5, by=count)
-  else
-    echo "  (jdk.ExecutionSample not present in recording)"
-  endif
+if "${has_thread_names}" == "false"
+  echo "  (thread names not available in recording)"
 else
-  if "${has_dd_exec}" == "true"
-    show events/datadog.ExecutionSample | groupBy(eventThread/javaName) | top(5, by=count)
+  if "${exec_event_type}" == "jdk"
+    if "${has_jdk_exec}" == "true"
+      show events/jdk.ExecutionSample | groupBy(sampledThread/javaName) | top(5, by=count)
+    else
+      echo "  (jdk.ExecutionSample not present in recording)"
+    endif
   else
-    echo "  (datadog.ExecutionSample not present in recording)"
+    if "${has_dd_exec}" == "true"
+      show events/datadog.ExecutionSample | groupBy(eventThread/javaName) | top(5, by=count)
+    else
+      echo "  (datadog.ExecutionSample not present in recording)"
+    endif
   endif
 endif
 
