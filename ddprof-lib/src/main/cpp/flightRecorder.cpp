@@ -279,6 +279,8 @@ bool Lookup::fillJavaMethodInfo(MethodInfo *mi, jmethodID method,
     bool entry = false;
     bool readable = false;
     CounterId skip_reason = METHOD_RESOLVE_SKIPPED_JVMTI_ERROR;
+    // DIRECT_ACCESS: a plain load, no SafeAccess. Lookup::fillMethod() runs this inside
+    // its sigsetjmp window, whose landing pad recovers a fault.
     if (!VMMethod::check_jmethodID<DIRECT_ACCESS>(method)) {
       skip_reason = METHOD_RESOLVE_SKIPPED_INVALID_ID;
     } else if (jvmti->GetMethodDeclaringClass(method, &method_class) != JVMTI_ERROR_NONE ||

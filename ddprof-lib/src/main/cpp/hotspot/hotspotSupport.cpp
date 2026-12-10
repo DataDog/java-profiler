@@ -91,6 +91,12 @@ static bool isAddressInCode(const void *pc, bool include_stubs = true) {
   }
 }
 
+// Inside walkVM's sigsetjmp window. A compiled frame's Method* may be null, so
+// there is nothing to read; a non-null one is read with a plain load.
+static jmethodID compiledMethodId(VMMethod* method) {
+    return method != nullptr ? method->id<DIRECT_ACCESS>() : JMETHODID_NOT_WALKABLE;
+}
+
 // Called only inside walkVM's sigsetjmp window: an unreadable Method* faults
 // there and ends the walk.
 static jmethodID getMethodId(VMMethod* method) {
@@ -505,7 +511,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
             // Nested continuation tracking is unavailable without type_size().
             // An invalid fp gives entry_fp = 0, which the check below reports.
             entry_fp = contBoundaryEntryFpIsCurrentFp(kind) ? fp
-                     : StackWalkValidation::isValidFP(fp) ? *(uintptr_t*)fp : 0;
+                     : StackWalkValidation::isValidFP(fp) ? reinterpret_cast<uintptr_t>(loadStackSlot(reinterpret_cast<void**>(fp))) : 0;
         }
 
         if (!StackWalkValidation::isValidFP(entry_fp)) {
@@ -713,9 +719,8 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                 int level = nm->level();
                 FrameTypeId type = details && level >= 1 && level <= 3 ? FRAME_C1_COMPILED : FRAME_JIT_COMPILED;
 
-                // method() can be null: then there is no Method* to read through.
                 VMMethod* method = nm->method<DIRECT_ACCESS>();
-                jmethodID method_id = method != nullptr ? method->id<DIRECT_ACCESS>() : JMETHODID_NOT_WALKABLE;
+                jmethodID method_id = compiledMethodId(method);
                 HotspotSupport::fillJavaFrame(frames[depth++], type, 0, method_id, method);
 
                 if (nm->isFrameCompleteAt(walk_pc.raw())) {
@@ -736,7 +741,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                                        level >= 1 && level <= 3 ? FRAME_C1_COMPILED : FRAME_JIT_COMPILED;
                             }
                             VMMethod* method = scope.method();
-                            jmethodID method_id = method != nullptr ? method->id<DIRECT_ACCESS>() : JMETHODID_NOT_WALKABLE;
+                            jmethodID method_id = compiledMethodId(method);
                             HotspotSupport::fillJavaFrame(frames[depth++], type, scope.bci(), method_id, method);
                         } while (scope_offset > 0 && depth < max_depth);
                     }
@@ -1220,7 +1225,9 @@ int HotspotSupport::getJavaTraceAsync(void *ucontext, ASGCT_CallFrame *frames,
     VMSymbol* receiver_symbol = nullptr;
     StackWalkFeatures features = Profiler::instance()->stackWalkFeatures();
     if (cstack != CSTACK_NO && max_depth >= 3 && features.vtable_target) {
-      VMNMethod* leaf = CodeHeap::findNMethod<DIRECT_ACCESS>(reinterpret_cast<const void*>(frame.pc()));
+      // Optional probe before the ASGCT retry: SafeAccess, so an unreadable candidate
+      // skips the receiver instead of ending the walk and losing the whole sample.
+      VMNMethod* leaf = CodeHeap::findNMethod<SAFE_ACCESS>(reinterpret_cast<const void*>(frame.pc()));
       if (leaf != nullptr && leaf->isVTableStub()) {
         // A java_ctx redirect leaves the interrupted argument registers behind.
         // Only matching pc/sp/fp can use them as the leaf stub's receiver;

@@ -718,6 +718,7 @@ TEST_P(AsgctVtableReceiverTest, VmAnchorSeededReturnAddressDoesNotCaptureInterru
     }
 }
 
+// DEBUG only: SafeAccess counts SAFEFETCH_WHILE_PROTECTED only in debug builds.
 #ifdef DEBUG
 // walkVM reads the thread, anchor, code heap, metadata and native marks with
 // plain loads inside its window. The anchor-seeded walk skips the receiver
@@ -858,6 +859,25 @@ TEST_P(AsgctVtableReceiverTest, UnreadableReceiverMemoryDropsOnlyTheAsgctReceive
         expectCanary(2);
     }
 }
+
+#ifdef DEBUG
+// The vtable receiver probe before the ASGCT retry is optional, so it reads the
+// CodeHeap candidate through SafeAccess: an unreadable candidate skips the receiver
+// instead of ending the walk before the retry. DEBUG only, like the counter it reads.
+TEST_P(AsgctVtableReceiverTest, VtableProbeReadsTheCandidateThroughSafeAccess) {
+    // A non-vtable leaf: the receiver capture, which also uses SafeAccess, stays off.
+    _layout.set(_blocks[GetParam() ? 0 : 1].blob.name, static_cast<const char*>("other test stub"));
+    auto fetches_with_probe = [&](bool vtable_target) {
+        ProfilerTestAccessor::features().vtable_target = vtable_target;
+        long long before = Counters::getCounter(SAFEFETCH_WHILE_PROTECTED);
+        walk(3);
+        return Counters::getCounter(SAFEFETCH_WHILE_PROTECTED) - before;
+    };
+    long long without_probe = fetches_with_probe(false);
+    long long with_probe = fetches_with_probe(true);
+    EXPECT_GT(with_probe, without_probe) << "the probe read the candidate with a plain load";
+}
+#endif
 
 TEST_P(AsgctVtableReceiverTest, UnreadableReceiverMemoryDropsOnlyTheVmReceiverFrame) {
     UnreadablePage bad_page;
