@@ -394,7 +394,7 @@ assert_eq "mid-download" "$(cat "$MID_DEST/external.txt")" "mid-download unmanag
 # 9e. Abandoned mkdir fallback lock with dead PID is recovered automatically
 NOFLOCK_BIN="$TEMP_DIR/noflock-bin"
 mkdir -p "$NOFLOCK_BIN"
-for tool in bash cat cp dirname basename grep ls mkdir mv mktemp printf rm rmdir seq sleep tar tr uname wc awk shasum sha256sum; do
+for tool in bash cat cp dirname basename grep ls mkdir mv mktemp printf rm rmdir seq sleep tar tr uname wc awk shasum sha256sum kill; do
   tpath=$(command -v "$tool" 2>/dev/null || true)
   [[ -n "$tpath" ]] && ln -sf "$tpath" "$NOFLOCK_BIN/$tool"
 done
@@ -416,6 +416,24 @@ assert_eq 0 "$rc" "abandoned fallback lock recovered and reused cache"
 assert_eq "$CONC_DEST" "$out" "abandoned fallback lock returns dest"
 assert_eq 0 "$(wc -l < "$CALLS_STALE" | tr -d ' ')" "abandoned fallback lock reused cache without curl"
 test ! -d "$STALE_LOCK" && pass || fail "abandoned fallback lock directory cleaned up"
+
+# 9f. A live lock is never reclaimed: the waiter times out and leaves it intact
+LIVE_LOCK="$TEMP_DIR/.dlive.zing.lock.d"
+mkdir -p "$LIVE_LOCK"
+printf '%s\n' "$$" > "$LIVE_LOCK/pid"
+LIVE_DEST="$TEMP_DIR/dlive"
+mkdir -p "$LIVE_DEST"
+bash "$INSTALLER" --print-sha256 --version=21 --arch=x64 > "$LIVE_DEST/.zing-sha256"
+rc=0
+out=$(PATH="$FAKE_BIN:$NOFLOCK_BIN" ZING_HOST_OS=Linux ZING_DOWNLOAD_BUDGET_SECONDS=2 \
+  FAKE_CURL_CALLS="$TEMP_DIR/calls-live-lock" FAKE_CURL_SCRIPT="$TEMP_DIR/default-curl" \
+  FAKE_GOOD_SHA="$GOOD_SHA" FAKE_NOJAVA_SHA="$NOJAVA_SHA" \
+  bash "$INSTALLER" --version=21 --arch=x64 --dest="$LIVE_DEST" 2>&1) || rc=$?
+assert_eq 1 "$rc" "live fallback lock makes the waiter time out"
+assert_contains "$out" "Timed out waiting for Zing install lock" "live fallback lock timeout message"
+assert_eq "$$" "$(cat "$LIVE_LOCK/pid")" "live fallback lock pid preserved"
+test -d "$LIVE_LOCK" && pass || fail "live fallback lock directory preserved"
+rm -rf "$LIVE_LOCK"
 
 # 10. Sync check: .github/workflows/cache_java.yml pins match utils/install-zing.sh
 CACHE_YML="$SCRIPT_DIR/../../.github/workflows/cache_java.yml"

@@ -84,6 +84,12 @@ add_quarantine() {
   echo "${id} | ${ticket} | 2026-11-12 | ${review_by} | ${reason}" >> "${file}"
 }
 
+# Appends a 6-field quarantine entry whose 5th field is a failure signature.
+add_signature_quarantine() {
+  local file="$1" id="$2" ticket="$3" review_by="$4" signature="$5" reason="${6:-flake}"
+  echo "${id} | ${ticket} | 2026-11-12 | ${review_by} | ${signature} | ${reason}" >> "${file}"
+}
+
 # Builds a full expected matrix, then applies per-config overrides:
 #   omit:<config>  -> the directory is absent entirely (a lost/timed-out job)
 #   fail:<config>  -> the logs report a validation failure
@@ -485,5 +491,34 @@ else
   sed 's/^/      /' "${BODY}" | head -12
   FAILED=1
 fi
+
+# --- a signature quarantine only excuses the documented failure ---
+
+# The 6-field entry's signature is absent from the failure log: the failure
+# must keep gating even though the cell and scenario match.
+Q_SIG_ABSENT="${WORK}/q-sig-absent.txt"
+: > "${Q_SIG_ABSENT}"
+add_signature_quarantine "${Q_SIG_ABSENT}" "glibc-x64-openj9-jdk25/profiler-only" "PROF-16618" "2027-02-10" "thread diversity" "narrow quarantine"
+build_matrix "${WORK}/sig-absent" "fail:glibc-x64-openj9-jdk25"
+run_script "${WORK}/sig-absent" "${Q_SIG_ABSENT}"
+assert_exit "a signature quarantine does not excuse an unrelated failure" 1
+assert_body_lacks "the non-matching failure is not rendered as quarantined" ":shield:"
+
+# The same entry excuses the failure once the log contains the signature.
+Q_SIG_PRESENT="${WORK}/q-sig-present.txt"
+: > "${Q_SIG_PRESENT}"
+add_signature_quarantine "${Q_SIG_PRESENT}" "glibc-x64-openj9-jdk25/profiler-only" "PROF-16618" "2027-02-10" "thread diversity" "narrow quarantine"
+build_matrix "${WORK}/sig-present"
+echo "VALIDATION_FAILED: Insufficient thread diversity" > "${WORK}/sig-present/glibc-x64-openj9-jdk25/profiler-only-glibc-x64-openj9-jdk25.log"
+run_script "${WORK}/sig-present" "${Q_SIG_PRESENT}"
+assert_exit "a signature quarantine excuses the documented failure" 0
+assert_body_contains "the matching failure is rendered as quarantined" "PROF-16618"
+
+# A missing validation log never matches a signature entry: the unknown
+# scenario still leaves the cell incomplete.
+build_matrix "${WORK}/sig-missing-log" "fail:glibc-x64-openj9-jdk25"
+rm "${WORK}/sig-missing-log/glibc-x64-openj9-jdk25/profiler-only-glibc-x64-openj9-jdk25.log"
+run_script "${WORK}/sig-missing-log" "${Q_SIG_PRESENT}"
+assert_exit "a signature quarantine does not excuse a missing log" 1
 
 exit "${FAILED}"

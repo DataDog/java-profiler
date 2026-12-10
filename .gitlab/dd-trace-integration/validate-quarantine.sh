@@ -108,6 +108,12 @@ for i in "${!QUARANTINE_IDS[@]}"; do
     error "${line}" "scenario '${scenario}' is not one of ${QUARANTINE_SCENARIOS[*]}; entries are written <cell-glob>/<scenario> and this one would never match"
   fi
 
+  # A 6-field line's signature is what keeps the quarantine narrow; an empty
+  # one would silently widen the entry back to any VALIDATION_FAILED.
+  if [ "${QUARANTINE_HAS_SIGNATURE[${i}]}" -eq 1 ] && [ -z "${QUARANTINE_SIGNATURES[${i}]}" ]; then
+    error "${line}" "failure signature (5th field) is empty on a 6-field line; drop the trailing '|' or name the documented failure"
+  fi
+
   if ! quarantine_glob_matches_known_cell "${glob}"; then
     error "${line}" "cell glob '${glob}' matches no scheduled matrix cell (<libc>-<arch>-<jvm>-jdk<version>, e.g. glibc-x64-openj9-jdk25); it would quarantine nothing"
   fi

@@ -190,5 +190,34 @@ for job in ("test-linux-glibc-amd64", "test-linux-glibc-aarch64"):
     assert want <= got, f"{job}: missing {want - got}"
 PY
 
+# --- 6. Zing integration quarantine is signature-narrow ---
+QT="$REPO_ROOT/.gitlab/dd-trace-integration/quarantine.txt"
+for cell in glibc-x64-zing glibc-arm64-zing; do
+  for scenario in profiler-only tracer-profiler; do
+    grep -qE "^${cell}-jdk\*/${scenario} \| PROF-17119 \| [0-9-]+ \| [0-9-]+ \| [^|]+ \| " "$QT" \
+      && pass || fail "quarantine.txt missing signature entry ${cell}-jdk*/${scenario}"
+  done
+done
+! grep -qE '^glibc-\*-zing' "$QT" && pass || fail "quarantine.txt still has a broad glibc-*-zing entry"
+
+# --- 7. Reliability consumers roll chaos reasons up through chaos:summary ---
+for yml in ".gitlab/reliability/.gitlab-ci.yml" ".gitlab/reliability/pr-child.gitlab-ci.yml"; do
+  grep -q '^chaos:summary:' "$REPO_ROOT/$yml" \
+    && pass || fail "$yml missing chaos:summary aggregator"
+done
+# The aggregator pulls both chaos matrices; the consumers must list only it.
+grep -A 6 '^chaos:summary:' "$REPO_ROOT/.gitlab/reliability/.gitlab-ci.yml" | grep -q 'job: reliability-chaos-amd64' \
+  && pass || fail "chaos:summary must need the chaos matrix jobs"
+if grep -A 16 '^notify-slack:' "$REPO_ROOT/.gitlab/reliability/.gitlab-ci.yml" | grep -q 'chaos:summary' \
+  && ! grep -A 16 '^notify-slack:' "$REPO_ROOT/.gitlab/reliability/.gitlab-ci.yml" | grep -q 'reliability-chaos' \
+  && grep -A 18 '^publish-reliability-gh-pages:' "$REPO_ROOT/.gitlab/reliability/.gitlab-ci.yml" | grep -q 'chaos:summary' \
+  && ! grep -A 18 '^publish-reliability-gh-pages:' "$REPO_ROOT/.gitlab/reliability/.gitlab-ci.yml" | grep -q 'reliability-chaos' \
+  && grep -A 20 '^post-reliability-pr-comment:' "$REPO_ROOT/.gitlab/reliability/pr-child.gitlab-ci.yml" | grep -q 'chaos:summary' \
+  && ! grep -A 20 '^post-reliability-pr-comment:' "$REPO_ROOT/.gitlab/reliability/pr-child.gitlab-ci.yml" | grep -q 'reliability-chaos'; then
+  pass
+else
+  fail "reliability consumers must need chaos:summary instead of both chaos matrices"
+fi
+
 echo "test_zing_ci_wiring.sh: $TESTS checks, $FAILED failed"
 [[ "$FAILED" -eq 0 ]]

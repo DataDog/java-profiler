@@ -236,27 +236,26 @@ mkdir -p "${PARENT_DIR}"
     fi
   else
     lock_dir_path="${PARENT_DIR}/.${dest_base}.zing.lock.d"
-    missing_pid_since=""
     while ! mkdir "${lock_dir_path}" 2>/dev/null; do
       if [[ "${SECONDS}" -ge "${deadline}" ]]; then
         echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
         exit 1
       fi
-      if [[ -f "${lock_dir_path}/pid" ]]; then
-        missing_pid_since=""
-        owner_pid=$(cat "${lock_dir_path}/pid" 2>/dev/null || true)
+      # Reclaim an abandoned lock atomically: rename the whole directory away,
+      # then decide from the copy. A plain rm would steal a lock acquired by a
+      # concurrent waiter between our read and the removal.
+      reclaimed="${lock_dir_path}.reclaim.$$"
+      if mv "${lock_dir_path}" "${reclaimed}" 2>/dev/null; then
+        owner_pid=$(cat "${reclaimed}/pid" 2>/dev/null || true)
         if [[ "${owner_pid}" =~ ^[0-9]+$ ]] && ! kill -0 "${owner_pid}" 2>/dev/null; then
-          rm -f "${lock_dir_path}/pid" 2>/dev/null || true
-          rmdir "${lock_dir_path}" 2>/dev/null || true
+          rm -rf "${reclaimed}"
           continue
         fi
-      else
-        if [[ -z "${missing_pid_since}" ]]; then
-          missing_pid_since="${SECONDS}"
-        elif [[ $((SECONDS - missing_pid_since)) -ge 5 ]]; then
-          rmdir "${lock_dir_path}" 2>/dev/null || true
-          missing_pid_since=""
-          continue
+        # Live or not yet annotated (owner between mkdir and its pid write):
+        # put the lock back and wait. If another waiter recreated the directory
+        # meanwhile, the mv back fails and that waiter owns the lock.
+        if ! mv "${reclaimed}" "${lock_dir_path}" 2>/dev/null; then
+          rm -rf "${reclaimed}"
         fi
       fi
       sleep 0.2
@@ -319,7 +318,17 @@ mkdir -p "${PARENT_DIR}"
       # the download are never deleted.
       validate_dest_safe || exit 1
       if [[ -e "${DEST}" ]]; then
-        rm -rf "${DEST}"
+        if [[ -f "${DEST}/.zing-sha256" ]]; then
+          rm -rf "${DEST}"
+        else
+          # Unmanaged and empty at check time: rmdir only removes an empty
+          # directory, so files that appeared since the check abort the
+          # replacement instead of being deleted by rm -rf.
+          rmdir "${DEST}" || {
+            echo "ERROR: Destination changed during install: ${DEST}" >&2
+            exit 1
+          }
+        fi
       fi
       mv "${stage}" "${DEST}"
       stage=""

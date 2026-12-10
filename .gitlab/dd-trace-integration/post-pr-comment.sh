@@ -113,9 +113,9 @@ QUARANTINED_ENTRIES=""
 # real newlines - never escape sequences - so the free-text reason cannot be
 # mangled by any later expansion; the comment body appends the block verbatim.
 scenario_status() {
-  local config="$1" scenario="$2" status="$3"
+  local config="$1" scenario="$2" status="$3" log="$4"
   local q
-  if [ "${status}" = "fail" ] && q=$(quarantine_find "${config}" "${scenario}"); then
+  if [ "${status}" = "fail" ] && q=$(quarantine_find "${config}" "${scenario}" "${log}"); then
     QUAR_CFG_ENTRIES+="- \`${config}/${scenario}\` — ${QUARANTINE_TICKETS[${q}]}, review_by ${QUARANTINE_REVIEW_BY[${q}]}, ${QUARANTINE_REASONS[${q}]}"$'\n'
     SCENARIO_STATUS_OUT="quarantined"
   else
@@ -156,9 +156,9 @@ for config_dir in "${RESULTS_DIR}"/*; do
   fi
 
   QUAR_CFG_ENTRIES=""
-  scenario_status "${config_name}" "profiler-only" "${s1_status}"
+  scenario_status "${config_name}" "profiler-only" "${s1_status}" "${s1_log}"
   s1_status="${SCENARIO_STATUS_OUT}"
-  scenario_status "${config_name}" "tracer-profiler" "${s2_status}"
+  scenario_status "${config_name}" "tracer-profiler" "${s2_status}" "${s2_log}"
   s2_status="${SCENARIO_STATUS_OUT}"
 
   # Cell status, in order: a plain failure gates even next to a quarantined

@@ -679,6 +679,26 @@ log_info "Results saved to: ${RESULTS_DIR}"
 echo ""
 
 if [ "${VALIDATION_FAILURES}" -gt 0 ]; then
+  # Quarantine-aware exit: certification on main requires raw job success, so
+  # the job itself must suspend gating for failures the quarantine list covers
+  # (with the entry's failure signature present in the validation log). Any
+  # failure not covered still exits 1 and blocks certification.
+  # shellcheck disable=SC1091  # sourced from the same directory at runtime
+  . "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/quarantine-lib.sh"
+  quarantine_load "$(quarantine_default_list)"
+  excused=0
+  if [ "${SCENARIO1_FAILED}" -ne 0 ] && \
+     quarantine_find "${CONFIG_NAME}" "profiler-only" "${RESULTS_DIR}/profiler-only-${CONFIG_NAME}.log" >/dev/null; then
+    excused=$((excused + 1))
+  fi
+  if [ "${SCENARIO2_FAILED}" -ne 0 ] && \
+     quarantine_find "${CONFIG_NAME}" "tracer-profiler" "${RESULTS_DIR}/tracer-profiler-${CONFIG_NAME}.log" >/dev/null; then
+    excused=$((excused + 1))
+  fi
+  if [ "${excused}" -eq "${VALIDATION_FAILURES}" ]; then
+    log_warn "${VALIDATION_FAILURES} validation(s) FAILED but all are quarantined; not gating this cell (see .gitlab/dd-trace-integration/quarantine.txt)"
+    exit 0
+  fi
   exit 1
 fi
 exit 0

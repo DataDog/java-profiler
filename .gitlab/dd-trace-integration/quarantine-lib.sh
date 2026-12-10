@@ -19,6 +19,10 @@
 #   review_by   YYYY-MM-DD. CI fails on and after this date, so staying
 #               quarantined is a decision somebody renews rather than the
 #               default. 90 days is the usual span.
+#   signature   Optional 6-field lines only: a fixed string that must appear
+#               in the scenario's validation log for the entry to match, so
+#               the quarantine covers the documented failure instead of any
+#               VALIDATION_FAILED. Legacy 5-field lines match any failure.
 #   reason      Free text; last field, so it may contain "|".
 #
 # A quarantined scenario STILL RUNS and still reports; only the gating is
@@ -79,6 +83,8 @@ QUARANTINE_MAX_REVIEW_DAYS=$((90 + 30))
 QUARANTINE_IDS=()
 QUARANTINE_CELL_GLOBS=()
 QUARANTINE_SCENARIO_IDS=()
+QUARANTINE_SIGNATURES=()
+QUARANTINE_HAS_SIGNATURE=()
 QUARANTINE_TICKETS=()
 QUARANTINE_ADDED=()
 QUARANTINE_REVIEW_BY=()
@@ -121,6 +127,8 @@ quarantine_load() {
   QUARANTINE_IDS=()
   QUARANTINE_CELL_GLOBS=()
   QUARANTINE_SCENARIO_IDS=()
+  QUARANTINE_SIGNATURES=()
+  QUARANTINE_HAS_SIGNATURE=()
   QUARANTINE_TICKETS=()
   QUARANTINE_ADDED=()
   QUARANTINE_REVIEW_BY=()
@@ -129,7 +137,7 @@ quarantine_load() {
   QUARANTINE_PARSE_ERRORS=()
   [ -f "${file}" ] || return 0
 
-  local line number id ticket added review_by reason
+  local line number id ticket added review_by signature reason has_signature
   number=0
   while IFS= read -r line || [ -n "${line}" ]; do
     number=$((number + 1))
@@ -142,11 +150,22 @@ quarantine_load() {
       QUARANTINE_PARSE_ERRORS+=("${number}:expected 5 '|'-separated fields, found $(( ${#pipes} + 1 ))")
       continue
     fi
-    IFS='|' read -r id ticket added review_by reason <<< "${line}"
+    if [ "${#pipes}" -eq 4 ]; then
+      # 5-field legacy line: no failure signature, any VALIDATION_FAILED matches.
+      signature=""
+      has_signature=0
+      IFS='|' read -r id ticket added review_by reason <<< "${line}"
+    else
+      # 6-field line: the 5th field is the failure signature; the reason is
+      # everything after it and may contain further "|".
+      has_signature=1
+      IFS='|' read -r id ticket added review_by signature reason <<< "${line}"
+    fi
     id="$(quarantine_trim "${id}")"
     ticket="$(quarantine_trim "${ticket}")"
     added="$(quarantine_trim "${added}")"
     review_by="$(quarantine_trim "${review_by}")"
+    signature="$(quarantine_trim "${signature}")"
     reason="$(quarantine_trim "${reason}")"
     if ! quarantine_split_id "${id}"; then
       QUARANTINE_PARSE_ERRORS+=("${number}:id '${id}' is not <cell-glob>/<scenario>")
@@ -155,6 +174,8 @@ quarantine_load() {
     QUARANTINE_IDS+=("${id}")
     QUARANTINE_CELL_GLOBS+=("${QUARANTINE_CELL_GLOB}")
     QUARANTINE_SCENARIO_IDS+=("${QUARANTINE_SCENARIO_ID}")
+    QUARANTINE_SIGNATURES+=("${signature}")
+    QUARANTINE_HAS_SIGNATURE+=("${has_signature}")
     QUARANTINE_TICKETS+=("${ticket}")
     QUARANTINE_ADDED+=("${added}")
     QUARANTINE_REVIEW_BY+=("${review_by}")
@@ -261,8 +282,13 @@ quarantine_glob_matches_known_cell() {
 # none. An expired entry is treated as absent: the failure gates again, and
 # the validator is what turns the stale entry into a red job. Unparsable
 # entries never loaded, so they cannot excuse anything either.
+#
+# The optional third argument is the scenario's validation log. An entry with
+# a failure signature matches only when that log contains the signature, so
+# an unrelated VALIDATION_FAILED in the same cell keeps gating; without the
+# argument, or with a missing log, a signature entry never matches.
 quarantine_find() {
-  local cell="$1" scenario="$2" today
+  local cell="$1" scenario="$2" logfile="${3:-}" today
   today="$(quarantine_today)"
   if [ "${#QUARANTINE_IDS[@]}" -eq 0 ]; then
     return 1
@@ -277,6 +303,13 @@ quarantine_find() {
     esac
     if quarantine_date_lte "${QUARANTINE_REVIEW_BY[${i}]}" "${today}"; then
       continue
+    fi
+    local signature="${QUARANTINE_SIGNATURES[${i}]}"
+    if [ -n "${signature}" ]; then
+      [ -n "${logfile}" ] && [ -f "${logfile}" ] || continue
+      if ! grep -qF -- "${signature}" "${logfile}"; then
+        continue
+      fi
     fi
     printf '%s\n' "${i}"
     return 0

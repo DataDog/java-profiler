@@ -33,5 +33,7 @@
 # that one. The intended exit from this file is a fix and a deleted line.
 #
 musl-x64-hotspot-jdk8/tracer-profiler | PROF-17089 | 2026-12-08 | 2027-03-08 | intermittent tracer+profiler failure: zero ObjectAllocationSample events, one sampled thread; reproduces on main (pipeline 158300370)
-glibc-*-zing-jdk*/profiler-only | PROF-17119 | 2026-12-09 | 2027-03-09 | JVMThread::nativeThreadId() returns -1 on Zing, skipping Java thread name registration so thread diversity check fails on eventThread/javaName (pipeline 159211168)
-glibc-*-zing-jdk*/tracer-profiler | PROF-17119 | 2026-12-09 | 2027-03-09 | JVMThread::nativeThreadId() returns -1 on Zing, skipping Java thread name registration so thread diversity check fails on eventThread/javaName (pipeline 159211168)
+glibc-x64-zing-jdk*/profiler-only | PROF-17119 | 2026-12-09 | 2027-03-09 | Insufficient thread diversity | JVMThread::nativeThreadId() returns -1 on Zing, skipping Java thread name registration; thread diversity fails (pipeline 159211168)
+glibc-x64-zing-jdk*/tracer-profiler | PROF-17119 | 2026-12-09 | 2027-03-09 | Insufficient thread diversity | JVMThread::nativeThreadId() returns -1 on Zing, skipping Java thread name registration; thread diversity fails (pipeline 159211168)
+glibc-arm64-zing-jdk*/profiler-only | PROF-17119 | 2026-12-09 | 2027-03-09 | eventThread/javaName | JVMThread::nativeThreadId() returns -1 on Zing, skipping Java thread name registration; the diversity query crashes on eventThread/javaName (pipeline 159211168)
+glibc-arm64-zing-jdk*/tracer-profiler | PROF-17119 | 2026-12-09 | 2027-03-09 | eventThread/javaName | JVMThread::nativeThreadId() returns -1 on Zing, skipping Java thread name registration; the diversity query crashes on eventThread/javaName (pipeline 159211168)

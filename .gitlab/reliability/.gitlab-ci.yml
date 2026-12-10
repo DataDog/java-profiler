@@ -123,6 +123,35 @@ reliability-chaos-aarch64:
   variables:
     ARCH: aarch64
 
+# Rolls up the chaos matrix's dotenv failure reasons into one artifact: the
+# notify/publish consumers would need all 36 chaos matrix instances (61 needs
+# with the non-chaos jobs), over GitLab's default 50-needs limit.
+chaos:summary:
+  stage: notify
+  tags: [ "arch:amd64" ]
+  image: $BENCHMARK_IMAGE_AMD64
+  needs:
+    - job: reliability-chaos-amd64
+      artifacts: true
+    - job: reliability-chaos-aarch64
+      artifacts: true
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+      when: always
+    - when: never
+  script:
+    - |
+      # Dotenv artifacts of the needed jobs arrive as REASON_* variables.
+      : > build.env
+      env | grep '^REASON_' | while IFS='=' read -r key value; do
+        printf '%s=%s\n' "${key}" "${value}" >> build.env
+      done
+      cat build.env
+  artifacts:
+    reports:
+      dotenv: build.env
+    expire_in: 7 days
+
 notify-slack:
   stage: notify
   rules:
@@ -135,8 +164,7 @@ notify-slack:
     - get-versions
     - reliability-amd64
     - reliability-aarch64
-    - reliability-chaos-amd64
-    - reliability-chaos-aarch64
+    - chaos:summary
   script:
     - .gitlab/reliability/notify_channel.sh "${CURRENT_VERSION}"
 
@@ -155,9 +183,7 @@ publish-reliability-gh-pages:
       artifacts: true
     - job: reliability-aarch64
       artifacts: true
-    - job: reliability-chaos-amd64
-      artifacts: true
-    - job: reliability-chaos-aarch64
+    - job: chaos:summary
       artifacts: true
   timeout: 10m
   script:

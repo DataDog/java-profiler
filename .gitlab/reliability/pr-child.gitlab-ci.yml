@@ -132,6 +132,33 @@ reliability-chaos-aarch64:
 
 # ── PR comment ───────────────────────────────────────────────────────────────
 
+# Rolls up the chaos matrix's dotenv failure reasons into one artifact: the
+# PR-comment consumer would need all 36 chaos matrix instances (60 needs with
+# the non-chaos jobs), over GitLab's default 50-needs limit.
+chaos:summary:
+  stage: notify
+  tags: [ "arch:amd64" ]
+  image: $BENCHMARK_IMAGE_AMD64
+  needs:
+    - job: reliability-chaos-amd64
+      artifacts: true
+    - job: reliability-chaos-aarch64
+      artifacts: true
+  rules:
+    - when: always
+  script:
+    - |
+      # Dotenv artifacts of the needed jobs arrive as REASON_* variables.
+      : > build.env
+      env | grep '^REASON_' | while IFS='=' read -r key value; do
+        printf '%s=%s\n' "${key}" "${value}" >> build.env
+      done
+      cat build.env
+  artifacts:
+    reports:
+      dotenv: build.env
+    expire_in: 1 day
+
 post-reliability-pr-comment:
   extends: .retry-config
   stage: notify
@@ -145,9 +172,7 @@ post-reliability-pr-comment:
       artifacts: true
     - job: reliability-aarch64
       artifacts: true
-    - job: reliability-chaos-amd64
-      artifacts: true
-    - job: reliability-chaos-aarch64
+    - job: chaos:summary
       artifacts: true
   rules:
     - when: always
