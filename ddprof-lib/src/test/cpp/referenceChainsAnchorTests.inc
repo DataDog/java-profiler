@@ -2816,6 +2816,24 @@ TEST_F(ReferenceChainsBfsTest, ContainerInterfacesResolveToGlobalRefs) {
     ReferenceChainsTestAccessor::setContainerInterfacesForTest(nullptr, nullptr);
 }
 
+// A NewGlobalRef OOM (null + pending OutOfMemoryError) must leave the slot null for the retry and
+// clear the pending exception - later JNI calls on the BFS thread must never run with one pending.
+TEST_F(ReferenceChainsBfsTest, GlobalRefFailureLeavesSlotNullAndClearsException) {
+    registerClassForFindClass(reinterpret_cast<void *>(0xF100), "java/util/Collection",
+                              "Ljava/util/Collection;");
+    registerClassForFindClass(reinterpret_cast<void *>(0xF110), "java/util/Map",
+                              "Ljava/util/Map;");
+    fail_new_global_ref = true;
+    const bool resolved =
+        ReferenceChainsTestAccessor::resolveContainerInterfacesForTest(&mock_jni);
+    fail_new_global_ref = false;
+    EXPECT_FALSE(resolved);
+    EXPECT_EQ(nullptr, ReferenceChainsTestAccessor::collectionInterfaceForTest());
+    EXPECT_EQ(nullptr, ReferenceChainsTestAccessor::mapInterfaceForTest());
+    EXPECT_FALSE(pending_exception)
+        << "the NewGlobalRef OOM exception must be cleared before the caller's next JNI call";
+}
+
 // A pass that found no candidate leaves the loop-tail poll as the only registration path: a leak
 // qualifying after the pass must be admitted by finishLoopIterationSerialized, once.
 TEST_F(ReferenceChainsBfsTest, IdleLoopTailPollRegistersLaterCandidateOnce) {

@@ -111,6 +111,7 @@ public:
     // GetObjectsWithTags(); each injects the real failure it names, leaving
     // the pending exception mock_ExceptionCheck()/ExceptionClear() model.
     bool fail_ensure_local_capacity = false;  // EnsureLocalCapacity -> JNI_ENOMEM + pending exception
+    bool fail_new_global_ref = false;        // NewGlobalRef -> nullptr + pending exception
     int fail_ensure_local_capacity_on_gotw_call = 0;  // >0: fail only the capacity call after that GetObjectsWithTags count
     bool fail_new_object_array = false;      // NewObjectArray -> nullptr + pending exception, no holder registered
     int fail_set_element_at = -1;            // array idx whose SetObjectArrayElement raises instead of recording
@@ -540,10 +541,14 @@ public:
     // The production code wraps that fake jclass in a global ref (a real local ref would dangle
     // across JNI-entered test seams - see _cached_object_class's own comment). Counted so tests
     // can assert the ref wrap actually happened (an echoed local ref would be indistinguishable
-    // by pointer).
+    // by pointer). fail_new_global_ref simulates the OOM path: null result + pending exception.
     static jobject JNICALL mock_NewGlobalRef(JNIEnv *, jobject obj) {
         MockAllocPause alloc_pause;
         active_fixture->global_refs_created_++;
+        if (active_fixture->fail_new_global_ref) {
+            active_fixture->pending_exception = true;
+            return nullptr;
+        }
         return obj;
     }
 
