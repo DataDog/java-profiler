@@ -988,8 +988,8 @@ def stage_patch(st, top, scope):
         if skipped:
             raise Refused("source files ignored by Git are missing from the patch: " + ", ".join(skipped[:5]))
         index_git("add", "-A")
-        files = [f for f in index_git("diff", "--cached", "--name-only", "--no-renames", "-z",
-                                      st["expected_head"]).split("\0") if f]
+        files = sorted(nul_paths(index_git("diff", "--cached", "--name-only", "--no-renames", "-z",
+                                           st["expected_head"], binary=True)))
         if not files:
             raise Refused("no changes to hand off")
         typechanges = [line.split("\t", 1)[1] for line in
@@ -999,8 +999,10 @@ def stage_patch(st, top, scope):
             raise Refused("staged changes replace file types: " + ", ".join(typechanges[:5]))
         # --summary also reports plain additions and removals. Only regular-file
         # creations are allowed: a fix handoff carries source, never mode flips,
-        # symlinks or gitlinks (embedded repository pointers).
-        modes = [line for line in index_git("diff", "--cached", "--summary",
+        # symlinks or gitlinks (embedded repository pointers). --no-renames keeps
+        # the delta identical to the file list above, so a renamed executable
+        # cannot dodge the creation check as a rename pair.
+        modes = [line for line in index_git("diff", "--cached", "--summary", "--no-renames",
                                             st["expected_head"]).splitlines()
                  if line.strip().startswith("mode change ")
                  or (line.strip().startswith("create mode ")
@@ -1008,6 +1010,17 @@ def stage_patch(st, top, scope):
         if modes:
             raise Refused("staged changes alter file modes or add non-regular files: "
                           + "; ".join(modes[:3]))
+        # A tracked symlink or gitlink can change target with no mode flip, creation
+        # or type change; refuse any non-regular index entry outright.
+        nonregular = []
+        for entry in index_git("ls-files", "-s", "-z", binary=True).split(b"\0"):
+            if not entry:
+                continue
+            mode, _, rest = entry.partition(b" ")
+            if mode not in (b"100644", b"100755"):
+                nonregular.append(nul_paths(rest.partition(b"\t")[2] + b"\0")[0])
+        if nonregular:
+            raise Refused("staged changes carry non-regular files: " + ", ".join(nonregular[:5]))
         check_files(files, scope)
         skipped = [p for p in scope if p not in files and os.path.exists(os.path.join(top, p))
                    and git("ls-files", "--error-unmatch", p, check=False, cwd=top) is None]
@@ -1182,11 +1195,18 @@ def cmd_apply_handoff(a):
     return 0
 
 
+def nul_paths(raw):
+    """Decode a NUL-separated -z path list. Text mode would translate carriage returns
+    and replace undecodable bytes, collapsing distinct names; surrogates survive the
+    state file and match on both sides of every comparison."""
+    return [p.decode("utf-8", "surrogateescape") for p in raw.split(b"\0") if p]
+
+
 def committed_files(base, commit):
     # -z keeps paths raw: line output quotes non-ASCII names and would never match
     # the handoff's stored file list.
-    return sorted(f for f in git("diff", "--name-only", "--no-renames", "-z", base,
-                                 commit).split("\0") if f)
+    return sorted(nul_paths(run(["git", "diff", "--name-only", "--no-renames", "-z", base,
+                                 commit], GIT_TIMEOUT_S, binary=True)[1]))
 
 
 def same_patch(base, commit, patch):
@@ -1212,8 +1232,8 @@ def commit_handoff(h):
     """Commit the applied patch with the checkout's signing config; the new SHA. Refuses
     (with HEAD possibly one commit past the base) on a file mismatch, a failed commit, or
     an unsigned result; a timed-out commit raises EnvError."""
-    files = sorted(f for f in git("diff", "--cached", "--name-only", "--no-renames", "-z",
-                                  "HEAD").split("\0") if f)
+    files = sorted(nul_paths(run(["git", "diff", "--cached", "--name-only", "--no-renames", "-z",
+                                  "HEAD"], GIT_TIMEOUT_S, binary=True)[1]))
     if files != sorted(h["files"]):
         raise Refused("applied files %s differ from the staged list" % files)
     check_files(files, h["scope"])
