@@ -588,6 +588,12 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                     fillFrame(frames[depth++], BCI_ERROR, "break_cont_entry_null");
                     return false;
                 }
+                // Inside enterSpecial the live entry sits at SP. Once cleanup unlinks it,
+                // the chain names the parent, whose entry FP is not this frame's.
+                if (in_entry_nm && reinterpret_cast<uintptr_t>(cont_entry) != sp) {
+                    fillFrame(frames[depth++], BCI_ERROR, "break_cont_entry_fp");
+                    return false;
+                }
                 entry_fp = cont_entry->entryFP();
             } else {
                 bool known_boundary = VMStructs::isContReturnBarrier(walk_pc.raw())

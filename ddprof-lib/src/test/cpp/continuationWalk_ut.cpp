@@ -690,19 +690,20 @@ protected:
         if (tracked_child) {
             // Cross a child first, recover its parent's unlinked resolver frame,
             // then reach the grandparent boundary. Replaying the parent fails.
+            // Each entry lies at the SP its enterSpecial frame has at the call return.
             thread.entry = stack;
             stack[0] = (uintptr_t)&stack[14];
             stack[8] = (uintptr_t)&stack[40];
             stack[9] = (uintptr_t)LEAF_PC;
             stack[10] = (uintptr_t)&stack[40];
             stack[11] = (uintptr_t)sampled_pc;
-            stack[14] = (uintptr_t)&stack[26];
+            stack[14] = (uintptr_t)&stack[24];
             stack[22] = (uintptr_t)&stack[40];
             stack[23] = (uintptr_t)_cont_entry_return_pc;
+            stack[32] = (uintptr_t)&stack[40];
+            stack[33] = (uintptr_t)CARRIER_PC;
             stack[34] = (uintptr_t)&stack[40];
-            stack[35] = (uintptr_t)CARRIER_PC;
-            stack[36] = (uintptr_t)&stack[40];
-            stack[37] = (uintptr_t)THREAD_ENTRY_PC;
+            stack[35] = (uintptr_t)THREAD_ENTRY_PC;
             frame.pc() = (uintptr_t)_cont_entry_return_pc;
             frame.sp() = (uintptr_t)stack;
             frame.fp() = (uintptr_t)&stack[8];
@@ -1649,18 +1650,19 @@ TEST_F(ContinuationWalkTest, X64ExceptionFinalJumpRejectsInvalidReturnPc) {
     assertCarrierFromEntry(EntryPhase::Complete, EntryCase::X64ExceptionInvalidCarrierPc, 169);
 }
 
-TEST_F(ContinuationWalkTest, X64EntryReturnPcUsesExportedEntryWhenPhaseDecodingRejects) {
+#endif
+
+TEST_F(ContinuationWalkTest, EntryReturnPcUsesExportedEntryWhenPhaseDecodingRejects) {
     assertCarrierFromEntry(EntryPhase::Complete, EntryCase::ReturnPcUndecodableFrameExported);
 }
 
-TEST_F(ContinuationWalkTest, X64UndecodedReturnUsesEntryPublishedAtSp) {
+TEST_F(ContinuationWalkTest, UndecodedReturnUsesEntryPublishedAtSp) {
     assertCarrierFromEntry(EntryPhase::Complete, EntryCase::ReturnInsideEntryPublishedAtSp);
 }
 
-TEST_F(ContinuationWalkTest, X64UndecodedReturnRejectsUnlinkedEntry) {
+TEST_F(ContinuationWalkTest, UndecodedReturnRejectsUnlinkedEntry) {
     assertCarrierFromEntry(EntryPhase::Complete, EntryCase::ReturnInsideEntryUnlinked);
 }
-#endif
 
 TEST_F(ContinuationWalkTest, ReturnBarrierInteriorRetainsContinuationAncestry) {
     for (EntryCase test_case : {EntryCase::BarrierInterior, EntryCase::BarrierInteriorRoot, EntryCase::BarrierInteriorNativePrefix}) {
