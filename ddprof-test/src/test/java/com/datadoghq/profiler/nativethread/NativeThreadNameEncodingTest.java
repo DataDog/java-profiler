@@ -15,6 +15,7 @@ import java.util.Arrays;
 import java.util.Set;
 import java.util.TreeSet;
 import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -23,6 +24,15 @@ import org.junit.jupiter.api.Test;
  */
 public class NativeThreadNameEncodingTest extends AbstractProfilerTest {
   private static final String KEPT = "native-\u00e9\u4e2d";
+
+  @BeforeAll
+  static void preloadNativeLib() {
+    // Load before start() in @BeforeEach: start() then patches the library itself, so the test
+    // does not rely on Profiler::dlopen_hook to patch a library loaded after start().
+    if (Platform.isLinux() && !Platform.isJ9()) {
+      System.loadLibrary("ddproftest");
+    }
+  }
 
   @Test
   public void cutNativeThreadNameKeepsWholeCharacters() throws Exception {
