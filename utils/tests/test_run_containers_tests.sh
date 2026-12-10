@@ -408,7 +408,7 @@ test_zing_single_cell_and_matrix_rules() {
   run_runner "$MAIN" -- --container=podman --libc=glibc --jdk=21-zing --arch=x64 --config=debug
   check "21-zing glibc x64 debug exits 0 (got $STATUS)" equals "$STATUS" 0
   check "21-zing prints Zing test JDK" output_contains "Test JDK:   21-zing"
-  check "21-zing names jdk21-zing image" output_contains "Image:      java-profiler-test:glibc-jdk21-zing-x64"
+  check "21-zing names the digest-tagged zing image" output_contains "Image:      java-profiler-test:glibc-jdk21-zing-x64-b0d83507"
   check "21-zing wraps gradle in the quarantine classifier" \
     grep -qF "run_tests_with_retry.sh glibc-21-zing-debug-amd64" "$STATE"
 

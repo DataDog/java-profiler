@@ -79,6 +79,29 @@ parse_validation_log() {
   fi
 }
 
+# Downgrades a failed status to "quarantined" when the shared quarantine list
+# covers the cell and scenario with the entry's failure signature present, so
+# the dashboard history shows the same outcome as the PR gate and the detail
+# report. Sources the shared lib once.
+quarantine_status() {
+  local status="$1" config="$2" scenario="$3" log_path="$4"
+  if [ "${status}" != "failed" ]; then
+    printf '%s\n' "${status}"
+    return
+  fi
+  if [ -z "${QUARANTINE_LOADED:-}" ]; then
+    # shellcheck disable=SC1091  # same directory at runtime
+    . "${SCRIPT_DIR}/quarantine-lib.sh"
+    quarantine_load "$(quarantine_default_list)"
+    QUARANTINE_LOADED=1
+  fi
+  if quarantine_find "${config}" "${scenario}" "${log_path}" >/dev/null; then
+    echo "quarantined"
+  else
+    echo "${status}"
+  fi
+}
+
 # Initialize counters
 total_jobs=0
 passed_jobs=0
@@ -107,17 +130,17 @@ if [ -d "${RESULTS_BASE}" ]; then
 
     # Check profiler-only scenario
     s1_log="${config_dir}/profiler-only-${config_name}.log"
-    s1_status=$(parse_validation_log "$s1_log")
+    s1_status=$(quarantine_status "$(parse_validation_log "$s1_log")" "${config_name}" "profiler-only" "${s1_log}")
 
     # Check tracer+profiler scenario
     s2_log="${config_dir}/tracer-profiler-${config_name}.log"
-    s2_status=$(parse_validation_log "$s2_log")
+    s2_status=$(quarantine_status "$(parse_validation_log "$s2_log")" "${config_name}" "tracer-profiler" "${s2_log}")
 
-    # Count scenarios
+    # Count scenarios (quarantined is an observed, non-failing outcome)
     for status in "$s1_status" "$s2_status"; do
       if [ "$status" != "missing" ]; then
         total_scenarios=$((total_scenarios + 1))
-        if [ "$status" = "passed" ]; then
+        if [ "$status" = "passed" ] || [ "$status" = "quarantined" ]; then
           passed_scenarios=$((passed_scenarios + 1))
         elif [ "$status" = "failed" ]; then
           failed_scenarios=$((failed_scenarios + 1))
@@ -128,7 +151,8 @@ if [ -d "${RESULTS_BASE}" ]; then
     done
 
     # Determine job status
-    if [ "$s1_status" = "passed" ] && [ "$s2_status" = "passed" ]; then
+    if { [ "$s1_status" = "passed" ] || [ "$s1_status" = "quarantined" ]; } && \
+       { [ "$s2_status" = "passed" ] || [ "$s2_status" = "quarantined" ]; }; then
       passed_jobs=$((passed_jobs + 1))
     else
       failed_jobs=$((failed_jobs + 1))

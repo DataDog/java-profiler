@@ -1055,9 +1055,15 @@ if [[ -z "$JDK_URL" ]]; then
     exit 1
 fi
 
-# Image names for caching
+# Image names for caching. Zing images carry the pinned JDK digest in the tag:
+# an installer pin update must not silently reuse an image built with the old
+# JDK (the SHA-256 check only runs at image-build time).
 BASE_IMAGE_NAME="${BASE_IMAGE_PREFIX}:${LIBC}-${ARCH}"
-IMAGE_NAME="${IMAGE_PREFIX}:${LIBC}-jdk${JDK_VERSION}-${ARCH}"
+if [[ "$JDK_VARIANT" == "zing" ]]; then
+    IMAGE_NAME="${IMAGE_PREFIX}:${LIBC}-jdk${JDK_VERSION}-${ARCH}-${JDK_SHA256:0:8}"
+else
+    IMAGE_NAME="${IMAGE_PREFIX}:${LIBC}-jdk${JDK_VERSION}-${ARCH}"
+fi
 
 # Container platform for cross-architecture support
 CONTAINER_PLATFORM=""
