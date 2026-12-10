@@ -319,6 +319,16 @@ run in the `shell-unit-tests` job.
 
 ---
 
+## Benchmarks
+
+`speedlab` is the standard benchmark for the profiler. GitLab CI does not run a
+benchmark pipeline. The `benchmarks` page on GitHub Pages keeps the historical
+Renaissance results and receives no new runs.
+
+The reliability jobs still use `renaissance.jar` as a workload, not as a benchmark.
+
+---
+
 ## Why the Split
 
 | Bug class | Caught by |
