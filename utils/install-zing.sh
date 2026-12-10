@@ -311,7 +311,7 @@ mkdir -p "${PARENT_DIR}"
         # installer that took the name in that instant owns it instead.
         trash="${lock_file}.stale.$$"
         if mv "${lock_file}" "${trash}" 2>/dev/null; then
-          tpid=$(cat "${trash}" 2>/dev/null || true)
+          tpid=$(tail -n 1 "${trash}" 2>/dev/null || true)
           if [ "${tpid}" = "${owner_pid}" ]; then
             rm -f "${trash}"
             continue

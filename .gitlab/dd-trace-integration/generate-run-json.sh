@@ -206,10 +206,11 @@ if [ "$VERBOSE" = "true" ]; then
   echo "" >&2
 fi
 
-# Determine overall status
+# Determine overall status: quarantined cells are non-gating but completed,
+# so a run with failures AND quarantined cells is partial, not failed.
 if [ $failed_jobs -eq 0 ] && [ $total_jobs -gt 0 ]; then
   status="passed"
-elif [ $passed_jobs -eq 0 ] && [ $total_jobs -gt 0 ]; then
+elif [ $passed_jobs -eq 0 ] && [ $quarantined_jobs -eq 0 ] && [ $total_jobs -gt 0 ]; then
   status="failed"
 elif [ $total_jobs -eq 0 ]; then
   status="unknown"
