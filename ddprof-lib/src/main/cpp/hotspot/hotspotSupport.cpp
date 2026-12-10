@@ -476,7 +476,8 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
         bool in_entry_nm = continuation_entry_nm != nullptr
                 && CodeHeap::findNMethod(walk_pc.raw()) == continuation_entry_nm;
         bool exact_entry_pc = !walk_pc.isReturnAddress() && in_entry_nm;
-        // Depth cannot tell: unsymbolized native frames are unwound without recording one.
+        // Only at the interrupted pc/sp do frame's registers describe enterSpecial; depth
+        // does not tell, since some native frames are unwound without being recorded.
         bool sampled_entry = exact_entry_pc && leaf.owns(walk_pc, sp);
         // A remount samples enterSpecial before thaw while its callers are still frozen,
         // so no PC sampled inside it proves the stack complete, its exception exit included.
