@@ -181,7 +181,7 @@ class WatchReleaseTest(unittest.TestCase):
         self.assertEqual(self.notify.call_count, 2)
 
     def test_malformed_pipeline_timestamp_falls_back_to_job_start(self):
-        for value in ("not-a-timestamp", "2026-13-45T99:99:99Z", rfc3339(EPOCH - 7200).replace("Z", "")):
+        for value in ("not-a-timestamp", "2026-13-45T99:99:99Z"):
             with self.subTest(value=value):
                 self.now = 0
                 self.log.seek(0)
@@ -191,6 +191,15 @@ class WatchReleaseTest(unittest.TestCase):
                 with patch.dict(os.environ, {"CI_PIPELINE_CREATED_AT": value}):
                     self.assertEqual(watcher.watch(TAG, SHA, deadline=180), 0)
                 self.assertEqual(self.notify.call_count, 2)
+
+    def test_offsetless_pipeline_timestamp_does_not_anchor_the_floor(self):
+        # A timestamp without a UTC offset must not anchor the floor: naive parsing
+        # yields an earlier floor that would accept this stale run.
+        stale = run(DRAFT, 11, created_at=rfc3339(EPOCH - 5000))
+        self.fetch.side_effect = [[stale, run(ASSETS, 22, created_at=rfc3339(EPOCH - 5000))], [], []]
+        with patch.dict(os.environ, {"CI_PIPELINE_CREATED_AT": rfc3339(EPOCH - 7200).replace("Z", "")}):
+            self.assertEqual(watcher.watch(TAG, SHA, deadline=180), 1)
+        self.notify.assert_not_called()
 
     def test_accepts_runs_created_shortly_before_the_watcher_started(self):
         recent = run(DRAFT, 11, created_at=rfc3339(EPOCH - 60))
