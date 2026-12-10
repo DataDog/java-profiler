@@ -72,6 +72,13 @@ case "$1" in
 esac
 STUB_GIT
 chmod +x "$STUB/git"
+# The publishers must stay offline: a PR lookup for a non-main branch calls curl.
+cat > "$STUB/curl" <<'STUB_CURL'
+#!/bin/bash
+echo "curl $*" >> "$CURL_STUB_LOG"
+exit 1
+STUB_CURL
+chmod +x "$STUB/curl"
 
 for name in reliability dd-trace-integration; do
   publisher="${HERE}/../../${name}/publish-gh-pages.sh"
@@ -86,9 +93,15 @@ for name in reliability dd-trace-integration; do
   out="$WORK/stub-out-$name"
   home=$(mktemp -d "$WORK/home.XXXXXX")
   (cd "$home" && env -u DDOCTOSTS_ID_TOKEN HOME="$home" PATH="$STUB:$PATH" \
-      GITHUB_TOKEN=dummy-token GIT_STUB_OUT="$out" \
+      DDPROF_COMMIT_BRANCH=main GITHUB_TOKEN=dummy-token GIT_STUB_OUT="$out" \
+      CURL_STUB_LOG="$WORK/curl-$name.log" \
       bash "$publisher" "$home/no-results") >"$WORK/publisher-$name.log" 2>&1
   status=$?
+  if [ -s "$WORK/curl-$name.log" ]; then
+    fail "$name publisher made a network call: $(head -n 1 "$WORK/curl-$name.log")"
+  else
+    pass "$name publisher makes no network call"
+  fi
   if [ "$status" -ne 0 ]; then
     fail "$name publisher exited $status: $(tail -n 5 "$WORK/publisher-$name.log")"
   elif [ ! -s "$out/benchmarks/index.md" ]; then
