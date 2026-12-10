@@ -10,6 +10,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.datadoghq.profiler.AbstractProfilerTest;
 import com.datadoghq.profiler.DeoptScenario;
+import com.datadoghq.profiler.JfrEvent;
+import com.datadoghq.profiler.JfrFrame;
+import com.datadoghq.profiler.JfrStackTrace;
 import com.datadoghq.profiler.Platform;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -36,13 +39,15 @@ public class DeoptimizedFrameWallClockTest extends AbstractProfilerTest {
   @Test
   public void deoptimizedFrameIsDecodedFromTheSavedPc() throws Exception {
     long deoptimizedWalks = 0;
+    String worker = null;
     // The caller compiles in the background, so an attempt may run it interpreted; each retry
     // warms up a fresh copy whose CHA dependency has not been broken yet.
     for (int attempt = 0; attempt < 5 && deoptimizedWalks <= 0; attempt++) {
       DeoptScenario scenario = DeoptScenario.warmUp();
       long before = counter(DEOPT_ORIGINAL_PC);
+      worker = "deopt-wall-" + attempt;
       scenario.runInCaller(
-          "deopt-wall-" + attempt,
+          worker,
           () -> {
             registerCurrentThreadForWallClockProfiling();
             scenario.deoptimizeCaller();
@@ -57,6 +62,40 @@ public class DeoptimizedFrameWallClockTest extends AbstractProfilerTest {
     }
     stopProfiler();
     assertTrue(deoptimizedWalks > 0, "no deoptimized frame was walked: " + counters());
+    // While the worker sleeps, call() is the deoptimized frame. Decoded from the deopt handler
+    // pc, it would show bci 0, or be missing when the JIT inlined it into accept().
+    int sleeping = 0;
+    for (JfrEvent sample : verifyEvents("datadog.MethodSample")) {
+      JfrStackTrace stack = sample.getStackTrace();
+      if (!worker.equals(sample.getThreadName("eventThread")) || !hasMethod(stack, "sleep")) {
+        continue;
+      }
+      sleeping++;
+      JfrFrame call = findCallerFrame(stack);
+      assertNotNull(call, () -> "no DeoptCaller.call frame: " + sample.getStackTraceString());
+      assertTrue(
+          call.bytecodeIndex() > 0, () -> "call() at bci 0: " + sample.getStackTraceString());
+    }
+    assertTrue(sleeping > 0, "no wall-clock sample of " + worker + " in Thread.sleep");
+  }
+
+  private static boolean hasMethod(JfrStackTrace stack, String name) {
+    for (JfrFrame frame : stack.frames()) {
+      if (name.equals(frame.methodName())) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static JfrFrame findCallerFrame(JfrStackTrace stack) {
+    for (JfrFrame frame : stack.frames()) {
+      if ("call".equals(frame.methodName())
+          && DeoptScenario.DeoptCaller.class.getName().equals(frame.className())) {
+        return frame;
+      }
+    }
+    return null;
   }
 
   private Map<String, Long> counters() {

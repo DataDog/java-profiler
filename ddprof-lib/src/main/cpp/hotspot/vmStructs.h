@@ -1261,8 +1261,8 @@ DECLARE(VMNMethod)
     // True if pc is a deopt handler entry that frame::deoptimize() writes over
     // the return address of a frame of this nmethod still on a stack.
     bool isDeoptPc(const void* pc) {
-        // JDK 8 and 23+ use offsets from the nmethod header. JDK 8's MH handler is not mapped:
-        // aarch64 JDK 8 keeps the unextended sp of an MH call site in fp, not in sp.
+        // JDK 8 and 23+ use offsets from the nmethod header. JDK 8's MH handler is not mapped on
+        // any architecture: aarch64 JDK 8 keeps the unextended sp of an MH call site in fp, not sp.
         if (_nmethod_deopt_handler_offset >= 0) {
             return pc == at(*reinterpret_cast<const int*>(at(_nmethod_deopt_handler_offset))) ||
                    (_nmethod_deopt_mh_handler_offset >= 0 &&

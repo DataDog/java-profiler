@@ -123,7 +123,6 @@ public class AllocStackVerifyTest extends AbstractProfilerTest {
   public void deoptimizedFramesMatchGetStackTrace() throws Exception {
     // Counts only walks that decoded a deoptimized frame from its saved pc and were then
     // compared with GetStackTrace: a walk that loses a frame past it falls back unverified.
-    long before = counter(VERIFIED_DEOPT);
     long verifiedDeoptWalks = 0;
     // The caller compiles in the background, so an attempt may run it interpreted; each retry
     // warms up a fresh copy whose CHA dependency has not been broken yet.
@@ -136,13 +135,14 @@ public class AllocStackVerifyTest extends AbstractProfilerTest {
       Map<String, Long> end = profiler.getDebugCounters();
       long baselineVerified = delta(start, end, "alloc_stack_verified");
       long baselineDeopt = delta(start, end, VERIFIED_DEOPT);
+      assertTrue(baselineVerified > 0, "the baseline verified no walk: " + end);
       assertTrue(
           baselineDeopt < baselineVerified,
           "walks without a deoptimized frame counted as deoptimized: "
               + baselineDeopt
               + " of "
               + baselineVerified);
-      before += baselineDeopt;
+      long before = counter(VERIFIED_DEOPT);
       scenario.runInCaller(
           "deopt-walk-" + attempt,
           () -> {
