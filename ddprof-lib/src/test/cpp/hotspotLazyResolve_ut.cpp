@@ -21,6 +21,7 @@
 #include <cinttypes>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <set>
@@ -447,7 +448,13 @@ private:
         *generic = nullptr;
         return JVMTI_ERROR_NONE;
     }
-    static jvmtiError JNICALL deallocate(jvmtiEnv*, unsigned char*) { return JVMTI_ERROR_NONE; }
+    // Deallocate must free: overrideWithJVMTISignature() releases the
+    // GetClassSignature() buffers through it, and a leak sanitizer run fails
+    // on a no-op.
+    static jvmtiError JNICALL deallocate(jvmtiEnv*, unsigned char* mem) {
+        free(mem);
+        return JVMTI_ERROR_NONE;
+    }
     static jvmtiError JNICALL getClassStatus(jvmtiEnv*, jclass, jint* status) {
         *status = JVMTI_CLASS_STATUS_PREPARED;
         return JVMTI_ERROR_NONE;
