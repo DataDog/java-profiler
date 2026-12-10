@@ -22,17 +22,16 @@
 #   CHAOS_WORK_DIR    scratch dir for the patched agent, downloaded jars, and
 #                     hs_err.log (default: <repo>/.chaos-harness).
 #   CHAOS_REFRESH_AGENT=1  force re-download of dd-java-agent.jar even if cached.
-#   CHAOS_EVIDENCE_DIR  where crash evidence (cores, replay/JFR crash files,
-#                     native-memory samples) is written (default: <work dir>/evidence).
-#                     Cleared at start; a non-empty directory a previous run did not
-#                     stamp is refused. See utils/chaos-evidence.sh for the knobs.
+#   CHAOS_NATIVE_MEMORY_LOG  native-memory sample log, replaced on every run
+#                     (default: <work dir>/native-memory.log). See
+#                     utils/chaos-native-memory.sh for the sampling knobs.
 
 set +e
 
 HERE="$( cd "$( dirname "${BASH_SOURCE[0]}" )" >/dev/null 2>&1 && pwd )"
 ROOT="$( cd "${HERE}/.." >/dev/null 2>&1 && pwd )"
-# shellcheck source=utils/chaos-evidence.sh
-. "${HERE}/chaos-evidence.sh"
+# shellcheck source=utils/chaos-native-memory.sh
+. "${HERE}/chaos-native-memory.sh"
 
 RUNTIME=${1}
 CONFIG=${2:-profiler+tracer}
@@ -266,13 +265,8 @@ rm -rf "${DDPROF_ROOT}"
 trap 'chaos_stop_sampler; rm -rf "${DDPROF_ROOT}"' EXIT
 echo "disk usage ($(dirname "${DDPROF_ROOT}")): $(df -h "$(dirname "${DDPROF_ROOT}")" | awk 'NR==2{print $3" used / "$2" total ("$5" full)"}')"
 
-EVIDENCE_DIR="${CHAOS_EVIDENCE_DIR:-${WORK_DIR}/evidence}"
-chaos_prepare_evidence_dir "${EVIDENCE_DIR}" || exit 1
-chaos_log_core_settings
-CHAOS_NEWER_THAN="${EVIDENCE_DIR}/.run-start"
-export CHAOS_NEWER_THAN
-chaos_jvm_env
-echo "chaos JVM environment: ${CHAOS_JVM_ENV[*]%%=*}"
+NATIVE_MEMORY_LOG="${CHAOS_NATIVE_MEMORY_LOG:-${WORK_DIR}/native-memory.log}"
+rm -f "${NATIVE_MEMORY_LOG}"
 
 # -XX:+ExitOnOutOfMemoryError: without it, a heap OOME is "recoverable" and
 # every other allocating thread throws its own OutOfMemoryError over the
@@ -282,9 +276,8 @@ echo "chaos JVM environment: ${CHAOS_JVM_ENV[*]%%=*}"
 # OOME instead, so a failure is a single, diagnosable event.
 CHAOS_START=$(date +%s)
 # Backgrounded (then waited on) so the sampler can follow the JVM's lifetime.
-# `env -i` keeps only CHAOS_JVM_ENV and execs java, so the JVM stays timeout's child.
 timeout "$((RUNTIME + 300))" \
-env -i "${CHAOS_JVM_ENV[@]}" "$(command -v java)" -javaagent:"${PATCHED_AGENT}" \
+java -javaagent:"${PATCHED_AGENT}" \
      --add-opens java.base/java.lang=ALL-UNNAMED \
      ${ENABLEMENT} \
      -Ddd.profiling.upload.period=10 \
@@ -306,7 +299,7 @@ env -i "${CHAOS_JVM_ENV[@]}" "$(command -v java)" -javaagent:"${PATCHED_AGENT}" 
 CHAOS_TIMEOUT_PID=$!
 # A cancelled job signals this shell; forward it so the JVM is not orphaned.
 trap 'kill "${CHAOS_TIMEOUT_PID}" 2>/dev/null' TERM INT
-chaos_start_sampler "${CHAOS_TIMEOUT_PID}" "${EVIDENCE_DIR}/native-memory.log"
+chaos_start_sampler "${CHAOS_TIMEOUT_PID}" "${NATIVE_MEMORY_LOG}"
 # A trapped signal makes `wait` return early; keep waiting until the JVM is really gone.
 wait "${CHAOS_TIMEOUT_PID}"
 RC=$?
@@ -335,8 +328,6 @@ if [ $RC -ne 0 ]; then
   if [ $RC -eq 3 ]; then
     CRASH_MSG="Chaos harness hit heap OOME too early (RC=3 at ${CHAOS_ELAPSED}s/${RUNTIME}s) — antagonists didn't get a fair run"
   fi
-  # Crash side files land in the JVM's cwd (this shell's) or the core_pattern directory.
-  chaos_collect_crash_files "${EVIDENCE_DIR}" "$(pwd)" "$(dirname "${HS_ERR}")" "$(chaos_core_pattern_dir)"
   if [ -f "${HS_ERR}" ]; then
     SIG=$(grep -m1 '^siginfo:' "${HS_ERR}" 2>/dev/null | tr -d '\n' | cut -c1-120)
     FRAME=$(grep -m1 'libjavaProfiler\|AsyncProfiler' "${HS_ERR}" 2>/dev/null | sed 's/^[[:space:]]*//' | tr -d '\n' | cut -c1-120)
