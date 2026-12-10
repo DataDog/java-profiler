@@ -90,7 +90,8 @@ bool ContEntryTable::exceptionLayout(VMNMethod* nm, const void* pc, bool return_
 #ifdef __aarch64__
 int ContEntryTable::spillWords(VMNMethod* nm, const void* pc) {
     const Entry* entry = entryAt(nm, pc);
-    return entry != nullptr ? entry->spill_words : 0;
+    // "No spill" cannot be the unknown answer: a live spill moves the entry frame up two words.
+    return entry != nullptr ? entry->spill_words : HotspotStackFrame::continuationEntrySpillWords(nm, pc);
 }
 #endif
 

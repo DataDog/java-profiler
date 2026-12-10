@@ -43,12 +43,19 @@ public:
     }
 };
 
+class ContEntryTableTestAccessor : public ContEntryTable {
+public:
+    static void markBuilding() { _state = BUILDING; }
+};
+
 class HotspotSupportTestAccessor {
 public:
     static int walk(void* context, ASGCT_CallFrame* frames, StackWalkFeatures features,
-                    int max_depth, bool* truncated, EventType event_type = EXECUTION_SAMPLE) {
+                    int max_depth, bool* truncated, EventType event_type = EXECUTION_SAMPLE,
+                    bool table_building = false) {
         // Each fixture installs its own enterSpecial code, often at a reused address.
         ContEntryTable::resetForTesting();
+        if (table_building) ContEntryTableTestAccessor::markBuilding();
         return HotspotSupport::walkVM(context, frames, max_depth, features,
                                      event_type, 0, truncated);
     }
@@ -234,7 +241,7 @@ protected:
         LeafSpillBeforeSave, LeafSpillMove, LeafSpillCall, LeafSpillRestore, LeafSpillAfterRestore,
         LeafSpillOneMove, LeafSpillMovn, LeafSpillLogicalImmediate, LeafSpillFourMoves, LeafSpillNativePrefix,
         LeafSpillNativePrefixExportedNull, LeafSpillNativePrefixExportedParent, LeafSpillNativePrefixExportedTrackedChild,
-        LeafSpillNativePrefixExportedInvalidSize, LeafSpillUnknownSequence,
+        LeafSpillNativePrefixExportedInvalidSize, LeafSpillNativePrefixTableBuilding, LeafSpillUnknownSequence,
         BarrierInterior, BarrierInteriorRoot, BarrierInteriorNativePrefix, ThawStubInteriorNativePrefix,
         X64ExceptionNativePrefixExportedNull, X64ExceptionNativePrefixExportedParent,
         X64ExceptionSample, X64ExceptionSampleExportedNull, X64ExceptionSampleExportedParent,
@@ -278,7 +285,8 @@ protected:
         bool signal_restored = test_case == EntryCase::SignalRestoredEntry ||
                 test_case == EntryCase::SignalRestoredEntryWithoutCarrierFrames || unrecorded_leaf;
         bool invalid_exported_size = test_case == EntryCase::LeafSpillNativePrefixExportedInvalidSize;
-        bool leaf_native_prefix = test_case == EntryCase::LeafSpillNativePrefix ||
+        bool table_building = test_case == EntryCase::LeafSpillNativePrefixTableBuilding;
+        bool leaf_native_prefix = test_case == EntryCase::LeafSpillNativePrefix || table_building ||
                 test_case == EntryCase::LeafSpillNativePrefixExportedNull || test_case == EntryCase::LeafSpillNativePrefixExportedParent || tracked_child || invalid_exported_size;
         alignas(16) uintptr_t stack_storage[52]{};
         uintptr_t* stack = stack_storage + 4; // room for a native frame and the temporary VM-leaf spill
@@ -724,7 +732,7 @@ protected:
         auto framesize_fallback_before = Counters::getCounter(WALKVM_STUB_FRAMESIZE_FALLBACK);
         auto thaw_hits_before = Counters::getCounter(WALKVM_CONT_THAW_HIT);
         int depth = HotspotSupportTestAccessor::walk(&context, frames, features, MAX_DEPTH, truncated_out,
-                                                     unrecorded_leaf ? MALLOC_SAMPLE : EXECUTION_SAMPLE);
+                                                     unrecorded_leaf ? MALLOC_SAMPLE : EXECUTION_SAMPLE, table_building);
         leaf_row->flags = 0;
         if (signal_restored) {
             int leaf_frames = unrecorded_leaf ? 0 : 1;
@@ -1722,6 +1730,10 @@ TEST_F(ContinuationWalkTest, EntryVmLeafSpillWithNativePrefixIgnoresExportedPare
 
 TEST_F(ContinuationWalkTest, EntryVmLeafSpillWithExportedMetadataAdvancesTrackedChildToParent) {
     assertCarrierFromEntry(EntryPhase::Complete, EntryCase::LeafSpillNativePrefixExportedTrackedChild);
+}
+
+TEST_F(ContinuationWalkTest, EntryVmLeafSpillRetainsCarrierWhileTheLayoutTableIsUnpublished) {
+    assertCarrierFromEntry(EntryPhase::Complete, EntryCase::LeafSpillNativePrefixTableBuilding);
 }
 
 TEST_F(ContinuationWalkTest, EntryVmLeafSpillRejectsInconsistentExportedFrameSize) {
