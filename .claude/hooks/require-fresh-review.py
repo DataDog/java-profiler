@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
 # Copyright 2026, Datadog, Inc.
-"""Claude Code PreToolUse hook: block commands that mention `gh pr create|new|ready|edit`
-while the branch's review marker is stale, `gh pr create` whose title and body reference
-no ticket or violate the pr-writing conventions (template sections, human-review
-assessment, human_review:* label agreement), `gh pr ready` whose PR description was last
-edited before the PR's head commit or whose live description and labels violate the
-conventions, and `gh pr edit` whose resulting description or labels would violate the
-conventions. A single plain `gh pr create|new|ready` call that certainly targets another
-repository than this one is not gated. Pushes are gated by .githooks/pre-push."""
+"""Claude Code PreToolUse hook: block `gh pr create|new|ready` while the branch's review
+marker is stale. Create also checks the ticket reference and PR-writing conventions;
+ready checks description freshness and whether the live description and labels satisfy
+those conventions. `gh pr edit` skips the marker and freshness checks but checks the
+conventions when changing the description or labels. A single plain create/new/ready
+call that certainly targets another repository is not gated. Pushes are gated by
+.githooks/pre-push."""
 
 import base64
 import json
@@ -23,8 +22,11 @@ import sys
 # commands cannot hide it. The cost is a false block when the text is only quoted.
 PR_CMD = re.compile(r"\bgh\b[^\n]*?\bpr\s+(create|new|ready|edit)\b([^\n;&|)]*)")
 # Anything that can point gh or git at another checkout than the payload cwd.
-DIR_CHANGE = re.compile(r"(^|[\s;&|(){}])(cd|pushd|popd)(\s|$)|\bGIT_(DIR|WORK_TREE)="
-                        r"|\benv\b[^\n;&|]*\s(-C|--chdir)\b", re.M)
+DIR_CHANGE = re.compile(r"(^|[\s;&|(){}'\"])(cd|pushd|popd)([\s;&|(){}'\"]|$)"
+                        r"|\bGIT_(DIR|WORK_TREE)=|\benv\b[^\n;&|]*\s(-C|--chdir)\b", re.M)
+# Only a single direct gh PR command can treat every quoted argument as data.
+SIMPLE_PR = re.compile(r"gh[ \t]+(?:(?:-R[ \t]*|--repo(?:=|[ \t]+))[^ \t]+[ \t]+)?"
+                       r"pr[ \t]+(?:create|new|ready|edit)(?=[ \t]|$)")
 # The hook runs before the command, so a git step that moves HEAD in the same command
 # would be judged on the pre-command state.
 GIT_STATE_CHANGE = re.compile(r"\bgit\b[^\n;&|]*?\s(commit|switch|checkout|rebase|reset|"
@@ -125,57 +127,64 @@ def trusted_policy_commit(cwd):
 
 
 def strip_quoted_literals(command):
-    """Remove quoted spans that hold no code, so a title/body literal such as
-    "fix git checkout bug" does not trip the git-state and checkout-change gates.
-    One forward pass models the quoting it can pin down: a backslash escapes the
-    next character outside quotes, inside double quotes and inside $'...' ANSI-C
-    strings; inside a plain single-quoted span a backslash is literal and the first
-    quote closes the span. A double-quoted span containing $( or a backtick stays
-    (its contents execute); single-quoted and ANSI-C spans never execute and always
-    go. Anything else -- an unterminated quote, a trailing escape -- keeps the whole
-    command, failing toward gating: a scanner that mistracks pairing must never
-    strip code."""
-    out = []
-    i = 0
-    n = len(command)
+    """Remove top-level comments and mask quoted data only in a plain gh PR call.
+    Other commands may interpret a quoted argument as code (e.g. bash -c or eval).
+    If shell syntax makes quote/comment boundaries uncertain, use the raw input."""
+    out, masked = [], []
+    word_start, simple = True, True
+    operators = ";&|()<>"
+    i, n = 0, len(command)
     while i < n:
         ch = command[i]
+        pair = command[i:i + 2]
+        if ch == "#" and word_start:
+            end = command.find("\n", i)
+            i = end if end != -1 else n
+            continue
+        if ch == "`" or pair in ("$(", "${", "$[", '$"', "<<", "<(", ">(", "((", "[["):
+            return command
         if ch == "\\":
-            # an escaped pair is data everywhere bash honors the escape (outside
-            # quotes and inside double quotes); treating it as data inside single
-            # quotes cannot happen -- the single-quote branch never skips escapes
-            out.append(command[i:i + 2])
+            if len(pair) == 1:
+                return command
+            if pair == "\\\n":
+                # Joining a split token may form new syntax, such as a heredoc operator.
+                if not word_start or (i and command[i - 1] in operators):
+                    return command
+            else:
+                word_start = False
+                out.append(pair)
+                masked.append(pair)
             i += 2
             continue
-        if ch not in "'\"":
-            out.append(ch)
-            i += 1
+        ansi = pair == "$'"
+        if ansi or ch in "'\"":
+            quote = "'" if ansi else ch
+            j = i + (2 if ansi else 1)
+            while j < n and command[j] != quote:
+                if (quote == '"' or ansi) and command[j] == "\\":
+                    if quote == '"' and command[j + 1:j + 2] == "\n":
+                        return command  # May join an expansion opener across two lines.
+                    j += 2
+                    continue
+                if quote == '"' and (command[j] == "`" or command[j:j + 2] in ("$(", "${", "$[")):
+                    return command
+                j += 1
+            if j >= n:
+                return command
+            out.append(command[i:j + 1])
+            masked.append("_literal_")  # Keep the word boundary, including for adjacent spans.
+            i = j + 1
+            word_start = False
             continue
-        # $'...' ANSI-C quoting honors backslash escapes like double quotes do;
-        # a plain single-quoted span does not. An odd backslash run before the $
-        # escapes it, and bash then reads a plain quote.
-        ansi = ch == "'" and i > 0 and command[i - 1] == "$"
-        if ansi:
-            k, slashes = i - 2, 0
-            while k >= 0 and command[k] == "\\":
-                slashes += 1
-                k -= 1
-            ansi = slashes % 2 == 0
-        j = i + 1
-        while j < n:
-            if (ch == '"' or ansi) and command[j] == "\\":
-                j += 2
-                continue
-            if command[j] == ch:
-                break
-            j += 1
-        if j >= n:
-            return command
-        span = command[i:j + 1]
-        if ch != "'" and ("$(" in span or "`" in span):
-            out.append(span)
-        i = j + 1
-    return "".join(out)
+        operator = ch in operators
+        simple = simple and not operator
+        word_start = operator or ch in " \t\n"
+        out.append(ch)
+        masked.append(ch)
+        i += 1
+    text = "".join(masked)
+    candidate = text.strip(" \t\n")
+    return text if simple and "\n" not in candidate and SIMPLE_PR.match(candidate) else "".join(out)
 
 
 def words(text):
@@ -569,9 +578,8 @@ def remote_urls(top):
 
 
 def known_repo(name, top):
-    """True when the bare owner/repo `name` is the protected repository or one of the
-    checkout's remotes, False when it certainly is not. Callers pass a name gh itself
-    resolved (from the PR's URL), so no -R spelling enumeration happens here."""
+    """True for the protected repo or a matching remote, False for a certainly foreign
+    repo, and None when uncertain. The caller uses gh's resolved PR URL, not -R."""
     n = name.strip().rstrip("/")
     if n.endswith(".git"):
         n = n[:-4]
@@ -588,9 +596,7 @@ def known_repo(name, top):
             else:
                 return None
         elif "." in host or ":" in host:
-            # Another host: not confidently ours. The caller keeps the command gated
-            # and the query's isCrossRepository decides for real.
-            return None
+            return None  # Unrecognized host: the caller cannot exempt on this evidence.
         elif re.fullmatch(r"[\w.-]+/[\w.-]+", n):
             target = n.lower()  # bare owner/repo
         else:
@@ -737,7 +743,7 @@ def edit_reason(top, cwd, args_text, pre_text, policy_commit=None):
     if pr.get("isCrossRepository"):
         return None  # a fork PR: CI exempts fork PRs
     m_url = PR_URL.fullmatch(pr.get("url") or "")
-    if m_url and not known_repo(m_url.group(1), top):
+    if m_url and known_repo(m_url.group(1), top) is False:
         return None  # another repository's non-fork PR
     if not touches_body:
         body = pr.get("body") or ""  # only the labels changed: judge the live description
@@ -855,15 +861,16 @@ def main():
         return 0  # canonical ref exists at a pre-gate commit lacking the gate
     if foreign_target(typed, top):
         return 0  # a PR in another repository: not this repo's policy
+    gate_text = strip_quoted_literals(typed)
     if policy_commit is None:
         print("Blocked `gh pr`: canonical policy ref is missing; fetch it first (%s)."
               % hint, file=sys.stderr)
         return 2
     for m, sub, args in gated:
-        if DIR_CHANGE.search(strip_quoted_literals(command)):
+        if DIR_CHANGE.search(gate_text):
             reason = "the command may act on another checkout (cd, pushd, env -C or " \
                      "GIT_DIR).\nRun `gh pr %s` from the branch's worktree without it." % sub
-        elif GIT_STATE_CHANGE.search(strip_quoted_literals(command)):
+        elif GIT_STATE_CHANGE.search(gate_text):
             reason = "the command also changes git state (commit, switch, rebase, ...), " \
                      "which the check cannot see beforehand.\nRun `gh pr %s` as its own " \
                      "command." % sub

@@ -45,7 +45,7 @@ class WorkflowShellTest(unittest.TestCase):
         path.write_text(f"#!/bin/bash\nset -e\n{body}")
         path.chmod(0o700)
 
-    def run_step(self, script, expressions=None, *, expected_exit=0, **env):
+    def run_step(self, script, expressions=None, *, expected_exit=0, expected_error=None, **env):
         expressions = expressions or {}
         script = re.sub(r"\$\{\{\s*(\S+?)\s*\}\}",
                         lambda match: expressions[match[1]], script)
@@ -56,6 +56,8 @@ class WorkflowShellTest(unittest.TestCase):
             capture_output=True, timeout=10,
         )
         self.assertEqual(result.returncode, expected_exit, result.stderr + result.stdout)
+        if expected_error is not None:
+            self.assertIn(expected_error, result.stderr)
         return result.stdout
 
     def test_configurations_write_outputs_to_path_with_spaces(self):
@@ -63,6 +65,25 @@ class WorkflowShellTest(unittest.TestCase):
         output = self.sandbox / "github outputs"
         self.run_step(script, {}, GITHUB_OUTPUT=str(output))
         self.assertEqual(output.read_text(), 'configurations=["debug"]\n')
+
+    def test_pr_conventions_bootstrap_requires_validator_on_main_or_pr_head(self):
+        script = step_script("pr-conventions.yml",
+                             "Check PR template sections and human-review label agreement")
+        validator = Path(".github/scripts/check_pr_conventions.py")
+        with self.subTest(validator="neither checkout"):
+            self.run_step(script, expected_exit=1, expected_error="on neither main nor the PR head")
+
+        head = self.sandbox / "pr-head" / validator
+        head.parent.mkdir(parents=True)
+        head.write_text('raise SystemExit("must not execute the PR head validator")\n')
+        with self.subTest(validator="PR head only"):
+            self.assertIn("skipped (bootstrap)", self.run_step(script))
+
+        main = self.sandbox / validator
+        main.parent.mkdir(parents=True)
+        main.write_text('print("main validator ran")\nraise SystemExit(7)\n')
+        with self.subTest(validator="both checkouts"):
+            self.assertEqual("main validator ran\n", self.run_step(script, expected_exit=7))
 
     def test_jira_filing_publishes_key_or_warns(self):
         script = step_script("certification.yml", "File PROF ticket")

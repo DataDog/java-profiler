@@ -94,6 +94,18 @@ EXPECTED_LABELS = {
 }
 
 
+def fence_delimiter(line, opener=""):
+    """Return a valid opening or closing marker for the current fence state."""
+    match = FENCE.match(line)
+    if not match:
+        return ""
+    marker, info = match.groups()
+    if opener:
+        return marker if marker.startswith(opener) and not info.strip() else ""
+    # CommonMark disallows backticks in a backtick fence's info string.
+    return "" if marker[0] == "`" and "`" in info else marker
+
+
 def scan_fences_and_comments(text):
     """One pass over the raw lines tracking HTML comments and fences together: fence
     markers are inert inside a comment and comment syntax is inert inside a fence, so
@@ -106,9 +118,7 @@ def scan_fences_and_comments(text):
     in_comment = False
     for line in text.splitlines(keepends=True):
         if in_fence:
-            m = FENCE.match(line)
-            if m and m.group(1)[0] == fence_char[0] and len(m.group(1)) >= len(fence_char) \
-                    and not m.group(2).strip():
+            if fence_delimiter(line, fence_char):
                 in_fence = False
             stripped.append(line)
             flags.append(True)
@@ -121,9 +131,9 @@ def scan_fences_and_comments(text):
                 continue
             line = line[end + 3:]
             in_comment = False
-        m = FENCE.match(line)
-        if m:
-            in_fence, fence_char = True, m.group(1)
+        marker = fence_delimiter(line)
+        if marker:
+            in_fence, fence_char = True, marker
             stripped.append(line)
             flags.append(True)
             continue
@@ -176,17 +186,9 @@ def fence_flags(lines):
     in_fence = False
     fence_char = ""
     for line in lines:
-        m_fence = FENCE.match(line)
-        if m_fence:
-            marker, info = m_fence.group(1), m_fence.group(2)
-            if not in_fence:
-                if marker[0] == "`" and "`" in info:
-                    flags.append(False)
-                    continue
-                in_fence, fence_char = True, marker
-            elif marker[0] == fence_char[0] and len(marker) >= len(fence_char) \
-                    and not info.strip():
-                in_fence = False
+        marker = fence_delimiter(line, fence_char if in_fence else "")
+        if marker:
+            in_fence, fence_char = not in_fence, marker
         flags.append(in_fence)
     return flags
 
