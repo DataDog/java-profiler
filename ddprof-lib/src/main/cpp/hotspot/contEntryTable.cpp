@@ -5,6 +5,7 @@
 
 #include "hotspot/contEntryTable.h"
 #include "counters.h"
+#include "hotspot/vmStructs.inline.h"
 
 static constexpr int MAX_ENTRIES = ContEntryTable::MAX_CODE_BYTES / sizeof(instruction_t);
 
