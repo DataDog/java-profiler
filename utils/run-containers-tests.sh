@@ -1367,6 +1367,7 @@ if [[ "$JDK_VERSION" == *-zing && -z "$GTEST_TASK" ]]; then
     if [ -e "$evidence_path" ]; then
         # --backup=numbered keeps the evidence of successive runs; -T prevents
         # nesting when a same-named backup directory already exists.
+        evidence_backup="${evidence_path}.pre-zing"
         if ! mv -T --backup=numbered -- "$evidence_path" "$evidence_backup"; then
             echo "Error: could not back up $evidence_path to $evidence_backup" >&2
             exit 1

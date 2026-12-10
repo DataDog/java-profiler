@@ -273,7 +273,9 @@ mkdir -p "${PARENT_DIR}"
       # A no-flock acquirer may have created a pid file before we won the
       # kernel lock; yield back to the poll loop if one is live.
       if holder_alive; then continue; fi
-      printf '%s\n' "${lock_owner_pid}" > "${lock_file}"
+      # Record the pid through the held fd, never the path: a symlinked lock
+      # path would otherwise be followed and its target truncated.
+      printf '%s\n' "${lock_owner_pid}" >&9
       lock_owned=1
       break
     done
