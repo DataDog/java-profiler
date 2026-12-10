@@ -9,6 +9,7 @@ performs the returned actions.
 
 import ast
 import hashlib
+import json
 import re
 
 SIGNATURE = "<!-- babysit-pr v1 -->"
@@ -216,6 +217,66 @@ def _digest(text):
     return hashlib.sha1((text or "").encode("utf-8", "replace")).hexdigest()
 
 
+def review_event(kind, source, item, **facts):
+    """Bind acknowledgments to the content and actor observed for a namespaced source."""
+    payload = dict(body=item.get("body") or "", **_brief(item), **facts)
+    version = hashlib.sha256(json.dumps([payload, (item.get("user") or {}).get("id")],
+                                        sort_keys=True).encode()).hexdigest()
+    return _event(kind, source + ":" + version, source=source, **payload)
+
+
+def review_work(state, snap, trusted):
+    """Project pending work from current reviews, not from the previous inbox."""
+    self_id = state.get("self_id")
+    replied = replied_keys(state)
+    surfaced = set(state["surfaced"])
+    handled = {key.rsplit(":", 1)[0] for key in surfaced if key.startswith("comment:")}
+    pending = {r["id"] for r in snap["reviews"] if r.get("state") == "PENDING"}
+    threads = census(snap["inline_comments"], replied, self_id, pending)
+    events, untrusted, baselines = {}, [], {}
+    open_threads = 0
+
+    def offer(event, item):
+        if not trusted(item.get("user")):
+            untrusted.append(_brief(item))
+            return False
+        if event["key"] not in surfaced:
+            events[event["source"]] = event
+        return True
+
+    for tid, thread in sorted(threads.items()):
+        root = thread["root"]
+        if not thread["answered"] and not is_own(root, self_id):
+            open_threads += offer(review_event("thread", "thread:%d" % tid, root), root)
+    for r in snap["reviews"]:
+        key = "review:%d" % r["id"]
+        if r.get("state") != "PENDING" and (r.get("body") or r.get("state") == "CHANGES_REQUESTED") \
+                and not is_own(r, self_id) and key not in replied:
+            offer(review_event("review", key, r, state=r.get("state")), r)
+    digests = state.get("comment_digests") or {}
+    for c in snap["issue_comments"]:
+        if is_own(c, self_id) or (c.get("body") or "").strip() == BITS_TRIGGER:
+            continue
+        cid = str(c["id"])
+        key = "comment:" + cid
+        answered = "issue:" + cid in replied
+        updated = answered or key in handled
+        ev = review_event("comment_updated" if updated else "comment", key, c)
+        digest = _digest(ev["body"])
+        # Carried replies can predate this run. The first trusted body is the fallback
+        # baseline; newer polls must not consume edits merely by observing them.
+        if answered and key not in handled and digests.get(cid, digest) == digest:
+            if cid not in digests:
+                if trusted(c.get("user")):
+                    baselines[cid] = digest
+                else:
+                    untrusted.append(_brief(c))
+            continue
+        if offer(ev, c) and cid not in digests:
+            baselines[cid] = digest
+    return list(events.values()), untrusted, baselines, open_threads
+
+
 def decide(state, snap, trusted, now, verify_run=None):
     """The poll decision. Returns {"outcome", "actions", "events", "facts", "untrusted"}.
 
@@ -224,11 +285,10 @@ def decide(state, snap, trusted, now, verify_run=None):
     runs without waking the LLM: ("rerun", run_id) once per GHA run and
     ("trigger_bits", head) once per head. An event is surfaced once (state["surfaced"]),
     so a finding the worker chose not to act on does not re-wake it every poll.
-    state additionally carries acked_keys/pending_keys (delivered vs queued event keys),
-    previous_heads (heads the session itself replaced) and comment_digests (last seen
-    body digest per issue-comment id). trusted(user) answers the trust gate."""
+    state also carries previous_heads (heads the session itself replaced). The result
+    includes baselines for carried issue replies without an acknowledged version."""
     pr, head = snap["pr"], snap["pr"]["head"]
-    out = {"outcome": "continue", "actions": [], "events": [], "facts": {}, "untrusted": [], "withheld": []}
+    out = {"outcome": "continue", "actions": [], "events": [], "facts": {}, "untrusted": [], "baselines": {}}
     if pr["state"] != "open":
         out["outcome"], out["facts"]["reason"] = "stop", "PR merged" if pr.get("merged") else "PR closed"
         return out
@@ -236,19 +296,12 @@ def decide(state, snap, trusted, now, verify_run=None):
         out["outcome"], out["facts"]["reason"] = "stop", "two-hour cap reached"
         return out
     surfaced = set(state["surfaced"])
-    acked = set(state.get("acked_keys") or [])
-    pending_keys = set(state.get("pending_keys") or [])
-    pending_comments = {key.split(":u", 1)[0] for key in pending_keys if key.startswith("comment:")}
     previous = set(state.get("previous_heads") or [])
     events = []
 
     def surface(ev):
         if ev["key"] not in surfaced:
             events.append(ev)
-
-    def withhold(key, comment):
-        out["withheld"].append(key)
-        out["untrusted"].append(_brief(comment))
 
     if head != state["expected_head"]:
         if head in previous:
@@ -291,56 +344,8 @@ def decide(state, snap, trusted, now, verify_run=None):
             and head not in state["bits_triggered"] and head not in state.get("bits_rerequested", []):
         out["actions"].append(("trigger_bits", head))
 
-    self_id = state.get("self_id")
-    pending_reviews = {r["id"] for r in snap["reviews"] if r.get("state") == "PENDING"}
-    threads = census(snap["inline_comments"], replied_keys(state), self_id, pending_reviews)
-    open_threads = 0
-    for tid, t in sorted(threads.items()):
-        if t["answered"] or is_own(t["root"], self_id):
-            continue
-        if not trusted(t["root"].get("user")):
-            withhold("thread:%d" % tid, t["root"])
-            continue
-        open_threads += 1
-        surface(_event("thread", "thread:%d" % tid, body=t["root"].get("body") or "", **_brief(t["root"])))
-    for r in snap["reviews"]:
-        if r.get("state") == "PENDING":
-            continue  # an unsubmitted draft is nobody's published opinion
-        if (r.get("body") or r.get("state") == "CHANGES_REQUESTED") and not is_own(r, self_id) \
-                and "review:%d" % r["id"] not in replied_keys(state):
-            if trusted(r.get("user")):
-                surface(_event("review", "review:%d" % r["id"], state=r.get("state"), body=r.get("body") or "",
-                               **_brief(r)))
-            else:
-                withhold("review:%d" % r["id"], r)
-    digests = state.get("comment_digests") or {}
-    rk = replied_keys(state)
-    for c in snap["issue_comments"]:
-        body = (c.get("body") or "").strip()
-        if is_own(c, self_id) or body == BITS_TRIGGER:
-            continue
-        key = "comment:%d" % c["id"]
-        digest = _digest(c.get("body") or "")
-        # Digest keys are the id string: the state file round-trips object keys as
-        # strings, and mixed int/str keys would break sort_keys on save.
-        prev = digests.get(str(c["id"]))
-        handled = "issue:%d" % c["id"] in rk or key in acked
-        updated_key = key + ":u" + digest[:8]
-        if handled and prev == digest and key not in pending_comments:
-            continue
-        if not trusted(c.get("user")):
-            withhold(key, c)
-            continue
-        if prev is not None and prev != digest and handled:
-            # An edited report that was handled needs triage, not a second reply.
-            surface(_event("comment_updated", updated_key, body=c.get("body") or "", **_brief(c)))
-        elif not handled:
-            ev = _event("comment", key, body=c.get("body") or "", **_brief(c))
-            if key in pending_keys and prev is not None and prev != digest:
-                events.append(ev)  # edit replaces the queued body under the same key
-            else:
-                surface(ev)
-
+    reviews, out["untrusted"], out["baselines"], open_threads = review_work(state, snap, trusted)
+    events.extend(reviews)
     ms = pr.get("mergeable_state")
     out["facts"]["open_threads"] = open_threads
     out["events"] = events

@@ -39,7 +39,7 @@ HEAD = "a" * 40
 def base_state(**kw):
     st = {"deadline_at": 10_000, "expected_head": HEAD, "retried_runs": [], "bits_triggered": [],
           "bits_rerequested": [], "surfaced": [], "replied": [], "self_id": SELF,
-          "comment_digests": {}, "previous_heads": [], "acked_keys": [], "pending_keys": []}
+          "comment_digests": {}, "previous_heads": []}
     st.update(kw)
     return st
 
@@ -58,6 +58,10 @@ def trusted(user):
     # The operator is alice (account id 1): the PR-author shortcut applies to her own
     # account only; a third-party author is an ordinary commenter.
     return P.trust_of(user, 1, 1, "write" if (user or {}).get("login") == "bob" else "read", {42})
+
+
+def sources(events):
+    return sorted(e.get("source", e["key"]) for e in events)
 
 
 def gha_run(name, conclusion=None, status="completed", run_id=5, job=1, started_at=None):
@@ -289,7 +293,7 @@ class PolicyTest(unittest.TestCase):
         reviews = [{"id": 30, "user": WRITER, "state": "CHANGES_REQUESTED", "body": ""},
                    {"id": 31, "user": WRITER, "state": "APPROVED", "body": ""}]
         d = P.decide(base_state(), snap(inline_comments=inline, issue_comments=issue, reviews=reviews), trusted, 0)
-        self.assertEqual(sorted(e["key"] for e in d["events"]), ["review:30", "thread:10"])
+        self.assertEqual(sources(d["events"]), ["review:30", "thread:10"])
         self.assertEqual([u["id"] for u in d["untrusted"]], [11])
         self.assertEqual(d["facts"]["open_threads"], 1)
 
@@ -327,7 +331,7 @@ class PolicyTest(unittest.TestCase):
         r = {"id": 20, "state": "CHANGES_REQUESTED", "body": "fix it", "user": WRITER}
         d = P.decide(base_state(replied=["issue:20"]),
                      snap(reviews=[r]), trusted, 0)
-        self.assertEqual([e["key"] for e in d["events"]], ["review:20"])
+        self.assertEqual(sources(d["events"]), ["review:20"])
         d = P.decide(base_state(replied=[20]), snap(reviews=[r]), trusted, 0)
         self.assertEqual(d["events"], [])
 
@@ -335,31 +339,25 @@ class PolicyTest(unittest.TestCase):
         c1 = {"id": 20, "user": WRITER, "body": "report v1"}
         st = base_state(comment_digests={"20": P._digest("report v1")})
         d = P.decide(st, snap(issue_comments=[c1]), trusted, 0)
-        self.assertEqual([e["key"] for e in d["events"]], ["comment:20"])
-        # acked without a reply, then edited:
-        st = base_state(comment_digests={"20": P._digest("report v1")}, surfaced=["comment:20"],
-                        acked_keys=["comment:20"])
-        d = P.decide(st, snap(issue_comments=[dict(c1, body="report v2")]), trusted, 0)
-        self.assertEqual([e["key"] for e in d["events"]], ["comment:20:u" + P._digest("report v2")[:8]])
-        # replied, then edited:
-        st = base_state(comment_digests={"20": P._digest("report v1")}, replied=[20])
-        d = P.decide(st, snap(issue_comments=[dict(c1, body="report v2")]), trusted, 0)
-        self.assertEqual([e["kind"] for e in d["events"]], ["comment_updated"])
-        # unchanged after ack stays silent:
-        st = base_state(comment_digests={"20": P._digest("report v1")}, surfaced=["comment:20"],
-                        acked_keys=["comment:20"])
-        d = P.decide(st, snap(issue_comments=[c1]), trusted, 0)
-        self.assertEqual(d["events"], [])
+        self.assertEqual(sources(d["events"]), ["comment:20"])
+        key = d["events"][0]["key"]
+        edited = snap(issue_comments=[dict(c1, body="report v2")])
+        acked = base_state(surfaced=[key])
+        for st in (acked, base_state(comment_digests={"20": P._digest("report v1")}, replied=[20])):
+            d = P.decide(st, edited, trusted, 0)
+            self.assertEqual([e["kind"] for e in d["events"]], ["comment_updated"])
+            self.assertNotEqual(d["events"][0]["key"], key)
+        self.assertEqual(P.decide(acked, snap(issue_comments=[c1]), trusted, 0)["events"], [])
 
     def test_edited_pending_comment_refreshes_the_queued_event(self):
         c1 = {"id": 20, "user": WRITER, "body": "report v1"}
         st = base_state(comment_digests={"20": P._digest("report v1")})
         d = P.decide(st, snap(issue_comments=[c1]), trusted, 0)
-        st = base_state(comment_digests={"20": P._digest("report v1")}, surfaced=["comment:20"],
-                        acked_keys=[], pending_keys=["comment:20"],
-                        inbox={"comment:20": d["events"][0]})
+        old = d["events"][0]
+        st["inbox"] = {old["key"]: old}
         d = P.decide(st, snap(issue_comments=[dict(c1, body="report v2")]), trusted, 0)
-        self.assertEqual([(e["key"], e["body"]) for e in d["events"]], [("comment:20", "report v2")])
+        self.assertEqual([(e["source"], e["body"]) for e in d["events"]], [("comment:20", "report v2")])
+        self.assertNotEqual(d["events"][0]["key"], old["key"])
 
     def test_events_carry_full_body(self):
         long = "preamble " * 40 + "the finding"
@@ -369,7 +367,9 @@ class PolicyTest(unittest.TestCase):
 
     def test_open_thread_blocks_green_done(self):
         inline = [{"id": 10, "user": WRITER, "body": "bug"}]
-        d = P.decide(base_state(surfaced=["thread:10"]), snap(inline_comments=inline), trusted, 0)
+        current = snap(inline_comments=inline)
+        event = P.decide(base_state(), current, trusted, 0)["events"][0]
+        d = P.decide(base_state(surfaced=[event["key"]]), current, trusted, 0)
         self.assertEqual(d["outcome"], "continue")
 
     def test_head_moved_and_conflict(self):
@@ -399,7 +399,7 @@ class PolicyTest(unittest.TestCase):
                    {"id": 31, "user": WRITER, "state": "CHANGES_REQUESTED", "body": ""}]
         inline = [{"id": 10, "user": WRITER, "body": "draft thread", "pull_request_review_id": 30}]
         d = P.decide(base_state(), snap(reviews=reviews, inline_comments=inline), trusted, 0)
-        self.assertEqual([e["key"] for e in d["events"]], ["review:31"])
+        self.assertEqual(sources(d["events"]), ["review:31"])
         self.assertEqual(d["facts"]["open_threads"], 0)
 
     def test_idle_backoff(self):
@@ -465,10 +465,14 @@ class CliTest(unittest.TestCase):
     def git(self, *args, cwd=None):
         return sh("git", *args, cwd=cwd or self.repo).stdout.strip()
 
-    def routes(self, extra, head=None, pr_state="open", base_ref="main"):
+    def routes(self, extra, head=None, pr_state="open", base_ref="main", base_sha=None):
+        if base_sha is None:
+            base_sha = sh("git", "rev-parse", "--verify", "refs/heads/" + base_ref,
+                          cwd=self.origin, check=False).stdout.strip()
         pr = {"state": pr_state, "merged": False, "head": {"sha": head or self.head, "ref": "topic",
               "repo": {"full_name": "o/r"}},
-              "base": {"ref": base_ref, "repo": {"full_name": "o/r", "default_branch": "main"}},
+              "base": {"ref": base_ref, "sha": base_sha,
+                       "repo": {"full_name": "o/r", "default_branch": "main"}},
               "user": {"login": "alice", "id": AUTHOR_ID}, "mergeable_state": "clean", "draft": False}
         r = {"GET repos/o/r/pulls/1": pr, "GET user": {"id": SELF},
              "GET repos/o/r/pulls/1/comments": [], "GET repos/o/r/pulls/1/reviews": [],
@@ -499,6 +503,9 @@ class CliTest(unittest.TestCase):
                  cwd=cwd or self.repo, env=self.env, check=False)
         self.assertEqual(res.returncode, rc, res.stdout + res.stderr)
         return json.loads(res.stdout)
+
+    def queued_key(self, source):
+        return next(k for k, e in self.cli("status")["inbox"].items() if e.get("source") == source)
 
     def worker(self):
         wt = os.path.join(self.tmp, "wt")
@@ -587,9 +594,9 @@ class CliTest(unittest.TestCase):
         url = "GET repos/o/r/issues/1/comments"
         self.routes(dict(self.bits_routes(), **{url: [{"id": 30, "user": AUTHOR, "body": "finding"}]}))
         events = self.cli("wait", "--immediate", "--max-wait", "0")["events"]
-        self.assertEqual({ev["key"] for ev in events}, {"bits:" + self.head, "comment:30"})
+        self.assertEqual(sources(events), ["bits:" + self.head, "comment:30"])
         self.assertIn("handle the queued review findings", self.cli(*args, rc=1)["reason"])
-        self.cli("ack", "comment:30")
+        self.cli("ack", self.queued_key("comment:30"))
         self.routes(self.bits_routes("success"))
         self.assertIn("not failing", self.cli(*args, rc=1)["reason"])
         self.routes(self.bits_routes(), pr_state="closed")
@@ -680,7 +687,7 @@ class CliTest(unittest.TestCase):
         self.routes({"GET repos/o/r/issues/1/comments":
                      [{"id": 30, "user": {"login": "cara", "type": "User", "id": 7}, "body": "hi"}]})
         out = self.cli("wait", "--immediate", "--max-wait", "0")
-        self.assertEqual([e["key"] for e in out["events"]], ["comment:30"])
+        self.assertEqual(sources(out["events"]), ["comment:30"])
         self.assertEqual(self.cli("status")["perm_cache"], {"7": grant})
 
     def test_non_operator_author_needs_the_permission_lookup(self):
@@ -694,7 +701,7 @@ class CliTest(unittest.TestCase):
         self.cli("start")
         self.assertEqual(self.cli("status")["self_id"], 99)
         out = self.cli("wait", "--immediate", "--max-wait", "0")
-        self.assertEqual([e["key"] for e in out["events"]], ["comment:30"])
+        self.assertEqual(sources(out["events"]), ["comment:30"])
         self.assertEqual(self.cli("status")["perm_cache"]["1"]["permission"], "write")
 
     def test_revoked_permission_removes_an_undelivered_comment(self):
@@ -703,14 +710,15 @@ class CliTest(unittest.TestCase):
         url = "GET repos/o/r/issues/1/comments"
         comment = {"id": 30, "user": WRITER, "body": "finding"}
         self.routes({key: {"permission": "write", "user": WRITER}, url: [comment]})
-        self.assertEqual(self.cli("wait", "--immediate")["events"][0]["key"], "comment:30")
+        event = self.cli("wait", "--immediate")["events"][0]
+        self.assertEqual(event["source"], "comment:30")
         grant = self.cli("status")["perm_cache"]["2"]
         self.edit_state(perm_cache={"2": dict(grant, until=1)}, next_poll_at=0)
         self.routes({url: [comment]})  # the permission endpoint now returns 404
         self.assertEqual(self.cli("wait", "--max-wait", "0")["outcome"], "continue")
         self.assertEqual(self.cli("wait", "--immediate", "--max-wait", "0")["outcome"], "continue")
         st = self.cli("status")
-        self.assertNotIn("comment:30", st["inbox"])
+        self.assertNotIn(event["key"], st["inbox"])
         self.assertIn("30", st["untrusted"])
         self.assertIsNone(st["perm_cache"]["2"]["permission"])
         self.assertEqual(len([call for call in self.calls() if call["key"] == key]), 2)
@@ -1101,14 +1109,13 @@ class CliTest(unittest.TestCase):
         self.routes({"GET repos/o/r/pulls/1/comments": [{"id": 20, "user": AUTHOR, "body": "inline bug"}],
                      "GET repos/o/r/issues/1/comments": [{"id": 20, "user": AUTHOR, "body": "issue bug"}]})
         out = self.cli("wait", "--immediate", "--max-wait", "0")
-        self.assertEqual(sorted(e["key"] for e in out["events"]), ["comment:20", "thread:20"])
+        self.assertEqual(sources(out["events"]), ["comment:20", "thread:20"])
         self.write(os.path.join(self.tmp, "b"), "answer", root="/")
-        self.cli("reply", "--to", "20", "--kind", "inline", "--body-file", os.path.join(self.tmp, "b"))
-        self.cli("ack", "thread:20")
+        self.cli("reply", "--to", "20", "--kind", "inline", "--body-file", os.path.join(self.tmp, "b"),
+                 "--ack", self.queued_key("thread:20"))
         out = self.cli("wait", "--max-wait", "0")
-        # The inline thread is answered and never re-surfaces; the same-id issue comment
-        # is untouched and keeps waiting for its own reply.
-        self.assertEqual([e["key"] for e in out["events"]], ["comment:20"])
+        # Same numeric id, different namespace: the issue comment still waits.
+        self.assertEqual(sources(out["events"]), ["comment:20"])
 
     def test_review_reply_records_its_own_namespace(self):
         # Reviews are answered through issue comments, but the answered-record must stay
@@ -1120,14 +1127,13 @@ class CliTest(unittest.TestCase):
                      "GET repos/o/r/collaborators/bob/permission":
                      {"permission": "write", "user": {"id": 2, "login": "bob"}}})
         out = self.cli("wait", "--immediate", "--max-wait", "0")
-        self.assertEqual(sorted(e["key"] for e in out["events"]), ["comment:30", "review:30"])
+        self.assertEqual(sources(out["events"]), ["comment:30", "review:30"])
         self.write(os.path.join(self.tmp, "b"), "answer", root="/")
-        self.assertEqual(self.cli("reply", "--to", "30", "--kind", "review",
+        self.assertEqual(self.cli("reply", "--to", "30", "--kind", "review", "--ack", self.queued_key("review:30"),
                                   "--body-file", os.path.join(self.tmp, "b"))["result"], "posted")
         self.assertEqual(self.cli("status")["replied"], ["review:30"])
-        self.cli("ack", "review:30")
         out = self.cli("wait", "--max-wait", "0")
-        self.assertEqual([e["key"] for e in out["events"]], ["comment:30"])
+        self.assertEqual(sources(out["events"]), ["comment:30"])
 
     def test_check_dedup_keeps_distinct_workflows_apart(self):
         # Two workflow files have identical display and job names. A re-trigger
@@ -1166,7 +1172,7 @@ class CliTest(unittest.TestCase):
                      [{"id": 30, "user": AUTHOR, "body": "hi"}]})
         self.cli("start")
         for _ in range(2):
-            self.assertEqual(self.cli("wait", "--immediate", "--max-wait", "0")["events"][0]["key"], "comment:30")
+            self.assertEqual(sources(self.cli("wait", "--immediate", "--max-wait", "0")["events"]), ["comment:30"])
         calls = [c for c in self.calls() if "collaborators/alice/permission" in c["key"]]
         self.assertEqual(len(calls), 1)
 
@@ -1259,12 +1265,68 @@ class CliTest(unittest.TestCase):
     def test_due_poll_delivers_only_the_head_move_with_an_old_inbox(self):
         self.cli("start")
         self.routes({"GET repos/o/r/issues/1/comments": [{"id": 30, "user": AUTHOR, "body": "old head"}]})
-        self.assertEqual(self.cli("wait", "--immediate")["events"][0]["key"], "comment:30")
+        self.assertEqual(sources(self.cli("wait", "--immediate")["events"]), ["comment:30"])
         self.edit_state(next_poll_at=0)
         moved = "c" * 40
         self.routes({}, head=moved)
         for _ in range(2):
             self.assertEqual([e["key"] for e in self.cli("wait", "--max-wait", "0")["events"]], ["head:" + moved])
+
+    def test_due_snapshot_replaces_work_without_overwriting_history(self):
+        self.cli("start")
+        issue = "GET repos/o/r/issues/1/comments"
+        inline = "GET repos/o/r/pulls/1/comments"
+        review = "GET repos/o/r/pulls/1/reviews"
+        comment = {"id": 30, "user": AUTHOR, "body": "original"}
+        self.routes(dict(self.bits_routes(), **{issue: [comment], inline: [comment],
+                                                review: [dict(comment, state="COMMENTED")]}))
+        events = self.cli("wait", "--immediate")["events"]
+        self.assertEqual(sources(events), ["bits:" + self.head, "comment:30", "review:30", "thread:30"])
+        original = self.queued_key("comment:30")
+        self.cli("ack", original)
+        self.routes({issue: [dict(comment, body="edit one")], inline: [dict(comment, body="inline edit")],
+                     review: [dict(comment, state="PENDING")], **self.bits_routes("success")})
+        self.edit_state(next_poll_at=0)
+        events = self.cli("wait", "--max-wait", "0")["events"]
+        self.assertEqual([(e["kind"], e["body"]) for e in events],
+                         [("comment_updated", "edit one"), ("thread", "inline edit")])
+        edit = events[0]["key"]
+        self.routes({issue: [dict(comment, body="edit two")]})
+        self.edit_state(next_poll_at=0)
+        with open(os.path.join(self.gh_dir, "fail.json"), "w") as f:
+            json.dump({inline: ["gh: HTTP 502", 3]}, f)
+        failed = self.cli("wait", "--max-wait", "0", rc=2)
+        self.assertNotIn("events", failed)
+        self.assertIn(edit, self.cli("status")["inbox"])
+        current, = self.cli("wait", "--max-wait", "0")["events"]
+        self.assertEqual((current["source"], current["body"]), ("comment:30", "edit two"))
+        self.cli("ack", edit, rc=1)
+        self.routes({})
+        self.edit_state(next_poll_at=0)
+        self.assertNotIn("events", self.cli("wait", "--max-wait", "0"))
+        st = self.cli("status")
+        self.assertEqual((st["inbox"], list(st["acked"])), ({}, [original]))
+
+    def test_review_reply_and_handoff_refuse_an_edit_not_yet_polled(self):
+        self.cli("start")
+        issue = "GET repos/o/r/issues/1/comments"
+        comment = {"id": 30, "user": AUTHOR, "body": "old finding"}
+        self.routes({issue: [comment]})
+        old, = self.cli("wait", "--immediate")["events"]
+        self.routes({issue: [dict(comment, body="new finding")]})
+        body = os.path.join(self.tmp, "answer")
+        self.write(body, "answer")
+        before = self.calls()
+        for args in (("reply", "--kind", "issue", "--to", "30", "--body-file", body),
+                     ("stage-handoff", "--kind", "decision", *self.handoff_files())):
+            out = self.cli(*args, "--ack", old["key"], rc=1)
+            self.assertIn("review work changed", out["reason"])
+        self.assertFalse([c for c in self.calls()[len(before):] if c["key"].startswith("POST ")])
+        self.assertIsNone(self.cli("status")["pending_handoff"])
+        current, = self.cli("wait", "--immediate")["events"]
+        self.assertEqual(current["body"], "new finding")
+        self.assertEqual(self.cli("stage-handoff", "--kind", "decision", *self.handoff_files(),
+                                  "--ack", current["key"])["result"], "staged")
 
     def test_wait_stops_at_the_cap_even_with_a_full_inbox(self):
         self.cli("start")
@@ -1278,7 +1340,8 @@ class CliTest(unittest.TestCase):
             json.dump(st, f)
         out = self.cli("wait", "--max-wait", "0")
         self.assertEqual(out["outcome"], "stopped")
-        self.assertEqual([e["key"] for e in out["events"]], ["thread:10"])
+        self.assertNotIn("events", out)
+        self.assertEqual(sources(out["summary"]["inbox"].values()), ["thread:10"])
         self.assertEqual(self.cli("status")["status"], "stopped")
 
     def test_already_applied_retry_reports_the_review_range(self):
@@ -1400,7 +1463,7 @@ class CliTest(unittest.TestCase):
             self.assertEqual(mod.main(["push-and-reply", "--pr", "1"]), 1)
         self.assertIn("push not confirmed", json.loads(out.getvalue())["reason"])
         self.routes({}, head=rival)
-        self.assertIn("push refused", self.cli("push-and-reply", rc=1)["reason"])
+        self.assertIn("PR head moved", self.cli("push-and-reply", rc=1)["reason"])
         st = self.cli("status")
         self.assertEqual((st["pending_handoff"]["candidate"], st["fix_rounds_used"], st["pushed"]),
                          (candidate, 0, []))
@@ -1563,7 +1626,7 @@ class CliTest(unittest.TestCase):
         original = {"id": 20, "user": AUTHOR, "body": "initial report"}
         self.routes({comment_url: [original]})
         self.cli("wait", "--immediate", "--max-wait", "0")
-        self.cli("ack", "comment:20")
+        self.cli("ack", self.queued_key("comment:20"))
         edited = dict(original, body="edited report")
         self.routes({comment_url: [edited], "GET repos/o/r/commits/%s/check-runs" % self.head:
                      {"check_runs": [self.gha_run("fuzz", "failure", run_id=77)]},
@@ -1658,8 +1721,9 @@ class CliTest(unittest.TestCase):
         self.cli("start")
         self.routes({"GET repos/o/r/pulls/1/comments": [{"id": 10, "user": AUTHOR, "body": "bug"}]})
         self.cli("wait", "--immediate", "--max-wait", "0")
-        self.cli("ack", "thread:10")
-        self.assertIn("thread:10", self.cli("stop", "--reason", "x")["summary"]["acked"])
+        key = self.queued_key("thread:10")
+        self.cli("ack", key)
+        self.assertIn(key, self.cli("stop", "--reason", "x")["summary"]["acked"])
 
     def test_green_done_waits_for_inbox(self):
         self.cli("start")
@@ -1671,7 +1735,7 @@ class CliTest(unittest.TestCase):
         self.assertEqual(self.cli("wait", "--immediate", "--max-wait", "0")["outcome"], "action_needed")
         out = self.cli("wait", "--immediate", "--max-wait", "0")
         self.assertEqual((out["outcome"], self.cli("status")["status"]), ("action_needed", "running"))
-        self.cli("ack", "comment:20")
+        self.cli("ack", self.queued_key("comment:20"))
         self.assertEqual(self.cli("wait", "--immediate", "--max-wait", "0")["outcome"], "green_done")
 
     def test_signature_in_message_is_not_a_signature(self):
@@ -1780,8 +1844,8 @@ class CliTest(unittest.TestCase):
             mod.main(["wait", "--pr", "1", "--immediate", "--max-wait", "0"])
         with open(self.state_path()) as f:
             st = json.load(f)
-        self.assertEqual((list(st["inbox"]), st["status_dirty"]), (["thread:10"], True))
-        self.cli("ack", "thread:10")
+        self.assertEqual((sources(st["inbox"].values()), st["status_dirty"]), (["thread:10"], True))
+        self.cli("ack", self.queued_key("thread:10"))
         with contextlib.redirect_stdout(io.StringIO()):
             mod.main(["wait", "--pr", "1", "--immediate", "--max-wait", "0"])
         with open(self.state_path()) as f:
@@ -1891,9 +1955,9 @@ class CliTest(unittest.TestCase):
         self.cli("start")
         self.routes({"GET repos/o/r/pulls/1/comments": [{"id": 10, "user": AUTHOR, "body": "bug"}]})
         out = self.cli("wait", "--immediate", "--max-wait", "0")
-        self.assertEqual([e["key"] for e in out["events"]], ["thread:10"])
+        self.assertEqual(sources(out["events"]), ["thread:10"])
         self.assertEqual(self.cli("wait", "--max-wait", "0")["outcome"], "action_needed")
-        self.cli("ack", "thread:10")
+        self.cli("ack", out["events"][0]["key"])
         self.assertEqual(self.cli("wait", "--max-wait", "0")["outcome"], "continue")
 
     def test_wait_stops_on_closed_pr(self):
@@ -2129,8 +2193,9 @@ class CliTest(unittest.TestCase):
         real_api, real_run = mod.gh_api, mod.run
         before = time.time()
         deadline = self.cli("status")["deadline_at"]
+        key = self.queued_key("comment:30")
         stage = ["stage-handoff", "--pr", "1", "--kind", "fix", *self.handoff_files(),
-                 "--scope", "ddprof-lib/src/main/cpp/a.cpp", "--ack", "comment:30"]
+                 "--scope", "ddprof-lib/src/main/cpp/a.cpp", "--ack", key]
         for boundary in ("reviews", "diff"):
             with self.subTest(boundary=boundary):
                 now = [before]
@@ -2155,7 +2220,7 @@ class CliTest(unittest.TestCase):
                 self.assertIn("two-hour cap", json.loads(out.getvalue())["reason"])
                 st = self.cli("status")
                 self.assertEqual((st["status"], st["pending_handoff"]), ("running", None))
-                self.assertIn("comment:30", st["inbox"])
+                self.assertIn(key, st["inbox"])
                 self.assertFalse([name for name in os.listdir(os.path.dirname(self.state_path())) if name.endswith(".patch")])
 
     def test_worker_deadline_is_rechecked_after_preparatory_reads(self):
@@ -2189,6 +2254,72 @@ class CliTest(unittest.TestCase):
                 self.assertIn("two-hour cap", json.loads(out.getvalue())["reason"])
                 self.assertEqual(now[0], deadline)
                 self.assertFalse([c for c in self.calls()[n:] if c["key"].startswith("POST ")])
+
+    def test_final_push_gate_refuses_changes_and_keeps_only_prior_ambiguous_intent(self):
+        self.cli("start")
+        self.stage_fix(self.worker())
+        candidate = self.cli("apply-handoff")["commit"]
+        self.write_marker()
+        committed = self.cli("status")["pending_handoff"]
+        deadline = self.cli("status")["deadline_at"]
+        mod = self.load_cli()
+        real_read, real_run = mod.gh_api, mod.run
+        before = time.time()
+
+        def attempt(phase, change, base_sha=None):
+            h = dict(committed, phase=phase)
+            if phase == "pushing":
+                h["candidate"] = candidate
+            self.edit_state(pending_handoff=h)
+            self.routes({}, base_sha=base_sha)
+            now, reads, sends = [before], [], []
+
+            def api(path, *args, **kw):
+                data = real_read(path, *args, **kw)
+                if path == "repos/o/r/pulls/1":
+                    reads.append(path)
+                    if len(reads) == 2:
+                        if change == "read-failed":
+                            raise mod.EnvError("PR read failed")
+                        if change == "expired":
+                            now[0] = deadline
+                        if change == "closed":
+                            data["state"] = "closed"
+                        if change in ("base-ref", "head-sha"):
+                            section, field = change.split("-")
+                            data[section][field] = "e" * 40
+                return data
+
+            def run(cmd, *args, **kw):
+                if cmd[:2] == ["git", "push"]:
+                    sends.append(cmd)
+                return real_run(cmd, *args, **kw)
+
+            with unittest.mock.patch.object(mod, "gh_api", api), \
+                    unittest.mock.patch.object(mod, "run", run), \
+                    unittest.mock.patch.object(mod.time, "time", side_effect=lambda: now[0]), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                rc = mod.main(["push-and-reply", "--pr", "1"])
+            return rc, h, reads, sends, json.loads(out.getvalue())
+
+        for phase, change in (("committed", "closed"), ("committed", "base-ref"),
+                              ("committed", "head-sha"), ("committed", "read-failed"),
+                              ("committed", "expired"), ("pushing", "closed")):
+            with self.subTest(phase=phase, change=change):
+                rc, h, reads, sends, out = attempt(phase, change)
+                self.assertEqual((rc, len(reads), sends),
+                                 (2 if change == "read-failed" else 1, 2, []))
+                st = self.cli("status")
+                self.assertEqual((st["pending_handoff"], st["fix_rounds_used"], st["replied"]), (h, 0, []))
+                self.assertEqual(self.git("ls-remote", "origin", "refs/heads/topic").split()[0], self.head)
+        # A base SHA that drifted from the fetched base does not block the send: the
+        # marker and ancestry checks bind the replay to the fetched base, and the lease
+        # protects only the PR branch.
+        rc, _, reads, sends, out = attempt("pushing", None, base_sha="e" * 40)
+        self.assertEqual((rc, len(reads), len(sends), out.get("commit")), (0, 2, 1, candidate))
+        self.assertEqual(self.git("ls-remote", "origin", "refs/heads/topic").split()[0], candidate)
+        st = self.cli("status")
+        self.assertEqual((st["pending_handoff"], st["fix_rounds_used"], st["pushed"]), (None, 1, [candidate]))
 
     def test_push_stops_when_intent_save_reaches_the_exact_deadline(self):
         self.cli("start")

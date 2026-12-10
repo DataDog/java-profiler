@@ -185,6 +185,9 @@ result alone does not confirm coverage of the required checks.
 
 A babysitter handoff is not evidence that a fix landed. The session's driver records
 which commit it intends to push. It records the landing before it posts fix replies.
+The driver checks the PR again before a send. The Git lease protects the branch tip,
+not the PR state after that check.
+
 If interrupted, use the [driver's recovery rules](../utils/README.md#babysit-prpy);
 local `HEAD` alone does not establish what reached the PR.
 

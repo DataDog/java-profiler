@@ -492,6 +492,14 @@ def snapshot(pr_number):
                              jq=".check_runs[]", paginate=True),
         "statuses": gh_api(base + "commits/%s/status?per_page=100" % head,
                            jq=".statuses[]", paginate=True),
+        **review_snapshot(pr_number),
+    }
+
+
+def review_snapshot(pr_number):
+    """Read every review source, or raise without reporting an empty snapshot."""
+    base = "repos/%s/" % REPO
+    return {
         "inline_comments": gh_api(base + "pulls/%d/comments?per_page=100" % pr_number,
                                   jq=".[]", paginate=True),
         "reviews": gh_api(base + "pulls/%d/reviews?per_page=100" % pr_number, jq=".[]", paginate=True),
@@ -571,20 +579,20 @@ def ensure_worker_marker(st):
     os.replace(tmp, path)
 
 
-def poll_once(pr_number, now):
-    """One poll under the lock: decide, run mechanical actions, record facts. Returns the
-    outcome dict to hand back, or None to keep waiting."""
-    snap = snapshot(pr_number)
+def poll_once(pr_number, run_id):
+    """Read and project under one lock so a concurrent poll or adoption cannot
+    publish an older snapshot over the state it just accepted."""
     with locked(pr_number) as (box, save):
         st = require(box, pr_number)
-        if st["status"] != "running":
-            return {"outcome": st["status"]}
-        now = time.time()  # after the snapshot: the cap compares post-read time
+        if st["run_id"] != run_id or st["status"] != "running":
+            return {"outcome": st["status"]} if st["status"] != "running" else None
+        snap = snapshot(pr_number)
+        now = time.time()
         st["heartbeat_at"] = now
+        if now >= st["deadline_at"]:
+            return {"outcome": "stop", "summary": finish(st, "two-hour cap reached", save)}
         st.setdefault("comment_digests", {})
         st.setdefault("previous_heads", [])
-        state_view = dict(st, surfaced=st["surfaced"] + list(st["inbox"]),
-                          acked_keys=list(st["surfaced"]), pending_keys=list(st["inbox"]))
 
         runs_seen = {}
 
@@ -614,27 +622,25 @@ def poll_once(pr_number, now):
             run["workflow_id"] = workflow_ids[str(rid)]
 
         try:
-            d = policy.decide(state_view, snap, make_trusted(st, snap["pr"]["author_id"]), now,
+            d = policy.decide(st, snap, make_trusted(st, snap["pr"]["author_id"]), now,
                               verify_run=verify_run)
         except OutOfTime:
             # The permission lookups done so far are in st: save them so the next slice
             # resumes the scan instead of re-fetching the same first commenters.
             save(st)
             raise
-        # Save the inbox together with the digests that produced it. The action
-        # loop can checkpoint and exit before the next poll checkpoint.
-        withheld = set(d["withheld"])
-        for key in list(st["inbox"]):
-            if key.split(":u", 1)[0] in withheld:
-                del st["inbox"][key]
+        # Commit the projection, its baselines and the observed head together. A later
+        # action may checkpoint and fail before the poll updates its delivery deadline.
+        projected = {ev["key"]: ev for ev in d["events"]}
+        changed = st["inbox"] != projected
+        if d["outcome"] != "stop":
+            st["inbox"] = projected
+        st["polled_head"] = snap["pr"]["head"]
+        st["comment_digests"].update(d["baselines"])
+        if time.time() >= st["deadline_at"]:
+            return {"outcome": "stop", "summary": finish(st, "two-hour cap reached", save)}
         for u in d["untrusted"]:
             st["untrusted"][str(u["id"])] = u
-        for ev in d["events"]:
-            st["inbox"][ev["key"]] = ev
-        if d["facts"].get("head") == st["expected_head"]:
-            for c in snap["issue_comments"]:
-                st["comment_digests"][str(c["id"])] = policy._digest(c.get("body") or "")
-        changed = bool(d["events"] or withheld)
         for act in d["actions"]:
             if time.time() >= st["deadline_at"]:
                 # The snapshot was read before the cap; the write would land after it.
@@ -672,7 +678,6 @@ def poll_once(pr_number, now):
                 changed = True
                 log(st, "CI" if key == "ci" else "Bits", "%s on `%s`" % (d["facts"][key], snap["pr"]["head"][:9]))
         st["facts"].update(d["facts"])
-        st["polled_head"] = snap["pr"]["head"]
         st["idle_polls"] = 0 if changed else st["idle_polls"] + 1
         st["next_poll_at"] = now + policy.next_interval(st["idle_polls"])
         if any(e["kind"] in REVIEW_EVENTS for e in st["inbox"].values()):
@@ -741,8 +746,6 @@ def wait_loop(a, end):
                 # the stop summary, and no worker write runs past the cap.
                 summary = finish(st, "two-hour cap reached", save)
                 out = {"outcome": "stopped", "summary": summary}
-                if st["inbox"]:
-                    out["events"] = sorted(st["inbox"].values(), key=lambda e: e["key"])
                 emit(out)
                 return 0
             due = st["next_poll_at"]
@@ -756,9 +759,10 @@ def wait_loop(a, end):
                 emit(queued)
                 return 0
             deadline = st["deadline_at"]
+            run_id = st["run_id"]
         if refresh:
             immediate = False
-            res = poll_once(a.pr, now)
+            res = poll_once(a.pr, run_id)
             if res:
                 emit(res)
                 return 0
@@ -781,6 +785,31 @@ def ack_keys(st, keys):
             st["acked"][key] = ev
         if key not in st["surfaced"]:
             st["surfaced"].append(key)
+
+
+def current_review_work(st, pr):
+    """Refresh eligibility without advancing the polling cursor or consuming work."""
+    return policy.review_work(st, review_snapshot(st["pr"]), make_trusted(st, pr["user"]["id"]))[0]
+
+
+def validate_review_acks(st, keys, target=None):
+    """A reply or handoff must not act on a version that changed since delivery."""
+    selected = {}
+    for key in keys or []:
+        event = st["inbox"].get(key) or st["acked"].get(key)
+        if event is None:
+            raise Refused("no event %s in the inbox" % key)
+        if event["kind"] in REVIEW_EVENTS:
+            selected[key] = event["source"]
+    if target is not None and selected and set(selected.values()) != {target}:
+        raise Refused("the acknowledgment does not match the reply target")
+    if not selected:
+        return
+    pr = gh_api("repos/%s/pulls/%d" % (REPO, st["pr"]))
+    if pr["state"] != "open" or pr["head"]["sha"] != st["expected_head"]:
+        raise Refused("PR closed or moved; review work is no longer current")
+    if not selected.keys() <= {ev["key"] for ev in current_review_work(st, pr)}:
+        raise Refused("review work changed; refresh with wait --immediate before acting")
 
 
 def cmd_ack(a):
@@ -861,8 +890,16 @@ def cmd_reply(a):
         # run is the worker's own recovery path. Staging and Bits stay running-only.
         kinds = ("running", "waiting_parent")
         require_active(st, kinds=kinds)
+        if any(key not in st["inbox"] and key not in st["surfaced"] for key in a.ack or []):
+            raise Refused("reply refers to an event no longer in the inbox")
+
+        def before_send():
+            source = {"issue": "comment", "inline": "thread", "review": "review"}[a.kind]
+            validate_review_acks(st, a.ack, "%s:%d" % (source, a.to))
+            require_active(st, kinds=kinds)
+
+        posted = post_reply(st, a.to, a.kind, body, before_send=before_send)
         ack_keys(st, a.ack)
-        posted = post_reply(st, a.to, a.kind, body, before_send=lambda: require_active(st, kinds=kinds))
         log(st, "answered", "%s %d" % (a.kind, a.to))
         publish(st, save)
     emit({"result": "posted" if posted else "already_replied", "id": posted})
@@ -893,7 +930,7 @@ def cmd_trigger_bits(a):
         key = "bits:" + head
         if (st["inbox"].get(key) or {}).get("kind") != "bits_red":
             raise Refused("no pending failed Bits review to re-request for this head")
-        if any(e["kind"] in REVIEW_EVENTS for e in st["inbox"].values()):
+        if current_review_work(st, pr):
             raise Refused("handle the queued review findings before re-requesting Bits")
         statuses = gh_api("repos/%s/commits/%s/status?per_page=100" % (REPO, head), jq=".statuses[]", paginate=True)
         if policy.bits_state(statuses) != "failure":
@@ -1000,6 +1037,7 @@ def cmd_stage_handoff(a):
             files, data = stage_patch(st, top, a.scope)
             with open(a.message_file) as f:
                 handoff.update(message=f.read(), files=files, scope=a.scope)
+        validate_review_acks(st, handoff["acks"])
         patch = None
         try:
             if a.kind == "fix":
@@ -1304,7 +1342,7 @@ def prepare_candidate(st, h):
                           "amendment or append to it on the handoff base; re-stage the fix" % h["commit"][:9])
     base = require_reviewed(st, head)
     guard_push(st, h, head, base)
-    return head
+    return head, base
 
 
 def landing_recorded(st, h):
@@ -1324,6 +1362,22 @@ def saved_candidate(h):
     return h.get("commit")
 
 
+def require_push_target(st, h, pr):
+    """Require a new send to still match the watched PR and the lease base."""
+    if pr["state"] != "open":
+        raise Refused("PR is no longer open; no push attempted")
+    target = pr.get("base") or {}
+    source = pr.get("head") or {}
+    if (target.get("ref"), source.get("ref")) != (st["base"], st["branch"]) \
+            or ((target.get("repo") or {}).get("full_name") or "").lower() != st["base_repo"].lower() \
+            or ((source.get("repo") or {}).get("full_name") or "").lower() != st["head_repo"].lower():
+        raise Refused("PR base or head target changed since start; no push attempted")
+    if source.get("sha") != h["base_head"]:
+        # A moved base is not a clobber risk: the marker and ancestry checks bind the
+        # replay to the freshly fetched base. A moved head would rewrite pushed work.
+        raise Refused("PR head moved from the handoff base; no push attempted")
+
+
 def ensure_landed(st, h, save):
     """Persist the exact push intent before Git, and the landing with its accounting
     before any reply. A process restart sees one side of each atomic state replacement."""
@@ -1332,7 +1386,8 @@ def ensure_landed(st, h, save):
     ready = "committed" if h["kind"] == "fix" else "staged"
     if h["phase"] not in (ready, "pushing", "pushed"):
         raise Refused("handoff phase %s cannot be pushed; run apply-handoff first" % h["phase"])
-    pr = gh_api("repos/%s/pulls/%d" % (REPO, st["pr"]))
+    path = "repos/%s/pulls/%d" % (REPO, st["pr"])
+    pr = gh_api(path)
     # A staged rebase has no known candidate. Guessing from the local checkout
     # can credit a rebase nobody performed.
     candidate = saved_candidate(h)
@@ -1343,24 +1398,30 @@ def ensure_landed(st, h, save):
     else:
         if st["status"] == "stopped" or h["phase"] == "pushed" or pr["state"] != "open":
             raise Refused("landing cannot be confirmed; handoff retained, no reply posted")
-        if pr["base"]["ref"] != st["base"] or pr["head"]["ref"] != st["branch"] \
-                or ((pr["head"].get("repo") or {}).get("full_name") or "").lower() != st["head_repo"].lower():
-            raise Refused("PR base or head target changed since start; no push attempted")
+        require_push_target(st, h, pr)
         if tip != h["base_head"]:
             raise Refused("push refused: remote tip is not the lease base or a confirmed candidate; handoff retained")
-        candidate = prepare_candidate(st, h)
+        candidate, base = prepare_candidate(st, h)
         prior_phase = h["phase"]
         if prior_phase != "pushing":
             h["phase"], h["candidate"] = "pushing", candidate
             save(st)
-        if time.time() >= st["deadline_at"]:
+        try:
+            if time.time() >= st["deadline_at"]:
+                raise Refused("the run's two-hour cap has passed; no push attempted")
+            # Git leases the branch tip, not the PR state. Narrow the window by reading
+            # the target after preparation; the Git update is not atomic with this read.
+            require_push_target(st, h, gh_api(path))
+            if time.time() >= st["deadline_at"]:
+                raise Refused("the run's two-hour cap has passed; no push attempted")
+        except (Refused, EnvError):
             # This invocation has not sent a push. Only an intent saved by an
             # earlier invocation can still be uncertain.
             if prior_phase != "pushing":
                 h["phase"] = prior_phase
                 del h["candidate"]
                 save(st)
-            raise Refused("the run's two-hour cap has passed; no push attempted")
+            raise
         ref = "refs/heads/" + st["branch"]
         # The lease covers one branch, not tags. Pin the source as well: HEAD may
         # move after the review check or after an interrupted attempt.
