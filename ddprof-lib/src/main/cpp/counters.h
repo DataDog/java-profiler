@@ -107,8 +107,8 @@
   /* VERIFIED counts completed comparisons, including mismatches. */           \
   X(ALLOC_STACK_VERIFIED, "alloc_stack_verified")                              \
   X(ALLOC_STACK_MISMATCH, "alloc_stack_mismatch")                              \
-  /* VERIFIED_DEOPT counts the VERIFIED comparisons whose walk decoded a       \
-     deoptimized frame from its saved pc. */                                   \
+  /* VERIFIED_DEOPT counts the VERIFIED comparisons whose walk found a         \
+     deoptimized frame's saved pc. */                                          \
   X(ALLOC_STACK_VERIFIED_DEOPT, "alloc_stack_verified_deopt")                  \
   X(CALLTRACE_STORAGE_DROPPED, "calltrace_storage_dropped_traces")             \
   X(CALLTRACE_STORAGE_EXPANSION_SKIPPED, "calltrace_storage_expansion_skipped") \

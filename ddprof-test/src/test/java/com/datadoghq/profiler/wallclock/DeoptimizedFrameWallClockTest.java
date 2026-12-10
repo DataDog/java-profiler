@@ -62,10 +62,8 @@ public class DeoptimizedFrameWallClockTest extends AbstractProfilerTest {
     }
     stopProfiler();
     assertTrue(deoptimizedWalks > 0, "no deoptimized frame was walked: " + counters());
-    // While the worker sleeps, call() is the deoptimized frame. Decoded from the deopt handler
-    // pc, it would show bci 0, or be missing when the JIT inlined it into accept().
-    // Every incomplete walk (not ending at Thread.run) is skipped, whatever cut it short, so most
-    // walks must be complete: a decode that breaks the walk at call() fails the majority check.
+    // While the worker sleeps, call() is the deoptimized frame; a decode from the handler pc shows
+    // bci 0 or drops it. Incomplete walks skip the frame check but count against the majority.
     int sleeping = 0;
     int complete = 0;
     for (JfrEvent sample : verifyEvents("datadog.MethodSample")) {

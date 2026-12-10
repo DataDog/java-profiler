@@ -121,8 +121,8 @@ public class AllocStackVerifyTest extends AbstractProfilerTest {
    */
   @Test
   public void deoptimizedFramesMatchGetStackTrace() throws Exception {
-    // Counts only walks that decoded a deoptimized frame from its saved pc and were then
-    // compared with GetStackTrace: a walk that loses a frame past it falls back unverified.
+    // Counts only walks that found a deoptimized frame's saved pc and were then compared with
+    // GetStackTrace: a walk that loses a frame past it falls back unverified.
     long verifiedDeoptWalks = 0;
     // The caller compiles in the background, so an attempt may run it interpreted; each retry
     // warms up a fresh copy whose CHA dependency has not been broken yet.

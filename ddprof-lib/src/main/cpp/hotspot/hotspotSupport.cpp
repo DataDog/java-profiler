@@ -720,15 +720,14 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                     // and compiled frames keep sp == unextended sp, except at aarch64 JDK 8 MH call sites,
                     // whose deopt handler isDeoptPc() does not map (see there).
                     const void* scope_pc = nm->scopePc(walk_pc.raw(), sp);
-                    bool deopt = scope_pc != walk_pc.raw();
-                    if (deopt) {
+                    if (scope_pc != walk_pc.raw()) {
                         Counters::increment(WALKVM_DEOPT_ORIGINAL_PC);
+                        if (deopt_recovered != nullptr) {
+                            *deopt_recovered = true;
+                        }
                     }
                     int scope_offset = nm->findScopeOffset(scope_pc);
                     if (scope_offset > 0) {
-                        if (deopt && deopt_recovered != nullptr) {
-                            *deopt_recovered = true;
-                        }
                         depth--;
                         ScopeDesc scope(nm);
                         do {

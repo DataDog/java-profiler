@@ -1276,14 +1276,16 @@ DECLARE(VMNMethod)
 
     // The pc to decode the scopes of a frame of this nmethod at pc. sp must be the frame's unextended
     // sp, the base of HotSpot's orig_pc_addr(). A deopt handler pc has no PcDesc: decode from the saved
-    // original pc, unless it is null, outside this nmethod or in its prologue.
+    // original pc, unless it is outside this nmethod (null included) or in its prologue.
     const void* scopePc(const void* pc, uintptr_t sp) {
         if (_nmethod_orig_pc_offset < 0 || !isDeoptPc(pc)) {
             return pc;
         }
+        // Read without synchronization: a deoptimization racing this walk can leave the slot stale.
+        // SafeAccess and the bounds checks keep the read safe; at worst one sample shows wrong frames.
         const void* original_pc = SafeAccess::load(
             reinterpret_cast<void**>(sp + *reinterpret_cast<const int*>(at(_nmethod_orig_pc_offset))));
-        return original_pc != nullptr && contains(original_pc) && isFrameCompleteAt(original_pc) ? original_pc : pc;
+        return contains(original_pc) && isFrameCompleteAt(original_pc) ? original_pc : pc;
     }
 DECLARE_END
 
