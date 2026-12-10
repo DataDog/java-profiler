@@ -161,8 +161,10 @@ else
 fi
 
 if ! $DEST_EXPLICIT && [[ -z "${DEST}" ]]; then
+  # Digest-qualified: two checkouts pinning different Azul builds for the same
+  # version/arch must not share (and replace) one cache directory.
   CACHE_ROOT="${ZING_CACHE_DIR:-${HOME}/.cache/ddprof-jdks}"
-  DEST="${CACHE_ROOT}/zing-${VERSION}-${ARCH}"
+  DEST="${CACHE_ROOT}/zing-${VERSION}-${ARCH}-${ZING_SHA256:0:12}"
 fi
 if [[ "${DEST}" != "/" ]]; then
   DEST="${DEST%/}"
