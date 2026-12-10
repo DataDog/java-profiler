@@ -68,10 +68,10 @@ jira() {
   }
 }
 
-# The exact-phrase JQL of file-jira-issue.sh --on-duplicate skip, so this
-# finds the issue that script dedupes onto. Phrase JQL also matches longer
-# summaries, so the hits are post-filtered below to an exact summary.
-JQL_SUMMARY=$(jq -rn --arg s "$SUMMARY" '$s | gsub("\\\\"; "\\\\\\\\") | gsub("\""; "\\\\\"")')
+# Exact-phrase JQL matching file-jira-issue.sh --on-duplicate skip; two-layer
+# escape ('\' -> '\\\\', '"' -> '\\\"') survives JQL string + Lucene phrase.
+# Phrase JQL also matches longer summaries, so hits are post-filtered below.
+JQL_SUMMARY=$(jq -rn --arg s "$SUMMARY" '$s | gsub("\\\\"; "\\\\\\\\") | gsub("\""; "\\\\\\\"")')
 JQL="project = $PROJECT AND summary ~ \"\\\"$JQL_SUMMARY\\\"\" AND resolution = Unresolved AND statusCategory != Done"
 SEARCH=$(jira 1 -X POST --data "$(jq -n --arg jql "$JQL" \
   '{jql: $jql, maxResults: 100, fields: ["key", "summary"]}')" "$API/search/jql") || exit 1
