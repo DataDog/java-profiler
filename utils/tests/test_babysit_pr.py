@@ -99,6 +99,12 @@ class PolicyTest(unittest.TestCase):
         runs = [gha_run("t", "failure", started_at="1"), gha_run("t", "success", run_id=5, job=2, started_at="1")]
         self.assertEqual(P.ci_summary(runs, [])["state"], "red")
 
+    def test_mixed_producer_key_types_sort_stably(self):
+        # A run without an app produces a None key part next to integer app ids.
+        runs = [{"name": "b", "status": "completed", "conclusion": "failure"},
+                gha_run("a", "success")]
+        self.assertEqual(P.ci_summary(runs, [])["state"], "red")
+
     def test_status_renders_bounded_log(self):
         st = {"run_log": [{"t": "00:00", "tag": "CI", "fact": "f%d" % i} for i in range(P.LOG_ENTRIES + 5)],
               "status": "running", "started_hhmm": "00:00", "replied": [], "facts": {}}
@@ -193,7 +199,13 @@ class PolicyTest(unittest.TestCase):
         self.assertTrue(trusted(WRITER))
         self.assertFalse(trusted(STRANGER))
         self.assertTrue(trusted({"login": "x[bot]", "type": "Bot", "id": 42}))
-        self.assertTrue(trusted({"login": "scan-build[bot]", "type": "Bot", "id": 5}))
+        self.assertTrue(trusted({"login": "dd-octo-sts[bot]", "type": "Bot", "id": 200755185}))
+        self.assertTrue(trusted({"login": "chatgpt-codex-connector[bot]", "type": "Bot", "id": 199175422}))
+        # A Bot with a pinned login but a different account id is not trusted: the login
+        # alone would keep trusting the name after the App is deleted and re-registered.
+        self.assertFalse(trusted({"login": "dd-octo-sts[bot]", "type": "Bot", "id": 5}))
+        # scan-build is a codecheck.yml job name, not an account.
+        self.assertFalse(trusted({"login": "scan-build[bot]", "type": "Bot", "id": 5}))
         self.assertFalse(trusted({"login": "scan-build", "type": "User", "id": 5}))
         self.assertFalse(trusted({"login": "other[bot]", "type": "Bot", "id": 5}))
         self.assertFalse(trusted(None))
@@ -371,6 +383,10 @@ class PolicyTest(unittest.TestCase):
         event = P.decide(base_state(), current, trusted, 0)["events"][0]
         d = P.decide(base_state(surfaced=[event["key"]]), current, trusted, 0)
         self.assertEqual(d["outcome"], "continue")
+        # An acked thread is the session's split-candidate decision: it stops blocking.
+        d = P.decide(base_state(surfaced=[event["key"]], acked={event["key"]: event}),
+                     current, trusted, 0)
+        self.assertEqual(d["outcome"], "green_done")
 
     def test_head_moved_and_conflict(self):
         s = snap()
@@ -586,6 +602,19 @@ class CliTest(unittest.TestCase):
     def bits_routes(self, state="failure"):
         return {"GET repos/o/r/commits/%s/status" % self.head:
                 {"statuses": [{"context": P.BITS_CONTEXT, "state": state}]}}
+
+    def test_stale_snapshot_does_not_overwrite_a_newer_poll(self):
+        self.cli("start")
+        mod = self.load_cli()
+        run_id = self.cli("status")["run_id"]
+        self.routes({"GET repos/o/r/issues/1/comments": [{"id": 30, "user": AUTHOR, "body": "v2"}]})
+        self.assertEqual(mod.poll_once(1, run_id)["outcome"], "action_needed")
+        key = next(iter(self.cli("status")["inbox"]))
+        older = time.time() - 60
+        with unittest.mock.patch.object(mod, "snapshot", lambda pr: {}), \
+                unittest.mock.patch.object(mod.time, "time", return_value=older):
+            self.assertIsNone(mod.poll_once(1, run_id))
+        self.assertEqual(next(iter(self.cli("status")["inbox"])), key)
 
     def test_trigger_bits_needs_a_live_failure_and_consumes_its_event_once(self):
         self.cli("start")
@@ -1056,6 +1085,16 @@ class CliTest(unittest.TestCase):
         os.unlink(os.path.join(wt, name))
         self.assertEqual(self.stage_fix(wt)["result"], "staged")
 
+    def test_ignored_source_blocking_and_staged_mode_changes(self):
+        self.cli("start")
+        wt = self.worker()
+        path = "ddprof-lib/src/main/cpp/a.cpp"
+        self.write(path, "int a = 2;\n", root=wt)
+        os.chmod(os.path.join(wt, path), 0o755)
+        self.assertIn("alter file modes", self.stage_fix(wt, rc=1)["reason"])
+        os.chmod(os.path.join(wt, path), 0o644)
+        self.assertEqual(self.stage_fix(wt)["result"], "staged")
+
     def test_staging_seeds_the_index_from_the_head(self):
         # A file tracked in the head but matched by a local ignore rule must still stage:
         # an empty temp index would make git add -A skip it and the patch would delete it.
@@ -1327,6 +1366,10 @@ class CliTest(unittest.TestCase):
         self.assertEqual(current["body"], "new finding")
         self.assertEqual(self.cli("stage-handoff", "--kind", "decision", *self.handoff_files(),
                                   "--ack", current["key"])["result"], "staged")
+        # The decision handoff acked the event; the session's answer must still pass the
+        # version check against the unchanged review.
+        self.assertEqual(self.cli("reply", "--to", "30", "--kind", "issue", "--ack", current["key"],
+                                  "--body-file", body)["result"], "posted")
 
     def test_wait_stops_at_the_cap_even_with_a_full_inbox(self):
         self.cli("start")
@@ -1403,6 +1446,8 @@ class CliTest(unittest.TestCase):
         # The dead reply is recorded in the run log, and the remaining replies were not
         # stranded behind it (none queued here).
         self.assertTrue(any("reply-dead" == e["tag"] for e in st["run_log"]))
+        # The rejection survives the handoff's clearing and rides the stop summary.
+        self.assertEqual(self.cli("stop", "--reason", "x")["summary"]["replies_dead"][0]["to"], 10)
 
     def test_fix_flow_pushes_before_replying(self):
         self.cli("start")
@@ -1907,6 +1952,37 @@ class CliTest(unittest.TestCase):
         self.assertNotIn("status_update", out)
         st = self.cli("status")
         self.assertNotEqual(st["status_comment_id"], old)
+        self.assertFalse(st["status_dirty"])
+
+    def test_takeover_candidate_deleted_before_patch_still_posts_a_new_comment(self):
+        # The takeover scan lists our run's comment, but it is deleted before the PATCH:
+        # a stale adopted id must not skip the new POST.
+        self.cli("start")
+        old = self.cli("status")["status_comment_id"]
+        with open(os.path.join(self.gh_dir, "fail.json"), "w") as f:
+            json.dump({"PATCH repos/o/r/issues/comments/%d" % old: ["gh: Not Found (HTTP 404)", 2]}, f)
+        self.cli("stop", "--reason", "x")
+        self.edit_state(status_comment_id=None)
+        self.cli("stop", "--reason", "x")
+        st = self.cli("status")
+        self.assertIsNotNone(st["status_comment_id"])
+        self.assertNotEqual(st["status_comment_id"], old)
+        self.assertFalse(st["status_dirty"])
+
+    def test_takeover_candidate_deleted_before_patch_still_posts_a_new_comment(self):
+        # The takeover scan finds our run's comment, but it is deleted before the PATCH:
+        # a stale adopted id must not skip the new POST.
+        self.cli("start")
+        run_id = self.cli("status")["run_id"]
+        tagged = {"id": 555, "user": {"id": SELF, "login": "alice"},
+                  "body": "<!-- babysit-pr run:%s -->\n\n%s" % (run_id, P.SIGNATURE)}
+        self.routes({"GET repos/o/r/issues/1/comments": [tagged]})
+        self.edit_state(status_comment_id=None)
+        with open(os.path.join(self.gh_dir, "fail.json"), "w") as f:
+            json.dump({"PATCH repos/o/r/issues/comments/555": ["gh: Not Found (HTTP 404)", 1]}, f)
+        self.cli("stop", "--reason", "x")
+        st = self.cli("status")
+        self.assertNotEqual(st["status_comment_id"], 555)
         self.assertFalse(st["status_dirty"])
 
     def test_start_flips_stale_comment_of_stopped_run(self):
