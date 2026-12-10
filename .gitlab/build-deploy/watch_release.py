@@ -86,10 +86,17 @@ def watch(tag, sha, deadline):
     # GitHub's unauthenticated quota for a single watcher; a shared IP can still hit it.
     query = urlencode({"branch": tag, "event": "push", "head_sha": sha, "per_page": 100})
     # Anchor the floor to the pipeline creation so runner queue time and job retries
-    # do not move the cutoff; fall back to the watcher start when the variable is unset.
+    # do not move the cutoff; fall back to the watcher start when the variable is
+    # unset, unparseable, or lacks a UTC offset.
     started = time.time()
-    if os.environ.get("CI_PIPELINE_CREATED_AT"):
-        started = datetime.fromisoformat(os.environ["CI_PIPELINE_CREATED_AT"].replace("Z", "+00:00")).timestamp()
+    pipeline_created = os.environ.get("CI_PIPELINE_CREATED_AT")
+    if pipeline_created:
+        try:
+            parsed = datetime.fromisoformat(pipeline_created.replace("Z", "+00:00"))
+            if parsed.tzinfo is not None:
+                started = parsed.timestamp()
+        except ValueError:
+            pass
     floor = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(started - RUN_CLOCK_GRACE))
     seen = set()
     alerts_ok = True
