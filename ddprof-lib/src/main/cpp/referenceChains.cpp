@@ -1158,6 +1158,14 @@ void ReferenceChainTracker::restartSearch() {
   _static_field_retry_attempt_id = 0;
   _static_field_retry_base_attempt_id = 0;
   _static_field_retry_chunk_first_class_tag = 0;
+  // The lap state must not leak into the new search: an inherited flag would suppress the new
+  // search's own boundary recording, an inherited shift latch would block its first completion.
+  // The cursor is deliberately kept: the chunk order is stable across restarts (sorted by
+  // JVM-lifetime-stable class tags), so the new search resumes the dead search's progress -
+  // resetting it would make repeatedly expiring searches revisit the same first chunk forever
+  // (the same starvation the resweep-latch comment above documents for evictions).
+  _static_field_sweep_cycle_truncated = false;
+  _static_field_sweep_lap_boundary_shifted = false;
   _consecutive_enum_errors = 0;
   store(_last_pass_ns, (u64)0);
   store(_passes_run, 0);
@@ -1292,6 +1300,7 @@ void ReferenceChainTracker::resetSearchStateForTest(jvmtiEnv *jvmti,
   _static_field_retry_chunk_first_class_tag = 0;
   _consecutive_enum_errors = 0;
   _static_field_sweep_cycle_truncated = false;
+  _static_field_sweep_lap_boundary_shifted = false;
   _candidate_count = 0;
   _candidate_found_bits = 0;
   memset(_candidate_discovered_count, 0, sizeof(_candidate_discovered_count));
