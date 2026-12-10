@@ -234,7 +234,8 @@ protected:
         X64ExceptionInvalidCarrierPc, X64ExceptionFarCall, X64ExceptionFarCallNativePrefix,
         X64ExceptionBadBranch, X64ExceptionTruncatedCode, X64ExceptionInteriorPc, X64ExceptionInteriorReturnPc,
         X64ExceptionByteTest, X64ExceptionByteTestNativePrefix, ReturnPcUndecodableFrameExported, ReturnPcLazyEntryNMethod,
-        ReturnInsideEntryPublishedAtSp, ReturnInsideEntryUnlinked, SampledEntryWithoutCarrierFrames, SignalRestoredEntry
+        ReturnInsideEntryPublishedAtSp, ReturnInsideEntryUnlinked, SampledEntryWithoutCarrierFrames, SignalRestoredEntry,
+        ReturnPcFromThawStub
     };
 
     // Generated prologue/setup and normal cleanup excerpts, captured from
@@ -262,6 +263,7 @@ protected:
         bool undecodable_return = test_case == EntryCase::ReturnPcUndecodableFrameExported || unlinked_return ||
                 test_case == EntryCase::ReturnInsideEntryPublishedAtSp;
         bool lazy_entry_nm = test_case == EntryCase::ReturnPcLazyEntryNMethod;
+        bool thaw_stub = test_case == EntryCase::ReturnPcFromThawStub;
         bool invalid_exported_size = test_case == EntryCase::LeafSpillNativePrefixExportedInvalidSize;
         bool leaf_native_prefix = test_case == EntryCase::LeafSpillNativePrefix ||
                 test_case == EntryCase::LeafSpillNativePrefixExportedNull || test_case == EntryCase::LeafSpillNativePrefixExportedParent || tracked_child || invalid_exported_size;
@@ -529,8 +531,8 @@ protected:
         }
 #endif
         ScopedValue<const void*> return_pc(_cont_entry_return_pc,
-                test_case == EntryCase::ReturnPc || test_case == EntryCase::ReturnPcUndecodableFrameExported || lazy_entry_nm
-                ? sampled_pc : tracked_child ? blob.nm.code + 31 : _cont_entry_return_pc);
+                test_case == EntryCase::ReturnPc || test_case == EntryCase::ReturnPcUndecodableFrameExported || lazy_entry_nm ||
+                thaw_stub ? sampled_pc : tracked_child ? blob.nm.code + 31 : _cont_entry_return_pc);
         VMTestAccessor::install(true, exported_entry ? 27 : 21);
 
         bool nonpointer_fp = test_case == EntryCase::CompiledNonPointerFp ||
@@ -642,6 +644,21 @@ protected:
             frame.pc() = (uintptr_t)LEAF_PC;
             frame.sp() = (uintptr_t)(stack - 2);
         }
+        if (thaw_stub) {
+            // The remount's cont_thaw call: the sampled stub entry returns to the entry return PC.
+            carrier.nm.name = "StubRoutines::cont_thaw";
+            frame.pc() = (uintptr_t)carrier.nm.code;
+#ifdef __aarch64__
+#ifdef __APPLE__
+            machine_context.__ss.__lr = (uintptr_t)sampled_pc;
+#else
+            context.uc_mcontext.regs[30] = (uintptr_t)sampled_pc;
+#endif
+#else
+            stack[-1] = (uintptr_t)sampled_pc;
+            frame.sp() = (uintptr_t)(stack - 1);
+#endif
+        }
         if (tracked_child) {
             // Cross a child first, recover its parent's unlinked resolver frame,
             // then reach the grandparent boundary. Replaying the parent fails.
@@ -677,6 +694,15 @@ protected:
             EXPECT_EQ(BCI_ERROR, frames[1].bci);
             EXPECT_STREQ("break_cont_entry_fp", (const char*)frames[1].method_id);
             EXPECT_TRUE(truncated);
+            return;
+        }
+        if (thaw_stub) {
+            ASSERT_EQ(2, depth);
+            EXPECT_EQ(BCI_NATIVE_FRAME, frames[0].bci);
+            EXPECT_STREQ("StubRoutines::cont_thaw", (const char*)frames[0].method_id);
+            EXPECT_EQ(BCI_NATIVE_FRAME, frames[1].bci);
+            EXPECT_STREQ("continuation_carrier", (const char*)frames[1].method_id);
+            EXPECT_TRUE(truncated); // the thaw has not yet copied the frozen callers
             return;
         }
         // A wrapper generated after initialization is published for later walks.
@@ -1417,6 +1443,10 @@ TEST_F(ContinuationWalkTest, EntryNMethodAfterRestoringRegistersRetainsCarrier) 
 
 TEST_F(ContinuationWalkTest, VerifiedReturnPcDoesNotRequireSampledFp) {
     assertCarrierFromEntry(EntryPhase::Complete, EntryCase::ReturnPc);
+}
+
+TEST_F(ContinuationWalkTest, ThawStubReturningToEntryIsTruncated) {
+    assertCarrierFromEntry(EntryPhase::Complete, EntryCase::ReturnPcFromThawStub);
 }
 
 TEST_F(ContinuationWalkTest, LateEntryWrapperLookupIsPublished) {

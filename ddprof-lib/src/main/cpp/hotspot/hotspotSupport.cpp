@@ -959,12 +959,18 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                     break;
                 }
 
+                // Thawed frames return to the entry return PC; a stub that does is the
+                // remount's cont_thaw call, so the virtual thread's callers are still frozen.
+                auto markThawInProgress = [&]() {
+                    if (truncated != nullptr && VMStructs::isContEntryReturnPc(walk_pc.raw())) *truncated = true;
+                };
                 const void* stub_pc = walk_pc.raw();
                 // Anchored stacks have complete frames and no interrupted registers.
                 // Use metadata rather than heuristics that may read the context's LR.
                 if (!seeded_from_anchor &&
                     frame.unwindStub((instruction_t*)start, name, (uintptr_t&)stub_pc, sp, fp, stub_info)) {
                     walk_pc.setReturnAddress(stub_pc);
+                    markThawInProgress();
                     continue;
                 }
 
@@ -988,6 +994,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                     fp = ((uintptr_t*)sp)[-FRAME_PC_SLOT - 1];
                     // Saved return address of the caller frame.
                     walk_pc.setReturnAddress(stripPointer(((const void**)sp)[-FRAME_PC_SLOT]));
+                    markThawInProgress();
                     continue;
                 }
 
