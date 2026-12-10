@@ -2745,326 +2745,71 @@ TEST_F(ReferenceChainsBfsTest, RotationScanPruneKeepsLiveIneligibleEntries) {
         ReferenceChainsTestAccessor::durableAnchorResweepUnservedForTest());
 }
 
-TEST_F(ReferenceChainsBfsTest, ClassShapeWalkMarksBudgetExhaustionUnknown) {
-    constexpr int kClassCount = 129;
-    constexpr jlong kCollectionTag = -9000;
-    constexpr jlong kMapTag = -9001;
-    std::vector<void *> classes;
-    classes.reserve(kClassCount);
-    for (int i = 0; i < kClassCount; i++) {
-        classes.push_back(reinterpret_cast<void *>(0xA000 + (i * 16)));
-    }
-    for (int i = 0; i < kClassCount; i++) {
-        void *super = i + 1 < kClassCount ? classes[i + 1] : nullptr;
-        field_decode_hierarchy[classes[i]] = {false, super, {}, {}};
-        tags[classes[i]] = -1000 - i;
-    }
+// The classification glue is two JNI IsAssignableFrom calls: the JVM answers from its
+// precomputed transitive supertype metadata (the secondary-super list carries the transitive
+// interface closure), so the tests script the (klass, iface) answers and pin the mapping onto
+// AnchorClassShape. Hierarchy shape, diamonds and fan-out are the JVM's concern - there are no
+// bounds to exhaust and no truncation semantics to test.
+TEST_F(ReferenceChainsBfsTest, ClassShapeFromIsAssignableFromAnswers) {
+    void *map_container = reinterpret_cast<void *>(0xF000);
+    void *collection_container = reinterpret_cast<void *>(0xF010);
+    void *plain = reinterpret_cast<void *>(0xF020);
+    jclass collection_iface = reinterpret_cast<jclass>(0xFACE1);
+    jclass map_iface = reinterpret_cast<jclass>(0xFACE2);
+    ReferenceChainsTestAccessor::setContainerInterfacesForTest(collection_iface,
+                                                               map_iface);
+    is_assignable[{reinterpret_cast<jclass>(map_container), map_iface}] = true;
+    is_assignable[{reinterpret_cast<jclass>(collection_container),
+                   collection_iface}] = true;
 
-    // 128 distinct classes fit within the budget and prove NON_CONTAINER.
-    const u8 exact_shape = ReferenceChainsTestAccessor::classifyAnchorClassForTest(
-        &mock_jvmti, &mock_jni, reinterpret_cast<jclass>(classes[1]),
-        kCollectionTag, kMapTag);
+    const u8 map_shape = ReferenceChainsTestAccessor::classifyAnchorClassForTest(
+        &mock_jni, reinterpret_cast<jclass>(map_container));
+    EXPECT_TRUE(ReferenceChainsTestAccessor::isContainerClassShapeForTest(map_shape))
+        << "assignable to java/util/Map is a container";
+
+    const u8 collection_shape =
+        ReferenceChainsTestAccessor::classifyAnchorClassForTest(
+            &mock_jni, reinterpret_cast<jclass>(collection_container));
+    EXPECT_TRUE(ReferenceChainsTestAccessor::isContainerClassShapeForTest(
+        collection_shape))
+        << "assignable to java/util/Collection is a container";
+
+    const u8 plain_shape = ReferenceChainsTestAccessor::classifyAnchorClassForTest(
+        &mock_jni, reinterpret_cast<jclass>(plain));
     EXPECT_TRUE(ReferenceChainsTestAccessor::isNonContainerClassShapeForTest(
-        exact_shape));
+        plain_shape))
+        << "two false IsAssignableFrom answers are a conclusive NON_CONTAINER";
 
-    // 129 distinct classes exceed the 128-visit budget and return UNKNOWN_TRUNCATED.
-    const u8 shape = ReferenceChainsTestAccessor::classifyAnchorClassForTest(
-        &mock_jvmti, &mock_jni, reinterpret_cast<jclass>(classes[0]),
-        kCollectionTag, kMapTag);
-    EXPECT_TRUE(ReferenceChainsTestAccessor::isUnknownTruncatedClassShapeForTest(
-        shape));
+    ReferenceChainsTestAccessor::setContainerInterfacesForTest(nullptr, nullptr);
 }
 
-namespace {
-struct DuplicateExpandProbe {
-    void *watched = nullptr;
-    int local0 = 0;
-    int deleted_at_first_expand = -1;
-    int expand_calls = 0;
-};
-DuplicateExpandProbe *g_duplicate_expand_probe = nullptr;
+// resolveContainerInterfaces() caches the two interface class objects as JNI global refs
+// (the fixture's NewGlobalRef echoes the local ref) and resolves each interface independently
+// across retries: a transient FindClass failure on one interface defers only the classification,
+// never discards the other's resolved ref.
+TEST_F(ReferenceChainsBfsTest, ContainerInterfacesResolveToGlobalRefs) {
+    registerClassForFindClass(reinterpret_cast<void *>(0xF100), "java/util/Collection",
+                              "Ljava/util/Collection;");
+    fail_find_class_names.insert("java/util/Map");
+    const bool resolved_collection_only =
+        ReferenceChainsTestAccessor::resolveContainerInterfacesForTest(&mock_jni);
+    EXPECT_FALSE(resolved_collection_only)
+        << "one unresolved interface defers classification to the next pass";
+    EXPECT_EQ(reinterpret_cast<jclass>(0xF100),
+              ReferenceChainsTestAccessor::collectionInterfaceForTest());
+    EXPECT_EQ(nullptr, ReferenceChainsTestAccessor::mapInterfaceForTest());
 
-jvmtiError JNICALL probeGetImplementedInterfaces(jvmtiEnv *env, jclass cls,
-                                                 jint *count_ptr,
-                                                 jclass **ifaces_ptr) {
-    if (g_duplicate_expand_probe != nullptr &&
-        cls == g_duplicate_expand_probe->watched) {
-        if (g_duplicate_expand_probe->expand_calls == 0) {
-            g_duplicate_expand_probe->deleted_at_first_expand =
-                ReferenceChainsMockHeap::active_fixture->local_refs_deleted_ -
-                g_duplicate_expand_probe->local0;
-        }
-        g_duplicate_expand_probe->expand_calls++;
-    }
-    return ReferenceChainsMockHeap::mock_GetImplementedInterfaces(
-        env, cls, count_ptr, ifaces_ptr);
-}
+    fail_find_class_names.clear();
+    registerClassForFindClass(reinterpret_cast<void *>(0xF110), "java/util/Map",
+                              "Ljava/util/Map;");
+    const bool resolved_both =
+        ReferenceChainsTestAccessor::resolveContainerInterfacesForTest(&mock_jni);
+    EXPECT_TRUE(resolved_both);
+    EXPECT_EQ(reinterpret_cast<jclass>(0xF110),
+              ReferenceChainsTestAccessor::mapInterfaceForTest());
 
-// Direct-interface-match superclass-skip probe (DirectInterfaceMatchSkipsSuperclassHop):
-// counts GetSuperclass calls and delegates to the mock, so the `if (!found)` guard after
-// the interface scan is asserted directly instead of through the walk's result.
-int g_superclass_probe_calls = 0;
-
-jclass JNICALL probeCountingGetSuperclass(JNIEnv *env, jclass cls) {
-    g_superclass_probe_calls++;
-    return ReferenceChainsMockHeap::mock_JniGetSuperclass(env, cls);
-}
-} // namespace
-
-TEST_F(ReferenceChainsBfsTest, DuplicateHierarchyVisitsDoNotConsumeBudget) {
-    constexpr jlong kCollectionTag = -9100;
-    constexpr jlong kMapTag = -9101;
-    void *root = reinterpret_cast<void *>(0xB000);
-    void *carrier = reinterpret_cast<void *>(0xB010);
-    void *target = reinterpret_cast<void *>(0xB020);
-    void *repeated = reinterpret_cast<void *>(0xB030);
-    // Keep target behind carrier so the 150 duplicates sit above carrier on the LIFO
-    // worklist and would exhaust the 128-visit budget without enqueue-time deduplication.
-    std::vector<void *> interfaces = {carrier};
-    interfaces.insert(interfaces.end(), 150, repeated);
-    field_decode_hierarchy[root] = {false, nullptr, interfaces, {}};
-    field_decode_hierarchy[carrier] = {true, nullptr, {target}, {}};
-    field_decode_hierarchy[target] = {true, nullptr, {}, {}};
-    field_decode_hierarchy[repeated] = {true, nullptr, {}, {}};
-    tags[root] = -1100;
-    tags[carrier] = -1101;
-    tags[target] = kCollectionTag;
-    tags[repeated] = -1102;
-
-    const int local0 = local_refs_deleted_;
-    DuplicateExpandProbe probe{repeated, local0, -1, 0};
-    g_duplicate_expand_probe = &probe;
-    jvmtiInterface_1 probe_tbl = jvmti_tbl;
-    probe_tbl.GetImplementedInterfaces = &probeGetImplementedInterfaces;
-    _jvmtiEnv probe_jvmti{};
-    probe_jvmti.functions = &probe_tbl;
-
-    const u8 shape = ReferenceChainsTestAccessor::classifyAnchorClassForTest(
-        &probe_jvmti, &mock_jni, reinterpret_cast<jclass>(root),
-        kCollectionTag, kMapTag);
-    g_duplicate_expand_probe = nullptr;
-
-    EXPECT_TRUE(ReferenceChainsTestAccessor::isContainerClassShapeForTest(shape))
-        << "duplicate interfaces are deduplicated on enqueue and must not exhaust the budget";
-    EXPECT_EQ(1, probe.expand_calls)
-        << "repeated interface must be expanded only once";
-    EXPECT_EQ(149, probe.deleted_at_first_expand)
-        << "duplicate local refs must be released on enqueue before repeated is expanded";
-    EXPECT_EQ(152, local_refs_deleted_ - local0)
-        << "every minted local ref (carrier, 150 repeated, target) must be released";
-}
-
-// Diamond coverage the single-list test above cannot provide: `shared` is discovered through two
-// distinct parents (p1 and p2), and p1 queues map_holder (the Map match's only route) before its
-// duplicate copy of `shared`, so LIFO pops the duplicate first. Per-list deduplication would
-// re-expand shared's 62-leaf subtree there and exhaust the 128-visit budget before map_holder is
-// popped, classifying UNKNOWN_TRUNCATED; cross-list deduplication drops the duplicate on enqueue.
-TEST_F(ReferenceChainsBfsTest, DiamondSharedInterfaceDeduplicatedAcrossParents) {
-    constexpr jlong kCollectionTag = -9250;
-    constexpr jlong kMapTag = -9251;
-    void *root = reinterpret_cast<void *>(0xD000);
-    void *p1 = reinterpret_cast<void *>(0xD010);
-    void *p2 = reinterpret_cast<void *>(0xD020);
-    void *shared = reinterpret_cast<void *>(0xD030);
-    void *distractor = reinterpret_cast<void *>(0xD040);
-    void *map_iface = reinterpret_cast<void *>(0xD050);
-    void *map_holder = reinterpret_cast<void *>(0xD060);
-    std::vector<void *> leaves;
-    leaves.reserve(62);
-    for (int i = 0; i < 62; i++) {
-        leaves.push_back(reinterpret_cast<void *>(0xD100 + (i * 16)));
-        field_decode_hierarchy[leaves.back()] = {true, nullptr, {}, {}};
-        tags[leaves.back()] = -1300 - i;
-    }
-    field_decode_hierarchy[root] = {false, nullptr, {p1, p2}, {}};
-    field_decode_hierarchy[p1] = {true, nullptr, {map_holder, shared}, {}};
-    field_decode_hierarchy[p2] = {true, nullptr, {shared, distractor}, {}};
-    field_decode_hierarchy[shared] = {true, nullptr, leaves, {}};
-    field_decode_hierarchy[distractor] = {true, nullptr, {}, {}};
-    field_decode_hierarchy[map_iface] = {true, nullptr, {}, {}};
-    field_decode_hierarchy[map_holder] = {true, nullptr, {map_iface}, {}};
-    tags[root] = -1250;
-    tags[p1] = -1251;
-    tags[p2] = -1252;
-    tags[shared] = -1253;
-    tags[distractor] = -1254;
-    tags[map_iface] = kMapTag;
-    tags[map_holder] = -1255;
-
-    const int local0 = local_refs_deleted_;
-    DuplicateExpandProbe probe{shared, local0, -1, 0};
-    g_duplicate_expand_probe = &probe;
-    jvmtiInterface_1 probe_tbl = jvmti_tbl;
-    probe_tbl.GetImplementedInterfaces = &probeGetImplementedInterfaces;
-    _jvmtiEnv probe_jvmti{};
-    probe_jvmti.functions = &probe_tbl;
-
-    const u8 shape = ReferenceChainsTestAccessor::classifyAnchorClassForTest(
-        &probe_jvmti, &mock_jni, reinterpret_cast<jclass>(root),
-        kCollectionTag, kMapTag);
-    g_duplicate_expand_probe = nullptr;
-
-    EXPECT_TRUE(ReferenceChainsTestAccessor::isContainerClassShapeForTest(shape))
-        << "cross-list deduplication must leave budget for the Map match behind the diamond";
-    EXPECT_EQ(1, probe.expand_calls)
-        << "the shared superinterface must be expanded once despite two parents discovering it";
-    EXPECT_EQ(69, local_refs_deleted_ - local0)
-        << "every minted local ref (p1, p2, distractor, shared, 62 leaves, map_holder, "
-           "map_iface, plus p1's re-discovered shared ref) must be released";
-}
-
-// A wide direct-interface list must degrade safely: 300 non-matching interfaces queue past the
-// 256-ref budget (301 lookups and one pop stay under the other caps), and the walk reports
-// UNKNOWN_TRUNCATED - the safe cached shape - instead of claiming a conclusive NON_CONTAINER.
-TEST_F(ReferenceChainsBfsTest, PendingRefBudgetTruncatesWideInterfaceFanout) {
-    constexpr jlong kCollectionTag = -9400;
-    constexpr jlong kMapTag = -9401;
-    void *root = reinterpret_cast<void *>(0xE100);
-    std::vector<void *> leaves;
-    leaves.reserve(300);
-    for (int i = 0; i < 300; i++) {
-        leaves.push_back(reinterpret_cast<void *>(0xE200 + (i * 16)));
-        field_decode_hierarchy[leaves.back()] = {true, nullptr, {}, {}};
-        tags[leaves.back()] = -1600 - i;
-    }
-    field_decode_hierarchy[root] = {false, nullptr, leaves, {}};
-    tags[root] = -1950;
-
-    const u8 shape = ReferenceChainsTestAccessor::classifyAnchorClassForTest(
-        &mock_jvmti, &mock_jni, reinterpret_cast<jclass>(root),
-        kCollectionTag, kMapTag);
-    EXPECT_TRUE(ReferenceChainsTestAccessor::isUnknownTruncatedClassShapeForTest(shape))
-        << "a fan-out past the pending-ref budget leaves interfaces unexamined";
-}
-
-// The `if (!found)` guard after the interface scan exists to skip the superclass hop once the
-// shape is decided: removing it leaves every result unchanged but adds JNI work on the matched
-// path. The counting GetSuperclass probe asserts the skip directly.
-TEST_F(ReferenceChainsBfsTest, DirectInterfaceMatchSkipsSuperclassHop) {
-    constexpr jlong kCollectionTag = -9300;
-    constexpr jlong kMapTag = -9301;
-    void *root = reinterpret_cast<void *>(0xE000);
-    void *distractor = reinterpret_cast<void *>(0xE010);
-    void *map_iface = reinterpret_cast<void *>(0xE020);
-    field_decode_hierarchy[root] = {false, nullptr, {distractor, map_iface}, {}};
-    field_decode_hierarchy[distractor] = {true, nullptr, {}, {}};
-    field_decode_hierarchy[map_iface] = {true, nullptr, {}, {}};
-    tags[root] = -1400;
-    tags[distractor] = -1401;
-    tags[map_iface] = kMapTag;
-
-    g_superclass_probe_calls = 0;
-    JNINativeInterface_ probe_tbl = jni_tbl;
-    probe_tbl.GetSuperclass = &probeCountingGetSuperclass;
-    JNIEnv_ probe_jni{};
-    probe_jni.functions = &probe_tbl;
-
-    const u8 shape = ReferenceChainsTestAccessor::classifyAnchorClassForTest(
-        &mock_jvmti, &probe_jni, reinterpret_cast<jclass>(root),
-        kCollectionTag, kMapTag);
-
-    EXPECT_TRUE(ReferenceChainsTestAccessor::isContainerClassShapeForTest(shape))
-        << "the Map interface is a direct interface of the root";
-    EXPECT_EQ(0, g_superclass_probe_calls)
-        << "a direct-interface match must not spend a GetSuperclass call";
-}
-
-TEST_F(ReferenceChainsBfsTest, SuperclassChainWalkedBeforeInterfaces) {
-    constexpr jlong kCollectionTag = -9150;
-    constexpr jlong kMapTag = -9151;
-    void *root = reinterpret_cast<void *>(0xB800);
-    void *super_cls = reinterpret_cast<void *>(0xB810);
-    void *map_iface = reinterpret_cast<void *>(0xB820);
-    std::vector<void *> unrelated_ifaces;
-    unrelated_ifaces.reserve(140);
-    for (int i = 0; i < 140; i++) {
-        void *iface = reinterpret_cast<void *>(0xB900 + (i * 16));
-        unrelated_ifaces.push_back(iface);
-        field_decode_hierarchy[iface] = {true, nullptr, {}, {}};
-        tags[iface] = -1150 - i;
-    }
-    field_decode_hierarchy[root] = {false, super_cls, unrelated_ifaces, {}};
-    field_decode_hierarchy[super_cls] = {false, nullptr, {map_iface}, {}};
-    field_decode_hierarchy[map_iface] = {true, nullptr, {}, {}};
-    tags[root] = -1140;
-    tags[super_cls] = -1141;
-    tags[map_iface] = kMapTag;
-
-    const u8 shape = ReferenceChainsTestAccessor::classifyAnchorClassForTest(
-        &mock_jvmti, &mock_jni, reinterpret_cast<jclass>(root),
-        kCollectionTag, kMapTag);
-    EXPECT_TRUE(ReferenceChainsTestAccessor::isContainerClassShapeForTest(shape))
-        << "superclass chain must be walked before wide interface lists";
-}
-
-TEST_F(ReferenceChainsBfsTest, ClassShapeWalkKeepsLookupFailuresUnknown) {
-    constexpr jlong kCollectionTag = -9200;
-    constexpr jlong kMapTag = -9201;
-    void *missing_tag_root = reinterpret_cast<void *>(0xC000);
-    void *untagged_interface = reinterpret_cast<void *>(0xC010);
-    void *collection_interface = reinterpret_cast<void *>(0xC020);
-    tags[missing_tag_root] = -1200;
-    tags[collection_interface] = kCollectionTag;
-    field_decode_hierarchy[missing_tag_root] =
-        {false, nullptr, {untagged_interface}, {}};
-    field_decode_hierarchy[untagged_interface] =
-        {true, nullptr, {collection_interface}, {}};
-    field_decode_hierarchy[collection_interface] = {true, nullptr, {}, {}};
-
-    u8 shape = ReferenceChainsTestAccessor::classifyAnchorClassForTest(
-        &mock_jvmti, &mock_jni, reinterpret_cast<jclass>(missing_tag_root),
-        kCollectionTag, kMapTag);
-    EXPECT_TRUE(ReferenceChainsTestAccessor::isUnknownTruncatedClassShapeForTest(
-        shape)) << "an untagged hierarchy node hides an unexamined interface";
-
-    void *tag_error_root = reinterpret_cast<void *>(0xC030);
-    tags[tag_error_root] = -1201;
-    fail_get_tag.insert(tag_error_root);
-    shape = ReferenceChainsTestAccessor::classifyAnchorClassForTest(
-        &mock_jvmti, &mock_jni, reinterpret_cast<jclass>(tag_error_root),
-        kCollectionTag, kMapTag);
-    EXPECT_TRUE(ReferenceChainsTestAccessor::isUnknownTruncatedClassShapeForTest(
-        shape)) << "a failed GetTag cannot prove a completed non-match";
-    fail_get_tag.clear();
-
-    void *super_error_root = reinterpret_cast<void *>(0xC040);
-    tags[super_error_root] = -1202;
-    field_decode_hierarchy[super_error_root] = {false, nullptr, {}, {}};
-    fail_get_superclass.insert(super_error_root);
-    shape = ReferenceChainsTestAccessor::classifyAnchorClassForTest(
-        &mock_jvmti, &mock_jni, reinterpret_cast<jclass>(super_error_root),
-        kCollectionTag, kMapTag);
-    EXPECT_TRUE(ReferenceChainsTestAccessor::isUnknownTruncatedClassShapeForTest(
-        shape)) << "a superclass exception cannot prove a completed non-match";
-    EXPECT_FALSE(pending_exception);
-    fail_get_superclass.clear();
-
-    void *interface_error_root = reinterpret_cast<void *>(0xC050);
-    tags[interface_error_root] = -1203;
-    shape = ReferenceChainsTestAccessor::classifyAnchorClassForTest(
-        &mock_jvmti, &mock_jni, reinterpret_cast<jclass>(interface_error_root),
-        kCollectionTag, kMapTag);
-    EXPECT_TRUE(ReferenceChainsTestAccessor::isUnknownTruncatedClassShapeForTest(
-        shape)) << "a JVMTI interface lookup error cannot prove a completed non-match";
-
-    void *malformed_root = reinterpret_cast<void *>(0xC060);
-    tags[malformed_root] = -1204;
-    field_decode_hierarchy[malformed_root] = {false, nullptr, {}, {}};
-    malformed_interfaces.insert(malformed_root);
-    shape = ReferenceChainsTestAccessor::classifyAnchorClassForTest(
-        &mock_jvmti, &mock_jni, reinterpret_cast<jclass>(malformed_root),
-        kCollectionTag, kMapTag);
-    EXPECT_TRUE(ReferenceChainsTestAccessor::isUnknownTruncatedClassShapeForTest(
-        shape)) << "a missing interface array cannot prove a completed non-match";
-
-    void *null_iface_root = reinterpret_cast<void *>(0xC070);
-    tags[null_iface_root] = -1205;
-    field_decode_hierarchy[null_iface_root] = {false, nullptr, {nullptr}, {}};
-    shape = ReferenceChainsTestAccessor::classifyAnchorClassForTest(
-        &mock_jvmti, &mock_jni, reinterpret_cast<jclass>(null_iface_root),
-        kCollectionTag, kMapTag);
-    EXPECT_TRUE(ReferenceChainsTestAccessor::isUnknownTruncatedClassShapeForTest(
-        shape)) << "a null interface element hides an unexamined interface";
+    // Reset the singleton's cached refs so later tests script their own interface objects.
+    ReferenceChainsTestAccessor::setContainerInterfacesForTest(nullptr, nullptr);
 }
 
 // A pass that found no candidate leaves the loop-tail poll as the only registration path: a leak
@@ -3402,37 +3147,6 @@ TEST_F(ReferenceChainsBfsTest, StaticEdgeRefreshesUnknownClassOfIndexedHolder) {
     ASSERT_EQ(std::vector<jlong>{node_tags[holder]}, selected);
 }
 
-
-// A pending local holder whose bounded hierarchy walk ended truncated is indexed like a
-// confirmed container: the walk could not prove a non-match, so the holder keeps its
-// selection eligibility (isSelectableAnchor() accepts the same shapes).
-TEST_F(ReferenceChainsBfsTest, TruncatedLocalShapeStaysSelectable) {
-    Arguments args;
-    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=1000"));
-    ReferenceChainTracker *tracker = ReferenceChainTracker::instance();
-    ASSERT_FALSE(tracker->start(args));
-    ReferenceChainsTestAccessor::TrackerStopGuard stop_guard;
-    FrontierTable *frontier = tracker->frontierTable();
-    const int holder = addNode();
-    const jlong tag = tracker->nextTag();
-    node_tags[holder] = (int)tag;
-    ASSERT_TRUE(ReferenceChainsTestAccessor::insertFrontierEntry(
-        frontier, tag, 0, 0, FrontierEntryState::FRONTIER,
-        JVMTI_HEAP_REFERENCE_STACK_LOCAL));
-    const jlong truncated_class_tag = -701;
-    ReferenceChainsTestAccessor::noteLocalRootHolderForTest(tag, truncated_class_tag);
-    EXPECT_EQ(0u, ReferenceChainsTestAccessor::anchorIndexSizeForTest());
-    EXPECT_EQ(1u, ReferenceChainsTestAccessor::pendingLocalAnchorCountForTest());
-
-    ReferenceChainsTestAccessor::primeTruncatedClassShapeForTest(truncated_class_tag);
-    ReferenceChainsTestAccessor::resolvePendingLocalAnchorsForTest();
-    EXPECT_EQ(1u, ReferenceChainsTestAccessor::localAnchorCountForTest());
-    EXPECT_TRUE(ReferenceChainsTestAccessor::anchorIndexContainsForTest(tag));
-    auto selected =
-        ReferenceChainsTestAccessor::collectStaticFieldAnchorsForRotationForTest(4);
-    EXPECT_NE(std::find(selected.begin(), selected.end(), tag), selected.end())
-        << "a truncated classification must not cache a permanent non-match";
-}
 
 // A failed GetObjectsWithTags() walks nothing, so every selected anchor must come back unwalked:
 // the caller requeues them instead of marking their first looks served without a walk. Without

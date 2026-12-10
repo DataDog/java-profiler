@@ -20,10 +20,13 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <map>
+#include <set>
 #include <string>
 #include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "os.h"
@@ -162,6 +165,8 @@ public:
     // "java/security/ProtectionDomain", "java/lang/ThreadLocal$ThreadLocalMap",
     // "java/lang/Thread").
     std::unordered_map<std::string, void *> find_classes;
+    std::set<std::string> fail_find_class_names;
+    std::map<std::pair<jclass, jclass>, bool> is_assignable;
     // Fake class returned by mock_GetObjectClass() for unregistered objects
     // (walkCandidateThreadLocals()'s fresh-anchor admission path).
     void *thread_class = nullptr;
@@ -271,6 +276,7 @@ public:
         jni_tbl.FindClass = &mock_FindClass;
         jni_tbl.GetObjectClass = &mock_GetObjectClass;
         jni_tbl.GetSuperclass = &mock_JniGetSuperclass;
+        jni_tbl.IsAssignableFrom = &mock_JniIsAssignableFrom;
         jni_tbl.NewGlobalRef = &mock_NewGlobalRef;
         jni_tbl.DeleteGlobalRef = &mock_DeleteGlobalRef;
         jni_tbl.EnsureLocalCapacity = &mock_EnsureLocalCapacity;
@@ -494,9 +500,15 @@ public:
 
     // expandFrontier()/admitStaticFieldRoots() resolve java/lang/Object once as the holder array's
     // element type - a non-null fake jclass is all it needs (the type is never introspected, only
-    // passed to NewObjectArray()).
+    // passed to NewObjectArray()). Names in fail_find_class_names return nullptr with a pending
+    // exception, like a real FindClass failure, so resolve paths can be driven through their
+    // per-interface retry semantics.
     static jclass JNICALL mock_FindClass(JNIEnv *, const char *name) {
         MockAllocPause alloc_pause;
+        if (active_fixture->fail_find_class_names.count(name) > 0) {
+            active_fixture->pending_exception = true;
+            return nullptr;
+        }
         auto it = active_fixture->find_classes.find(name);
         if (it != active_fixture->find_classes.end()) {
             return (jclass)it->second;
@@ -509,6 +521,18 @@ public:
     // entry's class tag resolves through the same mocked GetTag/tagging path.
     static jclass JNICALL mock_GetObjectClass(JNIEnv *, jobject) {
         return (jclass)active_fixture->thread_class;
+    }
+
+    // Class-shape classification (classImplementsContainerOrMap) asks IsAssignableFrom(klass,
+    // iface); the fixture keys the answer on the (klass, iface) pointer pair, defaulting to false
+    // - only pairs registered here answer true (tests write is_assignable directly).
+    static jboolean JNICALL mock_JniIsAssignableFrom(JNIEnv *, jclass from,
+                                                      jclass to) {
+        MockAllocPause alloc_pause;
+        auto it = active_fixture->is_assignable.find({from, to});
+        return it != active_fixture->is_assignable.end() && it->second
+                   ? JNI_TRUE
+                   : JNI_FALSE;
     }
 
 

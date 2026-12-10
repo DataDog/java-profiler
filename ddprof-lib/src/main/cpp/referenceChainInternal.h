@@ -54,9 +54,7 @@ public:
     const bool unclassified = shape == _tracker->_class_shape_cache.end();
     const bool confirmed_container =
         !unclassified &&
-        (shape->second == (u8)ReferenceChainTracker::AnchorClassShape::CONTAINER ||
-         shape->second ==
-             (u8)ReferenceChainTracker::AnchorClassShape::UNKNOWN_TRUNCATED);
+        shape->second == (u8)ReferenceChainTracker::AnchorClassShape::CONTAINER;
     if (unclassified) {
       if (_local_staging_budget == 0 || _local_pending_budget == 0 ||
           !_tracker->localHolderNeedsObservation(tag, class_tag)) {
