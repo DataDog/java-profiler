@@ -680,19 +680,22 @@ echo ""
 
 if [ "${VALIDATION_FAILURES}" -gt 0 ]; then
   # Quarantine-aware exit: certification on main requires raw job success, so
-  # the job itself must suspend gating for failures the quarantine list covers
-  # (with the entry's failure signature present in the validation log). Any
-  # failure not covered still exits 1 and blocks certification.
+  # the job itself must suspend gating for failures the quarantine list covers.
+  # Only SIGNED entries (with a failure signature present in the validation
+  # log) excuse a failure here; a legacy unsigned entry would excuse any
+  # regression and weaken certification. Anything uncovered still exits 1.
   # shellcheck disable=SC1091  # sourced from the same directory at runtime
   . "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/quarantine-lib.sh"
   quarantine_load "$(quarantine_default_list)"
   excused=0
   if [ "${SCENARIO1_FAILED}" -ne 0 ] && \
-     quarantine_find "${CONFIG_NAME}" "profiler-only" "${RESULTS_DIR}/profiler-only-${CONFIG_NAME}.log" >/dev/null; then
+     quarantine_index=$(quarantine_find "${CONFIG_NAME}" "profiler-only" "${RESULTS_DIR}/profiler-only-${CONFIG_NAME}.log") && \
+     [ "${QUARANTINE_HAS_SIGNATURE[${quarantine_index}]}" -eq 1 ]; then
     excused=$((excused + 1))
   fi
   if [ "${SCENARIO2_FAILED}" -ne 0 ] && \
-     quarantine_find "${CONFIG_NAME}" "tracer-profiler" "${RESULTS_DIR}/tracer-profiler-${CONFIG_NAME}.log" >/dev/null; then
+     quarantine_index=$(quarantine_find "${CONFIG_NAME}" "tracer-profiler" "${RESULTS_DIR}/tracer-profiler-${CONFIG_NAME}.log") && \
+     [ "${QUARANTINE_HAS_SIGNATURE[${quarantine_index}]}" -eq 1 ]; then
     excused=$((excused + 1))
   fi
   if [ "${excused}" -eq "${VALIDATION_FAILURES}" ]; then

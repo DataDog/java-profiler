@@ -150,14 +150,17 @@ chaos:summary:
     - |
       # Dotenv artifacts of the needed jobs arrive as REASON_* variables; the
       # grep fallback keeps an all-green run from failing the job on pipefail.
+      # build.env is published as a regular file (not a dotenv report): the
+      # consumers source it, and a merged dotenv can exceed GitLab's default
+      # per-job variable limit with many failed cells.
       : > build.env
       env | { grep '^REASON_' || true; } | while IFS='=' read -r key value; do
         printf '%s=%s\n' "${key}" "${value}" >> build.env
       done
       cat build.env
   artifacts:
-    reports:
-      dotenv: build.env
+    paths:
+      - build.env
     expire_in: 1 day
 
 post-reliability-pr-comment:
