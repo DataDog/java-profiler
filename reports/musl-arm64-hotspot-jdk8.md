@@ -5,7 +5,7 @@ title: musl-arm64-hotspot-jdk8
 
 ## musl-arm64-hotspot-jdk8 - ✅ PASS
 
-**Date:** 2026-12-10 09:31:17 EST
+**Date:** 2026-12-10 09:50:04 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,9 +28,9 @@ title: musl-arm64-hotspot-jdk8
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 114 |
-| Sample Rate | 1.90/sec |
-| Health Score | 119% |
+| CPU Samples | 120 |
+| Sample Rate | 2.00/sec |
+| Health Score | 125% |
 | Threads | 11 |
 | Allocations | 0 |
 
@@ -38,36 +38,36 @@ title: musl-arm64-hotspot-jdk8
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 13 |
-| Sample Rate | 0.22/sec |
-| Health Score | 14% |
-| Threads | 7 |
+| CPU Samples | 36 |
+| Sample Rate | 0.60/sec |
+| Health Score | 37% |
+| Threads | 8 |
 | Allocations | 0 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 64-64 cores)</summary>
 
 ```
-1796912788 64
-1796912793 64
-1796912798 64
-1796912803 64
-1796912808 64
-1796912813 64
-1796912818 64
-1796912823 64
-1796912828 64
-1796912833 64
-1796912838 64
-1796912843 64
-1796912848 64
-1796912853 64
-1796912858 64
-1796912863 64
-1796912868 64
-1796912873 64
-1796912878 64
-1796912883 64
+1796913951 64
+1796913956 64
+1796913961 64
+1796913966 64
+1796913971 64
+1796913976 64
+1796913981 64
+1796913986 64
+1796913991 64
+1796913996 64
+1796914001 64
+1796914006 64
+1796914011 64
+1796914016 64
+1796914021 64
+1796914026 64
+1796914031 64
+1796914036 64
+1796914041 64
+1796914046 64
 ```
 </details>
 
