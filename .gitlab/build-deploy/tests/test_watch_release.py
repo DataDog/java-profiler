@@ -120,6 +120,19 @@ class WatchReleaseTest(unittest.TestCase):
                 self.assertIn("<https://github.com/DataDog/java-profiler/actions/runs/22|View failed workflow>", message)
                 self.assertNotIn("Release blocked", message)
 
+    def test_recorder_failure_before_lookup_alerts_unverified(self):
+        # Pins the fallback branch: the assets recorder job failed before the lookup
+        # step ran, so no job carries a completed Find release draft step.
+        self.fetch.side_effect = [[run(DRAFT, 11), run(ASSETS, 22)], jobs("success"),
+                                  [{"name": "record-blocked-draft / alert", "conclusion": "failure",
+                                    "steps": []}]]
+        self.assertEqual(watcher.watch(TAG, SHA, deadline=180), 0)
+        self.assertEqual(self.notify.call_count, 2)
+        message = self.notify.call_args.args[0][3]
+        self.assertIn("<!channel> *Release status unverified:", message)
+        self.assertIn("<https://github.com/DataDog/java-profiler/actions/runs/22|View failed workflow>", message)
+        self.assertNotIn("Release blocked", message)
+
     def test_filters_unrelated_runs_and_checks_latest_attempt(self):
         self.fetch.side_effect = [[run(DRAFT, 11), run(DRAFT, 12), run(DRAFT, 12, run_attempt=2),
                                    run(DRAFT, 13, event="workflow_dispatch"),
@@ -140,6 +153,15 @@ class WatchReleaseTest(unittest.TestCase):
         self.assertEqual(watcher.watch(TAG, SHA, deadline=180), 1)
         self.notify.assert_not_called()
         self.assertIn("no terminal result verified", self.log.getvalue())
+
+    def test_accepts_runs_created_exactly_at_the_floor(self):
+        # Pins the strict comparison: only runs created strictly before the floor
+        # belong to the earlier push, so `<` must not regress to `<=`.
+        boundary = run(DRAFT, 11, created_at=rfc3339(EPOCH - watcher.RUN_CLOCK_GRACE))
+        self.fetch.side_effect = [[boundary, run(ASSETS, 22, created_at=rfc3339(EPOCH - watcher.RUN_CLOCK_GRACE))],
+                                  jobs("success"), jobs("success")]
+        self.assertEqual(watcher.watch(TAG, SHA, deadline=180), 0)
+        self.assertEqual(self.notify.call_count, 2)
 
     def test_accepts_runs_created_shortly_before_the_watcher_started(self):
         recent = run(DRAFT, 11, created_at=rfc3339(EPOCH - 60))
