@@ -278,7 +278,13 @@ out=$(PATH="$FAKE_BIN:/usr/bin:/bin" ZING_HOST_OS=Linux ZING_DOWNLOAD_BUDGET_SEC
   bash "$INSTALLER" --version=21 --arch=x64 --dest="$TEMP_DIR/dbudget" 2>&1) || rc=$?
 assert_eq 1 "$rc" "exhausted budget exits 1"
 assert_eq 0 "$(wc -l < "$CALLS_BUDGET" | tr -d ' ')" "exhausted budget skips curl"
-assert_contains "$out" "did not finish within 0 s" "budget message"
+# With flock the budget is consumed by lock acquisition; without it the
+# download stage reports the spent budget.
+if PATH="$FAKE_BIN:/usr/bin:/bin" command -v flock >/dev/null 2>&1; then
+  assert_contains "$out" "Timed out waiting for Zing install lock" "budget message (flock)"
+else
+  assert_contains "$out" "did not finish within 0 s" "budget message (no flock)"
+fi
 
 # 9. Destination safety and incomplete-cache guards
 rc=0
@@ -408,7 +414,11 @@ out=$(PATH="$FAKE_BIN:/usr/bin:/bin" ZING_HOST_OS=Linux ZING_DOWNLOAD_BUDGET_SEC
 assert_eq 0 "$rc" "abandoned lock recovered and reused cache"
 assert_eq "$CONC_DEST" "$out" "abandoned lock returns dest"
 assert_eq 0 "$(wc -l < "$CALLS_STALE" | tr -d ' ')" "abandoned lock reused cache without curl"
-test ! -e "$STALE_LOCK" && pass || fail "abandoned lock file cleaned up"
+if grep -qF "$dead_pid" "$STALE_LOCK" 2>/dev/null; then
+  fail "stale pid must not survive in the lock file"
+else
+  pass "stale pid reclaimed from the lock file"
+fi
 
 # 9f. A live lock is never reclaimed: the waiter times out and leaves it intact
 LIVE_LOCK="$TEMP_DIR/.dlive.zing.lock"
@@ -442,7 +452,11 @@ out=$(PATH="$FAKE_BIN:/usr/bin:/bin" ZING_HOST_OS=Linux ZING_DOWNLOAD_BUDGET_SEC
 assert_eq 0 "$rc" "ownerless lock is reclaimed after the grace window"
 assert_eq "$OWNERLESS_DEST" "$out" "ownerless lock install completes"
 assert_eq 1 "$(wc -l < "$CALLS_OWNERLESS" | tr -d ' ')" "ownerless lock install downloads the JDK"
-test ! -e "$OWNERLESS_LOCK" && pass || fail "ownerless lock file cleaned up"
+if grep -qE '^[0-9]+$' "$OWNERLESS_LOCK" 2>/dev/null; then
+  pass "the installing installer recorded its pid in the lock file"
+else
+  fail "lock file should carry the installing installer's pid"
+fi
 
 # 10. Sync check: .github/workflows/cache_java.yml pins match utils/install-zing.sh
 CACHE_YML="$SCRIPT_DIR/../../.github/workflows/cache_java.yml"

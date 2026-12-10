@@ -203,9 +203,10 @@ mkdir -p "${PARENT_DIR}"
   cleanup() {
     [[ -n "${archive}" ]] && rm -f "${archive}"
     [[ -n "${stage}" ]] && rm -rf "${stage}"
-    # The lock file is removed only by its owner; a leftover from a killed
-    # installer is reclaimed by pid liveness on the next run.
-    [[ -n "${lock_owned:-}" ]] && rm -f "${lock_file}" 2>/dev/null || true
+    # The lock file is never unlinked: keeping the inode stable matters while
+    # a waiter holds flock on it; stale pids are reclaimed by liveness on the
+    # next run, and the file's pid records are always advisory.
+    :
   }
   trap cleanup EXIT
 
