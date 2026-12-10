@@ -1222,6 +1222,14 @@ VIEW_EDIT_JSON=$(mk_edit_json conv-body.md '["human_review:mandatory"]')
 expect "hook allows an edit fixing body and label together" 0 "" \
   hook "gh pr edit 12 --remove-label human_review:mandatory --add-label human_review:recommended --body-file conv-body.md"
 expect "hook allows an edit not touching body or labels" 0 "" hook "gh pr edit 12 --title New"
+expect "hook allows an unrelated label edit without judging the description" 0 "" \
+  hook "gh pr edit 12 --add-label bug"
+expect "hook allows a mixed label edit that names no review label" 0 "" \
+  hook "gh pr edit 12 --add-label bug,triage --remove-label stale"
+expect "hook still gates a human_review label edit" 2 "$CONV_MSG" \
+  hook "gh pr edit 12 --add-label human_review:recommended"
+expect "hook still gates a comma list naming a review label" 2 "$CONV_MSG" \
+  hook "gh pr edit 12 --add-label bug,human_review:recommended"
 expect "hook allows a stdin-body edit (CI checks it)" 0 "" hook "gh pr edit 12 --body-file -"
 VIEW_EDIT_JSON=""  # the stub answers nothing: gh_query fails, so the edit cannot be resolved
 expect "hook blocks an edit it cannot resolve" 2 "cannot resolve" \
