@@ -1,15 +1,14 @@
 #!/usr/bin/env bash
 # Copyright 2026, Datadog, Inc.
 #
-# Tests for .gitlab/common/generate-index.sh and for the reliability publisher's
-# call that keeps the retired benchmarks archive page generated.
+# Tests for .gitlab/common/generate-index.sh and for the publishers' blocks that
+# keep the retired benchmarks archive page generated.
 # Run with: bash .gitlab/scripts/tests/test_generate_index.sh
 
 set -uo pipefail
 
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd)
 GEN="${HERE}/../../common/generate-index.sh"
-PUBLISHER="${HERE}/../../reliability/publish-gh-pages.sh"
 
 FAILED=0
 WORK=$(mktemp -d)
