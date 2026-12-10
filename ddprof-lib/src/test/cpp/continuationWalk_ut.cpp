@@ -665,7 +665,8 @@ protected:
             stack[-3] = (uintptr_t)sampled_pc;
             frame.pc() = (uintptr_t)LEAF_PC;
             frame.sp() = (uintptr_t)(stack - 4);
-            // A malloc sample's hook boundary resets depth and is unwound without recording a frame.
+            // A malloc sample's hook boundary resets depth and is unwound without recording a frame;
+            // the fixture's shared leaf row also makes that frame the signal frame.
             if (unrecorded_leaf) frame.pc() = (uintptr_t)HOOK_PC;
         }
         if (undecodable_return) {
@@ -745,6 +746,7 @@ protected:
         bool* truncated_out = test_case == EntryCase::NullTruncated ? nullptr : &truncated;
         // A signal-frame leaf restores its caller's exact PC rather than a return address.
         if (signal_restored) leaf_row->flags = FrameDesc::FLAG_SIGNAL_FRAME;
+        auto framesize_fallback_before = Counters::getCounter(WALKVM_STUB_FRAMESIZE_FALLBACK);
         int depth = HotspotSupportTestAccessor::walk(&context, frames, features, MAX_DEPTH, truncated_out,
                                                      unrecorded_leaf ? MALLOC_SAMPLE : EXECUTION_SAMPLE);
         leaf_row->flags = 0;
@@ -762,6 +764,7 @@ protected:
             int stub = thaw_stub_fallback ? 1 : 0;
             ASSERT_EQ(stub + 2, depth);
             if (thaw_stub_fallback) EXPECT_STREQ("continuation_sampled_leaf", (const char*)frames[0].method_id);
+            EXPECT_EQ(framesize_fallback_before + stub, Counters::getCounter(WALKVM_STUB_FRAMESIZE_FALLBACK));
             EXPECT_EQ(BCI_NATIVE_FRAME, frames[stub].bci);
             EXPECT_STREQ("StubRoutines::cont_thaw", (const char*)frames[stub].method_id);
             EXPECT_EQ(BCI_NATIVE_FRAME, frames[stub + 1].bci);
