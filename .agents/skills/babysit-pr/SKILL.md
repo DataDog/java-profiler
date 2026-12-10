@@ -155,10 +155,11 @@ heads.
    for the name). A completed legacy `test-matrix / <callee>` check does
    not count as red when a newer completed non-skipped
    `test-<config> / <callee>` check exists and the callee is a test
-   cell — a matrix-suffixed name whose config axis names the replacement
-   caller's opt-in (`<callee> (…, release)` for test-release, asan and
-   tsan likewise): the suffix carries the configuration, so the same
-   callee string is the same cell, and the replacement's result stands.
+   cell — one with a `(<jdk>, <config>, <suite>)` suffix whose middle
+   field names the replacement caller's opt-in (`test-linux-glibc-amd64
+   (17, release, regular)` is test-release's cell): the middle field
+   carries the configuration, so the same callee string is the same
+   cell, and the replacement's result stands.
    Setup checks whose callee carries no matrix suffix (cache-jdks,
    filter-musl-configs) never transfer — they stay scoped to their
    original caller, so a failed baseline filter is never swallowed by
