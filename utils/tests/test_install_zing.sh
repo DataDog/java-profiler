@@ -414,10 +414,11 @@ out=$(PATH="$FAKE_BIN:/usr/bin:/bin" ZING_HOST_OS=Linux ZING_DOWNLOAD_BUDGET_SEC
 assert_eq 0 "$rc" "abandoned lock recovered and reused cache"
 assert_eq "$CONC_DEST" "$out" "abandoned lock returns dest"
 assert_eq 0 "$(wc -l < "$CALLS_STALE" | tr -d ' ')" "abandoned lock reused cache without curl"
-if grep -qF "$dead_pid" "$STALE_LOCK" 2>/dev/null; then
-  fail "stale pid must not survive in the lock file"
+owner_pid=$(tail -n 1 "$STALE_LOCK" 2>/dev/null || true)
+if [[ "$owner_pid" =~ ^[0-9]+$ && "$owner_pid" != "$dead_pid" ]]; then
+  pass "lock file records a new owner pid"
 else
-  pass "stale pid reclaimed from the lock file"
+  fail "lock file must record a new owner pid, got: $owner_pid"
 fi
 
 # 9f. A live installer's lock is never reclaimed: the waiter times out and

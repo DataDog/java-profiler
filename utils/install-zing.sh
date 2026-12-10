@@ -261,7 +261,17 @@ mkdir -p "${PARENT_DIR}"
     ps -ww -p "${h}" -o command= 2>/dev/null | grep -q "install-zing.sh"
   }
   if command -v flock >/dev/null 2>&1; then
+    # Never follow a symlinked lock path into an unrelated writable file:
+    # reject symlinks up front and refuse non-regular files after opening.
+    if [ -L "${lock_file}" ]; then
+      echo "ERROR: Lock path is a symlink: ${lock_file}" >&2
+      exit 1
+    fi
     exec 9>>"${lock_file}"
+    if [ ! -f "${lock_file}" ] || [ -L "${lock_file}" ]; then
+      echo "ERROR: Lock path is not a regular file: ${lock_file}" >&2
+      exit 1
+    fi
     while :; do
       if [[ "${SECONDS}" -ge "${deadline}" ]]; then
         echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
@@ -289,7 +299,7 @@ mkdir -p "${PARENT_DIR}"
       echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
       exit 1
     fi
-    owner_pid=$(cat "${lock_file}" 2>/dev/null || true)
+    owner_pid=$(pid_of)
     if [[ "${owner_pid}" =~ ^[0-9]+$ ]]; then
       ownerless_since=""
       if ! holder_alive; then
