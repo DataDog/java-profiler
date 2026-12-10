@@ -513,10 +513,13 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
         }
         bool in_entry_nm = continuation_entry_nm != nullptr
                 && CodeHeap::findNMethod(walk_pc.raw()) == continuation_entry_nm;
-        bool sampled_entry = !walk_pc.isReturnAddress() && frame.isInterruptedPC(walk_pc.raw()) && in_entry_nm;
+        bool exact_entry_pc = !walk_pc.isReturnAddress() && in_entry_nm;
+        // Only at the interrupted pc/sp do frame's registers describe enterSpecial; depth
+        // does not tell, since some native frames are unwound without being recorded.
+        bool sampled_entry = exact_entry_pc && leaf.owns(walk_pc, sp);
         // A remount samples enterSpecial before thaw while its callers are still frozen,
         // so no PC sampled inside it proves the stack complete, its exception exit included.
-        if (sampled_entry && truncated != nullptr) *truncated = true;
+        if (exact_entry_pc && truncated != nullptr) *truncated = true;
         // Crossed freeze/thaw runtime frames mean a transition was in progress, so older
         // callers may still be frozen at any boundary kind, the entry return PC included.
         if (cont_runtime_seen && truncated != nullptr) *truncated = true;
@@ -524,6 +527,12 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
         if (depth >= actual_max_depth) return false;
         if (!features.carrier_frames) {
             fillFrame(frames[depth++], BCI_NATIVE_FRAME, CONT_ROOT_FRAME);
+            return false;
+        }
+        // Any other exact PC was restored at a signal frame left undecoded: the phase decoders
+        // would read another context's registers, not those interrupted inside enterSpecial.
+        if (exact_entry_pc && !sampled_entry) {
+            fillFrame(frames[depth++], BCI_ERROR, "break_cont_entry_fp");
             return false;
         }
 
@@ -1012,12 +1021,18 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                     break;
                 }
 
+                // Thawed frames return to the entry return PC; a stub that does is the
+                // remount's cont_thaw call, so the virtual thread's callers are still frozen.
+                auto markThawInProgress = [&]() {
+                    if (truncated != nullptr && VMStructs::isContEntryReturnPc(walk_pc.raw())) *truncated = true;
+                };
                 const void* stub_pc = walk_pc.raw();
                 // Anchored stacks have complete frames and no interrupted registers.
                 // Use metadata rather than heuristics that may read the context's LR.
                 if (!seeded_from_anchor &&
                     frame.unwindStub((instruction_t*)start, name, (uintptr_t&)stub_pc, sp, fp, stub_info)) {
                     walk_pc.setReturnAddress(stub_pc);
+                    markThawInProgress();
                     continue;
                 }
 
@@ -1041,6 +1056,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                     fp = ((uintptr_t*)sp)[-FRAME_PC_SLOT - 1];
                     // Saved return address of the caller frame.
                     walk_pc.setReturnAddress(stripPointer(((const void**)sp)[-FRAME_PC_SLOT]));
+                    markThawInProgress();
                     continue;
                 }
 

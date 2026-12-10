@@ -45,9 +45,9 @@ public:
 class HotspotSupportTestAccessor {
 public:
     static int walk(void* context, ASGCT_CallFrame* frames, StackWalkFeatures features,
-                    int max_depth, bool* truncated) {
+                    int max_depth, bool* truncated, EventType event_type = EXECUTION_SAMPLE) {
         return HotspotSupport::walkVM(context, frames, max_depth, features,
-                                     EXECUTION_SAMPLE, 0, truncated);
+                                     event_type, 0, truncated);
     }
 };
 
@@ -67,8 +67,10 @@ const char* const LEAF_PC = CODE_BASE + 0x108;
 const char* const BOUNDARY_PC = CODE_BASE + 0x208;
 const char* const CARRIER_PC = CODE_BASE + 0x308;
 const char* const THREAD_ENTRY_PC = CODE_BASE + 0x408;
+const char* const HOOK_PC = CODE_BASE + 0x508;
 
 bool isThreadEntry(const char* name) { return strcmp(name, "continuation_thread_entry") == 0; }
+bool isProfilerHook(const char* name) { return strcmp(name, "continuation_profiler_hook") == 0; }
 
 template<typename T> class ScopedValue {
     T& _slot;
@@ -92,17 +94,22 @@ protected:
     struct ThreadLayout { void* entry; AnchorLayout anchor; void* vframe; } thread{};
     int entry_frame_size = 8;
     ASGCT_CallFrame frames[MAX_DEPTH + 1]{};
+    // Every native leaf in the fixture library unwinds through this row.
+    static FrameDesc* leaf_row;
 
     static void SetUpTestSuite() {
         static CodeCache library("continuation_walk", -1, CODE_BASE, CODE_BASE + 0x1000);
         library.add(CODE_BASE + 0x100, 0x20, "continuation_sampled_leaf");
         library.add(CODE_BASE + 0x300, 0x20, "continuation_carrier");
         library.add(CODE_BASE + 0x400, 0x20, "continuation_thread_entry");
+        library.add(CODE_BASE + 0x500, 0x20, "continuation_profiler_hook");
         library.mark(isThreadEntry, MARK_THREAD_ENTRY);
+        library.mark(isProfilerHook, MARK_JAVA_PROFILER);
         library.sort();
-        static const FrameDesc row{0, DW_REG_SP | (2 * sizeof(uintptr_t) << 8),
-                                   -2 * (int)sizeof(uintptr_t), -(int)sizeof(uintptr_t), 0};
+        static FrameDesc row{0, DW_REG_SP | (2 * sizeof(uintptr_t) << 8),
+                             -2 * (int)sizeof(uintptr_t), -(int)sizeof(uintptr_t), 0};
         library.setDwarfTable(nullptr, 0, row);
+        leaf_row = &row;
         ASSERT_TRUE(Libraries::instance()->addLibraryForTest(&library));
     }
 
@@ -233,8 +240,9 @@ protected:
         X64ExceptionInvalidCarrierPc, X64ExceptionFarCall, X64ExceptionFarCallNativePrefix,
         X64ExceptionBadBranch, X64ExceptionTruncatedCode, X64ExceptionInteriorPc, X64ExceptionInteriorReturnPc,
         X64ExceptionByteTest, X64ExceptionByteTestNativePrefix, ReturnPcUndecodableFrameExported, ReturnPcLazyEntryNMethod,
-        ReturnInsideEntryPublishedAtSp, ReturnInsideEntryUnlinked, SampledEntryWithoutCarrierFrames,
-        NativeWrapper, NativeWrapperBranch, NativeWrapperReturn, NativeWrapperReturnPc
+        ReturnInsideEntryPublishedAtSp, ReturnInsideEntryUnlinked, SampledEntryWithoutCarrierFrames, SignalRestoredEntry,
+        SignalRestoredEntryWithoutCarrierFrames, SignalRestoredEntryAtDepthZero, ReturnPcFromThawStub,
+        ThawStubFrameSizeFallback, NativeWrapper, NativeWrapperBranch, NativeWrapperReturn, NativeWrapperReturnPc
     };
 
     // Generated prologue/setup and normal cleanup excerpts, captured from
@@ -264,6 +272,11 @@ protected:
         bool undecodable_return = test_case == EntryCase::ReturnPcUndecodableFrameExported || unlinked_return ||
                 test_case == EntryCase::ReturnInsideEntryPublishedAtSp;
         bool lazy_entry_nm = test_case == EntryCase::ReturnPcLazyEntryNMethod;
+        bool thaw_stub = test_case == EntryCase::ReturnPcFromThawStub;
+        bool thaw_stub_fallback = test_case == EntryCase::ThawStubFrameSizeFallback;
+        bool unrecorded_leaf = test_case == EntryCase::SignalRestoredEntryAtDepthZero;
+        bool signal_restored = test_case == EntryCase::SignalRestoredEntry ||
+                test_case == EntryCase::SignalRestoredEntryWithoutCarrierFrames || unrecorded_leaf;
         bool invalid_exported_size = test_case == EntryCase::LeafSpillNativePrefixExportedInvalidSize;
         bool leaf_native_prefix = test_case == EntryCase::LeafSpillNativePrefix ||
                 test_case == EntryCase::LeafSpillNativePrefixExportedNull || test_case == EntryCase::LeafSpillNativePrefixExportedParent || tracked_child || invalid_exported_size;
@@ -545,8 +558,8 @@ protected:
         }
 #endif
         ScopedValue<const void*> return_pc(_cont_entry_return_pc,
-                test_case == EntryCase::ReturnPc || test_case == EntryCase::ReturnPcUndecodableFrameExported || lazy_entry_nm
-                ? sampled_pc : tracked_child ? blob.nm.code + 31 : _cont_entry_return_pc);
+                test_case == EntryCase::ReturnPc || test_case == EntryCase::ReturnPcUndecodableFrameExported || lazy_entry_nm ||
+                thaw_stub || thaw_stub_fallback ? sampled_pc : tracked_child ? blob.nm.code + 31 : _cont_entry_return_pc);
         VMTestAccessor::install(true, exported_entry ? 27 : 21);
 
         bool nonpointer_fp = test_case == EntryCase::CompiledNonPointerFp ||
@@ -646,11 +659,14 @@ protected:
             frame.fp() = 1;
         } else
 #endif
-        if (leaf_native_prefix || x64_exception_prefix || test_case == EntryCase::BarrierInteriorNativePrefix) {
+        if (leaf_native_prefix || x64_exception_prefix || test_case == EntryCase::BarrierInteriorNativePrefix ||
+                signal_restored) {
             stack[-4] = sampled_fp;
             stack[-3] = (uintptr_t)sampled_pc;
             frame.pc() = (uintptr_t)LEAF_PC;
             frame.sp() = (uintptr_t)(stack - 4);
+            // A malloc sample's hook boundary resets depth and is unwound without recording a frame.
+            if (unrecorded_leaf) frame.pc() = (uintptr_t)HOOK_PC;
         }
         if (undecodable_return) {
             // The leaf's caller SP is then stack, where the entry under test lives.
@@ -658,6 +674,33 @@ protected:
             stack[-1] = (uintptr_t)sampled_pc;
             frame.pc() = (uintptr_t)LEAF_PC;
             frame.sp() = (uintptr_t)(stack - 2);
+        }
+        if (thaw_stub) {
+            // The remount's cont_thaw call: the sampled stub entry returns to the entry return PC.
+            carrier.nm.name = "StubRoutines::cont_thaw";
+            frame.pc() = (uintptr_t)carrier.nm.code;
+#ifdef __aarch64__
+#ifdef __APPLE__
+            machine_context.__ss.__lr = (uintptr_t)sampled_pc;
+#else
+            context.uc_mcontext.regs[30] = (uintptr_t)sampled_pc;
+#endif
+#else
+            stack[-1] = (uintptr_t)sampled_pc;
+            frame.sp() = (uintptr_t)(stack - 1);
+#endif
+        }
+        if (thaw_stub_fallback) {
+            // The leaf returns inside a stub with no known prologue, so the walker
+            // unwinds the stub by its frame size to the entry return PC.
+            carrier.nm.name = "StubRoutines::cont_thaw";
+            carrier.nm.frame_size = 2;
+            stack[-4] = sampled_fp;
+            stack[-3] = (uintptr_t)(carrier.nm.code + 2);
+            stack[-2] = sampled_fp;
+            stack[-1] = (uintptr_t)sampled_pc;
+            frame.pc() = (uintptr_t)LEAF_PC;
+            frame.sp() = (uintptr_t)(stack - 4);
         }
         if (tracked_child) {
             // Cross a child first, recover its parent's unlinked resolver frame,
@@ -696,10 +739,36 @@ protected:
         }
         StackWalkFeatures features{};
         features.carrier_frames = test_case != EntryCase::BarrierInteriorRoot &&
-                test_case != EntryCase::SampledEntryWithoutCarrierFrames;
+                test_case != EntryCase::SampledEntryWithoutCarrierFrames &&
+                test_case != EntryCase::SignalRestoredEntryWithoutCarrierFrames;
         bool truncated = false;
         bool* truncated_out = test_case == EntryCase::NullTruncated ? nullptr : &truncated;
-        int depth = HotspotSupportTestAccessor::walk(&context, frames, features, MAX_DEPTH, truncated_out);
+        // A signal-frame leaf restores its caller's exact PC rather than a return address.
+        if (signal_restored) leaf_row->flags = FrameDesc::FLAG_SIGNAL_FRAME;
+        int depth = HotspotSupportTestAccessor::walk(&context, frames, features, MAX_DEPTH, truncated_out,
+                                                     unrecorded_leaf ? MALLOC_SAMPLE : EXECUTION_SAMPLE);
+        leaf_row->flags = 0;
+        if (signal_restored) {
+            int leaf_frames = unrecorded_leaf ? 0 : 1;
+            ASSERT_EQ(leaf_frames + 1, depth);
+            if (!unrecorded_leaf) EXPECT_STREQ("continuation_sampled_leaf", (const char*)frames[0].method_id);
+            bool root = test_case == EntryCase::SignalRestoredEntryWithoutCarrierFrames;
+            EXPECT_EQ(root ? BCI_NATIVE_FRAME : BCI_ERROR, frames[leaf_frames].bci);
+            EXPECT_STREQ(root ? "JVM Continuation" : "break_cont_entry_fp", (const char*)frames[leaf_frames].method_id);
+            EXPECT_TRUE(truncated);
+            return;
+        }
+        if (thaw_stub || thaw_stub_fallback) {
+            int stub = thaw_stub_fallback ? 1 : 0;
+            ASSERT_EQ(stub + 2, depth);
+            if (thaw_stub_fallback) EXPECT_STREQ("continuation_sampled_leaf", (const char*)frames[0].method_id);
+            EXPECT_EQ(BCI_NATIVE_FRAME, frames[stub].bci);
+            EXPECT_STREQ("StubRoutines::cont_thaw", (const char*)frames[stub].method_id);
+            EXPECT_EQ(BCI_NATIVE_FRAME, frames[stub + 1].bci);
+            EXPECT_STREQ("continuation_carrier", (const char*)frames[stub + 1].method_id);
+            EXPECT_TRUE(truncated); // the thaw has not yet copied the frozen callers
+            return;
+        }
         // A wrapper generated after initialization is published for later walks.
         if (lazy_entry_nm) EXPECT_EQ(reinterpret_cast<VMNMethod*>(&blob.nm), _enter_special_nm);
         if (test_case == EntryCase::SampledEntryWithoutCarrierFrames) {
@@ -1105,6 +1174,8 @@ protected:
     uint64_t old_java_thread_size;
 };
 
+FrameDesc* ContinuationWalkTest::leaf_row = nullptr;
+
 TEST_F(ContinuationWalkTest, SpeculativeCrossingRetainsCarrierAndSerializesTruncation) {
     bool truncated = false;
     auto before = Counters::getCounter(WALKVM_CONT_SPECULATIVE_HIT);
@@ -1309,6 +1380,10 @@ TEST_F(ContinuationWalkTest, TwoWordEntryPhaseUsesTheSavedFpSlot) {
     assertCarrierFromEntry(EntryPhase::AfterSave, EntryCase::SavedFpDiffersFromSampled);
 }
 
+TEST_F(ContinuationWalkTest, SignalRestoredEntryPcIsTruncatedWithoutDecoding) {
+    assertCarrierFromEntry(EntryPhase::AfterSave, EntryCase::SignalRestoredEntry);
+}
+
 TEST_F(ContinuationWalkTest, SampledEntryWalksWithoutATruncationFlag) {
     assertCarrierFromEntry(EntryPhase::AfterSave, EntryCase::NullTruncated);
 }
@@ -1456,6 +1531,22 @@ TEST_F(ContinuationWalkTest, EntryNMethodAfterRestoringRegistersRetainsCarrier) 
 
 TEST_F(ContinuationWalkTest, VerifiedReturnPcDoesNotRequireSampledFp) {
     assertCarrierFromEntry(EntryPhase::Complete, EntryCase::ReturnPc);
+}
+
+TEST_F(ContinuationWalkTest, SignalRestoredEntryPcIsTruncatedWithoutCarrierFrames) {
+    assertCarrierFromEntry(EntryPhase::AfterSave, EntryCase::SignalRestoredEntryWithoutCarrierFrames);
+}
+
+TEST_F(ContinuationWalkTest, SignalRestoredEntryPcAtDepthZeroIsNotDecoded) {
+    assertCarrierFromEntry(EntryPhase::AfterSave, EntryCase::SignalRestoredEntryAtDepthZero);
+}
+
+TEST_F(ContinuationWalkTest, ThawStubReturningToEntryIsTruncated) {
+    assertCarrierFromEntry(EntryPhase::Complete, EntryCase::ReturnPcFromThawStub);
+}
+
+TEST_F(ContinuationWalkTest, ThawStubUnwoundByFrameSizeIsTruncated) {
+    assertCarrierFromEntry(EntryPhase::Complete, EntryCase::ThawStubFrameSizeFallback);
 }
 
 TEST_F(ContinuationWalkTest, LateEntryWrapperLookupIsPublished) {
