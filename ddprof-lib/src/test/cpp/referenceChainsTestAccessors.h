@@ -74,6 +74,7 @@ public:
         t->_static_field_retry_chunk_start = -1;
         t->_static_field_retry_attempt_id = 0;
         t->_static_field_retry_base_attempt_id = 0;
+        t->_static_field_retry_chunk_first_class_tag = 0;
         t->_consecutive_enum_errors = 0;
         t->_search_state = SearchState::RUNNING;
         t->_abandon_reason = SearchAbandonReason::NONE;
@@ -866,6 +867,10 @@ public:
     }
     static int staticFieldSweepCursorForTest() {
         return ReferenceChainTracker::instance()->_static_field_sweep_cursor;
+    }
+    // The class count the last completed sweep lap published (-1 while no lap has completed).
+    static int staticFieldSweptClassCountForTest() {
+        return ReferenceChainTracker::instance()->_last_static_field_class_count;
     }
     static constexpr size_t kLocalAnchorIndexCap =
         ReferenceChainTracker::LOCAL_ANCHOR_INDEX_CAP;

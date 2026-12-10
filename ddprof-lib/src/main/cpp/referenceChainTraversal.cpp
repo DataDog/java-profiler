@@ -1042,12 +1042,14 @@ void ReferenceChainTracker::admitStaticFieldRoots(jvmtiEnv *jvmti, JNIEnv *jni,
   // Stable chunk order: GetLoadedClasses() returns an arbitrary order per call, so an index cursor
   // over raw call order can MISS classes entirely within a lap (each chunk would cover a different
   // random subset).
+  // Hoisted: the retry-completion guard below reads the boundary class's tag from the same data
+  // the sort used - the classes array is deallocated before the truncation branches run.
+  std::vector<jlong> tags((size_t)class_count, 0);
+  std::vector<jint> order((size_t)class_count);
   {
-    std::vector<jlong> tags((size_t)class_count, 0);
     for (jint i = 0; i < class_count; i++) {
       jvmti->GetTag(classes[i], &tags[i]);
     }
-    std::vector<jint> order((size_t)class_count);
     for (jint i = 0; i < class_count; i++) {
       order[i] = i;
     }
@@ -1070,8 +1072,13 @@ void ReferenceChainTracker::admitStaticFieldRoots(jvmtiEnv *jvmti, JNIEnv *jni,
     _static_field_retry_chunk_start = -1;
     _static_field_retry_attempt_id = 0;
     _static_field_retry_base_attempt_id = 0;
+    _static_field_retry_chunk_first_class_tag = 0;
   }
   jint chunk_start = _static_field_sweep_cursor;
+  // The chunk boundary's class tag, from the same data the sort used (classes is deallocated
+  // before the retry branches below run). 0 = the class is untagged (class-tag table at
+  // capacity) or GetTag failed - the guard then stays conservative.
+  const jlong chunk_first_class_tag = tags[order[chunk_start]];
   // A lap starting at class 0 re-traverses the whole loaded-class list, so when it completes it
   // will have served every resweep request recorded up to now - latch this lap's request
   // generation. Latched, not cleared: a lap whose first chunk truncates (or that is overtaken by
@@ -1216,20 +1223,24 @@ void ReferenceChainTracker::admitStaticFieldRoots(jvmtiEnv *jvmti, JNIEnv *jni,
     _static_field_sweep_cycle_truncated = true;
     _static_field_retry_chunk_start = chunk_start;
     _static_field_retry_attempt_id = ctx.root_report_attempt_id;
+    _static_field_retry_chunk_first_class_tag = chunk_first_class_tag;
     // Resumable cursor: instead of skipping to chunk_end (losing every class after the interruption
     // point for the rest of this lap), redo the chunk on the next pass.
     _static_field_sweep_cursor = chunk_start;
   } else {
     if (retrying_static_chunk) {
-      // Only this chunk can have set the lap flag (a truncation pins the cursor on the chunk until
-      // a retry completes), so its completion makes the lap whole again. Serving the lap's
-      // original latch stays safe: requests raised after it hold a newer generation for the next
-      // fresh lap, whose attempts re-report their holders unsuppressed.
-      _static_field_sweep_cycle_truncated = false;
+      // Only this chunk can have set the lap flag (a truncation pins the cursor here until a retry
+      // completes). Publish only if the chunk still starts at the same class - an unload between
+      // the attempts shifts classes across the boundary; a fresh lap from 0 covers the skipped ones.
+      if (chunk_first_class_tag != 0 &&
+          chunk_first_class_tag == _static_field_retry_chunk_first_class_tag) {
+        _static_field_sweep_cycle_truncated = false;
+      }
     }
     _static_field_retry_chunk_start = -1;
     _static_field_retry_attempt_id = 0;
     _static_field_retry_base_attempt_id = 0;
+    _static_field_retry_chunk_first_class_tag = 0;
     // Full advance: every class in the chunk was processed.
     _static_field_sweep_cursor = chunk_end;
   }
