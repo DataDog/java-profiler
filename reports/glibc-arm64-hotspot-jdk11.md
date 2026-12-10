@@ -5,7 +5,7 @@ title: glibc-arm64-hotspot-jdk11
 
 ## glibc-arm64-hotspot-jdk11 - ✅ PASS
 
-**Date:** 2026-12-10 05:59:47 EST
+**Date:** 2026-12-10 06:00:49 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: glibc-arm64-hotspot-jdk11
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 91 |
-| Sample Rate | 1.52/sec |
-| Health Score | 95% |
+| CPU Samples | 106 |
+| Sample Rate | 1.77/sec |
+| Health Score | 111% |
 | Threads | 9 |
-| Allocations | 65 |
+| Allocations | 54 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 22 |
-| Sample Rate | 0.37/sec |
-| Health Score | 23% |
-| Threads | 7 |
-| Allocations | 17 |
+| CPU Samples | 28 |
+| Sample Rate | 0.47/sec |
+| Health Score | 29% |
+| Threads | 9 |
+| Allocations | 16 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 64-64 cores)</summary>
 
 ```
-1796900131 64
-1796900136 64
-1796900141 64
-1796900146 64
-1796900151 64
-1796900156 64
-1796900161 64
-1796900166 64
-1796900171 64
-1796900176 64
-1796900181 64
-1796900186 64
-1796900191 64
-1796900196 64
-1796900201 64
-1796900206 64
-1796900211 64
-1796900216 64
-1796900221 64
-1796900226 64
+1796900079 64
+1796900084 64
+1796900089 64
+1796900094 64
+1796900099 64
+1796900104 64
+1796900109 64
+1796900114 64
+1796900119 64
+1796900124 64
+1796900129 64
+1796900134 64
+1796900139 64
+1796900144 64
+1796900149 64
+1796900154 64
+1796900159 64
+1796900164 64
+1796900169 64
+1796900174 64
 ```
 </details>
 
