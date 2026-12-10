@@ -87,7 +87,8 @@ def watch(tag, sha, deadline):
     query = urlencode({"branch": tag, "event": "push", "head_sha": sha, "per_page": 100})
     # Anchor the floor to the pipeline creation so runner queue time and job retries
     # do not move the cutoff; fall back to the watcher start when the variable is
-    # unset, unparseable, or lacks a UTC offset.
+    # unset (only outside CI, where GitLab always defines it), unparseable, or
+    # lacks a UTC offset.
     started = time.time()
     pipeline_created = os.environ.get("CI_PIPELINE_CREATED_AT")
     if pipeline_created:
@@ -96,7 +97,7 @@ def watch(tag, sha, deadline):
         except ValueError:
             parsed = None
         if parsed is None or parsed.tzinfo is None:
-            # A degraded anchor widens the stale-run exposure; keep it visible in the job log.
+            # The later anchor rejects current-push runs after a long queue; keep the degradation visible.
             print("Ignoring CI_PIPELINE_CREATED_AT that is not a UTC timestamp; anchoring to the watcher start.", flush=True)
         else:
             started = parsed.timestamp()
