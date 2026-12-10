@@ -259,8 +259,8 @@ checks the instruction shape and the field's alignment and bounds within the
 exported `JavaThread` size, then publishes the inferred offset with release
 semantics. Bounds use `JavaThread` independently of the smaller `Thread` base
 type used by `VMThread` casts. Walkers acquire-load the offset. Unknown prefixes leave the capability
-unavailable. This inferred offset stays separate from the JDK 27 exported
-fields and does not change anchor redirection or nested-entry handling.
+unavailable. This inferred offset stays separate from the continuation fields
+that some JVMs export and does not change anchor redirection or nested-entry handling.
 
 Sampled return barriers, including those reached through native signal trampolines,
 may lack Java stack-argument metadata. Without exported entries, they read the current

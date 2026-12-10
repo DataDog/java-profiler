@@ -581,7 +581,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                     else recovered_entry = entry;
                 }
             } else if (VMContinuationEntry::type_size() > 0) {
-                // Exported entries (JDK 27+) form a chain for nested continuations.
+                // Exported entries form a chain for nested continuations.
                 cont_entry = (cont_entry != nullptr) ? cont_entry->parent() : vm_thread->contEntry();
                 if (cont_entry == nullptr) {
                     Counters::increment(WALKVM_CONT_ENTRY_NULL);
