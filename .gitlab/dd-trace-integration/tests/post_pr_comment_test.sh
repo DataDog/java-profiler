@@ -87,7 +87,7 @@ add_quarantine() {
 # Appends a 6-field quarantine entry whose 5th field is a failure signature.
 add_signature_quarantine() {
   local file="$1" id="$2" ticket="$3" review_by="$4" signature="$5" reason="${6:-flake}"
-  echo "${id} | ${ticket} | 2026-11-12 | ${review_by} | ${signature} | ${reason}" >> "${file}"
+  echo "${id} | ${ticket} | 2026-11-12 | ${review_by} | sig:${signature} | ${reason}" >> "${file}"
 }
 
 # Builds a full expected matrix, then applies per-config overrides:
@@ -520,5 +520,15 @@ build_matrix "${WORK}/sig-missing-log" "fail:glibc-x64-openj9-jdk25"
 rm "${WORK}/sig-missing-log/glibc-x64-openj9-jdk25/profiler-only-glibc-x64-openj9-jdk25.log"
 run_script "${WORK}/sig-missing-log" "${Q_SIG_PRESENT}"
 assert_exit "a signature quarantine does not excuse a missing log" 1
+
+# A log with the known failure AND an independent failure keeps gating: the
+# signature only excuses its own failure marker.
+build_matrix "${WORK}/sig-mixed"
+echo "ERROR: 3 ExecutionSample events missing stack traces" > "${WORK}/sig-mixed/glibc-x64-openj9-jdk25/profiler-only-glibc-x64-openj9-jdk25.log"
+echo "ERROR: Insufficient thread diversity" >> "${WORK}/sig-mixed/glibc-x64-openj9-jdk25/profiler-only-glibc-x64-openj9-jdk25.log"
+echo "VALIDATION_FAILED: One or more checks did not pass" >> "${WORK}/sig-mixed/glibc-x64-openj9-jdk25/profiler-only-glibc-x64-openj9-jdk25.log"
+run_script "${WORK}/sig-mixed" "${Q_SIG_PRESENT}"
+assert_exit "a signature quarantine does not excuse a mixed-failure log" 1
+assert_body_lacks "the mixed failure is not rendered as quarantined" ":shield:"
 
 exit "${FAILED}"

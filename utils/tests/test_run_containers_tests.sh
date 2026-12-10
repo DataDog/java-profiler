@@ -205,6 +205,10 @@ output_contains() {
   grep -qF -- "$1" "$OUTPUT"
 }
 
+output_lacks() {
+  ! grep -qF -- "$1" "$OUTPUT"
+}
+
 equals() {
   [[ "$1" == "$2" ]]
 }
@@ -405,6 +409,12 @@ test_zing_single_cell_and_matrix_rules() {
   check "21-zing glibc x64 debug exits 0 (got $STATUS)" equals "$STATUS" 0
   check "21-zing prints Zing test JDK" output_contains "Test JDK:   21-zing"
   check "21-zing names jdk21-zing image" output_contains "Image:      java-profiler-test:glibc-jdk21-zing-x64"
+  check "21-zing wraps gradle in the quarantine classifier" \
+    grep -qF "run_tests_with_retry.sh glibc-21-zing-debug-amd64" "$STATE"
+
+  run_runner "$MAIN" -- --container=podman --libc=glibc --jdk=21 --arch=x64 --config=debug
+  check "21 hotspot does not use the quarantine classifier" \
+    test -z "$(sed -n 's/^run_argv=//p' "$STATE" | grep -o 'run_tests_with_retry.sh' | head -n 1)"
 
   run_runner "$MAIN" -- --container=podman --libc=musl --jdk=21-zing --arch=x64 --config=debug
   check "21-zing on musl fails with no runnable cells" test "$STATUS" -ne 0

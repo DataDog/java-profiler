@@ -1336,6 +1336,19 @@ if [[ "$CONFIG" == "tsan" ]] && [[ "$ARCH" == "aarch64" ]] && [[ "$LIBC" == "gli
 fi
 GRADLE_CMD="$GRADLE_CMD --no-daemon --parallel --build-cache --no-watch-fs"
 
+# Local Zing Java runs go through the CI quarantine classifier: the known
+# PROF-17119 test failures would otherwise fail every local Zing suite even
+# when nothing else is wrong. Same cell name shape as CI (glibc-21-zing-debug-amd64);
+# MAX_ATTEMPTS=1 keeps the full-suite retry off, matching the CI Zing cells.
+if [[ "$JDK_VERSION" == *-zing && -z "$GTEST_TASK" ]]; then
+    case "$ARCH" in
+        x64)    CELL_ARCH="amd64" ;;
+        aarch64) CELL_ARCH="aarch64" ;;
+    esac
+    QUARANTINE_CELL="${LIBC}-${JDK_VERSION}-${CONFIG}-${CELL_ARCH}"
+    GRADLE_CMD="MAX_ATTEMPTS=1 ./.github/scripts/run_tests_with_retry.sh ${QUARANTINE_CELL} -- ${GRADLE_CMD}"
+fi
+
 # On aarch64 glibc TSan: reduce ASLR entropy so TSan's shadow doesn't conflict with
 # initial library load addresses. Requires --privileged for sysctl in the container.
 # Do NOT set kernel.randomize_va_space=0: ld-linux-aarch64.so loads at 0x2000000000

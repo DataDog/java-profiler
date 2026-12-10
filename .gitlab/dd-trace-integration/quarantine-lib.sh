@@ -318,9 +318,18 @@ quarantine_find() {
       continue
     fi
     local signature="${QUARANTINE_SIGNATURES[${i}]}"
+    if [ "${QUARANTINE_HAS_SIGNATURE[${i}]}" -eq 1 ]; then
+      # A signed entry with an empty signature never matches: the validator
+      # rejects it, and the matcher must not excuse a failure on a malformed
+      # line that release certification reads independently of the validator.
+      [ -n "${signature}" ] || continue
+    fi
     if [ -n "${signature}" ]; then
       [ -n "${logfile}" ] && [ -f "${logfile}" ] || continue
-      if ! grep -qF -- "${signature}" "${logfile}"; then
+      grep -qF -- "${signature}" "${logfile}" || continue
+      # The signature excuses only its own failure: any other failure marker
+      # in the log (an independent regression) keeps the scenario gating.
+      if grep -E 'ERROR|Query evaluation failed' "${logfile}" | grep -qvF -- "${signature}"; then
         continue
       fi
     fi

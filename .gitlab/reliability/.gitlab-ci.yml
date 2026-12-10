@@ -157,9 +157,13 @@ chaos:summary:
 
 notify-slack:
   stage: notify
+  # Always run on schedules: the chaos:summary interposed in needs succeeds
+  # even when chaos cells fail (it only rolls up their REASON_ variables), so
+  # on_failure would never fire. The script sends one message per REASON_ var
+  # and nothing on an all-green run.
   rules:
     - if: '$CI_PIPELINE_SOURCE == "schedule"'
-      when: on_failure
+      when: always
     - when: never
   image: registry.ddbuild.io/slack-notifier:v91289620-4ec922a-latest@sha256:06b24f392ccc383d371c72001520a254edef523bc0bfdc445f487106107b4202
   tags: [ "arch:amd64" ]
