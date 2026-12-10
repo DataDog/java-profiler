@@ -186,7 +186,8 @@ The walker does not run the `enterSpecial` decoders below on each sample.
 publishes the result with release/acquire. The first walker that reaches the
 wrapper builds it; until it is published, and after an interrupted build, every
 lookup is unknown. The table covers the first 1024 code bytes. An unrecognized
-prologue at the verified entry increments `walkvm_cont_entry_layout_unknown` once.
+prologue at the verified entry, or a longer wrapper, increments
+`walkvm_cont_entry_layout_unknown` once.
 
 Directly sampled `enterSpecial` frames use
 `HotspotStackFrame::continuationEntryFrameWords()` to locate the carrier SP.

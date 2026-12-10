@@ -206,6 +206,7 @@ class ContEntryTableX64Test : public ContinuationEntryX64Test {
 protected:
     void SetUp() override {
         ContinuationEntryX64Test::SetUp();
+        method.size = offsetof(Method, code) + ContEntryTable::MAX_CODE_BYTES; // fits the table
         ContEntryTable::resetForTesting();
     }
     void TearDown() override { ContEntryTable::resetForTesting(); }
@@ -262,7 +263,15 @@ TEST_F(ContEntryTableX64Test, IsUnknownForAnotherNMethod) {
     EXPECT_EQ(-1, ContEntryTable::frameWords(other_nm, other.code + 1));
 }
 
+TEST_F(ContEntryTableX64Test, CountsAWrapperLargerThanTheTable) {
+    method.size = offsetof(Method, code) + ContEntryTable::MAX_CODE_BYTES + 1;
+    auto unknown_before = Counters::getCounter(WALKVM_CONT_ENTRY_LAYOUT_UNKNOWN);
+    EXPECT_EQ(2, ContEntryTable::frameWords(nm(), method.code + 1));
+    EXPECT_EQ(unknown_before + 1, Counters::getCounter(WALKVM_CONT_ENTRY_LAYOUT_UNKNOWN));
+}
+
 TEST_F(ContEntryTableX64Test, CoversOnlyTheFirstMaxCodeBytes) {
+    method.size = sizeof(Method);
     ASSERT_GT(sizeof(method.code), ContEntryTable::MAX_CODE_BYTES + 6u);
     // A normal exit right at the bound keeps both PCs around it inside the complete frame.
     const unsigned char restore_parent[] = {0x49, 0x89, 0x9f, 0x38, 0x05, 0, 0};

@@ -38,8 +38,9 @@ void ContEntryTable::build(VMNMethod* nm) {
         entry.spill_words = static_cast<int16_t>(HotspotStackFrame::continuationEntrySpillWords(nm, pc));
 #endif
     }
-    // An unrecognized prologue at the verified entry means an unknown layout, counted once per JVM.
-    if (HotspotStackFrame::continuationEntryFrameWords(nm, nm->entry()) < 0) {
+    // An unrecognized prologue at the verified entry, or a wrapper longer than the table,
+    // leaves part of the layout unknown; counted once per JVM.
+    if (end - code > MAX_CODE_BYTES || HotspotStackFrame::continuationEntryFrameWords(nm, nm->entry()) < 0) {
         Counters::increment(WALKVM_CONT_ENTRY_LAYOUT_UNKNOWN);
     }
     _nm = nm;
