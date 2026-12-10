@@ -153,7 +153,7 @@ T* cast_or_null(const void* ptr) {
 // gHotSpotVMStructs / gHotSpotVMTypes in JDK 27 (JDK-8378985):
 //   - JavaThread::_cont_entry            -> _cont_entry_offset
 //   - StubRoutines::_cont_returnBarrier  -> _cont_return_barrier_addr
-//   - ContinuationEntry::_return_pc      -> _cont_entry_return_pc_addr
+//   - ContinuationEntry::_return_pc      -> _cont_entry_return_pc_field
 //   - ContinuationEntry::_parent         -> _cont_entry_parent_offset
 // On JDK <27 these stay at their default (-1 / nullptr).  The two stub
 // *addresses* (_cont_return_barrier, _cont_entry_return_pc) are separately
@@ -170,7 +170,7 @@ T* cast_or_null(const void* ptr) {
         field_with_version(_cont_return_barrier_addr, address, 27, MAX_VERSION, MATCH_SYMBOLS("_cont_returnBarrier")) \
     type_end()                                                                     \
     type_begin(VMContinuationEntry, MATCH_SYMBOLS("ContinuationEntry"))           \
-        field_with_version(_cont_entry_return_pc_addr, address, 27, MAX_VERSION, MATCH_SYMBOLS("_return_pc")) \
+        field_with_version(_cont_entry_return_pc_field, address, 27, MAX_VERSION, MATCH_SYMBOLS("_return_pc")) \
         field_with_version(_cont_entry_parent_offset,  offset,  27, MAX_VERSION, MATCH_SYMBOLS("_parent"))    \
     type_end()
 
@@ -458,6 +458,7 @@ class VMStructs {
     static const void* _cont_return_barrier;
     static int _cont_entry_thread_offset;
     static const void* _cont_entry_return_pc;
+    static address _cont_entry_return_pc_addr;
     static VMNMethod*  _enter_special_nm;
     static const void* _interpreter_start;
     static VMNMethod* _interpreter_nm;
@@ -534,6 +535,7 @@ class VMStructs {
 #endif
 
     static void resolveOffsets();
+    static void publishContEntryReturnPc();
     static void initContEntryThreadOffset();
     static void patchSafeFetch();
     static void initJvmFunctions();

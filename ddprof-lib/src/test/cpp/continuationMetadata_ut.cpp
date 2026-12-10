@@ -48,13 +48,16 @@ protected:
     void SetUp() override {
         saved = {_libjvm, _thread_state_offset, _cont_entry_offset,
                  _cont_entry_parent_offset, _cont_return_barrier_addr,
-                 _cont_entry_return_pc_addr, TYPE_SIZE_NAME(VMContinuationEntry)};
+                 _cont_entry_return_pc_field, _cont_entry_return_pc_addr, _cont_entry_return_pc,
+                 TYPE_SIZE_NAME(VMContinuationEntry)};
         _libjvm = &symbols;
         _thread_state_offset = -1;
         _cont_entry_offset = -1;
         _cont_entry_parent_offset = -1;
         _cont_return_barrier_addr = nullptr;
+        _cont_entry_return_pc_field = nullptr;
         _cont_entry_return_pc_addr = nullptr;
+        _cont_entry_return_pc = nullptr;
         TYPE_SIZE_NAME(VMContinuationEntry) = 0;
 
         addExport("gHotSpotVMStructs", structs_address);
@@ -76,7 +79,9 @@ protected:
         _cont_entry_offset = saved.cont_entry;
         _cont_entry_parent_offset = saved.parent;
         _cont_return_barrier_addr = saved.barrier;
-        _cont_entry_return_pc_addr = saved.return_pc;
+        _cont_entry_return_pc_field = saved.return_pc_field;
+        _cont_entry_return_pc_addr = saved.return_pc_addr;
+        _cont_entry_return_pc = saved.return_pc;
         TYPE_SIZE_NAME(VMContinuationEntry) = saved.entry_size;
     }
 
@@ -102,7 +107,9 @@ private:
         int cont_entry;
         int parent;
         void* barrier;
-        void* return_pc;
+        address return_pc_field;
+        address return_pc_addr;
+        const void* return_pc;
         uint64_t entry_size;
     } saved{};
 
@@ -134,7 +141,18 @@ TEST_F(ContinuationMetadataTest, ReadsContinuationEntryFields) {
                  {"ContinuationEntry", "_return_pc", 1, 0, &return_pc}});
 
     EXPECT_EQ(offsetof(EntryLayout, parent), _cont_entry_parent_offset);
-    EXPECT_EQ(&return_pc, _cont_entry_return_pc_addr);
+    EXPECT_EQ(&return_pc, _cont_entry_return_pc_field);
+    EXPECT_EQ(nullptr, _cont_entry_return_pc_addr); // signal handlers read only the published copy
+}
+
+TEST_F(ContinuationMetadataTest, PublishesTheExportedEntryReturnPc) {
+    return_pc = &return_pc;
+    parseFields({{"ContinuationEntry", "_return_pc", 1, 0, &return_pc}});
+    publishContEntryReturnPc();
+
+    EXPECT_EQ(reinterpret_cast<address>(&return_pc), _cont_entry_return_pc_addr);
+    EXPECT_EQ(&return_pc, _cont_entry_return_pc);
+    EXPECT_EQ(&return_pc, contEntryReturnPc());
 }
 
 TEST_F(ContinuationMetadataTest, ReadsJavaThreadContinuationEntry) {
