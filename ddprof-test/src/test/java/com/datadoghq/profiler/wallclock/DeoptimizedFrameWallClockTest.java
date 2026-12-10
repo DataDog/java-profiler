@@ -14,7 +14,6 @@ import com.datadoghq.profiler.JfrEvent;
 import com.datadoghq.profiler.JfrFrame;
 import com.datadoghq.profiler.JfrStackTrace;
 import com.datadoghq.profiler.Platform;
-import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 
@@ -65,22 +64,33 @@ public class DeoptimizedFrameWallClockTest extends AbstractProfilerTest {
     assertTrue(deoptimizedWalks > 0, "no deoptimized frame was walked: " + counters());
     // While the worker sleeps, call() is the deoptimized frame. Decoded from the deopt handler
     // pc, it would show bci 0, or be missing when the JIT inlined it into accept().
+    // Every incomplete walk (not ending at Thread.run) is skipped, whatever cut it short, so most
+    // walks must be complete: a decode that breaks the walk at call() fails the majority check.
     int sleeping = 0;
+    int complete = 0;
     for (JfrEvent sample : verifyEvents("datadog.MethodSample")) {
       JfrStackTrace stack = sample.getStackTrace();
-      // A walk cut short for another reason does not reach Thread.run and is not checked.
-      if (!worker.equals(sample.getThreadName("eventThread"))
-          || !hasMethod(stack, "sleep")
-          || !reachesThreadRun(stack)) {
+      if (!worker.equals(sample.getThreadName("eventThread")) || !hasMethod(stack, "sleep")) {
         continue;
       }
       sleeping++;
+      if (!reachesThreadRun(stack)) {
+        continue;
+      }
+      complete++;
       JfrFrame call = findCallerFrame(stack);
       assertNotNull(call, () -> "no DeoptCaller.call frame: " + sample.getStackTraceString());
       assertTrue(
           call.bytecodeIndex() > 0, () -> "call() at bci 0: " + sample.getStackTraceString());
     }
-    assertTrue(sleeping > 0, "no complete wall-clock sample of " + worker + " in Thread.sleep");
+    assertTrue(
+        complete > 0 && complete * 2 > sleeping,
+        complete
+            + " of "
+            + sleeping
+            + " samples of "
+            + worker
+            + " in Thread.sleep reach Thread.run");
   }
 
   private static boolean hasMethod(JfrStackTrace stack, String name) {
@@ -93,11 +103,10 @@ public class DeoptimizedFrameWallClockTest extends AbstractProfilerTest {
   }
 
   private static boolean reachesThreadRun(JfrStackTrace stack) {
-    List<JfrFrame> frames = stack.frames();
-    if (frames.isEmpty()) {
+    if (stack.isEmpty()) {
       return false;
     }
-    JfrFrame root = frames.get(frames.size() - 1);
+    JfrFrame root = stack.frames().get(stack.frames().size() - 1);
     return "run".equals(root.methodName()) && Thread.class.getName().equals(root.className());
   }
 
