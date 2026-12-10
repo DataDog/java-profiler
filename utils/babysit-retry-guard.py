@@ -242,13 +242,19 @@ def main():
     if failed_jobs is not None:
         failed_keys = {group_key(j["name"]) for j in failed_jobs
                        if j.get("conclusion") not in ("success", "skipped")}
-        # Every cell family (callee matrix name, suffix stripped) the
-        # failed run's callers carried; a candidate is only proven
-        # discharged once it lists each of them.
+        # Keep every cell family for callers the rerun can re-execute,
+        # including cells skipped because an upstream job failed. A caller
+        # that succeeded or was skipped throughout never re-enters its group
+        # on a rerun --failed, so its families cannot collide and waiting on
+        # them would only delay a safe retry (a Release-only candidate still
+        # setting up must not hold back an ASan retry).
         for j in failed_jobs:
+            caller = group_key(j["name"])
+            if caller not in failed_keys:
+                continue
             segments = j["name"].split(" / ")
             if len(segments) == 2 and segments[1].rstrip().endswith(")"):
-                failed_families.setdefault(group_key(j["name"]), set()).add(bare(segments[1]))
+                failed_families.setdefault(caller, set()).add(bare(segments[1]))
     run = None
     if failed_keys:
         for r in same_pr:

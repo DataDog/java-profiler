@@ -891,6 +891,40 @@ if [ $GUARD_RC -eq 0 ] && [[ "$GUARD_OUT" == retry:* ]]; then pass; else
   fail "three-segment setup jobs must not name a family (rc=$GUARD_RC out=$GUARD_OUT)"; fi
 jobs "$FAILED_RUN" "$FAILED_JOBS"
 
+# 62. A caller that succeeded throughout the failed run is never
+#     re-executed by rerun --failed, so its missing cell families in a
+#     candidate (a Release-only run still materialising its musl cells)
+#     must not delay the retry of the caller that did fail.
+jobs "$FAILED_RUN" '{"total_count":3,"jobs":[{"name":"test-release / glibc-cell (8)","conclusion":"success"},{"name":"test-release / musl-cell (8, musl)","conclusion":"success"},{"name":"test-asan / glibc-cell (8)","conclusion":"failure"}]}'
+jobs 46878498753 '{"total_count":2,"jobs":[{"name":"test-release / glibc-cell (8)","conclusion":null,"status":"in_progress"},{"name":"test-asan","conclusion":"skipped","status":"completed"}]}'
+list "{\"workflow_runs\":[$(run_json 46878498753 in_progress pull_request "$SHA")]}"
+run_guard "$FAILED_RUN"
+if [ $GUARD_RC -eq 0 ] && [[ "$GUARD_OUT" == retry:* ]]; then pass; else
+  fail "a succeeded caller's absent families must not delay the retry (rc=$GUARD_RC out=$GUARD_OUT)"; fi
+jobs "$FAILED_RUN" "$FAILED_JOBS"
+
+# 63. The restriction keeps its teeth: while a family of a caller the
+#     rerun re-executes is missing from the candidate, the guard still
+#     waits — even with a succeeded caller's families fully absent there.
+jobs "$FAILED_RUN" '{"total_count":4,"jobs":[{"name":"test-release / glibc-cell (8)","conclusion":"success"},{"name":"test-release / musl-cell (8, musl)","conclusion":"success"},{"name":"test-asan / glibc-cell (8)","conclusion":"failure"},{"name":"test-asan / musl-cell (8, musl)","conclusion":"skipped"}]}'
+jobs 46878498754 '{"total_count":2,"jobs":[{"name":"test-asan / glibc-cell (8)","conclusion":"success","status":"completed"},{"name":"other-caller / cell","conclusion":null,"status":"in_progress"}]}'
+list "{\"workflow_runs\":[$(run_json 46878498754 in_progress pull_request "$SHA")]}"
+run_guard "$FAILED_RUN"
+if [ $GUARD_RC -eq 0 ] && [[ "$GUARD_OUT" == wait:* ]]; then pass; else
+  fail "a missing family of the retried caller must still block (rc=$GUARD_RC out=$GUARD_OUT)"; fi
+jobs "$FAILED_RUN" "$FAILED_JOBS"
+
+# 64. A caller whose every job was skipped (label-gated throughout the
+#     failed run) names no families: a candidate running that caller
+#     pre-matrix must not delay the retry of the caller that failed.
+jobs "$FAILED_RUN" '{"total_count":3,"jobs":[{"name":"test-asan / glibc-cell (8)","conclusion":"failure"},{"name":"test-release / glibc-cell (8)","conclusion":"skipped"},{"name":"test-release / musl-cell (8, musl)","conclusion":"skipped"}]}'
+jobs 46878498755 '{"total_count":2,"jobs":[{"name":"test-asan / glibc-cell (8)","conclusion":"success","status":"completed"},{"name":"test-release / glibc-cell (8)","conclusion":null,"status":"in_progress"}]}'
+list "{\"workflow_runs\":[$(run_json 46878498755 in_progress pull_request "$SHA")]}"
+run_guard "$FAILED_RUN"
+if [ $GUARD_RC -eq 0 ] && [[ "$GUARD_OUT" == retry:* ]]; then pass; else
+  fail "an all-skipped caller must name no families (rc=$GUARD_RC out=$GUARD_OUT)"; fi
+jobs "$FAILED_RUN" "$FAILED_JOBS"
+
 wf_default_on
 
 echo "babysit-retry-guard: $((TESTS - FAILED))/$TESTS passed"
