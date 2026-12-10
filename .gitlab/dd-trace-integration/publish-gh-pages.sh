@@ -182,6 +182,15 @@ else
   log_warn "Failed to generate integration index, error output above"
 fi
 
+# Keep the retired benchmarks archive page generated; it renders empty without history.
+log_info "Generating benchmarks archive index..."
+if "${SCRIPT_DIR}/../common/generate-index.sh" benchmarks "."; then
+  log_info "Generated benchmarks/index.md"
+else
+  log_warn "Failed to generate benchmarks archive index"
+fi
+# End of benchmarks archive block
+
 # ============================================
 # DETAILED REPORTS (per-config reports for current run)
 # ============================================

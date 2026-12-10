@@ -155,6 +155,7 @@ if "${SCRIPT_DIR}/../common/generate-index.sh" benchmarks "."; then
 else
   log_warn "Failed to generate benchmarks archive index"
 fi
+# End of benchmarks archive block
 
 # Commit and push
 TIMESTAMP=$(date -u +"%Y-%m-%d %H:%M UTC")

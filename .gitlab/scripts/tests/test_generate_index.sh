@@ -57,39 +57,44 @@ page=$(gen benchmarks "$RUN")
 assert_has "benchmarks with history lists the run" "$page" "abcdef01"
 assert_lacks "benchmarks with history has no archive text" "$page" "This archive holds no stored runs."
 
-# The reliability publisher is the only caller left. Run its benchmarks-index block,
-# the text between the block's leading comment and the commit step, in an empty
-# gh-pages directory: a guard around the call leaves no page (or breaks the
-# block's syntax), and both fail this check.
+# Both publishers that generate the dashboard must also create the benchmarks archive
+# page, or the dashboard links to a missing page on a fresh gh-pages branch. Run each
+# publisher's block, the text between its leading comment and its end marker, in an
+# empty directory: a guard around the call, a moved comment or a wrong test type
+# fails the check.
 START='# Keep the retired benchmarks archive page generated'
-END='# Commit and push'
-block=$(awk -v s="$START" -v e="$END" 'index($0, s) == 1 {on=1} index($0, e) == 1 {on=0} on' "$PUBLISHER")
-if [ -z "$block" ]; then
-  fail "reliability publisher has no benchmarks-index block between '$START' and '$END'"
-else
-  pages=$(mktemp -d "$WORK/pages.XXXXXX")
+END='# End of benchmarks archive block'
+for publisher in "${HERE}/../../reliability/publish-gh-pages.sh" \
+                 "${HERE}/../../dd-trace-integration/publish-gh-pages.sh"; do
+  name=$(basename "$(dirname "$publisher")")
+  block=$(awk -v s="$START" -v e="$END" 'index($0, s) == 1 {on=1} index($0, e) == 1 {on=0} on' "$publisher")
+  if [ -z "$block" ]; then
+    fail "$name publisher has no benchmarks archive block between '$START' and '$END'"
+    continue
+  fi
   case "$block" in
-    *'2>/dev/null'*) fail "publisher block hides generate-index.sh stderr" ;;
-    *) pass "publisher block keeps generate-index.sh stderr visible" ;;
+    *'2>/dev/null'*) fail "$name publisher block hides generate-index.sh stderr" ;;
+    *) pass "$name publisher block keeps generate-index.sh stderr visible" ;;
   esac
-  runner="$WORK/publisher-block.sh"
+  pages=$(mktemp -d "$WORK/pages.XXXXXX")
+  runner="$WORK/publisher-block-$name.sh"
   {
     echo 'set -euo pipefail'
-    printf 'SCRIPT_DIR=%q\n' "$(dirname "$PUBLISHER")"
+    printf 'SCRIPT_DIR=%q\n' "$(dirname "$publisher")"
     echo 'log_info() { :; }'
     echo 'log_warn() { echo "WARN: $*" >&2; }'
     echo "$block"
   } > "$runner"
   if (cd "$pages" && bash "$runner") >"$WORK/publisher.out" 2>&1; then
     if [ -s "$pages/benchmarks/index.md" ]; then
-      pass "publisher block creates benchmarks/index.md without stored history"
-      assert_has "publisher block writes the archive page" "$(cat "$pages/benchmarks/index.md")" "This archive holds no stored runs."
+      pass "$name publisher block creates benchmarks/index.md without stored history"
+      assert_has "$name publisher block writes the archive page" "$(cat "$pages/benchmarks/index.md")" "This archive holds no stored runs."
     else
-      fail "publisher block ran but created no benchmarks/index.md"
+      fail "$name publisher block ran but created no benchmarks/index.md"
     fi
   else
-    fail "publisher block failed: $(cat "$WORK/publisher.out")"
+    fail "$name publisher block failed: $(cat "$WORK/publisher.out")"
   fi
-fi
+done
 
 exit "$FAILED"
