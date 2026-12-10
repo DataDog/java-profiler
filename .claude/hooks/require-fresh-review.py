@@ -439,7 +439,11 @@ def main():
     # origin/main's script, never the checkout's: the branch may be untrusted (a fork PR).
     source = git_out(["show", TRUSTED_REF + ":utils/review-marker.py"], top)
     if source is None:
-        return 0  # the gate is not on the default branch yet
+        if git_out(["rev-parse", "--verify", "--quiet", TRUSTED_REF + "^{commit}"], top) is None:
+            print("Blocked `gh pr`: refs/remotes/origin/main is missing; fetch it first "
+                  "(git fetch origin main:refs/remotes/origin/main).", file=sys.stderr)
+            return 2
+        return 0  # ref exists at a pre-gate commit lacking the gate
     if foreign_target(typed, top):
         return 0  # a PR in another repository: not this repo's policy
     for m in matches:

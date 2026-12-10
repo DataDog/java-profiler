@@ -138,6 +138,11 @@ SHIM_TAG = "# Installed by utils/review-marker.py install-hook"
 # Runs origin/main's hook, never the checkout's: a checked-out branch may be untrusted
 # (e.g. a fork PR). -I keeps the worktree root, where git runs hooks, off sys.path.
 HOOK_SHIM = "#!/bin/sh\n" + SHIM_TAG + """.
+if ! git rev-parse --verify --quiet refs/remotes/origin/main^{commit} >/dev/null; then
+  cat >/dev/null
+  echo "pre-push: refs/remotes/origin/main is missing; fetch it first (git fetch origin main:refs/remotes/origin/main) or push with --no-verify." >&2
+  exit 1
+fi
 src=$(git show refs/remotes/origin/main:.githooks/pre-push 2>/dev/null) || { cat >/dev/null; exit 0; }
 exec python3 -I -c "$src" "$@"
 """

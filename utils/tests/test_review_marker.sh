@@ -324,6 +324,13 @@ git checkout -q utils/review-marker.py
 GATE=$(git rev-parse origin/main) && git update-ref refs/remotes/origin/main "$PRE_GATE"
 expect "pre-push allows while origin/main has no gate" 0 "" \
   prepush "refs/heads/feature $STALE refs/heads/feature $R"
+git update-ref -d refs/remotes/origin/main
+expect "pre-push fails closed when refs/remotes/origin/main is missing" 1 "git fetch origin main:refs/remotes/origin/main" \
+  prepush "refs/heads/feature $STALE refs/heads/feature $R"
+git tag origin/main "$PRE_GATE"
+expect "pre-push ignores tag origin/main when remote ref is missing" 1 "git fetch origin main:refs/remotes/origin/main" \
+  prepush "refs/heads/feature $STALE refs/heads/feature $R"
+git tag -d origin/main >/dev/null
 git update-ref refs/remotes/origin/main "$GATE"
 plant
 expect "pre-push ignores stdlib-named files in the checkout" 1 "is stale" \
@@ -370,6 +377,11 @@ not_run "shim with a tampered .githooks/pre-push"
 git checkout -q .githooks/pre-push
 GATE=$(git rev-parse origin/main) && git update-ref refs/remotes/origin/main "$PRE_GATE"
 expect "shim allows the push while origin/main has no gate" 0 "" git push -q origin feature
+git update-ref -d refs/remotes/origin/main
+expect "shim fails closed when refs/remotes/origin/main is missing" 1 "git fetch origin main:refs/remotes/origin/main" git push -q origin feature
+git tag origin/main "$PRE_GATE"
+expect "shim ignores tag origin/main when remote ref is missing" 1 "git fetch origin main:refs/remotes/origin/main" git push -q origin feature
+git tag -d origin/main >/dev/null
 git update-ref refs/remotes/origin/main "$GATE"
 echo again >> b.txt && git commit -qam again
 plant
@@ -541,6 +553,14 @@ not_run "hook with a tampered utils/review-marker.py"
 git checkout -q utils/review-marker.py
 GATE=$(git rev-parse origin/main) && git update-ref refs/remotes/origin/main "$PRE_GATE"
 expect "hook allows while origin/main has no gate" 0 "" hook "gh pr create --fill"
+git update-ref -d refs/remotes/origin/main
+printf '%s' "$PAYLOAD" > utils/review-marker.py
+expect "hook fails closed when refs/remotes/origin/main is missing" 2 "git fetch origin main:refs/remotes/origin/main" hook "gh pr create --fill"
+not_run "hook with missing origin/main and tampered checkout"
+git tag origin/main "$PRE_GATE"
+expect "hook ignores tag origin/main when remote ref is missing" 2 "git fetch origin main:refs/remotes/origin/main" hook "gh pr create --fill"
+git tag -d origin/main >/dev/null
+git checkout -q utils/review-marker.py
 git update-ref refs/remotes/origin/main "$GATE"
 plant
 expect "hook ignores stdlib-named files in the checkout" 2 "$STALE_MSG" hook "gh pr create --fill"

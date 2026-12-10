@@ -102,7 +102,12 @@ def main():
     guard = trusted_source("utils/babysit-scope-guard.py")
     if source is None:
         sys.stdin.read()
-        return 0  # the gate is not on the default branch yet
+        if git_lines("rev-parse", "--verify", "--quiet", TRUSTED_REF + "^{commit}") is None:
+            print("pre-push: refs/remotes/origin/main is missing; fetch it first "
+                  "(git fetch origin main:refs/remotes/origin/main) or push with --no-verify.",
+                  file=sys.stderr)
+            return 1
+        return 0  # ref exists at a pre-gate commit lacking the gate
     blocked = False
     warnings = []
     for line in sys.stdin:

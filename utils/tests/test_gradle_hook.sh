@@ -121,6 +121,16 @@ expect "hook runs origin/main's policy, not the checkout's" 2 "$BLOCK_MSG" hook 
 if [ -e "$TEMP_DIR/pwned" ]; then fail "hook ran checkout code"; else pass; fi
 rm -f re.py
 
+# Shallow/single-branch clone lacking refs/remotes/origin/main: fail closed, never run checkout code.
+GATE=$(git rev-parse refs/remotes/origin/main)
+git update-ref -d refs/remotes/origin/main
+expect "hook fails closed when refs/remotes/origin/main is missing" 2 "git fetch origin main:refs/remotes/origin/main" hook "./gradlew build"
+if [ -e "$TEMP_DIR/pwned" ]; then fail "hook ran checkout code when ref missing"; else pass; fi
+git tag origin/main HEAD
+expect "hook ignores tag origin/main when remote ref is missing" 2 "git fetch origin main:refs/remotes/origin/main" hook "./gradlew build"
+git tag -d origin/main >/dev/null
+git update-ref refs/remotes/origin/main "$GATE"
+
 # --- .pi/extensions/require-gradle-wrapper.ts (driven through a stub Pi API) ---
 if node --experimental-strip-types --no-warnings -e '' >/dev/null 2>&1; then
   cat > "$TEMP_DIR/pi-driver.mjs" <<'EOF'

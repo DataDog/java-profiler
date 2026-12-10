@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # Copyright 2026, Datadog, Inc.
-"""Check that the native-code instruction file reaches Claude Code and Pi from the same
+"""Check that the native-code instruction file reaches all agent harnesses from the same
 directory list.
 
-`.pi/native-agents.json` names the instruction file and the covered directories; the Pi
-extension `.pi/extensions/native-agents.ts` reads it. Claude Code loads the file through a
-`CLAUDE.md` stub in each covered directory. Rules, over the tracked files:
+`.agents/native-agents.json` names the instruction file and the covered directories; the
+Pi extension `.pi/extensions/native-agents.ts` reads it. Claude Code loads the file
+through a `CLAUDE.md` stub in each covered directory. Rules, over the tracked files:
 - the instruction file is tracked;
 - each listed directory is listed once and has a tracked `CLAUDE.md` that holds only the
   line `@<path>`, where <path>, relative to the stub, resolves to the instruction file;
@@ -23,7 +23,7 @@ import posixpath
 import subprocess
 import sys
 
-LIST = ".pi/native-agents.json"
+LIST = ".agents/native-agents.json"
 STUB = "CLAUDE.md"
 
 
@@ -83,7 +83,7 @@ def check(root):
             errors.append("%s: imports %s, expected %s" % (stub, target, instructions))
     for stub in sorted(tracked):
         if posixpath.basename(stub) == STUB and stub != STUB and posixpath.dirname(stub) not in seen:
-            errors.append("%s: not in %s, so Pi does not cover this directory" % (stub, LIST))
+            errors.append("%s: not in %s, so non-Claude harnesses do not cover this directory" % (stub, LIST))
     agents = read(root, "AGENTS.md")
     for name in [instructions] + sorted(seen):
         if "`%s`" % name not in agents and "(%s)" % name not in agents:
