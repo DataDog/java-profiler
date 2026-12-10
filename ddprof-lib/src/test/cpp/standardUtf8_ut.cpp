@@ -6,8 +6,11 @@
 #include <gtest/gtest.h>
 #include <array>
 #include <cstddef>
+#include <cstring>
 #include <memory>
 #include <string>
+#include <sys/mman.h>
+#include <unistd.h>
 #include "buffers.h"
 #include "standardUtf8.h"
 
@@ -151,6 +154,23 @@ TEST(PutUtf8Test, CapAtMaxStringLengthKeepsWholeCharacters) {
     buf = std::make_unique<RecordingBuffer>();
     buf->putUtf8(name.c_str());
     EXPECT_EQ(std::string(MAX_STRING_LENGTH - 1, 'a'), readJfrString(*buf));
+}
+
+TEST(PutUtf8Test, AsciiProbeStopsAtCap) {
+    // The string ends at a PROT_NONE page and len claims one more byte: a read past the cap faults.
+    const size_t page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+    const size_t span = (MAX_STRING_LENGTH + page - 1) / page * page;
+    void *addr =
+        mmap(nullptr, span + page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    ASSERT_NE(MAP_FAILED, addr);
+    auto unmap = [&](char *p) { munmap(p, span + page); };
+    std::unique_ptr<char, decltype(unmap)> map(static_cast<char *>(addr), unmap);
+    ASSERT_EQ(0, mprotect(map.get() + span, page, PROT_NONE));
+    char *v = map.get() + span - MAX_STRING_LENGTH;
+    std::memset(v, 'a', MAX_STRING_LENGTH);
+    auto buf = std::make_unique<RecordingBuffer>();
+    buf->putUtf8(v, MAX_STRING_LENGTH + 1);
+    EXPECT_EQ(std::string(MAX_STRING_LENGTH, 'a'), readJfrString(*buf));
 }
 
 TEST(PutUtf8Test, NullIsWrittenAsNullString) {

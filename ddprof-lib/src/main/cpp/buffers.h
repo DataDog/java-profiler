@@ -177,15 +177,16 @@ public:
   // without splitting a character. It is never longer than len, so callers size flushes from len.
   __attribute__((no_sanitize("bounds")))
   void putUtf8(const char *v, u32 len) {
+    // Probe only bytes that can be written: Profiler::dump writes constant pools under lockAll().
+    const u32 capped = len < MAX_STRING_LENGTH ? len : MAX_STRING_LENGTH;
     u32 ascii = 0;
-    while (ascii < len && static_cast<unsigned char>(v[ascii]) < 0x80) {
+    while (ascii < capped && static_cast<unsigned char>(v[ascii]) < 0x80) {
       ascii++;
     }
-    if (ascii == len) {
-      len = len < MAX_STRING_LENGTH ? len : MAX_STRING_LENGTH;
+    if (ascii == capped) {
       put8(3);
-      putVar32(len);
-      put(v, len);
+      putVar32(capped);
+      put(v, capped);
       return;
     }
     u32 out_len = static_cast<u32>(toStandardUtf8(v, len, nullptr, MAX_STRING_LENGTH));
