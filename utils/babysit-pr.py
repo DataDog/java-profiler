@@ -997,13 +997,17 @@ def stage_patch(st, top, scope):
                                  st["expected_head"]).splitlines() if line.startswith("T\t")]
         if typechanges:
             raise Refused("staged changes replace file types: " + ", ".join(typechanges[:5]))
-        # --summary also prints create/delete mode for plain additions and removals;
-        # only real mode flips and new symlinks are refused. Lines are indented.
+        # --summary also reports plain additions and removals. Only regular-file
+        # creations are allowed: a fix handoff carries source, never mode flips,
+        # symlinks or gitlinks (embedded repository pointers).
         modes = [line for line in index_git("diff", "--cached", "--summary",
                                             st["expected_head"]).splitlines()
-                 if line.strip().startswith(("mode change ", "create mode 120000 "))]
+                 if line.strip().startswith("mode change ")
+                 or (line.strip().startswith("create mode ")
+                     and not line.strip().startswith("create mode 100644 "))]
         if modes:
-            raise Refused("staged changes alter file modes: " + "; ".join(modes[:3]))
+            raise Refused("staged changes alter file modes or add non-regular files: "
+                          + "; ".join(modes[:3]))
         check_files(files, scope)
         skipped = [p for p in scope if p not in files and os.path.exists(os.path.join(top, p))
                    and git("ls-files", "--error-unmatch", p, check=False, cwd=top) is None]
@@ -1179,7 +1183,10 @@ def cmd_apply_handoff(a):
 
 
 def committed_files(base, commit):
-    return sorted(git("diff", "--name-only", "--no-renames", base, commit).splitlines())
+    # -z keeps paths raw: line output quotes non-ASCII names and would never match
+    # the handoff's stored file list.
+    return sorted(f for f in git("diff", "--name-only", "--no-renames", "-z", base,
+                                 commit).split("\0") if f)
 
 
 def same_patch(base, commit, patch):
@@ -1205,7 +1212,8 @@ def commit_handoff(h):
     """Commit the applied patch with the checkout's signing config; the new SHA. Refuses
     (with HEAD possibly one commit past the base) on a file mismatch, a failed commit, or
     an unsigned result; a timed-out commit raises EnvError."""
-    files = sorted(git("diff", "--cached", "--name-only", "--no-renames", "HEAD").splitlines())
+    files = sorted(f for f in git("diff", "--cached", "--name-only", "--no-renames", "-z",
+                                  "HEAD").split("\0") if f)
     if files != sorted(h["files"]):
         raise Refused("applied files %s differ from the staged list" % files)
     check_files(files, h["scope"])
@@ -1224,8 +1232,7 @@ def commit_handoff(h):
     # A pre-commit hook that formats and stages extra files, or apply.whitespace=fix
     # rewriting bytes, would make the pushed tree differ from the patch the worker
     # verified: the commit must carry exactly the handoff's change, byte for byte.
-    if sorted(git("diff", "--name-only", "--no-renames", h["base_head"], commit).splitlines()) \
-            != sorted(h["files"]) or not same_patch(h["base_head"], commit, h["patch"]):
+    if committed_files(h["base_head"], commit) != sorted(h["files"]) or not same_patch(h["base_head"], commit, h["patch"]):
         raise Refused("the committed tree differs from the verified handoff patch; not pushed")
     return commit
 
