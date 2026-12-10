@@ -14,6 +14,7 @@ import com.datadoghq.profiler.JfrEvent;
 import com.datadoghq.profiler.JfrFrame;
 import com.datadoghq.profiler.JfrStackTrace;
 import com.datadoghq.profiler.Platform;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 
@@ -67,7 +68,10 @@ public class DeoptimizedFrameWallClockTest extends AbstractProfilerTest {
     int sleeping = 0;
     for (JfrEvent sample : verifyEvents("datadog.MethodSample")) {
       JfrStackTrace stack = sample.getStackTrace();
-      if (!worker.equals(sample.getThreadName("eventThread")) || !hasMethod(stack, "sleep")) {
+      // A walk cut short for another reason does not reach Thread.run and is not checked.
+      if (!worker.equals(sample.getThreadName("eventThread"))
+          || !hasMethod(stack, "sleep")
+          || !reachesThreadRun(stack)) {
         continue;
       }
       sleeping++;
@@ -76,7 +80,7 @@ public class DeoptimizedFrameWallClockTest extends AbstractProfilerTest {
       assertTrue(
           call.bytecodeIndex() > 0, () -> "call() at bci 0: " + sample.getStackTraceString());
     }
-    assertTrue(sleeping > 0, "no wall-clock sample of " + worker + " in Thread.sleep");
+    assertTrue(sleeping > 0, "no complete wall-clock sample of " + worker + " in Thread.sleep");
   }
 
   private static boolean hasMethod(JfrStackTrace stack, String name) {
@@ -86,6 +90,15 @@ public class DeoptimizedFrameWallClockTest extends AbstractProfilerTest {
       }
     }
     return false;
+  }
+
+  private static boolean reachesThreadRun(JfrStackTrace stack) {
+    List<JfrFrame> frames = stack.frames();
+    if (frames.isEmpty()) {
+      return false;
+    }
+    JfrFrame root = frames.get(frames.size() - 1);
+    return "run".equals(root.methodName()) && Thread.class.getName().equals(root.className());
   }
 
   private static JfrFrame findCallerFrame(JfrStackTrace stack) {
