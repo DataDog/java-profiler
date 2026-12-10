@@ -128,12 +128,13 @@ def strip_quoted_literals(command):
     """Remove quoted spans that hold no code, so a title/body literal such as
     "fix git checkout bug" does not trip the git-state and checkout-change gates.
     One forward pass models the quoting it can pin down: a backslash escapes the
-    next character outside quotes and inside double quotes; inside single quotes
-    a backslash is literal and the first quote closes the span. A double-quoted
-    span containing $( or a backtick stays (its contents execute); a single-quoted
-    span never executes and always goes. Anything else -- an unterminated quote,
-    a trailing escape -- keeps the whole command, failing toward gating: a
-    scanner that mistracks pairing must never strip code."""
+    next character outside quotes, inside double quotes and inside $'...' ANSI-C
+    strings; inside a plain single-quoted span a backslash is literal and the first
+    quote closes the span. A double-quoted span containing $( or a backtick stays
+    (its contents execute); single-quoted and ANSI-C spans never execute and always
+    go. Anything else -- an unterminated quote, a trailing escape -- keeps the whole
+    command, failing toward gating: a scanner that mistracks pairing must never
+    strip code."""
     out = []
     i = 0
     n = len(command)
@@ -150,20 +151,28 @@ def strip_quoted_literals(command):
             out.append(ch)
             i += 1
             continue
+        # $'...' ANSI-C quoting honors backslash escapes like double quotes do;
+        # a plain single-quoted span does not. An odd backslash run before the $
+        # escapes it, and bash then reads a plain quote.
+        ansi = ch == "'" and i > 0 and command[i - 1] == "$"
+        if ansi:
+            k, slashes = i - 2, 0
+            while k >= 0 and command[k] == "\\":
+                slashes += 1
+                k -= 1
+            ansi = slashes % 2 == 0
         j = i + 1
         while j < n:
-            if ch == "'":
-                if command[j] == "'":
-                    break
-            elif command[j] == "\\":
-                j += 1
-            elif command[j] == '"':
+            if (ch == '"' or ansi) and command[j] == "\\":
+                j += 2
+                continue
+            if command[j] == ch:
                 break
             j += 1
         if j >= n:
             return command
         span = command[i:j + 1]
-        if ch == '"' and ("$(" in span or "`" in span):
+        if ch != "'" and ("$(" in span or "`" in span):
             out.append(span)
         i = j + 1
     return "".join(out)

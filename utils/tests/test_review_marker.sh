@@ -1115,6 +1115,10 @@ expect "hook lets an escaped quote inside double quotes through to the edit gate
   hook "gh pr edit 12 --title \"a\\\"b\""
 expect "hook keeps gating ANSI-C quoting with code" 2 "changes git state" \
   hook "gh pr edit 12 --title $'a\\'b'; git checkout main"
+expect "hook keeps gating the ANSI-C escaped-quote bypass" 2 "changes git state" \
+  hook "gh pr edit 12 --title $'a\\'b';git checkout main\\'"
+expect "hook lets a benign ANSI-C literal through to the edit gate" 0 "" \
+  hook "gh pr edit 12 --title $'it\\'s fine'"
 expect "hook lets a single-quoted cd through to the edit gate" 0 "" \
   hook "gh pr edit 12 --title 'cd /tmp; rm -rf .'"
 # a hang here would stall the suite: bound it with a watchdog and fail fast
