@@ -197,10 +197,12 @@ class WatchReleaseTest(unittest.TestCase):
         # yields a timezone-dependent floor that would accept this stale run in UTC.
         stale = run(DRAFT, 11, created_at=rfc3339(EPOCH - 5000))
         self.fetch.side_effect = [[stale, run(ASSETS, 22, created_at=rfc3339(EPOCH - 5000))], [], []]
+        # Cleanups run LIFO: the environment patch restores TZ first, then tzset
+        # reapplies the host zone to the C runtime.
+        self.addCleanup(time.tzset)
         self.enterContext_compat(patch.dict(os.environ, {"CI_PIPELINE_CREATED_AT": rfc3339(EPOCH - 7200).replace("Z", ""),
                                                          "TZ": "UTC"}))
         time.tzset()
-        self.addCleanup(time.tzset)
         self.assertEqual(watcher.watch(TAG, SHA, deadline=180), 1)
         self.notify.assert_not_called()
 
