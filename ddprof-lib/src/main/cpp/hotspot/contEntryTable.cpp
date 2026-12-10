@@ -16,7 +16,7 @@ int ContEntryTable::_entries_count = 0;
 ContEntryTable::Entry ContEntryTable::_entries[MAX_ENTRIES];
 
 // Runs once, on the thread that won the EMPTY -> BUILDING transition. A fault while
-// decoding leaves the state BUILDING, so every later lookup fails closed as unknown.
+// decoding leaves the state BUILDING, so every later lookup finds no entry.
 void ContEntryTable::build(VMNMethod* nm) {
     const char* code = nm->code();
     const char* end = reinterpret_cast<const char*>(nm) + nm->size();

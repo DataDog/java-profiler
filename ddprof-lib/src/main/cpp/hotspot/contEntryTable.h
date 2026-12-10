@@ -14,12 +14,12 @@
 // every instruction offset and publishes the result; later samples only look it up.
 class ContEntryTable {
 public:
-    // Covers code() up to this many bytes; PCs beyond it, or in another nmethod, are unknown.
+    // Covers code() up to this many bytes; PCs beyond it, or in another nmethod, have no entry.
     static constexpr int MAX_CODE_BYTES = 1024;
 
-    // Lookups build the table for nm on first use. Every query returns "unknown" while
-    // another thread builds it, after an interrupted build, and for a different nm;
-    // spillWords then decodes the code at pc instead.
+    // Lookups build the table for nm on first use. There is no entry while another thread
+    // builds it, after an interrupted build, and for a different nm. Without an entry,
+    // spillWords decodes the code at pc; the other queries return "unknown".
     static int frameWords(VMNMethod* nm, const void* pc);
 #ifdef __x86_64__
     static bool exceptionLayout(VMNMethod* nm, const void* pc, bool return_address,
