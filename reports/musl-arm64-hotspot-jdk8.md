@@ -5,7 +5,7 @@ title: musl-arm64-hotspot-jdk8
 
 ## musl-arm64-hotspot-jdk8 - ✅ PASS
 
-**Date:** 2026-12-10 13:00:26 EST
+**Date:** 2026-12-10 13:02:09 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: musl-arm64-hotspot-jdk8
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 114 |
-| Sample Rate | 1.90/sec |
-| Health Score | 119% |
-| Threads | 10 |
+| CPU Samples | 115 |
+| Sample Rate | 1.92/sec |
+| Health Score | 120% |
+| Threads | 12 |
 | Allocations | 0 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 42 |
-| Sample Rate | 0.70/sec |
-| Health Score | 44% |
-| Threads | 7 |
+| CPU Samples | 56 |
+| Sample Rate | 0.93/sec |
+| Health Score | 58% |
+| Threads | 10 |
 | Allocations | 0 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 52-52 cores)</summary>
 
 ```
-1796925389 52
-1796925394 52
-1796925399 52
-1796925404 52
-1796925409 52
-1796925414 52
-1796925419 52
-1796925424 52
-1796925429 52
-1796925434 52
-1796925439 52
-1796925444 52
-1796925449 52
-1796925454 52
-1796925459 52
-1796925464 52
-1796925469 52
-1796925474 52
-1796925479 52
-1796925484 52
+1796925335 52
+1796925340 52
+1796925345 52
+1796925350 52
+1796925355 52
+1796925360 52
+1796925365 52
+1796925370 52
+1796925375 52
+1796925380 52
+1796925385 52
+1796925390 52
+1796925395 52
+1796925400 52
+1796925405 52
+1796925410 52
+1796925415 52
+1796925420 52
+1796925425 52
+1796925430 52
 ```
 </details>
 
