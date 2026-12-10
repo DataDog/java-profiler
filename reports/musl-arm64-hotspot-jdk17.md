@@ -5,7 +5,7 @@ title: musl-arm64-hotspot-jdk17
 
 ## musl-arm64-hotspot-jdk17 - ✅ PASS
 
-**Date:** 2026-12-10 12:43:18 EST
+**Date:** 2026-12-10 12:58:24 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: musl-arm64-hotspot-jdk17
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 90 |
-| Sample Rate | 1.50/sec |
-| Health Score | 94% |
-| Threads | 9 |
-| Allocations | 66 |
+| CPU Samples | 92 |
+| Sample Rate | 1.53/sec |
+| Health Score | 96% |
+| Threads | 11 |
+| Allocations | 65 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 18 |
-| Sample Rate | 0.30/sec |
-| Health Score | 19% |
-| Threads | 10 |
-| Allocations | 8 |
+| CPU Samples | 26 |
+| Sample Rate | 0.43/sec |
+| Health Score | 27% |
+| Threads | 11 |
+| Allocations | 21 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 46-46 cores)</summary>
 
 ```
-1796924378 46
-1796924383 46
-1796924388 46
-1796924393 46
-1796924398 46
-1796924403 46
-1796924408 46
-1796924413 46
-1796924419 46
-1796924424 46
-1796924429 46
-1796924434 46
-1796924439 46
-1796924444 46
-1796924449 46
-1796924454 46
-1796924459 46
-1796924464 46
-1796924469 46
-1796924474 46
+1796925251 46
+1796925256 46
+1796925261 46
+1796925266 46
+1796925271 46
+1796925276 46
+1796925281 46
+1796925286 46
+1796925291 46
+1796925296 46
+1796925301 46
+1796925306 46
+1796925311 46
+1796925316 46
+1796925321 46
+1796925326 46
+1796925331 46
+1796925336 46
+1796925341 46
+1796925346 46
 ```
 </details>
 
