@@ -92,6 +92,30 @@ expect_grep "a code fence is not a reason" "must include a reason" \
 expect "a quoted checklist in a fence is not an answer" 0 \
   "$(full '- **Human review:** not needed — none.' | sed 's/^Tests pass.$/Template:\n\n```\n- [ ] If this PR touches code that signs or publishes.\n```/')" \
   '[]' alice
+expect_grep "a contradictory label echo is rejected" "states two different review levels" \
+  "$(full '- **Human review:** Required (human_review:recommended) - changes signal handlers.')" \
+  '["human_review:mandatory"]' alice
+expect "an agreeing label echo is accepted" 0 \
+  "$(full '- **Human review:** Required (label `human_review:mandatory`) - changes signal handlers.')" \
+  '["human_review:mandatory"]' alice
+CODESPAN_MD='**What does this PR do?**:
+Uses `<!--` markers in the docs.
+
+**Motivation**:
+Because.
+
+**Additional Notes**:
+- **Human review:** Recommended (human_review:recommended). Docs only.
+
+**How to test the change?**:
+Tests pass.
+
+**For Datadog employees**:
+- [ ] If this PR touches code that signs or publishes.
+- [x] This PR doesn'\''t touch any of that.
+- [x] JIRA: PROF-7'
+expect "a comment marker inside an inline code span is literal" 0 \
+  "$CODESPAN_MD" '["human_review:recommended"]' alice
 QUOTED_MD='**What does this PR do?**:
 Does the thing.
 

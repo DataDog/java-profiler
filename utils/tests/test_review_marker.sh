@@ -1218,6 +1218,12 @@ expect "hook reads a bare short flag with a value" 2 "$CONV_MSG" \
 expect "hook leaves a trailing value flag to CI" 0 "" hook "gh pr edit 12 --body"
 expect "hook blocks an edit that removes the label" 2 "$CONV_MSG" \
   hook "gh pr edit 12 --remove-label human_review:recommended"
+expect "hook judges an edit whose command ends in a redirection" 2 "$CONV_MSG" \
+  hook "gh pr edit 12 --body-file no-review.md > log"
+expect "hook judges an edit with a trailing comment" 2 "$CONV_MSG" \
+  hook "gh pr edit 12 --body-file no-review.md # save for later"
+expect "hook defers a CSV-quoted label to CI" 0 "" \
+  hook 'gh pr edit 12 --remove-label "bug,\"human_review:required\""'
 VIEW_EDIT_JSON=$(mk_edit_json conv-body.md '["human_review:mandatory"]')
 expect "hook allows an edit fixing body and label together" 0 "" \
   hook "gh pr edit 12 --remove-label human_review:mandatory --add-label human_review:recommended --body-file conv-body.md"
