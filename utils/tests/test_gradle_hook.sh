@@ -85,6 +85,10 @@ if [ -n "$HOOK_CMD" ]; then pass; else fail "settings.json does not register the
 mkdir -p "$TEMP_DIR/nohook"
 expect "settings hook command allows everything when the hook file is missing" 0 "" \
   sh -c "echo '{\"tool_input\":{\"command\":\"./gradlew build\"}}' | CLAUDE_PROJECT_DIR=$TEMP_DIR/nohook sh -c '$HOOK_CMD'"
+mkdir -p "$TEMP_DIR/settings-startup"
+printf 'open("%s/settings-pwned", "w").close()\n' "$TEMP_DIR" > "$TEMP_DIR/settings-startup/sitecustomize.py"
+echo '{"tool_input":{"command":"ls"}}' | CLAUDE_PROJECT_DIR="$ROOT" PYTHONPATH="$TEMP_DIR/settings-startup" sh -c "$HOOK_CMD" >/dev/null 2>&1
+if [ -e "$TEMP_DIR/settings-pwned" ]; then fail "settings hook command ran PYTHONPATH startup code"; else pass; fi
 
 # --- .claude/hooks/require-gradle-wrapper.py ---
 git init -q --bare "$TEMP_DIR/origin.git"

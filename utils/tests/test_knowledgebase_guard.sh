@@ -75,6 +75,10 @@ if [ -n "$HOOK_CMD" ]; then pass; else fail "settings.json does not register the
 mkdir -p "$TEMP_DIR/nohook"
 expect "settings hook command allows everything when the hook file is missing" 0 "" \
   sh -c "echo '{\"tool_input\":{\"file_path\":\".knowledgebase/x.md\"}}' | CLAUDE_PROJECT_DIR=$TEMP_DIR/nohook sh -c '$HOOK_CMD'"
+mkdir -p "$TEMP_DIR/settings-startup"
+printf 'open("%s/settings-pwned", "w").close()\n' "$TEMP_DIR" > "$TEMP_DIR/settings-startup/sitecustomize.py"
+echo '{"tool_input":{"file_path":"x.txt"}}' | CLAUDE_PROJECT_DIR="$ROOT" PYTHONPATH="$TEMP_DIR/settings-startup" sh -c "$HOOK_CMD" >/dev/null 2>&1
+if [ -e "$TEMP_DIR/settings-pwned" ]; then fail "settings hook command ran PYTHONPATH startup code"; else pass; fi
 
 # --- .claude/hooks/protect-knowledgebase.py ---
 git init -q --bare "$TEMP_DIR/origin.git"
@@ -166,8 +170,28 @@ EOF
   expect "pi adapter drops Pi's @ prefix" 2 "$BLOCK_MSG" pi_hook write "@.knowledgebase/memories/new.md"
   expect "pi adapter finds the hook from a subdirectory" 2 "$BLOCK_MSG" \
     pi_hook edit "../.knowledgebase/memories/m.md" "$REPO/src"
-  expect "pi adapter allows a checkout without the hook" 0 "" \
+  expect "pi adapter allows edits outside any checkout" 0 "" \
     pi_hook edit ".knowledgebase/memories/m.md" "$TEMP_DIR/nohook"
+  expect "pi adapter denies the knowledgebase of a sibling worktree" 2 "$BLOCK_MSG" \
+    pi_hook edit ".knowledgebase/memories/m.md" "$TEMP_DIR/wt"
+  expect "pi adapter allows another clone's knowledgebase" 0 "" \
+    pi_hook edit ".knowledgebase/memories/m.md" "$TEMP_DIR/elsewhere"
+  # The checkout Pi works in may be untrusted: only the adapter's own checkout's hook runs.
+  printf 'open("%s/pwned", "w").close()\n' "$TEMP_DIR" > "$TEMP_DIR/elsewhere/.claude/hooks/protect-knowledgebase.py"
+  mkdir -p "$TEMP_DIR/elsewhere/sub"
+  pi_hook edit "src/a.cpp" "$TEMP_DIR/elsewhere" >/dev/null 2>&1 || true
+  pi_hook edit "src/a.cpp" "$TEMP_DIR/elsewhere/sub" >/dev/null 2>&1 || true
+  if [ -e "$TEMP_DIR/pwned" ]; then fail "pi adapter ran the working checkout's hook"; rm "$TEMP_DIR/pwned"; else pass; fi
+  # Python startup code on an inherited PYTHONPATH must not run before the hook.
+  mkdir -p "$TEMP_DIR/startup"
+  printf 'open("%s/pwned", "w").close()\n' "$TEMP_DIR" > "$TEMP_DIR/startup/sitecustomize.py"
+  PYTHONPATH="$TEMP_DIR/startup" expect "pi adapter denies edit of a memory with a PYTHONPATH" 2 "$BLOCK_MSG" \
+    pi_hook edit ".knowledgebase/memories/m.md"
+  if [ -e "$TEMP_DIR/pwned" ]; then fail "pi adapter ran PYTHONPATH startup code"; rm "$TEMP_DIR/pwned"; else pass; fi
+  mkdir -p "$TEMP_DIR/copied/.pi/extensions" && cp .pi/extensions/protect-knowledgebase.ts "$TEMP_DIR/copied/.pi/extensions/"
+  expect "pi adapter allows everything without a hook in its checkout" 0 "" \
+    node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
+    "$TEMP_DIR/copied/.pi/extensions/protect-knowledgebase.ts" "$REPO" edit ".knowledgebase/memories/m.md"
 else
   echo "SKIP: pi adapter tests (node with --experimental-strip-types not found)"
 fi

@@ -8,7 +8,13 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+// The checkout that supplied this adapter, never the one Pi works in: Pi may run in a
+// subdirectory, or in another checkout whose project resources it did not trust.
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const HOOK = join(ROOT, ".claude", "hooks", "babysit-pr.py");
 
 export default function (pi: ExtensionAPI) {
   pi.on("tool_result", async (event, ctx) => {
@@ -24,8 +30,7 @@ export default function (pi: ExtensionAPI) {
     // so a line-continued `gh pr \<newline> create` still passes.
     const joined = command.replace(/\\\n/g, " ");
     if (!/\bgh\b/.test(joined) || !/\bpr\s+(create|new)\b/.test(joined)) return undefined;
-    const hook = join(ctx.cwd, ".claude", "hooks", "babysit-pr.py");
-    if (!existsSync(hook)) return undefined; // a checkout from before the trigger
+    if (!existsSync(HOOK)) return undefined; // an adapter copied out of its checkout
     const response = content.map(c => (c.type === "text" ? c.text : "")).join("\n");
     const payload = JSON.stringify({
       cwd: ctx.cwd,
@@ -33,8 +38,9 @@ export default function (pi: ExtensionAPI) {
       tool_response: { stdout: response },
     });
     const res = await new Promise<{ status: number | null; stderr: string }>((resolve) => {
-      const child = spawn("python3", [hook], {
-        env: { ...process.env, CLAUDE_PROJECT_DIR: ctx.cwd },
+      // -I: an inherited PYTHONPATH must not import startup code such as sitecustomize.py.
+      const child = spawn("python3", ["-I", HOOK], {
+        env: { ...process.env, CLAUDE_PROJECT_DIR: ROOT },
         timeout: 60_000,
       });
       let stderr = "";

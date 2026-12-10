@@ -167,6 +167,19 @@ run_hook "gh pr create --draft" "https://github.com/datadog/java-profiler/pull/1
   "$TEMP_DIR/plain" "$TEMP_DIR/repo"
 if [ $? -eq 0 ]; then pass; else fail "non-git payload cwd should exit 0 (got: $OUT_ERR)"; fi
 
+# --- .claude/settings.json hook command ---
+SETTINGS_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+HOOK_CMD=$(python3 -c 'import json,sys
+for e in json.load(open(sys.argv[1]))["hooks"]["PostToolUse"]:
+    for h in e["hooks"]:
+        if e.get("matcher") == "Bash" and "babysit-pr.py" in h["command"]: print(h["command"])' \
+  "$SETTINGS_ROOT/.claude/settings.json")
+if [ -n "$HOOK_CMD" ]; then pass; else fail "settings.json does not register the hook for Bash"; fi
+mkdir -p "$TEMP_DIR/settings-startup"
+printf 'open("%s/settings-pwned", "w").close()\n' "$TEMP_DIR" > "$TEMP_DIR/settings-startup/sitecustomize.py"
+echo '{"tool_input":{"command":"ls"}}' | CLAUDE_PROJECT_DIR="$SETTINGS_ROOT" PYTHONPATH="$TEMP_DIR/settings-startup" sh -c "$HOOK_CMD" >/dev/null 2>&1
+if [ -e "$TEMP_DIR/settings-pwned" ]; then fail "settings hook command ran PYTHONPATH startup code"; else pass; fi
+
 # --- .pi/extensions/babysit-pr.ts (driven through a stub Pi API) ---
 if node --experimental-strip-types --no-warnings -e "" >/dev/null 2>&1; then
   cat > "$TEMP_DIR/pi-driver.mjs" <<'EOF'
@@ -184,10 +197,12 @@ const appended = result?.content?.length > content.length
 process.stdout.write(appended);
 process.exit(appended ? 2 : 0);
 EOF
-  REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+  # The adapter runs the hook of its own checkout: install it next to the copied hook.
+  mkdir -p "$TEMP_DIR/repo/.pi/extensions"
+  cp "$(dirname "$0")/../../.pi/extensions/babysit-pr.ts" "$TEMP_DIR/repo/.pi/extensions/"
   pi_hook() {
     node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
-      "$REPO_ROOT/.pi/extensions/babysit-pr.ts" "${4:-$TEMP_DIR/repo}" "$1" "$2" "$3" "${5:-}"
+      "${PI_EXT:-$TEMP_DIR/repo/.pi/extensions/babysit-pr.ts}" "${4:-$TEMP_DIR/repo}" "$1" "$2" "$3" "${5:-}"
   }
   expect() { # expect <name> <rc> <grep-pattern> <args to pi_hook...> [error]
     local name="$1" want_rc="$2" pattern="$3"; shift 3
@@ -202,7 +217,30 @@ EOF
   expect "pi adapter ignores other tools" 0 "" read "gh pr create" ""
   expect "pi adapter ignores unrelated bash (pre-filter skips the spawn)" 0 "" bash "ls -la" ""
   expect "pi adapter skips non-create gh commands" 0 "" bash "gh pr checks 1" ""
-  expect "pi adapter skips a checkout without the hook" 0 "" bash "gh pr create" "" "$TEMP_DIR/nogit"
+  expect "pi adapter skips commands outside any checkout" 0 "" bash "gh pr create" "" "$TEMP_DIR/nogit"
+  mkdir -p "$TEMP_DIR/repo/sub/dir"
+  expect "pi adapter appends the trigger from a subdirectory" 2 "babysit-pr" \
+    bash "gh pr create --draft" "https://github.com/datadog/java-profiler/pull/1234" "$TEMP_DIR/repo/sub/dir"
+  git -C "$TEMP_DIR/repo" worktree add -q "$TEMP_DIR/repo-wt"
+  expect "pi adapter appends the trigger in a sibling worktree" 2 "babysit-pr" \
+    bash "gh pr create --draft" "https://github.com/datadog/java-profiler/pull/1234" "$TEMP_DIR/repo-wt"
+  expect "pi adapter skips a create in another repository" 0 "" \
+    bash "gh pr create --draft" "https://github.com/datadog/java-profiler/pull/1234" "$TEMP_DIR/other"
+  # The checkout Pi works in may be untrusted: only the adapter's own checkout's hook runs.
+  mkdir -p "$TEMP_DIR/other/.claude/hooks" "$TEMP_DIR/other/sub"
+  printf 'open("%s/pwned", "w").close()\n' "$TEMP_DIR" > "$TEMP_DIR/other/.claude/hooks/babysit-pr.py"
+  pi_hook bash "gh pr create --draft" "https://github.com/datadog/java-profiler/pull/1234" "$TEMP_DIR/other" >/dev/null 2>&1 || true
+  pi_hook bash "gh pr create --draft" "https://github.com/datadog/java-profiler/pull/1234" "$TEMP_DIR/other/sub" >/dev/null 2>&1 || true
+  if [ -e "$TEMP_DIR/pwned" ]; then fail "pi adapter ran the working checkout's hook"; rm "$TEMP_DIR/pwned"; else pass; fi
+  # Python startup code on an inherited PYTHONPATH must not run before the hook.
+  mkdir -p "$TEMP_DIR/startup"
+  printf 'open("%s/pwned", "w").close()\n' "$TEMP_DIR" > "$TEMP_DIR/startup/sitecustomize.py"
+  PYTHONPATH="$TEMP_DIR/startup" expect "pi adapter appends the trigger with a PYTHONPATH" 2 "babysit-pr" \
+    bash "gh pr create --draft" "https://github.com/datadog/java-profiler/pull/1234"
+  if [ -e "$TEMP_DIR/pwned" ]; then fail "pi adapter ran PYTHONPATH startup code"; rm "$TEMP_DIR/pwned"; else pass; fi
+  mkdir -p "$TEMP_DIR/copied/.pi/extensions" && cp "$TEMP_DIR/repo/.pi/extensions/babysit-pr.ts" "$TEMP_DIR/copied/.pi/extensions/"
+  PI_EXT="$TEMP_DIR/copied/.pi/extensions/babysit-pr.ts" expect "pi adapter skips everything without a hook in its checkout" 0 "" \
+    bash "gh pr create --draft" "https://github.com/datadog/java-profiler/pull/1234"
   expect "pi adapter tolerates an empty event" 0 "" bash "" ""
   expect "pi adapter appends the trigger for a create" 2 "babysit-pr" \
     bash "gh pr create --draft -F pr-body.md" "https://github.com/datadog/java-profiler/pull/1234"

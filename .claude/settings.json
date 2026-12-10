@@ -27,11 +27,11 @@
         "hooks": [
           {
             "type": "command",
-            "command": "h=\"$CLAUDE_PROJECT_DIR/.claude/hooks/require-fresh-review.py\"; [ -f \"$h\" ] || exit 0; exec python3 \"$h\""
+            "command": "h=\"$CLAUDE_PROJECT_DIR/.claude/hooks/require-fresh-review.py\"; [ -f \"$h\" ] || exit 0; exec python3 -I \"$h\""
           },
           {
             "type": "command",
-            "command": "h=\"$CLAUDE_PROJECT_DIR/.claude/hooks/require-gradle-wrapper.py\"; [ -f \"$h\" ] || exit 0; exec python3 \"$h\""
+            "command": "h=\"$CLAUDE_PROJECT_DIR/.claude/hooks/require-gradle-wrapper.py\"; [ -f \"$h\" ] || exit 0; exec python3 -I \"$h\""
           }
         ]
       },
@@ -40,7 +40,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "h=\"$CLAUDE_PROJECT_DIR/.claude/hooks/protect-knowledgebase.py\"; [ -f \"$h\" ] || exit 0; exec python3 \"$h\""
+            "command": "h=\"$CLAUDE_PROJECT_DIR/.claude/hooks/protect-knowledgebase.py\"; [ -f \"$h\" ] || exit 0; exec python3 -I \"$h\""
           }
         ]
       }
@@ -51,7 +51,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "h=\"$CLAUDE_PROJECT_DIR/.claude/hooks/babysit-pr.py\"; [ -f \"$h\" ] || exit 0; exec python3 \"$h\""
+            "command": "h=\"$CLAUDE_PROJECT_DIR/.claude/hooks/babysit-pr.py\"; [ -f \"$h\" ] || exit 0; exec python3 -I \"$h\""
           }
         ]
       }
