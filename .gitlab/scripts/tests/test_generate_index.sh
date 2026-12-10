@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Copyright 2026, Datadog, Inc.
 #
-# Tests for .gitlab/common/generate-index.sh and for the publishers' blocks that
-# keep the retired benchmarks archive page generated.
+# Tests for .gitlab/common/generate-index.sh and for the publishers that keep the
+# retired benchmarks archive page generated.
 # Run with: bash .gitlab/scripts/tests/test_generate_index.sh
 
 set -uo pipefail
@@ -75,7 +75,10 @@ chmod +x "$STUB/git"
 
 for name in reliability dd-trace-integration; do
   publisher="${HERE}/../../${name}/publish-gh-pages.sh"
-  if grep 'generate-index.sh" benchmarks' "$publisher" | grep -q '2>/dev/null'; then
+  call=$(grep 'generate-index.sh" benchmarks' "$publisher" || true)
+  if [ -z "$call" ]; then
+    fail "$name publisher has no generate-index.sh benchmarks call"
+  elif case "$call" in *'2>/dev/null'*) true ;; *) false ;; esac; then
     fail "$name publisher hides generate-index.sh stderr"
   else
     pass "$name publisher keeps generate-index.sh stderr visible"
