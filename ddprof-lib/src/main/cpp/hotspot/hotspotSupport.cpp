@@ -716,6 +716,8 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                         continue;
                     }
 
+                    // sp is the unextended sp: an interpreted callee's sender sp comes from
+                    // fp[sender_sp_offset], and compiled frames keep sp == unextended sp.
                     const void* scope_pc = nm->scopePc(walk_pc.raw(), sp);
                     if (scope_pc != walk_pc.raw()) {
                         Counters::increment(WALKVM_DEOPT_ORIGINAL_PC);

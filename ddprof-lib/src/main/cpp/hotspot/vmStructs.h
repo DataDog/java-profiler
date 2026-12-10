@@ -212,7 +212,8 @@ typedef void* address;
         field_with_version(_nmethod_deopt_mh_handler_address, offset, 9, 22,                                        \
                            MATCH_SYMBOLS("_deopt_mh_handler_begin"))                                                \
         field_with_version(_nmethod_deopt_handler_offset, offset, 23, MAX_VERSION,                                  \
-                           MATCH_SYMBOLS("_deopt_handler_offset", "_deopt_handler_entry_offset"))                   \
+                           MATCH_SYMBOLS("_deoptimize_offset", "_deopt_handler_offset",                             \
+                                         "_deopt_handler_entry_offset"))                                            \
         field_with_version(_nmethod_deopt_mh_handler_offset, offset, 23, 25,                                        \
                            MATCH_SYMBOLS("_deopt_mh_handler_offset"))                                               \
     type_end()                                                                                                      \
@@ -1260,7 +1261,9 @@ DECLARE(VMNMethod)
     // True if pc is a deopt handler entry that frame::deoptimize() writes over
     // the return address of a frame of this nmethod still on a stack.
     bool isDeoptPc(const void* pc) {
-        if (_nmethod_deopt_handler_offset >= 0) {  // JDK 23+: offsets from the nmethod header
+        // JDK 8 and 23+ use offsets from the nmethod header. JDK 8's MH handler is not mapped:
+        // aarch64 JDK 8 keeps the unextended sp of an MH call site in fp, not in sp.
+        if (_nmethod_deopt_handler_offset >= 0) {
             return pc == at(*reinterpret_cast<const int*>(at(_nmethod_deopt_handler_offset))) ||
                    (_nmethod_deopt_mh_handler_offset >= 0 &&
                     pc == at(*reinterpret_cast<const int*>(at(_nmethod_deopt_mh_handler_offset))));
@@ -1271,9 +1274,9 @@ DECLARE(VMNMethod)
                 pc == *reinterpret_cast<const void* const*>(at(_nmethod_deopt_mh_handler_address)));
     }
 
-    // The pc to decode the scopes of a frame of this nmethod at pc with stack pointer sp.
-    // The deopt handler has no PcDesc, so a deoptimized frame decodes from the original pc
-    // HotSpot saved in the frame, unless it is null, outside this nmethod or in its prologue.
+    // The pc to decode the scopes of a frame of this nmethod at pc. sp must be the frame's unextended
+    // sp, the base of HotSpot's orig_pc_addr(). A deopt handler pc has no PcDesc: decode from the saved
+    // original pc, unless it is null, outside this nmethod or in its prologue.
     const void* scopePc(const void* pc, uintptr_t sp) {
         if (_nmethod_orig_pc_offset < 0 || !isDeoptPc(pc)) {
             return pc;
