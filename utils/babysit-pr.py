@@ -1011,14 +1011,15 @@ def stage_patch(st, top, scope):
             raise Refused("staged changes alter file modes or add non-regular files: "
                           + "; ".join(modes[:3]))
         # A tracked symlink or gitlink can change target with no mode flip, creation
-        # or type change; refuse any non-regular index entry outright.
+        # or type change; refuse non-regular entries the handoff actually touches.
         nonregular = []
         for entry in index_git("ls-files", "-s", "-z", binary=True).split(b"\0"):
             if not entry:
                 continue
             mode, _, rest = entry.partition(b" ")
-            if mode not in (b"100644", b"100755"):
-                nonregular.append(nul_paths(rest.partition(b"\t")[2] + b"\0")[0])
+            p = nul_paths(rest.partition(b"\t")[2] + b"\0")[0]
+            if mode not in (b"100644", b"100755") and p in files:
+                nonregular.append(p)
         if nonregular:
             raise Refused("staged changes carry non-regular files: " + ", ".join(nonregular[:5]))
         check_files(files, scope)

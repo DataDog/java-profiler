@@ -1175,23 +1175,36 @@ class CliTest(unittest.TestCase):
         self.assertIn("non-regular files", self.stage_fix(wt, rc=1)["reason"])
         self.git("rm", "-q", "--cached", "ddprof-lib/src/main/cpp/link.cpp", cwd=wt)
         os.unlink(os.path.join(wt, "ddprof-lib/src/main/cpp/link.cpp"))
-        # The summary guard and the file list must describe the same delta: renames
-        # stay split, so a moved executable cannot pass as a rename pair.
+        # A tracked symlink retarget has no creation, mode flip or type change; the
+        # index-mode guard is what refuses it. Commit one at a temp head, retarget it,
+        # and confirm an untouched symlink does not block a regular-file handoff.
+        os.symlink("a.cpp", os.path.join(wt, "ddprof-lib/src/main/cpp/link.cpp"))
+        os.chmod(os.path.join(wt, script), 0o755)
+        self.git("add", "ddprof-lib/src/main/cpp/link.cpp", "ddprof-lib/src/main/cpp/tool.sh", cwd=wt)
+        self.git("-c", "user.email=x@x", "-c", "user.name=x", "-c", "commit.gpgsign=false",
+                 "commit", "-q", "-m", "tracked entries", cwd=wt)
+        tracked = self.git("rev-parse", "HEAD", cwd=wt)
+        os.unlink(os.path.join(wt, "ddprof-lib/src/main/cpp/link.cpp"))
+        os.symlink("b.cpp", os.path.join(wt, "ddprof-lib/src/main/cpp/link.cpp"))
+        self.write(path, "int a = 3;\n", root=wt)
         mod = self.load_cli()
-        real_run = mod.run
-        calls = []
-
-        def run(cmd, *args, **kwargs):
-            calls.append(cmd)
-            return real_run(cmd, *args, **kwargs)
-
+        st = {"expected_head": tracked}
         os.chdir(wt)
-        st = self.cli("status")
-        with unittest.mock.patch.object(mod, "run", run):
-            files, _ = mod.stage_patch(st, wt, [path, "ddprof-lib/src/main/cpp/tool.sh"])
-        self.assertEqual(files, sorted([path, "ddprof-lib/src/main/cpp/tool.sh"]))
-        summary = next(cmd for cmd in calls if "--summary" in cmd)
-        self.assertIn("--no-renames", summary)
+        with self.assertRaises(mod.Refused) as cm:
+            mod.stage_patch(st, wt, [path, "ddprof-lib/src/main/cpp/link.cpp"])
+        self.assertIn("non-regular files", str(cm.exception))
+        # The untouched tracked symlink is outside the delta and does not block.
+        os.unlink(os.path.join(wt, "ddprof-lib/src/main/cpp/link.cpp"))
+        os.symlink("a.cpp", os.path.join(wt, "ddprof-lib/src/main/cpp/link.cpp"))
+        files, _ = mod.stage_patch(st, wt, [path])
+        self.assertEqual(files, [path])
+        # A moved executable cannot pass as a rename pair: the summary delta stays
+        # split, so the new path is an executable creation and is refused.
+        self.git("mv", "ddprof-lib/src/main/cpp/tool.sh", "ddprof-lib/src/main/cpp/tool2.sh", cwd=wt)
+        with self.assertRaises(mod.Refused) as cm:
+            mod.stage_patch(st, wt, [path, "ddprof-lib/src/main/cpp/tool.sh",
+                                     "ddprof-lib/src/main/cpp/tool2.sh"])
+        self.assertIn("non-regular files", str(cm.exception))
         os.chdir(self.repo)
 
     def test_control_character_paths_survive_stage_and_apply(self):
