@@ -476,7 +476,8 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
         bool in_entry_nm = continuation_entry_nm != nullptr
                 && CodeHeap::findNMethod(walk_pc.raw()) == continuation_entry_nm;
         bool exact_entry_pc = !walk_pc.isReturnAddress() && in_entry_nm;
-        bool sampled_entry = depth == 0 && exact_entry_pc;
+        // Depth cannot tell: unsymbolized native frames are unwound without recording one.
+        bool sampled_entry = exact_entry_pc && leaf.owns(walk_pc, sp);
         // A remount samples enterSpecial before thaw while its callers are still frozen,
         // so no PC sampled inside it proves the stack complete, its exception exit included.
         if (exact_entry_pc && truncated != nullptr) *truncated = true;
@@ -485,7 +486,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
             fillFrame(frames[depth++], BCI_NATIVE_FRAME, CONT_ROOT_FRAME);
             return false;
         }
-        // A deeper exact PC was restored at a signal frame: the phase decoders would read
+        // Any other exact PC was restored at a signal frame: the phase decoders would read
         // the sample's registers, not those of the context interrupted inside enterSpecial.
         if (exact_entry_pc && !sampled_entry) {
             fillFrame(frames[depth++], BCI_ERROR, "break_cont_entry_fp");

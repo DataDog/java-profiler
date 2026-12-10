@@ -235,7 +235,7 @@ protected:
         X64ExceptionBadBranch, X64ExceptionTruncatedCode, X64ExceptionInteriorPc, X64ExceptionInteriorReturnPc,
         X64ExceptionByteTest, X64ExceptionByteTestNativePrefix, ReturnPcUndecodableFrameExported, ReturnPcLazyEntryNMethod,
         ReturnInsideEntryPublishedAtSp, ReturnInsideEntryUnlinked, SampledEntryWithoutCarrierFrames, SignalRestoredEntry,
-        ReturnPcFromThawStub
+        SignalRestoredEntryWithoutCarrierFrames, ReturnPcFromThawStub
     };
 
     // Generated prologue/setup and normal cleanup excerpts, captured from
@@ -264,6 +264,8 @@ protected:
                 test_case == EntryCase::ReturnInsideEntryPublishedAtSp;
         bool lazy_entry_nm = test_case == EntryCase::ReturnPcLazyEntryNMethod;
         bool thaw_stub = test_case == EntryCase::ReturnPcFromThawStub;
+        bool signal_restored = test_case == EntryCase::SignalRestoredEntry ||
+                test_case == EntryCase::SignalRestoredEntryWithoutCarrierFrames;
         bool invalid_exported_size = test_case == EntryCase::LeafSpillNativePrefixExportedInvalidSize;
         bool leaf_native_prefix = test_case == EntryCase::LeafSpillNativePrefix ||
                 test_case == EntryCase::LeafSpillNativePrefixExportedNull || test_case == EntryCase::LeafSpillNativePrefixExportedParent || tracked_child || invalid_exported_size;
@@ -631,7 +633,7 @@ protected:
         } else
 #endif
         if (leaf_native_prefix || x64_exception_prefix || test_case == EntryCase::BarrierInteriorNativePrefix ||
-                test_case == EntryCase::SignalRestoredEntry) {
+                signal_restored) {
             stack[-4] = sampled_fp;
             stack[-3] = (uintptr_t)sampled_pc;
             frame.pc() = (uintptr_t)LEAF_PC;
@@ -681,18 +683,20 @@ protected:
         }
         StackWalkFeatures features{};
         features.carrier_frames = test_case != EntryCase::BarrierInteriorRoot &&
-                test_case != EntryCase::SampledEntryWithoutCarrierFrames;
+                test_case != EntryCase::SampledEntryWithoutCarrierFrames &&
+                test_case != EntryCase::SignalRestoredEntryWithoutCarrierFrames;
         bool truncated = false;
         bool* truncated_out = test_case == EntryCase::NullTruncated ? nullptr : &truncated;
         // A signal-frame leaf restores its caller's exact PC rather than a return address.
-        if (test_case == EntryCase::SignalRestoredEntry) leaf_row->flags = FrameDesc::FLAG_SIGNAL_FRAME;
+        if (signal_restored) leaf_row->flags = FrameDesc::FLAG_SIGNAL_FRAME;
         int depth = HotspotSupportTestAccessor::walk(&context, frames, features, MAX_DEPTH, truncated_out);
         leaf_row->flags = 0;
-        if (test_case == EntryCase::SignalRestoredEntry) {
+        if (signal_restored) {
             ASSERT_EQ(2, depth);
             EXPECT_STREQ("continuation_sampled_leaf", (const char*)frames[0].method_id);
-            EXPECT_EQ(BCI_ERROR, frames[1].bci);
-            EXPECT_STREQ("break_cont_entry_fp", (const char*)frames[1].method_id);
+            bool root = test_case == EntryCase::SignalRestoredEntryWithoutCarrierFrames;
+            EXPECT_EQ(root ? BCI_NATIVE_FRAME : BCI_ERROR, frames[1].bci);
+            EXPECT_STREQ(root ? "JVM Continuation" : "break_cont_entry_fp", (const char*)frames[1].method_id);
             EXPECT_TRUE(truncated);
             return;
         }
@@ -1443,6 +1447,10 @@ TEST_F(ContinuationWalkTest, EntryNMethodAfterRestoringRegistersRetainsCarrier) 
 
 TEST_F(ContinuationWalkTest, VerifiedReturnPcDoesNotRequireSampledFp) {
     assertCarrierFromEntry(EntryPhase::Complete, EntryCase::ReturnPc);
+}
+
+TEST_F(ContinuationWalkTest, SignalRestoredEntryPcIsTruncatedWithoutCarrierFrames) {
+    assertCarrierFromEntry(EntryPhase::AfterSave, EntryCase::SignalRestoredEntryWithoutCarrierFrames);
 }
 
 TEST_F(ContinuationWalkTest, ThawStubReturningToEntryIsTruncated) {
