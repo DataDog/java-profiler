@@ -152,7 +152,12 @@ heads.
    completed check of the same name (an unrelated-label event makes CI Opt-In
    publish a fresh skipped opt-in check that would otherwise mask an older
    failure; the skipped check stands only when it is the sole completed result
-   for the name). A head carries cancelled runs of earlier
+   for the name). A completed legacy `test-matrix / <callee>` check does
+   not count as red when a newer completed non-skipped
+   `test-<config> / <callee>` check exists — the callee part after the
+   caller prefix names the same cell, the replacement's existence marks
+   the head as one the split's successors already cover, and the
+   replacement's result stands. A head carries cancelled runs of earlier
    retries beside their reruns. A check is red only when its `status` is `completed`
    and its `conclusion` is none of success/skipped/neutral — a queued or running
    check has `conclusion` null and is pending, never red; it is pending while
@@ -234,8 +239,14 @@ heads.
    is withdrawn, or the job list or the label read is incomplete, skip the
    workflow rerun entirely and log the remaining red checks — `rerun
    --failed` re-executes every failed job under the original event's label
-   snapshot, so one withdrawn caller poisons the whole rerun and re-running
-   a single caller alone is not possible. Before any rerun, run
+   snapshot, so one withdrawn caller poisons the whole workflow-level
+   rerun — a deliberate trade-off: never re-run withdrawn coverage, even
+   at the cost of leaving a still-admitted caller's flake un-retried
+   (its red check stays visible for humans). Rerunning a single caller's
+   jobs alone is possible through the job-scoped rerun API
+   (POST /actions/jobs/{job_id}/rerun) but is deliberately not used
+   here yet — it needs a `--jobs` variant of the retry guard's group
+   analysis; that follow-up is ticketed as PROF-17157. Before any rerun, run
    `python3 utils/babysit-retry-guard.py --run <run> --repo datadog/java-profiler`
    (it resolves `gh` like this loop does): it decides from run state, not
    checks, because a newer run is invisible to check dedupe until it
