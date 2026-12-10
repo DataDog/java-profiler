@@ -440,6 +440,8 @@ def main():
     source = git_out(["show", TRUSTED_REF + ":utils/review-marker.py"], top)
     if source is None:
         if git_out(["rev-parse", "--verify", "--quiet", TRUSTED_REF + "^{commit}"], top) is None:
+            if foreign_target(typed, top):
+                return 0  # a PR in another repository: not this repo's policy
             print("Blocked `gh pr`: refs/remotes/origin/main is missing; fetch it first "
                   "(git fetch origin main:refs/remotes/origin/main).", file=sys.stderr)
             return 2

@@ -557,6 +557,12 @@ git update-ref -d refs/remotes/origin/main
 printf '%s' "$PAYLOAD" > utils/review-marker.py
 expect "hook fails closed when refs/remotes/origin/main is missing" 2 "git fetch origin main:refs/remotes/origin/main" hook "gh pr create --fill"
 not_run "hook with missing origin/main and tampered checkout"
+# A plain PR command targeting another repository stays exempted even when origin/main is missing.
+OLD_ORIGIN=$(git remote get-url origin)
+git remote set-url origin https://github.com/DataDog/java-profiler.git
+expect "hook still allows a foreign-repo PR when refs/remotes/origin/main is missing" 0 "" \
+  hook "gh -R other/other pr create --fill"
+git remote set-url origin "$OLD_ORIGIN"
 git tag origin/main "$PRE_GATE"
 expect "hook ignores tag origin/main when remote ref is missing" 2 "git fetch origin main:refs/remotes/origin/main" hook "gh pr create --fill"
 git tag -d origin/main >/dev/null
