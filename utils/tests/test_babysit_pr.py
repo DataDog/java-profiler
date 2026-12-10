@@ -1141,6 +1141,47 @@ class CliTest(unittest.TestCase):
         self.write(path, "int a = 2;\n", root=wt)
         self.assertEqual(self.stage_fix(wt)["result"], "staged")
 
+    def test_staged_metadata_entries_and_unicode_paths(self):
+        self.cli("start")
+        wt = self.worker()
+        path = "ddprof-lib/src/main/cpp/a.cpp"
+        self.write(path, "int a = 2;\n", root=wt)
+        # A new symlink is refused even though it is an addition, not a type change.
+        os.symlink("a.cpp", os.path.join(wt, "ddprof-lib/src/main/cpp/link.cpp"))
+        self.assertIn("non-regular files",
+                      self.stage_fix(wt, scope=[path, "ddprof-lib/src/main/cpp/link.cpp"], rc=1)["reason"])
+        os.unlink(os.path.join(wt, "ddprof-lib/src/main/cpp/link.cpp"))
+        # An embedded repository with a commit is a gitlink pointer, never content.
+        embedded = os.path.join(wt, "ddprof-lib/src/main/cpp/embedded")
+        os.makedirs(embedded)
+        sh("git", "init", "-q", ".", cwd=embedded)
+        sh("git", "-c", "user.email=x@x", "-c", "user.name=x", "-c", "commit.gpgsign=false",
+           "commit", "-q", "--allow-empty", "-m", "e", cwd=embedded)
+        self.assertIn("non-regular files",
+                      self.stage_fix(wt, scope=[path, "ddprof-lib/src/main/cpp/embedded"], rc=1)["reason"])
+        shutil.rmtree(os.path.join(wt, "ddprof-lib/src/main/cpp/embedded"))
+        # A new executable file is refused like a chmod on a tracked file.
+        script = "ddprof-lib/src/main/cpp/tool.sh"
+        self.write(script, "#!/bin/sh\n", root=wt)
+        os.chmod(os.path.join(wt, script), 0o755)
+        self.assertIn("non-regular files", self.stage_fix(wt, scope=[path, script], rc=1)["reason"])
+        os.chmod(os.path.join(wt, script), 0o644)
+        self.assertEqual(self.stage_fix(wt, scope=[path, script])["result"], "staged")
+
+    def test_unicode_added_file_survives_stage_and_apply(self):
+        self.cli("start")
+        wt = self.worker()
+        unicode_path = "ddprof-test/src/java/Caf\u00e9.java"
+        os.makedirs(os.path.join(wt, "ddprof-test/src/java"))
+        self.write(unicode_path, "class Caf\u00e9 {}\n", root=wt)
+        staged = self.stage_fix(wt, scope=["ddprof-lib/src/main/cpp/a.cpp", unicode_path])
+        self.assertEqual(staged["files"], sorted(["ddprof-lib/src/main/cpp/a.cpp", unicode_path]))
+        applied = self.cli("apply-handoff")
+        self.assertEqual(applied["result"], "committed")
+        self.assertEqual([f for f in self.git("show", "--name-only", "--format=", "-z",
+                                              "HEAD").split("\0") if f],
+                         sorted(["ddprof-lib/src/main/cpp/a.cpp", unicode_path]))
+
     def test_staging_seeds_the_index_from_the_head(self):
         # A file tracked in the head but matched by a local ignore rule must still stage:
         # an empty temp index would make git add -A skip it and the patch would delete it.
