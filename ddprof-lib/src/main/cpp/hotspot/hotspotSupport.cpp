@@ -689,7 +689,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                             sp = frame.senderSP();
                             fp = *fp_addr;
                         } else {
-                            walk_pc.setReturnAddress(stripPointer(*(void**)sp));
+                            walk_pc.setReturnAddress(stripPointer(loadStackSlot(INJECT_FAULT_ADDRESS_LIKELY(reinterpret_cast<void**>(sp)))));
                             sp = frame.senderSP();
                         }
                         continue;
