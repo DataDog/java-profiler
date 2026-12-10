@@ -234,8 +234,12 @@ mkdir -p "${PARENT_DIR}"
   # is always the file content, so hosts with and without flock exclude each
   # other on a shared destination instead of taking different locks.
   lock_file="${PARENT_DIR}/.${dest_base}.zing.lock"
+  # The pid must be captured outside the noclobber subshell: that subshell
+  # exits immediately, and a dead recorded pid lets a concurrent waiter
+  # reclaim the lock while the download is still running.
+  lock_owner_pid="${BASHPID:-$$}"
   ownerless_since=""
-  while ! ( set -o noclobber; printf '%s\n' "${BASHPID:-$$}" > "${lock_file}" ) 2>/dev/null; do
+  while ! ( set -o noclobber; printf '%s\n' "${lock_owner_pid}" > "${lock_file}" ) 2>/dev/null; do
     if [[ "${SECONDS}" -ge "${deadline}" ]]; then
       echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
       exit 1
