@@ -7,11 +7,11 @@ title: Benchmark Test History
 
 [← Back to Dashboard](../)
 
-Performance regression testing using Renaissance benchmark suite.
+Historical Renaissance results. No new runs are published here.
 
 ## Last 10 Runs
 
-*No test runs recorded yet.*
+*This archive holds no stored runs.*
 
 ---
 
