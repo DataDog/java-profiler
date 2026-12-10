@@ -1069,6 +1069,7 @@ void ReferenceChainTracker::admitStaticFieldRoots(jvmtiEnv *jvmti, JNIEnv *jni,
     // than reading out of range.
     _static_field_sweep_cursor = 0;
     _static_field_sweep_cycle_truncated = false;
+    _static_field_sweep_lap_boundary_shifted = false;
     _static_field_retry_chunk_start = -1;
     _static_field_retry_attempt_id = 0;
     _static_field_retry_base_attempt_id = 0;
@@ -1220,10 +1221,22 @@ void ReferenceChainTracker::admitStaticFieldRoots(jvmtiEnv *jvmti, JNIEnv *jni,
     if (!retrying_static_chunk) {
       _static_field_retry_base_attempt_id = ctx.root_report_attempt_id;
     }
+    // A re-truncating retry must not replace the original boundary tag: the shifted boundary
+    // would match the next completing retry and publish a lap whose prefix moved behind the
+    // cursor. A set lap flag (an earlier chunk detected a shift) keeps the tag unset likewise.
+    if (!_static_field_sweep_cycle_truncated) {
+      _static_field_retry_chunk_first_class_tag = chunk_first_class_tag;
+    } else if (_static_field_retry_chunk_first_class_tag != 0 &&
+               chunk_first_class_tag != _static_field_retry_chunk_first_class_tag) {
+      // The boundary moved between attempts: even if class churn later restores the recorded
+      // tag, this lap can no longer prove full coverage - only a fresh lap from class 0 may
+      // publish it. An unset (0) recorded tag means unknown, not moved - the follow-error path
+      // records a retry without a boundary, and latching on it would force a lap for nothing.
+      _static_field_sweep_lap_boundary_shifted = true;
+    }
     _static_field_sweep_cycle_truncated = true;
     _static_field_retry_chunk_start = chunk_start;
     _static_field_retry_attempt_id = ctx.root_report_attempt_id;
-    _static_field_retry_chunk_first_class_tag = chunk_first_class_tag;
     // Resumable cursor: instead of skipping to chunk_end (losing every class after the interruption
     // point for the rest of this lap), redo the chunk on the next pass.
     _static_field_sweep_cursor = chunk_start;
@@ -1232,9 +1245,15 @@ void ReferenceChainTracker::admitStaticFieldRoots(jvmtiEnv *jvmti, JNIEnv *jni,
       // Only this chunk can have set the lap flag (a truncation pins the cursor here until a retry
       // completes). Publish only if the chunk still starts at the same class - an unload between
       // the attempts shifts classes across the boundary; a fresh lap from 0 covers the skipped ones.
+      // A boundary shift observed earlier in this lap keeps the lap incomplete even when the tag
+      // matches again: the restored boundary can hide a class the shift moved out of the sweep.
       if (chunk_first_class_tag != 0 &&
-          chunk_first_class_tag == _static_field_retry_chunk_first_class_tag) {
+          chunk_first_class_tag == _static_field_retry_chunk_first_class_tag &&
+          !_static_field_sweep_lap_boundary_shifted) {
         _static_field_sweep_cycle_truncated = false;
+      } else if (_static_field_retry_chunk_first_class_tag != 0 &&
+                 chunk_first_class_tag != _static_field_retry_chunk_first_class_tag) {
+        _static_field_sweep_lap_boundary_shifted = true;
       }
     }
     _static_field_retry_chunk_start = -1;
@@ -1248,6 +1267,7 @@ void ReferenceChainTracker::admitStaticFieldRoots(jvmtiEnv *jvmti, JNIEnv *jni,
     *cycle_complete = !_static_field_sweep_cycle_truncated;
     _static_field_sweep_cursor = 0;
     _static_field_sweep_cycle_truncated = false;
+    _static_field_sweep_lap_boundary_shifted = false;
   }
 }
 

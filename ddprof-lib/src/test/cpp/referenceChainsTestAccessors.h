@@ -75,6 +75,8 @@ public:
         t->_static_field_retry_attempt_id = 0;
         t->_static_field_retry_base_attempt_id = 0;
         t->_static_field_retry_chunk_first_class_tag = 0;
+        t->_static_field_sweep_cycle_truncated = false;
+        t->_static_field_sweep_lap_boundary_shifted = false;
         t->_consecutive_enum_errors = 0;
         t->_search_state = SearchState::RUNNING;
         t->_abandon_reason = SearchAbandonReason::NONE;
@@ -858,6 +860,11 @@ public:
     // True while any chunk of the current lap is truncated-and-not-yet-completed-on-retry.
     static bool staticFieldLapTruncatedForTest() {
         return ReferenceChainTracker::instance()->_static_field_sweep_cycle_truncated;
+    }
+    // True once a chunk boundary shift has been observed in the current lap (blocks publication
+    // until the lap restarts from class 0).
+    static bool staticFieldLapBoundaryShiftedForTest() {
+        return ReferenceChainTracker::instance()->_static_field_sweep_lap_boundary_shifted;
     }
     static void setStaticFieldSweepMemoForTest(int count) {
         ReferenceChainTracker::instance()->_last_static_field_class_count = count;

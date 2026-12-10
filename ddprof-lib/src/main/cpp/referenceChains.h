@@ -106,6 +106,11 @@ private:
   // Set when any chunk within the current lap (the cursor's walk from 0 back to 0) truncates.
   bool _static_field_sweep_cycle_truncated;
 
+  // Set for the rest of the lap once a chunk boundary is observed to have moved (at a
+  // re-truncation or a completing retry): class churn can restore the recorded tag, so only a
+  // fresh lap from class 0 may publish this lap's completion.
+  bool _static_field_sweep_lap_boundary_shifted;
+
   // Per-call cap on how many classes admitStaticFieldRoots() includes in one FollowReferences call
   // - see that method's own comment.
   static constexpr int STATIC_FIELD_SWEEP_CHUNK_CLASSES = 512;
@@ -955,6 +960,7 @@ private:
         _last_static_field_class_count(-1),
         _static_field_sweep_cursor(0),
         _static_field_sweep_cycle_truncated(false),
+        _static_field_sweep_lap_boundary_shifted(false),
         _gc_start_epoch(0),
         _gc_finish_epoch(0), _next_tag(1),
         _hop_cap(0), _budget(0), _first_pass_budget(0), _ttl_ms(0), _pause_target_ms(0),
