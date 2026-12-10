@@ -247,7 +247,9 @@ mkdir -p "${PARENT_DIR}"
   # reclaim the lock while the download is still running.
   lock_owner_pid="${BASHPID:-$$}"
   lock_owned=""
-  pid_of() { cat "${lock_file}" 2>/dev/null || true; }
+  # The last line is the current owner: the flock path appends rather than
+  # truncates so a symlinked lock path can never be followed and truncated.
+  pid_of() { tail -n 1 "${lock_file}" 2>/dev/null || true; }
   # A pid number can be reused by an unrelated process after a successful
   # install left it behind; only a live process whose command line is this
   # installer counts as a holder, on both lock paths.
@@ -274,7 +276,8 @@ mkdir -p "${PARENT_DIR}"
       # kernel lock; yield back to the poll loop if one is live.
       if holder_alive; then continue; fi
       # Record the pid through the held fd, never the path: a symlinked lock
-      # path would otherwise be followed and its target truncated.
+      # path would otherwise be followed and its target truncated. pid_of
+      # reads the last line, so this append supersedes any stale pid.
       printf '%s\n' "${lock_owner_pid}" >&9
       lock_owned=1
       break

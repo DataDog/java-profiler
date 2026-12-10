@@ -16,6 +16,11 @@ if [ -f "build.env" ]; then
   while IFS= read -r _reason_line || [ -n "${_reason_line}" ]; do
     case "${_reason_line}" in *=*) export "${_reason_line%%=*}"="${_reason_line#*=}" ;; esac
   done < build.env
+else
+  # No rollup artifact: the chaos results are unknown, not clean — alert so a
+  # failed or missing chaos:summary cannot pass silently on a schedule.
+  REASON_chaos_summary_missingXchaos="Chaos results are incomplete: the chaos:summary artifact is missing"
+  export REASON_chaos_summary_missingXchaos
 fi
 
 PIPELINE_URL="$CI_PROJECT_URL/pipelines/$CI_PIPELINE_ID"
