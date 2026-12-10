@@ -5,7 +5,7 @@ title: glibc-arm64-openj9-jdk17
 
 ## glibc-arm64-openj9-jdk17 - ✅ PASS
 
-**Date:** 2026-12-10 05:49:04 EST
+**Date:** 2026-12-10 05:53:02 EST
 
 ### Configuration
 | Setting | Value |
@@ -31,43 +31,43 @@ title: glibc-arm64-openj9-jdk17
 | CPU Samples | 24 |
 | Sample Rate | 0.40/sec |
 | Health Score | 25% |
-| Threads | 6 |
+| Threads | 7 |
 | Allocations | 0 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 9 |
-| Sample Rate | 0.15/sec |
-| Health Score | 9% |
-| Threads | 6 |
+| CPU Samples | 15 |
+| Sample Rate | 0.25/sec |
+| Health Score | 16% |
+| Threads | 10 |
 | Allocations | 0 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 14-14 cores)</summary>
 
 ```
-1796899501 14
-1796899506 14
-1796899511 14
-1796899516 14
-1796899521 14
-1796899526 14
-1796899531 14
-1796899536 14
-1796899541 14
-1796899546 14
-1796899551 14
-1796899556 14
-1796899561 14
-1796899566 14
-1796899571 14
-1796899576 14
-1796899581 14
-1796899586 14
-1796899591 14
-1796899596 14
+1796899707 14
+1796899712 14
+1796899717 14
+1796899722 14
+1796899727 14
+1796899732 14
+1796899737 14
+1796899742 14
+1796899747 14
+1796899752 14
+1796899757 14
+1796899762 14
+1796899767 14
+1796899772 14
+1796899777 14
+1796899782 14
+1796899787 14
+1796899792 14
+1796899797 14
+1796899802 14
 ```
 </details>
 
