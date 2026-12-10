@@ -536,6 +536,7 @@ assert_body_lacks "the mixed failure is not rendered as quarantined" ":shield:"
 # validation subprocess is killed mid-run — keeps gating.
 build_matrix "${WORK}/sig-truncated"
 echo "ERROR: Insufficient thread diversity (eventThread/javaName matches nothing in the recording)" > "${WORK}/sig-truncated/glibc-x64-openj9-jdk25/profiler-only-glibc-x64-openj9-jdk25.log"
+echo "VALIDATION_FAILED: One or more checks did not pass" >> "${WORK}/sig-truncated/glibc-x64-openj9-jdk25/profiler-only-glibc-x64-openj9-jdk25.log"
 run_script "${WORK}/sig-truncated" "${Q_SIG_PRESENT}"
 assert_exit "a signature quarantine does not excuse a truncated log" 1
 assert_body_lacks "the truncated failure is not rendered as quarantined" ":shield:"

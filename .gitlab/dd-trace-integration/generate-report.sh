@@ -114,10 +114,13 @@ if [ -f "${S2_LOG}" ]; then
   S2_ALLOC=$(grep "Allocation samples:" "${S2_LOG}" | grep -oE '[0-9]+ events' | awk '{print $1}' | head -1 || echo "N/A")
 fi
 
-# Calculate overall status
+# Calculate overall status: a quarantined scenario is non-gating but the
+# heading must distinguish it from a clean pass, like the dashboard history.
 OVERALL_STATUS="PASS"
 if [ "${S1_STATUS}" = "FAIL" ] || [ "${S2_STATUS}" = "FAIL" ]; then
   OVERALL_STATUS="FAIL"
+elif [ "${S1_STATUS}" = "QUARANTINED" ] || [ "${S2_STATUS}" = "QUARANTINED" ]; then
+  OVERALL_STATUS="QUARANTINED (non-gating)"
 fi
 
 # Calculate health scores (samples/sec compared to expected 1.6/sec baseline)

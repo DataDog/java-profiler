@@ -391,72 +391,58 @@ assert_eq 1 "$rc" "mid-download unmanaged file aborts replacement"
 assert_contains "$out" "Refusing to overwrite non-empty directory" "mid-download unmanaged dest message"
 assert_eq "mid-download" "$(cat "$MID_DEST/external.txt")" "mid-download unmanaged file preserved"
 
-# 9e. Abandoned mkdir fallback lock with dead PID is recovered automatically
-NOFLOCK_BIN="$TEMP_DIR/noflock-bin"
-mkdir -p "$NOFLOCK_BIN"
-for tool in bash cat cp dirname basename grep ls mkdir mv mktemp printf rm rmdir seq sleep tar tr uname wc awk shasum sha256sum kill; do
-  tpath=$(command -v "$tool" 2>/dev/null || true)
-  [[ -n "$tpath" ]] && ln -sf "$tpath" "$NOFLOCK_BIN/$tool"
-done
-# Force cache hit on CONC_DEST after planting a stale fallback lock owned by a dead PID.
+# 9e. A lock file owned by a dead PID is recovered automatically
+# Force cache hit on CONC_DEST after planting a stale lock owned by a dead PID.
 (exit 0) &
 dead_pid=$!
 wait "$dead_pid"
-STALE_LOCK="$TEMP_DIR/.dconc.zing.lock.d"
-mkdir -p "$STALE_LOCK"
-printf '%s\n' "$dead_pid" > "$STALE_LOCK/pid"
+STALE_LOCK="$TEMP_DIR/.dconc.zing.lock"
+printf '%s\n' "$dead_pid" > "$STALE_LOCK"
 CALLS_STALE="$TEMP_DIR/calls-stale-lock"
 : > "$CALLS_STALE"
 rc=0
-out=$(PATH="$FAKE_BIN:$NOFLOCK_BIN" ZING_HOST_OS=Linux ZING_DOWNLOAD_BUDGET_SECONDS=5 \
+out=$(PATH="$FAKE_BIN:/usr/bin:/bin" ZING_HOST_OS=Linux ZING_DOWNLOAD_BUDGET_SECONDS=5 \
   FAKE_CURL_CALLS="$CALLS_STALE" FAKE_CURL_SCRIPT="$TEMP_DIR/default-curl" \
   FAKE_GOOD_SHA="$GOOD_SHA" FAKE_NOJAVA_SHA="$NOJAVA_SHA" \
   bash "$INSTALLER" --version=21 --arch=x64 --dest="$CONC_DEST" 2>"$TEMP_DIR/stale.err") || rc=$?
-assert_eq 0 "$rc" "abandoned fallback lock recovered and reused cache"
-assert_eq "$CONC_DEST" "$out" "abandoned fallback lock returns dest"
-assert_eq 0 "$(wc -l < "$CALLS_STALE" | tr -d ' ')" "abandoned fallback lock reused cache without curl"
-test ! -d "$STALE_LOCK" && pass || fail "abandoned fallback lock directory cleaned up"
+assert_eq 0 "$rc" "abandoned lock recovered and reused cache"
+assert_eq "$CONC_DEST" "$out" "abandoned lock returns dest"
+assert_eq 0 "$(wc -l < "$CALLS_STALE" | tr -d ' ')" "abandoned lock reused cache without curl"
+test ! -e "$STALE_LOCK" && pass || fail "abandoned lock file cleaned up"
 
 # 9f. A live lock is never reclaimed: the waiter times out and leaves it intact
-LIVE_LOCK="$TEMP_DIR/.dlive.zing.lock.d"
-mkdir -p "$LIVE_LOCK"
-printf '%s\n' "$$" > "$LIVE_LOCK/pid"
+LIVE_LOCK="$TEMP_DIR/.dlive.zing.lock"
+printf '%s\n' "$$" > "$LIVE_LOCK"
 LIVE_DEST="$TEMP_DIR/dlive"
 mkdir -p "$LIVE_DEST"
 bash "$INSTALLER" --print-sha256 --version=21 --arch=x64 > "$LIVE_DEST/.zing-sha256"
 rc=0
-out=$(PATH="$FAKE_BIN:$NOFLOCK_BIN" ZING_HOST_OS=Linux ZING_DOWNLOAD_BUDGET_SECONDS=2 \
+out=$(PATH="$FAKE_BIN:/usr/bin:/bin" ZING_HOST_OS=Linux ZING_DOWNLOAD_BUDGET_SECONDS=2 \
   FAKE_CURL_CALLS="$TEMP_DIR/calls-live-lock" FAKE_CURL_SCRIPT="$TEMP_DIR/default-curl" \
   FAKE_GOOD_SHA="$GOOD_SHA" FAKE_NOJAVA_SHA="$NOJAVA_SHA" \
   bash "$INSTALLER" --version=21 --arch=x64 --dest="$LIVE_DEST" 2>&1) || rc=$?
-assert_eq 1 "$rc" "live fallback lock makes the waiter time out"
-assert_contains "$out" "Timed out waiting for Zing install lock" "live fallback lock timeout message"
-assert_eq "$$" "$(cat "$LIVE_LOCK/pid")" "live fallback lock pid preserved"
-test -d "$LIVE_LOCK" && pass || fail "live fallback lock directory preserved"
-rm -rf "$LIVE_LOCK"
+assert_eq 1 "$rc" "live lock makes the waiter time out"
+assert_contains "$out" "Timed out waiting for Zing install lock" "live lock timeout message"
+assert_eq "$$" "$(cat "$LIVE_LOCK")" "live lock pid preserved"
+test -e "$LIVE_LOCK" && pass || fail "live lock file preserved"
+rm -f "$LIVE_LOCK"
 
-# 9g. An ownerless lock (installer killed between mkdir and its pid write) is
-# reclaimed after the 5s grace window
-OWNERLESS_LOCK="$TEMP_DIR/.downerless.zing.lock.d"
-mkdir -p "$OWNERLESS_LOCK"
+# 9g. An ownerless lock file (installer killed between create and its pid
+# write) is reclaimed after the 5s grace window
+OWNERLESS_LOCK="$TEMP_DIR/.downerless.zing.lock"
+: > "$OWNERLESS_LOCK"
 OWNERLESS_DEST="$TEMP_DIR/downerless"
 CALLS_OWNERLESS="$TEMP_DIR/calls-ownerless"
 : > "$CALLS_OWNERLESS"
-# /usr/bin:/bin must stay OFF the PATH: system flock (present on Linux CI
-# images) would bypass the fallback under test. The fake curl's dependencies
-# are symlinked into NOFLOCK_BIN instead.
-ln -sf "$(command -v sed)" "$NOFLOCK_BIN/sed" 2>/dev/null || true
-ln -sf "$(command -v tail)" "$NOFLOCK_BIN/tail" 2>/dev/null || true
-ln -sf "$(command -v gzip)" "$NOFLOCK_BIN/gzip" 2>/dev/null || true
 rc=0
-out=$(PATH="$FAKE_BIN:$NOFLOCK_BIN" ZING_HOST_OS=Linux ZING_DOWNLOAD_BUDGET_SECONDS=60 \
+out=$(PATH="$FAKE_BIN:/usr/bin:/bin" ZING_HOST_OS=Linux ZING_DOWNLOAD_BUDGET_SECONDS=60 \
   FAKE_CURL_CALLS="$CALLS_OWNERLESS" FAKE_CURL_SCRIPT="$TEMP_DIR/default-curl" \
   FAKE_GOOD_SHA="$GOOD_SHA" FAKE_NOJAVA_SHA="$NOJAVA_SHA" \
   bash "$INSTALLER" --version=21 --arch=x64 --dest="$OWNERLESS_DEST" 2>"$TEMP_DIR/ownerless.err") || rc=$?
-assert_eq 0 "$rc" "ownerless fallback lock is reclaimed after the grace window"
-assert_eq "$OWNERLESS_DEST" "$out" "ownerless fallback lock install completes"
-assert_eq 1 "$(wc -l < "$CALLS_OWNERLESS" | tr -d ' ')" "ownerless fallback lock install downloads the JDK"
-test ! -d "$OWNERLESS_LOCK" && pass || fail "ownerless fallback lock directory cleaned up"
+assert_eq 0 "$rc" "ownerless lock is reclaimed after the grace window"
+assert_eq "$OWNERLESS_DEST" "$out" "ownerless lock install completes"
+assert_eq 1 "$(wc -l < "$CALLS_OWNERLESS" | tr -d ' ')" "ownerless lock install downloads the JDK"
+test ! -e "$OWNERLESS_LOCK" && pass || fail "ownerless lock file cleaned up"
 
 # 10. Sync check: .github/workflows/cache_java.yml pins match utils/install-zing.sh
 CACHE_YML="$SCRIPT_DIR/../../.github/workflows/cache_java.yml"

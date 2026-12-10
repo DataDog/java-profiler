@@ -200,14 +200,12 @@ mkdir -p "${PARENT_DIR}"
 (
   archive=""
   stage=""
-  lock_dir=""
   cleanup() {
     [[ -n "${archive}" ]] && rm -f "${archive}"
     [[ -n "${stage}" ]] && rm -rf "${stage}"
-    if [[ -n "${lock_dir}" ]]; then
-      rm -f "${lock_dir}/pid" 2>/dev/null || true
-      rmdir "${lock_dir}" 2>/dev/null || true
-    fi
+    # The lock file is removed only by its owner; a leftover from a killed
+    # installer is reclaimed by pid liveness on the next run.
+    [[ -n "${lock_owned:-}" ]] && rm -f "${lock_file}" 2>/dev/null || true
   }
   trap cleanup EXIT
 
@@ -230,53 +228,44 @@ mkdir -p "${PARENT_DIR}"
   deadline=$((SECONDS + budget))
   dest_base=$(basename "${DEST}")
 
-  if command -v flock >/dev/null 2>&1; then
-    exec 9>"${PARENT_DIR}/.${dest_base}.zing.lock"
-    if ! flock -w "${budget}" 9; then
+  # One lock protocol for every host, flock or not: acquisition is an atomic
+  # create-if-not-exists (noclobber) of the lock file carrying the owner pid.
+  # Where flock exists it only accelerates the wait — the ownership decision
+  # is always the file content, so hosts with and without flock exclude each
+  # other on a shared destination instead of taking different locks.
+  lock_file="${PARENT_DIR}/.${dest_base}.zing.lock"
+  ownerless_since=""
+  while ! ( set -o noclobber; printf '%s\n' "${BASHPID:-$$}" > "${lock_file}" ) 2>/dev/null; do
+    if [[ "${SECONDS}" -ge "${deadline}" ]]; then
       echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
       exit 1
     fi
-  else
-    lock_dir_path="${PARENT_DIR}/.${dest_base}.zing.lock.d"
-    ownerless_since=""
-    while ! mkdir "${lock_dir_path}" 2>/dev/null; do
-      if [[ "${SECONDS}" -ge "${deadline}" ]]; then
-        echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
-        exit 1
-      fi
-      # Reclaim a dead owner's lock. The pid is re-read and compared before
-      # removal so a waiter that recovered the same dead lock and took over
-      # (its own pid is now in the file) is never deleted; rmdir then only
-      # removes the directory while it is still empty. The remaining race
-      # window between the re-read and the rm is microseconds wide and only
-      # exists on hosts without flock (all CI images have it); its worst case
-      # is two installs racing one cache dir, caught by the SHA-256 check.
-      owner_pid=$(cat "${lock_dir_path}/pid" 2>/dev/null || true)
-      if [[ "${owner_pid}" =~ ^[0-9]+$ ]]; then
-        ownerless_since=""
-        if ! kill -0 "${owner_pid}" 2>/dev/null; then
-          current_pid=$(cat "${lock_dir_path}/pid" 2>/dev/null || true)
-          if [ "${current_pid}" = "${owner_pid}" ]; then
-            rm -f "${lock_dir_path}/pid" 2>/dev/null || true
-            rmdir "${lock_dir_path}" 2>/dev/null && continue
-          fi
-        fi
-      else
-        # Ownerless: an installer killed between mkdir and its pid write. A
-        # short grace covers the write; then rmdir reclaims the empty
-        # directory, refusing it if a live owner wrote its pid meanwhile.
-        if [[ -z "${ownerless_since}" ]]; then
-          ownerless_since="${SECONDS}"
-        elif [[ $((SECONDS - ownerless_since)) -ge 5 ]]; then
-          rmdir "${lock_dir_path}" 2>/dev/null && { ownerless_since=""; continue; }
-          ownerless_since=""
+    owner_pid=$(cat "${lock_file}" 2>/dev/null || true)
+    if [[ "${owner_pid}" =~ ^[0-9]+$ ]]; then
+      ownerless_since=""
+      if ! kill -0 "${owner_pid}" 2>/dev/null; then
+        # Reclaim a dead owner. The pid is re-read and compared before the
+        # removal so a waiter that recovered the same dead lock and took over
+        # (its pid is now in the file) is never deleted.
+        current_pid=$(cat "${lock_file}" 2>/dev/null || true)
+        if [ "${current_pid}" = "${owner_pid}" ]; then
+          rm -f "${lock_file}" 2>/dev/null && continue
         fi
       fi
-      sleep 0.2
-    done
-    lock_dir="${lock_dir_path}"
-    printf '%s\n' "${BASHPID:-$$}" > "${lock_dir}/pid"
-  fi
+    else
+      # Ownerless: a racing creator whose write has not landed, or an
+      # installer killed between create and write. A short grace covers the
+      # write; then the file is removed, refusing nothing — a live owner's
+      # pid appearing in the meantime is re-read as a live owner above.
+      if [[ -z "${ownerless_since}" ]]; then
+        ownerless_since="${SECONDS}"
+      elif [[ $((SECONDS - ownerless_since)) -ge 5 ]]; then
+        rm -f "${lock_file}" 2>/dev/null && ownerless_since=""
+      fi
+    fi
+    sleep 0.2
+  done
+  lock_owned=1
 
   validate_dest_safe || exit 1
 

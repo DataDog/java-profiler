@@ -319,10 +319,12 @@ quarantine_find() {
     fi
     local signature="${QUARANTINE_SIGNATURES[${i}]}"
     if [ "${QUARANTINE_HAS_SIGNATURE[${i}]}" -eq 1 ]; then
-      # A signed entry with an empty signature never matches: the validator
-      # rejects it, and the matcher must not excuse a failure on a malformed
-      # line that release certification reads independently of the validator.
+      # The matcher is consumed by release certification independently of the
+      # list validator, so a malformed entry must fail closed here too: an
+      # empty signature, or a review_by that is not a real calendar date,
+      # never excuses anything.
       [ -n "${signature}" ] || continue
+      quarantine_date_valid "${QUARANTINE_REVIEW_BY[${i}]}" || continue
     fi
     if [ -n "${signature}" ]; then
       [ -n "${logfile}" ] && [ -f "${logfile}" ] || continue

@@ -1362,7 +1362,7 @@ if [[ "$JDK_VERSION" == *-zing && -z "$GTEST_TASK" ]]; then
     # clone-mode run happens in a disposable clone, and the backup must be
     # anchored to the checkout rather than the caller's working directory.
     if ! $SHELL_MODE && $MOUNT_MODE; then
-        for evidence_dir in ddprof-test/build/test-results flake-evidence ci-outcome; do
+        for evidence_dir in ddprof-test/build/test-results flake-evidence ci-outcome build/logs/attempt.log; do
             evidence_dir="${PROJECT_ROOT}/${evidence_dir}"
             if [ -e "$evidence_dir" ]; then
                 evidence_backup="${evidence_dir}.pre-zing-$(date +%s)"
