@@ -256,7 +256,18 @@ mkdir -p "${PARENT_DIR}"
         echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
         exit 1
       fi
-      if holder_alive; then sleep 0.2; continue; fi
+      if holder_alive; then
+        # A pid in the file is not proof of a live installer: successful runs
+        # leave their pid behind and the number can be reused. If the kernel
+        # lock is free, no installer holds it — take over and refresh the pid.
+        if flock -n 9 2>/dev/null; then
+          printf '%s\n' "${lock_owner_pid}" > "${lock_file}"
+          lock_owned=1
+          break
+        fi
+        sleep 0.2
+        continue
+      fi
       if ! flock -w "$((deadline - SECONDS))" 9; then
         echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
         exit 1
