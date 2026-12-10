@@ -148,8 +148,7 @@ else
   log_warn "Failed to generate reliability index"
 fi
 
-# The Renaissance benchmark run is retired: refresh its archive page so the
-# historical notice replaces the old description.
+# Keep the retired benchmarks archive page generated from its stored history.
 if [ -f "_data/benchmarks.json" ]; then
   "${SCRIPT_DIR}/../common/generate-index.sh" benchmarks "." 2>/dev/null \
     || log_warn "Failed to generate benchmark index"
