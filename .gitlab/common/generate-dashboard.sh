@@ -114,8 +114,8 @@ dd-trace-java compatibility tests verifying profiler works correctly with the Da
 Tests run on every main branch build across multiple JDK versions and platforms.
 
 ### Benchmarks
-Performance regression testing using Renaissance benchmark suite.
-Compares profiler overhead against baseline (no profiling).
+Historical Renaissance-based results only. The standard benchmark is now
+[speedlab](https://github.com/DataDog/speedlab); no new runs are published here.
 
 ### Reliability Tests
 Long-running stability tests checking for memory leaks and crashes.

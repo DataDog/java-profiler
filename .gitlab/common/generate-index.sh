@@ -72,7 +72,7 @@ case "$TEST_TYPE" in
     ;;
   benchmarks)
     TITLE="Benchmark Test History"
-    DESCRIPTION="Performance regression testing using Renaissance benchmark suite."
+    DESCRIPTION="Historical Renaissance results; speedlab is now the standard benchmark."
     ;;
   reliability)
     TITLE="Reliability Test History"

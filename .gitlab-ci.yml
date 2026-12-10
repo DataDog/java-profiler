@@ -147,8 +147,6 @@ shell-unit-tests:
   script:
     - bash .gitlab/scripts/tests/includes_test.sh
     - bash .gitlab/scripts/tests/test_fuzz_vault_checksum.sh
-    - bash .gitlab/scripts/tests/test_check_stack_top.sh
-    - bash .gitlab/scripts/tests/test_generate_benchmarks.sh
     - bash ddprof-lib/src/test/resources/native-libs/ddprof-admission/test_makefile_libc_gate.sh
     - bash .gitlab/scripts/tests/test_run_gtest_quarantine.sh
     - bash .gitlab/jdk-integration/tests/select_test_jdk_test.sh
@@ -158,7 +156,7 @@ shell-unit-tests:
     - bash .gitlab/dd-trace-integration/tests/newest_jfr_test.sh
     - bash .gitlab/dd-trace-integration/tests/validate_conformance_probe_test.sh
 
-# Shared version detection used by benchmarks and reliability pipelines
+# Shared version detection used by the reliability pipelines
 get-versions:
   extends: .get-versions
   needs:
@@ -263,7 +261,6 @@ include:
   - local: .gitlab/benchmarks/images.yml
   - local: .gitlab/build-deploy/images.yml
   - local: .gitlab/build-deploy/.gitlab-ci.yml
-  - local: .gitlab/benchmarks/.gitlab-ci.yml
   - local: .gitlab/reliability/.gitlab-ci.yml
   - local: .gitlab/dd-trace-integration/.gitlab-ci.yml
   - local: .gitlab/sanitizer-tests/.gitlab-ci.yml
