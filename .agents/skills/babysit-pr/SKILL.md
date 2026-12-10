@@ -154,10 +154,15 @@ heads.
    failure; the skipped check stands only when it is the sole completed result
    for the name). A completed legacy `test-matrix / <callee>` check does
    not count as red when a newer completed non-skipped
-   `test-<config> / <callee>` check exists — the callee part after the
-   caller prefix names the same cell, the replacement's existence marks
-   the head as one the split's successors already cover, and the
-   replacement's result stands. A head carries cancelled runs of earlier
+   `test-<config> / <callee>` check exists and the callee is a test
+   cell — a matrix-suffixed name whose config axis names the replacement
+   caller's opt-in (`<callee> (…, release)` for test-release, asan and
+   tsan likewise): the suffix carries the configuration, so the same
+   callee string is the same cell, and the replacement's result stands.
+   Setup checks whose callee carries no matrix suffix (cache-jdks,
+   filter-musl-configs) never transfer — they stay scoped to their
+   original caller, so a failed baseline filter is never swallowed by
+   a different opt-in's filter. A head carries cancelled runs of earlier
    retries beside their reruns. A check is red only when its `status` is `completed`
    and its `conclusion` is none of success/skipped/neutral — a queued or running
    check has `conclusion` null and is pending, never red; it is pending while
