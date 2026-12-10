@@ -11,7 +11,7 @@
 #include "../../main/cpp/guards.h"
 #include "../../main/cpp/threadLocalData.h"
 
-// Runs `fn` inside a sigsetjmp window on `pt`, as walkVM() runs the safe=false
+// Runs `fn` inside a sigsetjmp window on `pt`, as walkVM() runs the DIRECT_ACCESS
 // VMStructs accessors. False if a fault in `fn` was recovered, which needs
 // Profiler::segvHandler installed (see HotspotResolveCrashProtectionTest).
 template <typename Fn>

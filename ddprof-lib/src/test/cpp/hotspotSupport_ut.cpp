@@ -576,7 +576,7 @@ protected:
         _layout.set(_frame_size_offset, offset(offsetof(Blob, frame_size)));
         _heap = {_blocks, _blocks + 2, _segmap};
         ASSERT_EQ(reinterpret_cast<VMNMethod*>(&_blocks[GetParam() ? 0 : 1].blob),
-                  CodeHeap::findNMethod<true>(reinterpret_cast<const void*>(leafPC())));
+                  CodeHeap::findNMethod<SAFE_ACCESS>(reinterpret_cast<const void*>(leafPC())));
         const void* stub_start = nullptr;
         const char* stub_name = nullptr;
         ASSERT_EQ(GetParam(), JitCodeCache::findRuntimeStub(reinterpret_cast<const void*>(leafPC()),
@@ -786,7 +786,7 @@ TEST_P(AsgctVtableReceiverTest, CompiledPrefixSaturationDoesNotRetryWithZeroBudg
     auto* nmethod = reinterpret_cast<VMNMethod*>(&_blocks[1].blob);
     ASSERT_TRUE(nmethod->isNMethod());
     ASSERT_TRUE(nmethod->isAlive());
-    ASSERT_EQ(ids[1], nmethod->method<true>()->id<true>());
+    ASSERT_EQ(ids[1], nmethod->method<SAFE_ACCESS>()->id<SAFE_ACCESS>());
 
     // The registered-stub case redirects java_ctx into the unregistered compiled blob.
     StackContext java_ctx{};

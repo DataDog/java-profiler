@@ -17,18 +17,18 @@
 #include <cstdint>
 #include <cstring>
 
-// The `template <bool safe>` contract: safe=true reads through SafeAccess and
-// returns the fallback on a fault; safe=false is a plain load that only a
+// The `template <MemoryAccess access>` contract: SAFE_ACCESS reads through SafeAccess and
+// returns the fallback on a fault; DIRECT_ACCESS is a plain load that only a
 // sigsetjmp window recovers, and debug builds assert that one is active.
 
 class VMStructsLoads : VMStructs {
 public:
-    template <bool safe>
-    static void* loadPtr(const void* addr, void* fallback) { return VMStructs::loadPtr<safe>(addr, fallback); }
-    template <bool safe>
-    static int32_t load32(const void* addr, int32_t fallback) { return VMStructs::load32<safe>(addr, fallback); }
-    template <bool safe>
-    static uint16_t loadU16(const void* addr, uint16_t fallback) { return VMStructs::loadU16<safe>(addr, fallback); }
+    template <MemoryAccess access>
+    static void* loadPtr(const void* addr, void* fallback) { return VMStructs::loadPtr<access>(addr, fallback); }
+    template <MemoryAccess access>
+    static int32_t load32(const void* addr, int32_t fallback) { return VMStructs::load32<access>(addr, fallback); }
+    template <MemoryAccess access>
+    static uint16_t loadU16(const void* addr, uint16_t fallback) { return VMStructs::loadU16<access>(addr, fallback); }
 };
 
 class VMStructsSafeTemplateTest : public ::testing::Test {
@@ -62,20 +62,20 @@ protected:
 
 TEST_F(VMStructsSafeTemplateTest, SafeLoadsReturnTheFallbackOnAFault) {
     void* fallback = reinterpret_cast<void*>(0x1234);
-    EXPECT_EQ(fallback, VMStructsLoads::loadPtr<true>(guard(), fallback));
-    EXPECT_EQ(-7, VMStructsLoads::load32<true>(guard(), -7));
-    EXPECT_FALSE(vmReadableRange<true>(guard(), sizeof(void*)));
+    EXPECT_EQ(fallback, VMStructsLoads::loadPtr<SAFE_ACCESS>(guard(), fallback));
+    EXPECT_EQ(-7, VMStructsLoads::load32<SAFE_ACCESS>(guard(), -7));
+    EXPECT_FALSE(vmReadableRange<SAFE_ACCESS>(guard(), sizeof(void*)));
     // A range that ends on the guard page is rejected too.
-    EXPECT_FALSE(vmReadableRange<true>(static_cast<char*>(guard()) - 4, sizeof(void*)));
+    EXPECT_FALSE(vmReadableRange<SAFE_ACCESS>(static_cast<char*>(guard()) - 4, sizeof(void*)));
     EXPECT_FALSE(_pt->isProtected());
 }
 
 TEST_F(VMStructsSafeTemplateTest, SafeLoadsReadReadableMemory) {
     void* word = reinterpret_cast<void*>(0x5678);
     int32_t value = 42;
-    EXPECT_EQ(word, VMStructsLoads::loadPtr<true>(&word, nullptr));
-    EXPECT_EQ(42, VMStructsLoads::load32<true>(&value, -1));
-    EXPECT_TRUE(vmReadableRange<true>(&word, sizeof(word)));
+    EXPECT_EQ(word, VMStructsLoads::loadPtr<SAFE_ACCESS>(&word, nullptr));
+    EXPECT_EQ(42, VMStructsLoads::load32<SAFE_ACCESS>(&value, -1));
+    EXPECT_TRUE(vmReadableRange<SAFE_ACCESS>(&word, sizeof(word)));
 }
 
 TEST_F(VMStructsSafeTemplateTest, PlainLoadsInsideAWindowReadWithoutSafeAccess) {
@@ -88,16 +88,16 @@ TEST_F(VMStructsSafeTemplateTest, PlainLoadsInsideAWindowReadWithoutSafeAccess) 
     int32_t loaded32 = 0;
     bool readable = false;
     ASSERT_TRUE(runInProtectedWindow(_pt, [&] {
-        loaded = VMStructsLoads::loadPtr<false>(&word, nullptr);
-        loaded32 = VMStructsLoads::load32<false>(&value, -1);
-        readable = vmReadableRange<false>(&word, sizeof(word));
+        loaded = VMStructsLoads::loadPtr<DIRECT_ACCESS>(&word, nullptr);
+        loaded32 = VMStructsLoads::load32<DIRECT_ACCESS>(&value, -1);
+        readable = vmReadableRange<DIRECT_ACCESS>(&word, sizeof(word));
     }));
     EXPECT_EQ(word, loaded);
     EXPECT_EQ(42, loaded32);
     EXPECT_TRUE(readable);
 #ifdef DEBUG
     EXPECT_EQ(fetches, Counters::getCounter(SAFEFETCH_WHILE_PROTECTED))
-        << "a safe=false load must not go through SafeAccess";
+        << "a DIRECT_ACCESS load must not go through SafeAccess";
 #endif
 }
 
@@ -123,9 +123,9 @@ TEST_F(VMStructsSafeTemplateTest, PlainLoadsReadMisalignedMemory) {
     int32_t value32 = 0;
     uint16_t value16 = 0;
     ASSERT_TRUE(runInProtectedWindow(_pt, [&] {
-        ptr = VMStructsLoads::loadPtr<false>(misaligned, nullptr);
-        value32 = VMStructsLoads::load32<false>(misaligned, -1);
-        value16 = VMStructsLoads::loadU16<false>(misaligned, 0);
+        ptr = VMStructsLoads::loadPtr<DIRECT_ACCESS>(misaligned, nullptr);
+        value32 = VMStructsLoads::load32<DIRECT_ACCESS>(misaligned, -1);
+        value16 = VMStructsLoads::loadU16<DIRECT_ACCESS>(misaligned, 0);
         slot = loadStackSlot(reinterpret_cast<void**>(const_cast<unsigned char*>(misaligned)));
     }));
     EXPECT_EQ(expected_ptr, reinterpret_cast<uintptr_t>(ptr));
@@ -142,9 +142,9 @@ TEST_F(VMStructsSafeTemplateTest, PlainLoadFaultReachesTheLandingPad) {
         volatile intptr_t sink = 0;
         bool completed = runInProtectedWindow(_pt, [&] {
             if (i == 0) {
-                sink = (intptr_t)VMStructsLoads::loadPtr<false>(guard(), nullptr);
+                sink = (intptr_t)VMStructsLoads::loadPtr<DIRECT_ACCESS>(guard(), nullptr);
             } else {
-                sink = VMStructsLoads::load32<false>(guard(), 0);
+                sink = VMStructsLoads::load32<DIRECT_ACCESS>(guard(), 0);
             }
             after_fault = true;
         });
@@ -154,12 +154,12 @@ TEST_F(VMStructsSafeTemplateTest, PlainLoadFaultReachesTheLandingPad) {
     }
 }
 
-// safe=false range checks touch every page: a range that starts readable and
+// DIRECT_ACCESS range checks touch every page: a range that starts readable and
 // ends on the guard page faults into the window rather than passing.
 TEST_F(VMStructsSafeTemplateTest, PlainRangeCheckFaultsOnTheUnreadablePage) {
     volatile bool after_fault = false;
     bool completed = runInProtectedWindow(_pt, [&] {
-        vmReadableRange<false>(static_cast<char*>(guard()) - 4, sizeof(void*));
+        vmReadableRange<DIRECT_ACCESS>(static_cast<char*>(guard()) - 4, sizeof(void*));
         after_fault = true;
     });
     EXPECT_FALSE(completed);
@@ -171,25 +171,25 @@ TEST_F(VMStructsSafeTemplateTest, PlainRangeCheckFaultsOnTheUnreadablePage) {
 TEST_F(VMStructsSafeTemplateTest, PlainRangeCheckRejectsAWrappingRange) {
     bool readable = true;
     ASSERT_TRUE(runInProtectedWindow(_pt, [&] {
-        readable = vmReadableRange<false>(reinterpret_cast<const void*>(UINTPTR_MAX - 2), 8);
+        readable = vmReadableRange<DIRECT_ACCESS>(reinterpret_cast<const void*>(UINTPTR_MAX - 2), 8);
     })) << "the wrapping range was touched";
     EXPECT_FALSE(readable);
 }
 
-// A u16 field is only 2-byte aligned, and may end a mapped page: loadU16<false>
+// A u16 field is only 2-byte aligned, and may end a mapped page: loadU16<DIRECT_ACCESS>
 // reads exactly those 16 bits, so a field right before the guard page reads fine.
 TEST_F(VMStructsSafeTemplateTest, U16LoadReadsOnlyTheField) {
     unsigned char* field = reinterpret_cast<unsigned char*>(guard()) - 2;
     field[0] = 0x34;
     field[1] = 0x12;
     uint16_t plain = 0;
-    ASSERT_TRUE(runInProtectedWindow(_pt, [&] { plain = VMStructsLoads::loadU16<false>(field, 0); }))
+    ASSERT_TRUE(runInProtectedWindow(_pt, [&] { plain = VMStructsLoads::loadU16<DIRECT_ACCESS>(field, 0); }))
         << "a read wider than the field ran into the guard page";
     EXPECT_EQ(0x1234, plain);
     alignas(8) unsigned char bytes[4] = {0x34, 0x12, 0x78, 0x56};
-    EXPECT_EQ(0x1234, VMStructsLoads::loadU16<true>(bytes, 0));
+    EXPECT_EQ(0x1234, VMStructsLoads::loadU16<SAFE_ACCESS>(bytes, 0));
     // SafeAccess has no 16-bit fetch: its 4-byte read here faults to the fallback.
-    EXPECT_EQ(0xFFFF, VMStructsLoads::loadU16<true>(field, 0xFFFF));
+    EXPECT_EQ(0xFFFF, VMStructsLoads::loadU16<SAFE_ACCESS>(field, 0xFFFF));
 }
 
 TEST_F(VMStructsSafeTemplateTest, KlassTraceIdReadHonorsSafe) {
@@ -201,20 +201,20 @@ TEST_F(VMStructsSafeTemplateTest, KlassTraceIdReadHonorsSafe) {
     uint64_t klass[2] = {0, (uint64_t{31337} << 16) | 0xab};
 
     uint64_t id = 0;
-    EXPECT_TRUE(KlassTraceId::read<true>(klass, &id));
+    EXPECT_TRUE(KlassTraceId::read<SAFE_ACCESS>(klass, &id));
     EXPECT_EQ(31337u, id);
 
     // The field lies on the guard page.
     const void* faulting_klass = static_cast<char*>(guard()) - 8;
-    EXPECT_FALSE(KlassTraceId::read<true>(faulting_klass, &id));
+    EXPECT_FALSE(KlassTraceId::read<SAFE_ACCESS>(faulting_klass, &id));
 
     id = 0;
-    ASSERT_TRUE(runInProtectedWindow(_pt, [&] { EXPECT_TRUE(KlassTraceId::read<false>(klass, &id)); }));
+    ASSERT_TRUE(runInProtectedWindow(_pt, [&] { EXPECT_TRUE(KlassTraceId::read<DIRECT_ACCESS>(klass, &id)); }));
     EXPECT_EQ(31337u, id);
 
     volatile bool after_fault = false;
     EXPECT_FALSE(runInProtectedWindow(_pt, [&] {
-        KlassTraceId::read<false>(faulting_klass, &id);
+        KlassTraceId::read<DIRECT_ACCESS>(faulting_klass, &id);
         after_fault = true;
     }));
     EXPECT_FALSE(after_fault);
@@ -228,10 +228,10 @@ TEST_F(VMStructsSafeTemplateDeathTest, PlainAccessOutsideAWindowAborts) {
     int32_t value = 0;
     uint64_t id = 0;
     KlassTraceId::setOffsetForTest(0);
-    EXPECT_DEATH(VMStructsLoads::loadPtr<false>(&word, nullptr), "crashProtectionActive");
-    EXPECT_DEATH(VMStructsLoads::load32<false>(&value, 0), "crashProtectionActive");
-    EXPECT_DEATH(vmReadableRange<false>(&word, sizeof(word)), "crashProtectionActive");
-    EXPECT_DEATH(KlassTraceId::read<false>(&word, &id), "crashProtectionActive");
+    EXPECT_DEATH(VMStructsLoads::loadPtr<DIRECT_ACCESS>(&word, nullptr), "crashProtectionActive");
+    EXPECT_DEATH(VMStructsLoads::load32<DIRECT_ACCESS>(&value, 0), "crashProtectionActive");
+    EXPECT_DEATH(vmReadableRange<DIRECT_ACCESS>(&word, sizeof(word)), "crashProtectionActive");
+    EXPECT_DEATH(KlassTraceId::read<DIRECT_ACCESS>(&word, &id), "crashProtectionActive");
     KlassTraceId::setOffsetForTest(-1);
 }
 #endif

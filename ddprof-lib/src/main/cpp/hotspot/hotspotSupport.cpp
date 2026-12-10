@@ -84,7 +84,7 @@ void HotspotSupport::initClassloaderInfo(JNIEnv* jni) {
 
 static bool isAddressInCode(const void *pc, bool include_stubs = true) {
   if (CodeHeap::contains(pc)) {
-    return CodeHeap::findNMethod<false>(pc) != NULL &&
+    return CodeHeap::findNMethod<DIRECT_ACCESS>(pc) != NULL &&
            (include_stubs || !JitCodeCache::isCallStub(pc));
   } else {
     return Profiler::instance()->libraries()->findLibraryByAddress(pc) != NULL;
@@ -95,7 +95,7 @@ static bool isAddressInCode(const void *pc, bool include_stubs = true) {
 // there and ends the walk.
 static jmethodID getMethodId(VMMethod* method) {
     if (!inDeadZone(method) && aligned((uintptr_t)method)) {
-        return method->validatedId<false>();
+        return method->validatedId<DIRECT_ACCESS>();
     }
     return JMETHODID_NOT_WALKABLE;
 }
@@ -151,12 +151,12 @@ static bool hasTheSameMethod(ASGCT_CallFrame& frame, jmethodID method_id, const 
 
 static void fillFrameTypes(ASGCT_CallFrame *frames, int num_frames, VMNMethod *nmethod) {
   if (nmethod->isNMethod() && nmethod->isAlive()) {
-    VMMethod *method = nmethod->method<false>();
+    VMMethod *method = nmethod->method<DIRECT_ACCESS>();
     if (method == NULL) {
       return;
     }
 
-    jmethodID current_method_id = method->id<false>();
+    jmethodID current_method_id = method->id<DIRECT_ACCESS>();
     if (!isValidJMethodID(current_method_id)) {
       return;
     }
@@ -270,7 +270,7 @@ VMSymbol* HotspotSupport::captureVtableReceiver(HotspotStackFrame& frame, uintpt
     // is raw register content, and a fault must drop only the receiver frame,
     // not end the walk.
     VMKlass* klass = VMKlass::fromOop(receiver);
-    return klass != nullptr ? klass->name<true>() : nullptr;
+    return klass != nullptr ? klass->name<SAFE_ACCESS>() : nullptr;
 }
 
 static ucontext_t empty_ucontext{};
@@ -396,7 +396,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
 
     VMJavaFrameAnchor* anchor = NULL;
     if (vm_thread != NULL) {
-        anchor = vm_thread->anchor<false>();
+        anchor = vm_thread->anchor<DIRECT_ACCESS>();
         if (anchor == NULL) {
             Counters::increment(WALKVM_ANCHOR_NULL);
         }
@@ -440,8 +440,8 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
     // Show extended frame types and stub frames for execution-type events
     bool details = event_type <= SOCKET_SAMPLE || features.mixed;
 
-    if (details && vm_thread != NULL && VMThread::isJavaThread<false>(vm_thread)) {
-        anchor = vm_thread->anchor<false>();
+    if (details && vm_thread != NULL && VMThread::isJavaThread<DIRECT_ACCESS>(vm_thread)) {
+        anchor = vm_thread->anchor<DIRECT_ACCESS>();
     }
 
     static const char* CONT_ROOT_FRAME = "JVM Continuation";
@@ -487,7 +487,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
             // JDK-8378985).  Walk the linked list of entries for nested-
             // continuation support and derive the enterSpecial frame FP from
             // the struct layout (entry + type_size).
-            cont_entry = (cont_entry != nullptr) ? cont_entry->parent<false>() : vm_thread->contEntry<false>();
+            cont_entry = (cont_entry != nullptr) ? cont_entry->parent<DIRECT_ACCESS>() : vm_thread->contEntry<DIRECT_ACCESS>();
             if (cont_entry == nullptr) {
                 Counters::increment(WALKVM_CONT_ENTRY_NULL);
                 fillFrame(frames[depth++], BCI_ERROR, "break_cont_entry_null");
@@ -579,7 +579,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                 if (walkThroughContinuation(CONT_BOUNDARY_AT_ENTRY_RETURN_PC)) continue;
                 break;
             }
-            VMNMethod* nm = CodeHeap::findNMethod<false>(walk_pc.raw());
+            VMNMethod* nm = CodeHeap::findNMethod<DIRECT_ACCESS>(walk_pc.raw());
             if (nm == NULL) {
                 // On JDK 21+ builds, the continuation entry PC may be absent
                 // from vmStructs OR resolved but pointing to the wrong address
@@ -599,7 +599,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                         && features.carrier_frames
                         && VM::hotspot_version() >= 21
                         && depth > 0
-                        && vm_thread != NULL && vm_thread->isCarryingVirtualThread<false>()) {
+                        && vm_thread != NULL && vm_thread->isCarryingVirtualThread<DIRECT_ACCESS>()) {
                     Counters::increment(WALKVM_CONT_SPECULATIVE_HIT);
                     static_assert(!contBoundaryProvesComplete(CONT_BOUNDARY_AT_SPECULATIVE_UNKNOWN_NM),
                                   "speculative continuation crossing must mark the sample truncated");
@@ -622,7 +622,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
             // The continuation mechanism finds carrier frames on its own.
             bool anchor_eligible = anchor != NULL && (seeded_from_anchor || depth > 0 || !nm->isStub());
             bool cont_unwind_active = features.carrier_frames && !CONT_UNWIND_DISABLED
-                && vm_thread != NULL && vm_thread->isCarryingVirtualThread<false>();
+                && vm_thread != NULL && vm_thread->isCarryingVirtualThread<DIRECT_ACCESS>();
             if (anchor_eligible && !cont_unwind_active) {
                 Counters::increment(WALKVM_ANCHOR_CONSUMED);
                 // Preserve anchor data before consumption — getFrame() is read-only
@@ -649,7 +649,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
             }
 
             if (nm->isInterpreter()) {
-                if (vm_thread != NULL && vm_thread->inDeopt<false>()) {
+                if (vm_thread != NULL && vm_thread->inDeopt<DIRECT_ACCESS>()) {
                     fillFrame(frames[depth++], BCI_ERROR, "break_deopt");
                     break;
                 }
@@ -704,7 +704,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                     break;
                 }
                 // Check if deoptimization is in progress before walking compiled frames
-                if (vm_thread != NULL && vm_thread->inDeopt<false>()) {
+                if (vm_thread != NULL && vm_thread->inDeopt<DIRECT_ACCESS>()) {
                     fillFrame(frames[depth++], BCI_ERROR, "break_deopt_compiled");
                     break;
                 }
@@ -714,8 +714,8 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                 FrameTypeId type = details && level >= 1 && level <= 3 ? FRAME_C1_COMPILED : FRAME_JIT_COMPILED;
 
                 // method() can be null: then there is no Method* to read through.
-                VMMethod* method = nm->method<false>();
-                jmethodID method_id = method != nullptr ? method->id<false>() : JMETHODID_NOT_WALKABLE;
+                VMMethod* method = nm->method<DIRECT_ACCESS>();
+                jmethodID method_id = method != nullptr ? method->id<DIRECT_ACCESS>() : JMETHODID_NOT_WALKABLE;
                 HotspotSupport::fillJavaFrame(frames[depth++], type, 0, method_id, method);
 
                 if (nm->isFrameCompleteAt(walk_pc.raw())) {
@@ -736,7 +736,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                                        level >= 1 && level <= 3 ? FRAME_C1_COMPILED : FRAME_JIT_COMPILED;
                             }
                             VMMethod* method = scope.method();
-                            jmethodID method_id = method != nullptr ? method->id<false>() : JMETHODID_NOT_WALKABLE;
+                            jmethodID method_id = method != nullptr ? method->id<DIRECT_ACCESS>() : JMETHODID_NOT_WALKABLE;
                             HotspotSupport::fillJavaFrame(frames[depth++], type, scope.bci(), method_id, method);
                         } while (scope_offset > 0 && depth < max_depth);
                     }
@@ -775,7 +775,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                 fillFrame(frames[depth++], BCI_ERROR, "break_compiled");
                 break;
             } else if (nm->isEntryFrame(walk_pc.raw()) && !features.mixed) {
-                VMJavaFrameAnchor* next_anchor = VMJavaFrameAnchor::fromEntryFrame<false>(fp);
+                VMJavaFrameAnchor* next_anchor = VMJavaFrameAnchor::fromEntryFrame<DIRECT_ACCESS>(fp);
                 if (next_anchor == NULL) {
                     fillFrame(frames[depth++], BCI_ERROR, "break_entry_frame");
                     break;
@@ -889,9 +889,9 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                     depth = 0;
                 } else if (resolution.mark == MARK_COMPILER_ENTRY && features.comp_task && vm_thread != NULL) {
                     // Insert current compile task as a pseudo Java frame
-                    VMMethod* method = vm_thread->compiledMethod<false>();
+                    VMMethod* method = vm_thread->compiledMethod<DIRECT_ACCESS>();
                     if (method != nullptr) {
-                        jmethodID method_id = method->id<false>();
+                        jmethodID method_id = method->id<DIRECT_ACCESS>();
                         if (method_id != JMETHODID_NOT_WALKABLE) {
                             HotspotSupport::fillJavaFrame(frames[depth++], FRAME_JIT_COMPILED, 0, method_id, method);
                         }
@@ -995,7 +995,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                     if (prev_resolution.bci != BCI_NATIVE_FRAME_REMOTE) {
                         const char* prev_method_name = prev_resolution.method_name;
                         if (prev_method_name != NULL) {
-                            char prev_mark = NativeFunc::read_mark<false>(prev_method_name);
+                            char prev_mark = NativeFunc::read_mark<DIRECT_ACCESS>(prev_method_name);
                             if (prev_mark == MARK_THREAD_ENTRY) {
                                 Counters::increment(THREAD_ENTRY_MARK_DETECTIONS);
                                 break;
@@ -1181,13 +1181,13 @@ int HotspotSupport::getJavaTraceAsync(void *ucontext, ASGCT_CallFrame *frames,
   // JavaThread::last_Java_sp / last_Java_pc, which the JVM populates on every
   // Java → native transition.
 
-  JVMJavaThreadState state = vm_thread->state<false>();
+  JVMJavaThreadState state = vm_thread->state<DIRECT_ACCESS>();
   bool in_java = (state == _thread_in_Java || state == _thread_in_Java_trans);
   if (in_java && java_ctx->sp != 0) {
     // skip ahead to the Java frames before calling AGCT.
     frame.restore((uintptr_t)java_ctx->pc, java_ctx->sp, java_ctx->fp);
   } else if (state != _thread_uninitialized) {
-    VMJavaFrameAnchor* a = vm_thread->anchor<false>();
+    VMJavaFrameAnchor* a = vm_thread->anchor<DIRECT_ACCESS>();
     if (a == nullptr || a->lastJavaSP() == 0) {
       // we haven't found the top Java frame ourselves, and the lastJavaSP wasn't
       // recorded either when not in the Java state, lastJava ucontext will be
@@ -1198,7 +1198,7 @@ int HotspotSupport::getJavaTraceAsync(void *ucontext, ASGCT_CallFrame *frames,
   }
   bool blocked_in_vm = (state == _thread_blocked || state == _thread_blocked_trans);
   // avoid unwinding during deoptimization
-  if (blocked_in_vm && vm_thread->osThreadState<false>() == OSThreadState::RUNNABLE) {
+  if (blocked_in_vm && vm_thread->osThreadState<DIRECT_ACCESS>() == OSThreadState::RUNNABLE) {
     Counters::increment(AGCT_BLOCKED_IN_VM);
     return 0;
   }
@@ -1220,7 +1220,7 @@ int HotspotSupport::getJavaTraceAsync(void *ucontext, ASGCT_CallFrame *frames,
     VMSymbol* receiver_symbol = nullptr;
     StackWalkFeatures features = Profiler::instance()->stackWalkFeatures();
     if (cstack != CSTACK_NO && max_depth >= 3 && features.vtable_target) {
-      VMNMethod* leaf = CodeHeap::findNMethod<false>(reinterpret_cast<const void*>(frame.pc()));
+      VMNMethod* leaf = CodeHeap::findNMethod<DIRECT_ACCESS>(reinterpret_cast<const void*>(frame.pc()));
       if (leaf != nullptr && leaf->isVTableStub()) {
         // A java_ctx redirect leaves the interrupted argument registers behind.
         // Only matching pc/sp/fp can use them as the leaf stub's receiver;
@@ -1253,11 +1253,11 @@ int HotspotSupport::getJavaTraceAsync(void *ucontext, ASGCT_CallFrame *frames,
         JVMSupport::jvmAsyncGetCallTrace(&trace, max_depth, ucontext);
       }
     } else if (VMStructs::hasMethodStructs()) {
-      VMNMethod *nmethod = CodeHeap::findNMethod<false>((const void *)frame.pc());
+      VMNMethod *nmethod = CodeHeap::findNMethod<DIRECT_ACCESS>((const void *)frame.pc());
       if (nmethod != NULL && nmethod->isNMethod() && nmethod->isAlive()) {
-        VMMethod *method = nmethod->method<false>();
+        VMMethod *method = nmethod->method<DIRECT_ACCESS>();
         if (method != NULL) {
-          jmethodID method_id = method->id<false>();
+          jmethodID method_id = method->id<DIRECT_ACCESS>();
           if (isValidJMethodID(method_id)) {
             max_depth -= makeFrame(trace.frames++, 0, method_id);
             if (max_depth == 0) {
@@ -1300,7 +1300,7 @@ int HotspotSupport::getJavaTraceAsync(void *ucontext, ASGCT_CallFrame *frames,
     }
   } else if (trace.num_frames == ticks_unknown_not_Java &&
              !(safe_mode & LAST_JAVA_PC)) {
-    VMJavaFrameAnchor* anchor = vm_thread->anchor<false>();
+    VMJavaFrameAnchor* anchor = vm_thread->anchor<DIRECT_ACCESS>();
     if (anchor == NULL) {
       return 0;
     }
@@ -1315,9 +1315,9 @@ int HotspotSupport::getJavaTraceAsync(void *ucontext, ASGCT_CallFrame *frames,
       // ever running against a known-good sp.
       pc = *(const void**)INJECT_FAULT_ADDRESS_UNLIKELY((const void**)sp - 1);
       ctx_snapshot.saveJavaAnchor(anchor, NULL);
-      anchor->setLastJavaPC<false /* plain store */>(pc);
+      anchor->setLastJavaPC<DIRECT_ACCESS>(pc);
 
-      VMNMethod *m = CodeHeap::findNMethod<false>(pc);
+      VMNMethod *m = CodeHeap::findNMethod<DIRECT_ACCESS>(pc);
       const Libraries* libs = Profiler::instance()->libraries();
 
       if (m != NULL) {
@@ -1335,7 +1335,7 @@ int HotspotSupport::getJavaTraceAsync(void *ucontext, ASGCT_CallFrame *frames,
     }
   } else if (trace.num_frames == ticks_not_walkable_not_Java &&
              !(safe_mode & LAST_JAVA_PC)) {
-    VMJavaFrameAnchor* anchor = vm_thread->anchor<false>();
+    VMJavaFrameAnchor* anchor = vm_thread->anchor<DIRECT_ACCESS>();
     if (anchor == NULL) {
       return 0;
     }
@@ -1344,7 +1344,7 @@ int HotspotSupport::getJavaTraceAsync(void *ucontext, ASGCT_CallFrame *frames,
     if (sp != 0 && pc != NULL) {
       // Similar to the above: last Java frame is set,
       // but points to a Runtime Stub with an invalid _frame_complete_offset
-      VMNMethod *m = CodeHeap::findNMethod<false>(pc);
+      VMNMethod *m = CodeHeap::findNMethod<DIRECT_ACCESS>(pc);
       if (m != NULL && !m->isNMethod() && m->frameSize() > 0 &&
           m->frameCompleteOffset() == -1) {
         m->setFrameCompleteOffset(0);
@@ -1352,7 +1352,7 @@ int HotspotSupport::getJavaTraceAsync(void *ucontext, ASGCT_CallFrame *frames,
       }
     }
   } else if (trace.num_frames == ticks_GC_active && !(safe_mode & GC_TRACES)) {
-    VMJavaFrameAnchor* anchor = vm_thread->anchor<false>();
+    VMJavaFrameAnchor* anchor = vm_thread->anchor<DIRECT_ACCESS>();
     if (anchor == NULL || anchor->lastJavaSP() == 0) {
       // Do not add 'GC_active' for threads with no Java frames, e.g. Compiler
       // threads
@@ -1401,14 +1401,14 @@ int HotspotSupport::asyncJavaTraceWithPostProcessing(void* ucontext, ASGCT_CallF
   return withUcontextFaultRecovery(ucontext, prof_thread, truncated, partial, [&](HotspotStackFrame::RegisterSnapshot& ctx_snapshot) {
       partial = getJavaTraceAsync(ucontext, frames, max_depth, java_ctx, truncated, ctx_snapshot);
       if (partial > 0 && java_ctx->pc != NULL && VMStructs::hasMethodStructs()) {
-          VMNMethod* nmethod = CodeHeap::findNMethod<false>(java_ctx->pc);
+          VMNMethod* nmethod = CodeHeap::findNMethod<DIRECT_ACCESS>(java_ctx->pc);
           if (nmethod != NULL) {
               fillFrameTypes(frames, partial, nmethod);
           }
       }
       if (partial > 0 && VM::hotspot_version() >= 21 && partial < max_depth) {
           VMThread* carrier = VMThread::current();
-          if (carrier != nullptr && carrier->isCarryingVirtualThread<false>()) {
+          if (carrier != nullptr && carrier->isCarryingVirtualThread<DIRECT_ACCESS>()) {
               frames[partial].bci = BCI_NATIVE_FRAME;
               frames[partial].method_id = (jmethodID) "JVM Continuation";
               LP64_ONLY(frames[partial].padding = 0;)
@@ -1500,10 +1500,10 @@ int HotspotSupport::walkCurrentJavaStack(StackWalkRequest& request) {
   jmp_scope.install(&crash_protection_ctx);
 
   VMThread* vm_thread = VMThread::current();
-  if (vm_thread == nullptr || !VMThread::isJavaThread<false>(vm_thread)) {
+  if (vm_thread == nullptr || !VMThread::isJavaThread<DIRECT_ACCESS>(vm_thread)) {
     return 0;
   }
-  VMJavaFrameAnchor* anchor = vm_thread->anchor<false>();
+  VMJavaFrameAnchor* anchor = vm_thread->anchor<DIRECT_ACCESS>();
   if (anchor == nullptr || anchor->lastJavaSP() == 0) {
     return 0;
   }
@@ -1544,7 +1544,7 @@ static void patchClassLoaderData(JNIEnv* jni, jclass klass) {
       VMKlass *vmklass = VMKlass::fromJavaClass(jni, klass);
       int method_count = vmklass->methodCount();
       if (method_count > 0) {
-        VMClassLoaderData *cld = vmklass->classLoaderData<true>();
+        VMClassLoaderData *cld = vmklass->classLoaderData<SAFE_ACCESS>();
         cld->lock();
         for (int i = 0; i < method_count; i += MethodList::SIZE) {
           *cld->methodList() = new MethodList(*cld->methodList());
@@ -1703,7 +1703,7 @@ bool HotspotSupport::awaitUntrackedRedefinitions(u64 max_wait_ns) {
 
 bool HotspotSupport::lazyFrameTag(const VMMethod* method, uint32_t* tag) {
     uint64_t id;
-    if (!KlassTraceId::read<false>(method->holderOrNull<false>(), &id)) {
+    if (!KlassTraceId::read<DIRECT_ACCESS>(method->holderOrNull<DIRECT_ACCESS>(), &id)) {
         return false;
     }
     *tag = TRACE_ID_TAG | ((uint32_t)id & TAG_VALUE_MASK);
@@ -1845,7 +1845,7 @@ void HotspotSupport::buildDumpClasses() {
             continue;
         }
         uint64_t trace_id;
-        if (KlassTraceId::read<true>(klass, &trace_id) && trace_id > TAG_VALUE_MASK) {
+        if (KlassTraceId::read<SAFE_ACCESS>(klass, &trace_id) && trace_id > TAG_VALUE_MASK) {
             beyond_tag_range++;
         }
         for (size_t i = klassSlot(klass, capacity); ; i = (i + 1) & mask) {
@@ -2007,10 +2007,10 @@ static bool isThreadSubclass(VMKlass* klass) {
   // in stale metadata.
   static constexpr int MAX_DEPTH = 64;
   for (int depth = 0; klass != nullptr && depth < MAX_DEPTH; depth++) {
-    if (symbolEquals(klass->name<false>(), THREAD_CLASS, sizeof(THREAD_CLASS) - 1)) {
+    if (symbolEquals(klass->name<DIRECT_ACCESS>(), THREAD_CLASS, sizeof(THREAD_CLASS) - 1)) {
       return true;
     }
-    klass = klass->super_or_null<false>();
+    klass = klass->super_or_null<DIRECT_ACCESS>();
   }
   return false;
 }
@@ -2075,30 +2075,30 @@ static bool readLineNumberTable(VMConstMethod* const_method,
 // Profiler::checkFault() can recover. Allocations it makes are owned by
 // `result` as soon as they are made, so the landing pad can free them.
 bool HotspotSupport::readMethod(const void* method, ResolvedMethod* result) {
-  VMMethod* vm_method = VMMethod::cast_or_null<false>(method);
+  VMMethod* vm_method = VMMethod::cast_or_null<DIRECT_ACCESS>(method);
   if (vm_method == nullptr) {
     return false;
   }
 
-  VMConstMethod* const_method = vm_method->constMethod_or_null<false>();
+  VMConstMethod* const_method = vm_method->constMethod_or_null<DIRECT_ACCESS>();
   if (const_method == nullptr) {
     return false;
   }
 
-  VMConstantPool* const_pool = const_method->constants_or_null<false>();
+  VMConstantPool* const_pool = const_method->constants_or_null<DIRECT_ACCESS>();
   if (const_pool == nullptr) {
     return false;
   }
 
-  VMSymbol* name_sym = const_method->name<false>();
-  VMSymbol* sig_sym = const_method->signature<false>();
-  VMKlass* klass = const_pool->holder_or_null<false>();
+  VMSymbol* name_sym = const_method->name<DIRECT_ACCESS>();
+  VMSymbol* sig_sym = const_method->signature<DIRECT_ACCESS>();
+  VMKlass* klass = const_pool->holder_or_null<DIRECT_ACCESS>();
 
   if (name_sym == nullptr || sig_sym == nullptr || klass == nullptr) {
     return false;
   }
 
-  VMSymbol* klass_sym = klass->name<false>();
+  VMSymbol* klass_sym = klass->name<DIRECT_ACCESS>();
   if (klass_sym == nullptr) {
     return false;
   }
@@ -2130,14 +2130,14 @@ bool HotspotSupport::readMethod(const void* method, ResolvedMethod* result) {
 // is read from the Method*.
 static bool readMethodHolder(const void* method, VMMethod** out_vm_method,
                              const void** out_holder, int* out_idnum) {
-  VMMethod* vm_method = VMMethod::cast_or_null<false>(method);
+  VMMethod* vm_method = VMMethod::cast_or_null<DIRECT_ACCESS>(method);
   if (vm_method == nullptr) {
     return false;
   }
   // The same constMethod -> constants -> pool holder walk the sampler does
   // when it tags the frame (lazyFrameTag()).
-  const void* holder = vm_method->holderOrNull<false>();
-  VMConstMethod* const_method = vm_method->constMethod_or_null<false>();
+  const void* holder = vm_method->holderOrNull<DIRECT_ACCESS>();
+  VMConstMethod* const_method = vm_method->constMethod_or_null<DIRECT_ACCESS>();
   if (holder == nullptr || const_method == nullptr) {
     return false;
   }
@@ -2258,7 +2258,7 @@ bool HotspotSupport::resolveLazily(ProfiledThread* prof_thread, VMMethod* vm_met
   }
 
   uint64_t trace_id = 0;
-  if (!KlassTraceId::read<true>(holder, &trace_id) || ((uint32_t)trace_id & TAG_VALUE_MASK) != trace_id_bits) {
+  if (!KlassTraceId::read<SAFE_ACCESS>(holder, &trace_id) || ((uint32_t)trace_id & TAG_VALUE_MASK) != trace_id_bits) {
     // The class at `holder` is a different load than the one sampled: its
     // memory was taken over after the sample.
     Counters::increment(METHOD_RESOLVE_LAZY_STALE);
@@ -2270,7 +2270,7 @@ bool HotspotSupport::resolveLazily(ProfiledThread* prof_thread, VMMethod* vm_met
   // through SafeAccess: the pinned class stays alive, but a concurrent
   // redefinition can free its old methods array and Method*s.
   bool not_scanned = false;
-  if (!VMKlass::cast_raw(holder)->containsMethod<true>(vm_method, idnum, &not_scanned)) {
+  if (!VMKlass::cast_raw(holder)->containsMethod<SAFE_ACCESS>(vm_method, idnum, &not_scanned)) {
     Counters::increment(not_scanned ? METHOD_RESOLVE_LAZY_CLASS_TOO_LARGE : METHOD_RESOLVE_LAZY_NOT_CURRENT);
   } else {
     // While the class is pinned its metadata stays allocated, except what a

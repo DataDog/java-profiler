@@ -27,7 +27,7 @@ char *NativeFunc::create(const char *name, short lib_index) {
 
 void NativeFunc::destroy(char *name) { free(from(name)); }
 
-template <bool safe>
+template <MemoryAccess access>
 char NativeFunc::read_mark(const char* name) {
   if (name == nullptr) {
     return 0;
@@ -38,7 +38,7 @@ char NativeFunc::read_mark(const char* name) {
   }
   // Read the first 4 bytes (lib_index + mark + reserved) and extract the mark byte
   int32_t prefix;
-  if (safe) {
+  if (access == SAFE_ACCESS) {
     prefix = SafeAccess::safeFetch32((int32_t*)func, 0);
   } else {
     assert(ProfiledThread::current() != nullptr && ProfiledThread::current()->isProtected());
@@ -48,8 +48,8 @@ char NativeFunc::read_mark(const char* name) {
   return (char)((prefix >> 16) & 0xFF);
 }
 
-template char NativeFunc::read_mark<true>(const char* name);
-template char NativeFunc::read_mark<false>(const char* name);
+template char NativeFunc::read_mark<SAFE_ACCESS>(const char* name);
+template char NativeFunc::read_mark<DIRECT_ACCESS>(const char* name);
 
 CodeCache::CodeCache(const char *name, short lib_index,
                      const void *min_address, const void *max_address,

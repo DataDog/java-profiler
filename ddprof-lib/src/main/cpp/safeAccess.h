@@ -20,6 +20,7 @@
 
 #include "arch.h"
 #include "codeCache.h"
+#include "memoryAccess.h"
 #include "os.h"
 #include <cassert>
 #include <stdint.h>

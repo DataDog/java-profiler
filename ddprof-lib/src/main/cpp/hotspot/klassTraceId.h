@@ -74,10 +74,10 @@ public:
 
   /**
    * Reads the trace ID (`raw >> 16`) of a possibly stale `klass`: through
-   * SafeAccess with safe=true, as a plain load inside a sigsetjmp window with
-   * safe=false. False if not calibrated or, with safe=true, unreadable.
+   * SafeAccess with SAFE_ACCESS, as a plain load inside a sigsetjmp window with
+   * DIRECT_ACCESS. False if not calibrated or, with SAFE_ACCESS, unreadable.
    */
-  template <bool safe>
+  template <MemoryAccess access>
   static inline bool read(const void* klass, uint64_t* id) {
     int off = offset();
     if (off < 0 || klass == nullptr) {
@@ -85,7 +85,7 @@ public:
     }
     void** addr = (void**)((const char*)klass + off);
     void* raw;
-    if (safe) {
+    if (access == SAFE_ACCESS) {
       // An all-ones raw value would mean 2^48 - 1 classes had been created, so
       // it can serve as the fault marker.
       void* const fault = (void*)UINTPTR_MAX;

@@ -329,7 +329,7 @@ TEST(HotspotMethodIdTest, IdReturnsNullptrForUnprimedCache) {
     md.klass.ids = nullptr; // deliberately unprimed
 
     VMMethod* vm_method = reinterpret_cast<VMMethod*>(&md.method);
-    EXPECT_EQ(vm_method->id<true>(), nullptr);
+    EXPECT_EQ(vm_method->id<SAFE_ACCESS>(), nullptr);
 }
 
 TEST(HotspotMethodIdTest, IdReturnsNullptrForShrunkCache) {
@@ -342,7 +342,7 @@ TEST(HotspotMethodIdTest, IdReturnsNullptrForShrunkCache) {
     VMMethod* vm_method = reinterpret_cast<VMMethod*>(&md.method);
     // id() returns nullptr (not the sentinel) so that fillJavaFrame can decide
     // based on fjmethodid whether to use the raw Method* fallback.
-    EXPECT_EQ(vm_method->id<true>(), nullptr);
+    EXPECT_EQ(vm_method->id<SAFE_ACCESS>(), nullptr);
 }
 
 TEST(HotspotMethodIdTest, IdReturnsNullForEmptySlot) {
@@ -355,7 +355,7 @@ TEST(HotspotMethodIdTest, IdReturnsNullForEmptySlot) {
     // the JMETHODID_NOT_WALKABLE default only fires on a fault.
 
     VMMethod* vm_method = reinterpret_cast<VMMethod*>(&md.method);
-    EXPECT_EQ(vm_method->id<true>(), nullptr);
+    EXPECT_EQ(vm_method->id<SAFE_ACCESS>(), nullptr);
 }
 
 TEST(HotspotMethodIdTest, IdReturnsValidIdForPopulatedSlot) {
@@ -368,7 +368,7 @@ TEST(HotspotMethodIdTest, IdReturnsValidIdForPopulatedSlot) {
     md.id_cache.slots[1] = expected; // ids[num+1] = ids[2]
 
     VMMethod* vm_method = reinterpret_cast<VMMethod*>(&md.method);
-    EXPECT_EQ(vm_method->id<true>(), expected);
+    EXPECT_EQ(vm_method->id<SAFE_ACCESS>(), expected);
 }
 
 #ifdef __linux__

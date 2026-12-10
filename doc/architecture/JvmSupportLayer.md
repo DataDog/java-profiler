@@ -200,12 +200,13 @@ Caveats:
   (for example, a build without JFR), `initLazyResolution()` fails, and
   `initExecution()` falls back to `Partial_loaded` (`jvmSupport.cpp:86-91`).
 - **VMStructs accessors state their protection.** An accessor that reads VM
-  memory that can fault takes `template <bool safe>`, with no default. `<true>`
-  reads through `SafeAccess` and returns a fallback on a fault. `<false>` is a
+  memory that can fault takes `template <MemoryAccess access>`, with no default.
+  `<SAFE_ACCESS>` reads through `SafeAccess` and returns a fallback on a fault.
+  `<DIRECT_ACCESS>` is a
   plain load for callers inside a `sigsetjmp` window: `walkVM`,
   `getJavaTraceAsync`, `walkCurrentJavaStack` and `protectedWalk`. There, a
   fault ends the walk at that frame. Debug builds assert an active window on
-  `<false>`. The vtable receiver capture keeps SafeAccess, so that a fault
+  `<DIRECT_ACCESS>`. The vtable receiver capture keeps SafeAccess, so that a fault
   drops only the receiver frame (see below). So does
   `VMThread::isThreadAccessible()` in `getJavaTraceAsync`: it gates `VM::jni()`,
   whose GetEnv runs in libjvm, where a fault is not recovered.
