@@ -499,7 +499,11 @@ git -C "$DDORIGIN" config core.hooksPath /dev/null
 assert_ne "0" "$(cat "$TEMP_DIR/bump9.rc")" "non-FF-unrelated push failure aborts non-zero"
 assert_contains "$(cat "$TEMP_DIR/bump.err")" "permission denied" "push error is surfaced on stderr"
 assert_eq "$PROTECTED_SHA" "$(git -C "$DDORIGIN" rev-parse refs/heads/ddprof/bump-1.56.0)" "non-FF-unrelated push failure keeps remote branch"
-assert_eq "1" "$(wc -l < "$PRERECEIVE_LOG" | tr -d ' ')" "non-FF-unrelated push failure never attempts branch deletion"
+assert_eq "1" "$(wc -l < "$PRERECEIVE_LOG" | tr -d ' ')" "non-FF-unrelated push failure attempts one ref change"
+read -r _ PUSH_NEW_OID PUSH_REF < "$PRERECEIVE_LOG"
+assert_eq "refs/heads/ddprof/bump-1.56.0" "$PUSH_REF" "rejected push targets the bump branch"
+# A rejected deletion logs all-zero new OID; the update must not.
+assert_ne "" "${PUSH_NEW_OID//0/}" "rejected push attempts to update the bump branch"
 assert_not_contains "$(cat "$TEMP_DIR/gh.log")" "pr create" "push failure does not open a PR"
 
 # 10. Usage error (missing version arg) -> exit 2; missing TOML entry -> exit 1.
