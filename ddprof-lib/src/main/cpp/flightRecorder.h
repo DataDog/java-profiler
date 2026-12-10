@@ -29,6 +29,9 @@
 #include "frame.h"
 #include "jfrMetadata.h"
 #include "log.h"
+#include "mallocArenaInputs.h"
+#include "mallocArenaRule.h"
+#include "mallocArenaWalker.h"
 #include "mutex.h"
 #include "objectSampler.h"
 #include "threadFilter.h"
@@ -128,12 +131,13 @@ public:
 class MethodInfo {
 public:
   MethodInfo()
-      : _mark(false), _is_entry(false), _referenced(false), _age(0), _key(0), _class(0),
+      : _mark(false), _is_entry(false), _referenced(false), _unloaded(false), _age(0), _key(0), _class(0),
         _name(0), _sig(0), _modifiers(0), _line_number_table(nullptr), _type() {}
 
   bool _mark;
   bool _is_entry;
   bool _referenced;  // Tracked during writeStackTraces() for cleanup
+  bool _unloaded;    // Last fill wrote the "<unloaded>" sentinel
   int _age;          // Consecutive chunks without reference (0 = recently used)
   u32 _key;
   u32 _class;
@@ -289,6 +293,12 @@ private:
   // completeness only when the walker has not already reported missing frames.
   static void writeStackTraceHeader(Buffer *buf, const CallTrace *trace,
                                    const MethodInfo *root);
+  // Writes one stack-pool record and counts each unresolved frame once: the
+  // root is resolved again for the header but counted only in the frame loop.
+  // flush(flush_ctx, buf) runs after every frame, as the buffer can fill mid-trace.
+  using FlushFn = void (*)(void *flush_ctx, Buffer *buf);
+  static void writeStackTrace(Buffer *buf, CallTrace *trace, Lookup *lookup,
+                              FlushFn flush, void *flush_ctx);
 
   RecordingBuffer _buf[CONCURRENCY_LEVEL];
   // we have several tables to avoid lock contention
@@ -301,6 +311,19 @@ private:
   MethodMap _method_map;
 
   Arguments _args;
+
+  // Malloc arena detector state. It lives as long as the Recording, so it
+  // survives switchChunk() and is dropped with the Recording on stop.
+  MallocArenaInputs _arena_inputs;
+  MallocArenaWarningState _arena_warning;
+  // Set by switchChunk(); the next writeMallocArenaEvents() call re-emits the
+  // active warning state, so that every chunk file carries it.
+  bool _arena_reemit;
+  // mallinfo2().fordblks of the last updateMallocArenaStats() call. Valid only
+  // when _has_malloc_free_held is true.
+  bool _has_malloc_free_held;
+  u64 _malloc_free_held;
+
   u64 _start_time;
   u64 _recording_start_time;
   u64 _start_ticks;
@@ -444,11 +467,22 @@ public:
   // updateMallocArenaStats() for why this matters. Exposed for
   // RecordingTestAccessor.
   static bool glibcMallocActive();
-  // Process-wide malloc arena state (glibc mallinfo2). Flush path only --
-  // takes every arena lock, so not async-signal-safe. No-op off glibc 2.33+,
-  // and also when glibcMallocActive() reports a replacement allocator.
+  // Walk gate. Precedence: no SIGSEGV recovery (UNSUPPORTED_JVM), replacement
+  // allocator (REPLACED_ALLOCATOR), hugetlb heaps (HUGETLB_TUNABLE).
+  // Exposed for RecordingTestAccessor.
+  static ArenaWalkStatus gateStatus(bool fault_recovery, bool glibc_active,
+                                    bool hugetlb);
+  // Process-wide malloc arena state (glibc mallinfo2, resolved at runtime --
+  // see mallocInfo.h). Flush path only -- takes every arena lock, so not
+  // async-signal-safe. No-op when the runtime allocator does not provide
+  // mallinfo2() (glibc < 2.33, musl, macOS), and also when
+  // glibcMallocActive() reports a replacement allocator.
   void updateMallocArenaStats();
   void writeNativeMem(Buffer *buf);
+  // Writes one datadog.MallocArenaStats event, and a datadog.MallocArenaWarning
+  // event on a state change, and again on the first chunk after switchChunk()
+  // while a warning is active. Flush path only. Does nothing off Linux glibc.
+  void writeMallocArenaEvents(Buffer *buf);
 
   void writeUnwindFailures(Buffer *buf);
 
@@ -530,14 +564,13 @@ public:
       _raw_method_cache;
 
   Dictionary _packages;
-  Dictionary _symbols;
+  SymbolDictionary _symbols;
 
   // The single row every frame that could not be resolved collapses onto.
   //
   // Deliberately NOT a MethodMap entry: resolveMethod()'s siglongjmp landing pad
   // hands this row back with crash protection already disarmed, so it must be
-  // reachable without touching the map, whose operator[] allocates a node and
-  // can throw std::bad_alloc.
+  // reachable without touching the map, whose operator[] allocates a node.
   //
   // Because it is outside the map, the map walk in writeMethods() cannot see it,
   // so writeMethods() emits it separately. It has to reach the method pool:
@@ -623,6 +656,10 @@ public:
         _symbols() {}
 
   MethodInfo *resolveMethod(ASGCT_CallFrame &frame);
+  // Counts one written frame that resolved to mi, if it is the "<unloaded>"
+  // sentinel or the shared unknown row; per frame, not weighted by samples.
+  // Recording::writeStackTrace() calls it once per frame of each trace.
+  void countUnresolvedFrame(const MethodInfo *mi) const;
   u32 getPackage(const char *class_name);
   u32 getSymbol(const char *name);
 };

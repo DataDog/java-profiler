@@ -16,7 +16,7 @@ Zing. Code that depends on one implementation lives in a subdirectory of
 
 Shared code must stay independent of the JVM implementation. When it needs
 implementation-specific behavior, it calls one of the abstraction files
-(`AGENTS.md`, "JVM implementation specific code"):
+(`ddprof-lib/src/main/cpp/AGENTS.md`, "JVM abstraction"):
 
 - `jvmSupport.h`, `jvmSupport.inline.h`, `jvmSupport.cpp`: the `JVMSupport` facade
 - `jvmThread.h`, `jvmThread.cpp`: the `JVMThread` native-thread facade
@@ -80,10 +80,20 @@ predicates. More detection-dependent setup:
 - `VM::ready()` initializes `VMStructs` only on HotSpot (`vmEntry.cpp:605-612`).
   It can be called more than once. A static flag ensures that the signal
   handlers are installed only once.
+- JVMTI event enabling is split. `VM::initProfilerBridge()` enables only
+  `VM_DEATH` and `NATIVE_METHOD_BIND` (a native binds once and bindings cannot be
+  replayed, so `getMemoryUsage0`'s binding must be seen from agent load). The
+  metadata events (`CLASS_LOAD`, `CLASS_PREPARE`, `DYNAMIC_CODE_GENERATED`, and
+  `COMPILED_METHOD_LOAD` when CodeHeap is unavailable) are enabled on the first
+  `start()` by `Profiler::enablePersistentJvmtiEvents()`, before
+  `JVMSupport::initExecution()` snapshots the loaded classes, and stay enabled
+  for the life of the process. It replays the code generated before then with
+  `GenerateEvents()` in every load mode, not just attach. Because the replay cannot
+  add debug info to code compiled before then, `initProfilerBridge()` sets the
+  `DebugNonSafepoints` flag itself at agent load on every HotSpot, rather than relying
+  on `COMPILED_METHOD_LOAD` to turn it on.
 - `can_retransform_any_class` is disabled on J9 (`vmEntry.cpp:502`).
 - The JFR `RequestStackTrace` extension is probed only on HotSpot (`vmEntry.cpp:519-521`).
-- The profiler installs its SIGSEGV/SIGBUS handlers only on HotSpot and J9
-  (`Profiler::setupSignalHandlers()`).
 - On Zing, `GC_TRACES | LAST_JAVA_PC` is forced into `_safe_mode` (`Profiler::start()`).
 
 `JVMSupport::initialize()` (`jvmSupport.cpp:32-57`) runs after detection, from
@@ -109,6 +119,7 @@ If either step fails, profiling is disabled.
 | `enterRedefinitionCall` / `exitRedefinitionCall` / `beforeClassRedefinition` / `afterClassRedefinition` | forwarded to `HotspotSupport` | no-op, except that `afterClassRedefinition` reloads the class's jmethodIDs after a successful redefinition |
 | `beginDump` / `endDump` | forwarded to `HotspotSupport` | no-op |
 | `resolve(method, bci, result)` (inline) | `HotspotSupport::resolve` (raw `Method*` frames) | `assert(false)` and returns `false`. Raw frames come only from HotSpot `walkVM` |
+| `maxHeapBytes()` | `Runtime.maxMemory()` through JNI, resolved once in `initExecution()`. `-1` until resolved | same |
 | `isHidden(modifiers)` (inline) | shared modifier-mask test | shared |
 
 `jvmSupport.inline.h` includes `hotspot/hotspotSupport.h` directly
@@ -205,6 +216,23 @@ preserves truncation established earlier in the walk. The blocking virtual-threa
 wall-clock regression checks truthful truncation when carrier ancestry is missing;
 carrier recovery itself remains a separate correctness requirement.
 
+### HotSpot vtable receiver frames
+
+VM walking and ASGCT stub recovery can emit `<vtable_receiver>` immediately before the leaf vtable stub.
+This requires `vtable_target` and class-name VMStructs; `cstack=no` omits both frames.
+The `cpu` option enables the feature; `event=cpu` and implicit CPU defaults do not.
+
+Capture runs inside the walker's crash-protection scope, before unwinding.
+`VMKlass::fromOop` reads the receiver header with `SafeAccess` and validates the decoded klass.
+An unreadable receiver drops only the receiver frame.
+PC/SP/FP must match the interrupted leaf to prevent redirected callers from using stale arguments.
+
+Capture reserves space for the stub and, with ASGCT, a retry or error frame.
+If an ASGCT recovery prefix fills the frame budget, the trace is marked truncated.
+
+Receiver frames store a raw `VMSymbol*`, not a `jmethodID`.
+Dump-time resolution reads the symbol with `SafeAccess` to assign the declaring class.
+
 ### `j9/`
 
 | File | Role |
@@ -218,12 +246,29 @@ Caveats:
   and `selectWallEngine` choose `J9WallClock` (the JVMTI path) when any of these
   holds:
   - `J9Support::shouldUseAsgct()` is false. The system property
-    `dd.profiling.ddprof.j9.sampler` set to `jvmti` makes it false
-    (`j9/j9Support.h:108-126`).
+    `dd.profiling.ddprof.j9.sampler` set to `jvmti` makes it false.
   - `J9Support::can_use_ASGCT()` is false. J9's ASGCT is not
     async-signal-safe before OpenJ9 0.51, so the profiler requires at least
-    8u451, 11.0.27, 17.0.15, or 21.0.7 (`j9/j9Support.h:88-100`).
+    8u451, 11.0.27, 17.0.15, or 21.0.7. It rejects every other J9 major version.
   - For wall clock only: `wallsampler=jvmti` is set.
+
+  An explicit CPU event (`event=itimer`, `ctimer` or a perf event) without a
+  `cpu=` interval skips these checks and uses ASGCT.
+- **J9 sampler warnings.** Each selection function reports why it chose, as a
+  `SamplerChoice`. Before `_jfr.start()`, `Profiler::start()` passes both
+  choices to `J9Support::reportSamplerRisks()`, which prints a
+  `[ddprof] [WARN]` line to stderr in two cases:
+  - ASGCT is in use and `J9Support::isAsgctDeadlockProneVersion()` is true. On
+    OpenJ9 0.60 and IBM SDK 8 SR8 FP70 to FP74, ASGCT can take a JIT monitor
+    that the interrupted thread holds, and the JVM deadlocks. The profiler
+    keeps ASGCT. The warning recommends an upgrade, or
+    `-Ddd.profiling.ddprof.j9.sampler=jvmti`. With an explicit CPU event, the
+    property needs a `cpu=` interval or `event=cpu` as well.
+  - `can_use_ASGCT()` replaced ASGCT with the JVMTI sampler.
+
+  The recording setting `j9AsgctDeadlockRisk` is true only in the first case.
+  It follows the selected engine, so it stays true if that engine then fails to
+  start.
 - **`J9WallClock` names itself by mode.** In CPU mode `name()` is
   `J9Execution` and it skips threads that are not RUNNABLE. In wall mode it
   calls `sampleIdleThreads()`, `name()` becomes `J9WallClock`, and every thread

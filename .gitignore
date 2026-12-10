@@ -3,6 +3,7 @@
 **/build-*/
 !build-logic/
 !.gitlab/build-deploy/
+!.agents/skills/build-test-review/
 /nbproject/
 /out/
 /.idea/
@@ -32,10 +33,12 @@ datadog/maven/resources
 **/launcher*
 /gradle.properties
 **/hs_err*
+*.core
 
 # cursor AI history
 .history
 .claude/settings.local.json
+.claude/worktrees/
 /jmh-*
 
 # Temporary documentation and work state

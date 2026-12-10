@@ -29,6 +29,10 @@
 #include <vector>
 
 #include "referenceChainFrontier.h"
+#include "referenceChainBatchSet.h"
+#include "referenceChainObservation.h"
+
+class ReferenceChainAnchorObservationScope;
 
 // Incremental reference-chain search driven by a dedicated JVMTI agent thread.
 class ReferenceChainTracker {
@@ -37,6 +41,7 @@ class ReferenceChainTracker {
   // (_search_state/_search_started/etc.) would otherwise leak across separate TEST_F cases in the
   // same gtest binary.
   friend class ReferenceChainsTestAccessor;
+  friend class ReferenceChainAnchorObservationScope;
 
 private:
   // Written by start() on the control thread, read by the GC callbacks and other threads via
@@ -91,6 +96,8 @@ private:
   // single FollowReferences over every loaded class at once (no cursor) could never finish within
   // one pass's safepoint deadline on a JVM with tens of thousands of loaded classes.
   int _static_field_sweep_cursor;
+  int _static_field_retry_chunk_start = -1;
+  u32 _static_field_retry_attempt_id = 0;
 
   // Set when any chunk within the current lap (the cursor's walk from 0 back to 0) truncates.
   bool _static_field_sweep_cycle_truncated;
@@ -113,7 +120,9 @@ private:
   int _hop_cap;
   int _budget;
 
-  // Larger one-shot edge budget for the search's root-seeded first pass.
+  // Edge budget for each root/stack-ref enumeration (first pass and every interval-gated repeat),
+  // much larger than _budget: an exhausted budget truncates the enumeration. Expansion passes
+  // spend _effective_budget instead.
   int _first_pass_budget;
 
   // Wall-clock TTL for one search; <= 0 disables the cutoff.
@@ -326,9 +335,15 @@ private:
   static constexpr size_t GOTW_MAX_BATCH = 512;
   static constexpr size_t GOTW_MIN_BATCH = 8;
 
-  // Search lifecycle state. _search_started distinguishes a search's first pass (seed
-  // FollowReferences from the heap roots) from a resumed pass (expand the persisted frontier, see
-  // expandFrontier()) - runPass() below.
+  // The per-batch membership/resolution/completion descriptor is a tracker member, not an
+  // expandFrontier() local: its ~9 KiB must not sit on the BFS thread's default stack. Used only
+  // under _engine_lock (runPassSerialized()) or by single-threaded test seams.
+  static_assert(ReferenceChainBatchSet::CAPACITY == GOTW_MAX_BATCH,
+                "batch descriptor capacity must track the batch upper bound");
+  ReferenceChainBatchSet _batch_set;
+
+  // Search lifecycle state. _search_started marks a search's first pass, which always enumerates
+  // roots; later passes enumerate only once the interval elapses (see runPass()).
   bool _search_started;
   volatile u8 _search_state;
 
@@ -480,10 +495,8 @@ private:
     }
   } _priority_expand_set;
 
-  // A static holder richly referenced from the running graph is EXCLUDED from the static-anchor tier forever once its
-  // frontier entry is chain-attached (first admitted via a non-root path, or demoted by
-  // improveChain) - maybeUpgradeRootAttachedRootKind() refuses entries with parent_tag != 0 by
-  // design, so collectStaticFieldAnchorsForRotation() (parent_tag == 0 filter) can never select it.
+  // Chain-attached holders without a known collection shape need a first
+  // descend walk when a static edge or reparenting removes their root eligibility.
   struct AtRiskAnchor {
     jlong tag;
     u32 klass_id;
@@ -503,22 +516,114 @@ private:
   std::unordered_map<u32, u32> _static_anchor_fifo_klass_counts;
   static constexpr u32 STATIC_ANCHOR_ATRISK_PER_KLASS_CAP = 64;
 
-  // Index of root-attached STATIC_FIELD/JNI_GLOBAL frontier entries, so
-  // collectStaticFieldAnchorsForRotation() iterates O(anchors) instead of scanning the full
-  // frontier table O(frontier_size).
+  // Index of durable roots and CONFIRMED-container local holders. Known collections remain
+  // eligible after reparenting, so replacing their storage is still observed. A stack/JNI-local
+  // root is indexed only once its class is classified as a collection/map (see
+  // noteLocalRootHolder()/resolvePendingLocalAnchors()); non-collection local holders are never
+  // indexed. Both shares are capped: the local share at LOCAL_ANCHOR_INDEX_CAP (compacted by
+  // compactLocalAnchors()), the durable share at DURABLE_ANCHOR_INDEX_CAP (FIFO-evicted by
+  // evictOldestDurableAnchors(); a still-live evicted anchor is re-reported and re-admitted by
+  // the next root enumeration, a dead one never is). The caps bound
+  // collectStaticFieldAnchorsForRotation()'s per-pass scan, which iterates these anchors rather
+  // than scanning the full frontier table, to LOCAL_ANCHOR_INDEX_CAP + DURABLE_ANCHOR_INDEX_CAP
+  // entries under the shared frontier lock.
   std::vector<jlong> _static_anchor_index;
 
-  // Parallel to _static_anchor_index: the OWN class tag of each anchor object (the class of the
-  // static field's VALUE, not the holder class).
+  // Parallel to _static_anchor_index: the runtime class tag of each indexed holder.
   std::vector<jlong> _static_anchor_own_class_tags;
 
-  // Dedup companion for _static_anchor_index (O(1) membership; the population is ~28k on a real JVM
-  // - see addToStaticAnchorIndex()'s own comment).
+  // O(1) tag-keyed view of the index: the holder's runtime class tag and its position in
+  // _static_anchor_index. The class tag is authoritative here: a root first reported before its
+  // class was tagged stores 0, and the STATIC_FIELD edge that later delivers the resolved tag
+  // upgrades it in place (a stored 0 would leave the reparented holder outside the
+  // container-shape fallback forever). Positions are rebuilt by eraseAnchorEntries()'s
+  // stable compaction, which already walks the full index.
+  struct StaticAnchorIndexEntry {
+    jlong class_tag;
+    size_t pos;
+  };
+  std::unordered_map<jlong, StaticAnchorIndexEntry> _static_anchor_index_class_tags;
+  // How many indexed entries still carry the admission-time class tag 0. The callback's
+  // 0-to-resolved refresh gate consults this count first, so a fully resolved index costs the
+  // per-report gate nothing (the enumeration callback is safepoint-bound).
+  size_t _indexed_zero_class_tag_count = 0;
+
+  // Dedup companion for _static_anchor_index (O(1) membership).
   std::unordered_set<jlong> _static_anchor_index_tags;
 
+  // Subset of _static_anchor_index_tags that were indexed as stack/JNI-local holders (not as
+  // durable roots). Its size is the local share of the index, capped at LOCAL_ANCHOR_INDEX_CAP so
+  // per-pass anchor selection stays O(durable anchors + cap) no matter how many locals the
+  // application holds. A tag later indexed as a durable root leaves this map (uncapped share).
+  // Maps each local holder tag to its own runtime class tag at admission time, so
+  // compactLocalAnchors() can evaluate isSelectableAnchor() by iterating only the local share
+  // (O(cap)) instead of scanning the whole, uncapped index.
+  std::unordered_map<jlong, jlong> _local_anchor_tags;
+  static constexpr size_t LOCAL_ANCHOR_INDEX_CAP = 4096;
+  // Durable-share cap (STATIC_FIELD / JNI_GLOBAL holders). A live evicted anchor is re-enlisted
+  // when a traversal re-reports its durable edge: the captured REENLIST_ELIGIBLE observation is
+  // replayed to indexAnchorForRotation() - JNI_GLOBAL
+  // roots every root enumeration; for static-only holders eviction also invalidates the sweep
+  // memo so the next pass re-traverses their class -> field edges. A dead evicted anchor is never
+  // reported again. Index mutation runs in replay after the JVMTI call returns, not in callbacks.
+  static constexpr size_t DURABLE_ANCHOR_INDEX_CAP = 8192;
+  // Eviction removes enough oldest entries to drop the share to cap - DURABLE_ANCHOR_EVICT_BATCH,
+  // so one O(index) compaction is amortized over ~DURABLE_ANCHOR_EVICT_BATCH admissions.
+  static constexpr size_t DURABLE_ANCHOR_EVICT_BATCH = 1024;
+  // Resweep requests as a generation counter: every eviction batch bumps
+  // _durable_anchor_resweep_gen, and a sweep lap serves exactly the generations requested before
+  // the lap started - a fresh lap (cursor 0) latches _static_field_sweep_lap_request_gen, and its
+  // completion publishes it as _static_field_sweep_served_gen. The gate runs the sweep while
+  // served != requested, so a request survives: laps in flight when the eviction lands (which do
+  // not revisit classes they already passed) and first chunks that truncate both leave the
+  // generation unserved until a full lap from class 0 completes. Latching at lap start (not
+  // clearing at start or completion) is what makes a completion serve only the requests that
+  // predate the lap. Eviction never restarts the cursor: a restart under sustained above-cap
+  // churn would reset a mid-lap cursor and starve later classes.
+  u64 _durable_anchor_resweep_gen = 0;
+  u64 _static_field_sweep_lap_request_gen = 0;
+  u64 _static_field_sweep_served_gen = 0;
+  // Small compactions scan both shares to reclaim few slots; skip 8 at-cap attempts after
+  // reclaiming less than one eighth of the local cap. New holders are re-reported meanwhile.
+  static constexpr int LOCAL_ANCHOR_COMPACT_BACKOFF = 8;
+  static constexpr size_t LOCAL_ANCHOR_COMPACT_MIN_RECLAIM =
+      LOCAL_ANCHOR_INDEX_CAP / LOCAL_ANCHOR_COMPACT_BACKOFF;
+  // Remaining at-cap attempts to skip after a low-yield compaction.
+  int _local_compact_backoff = 0;
+
+  // Local-root holders whose class was not yet classified when root enumeration reported them
+  // (classification needs JNI, which the heap-root callback cannot use). Drained - indexed if
+  // confirmed containers, dropped otherwise - by resolvePendingLocalAnchors() after every
+  // reconcileAnchorClassShapes(); an entry whose class is still unclassified is dropped too and
+  // re-reported by the next root enumeration. Capped so a burst of locals cannot grow it. When the
+  // buffer is full, a confirmed container met at the local cap evicts the oldest entry not
+  // confirmed as a container (that entry is re-reported by the next root enumeration); an
+  // unclassified holder met at a full buffer, or a container met at a buffer holding only
+  // confirmed containers, is dropped and re-reported.
+  struct PendingLocalAnchor {
+    jlong tag;
+    jlong class_tag;
+  };
+  std::vector<PendingLocalAnchor> _pending_local_anchors;
+  std::unordered_set<jlong> _pending_local_anchor_tags;
+  static constexpr size_t PENDING_LOCAL_ANCHOR_CAP = 1024;
+  // noteLocalRootHolder() eviction cursor (forward-only): every _pending_local_anchors slot below it
+  // holds a confirmed container. Reset together with the buffer.
+  size_t _pending_local_evict_cursor = 0;
+  // Counts entries not confirmed as containers; each can be displaced by a confirmed container.
+  // Keep the count in sync with pending-buffer insertions, replacements and clears.
+  // Scope budgets use it to cap LOCAL records at replayable capacity.
+  size_t _pending_local_evictable_count = 0;
+
   // Shape of a class as an anchor candidate: does the class implement java/util/Collection or
-  // java/util/Map (directly or via superclasses/ interfaces)?
-  enum class AnchorClassShape : u8 { UNKNOWN = 0, CONTAINER = 1, NON_CONTAINER = 2 };
+  // java/util/Map (directly or via superclasses/interfaces)? UNKNOWN_TRUNCATED preserves a bounded
+  // hierarchy walk that ended before all distinct classes could be examined.
+  enum class AnchorClassShape : u8 {
+    UNKNOWN = 0,
+    CONTAINER = 1,
+    NON_CONTAINER = 2,
+    UNKNOWN_TRUNCATED = 3
+  };
 
   // class tag -> AnchorClassShape, process-lifetime (class tags are never reused - the shared
   // class-tag allocator is deliberately not reset by restartSearch()).
@@ -536,13 +641,16 @@ private:
   size_t _anchor_container_cursor = 0;
   size_t _anchor_other_cursor = 0;
 
-  // FIFO of newly admitted anchors awaiting their first walk.
-  std::deque<jlong> _static_anchor_fresh_queue;
+  struct FreshAnchor {
+    jlong tag;
+    jlong own_class_tag;
+  };
+  // FIFO of anchors awaiting their first rotation turn; durable eviction keeps those turns alive.
+  // The class tag is the callback-time snapshot used to select each queued turn.
+  std::deque<FreshAnchor> _static_anchor_fresh_queue;
 
-  // Cap for _static_anchor_fresh_queue. The queue normally holds only ~one pass of sweep admits
-  // (admits happen in passes, the collector drains every pass, and the drain DROPS everything it
-  // does not keep, so the queue empties each call); the cap only guards a pathological burst (e.g.
-  // a pass admitting thousands) from growing it unbounded in native memory.
+  // Overflow drops newest turns, which remain eligible for the fair index tiers.
+  // A served turn stays served after reindexing, preventing repeated fresh-lane priority.
   static constexpr size_t STATIC_ANCHOR_FRESH_CAP = 1024;
 
   // java/lang/Object jclass cache for expandFrontier()'s and admitStaticFieldRoots()'s holder-array
@@ -600,6 +708,12 @@ private:
   // walkCandidateThreadLocals()'s THREAD_WALK_MAX_ANCHORS-per-pass cap rotates fairly instead of
   // always walking the same first candidates' tids.
   int _thread_walk_anchor_cursor;
+  // Consecutive FollowReferences failures at the retained cursor. A persistent JVMTI failure
+  // (wrong phase, sustained OOM) must not re-anchor the cursor on the same anchor every pass:
+  // after THREAD_WALK_FAILURE_SKIP consecutive failures the cursor advances past it and the
+  // wrap retries it on a later cycle.
+  int _thread_walk_consecutive_failures;
+  static constexpr int THREAD_WALK_FAILURE_SKIP = 3;
 
   // Per-pass cap on how many EXPANDED entries collectLeakAccumulationCandidatesForRotation()
   // re-queues - see that method's own comment.
@@ -629,19 +743,37 @@ private:
   std::unordered_map<jlong, CachedChain> _resolved_chains;
   SpinLock _resolved_chains_lock;
 
-  // Chain evictions deferred by heap callbacks. Only tags present in the immutable pre-traversal
-  // resolved-cache snapshot are eligible, so distinct pending tags are bounded exactly by the
-  // cache cap. Both buffers are reserved up front: drains swap the active producer buffer into the
-  // scratch buffer under the pending lock, then erase cache entries after releasing that lock.
+  // Chain invalidations deferred by heap callbacks. Both buffers are reserved up front. The
+  // ChainInvalidationKind is stored in-band (see encodePendingChainInvalidation()): EVICT entries
+  // hold the source tag, REBUILD entries its bitwise complement. Every read and write of both
+  // buffers and the overflow flag happens under _pending_chain_invalidations_lock. Overflow is
+  // asymmetric: a dropped EVICT cannot happen - an eviction the heap callback asked for must never
+  // be silently lost (its live owner would keep re-emitting the rejected chain until start()/stop()),
+  // so an EVICT overflow fails closed (clears the cache on the next drain); a dropped REBUILD is
+  // self-healing (the next path change or correlation re-queues it) and only leaves a stale cached
+  // identity, so it is dropped and logged instead.
   static constexpr int MAX_PENDING_CHAIN_INVALIDATIONS = MAX_RESOLVED_CHAINS;
+  // Per-poll cap on applyPendingChainInvalidations()' buildChainEvent() heap walks (each a
+  // synchronous FollowReferences-style walk on the BFS thread); eligible REBUILD entries over the
+  // cap stay pending for later polls.
+  static constexpr int MAX_CHAIN_REBUILDS_PER_POLL = 8;
   std::vector<jlong> _pending_chain_invalidations;
   std::vector<jlong> _draining_chain_invalidations;
+  bool _pending_chain_invalidation_overflow = false;
   SpinLock _pending_chain_invalidations_lock;
+#ifdef DEBUG
+  // Test hook for evicting a scanned chain before write-back; absent from release builds.
+  void (*_between_invalidation_scan_and_writeback_for_test)() = nullptr;
+#endif
 
   // Abandoned-search events awaiting Profiler::dump() (profiler.cpp).
   static constexpr int MAX_PENDING_ABANDONED_EVENTS = 16;
   std::vector<ReferenceChainAbandonedEvent> _pending_abandoned_events;
   SpinLock _pending_abandoned_events_lock;
+
+  // Callback-recorded anchor effects, replayed by the owning traversal caller after the JVMTI call
+  // returns. Search-owned: reset only at quiescent lifecycle boundaries, never against live scopes.
+  AnchorObservationBuffer _anchor_observations;
 
   // leaky bucket over the wall-clock cost of past searches, gating how soon a *restarted* search
   // may take its first pass - see PainBudget's own comment (painBudget.h) and canAffordNewSearch()
@@ -757,6 +889,14 @@ private:
   // become visible to threadLoop() late, missing the shutdown request on one wakeup and looping an
   // extra cycle before pthread_join() unblocks it.
   std::atomic<bool> _running;
+  // False from startThread() until stopThread() has joined the BFS thread; true when no thread
+  // exists or it was joined. A failed join leaves it false so callers do not tear down state the
+  // thread may still reach.
+  bool _thread_joined = true;
+#ifdef DEBUG
+  // Test hook replacing pthread_join() in stopThread() to inject a join failure; absent from release builds.
+  int (*_join_thread_for_test)(pthread_t, void**) = nullptr;
+#endif
 
   // Cooperative-cancellation flag for an in-flight JVMTI FollowReferences walk: stopThread() sets
   // this before pthread_kill()/pthread_join() (that signal alone cannot interrupt a call already
@@ -782,11 +922,26 @@ private:
   // may still hold reachable chains. Cleared on a completed attempt, by restartSearch(), and by
   // resetSearchStateForTest(); runPass()'s termination ladder treats it as pending frontier.
   bool _root_enum_incomplete = false;
+  // The last incomplete root attempt and the shared source-qualified report-attempt sequence.
+  u32 _last_root_enum_attempt_id = 0;
+  u32 _root_report_attempt_sequence = 0;
+  // The FIRST attempt of the current incomplete root-enumeration retry sequence (0 when no
+  // sequence is open). An ongoing sequence widens the recognized-stamp window in
+  // rootReportCompleted() to every attempt of the sequence, so alternating oversized groups
+  // cannot ping-pong each other out of the durable index; it expires when an attempt completes.
+  // BFS-thread-only, like the fields above.
+  u32 _root_enum_retry_base_attempt_id = 0;
 
   // Consecutive root-enumeration attempts ended by a JVMTI error; reset by any successful
   // attempt, restartSearch(), and resetSearchStateForTest(). At MAX_CONSECUTIVE_ENUM_ERRORS the
   // ladder abandons the search (ROOT_ENUM_ERROR) - the only bound when ttl=0.
   u32 _consecutive_enum_errors = 0;
+
+  // JNI tests toggle this flag while the BFS thread can read it; keep accesses atomic.
+  // DEBUG-only: no release code reads it, so it is compiled out entirely.
+#ifdef DEBUG
+  std::atomic<bool> _root_enum_error_injection{false};
+#endif
 
   ReferenceChainTracker()
       : _enabled(false),
@@ -817,6 +972,7 @@ private:
         _root_kind_rotation_cursor(1),
         _stale_expanded_rotation_cursor(1),
         _thread_walk_anchor_cursor(0),
+        _thread_walk_consecutive_failures(0),
         _safepoint_pain_budget(0.0), _search_pain_ms(0), _cpu_pain_budget(0.0),
         _thread(), _running(false), _abort_pass_requested(false) {
     _pending_chain_invalidations.reserve(MAX_PENDING_CHAIN_INVALIDATIONS);
@@ -1017,8 +1173,17 @@ private:
   void seedLeakAccumulationForNewlyWatchedKlass(u32 klass_id);
 
   // Upgrades root_kind when a rediscovered heap root is more durable; testable without a JVMTI mock.
+  // On success `upgraded_class_tag` (when non-null) receives the entry's class tag; it never
+  // touches the anchor index.
   bool maybeUpgradeRootAttachedRootKind(FrontierTable *frontier, jlong tag,
-                                        u8 new_root_kind);
+                                        u8 new_root_kind,
+                                        jlong *upgraded_class_tag = nullptr);
+
+  // Applies the first `count` journal records in arrival order, then adds one static-resweep
+  // request if `static_retry`. Runs only from ReferenceChainAnchorObservationScope::flush(), never
+  // from a heap callback.
+  void replayAnchorObservations(const AnchorObservation *records, u32 count,
+                                bool static_retry);
 
   // True if `tag` is already sitting in _priority_expand - either queued earlier this same pass by
   // the other rotation collector, or left over from a prior pass's truncated batch
@@ -1032,13 +1197,8 @@ private:
   // attribution.
   std::vector<jlong> collectStaleRootKindEntriesForRotation(int max_count);
 
-  // Bounded rotating re-expansion for stale mutable fields: expandFrontier() observes an object's
-  // outgoing references exactly once (on the FollowReferences call that marks it EXPANDED) and
-  // never revisits it, so a field that is later reassigned to point at a different object - e.g.
-  // HashMap.table on resize - has its new value permanently unobserved once the map itself is
-  // EXPANDED; the old table array's own frontier entry eventually resolves to a dead object via
-  // GetObjectsWithTags and gets silently cleared with zero children, orphaning everything only
-  // reachable through the *current* table.
+  // Bounded rotating re-expansion for stale mutable fields. expandFrontier() marks each entry
+  // EXPANDED once, so this rotation is needed to observe replacements such as HashMap.table resize.
   std::vector<jlong> collectStaleExpandedEntriesForRotation(int max_count);
 
   // Bounded rotating re-expansion targeting the accumulation point of a klass LivenessTracker has
@@ -1048,11 +1208,16 @@ private:
       int max_count);
 
   // CANDIDATE-SCOPED REACH: bounded descend walk from an anchor object.
-  void descendFromAnchor(jvmtiEnv *jvmti, JNIEnv *jni, jobject anchor,
-                         jlong anchor_tag, u32 anchor_depth,
-                         jlong anchor_descend_class_tag, int budget,
-                         int *edges_admitted, bool *truncated,
-                         bool *frontier_cap_hit, u64 *safepoint_ns);
+  // Borrows `scope` (owned and flushed by the caller); `*anchor_observation_overflow` reports a
+  // full journal. Returns the FollowReferences() error code: a failed descent must not be
+  // reported as walked, or the caller marks a first look served without any walk.
+  jvmtiError descendFromAnchor(jvmtiEnv *jvmti, JNIEnv *jni,
+                               ReferenceChainAnchorObservationScope &scope,
+                               jobject anchor, jlong anchor_tag, u32 anchor_depth,
+                               jlong anchor_descend_class_tag, int budget,
+                               int *edges_admitted, bool *truncated,
+                               bool *frontier_cap_hit, u64 *safepoint_ns,
+                               bool *anchor_observation_overflow);
 
   // Candidate-scoped reach for thread-retained leaks (ThreadLocal-held caches and thread-owned
   // collections): per pass, walk up to THREAD_WALK_MAX_ANCHORS of the current
@@ -1062,30 +1227,109 @@ private:
                                  int *edges_admitted, bool *truncated,
                                  bool *frontier_cap_hit, u64 *safepoint_ns);
 
-  // Selects root-attached durable entries with a tiered cursor: leak-tagged, fresh, container-shaped,
-  // then everything else fairly.
-  std::vector<jlong> collectStaticFieldAnchorsForRotation(int max_count);
+  // Selects durable roots and indexed collections (including reparented ones)
+  // with a tiered cursor: leak-tagged, fresh, containers, then other roots fairly.
+  // When non-null, `fresh_picked` receives every fresh-lane pick (tag + own_class_tag) this
+  // call selected - the caller requeues the picks the walk did not consume back to the fresh
+  // queue's front, since selection no longer marks a picked anchor served.
+  std::vector<jlong> collectStaticFieldAnchorsForRotation(
+      int max_count, std::vector<FreshAnchor> *fresh_picked = nullptr);
+  bool isSelectableAnchor(const FrontierEntry &entry, jlong own_class_tag) const;
+  // Callback and replay are serialized on the BFS thread, so callback-time reads see prior flushes.
+  bool isAnchorIndexed(jlong tag) const {
+    return _static_anchor_index_tags.count(tag) > 0;
+  }
+  // True when an indexed anchor still carries the admission-time class tag 0 and this report
+  // carries its resolved tag: the stamp dedup suppresses the repeated sighting, so the caller
+  // must journal the re-enlist for replay's 0-to-resolved upgrade to run. The zero-tag count
+  // gate makes this a no-op for a fully resolved index.
+  bool indexedAnchorNeedsClassTagRefresh(jlong tag, jlong class_tag) const {
+    if (class_tag == 0 || _indexed_zero_class_tag_count == 0) {
+      return false;
+    }
+    auto known = _static_anchor_index_class_tags.find(tag);
+    return known != _static_anchor_index_class_tags.end() &&
+           known->second.class_tag == 0;
+  }
+  // True when the tag sits in the capped local share (a subset of the durable index).
+  bool isLocalShareIndexed(jlong tag) const {
+    return _local_anchor_tags.count(tag) > 0;
+  }
+  // Fast path for the callback's promotion gate: most recordings never index a local holder,
+  // and the gate runs per durable root edge inside the JVMTI enumeration callback.
+  bool isLocalShareEmpty() const { return _local_anchor_tags.empty(); }
+  // Advances past pending entries already confirmed as containers; both callers share this scan.
+  void advancePendingLocalAnchorEvictionCursor();
+  // Normalize the pending eviction cursor once before root callbacks so their gate stays O(1).
+  void preparePendingLocalAnchorEvictionCursor();
+  // Mirrors noteLocalRootHolder()'s current admission limits without changing pending state.
+  bool localHolderNeedsObservation(jlong tag, jlong own_class_tag) const;
+  // Mirrors pushAtRiskStaticAnchor() so callbacks do not stage known queue no-ops.
+  bool atRiskAnchorNeedsObservation(jlong tag, u32 klass_id) const;
+  // Bounds LOCAL records by free index slots, pending slots, and displaceable pending entries.
+  // Only replay mutates these counts, after the same-thread traversal completes.
+  // The test override lets journal-overflow tests deliberately stage a larger prefix.
+  u32 localStagingAbsorbable() const {
+#ifdef UNIT_TEST
+    if (_local_staging_budget_override_for_test != 0) {
+      return _local_staging_budget_override_for_test;
+    }
+#endif
+    size_t index_room = _local_anchor_tags.size() < LOCAL_ANCHOR_INDEX_CAP
+                            ? LOCAL_ANCHOR_INDEX_CAP - _local_anchor_tags.size()
+                            : 0;
+    size_t buffer_room = PENDING_LOCAL_ANCHOR_CAP - _pending_local_anchors.size();
+    return (u32)(index_room + buffer_room + _pending_local_evictable_count);
+  }
   // At-risk anchor push: deduped, capped, and quota-limited per klass.
   void pushAtRiskStaticAnchor(jlong tag, u32 klass_id);
   // Add `tag` to _static_anchor_index if its root_kind is a durable anchor-tier kind (STATIC_FIELD
   // or JNI_GLOBAL).
   void addToStaticAnchorIndex(jlong tag, jlong own_class_tag, u8 root_kind);
+  // Shared deduplicated index insertion for durable roots and local holders.
+  void indexAnchorForRotation(jlong tag, jlong own_class_tag);
+  // Replays a stack/JNI-local holder observation: indexes a confirmed container (under
+  // LOCAL_ANCHOR_INDEX_CAP), ignores a classified non-container, and parks an unclassified holder
+  // (or one met at the cap) in the capped _pending_local_anchors buffer; at a full buffer a
+  // confirmed container evicts the oldest not-confirmed entry. Not called from heap callbacks.
+  void noteLocalRootHolder(jlong tag, jlong own_class_tag);
+  // BFS thread, after reconcileAnchorClassShapes(): indexes pending holders confirmed as
+  // containers, drops the rest, and empties the pending buffer.
+  void resolvePendingLocalAnchors();
+  // Removes local-holder index entries that are no longer selectable (dead or demoted). Scans only
+  // the local share and runs at most once per resolvePendingLocalAnchors() call at the cap.
+  // Returns the number of removed entries.
+  size_t compactLocalAnchors();
+  // Removes tags absent from walkStaticFieldAnchors()'s GetObjectsWithTags() resolution - a
+  // collected anchor can never be walked again, so its slot is reclaimed instead of waiting for
+  // FIFO eviction (and a dead local container would otherwise keep its selectable EXPANDED
+  // frontier record until a search restart cleared the frontier).
+  void removeMissingAnchors(const std::vector<jlong> &missing);
+  // Stable compaction preserves index order and parallel class-tag alignment.
+  // Durable eviction keeps pending turns; removal paths clear them.
+  void eraseAnchorEntries(const std::unordered_set<jlong> &removed,
+                          bool preserve_pending_turns = false);
+  // FIFO-evicts the oldest durable entries down to cap - DURABLE_ANCHOR_EVICT_BATCH.
+  // Pending first-look turns survive eviction; the index remains bounded.
+  // Local-share entries are never evicted here. Returns the number evicted.
+  size_t evictOldestDurableAnchors();
 
-  // True iff `klass` implements java/util/Collection or java/util/Map, directly or transitively
-  // (superclass chain + interfaces of every visited class, depth-bounded, visited set to survive
-  // interface diamonds).
-  bool classImplementsContainerOrMap(jvmtiEnv *jvmti, JNIEnv *jni,
-                                     jclass klass);
+  // Classifies whether `klass` implements java/util/Collection or java/util/Map. The bounded walk
+  // returns UNKNOWN_TRUNCATED rather than treating unvisited hierarchy nodes as a completed miss.
+  AnchorClassShape classImplementsContainerOrMap(jvmtiEnv *jvmti, JNIEnv *jni,
+                                                 jclass klass);
 
   // Resolve _collection_iface_class_tag/_map_iface_class_tag once; returns false if the interfaces
   // cannot be resolved yet (leaves them at -1 so the next call retries).
   bool resolveContainerInterfaceTags(jvmtiEnv *jvmti, JNIEnv *jni);
 
-  // Lazy shape reconciliation for the anchor index: scans _static_anchor_own_class_tags for class
-  // tags not yet in _class_shape_cache, resolves up to ANCHOR_SHAPE_RECONCILE_BUDGET of them per
-  // pass via one GetObjectsWithTags call (class objects are tagged with their class tags) and
-  // classifies each.
+  // Reconcile up to ANCHOR_SHAPE_RECONCILE_BUDGET unknown anchor classes per pass.
+  // One GetObjectsWithTags call resolves their class objects before classification.
   void reconcileAnchorClassShapes(jvmtiEnv *jvmti, JNIEnv *jni);
+  // Pure (no JNI) collection step of reconcileAnchorClassShapes(): up to
+  // ANCHOR_SHAPE_RECONCILE_BUDGET distinct non-zero class tags absent from _class_shape_cache,
+  // pending local holders first (buffer order), then indexed anchors (index order). Read-only.
+  std::vector<jlong> collectUnclassifiedAnchorClassTags() const;
   // Pops up to max_count AtRiskAnchor entries off _static_anchor_fifo's front into `out`
   // (appending), decrementing each popped entry's class occupancy in
   // _static_anchor_fifo_klass_counts (erased at zero, so the map tracks the FIFO's live contents),
@@ -1096,14 +1340,24 @@ private:
   // re-incrementing each entry's class occupancy, and rebuilds the set - the truncated-walk requeue
   // path.
   void requeueStaticAnchorFifoFront(const std::vector<AtRiskAnchor> &entries);
+  // Pushes fresh-lane picks whose walk never happened back to _static_anchor_fresh_queue's FRONT
+  // in reverse order (preserving admission order). Their FIRST_LOOK_PENDING flag is untouched -
+  // the flag is spent only by the post-descent serving (or by the selection-time spending of the
+  // fresh-room overflow drain).
+  void requeueStaticAnchorFreshFront(
+      const std::vector<FreshAnchor> &entries);
   // When non-null, receives the tags of RESOLVED-but-unwalked anchors at the truncation break point
   // - GetObjectsWithTags may return fewer anchors than requested (dead tags drop out) in its own
   // order, so the caller cannot recover the un-walked set from a consumed index; the walk hands the
   // exact tags back instead.
+  // Borrows the caller's `scope`; on journal overflow `unwalked` also receives the partially
+  // walked anchor and `*anchor_observation_overflow` is set.
   void walkStaticFieldAnchors(jvmtiEnv *jvmti, JNIEnv *jni,
+                              ReferenceChainAnchorObservationScope &scope,
                               const std::vector<jlong> &anchor_tags,
                               int budget, int *edges_admitted, bool *truncated,
                               bool *frontier_cap_hit, u64 *safepoint_ns,
+                              bool *anchor_observation_overflow,
                               std::vector<jlong> *unwalked = nullptr);
 
   // jvmtiHeapRootCallback/jvmtiStackReferenceCallback for runPassManualWalk()'s
@@ -1124,6 +1378,7 @@ private:
                           int root_enum_budget, int expand_budget,
                           int *edges_admitted, bool *truncated,
                           bool *frontier_cap_hit, u64 *safepoint_ns);
+  u32 nextRootReportAttemptId(bool static_sweep);
 
   // Inserts (or refreshes) klass_id's resolved chain in _resolved_chains, recording the
   // source_tag/source_search_ns it was reconstructed from so a later poll can tell a stale entry
@@ -1139,15 +1394,53 @@ private:
   // Copies the current cache keys into fixed caller-owned storage before a synchronous traversal.
   int snapshotResolvedChainTags(jlong *out);
 
-  // Queues an eviction from a heap callback only when the tag was cached in the immutable
+  // What a deferred invalidation does to the cached chain.
+  // EVICT: the source was rejected (noise eviction) - the cached chain is erased, at dump time or
+  // on the next poll, whichever drains first.
+  // REBUILD: the source is still live and its frontier entry intact, only its path changed
+  // (improveChain()/reparentToDurableRoot()/root-kind upgrade). Applied only by the BFS-thread
+  // poll (keeping the old chain when the rebuild fails), never at dump time - and a REBUILD still
+  // pending at a restart evicts its chain there, because the rebuild could never run against the
+  // reset frontier. EVICT wins over REBUILD for the same pending tag.
+  enum class ChainInvalidationKind : u8 { EVICT, REBUILD };
+
+  // In-band kind encoding for the pending buffers. Cache keys are frontier tags (>= 0), so the
+  // complement of a REBUILD tag is always negative and never collides with an EVICT entry.
+  static jlong encodePendingChainInvalidation(jlong source_tag,
+                                              ChainInvalidationKind kind) {
+    return kind == ChainInvalidationKind::REBUILD ? ~source_tag : source_tag;
+  }
+  static bool isPendingChainRebuild(jlong encoded) { return encoded < 0; }
+  static jlong pendingChainInvalidationTag(jlong encoded) {
+    return encoded < 0 ? ~encoded : encoded;
+  }
+
+  // Queues an invalidation from a heap callback only when the tag was cached in the immutable
   // pre-traversal snapshot. This never takes _resolved_chains_lock or allocates.
   void deferResolvedChainInvalidation(jlong source_tag,
                                       const jlong *resolved_chain_tags,
-                                      int resolved_chain_tag_count);
+                                      int resolved_chain_tag_count,
+                                      ChainInvalidationKind kind);
 
-  // Applies queued exact-tag evictions. Called by the engine thread and by dump threads, which may
-  // overlap a traversal; the resolved-cache/pending locks provide synchronization.
+  // Dedups and pushes one invalidation onto the pending queue (EVICT wins over a pending REBUILD
+  // for the same tag; see the buffer's overflow-policy comment). Takes only
+  // _pending_chain_invalidations_lock; never allocates. Callable from the correlation path
+  // (correlateAdmittedLeakTag()), which runs under LivenessTracker's shared _table_lock and has no
+  // resolved-chain snapshot to filter against.
+  void queueChainInvalidation(jlong source_tag, ChainInvalidationKind kind);
+
+  // Dump-path drain: applies only the queued EVICT invalidations and leaves REBUILD entries
+  // pending for the BFS thread (see ChainInvalidationKind). May overlap a traversal; the
+  // resolved-cache/pending locks provide synchronization.
   void drainPendingChainInvalidations();
+
+  // BFS-thread drain (pollWatchedTargets()): applies EVICT entries like the dump path and rebuilds
+  // at most MAX_CHAIN_REBUILDS_PER_POLL current-generation cached chains per poll from the frontier
+  // via buildChainEvent(), overwriting on success and keeping the old chain on failure; eligible
+  // REBUILD entries over that cap are requeued for later polls. Independent of candidate/discovered
+  // slots, so it still works after runPass()'s terminal branch zeroed them.
+  void applyPendingChainInvalidations(jvmtiEnv *jvmti, JNIEnv *jni,
+                                      u64 current_search_ns);
 
   // Clears both pending buffers at cache/tag-generation boundaries without releasing capacity.
   void clearPendingChainInvalidations();
@@ -1248,6 +1541,7 @@ public:
 
   // Test accessor for _passes_since_last_progress.
   int passesSinceLastProgressForTest() const { return _passes_since_last_progress; }
+
   // Canary-lane backoff state - see _canary_backoff_mult's own comment.
   int canaryBackoffMultForTest() const { return _canary_backoff_mult; }
   u64 canaryPassEmaMsForTest() const { return _canary_pass_ema_ms; }
@@ -1258,6 +1552,13 @@ public:
     _last_canary_pass_ns = last_pass_ns;
   }
   void setOomRampActiveForTest(bool active) { _oom_ramp_active = active; }
+#ifdef UNIT_TEST
+  // Test-only LOCAL staging bound override; absent from profiler builds.
+  u32 _local_staging_budget_override_for_test = 0;
+  void setLocalStagingBudgetOverrideForTest(u32 budget) {
+    _local_staging_budget_override_for_test = budget;
+  }
+#endif
   int candidateCountForTest() const { return _candidate_count; }
   void setCandidateCountForTest(int n) { _candidate_count = n; }
   void setCandidateKlassIdForTest(int idx, u32 klass_id) {
@@ -1298,6 +1599,13 @@ public:
         : OS::nanotime() - (u64)ms_since_last_enum * 1000000ULL;
     _last_root_enum_safepoint_ms = last_enum_cost_ms;
   }
+  // Takes effect when an enumeration attempt reads the flag; it does not cancel an in-flight walk.
+  // Tests must disable injection before resetting the shared search.
+#ifdef DEBUG
+  void setRootEnumErrorInjectionForTest(bool enabled) {
+    _root_enum_error_injection.store(enabled, std::memory_order_release);
+  }
+#endif
   bool shouldRunRootEnumForTest(u64 now_ns, bool manual_first_pass) const {
     MutexLocker engine_guard(_engine_lock);
     return shouldRunRootEnum(now_ns, manual_first_pass);
@@ -1364,10 +1672,10 @@ public:
   // no thread is already running.
   void startThread();
 
-  // Stops and joins the BFS thread started by startThread(), mirroring BaseWallClock::stop()'s
-  // pthread_kill(WAKEUP_SIGNAL) + pthread_join() shape (wallClock.cpp) - WAKEUP_SIGNAL is already
-  // installed unconditionally in vmEntry.cpp, so no extra signal setup is needed here.
-  void stopThread();
+  // Stops and joins the BFS thread via the installed WAKEUP_SIGNAL.
+  // False means termination was not confirmed; callers must skip teardown and may retry the join.
+  // True also covers the no-thread case.
+  bool stopThread();
 
   bool enabled() const { return loadAcquire(_enabled); }
 
@@ -1397,13 +1705,9 @@ public:
   // frontierTable()'s existing rationale.
   ClassTagTable *classTags() { return &_class_tags; }
 
-  // Runs exactly one bounded BFS pass and returns. The first call for a search seeds
-  // FollowReferences from the heap roots (heap_filter=0, klass=NULL, initial_object=NULL - see this
-  // method's own comment in referenceChains.cpp for why FollowReferences rather than
-  // IterateThroughHeap); every later call resumes from the persisted frontier via expandFrontier()
-  // instead of re-walking from the roots (see expandFrontier()'s comment for why - re-walking from
-  // the roots each call would re-traverse the entire already-discovered subgraph every pass,
-  // defeating the point of a per-pass budget).
+  // Runs exactly one bounded BFS pass and returns. Root/stack-ref enumeration is mandatory on a
+  // search's first pass and repeats once rootEnumIntervalFloorNs() has elapsed; every pass then
+  // expands the persisted frontier via expandFrontier() rather than re-walking the whole graph.
   bool runPass(jvmtiEnv *jvmti, JNIEnv *jni, bool *out_truncated = nullptr);
 
   // Serialized entry points used by threadLoop(), the BFS thread.
@@ -1525,17 +1829,9 @@ public:
   // (livenessTracker.h).
   jlong tagAsRootForTest(jvmtiEnv *jvmti, JNIEnv *jni, jobject obj);
 
-  // Test seam - not part of the production API. Since ReferenceChainTracker is a process-wide
-  // singleton (ExternalProcessReferenceChainTest's own class javadoc explains why that matters:
-  // only the *first* test to ever call runPass() in a shared JVM gets a real root-seeded walk,
-  // since runPass() only re-walks from the roots once per search's whole lifetime), an in-process
-  // test that needs its own genuine first-ever root walk calls this at the start of its test body
-  // to force exactly that - releasing any tags a previous test's search still held, then resetting
-  // search/frontier state to the same "brand-new tracker" state restartSearch()
-  // (referenceChains.cpp) produces, plus the target- dedup/pending-event state restartSearch()
-  // itself intentionally leaves for pollWatchedTargets()/drainPendingChainEvents() to self-clear
-  // (this is an immediate, out-of-band reset - there is no next real pass here to observe the
-  // change and clear them the ordinary way).
+  // Shared-JVM tests must reset this singleton before a fresh search or inherit earlier search state.
+  // This seam releases old tags and clears frontier, candidate, cache, and pending-event state.
+  // Call only between tests; it stops and restarts the BFS thread around the reset.
   void resetSearchStateForTest(jvmtiEnv *jvmti, JNIEnv *jni);
 
   // Test seam - not part of the production API. Diagnostic-only: reports how far a given

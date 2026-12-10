@@ -62,7 +62,7 @@ expect() {
 
 SJ_ROOT="$TEMP_DIR/sigsetjmp"
 mkdir -p "$SJ_ROOT/$SRC"
-PAD_A='if (sigsetjmp(ctx, 1) != 0) { SIGNAL_HANDLER_UNWIND_AFTER_LONGJMP(); jmp_scope.restore(); return; }'
+PAD_A='if (sigsetjmp(ctx, ::CRASH_PROTECTION_SAVEMASK) != 0) { SIGNAL_HANDLER_UNWIND_AFTER_LONGJMP(); jmp_scope.restore(); return; }'
 
 # sigsetjmp_case <case> <file body>; prints output, returns the checker's exit code.
 sigsetjmp_case() {
@@ -94,13 +94,33 @@ rc=0; out=$(sigsetjmp_case enclosing_brace "  JmpCtxScope jmp_scope{pt};
 expect "T1e brace-init guard in enclosing block" 0 "$rc" "$out" "OK (1 calls"
 
 rc=0; out=$(sigsetjmp_case pad_mismatch "  JmpCtxScope a{pt};
-  if (sigsetjmp(ctx, 1) != 0) { SIGNAL_HANDLER_UNWIND_AFTER_LONGJMP(); b.restore(); return; }") || rc=$?
+  if (sigsetjmp(ctx, ::CRASH_PROTECTION_SAVEMASK) != 0) { SIGNAL_HANDLER_UNWIND_AFTER_LONGJMP(); b.restore(); return; }") || rc=$?
 expect "T1f brace-init guard, pad name mismatch" 1 "$rc" "$out" \
   "restores 'b' but the JmpCtxScope in effect is 'a'"
+
+rc=0; out=$(sigsetjmp_case literal_savemask "  JmpCtxScope jmp_scope(pt);
+  if (sigsetjmp(ctx, 1) != 0) { SIGNAL_HANDLER_UNWIND_AFTER_LONGJMP(); jmp_scope.restore(); return; }") || rc=$?
+expect "T1i literal savemask 1 is rejected" 1 "$rc" "$out" "savemask is '1', must be ::CRASH_PROTECTION_SAVEMASK"
+
+rc=0; out=$(sigsetjmp_case unqualified_savemask "  JmpCtxScope jmp_scope(pt);
+  if (sigsetjmp(ctx, CRASH_PROTECTION_SAVEMASK) != 0) { SIGNAL_HANDLER_UNWIND_AFTER_LONGJMP(); jmp_scope.restore(); return; }") || rc=$?
+expect "T1j unqualified savemask constant is rejected" 1 "$rc" "$out" "savemask is 'CRASH_PROTECTION_SAVEMASK', must be ::CRASH_PROTECTION_SAVEMASK"
 
 rc=0; out=$(python3 "$SIGSETJMP" 2>&1) || rc=$?
 # Pins the exception count, not the call count: a new compliant sigsetjmp site must not fail this.
 expect "T1g tracked tree" 0 "$rc" "$out" " calls, 1 known exception(s))"
+
+# Tracked mode reads C/C++ sources only: the native AGENTS.md quotes sigsetjmp(ctx, 1).
+SJ_GIT="$TEMP_DIR/sigsetjmp-tracked"
+mkdir -p "$SJ_GIT/$SRC" && git -C "$SJ_GIT" init -q
+printf 'void f() {\n  if (sigsetjmp(ctx, 1) != 0) { return; }\n}\n' > "$SJ_GIT/$SRC/bad.cpp"
+cp "$SJ_GIT/$SRC/bad.cpp" "$SJ_GIT/$SRC/bad.h"
+cp "$SJ_GIT/$SRC/bad.cpp" "$SJ_GIT/$SRC/notes.md"
+git -C "$SJ_GIT" add -f "$SRC"
+rc=0; out=$(python3 "$SIGSETJMP" --root "$SJ_GIT" 2>&1) || rc=$?
+expect "T1h tracked mode checks .cpp files" 1 "$rc" "$out" "$SRC/bad.cpp:2: no JmpCtxScope"
+expect "T1h tracked mode checks .h files" 1 "$rc" "$out" "$SRC/bad.h:2: no JmpCtxScope"
+if [[ "$out" == *notes.md* ]]; then fail "T1h tracked mode reads a non-source file:"$'\n'"$out"; else pass; fi
 
 # --- T2: check-jvm-boundary-includes.py include forms --------------------------
 
@@ -363,7 +383,7 @@ if [ "$n" -lt 2 ]; then fail "T4 RefCountGuard.md mentions REFCOUNT_NESTED_OVERF
 rc=0; out=$(python3 "$ROOT/utils/check-claude-md.py" 2>&1) || rc=$?
 expect "T4 tracked CLAUDE.md is canonical" 0 "$rc" "$out" "CLAUDE.md: OK"
 
-for s in check-copyright.py check-claude-md.py check-knowledgebase.py check-skills.py; do
+for s in check-copyright.py check-claude-md.py check-knowledgebase.py check-skills.py check-native-agents.py check-cpp-exceptions.py; do
   if grep -q "\"$s\"" "$GRADLE"; then pass; else fail "T4 qualityChecks does not run $s"; fi
 done
 
@@ -372,6 +392,9 @@ expect "T4 tracked memories carry cairn frontmatter" 0 "$rc" "$out" "knowledgeba
 
 rc=0; out=$(python3 "$ROOT/utils/check-skills.py" 2>&1) || rc=$?
 expect "T4 tracked skills load and AGENTS.md names only existing skills" 0 "$rc" "$out" "skills: OK"
+
+rc=0; out=$(python3 "$ROOT/utils/check-native-agents.py" 2>&1) || rc=$?
+expect "T4 native-code stubs match the Pi directory list" 0 "$rc" "$out" "native agents: OK"
 
 # --- T5: check-copyright.py over a branch's added and modified files ---------
 
@@ -492,6 +515,10 @@ rc=0; out=$(python3 "$CM" --root "$CM_ROOT" --write 2>&1) || rc=$?
 expect "T6b --write" 0 "$rc" "$out" "CLAUDE.md: written"
 rc=0; out=$(python3 "$CM" --root "$CM_ROOT" 2>&1) || rc=$?
 expect "T6c canonical CLAUDE.md" 0 "$rc" "$out" "CLAUDE.md: OK"
+# The cairn hook skips a CLAUDE.md under 400 characters that names AGENTS.md; a longer stub gets its block.
+size=$(wc -c < "$CM_ROOT/CLAUDE.md")
+rc=0; [ "$size" -lt 400 ] && grep -q "AGENTS.md" "$CM_ROOT/CLAUDE.md" || rc=1
+expect "T6c2 canonical stub stays short enough for the cairn hook to skip (size $size)" 0 "$rc" ""
 CAIRN=$'<!-- cairn:knowledgebase begin (managed by cairn; do not edit manually) -->\n## Cairn\n\ntext\n<!-- cairn:knowledgebase end -->\n\n'
 add_cairn() {  # inserts $CAIRN after the heading, $1 times
   local i; { head -2 "$CM_ROOT/CLAUDE.md"; for ((i = 0; i < $1; i++)); do printf '%s' "$CAIRN"; done
@@ -544,6 +571,61 @@ add_cairn 1 && (cd "$CM_ROOT" && git commit -qam "cairn block")
 python3 "$CM" --root "$CM_ROOT" --write >/dev/null && (cd "$CM_ROOT" && git commit -qam canonical)
 rc=0; out=$(python3 "$CM" --root "$CM_ROOT" --head HEAD~1 2>&1) || rc=$?
 expect "T6n --head never ignores a committed cairn block" 1 "$rc" "$out" "differs from the canonical stub"
+# Both accepted texts, pinned as literals rather than through the script's own constants.
+REDIRECT_TEXT="$TEMP_DIR/redirect.md"
+cat > "$REDIRECT_TEXT" <<'EOF'
+# CLAUDE.md
+
+**This file redirects to AGENTS.md for tooling-agnostic project instructions.**
+
+Read and follow all instructions in [AGENTS.md](AGENTS.md) in this directory.
+
+All project guidance, build commands, architecture details, and development guidelines
+are maintained in AGENTS.md to support multiple AI coding tools.
+
+## Compact Instructions
+
+When compacting this conversation, prioritize keeping: decisions made, code/config diffs,
+open questions, and file:line references. Drop raw tool output that can be re-fetched on
+demand — full file contents, grep/search dumps, build/test logs — summarize these to a
+one-line pointer (what was read/run and the conclusion) instead of retaining them verbatim.
+EOF
+STUB_TEXT="$TEMP_DIR/stub.md"
+printf '# CLAUDE.md\n\n@AGENTS.md\n' > "$STUB_TEXT"
+CM_ROOT="$TEMP_DIR/claude-md-literal"
+mkdir -p "$CM_ROOT" && (cd "$CM_ROOT" && git init -q && git config user.email t@example.com && git config user.name t)
+python3 "$CM" --root "$CM_ROOT" --write >/dev/null
+if cmp -s "$CM_ROOT/CLAUDE.md" "$STUB_TEXT"; then pass; else fail "T6o --write does not write the stub text"; fi
+cm_commit() {  # cm_commit <file>: commits <file> as CLAUDE.md
+  cp "$1" "$CM_ROOT/CLAUDE.md" && (cd "$CM_ROOT" && git add CLAUDE.md && git commit -qm "$(basename "$1")")
+}
+for text in "$REDIRECT_TEXT" "$STUB_TEXT"; do
+  t=$(basename "$text" .md)
+  cm_commit "$text"
+  rc=0; out=$(python3 "$CM" --root "$CM_ROOT" 2>&1) || rc=$?
+  expect "T6o committed $t text" 0 "$rc" "$out" "CLAUDE.md: OK"
+  rc=0; out=$(python3 -I -c "$(cat "$CM")" --root "$CM_ROOT" --head HEAD 2>&1) || rc=$?
+  expect "T6o --head on the committed $t text" 0 "$rc" "$out" "CLAUDE.md: OK"
+  add_cairn 1
+  rc=0; out=$(python3 "$CM" --root "$CM_ROOT" 2>&1) || rc=$?
+  expect "T6o $t text with one uncommitted cairn block" 0 "$rc" "$out" "uncommitted cairn block ignored"
+  (cd "$CM_ROOT" && git commit -qam "commit the block")
+  rc=0; out=$(python3 "$CM" --root "$CM_ROOT" 2>&1) || rc=$?
+  expect "T6o $t text with a committed cairn block" 1 "$rc" "$out" "differs from the canonical stub"
+done
+# A block is ignored only over the committed text itself, not over the other accepted text.
+cm_commit "$REDIRECT_TEXT" && cp "$STUB_TEXT" "$CM_ROOT/CLAUDE.md" && add_cairn 1
+rc=0; out=$(python3 "$CM" --root "$CM_ROOT" 2>&1) || rc=$?
+expect "T6p stub plus a block over a committed redirect" 1 "$rc" "$out" "differs from the canonical stub"
+cm_commit "$STUB_TEXT" && cp "$REDIRECT_TEXT" "$CM_ROOT/CLAUDE.md" && add_cairn 1
+rc=0; out=$(python3 "$CM" --root "$CM_ROOT" 2>&1) || rc=$?
+expect "T6p redirect plus a block over a committed stub" 1 "$rc" "$out" "differs from the canonical stub"
+for variant in '# CLAUDE.md\n\nAGENTS.md\n' '# CLAUDE.md\n\n@AGENTS.md' '# CLAUDE.md\n\n@AGENTS.md\n\n## Build\n' \
+               '# CLAUDE.md\n@AGENTS.md\n'; do
+  printf "$variant" > "$CM_ROOT/CLAUDE.md"
+  rc=0; out=$(python3 "$CM" --root "$CM_ROOT" 2>&1) || rc=$?
+  expect "T6q near-stub '$variant'" 1 "$rc" "$out" "differs from the canonical stub"
+done
 
 # --- T7: check-knowledgebase.py ------------------------------------------------
 
@@ -748,6 +830,190 @@ sk_reset; skill good-one "name: good-one" "$(printf 'description: caf\xe9')"
 sk; expect "T8at SKILL.md that is not valid UTF-8" 1 "$rc" "$out" "good-one/SKILL.md: not valid UTF-8 at byte"
 sk_reset; skill good-one "name: good-one" "$(printf '"description": x')"
 sk; expect "T8au quoted key" 1 "$rc" "$out" "line 3: expected \`key: value\` at column 0"
+
+# --- T9: check-native-agents.py ------------------------------------------------
+
+NA="$ROOT/utils/check-native-agents.py"
+NA_ROOT="$TEMP_DIR/native-agents"
+na() { rc=0; out=$(python3 "$NA" --root "$NA_ROOT" 2>&1) || rc=$?; }
+na_track() { git -C "$NA_ROOT" add -f "$@"; }
+na_reset() {  # a valid tree: the list, the instruction file, two stubs, the root line
+  rm -rf "$NA_ROOT" && mkdir -p "$NA_ROOT/.pi" "$NA_ROOT/lib/cpp" "$NA_ROOT/lib/test"
+  git -C "$NA_ROOT" init -q
+  printf '{"instructions": "lib/cpp/AGENTS.md", "dirs": ["lib/cpp", "lib/test"]}\n' > "$NA_ROOT/.pi/native-agents.json"
+  echo rules > "$NA_ROOT/lib/cpp/AGENTS.md"
+  echo '@AGENTS.md' > "$NA_ROOT/lib/cpp/CLAUDE.md"
+  echo '@../cpp/AGENTS.md' > "$NA_ROOT/lib/test/CLAUDE.md"
+  echo 'Before you change `lib/cpp` or `lib/test`, read [lib/cpp/AGENTS.md](lib/cpp/AGENTS.md).' > "$NA_ROOT/AGENTS.md"
+  echo '@AGENTS.md' > "$NA_ROOT/CLAUDE.md"
+  na_track .pi lib AGENTS.md CLAUDE.md
+}
+na_reset
+na; expect "T9a valid list, stubs and root line" 0 "$rc" "$out" "native agents: OK"
+na_reset; git -C "$NA_ROOT" rm -q --cached lib/test/CLAUDE.md
+na; expect "T9b covered dir without a tracked stub" 1 "$rc" "$out" "lib/test/CLAUDE.md: missing"
+na_reset; rm "$NA_ROOT/lib/test/CLAUDE.md"
+na; expect "T9c tracked stub missing from the working tree" 1 "$rc" "$out" "lib/test/CLAUDE.md: cannot read"
+na_reset; printf '@../cpp/AGENTS.md\nmore guidance\n' > "$NA_ROOT/lib/test/CLAUDE.md"
+na; expect "T9d stub with a second line" 1 "$rc" "$out" "lib/test/CLAUDE.md: must hold only the line"
+na_reset; echo '../cpp/AGENTS.md' > "$NA_ROOT/lib/test/CLAUDE.md"
+na; expect "T9e stub line without @" 1 "$rc" "$out" "lib/test/CLAUDE.md: must hold only the line"
+na_reset; echo '@../gone/AGENTS.md' > "$NA_ROOT/lib/test/CLAUDE.md"
+na; expect "T9f stub imports a missing file" 1 "$rc" "$out" "imports lib/gone/AGENTS.md, expected lib/cpp/AGENTS.md"
+na_reset; echo '@AGENTS.md' > "$NA_ROOT/lib/test/CLAUDE.md"
+na; expect "T9g stub imports another file" 1 "$rc" "$out" "imports lib/test/AGENTS.md, expected lib/cpp/AGENTS.md"
+na_reset; mkdir -p "$NA_ROOT/other" && echo '@../lib/cpp/AGENTS.md' > "$NA_ROOT/other/CLAUDE.md" && na_track other
+na; expect "T9h nested stub not in the Pi list" 1 "$rc" "$out" "other/CLAUDE.md: not in .pi/native-agents.json"
+na_reset; mkdir -p "$NA_ROOT/draft" && echo x > "$NA_ROOT/draft/CLAUDE.md"
+na; expect "T9i untracked nested CLAUDE.md is ignored" 0 "$rc" "$out" "native agents: OK"
+na_reset; printf '{"instructions": "lib/cpp/AGENTS.md", "dirs": ["lib/cpp", "lib/test", "lib/cpp"]}\n' > "$NA_ROOT/.pi/native-agents.json"
+na; expect "T9j directory listed twice" 1 "$rc" "$out" "lib/cpp is listed twice"
+na_reset; git -C "$NA_ROOT" rm -q --cached lib/cpp/AGENTS.md
+na; expect "T9k untracked instruction file" 1 "$rc" "$out" "instruction file lib/cpp/AGENTS.md is not tracked"
+na_reset; echo 'Before you change `lib/cpp`, read [lib/cpp/AGENTS.md](lib/cpp/AGENTS.md).' > "$NA_ROOT/AGENTS.md"
+na; expect "T9l root AGENTS.md omits a covered dir" 1 "$rc" "$out" "AGENTS.md: does not name lib/test"
+na_reset; echo 'Before you change `lib/cpp` or `lib/test`, read the native file.' > "$NA_ROOT/AGENTS.md"
+na; expect "T9m root AGENTS.md omits the instruction file" 1 "$rc" "$out" "AGENTS.md: does not name lib/cpp/AGENTS.md"
+na_reset; rm "$NA_ROOT/.pi/native-agents.json"
+na; expect "T9n list missing" 2 "$rc" "$out" "error: cannot read .pi/native-agents.json"
+na_reset; echo '{"dirs": ' > "$NA_ROOT/.pi/native-agents.json"
+na; expect "T9o list is not JSON" 2 "$rc" "$out" "not valid JSON"
+for bad in '[]' '{"dirs": []}' '{"instructions": "x", "dirs": "lib/cpp"}' '{"instructions": "x", "dirs": [1]}'; do
+  na_reset; echo "$bad" > "$NA_ROOT/.pi/native-agents.json"
+  na; expect "T9p list of the wrong shape <$bad>" 2 "$rc" "$out" "expected {\"instructions\""
+done
+na_reset; rm "$NA_ROOT/AGENTS.md"
+na; expect "T9q root AGENTS.md missing" 2 "$rc" "$out" "error: cannot read AGENTS.md"
+rm -rf "$NA_ROOT/.git"
+na; expect "T9r environment error outside a checkout" 2 "$rc" "$out" "error:"
+
+# --- T10: check-cpp-exceptions.py keyword, blanking and exception-list -------
+
+EXC="$ROOT/utils/check-cpp-exceptions.py"
+EXC_ROOT="$TEMP_DIR/exc"
+mkdir -p "$EXC_ROOT/$SRC" && git -C "$EXC_ROOT" init -q
+
+cat > "$EXC_ROOT/$SRC/bad.cpp" <<'EOF'
+void f() {
+  try { g(); } catch (const std::bad_alloc&) { }
+  try { h(); }
+  throw std::logic_error("unreachable");
+  // comments may say try, catch, throw and std::rethrow_exception
+  const char* s = "and strings may say throw";
+  const char* raw = R"(raw strings may say throw)";
+  int a = 1'000; int b = 2'000;
+  std::rethrow_exception(e);
+  __cxa_throw(o);
+}
+EOF
+cp "$EXC_ROOT/$SRC/bad.cpp" "$EXC_ROOT/$SRC/bad.h"
+cat > "$EXC_ROOT/$SRC/notes.md" <<'EOF'
+The rule text mentions throw, try and catch.
+EOF
+git -C "$EXC_ROOT" add -f "$SRC"
+
+# A second repo with only bad.cpp tracked: the exception-list cases must not
+# be confused by bad.h flagging the same keywords.
+EXC2_ROOT="$TEMP_DIR/exc2"
+mkdir -p "$EXC2_ROOT/$SRC" && git -C "$EXC2_ROOT" init -q
+cp "$EXC_ROOT/$SRC/bad.cpp" "$EXC2_ROOT/$SRC/bad.cpp"
+git -C "$EXC2_ROOT" add -f "$SRC"
+
+# File mode: every keyword hits; comments, strings, raw strings and digit
+# separators do not.
+rc=0; out=$(python3 "$EXC" --root "$EXC_ROOT" "$SRC/bad.cpp" 2>&1) || rc=$?
+expect "T10a file mode flags keywords" 1 "$rc" "$out" "$SRC/bad.cpp:2: C++ exceptions are forbidden"
+expect "T10b catch flagged" 1 "$rc" "$out" "(catch)"
+expect "T10b2 helper flagged" 1 "$rc" "$out" "(rethrow_exception)"
+expect "T10b3 cxa flagged" 1 "$rc" "$out" "(__cxa_throw)"
+n=$(printf '%s' "$out" | grep -c 'forbidden in native code' || true)
+if [ "$n" -eq 6 ]; then pass; else fail "T10c exactly 6 hits in bad.cpp (try x2, throw, rethrow_exception, __cxa_throw; catch), got $n"; fi
+if [[ "$out" == *"1'000"* ]]; then fail "T10c2 digit separators blanked as literals:"$'\n'"$out"; else pass; fi
+
+# A keyword between digit separators must stay flagged: blanking them as
+# character literals would hide it.
+DS_ROOT="$TEMP_DIR/exc-ds"
+mkdir -p "$DS_ROOT/$SRC"
+printf 'int a = 1%s000; throw 1; int b = 2%s000;\n' "'" "'" > "$DS_ROOT/$SRC/sep.cpp"
+rc=0; out=$(python3 "$EXC" --root "$DS_ROOT" "$SRC/sep.cpp" 2>&1) || rc=$?
+expect "T10c3 throw between digit separators flagged" 1 "$rc" "$out" "(throw)"
+
+# Raw-string bodies are blanked: a throw inside one must not be flagged.
+RS_ROOT="$TEMP_DIR/exc-rs"
+mkdir -p "$RS_ROOT/$SRC"
+printf 'const char* s = R"(throw inside raw string)";\n' > "$RS_ROOT/$SRC/raw.cpp"
+rc=0; out=$(python3 "$EXC" --root "$RS_ROOT" "$SRC/raw.cpp" 2>&1) || rc=$?
+expect "T10c4 raw-string body blanked" 0 "$rc" "$out" "native exceptions: OK (0 keywords"
+
+# Environment error: the root is not a git checkout.
+NC_ROOT="$TEMP_DIR/exc-nogit"
+mkdir -p "$NC_ROOT/$SRC"
+rc=0; out=$(python3 "$EXC" --root "$NC_ROOT" 2>&1) || rc=$?
+expect "T10c5 environment error outside a checkout" 2 "$rc" "$out" "error: git ls-files failed"
+
+rc=0; out=$(python3 "$EXC" --root "$EXC_ROOT" 2>&1) || rc=$?
+expect "T10d tracked mode checks .cpp and .h" 1 "$rc" "$out" "$SRC/bad.h:3: C++ exceptions are forbidden"
+if [[ "$out" == *notes.md* ]]; then fail "T10e tracked mode reads a non-source file:"$'\n'"$out"; else pass; fi
+
+# The real tree is clean and has no known exceptions; a new compliant native
+# source must not fail this.
+rc=0; out=$(python3 "$EXC" 2>&1) || rc=$?
+expect "T10f tracked tree clean" 0 "$rc" "$out" "native exceptions: OK (0 keywords, 0 known exception(s))"
+
+# Exception-list behavior, exercised through the module: an entry exempts
+# exactly one occurrence of its keyword, and an entry whose occurrence
+# disappeared fails as stale.
+run_exc_module() {
+  # Tracked mode: the stale-exception check runs only without file arguments.
+  python3 - "$EXC" "$EXC2_ROOT" "$1" <<'EOF' 2>&1
+import importlib.util, sys
+
+path, root, case = sys.argv[1:4]
+spec = importlib.util.spec_from_file_location("check_cpp_exceptions", path)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+# Exception keys are relative to mod.SRC (the tracked-mode view of the file).
+rel = "bad.cpp"
+if case == "exempt_first":
+    mod.KNOWN_EXCEPTIONS = {(rel, "try", 1)}
+elif case == "exempt_second":
+    mod.KNOWN_EXCEPTIONS = {(rel, "try", 2)}
+elif case == "stale":
+    mod.KNOWN_EXCEPTIONS = {(rel, "goto", 1)}
+sys.exit(mod.main(["--root", root]))
+EOF
+}
+# File mode skips stale detection by design: the same stale key over a file
+# argument must not report it.
+rc=0; out=$(python3 - "$EXC" "$EXC2_ROOT" <<'EOF' 2>&1
+import importlib.util, sys
+
+path, root = sys.argv[1:3]
+spec = importlib.util.spec_from_file_location("check_cpp_exceptions", path)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+mod.KNOWN_EXCEPTIONS = {("bad.cpp", "goto", 1)}
+sys.exit(mod.main(["--root", root, "ddprof-lib/src/main/cpp/bad.cpp"]))
+EOF
+) || rc=$?
+expect "T10h2 file mode skips stale detection" 1 "$rc" "$out" "(try)"
+if [[ "$out" == *"no longer found"* ]]; then fail "T10h2 file mode reports a stale entry:"$'\n'"$out"; else pass; fi
+rc=0; out=$(run_exc_module exempt_first) || rc=$?
+expect "T10g first try exempt, second still flagged" 1 "$rc" "$out" "$SRC/bad.cpp:3: C++ exceptions are forbidden in native code (try)"
+if printf '%s' "$out" | grep -q "$SRC/bad.cpp:2: .* (try)"; then
+  fail "T10g the listed occurrence is not exempt:"$'\n'"$out"
+else
+  pass
+fi
+rc=0; out=$(run_exc_module exempt_second) || rc=$?
+expect "T10g2 second try exempt, first still flagged" 1 "$rc" "$out" "$SRC/bad.cpp:2: C++ exceptions are forbidden in native code (try)"
+if printf '%s' "$out" | grep -q "$SRC/bad.cpp:3: .* (try)"; then
+  fail "T10g2 the listed occurrence is not exempt:"$'\n'"$out"
+else
+  pass
+fi
+rc=0; out=$(run_exc_module stale) || rc=$?
+expect "T10h stale exception entry fails" 1 "$rc" "$out" "known exception goto #1 no longer found"
 
 # --- Summary -----------------------------------------------------------------
 

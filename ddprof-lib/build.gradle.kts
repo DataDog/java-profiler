@@ -249,7 +249,7 @@ if (project.hasProperty("enableCoverage")) {
 
   // gcovr flags coverageReport depends on (see its command line below); 8.3 is the
   // first gcovr that accepts all of them.
-  val requiredGcovrFlags = listOf("--gcov-ignore-parse-errors", "negative_hits.warn_once_per_file", "--gcov-suspicious-hits-threshold")
+  val requiredGcovrFlags = listOf("--gcov-ignore-parse-errors", "negative_hits.warn_once_per_file", "--gcov-suspicious-hits-threshold", "--merge-mode-functions")
 
   // Fails fast -- before ~30 minutes of instrumented builds and test runs -- when a tool
   // the coverage run needs is missing, reporting every problem at once with how to fix it.
@@ -439,6 +439,10 @@ if (project.hasProperty("enableCoverage")) {
         // hit ~4.4e9 over testCoverage + testSlowCoverage). Real counts stay far below
         // 1e15 (1e9 hits/s for ~11 days), while wrapped/garbage counts land near 2^64.
         "--gcov-suspicious-hits-threshold=1000000000000000",
+        // Headers compile differently per target (e.g. dictionary.h's test hooks exist only
+        // in gtest builds), so one function appears on different lines across .gcda files;
+        // the default strict merge aborts on that.
+        "--merge-mode-functions=merge-use-line-min",
         gtestObjDir.get().asFile.absolutePath,
         libObjDir.get().asFile.absolutePath,
       )
@@ -516,11 +520,13 @@ tasks.register("qualityChecks") {
     "check-jvm-boundary-includes.py",
     "check-doc-index.py",
     "check-sigsetjmp-shape.py",
+    "check-cpp-exceptions.py",
     "check-tracked-artifacts.py",
     "check-copyright.py",
     "check-claude-md.py",
     "check-knowledgebase.py",
     "check-skills.py",
+    "check-native-agents.py",
   ).map { File(root, "utils/$it") }
 
   doLast {

@@ -40,13 +40,13 @@ This ensures:
 
 2. **`libraryPatcher_linux.cpp`** - GOT patching:
    - `LibraryPatcher::patch_sigaction_in_library()` - Patches the sigaction GOT entry in one library
-   - `LibraryPatcher::patch_sigaction()` - Patches every loaded library not yet patched; a no-op until `LibraryPatcher::initialize()` has run
+   - `LibraryPatcher::patch_sigaction()` - Patches every loaded library not yet patched; a no-op until `LibraryPatcher::initialize_persistent()` has run
 
 3. **`codeCache.cpp`** - Import tracking:
    - Tracks `sigaction` imports in loaded libraries (via `im_sigaction`)
 
 4. **`profiler.cpp`** / **`libraries.cpp`** - Integration:
-   - `Profiler::setupSignalHandlers()` - Installs our handlers (HotSpot and OpenJ9 only) and calls `patch_sigaction()`
+   - `Profiler::setupSignalHandlers()` - Installs our handlers on every JVM and calls `patch_sigaction()`
    - `Profiler::dlopen_hook()` - After a successful `dlopen`, calls `Libraries::refresh()` (or, in a signal context, marks the library set dirty for the refresher thread)
    - `Libraries::refresh()` - Parses new libraries and calls `patch_sigaction()`
    - `Profiler::switchLibraryTrap()` - Enables/disables the dlopen hook
@@ -61,9 +61,14 @@ JVM Initialization
             ├── OS::replaceSigsegvHandler() / replaceSigbusHandler()
             └── LibraryPatcher::patch_sigaction()    no-op if LibraryPatcher is not initialized yet
 
+Java API init (JavaProfiler.getInstance() -> init0)
+    └── Profiler::init()                             (once, state NEW)
+        └── LibraryPatcher::initialize_persistent()  enables patching
+
 Profiling Start
     └── Profiler::start()
-        ├── LibraryPatcher::initialize()             enables patching
+        ├── LibraryPatcher::initialize_persistent()  idempotent; the first call on the
+        │                                            -agentpath path (VMInit -> run())
         ├── Libraries::startRefresher()
         └── switchLibraryTrap(true)                  enable dlopen hook
 
@@ -72,7 +77,7 @@ Library Load (via dlopen) / refresher tick with dirty flag
         └── LibraryPatcher::patch_sigaction()        patch every loaded, not-yet-patched lib
 ```
 
-`LibraryPatcher::initialize()` is first called from `Profiler::start()`, which normally runs after `VM::ready()`. In that order the `patch_sigaction()` call in `setupSignalHandlers()` returns immediately, and libraries loaded before `start()` are patched by the first `Libraries::refresh()` after it (triggered by a `dlopen` or by the refresher thread when the library set is marked dirty). GOT patches are not undone by `stop()`.
+`LibraryPatcher::initialize_persistent()` is first called from `Profiler::init()` (Java API path) or `Profiler::start()` (`-agentpath` path), both of which normally run after `VM::ready()`. In that order the `patch_sigaction()` call in `setupSignalHandlers()` returns immediately, and libraries loaded before then are patched by the next `Libraries::refresh()` (triggered by a `dlopen`, by the refresher thread when the library set is marked dirty, or by `start()`'s first `updateSymbols()`). The `sigaction` and `pthread_create` GOT patches are persistent: `stop()` (`LibraryPatcher::unpatch_recording_hooks()`) only undoes the socket hooks.
 
 ### Signal Handler Chain
 
@@ -125,7 +130,7 @@ GOT patching allows us to intercept function calls from specific libraries witho
 
 ## Limitations
 
-1. Only works on Linux (uses ELF GOT patching), and only on HotSpot and OpenJ9, where our handlers are installed
+1. Only works on Linux (uses ELF GOT patching)
 2. Requires the library to call `sigaction()` via PLT (not inline)
 3. Library must be dynamically linked
 4. Only SA_SIGINFO (3-arg) handlers are chained; 1-arg handlers pass through

@@ -2,12 +2,12 @@
 
 ## Overview
 
-The native memory profiler tracks heap allocations made through the C standard
-library (`malloc`, `calloc`, `realloc`, `posix_memalign`, `aligned_alloc`). It
-instruments these functions at the GOT (Global Offset Table) level so that every
-intercepted call is accounted for without modifying application source code or
-requiring a custom allocator. `free` is **not** hooked: there is no `free_hook`, and
-free events are not recorded.
+The native memory profiler tracks allocations made through the C allocation
+functions (`malloc`, `calloc`, `realloc`, `posix_memalign`, `aligned_alloc`). While
+native-memory sampling is active, it patches importing libraries' GOT (Global
+Offset Table) entries and records sampled allocations without modifying application
+source code or requiring a custom allocator. `free` is **not** hooked: there is no
+`free_hook`, and free events are not recorded.
 
 Sampled allocation events carry a full Java + native stack trace and are emitted as
 `datadog.NativeMemoryAllocation` JFR events.
@@ -49,8 +49,10 @@ one event per 512 KiB allocated). Passing `nativemem=0` records every allocation
 ## GOT Patching
 
 The profiler redirects allocator calls by writing hook function addresses directly
-into the importing library's GOT. This is cheaper than `LD_PRELOAD` (no process
-restart) and works for libraries loaded at any time.
+into the importing library's GOT. This avoids requiring `LD_PRELOAD` or a process
+restart. It patches libraries already loaded when a native-memory session starts
+and libraries discovered by `Libraries::refresh()` while sampling is active. A later
+admitted start also patches libraries loaded while sampling was stopped.
 
 ### Import IDs
 
@@ -82,54 +84,137 @@ unless `running() && ret != NULL && size != 0`.
 
 ## Initialization Sequence
 
-The GOT-patching state lives in `MallocHooker` (`_patch_lock`, `_patched_libs`,
-`_initialized`); the sampling state lives in `MallocTracer`. `MallocTracer::start()`
-(called on every profiler start that requests `nativemem`) runs:
+The GOT-patching state lives in `MallocHooker` (`_patched_libs`, `_initialized`, and
+`_entries`), guarded by `LibraryPatcher::_lock` during Linux walks and by `_patch_lock`
+on macOS. The platform implementations of `patchLibraries()` and `unpatchLibraries()`
+are in `mallocTracer_linux.cpp` and `mallocTracer_macos.cpp`; the sampling state lives
+in `MallocTracer`. For every profiler start that requests `nativemem`,
+`MallocTracer::start()` resets the per-session interval, Poisson counter, sample count,
+PID controller and timestamp, then calls `MallocHooker::initialize()` before publishing
+`_running` or patching other libraries.
 
-1. Resets per-session sampling state: `_configured_interval` / `_interval` (from
-   `nativemem`), `_bytes_until_sample` (a fresh Poisson draw, or 0 when the interval
-   is ≤ 1), `_sample_count`, the PID controller (`_pid.reset()`), and
-   `_last_config_update_ts`.
+On the fresh path (`_initialized == false`), initialization:
 
-2. Calls **`MallocHooker::initialize()`**, which does its work only on the first call
-   (later calls return the cached result). If it fails to resolve the symbols,
-   `start()` returns an error and native memory profiling is unavailable. On the first
-   call it:
+1. Locates the profiler's own `CodeCache`. If it cannot find it, it caches the same
+   resolution-failure state as a required-symbol failure and returns the existing
+   malloc-symbol resolution error.
+2. Calls `resolveMallocSymbols()` so the profiler's own allocator imports are resolved.
+   Resolution can call allocation functions; startup is not allocation-free.
+3. Reads the profiler's five allocation imports in PRIMARY and SECONDARY slots with
+   the read-only `CodeCache::peekImport(id, type)` accessor. Missing slots and NULL
+   values remain absent. The candidate forwarding values are the PRIMARY slot values.
+4. If the required malloc candidate is NULL, caches `_initialized = true` and returns
+   the existing resolution error. This path returns before saving pointers, probing
+   nested allocators, marking hooks, seeding the PRNG, or running admission.
+5. Runs admission over the current slot values and candidate forwarding values before
+   changing `_orig_*`. It compares stripped addresses but never modifies stored
+   callable pointers, deduplicates a fixed set of at most 15 targets, and combines
+   per-target results as `DDPROF` > `INDETERMINATE` > `NOT_RECOGNIZED`.
+6. On `DDPROF` or `INDETERMINATE`, returns the corresponding startup error without
+   committing `_orig_*`, probing, marking hooks, seeding the PRNG, setting `_running`,
+   or calling `MallocHooker::patchLibraries()`. A fresh rejection leaves
+   `_initialized` false; the next request rechecks the current slots and candidates.
+7. On admission, commits `_orig_*` from the captured candidate values, then runs
+   `detectNestedMalloc()`, marks the five hook functions with `MARK_JAVA_PROFILER`,
+   seeds the shared xoroshiro128+ PRNG from `TSC::ticks()`, and sets `_initialized`.
 
-   a. **`resolveMallocSymbols()`** — calls each intercepted function at least once so
-      the profiler library's own PLT stubs are resolved by the dynamic linker. This
-      ensures that subsequent `SAVE_IMPORT` reads get the real libc function pointers
-      rather than the PLT resolver.
+`detectNestedMalloc()` probes the saved `calloc` target only when both it and the saved
+`malloc` target are non-NULL and its owner library has a valid `UnloadProtection` handle.
+It probes the saved `posix_memalign` target only when both it and the saved `aligned_alloc`
+target are non-NULL and that owner handle is valid. Each probe temporarily patches the
+owner image's relevant import, makes one call, and restores the slot. If nesting is
+observed, `patchLibraries()` skips patching that operation in every library; it patches
+the inner `malloc` or `aligned_alloc` import instead, so the nested allocator call is
+recorded once.
 
-   b. **`SAVE_IMPORT(func)`** — reads the resolved GOT entry for each symbol from the
-      profiler library's own import table and stores it in the corresponding
-      `_orig_<func>` static pointer.
+On the cached path, a NULL `_orig_malloc` retains the existing resolution error. Otherwise,
+initialization locates its own `CodeCache`; if it is unavailable, it returns
+`INDETERMINATE` with `NO_OWN_LIBRARY`. It then reads the current PRIMARY and SECONDARY
+slots again and re-evaluates them together with the saved `_orig_*` forwarding pointers.
+It does not cache an admission verdict or rewrite saved pointers. A rejection returns
+before `_running` is published; an admitted request continues to `patchLibraries()`.
 
-   c. **`detectNestedMalloc()`** — probes whether the platform's `calloc`
-      implementation calls `malloc` internally (as musl does), and whether
-      `posix_memalign` calls `aligned_alloc` internally. It temporarily patches libc's
-      own `malloc` / `aligned_alloc` import with a probe hook, makes one call, and
-      restores the original entry. When nesting is detected, `patchLibraries()` later
-      leaves that library's `calloc` / `posix_memalign` GOT entry untouched, so the
-      allocation is recorded once, by the inner `malloc` / `aligned_alloc` hook.
+Linux admission identifies the live owner of each target inside one
+`dl_iterate_phdr()` callback. It checks the loader-reported `PT_LOAD` ranges, then reads
+that image's in-memory dynamic symbol/hash tables only from file-backed, `PF_R`
+segments. An image is `DDPROF` only when it defines each marker exactly once as a
+`STT_FUNC` with `STB_GLOBAL` or `STB_WEAK` binding and `STV_DEFAULT` or `STV_PROTECTED`
+visibility. Undefined, local, hidden or internal same-name entries are ignored. If
+neither marker has a qualifying or owned wrong-kind definition, the image is
+`NOT_RECOGNIZED`; a partial pair, an owned exported wrong-kind definition, a duplicate
+qualifying definition, or unreadable/malformed metadata yields `INDETERMINATE`. A target with no owning object
+is `INDETERMINATE` (`NO_OWNER`). All read ranges and derived addresses are checked
+before dereference.
 
-   d. **`lib->mark(...)`** — marks the five hook functions with `MARK_JAVA_PROFILER`
-      in the profiler's code cache, so the stack walker can find the hook boundary and
-      drop the profiler-internal frames above it.
+The owner walk holds no loader handle: the lifetime basis was source-checked for glibc
+2.39, which holds its loader write lock through the iteration and unmaps on `dlclose()`
+under that lock, and musl 1.2.5, whose `dlclose()` does not unmap. The callback and
+classifier use profiler-local code, inline accessors and compiler builtins; they make
+no PLT/GOT calls, allocate, explicitly lock, log, touch TLS, call an inspected target,
+marker function or IFUNC resolver. The loader lifetime source check covers the named
+versions; it is not a source review of every supported libc release.
 
-   e. Seeds the shared xoroshiro128+ PRNG state via splitmix64 from `TSC::ticks()`.
+On non-Linux platforms, the shared target derivation and own-hook consistency checks
+still run, but the platform owner classifier returns `NOT_RECOGNIZED` for every target;
+only inconsistent own-hook state can therefore cause a new indeterminate rejection.
 
-3. Sets `_running = true` **before** patching, so a `dlopen()` that races with
-   `patchLibraries()` already sees `running() == true` and patches the new library
-   itself.
+After admission, `MallocTracer::start()` sets `_running = true` **before** patching, so a
+`dlopen()` that races with `patchLibraries()` already sees `running() == true` and patches
+the new library itself.
 
-4. **`MallocHooker::patchLibraries()`** — under `_patch_lock`, walks the native
-   libraries not yet patched and writes the hook addresses into each library's GOT.
-   `_patched_libs` is a monotonic index, so already-patched libraries are skipped on
-   subsequent calls.
+**`MallocHooker::patchLibraries()`** — writes the hook addresses into the GOT of
+   every native library from index `_patched_libs` on, covering both relocation slots
+   a symbol can have (`findImport(id, PRIMARY/SECONDARY)`), and records each written
+   slot (library, slot address, hook, original pointer) in `_entries` so `stop()` can
+   restore it. A slot that cannot be recorded (table full) is left unhooked rather than
+   hooked for good. On Linux the patching runs inside a
+   `LibraryPatcher::LiveLibraryWalk`: a library is visited only while the loader keeps
+   it mapped and only if it is still the image its `CodeCache` describes, so a slot
+   address saved in a stale cache is never written through. On macOS each library is
+   pinned with `UnloadProtection` under `_patch_lock`, and is used only if `dladdr()`
+   on the cache's start (its Mach-O header) reports an image that starts there with the
+   cache's path and, when the parser recorded one, the same `LC_UUID`
+   (`isCurrentImage()`): the pin resolves a library by name, so it also succeeds after
+   the same path was reloaded elsewhere, or as another build at the same base, which the
+   parser never re-parses. `dladdr()` resolves under dyld's
+   lock; dyld's image indexes shift under concurrent unloads. Either way the walk re-checks
+   `MallocTracer::running()` under its lock, so a refresh that raced `stop()` does not
+   re-hook after the restore.
 
-`patchLibraries()` is called again on every `start()` to pick up any libraries
-loaded between profiler sessions.
+The admission check is a startup snapshot; it does not prevent ddprof from activating later
+or concurrently. If a mixed request can start another engine, rejection of native-memory
+profiling does not prevent that request from starting. A native-memory-only request returns
+the native-memory error.
+
+`stop()` restores every recorded slot and resets `_patched_libs` to 0, so the next
+`start()` patches every library again (see "Stopping" below).
+
+---
+
+## Stopping
+
+`MallocTracer::stop()` clears `_running` first, so a hook invocation already past its
+GOT load records nothing, then calls **`MallocHooker::unpatchLibraries()`**:
+
+- On Linux, in a `LiveLibraryWalk` (one visit per library, entries sorted by library),
+  each recorded slot is restored with a compare-and-swap from the hook back to the
+  saved original, so a slot something else has re-patched since is left alone.
+  On macOS each library is pinned with `UnloadProtection` and checked with
+  `isCurrentImage()` for the restore.
+- Entries of a library the walk did not visit (unloaded, or no longer verifiably the
+  image they were saved from) are not written. They are kept, up to a cap, so a later
+  `patchSlot()` of the same slot reuses the saved original. Over the cap, the entries
+  whose original `patchSlot()` can rebuild are dropped first; one holding a PLT stub or
+  another interposer's wrapper survives.
+- `_patched_libs` is reset and the restored entries are discarded; the kept orphans
+  move to the front (`[0, _kept_count)`), and the next `start()` re-patches the rest
+  from scratch.
+
+`Profiler::stop()` stops the libraries refresher **before** `malloc_tracer.stop()`,
+because the refresher re-installs malloc hooks (`Libraries::refresh()` →
+`installHooks()`). A thread that loaded a hook address before the restore still runs
+the hook, which only calls the saved `_orig_*` pointer and sees `running() == false`.
+
 
 ---
 
@@ -157,8 +242,8 @@ void Libraries::refresh() {
 synchronously after a successful `dlopen` when it is not running inside one of the
 profiler's own signal handlers. Inside a signal handler it only calls
 `Libraries::markDirty()`, and the libraries refresher thread picks the change up within
-`REFRESH_INTERVAL_NS` (500 ms). Either way, newly loaded libraries are hooked without a
-profiler restart.
+`REFRESH_INTERVAL_NS` (500 ms). While native-memory sampling is active, either path
+hooks newly loaded libraries without restarting the profiler.
 
 ---
 
@@ -361,12 +446,16 @@ writeCurrentContext(buf);
 
 | Concern | Mechanism |
 |---------|-----------|
-| GOT patching across threads | `MallocHooker::_patch_lock` (Mutex) in `patchLibraries()` |
-| Library unload during patching | `UnloadProtection` handle per library |
+| GOT patching and restoring across threads | Linux: `LibraryPatcher::_lock`, held by the `LiveLibraryWalk` that patches or restores; macOS: `MallocHooker::_patch_lock` (Mutex) |
+| Library unload during patching or restoring | Linux: the walk visits only libraries the loader keeps mapped, after an identity check; macOS: an `UnloadProtection` handle per library |
+| Refresher re-hooking after `stop()` | Refresher stopped before `malloc_tracer.stop()`; `running()` re-checked under the walk's lock |
 | Allocation byte counter | Lock-free CAS loop in `shouldSample` |
 | Reentrant allocations from the profiler | `CriticalSection` in `maybeRecord` — nested calls do not record |
 | Recording / JFR buffer writes | Per-lock-index try-lock with 3 attempts in `Profiler::recordSample`; samples dropped on contention |
 | Hook enable / disable | `_running`, stored with release and read with acquire (`running()`) before every recording call |
+| Admission import capture | Reads both current import slots and saved forwarding pointers at each start; admission results are not cached |
+| Linux owner-image lifetime | Classifies within one `dl_iterate_phdr()` callback; no loader handle is acquired (source-checked glibc 2.39 and musl 1.2.5 only) |
+| Late or concurrent ddprof activation | Not prevented or arbitrated; the check is a startup snapshot |
 | `MallocHooker::_initialized` write ordering | Not atomic; relies on `start()` calls being serialized by the profiler's state lock (caller responsibility) |
 
 ---
@@ -381,11 +470,12 @@ the nested call fails `cs.entered()` and is not recorded. The critical section a
 blocks same-thread timer samples (SIGPROF/SIGVTALRM) for the short duration of
 `recordMalloc`.
 
-**Hooks are never uninstalled.** `stop()` only sets `_running = false`. The GOT
-entries remain patched for the lifetime of the process, because restoring them is not
-safe while libraries may be unloaded concurrently (`mallocTracer.cpp`, `stop()`). After
-stopping, every hooked allocation pays one extra function-pointer indirection plus an
-acquire load of `_running`.
+**Hooks are uninstalled on `stop()`, but a restore can miss a library.** A library
+that was unloaded and reloaded, or replaced at the same base, is not verifiably the
+image its saved slots came from, so its entries are not restored. They are kept, up to `MAX_ORPHAN_ENTRIES`, for a
+later `patchSlot()`. In
+practice such a library has a fresh GOT that never held the hook. A thread already
+inside a hook when the restore runs finishes it normally (the hook code stays mapped).
 
 **`nativemem=0` records every allocation.** When `_interval == 0`,
 `shouldSample` returns `true` on every call (the `interval <= 1` fast path). This

@@ -69,6 +69,62 @@ selinux_enforcing() {
     fi
 }
 
+# git for the host-side clone, isolated from a caller's repository and user settings.
+# The container's git (2.34 in the glibc image) cannot read reftable repositories.
+host_clone_git() {
+    env -u GIT_DIR -u GIT_WORK_TREE -u GIT_DEFAULT_REF_FORMAT \
+        git -c init.defaultRefFormat=files -c core.hooksPath=/dev/null "$@"
+}
+
+# Shallow-clone the committed HEAD of PROJECT_ROOT into SOURCE_CLONE_DIR, a self-contained
+# repo the container clones from. A worktree's .git file points at the main repository,
+# which is not mounted in the container.
+clone_source_for_container() {
+    local commit
+    mkdir -p "$PROJECT_ROOT/build"
+    SOURCE_CLONE_DIR=$(mktemp -d "$PROJECT_ROOT/build/container-source.XXXXXX")
+    # mktemp creates 0700 and the umask may be 077, but a container user that is not
+    # the host owner must still read the clone.
+    chmod 755 "$SOURCE_CLONE_DIR"
+    # A literal path with --no-local: git would URL-decode a file:// URL (a %20 in the
+    # path becomes a space), and plain local clones ignore --depth.
+    if ! (umask 022 && host_clone_git clone --quiet --no-checkout --no-local --depth 1 "$PROJECT_ROOT" "$SOURCE_CLONE_DIR"); then
+        echo "Error: could not clone $PROJECT_ROOT for the container (see git's error above). Clone mode needs a git checkout; use --mount otherwise."
+        exit 1
+    fi
+    if ! commit=$(host_clone_git -C "$SOURCE_CLONE_DIR" rev-parse --verify --quiet HEAD); then
+        echo "Error: $PROJECT_ROOT has no commit to clone. Commit first, or use --mount."
+        exit 1
+    fi
+    echo ">>> Source commit: $commit"
+}
+
+# Fail early when the runtime cannot show host_dir inside the container: a macOS VM
+# (podman machine, colima) that does not share the path either fails the mount or
+# mounts its own directory of the same name.
+probe_source_mount() {
+    local host_dir=$1 marker=$2 volume_options=$3 output status=0
+    output=$("$CONTAINER_RUNTIME" run --rm $CONTAINER_PLATFORM -v "$host_dir:/probe$volume_options" \
+        "$IMAGE_NAME" test -e "/probe/$marker" 2>&1) || status=$?
+    if [[ $status -eq 0 ]]; then
+        return 0
+    fi
+    if [[ -n "$output" ]]; then
+        echo "$output"
+    fi
+    # test exits 1 when the marker is missing; other codes come from the runtime itself.
+    if [[ $status -eq 1 ]]; then
+        echo "Error: $host_dir is not visible or not readable inside the container ($marker not found)."
+    else
+        echo "Error: $CONTAINER_RUNTIME could not start the probe container for $host_dir (exit $status)."
+    fi
+    echo "On macOS, podman machine and colima share only some host directories with their VM; a checkout outside them must move under a shared directory or get a VM mount."
+    if [[ "${CONTAINER_RUNTIME##*/}" != "podman" ]] && selinux_enforcing; then
+        echo "On this SELinux-enforcing host, the script relabels mounts only for podman; use --container=podman."
+    fi
+    exit 1
+}
+
 # Auto-detect architecture
 detect_arch() {
     local machine
@@ -1074,9 +1130,21 @@ echo "Base Image: $BASE_IMAGE_NAME"
 echo "Image:      $IMAGE_NAME"
 echo "=========================="
 
+# Temporary directories, removed on exit. SOURCE_CLONE_DIR is set only in clone mode.
+DOCKERFILE_DIR=""
+SOURCE_CLONE_DIR=""
+cleanup() {
+    rm -rf ${DOCKERFILE_DIR:+"$DOCKERFILE_DIR"} ${SOURCE_CLONE_DIR:+"$SOURCE_CLONE_DIR"}
+}
+trap cleanup EXIT
+
 # Create temporary Dockerfile directory
 DOCKERFILE_DIR=$(mktemp -d)
-trap "rm -rf $DOCKERFILE_DIR" EXIT
+
+# Clone before the image build, so that a checkout clone mode cannot use fails fast.
+if ! $MOUNT_MODE; then
+    clone_source_for_container
+fi
 
 # Copy gradle wrapper for caching
 cp "$PROJECT_ROOT/gradlew" "$DOCKERFILE_DIR/"
@@ -1347,7 +1415,9 @@ if [[ "$CONFIG" == "tsan" ]] && [[ "$ARCH" == "aarch64" ]] && [[ "$LIBC" == "gli
 fi
 
 # Build container run command base
-CONTAINER_CMD="$CONTAINER_RUNTIME run --rm"
+# --pids-limit=-1: podman's default of 2048 processes makes the thread-heavy stress tests
+# fail pthread_create with EAGAIN, which aborts the Java suite.
+CONTAINER_CMD="$CONTAINER_RUNTIME run --rm --pids-limit=-1"
 CONTAINER_VOLUME_RW_OPTIONS=""
 CONTAINER_VOLUME_RO_OPTIONS=":ro"
 if [[ "${CONTAINER_RUNTIME##*/}" == "podman" ]] && selinux_enforcing; then
@@ -1375,12 +1445,8 @@ fi
 
 if $MOUNT_MODE; then
     # Mount mode: use local repo directly (faster, but may have stale artifacts)
-    if [[ -f "$PROJECT_ROOT/.git" ]]; then
-        echo "Error: --mount does not work from a git worktree: its .git file names a host path the container lacks." >&2
-        echo "Run from the main checkout, or drop --mount to use clone mode." >&2
-        exit 1
-    fi
-    printf -v CONTAINER_CMD '%s -v %q' "$CONTAINER_CMD" "${PROJECT_ROOT}:/workspace${CONTAINER_VOLUME_RW_OPTIONS}"
+    probe_source_mount "$PROJECT_ROOT" gradlew "$CONTAINER_VOLUME_RW_OPTIONS"
+    CONTAINER_CMD="$CONTAINER_CMD -v \"$PROJECT_ROOT\":/workspace${CONTAINER_VOLUME_RW_OPTIONS}"
     CONTAINER_CMD="$CONTAINER_CMD $IMAGE_NAME"
 
     if $SHELL_MODE; then
@@ -1394,27 +1460,11 @@ if $MOUNT_MODE; then
     echo ">>> Command: $SHELL_CMD"
     eval "$CONTAINER_CMD /bin/bash -c '$SHELL_CMD'"
 else
-    # Clone mode: shallow clone from mounted local repo for clean builds (default)
-    # Mount the local repo as source, then clone from it to /workspace
-    printf -v CONTAINER_CMD '%s -v %q' "$CONTAINER_CMD" "${PROJECT_ROOT}:/source${CONTAINER_VOLUME_RO_OPTIONS}"
-    # A git worktree's .git is a file naming an absolute gitdir inside the main
-    # repository; mount that repository's git dir at the same path so the clone resolves.
-    GIT_COMMON_DIR=""
-    if [[ -f "$PROJECT_ROOT/.git" ]]; then
-        GIT_COMMON_DIR=$(cd "$PROJECT_ROOT" && cd "$(git rev-parse --git-common-dir)" && pwd)
-        reject_colon "the main checkout's git dir" "$GIT_COMMON_DIR"
-        # Mounted at its host path, so it must not sit under a path the container
-        # creates itself: /workspace is the clone destination and must stay empty,
-        # and the others are mount points.
-        case "$GIT_COMMON_DIR" in
-            /workspace|/workspace/*|/source|/source/*|/coverage-out|/coverage-out/*|/gradle-cache|/gradle-cache/*)
-                echo "Error: the git dir of this worktree's main checkout ($GIT_COMMON_DIR) overlaps a container path" >&2
-                echo "(/workspace, /source, /coverage-out, /gradle-cache); move the main checkout elsewhere." >&2
-                exit 1
-                ;;
-        esac
-        printf -v CONTAINER_CMD '%s -v %q' "$CONTAINER_CMD" "${GIT_COMMON_DIR}:${GIT_COMMON_DIR}${CONTAINER_VOLUME_RO_OPTIONS}"
-    fi
+    # Clone mode: shallow clone for clean builds (default)
+    # Mount the host-side clone of HEAD as source, then clone from it to /workspace
+    probe_source_mount "$SOURCE_CLONE_DIR" .git/HEAD "$CONTAINER_VOLUME_RO_OPTIONS"
+    CONTAINER_CMD="$CONTAINER_CMD -v \"$SOURCE_CLONE_DIR\":/source${CONTAINER_VOLUME_RO_OPTIONS}"
+    CONTAINER_CMD="$CONTAINER_CMD $IMAGE_NAME"
 
     # Build clone and test command - clone from local mounted source.
     # With a rootful runtime (e.g. Docker) the container's root doesn't own the
@@ -1422,18 +1472,7 @@ else
     # Trust exactly the mounted .git; the container is discarded. Passing
     # "-c safe.directory=..." to git clone is not enough (tested with git 2.34.1
     # in the glibc image), unlike for the commands in utils/compute-version.sh.
-    # A worktree adds its checkout, its own gitdir and the common dir, which fail the
-    # same check. The list is passed as an environment variable (colon-separated, paths
-    # with a colon are rejected above) so no path is spliced into the command text.
-    SAFE_DIRS="/source/.git"
-    if [[ -n "$GIT_COMMON_DIR" ]]; then
-        WORKTREE_GITDIR=$(cd "$PROJECT_ROOT" && cd "$(git rev-parse --absolute-git-dir)" && pwd)
-        reject_colon "the worktree's git dir" "$WORKTREE_GITDIR"
-        SAFE_DIRS="/source:/source/.git:$WORKTREE_GITDIR:$GIT_COMMON_DIR"
-    fi
-    printf -v CONTAINER_CMD '%s -e %q' "$CONTAINER_CMD" "DDPROF_SAFE_DIRS=$SAFE_DIRS"
-    CONTAINER_CMD="$CONTAINER_CMD $IMAGE_NAME"
-    SAFE_DIR_CMD="( IFS=:; set -f; for d in \$DDPROF_SAFE_DIRS; do git config --global --add safe.directory \"\$d\" || exit 1; done ) && "
+    SAFE_DIR_CMD="git config --global --add safe.directory /source/.git && "
     if $SHELL_MODE; then
         CLONE_CMD="${SAFE_DIR_CMD}git clone --depth 1 file:///source /workspace && cd /workspace && /bin/bash"
     else
@@ -1442,6 +1481,6 @@ else
 
     echo ""
     echo ">>> Running in container (clone mode)..."
-    echo ">>> Cloning from local source to /workspace"
+    echo ">>> Cloning from $SOURCE_CLONE_DIR to /workspace"
     eval "$CONTAINER_CMD /bin/bash -c '$CLONE_CMD'"
 fi

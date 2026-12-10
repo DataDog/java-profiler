@@ -17,9 +17,11 @@
 #include "codeCache.h"
 #include "libraries.h"
 #include "libraryPatcher.h"
+#include "libraryPatcherTestAccessor.h"
 #include "nativeSocketSampler.h"
 #include "os.h"
 #include "symbols.h"
+#include "testTempFile.h"
 
 #include <atomic>
 #include <dlfcn.h>
@@ -36,6 +38,7 @@
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <vector>
 
 #ifndef MAP_FIXED_NOREPLACE
 #define MAP_FIXED_NOREPLACE 0x100000
@@ -58,6 +61,13 @@ enum ChildExit {
   CHILD_SAME_FINGERPRINT = 17,  // two different builds got the same fingerprint
   CHILD_DEADLOCK = 18,          // patching threads still blocked when the alarm fired
   CHILD_THREAD_FAILED = 19,
+  CHILD_UNHOOKED_BY_STOP = 21,  // a persistent hook was undone by the recording unpatch
+  CHILD_FOREIGN_TAKEN = 22,     // a slot holding a foreign value was overwritten
+  CHILD_NOT_RECHECKED = 23,     // a pending library was not looked at again
+  CHILD_RECHECKED_SETTLED = 24, // a pending entry made a settled one be re-checked
+  CHILD_STILL_PENDING = 25,     // an unloaded library's entry stayed pending
+  CHILD_NOT_CAPTURED = 26,      // the pass did not take the profiler's bound PLT slot
+  CHILD_PATCHED_UNAWAITED = 27, // the extra pass ran with no capture awaited
 };
 
 const unsigned char SENTINEL = 0xA5;
@@ -70,21 +80,27 @@ struct PatchKind {
   ImportId import;  // the test DSO's import that gets patched
   void (*patch)();
   void (*unpatch)();
+  // The hook outlives the recording unpatch: the slot must stay hooked after it.
+  bool persistent;
 };
 
 const PatchKind SOCKET = {
   "socket", im_write,
   []() { LibraryPatcher::patch_socket_functions(); },
   []() { LibraryPatcher::unpatch_socket_functions(); },
+  false,
 };
 
 const PatchKind PTHREAD_CREATE = {
   "pthread_create", im_pthread_create,
   []() {
-    LibraryPatcher::initialize();
+    LibraryPatcher::initialize_persistent();
     LibraryPatcher::patch_libraries();
   },
-  []() { LibraryPatcher::unpatch_libraries(); },
+  // The pthread_create hook is persistent: unpatch_recording_hooks() only undoes
+  // the socket hooks, and the tests check that the slot stays hooked.
+  []() { LibraryPatcher::unpatch_recording_hooks(); },
+  true,
 };
 
 struct LoadedLib {
@@ -141,9 +157,14 @@ bool unload(void* handle, void** slot, const char* path = g_lib_path) {
   return true;
 }
 
-// For a DSO that stayed loaded: unpatching must restore the original binding.
+// For a DSO that stayed loaded: unpatching must restore the original binding,
+// except for a persistent hook, which must stay in place.
 void unpatchAndVerifyRestored(const PatchKind& kind, const LoadedLib& lib) {
   kind.unpatch();
+  if (kind.persistent) {
+    if (*lib.slot == lib.orig) _exit(CHILD_UNHOOKED_BY_STOP);
+    return;
+  }
   if (*lib.slot != lib.orig) _exit(CHILD_NOT_RESTORED);
 }
 
@@ -212,6 +233,13 @@ void runInChild(Scenario scenario) {
   ASSERT_NE(code, CHILD_CORRUPTED) << "stale GOT write corrupted the mapping that reused the address";
   ASSERT_NE(code, CHILD_NOT_RESTORED) << "DSO is still mapped but its slot was not restored";
   ASSERT_NE(code, CHILD_SLOT_NOT_HOOKED) << "patching did not hook the loaded DSO";
+  ASSERT_NE(code, CHILD_UNHOOKED_BY_STOP) << "a persistent hook was undone by the recording unpatch";
+  ASSERT_NE(code, CHILD_FOREIGN_TAKEN) << "a slot holding a foreign value was overwritten";
+  ASSERT_NE(code, CHILD_NOT_RECHECKED) << "a pending library was not looked at again";
+  ASSERT_NE(code, CHILD_RECHECKED_SETTLED) << "a pending entry made a settled one be re-checked";
+  ASSERT_NE(code, CHILD_STILL_PENDING) << "an unloaded library's entry stayed pending";
+  ASSERT_NE(code, CHILD_NOT_CAPTURED) << "the pass did not take the profiler's bound PLT slot";
+  ASSERT_NE(code, CHILD_PATCHED_UNAWAITED) << "the extra pass ran with no capture awaited";
   ASSERT_NE(code, CHILD_NO_FINGERPRINT) << "the test DSO's CodeCache has no image fingerprint";
   ASSERT_NE(code, CHILD_SAME_FINGERPRINT) << "two different builds have the same fingerprint";
   ASSERT_NE(code, CHILD_DEADLOCK) << "patching deadlocked against the loader's dl_load_write_lock";
@@ -239,6 +267,11 @@ class LibraryPatcherUnloadTest : public ::testing::TestWithParam<const PatchKind
 };
 
 class LibraryPatcherIdentityTest : public ::testing::Test {
+ protected:
+  void SetUp() override { resolveLibPath(); }
+};
+
+class LibraryPatcherRecheckTest : public ::testing::Test {
  protected:
   void SetUp() override { resolveLibPath(); }
 };
@@ -298,6 +331,8 @@ TEST_P(LibraryPatcherUnloadTest, RepatchDoesNotWriteIntoReusedMapping) {
 // saved slots are valid for the identical layout, but the test DSO has full
 // RELRO, so the new mapping's GOT is read-only again. Re-installing the hooks
 // on the next start must make it writable rather than trust the old state.
+// For the persistent pthread_create patch the unpatch is a no-op, so this also
+// checks that its stale entry does not stop the reloaded GOT being re-hooked.
 TEST_P(LibraryPatcherUnloadTest, RepatchAfterReloadAtSameBase) {
   const PatchKind& kind = *GetParam();
   runInChild([&]() {
@@ -326,6 +361,12 @@ TEST_P(LibraryPatcherUnloadTest, UnpatchAfterReloadAtSameBase) {
     // With -z now the reload resolves the slot to the same function, which is
     // also the value saved when patching.
     if (*lib.slot != lib.orig) _exit(CHILD_SKIP);
+    // A persistent hook is not re-applied to a reloaded image before the next
+    // patch pass, so its fresh slot is unhooked here: nothing to check.
+    if (kind.persistent) {
+      kind.unpatch();
+      return;
+    }
     unpatchAndVerifyRestored(kind, lib);
   });
 }
@@ -352,21 +393,15 @@ INSTANTIATE_TEST_SUITE_P(PatchKinds, LibraryPatcherUnloadTest,
   _exit(code);
 }
 
-// Copies the test DSO to a fresh temporary file and returns its path in
-// path_out. Exits the child on failure.
+// Copies the test DSO to a fresh file in /tmp and returns its path in path_out.
+// /tmp, not TMPDIR: the copy is dlopen()ed, and a noexec TMPDIR would make that
+// fail. Exits the child on failure.
 static void copyLibToTemp(char* path_out, size_t size) {
-  snprintf(path_out, size, "/tmp/libpatchtarget-XXXXXX.so");
-  int out = mkstemps(path_out, 3);
-  if (out < 0) _exit(CHILD_DLOPEN_FAILED);
-  int in = open(g_lib_path, O_RDONLY);
-  if (in < 0) exitRemoving(path_out, CHILD_DLOPEN_FAILED);
-  char buf[8192];
-  ssize_t n;
-  while ((n = read(in, buf, sizeof(buf))) > 0) {
-    if (write(out, buf, n) != n) exitRemoving(path_out, CHILD_DLOPEN_FAILED);
+  int err = copyToTempFile(g_lib_path, "/tmp", "libpatchtarget", path_out, size);
+  if (err != 0) {
+    fprintf(stderr, "copying %s to /tmp: %s\n", g_lib_path, strerror(err));
+    _exit(CHILD_DLOPEN_FAILED);
   }
-  close(in);
-  close(out);
 }
 
 // The name a library is loaded by.
@@ -377,9 +412,9 @@ enum LoadName { BY_PATH, BY_RELATIVE_PATH, BY_SYMLINK };
 // file. The loader keeps the name it was given, while /proc/self/maps has
 // the resolved absolute path.
 static LoadedLib loadUnlinkedLib(bool unlink_before_parse, LoadName load_name) {
-  char path[64];
+  char path[PATH_MAX];
   copyLibToTemp(path, sizeof(path));
-  char name[96];
+  char name[PATH_MAX + 16];
   if (load_name == BY_RELATIVE_PATH) {
     snprintf(name, sizeof(name), "./%s", strrchr(path, '/') + 1);
     if (chdir("/tmp") != 0) exitRemoving(path, CHILD_DLOPEN_FAILED);
@@ -680,6 +715,374 @@ TEST_F(LibraryPatcherLockOrderTest, PatchInsideForeignWalkDoesNotDeadlockWithSto
     pthread_join(stopper, nullptr);
     alarm(0);
   });
+}
+
+namespace {
+void* foreignWrapper(void*) { return nullptr; }
+}  // namespace
+
+// Unloads a test DSO that nothing else holds, so the next pass re-checks every
+// patched library.
+static void bumpLoaderSubs(const char* suffix) {
+  char path[PATH_MAX];
+  testLibPath(path, sizeof(path), suffix);
+  requireUnloadableEnvironment(path);
+}
+
+// A pass that leaves a slot unhooked keeps the entry pending, and later passes
+// visit it even though no library was loaded or unloaded, including after the
+// same value at two passes: that is how a GOT not relocated yet looks.
+TEST_F(LibraryPatcherRecheckTest, PendingSlotIsCheckedAgainWithoutLoaderChange) {
+  runInChild([]() {
+    if (OS::isMusl()) _exit(CHILD_SKIP);  // musl does not report load counts
+    LoadedLib lib = loadLib(PTHREAD_CREATE);
+    patchAndVerify(PTHREAD_CREATE, lib);
+    void* hooked = *lib.slot;
+
+    void* foreign = reinterpret_cast<void*>(&foreignWrapper);
+    *lib.slot = foreign;
+    bumpLoaderSubs("/libbuildid-a.so");
+    PTHREAD_CREATE.patch();
+    PTHREAD_CREATE.patch();
+    if (*lib.slot != foreign) _exit(CHILD_FOREIGN_TAKEN);
+
+    // The loader's binding arrives. No library was loaded or unloaded since.
+    *lib.slot = reinterpret_cast<void*>(&pthread_create);
+    PTHREAD_CREATE.patch();
+    if (*lib.slot != hooked) _exit(CHILD_NOT_RECHECKED);
+  });
+}
+
+// Only the pending entry is visited on a pass without a load or unload: a settled
+// library is left alone, so a wrapper that stays costs one entry per pass, not a
+// re-walk of every patched library.
+TEST_F(LibraryPatcherRecheckTest, PendingEntryDoesNotForceRecheckOfOthers) {
+  runInChild([]() {
+    if (OS::isMusl()) _exit(CHILD_SKIP);  // musl does not report load counts
+    LoadedLib lib = loadLib(PTHREAD_CREATE);
+    char settled_path[PATH_MAX];
+    testLibPath(settled_path, sizeof(settled_path), "/libbuildid-a.so");
+    if (dlopen(settled_path, RTLD_NOW) == nullptr) _exit(CHILD_DLOPEN_FAILED);
+    Libraries::instance()->updateSymbols(false);
+    CodeCache* settled = Libraries::instance()->findLibraryByName("libbuildid-a");
+    if (settled == nullptr) _exit(CHILD_LIB_NOT_FOUND);
+    void** settled_slot = settled->findImport(im_pthread_create);
+    if (settled_slot == nullptr) _exit(CHILD_NO_IMPORT);
+    void* settled_orig = *settled_slot;
+    patchAndVerify(PTHREAD_CREATE, lib);
+    if (*settled_slot == settled_orig) _exit(CHILD_SLOT_NOT_HOOKED);
+    void* settled_hooked = *settled_slot;
+
+    void* foreign = reinterpret_cast<void*>(&foreignWrapper);
+    *lib.slot = foreign;
+    bumpLoaderSubs("/libbuildid-b.so");
+    PTHREAD_CREATE.patch();  // re-checks both: one pending, one settled
+    if (*lib.slot != foreign) _exit(CHILD_FOREIGN_TAKEN);
+
+    *settled_slot = reinterpret_cast<void*>(&pthread_create);
+    PTHREAD_CREATE.patch();  // no load or unload since: only the pending entry
+    if (*settled_slot == settled_hooked) _exit(CHILD_RECHECKED_SETTLED);
+  });
+}
+
+// A full pass clears the pending flag of an entry it does not visit, so the
+// entry of an unloaded library is not walked on every later pass.
+TEST_F(LibraryPatcherRecheckTest, FullPassClearsPendingOfUnloadedLibrary) {
+  runInChild([]() {
+    if (OS::isMusl()) _exit(CHILD_SKIP);  // musl never unmaps
+    LoadedLib lib = loadLib(PTHREAD_CREATE);
+    patchAndVerify(PTHREAD_CREATE, lib);
+    CodeCache* cc = Libraries::instance()->findLibraryByName("libpatchtarget");
+    if (cc == nullptr) _exit(CHILD_LIB_NOT_FOUND);
+    *lib.slot = reinterpret_cast<void*>(&foreignWrapper);
+    bumpLoaderSubs("/libbuildid-a.so");
+    PTHREAD_CREATE.patch();
+    if (LibraryPatcherTestAccessor::entryPending(cc) != 1) _exit(CHILD_NOT_RECHECKED);
+
+    if (!unload(lib.handle, lib.slot)) _exit(CHILD_SKIP);
+    PTHREAD_CREATE.patch();  // the unload makes this a full pass
+    if (LibraryPatcherTestAccessor::entryPending(cc) != 0) _exit(CHILD_STILL_PENDING);
+  });
+}
+
+// Binds this binary's pthread_create PLT slot. It stands in for the profiler's
+// own: the patcher is linked into the gtest executable.
+static void bindOwnPltSlot() {
+  pthread_t thread;
+  if (pthread_create(&thread, nullptr, foreignWrapper, nullptr) != 0) _exit(CHILD_THREAD_FAILED);
+  pthread_join(thread, nullptr);
+}
+
+// A pass takes the profiler's bound PLT slot before its visits: a library bound
+// to that value, and to neither expected binding, is hooked in the same pass.
+TEST_F(LibraryPatcherRecheckTest, PassCapturesPltBindingBeforeVisits) {
+  runInChild([]() {
+    LoadedLib lib = loadLib(PTHREAD_CREATE);
+    // A statically linked sanitizer runtime defines pthread_create in this binary.
+    CodeCache* self = Libraries::instance()->findLibraryByAddress(LibraryPatcherTestAccessor::selfAnchor());
+    if (self == nullptr || self->peekImport(im_pthread_create) == nullptr) _exit(CHILD_SKIP);
+    bindOwnPltSlot();
+    LibraryPatcher::initialize_persistent();
+    LibraryPatcherTestAccessor::setLoaderPthreadCreate(reinterpret_cast<void*>(&foreignWrapper));
+    LibraryPatcherTestAccessor::setNextPthreadCreate(nullptr);
+    LibraryPatcherTestAccessor::setAwaitingPltBinding(true);
+    LibraryPatcher::patch_libraries();
+    if (LibraryPatcherTestAccessor::nextPthreadCreate() != lib.orig) _exit(CHILD_NOT_CAPTURED);
+    if (*lib.slot == lib.orig) _exit(CHILD_SLOT_NOT_HOOKED);
+  });
+}
+
+// The extra pass of start() runs only while the capture is awaited.
+TEST_F(LibraryPatcherRecheckTest, ExtraPassRunsOnlyWhileCaptureIsAwaited) {
+  runInChild([]() {
+    LoadedLib lib = loadLib(PTHREAD_CREATE);
+    LibraryPatcher::initialize_persistent();
+    LibraryPatcherTestAccessor::setAwaitingPltBinding(false);
+    LibraryPatcher::patch_libraries_awaiting_plt_binding();
+    if (*lib.slot != lib.orig) _exit(CHILD_PATCHED_UNAWAITED);
+    LibraryPatcherTestAccessor::setAwaitingPltBinding(true);
+    LibraryPatcher::patch_libraries_awaiting_plt_binding();
+    if (*lib.slot == lib.orig) _exit(CHILD_SLOT_NOT_HOOKED);
+  });
+}
+
+namespace {
+
+struct CopyIoState {
+  int read_eintr = 0;
+  size_t max_read = 0;
+  int write_eintr = 0;
+  int read_error = 0;
+  int write_error = 0;
+  int write_error_after_calls = 0;
+  size_t max_write = 0;
+  bool zero_write = false;
+  int read_calls = 0;
+  int write_calls = 0;
+  int read_fd = -1;
+  int write_fd = -1;
+};
+
+CopyIoState g_copy_io;
+
+ssize_t injectedRead(int fd, void* buffer, size_t size) {
+  ++g_copy_io.read_calls;
+  g_copy_io.read_fd = fd;
+  if (g_copy_io.read_eintr > 0) {
+    --g_copy_io.read_eintr;
+    errno = EINTR;
+    return -1;
+  }
+  if (g_copy_io.read_error != 0) {
+    errno = g_copy_io.read_error;
+    return -1;
+  }
+  if (g_copy_io.max_read > 0 && size > g_copy_io.max_read) size = g_copy_io.max_read;
+  return ::read(fd, buffer, size);
+}
+
+ssize_t injectedWrite(int fd, const void* buffer, size_t size) {
+  ++g_copy_io.write_calls;
+  g_copy_io.write_fd = fd;
+  if (g_copy_io.write_eintr > 0) {
+    --g_copy_io.write_eintr;
+    errno = EINTR;
+    return -1;
+  }
+  if (g_copy_io.write_error != 0
+      && g_copy_io.write_calls > g_copy_io.write_error_after_calls) {
+    errno = g_copy_io.write_error;
+    return -1;
+  }
+  if (g_copy_io.zero_write) return 0;
+  if (g_copy_io.max_write > 0 && size > g_copy_io.max_write) size = g_copy_io.max_write;
+  return ::write(fd, buffer, size);
+}
+
+struct RemoveTempFile {
+  explicit RemoveTempFile(char* file_path) : path(file_path) {}
+  RemoveTempFile(const RemoveTempFile&) = delete;
+  RemoveTempFile& operator=(const RemoveTempFile&) = delete;
+
+  char* path;
+  ~RemoveTempFile() {
+    if (path[0] != '\0') unlink(path);
+  }
+};
+
+bool createTempSource(const std::vector<char>& contents, char* path, size_t size) {
+  if (snprintf(path, size, "/tmp/temp-file-copy-XXXXXX") < 0) return false;
+  FdOwner fd(mkstemp(path));
+  if (fd.get() < 0) return false;
+  size_t offset = 0;
+  while (offset < contents.size()) {
+    ssize_t written = ::write(fd.get(), contents.data() + offset, contents.size() - offset);
+    if (written < 0 && errno == EINTR) continue;
+    if (written <= 0) return false;
+    offset += static_cast<size_t>(written);
+  }
+  return true;
+}
+
+bool readTempContents(const char* path, std::vector<char>& contents) {
+  FdOwner fd(open(path, O_RDONLY));
+  if (fd.get() < 0) return false;
+  char buffer[8192];
+  while (true) {
+    ssize_t n = ::read(fd.get(), buffer, sizeof(buffer));
+    if (n < 0 && errno == EINTR) continue;
+    if (n < 0) return false;
+    if (n == 0) return true;
+    contents.insert(contents.end(), buffer, buffer + static_cast<size_t>(n));
+  }
+}
+
+}  // namespace
+
+TEST(TempFileCopyTest, RetriesInterruptedIoAndCompletesPartialWrites) {
+  std::vector<char> expected = {'c', 'o', 'p', 'y', '\0', 't', 'e', 's', 't'};
+  char source[PATH_MAX] = {};
+  RemoveTempFile remove_source{source};
+  ASSERT_TRUE(createTempSource(expected, source, sizeof(source)));
+
+  char output[PATH_MAX] = {};
+  RemoveTempFile remove_output{output};
+  g_copy_io = {};
+  g_copy_io.read_eintr = 1;
+  g_copy_io.write_eintr = 1;
+  g_copy_io.max_write = 3;
+  int copy_result = copyToTempFileWithIO(source, "/tmp", "temp-file-copy-test", output,
+                                         sizeof(output), injectedRead, injectedWrite);
+  errno = 0;
+  int read_fd_status = fcntl(g_copy_io.read_fd, F_GETFD);
+  int read_fd_error = errno;
+  errno = 0;
+  int write_fd_status = fcntl(g_copy_io.write_fd, F_GETFD);
+  int write_fd_error = errno;
+
+  EXPECT_EQ(copy_result, 0);
+  EXPECT_EQ(g_copy_io.read_calls, 3);  // interrupted read, data, then EOF
+  EXPECT_EQ(g_copy_io.write_calls, 4);  // interrupted write and three short writes
+  EXPECT_EQ(read_fd_status, -1);
+  EXPECT_EQ(read_fd_error, EBADF);
+  EXPECT_EQ(write_fd_status, -1);
+  EXPECT_EQ(write_fd_error, EBADF);
+
+  std::vector<char> actual;
+  ASSERT_TRUE(readTempContents(output, actual));
+  EXPECT_EQ(actual, expected);
+}
+
+TEST(TempFileCopyTest, CopiesMultipleBuffersAndTail) {
+  std::vector<char> expected(3 * 8192 + 37);
+  for (size_t i = 0; i < expected.size(); ++i) expected[i] = static_cast<char>((i * 31) & 0xff);
+  char source[PATH_MAX] = {};
+  RemoveTempFile remove_source{source};
+  ASSERT_TRUE(createTempSource(expected, source, sizeof(source)));
+
+  char output[PATH_MAX] = {};
+  RemoveTempFile remove_output{output};
+  ASSERT_EQ(copyToTempFile(source, "/tmp", "temp-file-copy-test", output, sizeof(output)), 0);
+
+  std::vector<char> actual;
+  ASSERT_TRUE(readTempContents(output, actual));
+  EXPECT_EQ(actual, expected);
+}
+
+TEST(TempFileCopyTest, ContinuesAfterPositiveShortReads) {
+  std::vector<char> expected(2 * 8192 + 37);
+  for (size_t i = 0; i < expected.size(); ++i) expected[i] = static_cast<char>((i * 17) & 0xff);
+  char source[PATH_MAX] = {};
+  RemoveTempFile remove_source{source};
+  ASSERT_TRUE(createTempSource(expected, source, sizeof(source)));
+
+  char output[PATH_MAX] = {};
+  RemoveTempFile remove_output{output};
+  g_copy_io = {};
+  g_copy_io.max_read = 4096;
+  ASSERT_EQ(copyToTempFileWithIO(source, "/tmp", "temp-file-copy-test", output,
+                                 sizeof(output), injectedRead, injectedWrite), 0);
+  EXPECT_GT(g_copy_io.read_calls, 2);
+
+  std::vector<char> actual;
+  ASSERT_TRUE(readTempContents(output, actual));
+  EXPECT_EQ(actual, expected);
+}
+
+TEST(TempFileCopyTest, ZeroWriteReturnsEioAndRemovesPartialOutput) {
+  std::vector<char> expected = {'x'};
+  char source[PATH_MAX] = {};
+  RemoveTempFile remove_source{source};
+  ASSERT_TRUE(createTempSource(expected, source, sizeof(source)));
+
+  char output[PATH_MAX] = {};
+  RemoveTempFile remove_output{output};
+  g_copy_io = {};
+  g_copy_io.zero_write = true;
+  EXPECT_EQ(copyToTempFileWithIO(source, "/tmp", "temp-file-copy-test", output,
+                                 sizeof(output), injectedRead, injectedWrite), EIO);
+  errno = 0;
+  int output_status = access(output, F_OK);
+  int output_error = errno;
+  EXPECT_EQ(output_status, -1);
+  EXPECT_EQ(output_error, ENOENT);
+}
+
+TEST(TempFileCopyTest, SourceOpenErrorRemovesCreatedOutput) {
+  char source[] = "/tmp/temp-file-copy-missing-XXXXXX";
+  int source_fd = mkstemp(source);
+  ASSERT_GE(source_fd, 0);
+  close(source_fd);
+  ASSERT_EQ(unlink(source), 0);
+
+  char output[PATH_MAX] = {};
+  RemoveTempFile remove_output{output};
+  EXPECT_EQ(copyToTempFile(source, "/tmp", "temp-file-copy-test", output, sizeof(output)), ENOENT);
+  errno = 0;
+  int output_status = access(output, F_OK);
+  int output_error = errno;
+  EXPECT_EQ(output_status, -1);
+  EXPECT_EQ(output_error, ENOENT);
+}
+
+TEST(TempFileCopyTest, ReadErrorReturnsErrnoAndRemovesOutput) {
+  std::vector<char> expected = {'x'};
+  char source[PATH_MAX] = {};
+  RemoveTempFile remove_source{source};
+  ASSERT_TRUE(createTempSource(expected, source, sizeof(source)));
+
+  char output[PATH_MAX] = {};
+  RemoveTempFile remove_output{output};
+  g_copy_io = {};
+  g_copy_io.read_error = EACCES;
+  EXPECT_EQ(copyToTempFileWithIO(source, "/tmp", "temp-file-copy-test", output,
+                                 sizeof(output), injectedRead, injectedWrite), EACCES);
+  errno = 0;
+  int output_status = access(output, F_OK);
+  int output_error = errno;
+  EXPECT_EQ(output_status, -1);
+  EXPECT_EQ(output_error, ENOENT);
+}
+
+TEST(TempFileCopyTest, WriteErrorReturnsErrnoAndRemovesPartialOutput) {
+  std::vector<char> expected = {'x', 'y'};
+  char source[PATH_MAX] = {};
+  RemoveTempFile remove_source{source};
+  ASSERT_TRUE(createTempSource(expected, source, sizeof(source)));
+
+  char output[PATH_MAX] = {};
+  RemoveTempFile remove_output{output};
+  g_copy_io = {};
+  g_copy_io.max_write = 1;
+  g_copy_io.write_error = EACCES;
+  g_copy_io.write_error_after_calls = 1;
+  EXPECT_EQ(copyToTempFileWithIO(source, "/tmp", "temp-file-copy-test", output,
+                                 sizeof(output), injectedRead, injectedWrite), EACCES);
+  errno = 0;
+  int output_status = access(output, F_OK);
+  int output_error = errno;
+  EXPECT_EQ(output_status, -1);
+  EXPECT_EQ(output_error, ENOENT);
 }
 
 #endif // __linux__

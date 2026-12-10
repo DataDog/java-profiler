@@ -52,7 +52,7 @@ tool at once, with an install hint, and fails before the long build starts.
 | gcov matching the compiler | gcovr reads `.gcda` files with it: `gcov-<N>` for `g++-<N>`, `llvm-cov-<N> gcov` for `clang++-<N>`, `xcrun llvm-cov gcov` for Apple clang. Clang vs. GCC is decided from the compiler's `--version` banner, not its name; a clang under another name (e.g. `c++` via update-alternatives) uses the `llvm-cov` next to the binary it resolves to, else `llvm-cov` on PATH | Always |
 | Google Test | `gtestCoverage`. Without gtest the gtest tasks are skipped with only a warning, and the C++ report silently loses the gtest half | Always |
 | make | `buildNativeLibs`, which builds the gtests' helper libraries | Linux only |
-| gcovr **8.3+** | The C++ report. Older versions lack flags the report passes (`--gcov-ignore-parse-errors=negative_hits.warn_once_per_file`, `--gcov-suspicious-hits-threshold`). Distro packages are usually too old; install from PyPI | Only when `coverageReport` is in the task graph |
+| gcovr **8.3+** | The C++ report. Older versions lack flags the report passes (`--gcov-ignore-parse-errors=negative_hits.warn_once_per_file`, `--gcov-suspicious-hits-threshold`, `--merge-mode-functions`). Distro packages are usually too old; install from PyPI | Only when `coverageReport` is in the task graph |
 
 Pick a different compiler with `-Pnative.forceCompiler=<path>`. The gcov tool is
 derived from that compiler's path.

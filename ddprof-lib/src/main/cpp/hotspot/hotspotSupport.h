@@ -137,6 +137,8 @@ private:
     // pc_is_return_address describes the seed pc: a ucontext pc is the exact
     // interrupted address, while callerPC() is a real return address on every
     // architecture except the one where CALLER_PC_IS_RETURN_ADDRESS is false.
+    // ucontext is null when the walk has no interrupted registers; a non-null
+    // one must be readable, as its link register may supply the leaf's caller.
     static int walkVM(void* ucontext, ASGCT_CallFrame* frames, int max_depth,
                       StackWalkFeatures features, EventType event_type,
                       const void* pc, bool pc_is_return_address,
@@ -156,6 +158,12 @@ private:
     static int getJavaTraceAsync(void *ucontext, ASGCT_CallFrame *frames,
                                  int max_depth, StackContext *java_ctx,
                                  bool *truncated, HotspotStackFrame::RegisterSnapshot& ctx_snapshot);
+
+    // The caller identifies a vtable stub; pc/sp/fp must still describe that leaf, whose
+    // argument registers supply the receiver. Unreadable memory yields nullptr, and the
+    // caller's crash-protection scope covers a concurrent unmap. Resolved at dump time.
+    static VMSymbol* captureVtableReceiver(HotspotStackFrame& frame, uintptr_t pc,
+                                         uintptr_t sp, uintptr_t fp, StackWalkFeatures features);
 
     static bool loadMethodIDsIfNeededImpl(jvmtiEnv *jvmti, JNIEnv *jni, jclass klass, bool load_all);
 
@@ -333,7 +341,7 @@ public:
         sigjmp_buf crash_protection_ctx;
         JmpCtxScope jmp_scope(prof_thread);
 
-        if (sigsetjmp(crash_protection_ctx, 1) != 0) {
+        if (sigsetjmp(crash_protection_ctx, ::CRASH_PROTECTION_SAVEMASK) != 0) {
             // checkFault() does a siglongjmp from inside segvHandler, bypassing
             // segvHandler's SignalHandlerScope destructor. Compensate.
             SIGNAL_HANDLER_UNWIND_AFTER_LONGJMP();

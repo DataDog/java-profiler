@@ -107,6 +107,11 @@ typedef struct KlassPopulationEntry {
   // without this counter it gets reported as a leak candidate almost as
   // often as a real leak does.
   u8 consecutive_positive;
+#ifdef DEBUG
+  // Explicit JNI test seeds own their class trend. Real GC folds preserve it
+  // until the test resets the population table or the entry is evicted.
+  bool test_seeded_history;
+#endif
   // Slope (regression value at the ring's newest sample minus the value at
   // its oldest sample - see ringWindowStats, livenessTracker.cpp) as of the
   // last push, computed and cached by hasQualifyingGrowth() alongside
@@ -209,6 +214,7 @@ typedef struct KlassCandidate {
 class alignas(alignof(SpinLock)) LivenessTracker {
   friend Recording;
   friend class LivenessTrackerTestAccessor;
+  friend class LivenessThreadTrendTestAccessor;
 
 private:
   // pre-c++17 we should mark these inline(or out of class)
@@ -321,17 +327,34 @@ private:
   constexpr static double HEAP_FLOOR_FLOOR_REL_MIN = 0.01;
   constexpr static u64 HEAP_FLOOR_FLOOR_ABS_MIN = 1ULL << 19;    // 512KiB
 
-  bool _initialized;
-  bool _enabled;
+  // Atomic: onGC() reads it on a GC thread while release() and initialize()
+  // write it. It only gates scalar updates there, so that read is relaxed.
+  std::atomic<bool> _initialized;
+  // Atomic: allocation callbacks (track() and its admission and growth paths)
+  // read _enabled and _table_max_cap outside the table lock, while start() and
+  // release() change them.
+  std::atomic<bool> _enabled;
   Error _stored_error;
 
   SpinLock _table_lock;
+  // See tableGeneration(). Changed only under the exclusive _table_lock, so
+  // track() compares it under the shared lock against a stable value.
+  std::atomic<u64> _table_generation{0};
+  // Token of the checker start() registered with the call-trace storage; 0 if none.
+  u64 _liveness_checker_token{0};
   volatile int _table_size;
   int _table_cap;
-  int _table_max_cap;
+  std::atomic<int> _table_max_cap;
   TrackingEntry *_table;
 
-  SubsampleRate _subsample;
+  // start() rewrites both while an allocation callback of the previous
+  // recording may still read them in admitForTracking(). A threshold of
+  // UINT64_MAX admits every allocation without a draw.
+  std::atomic<u64> _subsample_threshold;
+  std::atomic<double> _subsample_ratio;  // reported in the recording settings
+  static_assert(std::atomic<u64>::is_always_lock_free &&
+                    std::atomic<double>::is_always_lock_free,
+                "admitForTracking() runs in JVMTI allocation callbacks");
 
   // Chase-phase admission-boost state (admitForTracking()'s declaration
   // comment below). _watched_tids is two-phase-published: slots first, then
@@ -550,6 +573,7 @@ private:
     // generations. Thread ID is stable and naturally separates leak
     // threads from noise threads.
     static constexpr int MAX_THREADS_PER_KLASS = 16;
+    static constexpr int MAX_THREAD_CHALLENGERS_PER_KLASS = 4;
     static constexpr int MAX_AGES_PER_THREAD = 32;
     struct ThreadGens {
       jint tid;
@@ -562,7 +586,15 @@ private:
     };
     ThreadGens threads[MAX_THREADS_PER_KLASS];
     int thread_count;
+    // New tids accrue evidence separately when every incumbent meets the retained-count bar.
+    // At fold, only a challenger that outranks the weakest incumbent replaces a primary slot.
+    ThreadGens challengers[MAX_THREAD_CHALLENGERS_PER_KLASS];
+    int challenger_count;
   } KlassCountScratch;
+  static_assert(sizeof(KlassCountScratch::ThreadGens) *
+                    KlassCountScratch::MAX_THREAD_CHALLENGERS_PER_KLASS *
+                    MAX_KLASS_POPULATION_ENTRIES == 143360,
+                "four-thread challenger scratch must stay within its approved budget");
   KlassCountScratch _klass_count_scratch[MAX_KLASS_POPULATION_ENTRIES];
   int _klass_count_scratch_size;
 
@@ -572,8 +604,9 @@ private:
   // (profiler.cpp) whenever `reset || _start_time == 0`, restarting that
   // StringDictionary's id namespace at 1 - but TrackingEntry::cached_klass_id
   // and _klass_population's klass_id keys are ids resolved from that
-  // dictionary, and both survive stop()/start() cycles (this class's table is
-  // designed to persist across recordings). Left unguarded, an id cached
+  // dictionary. release() drops both at every stop(), but a generation bump
+  // while the tracker holds them (classMapGenerationSetForTest(), or any
+  // future reset path) still has to be caught. Left unguarded, an id cached
   // before a reset would silently collide with whatever unrelated class the
   // new generation reassigns that same id to. cleanup_table() compares this
   // against Profiler::instance()->classMap()->generation() and, on a
@@ -642,9 +675,38 @@ private:
 
   jlong acquireLeakTag();
   void releaseLeakTag(jlong tag);
+  // Frees every pool slot. Caller holds _leak_tag_pool_lock.
+  void resetLeakTagPoolLocked() {
+    for (int i = 0; i < LEAK_TAG_POOL_SIZE; i++) {
+      _leak_tag_free_list[i] = i;
+      if (_leak_tag_in_use[i]) {
+        // Freeing an owned slot is an ownership transition.
+        bumpLeakTagIncarnationLocked(i);
+      }
+      _leak_tag_in_use[i] = false;
+    }
+    _leak_tag_free_count = LEAK_TAG_POOL_SIZE;
+  }
+  // Clears the JVMTI tag of every object still carrying a pool tag. Returns
+  // false if the objects could not be enumerated (some may keep their tag).
+  bool clearLeakTagsOnObjects(jvmtiEnv *jvmti, JNIEnv *env);
+  // Marks the slots table entries own as in use and frees the rest; frees none
+  // when stale_tags_may_remain (leak tagging off until a later rebuild).
+  void rebuildLeakTagPool(bool stale_tags_may_remain);
+  // start()'s pool setup: retries a failed clear, then rebuilds the pool.
+  void prepareLeakTagPool(jvmtiEnv *jvmti, JNIEnv *jni);
+  // A clearLeakTagsOnObjects() failed: the next release() retries even when
+  // the pool shows no tag out, and start() retries before rebuilding the pool.
+  // Both run on the start/stop control thread, under Profiler::_state_lock.
+  bool _leak_tag_clear_pending = false;
+  // Deletes the population representatives' weak refs and empties the
+  // population and its scratch. Caller holds the exclusive _table_lock.
+  void resetKlassPopulationLocked(JNIEnv *env);
 
   Error initialize(Arguments &args);
-  Error initialize_table(JNIEnv *jni, int sampling_interval);
+  // Resolves the heap limits and returns the table's maximum capacity in
+  // *max_cap; publishing the table itself is left to initialize().
+  Error initialize_table(JNIEnv *jni, int sampling_interval, int *max_cap);
 
   // force=true is used by track()'s table-overflow branch to run a cleanup
   // synchronously from the allocation-sampling call stack, bypassing the
@@ -709,6 +771,15 @@ private:
   void insertOldestSample(KlassCountScratch &scratch, jweak sample_source,
                            u32 age, jint tid);
   void insertThreadGen(KlassCountScratch &scratch, jint tid, u32 age);
+  // `displaced` (optional, capacity MAX_THREAD_CHALLENGERS_PER_KLASS) receives the incumbents
+  // promotion replaced, with their pre-replacement epoch sample. `unpromoted` (same capacity)
+  // receives the challengers promotion could not place: the fold keeps their live sample for a
+  // tracked trend, like the displaced incumbents', instead of writing them a zero epoch.
+  void promoteThreadGenCandidates(
+      KlassCountScratch &scratch, KlassCountScratch::ThreadGens *displaced = nullptr,
+      int *displaced_count = nullptr,
+      KlassCountScratch::ThreadGens *unpromoted = nullptr,
+      int *unpromoted_count = nullptr);
 
   // Pushes `count` into klass_id's ring buffer, creating the entry (evicting
   // the least-recently-updated entry first if the table is already at
@@ -815,7 +886,7 @@ private:
   // tracked tid from the scratch and push it a spurious 0 - the same
   // fixed-capacity best-effort the scratch itself already accepts.
   // _table_lock held exclusively by the caller (foldKlassCountsLocked()).
-  void recordTidTrendSamplesLocked(int slot, const KlassCountScratch &scratch);
+  void recordTidTrendSamplesLocked(int slot, KlassCountScratch &scratch);
 
   // The sustained-trend gate (this class's own header comment above,
   // "Sustained-trend gate") - both-required growth-magnitude and floor-rise
@@ -907,7 +978,8 @@ public:
   LivenessTracker()
       : _initialized(false), _enabled(false), _stored_error(Error::OK),
         _table_size(0), _table_cap(0), _table_max_cap(0), _table(NULL),
-        _subsample(0.1), _watched_tid_count(0), _urgent_tracking(false),
+        _subsample_threshold(SubsampleRate(0.1).threshold),
+        _subsample_ratio(0.1), _watched_tid_count(0), _urgent_tracking(false),
         _record_heap_usage(false), _Class(NULL),
         _Class_getName(0), _gc_epoch(0), _last_gc_epoch(0),
         _last_cleanup_ns(0), _used_after_last_gc(0),
@@ -940,15 +1012,23 @@ public:
                            __ATOMIC_ACQUIRE);
   }
 
-  // Reset recording-scoped gates at every accepted profiler start. Persistent tracking and
-  // population state intentionally survives recording boundaries.
+  // Reset recording-scoped gates at every accepted profiler start.
   void resetSession();
   Error start(Arguments &args);
   void stop();
-  void track(JNIEnv *env, AllocEvent &event, jint tid, jobject object, u64 call_trace_id);
+  // Frees what a recording built: the table and its weak refs, leak tags, the
+  // per-klass population. Called by Profiler::stop() after the final chunk and
+  // the BFS join: only an in-flight allocation callback can race, and drops.
+  void release(JNIEnv *env);
+  // Bumped by stop() before its final flush, by release() and when initialize()
+  // publishes a table. Read before the stack capture and passed to track(),
+  // which drops the sample if it moved: its call_trace_id belongs to a stopped recording.
+  u64 tableGeneration() const { return _table_generation.load(std::memory_order_acquire); }
+  void track(JNIEnv *env, AllocEvent &event, jint tid, jobject object, u64 call_trace_id,
+             u64 table_generation);
 
   // track()'s admission gate: a chase-phase raise of the live-samples
-  // tracking probability over the configured _subsample ratio (default 10% -
+  // tracking probability over the configured subsample ratio (default 10% -
   // a 90% probabilistic drop whose thinning of small per-(klass, tid)
   // populations was observed live as the intermittent zero-tag runs in
   // LeakTagCorrelationReferenceChainTest - see that test's own comment for
@@ -969,6 +1049,16 @@ public:
   // the configured ratio - a stale or missed boost cannot drop an allocation
   // that the ratio would have admitted.
   bool admitForTracking(jint tid);
+  // Release stores pair with admitForTracking()'s and subsampleRatio()'s
+  // acquire loads; a reader may see one half of a concurrent update.
+  void setSubsampleRate(const SubsampleRate &rate) {
+    _subsample_ratio.store(rate.ratio, std::memory_order_release);
+    _subsample_threshold.store(rate.threshold, std::memory_order_release);
+  }
+  // The configured ratio, for the recording settings.
+  double subsampleRatio() const {
+    return _subsample_ratio.load(std::memory_order_acquire);
+  }
 
   // Publishes the current candidate poll's qualifying tids as the watched
   // set above. Called from ReferenceChainTracker's full poll
@@ -1217,15 +1307,8 @@ public:
   // out of gtest's reach.
   void leakTagPoolResetForTest() {
     ExclusiveLockGuard guard(&_leak_tag_pool_lock);
-    for (int i = 0; i < LEAK_TAG_POOL_SIZE; i++) {
-      _leak_tag_free_list[i] = i;
-      if (_leak_tag_in_use[i]) {
-        // Freeing an owned slot is an ownership transition.
-        bumpLeakTagIncarnationLocked(i);
-      }
-      _leak_tag_in_use[i] = false;
-    }
-    _leak_tag_free_count = LEAK_TAG_POOL_SIZE;
+    resetLeakTagPoolLocked();
+    _leak_tag_clear_pending = false;
   }
 
   jlong acquireLeakTagForTest() { return acquireLeakTag(); }
@@ -1244,6 +1327,12 @@ public:
 
   int leakTagFreeCountForTest() const { return _leak_tag_free_count; }
 
+  void prepareLeakTagPoolForTest(jvmtiEnv *jvmti, bool clear_pending) {
+    _leak_tag_clear_pending = clear_pending;
+    prepareLeakTagPool(jvmti, nullptr);
+  }
+  bool leakTagClearPendingForTest() const { return _leak_tag_clear_pending; }
+
   u32 tableSizeForTest() const { return _table_size; }
 
   // Reads slot `idx`'s publication flag, leak tag and cached class id,
@@ -1260,6 +1349,11 @@ public:
     return true;
   }
 
+  // Slot `idx`'s skipped-bytes weight; 0 if idx is outside the allocated table.
+  double trackingSkippedForTest(u32 idx) const {
+    return (_table == nullptr || idx >= (u32)_table_cap) ? 0 : _table[idx].skipped;
+  }
+
   // Admission-boost test seams - same "for testing only" rationale as the
   // leak-tag pool seams above: admitForTracking()/noteSelectedCandidates()
   // are JNI-free pure logic (atomic reads + the per-thread RNG draw), so they
@@ -1267,7 +1361,7 @@ public:
   // (NewWeakGlobalRef) and stays out of gtest's reach.
   bool admitForTrackingForTest(jint tid) { return admitForTracking(tid); }
 
-  void setSubsampleRatioForTest(double ratio) { _subsample = SubsampleRate(ratio); }
+  void setSubsampleRatioForTest(double ratio) { setSubsampleRate(SubsampleRate(ratio)); }
 
   // Reset for tests: clears both boost paths, forces ratio=0 (deterministic
   // reject for unboosted tids - xorshift::threshold(0) is 0, which no draw
@@ -1360,6 +1454,7 @@ public:
     _klass_population_size--;
   }
 
+  // Ordinary algorithm-test histories remain subject to GC updates and decay.
   jweak klassPopulationRecordForTest(u32 klass_id, u32 count, u64 epoch,
                                       int *out_slot, bool *out_created,
                                       jweak *out_evicted = nullptr,
@@ -1375,6 +1470,30 @@ public:
     _table_lock.unlock();
     return evicted;
   }
+
+#ifdef DEBUG
+  /**
+   * Protects explicit fixture class history from real GC updates.
+   * Later explicit seeds update the same ring and qualification counters.
+   */
+  void seedKlassPopulationSampleForTest(
+      u32 klass_id, u32 count, u64 epoch, jweak *out_evicted = nullptr,
+      int *out_evicted_count = nullptr, int max_evicted = 0) {
+    ExclusiveLockGuard guard(&_table_lock);
+    klass_id = resolveTestKlassAliasLocked(klass_id);
+    for (int i = 0; i < _klass_population_size; i++) {
+      if (_klass_population[i].klass_id == klass_id) {
+        _klass_population[i].test_seeded_history = false;
+        break;
+      }
+    }
+    int slot;
+    bool created;
+    recordKlassPopulationSampleLocked(klass_id, count, epoch, &slot, &created,
+                                      out_evicted, out_evicted_count, max_evicted);
+    _klass_population[slot].test_seeded_history = true;
+  }
+#endif
 
   // Seeds one per-tid trend sample for tests/scenarios: pushes `count` as
   // tid's epoch sample on klass_id's KlassPopulationEntry, marking the

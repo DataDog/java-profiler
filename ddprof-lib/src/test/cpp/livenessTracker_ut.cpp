@@ -1094,6 +1094,101 @@ TEST_F(SelectLeakCandidatesTest, TopKlassesByGenerationCountEmptyTableReturnsZer
 // Reaches the private state onGC()'s container-usage gate depends on.
 class LivenessTrackerTestAccessor {
 public:
+    // Fold one surviving cohort through the same path as a real GC, excluding
+    // representative resolution because these tests have no live JVM.
+    static void foldClassCohort(LivenessTracker *t, u32 klass_id, jint tid,
+                                u64 epoch) {
+        t->_table_lock.lock();
+        t->_klass_count_scratch_size = 0;
+        for (int i = 0; i < 12; i++) {
+            t->accumulateKlassCount(klass_id, epoch, nullptr, tid);
+        }
+        t->foldKlassCountsLocked(nullptr, epoch, false);
+        t->_table_lock.unlock();
+    }
+
+    // Exercise the production per-thread accumulator and fold without synthetic
+    // tid histories. Each pair describes a one-cohort allocating thread.
+    static void recordThreadCohorts(
+        LivenessTracker *t, int slot,
+        const std::vector<std::pair<jint, u32>> &cohorts) {
+        LivenessTracker::KlassCountScratch scratch{};
+        for (const auto &cohort : cohorts) {
+            for (u32 i = 0; i < cohort.second; i++) {
+                t->insertThreadGen(scratch, cohort.first, /*age=*/1);
+            }
+        }
+        t->_table_lock.lock();
+        t->recordTidTrendSamplesLocked(slot, scratch);
+        t->_table_lock.unlock();
+    }
+
+    // Feeds one insertThreadGen() call into a caller-owned scratch, so a test can drive the
+    // at-capacity eviction scan directly and inspect the resulting per-slot state. The scratch
+    // type is private to LivenessTracker, so tests hold it through this void* handle pair.
+    static void *allocScratchForTest() {
+        return new LivenessTracker::KlassCountScratch{};
+    }
+
+    static void freeScratchForTest(void *scratch) {
+        delete (LivenessTracker::KlassCountScratch *)scratch;
+    }
+
+    static void insertThreadGenForTest(LivenessTracker *t, void *scratch,
+                                       jint tid, u32 age) {
+        t->insertThreadGen(*(LivenessTracker::KlassCountScratch *)scratch, tid, age);
+    }
+
+    static int scratchThreadCountForTest(void *scratch) {
+        return ((LivenessTracker::KlassCountScratch *)scratch)->thread_count;
+    }
+
+    static jint scratchTidForTest(void *scratch, int idx) {
+        return ((LivenessTracker::KlassCountScratch *)scratch)->threads[idx].tid;
+    }
+
+    static u32 scratchRetainedCountForTest(void *scratch, int idx) {
+        return ((LivenessTracker::KlassCountScratch *)scratch)->threads[idx].count;
+    }
+
+    static u32 scratchAgeCountForTest(void *scratch, int idx) {
+        return ((LivenessTracker::KlassCountScratch *)scratch)->threads[idx].age_count;
+    }
+
+    static int scratchChallengerCountForTest(void *scratch) {
+        return ((LivenessTracker::KlassCountScratch *)scratch)->challenger_count;
+    }
+
+    static jint scratchChallengerTidForTest(void *scratch, int idx) {
+        return ((LivenessTracker::KlassCountScratch *)scratch)->challengers[idx].tid;
+    }
+
+    static u32 scratchChallengerCountForTest(void *scratch, int idx) {
+        return ((LivenessTracker::KlassCountScratch *)scratch)->challengers[idx].count;
+    }
+
+    static void promoteThreadGensForTest(LivenessTracker *t, void *scratch) {
+        t->promoteThreadGenCandidates(*(LivenessTracker::KlassCountScratch *)scratch);
+    }
+
+    using Scratch = LivenessTracker::KlassCountScratch;
+    static constexpr int KLASS_POPULATION_CAP = LivenessTracker::MAX_KLASS_POPULATION_ENTRIES;
+
+    static void addObjects(LivenessTracker *t, Scratch &s, jint tid, u32 age, int n = 1) {
+        for (int i = 0; i < n; i++) {
+            t->insertThreadGen(s, tid, age);
+        }
+    }
+
+    static const Scratch::ThreadGens *findThread(const Scratch &s, jint tid) {
+        for (int i = 0; i < s.thread_count; i++) {
+            if (s.threads[i].tid == tid) {
+                return &s.threads[i];
+            }
+        }
+        return nullptr;
+    }
+
     // Runs one onGC() with the given _container_limit_resolved value and returns the
     // container usage it recorded. Restores the touched fields afterwards.
     static u64 containerUsageRecordedByOnGC(LivenessTracker *t, bool limit_resolved) {
@@ -1287,6 +1382,276 @@ public:
         return t->_heap_floor_sample_seq;
     }
 };
+// RAII handle for the accessor-owned KlassCountScratch: frees on every exit, an ASSERT_*
+// early return included. Converts to the accessor's void* handle implicitly.
+struct ScratchGuard {
+    void *p;
+    ~ScratchGuard() { LivenessTrackerTestAccessor::freeScratchForTest(p); }
+    operator void *() const { return p; }
+};
+
+
+TEST_F(SelectLeakCandidatesTest, LateAllocatingThreadCanQualifyAfterScratchFills) {
+    LivenessTracker *tracker = LivenessTracker::instance();
+    std::vector<std::pair<jint, u32>> cohorts;
+    for (int tid = 1; tid <= 16; tid++) {
+        cohorts.emplace_back(tid, 1);
+    }
+    // The larger, later worker must not be permanently hidden behind the first
+    // 16 workers. All its objects share one GC age, as in the external cache test.
+    cohorts.emplace_back(99, 12);
+    for (int epoch = 1; epoch <= 20; epoch++) {
+        int slot;
+        bool created;
+        tracker->klassPopulationRecordForTest(1, epoch, epoch, &slot, &created);
+        LivenessTrackerTestAccessor::recordThreadCohorts(tracker, slot, cohorts);
+    }
+    KlassCandidate out[5];
+    ASSERT_EQ(1, tracker->selectLeakCandidates(out, 5));
+    ASSERT_EQ(1, out[0].qualifying_tid_count);
+    EXPECT_EQ(99, out[0].qualifying_tids[0]);
+}
+
+TEST_F(SelectLeakCandidatesTest, ScratchOverflowDoesNotInventRetainedInstances) {
+    LivenessTracker *tracker = LivenessTracker::instance();
+    std::vector<std::pair<jint, u32>> cohorts;
+    for (int tid = 1; tid <= 40; tid++) {
+        // Below the retained-count bar, with a flat one-age history: replacing
+        // another tid must never transfer its counts to the incoming worker.
+        cohorts.emplace_back(tid, 7);
+    }
+    for (int epoch = 1; epoch <= 20; epoch++) {
+        int slot;
+        bool created;
+        tracker->klassPopulationRecordForTest(1, epoch, epoch, &slot, &created);
+        LivenessTrackerTestAccessor::recordThreadCohorts(tracker, slot, cohorts);
+    }
+    KlassCandidate out[5];
+    EXPECT_EQ(0, tracker->selectLeakCandidates(out, 5));
+}
+
+TEST_F(SelectLeakCandidatesTest, ScratchOverflowPreservesStrongEarlyThreads) {
+    LivenessTracker *tracker = LivenessTracker::instance();
+    std::vector<std::pair<jint, u32>> cohorts;
+    for (int tid = 1; tid <= 16; tid++) {
+        cohorts.emplace_back(tid, 12);
+    }
+    for (int tid = 17; tid <= 40; tid++) {
+        cohorts.emplace_back(tid, 1);
+    }
+    for (int epoch = 1; epoch <= 20; epoch++) {
+        int slot;
+        bool created;
+        tracker->klassPopulationRecordForTest(1, epoch, epoch, &slot, &created);
+        LivenessTrackerTestAccessor::recordThreadCohorts(tracker, slot, cohorts);
+    }
+    KlassCandidate out[5];
+    ASSERT_EQ(1, tracker->selectLeakCandidates(out, 5));
+    ASSERT_GT(out[0].qualifying_tid_count, 0);
+    for (int i = 0; i < out[0].qualifying_tid_count; i++) {
+        EXPECT_LE(out[0].qualifying_tids[i], 16);
+    }
+}
+
+// Newcomers never immediately evict incumbents - not even sub-bar ones: a newcomer accumulates
+// in the challenger pool, and promotion into the incumbent table requires OUTRANKING the weakest
+// incumbent (strict >). The weakest-incumbent victim scan's tie-break (earliest slot among equal
+// minima, strict <) is exercised through promotion: a promoted challenger replaces the earliest
+// minimum slot, never a later equal-count one and never a larger-count one.
+TEST_F(SelectLeakCandidatesTest, NewcomerAccumulatesInChallengerPoolAndPromotesOverWeakestIncumbent) {
+    LivenessTracker *tracker = LivenessTracker::instance();
+    ScratchGuard scratch{LivenessTrackerTestAccessor::allocScratchForTest()};
+    // Slots 0 and 1 tie at the minimum count 1; slots 2-15 hold count 5. All sub-bar.
+    LivenessTrackerTestAccessor::insertThreadGenForTest(tracker, scratch, 1, 1);
+    LivenessTrackerTestAccessor::insertThreadGenForTest(tracker, scratch, 2, 1);
+    for (jint tid = 3; tid <= 16; tid++) {
+        for (u32 i = 0; i < 5; i++) {
+            LivenessTrackerTestAccessor::insertThreadGenForTest(tracker, scratch, tid, 1);
+        }
+    }
+    ASSERT_EQ(16, LivenessTrackerTestAccessor::scratchThreadCountForTest(scratch));
+
+    // A sub-bar newcomer must not displace anyone: it accumulates in the challenger pool.
+    LivenessTrackerTestAccessor::insertThreadGenForTest(tracker, scratch, 100, 1);
+    ASSERT_EQ(16, LivenessTrackerTestAccessor::scratchThreadCountForTest(scratch));
+    EXPECT_EQ(1, LivenessTrackerTestAccessor::scratchChallengerCountForTest(scratch));
+    EXPECT_EQ(100, LivenessTrackerTestAccessor::scratchChallengerTidForTest(scratch, 0));
+    for (int i = 0; i < 16; i++) {
+        EXPECT_NE(100, LivenessTrackerTestAccessor::scratchTidForTest(scratch, i))
+            << "a sub-bar newcomer displaced an incumbent";
+    }
+
+    // Once the challenger outranks the weakest incumbent, promotion replaces the earliest
+    // minimum slot (count 1 at slot 0), never slot 1 (the later equal-count minimum, only
+    // reachable with a <= scan) and never a count-5 slot (only reachable with an inverted
+    // comparison).
+    for (u32 i = 0; i < 2; i++) {
+        LivenessTrackerTestAccessor::insertThreadGenForTest(tracker, scratch, 100, 1);
+    }
+    LivenessTrackerTestAccessor::promoteThreadGensForTest(tracker, scratch);
+    ASSERT_EQ(16, LivenessTrackerTestAccessor::scratchThreadCountForTest(scratch));
+    EXPECT_EQ(100, LivenessTrackerTestAccessor::scratchTidForTest(scratch, 0));
+    EXPECT_EQ(3u, LivenessTrackerTestAccessor::scratchRetainedCountForTest(scratch, 0));
+    EXPECT_EQ(2, LivenessTrackerTestAccessor::scratchTidForTest(scratch, 1))
+        << "the later equal-count minimum slot must survive";
+    EXPECT_EQ(1u, LivenessTrackerTestAccessor::scratchRetainedCountForTest(scratch, 1));
+    for (int i = 2; i < 16; i++) {
+        EXPECT_NE(100, LivenessTrackerTestAccessor::scratchTidForTest(scratch, i))
+            << "promoted over a non-minimum slot";
+    }
+    EXPECT_EQ(0, LivenessTrackerTestAccessor::scratchChallengerCountForTest(scratch));
+}
+
+// The promotion-time count-tie scan must break ties toward the FEWER distinct surviving ages
+// (replace the tid whose retained set is poorer), not the other way round.
+TEST_F(SelectLeakCandidatesTest, PromotionTieReplacesThreadWithFewerDistinctAges) {
+    LivenessTracker *tracker = LivenessTracker::instance();
+    ScratchGuard scratch{LivenessTrackerTestAccessor::allocScratchForTest()};
+    // Slot 0: count 5 across two distinct ages. Every other slot: count 5, one age - so the
+    // first age-poorer slot is the correct promotion victim.
+    const u32 two_ages[5] = {10, 11, 10, 11, 10};
+    for (u32 i = 0; i < 5; i++) {
+        LivenessTrackerTestAccessor::insertThreadGenForTest(tracker, scratch, 1, two_ages[i]);
+    }
+    for (jint tid = 2; tid <= 16; tid++) {
+        for (u32 i = 0; i < 5; i++) {
+            LivenessTrackerTestAccessor::insertThreadGenForTest(tracker, scratch, tid, 10);
+        }
+    }
+    ASSERT_EQ(16, LivenessTrackerTestAccessor::scratchThreadCountForTest(scratch));
+    EXPECT_EQ(2u, LivenessTrackerTestAccessor::scratchAgeCountForTest(scratch, 0));
+
+    // The newcomer accumulates in the challenger pool and reaches count 6 - one over the
+    // incumbents' count of 5 - before promoting.
+    for (u32 i = 0; i < 6; i++) {
+        LivenessTrackerTestAccessor::insertThreadGenForTest(tracker, scratch, 100, 1);
+    }
+    LivenessTrackerTestAccessor::promoteThreadGensForTest(tracker, scratch);
+    ASSERT_EQ(16, LivenessTrackerTestAccessor::scratchThreadCountForTest(scratch));
+    EXPECT_EQ(1, LivenessTrackerTestAccessor::scratchTidForTest(scratch, 0))
+        << "the tid with more distinct ages must survive";
+    EXPECT_EQ(2u, LivenessTrackerTestAccessor::scratchAgeCountForTest(scratch, 0));
+    EXPECT_EQ(100, LivenessTrackerTestAccessor::scratchTidForTest(scratch, 1))
+        << "promotion victim must be an equal-count, age-poorer slot";
+    EXPECT_EQ(1u, LivenessTrackerTestAccessor::scratchAgeCountForTest(scratch, 1));
+    EXPECT_EQ(6u, LivenessTrackerTestAccessor::scratchRetainedCountForTest(scratch, 1))
+        << "the promoted challenger keeps its own accumulated count";
+    for (int i = 2; i < 16; i++) {
+        EXPECT_NE(100, LivenessTrackerTestAccessor::scratchTidForTest(scratch, i));
+    }
+}
+
+#ifdef DEBUG
+TEST_F(SelectLeakCandidatesTest, SeededClassHistorySurvivesRealGcFolds) {
+    LivenessTracker *tracker = LivenessTracker::instance();
+    for (int epoch = 1; epoch <= 20; epoch++) {
+        tracker->seedKlassPopulationSampleForTest(1, epoch * 10, epoch);
+        tracker->tidTrendRecordForTest(1, 7, epoch * 3, epoch);
+    }
+    KlassCandidate out[5];
+    ASSERT_EQ(1, tracker->selectLeakCandidates(out, 5));
+    for (int epoch = 21; epoch <= 30; epoch++) {
+        LivenessTrackerTestAccessor::foldClassCohort(tracker, 1, 7, epoch);
+    }
+    EXPECT_EQ(1, tracker->selectLeakCandidates(out, 5));
+    // A fold containing only another class must also preserve the seed when
+    // the zero-sample pass visits classes absent from the GC scratch table.
+    LivenessTrackerTestAccessor::foldClassCohort(tracker, 2, 8, 31);
+    EXPECT_EQ(1, tracker->selectLeakCandidates(out, 5));
+    KlassPopulationEntry entry;
+    ASSERT_TRUE(tracker->klassPopulationLookupForTest(1, &entry));
+    EXPECT_EQ(31u, entry.last_updated_epoch);
+}
+
+TEST_F(SelectLeakCandidatesTest, SeededClassHistoryAcceptsExplicitUpdatesAfterGc) {
+    LivenessTracker *tracker = LivenessTracker::instance();
+    for (int epoch = 1; epoch <= 20; epoch++) {
+        tracker->seedKlassPopulationSampleForTest(1, epoch * 10, epoch);
+        tracker->tidTrendRecordForTest(1, 7, epoch * 3, epoch);
+    }
+    KlassCandidate out[5];
+    ASSERT_EQ(1, tracker->selectLeakCandidates(out, 5));
+    LivenessTrackerTestAccessor::foldClassCohort(tracker, 1, 7, 21);
+    // Protection excludes GC updates, but must not freeze subsequent explicit
+    // fixture input or bypass the normal qualification calculation.
+    for (int epoch = 22; epoch <= 51; epoch++) {
+        tracker->seedKlassPopulationSampleForTest(1, 0, epoch);
+    }
+    EXPECT_EQ(0, tracker->selectLeakCandidates(out, 5));
+}
+TEST_F(SelectLeakCandidatesTest, SeededClassHistoryLosesProtectionAfterReset) {
+    LivenessTracker *tracker = LivenessTracker::instance();
+    tracker->seedKlassPopulationSampleForTest(1, 10, 1);
+    LivenessTrackerTestAccessor::foldClassCohort(tracker, 1, 7, 2);
+    KlassPopulationEntry entry;
+    ASSERT_TRUE(tracker->klassPopulationLookupForTest(1, &entry));
+    ASSERT_EQ(1, entry.ring_fill);  // protection reached: the fold added no sample
+    tracker->klassPopulationResetForTest();
+    ASSERT_FALSE(tracker->klassPopulationLookupForTest(1, &entry));
+    int slot;
+    bool created;
+    tracker->klassPopulationRecordForTest(1, 10, 3, &slot, &created);
+    LivenessTrackerTestAccessor::foldClassCohort(tracker, 1, 7, 4);
+    ASSERT_TRUE(tracker->klassPopulationLookupForTest(1, &entry));
+    EXPECT_EQ(2, entry.ring_fill);
+    EXPECT_EQ(1u, entry.count_ring[1]);  // the fold's one distinct age
+}
+
+TEST_F(SelectLeakCandidatesTest, SeededClassHistoryProtectionDoesNotSurviveSlotReuse) {
+    LivenessTracker *tracker = LivenessTracker::instance();
+    constexpr int cap = LivenessTrackerTestAccessor::KLASS_POPULATION_CAP;
+    tracker->seedKlassPopulationSampleForTest(1, 10, 1);  // oldest epoch: the LRU victim
+    int slot;
+    bool created;
+    for (int id = 2; id <= cap; id++) {
+        tracker->klassPopulationRecordForTest(id, 1, 2, &slot, &created);
+    }
+    tracker->klassPopulationRecordForTest(1, 0, 1, &slot, &created);
+    ASSERT_FALSE(created);  // table is full and class 1 sits in the slot to be evicted
+    LivenessTrackerTestAccessor::foldClassCohort(tracker, 1000, 7, 3);
+    KlassPopulationEntry entry;
+    ASSERT_FALSE(tracker->klassPopulationLookupForTest(1, &entry));
+    ASSERT_TRUE(tracker->klassPopulationLookupForTest(1000, &entry));
+    EXPECT_EQ(1, entry.ring_fill);  // a leaked seed flag would have skipped the fold's sample
+    EXPECT_EQ(1u, entry.count_ring[0]);
+}
+#endif
+
+TEST_F(SelectLeakCandidatesTest, OrdinaryClassHistoryStillDecaysAfterGrowthStops) {
+    LivenessTracker *tracker = LivenessTracker::instance();
+    for (int epoch = 1; epoch <= 20; epoch++) {
+        int slot;
+        bool created;
+        tracker->klassPopulationRecordForTest(1, epoch * 10, epoch, &slot, &created);
+        tracker->tidTrendRecordForTest(1, 7, epoch * 3, epoch);
+    }
+    KlassCandidate out[5];
+    ASSERT_EQ(1, tracker->selectLeakCandidates(out, 5));
+    for (int epoch = 21; epoch <= 30; epoch++) {
+        LivenessTrackerTestAccessor::foldClassCohort(tracker, 1, 7, epoch);
+    }
+    EXPECT_EQ(0, tracker->selectLeakCandidates(out, 5));
+}
+
+TEST(LivenessTrackerScratchTest, DistinctAgesAreBoundedSortedAndCountedPerObject) {
+    LivenessTracker *t = LivenessTracker::instance();
+    LivenessTrackerTestAccessor::Scratch s{};
+    constexpr u32 limit = LivenessTrackerTestAccessor::Scratch::MAX_AGES_PER_THREAD;
+    // Descending arrival exercises the sorted-insert shift; the first `limit` distinct ages stay.
+    for (u32 age = limit + 8; age >= 1; age--) {
+        LivenessTrackerTestAccessor::addObjects(t, s, 5, age);
+    }
+    LivenessTrackerTestAccessor::addObjects(t, s, 5, limit + 8);  // duplicate age
+    auto *th = LivenessTrackerTestAccessor::findThread(s, 5);
+    ASSERT_NE(nullptr, th);
+    EXPECT_EQ(limit, th->age_count);
+    EXPECT_EQ(limit + 8 + 1, th->count);
+    EXPECT_EQ(9u, th->ages[0]);
+    EXPECT_EQ(limit + 8, th->ages[limit - 1]);
+    for (u32 i = 1; i < th->age_count; i++) {
+        EXPECT_LT(th->ages[i - 1], th->ages[i]);
+    }
+}
 
 TEST(LivenessTrackerSessionTest, ResetSessionClearsOnlyRecordingGates) {
     LivenessTracker *tracker = LivenessTracker::instance();
@@ -2285,6 +2650,76 @@ TEST_F(LeakTagPoolTest, AcquireReturnsTagsInLeakRange) {
     EXPECT_EQ(0, tracker->leakTagFreeCountForTest());
 }
 
+static int g_get_objects_with_tags_calls = 0;
+
+static jvmtiError JNICALL failingGetObjectsWithTags(jvmtiEnv *, jint, const jlong *, jint *,
+                                                    jobject **, jlong **) {
+    g_get_objects_with_tags_calls++;
+    return JVMTI_ERROR_OUT_OF_MEMORY;
+}
+
+// A clear that failed at stop() is retried at start(). If it fails again, any
+// unowned slot's tag may still sit on an old object, so the pool hands out
+// none; once a retry succeeds, the pool is full again.
+TEST_F(LeakTagPoolTest, FailedLeakTagClearAtStartHandsOutNoTag) {
+    LivenessTracker *tracker = LivenessTracker::instance();
+    jvmtiInterface_1_ functions{};
+    functions.GetObjectsWithTags = failingGetObjectsWithTags;
+    jvmtiEnv failing{};
+    failing.functions = &functions;
+
+    tracker->prepareLeakTagPoolForTest(&failing, /*clear_pending=*/true);
+    EXPECT_TRUE(tracker->leakTagClearPendingForTest());
+    EXPECT_EQ(0, tracker->leakTagFreeCountForTest());
+    EXPECT_EQ(0, tracker->acquireLeakTagForTest());
+
+    // No JVMTI: nothing can carry a tag, so the retry succeeds.
+    tracker->prepareLeakTagPoolForTest(nullptr, /*clear_pending=*/true);
+    EXPECT_FALSE(tracker->leakTagClearPendingForTest());
+    EXPECT_GT(tracker->leakTagFreeCountForTest(), 0);
+    EXPECT_NE(0, tracker->acquireLeakTagForTest());
+}
+
+static jobject g_tagged_objects[2] = {reinterpret_cast<jobject>(0x1000),
+                                      reinterpret_cast<jobject>(0x2000)};
+static jlong g_found_tags[2];
+
+static jvmtiError JNICALL twoObjectsGetObjectsWithTags(jvmtiEnv *, jint, const jlong *tags,
+                                                       jint *count, jobject **objects,
+                                                       jlong **found) {
+    g_found_tags[0] = tags[0];
+    g_found_tags[1] = tags[1];
+    *count = 2;
+    *objects = g_tagged_objects;
+    *found = g_found_tags;
+    return JVMTI_ERROR_NONE;
+}
+
+static jvmtiError JNICALL secondSetTagFails(jvmtiEnv *, jobject obj, jlong) {
+    return obj == g_tagged_objects[1] ? JVMTI_ERROR_INVALID_OBJECT : JVMTI_ERROR_NONE;
+}
+
+static jvmtiError JNICALL noopDeallocate(jvmtiEnv *, unsigned char *) {
+    return JVMTI_ERROR_NONE;
+}
+
+// GetObjectsWithTags succeeds but one SetTag(obj, 0) fails: that object still
+// carries its tag, so the clear stays pending and the pool hands out no tag.
+TEST_F(LeakTagPoolTest, FailedSetTagDuringClearKeepsClearPending) {
+    LivenessTracker *tracker = LivenessTracker::instance();
+    jvmtiInterface_1_ functions{};
+    functions.GetObjectsWithTags = twoObjectsGetObjectsWithTags;
+    functions.SetTag = secondSetTagFails;
+    functions.Deallocate = noopDeallocate;
+    jvmtiEnv partial{};
+    partial.functions = &functions;
+
+    tracker->prepareLeakTagPoolForTest(&partial, /*clear_pending=*/true);
+    EXPECT_TRUE(tracker->leakTagClearPendingForTest());
+    EXPECT_EQ(0, tracker->leakTagFreeCountForTest());
+    EXPECT_EQ(0, tracker->acquireLeakTagForTest());
+}
+
 TEST_F(LeakTagPoolTest, ReleaseReturnsTagToPoolAndClearsOwnership) {
     LivenessTracker *tracker = LivenessTracker::instance();
     int pool_size = tracker->leakTagPoolSizeForTest();
@@ -3058,6 +3493,7 @@ struct MockJvm {
     // Reserved up front and never grown, so object addresses stay stable.
     std::vector<MockJvmObject> objects;
     std::unordered_map<const void *, jlong> tags;
+    int weak_refs_deleted = 0;
     // Fake jclass -> JVMTI class signature.
     std::unordered_map<const void *, const char *> class_signatures;
 
@@ -3123,7 +3559,9 @@ void JNICALL mockExceptionDescribe(JNIEnv *) {}
 jweak JNICALL mockNewWeakGlobalRef(JNIEnv *, jobject obj) {
     return reinterpret_cast<jweak>(obj);
 }
-void JNICALL mockDeleteWeakGlobalRef(JNIEnv *, jweak) {}
+void JNICALL mockDeleteWeakGlobalRef(JNIEnv *, jweak) {
+    g_mock_jvm->weak_refs_deleted++;
+}
 
 jobject JNICALL mockNewLocalRef(JNIEnv *, jobject ref) {
     MockJvmObject *o = g_mock_jvm->asObject(ref);
@@ -3211,6 +3649,33 @@ u32 classIdOf(const char *signature) {
     return id > 0 ? (u32)id : 0;
 }
 
+jint JNICALL mockPushLocalFrame(JNIEnv *, jint) { return JNI_OK; }
+jobject JNICALL mockPopLocalFrame(JNIEnv *, jobject result) { return result; }
+
+// Hands back every mock object whose tag is one of `tags`, in JVMTI-allocated
+// arrays that mockDeallocate() frees.
+jvmtiError JNICALL mockGetObjectsWithTags(jvmtiEnv *, jint tag_count, const jlong *tags,
+                                          jint *count, jobject **objects, jlong **found) {
+    g_get_objects_with_tags_calls++;
+    std::vector<std::pair<const void *, jlong>> hits;
+    for (const auto &entry : g_mock_jvm->tags) {
+        for (jint i = 0; i < tag_count; i++) {
+            if (entry.second != 0 && entry.second == tags[i]) {
+                hits.push_back(entry);
+                break;
+            }
+        }
+    }
+    *count = static_cast<jint>(hits.size());
+    *objects = static_cast<jobject *>(malloc(sizeof(jobject) * (hits.size() + 1)));
+    *found = static_cast<jlong *>(malloc(sizeof(jlong) * (hits.size() + 1)));
+    for (size_t i = 0; i < hits.size(); i++) {
+        (*objects)[i] = reinterpret_cast<jobject>(const_cast<void *>(hits[i].first));
+        (*found)[i] = hits[i].second;
+    }
+    return JVMTI_ERROR_NONE;
+}
+
 } // namespace
 
 class LivenessTrackerMockJvmTest : public ::testing::Test {
@@ -3265,7 +3730,11 @@ protected:
         jvm.jvmti_tbl.SetTag = &mockSetTag;
         jvm.jvmti_tbl.GetClassSignature = &mockGetClassSignature;
         jvm.jvmti_tbl.Deallocate = &mockDeallocate;
+        jvm.jvmti_tbl.GetObjectsWithTags = &mockGetObjectsWithTags;
         jvm.jvmti.functions = &jvm.jvmti_tbl;
+        jvm.jni_tbl.PushLocalFrame = &mockPushLocalFrame;
+        jvm.jni_tbl.PopLocalFrame = &mockPopLocalFrame;
+        g_get_objects_with_tags_calls = 0;
 
         g_mock_jvm = &jvm;
         saved_vm = VMTestAccessor::getVm();
@@ -3308,7 +3777,25 @@ protected:
         VMTestAccessor::setHotspot(saved_hotspot);
         VMTestAccessor::setHotspotVersion(saved_hotspot_version);
         g_mock_jvm = nullptr;
+        g_get_objects_with_tags_calls = 0;
         restoreDefaultSignalHandlers();
+    }
+
+    // start() as SetUp() runs it: leaves the tracker as TearDown() expects.
+    void restart() {
+        Arguments args;
+        ASSERT_FALSE(args.parse("generations=true"));
+        ASSERT_FALSE(LivenessTracker::instance()->start(args));
+        LivenessTracker::instance()->setSubsampleRatioForTest(1.0);
+    }
+
+    // Puts a pool tag on a live object, as tagLeakInstances() does.
+    jobject tagWithLeakTag() {
+        jlong tag = LivenessTracker::instance()->acquireLeakTagForTest();
+        EXPECT_NE(0, tag);
+        jobject obj = jvm.newObject(&jvm.retained_class);
+        jvm.tags[obj] = tag;
+        return obj;
     }
 
     jobject trackNew(void *klass, jint tid) {
@@ -3321,7 +3808,8 @@ protected:
         AllocEvent event;
         event._size = 16;
         LivenessTracker::instance()->track(&jvm.jni, event, tid, obj,
-                                           /*call_trace_id=*/1);
+                                           /*call_trace_id=*/1,
+                                           LivenessTracker::instance()->tableGeneration());
     }
 
     // Read-only probe of the class map: the id `name` has, or 0 if absent.
@@ -3387,6 +3875,260 @@ TEST_F(LivenessTrackerMockJvmTest, SurvivorAgingStartsAtAdmissionEpoch) {
     EXPECT_EQ(3u, new_admission);
     EXPECT_EQ(2, new_age) << "entry must not age for epochs before admission";
     EXPECT_EQ(5u, LivenessTrackerTestAccessor::lastGcEpochForTest(tracker));
+}
+
+// An allocation callback reads the table generation before it captures its
+// stack. If release() or initialize() moved the generation meanwhile, its
+// call_trace_id may belong to a call-trace storage that is gone, so track()
+// must drop the sample instead of inserting it into the current table.
+TEST_F(LivenessTrackerMockJvmTest, StaleTableGenerationIsDropped) {
+    LivenessTracker *tracker = LivenessTracker::instance();
+    ASSERT_EQ(0u, tracker->tableSizeForTest());
+    u64 stale = tracker->tableGeneration() - 1;
+
+    jobject obj = jvm.newObject(&jvm.retained_class);
+    AllocEvent event;
+    event._size = 16;
+    tracker->track(&jvm.jni, event, /*tid=*/1, obj, /*call_trace_id=*/1, stale);
+    EXPECT_EQ(0u, tracker->tableSizeForTest());
+
+    trackNew(&jvm.retained_class, /*tid=*/1);
+    EXPECT_EQ(1u, tracker->tableSizeForTest());
+}
+
+// release() is the per-stop teardown: it frees the table, deletes every entry's
+// weak ref exactly once, unregisters the tracker's own liveness checker and
+// bumps the table generation, so a callback that captured the old generation is
+// dropped against the table the next start() publishes.
+TEST_F(LivenessTrackerMockJvmTest, ReleaseTearsDownAndInvalidatesTheGeneration) {
+    constexpr int kTracked = 5;
+    LivenessTracker *tracker = LivenessTracker::instance();
+    Profiler *profiler = Profiler::instance();
+    for (int i = 0; i < kTracked; i++) {
+        trackNew(&jvm.retained_class, /*tid=*/1);
+    }
+    ASSERT_EQ((u32)kTracked, tracker->tableSizeForTest());
+    // Relative: earlier tests of this fixture started the tracker without a
+    // release(), so other checkers may be registered.
+    const size_t checkers = profiler->livenessCheckerCountForTest();
+    ASSERT_GE(checkers, 1u);
+    u64 generation = tracker->tableGeneration();
+    int deleted_before = jvm.weak_refs_deleted;
+
+    tracker->release(&jvm.jni);
+
+    EXPECT_EQ(0u, tracker->tableSizeForTest());
+    EXPECT_EQ(kTracked, jvm.weak_refs_deleted - deleted_before);
+    EXPECT_NE(generation, tracker->tableGeneration());
+    EXPECT_EQ(checkers - 1, profiler->livenessCheckerCountForTest());
+
+    // A callback holding the pre-release generation inserts nothing.
+    jobject stale_obj = jvm.newObject(&jvm.retained_class);
+    AllocEvent event;
+    event._size = 16;
+    tracker->track(&jvm.jni, event, /*tid=*/1, stale_obj, /*call_trace_id=*/1, generation);
+    EXPECT_EQ(0u, tracker->tableSizeForTest());
+
+    // release() -> start() round trip: one checker per recording again, and
+    // the old generation is still dropped against the new table.
+    restart();
+    EXPECT_EQ(checkers, profiler->livenessCheckerCountForTest());
+    tracker->track(&jvm.jni, event, /*tid=*/1, stale_obj, /*call_trace_id=*/1, generation);
+    EXPECT_EQ(0u, tracker->tableSizeForTest());
+    trackNew(&jvm.retained_class, /*tid=*/1);
+    EXPECT_EQ(1u, tracker->tableSizeForTest());
+}
+
+// stop() bumps the generation before its final flush, so an allocation
+// callback that captured the generation before stop() inserts nothing that
+// release() would then free unemitted.
+TEST_F(LivenessTrackerMockJvmTest, StopRejectsCallbackStraddlingTheFinalFlush) {
+    LivenessTracker *tracker = LivenessTracker::instance();
+    trackNew(&jvm.retained_class, /*tid=*/1);
+    const u64 generation = tracker->tableGeneration();
+
+    tracker->stop();
+    EXPECT_NE(generation, tracker->tableGeneration());
+    const u32 tracked = tracker->tableSizeForTest();
+    EXPECT_GT(tracked, 0u);
+
+    jobject late = jvm.newObject(&jvm.retained_class);
+    AllocEvent event;
+    event._size = 16;
+    const int deleted_before = jvm.weak_refs_deleted;
+    tracker->track(&jvm.jni, event, /*tid=*/1, late, /*call_trace_id=*/1, generation);
+    EXPECT_EQ(tracked, tracker->tableSizeForTest());
+    EXPECT_EQ(1, jvm.weak_refs_deleted - deleted_before) << "the rejected sample leaked its weak ref";
+    restart();
+}
+
+// Without a JNIEnv release() cannot delete weak refs, but it must still free
+// the table and not crash.
+TEST_F(LivenessTrackerMockJvmTest, ReleaseWithoutAJniEnvDoesNotCrash) {
+    LivenessTracker *tracker = LivenessTracker::instance();
+    trackNew(&jvm.retained_class, /*tid=*/1);
+    trackNew(&jvm.retained_class, /*tid=*/1);
+    ASSERT_EQ(2u, tracker->tableSizeForTest());
+
+    tracker->release(nullptr);
+    EXPECT_EQ(0u, tracker->tableSizeForTest());
+
+    restart();
+}
+
+// A pool tag is out and the last clear succeeded: release() still clears the
+// tag on the object, so the next recording's owner of that slot does not
+// collide with it.
+TEST_F(LivenessTrackerMockJvmTest, ReleaseClearsLeakTagHandedOut) {
+    LivenessTracker *tracker = LivenessTracker::instance();
+    trackNew(&jvm.retained_class, /*tid=*/1);
+    jobject obj = tagWithLeakTag();
+    ASSERT_FALSE(tracker->leakTagClearPendingForTest());
+
+    tracker->release(&jvm.jni);
+
+    EXPECT_EQ(1, g_get_objects_with_tags_calls);
+    EXPECT_EQ(0, jvm.tags[obj]) << "release() left a pool tag on a live object";
+    EXPECT_FALSE(tracker->leakTagClearPendingForTest());
+    restart();
+}
+
+// The clear fails at release(): the flag stays set so start() retries the
+// clear, and a successful retry clears the flag again.
+TEST_F(LivenessTrackerMockJvmTest, FailedClearAtReleaseIsRetriedAtStart) {
+    LivenessTracker *tracker = LivenessTracker::instance();
+    jvm.jvmti_tbl.GetObjectsWithTags = &failingGetObjectsWithTags;
+    trackNew(&jvm.retained_class, /*tid=*/1);
+    jobject obj = tagWithLeakTag();
+
+    tracker->release(&jvm.jni);
+    EXPECT_EQ(1, g_get_objects_with_tags_calls);
+    EXPECT_TRUE(tracker->leakTagClearPendingForTest());
+
+    jvm.jvmti_tbl.GetObjectsWithTags = &mockGetObjectsWithTags;
+    restart();
+    EXPECT_EQ(2, g_get_objects_with_tags_calls);
+    EXPECT_FALSE(tracker->leakTagClearPendingForTest());
+    EXPECT_EQ(0, jvm.tags[obj]);
+}
+
+// No pool tag is out and no clear is pending: no object can carry a tag, so
+// release() skips the walk of the JVMTI tag map.
+TEST_F(LivenessTrackerMockJvmTest, ReleaseSkipsLeakTagClearWhenNoTagIsOut) {
+    LivenessTracker *tracker = LivenessTracker::instance();
+    trackNew(&jvm.retained_class, /*tid=*/1);
+    ASSERT_FALSE(tracker->leakTagClearPendingForTest());
+
+    tracker->release(&jvm.jni);
+
+    EXPECT_EQ(0, g_get_objects_with_tags_calls);
+    restart();
+}
+
+// An allocation callback of the previous recording can still be in
+// admitForTracking() while the next start() rewrites the subsample rate. The
+// gtestTsan build reports a data race if that rate is not read atomically.
+TEST_F(LivenessTrackerMockJvmTest, AdmissionOverlappingStopStartReadsThePublishedRate) {
+    LivenessTracker *tracker = LivenessTracker::instance();
+    std::atomic<bool> done{false};
+    std::atomic<long> reads{0};
+    std::thread callback([&] {
+        while (!done.load(std::memory_order_acquire)) {
+            tracker->admitForTrackingForTest(/*tid=*/42);
+            reads.fetch_add(1, std::memory_order_release);
+        }
+    });
+    while (reads.load(std::memory_order_acquire) == 0) {
+        std::this_thread::yield();
+    }
+
+    const char *const ratios[] = {"generations=true,memory=1048576:l:0.25",
+                                  "generations=true,memory=1048576:l:1"};
+    bool restarted = true;
+    for (int i = 0; i < 1000 && restarted; i++) {
+        tracker->release(&jvm.jni);
+        Arguments args;
+        restarted = !args.parse(ratios[i % 2]) && !tracker->start(args);
+    }
+    done.store(true, std::memory_order_release);
+    callback.join();
+
+    EXPECT_TRUE(restarted);
+    EXPECT_EQ(1.0, tracker->subsampleRatio());
+    EXPECT_TRUE(tracker->admitForTrackingForTest(/*tid=*/42));
+    restart();
+}
+
+// The weight of rejected allocations is charged to the thread's next admitted
+// object only within one table generation: neither a restart nor a rejected
+// callback that straddled a stop carries it into the next recording.
+TEST_F(LivenessTrackerMockJvmTest, SkippedWeightStaysInItsTableGeneration) {
+    LivenessTracker *tracker = LivenessTracker::instance();
+    auto rejectTwice = [&](u64 generation) {
+        tracker->setSubsampleRatioForTest(0.0);
+        for (int i = 0; i < 2; i++) {
+            AllocEvent event;
+            event._size = 16;
+            tracker->track(&jvm.jni, event, /*tid=*/1, jvm.newObject(&jvm.retained_class),
+                           /*call_trace_id=*/1, generation);
+        }
+        tracker->setSubsampleRatioForTest(1.0);
+    };
+
+    // Same generation: the next admitted object carries both rejections.
+    rejectTwice(tracker->tableGeneration());
+    trackNew(&jvm.retained_class, /*tid=*/1);
+    ASSERT_EQ(1u, tracker->tableSizeForTest());
+    EXPECT_EQ(32.0, tracker->trackingSkippedForTest(0));
+
+    // Across a restart.
+    const u64 before_restart = tracker->tableGeneration();
+    rejectTwice(before_restart);
+    tracker->release(&jvm.jni);
+    restart();
+    trackNew(&jvm.retained_class, /*tid=*/1);
+    ASSERT_EQ(1u, tracker->tableSizeForTest());
+    EXPECT_EQ(0.0, tracker->trackingSkippedForTest(0));
+
+    // Rejected callbacks that read the generation before the restart.
+    rejectTwice(before_restart);
+    trackNew(&jvm.retained_class, /*tid=*/1);
+    ASSERT_EQ(2u, tracker->tableSizeForTest());
+    EXPECT_EQ(0.0, tracker->trackingSkippedForTest(1));
+}
+
+// A second start() without a release() in between replaces the tracker's
+// checker instead of adding another: processTraces() would otherwise count the
+// live traces twice, and release() would leave the first one registered.
+TEST_F(LivenessTrackerMockJvmTest, SecondStartKeepsOneCheckerOfTheTracker) {
+    LivenessTracker *tracker = LivenessTracker::instance();
+    Profiler *profiler = Profiler::instance();
+    const size_t checkers = profiler->livenessCheckerCountForTest();
+    ASSERT_GE(checkers, 1u);
+
+    restart();
+
+    EXPECT_EQ(checkers, profiler->livenessCheckerCountForTest());
+}
+
+// A start() with liveness off, after an enabled one and without a release(),
+// takes the early return in start(): it must still drop the earlier checker.
+TEST_F(LivenessTrackerMockJvmTest, LivenessOffStartDropsTheEarlierChecker) {
+    LivenessTracker *tracker = LivenessTracker::instance();
+    Profiler *profiler = Profiler::instance();
+    const size_t checkers = profiler->livenessCheckerCountForTest();
+    ASSERT_GE(checkers, 1u);
+
+    Arguments off;
+    ASSERT_FALSE(off.parse("generations=false"));
+    ASSERT_FALSE(tracker->start(off));
+    EXPECT_EQ(checkers - 1, profiler->livenessCheckerCountForTest());
+
+    // Leave the tracker started with liveness on, as the fixture's TearDown expects.
+    Arguments on;
+    ASSERT_FALSE(on.parse("generations=true"));
+    ASSERT_FALSE(tracker->start(on));
+    tracker->setSubsampleRatioForTest(1.0);
 }
 
 // Each sweep resolves the class of at most RESOLVE_BUDGET_PER_SWEEP (256,

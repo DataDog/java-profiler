@@ -16,7 +16,9 @@ Related documents:
 
 ## Main components
 
-`LivenessTracker` detects sustained growth in sampled live-object populations. It assigns leak tags to selected instances.
+`LivenessTracker` uses distinct GC ages and allocating-thread evidence to select candidates. Each
+class keeps 16 retained thread cohorts and four challenger slots; these add 143,360 bytes across
+256 classes. When all incumbents meet the count bar, a challenger must outscore the weakest.
 
 `ReferenceChainTracker` maintains a root-based frontier and searches for those instances. It runs on one agent-owned background thread. `_engine_lock` serializes engine state across lifecycle and test paths.
 
@@ -30,18 +32,20 @@ Related documents:
 | `referrer_field_index` | Field index of the admitting edge (-1 when the edge is not a field or static-field edge). Used to label each hop in the emitted chain. |
 | `edge_kind` | JVMTI reference kind of the admitting edge for an interior hop (`parent_tag != 0`). |
 | `depth` | Records the number of edges from the root. |
-| `state` | Records `FRONTIER`, `EXPANDED`, `EDGE`, or `ABANDONED`. |
+| `state` | Records `FRONTIER`, `EXPANDED`, or `ABANDONED` in the production walk. `EDGE` is used only by fixtures and `markEdge()`. |
 | `root_kind` | Records the JVMTI root or edge kind for a root-attached entry. |
 | `class_tag` | The entry's own object class tag. It provides class identity across class-dictionary regeneration. |
 | `leak_tag` and incarnation | Correlate the entry with the current owner of a sampled leak tag. |
 
 ## Search lifecycle
 
-A search starts only after the scheduler accepts the leak signal and the cost gate.
+A search starts only when the safepoint-cost gate and root-enumeration interval permit it,
+and the enabled leak signal supplies a candidate. Urgency does not replace that candidate.
 
 The first pass starts the search timestamp and enumerates roots. Later passes resume the same frontier. A running search does not restart itself.
 
-A terminal search releases its search-owned tags. A later search can start only after release succeeds, the current leak signal permits it, and the safepoint cost budget permits it.
+A terminal search releases its search-owned tags. A later search must wait for release,
+cleared safepoint-cost debt, the root-enumeration interval, and a current leak candidate.
 
 `restartSearch()` resets the frontier state and the frontier-tag sequence. Stable class tags and valid resolved-chain entries have separate lifecycles.
 
@@ -53,7 +57,7 @@ A terminal search releases its search-owned tags. A later search can start only 
 2. Candidate thread-object traversal.
 3. Static-field scanning.
 4. Ordinary frontier expansion.
-5. Rotation and static-anchor traversal.
+5. Rotation and anchor walks.
 
 Candidate thread traversal, ordinary frontier expansion, and rotation each receive a fresh
 callback deadline. Static-field scanning does not receive a fresh deadline. It shares the
@@ -61,7 +65,33 @@ candidate-thread deadline when that phase runs. Otherwise, it uses the deadline 
 enumeration. Earlier work can therefore reduce or consume the time available for static-field
 scanning.
 
-The tracker measures total pass time and in-safepoint time separately. It charges the remainder to the CPU cost budget.
+The tracker times `runPassManualWalk()` and the heap-walk calls within it. Their elapsed-time
+difference supplies the CPU-cost budget; it is not measured CPU consumption. Class resolution,
+candidate polling, and search-tag release are outside that timed region.
+
+For a running search, the phase order and root-enumeration early exit are:
+
+```mermaid
+flowchart TB
+    saved["Existing frontier and queued work"] --> classes["Resolve class identities"]
+    classes --> due{"Root enumeration due?"}
+    due -->|"Yes"| roots["Enumerate root and stack references"]
+    due -->|"No"| threads["Candidate-thread walks, if any"]
+    roots --> complete{"Completed without<br/>truncation or error?"}
+    complete -->|"Yes"| threads
+    complete -->|"No: end traversal phases"| finish["Finish pass<br/>Cost accounting and terminal checks"]
+    threads --> statics["Static-field sweep, if pending"]
+    statics --> expand["Expand frontier batches<br/>Ordinary and priority queues"]
+    expand --> rotate["Revisit mutable holders<br/>Reserved rotation budget"]
+    rotate --> finish
+    finish --> state{"Search state?"}
+    state -->|"RUNNING"| retain["Keep frontier and queues<br/>for the next pass"]
+    state -->|"TERMINAL"| release["Release search tags;<br/>evaluate restart gates in a later iteration"]
+```
+
+Frontier-cap failures in earlier phases can also skip later work. Ordinary expansion
+truncation does not by itself skip reserved rotation work. A finished pass need not mean
+a completed search.
 
 ## Root discovery
 
@@ -69,19 +99,30 @@ The tracker measures total pass time and in-safepoint time separately. It charge
 
 `IterateOverReachableObjects()` calls `heapRootCallback()` and `stackRefCallback()`. These callbacks admit root-attached objects. They do not traverse all children of each root.
 
-The first pass always performs root enumeration. A later pass performs it after an interval of at least two seconds since the last attempt, extended by the last attempt's measured in-safepoint cost (20 milliseconds of interval per millisecond of cost, capped at 30 seconds). Each enumeration deoptimizes, on every thread, every compiled frame whose scope holds a scalar-replaced (escape-analysis-eliminated) object (one `VM_DeoptimizeFrame` operation per frame), and the JIT re-creates those frames continuously on a busy service, so the interval grows with the cost that recurs per attempt. A truncated attempt retries after the same interval as a completed one: with a first-pass budget too small for the live heap, every attempt truncates, and a next-pass retry would turn every pass into a deopt-all enumeration. A truncated pass ends after the enumeration - the next pass's expansion phases proceed on the roots already admitted.
+The first pass always enumerates roots. Later attempts wait after the previous attempt ends:
+`max(2 s, min(last attempt duration in ms × 20 ms, 30 s))`. This interval applies to
+truncated and errored attempts and also gates restarted searches.
 
-Root enumeration uses `firstpassbudget`. The name is historical: the implementation can use this budget again during later root-enumeration attempts.
+A truncated or errored enumeration ends the traversal phases of that pass. Later passes
+can expand already-admitted roots while waiting for the next enumeration attempt.
 
-This phase does not use the callback deadline. JVMTI does not expose a cursor for
-resuming `IterateOverReachableObjects()`. An aborted attempt starts again from the first
-root and can repeatedly omit roots later in the enumeration order. The edge budget does
-not bound elapsed time when callbacks examine roots that the frontier already contains.
+Root enumeration uses `firstpassbudget`, including attempts after the first pass.
 
-For this release, a root-enumeration pause is acceptable if it is shorter than three
-seconds. This threshold is not the desired latency and is not a hard real-time
-guarantee. [PROF-16284](https://datadoghq.atlassian.net/browse/PROF-16284)
-tracks separate measurement and a progress-preserving mitigation.
+Root enumeration has no JVMTI cursor. It skips compatible indexed anchors and stamps accepted
+durable reports by tag, source, kind, and attempt. A retry suppresses only reports accepted by its
+preceding incomplete attempt; static-field chunks keep separate stamps across index eviction.
+
+A weaker `JNI_GLOBAL` report does not replace `STATIC_FIELD` attribution but can re-enlist an evicted
+anchor when no index or accepted report covers it. Suppression of the weaker report is bound to the
+live index or an accepted retry stamp only: a stale static-sweep stamp alone never suppresses, so a
+holder whose static edge disappeared but which a JNI global still retains can always re-enlist after
+eviction. Stronger upgrades and rejected transitions remain eligible; chain-attached entries cannot
+be upgraded by roots.
+
+Repeated attempts can examine already-admitted roots without charging admission budget. Direct-root
+leak-tag conversion also bypasses the ordinary admission-budget check; elapsed time is not bounded.
+For this release, a root-enumeration pause is acceptable when it stays under three seconds; separate
+work tracks the measurement and a progress-preserving mitigation.
 
 ### Static fields
 
@@ -96,7 +137,8 @@ The scan:
 - Admits at most 32 other class edges per class.
 - Starts a new completed sweep when the loaded-class count changes.
 
-The loaded-class API does not guarantee stable ordering. The code repartitions each returned array before it uses the saved cursor.
+Before applying the cursor, the code sorts each application/bootstrap partition by stable
+class tag. The cursor therefore does not depend on the API returning classes in the same order.
 
 ### Candidate thread objects
 
@@ -108,23 +150,50 @@ The descend walk admits at most 16 hops below an anchor and still obeys the glob
 
 `expandFrontier()` takes a batch of pending frontier tags and calls `GetObjectsWithTags()`. Dead objects do not resolve and leave no object to expand.
 
-The tracker places the resolved objects in one JNI object array. It calls `FollowReferences()` with that array as the initial object. Callback filtering limits normal expansion to the selected boundary objects.
+The tracker places resolved objects in one JNI object array and calls `FollowReferences()`
+with that array as its initial object. Callback filtering normally admits one hop from
+selected boundary objects. Priority and ordinary queues alternate batches when both have work.
+
+The adaptive resolution-batch target is between 8 and 512, using proportional feedback
+from measured call time. Queue length and remaining budget can make an actual batch smaller.
 
 If JNI setup fails or leaves an exception, the tracker marks the operation as truncated. It does not mark the affected entries as expanded. A later pass can retry them.
 
-The callback stops admission when it reaches the edge budget, deadline check, hop cap, frontier cap, or abort request. These checks bound admitted work. They do not provide a strict bound on JVMTI operation duration.
+Ordinary admission gates count new objects, not every callback. Reference callbacks check
+the deadline every 4,096 invocations, and expansion also checks its outer loop. The hop cap
+prunes deeper branches; budget, deadline, capacity, and abort checks do not bound call duration.
 
 ## Candidate tags and correlation
 
-`pollWatchedTargets()` asks `LivenessTracker` for at most five candidate classes. It then calls `tagLeakInstances()` for the current candidates.
+The engine polls targets after every loop iteration, including iterations without a pass.
+`pollWatchedTargets()` selects at most five candidate classes and calls `tagLeakInstances()`
+for tracked instances from their qualifying allocating threads.
 
-Leak tags are positive tags from a fixed pool. Each reuse has an incarnation value. The incarnation prevents emission of an old owner's cached chain for a new owner of the same numeric tag.
+The pool holds 256 positive leak tags. Each reuse has an incarnation value, so a chain
+bound to an earlier owner can be rejected after the tag is released or reused.
 
-Candidate representatives are not pre-tagged with negative marker tags. The walk discovers a candidate when it reaches a leak-tagged instance or correlates a leak tag with an object that the frontier already admitted.
+Leak tags are recording-scoped, like the rest of the `LivenessTracker` state. When a
+recording stops, `LivenessTracker::release()` first clears the pool tags on objects with one
+`GetObjectsWithTags` call. It skips this step when no pool tag is out and no earlier clear
+failed. Then it frees the tracking table and the per-klass population. It also resets the
+pool to all free. Each slot that had an owner gets a new incarnation. Leak-candidate
+selection starts over in the next recording. `ReferenceChainTracker::releaseSearchTags()`
+clears only frontier tags, not pool tags.
+
+If the clear fails, a later `start()` or `release()` tries it again. `start()` tries before
+it rebuilds the pool. If that try also fails, the pool hands out no tags for that recording,
+so no new instance gets a leak tag. Objects can still carry pool tags from an earlier
+recording. The walk treats such a tag as a leak tag, so the recording can emit chains keyed
+by it.
+
+Candidate representatives are weak references, not artificial traversal seeds. Tagging
+correlates an existing frontier entry instead of overwriting its tag. A retained path must
+already be discovered before it can be reconstructed.
 
 For each watched class, the tracker keeps at most eight discovered frontier entries. A leak-correlated entry can replace an uncorrelated entry when those slots are full.
 
-The tracker can complete a candidate search after each occupied candidate slot has produced a valid chain.
+Candidate completion requires a cached leak-correlated chain for each occupied candidate
+slot and a completed root enumeration. See the termination order below.
 
 ## Mutable references and rotation
 
@@ -135,13 +204,134 @@ An object can change after its first expansion. For example, a long-lived collec
 | Leak accumulation | 16 | Select parents that accumulate instances of watched classes. |
 | Stale expanded entries | 256 | Provide eventual low-priority rechecks across the frontier table. |
 | Transient root kinds | 16 | Improve root attribution when later observations provide a more durable root kind. |
-| Static anchors | 32 selected, plus 16 FIFO entries | Descend from selected objects held by static fields. |
+| Anchors | 32 selected, plus 16 FIFO entries | Descend from indexed anchors: objects held by static fields or JNI globals, and confirmed collection/map holders first seen as stack or JNI locals. See [Anchor index](#anchor-index). |
 
-Leak accumulation has two levels. The first groups admissions by leaf class and parent class. The second ranks parent object tags within the selected group.
+### Anchor index
 
-When a class first becomes watched, the tracker scans existing expanded entries for matching stable class tags. This scan supplies data that admission-time tracking could not collect before the class became watched.
+`collectStaticFieldAnchorsForRotation()` selects descend-walk anchors from an index
+(`_static_anchor_index`), not from the full frontier table. The index has two shares:
 
-Rotation improves coverage but remains bounded and best effort.
+- **Durable share.** Root-attached `STATIC_FIELD` and `JNI_GLOBAL` entries, added by
+  `addToStaticAnchorIndex()`. Such an entry is selectable while it stays root-attached with a
+  durable root kind. Once it is classified as a collection or map, it stays selectable after
+  reparenting. A reparented holder of any other class gets one walk from the at-risk FIFO
+  (`pushAtRiskStaticAnchor()`).
+- **Local share.** Holders that root enumeration reports as `STACK_LOCAL` or `JNI_LOCAL` roots.
+  `heapRootCallback()` passes them to `noteLocalRootHolder()`. A holder is indexed only after
+  `reconcileAnchorClassShapes()` classifies its class as implementing `java.util.Collection` or
+  `java.util.Map` (or leaves a bounded hierarchy walk truncated - see below). A confirmed collection remains selectable after expansion reparents it into a
+  deeper chain, so the tracker still observes replacement backing storage such as a resized
+  `HashMap.table`. Local holders of any other class are never indexed.
+
+Classification needs JNI, which the heap-root callback cannot use. A holder whose class is not
+yet classified waits in `_pending_local_anchors`, capped at 1024 entries.
+`resolvePendingLocalAnchors()` runs after each `reconcileAnchorClassShapes()`. It indexes the
+confirmed collections and holders whose walk ended truncated, and drops everything else,
+including holders whose class is still unclassified. The next root enumeration reports a dropped holder again. Reconciliation
+classifies pending holder classes before unclassified durable-anchor classes, within the
+128-classes-per-pass budget. When the pending buffer is full, a holder already confirmed as a
+collection (met while the local share is at its cap) evicts the oldest entry not confirmed as a
+collection. An unclassified holder that meets a full buffer is dropped, and so is a confirmed
+collection when the buffer holds only confirmed collections. Either way the next root enumeration
+reports it again.
+
+The index carries a tag-keyed view (`_static_anchor_index_class_tags`) with each holder's runtime
+class tag and index position. A root first reported before its class was tagged stores 0 there;
+the later edge that delivers the resolved tag upgrades it in place, or a reparented holder could
+never re-enter the container-shape fallback.
+
+`classImplementsContainerOrMap()` walks at most 64 worklist entries per class (duplicate
+interfaces consume entries). A walk that ends without proving a non-match - missing metadata, a
+failed hierarchy lookup, or pending entries at the 64-pop limit - caches `UNKNOWN_TRUNCATED`,
+which keeps the holder selectable; only a complete no-match walk caches `NON_CONTAINER`. The
+shape cache uses process-lifetime class tags and survives search restarts.
+
+Anchor selection skips entries whose frontier lookup fails or whose state is `ABANDONED`; the
+index itself is compacted only by local-share compaction and durable-cap eviction, not per
+selection.
+
+The local share is capped at 4096 entries (`LOCAL_ANCHOR_INDEX_CAP`), bounding its scan contribution.
+At the cap, `compactLocalAnchors()` scans only the local share but its erasure runs
+`eraseAnchorEntries()`'s stable compaction of the full index, O(durable share + local cap) - so an
+at-cap compaction touches up to 12288 entries. Yields of 512 or more can run each pass; smaller
+yields skip 8 attempts, and a compaction that reclaims less than `LOCAL_ANCHOR_COMPACT_MIN_RECLAIM`
+backs the next attempts off entirely, so a pinned-at-cap index pays the full-index compaction at
+most once per pass and never on every low-yield pass. When no slot is available, new local holders
+are re-reported by the next root enumeration. A low-yield compaction can leave newly dead entries
+holding slots during its 8 skipped at-cap attempts.
+
+The durable share (static fields and JNI globals) is capped at 8192 entries
+(`DURABLE_ANCHOR_INDEX_CAP`). The admission that pushes it past the cap FIFO-evicts the oldest
+1024 durable entries (`DURABLE_ANCHOR_EVICT_BATCH`) from the index and dedup set, so the per-pass
+selection scan stays bounded by the sum of the two caps. Eviction also invalidates the static sweep
+memo, forcing one sweep lap, because a re-discovered durable edge is
+the only path that re-enlists an evicted anchor: an unchanged durable root kind never upgrades,
+an already-admitted entry takes no fresh admission path, and static-only holders never appear in
+root enumeration at all. A live evicted anchor can be re-enlisted when its durable edge is traversed; a dead one is never
+reported again.
+Rotation eligibility is the shared admission contract
+(`isSelectableAnchor()`): root-attached durable kinds, or CONTAINER-shaped holders - reparented
+containers keep parent_tag set and a stale transient root_kind, so the re-enlist bypasses the
+root-kind filter and re-indexes directly. Eviction bumps a resweep-request generation
+unconditionally and never touches the sweep cursor; a sweep lap serves exactly the generations
+requested before it started — it latches the generation at its start from class 0 and publishes
+it only on completing, so a lap in flight when the eviction lands, or a truncated first chunk,
+leave the generation unserved until a full lap actually re-traverses the whole class list. A
+cursor restart on eviction would reset mid-lap progress under sustained above-cap churn and
+starve later classes, so there is none. The forced-lap rate is self-limiting: one eviction batch
+requests one generation, laps never run concurrently, and an eviction fires only after 1024 further
+admissions past the cap - so forced laps are bounded by the above-cap admission rate, never by the
+pass rate.
+
+Pending first-look turns remain in a capped FIFO after index eviction. Queue items carry the
+callback-time class-tag snapshot, so selection does not search the index per queued tag. Overflow
+drops newest turns, which can rejoin when a later report finds a slot; served turns use fair rotation.
+
+Eviction and re-enlistment run only in the replay step described in
+[Deferred anchor-index updates](#deferred-anchor-index-updates), never in a JVMTI callback.
+A local holder that a durable root later attaches moves to the durable share and stops
+counting against the local cap. `restartSearch()` clears both shares and the pending buffer.
+
+### Deferred anchor-index updates
+
+Only the targeted anchor-index mutations are deferred: the local-holder note, the durable add,
+the re-enlist and the at-risk push. A heap callback does not call them. It reserves one record in
+a fixed journal (`AnchorObservationBuffer`) and commits the record when the report is admitted.
+The traversal caller replays the records in arrival order after the synchronous JVMTI call
+returns. Callbacks skip known no-op LOCAL and AT_RISK actions before reserving a record; the
+scope-local indexes suppress duplicate actions across records in the same prefix.
+
+Each scope reserves LOCAL capacity by shape: unclassified holders use pending slots only; confirmed
+containers use index slots, then pending slots or displaceable entries. It reserves AT_RISK records
+against remaining global FIFO room and per-class quotas. Excess local holders are re-reported by
+root enumeration.
+
+The journal holds 16,384 records of at most 24 bytes each, so the record array uses at most
+384 KiB. Two scope-local indexes suppress duplicate LOCAL and AT_RISK actions. Each index has
+32,768 16-bit slots and a 4 KiB occupancy bitmap; together they add 136 KiB. The record and index
+arrays use 520 KiB per tracker, before other metadata. Per-scope quota accounting uses a fixed
+16,640-byte stack table and allocates nothing in callbacks. A reservation fails when the journal is
+full. The callback then aborts the traversal before the
+frontier or tag transition that the report would cause. The caller flushes the accepted prefix.
+The source traversal obligation stays unserved, so a later pass retries it:
+
+- **Root enumeration.** The scope flushes right after `IterateOverReachableObjects()` returns.
+  The rejected root is reported again by the next enumeration.
+- **Expansion batch.** `expandFrontier()` flushes after each `FollowReferences()` batch. The
+  referrer of the rejected edge stays queued.
+- **Static-field chunk.** The sweep flushes right after its `FollowReferences()` call. The chunk
+  cursor stays, the lap is marked truncated, and the replay adds one static-resweep request.
+- **Descent group.** The selected-anchor walk flushes after the walk and the at-risk requeue. The
+  candidate-thread walk flushes when its scope ends. Each group can hold several descents, and
+  all of them share the journal capacity. The partially walked anchor stays unwalked, and the
+  thread cursor stays on the thread whose descent overflowed.
+
+Other allocations in the callbacks remain. This design makes no universal claim about coverage,
+overhead or pause time. Resweep pacing is unchanged. It awaits a separate measurement.
+
+`Profiler::stop()` joins the reference-chain thread before the rest of the teardown. If the join
+fails, `stop()` returns an error and the state stays RUNNING, so a later `stop()` retries the join.
+`disableEngines()` has already disabled sampling by then.
 
 ## Search termination
 
@@ -149,15 +339,20 @@ The implementation evaluates terminal conditions after each pass, in this priori
 (`runPass()`, `referenceChainTraversal.cpp`). A search can:
 
 1. Abandon with `FRONTIER_CAP` when the frontier cannot admit another entry.
-2. Complete when the pass has no pending truncated work and no class remains under watch.
-3. Abandon with `TTL` when the configured search lifetime expires.
-4. Abandon with `TTL` when the frontier makes no progress for 30 passes and the urgent latch is not active.
-5. Complete when all current candidates have been found.
-6. Abandon with `CANARY_STUCK` when both frontier progress and candidate progress remain stalled for their limits.
+2. Complete when no truncation or incomplete root enumeration is pending and no class is watched.
+3. Abandon with `TTL` when lifetime expires, unless root enumeration is incomplete.
+4. Abandon with `ROOT_ENUM_ERROR` after three consecutive root-enumeration JVMTI errors.
+5. Abandon with `TTL` after 30 prior no-frontier-progress passes, unless urgency is latched
+   or root enumeration is incomplete.
+6. Complete when all current candidates have been found and root enumeration is complete.
+7. Abandon with `CANARY_STUCK` when both frontier and candidate progress meet their stall limits.
 
-The no-progress `TTL` check runs before the `CANARY_STUCK` check, and `CANARY_STUCK` also
-requires 30 passes without frontier progress. `CANARY_STUCK` can therefore fire only while
-the urgent latch is active.
+While enumeration is incomplete, expansion-only passes hold the frontier no-progress
+counter; enumeration attempts can still advance it. The TTL clock continues, but its
+abandonment check is deferred. TTL is therefore not a hard search-lifetime bound.
+
+`CANARY_STUCK` is not restricted to urgent searches. Incomplete enumeration can also
+suppress the earlier no-progress exit without suppressing this check.
 
 `ReferenceChainTracker::stop()` forces a running search into a terminal state with the internal
 reason `RECORDING_END`, so the next recording starts a fresh search. No abandonment event is
@@ -165,21 +360,26 @@ emitted for this reason.
 
 The base candidate-stall limit is 30 passes. Consecutive `CANARY_STUCK` restarts can double this limit, up to eight doublings. Other terminal outcomes reset that escalation.
 
-`datadog.ReferenceChainAbandoned` records an abandonment. The event queue is separate from the resolved-chain cache.
+Abandonments use a separate queue of at most 16 events. Dump drains it once per occurrence;
+queue overflow increments `REFERENCE_CHAIN_EVENTS_DROPPED`. The JFR event's `reason` field is
+`root_enum_error` for `ROOT_ENUM_ERROR`.
 
 ## Cost control
 
 The implementation controls different costs separately:
 
-- The minimum pass spacing (the effective cadence) applies to every pass authorization - GC epoch, canary back-to-back, and fallback cadence alike.
-- The root-enumeration interval floor extends with the last attempt's measured in-safepoint cost.
-- `_effective_budget` limits edge admission for ordinary work.
-- `_pause_pid` adjusts that budget from measured in-safepoint time.
-- `_effective_cadence_ns` changes when the budget controller reaches a limit and while the OOM urgency ramp is active. When an urgency episode ends, the ramp restores the one-second fallback in the same iteration.
-- `_safepoint_pain_budget` gates a later search.
-- `_cpu_pain_budget` gates passes in the current search.
-- `_configured_frontier_cap` limits native metadata.
-- `_ttl_ms` limits search lifetime.
+- Running-search spacing is normally `max(effective cadence, 100 ms)` after the prior pass ends.
+  During the OOM ramp it uses the effective cadence without the 100-millisecond floor.
+- A GC epoch does not independently authorize a pass.
+- The root-enumeration interval uses the last attempt's measured call duration.
+- `_effective_budget` controls ordinary admission, not total callbacks or elapsed time.
+- `_pause_pid` uses elapsed time around heap-walk calls, not directly measured application pauses.
+  Only passes without root enumeration update the controller.
+- `_effective_cadence_ns` changes with PID limits and the OOM ramp; ramp exit restores one second.
+- `_safepoint_pain_budget` delays a later search, not a running search's cumulative-cost cutoff.
+- `_cpu_pain_budget` gates running-search passes using the timed manual-walk remainder.
+- The frontier cap restricts metadata. The hop cap restricts admission depth.
+- `_ttl_ms` supplies a lifetime check, subject to incomplete-enumeration deferral.
 
 For resumable traversal phases, the pause target controls when a callback asks JVMTI to
 stop. Callback granularity and JVM work can cause overshoot. Root enumeration does not
@@ -195,8 +395,12 @@ use this deadline. See [Reference-chain scheduling and cost control](ReferenceCh
   `min(50 × budget, 200000)` instead.
 - The TTL scales with heap size, up to 30 minutes.
 - The frontier cap scales with the edge-budget ratio.
-- The code caps the pause target at 50 milliseconds.
-- The code caps the cost-budget refill percentage at 5 percent.
+- The auto-tuned pause target is capped at 50 milliseconds.
+- The auto-tuned cost-budget refill percentage is capped at 5 percent.
+
+Base defaults are 200 hops, 1,000 ordinary admissions, a 60,000-millisecond TTL, 65,536
+frontier entries, a 50-millisecond pause target, and a 1% cost refill. Explicit overrides
+remain subject to parser clamps, not the auto-tuned defaults' ceilings.
 
 These values are tuning inputs. They do not state guaranteed overhead.
 
@@ -212,8 +416,11 @@ leak-signal gate can never pass and the collector stays idle. Enable one of them
 command:
 
 ```text
-generations=true,referencechains=true:hops=N:budget=N:ttl=N:framecap=N:pausetarget=N:painbudget=N:firstpassbudget=N
+generations=true,referencechains=true
 ```
+
+An alternative with liveheap tracking is `memory=4m:l,referencechains=true`. Optional
+reference-chain sub-options follow the boolean, for example `referencechains=true:hops=64`.
 
 - `generations=true` activates the allocation engine and supplies leak candidates. Liveheap
   tracking (`memory=<interval>b:l|L`) is an equivalent signal source when combined with
@@ -232,14 +439,38 @@ The parser clamps values to implementation limits. Consult `arguments.h` for cur
 
 `buildChainEvent()` reconstructs a chain by following `parent_tag` values in the frontier table. Static-field-rooted chains can add the declaring class as the root-side type.
 
-`cacheResolvedChain()` stores resolved chains per source frontier tag, not per class. The cache
-holds at most 128 entries. It rejects a chain whose leak-tag owner has already died. When the
-cache is full, it first evicts entries cached by an earlier search. If that frees no slot, it
-drops the new chain and increments `REFERENCE_CHAIN_EVENTS_DROPPED`.
+`cacheResolvedChain()` stores at most 128 chains, keyed by source frontier tag rather than
+class. It rejects a leak-tagged chain when its recorded incarnation no longer matches the
+current ownership stamp.
 
-`drainPendingChainEvents()` is a snapshot operation despite its name. It copies valid cached chains and keeps them for later dumps. Before emission, it checks the leak-tag incarnation and removes entries whose tag now belongs to another object.
+At capacity, the cache first evicts entries from earlier searches. If no slot becomes
+available, it drops the new chain and increments `REFERENCE_CHAIN_EVENTS_DROPPED`.
 
-The dump thread writes `datadog.ReferenceChain` events. The traversal thread does not write JFR events.
+`drainPendingChainEvents()` snapshots eligible cached chains, keeps them for later dumps,
+and re-stamps each copy. Leak-tag incarnation mismatches remove chains for former owners.
+This does not guarantee a chain for every live sample in every chunk.
+
+Chains and retention-edge labels are leaf-to-root. Shallow chains with depth below two
+and a stack-local or JNI-local root are suppressed. Correlate leak-tagged targets with
+live-object events using both tag and incarnation.
+
+The serializer applies a separate buffer-safe hop cap. `totalHops` records the untruncated
+length. Edge labels are emitted only when all emitted hops have labels.
+
+Callbacks queue bounded, exact-source-tag invalidations under a pending spin lock, not a
+lock-free protocol. Each invalidation is an EVICT (noise eviction) or a REBUILD (improved path,
+root-kind change, or a just-correlated leak tag on a cached chain's frontier entry). Dump drains
+apply only EVICT; the BFS-thread poll applies EVICT and rebuilds REBUILD entries from the intact
+frontier, at most 8 rebuilds per poll, keeping the old chain when a rebuild fails. On overflow the
+two kinds differ: a REBUILD is dropped (self-healing), while an EVICT fails closed - the next drain
+clears the whole cache and increments `REFERENCE_CHAIN_EVENTS_DROPPED` for each removed chain,
+including unaffected cached chains, because a dropped eviction would leave a live rejected source
+re-emitting its rejected chain until the recording ends. Callbacks do not acquire the resolved-cache
+lock.
+
+Dump and stop write `datadog.ReferenceChain` events; the traversal thread does not write
+JFR events directly. Stop joins that thread and emits pending output before clearing
+recording caches. The cache and invalidation locks still couple traversal and dumping.
 
 ## Result semantics
 

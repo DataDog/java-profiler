@@ -20,6 +20,7 @@
 #include <link.h>
 #include <mutex>
 #include <setjmp.h>
+#include <stddef.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
@@ -28,8 +29,11 @@ typedef void* (*func_start_routine)(void*);
 
 SpinLock LibraryPatcher::_lock;
 std::atomic<bool> LibraryPatcher::_initialized{false};
-PatchEntry LibraryPatcher::_patched_entries[MAX_NATIVE_LIBS];
-int        LibraryPatcher::_size = 0;
+PthreadCreateTable LibraryPatcher::_pthread_create;
+// Stand-ins until initialize_persistent() asks the loader.
+void*      LibraryPatcher::_loader_pthread_create = reinterpret_cast<void*>(&pthread_create);
+void*      LibraryPatcher::_next_pthread_create = nullptr;
+std::atomic<bool> LibraryPatcher::_awaiting_plt_binding{false};
 PatchEntry LibraryPatcher::_sigaction_entries[MAX_NATIVE_LIBS];
 int        LibraryPatcher::_sigaction_size = 0;
 PatchEntry LibraryPatcher::_socket_entries[4 * MAX_NATIVE_LIBS];
@@ -38,11 +42,30 @@ std::atomic<bool> LibraryPatcher::_socket_active{false};
 LibraryRef LibraryPatcher::_live_refs[MAX_NATIVE_LIBS];
 int        LibraryPatcher::_live_count = 0;
 
-static bool has_entry_for(const PatchEntry* entries, int size, CodeCache* lib) {
+static int find_entry(const PatchEntry* entries, int size, CodeCache* lib) {
   for (int index = 0; index < size; index++) {
-    if (entries[index]._lib == lib) return true;
+    if (entries[index]._lib == lib) return index;
   }
-  return false;
+  return -1;
+}
+
+static PthreadCreateEntry* find_pthread_create_entry(PthreadCreateTable& table, CodeCache* lib) {
+  for (int index = 0; index < table.size; index++) {
+    if (table.entries[index].lib == lib) return &table.entries[index];
+  }
+  return nullptr;
+}
+
+static int count_unhooked_entries(const PthreadCreateTable& table) {
+  int count = 0;
+  for (int index = 0; index < table.size; index++) {
+    count += table.entries[index].unhooked;
+  }
+  return count;
+}
+
+static bool has_entry_for(const PatchEntry* entries, int size, CodeCache* lib) {
+  return find_entry(entries, size, lib) >= 0;
 }
 
 void LibraryPatcher::add_live_candidate(CodeCache* lib, int tag) {
@@ -182,10 +205,65 @@ int LibraryPatcher::visit_loaded_object(struct dl_phdr_info* info, size_t size, 
   return 0;
 }
 
-void LibraryPatcher::initialize() {
+// Whether addr lies in a PT_LOAD segment of the main executable, the first object
+// glibc and musl report to dl_iterate_phdr(). Not with _lock held (lock order above).
+static bool in_main_executable(const void* addr) {
+  struct Query { uintptr_t addr; bool found; } query = {reinterpret_cast<uintptr_t>(addr), false};
+  dl_iterate_phdr(
+      [](struct dl_phdr_info* info, size_t, void* data) -> int {
+        Query* q = static_cast<Query*>(data);
+        for (int i = 0; i < info->dlpi_phnum; i++) {
+          const ElfW(Phdr)& phdr = info->dlpi_phdr[i];
+          uintptr_t start = info->dlpi_addr + phdr.p_vaddr;
+          if (phdr.p_type == PT_LOAD && q->addr - start < phdr.p_memsz) {
+            q->found = true;
+          }
+        }
+        return 1;
+      },
+      &query);
+  return query.found;
+}
+
+void* LibraryPatcher::plt_binding(void* global, void* next) {
+  // Otherwise the next definition is what a library loaded with RTLD_DEEPBIND
+  // binds to past a preloaded interposer; hooking it would route its threads
+  // through the interposer it bypassed.
+  return in_main_executable(global) ? next : nullptr;
+}
+
+void LibraryPatcher::capture_plt_binding(CodeCache* lib) {
+  if (!_awaiting_plt_binding.load(std::memory_order_relaxed) || !is_profiler_library(lib)) {
+    return;
+  }
+  // RTLD_NEXT from here skips a preloaded interposer, which PLT slots still bind
+  // to. This library's PLT slot binds like any other's, and this patcher never
+  // hooks it. Unbound, it holds our own stub; GLOB_DAT holds the global binding.
+  for (int ty = 0; ty < NUM_IMPORT_TYPES; ty++) {
+    void** slot = lib->peekImport(im_pthread_create, static_cast<ImportType>(ty));
+    if (slot == nullptr) {
+      continue;
+    }
+    void* bound = __atomic_load_n(slot, __ATOMIC_RELAXED);
+    if (bound != nullptr && bound != _loader_pthread_create && !lib->contains(bound)) {
+      _next_pthread_create = bound;
+      _awaiting_plt_binding.store(false, std::memory_order_relaxed);
+      return;
+    }
+  }
+}
+
+void LibraryPatcher::initialize_persistent() {
   if (!_initialized.load(std::memory_order_acquire)) {
-    _size = 0;
+    _pthread_create.size = 0;
+    // dlsym() is not allowed under _lock, and no patch pass has run yet. A null
+    // result matches no slot: patch_library_unlocked() never hooks a null slot.
+    _loader_pthread_create = dlsym(RTLD_DEFAULT, "pthread_create");
+    _next_pthread_create = plt_binding(_loader_pthread_create, dlsym(RTLD_NEXT, "pthread_create"));
+    // Not _next_pthread_create != nullptr: RTLD_NEXT can find nothing on musl.
+    _awaiting_plt_binding.store(in_main_executable(_loader_pthread_create), std::memory_order_relaxed);
     // Release so the reset above is visible to any thread that sees the flag.
+    // Once set, pthread_create patches are persistent across stop/start cycles.
     _initialized.store(true, std::memory_order_release);
   }
 }
@@ -294,9 +372,11 @@ extern "C" {
 }
 #endif
 
+// Returns routine's result, which the wrappers hand to pthread_exit() so that a
+// pthread_join() on the thread still sees what the original routine returned.
 __attribute__((visibility("hidden"), noinline, no_stack_protector))
-void run_with_cleanup(func_start_routine routine, void* params,
-                      void (*cleanup_fn)(void*), void* cleanup_arg) {
+void* run_with_cleanup(func_start_routine routine, void* params,
+                       void (*cleanup_fn)(void*), void* cleanup_arg) {
 #ifdef __GLIBC__
     __pthread_unwind_buf_t cancel_buf = {};
     // With savemask=0, __sigsetjmp only writes __jmp_buf + int __mask_was_saved;
@@ -333,14 +413,19 @@ void run_with_cleanup(func_start_routine routine, void* params,
     // cancel_buf is registered, silently skipping cleanup_fn.  All current
     // callers are JVM/native start routines with no pending cancellation.
     __pthread_register_cancel(&cancel_buf);
-    routine(params);
+    void* result = routine(params);
     __pthread_unregister_cancel(&cancel_buf);
     cleanup_fn(cleanup_arg);
+    return result;
 #else
     // musl / non-glibc: pthread_cleanup_push uses the C/sigsetjmp form, no RAII.
+    // result is declared outside the push/pop block, which the macros open and
+    // close.
+    void* result;
     pthread_cleanup_push(cleanup_fn, cleanup_arg);
-    routine(params);
+    result = routine(params);
     pthread_cleanup_pop(1);
+    return result;
 #endif
 }
 
@@ -357,7 +442,7 @@ void run_with_cleanup(func_start_routine routine, void* params,
 //   pthread_create_wrapped_for_test → start_routine_for_test
 //     → ProfiledThread::initCurrentThread()
 //     → run_with_cleanup(routine, params, cleanup_fn, cleanup_arg)
-//     → pthread_exit(nullptr)
+//     → pthread_exit(routine's result)
 struct WrapperTestCtx {
     func_start_routine routine;
     void* params;
@@ -377,8 +462,7 @@ static void* start_routine_for_test(void* raw) {
         delete ctx;
         ProfiledThread::initCurrentThread();
     }
-    run_with_cleanup(routine, params, cleanup_fn, cleanup_arg);
-    pthread_exit(nullptr);
+    pthread_exit(run_with_cleanup(routine, params, cleanup_fn, cleanup_arg));
     __builtin_unreachable();
 }
 
@@ -489,9 +573,9 @@ static void* start_routine_wrapper_spec(void* args) {
     // routine(params).  The push/pop pair lives inside run_with_cleanup so
     // that __pthread_unwind_buf_t (glibc) / struct __ptcb (musl) does not land
     // in this frame's DEOPT-corruption zone.
-    run_with_cleanup(routine, params, cleanup_unregister, nullptr);
     // pthread_exit instead of 'return': the saved LR in this frame is corrupted
-    // by DEOPT PACKING; returning would jump to a garbage address.
+    // by DEOPT PACKING. The result goes from run_with_cleanup's return register
+    // into pthread_exit, never via this frame's stack, so pthread_join() sees it.
     // cleanup_unregister has already run via run_with_cleanup's normal return
     // path, so there is no registered cancel handler left.  The forced unwind
     // raised by pthread_exit walks this frame, but it is safe because no
@@ -500,7 +584,7 @@ static void* start_routine_wrapper_spec(void* args) {
     // without ever calling _Unwind_SetGR, avoiding the static-libgcc abort.
     // WARNING: adding any RAII local with a destructor between run_with_cleanup
     // and pthread_exit would reintroduce that crash.
-    pthread_exit(nullptr);
+    pthread_exit(run_with_cleanup(routine, params, cleanup_unregister, nullptr));
     __builtin_unreachable();
 }
 
@@ -557,8 +641,8 @@ static void* start_routine_wrapper(void* args) {
     // The pthread_exit forced unwind is safe here for the same reason as in
     // start_routine_wrapper_spec: no destructor-bearing local is live at this
     // call site, so __gxx_personality_v0 never calls _Unwind_SetGR.
-    run_with_cleanup(routine, params, cleanup_unregister, nullptr);
-    pthread_exit(nullptr);
+    // Pass the routine's result on, so pthread_join() sees it.
+    pthread_exit(run_with_cleanup(routine, params, cleanup_unregister, nullptr));
     __builtin_unreachable();
 }
 
@@ -580,15 +664,22 @@ static int pthread_create_hook(pthread_t* thread,
 }
 
 void LibraryPatcher::patch_libraries() {
-   // Profiler::start() has not run yet, so the hook would have nowhere to
-   // register new threads. Also the case in Gtest, which never initializes.
+   // Set by initialize_persistent() from Profiler::init() or start(). Not set
+   // in Gtest, which never initializes. The hook may run before the first
+   // start(); Profiler::registerThread() tolerates that.
    if (!_initialized.load(std::memory_order_acquire)) {
      return;
    }
 
    TEST_LOG("Patching libraries");
    patch_pthread_create();
-   TEST_LOG("%d libraries patched", _size);
+   TEST_LOG("%d libraries patched", _pthread_create.size);
+}
+
+void LibraryPatcher::patch_libraries_awaiting_plt_binding() {
+  if (_awaiting_plt_binding.load(std::memory_order_relaxed)) {
+    patch_libraries();
+  }
 }
 
 bool LibraryPatcher::excluded_from_pthread_create_patch(CodeCache* lib) {
@@ -610,15 +701,18 @@ bool LibraryPatcher::excluded_from_pthread_create_patch(CodeCache* lib) {
 void LibraryPatcher::patch_library_unlocked(CodeCache* lib) {
   if (excluded_from_pthread_create_patch(lib)) return;
 
-  void** pthread_create_location = (void**)lib->findImport(im_pthread_create);
-  if (pthread_create_location == nullptr) {
+  // Every slot (JUMP_SLOT and GLOB_DAT): a thread created through either must
+  // reach the hook.
+  void** slots[NUM_IMPORT_TYPES];
+  bool any_slot = false;
+  for (int ty = 0; ty < NUM_IMPORT_TYPES; ty++) {
+    slots[ty] = lib->findImport(im_pthread_create, static_cast<ImportType>(ty));
+    any_slot |= slots[ty] != nullptr;
+  }
+  if (!any_slot) {
     return;
   }
 
-  if (has_entry_for(_patched_entries, _size, lib)) { // Already patched
-    return;
-  }
-  TEST_LOG("Patching: %s", lib->name());
   void* func = (void*)pthread_create_hook;
 
 #ifdef __aarch64__
@@ -627,47 +721,161 @@ void LibraryPatcher::patch_library_unlocked(CodeCache* lib) {
     func = (void*)pthread_create_hook_spec;
   }
 #endif
-  _patched_entries[_size]._lib = lib;
-  _patched_entries[_size]._location = pthread_create_location;
-  _patched_entries[_size]._func = (void*)__atomic_load_n(pthread_create_location, __ATOMIC_RELAXED);
-  __atomic_store_n(pthread_create_location, func, __ATOMIC_RELAXED);
-  _size++;
+
+  // An entry outlives its library: a reload at the same base keeps its
+  // CodeCache and entry, but its fresh GOT holds what the loader resolves. The
+  // walk verified it is the same image, so the saved slots are valid.
+  PthreadCreateEntry* entry = find_pthread_create_entry(_pthread_create, lib);
+  bool patch[NUM_IMPORT_TYPES] = {};
+  bool any_patch = false;
+  bool pending = false;
+  bool hooked = false;
+  for (int ty = 0; ty < NUM_IMPORT_TYPES; ty++) {
+    if (slots[ty] == nullptr) {
+      continue;
+    }
+    void* current = __atomic_load_n(slots[ty], __ATOMIC_RELAXED);
+    if (current == func) {
+      hooked = true;
+      continue;
+    }
+    // The loader leaves one of its bindings or, with lazy binding, the library's
+    // own PLT stub. Anything else is left alone: another interposer's wrapper,
+    // or a value the loader has not written yet.
+    patch[ty] = current != nullptr &&
+                (current == _loader_pthread_create || current == _next_pthread_create ||
+                 lib->contains(current));
+    any_patch |= patch[ty];
+    pending |= !patch[ty];
+  }
+  if (entry != nullptr) {
+    entry->mapped = true;  // this walk found it mapped
+    entry->pending = pending;
+    entry->unhooked &= !(hooked || any_patch);
+  } else if (any_patch || pending) {
+    if (_pthread_create.size >= MAX_NATIVE_LIBS) {
+      TEST_LOG("Patching: entry table full, %s is not routed through the hook", lib->name());
+      return;
+    }
+    // Not recorded, so a later pass sees it as new again: bounded cost, no table space.
+    if (!(hooked || any_patch) && count_unhooked_entries(_pthread_create) >= MAX_UNHOOKED_ENTRIES) {
+      TEST_LOG("Patching: %s is left alone and not recorded", lib->name());
+      return;
+    }
+    _pthread_create.entries[_pthread_create.size++] = {lib, true, pending, !(hooked || any_patch)};
+  }
+  if (!any_patch) {
+    return;
+  }
+  TEST_LOG("Patching: %s", lib->name());
+  for (int ty = 0; ty < NUM_IMPORT_TYPES; ty++) {
+    if (patch[ty]) {
+      __atomic_store_n(slots[ty], func, __ATOMIC_RELAXED);
+    }
+  }
 }
 
-void LibraryPatcher::unpatch_libraries() {
-  TEST_LOG("Restore libraries");
-  // Entries of unloaded libraries are dropped without being written.
-  LiveLibraryWalk walk(
-      [](void*) {
-        for (int index = 0; index < _size; index++) {
-          add_live_candidate(_patched_entries[index]._lib, index);
-        }
-      },
-      nullptr,
-      [](CodeCache* lib, int index) {
-        __atomic_store_n(_patched_entries[index]._location, _patched_entries[index]._func, __ATOMIC_RELAXED);
-      });
-  _size = 0;
+void LibraryPatcher::unpatch_recording_hooks() {
+  // Only the socket patches are per recording; pthread_create and sigaction
+  // stay installed for the process lifetime.
+  TEST_LOG("Unpatch libraries: only socket hooks");
+  unpatch_socket_functions();
 }
+
+// The loader's dlpi_adds/dlpi_subs, or false if it does not report them. Not
+// with _lock held: dl_iterate_phdr() takes dl_load_write_lock (lock order above).
+struct LoaderCounts {
+  unsigned long long adds;
+  unsigned long long subs;
+};
+
+static bool loader_counts(LoaderCounts* counts) {
+  struct Result { bool known; LoaderCounts counts; } result = {false, {0, 0}};
+  dl_iterate_phdr(
+      [](struct dl_phdr_info* info, size_t size, void* data) -> int {
+        Result* r = static_cast<Result*>(data);
+        if (size >= offsetof(struct dl_phdr_info, dlpi_subs) + sizeof(info->dlpi_subs)) {
+          r->known = true;
+          r->counts.adds = info->dlpi_adds;
+          r->counts.subs = info->dlpi_subs;
+        }
+        return 1;  // the counters are global; the first object is enough
+      },
+      &result);
+  *counts = result.counts;
+  return result.known;
+}
+
+// The loader counts as of the last pass that re-checked the unmapped (adds) or
+// all (subs) patched libraries; ~0 before the first. Written without _lock: each
+// store is a count read before its walk, so one that loses a race only causes a
+// re-check.
+static std::atomic<unsigned long long> pthread_create_checked_adds{~0ULL};
+static std::atomic<unsigned long long> pthread_create_checked_subs{~0ULL};
 
 void LibraryPatcher::patch_pthread_create() {
-  LiveLibraryWalk walk(
-      [](void* ctx) {
-        const CodeCacheArray& native_libs = *(const CodeCacheArray*)ctx;
-        int num_of_libs = native_libs.count();
-        for (int index = 0; index < num_of_libs; index++) {
-          CodeCache* lib = native_libs.at(index);
-          // Filter out everything patch_library_unlocked() would decline, so that
-          // libraries never patched are not re-checked for liveness on every pass.
-          if (lib != nullptr && lib->peekImport(im_pthread_create) != nullptr
-              && !excluded_from_pthread_create_patch(lib)
-              && !has_entry_for(_patched_entries, _size, lib)) {
-            add_live_candidate(lib, 0);
+  // A patched library needs another look only once reloaded (an unload, then
+  // a load, possibly in later passes): after an unload re-check them all and
+  // note the unmapped; after a load re-check only those. musl never unmaps.
+  enum Recheck { NONE, UNMAPPED, ALL };
+  LoaderCounts counts = {0, 0};
+  bool counts_known = !OS::isMusl() && loader_counts(&counts);
+  Recheck recheck = NONE;
+  if (!OS::isMusl()) {
+    if (!counts_known ||
+        counts.subs != pthread_create_checked_subs.load(std::memory_order_acquire)) {
+      recheck = ALL;
+    } else if (counts.adds != pthread_create_checked_adds.load(std::memory_order_acquire)) {
+      recheck = UNMAPPED;
+    }
+  }
+
+  struct Context { const CodeCacheArray* native_libs; Recheck recheck; };
+  Context ctx = {&Libraries::instance()->native_libs(), recheck};
+  {
+    LiveLibraryWalk walk(
+        [](void* data) {
+          const Context& c = *static_cast<const Context*>(data);
+          PthreadCreateTable& table = _pthread_create;
+          for (int index = 0; index < table.size; index++) {
+            PthreadCreateEntry& entry = table.entries[index];
+            table.sorted[index] = entry.lib;
+            if (c.recheck == ALL) {
+              // patch_library_unlocked() sets both again if this walk visits it.
+              entry.mapped = false;
+              entry.pending = false;
+            } else if (!entry.pending && (c.recheck == NONE || entry.mapped)) {
+              // A pending entry is visited on every pass: the loader counts move
+              // when a library is mapped, not when its relocation finishes.
+              continue;
+            }
+            add_live_candidate(entry.lib, 0);
           }
-        }
-      },
-      (void*)&Libraries::instance()->native_libs(),
-      [](CodeCache* lib, int) { patch_library_unlocked(lib); });
+          CodeCache** libs_end = table.sorted + table.size;
+          std::sort(table.sorted, libs_end);
+          int num_of_libs = c.native_libs->count();
+          for (int index = 0; index < num_of_libs; index++) {
+            CodeCache* lib = c.native_libs->at(index);
+            capture_plt_binding(lib);  // before this pass's visits
+            // Filter out everything patch_library_unlocked() would decline, so
+            // that libraries never patched are not re-checked for liveness on
+            // every pass.
+            if (lib != nullptr && lib->peekImport(im_pthread_create) != nullptr
+                && !excluded_from_pthread_create_patch(lib)
+                && !std::binary_search(table.sorted, libs_end, lib)) {
+              add_live_candidate(lib, 0);
+            }
+          }
+        },
+        &ctx,
+        [](CodeCache* lib, int) { patch_library_unlocked(lib); });
+  }
+  if (recheck != NONE && counts_known) {
+    pthread_create_checked_adds.store(counts.adds, std::memory_order_release);
+    if (recheck == ALL) {
+      pthread_create_checked_subs.store(counts.subs, std::memory_order_release);
+    }
+  }
 }
 
 // Patch sigaction in all libraries to prevent any library from overwriting

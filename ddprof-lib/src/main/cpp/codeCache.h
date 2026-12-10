@@ -227,8 +227,9 @@ public:
                      bool imports_patchable = false);
   // Copy constructor
   CodeCache(const CodeCache &other);
-  // Copy assignment operator
-  CodeCache &operator=(const CodeCache &other);
+  // Not copy-assignable: nothing assigns a CodeCache, and a correct
+  // operator= would have to release every blob name the target owns.
+  CodeCache &operator=(const CodeCache &other) = delete;
 
   ~CodeCache();
 
@@ -349,9 +350,17 @@ public:
 
   void addImport(void **entry, const char *name);
   void **findImport(ImportId id);
+  // A symbol can have a second relocation slot (e.g. both a JUMP_SLOT and a
+  // GLOB_DAT); patching must cover both, as patchImport() does.
+  void **findImport(ImportId id, ImportType type);
   // Like findImport(), but never makes the GOT writable, so it does not touch
   // the library's memory. For bookkeeping only; patch through findImport().
   void **peekImport(ImportId id) const { return _imports[id][PRIMARY]; }
+  // Read-only access to a single slot cell: returns the stored GOT-entry
+  // pointer for the given import and slot, or NULL when nothing was saved
+  // there. Never makes the GOT writable and never touches the library's
+  // memory. Reads PRIMARY or SECONDARY; for bookkeeping only.
+  void **peekImport(ImportId id, ImportType type) const { return _imports[id][type]; }
   // Makes the import slots writable even if they were made so before: when the
   // library was unloaded and reloaded at the same address, the new mapping's
   // GOT is read-only again under full RELRO.
@@ -360,6 +369,13 @@ public:
     _imports_patchable = true;
   }
   void patchImport(ImportId, void *hook_func);
+
+#ifdef UNIT_TEST
+  // Whether makeImportsWritable() has already switched this cache's import
+  // slots to writable. Read-only observation for tests; compiled only into
+  // gtest binaries.
+  bool importsPatchableForTest() const { return _imports_patchable; }
+#endif
 
   CodeBlob *findBlob(const char *name);
   CodeBlob *findBlobByAddress(const void *address);
@@ -481,6 +497,26 @@ public:
     }
     return total;
   }
+
+#ifdef UNIT_TEST
+  // Test teardown only: deletes every CodeCache and empties the array.
+  // Must not race add(): a publisher would spin on _count after the reset
+  // or store its pointer past the memset.
+  void freeForTest() {
+    for (int i = 0; i < count(); i++) {
+      CodeCache *lib = at(i);
+      if (lib != nullptr) {
+        NativeMem::record(NM_NATIVE_SYMBOLS, -lib->memoryUsage());
+        NativeMem::recordOverhead(NM_NATIVE_SYMBOLS, -lib->nameOverhead());
+        delete lib;
+      }
+    }
+    memset(_libs, 0, sizeof(_libs));
+    _reserved = 0;
+    _count = 0;
+    _overflow_reported = false;
+  }
+#endif
 };
 
 #endif // _CODECACHE_H

@@ -1,4 +1,5 @@
 #!/bin/bash
+# Copyright 2026, Datadog, Inc.
 
 set -euo pipefail
 
@@ -35,6 +36,9 @@ TEST_DURATION="${TEST_DURATION:-60}"
 TEST_THREADS=4
 CPU_ITERATIONS=10000
 ALLOC_RATE=1000
+VALIDATION_FAILURES=0
+SCENARIO1_FAILED=0
+SCENARIO2_FAILED=0
 
 # Colors for output
 GREEN='\033[0;32m'
@@ -44,6 +48,29 @@ NC='\033[0m' # No Color
 
 function log_info() {
   echo -e "${GREEN}[INFO]${NC} $*"
+}
+
+# newest_jfr <dir> — path of the most recently modified .jfr under <dir>, empty
+# when none exists. The debug dump_path holds one snapshot per upload period;
+# the newest covers the whole run window, directory order may not.
+# -nt per file instead of -exec ls -t {} + | head -1: find batches the exec
+# above ARG_MAX and ls -t orders only within a batch, so head -1 could return
+# a first-batch file rather than the globally newest one.
+newest_jfr() {
+  local newest="" f
+  # || true is not needed with this shape: the while loop reads find's output
+  # through a process substitution, so a missing <dir> fails only the
+  # substitution's find — the loop reads nothing, the function prints nothing,
+  # and always exits 0, keeping the caller's set -e assignment alive. Empty
+  # output drives the caller's not-found branch.
+  while IFS= read -r -d '' f; do
+    if [ -z "${newest}" ] || [ "${f}" -nt "${newest}" ]; then
+      newest="${f}"
+    fi
+  done < <(find "${1}" -name '*.jfr' -type f -print0 2>/dev/null)
+  if [ -n "${newest}" ]; then
+    printf '%s\n' "${newest}"
+  fi
 }
 
 function log_warn() {
@@ -419,12 +446,16 @@ log_info "✓ Profiler-only test completed"
 # Collect mid-test system metrics
 collect_system_metrics "mid"
 
-# Find the JFR recording (profiler writes continuously)
+# Find the JFR recording (profiler writes continuously): the newest snapshot,
+# see newest_jfr.
 log_info "Locating JFR recording in ${SCENARIO1_JFR_DIR}..."
 
-SCENARIO1_JFR=$(find "${SCENARIO1_JFR_DIR}" -name "*.jfr" -print -quit)
+SCENARIO1_JFR=$(newest_jfr "${SCENARIO1_JFR_DIR}")
 
 if [ -z "${SCENARIO1_JFR}" ] || [ ! -f "${SCENARIO1_JFR}" ]; then
+  # Early aborts before validation (no JFR, recording too small) still skip
+  # scenario 2; the cell then has no log and gates fail-closed as "without a
+  # result". Only validation failures continue to scenario 2.
   log_error "JFR recording not found in: ${SCENARIO1_JFR_DIR}"
   ls -la "${SCENARIO1_JFR_DIR}" || true
   exit 1
@@ -478,10 +509,12 @@ if [ ${VALIDATION_EXIT} -ne 0 ]; then
     log_error "Validation log file not found: ${VALIDATION_LOG}"
   fi
 
-  exit 1
+  VALIDATION_FAILURES=$((VALIDATION_FAILURES + 1))
+  SCENARIO1_FAILED=1
+  log_warn "Continuing with the tracer+profiler scenario despite the validation failure"
+else
+  log_info "✓ Profiler-only validation PASSED"
 fi
-
-log_info "✓ Profiler-only validation PASSED"
 
 # Copy validation log to results directory for artifact collection
 CONFIG_NAME="${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}"
@@ -530,10 +563,11 @@ log_info "Log output: ${SCENARIO2_LOG}"
 
 log_info "✓ Tracer+profiler test completed"
 
-# Find the JFR recording (profiler writes continuously)
+# Find the JFR recording (profiler writes continuously) - newest snapshot, as
+# in scenario 1: the dump directory accumulates one file per upload period.
 log_info "Locating JFR recording in ${SCENARIO2_JFR_DIR}..."
 
-SCENARIO2_JFR=$(find "${SCENARIO2_JFR_DIR}" -name "*.jfr" -print -quit)
+SCENARIO2_JFR=$(newest_jfr "${SCENARIO2_JFR_DIR}")
 
 if [ -z "${SCENARIO2_JFR}" ] || [ ! -f "${SCENARIO2_JFR}" ]; then
   log_error "JFR recording not found in: ${SCENARIO2_JFR_DIR}"
@@ -588,10 +622,12 @@ if [ ${VALIDATION_EXIT} -ne 0 ]; then
     log_error "Validation log file not found: ${VALIDATION_LOG}"
   fi
 
-  exit 1
+  VALIDATION_FAILURES=$((VALIDATION_FAILURES + 1))
+  SCENARIO2_FAILED=1
+  log_warn "Validation failure recorded - reported at the end of the run"
+else
+  log_info "✓ Tracer+profiler validation PASSED"
 fi
-
-log_info "✓ Tracer+profiler validation PASSED"
 
 # Copy validation log to results directory for artifact collection
 if [ -f "${VALIDATION_LOG}" ]; then
@@ -620,9 +656,26 @@ echo "========================================"
 echo ""
 log_info "Platform: ${LIBC_VARIANT}-${ARCH}"
 log_info "JVM: ${JVM_TYPE} JDK${JAVA_VERSION}"
-log_info "✓ Scenario 1: Profiler-Only - PASSED"
-log_info "✓ Scenario 2: Tracer+Profiler - PASSED"
+if [ "${SCENARIO1_FAILED}" -eq 0 ]; then
+  log_info "✓ Scenario 1: Profiler-Only - PASSED"
+else
+  log_error "✗ Scenario 1: Profiler-Only - FAILED"
+fi
+if [ "${SCENARIO2_FAILED}" -eq 0 ]; then
+  log_info "✓ Scenario 2: Tracer+Profiler - PASSED"
+else
+  log_error "✗ Scenario 2: Tracer+Profiler - FAILED"
+fi
 log_info ""
-log_info "All integration tests PASSED"
+if [ "${VALIDATION_FAILURES}" -eq 0 ]; then
+  log_info "All integration tests PASSED"
+else
+  log_error "${VALIDATION_FAILURES} validation(s) FAILED"
+fi
 log_info "Results saved to: ${RESULTS_DIR}"
 echo ""
+
+if [ "${VALIDATION_FAILURES}" -gt 0 ]; then
+  exit 1
+fi
+exit 0

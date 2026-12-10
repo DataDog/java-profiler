@@ -251,6 +251,20 @@ void HotspotSupport::fillJavaFrame(ASGCT_CallFrame& frame, FrameTypeId type, int
     }
 }
 
+VMSymbol* HotspotSupport::captureVtableReceiver(HotspotStackFrame& frame, uintptr_t pc,
+                                              uintptr_t sp, uintptr_t fp, StackWalkFeatures features) {
+    if (!features.vtable_target || !VMStructs::hasClassNames()
+            || frame.pc() != pc || frame.sp() != sp || frame.fp() != fp) {
+        return nullptr;
+    }
+    uintptr_t receiver = frame.jarg0();
+    if (receiver == 0) {
+        return nullptr;
+    }
+    VMKlass* klass = VMKlass::fromOop(receiver);
+    return klass != nullptr ? klass->name() : nullptr;
+}
+
 static ucontext_t empty_ucontext{};
 
 #ifdef NDEBUG
@@ -278,7 +292,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
     // reaching the MARK_JAVA_PROFILER boundary, and a shallow malloc/socket
     // sample can run out of depth before it gets there. Keep them inline.
     if (ucontext == NULL) {
-        return walkVM(&empty_ucontext, frames, max_depth, features, event_type,
+        return walkVM(nullptr, frames, max_depth, features, event_type,
                       callerPC(), CALLER_PC_IS_RETURN_ADDRESS,
                       (uintptr_t)callerSP(), (uintptr_t)callerFP(), lock_index, truncated);
     }
@@ -309,7 +323,10 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
     // path in DEBUG/ASan/TSan builds.
     DEBUG_ONLY(UnwindFailures* unwindFailures = prof_thread->unwindFailures(false);)
 
-    HotspotStackFrame frame(ucontext);
+    // A register-less walk reads its other registers from empty_ucontext; only
+    // `leaf` tells the DWARF step whether LR belongs to the walk.
+    HotspotStackFrame frame(ucontext != nullptr ? ucontext : &empty_ucontext);
+    const LeafLink leaf = LeafLink::fromContext(ucontext);
     uintptr_t bottom = (uintptr_t)&frame + MAX_WALK_SIZE;
 
     Profiler* profiler = Profiler::instance();
@@ -327,7 +344,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
     volatile int depth = 0;
     int actual_max_depth = truncated ? max_depth + 1 : max_depth;
 
-    if (sigsetjmp(crash_protection_ctx, 1) != 0) {
+    if (sigsetjmp(crash_protection_ctx, ::CRASH_PROTECTION_SAVEMASK) != 0) {
         // checkFault() does a siglongjmp from inside segvHandler, bypassing
         // segvHandler's SignalHandlerScope destructor.  Compensate.
         SIGNAL_HANDLER_UNWIND_AFTER_LONGJMP();
@@ -768,22 +785,14 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                 }
                 continue;
             } else {
-                if (features.vtable_target && nm->isVTableStub() && depth == 0) {
-                    uintptr_t receiver = frame.jarg0();
-                    if (receiver != 0) {
-                        VMKlass* klass = VMKlass::fromOop(receiver);
-                        VMSymbol* symbol = klass != nullptr ? klass->name() : nullptr;
-                        // Store the raw VMSymbol* in the frame's method_id
-                        // slot. BCI_VTABLE_RECEIVER (vmEntry.h) repurposes
-                        // method_id for this pointer — same precedent as
-                        // BCI_NATIVE_FRAME storing const char* and
-                        // BCI_NATIVE_FRAME_REMOTE storing a packed blob.
-                        // Resolution happens at dump time via SafeAccess so
-                        // a concurrent class-unload + Symbol free cannot
-                        // crash the dump thread (see Lookup::resolveVTableReceiver).
-                        if (symbol != nullptr) {
-                            fillFrame(frames[depth++], BCI_VTABLE_RECEIVER, (void*)symbol);
-                        }
+                // Reserve against max_depth: the truncation clamp drops the slot past it.
+                if (nm->isVTableStub() && depth == 0 && !walk_pc.isReturnAddress()
+                        && depth + 1 < max_depth) {
+                    VMSymbol* symbol = captureVtableReceiver(frame, reinterpret_cast<uintptr_t>(walk_pc.raw()), sp, fp, features);
+                    if (symbol != nullptr) {
+                        // BCI_VTABLE_RECEIVER stores a raw VMSymbol*, not a jmethodID.
+                        // Lookup::resolveVTableReceiver uses SafeAccess at dump time.
+                        fillFrame(frames[depth++], BCI_VTABLE_RECEIVER, symbol);
                     }
                 }
 
@@ -807,6 +816,9 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
 
                 if (details) {
                     fillFrame(frames[depth++], BCI_NATIVE_FRAME, name);
+                }
+                if (depth >= actual_max_depth) {
+                    break;
                 }
 
                 const void* stub_pc = walk_pc.raw();
@@ -1003,8 +1015,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
         prev_native_walk_pc = walk_pc;
         have_prev_native_pc = true;
 
-        if (!advanceDwarfFrame(walk_pc, sp, fp, bottom, depth, frame,
-                               profiler)) {
+        if (!advanceDwarfFrame(walk_pc, sp, fp, bottom, leaf, profiler)) {
             break;
         }
     }
@@ -1061,7 +1072,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
     }
 
     done:
-    jmp_scope.restore();
+    jmp_scope.disarm();
 
     // Drop unknown leaf frame - it provides no useful information and breaks
     // aggregation by lumping unrelated samples under a single "unknown" entry
@@ -1102,6 +1113,9 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
 int HotspotSupport::getJavaTraceAsync(void *ucontext, ASGCT_CallFrame *frames,
                                 int max_depth, StackContext *java_ctx,
                                 bool *truncated, HotspotStackFrame::RegisterSnapshot& ctx_snapshot) {
+  if (max_depth <= 0) {
+    return 0;
+  }
   // Workaround for JDK-8132510: it's not safe to call GetEnv() inside a signal
   // handler since JDK 9, so we do it only for threads already registered in
   // ThreadLocalStorage
@@ -1194,6 +1208,17 @@ int HotspotSupport::getJavaTraceAsync(void *ucontext, ASGCT_CallFrame *frames,
   if ((trace.num_frames == ticks_unknown_Java ||
        trace.num_frames == ticks_not_walkable_Java) &&
       !(safe_mode & UNKNOWN_JAVA) && ucontext != NULL) {
+    VMSymbol* receiver_symbol = nullptr;
+    StackWalkFeatures features = Profiler::instance()->stackWalkFeatures();
+    if (cstack != CSTACK_NO && max_depth >= 3 && features.vtable_target) {
+      VMNMethod* leaf = CodeHeap::findNMethod(reinterpret_cast<const void*>(frame.pc()));
+      if (leaf != nullptr && leaf->isVTableStub()) {
+        // A java_ctx redirect leaves the interrupted argument registers behind.
+        // Only matching pc/sp/fp can use them as the leaf stub's receiver;
+        // unwindStub changes that context for the ASGCT retry.
+        receiver_symbol = captureVtableReceiver(frame, ctx_snapshot.pc(), ctx_snapshot.sp(), ctx_snapshot.fp(), features);
+      }
+    }
     const void* stub_start;
     const char* stub_name;
     const StubUnwindInfo* stub_info = nullptr;
@@ -1203,7 +1228,15 @@ int HotspotSupport::getJavaTraceAsync(void *ucontext, ASGCT_CallFrame *frames,
     if (JitCodeCache::findRuntimeStub((const void *)frame.pc(), &stub_start, &stub_name)) {
 #endif
       if (cstack != CSTACK_NO) {
+        if (receiver_symbol != nullptr) {
+          max_depth -= makeFrame(trace.frames++, BCI_VTABLE_RECEIVER, reinterpret_cast<jmethodID>(receiver_symbol));
+        }
         max_depth -= makeFrame(trace.frames++, BCI_NATIVE_FRAME, stub_name);
+        if (max_depth == 0) {
+          // ASGCT failed and the prefix leaves no room for recovery or its error.
+          if (truncated != nullptr) *truncated = true;
+          return trace.frames - frames;
+        }
       }
       if (!(safe_mode & POP_STUB) &&
           frame.unwindStub((instruction_t *)stub_start, stub_name, stub_info) &&
@@ -1218,6 +1251,10 @@ int HotspotSupport::getJavaTraceAsync(void *ucontext, ASGCT_CallFrame *frames,
           jmethodID method_id = method->id();
           if (isValidJMethodID(method_id)) {
             max_depth -= makeFrame(trace.frames++, 0, method_id);
+            if (max_depth == 0) {
+              if (truncated != nullptr) *truncated = true;
+              return trace.frames - frames;
+            }
           }
           if (!(safe_mode & POP_METHOD) && frame.unwindCompiled(nmethod) &&
               isAddressInCode((const void *)frame.pc())) {
@@ -1235,8 +1272,15 @@ int HotspotSupport::getJavaTraceAsync(void *ucontext, ASGCT_CallFrame *frames,
         }
       } else if (nmethod != NULL) {
         if (cstack != CSTACK_NO) {
+          if (receiver_symbol != nullptr) {
+            max_depth -= makeFrame(trace.frames++, BCI_VTABLE_RECEIVER, reinterpret_cast<jmethodID>(receiver_symbol));
+          }
           max_depth -=
               makeFrame(trace.frames++, BCI_NATIVE_FRAME, nmethod->name());
+          if (max_depth == 0) {
+            if (truncated != nullptr) *truncated = true;
+            return trace.frames - frames;
+          }
         }
         if (!(safe_mode & POP_STUB) &&
             frame.unwindStub(NULL, nmethod->name()) &&
@@ -1437,7 +1481,7 @@ int HotspotSupport::walkCurrentJavaStack(StackWalkRequest& request) {
   // JVMTI callbacks keep this thread's anchor stable while it is inspected.
   sigjmp_buf crash_protection_ctx;
   JmpCtxScope jmp_scope(prof_thread);
-  if (sigsetjmp(crash_protection_ctx, 1) != 0) {
+  if (sigsetjmp(crash_protection_ctx, ::CRASH_PROTECTION_SAVEMASK) != 0) {
     // checkFault() does a siglongjmp from inside segvHandler, bypassing
     // segvHandler's SignalHandlerScope destructor.  Compensate.
     SIGNAL_HANDLER_UNWIND_AFTER_LONGJMP();
@@ -1471,9 +1515,9 @@ int HotspotSupport::walkCurrentJavaStack(StackWalkRequest& request) {
   features.mixed = 0;
   features.carrier_frames = 0;
   // walkVM() chains its own crash protection onto the previous context.
-  jmp_scope.restore();
+  jmp_scope.disarm();
   // The anchor pc is where the last Java frame resumes, i.e. a return address.
-  int depth = walkVM(&empty_ucontext, frames, max_depth, features, eventTypeFromBCI(event_type),
+  int depth = walkVM(nullptr, frames, max_depth, features, eventTypeFromBCI(event_type),
                      pc, /*pc_is_return_address=*/true, sp, fp, lock_index, truncated,
                      /*seeded_from_anchor=*/true);
   // Unlike a signal-time walk, this thread can still be walked by GetStackTrace,
@@ -2111,14 +2155,12 @@ static bool protectedWalk(ProfiledThread* prof_thread, ResolvedMethod& result, W
   {
     sigjmp_buf crash_protection_ctx;
     JmpCtxScope jmp_scope(prof_thread);
-    // savemask must be 1: the siglongjmp originates inside segvHandler, where
-    // the kernel has SIGSEGV blocked, so without restoring the saved mask the
-    // signal would stay blocked and the next fault on this thread would be
-    // fatal.
-    if (sigsetjmp(crash_protection_ctx, 1) != 0) {
+    // The savemask is CRASH_PROTECTION_SAVEMASK; restore() below reapplies the mask
+    // on macOS (see guards.h).
+    if (sigsetjmp(crash_protection_ctx, ::CRASH_PROTECTION_SAVEMASK) != 0) {
       // checkFault() does a siglongjmp from inside segvHandler, bypassing
-      // segvHandler's SignalHandlerScope destructor. Compensate, then disarm
-      // before touching anything that could fault again.
+      // segvHandler's SignalHandlerScope destructor. Compensate, then restore()
+      // the landing pad and mask before touching anything that could fault again.
       SIGNAL_HANDLER_UNWIND_AFTER_LONGJMP();
       jmp_scope.restore();
       result.release();
