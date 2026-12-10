@@ -174,7 +174,7 @@ TEST_F(NMethodScopePcTest, NonDeoptPcIsKept) {
     EXPECT_EQ(at(kCodeStart + 32), scopePc(kCodeStart + 32));
 }
 
-// Without deopt handler fields, the deopt pc is decoded as before.
+// Without deopt handler fields, scopePc returns the deopt pc unchanged.
 TEST_F(NMethodScopePcTest, MissingDeoptHandlerFieldsKeepThePc) {
     useAddresses();
     _vm.setDeoptAddresses(-1, -1);
