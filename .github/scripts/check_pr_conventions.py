@@ -106,6 +106,34 @@ def fence_delimiter(line, opener=""):
     return "" if marker[0] == "`" and "`" in info else marker
 
 
+def _neutralize_code_markers(line):
+    """Neutralize HTML comment markers inside inline code spans (same length, content
+    otherwise literal): a literal <!-- in backticks must not open a comment that
+    swallows the following sections, but everything else in a span (label mentions,
+    placeholder examples) must stay visible to the label and placeholder scans.
+    Per-line model: an unbalanced run stays as-is (its span would continue on the next
+    line, which this scanner cannot see)."""
+    out = list(line)
+    i, n = 0, len(line)
+    while i < n:
+        if line[i] != "`":
+            i += 1
+            continue
+        run = i
+        while run < n and line[run] == "`":
+            run += 1
+        length = run - i
+        close = line.find("`" * length, run)
+        if close == -1:
+            i = run
+            continue
+        seg = line[run:close]
+        seg = seg.replace("<!--", "<!\x00\x00").replace("-->", "-\x00>")
+        out[run:close] = list(seg)
+        i = close + length
+    return "".join(out)
+
+
 def scan_fences_and_comments(text):
     """One pass over the raw lines tracking HTML comments and fences together: fence
     markers are inert inside a comment and comment syntax is inert inside a fence, so
@@ -137,6 +165,7 @@ def scan_fences_and_comments(text):
             stripped.append(line)
             flags.append(True)
             continue
+        line = _neutralize_code_markers(line)
         while True:
             start = line.find("<!--")
             if start == -1:
@@ -243,6 +272,18 @@ def parse_human_review(lines):
             # cleanup below drops a parenthetical that merely echoes the label.
             remainder = rest[: m_label.start()] + rest[m_label.end() :]
         levels.append(level)
+        # A second label mention naming a different level states two different review
+        # levels ("Required (human_review:recommended)"); reject it instead of silently
+        # trusting the first mention the parser saw.
+        for m_echo in LABEL_ONLY.finditer(remainder):
+            echo_level = "mandatory" if m_echo.group(1).lower() == "mandatory" \
+                else "recommended"
+            if echo_level != level:
+                errors.append(
+                    "Human review assessment under Additional Notes states two different "
+                    "review levels (%s and %s)." % (level, echo_level)
+                )
+                break
         remainder = LABEL_ECHO.sub("", remainder)
 
         def _drop_empty_echo(m):

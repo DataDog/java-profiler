@@ -486,6 +486,10 @@ def pr_text(rest, cwd):
         return None
     labels = []
     for v in values.get("--label", []):
+        # A quote character survives only when gh's CSV decoder will transform the
+        # value; the comma split below would mispredict the resulting label set.
+        if '"' in v:
+            return None
         labels.extend(s for s in v.split(",") if s)
     return title, body, labels
 
@@ -643,6 +647,16 @@ def edit_flags(tokens):
     when a value flag lacks its value, or an unknown short flag or cluster appears — a
     command the parse cannot judge must not be gated on a guess."""
     values, selectors, i = {}, [], 0
+    # The gh command ends at any unquoted operator, redirection or comment, as in
+    # pr_text: tokens after one belong to the shell, never to gh, so they are neither
+    # selectors (which would fail the parse open and skip the check) nor arguments.
+    for i, t in enumerate(tokens):
+        if set(t) <= set("();<>|&\n") or t.startswith("#") or t in ("&&", "||", "<<<"):
+            # shlex splits `2>&1` into "2", ">&", "1": the fd number is not an argument.
+            fd = i > 0 and t[:1] in "<>" and tokens[i - 1].isdigit()
+            tokens = tokens[:i - 1 if fd else i]
+            break
+    i = 0
     while i < len(tokens):
         t = tokens[i]
         if t.startswith("--"):
@@ -725,8 +739,8 @@ def edit_reason(top, cwd, args_text, pre_text, policy_commit=None):
         if "$" in body or "`" in body:
             return None
     for v in values.get("--remove-label", []) + values.get("--add-label", []):
-        if "$" in v or "`" in v:
-            return None  # a label the shell will expand: CI judges the result
+        if "$" in v or "`" in v or '"' in v:
+            return None  # a label the shell or gh's CSV decoder transforms: CI judges it
     if len(selectors) > 1:
         return None  # gh takes one selector; refuse the guess
     if any("$" in v or "`" in v for v in [*selectors, repo or "", pre_text]):
