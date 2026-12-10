@@ -5,7 +5,7 @@ title: musl-arm64-hotspot-jdk8
 
 ## musl-arm64-hotspot-jdk8 - ✅ PASS
 
-**Date:** 2026-12-10 07:47:46 EST
+**Date:** 2026-12-10 08:40:17 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: musl-arm64-hotspot-jdk8
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 113 |
-| Sample Rate | 1.88/sec |
-| Health Score | 117% |
-| Threads | 11 |
+| CPU Samples | 120 |
+| Sample Rate | 2.00/sec |
+| Health Score | 125% |
+| Threads | 12 |
 | Allocations | 0 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 7 |
-| Sample Rate | 0.12/sec |
-| Health Score | 8% |
-| Threads | 6 |
+| CPU Samples | 53 |
+| Sample Rate | 0.88/sec |
+| Health Score | 55% |
+| Threads | 11 |
 | Allocations | 0 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 64-64 cores)</summary>
 
 ```
-1796906603 64
-1796906608 64
-1796906613 64
-1796906618 64
-1796906623 64
-1796906628 64
-1796906633 64
-1796906638 64
-1796906643 64
-1796906648 64
-1796906653 64
-1796906658 64
-1796906663 64
-1796906668 64
-1796906673 64
-1796906678 64
-1796906683 64
-1796906688 64
-1796906693 64
-1796906698 64
+1796909650 64
+1796909655 64
+1796909660 64
+1796909665 64
+1796909670 64
+1796909675 64
+1796909680 64
+1796909685 64
+1796909690 64
+1796909695 64
+1796909700 64
+1796909705 64
+1796909710 64
+1796909715 64
+1796909720 64
+1796909725 64
+1796909730 64
+1796909735 64
+1796909740 64
+1796909745 64
 ```
 </details>
 
