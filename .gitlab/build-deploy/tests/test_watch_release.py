@@ -4,6 +4,7 @@
 
 import io
 import sys
+import time
 import unittest
 from contextlib import redirect_stdout
 from http.client import IncompleteRead
@@ -19,11 +20,17 @@ TAG = "v_1.53.0"
 SHA = "6d63d0fb2fa442d0cddaed559148e131c15fbef4"
 DRAFT = ".github/workflows/gh_release.yml"
 ASSETS = ".github/workflows/update_assets.yml"
+EPOCH = 1765400000  # fixed watch() start time for the timestamp floor
+
+
+def rfc3339(epoch):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch))
 
 
 def run(path, run_id, **overrides):
     return {"path": path, "id": run_id, "head_branch": TAG, "head_sha": SHA,
-            "event": "push", "run_attempt": 1, "status": "completed", **overrides}
+            "event": "push", "run_attempt": 1, "status": "completed",
+            "created_at": rfc3339(EPOCH), **overrides}
 
 
 def jobs(marker):
@@ -37,6 +44,7 @@ class WatchReleaseTest(unittest.TestCase):
         self.enterContext_compat(redirect_stdout(self.log))
         self.now = 0
         self.enterContext_compat(patch.object(watcher.time, "monotonic", lambda: self.now))
+        self.enterContext_compat(patch.object(watcher.time, "time", lambda: EPOCH))
         self.sleep = self.enterContext_compat(patch.object(watcher.time, "sleep", side_effect=self.advance))
         self.fetch = self.enterContext_compat(patch.object(watcher, "fetch"))
         self.notify = self.enterContext_compat(patch.object(watcher.subprocess, "run"))
@@ -123,6 +131,22 @@ class WatchReleaseTest(unittest.TestCase):
                          [call("/runs/12/attempts/2/jobs?per_page=100", "jobs"),
                           call("/runs/22/attempts/1/jobs?per_page=100", "jobs")])
         self.notify.assert_not_called()
+
+    def test_ignores_runs_from_an_earlier_push_of_the_same_tag(self):
+        # A re-pushed tag lists the earlier push's completed runs, whose created_at
+        # predates the floor by more than the tolerated mirror/scheduling gap.
+        stale = run(DRAFT, 11, created_at=rfc3339(EPOCH - watcher.RUN_CLOCK_GRACE - 1))
+        self.fetch.side_effect = [[stale, run(ASSETS, 22, created_at=rfc3339(EPOCH - watcher.RUN_CLOCK_GRACE - 1))], [], []]
+        self.assertEqual(watcher.watch(TAG, SHA, deadline=180), 1)
+        self.notify.assert_not_called()
+        self.assertIn("no terminal result verified", self.log.getvalue())
+
+    def test_accepts_runs_created_shortly_before_the_watcher_started(self):
+        recent = run(DRAFT, 11, created_at=rfc3339(EPOCH - 60))
+        self.fetch.side_effect = [[recent, run(ASSETS, 22, created_at=rfc3339(EPOCH - 60))],
+                                  jobs("success"), jobs("success")]
+        self.assertEqual(watcher.watch(TAG, SHA, deadline=180), 0)
+        self.assertEqual(self.notify.call_count, 2)
 
     def test_retries_failed_api_requests_without_reposting(self):
         runs = [run(DRAFT, 11), run(ASSETS, 22)]

@@ -19,6 +19,10 @@ NEW_DRAFT = "Release draft created"
 BLOCKED = "Release blocked"
 UNVERIFIED = "Release status unverified"
 ALERT_INCOMPLETE = {"failure", "timed_out", "cancelled"}
+# GitHub creates the tag's workflow runs at push time, which precedes this
+# watcher's start by the mirror and runner-scheduling delay; tolerate that gap
+# while excluding runs of an earlier push of the same tag.
+RUN_CLOCK_GRACE = 30 * 60
 WORKFLOWS = {
     ".github/workflows/gh_release.yml": NEW_DRAFT,
     ".github/workflows/update_assets.yml": BLOCKED,
@@ -30,12 +34,17 @@ def fetch(path, key):
         return json.load(response)[key]
 
 
-def latest_runs(runs, tag, sha):
+def latest_runs(runs, tag, sha, floor):
     latest = {}
     for run in runs:
         path = run.get("path")
+        # A release tag can be deleted and re-pushed at the same commit; GitHub then
+        # still lists the earlier push's runs with the same tag and SHA. Runs created
+        # before the floor belong to an earlier push, so ignore them. Timestamps are
+        # RFC3339 UTC with a Z suffix, so the strings compare lexicographically.
         if (path not in WORKFLOWS or run.get("event") != "push"
-                or run.get("head_branch") != tag or run.get("head_sha") != sha):
+                or run.get("head_branch") != tag or run.get("head_sha") != sha
+                or run.get("created_at", "") < floor):
             continue
         previous = latest.get(path)
         if previous is None or (run["id"], run["run_attempt"]) > (previous["id"], previous["run_attempt"]):
@@ -71,11 +80,12 @@ def watch(tag, sha, deadline):
     # One run-list request per poll for both workflows. Keep the request rate below
     # GitHub's unauthenticated quota for a single watcher; a shared IP can still hit it.
     query = urlencode({"branch": tag, "event": "push", "head_sha": sha, "per_page": 100})
+    floor = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - RUN_CLOCK_GRACE))
     seen = set()
     alerts_ok = True
     while time.monotonic() < deadline:
         try:
-            runs = latest_runs(fetch("/runs?" + query, "workflow_runs"), tag, sha)
+            runs = latest_runs(fetch("/runs?" + query, "workflow_runs"), tag, sha, floor)
         except (HTTPException, OSError, ValueError, KeyError) as error:
             print(f"Could not read GitHub release runs ({type(error).__name__}); will retry.", flush=True)
             runs = {}
@@ -94,9 +104,18 @@ def watch(tag, sha, deadline):
             if any(step.get("name") == "Release alert ready" and step.get("conclusion") == "success" for step in steps):
                 if not post(tag, title, run_id):
                     alerts_ok = False
-            elif title == BLOCKED and any(step.get("name") == "Find release draft"
-                                          and step.get("conclusion") in {"failure", "timed_out"} for step in steps):
-                # A failed lookup is not a verified no-draft result.
+            elif title == BLOCKED and (
+                any(step.get("name") == "Find release draft"
+                    and step.get("conclusion") in {"failure", "timed_out"} for step in steps)
+                or any(job.get("name", "").endswith(" / alert")
+                       and job.get("conclusion") in {"failure", "timed_out"}
+                       and not any(step.get("name") == "Find release draft"
+                                   and step.get("conclusion") == "success" for step in job.get("steps", []))
+                       for job in jobs)):
+                # A failed lookup is not a verified no-draft result; a recorder job
+                # that failed before completing the lookup leaves the release state
+                # unknown too. Cancelled runs keep falling through to the alert-
+                # incomplete branch below.
                 if not post(tag, UNVERIFIED, run_id):
                     alerts_ok = False
             elif any(job.get("name", "").endswith(" / alert") and job.get("conclusion") in ALERT_INCOMPLETE
