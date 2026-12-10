@@ -228,16 +228,39 @@ mkdir -p "${PARENT_DIR}"
   deadline=$((SECONDS + budget))
   dest_base=$(basename "${DEST}")
 
-  # One lock protocol for every host, flock or not: acquisition is an atomic
-  # create-if-not-exists (noclobber) of the lock file carrying the owner pid.
-  # Where flock exists it only accelerates the wait — the ownership decision
-  # is always the file content, so hosts with and without flock exclude each
-  # other on a shared destination instead of taking different locks.
+  # Two lock protocols on one file, so hosts with and without flock exclude
+  # each other: with flock (every CI image) the kernel arbitrates — wait while
+  # a live pid holds the file, take the kernel lock, re-verify, then record
+  # our pid for the no-flock hosts. Without flock, acquisition is an atomic
+  # noclobber create of the file carrying the owner pid.
   lock_file="${PARENT_DIR}/.${dest_base}.zing.lock"
   # The pid must be captured outside the noclobber subshell: that subshell
   # exits immediately, and a dead recorded pid lets a concurrent waiter
   # reclaim the lock while the download is still running.
   lock_owner_pid="${BASHPID:-$$}"
+  lock_owned=""
+  pid_of() { cat "${lock_file}" 2>/dev/null || true; }
+  holder_alive() { local h; h="$(pid_of)"; [[ "${h}" =~ ^[0-9]+$ ]] && kill -0 "${h}" 2>/dev/null; }
+  if command -v flock >/dev/null 2>&1; then
+    exec 9>>"${lock_file}"
+    while :; do
+      if [[ "${SECONDS}" -ge "${deadline}" ]]; then
+        echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
+        exit 1
+      fi
+      if holder_alive; then sleep 0.2; continue; fi
+      if ! flock -w "$((deadline - SECONDS))" 9; then
+        echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
+        exit 1
+      fi
+      # A no-flock acquirer may have created a pid file before we won the
+      # kernel lock; yield back to the poll loop if one is live.
+      if holder_alive; then continue; fi
+      printf '%s\n' "${lock_owner_pid}" > "${lock_file}"
+      lock_owned=1
+      break
+    done
+  else
   ownerless_since=""
   while ! ( set -o noclobber; printf '%s\n' "${lock_owner_pid}" > "${lock_file}" ) 2>/dev/null; do
     if [[ "${SECONDS}" -ge "${deadline}" ]]; then
@@ -278,6 +301,7 @@ mkdir -p "${PARENT_DIR}"
     fi
     sleep 0.2
   done
+  fi
   lock_owned=1
 
   validate_dest_safe || exit 1

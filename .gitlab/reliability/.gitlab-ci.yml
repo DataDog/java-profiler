@@ -197,6 +197,13 @@ publish-reliability-gh-pages:
       artifacts: true
   timeout: 10m
   script:
+    # A missing rollup artifact must fail the publish: without it the run JSON
+    # would count every chaos cell as passing when its results are unknown.
+    - |
+      if [ ! -f build.env ]; then
+        echo "ERROR: Missing chaos:summary build.env artifact" >&2
+        exit 1
+      fi
     - ./.gitlab/reliability/publish-gh-pages.sh
   allow_failure: true
 
