@@ -5,7 +5,7 @@ title: glibc-x64-openj9-jdk21
 
 ## glibc-x64-openj9-jdk21 - ✅ PASS
 
-**Date:** 2026-12-10 11:50:03 EST
+**Date:** 2026-12-10 12:07:02 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: glibc-x64-openj9-jdk21
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 13 |
-| CPU Cores (end) | 13 |
+| CPU Cores (start) | 78 |
+| CPU Cores (end) | 85 |
 | Throttling | 0% |
 
 ### Test Results
@@ -38,36 +38,36 @@ title: glibc-x64-openj9-jdk21
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 5 |
-| Sample Rate | 0.08/sec |
-| Health Score | 5% |
-| Threads | 5 |
+| CPU Samples | 11 |
+| Sample Rate | 0.18/sec |
+| Health Score | 11% |
+| Threads | 8 |
 | Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (1 unique values: 13-13 cores)</summary>
+<summary>CPU Timeline (2 unique values: 78-85 cores)</summary>
 
 ```
-1796921136 13
-1796921141 13
-1796921146 13
-1796921151 13
-1796921156 13
-1796921161 13
-1796921166 13
-1796921171 13
-1796921176 13
-1796921181 13
-1796921186 13
-1796921191 13
-1796921196 13
-1796921201 13
-1796921206 13
-1796921211 13
-1796921216 13
-1796921221 13
-1796921226 13
-1796921231 13
+1796922185 78
+1796922190 78
+1796922195 78
+1796922200 78
+1796922205 78
+1796922210 78
+1796922215 78
+1796922220 78
+1796922225 78
+1796922230 78
+1796922235 78
+1796922240 78
+1796922245 78
+1796922250 78
+1796922255 78
+1796922260 78
+1796922265 78
+1796922270 78
+1796922275 78
+1796922280 78
 ```
 </details>
 
