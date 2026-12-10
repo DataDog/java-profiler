@@ -1356,6 +1356,18 @@ if [[ "$JDK_VERSION" == *-zing && -z "$GTEST_TASK" ]]; then
     # PermGen inside -Xmx, and the full JFR-parsing suite exhausts 1024m
     # total on high-core hosts.
     GRADLE_CMD="MAX_ATTEMPTS=1 ./.github/scripts/run_tests_with_retry.sh ${QUARANTINE_CELL} -- ${GRADLE_CMD} -PtestMaxHeap=2048m"
+    # run_tests_with_retry clears the shared evidence dirs before Gradle; in a
+    # mounted developer checkout they may hold other runs' artifacts, so back
+    # them up instead of letting the wrapper delete them.
+    if ! $SHELL_MODE; then
+        for evidence_dir in ddprof-test/build/test-results flake-evidence ci-outcome; do
+            if [ -e "$evidence_dir" ]; then
+                evidence_backup="${evidence_dir}.pre-zing-$(date +%s)"
+                mv "$evidence_dir" "$evidence_backup" \
+                    && echo ">>> Backed up $evidence_dir to $evidence_backup"
+            fi
+        done
+    fi
 fi
 
 # On aarch64 glibc TSan: reduce ASLR entropy so TSan's shadow doesn't conflict with

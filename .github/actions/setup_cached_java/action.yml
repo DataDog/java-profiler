@@ -31,7 +31,9 @@ runs:
         with:
           path: |
             jdks/${{ steps.infer_build_jdk.outputs.build_jdk }}
-          key: ${{ steps.infer_build_jdk.outputs.build_jdk }}-${{ inputs.arch }}--${{ hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh', 'utils/install-zing.sh') }}
+          # glibc build JDK (jdk21): its producer hashes the installer; the
+          # musl build JDK (jdk21-librca) producer does not.
+          key: ${{ steps.infer_build_jdk.outputs.build_jdk }}-${{ inputs.arch }}--${{ contains(inputs.arch, '-musl') && hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') || hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh', 'utils/install-zing.sh') }}
           restore-keys: |
             ${{ steps.infer_build_jdk.outputs.build_jdk }}-${{ inputs.arch }}--
           enableCrossOsArchive: true
@@ -41,10 +43,11 @@ runs:
         with:
           path: |
             jdks/jdk${{ inputs.version }}
-          # The installer hash only for Zing versions: their cache producers
-          # (cache_java.yml glibc jobs) hash it, the musl/SDKMAN producers do
-          # not — a mismatched hash would make every exact match impossible.
-          key: jdk${{ inputs.version }}-${{ inputs.arch }}--${{ contains(inputs.version, '-zing') && hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh', 'utils/install-zing.sh') || hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}
+          # The installer hash only for glibc inputs: the glibc cache
+          # producers (cache_java.yml glibc jobs) hash it for every JDK, the
+          # musl producers do not — a mismatched hash would make every exact
+          # match impossible and fall back to a prefix of a different pin.
+          key: jdk${{ inputs.version }}-${{ inputs.arch }}--${{ contains(inputs.arch, '-musl') && hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') || hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh', 'utils/install-zing.sh') }}
           restore-keys: |
             jdk${{ inputs.version }}-${{ inputs.arch }}--
           enableCrossOsArchive: true

@@ -442,10 +442,14 @@ mkdir -p "$OWNERLESS_LOCK"
 OWNERLESS_DEST="$TEMP_DIR/downerless"
 CALLS_OWNERLESS="$TEMP_DIR/calls-ownerless"
 : > "$CALLS_OWNERLESS"
-# /usr/bin:/bin tail the PATH so the fake curl's internal sed resolves; NOFLOCK_BIN
-# must stay ahead so command -v flock fails (no flock on macOS anyway).
+# /usr/bin:/bin must stay OFF the PATH: system flock (present on Linux CI
+# images) would bypass the fallback under test. The fake curl's dependencies
+# are symlinked into NOFLOCK_BIN instead.
+ln -sf "$(command -v sed)" "$NOFLOCK_BIN/sed" 2>/dev/null || true
+ln -sf "$(command -v tail)" "$NOFLOCK_BIN/tail" 2>/dev/null || true
+ln -sf "$(command -v gzip)" "$NOFLOCK_BIN/gzip" 2>/dev/null || true
 rc=0
-out=$(PATH="$FAKE_BIN:$NOFLOCK_BIN:/usr/bin:/bin" ZING_HOST_OS=Linux ZING_DOWNLOAD_BUDGET_SECONDS=60 \
+out=$(PATH="$FAKE_BIN:$NOFLOCK_BIN" ZING_HOST_OS=Linux ZING_DOWNLOAD_BUDGET_SECONDS=60 \
   FAKE_CURL_CALLS="$CALLS_OWNERLESS" FAKE_CURL_SCRIPT="$TEMP_DIR/default-curl" \
   FAKE_GOOD_SHA="$GOOD_SHA" FAKE_NOJAVA_SHA="$NOJAVA_SHA" \
   bash "$INSTALLER" --version=21 --arch=x64 --dest="$OWNERLESS_DEST" 2>"$TEMP_DIR/ownerless.err") || rc=$?
