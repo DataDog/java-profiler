@@ -16,7 +16,7 @@ int ContEntryTable::_entries_count = 0;
 ContEntryTable::Entry ContEntryTable::_entries[MAX_ENTRIES];
 
 // Runs once, on the thread that won the EMPTY -> BUILDING transition. A fault while
-// decoding leaves the state BUILDING, so every later lookup fails closed as unknown.
+// decoding leaves the state BUILDING, so every later lookup finds no entry.
 void ContEntryTable::build(VMNMethod* nm) {
     const char* code = nm->code();
     const char* end = reinterpret_cast<const char*>(nm) + nm->size();
@@ -90,7 +90,8 @@ bool ContEntryTable::exceptionLayout(VMNMethod* nm, const void* pc, bool return_
 #ifdef __aarch64__
 int ContEntryTable::spillWords(VMNMethod* nm, const void* pc) {
     const Entry* entry = entryAt(nm, pc);
-    return entry != nullptr ? entry->spill_words : 0;
+    // "No spill" cannot be the unknown answer: a live spill moves the entry frame up two words.
+    return entry != nullptr ? entry->spill_words : HotspotStackFrame::continuationEntrySpillWords(nm, pc);
 }
 #endif
 

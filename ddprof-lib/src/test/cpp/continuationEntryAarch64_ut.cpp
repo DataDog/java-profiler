@@ -154,6 +154,14 @@ TEST_F(ContEntryTableAarch64Test, IsUnknownWhileAnotherThreadBuilds) {
     EXPECT_EQ(ContEntryTableAccess::building(), ContEntryTableAccess::state()); // no second builder
 }
 
+TEST_F(ContEntryTableAarch64Test, DecodesTheSpillWhileAnotherThreadBuilds) {
+    const instruction_t spill[] = {0xa9bf33e8, 0xd2824688, 0xd63f0100, 0xa8c133e8};
+    memcpy(method.code + 20, spill, sizeof(spill));
+    ContEntryTableAccess::state() = ContEntryTableAccess::building();
+    EXPECT_EQ(2, ContEntryTable::spillWords(nm(), method.code + 22));
+    EXPECT_EQ(0, ContEntryTable::spillWords(nm(), method.code + 1));
+}
+
 TEST_F(ContEntryTableAarch64Test, RejectsAPcBetweenInstructions) {
     EXPECT_EQ(2, ContEntryTable::frameWords(nm(), method.code + 1));
     EXPECT_EQ(-1, ContEntryTable::frameWords(nm(), reinterpret_cast<const char*>(method.code + 1) + 2));
