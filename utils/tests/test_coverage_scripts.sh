@@ -42,12 +42,18 @@ cat > "$STUB_BIN/podman" <<'EOF'
 #!/usr/bin/env bash
 case "$1 $2" in
   "run "*)
+    # The source-mount probe (`... test -e /probe/<marker>`) only has to succeed.
+    [[ "${*: -3:1}" != test ]] || exit 0
     printf '%s\n' "$@" > "$STUB_LOG"
     prev=
     for a in "$@"; do [[ $prev != -e ]] || export "$a"; prev=$a; done
     if [[ -n "${STUB_EXEC:-}" ]]; then
       cmd=${*: -1}
-      cmd=${cmd//file:\/\/\/source/file://$STUB_SRC}
+      # /source is the host clone the script mounts, not the checkout.
+      src=$STUB_SRC
+      prev=
+      for a in "$@"; do [[ $prev != -v || $a != *:/source* ]] || src=${a%%:/source*}; prev=$a; done
+      cmd=${cmd//file:\/\/\/source/file://$src}
       cmd=${cmd//\/workspace/$STUB_WS}
       cmd=${cmd//\/coverage-out/$STUB_OUT}
       HOME="$STUB_HOME" bash -c "$cmd"
@@ -152,12 +158,27 @@ expect_contains "gradle exit preserved" "$log" "|| rc=\$?;"
 expect_contains "export clears previous data" "$log" "rm -rf /coverage-out/cell.properties /coverage-out/.cell.properties.tmp /coverage-out/reports /coverage-out/jacoco /coverage-out/classes"
 expect_contains "export publishes properties last" "$log" "> /coverage-out/.cell.properties.tmp && mv -f /coverage-out/.cell.properties.tmp /coverage-out/cell.properties"
 expect_not_contains "plain repo has no common-dir mount" "$log" "$COMMON_DIR:$COMMON_DIR"
-expect_contains "plain repo trusts only the mounted .git" "$log" "DDPROF_SAFE_DIRS=/source/.git"
+expect_contains "plain repo trusts only the mounted .git" "$log" "git config --global --add safe.directory /source/.git"
 [[ -d "$out_dir" ]] && pass || fail "--coverage-out directory was not created"
 
 output=$(run_script "$REPO" --libc=glibc --jdk=21 --coverage-out="$out_dir" --tests=FooTest)
 expect_contains "coverage honours --tests" "$(cat "$STUB_LOG")" ":ddprof-lib:coverageReport -Ptests=\"\$TESTS_FILTER\""
 expect_contains "coverage passes the pattern as env" "$(cat "$STUB_LOG")" "TESTS_FILTER=FooTest"
+
+# --test-max-heap reaches Gradle as -PtestMaxHeap in coverage and plain test runs, and only then.
+output=$(run_script "$REPO" --libc=glibc --jdk=21 --coverage-out="$out_dir" --test-max-heap=2g)
+expect_contains "coverage test heap" "$(cat "$STUB_LOG")" ":ddprof-lib:coverageReport -PtestMaxHeap=2g --no-daemon"
+output=$(run_script "$REPO" --libc=glibc --jdk=21 --test-max-heap=1536m)
+expect_contains "plain run test heap" "$(cat "$STUB_LOG")" "-PtestMaxHeap=1536m"
+output=$(run_script "$REPO" --libc=glibc --jdk=21 --coverage-out="$out_dir")
+expect_not_contains "no heap by default" "$(cat "$STUB_LOG")" "testMaxHeap"
+for bad in "2x" "0g" "g" "2g;id" '2g"' "-1m" ""; do
+  if output=$(run_script "$REPO" --libc=glibc --jdk=21 --coverage-out="$out_dir" "--test-max-heap=$bad"); then
+    fail "--test-max-heap=$bad was accepted"
+  else
+    expect_contains "--test-max-heap=$bad rejected" "$output" "--test-max-heap must be a JVM heap size"
+  fi
+done
 
 if STUB_RUN_RC=7 run_script "$REPO" --libc=glibc --jdk=21 --coverage-out="$out_dir" >/dev/null; then
   fail "container failure exit code was swallowed"
@@ -245,9 +266,8 @@ expect_not_contains "default has no export" "$log" "/coverage-out"
 # ---- run-containers-tests.sh: worktree sources ----
 output=$(run_script "$WORKTREE" --libc=musl --jdk=17 --coverage-out="$out_dir")
 log=$(cat "$STUB_LOG")
-expect_contains "worktree common-dir mount" "$log" "$COMMON_DIR:$COMMON_DIR:ro"
-expect_contains "worktree safe.directory list" "$log" "DDPROF_SAFE_DIRS=/source:/source/.git:"
-expect_contains "worktree trusts the common dir" "$log" ":$COMMON_DIR"
+expect_not_contains "worktree has no common-dir mount" "$log" "$COMMON_DIR:$COMMON_DIR"
+expect_contains "worktree trusts only the mounted host clone" "$log" "git config --global --add safe.directory /source/.git"
 expect_not_contains "worktree does not trust everything" "$log" 'safe.directory "*"'
 
 # A dirty tracked file and a colon in a mounted path are refused.

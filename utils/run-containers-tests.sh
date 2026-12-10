@@ -15,6 +15,7 @@
 #   --config=debug|release|asan|tsan|all[,..]   (default: debug)
 #   --container=podman|docker  (default: podman)
 #   --tests="TestPattern"    (optional, specific test to run)
+#   --test-max-heap=SIZE     (optional, test JVM heap as -PtestMaxHeap, e.g. 2g; default 512m)
 #   --gtest                  (enable C++ gtests, disabled by default)
 #   --gtest-task=Task        (run one C++ gtest task; full task paths are single-cell only)
 #   --shell                  (drop to shell instead of running tests; enables SYS_PTRACE for gdb)
@@ -38,6 +39,8 @@ JDK_VERSION="21"
 ARCH=""
 CONFIG="debug"
 TESTS=""
+TEST_MAX_HEAP=""
+TEST_MAX_HEAP_SET=false
 GTEST_TASK=""
 COVERAGE_OUT=""
 COVERAGE_OUT_SET=false
@@ -864,6 +867,12 @@ while [[ $# -gt 0 ]]; do
             PASS_THROUGH_ARGS+=("$1")
             shift
             ;;
+        --test-max-heap=*)
+            TEST_MAX_HEAP="${1#*=}"
+            TEST_MAX_HEAP_SET=true
+            PASS_THROUGH_ARGS+=("$1")
+            shift
+            ;;
         --shell)
             SHELL_MODE=true
             shift
@@ -964,6 +973,11 @@ reject_colon "the project directory" "$PROJECT_ROOT"
 # so any character is safe except a newline, which would split a cell.properties line.
 if [[ "$TESTS" == *$'\n'* ]]; then
     echo "Error: --tests must not contain a newline"
+    exit 1
+fi
+# The size is spliced into the Gradle command text, so only a plain JVM size is accepted.
+if $TEST_MAX_HEAP_SET && [[ ! "$TEST_MAX_HEAP" =~ ^[1-9][0-9]*[kKmMgG]$ ]]; then
+    echo "Error: --test-max-heap must be a JVM heap size such as 1536m or 2g"
     exit 1
 fi
 
@@ -1386,6 +1400,9 @@ fi
 # GCC 11's libtsan is linked by default but only knows 39-bit VMA, causing a crash.
 if [[ "$CONFIG" == "tsan" ]] && [[ "$ARCH" == "aarch64" ]] && [[ "$LIBC" == "glibc" ]]; then
     GRADLE_CMD="$GRADLE_CMD -Pnative.forceCompiler=clang++-17"
+fi
+if [[ -n "$TEST_MAX_HEAP" ]]; then
+    GRADLE_CMD="$GRADLE_CMD -PtestMaxHeap=$TEST_MAX_HEAP"
 fi
 GRADLE_CMD="$GRADLE_CMD --no-daemon --parallel --build-cache --no-watch-fs"
 

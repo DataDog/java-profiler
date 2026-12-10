@@ -188,6 +188,7 @@ Runs tests in containers across various OS/libc/JDK combinations, mirroring the 
   --config=debug|release|asan|tsan|all[,..] (default: debug)
   --container=podman|docker       (default: podman)
   --tests="TestPattern"           (optional; any characters except a newline)
+  --test-max-heap=SIZE            (optional; test JVM heap, e.g. 2g; default 512m)
   --gtest                         (enable C++ gtests)
   --gtest-task=Task               (run one C++ gtest task)
   --shell                         (drop to shell instead of running tests)
