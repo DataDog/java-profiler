@@ -98,6 +98,16 @@ class WorkflowTriggerSplitTest(unittest.TestCase):
     OPTINS = {"test:release": "release", "test:asan": "asan",
               "test:tsan": "tsan", "test:fuzz": "fuzz"}
 
+    def optin_job(self, name):
+        """The named opt-in job's own block, from its header to the next
+        top-level key: gates, groups, `uses` and inputs are asserted inside
+        it, so a predicate, group suffix or artifact suffix swapped between
+        callers cannot satisfy another caller's assertions."""
+        for block in re.split(r"(?m)(?=^  [\w-]+:$)", self.optin):
+            if block.startswith("  %s:\n" % name):
+                return block
+        self.fail("missing job %s in ci-opt-in.yml" % name)
+
     def setUp(self):
         self.ci = (WORKFLOWS / "ci.yml").read_text()
         self.optin = (WORKFLOWS / "ci-opt-in.yml").read_text()
@@ -128,29 +138,31 @@ class WorkflowTriggerSplitTest(unittest.TestCase):
     def test_optin_gating_and_concurrency(self):
         for label, optin in self.OPTINS.items():
             with self.subTest(label=label):
+                block = self.optin_job("fuzz" if optin == "fuzz" else "test-" + optin)
                 self.assertIn(
                     "    if: >-\n"
                     f"      (github.event.action == 'labeled' && github.event.label.name == '{label}') ||\n"
                     f"      (github.event.action != 'labeled' && contains(github.event.pull_request.labels.*.name, '{label}'))\n",
-                    self.optin)
+                    block)
                 self.assertIn(
                     "    concurrency:\n"
                     f"      group: pr-ci-optin-${{{{ github.event.pull_request.number }}}}-{optin}\n"
                     "      cancel-in-progress: true\n",
-                    self.optin)
+                    block)
 
     def test_optin_test_jobs_call_the_shared_workflow(self):
         for optin in ("release", "asan", "tsan"):
             with self.subTest(optin=optin):
-                self.assertIn(f"      configuration: '[\"{optin}\"]'\n", self.optin)
+                block = self.optin_job("test-" + optin)
+                self.assertIn(f"      configuration: '[\"{optin}\"]'\n", block)
                 # Distinct per caller: callers sharing one run must differ, or
                 # the shared cache artifact name collides.
-                self.assertIn(f"      artifact_suffix: optin-{optin}\n", self.optin)
-        self.assertIn("    uses: ./.github/workflows/test_workflow.yml\n", self.optin)
+                self.assertIn(f"      artifact_suffix: optin-{optin}\n", block)
+                self.assertIn("    uses: ./.github/workflows/test_workflow.yml\n", block)
 
     def test_optin_fuzz_job(self):
-        self.assertIn("  fuzz:\n", self.optin)
-        self.assertIn("        run: ./gradlew :ddprof-lib:fuzz:fuzz -Pfuzz-duration=120 --no-daemon\n", self.optin)
+        block = self.optin_job("fuzz")
+        self.assertIn("        run: ./gradlew :ddprof-lib:fuzz:fuzz -Pfuzz-duration=120 --no-daemon\n", block)
 
     def test_bookkeeping_labels_admit_nothing(self):
         # dog-sitter and any other non-opt-in label match no gate: it must not
