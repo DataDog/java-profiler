@@ -148,6 +148,22 @@ T* cast_or_null(const void* ptr) {
 #define DECLARE_V27_TYPES_DO(f) \
     f(VMContinuationEntry,    MATCH_SYMBOLS("ContinuationEntry"))
 
+// Deopt handler fields read by VMNMethod::scopePc(). Each one is optional: when it is missing,
+// walkVM falls back to the handler pc and loses deoptimized frames' inlined frames, so
+// verify_offsets() skips them.
+#define DECLARE_DEOPT_TYPE_FIELD_DO(type_begin, field, field_with_version, type_end)                               \
+    type_begin(VMNMethod, MATCH_SYMBOLS("CompiledMethod", "nmethod"))                                               \
+        field(_nmethod_orig_pc_offset, offset, MATCH_SYMBOLS("_orig_pc_offset"))                                    \
+        field_with_version(_nmethod_deopt_handler_address, offset, 9, 22, MATCH_SYMBOLS("_deopt_handler_begin"))    \
+        field_with_version(_nmethod_deopt_mh_handler_address, offset, 9, 22,                                        \
+                           MATCH_SYMBOLS("_deopt_mh_handler_begin"))                                                \
+        field_with_version(_nmethod_deopt_handler_offset, offset, 23, MAX_VERSION,                                  \
+                           MATCH_SYMBOLS("_deoptimize_offset", "_deopt_handler_offset",                             \
+                                         "_deopt_handler_entry_offset"))                                            \
+        field_with_version(_nmethod_deopt_mh_handler_offset, offset, 23, 25,                                        \
+                           MATCH_SYMBOLS("_deopt_mh_handler_offset"))                                               \
+    type_end()
+
 // Fields for virtual-thread / continuation support, all added to
 // gHotSpotVMStructs / gHotSpotVMTypes in JDK 27 (JDK-8378985):
 //   - JavaThread::_cont_entry            -> _cont_entry_offset
@@ -207,15 +223,6 @@ typedef void* address;
         field(_scopes_pcs_offset, offset, MATCH_SYMBOLS("_scopes_pcs_offset"))                                      \
         field_with_version(_scopes_data_offset, offset, 23, MAX_VERSION, MATCH_SYMBOLS("_scopes_data_offset"))      \
         field_with_version(_scopes_data_address, offset, 9, 22, MATCH_SYMBOLS("_scopes_data_begin"))                \
-        field(_nmethod_orig_pc_offset, offset, MATCH_SYMBOLS("_orig_pc_offset"))                                    \
-        field_with_version(_nmethod_deopt_handler_address, offset, 9, 22, MATCH_SYMBOLS("_deopt_handler_begin"))    \
-        field_with_version(_nmethod_deopt_mh_handler_address, offset, 9, 22,                                        \
-                           MATCH_SYMBOLS("_deopt_mh_handler_begin"))                                                \
-        field_with_version(_nmethod_deopt_handler_offset, offset, 23, MAX_VERSION,                                  \
-                           MATCH_SYMBOLS("_deoptimize_offset", "_deopt_handler_offset",                             \
-                                         "_deopt_handler_entry_offset"))                                            \
-        field_with_version(_nmethod_deopt_mh_handler_offset, offset, 23, 25,                                        \
-                           MATCH_SYMBOLS("_deopt_mh_handler_offset"))                                               \
     type_end()                                                                                                      \
     type_begin(VMMethod, MATCH_SYMBOLS("Method"))                                                                   \
         field(_method_constmethod_offset, offset, MATCH_SYMBOLS("_constMethod"))                                    \
@@ -481,6 +488,7 @@ class VMStructs {
 
     DECLARE_TYPE_FIELD_DO(DO_NOTHING, DECLARE_TYPE_FIELD, DECLARE_TYPE_FIELD_WITH_VERSION, DO_NOTHING)
     DECLARE_V27_TYPE_FIELD_DO(DO_NOTHING, DECLARE_TYPE_FIELD, DECLARE_TYPE_FIELD_WITH_VERSION, DO_NOTHING)
+    DECLARE_DEOPT_TYPE_FIELD_DO(DO_NOTHING, DECLARE_TYPE_FIELD, DECLARE_TYPE_FIELD_WITH_VERSION, DO_NOTHING)
 #undef DECLARE_TYPE_FIELD
 #undef DECLARE_TYPE_FIELD_WITH_VERSION
 #undef DO_NOTHING
