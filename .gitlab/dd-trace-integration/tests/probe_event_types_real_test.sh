@@ -88,6 +88,19 @@ if grep -qF "HAS datadog.ObjectSample " "${WORK}/probe-stdout.log"; then
 fi
 pass "an absent custom type produces no HAS line"
 
+# The thread-name probes: the Datadog events carry a resolvable javaName key
+# on the fixture, while the JDK events' sampledThread key matches nothing and
+# suppresses its HAS line — the same absent-key contract the absent-type
+# probes rely on, and what drives validate-jfr.jfrs's diversity guard.
+grep -qF "HAS datadog.ExecutionSample.threadName 1" "${WORK}/probe-stdout.log" \
+  || fail "expected HAS datadog.ExecutionSample.threadName 1"
+pass "the datadog thread-name probe reports its grouped count"
+
+if grep -qF "HAS jdk.ExecutionSample.threadName" "${WORK}/probe-stdout.log"; then
+  fail "a thread-name key matching nothing must not produce a HAS line"
+fi
+pass "an unresolvable thread-name key produces no HAS line"
+
 # JDK built-in types resolve through the engine's schema even when the
 # recording has none of them (observed on JDK 25 recordings): their HAS line
 # is emitted with count 0, so line presence means resolvable and the
@@ -102,8 +115,8 @@ pass "absent JDK built-in types report count 0"
 # quote-agnostic so a jfr-shell quoting change degrades to substring matches
 # instead of failing spuriously.
 HAS_LINES=$(grep -cE '"?HAS [^ ]+ [0-9]+"?' "${WORK}/probe-stdout.log" || true)
-[ "${HAS_LINES}" -eq 5 ] \
-  || fail "expected 5 HAS lines with numeric counts, got ${HAS_LINES}"
+[ "${HAS_LINES}" -eq 6 ] \
+  || fail "expected 6 HAS lines with numeric counts, got ${HAS_LINES}"
 pass "every HAS line carries a numeric count"
 
 grep -qF "PROBE_COMPLETE" "${WORK}/probe-stdout.log" \
