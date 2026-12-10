@@ -758,6 +758,7 @@ protected:
         if (signal_restored) leaf_row->flags = FrameDesc::FLAG_SIGNAL_FRAME;
         auto framesize_fallback_before = Counters::getCounter(WALKVM_STUB_FRAMESIZE_FALLBACK);
         auto thaw_hits_before = Counters::getCounter(WALKVM_CONT_THAW_HIT);
+        auto frozen_failed_before = Counters::getCounter(WALKVM_FROZEN_FAILED);
         int depth = HotspotSupportTestAccessor::walk(&context, frames, features, MAX_DEPTH, truncated_out,
                                                      unrecorded_leaf ? MALLOC_SAMPLE : EXECUTION_SAMPLE);
         leaf_row->flags = 0;
@@ -805,6 +806,7 @@ protected:
         }
         if (barrier_interior) {
             EXPECT_EQ(thaw_hits_before + (thaw_interior ? 1 : 0), Counters::getCounter(WALKVM_CONT_THAW_HIT));
+            if (thaw_interior) EXPECT_EQ(frozen_failed_before, Counters::getCounter(WALKVM_FROZEN_FAILED));
             if (test_case == EntryCase::BarrierInteriorNativePrefix || thaw_interior) assertCarrier(depth);
             else {
                 ASSERT_EQ(1, depth);

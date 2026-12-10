@@ -480,7 +480,9 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
     //
     // Returns true to continue the walk, false to break. Interior return-barrier
     // PCs (use_thread_entry) read the thread's entry, because thaw has changed SP.
-    auto walkThroughContinuation = [&](ContBoundary kind, bool use_thread_entry = false) -> bool {
+    // recover_frozen is false where no verified Java origin can precede the boundary.
+    auto walkThroughContinuation = [&](ContBoundary kind, bool use_thread_entry = false,
+                                       bool recover_frozen = true) -> bool {
         // Crossing the continuation consumes its Java anchor. Replaying that
         // anchor would append frames from below the boundary a second time.
         anchor = NULL;
@@ -491,7 +493,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
             // lambda. Keep the partial trace truncated unless recovery completes.
             if (truncated != nullptr) *truncated = true;
             // Only a verified return barrier identifies frozen callers safely.
-            if (kind == ContBoundary::Frozen) {
+            if (kind == ContBoundary::Frozen && recover_frozen) {
                 // Substitute the first verified mounted Java frame's PC when the
                 // native prefix was fully walked, the freeze/thaw runtime was
                 // not crossed and its symbols classify; else keep entry_pc.
@@ -1021,10 +1023,11 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                     break;
                 }
                 // cont_thaw runs with SP at the published entry (x64 has popped its return PC),
-                // so recover the same way. The remount's callers stay frozen until the thaw copies them.
+                // so recover the same way. The remount's callers stay frozen until the thaw copies them;
+                // the stub never calls a Java frame, so heap recovery has no origin to verify.
                 if (!CONT_UNWIND_DISABLED && VMStructs::isContThaw(start)) {
                     Counters::increment(WALKVM_CONT_THAW_HIT);
-                    if (walkThroughContinuation(CONT_BOUNDARY_AT_THAW_STUB, true)) continue;
+                    if (walkThroughContinuation(CONT_BOUNDARY_AT_THAW_STUB, true, false)) continue;
                     break;
                 }
 

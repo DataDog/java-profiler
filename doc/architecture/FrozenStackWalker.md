@@ -7,6 +7,9 @@ stack. After a partial thaw, older Java callers can remain in heap `StackChunk`
 objects. At a verified continuation return barrier, `FrozenStackWalker::append`
 adds those callers to the existing trace buffer before the walker emits the
 `JVM Continuation` root (`cstack=vm`) or resumes carrier walking (`cstack=vmx`).
+A remount's `cont_thaw` stub also precedes frozen callers. It never calls a Java
+frame, so no recovery origin can be verified: the walker does not attempt recovery
+there, and these samples stay truncated.
 
 ## Eligibility and lifetime
 
