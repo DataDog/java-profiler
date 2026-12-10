@@ -15,6 +15,8 @@ FAILED=0
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
+command -v jq >/dev/null 2>&1 || { echo "FAIL: jq is required by generate-index.sh"; exit 1; }
+
 fail() { echo "FAIL: $*"; FAILED=1; }
 pass() { echo "PASS: $*"; }
 
