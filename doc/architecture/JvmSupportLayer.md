@@ -173,6 +173,7 @@ walker, with raw `Method*` frames, and with lazy jmethodID resolution.
 | File | Role |
 |---|---|
 | `hotspotSupport.{h,cpp}` | `HotspotSupport`: `walkJavaStack`/`walkVM`, ASGCT with fault recovery (`withUcontextFaultRecovery`), jmethodID preload policy, `fjmethodid=lazy` (`registerClass`, `resolve`, redefinition tracking, dump-time class pinning). `JVMSupport` is a friend (`hotspotSupport.h:131`), and the walker internals are private |
+| `contEntryTable.{h,cpp}` | `ContEntryTable`: the per-PC `enterSpecial` layout, decoded once per JVM by the first walker that reaches the wrapper |
 | `hotspotStackFrame.h`, `hotspotStackFrame_{x64,aarch64}.cpp` | `HotspotStackFrame`: unwinds through compiled frames, stubs, prologues, epilogues and sampled continuation-entry phases, and saves and restores the `JavaFrameAnchor` on fault recovery |
 | `vmStructs.{h,inline.h,cpp}` | Reads `gHotSpotVMStructs` offsets, and defines `VMThread`, `VMMethod`, `VMFlag`, `CodeHeap`, and related types |
 | `frozenStackWalker.{h,cpp}` | `FrozenStackWalker`: restores frozen Java callers from supported HotSpot heap stack chunks at verified continuation return barriers; see [FrozenStackWalker](FrozenStackWalker.md) |
@@ -247,6 +248,14 @@ Custom-restorer instruction probes, including anonymous mappings without a
 recovery handlers. Other VMs retain their CFI/FP fallback without probing
 untrusted instruction addresses outside the known vDSO.
 
+The walker does not run the `enterSpecial` decoders below on each sample.
+`ContEntryTable` runs them once, at every instruction offset of the wrapper, and
+publishes the result with release/acquire. The first walker that reaches the
+wrapper builds it; until it is published, and after an interrupted build, every
+lookup is unknown. The table covers the first 1024 code bytes. An unrecognized
+prologue at the verified entry, or a longer wrapper, increments
+`walkvm_cont_entry_layout_unknown` once.
+
 Directly sampled `enterSpecial` frames use
 `HotspotStackFrame::continuationEntryFrameWords()` to locate the carrier SP.
 The helper distinguishes the prologue's register save and storage allocation,
@@ -301,7 +310,10 @@ Apart from recognized VM-leaf resolver layouts, recovered return addresses keep
 the existing continuation-entry metadata and stack-argument recovery. On x64, a
 return to the exact entry return PC skips the phase decoders because its entry is
 still published. Another return the decoders reject uses the exported chain only
-when the next entry starts at SP, where `enterSpecial` publishes it. During
+when the next entry starts at SP, where `enterSpecial` publishes it. On both
+architectures, any PC inside `enterSpecial` follows the exported chain only when
+the entry it names starts at SP; after cleanup unlinks the entry, the chain names
+the parent. During
 entry publication and removal, `JavaThread::_cont_entry` can name the enclosing
 entry; a sampled entry only advances the nested-entry cursor when the published
 entry matches its own saved-register slots. The carrier validation and
@@ -314,8 +326,8 @@ checks the instruction shape and the field's alignment and bounds within the
 exported `JavaThread` size, then publishes the inferred offset with release
 semantics. Bounds use `JavaThread` independently of the smaller `Thread` base
 type used by `VMThread` casts. Walkers acquire-load the offset. Unknown prefixes leave the capability
-unavailable. This inferred offset stays separate from the JDK 27 exported
-fields and does not change anchor redirection or nested-entry handling.
+unavailable. This inferred offset stays separate from the continuation fields
+that some JVMs export and does not change anchor redirection or nested-entry handling.
 
 Sampled return barriers, including those reached through native signal trampolines,
 may lack Java stack-argument metadata. Without exported entries, they read the current
@@ -350,6 +362,9 @@ truncation introduced by that boundary; an earlier truncation remains set.
 Unsupported states, layouts and collectors retain the truncation fallback.
 Missing carrier-entry metadata still rejects carrier recovery independently of
 whether the frozen Java callers were restored.
+A remount's `cont_thaw` stub recovers the same way. On x64 it pops its return PC
+before calling into the VM, so its interior PCs cannot be unwound to `enterSpecial`.
+The walker finds the stub's start through the `StubRoutines::_cont_thaw` symbol.
 
 Every continuation crossing retires both the live Java frame anchor and its saved
 recovery SP. The post-loop anchor fallback must not append frames from the consumed

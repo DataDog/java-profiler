@@ -6,6 +6,8 @@
 #include <gtest/gtest.h>
 #include <cstddef>
 #include <cstring>
+#include "counters.h"
+#include "hotspot/contEntryTable.h"
 #include "hotspot/hotspotStackFrame.h"
 #include "hotspot/vmStructs.inline.h"
 
@@ -95,6 +97,66 @@ TEST_F(ContinuationEntryAarch64Test, RejectsAnEntryOutsideTheBlob) {
     method.entry = method.code + 8;
     cutAfter(28); // the prologue window fits, but the verified entry lies outside
     EXPECT_EQ(-1, wordsAt(0));
+}
+
+class ContEntryTableAccess : public ContEntryTable {
+public:
+    static int& state() { return _state; }
+    static constexpr int building() { return BUILDING; }
+};
+
+class ContEntryTableAarch64Test : public ContinuationEntryAarch64Test {
+protected:
+    void SetUp() override {
+        ContinuationEntryAarch64Test::SetUp();
+        ContEntryTable::resetForTesting();
+    }
+    void TearDown() override { ContEntryTable::resetForTesting(); }
+
+    VMNMethod* nm() { return reinterpret_cast<VMNMethod*>(&method); }
+};
+
+TEST_F(ContEntryTableAarch64Test, MatchesTheDecodersAtEveryInstruction) {
+    // call_VM_leaf_base's spill around the exception-handler lookup, inside the complete frame.
+    const instruction_t spill[] = {0xa9bf33e8, 0xd2824688, 0xd63f0100, 0xa8c133e8};
+    memcpy(method.code + 20, spill, sizeof(spill));
+    method.complete = 12;
+    for (int index = 0; index < 64; index++) {
+        const void* pc = method.code + index;
+        EXPECT_EQ(wordsAt(index), ContEntryTable::frameWords(nm(), pc)) << "index=" << index;
+        EXPECT_EQ(HotspotStackFrame::continuationEntrySpillWords(nm(), pc), ContEntryTable::spillWords(nm(), pc))
+                << "index=" << index;
+    }
+    EXPECT_EQ(2, ContEntryTable::spillWords(nm(), method.code + 22)); // the spill case is reached
+}
+
+TEST_F(ContEntryTableAarch64Test, DecodesTheWrapperOnce) {
+    EXPECT_EQ(2, ContEntryTable::frameWords(nm(), method.code + 1));
+    method.code[0] = 0xd503201f; // the decoders now reject the prologue
+    EXPECT_EQ(-1, wordsAt(1));
+    EXPECT_EQ(2, ContEntryTable::frameWords(nm(), method.code + 1));
+    ContEntryTable::resetForTesting();
+    EXPECT_EQ(-1, ContEntryTable::frameWords(nm(), method.code + 1));
+}
+
+TEST_F(ContEntryTableAarch64Test, CountsAnUnknownLayoutOnce) {
+    for (auto& instruction : method.code) instruction = 0xd503201f; // no prologue
+    auto unknown_before = Counters::getCounter(WALKVM_CONT_ENTRY_LAYOUT_UNKNOWN);
+    EXPECT_EQ(-1, ContEntryTable::frameWords(nm(), method.code + 1));
+    EXPECT_EQ(-1, ContEntryTable::frameWords(nm(), method.code + 2));
+    EXPECT_EQ(unknown_before + 1, Counters::getCounter(WALKVM_CONT_ENTRY_LAYOUT_UNKNOWN));
+}
+
+TEST_F(ContEntryTableAarch64Test, IsUnknownWhileAnotherThreadBuilds) {
+    ContEntryTableAccess::state() = ContEntryTableAccess::building();
+    EXPECT_EQ(2, wordsAt(1));
+    EXPECT_EQ(-1, ContEntryTable::frameWords(nm(), method.code + 1));
+    EXPECT_EQ(ContEntryTableAccess::building(), ContEntryTableAccess::state()); // no second builder
+}
+
+TEST_F(ContEntryTableAarch64Test, RejectsAPcBetweenInstructions) {
+    EXPECT_EQ(2, ContEntryTable::frameWords(nm(), method.code + 1));
+    EXPECT_EQ(-1, ContEntryTable::frameWords(nm(), reinterpret_cast<const char*>(method.code + 1) + 2));
 }
 
 } // namespace

@@ -122,7 +122,7 @@ public:
     // Stack words from a sampled enterSpecial PC to the carrier SP, or -1 when unknown.
     // Two or more words include the saved FP/PC; fewer leave PC in LR (arm64, 0) or at
     // SP (x64, 1). Only for sampled PCs: a return PC's instruction has not executed.
-    int continuationEntryFrameWords(VMNMethod* nm, const void* pc);
+    static int continuationEntryFrameWords(VMNMethod* nm, const void* pc);
 
 #ifdef __x86_64__
     struct ContinuationEntryLayout {
