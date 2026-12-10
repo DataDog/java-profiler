@@ -405,8 +405,10 @@ with an error. See [utils/README.md](../../utils/README.md#run-containers-testss
 ./utils/run-containers-tests.sh --config=debug --jdk=21-zing --libc=glibc
 
 # Install Zing on a bare Linux host or workspace (SDKMAN! cannot install Zing)
+# and run a focused suite: the full testDebug suite still carries the known
+# PROF-17119 Zing failures until that fix lands (CI quarantines them).
 zing_env="$(./utils/install-zing.sh --version=21 --env)" && eval "$zing_env" && \
-  ./.claude/commands/build-and-summarize :ddprof-test:testDebug
+  ./.claude/commands/build-and-summarize :ddprof-test:testDebug -Ptests='ContendedCallTraceStorageTest'
 
 # Musl build
 ./utils/run-containers-tests.sh --config=debug --jdk=21 --libc=musl

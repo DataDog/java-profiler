@@ -435,6 +435,25 @@ assert_eq "$$" "$(cat "$LIVE_LOCK/pid")" "live fallback lock pid preserved"
 test -d "$LIVE_LOCK" && pass || fail "live fallback lock directory preserved"
 rm -rf "$LIVE_LOCK"
 
+# 9g. An ownerless lock (installer killed between mkdir and its pid write) is
+# reclaimed after the 5s grace window
+OWNERLESS_LOCK="$TEMP_DIR/.downerless.zing.lock.d"
+mkdir -p "$OWNERLESS_LOCK"
+OWNERLESS_DEST="$TEMP_DIR/downerless"
+CALLS_OWNERLESS="$TEMP_DIR/calls-ownerless"
+: > "$CALLS_OWNERLESS"
+# /usr/bin:/bin tail the PATH so the fake curl's internal sed resolves; NOFLOCK_BIN
+# must stay ahead so command -v flock fails (no flock on macOS anyway).
+rc=0
+out=$(PATH="$FAKE_BIN:$NOFLOCK_BIN:/usr/bin:/bin" ZING_HOST_OS=Linux ZING_DOWNLOAD_BUDGET_SECONDS=60 \
+  FAKE_CURL_CALLS="$CALLS_OWNERLESS" FAKE_CURL_SCRIPT="$TEMP_DIR/default-curl" \
+  FAKE_GOOD_SHA="$GOOD_SHA" FAKE_NOJAVA_SHA="$NOJAVA_SHA" \
+  bash "$INSTALLER" --version=21 --arch=x64 --dest="$OWNERLESS_DEST" 2>"$TEMP_DIR/ownerless.err") || rc=$?
+assert_eq 0 "$rc" "ownerless fallback lock is reclaimed after the grace window"
+assert_eq "$OWNERLESS_DEST" "$out" "ownerless fallback lock install completes"
+assert_eq 1 "$(wc -l < "$CALLS_OWNERLESS" | tr -d ' ')" "ownerless fallback lock install downloads the JDK"
+test ! -d "$OWNERLESS_LOCK" && pass || fail "ownerless fallback lock directory cleaned up"
+
 # 10. Sync check: .github/workflows/cache_java.yml pins match utils/install-zing.sh
 CACHE_YML="$SCRIPT_DIR/../../.github/workflows/cache_java.yml"
 if [[ -f "$CACHE_YML" ]]; then

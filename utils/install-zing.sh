@@ -16,7 +16,9 @@
 #
 # Example on a Linux workspace:
 #   zing_env="$(./utils/install-zing.sh --version=21 --env)" && eval "$zing_env" && \
-#     ./.claude/commands/build-and-summarize :ddprof-test:testDebug
+#     ./.claude/commands/build-and-summarize :ddprof-test:testDebug -Ptests='ContendedCallTraceStorageTest'
+# (the full testDebug suite still carries the known PROF-17119 Zing failures
+# until that fix lands; CI quarantines them)
 
 set -euo pipefail
 
@@ -236,6 +238,7 @@ mkdir -p "${PARENT_DIR}"
     fi
   else
     lock_dir_path="${PARENT_DIR}/.${dest_base}.zing.lock.d"
+    ownerless_since=""
     while ! mkdir "${lock_dir_path}" 2>/dev/null; do
       if [[ "${SECONDS}" -ge "${deadline}" ]]; then
         echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
@@ -249,11 +252,24 @@ mkdir -p "${PARENT_DIR}"
       # exists on hosts without flock (all CI images have it); its worst case
       # is two installs racing one cache dir, caught by the SHA-256 check.
       owner_pid=$(cat "${lock_dir_path}/pid" 2>/dev/null || true)
-      if [[ "${owner_pid}" =~ ^[0-9]+$ ]] && ! kill -0 "${owner_pid}" 2>/dev/null; then
-        current_pid=$(cat "${lock_dir_path}/pid" 2>/dev/null || true)
-        if [ "${current_pid}" = "${owner_pid}" ]; then
-          rm -f "${lock_dir_path}/pid" 2>/dev/null || true
-          rmdir "${lock_dir_path}" 2>/dev/null && continue
+      if [[ "${owner_pid}" =~ ^[0-9]+$ ]]; then
+        ownerless_since=""
+        if ! kill -0 "${owner_pid}" 2>/dev/null; then
+          current_pid=$(cat "${lock_dir_path}/pid" 2>/dev/null || true)
+          if [ "${current_pid}" = "${owner_pid}" ]; then
+            rm -f "${lock_dir_path}/pid" 2>/dev/null || true
+            rmdir "${lock_dir_path}" 2>/dev/null && continue
+          fi
+        fi
+      else
+        # Ownerless: an installer killed between mkdir and its pid write. A
+        # short grace covers the write; then rmdir reclaims the empty
+        # directory, refusing it if a live owner wrote its pid meanwhile.
+        if [[ -z "${ownerless_since}" ]]; then
+          ownerless_since="${SECONDS}"
+        elif [[ $((SECONDS - ownerless_since)) -ge 5 ]]; then
+          rmdir "${lock_dir_path}" 2>/dev/null && { ownerless_since=""; continue; }
+          ownerless_since=""
         fi
       fi
       sleep 0.2

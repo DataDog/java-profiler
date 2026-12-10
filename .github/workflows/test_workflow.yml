@@ -77,6 +77,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
+      # Checked out before the enabled decision: a Zing cell on a revision that
+      # predates the Zing support (release train dispatching a certified
+      # source_sha) must disable itself instead of gating pre-release testing
+      # with failures the revision cannot even classify.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.ref || github.sha }}
       - name: Set enabled flag
         id: set_enabled
         run: |
@@ -84,13 +92,10 @@ jobs:
           if [[ "${{ matrix.java_version }}" =~ -zing ]]; then
             if [[ "${{ matrix.config }}" != "release" ]] && [[ "${{ matrix.config }}" != "debug" ]]; then
               echo "enabled=false" >> $GITHUB_OUTPUT
+            elif ! git grep -q "isTestJvmZing" -- build-logic; then
+              echo "enabled=false" >> $GITHUB_OUTPUT
             fi
           fi
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: steps.set_enabled.outputs.enabled == 'true'
-        with:
-          fetch-depth: 0
-          ref: ${{ inputs.ref || github.sha }}
       - name: Cache Gradle Wrapper Binaries
         if: steps.set_enabled.outputs.enabled == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -462,6 +467,11 @@ jobs:
       labels: arm-4core-linux
     timeout-minutes: 180
     steps:
+      # Checked out before the enabled decision; see the amd64 job's comment.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.ref || github.sha }}
       - name: Set enabled flag
         id: set_enabled
         run: |
@@ -469,13 +479,10 @@ jobs:
           if [[ "${{ matrix.java_version }}" =~ -zing ]]; then
             if [[ "${{ matrix.config }}" != "release" ]] && [[ "${{ matrix.config }}" != "debug" ]]; then
               echo "enabled=false" >> $GITHUB_OUTPUT
+            elif ! git grep -q "isTestJvmZing" -- build-logic; then
+              echo "enabled=false" >> $GITHUB_OUTPUT
             fi
           fi
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: steps.set_enabled.outputs.enabled == 'true'
-        with:
-          fetch-depth: 0
-          ref: ${{ inputs.ref || github.sha }}
       - name: Cache Gradle Wrapper Binaries
         if: steps.set_enabled.outputs.enabled == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
