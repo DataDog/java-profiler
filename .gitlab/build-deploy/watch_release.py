@@ -93,10 +93,13 @@ def watch(tag, sha, deadline):
     if pipeline_created:
         try:
             parsed = datetime.fromisoformat(pipeline_created.replace("Z", "+00:00"))
-            if parsed.tzinfo is not None:
-                started = parsed.timestamp()
         except ValueError:
-            pass
+            parsed = None
+        if parsed is None or parsed.tzinfo is None:
+            # A degraded anchor widens the stale-run exposure; keep it visible in the job log.
+            print("Ignoring CI_PIPELINE_CREATED_AT that is not a UTC timestamp; anchoring to the watcher start.", flush=True)
+        else:
+            started = parsed.timestamp()
     floor = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(started - RUN_CLOCK_GRACE))
     seen = set()
     alerts_ok = True
