@@ -862,8 +862,8 @@ TEST_P(AsgctVtableReceiverTest, UnreadableReceiverMemoryDropsOnlyTheAsgctReceive
 
 #ifdef DEBUG
 // The vtable receiver probe before the ASGCT retry is optional, so it reads the
-// CodeHeap candidate through SafeAccess: an unreadable candidate skips the receiver
-// instead of ending the walk before the retry. DEBUG only, like the counter it reads.
+// candidate's range through SafeAccess: an unreadable nmethod skips the receiver
+// instead of ending the walk before the retry.
 TEST_P(AsgctVtableReceiverTest, VtableProbeReadsTheCandidateThroughSafeAccess) {
     // A non-vtable leaf: the receiver capture, which also uses SafeAccess, stays off.
     _layout.set(_blocks[GetParam() ? 0 : 1].blob.name, static_cast<const char*>("other test stub"));

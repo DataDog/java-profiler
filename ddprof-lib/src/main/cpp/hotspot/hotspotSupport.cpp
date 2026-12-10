@@ -511,7 +511,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
             // Nested continuation tracking is unavailable without type_size().
             // An invalid fp gives entry_fp = 0, which the check below reports.
             entry_fp = contBoundaryEntryFpIsCurrentFp(kind) ? fp
-                     : StackWalkValidation::isValidFP(fp) ? reinterpret_cast<uintptr_t>(loadStackSlot(reinterpret_cast<void**>(fp))) : 0;
+                     : StackWalkValidation::isValidFP(fp) ? reinterpret_cast<uintptr_t>(loadStackSlot(INJECT_FAULT_ADDRESS_LIKELY(reinterpret_cast<void**>(fp)))) : 0;
         }
 
         if (!StackWalkValidation::isValidFP(entry_fp)) {
@@ -1225,8 +1225,9 @@ int HotspotSupport::getJavaTraceAsync(void *ucontext, ASGCT_CallFrame *frames,
     VMSymbol* receiver_symbol = nullptr;
     StackWalkFeatures features = Profiler::instance()->stackWalkFeatures();
     if (cstack != CSTACK_NO && max_depth >= 3 && features.vtable_target) {
-      // Optional probe before the ASGCT retry: SafeAccess, so an unreadable candidate
-      // skips the receiver instead of ending the walk and losing the whole sample.
+      // Optional probe before the ASGCT retry: the candidate's range check uses SafeAccess,
+      // so an unreadable nmethod skips the receiver instead of losing the retry. The
+      // segmap walk and isVTableStub() stay plain loads that the window recovers.
       VMNMethod* leaf = CodeHeap::findNMethod<SAFE_ACCESS>(reinterpret_cast<const void*>(frame.pc()));
       if (leaf != nullptr && leaf->isVTableStub()) {
         // A java_ctx redirect leaves the interrupted argument registers behind.
