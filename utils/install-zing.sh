@@ -171,6 +171,13 @@ if [[ "${DEST}" == "/" || -z "${DEST}" ]]; then
   echo "ERROR: Invalid destination directory: '${DEST}'" >&2
   exit 1
 fi
+# Dot destinations resolve before the lock is created: the lock lives in the
+# destination's parent, and "."/"dir/." would place it inside the directory
+# itself, where the destination-safety check then trips on our own lock.
+if [[ "${DEST}" == "." || "${DEST}" == */. ]]; then
+  mkdir -p -- "${DEST}"
+  DEST="$(CDPATH='' cd -P -- "${DEST}" && pwd -P)"
+fi
 
 verify_sha256() {
   local expected=$1 file=$2

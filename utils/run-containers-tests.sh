@@ -1358,21 +1358,23 @@ if [[ "$JDK_VERSION" == *-zing && -z "$GTEST_TASK" ]]; then
     GRADLE_CMD="MAX_ATTEMPTS=1 ./.github/scripts/run_tests_with_retry.sh ${QUARANTINE_CELL} -- ${GRADLE_CMD} -PtestMaxHeap=2048m"
     # run_tests_with_retry clears the shared evidence dirs before Gradle; in a
     # mounted developer checkout they may hold other runs' artifacts, so back
-    # them up instead of letting the wrapper delete them. Mount mode only: a
-    # clone-mode run happens in a disposable clone, and the backup must be
-    # anchored to the checkout rather than the caller's working directory.
+    # them up instead of letting the wrapper delete them. The backup runs
+    # inside the test container — the same user that wrote the evidence — so
+    # rootful runs cannot leave it unremovable for the next host-side rename.
+    # Mount mode only: a clone-mode run happens in a disposable clone.
     if ! $SHELL_MODE && $MOUNT_MODE; then
-        for evidence_dir in ddprof-test/build/test-results flake-evidence ci-outcome build/logs/attempt.log; do
-            evidence_dir="${PROJECT_ROOT}/${evidence_dir}"
-            if [ -e "$evidence_dir" ]; then
-                evidence_backup="${evidence_dir}.pre-zing-$(date +%s)"
-                if ! mv "$evidence_dir" "$evidence_backup"; then
-                    echo "Error: could not back up $evidence_dir to $evidence_backup; a rootful container run may have made it unwritable" >&2
-                    exit 1
-                fi
-                echo ">>> Backed up $evidence_dir to $evidence_backup"
-            fi
-        done
+        EVIDENCE_BACKUP='for evidence_path in ddprof-test/build/test-results flake-evidence ci-outcome build/logs/attempt.log; do
+    if [ -e "$evidence_path" ]; then
+        evidence_backup="${evidence_path}.pre-zing-$$"
+        if ! mv "$evidence_path" "$evidence_backup"; then
+            echo "Error: could not back up $evidence_path to $evidence_backup" >&2
+            exit 1
+        fi
+        echo ">>> Backed up $evidence_path to $evidence_backup"
+    fi
+done'
+        GRADLE_CMD="${EVIDENCE_BACKUP}
+${GRADLE_CMD}"
     fi
 fi
 

@@ -285,9 +285,12 @@ functional:x64-el7-jdk21:
         - .gradle/wrapper/
         - .m2/repository/
       policy: pull
-    - key: jdk-cache-v1-zing-${TARGET}-${TEST_JDK}
+    # Only the JDK directories are cached: the installer's per-destination
+    # lock file lives in .jdk-cache/ and must not survive into the next job,
+    # where its recorded pid can be live and stall the install.
+    - key: jdk-cache-v2-zing-${TARGET}-${TEST_JDK}
       paths:
-        - .jdk-cache/
+        - .jdk-cache/zing-${TEST_JDK}-*/
       policy: pull-push
   script:
     - .gitlab/scripts/functional-tests.sh
