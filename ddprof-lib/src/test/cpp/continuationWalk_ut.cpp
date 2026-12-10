@@ -90,6 +90,8 @@ protected:
     struct ThreadLayout { void* entry; AnchorLayout anchor; void* vframe; } thread{};
     int entry_frame_size = 8;
     ASGCT_CallFrame frames[MAX_DEPTH + 1]{};
+    // Every native leaf in the fixture library unwinds through this row.
+    static FrameDesc* leaf_row;
 
     static void SetUpTestSuite() {
         static CodeCache library("continuation_walk", -1, CODE_BASE, CODE_BASE + 0x1000);
@@ -98,9 +100,10 @@ protected:
         library.add(CODE_BASE + 0x400, 0x20, "continuation_thread_entry");
         library.mark(isThreadEntry, MARK_THREAD_ENTRY);
         library.sort();
-        static const FrameDesc row{0, DW_REG_SP | (2 * sizeof(uintptr_t) << 8),
-                                   -2 * (int)sizeof(uintptr_t), -(int)sizeof(uintptr_t), 0};
+        static FrameDesc row{0, DW_REG_SP | (2 * sizeof(uintptr_t) << 8),
+                             -2 * (int)sizeof(uintptr_t), -(int)sizeof(uintptr_t), 0};
         library.setDwarfTable(nullptr, 0, row);
+        leaf_row = &row;
         ASSERT_TRUE(Libraries::instance()->addLibraryForTest(&library));
     }
 
@@ -231,7 +234,7 @@ protected:
         X64ExceptionInvalidCarrierPc, X64ExceptionFarCall, X64ExceptionFarCallNativePrefix,
         X64ExceptionBadBranch, X64ExceptionTruncatedCode, X64ExceptionInteriorPc, X64ExceptionInteriorReturnPc,
         X64ExceptionByteTest, X64ExceptionByteTestNativePrefix, ReturnPcUndecodableFrameExported, ReturnPcLazyEntryNMethod,
-        ReturnInsideEntryPublishedAtSp, ReturnInsideEntryUnlinked, SampledEntryWithoutCarrierFrames
+        ReturnInsideEntryPublishedAtSp, ReturnInsideEntryUnlinked, SampledEntryWithoutCarrierFrames, SignalRestoredEntry
     };
 
     // Generated prologue/setup and normal cleanup excerpts, captured from
@@ -625,7 +628,8 @@ protected:
             frame.fp() = 1;
         } else
 #endif
-        if (leaf_native_prefix || x64_exception_prefix || test_case == EntryCase::BarrierInteriorNativePrefix) {
+        if (leaf_native_prefix || x64_exception_prefix || test_case == EntryCase::BarrierInteriorNativePrefix ||
+                test_case == EntryCase::SignalRestoredEntry) {
             stack[-4] = sampled_fp;
             stack[-3] = (uintptr_t)sampled_pc;
             frame.pc() = (uintptr_t)LEAF_PC;
@@ -663,7 +667,18 @@ protected:
                 test_case != EntryCase::SampledEntryWithoutCarrierFrames;
         bool truncated = false;
         bool* truncated_out = test_case == EntryCase::NullTruncated ? nullptr : &truncated;
+        // A signal-frame leaf restores its caller's exact PC rather than a return address.
+        if (test_case == EntryCase::SignalRestoredEntry) leaf_row->flags = FrameDesc::FLAG_SIGNAL_FRAME;
         int depth = HotspotSupportTestAccessor::walk(&context, frames, features, MAX_DEPTH, truncated_out);
+        leaf_row->flags = 0;
+        if (test_case == EntryCase::SignalRestoredEntry) {
+            ASSERT_EQ(2, depth);
+            EXPECT_STREQ("continuation_sampled_leaf", (const char*)frames[0].method_id);
+            EXPECT_EQ(BCI_ERROR, frames[1].bci);
+            EXPECT_STREQ("break_cont_entry_fp", (const char*)frames[1].method_id);
+            EXPECT_TRUE(truncated);
+            return;
+        }
         // A wrapper generated after initialization is published for later walks.
         if (lazy_entry_nm) EXPECT_EQ(reinterpret_cast<VMNMethod*>(&blob.nm), _enter_special_nm);
         if (test_case == EntryCase::SampledEntryWithoutCarrierFrames) {
@@ -1058,6 +1073,8 @@ protected:
     uint64_t old_java_thread_size;
 };
 
+FrameDesc* ContinuationWalkTest::leaf_row = nullptr;
+
 TEST_F(ContinuationWalkTest, SpeculativeCrossingRetainsCarrierAndSerializesTruncation) {
     bool truncated = false;
     auto before = Counters::getCounter(WALKVM_CONT_SPECULATIVE_HIT);
@@ -1247,6 +1264,10 @@ TEST_F(ContinuationWalkTest, ReturnBarrierDecoderRejectsTruncatedOrUnknownInstru
 
 TEST_F(ContinuationWalkTest, TwoWordEntryPhaseUsesTheSavedFpSlot) {
     assertCarrierFromEntry(EntryPhase::AfterSave, EntryCase::SavedFpDiffersFromSampled);
+}
+
+TEST_F(ContinuationWalkTest, SignalRestoredEntryPcIsTruncatedWithoutDecoding) {
+    assertCarrierFromEntry(EntryPhase::AfterSave, EntryCase::SignalRestoredEntry);
 }
 
 TEST_F(ContinuationWalkTest, SampledEntryWalksWithoutATruncationFlag) {
