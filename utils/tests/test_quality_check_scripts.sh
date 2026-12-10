@@ -62,7 +62,7 @@ expect() {
 
 SJ_ROOT="$TEMP_DIR/sigsetjmp"
 mkdir -p "$SJ_ROOT/$SRC"
-PAD_A='if (sigsetjmp(ctx, 1) != 0) { SIGNAL_HANDLER_UNWIND_AFTER_LONGJMP(); jmp_scope.restore(); return; }'
+PAD_A='if (sigsetjmp(ctx, ::CRASH_PROTECTION_SAVEMASK) != 0) { SIGNAL_HANDLER_UNWIND_AFTER_LONGJMP(); jmp_scope.restore(); return; }'
 
 # sigsetjmp_case <case> <file body>; prints output, returns the checker's exit code.
 sigsetjmp_case() {
@@ -94,9 +94,17 @@ rc=0; out=$(sigsetjmp_case enclosing_brace "  JmpCtxScope jmp_scope{pt};
 expect "T1e brace-init guard in enclosing block" 0 "$rc" "$out" "OK (1 calls"
 
 rc=0; out=$(sigsetjmp_case pad_mismatch "  JmpCtxScope a{pt};
-  if (sigsetjmp(ctx, 1) != 0) { SIGNAL_HANDLER_UNWIND_AFTER_LONGJMP(); b.restore(); return; }") || rc=$?
+  if (sigsetjmp(ctx, ::CRASH_PROTECTION_SAVEMASK) != 0) { SIGNAL_HANDLER_UNWIND_AFTER_LONGJMP(); b.restore(); return; }") || rc=$?
 expect "T1f brace-init guard, pad name mismatch" 1 "$rc" "$out" \
   "restores 'b' but the JmpCtxScope in effect is 'a'"
+
+rc=0; out=$(sigsetjmp_case literal_savemask "  JmpCtxScope jmp_scope(pt);
+  if (sigsetjmp(ctx, 1) != 0) { SIGNAL_HANDLER_UNWIND_AFTER_LONGJMP(); jmp_scope.restore(); return; }") || rc=$?
+expect "T1i literal savemask 1 is rejected" 1 "$rc" "$out" "savemask is '1', must be ::CRASH_PROTECTION_SAVEMASK"
+
+rc=0; out=$(sigsetjmp_case unqualified_savemask "  JmpCtxScope jmp_scope(pt);
+  if (sigsetjmp(ctx, CRASH_PROTECTION_SAVEMASK) != 0) { SIGNAL_HANDLER_UNWIND_AFTER_LONGJMP(); jmp_scope.restore(); return; }") || rc=$?
+expect "T1j unqualified savemask constant is rejected" 1 "$rc" "$out" "savemask is 'CRASH_PROTECTION_SAVEMASK', must be ::CRASH_PROTECTION_SAVEMASK"
 
 rc=0; out=$(python3 "$SIGSETJMP" 2>&1) || rc=$?
 # Pins the exception count, not the call count: a new compliant sigsetjmp site must not fail this.

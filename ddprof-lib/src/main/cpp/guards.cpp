@@ -94,8 +94,8 @@ CriticalSection::CriticalSection(ProfiledThread* pt) : _entered(false), _thread_
     // acquireCurrent() falls back to ThreadLocalDataPool::acquire() (a
     // pre-allocated, async-signal-safe pool) when the calling thread has
     // not been primed yet. _thread_ptr can still legitimately be nullptr
-    // here if priming is unsupported (e.g. macOS) and the pool is
-    // exhausted; treat that as "did not enter" rather than dereferencing.
+    // here if priming is unsupported or the pool is exhausted; treat that
+    // as "did not enter" rather than dereferencing.
     if (_thread_ptr == nullptr) {
         _thread_ptr = ProfiledThread::acquireCurrent();
     }
@@ -121,19 +121,21 @@ static sigjmp_buf* prevJmpCtxOf(ProfiledThread* pt) {
     return pt->getJmpCtx();
 }
 
-JmpCtxScope::JmpCtxScope(ProfiledThread* pt) : _pt(pt), _prev(prevJmpCtxOf(pt)) {}
+JmpCtxScope::JmpCtxScope(ProfiledThread* pt)
+    : _pt(pt), _prev(prevJmpCtxOf(pt)), _mask(OS::captureSignalMask()) {}
 
-// Unconditional store, deliberately not guarded by an "already restored" flag;
-// see restore().
+// Reinstates only the landing pad; the signal mask comes back only through an explicit
+// restore(). Unconditional store, deliberately not guarded by an "already restored" flag;
+// see disarm().
 JmpCtxScope::~JmpCtxScope() {
-   restore();
+   disarm();
 }
 
 void JmpCtxScope::install(sigjmp_buf* ctx) {
     _pt->setJmpCtx(ctx);
 }
 
-// Idempotent with the destructor by construction: _prev is const, so this is
+// Idempotent by construction: _prev is const, so this is
 // the same store every time it runs. No mutable "restored" flag is used -- and
 // none may be added -- because this object is an automatic local of the frame
 // that owns the sigjmp_buf, so any member mutated between sigsetjmp() and
@@ -143,6 +145,14 @@ void JmpCtxScope::install(sigjmp_buf* ctx) {
 // construction/destruction is strictly LIFO and each constructor snapshots
 // getJmpCtx() at its own construction time. An outer scope's destructor can
 // therefore never clobber a context installed by an inner one.
-void JmpCtxScope::restore() {
+void JmpCtxScope::disarm() {
     _pt->setJmpCtx(_prev);
+}
+
+// _mask is const and captured before the owning frame calls sigsetjmp(), so it is
+// well defined at the landing pad. The mask goes first: a signal it unblocks runs inside
+// pthread_sigmask, and a fault there must still find this landing pad, as on Linux.
+void JmpCtxScope::restore() {
+    OS::applySignalMask(_mask);
+    disarm();
 }

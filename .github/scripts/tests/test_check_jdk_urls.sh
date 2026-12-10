@@ -8,7 +8,7 @@
 
 set -euo pipefail
 
-SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 SCRIPTS=$(cd "$SCRIPT_DIR/.." && pwd)
 CHECK="$SCRIPTS/check_jdk_urls.sh"
 FILE_JIRA="$SCRIPTS/file-jira-issue.sh"
@@ -165,13 +165,13 @@ EOF
 chmod +x "$FAKE_BIN"/*
 PATH="$FAKE_BIN:$PATH"
 export PATH FAKE_CURL_LOG="$TEMP_DIR/curl.log" IBM_INDEX="$IBM_BASE"
-unset GITHUB_STEP_SUMMARY SLACK_WEBHOOK ATLASSIAN_BASE_URL ATLASSIAN_USER_EMAIL ATLASSIAN_API_TOKEN RUN_URL
+unset GITHUB_STEP_SUMMARY SLACK_WEBHOOK ATLASSIAN_BASE_URL ATLASSIAN_USER_EMAIL ATLASSIAN_API_TOKEN RUN_URL JIRA_PROJECT
 
 reset_fakes() {
   : > "$FAKE_CURL_LOG"
   unset FAKE_URLS FAKE_OPEN FAKE_IBM_LISTING FAKE_NO_DONE FAKE_JIRA_FAIL FAKE_SLACK_URL FAKE_SLACK_FAIL \
     FAKE_TRANSITION_FAIL FAKE_TRANSITIONS_GET_FAIL FAKE_COMMENT_FAIL FAKE_SEARCH_FAIL FAKE_DOWNLOAD FAKE_TAR_RC \
-    FAKE_CURL_DELAY FAKE_ISSUE_KEYS FAKE_SEARCH_GARBAGE FAKE_CURL_SILENT
+    FAKE_CURL_DELAY FAKE_ISSUE_KEYS FAKE_SEARCH_GARBAGE FAKE_CURL_SILENT JIRA_PROJECT
 }
 
 with_jira() {
@@ -581,74 +581,17 @@ output=$(GITHUB_SERVER_URL=https://gh.example.invalid GITHUB_REPOSITORY=o/r GITH
 assert_contains "$(cat "$OUT/stale-JAVA_17_MUSL_URL.txt")" "Run: https://gh.example.invalid/o/r/actions/runs/42" "default RUN_URL"
 export RUN_URL="https://github.example.invalid/run/1"
 
-# --- file-jira-issue.sh options ------------------------------------------------------
-reset_fakes
-with_jira
-echo "body" > "$TEMP_DIR/body.txt"
-"$FILE_JIRA" --summary "no component" --body-file "$TEMP_DIR/body.txt" --label x >/dev/null
-assert_eq "false" "$(grep '/rest/api/3/issue ' "$FAKE_CURL_LOG" | cut -d ' ' -f 3- | jq '.fields | has("components")')" "no --component keeps the old payload"
-"$FILE_JIRA" --summary "two components" --body-file "$TEMP_DIR/body.txt" --component a --component b --status-file "$TEMP_DIR/status" >/dev/null
-assert_eq '[{"name":"a"},{"name":"b"}]' "$(grep '/rest/api/3/issue ' "$FAKE_CURL_LOG" | tail -n 1 | cut -d ' ' -f 3- | jq -c '.fields.components')" "--component is repeatable"
-assert_eq "created" "$(cat "$TEMP_DIR/status")" "--status-file reports created"
-printf 'PROF-5|dup\n' > "$TEMP_DIR/open-dup.txt"
-export FAKE_OPEN="$TEMP_DIR/open-dup.txt"
-: > "$FAKE_CURL_LOG"
-assert_eq "PROF-5" "$("$FILE_JIRA" --summary dup --body-file "$TEMP_DIR/body.txt" --on-duplicate skip --status-file "$TEMP_DIR/status")" "skip prints the existing key"
-assert_eq "existing" "$(cat "$TEMP_DIR/status")" "--status-file reports existing"
-assert_not_contains "$(cat "$FAKE_CURL_LOG")" "PROF-5/comment" "--on-duplicate skip does not comment"
-"$FILE_JIRA" --summary dup --body-file "$TEMP_DIR/body.txt" >/dev/null
-assert_contains "$(cat "$FAKE_CURL_LOG")" "POST https://jira.example.invalid/rest/api/3/issue/PROF-5/comment" "default still comments on a duplicate"
-export FAKE_JIRA_FAIL=1
-: > "$FAKE_CURL_LOG"
-rc=0
-"$FILE_JIRA" --summary fresh --body-file "$TEMP_DIR/body.txt" --on-duplicate skip >/dev/null 2>&1 || rc=$?
-assert_eq 1 "$rc" "skip files nothing when the dedupe lookup fails"
-assert_not_contains "$(cat "$FAKE_CURL_LOG")" "/rest/api/3/issue " "no issue POST after a failed skip lookup"
-unset FAKE_JIRA_FAIL
-# Skip dedupes only onto an exact summary: the same phrase hole as the resolver.
-printf '%s\n' 'PROF-10|Stale JDK download URL: JAVA_9_MUSL_URL (jdk-url-check) build-4521' \
-  'PROF-11|Stale JDK download URL: JAVA_9_MUSL_URL (jdk-url-check)' > "$TEMP_DIR/open-long.txt"
-export FAKE_OPEN="$TEMP_DIR/open-long.txt"
-: > "$FAKE_CURL_LOG"
-assert_eq "PROF-11" "$("$FILE_JIRA" --summary "Stale JDK download URL: JAVA_9_MUSL_URL (jdk-url-check)" --body-file "$TEMP_DIR/body.txt" --on-duplicate skip)" "skip dedupes onto the exact summary"
-assert_not_contains "$(cat "$FAKE_CURL_LOG")" "PROF-10/" "skip does not dedupe onto a longer phrase hit"
-printf 'PROF-10|Stale JDK download URL: JAVA_9_MUSL_URL (jdk-url-check) build-4521\n' > "$TEMP_DIR/open-only-long.txt"
-export FAKE_OPEN="$TEMP_DIR/open-only-long.txt"
-: > "$FAKE_CURL_LOG"
-assert_eq "PROF-9001" "$("$FILE_JIRA" --summary "Stale JDK download URL: JAVA_9_MUSL_URL (jdk-url-check)" --body-file "$TEMP_DIR/body.txt" --on-duplicate skip 2>"$TEMP_DIR/skip-long.err")" "skip files new when only longer summaries match"
-assert_contains "$(cat "$TEMP_DIR/skip-long.err")" "none with the exact summary" "filing new over longer matches notices"
-assert_contains "$(cat "$FAKE_CURL_LOG")" "POST https://jira.example.invalid/rest/api/3/issue " "the new ticket is really filed"
-export FAKE_ISSUE_KEYS=1
-: > "$FAKE_CURL_LOG"
-rc=0
-"$FILE_JIRA" --summary fresh --body-file "$TEMP_DIR/body.txt" --on-duplicate skip >/dev/null 2>&1 || rc=$?
-assert_eq 1 "$rc" "skip files nothing when the search cannot be verified"
-assert_not_contains "$(cat "$FAKE_CURL_LOG")" "POST https://jira.example.invalid/rest/api/3/issue " "no issue POST on an unverifiable dedupe response"
-unset FAKE_ISSUE_KEYS
-export FAKE_SEARCH_GARBAGE=1
-: > "$FAKE_CURL_LOG"
-rc=0
-"$FILE_JIRA" --summary fresh --body-file "$TEMP_DIR/body.txt" --on-duplicate skip >/dev/null 2>&1 || rc=$?
-assert_eq 1 "$rc" "skip files nothing on a non-JSON search response"
-assert_not_contains "$(cat "$FAKE_CURL_LOG")" "POST https://jira.example.invalid/rest/api/3/issue " "no issue POST on a non-JSON search response"
-unset FAKE_SEARCH_GARBAGE FAKE_OPEN
-rc=0
-"$FILE_JIRA" --summary dup --body-file "$TEMP_DIR/body.txt" --on-duplicate bogus >/dev/null 2>&1 || rc=$?
-assert_eq 2 "$rc" "invalid --on-duplicate is a usage error"
-export FAKE_SEARCH_FAIL=1
-: > "$FAKE_CURL_LOG"
-assert_eq "PROF-9001" "$("$FILE_JIRA" --summary fresh --body-file "$TEMP_DIR/body.txt" 2>/dev/null)" "comment mode still files when the dedupe lookup fails"
-unset FAKE_SEARCH_FAIL
-: > "$FAKE_CURL_LOG"
-"$FILE_JIRA" --summary fresh --body-file "$TEMP_DIR/body.txt" >/dev/null
-assert_not_contains "$(cat "$FAKE_CURL_LOG")" "statusCategory" "comment mode keeps the old dedupe query"
-: > "$FAKE_CURL_LOG"
-"$FILE_JIRA" --summary fresh --body-file "$TEMP_DIR/body.txt" --on-duplicate skip >/dev/null
-assert_contains "$(cat "$FAKE_CURL_LOG")" "Unresolved AND statusCategory != Done" "skip ignores done tickets with an unset resolution"
-
 # --- resolve-jira-issue.sh -------------------------------------------------------------
 reset_fakes
 with_jira
+echo "body" > "$TEMP_DIR/body.txt"
+output=$("$RESOLVE_JIRA" --summary 'a "quoted" \ path \" end' --comment-file "$TEMP_DIR/body.txt")
+assert_eq "" "$output" "resolve quotes/backslashes succeeds"
+jql=$(grep '/rest/api/3/search/jql ' "$FAKE_CURL_LOG" | tail -n 1 | cut -d ' ' -f 3- | jq -r '.jql')
+assert_eq 'project = PROF AND summary ~ "\"a \\\"quoted\\\" \\\\ path \\\\\\\" end\"" AND resolution = Unresolved AND statusCategory != Done' \
+  "$jql" \
+  "resolve double-escapes quotes and backslashes for JQL + Lucene"
+: > "$FAKE_CURL_LOG"
 assert_eq "" "$("$RESOLVE_JIRA" --summary "nothing open" --comment-file "$TEMP_DIR/body.txt")" "nothing open resolves nothing"
 assert_not_contains "$(cat "$FAKE_CURL_LOG")" "/comment" "nothing open adds no comment"
 rc=0

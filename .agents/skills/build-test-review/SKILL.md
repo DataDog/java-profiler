@@ -9,11 +9,11 @@ This session is the orchestrator. Only the orchestrator writes to the ticket and
 the review marker. Sub-sessions return reports. The engineer is the person who asked
 for the build. The `ticket-writing` skill applies to every ticket edit and comment.
 
-1. **Preconditions.** Read the ticket. It must record a sign-off for the Design, the
-   acceptance criteria and the Build plan. If one is missing, stop. Tell the engineer
-   which sign-off is missing, and suggest that they finish the Design phase first,
-   with the `work-planning` skill. Do not start that phase. Otherwise create the
-   task's worktree and branch, with these values:
+1. **Preconditions.** Read the ticket and any linked Design or Build plan. The ticket
+   must record a sign-off for the Design, acceptance criteria and Build plan. If one is
+   missing, stop. Tell the engineer which sign-off is missing, and suggest that they
+   finish the Design phase first, with the `work-planning` skill. Do not start that
+   phase. Otherwise create the task's worktree and branch, with these values:
    - `<root>` is the main checkout's root:
      `git rev-parse --path-format=absolute --git-common-dir` prints `<root>/.git`.
      If the printed path does not end in `/.git` (a submodule, a bare repository,
