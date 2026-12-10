@@ -14,6 +14,7 @@
 #include "counters.h"
 #include "dwarf.h"
 #include "flightRecorder.h"
+#include "hotspot/contEntryTable.h"
 #include "hotspot/hotspotSupport.h"
 #include "hotspot/hotspotStackFrame.h"
 #include "hotspot/jitCodeCache.h"
@@ -46,6 +47,8 @@ class HotspotSupportTestAccessor {
 public:
     static int walk(void* context, ASGCT_CallFrame* frames, StackWalkFeatures features,
                     int max_depth, bool* truncated, EventType event_type = EXECUTION_SAMPLE) {
+        // Each fixture installs its own enterSpecial code, often at a reused address.
+        ContEntryTable::resetForTesting();
         return HotspotSupport::walkVM(context, frames, max_depth, features,
                                      event_type, 0, truncated);
     }
@@ -163,6 +166,7 @@ protected:
     }
 
     void TearDown() override {
+        ContEntryTable::resetForTesting();
         _code_heap_low = old_low;
         _code_heap_high = old_high;
         _cont_return_barrier = old_barrier;

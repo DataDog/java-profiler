@@ -164,6 +164,7 @@
   X(WALKVM_ENTER_SPECIAL_HIT,   "walkvm_enter_special_hit")                    \
   X(WALKVM_CONT_SPECULATIVE_HIT,"walkvm_cont_speculative_hit")                 \
   X(WALKVM_CONT_ENTRY_NULL,     "walkvm_cont_entry_null")                      \
+  X(WALKVM_CONT_ENTRY_LAYOUT_UNKNOWN, "walkvm_cont_entry_layout_unknown")      \
   X(NATIVE_LIBS_DROPPED, "native_libs_dropped")                                \
   X(SIGACTION_PATCHED_LIBS, "sigaction_patched_libs")                          \
   X(SIGACTION_INTERCEPTED, "sigaction_intercepted")                            \

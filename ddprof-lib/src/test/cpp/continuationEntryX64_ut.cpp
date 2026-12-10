@@ -6,6 +6,8 @@
 #include <gtest/gtest.h>
 #include <cstddef>
 #include <cstring>
+#include "counters.h"
+#include "hotspot/contEntryTable.h"
 #include "hotspot/hotspotStackFrame.h"
 #include "hotspot/vmStructs.inline.h"
 
@@ -192,6 +194,85 @@ TEST_F(ContinuationEntryX64Test, RejectsAPrologueCutOffByTheBlobEnd) {
     EXPECT_EQ(-1, wordsAt(0));
     method.size = offsetof(Method, code) + 11;
     EXPECT_EQ(1, wordsAt(0));
+}
+
+class ContEntryTableAccess : public ContEntryTable {
+public:
+    static int& state() { return _state; }
+    static constexpr int building() { return BUILDING; }
+};
+
+class ContEntryTableX64Test : public ContinuationEntryX64Test {
+protected:
+    void SetUp() override {
+        ContinuationEntryX64Test::SetUp();
+        ContEntryTable::resetForTesting();
+    }
+    void TearDown() override { ContEntryTable::resetForTesting(); }
+
+    VMNMethod* nm() { return reinterpret_cast<VMNMethod*>(&method); }
+};
+
+TEST_F(ContEntryTableX64Test, MatchesTheDecodersAtEveryOffset) {
+    exitSequence();
+    for (int offset = 0; offset < ContEntryTable::MAX_CODE_BYTES; offset++) {
+        const void* pc = method.code + offset;
+        EXPECT_EQ(wordsAt(offset), ContEntryTable::frameWords(nm(), pc)) << "offset=" << offset;
+        for (bool return_address : {false, true}) {
+            HotspotStackFrame::ContinuationEntryLayout decoded{-1, false}, table{-1, false};
+            bool found = HotspotStackFrame::continuationEntryExceptionLayout(nm(), pc, return_address, decoded);
+            ASSERT_EQ(found, ContEntryTable::exceptionLayout(nm(), pc, return_address, table)) << "offset=" << offset;
+            if (found) EXPECT_TRUE(decoded.words == table.words && decoded.saved_fp == table.saved_fp) << "offset=" << offset;
+        }
+    }
+}
+
+TEST_F(ContEntryTableX64Test, DecodesTheWrapperOnce) {
+    auto unknown_before = Counters::getCounter(WALKVM_CONT_ENTRY_LAYOUT_UNKNOWN);
+    EXPECT_EQ(2, ContEntryTable::frameWords(nm(), method.code + 1));
+    method.code[0] = 0x90; // the decoders now reject the prologue
+    EXPECT_EQ(-1, wordsAt(1));
+    EXPECT_EQ(2, ContEntryTable::frameWords(nm(), method.code + 1));
+    EXPECT_EQ(unknown_before, Counters::getCounter(WALKVM_CONT_ENTRY_LAYOUT_UNKNOWN));
+    ContEntryTable::resetForTesting();
+    EXPECT_EQ(-1, ContEntryTable::frameWords(nm(), method.code + 1));
+}
+
+TEST_F(ContEntryTableX64Test, CountsAnUnknownLayoutOnce) {
+    memset(method.code, 0x90, sizeof(method.code)); // no prologue and no normal exit
+    auto unknown_before = Counters::getCounter(WALKVM_CONT_ENTRY_LAYOUT_UNKNOWN);
+    EXPECT_EQ(-1, ContEntryTable::frameWords(nm(), method.code + 8));
+    EXPECT_EQ(-1, ContEntryTable::frameWords(nm(), method.code + 9));
+    EXPECT_EQ(unknown_before + 1, Counters::getCounter(WALKVM_CONT_ENTRY_LAYOUT_UNKNOWN));
+}
+
+TEST_F(ContEntryTableX64Test, IsUnknownWhileAnotherThreadBuilds) {
+    ContEntryTableAccess::state() = ContEntryTableAccess::building();
+    EXPECT_EQ(2, wordsAt(1));
+    EXPECT_EQ(-1, ContEntryTable::frameWords(nm(), method.code + 1));
+    EXPECT_EQ(ContEntryTableAccess::building(), ContEntryTableAccess::state()); // no second builder
+}
+
+TEST_F(ContEntryTableX64Test, IsUnknownForAnotherNMethod) {
+    EXPECT_EQ(2, ContEntryTable::frameWords(nm(), method.code + 1));
+    Method other;
+    memcpy(other.code, method.code, sizeof(other.code));
+    VMNMethod* other_nm = reinterpret_cast<VMNMethod*>(&other);
+    EXPECT_EQ(2, HotspotStackFrame::continuationEntryFrameWords(other_nm, other.code + 1));
+    EXPECT_EQ(-1, ContEntryTable::frameWords(other_nm, other.code + 1));
+}
+
+TEST_F(ContEntryTableX64Test, CoversOnlyTheFirstMaxCodeBytes) {
+    ASSERT_GT(sizeof(method.code), ContEntryTable::MAX_CODE_BYTES + 6u);
+    // A normal exit right at the bound keeps both PCs around it inside the complete frame.
+    const unsigned char restore_parent[] = {0x49, 0x89, 0x9f, 0x38, 0x05, 0, 0};
+    const unsigned char normal[] = {0x48, 0x83, 0xc4, 0x40, 0x5d, 0xc3};
+    memcpy(method.code + ContEntryTable::MAX_CODE_BYTES - 7, restore_parent, sizeof(restore_parent));
+    memcpy(method.code + ContEntryTable::MAX_CODE_BYTES, normal, sizeof(normal));
+    ASSERT_EQ(10, wordsAt(ContEntryTable::MAX_CODE_BYTES - 1));
+    ASSERT_EQ(10, wordsAt(ContEntryTable::MAX_CODE_BYTES));
+    EXPECT_EQ(10, ContEntryTable::frameWords(nm(), method.code + ContEntryTable::MAX_CODE_BYTES - 1));
+    EXPECT_EQ(-1, ContEntryTable::frameWords(nm(), method.code + ContEntryTable::MAX_CODE_BYTES));
 }
 
 } // namespace
