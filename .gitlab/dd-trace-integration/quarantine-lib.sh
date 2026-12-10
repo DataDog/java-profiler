@@ -140,7 +140,7 @@ quarantine_load() {
   QUARANTINE_PARSE_ERRORS=()
   [ -f "${file}" ] || return 0
 
-  local line number id ticket added review_by rest signature reason has_signature
+  local line number id ticket added review_by rest signature reason has_signature tail
   number=0
   while IFS= read -r line || [ -n "${line}" ]; do
     number=$((number + 1))

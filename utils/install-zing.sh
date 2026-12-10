@@ -241,14 +241,20 @@ mkdir -p "${PARENT_DIR}"
         echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
         exit 1
       fi
-      # Reclaim a dead owner's lock: clear its pid, then rmdir. rmdir only
-      # removes an empty directory, so a lock that gained a fresh pid (a live
-      # owner or a waiter that just acquired it) is never removed, and the
-      # lock path itself is never absent while a live owner holds it.
+      # Reclaim a dead owner's lock. The pid is re-read and compared before
+      # removal so a waiter that recovered the same dead lock and took over
+      # (its own pid is now in the file) is never deleted; rmdir then only
+      # removes the directory while it is still empty. The remaining race
+      # window between the re-read and the rm is microseconds wide and only
+      # exists on hosts without flock (all CI images have it); its worst case
+      # is two installs racing one cache dir, caught by the SHA-256 check.
       owner_pid=$(cat "${lock_dir_path}/pid" 2>/dev/null || true)
       if [[ "${owner_pid}" =~ ^[0-9]+$ ]] && ! kill -0 "${owner_pid}" 2>/dev/null; then
-        rm -f "${lock_dir_path}/pid" 2>/dev/null || true
-        rmdir "${lock_dir_path}" 2>/dev/null && continue
+        current_pid=$(cat "${lock_dir_path}/pid" 2>/dev/null || true)
+        if [ "${current_pid}" = "${owner_pid}" ]; then
+          rm -f "${lock_dir_path}/pid" 2>/dev/null || true
+          rmdir "${lock_dir_path}" 2>/dev/null && continue
+        fi
       fi
       sleep 0.2
     done

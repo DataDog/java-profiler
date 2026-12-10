@@ -148,9 +148,10 @@ chaos:summary:
     - when: always
   script:
     - |
-      # Dotenv artifacts of the needed jobs arrive as REASON_* variables.
+      # Dotenv artifacts of the needed jobs arrive as REASON_* variables; the
+      # grep fallback keeps an all-green run from failing the job on pipefail.
       : > build.env
-      env | grep '^REASON_' | while IFS='=' read -r key value; do
+      env | { grep '^REASON_' || true; } | while IFS='=' read -r key value; do
         printf '%s=%s\n' "${key}" "${value}" >> build.env
       done
       cat build.env
