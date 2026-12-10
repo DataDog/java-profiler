@@ -248,12 +248,21 @@ mkdir -p "${PARENT_DIR}"
     if [[ "${owner_pid}" =~ ^[0-9]+$ ]]; then
       ownerless_since=""
       if ! kill -0 "${owner_pid}" 2>/dev/null; then
-        # Reclaim a dead owner. The pid is re-read and compared before the
-        # removal so a waiter that recovered the same dead lock and took over
-        # (its pid is now in the file) is never deleted.
-        current_pid=$(cat "${lock_file}" 2>/dev/null || true)
-        if [ "${current_pid}" = "${owner_pid}" ]; then
-          rm -f "${lock_file}" 2>/dev/null && continue
+        # Reclaim a dead owner: rename the lock aside (atomic), verify the
+        # renamed copy still holds the dead pid, then create ours. If the
+        # renamed copy changed — a racing waiter acquired between our read
+        # and the mv — give the lock back with its recorded pid; a third
+        # installer that took the name in that instant owns it instead.
+        trash="${lock_file}.stale.$$"
+        if mv "${lock_file}" "${trash}" 2>/dev/null; then
+          tpid=$(cat "${trash}" 2>/dev/null || true)
+          if [ "${tpid}" = "${owner_pid}" ]; then
+            rm -f "${trash}"
+            continue
+          fi
+          ( set -o noclobber; printf '%s\n' "${tpid}" > "${lock_file}" ) 2>/dev/null \
+            || rm -f "${trash}"
+          [ ! -e "${trash}" ] || rm -f "${trash}"
         fi
       fi
     else

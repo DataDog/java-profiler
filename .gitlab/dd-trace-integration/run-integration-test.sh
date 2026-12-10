@@ -685,8 +685,13 @@ if [ "${VALIDATION_FAILURES}" -gt 0 ]; then
   # log) excuse a failure here; a legacy unsigned entry would excuse any
   # regression and weaken certification. Anything uncovered still exits 1.
   # shellcheck disable=SC1091  # sourced from the same directory at runtime
-  . "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/quarantine-lib.sh"
-  quarantine_load "$(quarantine_default_list)"
+  quarantine_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+  . "${quarantine_dir}/quarantine-lib.sh"
+  # Certification reads this job's status alone, so the list must pass the
+  # same validation the CI gate applies before any entry excuses a failure.
+  quarantine_list="$(quarantine_default_list)"
+  QUARANTINE_LIST="${quarantine_list}" "${quarantine_dir}/validate-quarantine.sh" || exit 1
+  quarantine_load "${quarantine_list}"
   excused=0
   if [ "${SCENARIO1_FAILED}" -ne 0 ] && \
      quarantine_index=$(quarantine_find "${CONFIG_NAME}" "profiler-only" "${RESULTS_DIR}/profiler-only-${CONFIG_NAME}.log") && \
