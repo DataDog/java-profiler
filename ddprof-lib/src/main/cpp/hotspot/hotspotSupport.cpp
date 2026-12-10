@@ -306,9 +306,11 @@ VMSymbol* HotspotSupport::captureVtableReceiver(HotspotStackFrame& frame, uintpt
     }
     // Everything below is SafeAccess-only: this runs in the signal handler.
     int version = VM::hotspot_version();
+    bool anonymous_readable = false;
+    bool anonymous = false;
     if (version >= 11 && version <= 16 && receiverNameArrayState(name) == 0) {
-        bool anonymous = false;
-        if (klass->isAnonymous(&anonymous) && anonymous) {
+        anonymous_readable = klass->isAnonymous(&anonymous);
+        if (anonymous_readable && anonymous) {
             // JDK 11-16 VM anonymous classes: the receiver frame would need a
             // JVMTI-provided name the signal handler must not fetch, and the
             // raw Klass::_name mislabels ordinary classes; drop the frame.
@@ -319,9 +321,18 @@ VMSymbol* HotspotSupport::captureVtableReceiver(HotspotStackFrame& frame, uintpt
     if (out_bci != nullptr && version >= 15 && version <= 23) {
         uint32_t flags = 0;
         if (klass->accessFlags(&flags)) {
-            *out_bci = (flags & JVM_ACC_IS_HIDDEN_CLASS) != 0
-                ? BCI_VTABLE_RECEIVER_HIDDEN
-                : BCI_VTABLE_RECEIVER_ORDINARY;
+            if ((flags & JVM_ACC_IS_HIDDEN_CLASS) != 0) {
+                *out_bci = BCI_VTABLE_RECEIVER_HIDDEN;
+            } else if (version <= 16) {
+                // Same rule as tryIsHiddenKlass(): the anonymous bit is part
+                // of the 15-16 verdict; unreadable keeps the unknown state
+                // instead of an authoritative ORDINARY.
+                *out_bci = anonymous_readable && !anonymous
+                    ? BCI_VTABLE_RECEIVER_ORDINARY
+                    : BCI_VTABLE_RECEIVER;
+            } else {
+                *out_bci = BCI_VTABLE_RECEIVER_ORDINARY;
+            }
         }
     }
     return name;
