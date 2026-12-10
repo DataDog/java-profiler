@@ -161,12 +161,14 @@ EOF_RUN
           total_jobs=$(echo "$summary" | jq -r '.total_jobs // "N/A"')
           passed_jobs=$(echo "$summary" | jq -r '.passed_jobs // "N/A"')
           failed_jobs=$(echo "$summary" | jq -r '.failed_jobs // "N/A"')
+          quarantined_jobs=$(echo "$summary" | jq -r '.quarantined_jobs // "N/A"')
 
           echo "| Metric | Value |"
           echo "|--------|-------|"
           echo "| Jobs | $total_jobs |"
           echo "| Passed | $passed_jobs |"
           echo "| Failed | $failed_jobs |"
+          echo "| Quarantined (non-gating) | $quarantined_jobs |"
 
           # Failed configs
           failed_configs=$(echo "$summary" | jq -r '.failed_configs // [] | join(", ")')

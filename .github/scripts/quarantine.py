@@ -545,7 +545,14 @@ def cmd_validate(args):
                     "builds (cells end in {}); it would quarantine nothing"
                 ).format(pattern, unknown_arch_tokens[0], " or ".join(KNOWN_ARCHES)))
             head = pattern.split("-", 1)[0]
-            if head and "*" not in head and "?" not in head and head not in KNOWN_LIBCS:
+            # Multi-token registered libcs ("deb-glibc") start with a first
+            # token that is not itself a libc, so the head check must accept
+            # any registered libc prefix, not just the first hyphen split.
+            libc_prefixed = any(
+                pattern == libc or pattern.startswith(libc + "-")
+                for libc in KNOWN_LIBCS
+            )
+            if head and "*" not in head and "?" not in head and not libc_prefixed:
                 complain(line, (
                     "cell glob '{}' starts with '{}'; cell names start with {}"
                 ).format(pattern, head, " or ".join(KNOWN_LIBCS)))
