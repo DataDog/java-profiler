@@ -1167,6 +1167,53 @@ class CliTest(unittest.TestCase):
         self.assertIn("non-regular files", self.stage_fix(wt, scope=[path, script], rc=1)["reason"])
         os.chmod(os.path.join(wt, script), 0o644)
         self.assertEqual(self.stage_fix(wt, scope=[path, script])["result"], "staged")
+        self.cli("resolve-handoff", "--note", "drop")
+        # An in-place retarget of a tracked symlink has no creation, mode flip or type
+        # change; the index-mode check is what refuses it.
+        os.symlink("b.cpp", os.path.join(wt, "ddprof-lib/src/main/cpp/link.cpp"))
+        self.git("add", "ddprof-lib/src/main/cpp/link.cpp", cwd=wt)
+        self.assertIn("non-regular files", self.stage_fix(wt, rc=1)["reason"])
+        self.git("rm", "-q", "--cached", "ddprof-lib/src/main/cpp/link.cpp", cwd=wt)
+        os.unlink(os.path.join(wt, "ddprof-lib/src/main/cpp/link.cpp"))
+        # The summary guard and the file list must describe the same delta: renames
+        # stay split, so a moved executable cannot pass as a rename pair.
+        mod = self.load_cli()
+        real_run = mod.run
+        calls = []
+
+        def run(cmd, *args, **kwargs):
+            calls.append(cmd)
+            return real_run(cmd, *args, **kwargs)
+
+        os.chdir(wt)
+        st = self.cli("status")
+        with unittest.mock.patch.object(mod, "run", run):
+            files, _ = mod.stage_patch(st, wt, [path, "ddprof-lib/src/main/cpp/tool.sh"])
+        self.assertEqual(files, sorted([path, "ddprof-lib/src/main/cpp/tool.sh"]))
+        summary = next(cmd for cmd in calls if "--summary" in cmd)
+        self.assertIn("--no-renames", summary)
+        os.chdir(self.repo)
+
+    def test_control_character_paths_survive_stage_and_apply(self):
+        self.cli("start")
+        wt = self.worker()
+        cr_path = "ddprof-test/src/java/a\rb.java"
+        lf_path = "ddprof-test/src/java/a\nb.java"
+        os.makedirs(os.path.join(wt, "ddprof-test/src/java"))
+        self.write(cr_path, "class A {}\n", root=wt)
+        self.write(lf_path, "class B {}\n", root=wt)
+        scope = ["ddprof-lib/src/main/cpp/a.cpp", cr_path, lf_path]
+        staged = self.stage_fix(wt, scope=scope)
+        # Text-mode decoding would collapse the two names into one.
+        self.assertEqual(staged["files"], sorted(scope))
+        applied = self.cli("apply-handoff")
+        self.assertEqual(applied["result"], "committed")
+        # The helper's text mode would fold the carriage return; verify the commit
+        # bytes directly.
+        out = subprocess.run(["git", "show", "--name-only", "--format=", "-z", "HEAD"],
+                             cwd=self.repo, capture_output=True).stdout
+        self.assertEqual(sorted(p.decode("utf-8", "surrogateescape") for p in out.split(b"\0") if p),
+                         sorted(scope))
 
     def test_unicode_added_file_survives_stage_and_apply(self):
         self.cli("start")
