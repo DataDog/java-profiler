@@ -125,7 +125,9 @@ reliability-chaos-aarch64:
 
 # Rolls up the chaos matrix's dotenv failure reasons into one artifact: the
 # notify/publish consumers would need all 36 chaos matrix instances (61 needs
-# with the non-chaos jobs), over GitLab's default 50-needs limit.
+# with the non-chaos jobs), over GitLab's default 50-needs limit. Like the
+# direct needs it replaces, needs is success-only: a failed chaos instance
+# skips this job and its consumers, as before.
 chaos:summary:
   stage: notify
   tags: [ "arch:amd64" ]

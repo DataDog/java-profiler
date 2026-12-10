@@ -19,10 +19,13 @@
 #   review_by   YYYY-MM-DD. CI fails on and after this date, so staying
 #               quarantined is a decision somebody renews rather than the
 #               default. 90 days is the usual span.
-#   signature   Optional 6-field lines only: a fixed string that must appear
-#               in the scenario's validation log for the entry to match, so
-#               the quarantine covers the documented failure instead of any
-#               VALIDATION_FAILED. Legacy 5-field lines match any failure.
+#   signature   Optional: the 5th field starting with "sig:" makes the line a
+#               signed entry - the fixed string after "sig:" must appear in
+#               the scenario's validation log for the entry to match, so the
+#               quarantine covers the documented failure instead of any
+#               VALIDATION_FAILED. Lines without "sig:" are legacy: the whole
+#               remainder is the reason and matches any failure. A legacy
+#               reason must not start with "sig:".
 #   reason      Free text; last field, so it may contain "|".
 #
 # A quarantined scenario STILL RUNS and still reports; only the gating is
@@ -137,7 +140,7 @@ quarantine_load() {
   QUARANTINE_PARSE_ERRORS=()
   [ -f "${file}" ] || return 0
 
-  local line number id ticket added review_by signature reason has_signature
+  local line number id ticket added review_by rest signature reason has_signature
   number=0
   while IFS= read -r line || [ -n "${line}" ]; do
     number=$((number + 1))
@@ -150,16 +153,26 @@ quarantine_load() {
       QUARANTINE_PARSE_ERRORS+=("${number}:expected 5 '|'-separated fields, found $(( ${#pipes} + 1 ))")
       continue
     fi
-    if [ "${#pipes}" -eq 4 ]; then
-      # 5-field legacy line: no failure signature, any VALIDATION_FAILED matches.
-      signature=""
-      has_signature=0
-      IFS='|' read -r id ticket added review_by reason <<< "${line}"
-    else
-      # 6-field line: the 5th field is the failure signature; the reason is
-      # everything after it and may contain further "|".
+    # Fields 1-4 are pipe-split; the remainder is a "sig:<signature>" prefix
+    # followed by the reason on signed lines, or the reason itself on legacy
+    # lines. Splitting on the prefix instead of the pipe count keeps a legacy
+    # reason that contains "|" parsed as one field.
+    IFS='|' read -r id ticket added review_by rest <<< "${line}"
+    rest="$(quarantine_trim "${rest}")"
+    signature=""
+    has_signature=0
+    if [[ "${rest}" == sig:* ]]; then
       has_signature=1
-      IFS='|' read -r id ticket added review_by signature reason <<< "${line}"
+      tail="${rest#sig:}"
+      if [[ "${tail}" == *"|"* ]]; then
+        signature="$(quarantine_trim "${tail%%|*}")"
+        reason="$(quarantine_trim "${tail#*|}")"
+      else
+        signature="${tail}"
+        reason=""
+      fi
+    else
+      reason="${rest}"
     fi
     id="$(quarantine_trim "${id}")"
     ticket="$(quarantine_trim "${ticket}")"

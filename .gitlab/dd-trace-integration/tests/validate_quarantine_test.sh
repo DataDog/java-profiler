@@ -103,10 +103,10 @@ add() {
   echo "${id} | ${ticket} | ${added} | ${review_by} | ${reason}" >> "${list}"
 }
 
-# 6-field variant: the 5th field is the failure signature.
+# 6-field variant: the 5th field carries a "sig:"-prefixed failure signature.
 add_signed() {
   local list="$1" id="$2" ticket="$3" added="$4" review_by="$5" signature="$6" reason="${7:-flake, 1 in ~5 runs}"
-  echo "${id} | ${ticket} | ${added} | ${review_by} | ${signature} | ${reason}" >> "${list}"
+  echo "${id} | ${ticket} | ${added} | ${review_by} | sig:${signature} | ${reason}" >> "${list}"
 }
 
 # --- quarantine_days_since_epoch: absolute pinned values ---
@@ -307,12 +307,19 @@ assert_exit "a 6-field entry with a signature validates" 0
 L=$(new_list signed-empty)
 add_signed "${L}" "glibc-x64-openj9-jdk25/profiler-only" "PROF-16618" "${TODAY}" "${FUTURE}" ""
 run_validator "${L}"
-assert_exit "an empty signature on a 6-field line fails" 1
-assert_out_contains "the empty-signature error names the fix" "signature (5th field) is empty"
+assert_exit "an empty signature on a signed line fails" 1
+assert_out_contains "the empty-signature error names the fix" "signature after 'sig:' is empty"
+
+# A legacy reason that contains "|" and does not start with "sig:" stays one
+# reason field - the prefix, not the pipe count, selects the signed format.
+L=$(new_list legacy-pipe-reason)
+add "${L}" "glibc-x64-openj9-jdk25/profiler-only" "PROF-16618" "${TODAY}" "${FUTURE}" "reason | with pipes"
+run_validator "${L}"
+assert_exit "a legacy reason containing a pipe stays one field" 0
 
 L=$(new_list signed-pipe-reason)
 add_signed "${L}" "glibc-x64-openj9-jdk25/profiler-only" "PROF-16618" "${TODAY}" "${FUTURE}" "thread diversity" "reason | with pipes"
 run_validator "${L}"
-assert_exit "a 6-field entry keeps the pipe-in-reason rule" 0
+assert_exit "a signed entry keeps the pipe-in-reason rule" 0
 
 exit "${FAILED}"

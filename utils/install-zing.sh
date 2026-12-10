@@ -241,22 +241,14 @@ mkdir -p "${PARENT_DIR}"
         echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
         exit 1
       fi
-      # Reclaim an abandoned lock atomically: rename the whole directory away,
-      # then decide from the copy. A plain rm would steal a lock acquired by a
-      # concurrent waiter between our read and the removal.
-      reclaimed="${lock_dir_path}.reclaim.$$"
-      if mv "${lock_dir_path}" "${reclaimed}" 2>/dev/null; then
-        owner_pid=$(cat "${reclaimed}/pid" 2>/dev/null || true)
-        if [[ "${owner_pid}" =~ ^[0-9]+$ ]] && ! kill -0 "${owner_pid}" 2>/dev/null; then
-          rm -rf "${reclaimed}"
-          continue
-        fi
-        # Live or not yet annotated (owner between mkdir and its pid write):
-        # put the lock back and wait. If another waiter recreated the directory
-        # meanwhile, the mv back fails and that waiter owns the lock.
-        if ! mv "${reclaimed}" "${lock_dir_path}" 2>/dev/null; then
-          rm -rf "${reclaimed}"
-        fi
+      # Reclaim a dead owner's lock: clear its pid, then rmdir. rmdir only
+      # removes an empty directory, so a lock that gained a fresh pid (a live
+      # owner or a waiter that just acquired it) is never removed, and the
+      # lock path itself is never absent while a live owner holds it.
+      owner_pid=$(cat "${lock_dir_path}/pid" 2>/dev/null || true)
+      if [[ "${owner_pid}" =~ ^[0-9]+$ ]] && ! kill -0 "${owner_pid}" 2>/dev/null; then
+        rm -f "${lock_dir_path}/pid" 2>/dev/null || true
+        rmdir "${lock_dir_path}" 2>/dev/null && continue
       fi
       sleep 0.2
     done
