@@ -22,9 +22,10 @@ ALERT_INCOMPLETE = {"failure", "timed_out", "cancelled"}
 # GitHub creates the tag's workflow runs at push time, which precedes this
 # watcher's start by the mirror and runner-scheduling delay; tolerate that gap
 # while excluding runs of an earlier push of the same tag. A tag re-pushed at
-# the same commit within the window can still surface the earlier push's run;
-# accepted: release tags are cut once by the release train, and the worst case
-# is a stale advisory ping, not a wrong release result.
+# the same commit within the window can still surface the earlier push's run,
+# masking the current push's result with a stale alert or suppressing its
+# alert; accepted: release tags are cut once by the release train, the worst
+# case is advisory noise or one missed Slack ping, not a wrong release result.
 RUN_CLOCK_GRACE = 30 * 60
 WORKFLOWS = {
     ".github/workflows/gh_release.yml": NEW_DRAFT,
