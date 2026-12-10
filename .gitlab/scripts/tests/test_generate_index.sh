@@ -68,11 +68,14 @@ if [ -z "$block" ]; then
   fail "reliability publisher has no benchmarks-index block between '$START' and '$END'"
 else
   pages=$(mktemp -d "$WORK/pages.XXXXXX")
-  mkdir -p "$pages/_data" "$pages/benchmarks"
+  case "$block" in
+    *'2>/dev/null'*) fail "publisher block hides generate-index.sh stderr" ;;
+    *) pass "publisher block keeps generate-index.sh stderr visible" ;;
+  esac
   runner="$WORK/publisher-block.sh"
   {
     echo 'set -euo pipefail'
-    echo "SCRIPT_DIR='$(dirname "$PUBLISHER")'"
+    printf 'SCRIPT_DIR=%q\n' "$(dirname "$PUBLISHER")"
     echo 'log_info() { :; }'
     echo 'log_warn() { echo "WARN: $*" >&2; }'
     echo "$block"
