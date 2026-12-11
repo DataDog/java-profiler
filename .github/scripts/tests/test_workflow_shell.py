@@ -106,11 +106,15 @@ class WorkflowTriggerSplitTest(unittest.TestCase):
         for block in re.split(r"(?m)(?=^  [\w-]+:$)", self.optin):
             if block.startswith("  %s:\n" % name):
                 return block
-        self.fail("missing job %s in ci-opt-in.yml" % name)
+        raise AssertionError("missing job %s in ci-opt-in.yml" % name)
 
     def setUp(self):
         self.ci = (WORKFLOWS / "ci.yml").read_text()
         self.optin = (WORKFLOWS / "ci-opt-in.yml").read_text()
+
+    def test_optin_job_rejects_missing_job(self):
+        with self.assertRaisesRegex(AssertionError, "missing job no-such-job"):
+            self.optin_job("no-such-job")
 
     def test_baseline_has_no_label_trigger(self):
         self.assertIn("    types: [opened, synchronize, reopened]\n", self.ci)
