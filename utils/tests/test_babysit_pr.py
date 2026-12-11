@@ -1188,6 +1188,10 @@ class CliTest(unittest.TestCase):
         wt = self.worker()
         path = "ddprof-lib/src/main/cpp/a.cpp"
         self.write(path, "int a = 2;\n", root=wt)
+        # A mode-only change to a tracked file is refused like a creation.
+        os.chmod(os.path.join(wt, path), 0o755)
+        self.assertIn("non-regular files", self.stage_fix(wt, scope=[path], rc=1)["reason"])
+        os.chmod(os.path.join(wt, path), 0o644)
         # A new symlink is refused even though it is an addition, not a type change.
         os.symlink("a.cpp", os.path.join(wt, "ddprof-lib/src/main/cpp/link.cpp"))
         self.assertIn("non-regular files",
@@ -1240,6 +1244,14 @@ class CliTest(unittest.TestCase):
         os.symlink("a.cpp", os.path.join(wt, "ddprof-lib/src/main/cpp/link.cpp"))
         files, tree = mod.stage_tree(st, wt, [path])
         self.assertEqual(files, [path])
+        # A regular file replaced by a symlink is a type change, not a content edit.
+        os.remove(os.path.join(wt, path))
+        os.symlink("other.cpp", os.path.join(wt, path))
+        with self.assertRaises(mod.Refused) as cm:
+            mod.stage_tree(st, wt, [path])
+        self.assertIn("replace file types", str(cm.exception))
+        os.unlink(os.path.join(wt, path))
+        self.write(path, "int a = 2;\n", root=wt)
         # A moved executable cannot pass as a rename pair: with --no-renames the new
         # path is an executable creation and is refused.
         self.git("mv", "ddprof-lib/src/main/cpp/tool.sh", "ddprof-lib/src/main/cpp/tool2.sh", cwd=wt)
@@ -1834,6 +1846,17 @@ class CliTest(unittest.TestCase):
         out = self.cli("stop", "--reason", "x")
         self.assertEqual(self.git("cat-file", "-t",
                                   out["summary"]["pending_handoff"]["tree"]), "tree")
+        # The staged tree is pinned with a ref so a gc cannot prune it while the
+        # handoff waits for the session.
+        self.assertEqual(self.git("rev-parse", "refs/babysit-pr/pr-1-handoff^{tree}"),
+                         out["summary"]["pending_handoff"]["tree"])
+
+    def test_apply_drops_the_handoff_pin(self):
+        self.cli("start")
+        self.stage_fix(self.worker())
+        self.cli("apply-handoff")
+        self.assertEqual(self.git("for-each-ref", "refs/babysit-pr/pr-1-handoff",
+                                  "--format=%(refname)"), "")
 
     def test_failed_status_post_is_retried_by_wait(self):
         with open(os.path.join(self.gh_dir, "fail.json"), "w") as f:
