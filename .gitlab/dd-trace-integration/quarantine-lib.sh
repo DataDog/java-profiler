@@ -349,10 +349,12 @@ quarantine_find() {
     # matches excuse the job (run-integration-test.sh) and count as
     # non-gating in the history generator; an unsigned match leaves the
     # failure gating in both.
+    # shellcheck disable=SC2034  # read by scripts that source this library
     QUARANTINE_MATCH_SIGNED="${QUARANTINE_HAS_SIGNATURE[${i}]}"
     printf '%s\n' "${i}"
     return 0
   done
+  # shellcheck disable=SC2034  # reset the result for callers on a miss
   QUARANTINE_MATCH_SIGNED=0
   return 1
 }

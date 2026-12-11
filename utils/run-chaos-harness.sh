@@ -55,7 +55,13 @@ if [ -n "${CHAOS_JDK:-}" ]; then
       echo "FAIL:JDK ${CHAOS_JDK} download failed" >&2
       exit 1
     fi
-    export JAVA_HOME="${ZING_HOME}"
+    # The harness changes into the repository before building chaos.jar:
+    # export an absolute JAVA_HOME so a relative ZING_HOME keeps resolving.
+    if ! JAVA_HOME=$(cd -- "${ZING_HOME}" >/dev/null && pwd -P); then
+      echo "FAIL:Cannot resolve Zing JDK directory: ${ZING_HOME}" >&2
+      exit 1
+    fi
+    export JAVA_HOME
     export PATH="${JAVA_HOME}/bin:${PATH}"
   else
     JDK_MAJOR="${CHAOS_JDK%%.*}"
