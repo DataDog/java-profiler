@@ -1800,6 +1800,63 @@ TEST_F(ReferenceChainsBfsTest, StaticSweepShiftBetweenChunksDoesNotPublishPlainL
     tracker->stop();
 }
 
+// An attempt that returns early (chunk holder allocation failure) must not consume the expected
+// boundary recorded at the previous chunk's advance: the next attempt re-checks the same
+// boundary, so a class unloading before that attempt is still caught.
+TEST_F(ReferenceChainsBfsTest, StaticSweepBoundaryExpectationSurvivesFailedChunkAttempt) {
+    Arguments args;
+    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=5000:firstpassbudget=5000:pausetarget=0"));
+    ReferenceChainTracker *tracker = ReferenceChainTracker::instance();
+    ASSERT_FALSE(tracker->start(args));
+    t8KeepSearchRunning();
+
+    T8LapWorld w;
+    t8BuildLapWorld(*this, &w);
+
+    // Lap pass 1: chunk 0 completes; class tags are minted; read the chunk order back.
+    bool truncated = true;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_FALSE(truncated);
+    EXPECT_EQ((size_t)kLapChunk, T8Acc::staticFieldSweepCursorForTest());
+    t8PartitionChunks(*this, &w);
+
+    // A chunk-0 class unloads, then the chunk-1 attempt dies on the holder allocation: the
+    // cursor, the retry state and the recorded expectation must all survive the early return.
+    classes.erase(classes.begin() + w.chunk0[5]);
+    fail_new_object_array = true;
+    truncated = false;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    // The knob also fails the expand phase's batch holder, so the pass reports truncated; the
+    // sweep's own attempt still returned early on its null chunk holder.
+    EXPECT_EQ((size_t)kLapChunk, T8Acc::staticFieldSweepCursorForTest());
+    EXPECT_EQ(0u, t8AdmittedHolders(*this, w, w.chunk1));
+    fail_new_object_array = false;
+    pending_exception = false; // the early return leaves the mock's exception pending
+
+    // The next attempt completes the shifted chunk; the retained expectation catches the shift
+    // and the lap stays unpublished.
+    truncated = true;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_FALSE(truncated);
+    EXPECT_EQ(0, T8Acc::staticFieldSweepCursorForTest());
+    EXPECT_EQ((size_t)(classes.size() - kLapChunk), t8AdmittedHolders(*this, w, w.chunk1));
+    EXPECT_EQ(-1, T8Acc::staticFieldSweptClassCountForTest())
+        << "the shift must be caught across the failed attempt";
+
+    // The next fresh lap covers the shifted class and publishes the new class count.
+    truncated = true;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_FALSE(truncated);
+    EXPECT_EQ((size_t)kLapChunk, T8Acc::staticFieldSweepCursorForTest());
+    truncated = true;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_FALSE(truncated);
+    EXPECT_EQ(0, T8Acc::staticFieldSweepCursorForTest());
+    EXPECT_EQ((int)classes.size(), T8Acc::staticFieldSweptClassCountForTest());
+
+    tracker->stop();
+}
+
 // The shifted retry itself truncates again: the re-truncation must keep the ORIGINAL boundary
 // tag, not replace it with the shifted chunk's first class - otherwise the next completing retry
 // matches the replacement and publishes a lap whose shifted prefix was never re-swept.
