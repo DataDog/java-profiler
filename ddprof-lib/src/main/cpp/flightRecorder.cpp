@@ -691,36 +691,38 @@ bool Lookup::resolveVTableReceiver(VMSymbol *sym, char *buf, size_t bufsize,
 Lookup::VTableReceiverEntry Lookup::resolveVTableReceiverCached(void *sym, jint bci) {
   auto cached = _vtable_receiver_cache.find(sym);
   if (cached != _vtable_receiver_cache.end()) {
+    if (bci == BCI_VTABLE_RECEIVER || !cached->second.resolved ||
+        cached->second.canonical_for_verdict == bci) {
+      // Unknown state, sentinel, or the class id already reflects this
+      // verdict's normalization: reuse the entry untouched.
+      return cached->second;
+    }
     // A later sample of the same Symbol can carry a fresher verdict (flags
-    // readable where an earlier capture raced an unload); record it even on
-    // the cache hit so the class pool never keeps a first-come unknown, and
-    // reconcile the provisional method row filled from the heuristic.
-    if (bci != BCI_VTABLE_RECEIVER && cached->second.resolved) {
-      // The unknown state may have interned the raw "+0x" name; a
-      // confirmed-hidden verdict needs the canonical ".0x" class entry so
-      // the receiver joins the ordinary method frames of the same class.
-      // Re-resolve with the verdict's normalization and take the fresh ids.
-      VTableReceiverEntry refreshed{0, false, true, bci, cached->second.provisional_row};
-      char canon_buf[4096];
-      if (resolveVTableReceiver((VMSymbol *)sym, canon_buf, sizeof(canon_buf), &refreshed.class_id,
-                                /*normalize_hidden=*/bci == BCI_VTABLE_RECEIVER_HIDDEN,
-                                &refreshed.hidden)) {
-        recordClassHidden(refreshed.class_id, bci == BCI_VTABLE_RECEIVER_HIDDEN,
-                          refreshed.hidden);
-        cached->second = refreshed;
-        // A full class dictionary yields class id 0 for unrelated receivers,
-        // which then share one row; never flip a shared row.
-        if (refreshed.class_id != 0 && refreshed.provisional_row != nullptr) {
-          refreshed.provisional_row->_class = refreshed.class_id;
-          refreshed.provisional_row->_hidden = bci == BCI_VTABLE_RECEIVER_HIDDEN;
-        }
-        return refreshed;
-      }
+    // readable where an earlier capture raced an unload). Re-resolve with
+    // the verdict's normalization: a confirmed-hidden verdict must join the
+    // ordinary method frames of the same class under the canonical ".0x"
+    // name, not the raw "+0x" one the unknown state interned. Method rows
+    // are never mutated here: the key includes the class id and the hidden
+    // bit, so an authoritative frame keys its own row, and a shared row
+    // (class dictionary full, or a Symbol address reused by another class)
+    // can never be re-attributed.
+    char canon_buf[4096];
+    VTableReceiverEntry refreshed = cached->second;
+    refreshed.verdict = bci;
+    if (resolveVTableReceiver((VMSymbol *)sym, canon_buf, sizeof(canon_buf),
+                              &refreshed.class_id,
+                              /*normalize_hidden=*/bci == BCI_VTABLE_RECEIVER_HIDDEN,
+                              &refreshed.hidden)) {
+      refreshed.canonical_for_verdict = bci;
+      recordClassHidden(refreshed.class_id, bci == BCI_VTABLE_RECEIVER_HIDDEN,
+                        refreshed.hidden);
+      cached->second = refreshed;
+    } else {
       // Re-resolution failed (Symbol freed between samples): keep the old
-      // entry and still record the verdict's hidden bit against its class.
+      // class id and its normalization so a later hit can retry, but record
+      // the verdict's hidden bit against it.
       recordClassHidden(cached->second.class_id, bci == BCI_VTABLE_RECEIVER_HIDDEN,
                         cached->second.hidden);
-      cached->second.verdict = bci;
     }
     return cached->second;
   }
@@ -729,7 +731,7 @@ Lookup::VTableReceiverEntry Lookup::resolveVTableReceiverCached(void *sym, jint 
   // (deeply nested LambdaForm signatures, large CGLIB proxies) and are
   // recorded as resolve failures via the sentinel below.
   char buf[4096];
-  VTableReceiverEntry entry{0, false, false, BCI_VTABLE_RECEIVER, nullptr};
+  VTableReceiverEntry entry{0, false, false, BCI_VTABLE_RECEIVER, BCI_VTABLE_RECEIVER};
   // Rename "+0x" to ".0x" for the authoritative HIDDEN state, and for the
   // UNKNOWN state on JDK 24+ where the access flag is not exported and the
   // name shape is the only signal (matching readMethod and the JVMTI class
@@ -752,6 +754,7 @@ Lookup::VTableReceiverEntry Lookup::resolveVTableReceiverCached(void *sym, jint 
     // class id names a real class, so a later authoritative verdict on a
     // cache hit must be able to record the override.
     entry.resolved = true;
+    entry.canonical_for_verdict = bci;
     if (bci != BCI_VTABLE_RECEIVER) {
       entry.verdict = bci;
       // The capture's verdict is authoritative for the class record too: an
@@ -953,7 +956,7 @@ MethodInfo *Lookup::fillMethod(ASGCT_CallFrame &frame, jmethodID method_id,
   // row.
   u32 vtable_class_id = 0;
   bool vtable_hidden = false;
-  VTableReceiverEntry entry{0, false, false, BCI_VTABLE_RECEIVER, nullptr};
+  VTableReceiverEntry entry{0, false, false, BCI_VTABLE_RECEIVER, BCI_VTABLE_RECEIVER};
   if (isVTableReceiverBci(bci)) {
     entry = resolveVTableReceiverCached((void *)method_id, bci);
     vtable_class_id = entry.class_id;
@@ -970,18 +973,6 @@ MethodInfo *Lookup::fillMethod(ASGCT_CallFrame &frame, jmethodID method_id,
   }
 
   MethodInfo *mi = &(*_method_map)[methodKey(frame, method_id, bci, vtable_class_id, vtable_hidden)];
-
-  if (bci == BCI_VTABLE_RECEIVER && entry.resolved && entry.class_id != 0 &&
-      entry.verdict == BCI_VTABLE_RECEIVER) {
-    // The heuristic-filled row: remember it so a later authoritative verdict
-    // for the same Symbol can reconcile its Method.hidden before the pools
-    // are serialized. Rows of class id 0 (dictionary full) are shared across
-    // unrelated receivers and never reconciled.
-    auto cached = _vtable_receiver_cache.find((void *)method_id);
-    if (cached != _vtable_receiver_cache.end() && cached->second.provisional_row == nullptr) {
-      cached->second.provisional_row = mi;
-    }
-  }
 
   if (!mi->_mark) {
     bool first_time = mi->_key == 0;

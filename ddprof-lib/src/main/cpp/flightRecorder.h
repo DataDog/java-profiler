@@ -627,11 +627,13 @@ public:
     // recorded against that shared class id.
     bool resolved;
     // Last authoritative verdict for this Symbol, BCI_VTABLE_RECEIVER when
-    // only the unknown state was seen so far.
+    // only the unknown state was seen so far. Later unknown frames use it
+    // instead of the name heuristic.
     jint verdict;
-    // The method row filled from the unknown state's name heuristic; flipped
-    // to an authoritative verdict when one arrives later in the same dump.
-    MethodInfo *provisional_row;
+    // The verdict whose normalization the stored class_id reflects; a cache
+    // hit with a different authoritative verdict re-resolves (retrying after
+    // a failed refresh), an identical one reuses the id unchanged.
+    jint canonical_for_verdict;
   };
   std::unordered_map<void*, VTableReceiverEntry, std::hash<void*>, std::equal_to<void*>,
                       CountingAllocator<std::pair<void* const, VTableReceiverEntry>, NM_JFR_BUFFERS>>
