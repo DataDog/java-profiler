@@ -1119,9 +1119,12 @@ DECLARE(VMConstantPool)
 DECLARE_END
 
 DECLARE(VMConstMethod)
+    // ConstMethod::_num_stack_arg_slots is read from JDK 21, when the JVM exports it.
+    static bool hasStackArgSlots() { return _constmethod_stack_arg_slots_offset >= 0; }
+
     // ConstMethod stores 4-byte VMReg slots; compiled frames round to whole machine words.
     int stackArgWords() const {
-        if (_constmethod_stack_arg_slots_offset < 0) return -1;
+        if (!hasStackArgSlots()) return -1;
         unsigned short slots = *(const unsigned short*)at(_constmethod_stack_arg_slots_offset);
         return (slots + 1) / 2;
     }
@@ -1162,8 +1165,8 @@ DECLARE(VMMethod)
     }
 
     inline VMConstMethod* constMethod_or_null() const;
-    // Reads the _constMethod slot with SafeAccess, so this Method* may be bogus (callers
-    // check null); nullptr if the slot holds no plausible pointer. The ConstMethod is not checked.
+    // Reads the _constMethod slot with SafeAccess: this Method* must be non-null but may be
+    // bogus. nullptr if the slot holds no plausible pointer; the ConstMethod is not checked.
     inline VMConstMethod* readableConstMethod() const;
     inline VMNMethod* code();
 

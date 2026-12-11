@@ -842,8 +842,9 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
 
                 // Prologue/epilogue unwinds can reach a return barrier without the frame-size step.
                 if (features.carrier_frames && VMContinuationEntry::type_size() == 0) {
-                    VMConstMethod* const_method =
-                            method != nullptr ? VMConstMethod::cast_or_null(method->readableConstMethod()) : nullptr;
+                    // Without the slots field there is nothing to read, so skip the per-frame probe.
+                    VMConstMethod* const_method = method != nullptr && VMConstMethod::hasStackArgSlots()
+                            ? VMConstMethod::cast_or_null(method->readableConstMethod()) : nullptr;
                     continuation_stack_args = const_method != nullptr ? const_method->stackArgWords() : -1;
                     // ConstMethod arguments do not determine an OSR frame's extension.
                     // Unknown selects validated thread-entry recovery at a frozen boundary.

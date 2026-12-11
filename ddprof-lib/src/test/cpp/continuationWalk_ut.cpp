@@ -236,7 +236,7 @@ protected:
         BeforeSave, AfterSave, BeforeAllocation, Complete, BeforeSpRestore, AfterDeallocation, AfterRestore, AfterAllocation
     };
     enum class EntryCase {
-        Native, CompiledNonPointerFp, CompiledNullMethod, CompiledUnreadableConstMethod, NativeNonPointerFp, BlobNonPointerFp, SavedFpDiffersFromSampled, NullTruncated,
+        Native, CompiledNonPointerFp, CompiledNullMethod, CompiledUnreadableConstMethod, CompiledNoStackArgSlots, NativeNonPointerFp, BlobNonPointerFp, SavedFpDiffersFromSampled, NullTruncated,
         InvalidPc, MisalignedSp, OutOfBoundsSp, InvalidFrameSize, ReturnPc, UnsupportedPrologue, ExportedParentEntry, PointerAuthentication,
         ExceptionMove, ExceptionBranch, AuthenticatedExceptionMove, AuthenticatedExceptionBranch,
         ExceptionMoveWithoutBranch, ExceptionBranchWithoutMove, InterpretedEntry, UnsupportedInterpretedEntry,
@@ -437,7 +437,7 @@ protected:
         carrier.nm.frame_size = 4;
         carrier.nm.frame_complete = 0;
         carrier.nm.code_begin = carrier.nm.entry = carrier.nm.code;
-        // The stack-argument probe must not dereference a null Method*, which id() reports as unwalkable.
+        // walkVM must not call a member on a null Method*; the frame is recorded as unwalkable.
         carrier.nm.method = test_case == EntryCase::CompiledNullMethod ? nullptr : &method;
         if (barrier_interior) carrier.nm.frame_size = 10;
 #ifdef __aarch64__
@@ -521,7 +521,10 @@ protected:
         ScopedValue<int> constmethod(_method_constmethod_offset, offsetof(Method, const_method));
         ScopedValue<int> constants(_constmethod_constants_offset, offsetof(ConstMethod, constants));
         ScopedValue<int> idnum(_constmethod_idnum_offset, offsetof(ConstMethod, idnum));
-        ScopedValue<int> slots(_constmethod_stack_arg_slots_offset, offsetof(ConstMethod, slots));
+        // No exported slots field. A zero ConstMethod size makes cast_or_null assert if the
+        // walker probes anyway; release builds compile that assert out, so only debug catches it.
+        bool no_slots = test_case == EntryCase::CompiledNoStackArgSlots;
+        ScopedValue<int> slots(_constmethod_stack_arg_slots_offset, no_slots ? -1 : static_cast<int>(offsetof(ConstMethod, slots)));
         bool exported_parent = test_case == EntryCase::ExportedParentEntry || test_case == EntryCase::LeafSpillNativePrefixExportedParent ||
                 test_case == EntryCase::X64ExceptionNativePrefixExportedParent || test_case == EntryCase::X64ExceptionSampleExportedParent;
         bool exported_entry = exported_parent || test_case == EntryCase::LeafSpillNativePrefixExportedNull || tracked_child || invalid_exported_size ||
@@ -535,7 +538,7 @@ protected:
         if (undecodable_return) thread.entry = unlinked_return ? &stack[16] : stack;
         ScopedValue<uint64_t> type_size(TYPE_SIZE_NAME(VMNMethod), sizeof(NMethod));
         ScopedValue<uint64_t> method_size(TYPE_SIZE_NAME(VMMethod), sizeof(Method));
-        ScopedValue<uint64_t> constmethod_size(TYPE_SIZE_NAME(VMConstMethod), sizeof(ConstMethod));
+        ScopedValue<uint64_t> constmethod_size(TYPE_SIZE_NAME(VMConstMethod), no_slots ? 0 : sizeof(ConstMethod));
         ScopedValue<char*> heap0(_code_heap[0], reinterpret_cast<char*>(&heap));
         ScopedValue<char*> heap1(_code_heap[1], nullptr);
         ScopedValue<char*> heap2(_code_heap[2], nullptr);
@@ -574,7 +577,8 @@ protected:
                 thaw_stub || thaw_stub_fallback ? sampled_pc : tracked_child ? blob.nm.code + 31 : _cont_entry_return_pc);
         VMTestAccessor::install(true, exported_entry ? 27 : 21);
 
-        bool unwalkable_carrier = test_case == EntryCase::CompiledNullMethod || test_case == EntryCase::CompiledUnreadableConstMethod;
+        bool unwalkable_carrier = test_case == EntryCase::CompiledNullMethod || test_case == EntryCase::CompiledUnreadableConstMethod ||
+                test_case == EntryCase::CompiledNoStackArgSlots;
         bool nonpointer_fp = test_case == EntryCase::CompiledNonPointerFp || unwalkable_carrier ||
                 test_case == EntryCase::NativeNonPointerFp || test_case == EntryCase::BlobNonPointerFp;
         uintptr_t saved_fp = nonpointer_fp ? 1 : (uintptr_t)&stack[24];
@@ -1548,9 +1552,12 @@ TEST_F(ContinuationWalkTest, CompiledCarrierAcceptsNonPointerSavedFp) {
 }
 
 TEST_F(ContinuationWalkTest, CompiledCarrierWithNullMethodKeepsAnUnwalkableFrame) {
-    // id() and the stack-argument probe read the null Method* through SafeAccess.
-    ScopedSafeAccessHandler safe_access("CompiledCarrierWithNullMethodKeepsAnUnwalkableFrame");
+    // No SafeAccess handler: any member call on the null Method* faults in every build.
     assertCarrierFromEntry(EntryPhase::Complete, EntryCase::CompiledNullMethod);
+}
+
+TEST_F(ContinuationWalkTest, CompiledCarrierSkipsTheStackArgumentProbeWithoutSlots) {
+    assertCarrierFromEntry(EntryPhase::Complete, EntryCase::CompiledNoStackArgSlots);
 }
 
 TEST_F(ContinuationWalkTest, CompiledCarrierWithUnreadableConstMethodKeepsAnUnwalkableFrame) {
