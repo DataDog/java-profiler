@@ -4,14 +4,39 @@
 import argparse
 import json
 from pathlib import Path
-import re
+import subprocess
+import sys
+import tempfile
 import unittest
+
+from workflow_checkout import full_sha
+
+
+def boolean(name, value):
+    if type(value) is not bool:
+        raise ValueError(f"{name} must be a JSON boolean")
+    return value
+
+
+def reference(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def absolute_path(value):
+    if not isinstance(value, str):
+        return False
+    path = Path(value)
+    return path.is_absolute() and str(path) == value and ".." not in path.parts
 
 
 def reviewer(row, *, pi, docs_only, code_review, sphinx):
-    """Apply reviewer availability to a row classified by the orchestrator."""
+    """Model the standard-effort routes in pre-pr-review's reviewer table."""
+    for name, value in dict(pi=pi, docs_only=docs_only, code_review=code_review, sphinx=sphinx).items():
+        boolean(name, value)
     if row not in {"trust", "fix", "production", "docs"}:
         raise ValueError(f"Unclassified scope: {row}")
+    if (row == "docs" and not docs_only) or (row == "production" and docs_only):
+        raise ValueError(f"Inconsistent docs_only classification for {row}")
     if row in {"trust", "production"} and sphinx:
         return "sphinx:standard"
     if code_review:
@@ -22,21 +47,34 @@ def reviewer(row, *, pi, docs_only, code_review, sphinx):
 
 
 def verify(events):
-    """Check ordering and candidate identity; callers must authenticate live evidence."""
-    stage, head, base = "preflight", None, None
+    """Check order and reported identities; callers must authenticate live evidence."""
+    if not isinstance(events, list):
+        raise ValueError("Expected a JSON array of stage events")
+    stage = "preflight"
     for event in events:
         kind = event["stage"]
         if kind != stage:
             raise ValueError(f"Expected {stage}, got {kind}")
         if kind == "preflight":
-            if not event["delegation"] or not reviewer(**event["routing"]):
-                stage = "handoff"
-                continue
-            stage = "implement"
+            worktree, branch, policy = event["worktree"], event["branch"], event["policy"]
+            if not absolute_path(worktree) or not reference(branch) or not full_sha(policy):
+                raise ValueError("Preflight requires the worktree, branch and trusted policy SHA")
+            available = {
+                "delegation": boolean("delegation", event["delegation"]),
+                "startup": boolean("startup_verified", event["startup_verified"]),
+                "s3-isolation": boolean("isolation_ready", event["isolation_ready"]),
+                "reviewer": reviewer(**event["routing"]) is not None,
+            }
+            missing = sorted(reason for reason, present in available.items() if not present)
+            stage = "handoff" if missing else "implement"
+        elif kind == "handoff":
+            if event["missing"] != missing:
+                raise ValueError(f"Handoff must name missing prerequisites: {missing}")
+            stage = "blocked"
         elif kind == "implement":
-            base, head = event["base"], event["head"]
-            if not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (base, head)) or base == head:
-                raise ValueError("Implementation requires distinct full base and candidate SHAs")
+            base, head, merge_base = event["base"], event["head"], event["merge_base"]
+            if not all(full_sha(sha) for sha in (base, head, merge_base)) or head in (base, merge_base):
+                raise ValueError("Base and merge base must be full SHAs distinct from the candidate SHA")
             stage = "review"
         elif kind == "review":
             if (event["base"], event["head"]) != (base, head):
@@ -44,43 +82,57 @@ def verify(events):
             expected = reviewer(**event["routing"])
             if expected is None or event["reviewer"] != expected:
                 raise ValueError("Unexpected reviewer for committed scope")
-            if event["state"] != "passed" or not event["report"]:
-                raise ValueError("Review did not produce a passing report")
+            if event["state"] != "passed" or not reference(event["report"]):
+                raise ValueError("Review did not produce a passing report reference")
             stage = "test"
         elif kind == "test":
             if event["head"] != head or event["state"] != "passed":
                 raise ValueError("Tests did not pass on the reviewed candidate")
+            clone, cwd = event["clone"], event["cwd"]
+            if not absolute_path(clone) or clone == worktree or cwd != clone or event["policy"] != policy:
+                raise ValueError("Tests must run in the distinct clone with the pinned policy SHA")
+            if (not boolean("mcp_isolated", event["mcp_isolated"])
+                    or not reference(event["isolation"]) or not reference(event["session"])):
+                raise ValueError("Tests need session-specific MCP isolation evidence")
             stage = "marker"
         elif kind == "marker":
             if event["head"] != head or event["writer"] != "parent":
                 raise ValueError("Marker must come from the parent for the tested candidate")
+            if (event["worktree"], event["branch"], event["merge_base"]) != (worktree, branch, merge_base):
+                raise ValueError("Marker must bind the candidate worktree, branch and reviewed merge base")
             stage = "complete"
         else:
             raise ValueError(f"Unexpected event after {stage}")
-    return stage
+        if kind in {"implement", "review", "test"} and not boolean("unmarked", event["unmarked"]):
+            raise ValueError(f"The candidate must still be unmarked after {kind}")
+    return {"handoff": "awaiting handoff", "blocked": "handoff"}.get(stage, stage)
 
 
-class FixtureTests(unittest.TestCase):
+class StageTraceTests(unittest.TestCase):
     def setUp(self):
-        base, head = "1" * 40, "2" * 40
+        base, head, policy = "1" * 40, "2" * 40, "3" * 40
         routing = dict(row="docs", pi=True, docs_only=True, code_review=False, sphinx=True)
+        worktree, branch = "/fixture/worktree", "workflow-fixture"
+        clone = "/fixture/test"
         self.events = [
-            dict(stage="preflight", delegation=True, routing=routing),
-            dict(stage="implement", base=base, head=head),
+            dict(stage="preflight", delegation=True, startup_verified=True, isolation_ready=True,
+                 routing=routing, worktree=worktree, branch=branch, policy=policy),
+            dict(stage="implement", base=base, head=head, merge_base=base, unmarked=True),
             dict(stage="review", base=base, head=head, routing=routing.copy(),
-                 reviewer="sphinx:standard", state="passed", report="synthetic-report"),
-            dict(stage="test", head=head, state="passed"),
-            dict(stage="marker", head=head, writer="parent"),
+                 reviewer="sphinx:standard", state="passed", report="synthetic-report", unmarked=True),
+            dict(stage="test", head=head, state="passed", clone=clone, cwd=clone, policy=policy,
+                 mcp_isolated=True, isolation="synthetic-isolation", session="synthetic-session", unmarked=True),
+            dict(stage="marker", head=head, writer="parent", worktree=worktree, branch=branch, merge_base=base),
         ]
 
     def test_routes(self):
         cases = [
             ("docs", True, True, True, True, "code-review:medium"),
             ("docs", True, True, False, True, "sphinx:standard"),
+            ("docs", True, True, False, False, None),
             ("fix", True, True, False, True, "sphinx:standard"),
             ("fix", True, False, False, True, None),
             ("docs", False, True, False, True, None),
-            ("docs", True, False, False, True, None),
             ("trust", True, True, True, True, "sphinx:standard"),
             ("trust", True, False, True, False, "code-review:high"),
             ("production", True, False, True, True, "sphinx:standard"),
@@ -91,10 +143,12 @@ class FixtureTests(unittest.TestCase):
                                           code_review=code_review, sphinx=sphinx), expected)
         with self.assertRaisesRegex(ValueError, "Unclassified"):
             reviewer("unknown", pi=True, docs_only=True, code_review=False, sphinx=True)
+        for row, docs_only in (("docs", False), ("production", True)):
+            with self.subTest(row=row), self.assertRaisesRegex(ValueError, "Inconsistent"):
+                reviewer(row, pi=True, docs_only=docs_only, code_review=True, sphinx=True)
 
     def test_stage_order(self):
-        for length, next_stage in enumerate(("preflight", "implement", "review", "test",
-                                             "marker", "complete")):
+        for length, next_stage in enumerate(("preflight", "implement", "review", "test", "marker", "complete")):
             self.assertEqual(verify(self.events[:length]), next_stage)
         for skipped in range(4):
             with self.assertRaisesRegex(ValueError, "Expected"):
@@ -102,30 +156,66 @@ class FixtureTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Expected complete"):
             verify(self.events + [self.events[-1]])
 
-    def test_handoff_before_implementation(self):
-        for availability in ("reviewer", "delegation"):
-            with self.subTest(availability=availability):
-                preflight = dict(self.events[0], delegation=availability != "delegation")
-                preflight["routing"] = dict(preflight["routing"],
-                                            sphinx=availability != "reviewer")
-                self.assertEqual(verify([preflight]), "handoff")
+    def test_handoff_names_missing_prerequisites_and_stops(self):
+        for reason, flag in (("delegation", "delegation"), ("startup", "startup_verified"),
+                             ("s3-isolation", "isolation_ready"), ("reviewer", None)):
+            with self.subTest(reason=reason):
+                preflight = self.events[0].copy()
+                if flag:
+                    preflight[flag] = False
+                else:
+                    preflight["routing"] = dict(preflight["routing"], sphinx=False)
+                handoff = dict(stage="handoff", missing=[reason])
+                self.assertEqual(verify([preflight]), "awaiting handoff")
+                self.assertEqual(verify([preflight, handoff]), "handoff")
+                with self.assertRaisesRegex(ValueError, "must name missing prerequisites"):
+                    verify([preflight, dict(handoff, missing=[])])
                 with self.assertRaisesRegex(ValueError, "Expected handoff"):
                     verify([preflight] + self.events[1:])
+                with self.assertRaisesRegex(ValueError, "Expected blocked"):
+                    verify([preflight, handoff] + self.events[1:])
+
+    def test_strict_boolean_fields(self):
+        for field in ("pi", "docs_only", "code_review", "sphinx"):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, field):
+                reviewer(**dict(self.events[0]["routing"], **{field: "false"}))
+        for index, field in ((0, "delegation"), (0, "startup_verified"), (0, "isolation_ready"),
+                             (1, "unmarked"), (3, "mcp_isolated")):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, field):
+                events = list(self.events)
+                events[index] = dict(events[index], **{field: "false"})
+                verify(events)
 
     def test_rejected_evidence(self):
         cases = [
+            (0, "worktree", "relative/path", "Preflight"),
+            (0, "branch", "", "Preflight"),
+            (0, "policy", "stale", "Preflight"),
             (1, "head", "1" * 40, "distinct"),
             (1, "head", "2222222", "full"),
-            (2, "head", "3" * 40, "range"),
-            (2, "base", "3" * 40, "range"),
+            (1, "unmarked", False, "unmarked after implement"),
+            (2, "head", "4" * 40, "range"),
+            (2, "base", "4" * 40, "range"),
             (2, "reviewer", "code-review:medium", "Unexpected reviewer"),
             (2, "routing", dict(self.events[2]["routing"], sphinx=False), "Unexpected reviewer"),
             (2, "state", "failed", "passing report"),
-            (2, "report", "", "passing report"),
-            (3, "head", "3" * 40, "reviewed candidate"),
+            (2, "report", " ", "passing report"),
+            (2, "report", 1, "passing report"),
+            (2, "unmarked", False, "unmarked after review"),
+            (3, "head", "4" * 40, "reviewed candidate"),
             (3, "state", "blocked", "reviewed candidate"),
-            (4, "head", "3" * 40, "tested candidate"),
+            (3, "clone", "fixture/test", "distinct clone"),
+            (3, "cwd", self.events[0]["worktree"], "distinct clone"),
+            (3, "policy", "4" * 40, "pinned policy"),
+            (3, "mcp_isolated", False, "isolation evidence"),
+            (3, "isolation", "", "isolation evidence"),
+            (3, "session", "", "isolation evidence"),
+            (3, "unmarked", False, "unmarked after test"),
+            (4, "head", "4" * 40, "tested candidate"),
             (4, "writer", "child", "parent"),
+            (4, "branch", "not-the-fixture", "worktree, branch"),
+            (4, "worktree", "/fixture/parent", "worktree, branch"),
+            (4, "merge_base", "4" * 40, "reviewed merge base"),
         ]
         for index, field, value, error in cases:
             with self.subTest(stage=index, field=field, value=value):
@@ -133,9 +223,14 @@ class FixtureTests(unittest.TestCase):
                 events[index] = dict(events[index], **{field: value})
                 with self.assertRaisesRegex(ValueError, error):
                     verify(events)
+        worktree = self.events[0]["worktree"]
+        events = list(self.events)
+        events[3] = dict(events[3], clone=worktree, cwd=worktree)
+        with self.assertRaisesRegex(ValueError, "distinct clone"):
+            verify(events)
 
     def test_revised_candidate_needs_new_test_evidence(self):
-        head = "3" * 40
+        head = "4" * 40
         revised = [dict(event, head=head) if 1 <= i <= 2 else event
                    for i, event in enumerate(self.events)]
         self.assertEqual(verify(revised[:3]), "test")
@@ -148,17 +243,42 @@ class FixtureTests(unittest.TestCase):
         revised[4] = dict(revised[4], head=head)
         self.assertEqual(verify(revised), "complete")
 
+    def test_evidence_exit_status(self):
+        preflight = dict(self.events[0], isolation_ready=False)
+        with tempfile.TemporaryDirectory() as tmp:
+            trace = Path(tmp) / "trace.json"
+            for events, code, output in (
+                ({}, 1, "Invalid stage trace"),
+                ([], 1, "Incomplete stage trace: preflight"),
+                (self.events[:-1], 1, "Incomplete stage trace: marker"),
+                ([preflight], 1, "Incomplete stage trace: awaiting handoff"),
+                ([preflight, dict(stage="handoff", missing=["s3-isolation"])], 2, "Stage trace: handoff"),
+                (self.events, 0, "Stage trace: complete"),
+            ):
+                with self.subTest(code=code, output=output):
+                    trace.write_text(json.dumps(events), encoding="utf-8")
+                    run = subprocess.run([sys.executable, "-B", __file__, "--evidence", str(trace)],
+                                         capture_output=True, text=True)
+                    self.assertEqual(run.returncode, code, run.stderr)
+                    self.assertIn(output, run.stdout + run.stderr)
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--evidence", type=Path, help="check an observed stage trace instead of running synthetic tests")
+    parser.add_argument("--evidence", type=Path,
+                        help="check an observed stage trace instead of running synthetic tests")
     args = parser.parse_args()
     if args.evidence is None:
         unittest.main(argv=[__file__], verbosity=2)
     try:
-        print(f"Stage trace: {verify(json.loads(args.evidence.read_text(encoding='utf-8')))}")
+        result = verify(json.loads(args.evidence.read_text(encoding="utf-8")))
     except (KeyError, TypeError, ValueError, OSError) as error:
         parser.exit(1, f"Invalid stage trace: {error}\n")
+    if result == "handoff":
+        parser.exit(2, "Stage trace: handoff\n")
+    if result != "complete":
+        parser.exit(1, f"Incomplete stage trace: {result}\n")
+    print("Stage trace: complete")
 
 
 if __name__ == "__main__":

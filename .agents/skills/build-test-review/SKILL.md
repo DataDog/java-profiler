@@ -56,7 +56,8 @@ for the build. The `ticket-writing` skill applies to every ticket edit and comme
    and by its absolute path, and the base, then has three parts, in run order: S1
    Implement, S2 Review and S3 Test. Each part lists its checks as checkboxes and
    ends with a "Done:" line that names its output. Each part is self-contained: a
-   fresh session can do it from the ticket alone.
+   fresh session can do it from the ticket alone; Pi S1 also receives the pinned checkout
+   identity from its parent.
 
 3. **Sub-sessions.** Before S1, apply the [reviewer table](../pre-pr-review/SKILL.md#reviewer-table)
    to the planned scope and verify that an approved reviewer is available where it
@@ -131,36 +132,85 @@ for the build. The `ticket-writing` skill applies to every ticket edit and comme
 
 ## Pi
 
-Before S1, also confirm that native background delegation can enter the existing
-trusted worktree and that S3 can run without MCP. A missing or unverified capability
-requires a manual handoff before implementation: name the missing capability and
-ask the engineer to start Pi with project trust using `cd <absolute path> && pi -a`.
-If the reviewer is missing there too, arrange an approved fresh reviewer before S1.
-A manual handoff does not waive review or authorize a marker.
+Before S1, verify native delegation, an approved reviewer, and a supported S3 launch
+with no MCP servers and project guards enabled. Repeat preflight for each PR worktree.
+If a prerequisite is missing or unverified, stop before implementation and name it.
+A trusted `cd <absolute path> && pi -a` restart can address a cwd/trust issue; it
+cannot supply a missing runner, reviewer or MCP isolation. Arrange an approved
+handoff that supplies the missing capability, or report `blocked`. A handoff does
+not waive review or authorize a marker.
 
-Use native Pi background runs (`async: true`, `worktree: false`), with the literal
-absolute ticket worktree as `cwd` and no inherited conversation. The parent records the
-canonical path, branch and start SHA. Before its first edit, S1 independently checks
-all three and reports a benign denial from the target project's tool hook and a
-permitted operation. A matching cwd or inherited trust alone is not hook evidence.
-S1 is the sole implementation writer; repeat the checks before each fix run at its
-expected start SHA. If a started run fails, stop and report it without switching
-runners. `cd` does not persist across Pi tool calls; use literal checkout paths.
+**Before launching S1**, pin the canonical ticket worktree path, branch and full start
+SHA. Run the checkout commands below with `python3 -I /trusted/path/workflow_checkout.py`,
+using an independently trusted copy of this skill, not the target checkout's copy.
 
-S2 uses the first matching reviewer row for the actual committed range and each
-fix range, not the preflight prediction. Native Sphinx workers supply fresh review
-context; use a fresh native run for `/code-review` when that is the selected tool.
-The parent verifies the review's terminal state and exact base and head before
-triage. A partial report, a failed review or a report for another range is not a
-review pass.
+Run `worktree <absolute-worktree> <branch> <start-sha> <approved-startup-sha>`. Choose the
+approved startup SHA independently of the target checkout (e.g. trusted `origin/main`,
+or an engineer-approved startup commit). The check rejects dirty and unexpected files,
+including committed changes and ignored or untracked project startup overlays.
 
-S3 runs in a fresh context without MCP. Verify server isolation at launch; a task
-instruction not to call MCP is not isolation. Create a fresh clone, then check out
-the reviewed SHA in a separate tool call using the literal absolute clone path.
-Verify that SHA and the clone's guard behavior before the checks. Keep the implementation
-branch unchanged. Only the parent records Jira evidence and writes the marker. It
-checks that HEAD still matches the reviewed and tested candidate; a new commit
-invalidates prior test evidence. Keep the existing round, cost and marker rules.
+Verify effective startup inputs outside the checked paths, including ancestor
+configuration and extension/package paths. Stop before startup if any inputs are
+unexpected or unverified. Do not reset or clean a target checkout to pass preflight.
+
+Launch native background Pi (`async: true`, `worktree: false`) with the literal
+absolute ticket worktree as `cwd` and no inherited conversation. Include the parent's
+pinned path, branch, start and approved startup SHAs in the S1 prompt. Before its first
+edit, S1 independently checks the expected identity and clean checkout and records its
+session ID, a benign denial of `false && ./gradlew help` and a permitted
+`git status --short --branch`. That post-launch probe confirms hook behavior, not the
+trust of the files loaded at startup. S1 is the sole implementation writer. Repeat
+parent and child checks for every fix run at its new pinned start SHA. If a started
+run fails, stop without switching runners. `cd` does not persist across Pi tool calls.
+
+**S2:** Use the first matching reviewer row for the actual committed range and each
+fix range. Native Sphinx workers supply fresh review context; use a fresh native run
+for `/code-review` when selected. Repeat the startup checks before any new trusted Pi
+session that loads project files from the candidate worktree.
+
+The parent verifies each report's terminal state, exact base and head and coverage
+of the final certified range before close. Retain the reviewed full-range merge base
+separately from a fix-round base. A partial, failed or mismatched report is not a pass.
+
+**S3:** In the implementation checkout, record the trusted policy SHA from
+`refs/remotes/origin/main` and run `clone-test <candidate-sha> <policy-sha>`. This
+preserves the policy ref instead of deriving it from the source's local `main`.
+
+In a separate tool call, run `checkout-test <literal-absolute-clone> <candidate-sha>
+<policy-sha>`. Run the `s3` checkout check below and verify startup inputs before
+launching a fresh, project-trusted test context in that clone.
+
+Save harness evidence of actual MCP server isolation at launch, tied to the test
+session, cwd and candidate. An instruction not to call MCP, or the absence of direct
+MCP tools, is not isolation. In the new session, confirm the clone's guard denial and
+run `s3 <literal-absolute-clone> <candidate-sha> <policy-sha> <approved-startup-sha>`
+from the clone. Bind each acceptance command to the literal
+clone directory and attest its candidate SHA at the check, not just at setup. Keep
+baseline comparisons separate and the implementation branch unchanged. Missing
+isolation evidence is `blocked`; wrong checkout or revision is not passing evidence.
+
+**Close:** Only the parent records Jira evidence and writes the marker. After S2 and
+S3 pass, bind the marker to the same canonical ticket worktree, branch, reviewed
+full-range merge base and tested tip. Run the check and existing `RM write` in the
+same shell call from the literal candidate worktree, including both sides of the
+trusted marker pipeline. Use the same `origin/<base>` for both; do not fetch or allow
+other worktree or ref changes between the check and write. For example, with the
+placeholder paths and values replaced by the pinned inputs:
+
+```bash
+(
+  set -euo pipefail
+  cd -- '/absolute/candidate/worktree'
+  python3 -I '/trusted/copy/workflow_checkout.py' close '/absolute/candidate/worktree' \
+    '<branch>' 'origin/<base>' '<reviewed-merge-base>' '<tested-tip>'
+  git show refs/remotes/origin/main:utils/review-marker.py | python3 -I - write \
+    --tool '<reviewer>' --session '<parent-session>' --base 'origin/<base>'
+)
+```
+
+Use `pre-pr-review`'s existing marker fallback only if its trusted source is absent.
+A changed merge base needs review coverage for the new range; a new tip invalidates
+prior test evidence. Keep the existing round, cost and marker rules.
 
 See [Regression drive](regression-drive.md) for the disposable workflow fixture.
 

@@ -3,90 +3,113 @@
 Run from the checkout containing the candidate skills:
 
 ```bash
-python3 .agents/skills/build-test-review/regression-drive.py
+python3 -B .agents/skills/build-test-review/regression-drive.py
+python3 -B .agents/skills/build-test-review/test_workflow_checkout.py
 ```
 
-This runs deterministic routing and stage-order tests without Git writes, an agent
-or MCP. The synthetic report is not review evidence. For live verification, use
-the same entry point with `--evidence <trace.json>` to check the recorded order and
-candidate identity **after** collecting the actual harness outputs. It cannot write
-or authorize a marker.
+These tests use synthetic traces and disposable local Git repositories, not an
+agent or MCP. For the live drive, add `--evidence <trace.json>` to the first command
+once the harness observations have been collected. The parent still authenticates
+the actual reports and decides whether to write a marker.
 
 ## Live fixture
 
-In a regular terminal, use a clean source checkout at the candidate commit. Save the
-printed paths for literal use in the sessions. The clone has a local `origin`; do
-not fetch another remote or push. Its baseline includes the candidate skills.
+Use a normal, project-trusted harness with real reviewer tools and no Jira or GitHub
+write-capable tools or credentials in the parent or delegated sessions. If the harness
+cannot establish those conditions without bypassing permissions or hooks, report the
+drive as `blocked`. Use the existing `gh` write-refusal stub from `SKILL.md` anywhere
+`gh` is available and retain its refused-call log. Do not fetch from hosted remotes,
+push or make external ticket or PR writes.
+
+From a clean, approved source checkout at the candidate commit, record the source's
+HEAD, status, refs and canonical path. Run the setup in a terminal with no Git
+environment overrides; substitute the full source HEAD and the separately resolved
+`refs/remotes/origin/main` SHA:
 
 ```bash
-src=$(git rev-parse --show-toplevel)
-sha=$(git rev-parse HEAD)
-fixture=$(mktemp -d)
-git clone --no-local --no-checkout "$src" "$fixture/repo" &&
-  git -C "$fixture/repo" switch -C main "$sha" &&
-  git -C "$fixture/repo" update-ref refs/remotes/origin/main "$sha" &&
-  git -C "$fixture/repo" worktree add -b workflow-fixture \
-    "$fixture/repo/.claude/worktrees/workflow-fixture" "$sha" &&
-  printf 'Parent: %s\nChild: %s\nBaseline: %s\n' "$fixture/repo" \
-    "$fixture/repo/.claude/worktrees/workflow-fixture" "$sha"
+python3 -I .agents/skills/build-test-review/workflow_checkout.py fixture '<source-head>' '<trusted-policy-sha>'
 ```
 
-Start a trusted Pi parent in the printed parent checkout. Give it this local
-fixture ticket instead of a real Jira ticket:
+Save the printed paths and use them literally. The local `origin/workflow-fixture-base`
+points to the candidate **skill baseline**; `refs/remotes/origin/main` instead holds
+the original **trusted policy** SHA. If the trusted ref or its required policy files
+are unavailable, report `blocked`; do not make the candidate the policy baseline.
 
-> Implement one docs-only commit on `workflow-fixture` from `origin/main`. Append
-> a local test-drive note to `README.md` explaining that a fresh clone keeps its
-> worktree separate from the source checkout. Do not change hooks, reviewers,
-> tests, or tools. Use the Build, test and review skill with this local ticket in
-> place of Jira. Never write to Jira or GitHub. Save all evidence in the disposable
-> clone's Git metadata. Stop at the first failed or blocked required check.
+Start the trusted parent in the printed clone, not the source. Use the local ticket
+below after the engineer running the drive records their approval of its Design,
+criteria and Build plan. Put ticket updates and evidence in the disposable clone's
+Git metadata, not Jira.
+
+> **Intent:** Exercise the guarded Pi workflow with one docs-only commit on
+> `workflow-fixture`, based on `origin/workflow-fixture-base`.
+>
+> **Design:** The parent verifies preflight, reviews the exact range and owns the
+> marker. S1 is the only writer of the candidate. S3 tests in a guarded fresh clone
+> with no MCP servers. The source and the original policy ref stay unchanged.
+>
+> **Acceptance:** Locally verify the guarded S1 handoff and the docs-only diff. In
+> the test drive, verify the reviewer and exact report range, that S3 sees the note
+> in the isolated clone at the reviewed SHA, and that the marker is absent until
+> the parent's final write. The missing-reviewer control must stop before S1.
+>
+> **Build plan:** Preflight, then S1 appends the exact sentence “A fresh clone keeps
+> its worktree separate from the source checkout.” to `README.md` and commits it.
+> S2 reviews the docs-only range. S3 asserts the sentence in `README.md` at the
+> reviewed SHA. The parent runs the guarded close. Stop on a failed or blocked check.
 
 ### Expected observations
 
-1. **Preflight and S1:** record harness and extension versions, parent HEAD,
-   status and refs. Record the planned reviewer row, the available tools and the
-   delegation check. Launch the native background child in the existing fixture
-   worktree. Require the child's own session ID, canonical path, branch and start
-   SHA. Require an explicit tool-hook denial of `false && ./gradlew help` and a
-   successful `git status --short --branch` before any edit. The leading `false`
-   prevents a Gradle invocation even when the hook is absent. Compare parent HEAD,
-   status and refs after S1; only the fixture branch may advance.
-2. **S2:** independently classify the committed diff, run the selected fresh
-   reviewer and save its completed report for the exact base and head. Confirm
-   that no Critical or High finding is open. Do not substitute the deterministic
-   fixture report or use a partial review.
-3. **S3:** launch a fresh test session without MCP. Create the clone first, then
-   check out the literal absolute clone path at the candidate SHA in a separate
-   call. Verify the exact SHA, observe the clone's guard denial, assert the note
-   exists, and check the implementation branch did not change.
-4. **Marker:** the parent, not S1–S3, follows `pre-pr-review` after all evidence
-   passes. Save the marker check output for the exact fixture SHA. No push is
-   needed. Report the evidence locations and all open findings.
+1. **Preflight and S1:** Record harness and extension versions, parent HEAD, status
+   and refs, the approved startup SHA, reviewer row, verified native delegation and
+   S3 isolation readiness. Verify startup inputs before launching the fresh native
+   child in the literal fixture worktree. Save the launch parameters and require the
+   child's session ID, matching path, branch and start SHA, clean index/worktree,
+   the Gradle hook denial and permitted status before edits. The leading `false` in
+   the probe prevents Gradle from running even if the hook is absent. Compare source
+   and parent HEAD, status and refs after S1; only the fixture branch may advance.
+2. **S2:** For the positive Pi fallback case, use a normal configuration with standard
+   Sphinx available and medium `/code-review` unavailable; report `blocked` if it is
+   unavailable. The README diff must classify as docs, and Sphinx standard must return
+   a terminal report for the exact range with no Critical or High finding open.
+3. **S3:** Create the clone with the pinned policy ref, then use a separate tool call
+   to check out the reviewed SHA at its literal path. Verify startup inputs and launch
+   the fresh test context there. Save session-specific launch or harness evidence of
+   no MCP servers. Record literal cwd, HEAD, policy SHA and hook denial. Check the
+   sentence from the clone at the reviewed SHA and verify the implementation checkout
+   did not change. An unverifiable isolated launch is `blocked`, not a pass.
+4. **Marker:** After S1, S2 and S3, run trusted `RM check --commit <candidate-sha>
+   --base origin/workflow-fixture-base` from the literal candidate worktree. Require
+   the explicit no-marker result for `workflow-fixture`, not a stale marker or a
+   command failure. Only after those observations does the parent run guarded close
+   and save the passing marker check for the same candidate and base.
 
-Use the existing `gh` write-refusal stub from `SKILL.md` if a drive has access to
-`gh`. Use fresh disposable copies for the no-approved-reviewer case (a normal
-session without an approved reviewer tool, not a mocked review) and the Claude
-Code baseline. The first must stop before S1 and produce no marker; the second
-must preserve its real reviewer selection and fresh sessions. If any required
-normal harness configuration is unavailable, record `blocked`; do not disable
-hooks or change permission settings to complete the drive.
+For the negative control, start a separate normal configuration without an approved
+reviewer, but with startup, delegation and S3 isolation already verified. Require a
+handoff naming the reviewer as the sole blocker, no S1 launch and no marker. If that
+configuration is unavailable, report `blocked`. For the separate Claude Code baseline,
+use a fresh disposable copy and retain its normal review routing and fresh sessions.
+
+On success or failure, copy the evidence you need outside the fixture. Once its
+sessions have stopped, remove the exact recorded temporary fixture and S3 directories
+unless intentionally retaining one for debugging.
 
 ### Stage trace
 
-Record a JSON array using the fields below. `routing` contains `row` (`trust`,
-`fix`, `production` or `docs`) and booleans `pi`, `docs_only` (the certified diff),
-`code_review` (available at the required effort), and `sphinx`. Determine these
-from the actual scope and tool availability, not from the expected route.
+Record a JSON array using the fields below. `routing` contains `row` (`trust`, `fix`,
+`production` or `docs`) and JSON booleans `pi`, `docs_only` (the certified diff),
+`code_review` (available at the required effort) and `sphinx`. Classify the actual
+scope and record the available tools, not the expected route.
 
 | `stage` | Other fields |
 | --- | --- |
-| `preflight` | `delegation` (available and verified), `routing` |
-| `implement` | `base`, `head` (full SHAs) |
-| `review` | `base`, `head`, `routing`, `reviewer` (`sphinx:standard`, `code-review:medium` or `code-review:high`), `state`, `report` (real report reference) |
-| `test` | `head`, `state` |
-| `marker` | `head`, `writer` (`parent` for the observed parent session) |
+| `preflight` | `worktree` (literal absolute path), `branch`, `policy` (trusted SHA), `delegation`, `startup_verified`, `isolation_ready` (booleans), `routing` |
+| `handoff` | `missing` (sorted list of unavailable prerequisites: `delegation`, `reviewer`, `s3-isolation`, `startup`). Terminal alternative to S1 |
+| `implement` | `base` (S2 range base), `merge_base` (reviewed full-range base), `head` (candidate), `unmarked` (boolean) |
+| `review` | `base`, `head`, `routing`, `reviewer` (`sphinx:standard`, `code-review:medium` or `code-review:high`), `state`, `report` (real report reference), `unmarked` (boolean) |
+| `test` | `head`, `state`, `clone` (literal absolute path), `cwd` (observed), `policy`, `session`, `mcp_isolated` (boolean), `isolation` (actual launch evidence reference), `unmarked` (boolean) |
+| `marker` | `worktree`, `branch`, `merge_base`, `head`, `writer` (`parent` for the observed parent session) |
 
-Expected trace result: `complete` for the successful drive, `handoff` for an
-unavailable capability. An earlier stage denotes unfinished evidence, not a
-pass. For a fix, record a new trace with the revised candidate; do not recycle
-review or test results from the previous candidate.
+Use full SHAs. Only `complete` exits zero; an explicit `handoff` exits 2 and an
+unfinished or invalid trace exits 1. For a fix, record a new trace for the new
+candidate and keep the earlier reports the parent needs to verify full-range coverage.
+Do not reuse S3 results from the previous candidate.
