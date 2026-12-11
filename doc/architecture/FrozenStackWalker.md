@@ -95,9 +95,10 @@ complete recoveries. `walkvm_frozen_declined` counts boundaries where a precondi
 excluded recovery before any chunk was read: no supported layout, a thread outside
 Java, a nested or non-first continuation, a full output buffer, or an origin that is
 not an interpreted or compiled Java frame. `walkvm_frozen_failed` counts a missing
-carrier, continuation or tail chunk, and traversals that stopped early, also when the
-output buffer filled during traversal. A fault inside `append` that crash protection
-recovers counts as failed. Other counters report interpreted frames, compiled frames and parent chunks.
+carrier, continuation or tail chunk, and traversals that stopped early, such as on
+invalid chunk geometry, an unreadable frame, or an output buffer that filled during
+traversal. A fault inside `append` that crash protection recovers counts as failed.
+Other counters report interpreted frames, compiled frames and parent chunks.
 `walkvm_cont_barrier_hit` establishes that the workload exercised a frozen
 continuation boundary independently of whether its older callers were recovered.
 
