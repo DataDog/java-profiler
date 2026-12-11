@@ -1,6 +1,6 @@
 name: Coverage
 
-# Prototype: one glibc x64 cell plus the merge job. Run it by hand from the Actions tab.
+# Prototype: one glibc x64 cell plus the merge job. Run it from the Actions tab.
 # The cell runs `:ddprof-lib:coverageReport -PenableCoverage` natively, exports its data
 # with utils/export-coverage-cell.sh, and the merge job turns the exports into one C++
 # and one Java report with utils/merge-coverage.sh. See doc/building/CodeCoverage.md.
@@ -29,9 +29,10 @@ permissions:
   contents: read
   actions: read
 
-# A superseded run would only burn up to 180 minutes of runner time.
+# A run for the same branch, JDK and commit that a newer run replaces would only burn up to
+# 180 minutes of runner time.
 concurrency:
-  group: coverage-${{ github.ref }}
+  group: coverage-${{ github.ref }}-${{ inputs.java_version || '25' }}-${{ inputs.ref }}
   cancel-in-progress: true
 
 env:
@@ -121,7 +122,7 @@ jobs:
         with:
           fetch-depth: 0
           # The commit the cell built: the ref may have moved during the cell job.
-          ref: ${{ needs.cell.outputs.sha }}
+          ref: ${{ needs.cell.outputs.sha || inputs.ref || github.sha }}
       - name: Setup OS
         run: |
           sudo apt-get update

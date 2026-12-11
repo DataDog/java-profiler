@@ -7,7 +7,8 @@
 #
 # Usage: ./utils/export-coverage-cell.sh --out=DIR --libc=glibc|musl --arch=ARCH --jdk=JDK \
 #                                        --gradle-exit=N [--tests=PATTERN]
-#   --out=DIR         replaced: an earlier export in DIR is removed first
+#   --out=DIR         empty, or an earlier export (it holds .coverage-cell), which is replaced;
+#                     any other non-empty directory is refused
 #   --gradle-exit=N   exit code of the Gradle run; recorded so the merge can leave out a
 #                     cell whose Gradle was killed by a signal (128 or more)
 # Reports, JaCoCo data and classes that the run did not produce are skipped; the cell
