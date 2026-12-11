@@ -3,9 +3,9 @@ layout: default
 title: glibc-arm64-openj9-jdk8
 ---
 
-## glibc-arm64-openj9-jdk8 - ❌ FAIL
+## glibc-arm64-openj9-jdk8 - ✅ PASS
 
-**Date:** 2026-12-11 12:10:43 EST
+**Date:** 2026-12-11 12:18:44 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: glibc-arm64-openj9-jdk8
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 27 |
-| Sample Rate | 0.45/sec |
-| Health Score | 28% |
-| Threads | 8 |
+| CPU Samples | 25 |
+| Sample Rate | 0.42/sec |
+| Health Score | 26% |
+| Threads | 7 |
 | Allocations | 0 |
 
-#### Scenario 2: Tracer+Profiler ❌
+#### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
-| Status | FAIL |
-| CPU Samples | 1 |
-| Sample Rate | 0.02/sec |
-| Health Score | 1% |
-| Threads | 1 |
+| Status | PASS |
+| CPU Samples | 6 |
+| Sample Rate | 0.10/sec |
+| Health Score | 6% |
+| Threads | 6 |
 | Allocations | 0 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 33-33 cores)</summary>
 
 ```
-1797008782 33
-1797008787 33
-1797008792 33
-1797008797 33
-1797008802 33
-1797008807 33
-1797008812 33
-1797008817 33
-1797008822 33
-1797008827 33
-1797008832 33
-1797008838 33
-1797008843 33
-1797008848 33
-1797008853 33
-1797008858 33
-1797008863 33
-1797008868 33
-1797008873 33
-1797008878 33
+1797009262 33
+1797009267 33
+1797009272 33
+1797009277 33
+1797009282 33
+1797009287 33
+1797009292 33
+1797009297 33
+1797009302 33
+1797009307 33
+1797009312 33
+1797009317 33
+1797009322 33
+1797009327 33
+1797009332 33
+1797009337 33
+1797009342 33
+1797009347 33
+1797009352 33
+1797009357 33
 ```
 </details>
 
