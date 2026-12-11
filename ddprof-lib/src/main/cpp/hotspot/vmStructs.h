@@ -499,6 +499,9 @@ class VMStructs {
 
     static jfieldID _eetop;
     static jfieldID _klass;
+    // java_lang_Class::_klass_offset: where the mirror stores its Klass*.
+    // fromJavaClass_or_null reads the mirror field directly through it.
+    static int _klass_mirror_offset;
     static intptr_t _env_offset;
     static void* _java_thread_vtbl[6];
 
@@ -758,15 +761,28 @@ DECLARE(VMKlass)
         }
     }
 
-    // Returns nullptr when VMStructs, mirror, or CheckJNICalls makes the
-    // injected-field _klass JNI read unsafe (-Xcheck:jni aborts on it).
-    static VMKlass* fromJavaClass_or_null(JNIEnv* env, jclass cls) {
-        if (!VM::isHotspot() || _klass == nullptr || _check_jni_calls || cls == nullptr || type_size() == 0) {
+    // Reads the mirror's Klass* without entering a JNI entry point, so the
+    // fabricated jfieldID (_klass is a VMStructs offset cast) never reaches
+    // -Xcheck:jni validation or, with a JVMTI field-access watch active, the
+    // post_field_access_by_jni probe that asserts the ID resolves to a real
+    // field descriptor. A jobject on HotSpot is a handle whose slot holds the
+    // oop (JNIHandles::resolve is `*handle`), and the mirror stores its
+    // Klass* at java_lang_Class::_klass_offset. Returns nullptr when
+    // VMStructs, the mirror, or the read makes the lookup unsafe.
+    static VMKlass* fromJavaClass_or_null(jclass cls) {
+        if (!VM::isHotspot() || _klass == nullptr || _check_jni_calls || cls == nullptr ||
+            _klass_mirror_offset < 0 || type_size() == 0) {
+            return nullptr;
+        }
+        const void* mirror = SafeAccess::load(reinterpret_cast<void**>(cls));
+        if (mirror == nullptr) {
             return nullptr;
         }
         const void* raw = sizeof(VMKlass*) == 8
-            ? reinterpret_cast<const void*>(static_cast<intptr_t>(env->GetLongField(cls, _klass)))
-            : reinterpret_cast<const void*>(static_cast<intptr_t>(env->GetIntField(cls, _klass)));
+            ? reinterpret_cast<const void*>(SafeAccess::load(
+                  reinterpret_cast<void**>(reinterpret_cast<uintptr_t>(mirror) + _klass_mirror_offset)))
+            : reinterpret_cast<const void*>(static_cast<uintptr_t>(SafeAccess::load32(
+                  reinterpret_cast<int32_t*>(reinterpret_cast<uintptr_t>(mirror) + _klass_mirror_offset))));
         return VMKlass::cast_or_null(raw);
     }
 

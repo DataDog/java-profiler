@@ -91,6 +91,7 @@ DECLARE_LONG_CONSTANTS_DO(INIT_LONG_CONSTANT, INIT_LONG_CONSTANT)
 
 jfieldID VMStructs::_eetop = NULL;
 jfieldID VMStructs::_klass = NULL;
+int VMStructs::_klass_mirror_offset = -1;
 intptr_t VMStructs::_env_offset = -1;
 void* VMStructs::_java_thread_vtbl[6];
 
@@ -348,7 +349,8 @@ void VMStructs::resolveOffsets() {
     assert(VM::isHotspot() && "Should not reach here");
 
     if (_klass_offset_addr != NULL) {
-        _klass = (jfieldID)(uintptr_t)(*(int*)_klass_offset_addr << 2 | 2);
+        _klass_mirror_offset = *(int*)_klass_offset_addr;
+        _klass = (jfieldID)(uintptr_t)(_klass_mirror_offset << 2 | 2);
     }
 
     VMFlag* ccp = VMFlag::find("UseCompressedClassPointers");

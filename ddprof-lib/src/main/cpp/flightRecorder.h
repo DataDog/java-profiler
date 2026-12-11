@@ -696,6 +696,9 @@ private:
                            bool hidden, bool authoritative);
   void recordClassHidden(u32 class_id, const char *stored_name, size_t stored_name_len,
                          bool hidden, bool authoritative);
+  // The verdict vs the name-heuristic form, for callers holding the hidden
+  // state but not the stored name (vtable receivers).
+  void recordClassHidden(u32 class_id, bool hidden, bool name_hidden);
   bool has_prefix(const char *str, const char *prefix) const {
     return strncmp(str, prefix, strlen(prefix)) == 0;
   }

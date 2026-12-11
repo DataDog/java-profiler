@@ -436,10 +436,18 @@ bool Lookup::fillJavaMethodInfo(MethodInfo *mi, jmethodID method,
 void Lookup::recordClassHidden(u32 class_id, const char *stored_name,
                                size_t stored_name_len, bool hidden,
                                bool authoritative) {
-  if (_class_hidden == nullptr || class_id == 0 || !authoritative) {
+  if (!authoritative) {
     return;
   }
-  if (hidden != JVMSupport::isHiddenClassName(stored_name, stored_name_len)) {
+  recordClassHidden(class_id, hidden,
+                    JVMSupport::isHiddenClassName(stored_name, stored_name_len));
+}
+
+void Lookup::recordClassHidden(u32 class_id, bool hidden, bool name_hidden) {
+  if (_class_hidden == nullptr || class_id == 0) {
+    return;
+  }
+  if (hidden != name_hidden) {
     _class_hidden->set(class_id, hidden);
   } else {
     // Last verdict wins: an id can be re-interned by a later class of the
@@ -708,6 +716,14 @@ Lookup::VTableReceiverEntry Lookup::resolveVTableReceiverCached(void *sym, jint 
     static const char kName[] = "<unresolved_vtable_receiver>";
     entry.class_id = _classes->lookupDuringDump(kName, sizeof(kName) - 1, Profiler::maxClassMapSize());
     entry.hidden = false;
+  } else if (bci != BCI_VTABLE_RECEIVER) {
+    // The capture's verdict is authoritative for the class record too: an
+    // ordinary receiver named e.g. app/123 would otherwise leave
+    // writeClasses() to flag Class.hidden from the numeric-suffix heuristic
+    // while Method.hidden is false. The unknown state has no verdict and
+    // keeps the class pool's name heuristic.
+    recordClassHidden(entry.class_id, bci == BCI_VTABLE_RECEIVER_HIDDEN,
+                      entry.hidden);
   }
   _vtable_receiver_cache[sym] = entry;
   return entry;
