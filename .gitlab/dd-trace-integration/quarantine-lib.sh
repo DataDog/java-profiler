@@ -338,7 +338,10 @@ quarantine_find() {
       grep -qE '^(SUCCESS: All validations passed|VALIDATION_FAILED: Validation checks did not pass)' "${logfile}" || continue
       # The signature excuses only its own failure: any other failure marker
       # in the log (an independent regression) keeps the scenario gating.
-      if grep -E 'ERROR|Query evaluation failed' "${logfile}" | grep -qvF -- "${signature}"; then
+      # No -q on the inner grep: -q exits on the first non-matching line and,
+      # with pipefail, SIGPIPEs the upstream grep into a false negative that
+      # quarantines a log with an independent regression.
+      if grep -E 'ERROR|Query evaluation failed' "${logfile}" | grep -vF -- "${signature}" >/dev/null; then
         continue
       fi
     fi
