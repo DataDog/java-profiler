@@ -72,11 +72,14 @@ asset job fails and leaves a draft. The message links to the workflow summary,
 which links to the draft. If the draft lookup fails after retries, the alert
 instead says the release state is unknown and links to the failed run.
 Manually dispatching a GitHub workflow does not trigger an alert. Retrying
-the GitLab job can repeat an alert.
+the GitLab job, or rerunning the tag-push `Github Release` workflow over an
+existing draft, can repeat an alert.
 
 Review the notes promptly on a new draft. If publication is still blocked, fix
 the failure and rerun `Update Release Assets` for the same tag. Do not publish
-manually while assets are missing. If the GitHub API or Slack notifier fails,
+manually while assets are missing. That rerun cannot create a missing release:
+if `Github Release` failed before creating the draft, rerun `Github Release`
+for the tag first. If the GitHub API or Slack notifier fails,
 check the GitLab job log and the GitHub workflow summaries. The watcher does
 not gate the build or release.
 
