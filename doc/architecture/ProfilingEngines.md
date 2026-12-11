@@ -715,7 +715,8 @@ one-second buckets of the TSC (one lock-free CAS on a packed bucket/count word).
 `vparkrate` events of a bucket are recorded at weight 1. Event n after that falls in step
 `N = pow2ceil(ceil(n / vparkrate))`, which covers `vparkrate * N / 2` arrivals. Each step cuts
 its arrivals into blocks of `N` and records the arrival at offset `phase` of every block with
-weight `N`, where `phase` is a hash of the recording's seed (the start tick), the bucket, `N` and the block index, so recordings sample different parks. A block that the bucket ends in the
+weight `N`, where `phase` is a hash of the recording seed, the bucket, `N` and the block index.
+The seed is the TSC tick at `Profiler::start()`, so recordings sample different parks. A block that the bucket ends in the
 middle of is recorded with probability length / `N`, so the expected weight sum of a bucket
 equals its eligible count and each step adds less than `N` of error. The recorded count grows
 logarithmically with the load. The decision uses arrival order only, never the duration, and

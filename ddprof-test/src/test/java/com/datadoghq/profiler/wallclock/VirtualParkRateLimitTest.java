@@ -94,6 +94,7 @@ public class VirtualParkRateLimitTest extends AbstractProfilerTest {
     int weightedSteps = Long.numberOfTrailingZeros(maxStep(total, BUDGET));
     long maxEventsPerBucket = BUDGET + (long) weightedSteps * ((BUDGET + 1) / 2);
     long maxEvents = (runSeconds + 2) * maxEventsPerBucket;
+    assertTrue(events_seen < total, "the limiter must cut the work: " + events_seen);
     assertTrue(
         events_seen <= maxEvents,
         "the limiter must bound the work across buckets: " + events_seen + " > " + maxEvents);

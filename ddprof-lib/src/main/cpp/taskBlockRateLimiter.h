@@ -11,7 +11,7 @@
 #include <atomic>
 
 // Caps the stack-capture cost of virtual-thread park TaskBlocks: after `budget` events per
-// one-second bucket, one arrival per block of N is emitted with weight N, at a hashed offset.
+// one-second bucket, one arrival per block of N is emitted with weight N, at an offset hashed with the recording's seed.
 // The pick ignores the park duration, so a bucket's weight sum is unbiased. See ProfilingEngines.md.
 class alignas(64) TaskBlockRateLimiter {
  public:
@@ -21,7 +21,7 @@ class alignas(64) TaskBlockRateLimiter {
   // Sets the per-second budget (0 disables limiting), the recording's phase seed, and forgets
   // the previous recording's bucket. Called before TaskBlocks are enabled, so no admit() runs
   // concurrently. Distinct seeds make recordings sample different arrival positions.
-  void configure(u32 budget, u64 seed = 0) {
+  void configure(u32 budget, u64 seed) {
     _budget.store(budget, std::memory_order_relaxed);
     _seed.store(seed, std::memory_order_relaxed);
     _state.store(0, std::memory_order_relaxed);
@@ -48,7 +48,8 @@ class alignas(64) TaskBlockRateLimiter {
     if (weight == 1) return 1;
     // Arrivals before this step: budget * weight / 2 (the step covers the same number again).
     u64 offset = count - 1 - static_cast<u64>(budget) * weight / 2;
-    return offset % weight == phase(_seed.load(std::memory_order_relaxed), current_bucket, weight, offset / weight) ? weight : 0;
+    u64 seed = _seed.load(std::memory_order_relaxed);
+    return offset % weight == phase(seed, current_bucket, weight, offset / weight) ? weight : 0;
   }
 
   // Pseudo-random offset in [0, step) for one block of `step` arrivals (splitmix64 finalizer);

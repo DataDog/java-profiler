@@ -1654,7 +1654,7 @@ protected:
     previous_start_ticks = Profiler::instance()->taskBlockStartTicks();
     Profiler::instance()->setTaskBlockStartTicksForTest(RECORDING_START);
     ProfilerTestAccessor::exchangeTaskBlockEnabled(true);
-    Profiler::instance()->virtualParkLimiter().configure(TaskBlockRateLimiter::DEFAULT_BUDGET);
+    Profiler::instance()->virtualParkLimiter().configure(TaskBlockRateLimiter::DEFAULT_BUDGET, 0);
     g_virtual_record_calls.store(0, std::memory_order_relaxed);
     g_virtual_record_event = TaskBlockEvent{};
     Profiler::setTaskBlockRecordOverrideForTest(recordVirtualTaskBlockForTest);
@@ -1694,7 +1694,7 @@ TEST_F(VirtualParkExitTest, EligibleParkIsRecordedUnderTheVirtualIdentity) {
 }
 
 TEST_F(VirtualParkExitTest, UnderBudgetEventsCarryWeightOne) {
-  Profiler::instance()->virtualParkLimiter().configure(10);
+  Profiler::instance()->virtualParkLimiter().configure(10, 0);
   u64 end = RECORDING_START + TSC::frequency();
   EXPECT_TRUE(recordVirtualParkExit(1, nullptr, identity, tenMillisNanos(), 0, 0, end));
   EXPECT_EQ(1u, g_virtual_record_event._weight);
@@ -1702,7 +1702,7 @@ TEST_F(VirtualParkExitTest, UnderBudgetEventsCarryWeightOne) {
 }
 
 TEST_F(VirtualParkExitTest, OverBudgetEventsAreSampledWithWeightAndCounted) {
-  Profiler::instance()->virtualParkLimiter().configure(4);
+  Profiler::instance()->virtualParkLimiter().configure(4, 0);
   u64 end = RECORDING_START + TSC::frequency();
   u64 weight_sum = 0;
   int emitted = 0;
@@ -1721,7 +1721,7 @@ TEST_F(VirtualParkExitTest, OverBudgetEventsAreSampledWithWeightAndCounted) {
 }
 
 TEST_F(VirtualParkExitTest, FailedRecordCountsTheWeightItStoodFor) {
-  Profiler::instance()->virtualParkLimiter().configure(2);
+  Profiler::instance()->virtualParkLimiter().configure(2, 0);
   g_record_result.store(Profiler::TaskBlockRecordResult::RECORD_FAILED);
   u64 end = RECORDING_START + TSC::frequency();
   // Events 1 and 2 are admitted at weight 1; events 3 and 4 form one block, one admitted at 2.
@@ -1736,7 +1736,7 @@ TEST_F(VirtualParkExitTest, FailedRecordCountsTheWeightItStoodFor) {
 }
 
 TEST_F(VirtualParkExitTest, SuccessfulRecordLosesNoWeight) {
-  Profiler::instance()->virtualParkLimiter().configure(1);
+  Profiler::instance()->virtualParkLimiter().configure(1, 0);
   u64 end = RECORDING_START + TSC::frequency();
   EXPECT_TRUE(recordVirtualParkExit(1, nullptr, identity, tenMillisNanos(), 0, 0, end));
   EXPECT_EQ(0, Counters::getCounter(TASK_BLOCK_VIRTUAL_RATE_FAILED));
@@ -1745,7 +1745,7 @@ TEST_F(VirtualParkExitTest, SuccessfulRecordLosesNoWeight) {
 
 // Platform TaskBlocks must bypass the virtual-thread limiter even when it is exhausted.
 TEST_F(VirtualParkExitTest, PlatformTaskBlocksAreNeverSampled) {
-  Profiler::instance()->virtualParkLimiter().configure(1);
+  Profiler::instance()->virtualParkLimiter().configure(1, 0);
   u64 end = RECORDING_START + TSC::frequency();
   EXPECT_TRUE(recordVirtualParkExit(1, nullptr, identity, tenMillisNanos(), 0, 0, end));
   for (int i = 0; i < 8; i++) recordVirtualParkExit(1, nullptr, identity, tenMillisNanos(), 0, 0, end);
@@ -1774,7 +1774,7 @@ TEST_F(VirtualParkExitTest, PlatformTaskBlocksAreNeverSampled) {
 }
 
 TEST_F(VirtualParkExitTest, SamplingIgnoresTheParkDuration) {
-  Profiler::instance()->virtualParkLimiter().configure(2);
+  Profiler::instance()->virtualParkLimiter().configure(2, 0);
   u64 end = RECORDING_START + TSC::frequency();
   // Alternating long and short eligible parks: the 1-in-N picks must not favor either.
   int long_emitted = 0, short_emitted = 0;
@@ -1788,7 +1788,7 @@ TEST_F(VirtualParkExitTest, SamplingIgnoresTheParkDuration) {
   // Counter-based selection keeps picking the same parity; what matters is that the decision
   // is a function of arrival order: replaying with swapped durations yields the same indices.
   int swapped_long = 0, swapped_short = 0;
-  Profiler::instance()->virtualParkLimiter().configure(2);
+  Profiler::instance()->virtualParkLimiter().configure(2, 0);
   for (int i = 0; i < 64; i++) {
     bool is_long = (i % 2) != 0;
     u64 nanos = is_long ? 500ull * 1000 * 1000 : tenMillisNanos();
@@ -1801,7 +1801,7 @@ TEST_F(VirtualParkExitTest, SamplingIgnoresTheParkDuration) {
 }
 
 TEST_F(VirtualParkExitTest, IneligibleParksDoNotConsumeTheBudget) {
-  Profiler::instance()->virtualParkLimiter().configure(1);
+  Profiler::instance()->virtualParkLimiter().configure(1, 0);
   u64 end = RECORDING_START + TSC::frequency();
   for (int i = 0; i < 5; i++) {
     EXPECT_FALSE(recordVirtualParkExit(1, nullptr, identity, 500 * 1000, 0, 0, end));
