@@ -90,6 +90,7 @@ jobs:
           # The build picks clang++, so gcovr needs the llvm-cov of the same major version.
           # apt puts it under /usr/lib/llvm-N/bin, which the coverage tool check reads from PATH.
           clang_major=$(clang++ --version | sed -n 's/.*clang version \([0-9][0-9]*\).*/\1/p' | head -n 1)
+          [ -n "$clang_major" ] || { echo "::error::cannot read the clang++ major version"; exit 1; }
           sudo apt-get install -y "llvm-$clang_major"
           echo "/usr/lib/llvm-$clang_major/bin" >> "$GITHUB_PATH"
       - name: Extract Versions
@@ -144,6 +145,7 @@ jobs:
         run: |
           # One matching artifact is extracted straight into cells/, several into one subdirectory each.
           mapfile -t cells < <(find cells -name cell.properties -exec dirname {} \; | sort)
+          [ "${#cells[@]}" -gt 0 ] || { echo "::error::no cell with a cell.properties was downloaded"; exit 1; }
           ./utils/merge-coverage.sh --source-root=. --out=merged "${cells[@]}"
       - name: Add summary
         if: always() && hashFiles('merged/summary.md') != ''
