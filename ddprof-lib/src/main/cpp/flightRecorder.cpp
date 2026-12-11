@@ -694,7 +694,7 @@ Lookup::VTableReceiverEntry Lookup::resolveVTableReceiverCached(void *sym, jint 
     // A later sample of the same Symbol can carry a fresher verdict (flags
     // readable where an earlier capture raced an unload); record it even on
     // the cache hit so the class pool never keeps a first-come unknown.
-    if (bci != BCI_VTABLE_RECEIVER) {
+    if (bci != BCI_VTABLE_RECEIVER && cached->second.resolved) {
       recordClassHidden(cached->second.class_id, bci == BCI_VTABLE_RECEIVER_HIDDEN,
                         cached->second.hidden);
     }
@@ -705,7 +705,7 @@ Lookup::VTableReceiverEntry Lookup::resolveVTableReceiverCached(void *sym, jint 
   // (deeply nested LambdaForm signatures, large CGLIB proxies) and are
   // recorded as resolve failures via the sentinel below.
   char buf[4096];
-  VTableReceiverEntry entry{0, false};
+  VTableReceiverEntry entry{0, false, false};
   // Rename "+0x" to ".0x" for the authoritative HIDDEN state, and for the
   // UNKNOWN state on JDK 24+ where the access flag is not exported and the
   // name shape is the only signal (matching readMethod and the JVMTI class
@@ -731,6 +731,7 @@ Lookup::VTableReceiverEntry Lookup::resolveVTableReceiverCached(void *sym, jint 
     // keeps the class pool's name heuristic.
     recordClassHidden(entry.class_id, bci == BCI_VTABLE_RECEIVER_HIDDEN,
                       entry.hidden);
+    entry.resolved = true;
   }
   _vtable_receiver_cache[sym] = entry;
   return entry;

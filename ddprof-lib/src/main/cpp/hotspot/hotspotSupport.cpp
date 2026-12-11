@@ -1840,10 +1840,19 @@ void HotspotSupport::beforeClassRedefinition(jvmtiEnv *jvmti, JNIEnv *jni, jclas
         return;
     }
     PendingExceptionScope pending(jni);
+    // The hook may receive another agent's global reference of the class.
+    // Re-resolve it into a fresh local reference through JNI so the mirror
+    // read in fromJavaClass_or_null() sees a plain handle slot regardless of
+    // how the caller's reference is encoded.
+    jclass mirror = reinterpret_cast<jclass>(jni->NewLocalRef(klass));
+    if (mirror == nullptr) {
+        return;
+    }
     // Only redefined classes are registered, so the mark has a place to live.
     // An entry stays after a call JVMTI rejects (without a lasting mark), and
     // is purged when the table next grows after its class is unloaded.
-    const void* vm_klass = VMKlass::fromJavaClass_or_null(klass);
+    const void* vm_klass = VMKlass::fromJavaClass_or_null(mirror);
+    jni->DeleteLocalRef(mirror);
     if (vm_klass != nullptr && _klass_registry.add(jni, vm_klass, klass) &&
         _klass_registry.beginRedefinition(vm_klass)) {
         Counters::increment(KLASS_REGISTRY_REDEFINITIONS_MARKED);
@@ -1863,9 +1872,16 @@ void HotspotSupport::afterClassRedefinition(jvmtiEnv *jvmti, JNIEnv *jni, jclass
         return;
     }
     PendingExceptionScope pending(jni);
+    // See beforeClassRedefinition(): resolve through a fresh local reference
+    // first, the caller's reference may be a tagged global handle.
+    jclass mirror = reinterpret_cast<jclass>(jni->NewLocalRef(klass));
+    if (mirror == nullptr) {
+        return;
+    }
     // The caller holds `klass` throughout the call, so the class cannot have
     // been unloaded, and its Klass* still names the entry begin marked.
-    _klass_registry.endRedefinition(VMKlass::fromJavaClass_or_null(klass), succeeded);
+    _klass_registry.endRedefinition(VMKlass::fromJavaClass_or_null(mirror), succeeded);
+    jni->DeleteLocalRef(mirror);
     // The class's raw frames are refused from now on, so give its later
     // frames jmethodIDs. After a failed call nothing changed: its frames
     // stay raw and resolvable.

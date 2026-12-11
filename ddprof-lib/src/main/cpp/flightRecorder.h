@@ -623,6 +623,9 @@ public:
   struct VTableReceiverEntry {
     u32 class_id;
     bool hidden;
+    // False for the failed-resolve sentinel row: overrides must never be
+    // recorded against that shared class id.
+    bool resolved;
   };
   std::unordered_map<void*, VTableReceiverEntry, std::hash<void*>, std::equal_to<void*>,
                       CountingAllocator<std::pair<void* const, VTableReceiverEntry>, NM_JFR_BUFFERS>>

@@ -23,6 +23,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <map>
 #include <set>
 #include <string>
@@ -393,6 +394,13 @@ public:
     }
 
 private:
+    // A fresh handle slot for the oop, the way NewLocalRef hands production a
+    // plain local reference regardless of the incoming reference's encoding.
+    jobject wrapLocal(void* oop) {
+        _local_handles.push_back(FakeHandle{reinterpret_cast<FakeObject*>(oop)});
+        return reinterpret_cast<jclass>(&_local_handles.back());
+    }
+
     jobject resolve(jobject ref) {
         FakeWeak* w = reinterpret_cast<FakeWeak*>(ref);
         if (_weaks.count(w) != 0) {
@@ -443,7 +451,7 @@ private:
     static jobject JNICALL newLocalRef(JNIEnv*, jobject ref) {
         checkNoException();
         s_instance->new_local_ref_calls++;
-        return s_instance->resolve(ref);
+        return s_instance->wrapLocal(s_instance->resolve(ref));
     }
     static void JNICALL deleteLocalRef(JNIEnv*, jobject) {}
     // VMKlass::fromJavaClass() reads java.lang.Class.klass through this.
@@ -506,6 +514,8 @@ private:
     std::set<FakeWeak*> _weaks;
     // Address-stable handle slots for the FakeObjects handed to production.
     std::map<FakeObject*, FakeHandle> _handles;
+    // Local references created by newLocalRef(); deque keeps slots stable.
+    std::deque<FakeHandle> _local_handles;
     int _throwable = 0;  // what ExceptionOccurred() returns
 };
 FakeJvm* FakeJvm::s_instance = nullptr;
