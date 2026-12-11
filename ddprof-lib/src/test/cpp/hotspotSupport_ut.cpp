@@ -408,8 +408,9 @@ TEST_F(VtableReceiverCaptureTest, UnknownInflatedMarkIsNotDecoded) {
 }
 
 // The capture records the receiver's hidden status in the frame bci: JDK 15-23
-// reads the access flags (HIDDEN / ORDINARY); JDK 11-14, 24+, and unreadable
-// flags leave the unknown BCI_VTABLE_RECEIVER.
+// reads the access flags (HIDDEN / ORDINARY); JDK 11-14 reads the anonymous
+// misc bit (ORDINARY for a readable clear verdict, anonymous receivers are
+// dropped); JDK 24+ and unreadable flags leave the unknown BCI_VTABLE_RECEIVER.
 TEST_F(VtableReceiverCaptureTest, TriStateBciFromAccessFlags) {
     static constexpr uint32_t JVM_ACC_IS_HIDDEN_CLASS = 0x04000000;
     struct FakeSym { uint16_t len; char body[8]; };
@@ -431,13 +432,27 @@ TEST_F(VtableReceiverCaptureTest, TriStateBciFromAccessFlags) {
     EXPECT_EQ(reinterpret_cast<VMSymbol*>(&sym), capture(0x1000, 0x2000, 0x3000, &bci));
     EXPECT_EQ(BCI_VTABLE_RECEIVER_HIDDEN, bci);
 
-    // JDK 24+ and JDK 13 cannot read the access flags -> unknown state.
+    // JDK 24+ cannot read the access flags -> unknown state; JDK 13 here has
+    // no _misc_flags offset in this fixture, so the anonymous read fails and
+    // the state stays unknown (the readable verdict is covered by
+    // Jdk11To16AnonymousReceiverIsDropped).
     _vm.setHotspotVersion(24);
     EXPECT_EQ(reinterpret_cast<VMSymbol*>(&sym), capture(0x1000, 0x2000, 0x3000, &bci));
     EXPECT_EQ(BCI_VTABLE_RECEIVER, bci);
     _vm.setHotspotVersion(13);
     EXPECT_EQ(reinterpret_cast<VMSymbol*>(&sym), capture(0x1000, 0x2000, 0x3000, &bci));
     EXPECT_EQ(BCI_VTABLE_RECEIVER, bci);
+    // The 11-14 gate's other boundary: JDK 11 and 14 with a readable
+    // not-anonymous verdict also land on ORDINARY (misc offset still unset
+    // here would be unknown, so read it via the drop-test layout by pointing
+    // the offset at the fixture's misc field).
+    _layout.setInstanceKlassMiscFlagsOffset((int)offsetof(FakeKlass, misc_flags));
+    _layout.setMiscIsAnonymousConstants(1 << 5, -1);
+    for (int v : {11, 14}) {
+        _vm.setHotspotVersion(v);
+        EXPECT_EQ(reinterpret_cast<VMSymbol*>(&sym), capture(0x1000, 0x2000, 0x3000, &bci));
+        EXPECT_EQ(BCI_VTABLE_RECEIVER_ORDINARY, bci) << "version " << v;
+    }
 
     // JDK 15-16 with an unreadable _misc_flags offset: the hidden access bit
     // still wins when set; when clear, the anonymous verdict is unknown, so
@@ -488,7 +503,9 @@ TEST_F(VtableReceiverCaptureTest, Jdk11To16AnonymousReceiverIsDropped) {
     jint bci = 0;
     long long dropped = Counters::getCounter(VTABLE_RECEIVER_ANON_DROPPED);
     EXPECT_EQ(reinterpret_cast<VMSymbol*>(&sym), capture(0x1000, 0x2000, 0x3000, &bci));
-    EXPECT_EQ(BCI_VTABLE_RECEIVER, bci);
+    // A readable not-anonymous verdict is authoritative ORDINARY: the unknown
+    // state's name heuristic would flag an ordinary class named app/123.
+    EXPECT_EQ(BCI_VTABLE_RECEIVER_ORDINARY, bci);
     EXPECT_EQ(dropped, Counters::getCounter(VTABLE_RECEIVER_ANON_DROPPED));
 
     fk.misc_flags = MISC_IS_UNSAFE_ANONYMOUS;
@@ -496,12 +513,13 @@ TEST_F(VtableReceiverCaptureTest, Jdk11To16AnonymousReceiverIsDropped) {
     EXPECT_EQ(dropped + 1, Counters::getCounter(VTABLE_RECEIVER_ANON_DROPPED));
 
     // An array receiver (name '[') skips the InstanceKlass-only misc-flags read
-    // and is never dropped.
+    // and is never dropped; its readable non-anonymous verdict lands on
+    // ORDINARY too.
     FakeSym array_sym{6, {'[', 'L', 'j', 'a', 'v', 'a'}};
     fk.name = &array_sym;
     fk.misc_flags = MISC_IS_UNSAFE_ANONYMOUS;
     EXPECT_EQ(reinterpret_cast<VMSymbol*>(&array_sym), capture(0x1000, 0x2000, 0x3000, &bci));
-    EXPECT_EQ(BCI_VTABLE_RECEIVER, bci);
+    EXPECT_EQ(BCI_VTABLE_RECEIVER_ORDINARY, bci);
     EXPECT_EQ(dropped + 1, Counters::getCounter(VTABLE_RECEIVER_ANON_DROPPED));
 }
 
