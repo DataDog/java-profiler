@@ -9,7 +9,8 @@
 #include "hotspot/vmStructs.h"
 
 // Declined: a precondition excluded recovery before any chunk was read.
-// Failed: chunk traversal stopped early; frames already appended stay.
+// Failed: invalid continuation state, or traversal stopped early (also on a full
+// output buffer); frames already appended stay.
 enum class FrozenRecovery { Declined, Failed, Recovered };
 
 // Reads frozen callers while walkVM's fault recovery is installed. No JNI,
