@@ -482,6 +482,21 @@ watch-github-release:
   script:
     - python3 .gitlab/build-deploy/watch_release.py
 
+# Manual-only plumbing check for the release-alert path: pinned image, .deploy-sa
+# identity, SSM lookup and Slack delivery. Posts a clearly labeled message with
+# no mention. Play it from a branch pipeline; it never runs automatically.
+notify-slack-smoke:
+  extends: .deploy-sa
+  stage: notify
+  needs: []
+  rules:
+    - when: manual
+  allow_failure: true
+  image: registry.ddbuild.io/slack-notifier:v91289620-4ec922a-latest@sha256:06b24f392ccc383d371c72001520a254edef523bc0bfdc445f487106107b4202
+  tags: ["arch:amd64"]
+  script:
+    - python3 .gitlab/build-deploy/post_release_alert.py C07AM7GD8AG "Release-alert plumbing smoke test from a branch pipeline. Not a release alert; no mention intended."
+
 include:
   - local: .gitlab/common.yml
   - local: .gitlab/dd-trace-integration/.gitlab-ci.yml
