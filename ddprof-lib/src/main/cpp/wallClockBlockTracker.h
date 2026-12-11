@@ -411,10 +411,9 @@ public:
 
     // Dump rotation stamps, read and written only by the dump or stop thread under
     // Profiler::_state_lock, so they need no atomics. A stamp carries the run generation it
-    // was written for, so a later run on the slot reads as never captured.
-    u64 beginSegmentDump() { return ++_segment_dump_seq; }
+    // was written for, so a later run on the slot reads as never captured (0).
     u64 segmentAttempt(ThreadFilter::SlotID slot_id, u64 generation) const;
-    void stampSegmentAttempt(ThreadFilter::SlotID slot_id, u64 generation, u64 dump_seq);
+    void stampSegmentAttempt(ThreadFilter::SlotID slot_id, u64 generation, u64 dump_ticks);
 
     using TailFlush = std::function<bool(ThreadFilter::SlotID, int, bool)>;
     // Wired once before registry use. Only the drained stop path passes blocking=true;
@@ -504,9 +503,9 @@ private:
     struct SegmentState {
         std::atomic<u64> control{0};
         std::atomic<u64> start[2]{};
-        // Dump-thread only: the run generation and dump sequence of the last capture.
+        // Dump-thread only: the run generation and dump ticks of the last capture.
         u64 attempt_generation = 0;
-        u64 attempt_seq = 0;
+        u64 attempt_ticks = 0;
     };
     SegmentState* segmentForId(ThreadFilter::SlotID slot_id) const;
     void openSegment(ThreadFilter::SlotID slot_id, u64 generation, u64 start_ticks);
@@ -548,7 +547,6 @@ private:
     };
     // Signal paths only load backing; only the destructor reclaims it.
     std::atomic<SlotStorage*> _storage{nullptr};
-    u64 _segment_dump_seq = 0;
 
 #ifdef UNIT_TEST
     std::atomic<bool> _allocation_failure{false};

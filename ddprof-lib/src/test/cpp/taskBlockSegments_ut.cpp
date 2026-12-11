@@ -461,22 +461,57 @@ TEST_F(TaskBlockSegmentsTest, StackRejectedRunsYieldCapSlotsToEligibleOnesAtLate
   }
 }
 
+// Runs that enter after a dump must not overtake a run that dump captured: its unreported
+// time starts at that dump, so it is older than theirs.
+TEST_F(TaskBlockSegmentsTest, FreshRunsDoNotStarveAPreviouslyCapturedRun) {
+  constexpr size_t kCap = 2;
+  u64 token = enter(10 * kMs);
+  const u64 first_dump = 20 * kMs;
+  RecordingSink sink;
+  {
+    OpenTaskBlockSegments segments(64);
+    segments.collectWithoutStacksForTest(&filter, &tracker, first_dump, false, kCap);
+    ASSERT_EQ(1, segments.emit(&sink, &filter, &tracker, first_dump, false));
+  }
+  for (size_t i = 0; i < kCap; i++) {
+    ThreadFilter::SlotID s = filter.registerThread(kTid + 500 + static_cast<int>(i));
+    ASSERT_GE(s, 0);
+    ASSERT_NE(0ULL, tracker.enterBlockedRun(&filter, s, OSThreadState::SLEEPING,
+                                            BlockRunOwner::TASK_BLOCK, first_dump + (i + 1) * kMs));
+  }
+  const u64 second_dump = first_dump + 20 * kMs;
+  {
+    OpenTaskBlockSegments segments(64);
+    segments.collectWithoutStacksForTest(&filter, &tracker, second_dump, false, kCap);
+    EXPECT_EQ(static_cast<int>(kCap), segments.emit(&sink, &filter, &tracker, second_dump, false));
+  }
+  ASSERT_EQ(1 + kCap, sink.segments.size());
+  const RecordedSegment* again = nullptr;
+  for (size_t i = 1; i < sink.segments.size(); i++) {
+    if (sink.segments[i].tid == kTid) again = &sink.segments[i];
+  }
+  ASSERT_NE(nullptr, again) << "fresh runs took every cap slot from the captured run";
+  EXPECT_EQ(first_dump, again->event._start);
+  EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_SEGMENTS_DEFERRED)) << "the newest fresh run waits";
+  EXPECT_TRUE(exitRun(token).segment_advanced);
+}
+
 // A stamp written for run A (a dump that read A before A closed) must not mark the run B that
 // then opened on the same slot.
 TEST_F(TaskBlockSegmentsTest, StampOfAClosedRunDoesNotMarkTheNextRunOnTheSlot) {
   u64 token_a = enter(10 * kMs);
   WallClockBlockTracker::OpenSegment a;
   ASSERT_TRUE(tracker.readOpenSegment(slot, a));
-  const u64 seq = tracker.beginSegmentDump();
+  const u64 stamp = 15 * kMs;
   exitRun(token_a);
   u64 token_b = enter(20 * kMs);
   WallClockBlockTracker::OpenSegment b;
   ASSERT_TRUE(tracker.readOpenSegment(slot, b));
   ASSERT_NE(a.generation(), b.generation());
-  tracker.stampSegmentAttempt(slot, a.generation(), seq);
+  tracker.stampSegmentAttempt(slot, a.generation(), stamp);
   EXPECT_EQ(0u, tracker.segmentAttempt(slot, b.generation())) << "B was never captured";
-  tracker.stampSegmentAttempt(slot, b.generation(), seq + 1);
-  EXPECT_EQ(seq + 1, tracker.segmentAttempt(slot, b.generation()));
+  tracker.stampSegmentAttempt(slot, b.generation(), stamp + kMs);
+  EXPECT_EQ(stamp + kMs, tracker.segmentAttempt(slot, b.generation()));
   exitRun(token_b);
 }
 

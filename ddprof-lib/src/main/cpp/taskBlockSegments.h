@@ -43,7 +43,7 @@ class OpenTaskBlockSegments {
 
   // Step 1, before any recording stripe: selects open segments of at least 1 ms whose slot,
   // state, generation and context window qualify, at most kCaptureCap unless final_dump
-  // (least recently captured, then oldest), and captures their stacks. Needs a JNI-attached caller.
+  // (least recently captured or entered first), and captures their stacks. Needs a JNI-attached caller.
   void collect(ThreadFilter* registry, WallClockBlockTracker* tracker, bool final_dump);
 
   // Candidates a dump captures; stop closes every segment, so it captures all.
@@ -71,8 +71,8 @@ class OpenTaskBlockSegments {
     ThreadFilter::SlotID slot;
     int tid;
     WallClockBlockTracker::OpenSegment segment;
-    // The run's last capturing dump sequence (0 for never); orders the cap's selection.
-    u64 attempt;
+    // The later of the run's last capturing dump ticks and its segment start; orders the cap.
+    u64 rotation;
     // Index into _stacks, or -1 without a captured stack.
     int stack;
   };

@@ -707,10 +707,12 @@ elapsed part of the segment, so a long block contributes to every chunk it spans
    one `GetThreadListStackTraces` call. The jthreads come from `GetAllThreads`,
    matched by native tid.
    A non-final dump captures at most 64 candidates (an unmeasured default; a thread list
-   stops the VM once on HotSpot 17, 21 and 25, J9 and Zing unverified), least recently
-   captured first, then oldest. The dump stamps each captured run with its sequence number
-   and run generation, so a new run reads as never captured. Others keep their segment, and
-   `task_block_segments_deferred` adds each dump's deferrals. Stop captures all.
+   stops the VM once on HotSpot 17, 21 and 25, J9 and Zing unverified). It orders them by
+   the later of their last capture and their segment start, oldest first, so a run that
+   enters after a capture cannot overtake the captured run. The dump stamps each captured
+   run with its ticks and run generation, so a new run reads as never captured. Others keep
+   their segment, and `task_block_segments_deferred` adds each dump's deferrals. Stop
+   captures all.
 2. Under the stripes, `emit()` writes `[start, dump_ticks)` for each candidate
    whose segment is unchanged. The segment must also pass the exit's context-window
    check. JVMTI must report the state that matches the block state: SLEEPING,

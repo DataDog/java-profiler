@@ -78,23 +78,23 @@ void OpenTaskBlockSegments::selectCandidates(ThreadFilter* registry, WallClockBl
     int tid = identity != nullptr ? identity->nativeTid() : -1;
     OSThreadState state;
     if (tid < 0 || !reportableSegment(registry, tracker, slot, tid, segment, state)) continue;
-    _candidates.push_back({slot, tid, segment, tracker->segmentAttempt(slot, segment.generation()), -1});
+    u64 last_capture = tracker->segmentAttempt(slot, segment.generation());
+    _candidates.push_back({slot, tid, segment, std::max(last_capture, segment.start), -1});
   }
-  const u64 dump_seq = tracker->beginSegmentDump();
   if (_candidates.size() > capture_limit) {
-    // Least recently captured first, then oldest segment: a run that emit() rejects after
-    // capture (an idle abandoned interval) is stamped and yields to the others next dump.
-    // A deferred run is not advanced; a later dump or its exit reports it.
+    // Least recently captured or entered first: a run that entered after another's capture
+    // cannot overtake it, and a run that emit() rejects after capture (an idle abandoned
+    // interval) does not keep its old start. A deferred run is not advanced.
     std::stable_sort(_candidates.begin(), _candidates.end(),
                      [](const Candidate& a, const Candidate& b) {
-                       return a.attempt != b.attempt ? a.attempt < b.attempt
-                                                     : a.segment.start < b.segment.start;
+                       return a.rotation != b.rotation ? a.rotation < b.rotation
+                                                       : a.segment.start < b.segment.start;
                      });
     Counters::increment(TASK_BLOCK_SEGMENTS_DEFERRED,
                         static_cast<long long>(_candidates.size() - capture_limit));
     _candidates.resize(capture_limit);
   }
-  for (const Candidate& candidate : _candidates) tracker->stampSegmentAttempt(candidate.slot, candidate.segment.generation(), dump_seq);
+  for (const Candidate& candidate : _candidates) tracker->stampSegmentAttempt(candidate.slot, candidate.segment.generation(), now_ticks);
 }
 
 void OpenTaskBlockSegments::captureStacks() {
