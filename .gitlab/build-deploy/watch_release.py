@@ -16,7 +16,7 @@ from urllib.request import urlopen
 REPO = "DataDog/java-profiler"
 API = f"https://api.github.com/repos/{REPO}/actions"
 CHANNEL = "C07AM7GD8AG"  # #profiling-java-dev
-NEW_DRAFT = "Release draft created"
+NEW_DRAFT = "Release draft open"
 BLOCKED = "Release blocked"
 UNVERIFIED = "Release status unverified"
 ALERT_INCOMPLETE = {"failure", "timed_out", "cancelled"}
@@ -111,6 +111,7 @@ def watch(tag, sha, deadline):
             print(f"Could not read GitHub release runs ({type(error).__name__}); will retry.", flush=True)
             runs = {}
         for path, title in WORKFLOWS.items():
+            caller = "record-new-draft" if title == NEW_DRAFT else "record-blocked-draft"
             run = runs.get(path)
             if path in seen or not run or run.get("status") != "completed":
                 continue
@@ -151,11 +152,15 @@ def watch(tag, sha, deadline):
                 # no-op: the job failed, or the run ended before GitHub scheduled it.
                 print(f"GitHub draft creation failed: https://github.com/{REPO}/actions/runs/{run_id}", flush=True)
                 alerts_ok = False
-            elif not any(job.get("name", "").endswith(" / alert")
-                         and job.get("conclusion") in {"skipped", "success"} for job in jobs):
+            elif not any(
+                    (job.get("name", "").endswith(" / alert") or job.get("name") == caller)
+                    and job.get("conclusion") in {"skipped", "success"}
+                    and (job.get("conclusion") != "skipped" or run.get("conclusion") != "cancelled")
+                    for job in jobs):
                 # The alert job never reported a disposition: the run was cancelled
                 # before it could run or be skipped (creation failures are caught
-                # above for the draft workflow).
+                # above for the draft workflow). A skipped reusable-workflow caller
+                # is listed under the caller name without the " / alert" suffix.
                 print(f"GitHub did not finish recording the release alert: https://github.com/{REPO}/actions/runs/{run_id}",
                       flush=True)
                 alerts_ok = False
