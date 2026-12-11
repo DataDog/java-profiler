@@ -103,13 +103,13 @@ public class TaskBlockSegmentCaptureCapTest extends AbstractProfilerTest {
     long deferredByFirst = deferred() - deferredBefore;
     Thread.sleep(100L);
     Path second = dump();
-    long recordFailedBefore = counter("task_block_record_failed");
+    long exitFailuresBefore = exitFailures();
     for (Thread worker : workers) {
       worker.interrupt();
       worker.join(10_000L);
       assertFalse(worker.isAlive(), worker.getName() + " did not finish");
     }
-    long recordFailed = counter("task_block_record_failed") - recordFailedBefore;
+    long exitFailures = exitFailures() - exitFailuresBefore;
     stopProfiler();
 
     List<JfrEvent> inFirst = workerEvents(JfrEvents.load(first, "datadog.TaskBlock"));
@@ -161,11 +161,11 @@ public class TaskBlockSegmentCaptureCapTest extends AbstractProfilerTest {
             + " deferred workers with "
             + nonWorkersInSecond
             + " other segments");
-    // Wall samples can hold an exit's stripe and both fallbacks; only a counted failure may
-    // drop an exit.
+    // Wall samples can hold an exit's stripe and both fallbacks; a dropped exit must show up
+    // as a recorder or stack-capture failure.
     assertTrue(
-        THREADS - exitRecorded.size() <= recordFailed,
-        (THREADS - exitRecorded.size()) + " exits dropped, " + recordFailed + " counted failures");
+        THREADS - exitRecorded.size() <= exitFailures,
+        (THREADS - exitRecorded.size()) + " exits dropped, " + exitFailures + " counted failures");
 
     Map<String, List<JfrEvent>> perThread = new TreeMap<>();
     for (List<JfrEvent> events : Arrays.asList(inFirst, inSecond, atEnd)) {
@@ -235,6 +235,10 @@ public class TaskBlockSegmentCaptureCapTest extends AbstractProfilerTest {
 
   private long deferred() {
     return counter("task_block_segments_deferred");
+  }
+
+  private long exitFailures() {
+    return counter("task_block_record_failed") + counter("task_block_stack_capture_failed");
   }
 
   private long counter(String name) {

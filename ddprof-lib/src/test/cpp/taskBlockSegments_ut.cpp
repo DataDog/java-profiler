@@ -492,7 +492,12 @@ TEST_F(TaskBlockSegmentsTest, FreshRunsDoNotStarveAPreviouslyCapturedRun) {
   }
   ASSERT_NE(nullptr, again) << "fresh runs took every cap slot from the captured run";
   EXPECT_EQ(first_dump, again->event._start);
-  EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_SEGMENTS_DEFERRED)) << "the newest fresh run waits";
+  EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_SEGMENTS_DEFERRED));
+  std::vector<int> second_tids;
+  for (size_t i = 1; i < sink.segments.size(); i++) second_tids.push_back(sink.segments[i].tid);
+  EXPECT_NE(second_tids.end(), std::find(second_tids.begin(), second_tids.end(), kTid + 500));
+  EXPECT_EQ(second_tids.end(), std::find(second_tids.begin(), second_tids.end(), kTid + 501))
+      << "the newest fresh run waits";
   EXPECT_TRUE(exitRun(token).segment_advanced);
 }
 

@@ -195,11 +195,17 @@ public class TaskBlockOpenIntervalSegmentsTest extends AbstractProfilerTest {
               recorded.set(profiler.endTaskBlock(token, BLOCKER, UNBLOCKING_SPAN_ID));
             });
     AtomicReference<Throwable> error = start(worker);
-    Path before = dumpWhileSleeping(worker, began);
-    worker.interrupt();
-    Path during = dumpWhileSleeping(worker, inSpan);
-    worker.interrupt();
-    join(worker, error);
+    Path before;
+    Path during;
+    try {
+      before = dumpWhileSleeping(worker, began);
+      worker.interrupt();
+      during = dumpWhileSleeping(worker, inSpan);
+      worker.interrupt();
+    } finally {
+      worker.interrupt();
+      join(worker, error);
+    }
     stopProfiler();
 
     assertTrue(recorded.get(), "the exit reports the interval, as for any enclosed span");
@@ -238,11 +244,17 @@ public class TaskBlockOpenIntervalSegmentsTest extends AbstractProfilerTest {
               recorded.set(profiler.endTaskBlock(token, BLOCKER, UNBLOCKING_SPAN_ID));
             });
     AtomicReference<Throwable> error = start(worker);
-    Path before = dumpWhileSleeping(worker, began);
-    worker.interrupt();
-    Path during = dumpWhileSleeping(worker, inWindow);
-    worker.interrupt();
-    join(worker, error);
+    Path before;
+    Path during;
+    try {
+      before = dumpWhileSleeping(worker, began);
+      worker.interrupt();
+      during = dumpWhileSleeping(worker, inWindow);
+      worker.interrupt();
+    } finally {
+      worker.interrupt();
+      join(worker, error);
+    }
     stopProfiler();
 
     assertEquals(1, eventsFor(before, name, -1).size(), "the part before the window is reported");
