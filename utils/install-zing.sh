@@ -259,6 +259,10 @@ mkdir -p "${PARENT_DIR}"
     local h
     h="$(pid_of)"
     [[ "${h}" =~ ^[0-9]+$ ]] || return 1
+    # A stale record can carry this installer's own pid after pid reuse (a
+    # container sharing the cache re-runs the installer): a live holder is
+    # never this process, which has not acquired the lock yet.
+    [[ "${h}" == "${lock_owner_pid}" ]] && return 1
     kill -0 "${h}" 2>/dev/null || return 1
     ps -ww -p "${h}" -o command= 2>/dev/null | grep -q "install-zing.sh"
   }
@@ -326,12 +330,26 @@ mkdir -p "${PARENT_DIR}"
     else
       # Ownerless: a racing creator whose write has not landed, or an
       # installer killed between create and write. A short grace covers the
-      # write; then the file is removed, refusing nothing — a live owner's
-      # pid appearing in the meantime is re-read as a live owner above.
+      # write; recovery then CLAIMS the name with an atomic rename instead of
+      # removing it: a stale empty-file observation must never delete a lock
+      # another installer acquired in the meantime — the racing creator's mv
+      # wins, the late remover's mv finds nothing to move.
       if [[ -z "${ownerless_since}" ]]; then
         ownerless_since="${SECONDS}"
       elif [[ $((SECONDS - ownerless_since)) -ge 5 ]]; then
-        rm -f "${lock_file}" 2>/dev/null && ownerless_since=""
+        trash="${lock_file}.stale.$$"
+        if mv "${lock_file}" "${trash}" 2>/dev/null; then
+          if [ -s "${trash}" ]; then
+            # A pid landed between our read and the mv: give the name back.
+            ( set -o noclobber; cat "${trash}" > "${lock_file}" ) 2>/dev/null || true
+            rm -f "${trash}"
+          else
+            ( set -o noclobber; printf '%s\n' "${lock_owner_pid}" > "${lock_file}" ) 2>/dev/null \
+              || rm -f "${trash}"
+            [ ! -e "${trash}" ] || rm -f "${trash}"
+          fi
+          ownerless_since=""
+        fi
       fi
     fi
     sleep 0.2
