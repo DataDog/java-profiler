@@ -1456,7 +1456,7 @@ void t8KeepSearchRunning() {
 // new generation unserved; the next full lap from class 0 serves it only after its final chunk.
 TEST_F(ReferenceChainsBfsTest, StaticSweepMultiChunkLapServesOnlyItsStartLatchedGeneration) {
     Arguments args;
-    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=5000:firstpassbudget=5000"));
+    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=5000:firstpassbudget=5000:pausetarget=0"));
     ReferenceChainTracker *tracker = ReferenceChainTracker::instance();
     ASSERT_FALSE(tracker->start(args));
     t8KeepSearchRunning();
@@ -1511,7 +1511,7 @@ TEST_F(ReferenceChainsBfsTest, StaticSweepMultiChunkLapServesOnlyItsStartLatched
 // resweep the overflow requested.
 TEST_F(ReferenceChainsBfsTest, StaticSweepMultiChunkTruncatedChunkRetriesWithoutServingLap) {
     Arguments args;
-    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=5000:firstpassbudget=5000"));
+    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=5000:firstpassbudget=5000:pausetarget=0"));
     ReferenceChainTracker *tracker = ReferenceChainTracker::instance();
     ASSERT_FALSE(tracker->start(args));
     t8KeepSearchRunning();
@@ -1564,6 +1564,615 @@ TEST_F(ReferenceChainsBfsTest, StaticSweepMultiChunkTruncatedChunkRetriesWithout
     tracker->stop();
 }
 
+// A chunk whose first attempt truncates on a full journal but whose retry completes must still
+// let the lap publish completion: a resweep request raised before the lap is served by it, so the
+// gate stops re-running the sweep on every pass once the request is answered.
+TEST_F(ReferenceChainsBfsTest, StaticSweepRetriedTruncatedChunkStillCompletesLap) {
+    Arguments args;
+    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=5000:firstpassbudget=5000:pausetarget=0"));
+    ReferenceChainTracker *tracker = ReferenceChainTracker::instance();
+    ASSERT_FALSE(tracker->start(args));
+    t8KeepSearchRunning();
+
+    T8LapWorld w;
+    t8BuildLapWorld(*this, &w);
+
+    // A resweep request raised before the lap: the lap that completes must serve it.
+    t8FillDurableShareToCap(tracker, 10000);
+    t8CrossDurableCapOnce(tracker, 40000);
+    const u64 pre_lap_gen = T8Acc::durableAnchorResweepGenForTest();
+    ASSERT_TRUE(T8Acc::durableAnchorResweepUnservedForTest());
+
+    // Attempt 1 of chunk 0 meets the full journal on its first Follow call and truncates without
+    // admitting anything; the retry flags are set and the cursor stays at the chunk start.
+    T8JournalFill::reset(tracker);
+    T8JournalFill::seedHolder(tracker);
+    T8JournalFill::fill_on_follow_call = 0;
+    jvmti_tbl.FollowReferences = &t8FillingFollow;
+    bool truncated = true;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_TRUE(truncated);
+    EXPECT_EQ(0, T8Acc::staticFieldSweepCursorForTest())
+        << "the truncated first chunk must retry its own start";
+    // The class tags are minted by this pass's resolveLoadedClasses(); read the chunk order back.
+    t8PartitionChunks(*this, &w);
+    EXPECT_EQ(0u, t8AdmittedHolders(*this, w, w.chunk0));
+    EXPECT_TRUE(T8Acc::durableAnchorResweepUnservedForTest());
+
+    // The retry admits the whole chunk; the lap is still open (chunk 1 pending).
+    jvmti_tbl.FollowReferences = &mock_FollowReferences;
+    T8JournalFill::reset(tracker);
+    truncated = true;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_FALSE(truncated);
+    EXPECT_EQ((size_t)kLapChunk, T8Acc::staticFieldSweepCursorForTest());
+    EXPECT_EQ((size_t)kLapChunk, t8AdmittedHolders(*this, w, w.chunk0));
+    // The retried chunk is whole again, so the lap is no longer marked truncated.
+    EXPECT_FALSE(T8Acc::staticFieldLapTruncatedForTest());
+    EXPECT_TRUE(T8Acc::durableAnchorResweepUnservedForTest())
+        << "the lap must not serve the request before it completes";
+
+    // Chunk 1 completes the lap: the retried chunk made it whole, so the pre-lap request is
+    // served instead of the gate re-running full laps forever.
+    truncated = true;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_FALSE(truncated);
+    EXPECT_EQ(0, T8Acc::staticFieldSweepCursorForTest());
+    EXPECT_EQ(pre_lap_gen, T8Acc::staticFieldSweepServedGenForTest())
+        << "a lap whose truncated chunk completed on retry must publish completion";
+
+    tracker->stop();
+}
+
+// A retry whose chunk boundary shifted (a class unloaded between the truncation and the retry)
+// must not publish lap completion: part of the old chunk moved below the retry's start and was
+// not re-swept. The retry's first-class-tag guard leaves the lap incomplete; the next fresh lap
+// covers the shifted class and publishes.
+TEST_F(ReferenceChainsBfsTest, StaticSweepRetriedChunkShiftDoesNotPublishLap) {
+    Arguments args;
+    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=5000:firstpassbudget=5000:pausetarget=0"));
+    ReferenceChainTracker *tracker = ReferenceChainTracker::instance();
+    ASSERT_FALSE(tracker->start(args));
+    t8KeepSearchRunning();
+
+    T8LapWorld w;
+    t8BuildLapWorld(*this, &w);
+
+    // Lap pass 1: chunk 0 completes; class tags are minted; read the chunk order back.
+    bool truncated = true;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_FALSE(truncated);
+    EXPECT_EQ((size_t)kLapChunk, T8Acc::staticFieldSweepCursorForTest());
+    t8PartitionChunks(*this, &w);
+
+    // Chunk 1's first attempt truncates on a full journal before visiting any class.
+    T8JournalFill::reset(tracker);
+    T8JournalFill::seedHolder(tracker);
+    T8JournalFill::fill_on_follow_call = 0;
+    jvmti_tbl.FollowReferences = &t8FillingFollow;
+    truncated = false;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_TRUE(truncated);
+    EXPECT_EQ((size_t)kLapChunk, T8Acc::staticFieldSweepCursorForTest());
+    EXPECT_EQ(0u, t8AdmittedHolders(*this, w, w.chunk1));
+    jvmti_tbl.FollowReferences = &mock_FollowReferences;
+    T8JournalFill::reset(tracker);
+
+    // A chunk-0 class unloads: every later class shifts down one index, moving chunk 1's first
+    // class to index 511 - behind the retry's start.
+    classes.erase(classes.begin() + w.chunk0[5]);
+
+    // The retry sweeps the shifted chunk 1 and completes it, but the boundary moved: the lap
+    // must stay incomplete (no class-count publication).
+    truncated = true;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_FALSE(truncated);
+    EXPECT_EQ(0, T8Acc::staticFieldSweepCursorForTest());
+    EXPECT_EQ((size_t)(kLapClasses - 1 - kLapChunk), t8AdmittedHolders(*this, w, w.chunk1))
+        << "the retry must admit the shifted chunk's holders";
+    EXPECT_EQ(-1, T8Acc::staticFieldSweptClassCountForTest())
+        << "a shifted retry must not publish lap completion";
+
+    // The next fresh lap covers the shifted class and publishes the new class count.
+    truncated = true;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_FALSE(truncated);
+    EXPECT_EQ((size_t)kLapChunk, T8Acc::staticFieldSweepCursorForTest());
+    truncated = true;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_FALSE(truncated);
+    EXPECT_EQ(0, T8Acc::staticFieldSweepCursorForTest());
+    EXPECT_EQ((int)classes.size(), T8Acc::staticFieldSweptClassCountForTest());
+
+    tracker->stop();
+}
+
+// A class unloading from an already-swept chunk BETWEEN chunks moves the next chunk's first class
+// behind the cursor before that chunk ever starts. If the chunk then truncates, its two attempts
+// see the same boundary tag, so the retry-completion guard alone would publish a lap that skipped
+// the shifted class - only the expected boundary recorded at the previous chunk's advance can
+// catch the shift. The lap must stay unpublished; a fresh lap from class 0 covers the shifted
+// class and publishes.
+TEST_F(ReferenceChainsBfsTest, StaticSweepShiftBetweenChunksDoesNotPublishRetriedLap) {
+    Arguments args;
+    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=5000:firstpassbudget=5000:pausetarget=0"));
+    ReferenceChainTracker *tracker = ReferenceChainTracker::instance();
+    ASSERT_FALSE(tracker->start(args));
+    t8KeepSearchRunning();
+
+    T8LapWorld w;
+    t8BuildLapWorld(*this, &w);
+
+    // Lap pass 1: chunk 0 completes; class tags are minted; read the chunk order back.
+    bool truncated = true;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_FALSE(truncated);
+    EXPECT_EQ((size_t)kLapChunk, T8Acc::staticFieldSweepCursorForTest());
+    t8PartitionChunks(*this, &w);
+
+    // A chunk-0 class unloads before chunk 1 starts: chunk 1's first class moves to index 511,
+    // behind the cursor, and the class now at 512 is chunk 1's second class.
+    classes.erase(classes.begin() + w.chunk0[5]);
+
+    // Chunk 1's first attempt truncates on a full journal, recording the shifted boundary tag.
+    T8JournalFill::reset(tracker);
+    T8JournalFill::seedHolder(tracker);
+    T8JournalFill::fill_on_follow_call = 0;
+    jvmti_tbl.FollowReferences = &t8FillingFollow;
+    truncated = false;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_TRUE(truncated);
+    EXPECT_EQ((size_t)kLapChunk, T8Acc::staticFieldSweepCursorForTest());
+    EXPECT_EQ(0u, t8AdmittedHolders(*this, w, w.chunk1));
+    jvmti_tbl.FollowReferences = &mock_FollowReferences;
+    T8JournalFill::reset(tracker);
+
+    // The retry sweeps the shifted chunk; both of its attempts see the same boundary tag, but the
+    // shift happened before the chunk started - the lap must stay unpublished.
+    truncated = true;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_FALSE(truncated);
+    EXPECT_EQ(0, T8Acc::staticFieldSweepCursorForTest());
+    EXPECT_EQ((size_t)(classes.size() - kLapChunk), t8AdmittedHolders(*this, w, w.chunk1))
+        << "the retry must admit the shifted chunk's holders";
+    EXPECT_EQ(-1, T8Acc::staticFieldSweptClassCountForTest())
+        << "a boundary shifted between chunks must not publish lap completion";
+
+    // The next fresh lap covers the shifted class and publishes the new class count.
+    truncated = true;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_FALSE(truncated);
+    EXPECT_EQ((size_t)kLapChunk, T8Acc::staticFieldSweepCursorForTest());
+    truncated = true;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_FALSE(truncated);
+    EXPECT_EQ(0, T8Acc::staticFieldSweepCursorForTest());
+    EXPECT_EQ((int)classes.size(), T8Acc::staticFieldSweptClassCountForTest());
+
+    tracker->stop();
+}
+
+// The same between-chunks shift, but the second chunk completes without ever truncating: the
+// plain completion path has no retry guard at all, so only the expected-boundary check catches
+// the shift. The lap must stay unpublished; a fresh lap from class 0 covers the shifted class
+// and publishes.
+TEST_F(ReferenceChainsBfsTest, StaticSweepShiftBetweenChunksDoesNotPublishPlainLap) {
+    Arguments args;
+    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=5000:firstpassbudget=5000:pausetarget=0"));
+    ReferenceChainTracker *tracker = ReferenceChainTracker::instance();
+    ASSERT_FALSE(tracker->start(args));
+    t8KeepSearchRunning();
+
+    T8LapWorld w;
+    t8BuildLapWorld(*this, &w);
+
+    // Lap pass 1: chunk 0 completes; class tags are minted; read the chunk order back.
+    bool truncated = true;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_FALSE(truncated);
+    EXPECT_EQ((size_t)kLapChunk, T8Acc::staticFieldSweepCursorForTest());
+    t8PartitionChunks(*this, &w);
+
+    // A chunk-0 class unloads before chunk 1 starts: chunk 1's first class moves behind the
+    // cursor and is never swept this lap.
+    classes.erase(classes.begin() + w.chunk0[5]);
+
+    // Chunk 1 completes the shifted lap without truncating - the lap must not publish.
+    truncated = true;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_FALSE(truncated);
+    EXPECT_EQ(0, T8Acc::staticFieldSweepCursorForTest());
+    EXPECT_EQ((size_t)(classes.size() - kLapChunk), t8AdmittedHolders(*this, w, w.chunk1));
+    EXPECT_EQ(-1, T8Acc::staticFieldSweptClassCountForTest())
+        << "a boundary shifted between chunks must not publish lap completion";
+
+    // The next fresh lap covers the shifted class and publishes the new class count.
+    truncated = true;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_FALSE(truncated);
+    EXPECT_EQ((size_t)kLapChunk, T8Acc::staticFieldSweepCursorForTest());
+    truncated = true;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_FALSE(truncated);
+    EXPECT_EQ(0, T8Acc::staticFieldSweepCursorForTest());
+    EXPECT_EQ((int)classes.size(), T8Acc::staticFieldSweptClassCountForTest());
+
+    tracker->stop();
+}
+
+// An attempt that returns early (chunk holder allocation failure) must not consume the expected
+// boundary recorded at the previous chunk's advance: the failed attempt sees the boundary still
+// matching, so only the next attempt - after the unload - can latch the shift, and only a
+// retained expectation can catch it.
+TEST_F(ReferenceChainsBfsTest, StaticSweepBoundaryExpectationSurvivesFailedChunkAttempt) {
+    Arguments args;
+    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=5000:firstpassbudget=5000:pausetarget=0"));
+    ReferenceChainTracker *tracker = ReferenceChainTracker::instance();
+    ASSERT_FALSE(tracker->start(args));
+    t8KeepSearchRunning();
+
+    T8LapWorld w;
+    t8BuildLapWorld(*this, &w);
+
+    // Lap pass 1: chunk 0 completes; class tags are minted; read the chunk order back.
+    bool truncated = true;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_FALSE(truncated);
+    EXPECT_EQ((size_t)kLapChunk, T8Acc::staticFieldSweepCursorForTest());
+    t8PartitionChunks(*this, &w);
+
+    // Fail chunk 1's holder allocation while its boundary still matches the saved tag: the
+    // early return alone must leave the cursor, retry state and recorded expectation untouched.
+    // The direct seam drive keeps the pass's expand phase and anchor rotation - which reach
+    // FollowReferences on their own - out of the counter assertion.
+    fail_new_object_array = true;
+    const int follows_before = follow_references_calls_;
+    int edges_admitted = 0;
+    T8Acc::admitStaticFieldRootsForTest(&mock_jvmti, &mock_jni, 5000,
+                                        &edges_admitted, &truncated);
+    EXPECT_EQ(1, new_object_array_failures)
+        << "the attempt must fail on the chunk holder allocation, not pass unexercised";
+    EXPECT_EQ(follows_before, follow_references_calls_)
+        << "the failed sweep must return before FollowReferences";
+    EXPECT_EQ(0, edges_admitted);
+    EXPECT_EQ((size_t)kLapChunk, T8Acc::staticFieldSweepCursorForTest());
+    EXPECT_EQ(0u, t8AdmittedHolders(*this, w, w.chunk1));
+    fail_new_object_array = false;
+    pending_exception = false; // the sweep's early return does not clear the pending exception
+
+    // Unload after the failed attempt: the shift must be caught by the expectation the failed
+    // attempt had to retain, not by a latch the failed attempt itself recorded.
+    classes.erase(classes.begin() + w.chunk0[5]);
+
+    // The next attempt completes the shifted chunk; the retained expectation catches the shift
+    // and the lap stays unpublished.
+    truncated = true;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_FALSE(truncated);
+    EXPECT_EQ(0, T8Acc::staticFieldSweepCursorForTest());
+    EXPECT_EQ((size_t)(classes.size() - kLapChunk), t8AdmittedHolders(*this, w, w.chunk1));
+    EXPECT_EQ(-1, T8Acc::staticFieldSweptClassCountForTest())
+        << "the shift must be caught across the failed attempt";
+
+    // The next fresh lap covers the shifted class and publishes the new class count.
+    truncated = true;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_FALSE(truncated);
+    EXPECT_EQ((size_t)kLapChunk, T8Acc::staticFieldSweepCursorForTest());
+    truncated = true;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_FALSE(truncated);
+    EXPECT_EQ(0, T8Acc::staticFieldSweepCursorForTest());
+    EXPECT_EQ((int)classes.size(), T8Acc::staticFieldSweptClassCountForTest());
+
+    tracker->stop();
+}
+
+// The shifted retry itself truncates again: the re-truncation must keep the ORIGINAL boundary
+// tag, not replace it with the shifted chunk's first class - otherwise the next completing retry
+// matches the replacement and publishes a lap whose shifted prefix was never re-swept.
+TEST_F(ReferenceChainsBfsTest, StaticSweepReTruncatedShiftedRetryKeepsOriginalBoundary) {
+    Arguments args;
+    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=5000:firstpassbudget=5000:pausetarget=0"));
+    ReferenceChainTracker *tracker = ReferenceChainTracker::instance();
+    ASSERT_FALSE(tracker->start(args));
+    t8KeepSearchRunning();
+
+    T8LapWorld w;
+    t8BuildLapWorld(*this, &w);
+
+    // Lap pass 1: chunk 0 completes; class tags are minted; read the chunk order back.
+    bool truncated = true;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_FALSE(truncated);
+    EXPECT_EQ((size_t)kLapChunk, T8Acc::staticFieldSweepCursorForTest());
+    t8PartitionChunks(*this, &w);
+
+    // Chunk 1's first attempt truncates on a full journal before visiting any class.
+    T8JournalFill::reset(tracker);
+    T8JournalFill::seedHolder(tracker);
+    T8JournalFill::fill_on_follow_call = 0;
+    jvmti_tbl.FollowReferences = &t8FillingFollow;
+    truncated = false;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_TRUE(truncated);
+    EXPECT_EQ((size_t)kLapChunk, T8Acc::staticFieldSweepCursorForTest());
+
+    // A chunk-0 class unloads: every later class shifts down one index, moving chunk 1's first
+    // class behind the retry's start.
+    classes.erase(classes.begin() + w.chunk0[5]);
+
+    // The shifted retry truncates AGAIN. The recorded boundary must survive this re-truncation:
+    // the shifted boundary would otherwise become the retry-completion guard's reference.
+    T8JournalFill::reset(tracker);
+    T8JournalFill::seedHolder(tracker);
+    T8JournalFill::fill_on_follow_call = 0;
+    truncated = false;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_TRUE(truncated);
+    EXPECT_EQ((size_t)kLapChunk, T8Acc::staticFieldSweepCursorForTest());
+    jvmti_tbl.FollowReferences = &mock_FollowReferences;
+    T8JournalFill::reset(tracker);
+
+    // The second retry completes the shifted chunk. Its boundary equals the re-truncation's
+    // shifted boundary, so only the preserved original tag keeps the lap incomplete.
+    truncated = true;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_FALSE(truncated);
+    EXPECT_EQ(0, T8Acc::staticFieldSweepCursorForTest());
+    EXPECT_EQ((size_t)(kLapClasses - 1 - kLapChunk), t8AdmittedHolders(*this, w, w.chunk1))
+        << "the second retry must admit the shifted chunk's holders";
+    EXPECT_EQ(-1, T8Acc::staticFieldSweptClassCountForTest())
+        << "a lap whose boundary shifted must not publish completion";
+
+    // The next fresh lap covers the class the shift stranded behind the cursor and publishes
+    // the new class count.
+    truncated = true;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_FALSE(truncated);
+    EXPECT_EQ((size_t)kLapChunk, T8Acc::staticFieldSweepCursorForTest());
+    EXPECT_EQ((size_t)kLapClasses - kLapChunk, t8AdmittedHolders(*this, w, w.chunk1))
+        << "the fresh lap's first chunk must reach the stranded class";
+    truncated = true;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_FALSE(truncated);
+    EXPECT_EQ(0, T8Acc::staticFieldSweepCursorForTest());
+    EXPECT_EQ((int)classes.size(), T8Acc::staticFieldSweptClassCountForTest());
+
+    tracker->stop();
+}
+
+// A later chunk's truncation-and-retry must not clear a lap-incomplete state an earlier retry's
+// shift detection left behind: the boundary stays unset while the lap flag is set, so the later
+// chunk's completion cannot publish before a fresh lap from class 0 covers the skipped class.
+TEST_F(ReferenceChainsBfsTest, StaticSweepLaterChunkCannotClearShiftDetectedByEarlierRetry) {
+    Arguments args;
+    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=5000:firstpassbudget=5000:pausetarget=0"));
+    ReferenceChainTracker *tracker = ReferenceChainTracker::instance();
+    ASSERT_FALSE(tracker->start(args));
+    t8KeepSearchRunning();
+
+    T8LapWorld w;
+    t8BuildLapWorld(*this, &w);
+
+    // Lap pass 1: chunk 0's first attempt truncates on a full journal before visiting any class;
+    // the pass still mints the class tags, so the chunk order can be read back afterwards.
+    T8JournalFill::reset(tracker);
+    T8JournalFill::seedHolder(tracker);
+    T8JournalFill::fill_on_follow_call = 0;
+    jvmti_tbl.FollowReferences = &t8FillingFollow;
+    bool truncated = true;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_TRUE(truncated);
+    EXPECT_EQ(0, T8Acc::staticFieldSweepCursorForTest());
+    t8PartitionChunks(*this, &w);
+    jvmti_tbl.FollowReferences = &mock_FollowReferences;
+    T8JournalFill::reset(tracker);
+
+    // The chunk-0 class with the LOWEST tag unloads: the chunk's boundary class changes, so the
+    // retry completes with a shifted boundary and the shift is latched for the rest of the lap.
+    // Chunk 1's former first class moves behind the cursor, back into the retry's own chunk -
+    // so no holder is stranded here; what must hold is that the detection alone keeps the lap
+    // incomplete until a fresh lap from class 0 re-sweeps everything.
+    classes.erase(classes.begin() + w.chunk0[0]);
+
+    // The retry completes the shifted chunk 0: the boundary mismatch is detected, the lap stays
+    // incomplete, and the cursor advances into chunk 1. The shifted class sits inside the
+    // retried chunk, so the retry itself re-admits its holder.
+    truncated = true;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_FALSE(truncated);
+    EXPECT_EQ((size_t)kLapChunk, T8Acc::staticFieldSweepCursorForTest());
+    EXPECT_TRUE(T8Acc::staticFieldLapTruncatedForTest())
+        << "the shifted chunk-0 boundary must keep the lap incomplete";
+    EXPECT_EQ(1u, t8AdmittedHolders(*this, w, w.chunk1))
+        << "the retried chunk 0 must cover the class the shift moved behind the cursor";
+
+    // Chunk 1 truncates and retries to completion. The lap flag is still set from the detected
+    // shift, so the truncation must leave the boundary unset: the retry's completion must not
+    // publish the lap before a fresh lap from class 0 re-sweeps it.
+    T8JournalFill::reset(tracker);
+    T8JournalFill::seedHolder(tracker);
+    T8JournalFill::fill_on_follow_call = 0;
+    jvmti_tbl.FollowReferences = &t8FillingFollow;
+    truncated = true;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_TRUE(truncated);
+    EXPECT_EQ((size_t)kLapChunk, T8Acc::staticFieldSweepCursorForTest());
+    jvmti_tbl.FollowReferences = &mock_FollowReferences;
+    T8JournalFill::reset(tracker);
+    truncated = true;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_FALSE(truncated);
+    EXPECT_EQ(0, T8Acc::staticFieldSweepCursorForTest());
+    EXPECT_EQ((size_t)kLapClasses - kLapChunk, t8AdmittedHolders(*this, w, w.chunk1))
+        << "the chunk-1 retry must admit the rest of the chunk's holders";
+    EXPECT_EQ(-1, T8Acc::staticFieldSweptClassCountForTest())
+        << "a later chunk's retry must not publish a lap an earlier shift left incomplete";
+
+    // The next fresh lap re-sweeps from class 0 and publishes the new class count.
+    truncated = true;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_FALSE(truncated);
+    EXPECT_EQ((size_t)kLapChunk, T8Acc::staticFieldSweepCursorForTest());
+    truncated = true;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_FALSE(truncated);
+    EXPECT_EQ(0, T8Acc::staticFieldSweepCursorForTest());
+    EXPECT_EQ((int)classes.size(), T8Acc::staticFieldSweptClassCountForTest());
+
+    tracker->stop();
+}
+
+// Class churn can RESTORE the recorded boundary tag after a shift: the unloaded prefix class's
+// slot is refilled by a newly loaded class (newest tag, sorts first), pushing the shifted
+// boundary class back behind the cursor. The lap must still not publish: the shift was latched
+// when the re-truncating retry observed the moved boundary, and the new prefix class is only
+// covered by the fresh lap the withheld publication forces.
+TEST_F(ReferenceChainsBfsTest, StaticSweepRestoredBoundaryCannotRepublishShiftedLap) {
+    Arguments args;
+    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=5000:firstpassbudget=5000:pausetarget=0"));
+    ReferenceChainTracker *tracker = ReferenceChainTracker::instance();
+    ASSERT_FALSE(tracker->start(args));
+    t8KeepSearchRunning();
+
+    T8LapWorld w;
+    t8BuildLapWorld(*this, &w);
+
+    // Lap pass 1: chunk 0 completes; class tags are minted; read the chunk order back.
+    bool truncated = true;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_FALSE(truncated);
+    EXPECT_EQ((size_t)kLapChunk, T8Acc::staticFieldSweepCursorForTest());
+    t8PartitionChunks(*this, &w);
+
+    // Chunk 1's first attempt truncates on a full journal before visiting any class.
+    T8JournalFill::reset(tracker);
+    T8JournalFill::seedHolder(tracker);
+    T8JournalFill::fill_on_follow_call = 0;
+    jvmti_tbl.FollowReferences = &t8FillingFollow;
+    truncated = false;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_TRUE(truncated);
+    EXPECT_EQ((size_t)kLapChunk, T8Acc::staticFieldSweepCursorForTest());
+
+    // A chunk-0 class unloads, shifting chunk 1's first class behind the cursor.
+    classes.erase(classes.begin() + w.chunk0[5]);
+
+    // The shifted retry truncates AGAIN: the moved boundary is observed and latched for the lap.
+    T8JournalFill::reset(tracker);
+    T8JournalFill::seedHolder(tracker);
+    T8JournalFill::fill_on_follow_call = 0;
+    truncated = false;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_TRUE(truncated);
+    EXPECT_EQ((size_t)kLapChunk, T8Acc::staticFieldSweepCursorForTest());
+    jvmti_tbl.FollowReferences = &mock_FollowReferences;
+    T8JournalFill::reset(tracker);
+
+    // A new app class loads before the completing retry: its newest (most negative) tag sorts
+    // it to the front of the swept prefix, pushing the shifted boundary class back to the
+    // cursor - the completing retry's boundary tag matches the originally recorded one again.
+    int late_class = addNode();
+    int late_holder = addNode();
+    static const char kLateSig[] = "Lcom/rc/lap/LateComer;";
+    addClass((void *)&node_tags[late_class], kLateSig);
+    script.push_back(
+        {JVMTI_HEAP_REFERENCE_STATIC_FIELD, late_class, late_holder, -1});
+
+    // The completing retry sweeps the whole shifted chunk (its restored boundary class is the
+    // chunk's original first class) - but the latched shift must withhold the publication.
+    truncated = true;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_FALSE(truncated);
+    EXPECT_EQ(0, T8Acc::staticFieldSweepCursorForTest());
+    EXPECT_EQ((size_t)kLapClasses - kLapChunk, t8AdmittedHolders(*this, w, w.chunk1))
+        << "the completing retry must admit the restored chunk's holders";
+    EXPECT_EQ(-1, T8Acc::staticFieldSweptClassCountForTest())
+        << "a restored boundary must not republish the shifted lap";
+
+    // The fresh lap covers the new prefix class and publishes the unchanged class count.
+    truncated = true;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_FALSE(truncated);
+    EXPECT_EQ((size_t)kLapChunk, T8Acc::staticFieldSweepCursorForTest());
+    EXPECT_NE(0, tags_ever_assigned[late_holder])
+        << "the fresh lap's first chunk must sweep the late-loaded prefix class";
+    truncated = true;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_FALSE(truncated);
+    EXPECT_EQ(0, T8Acc::staticFieldSweepCursorForTest());
+    EXPECT_EQ((int)classes.size(), T8Acc::staticFieldSweptClassCountForTest());
+
+    tracker->stop();
+}
+
+// A search restart with an unfinished lap (nonzero cursor, latched boundary shift) must drop the
+// shift latch and retry metadata but keep the cursor, and mark the resumed lap incomplete: the
+// chunk order is stable across restarts, so the new search resumes the dead search's progress
+// instead of re-sweeping its prefix forever, but it has not covered [0, cursor) in THIS search
+// (the restart cleared the frontier and anchor state), so only a fresh full lap may publish.
+TEST_F(ReferenceChainsBfsTest, StaticSweepRestartDropsLapStateAndKeepsCursor) {
+    Arguments args;
+    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=5000:firstpassbudget=5000:pausetarget=0"));
+    ReferenceChainTracker *tracker = ReferenceChainTracker::instance();
+    ASSERT_FALSE(tracker->start(args));
+    t8KeepSearchRunning();
+
+    T8LapWorld w;
+    t8BuildLapWorld(*this, &w);
+
+    // Chunk 0's first attempt truncates on a full journal; the pass still mints the class tags.
+    T8JournalFill::reset(tracker);
+    T8JournalFill::seedHolder(tracker);
+    T8JournalFill::fill_on_follow_call = 0;
+    jvmti_tbl.FollowReferences = &t8FillingFollow;
+    bool truncated = true;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_TRUE(truncated);
+    EXPECT_EQ(0, T8Acc::staticFieldSweepCursorForTest());
+    t8PartitionChunks(*this, &w);
+    jvmti_tbl.FollowReferences = &mock_FollowReferences;
+    T8JournalFill::reset(tracker);
+
+    // A chunk-0 class unloads; the retry completes with a shifted boundary: the shift is
+    // latched, the lap stays incomplete, and the cursor advances into chunk 1.
+    classes.erase(classes.begin() + w.chunk0[0]);
+    truncated = true;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_FALSE(truncated);
+    EXPECT_EQ((size_t)kLapChunk, T8Acc::staticFieldSweepCursorForTest());
+    EXPECT_TRUE(T8Acc::staticFieldLapBoundaryShiftedForTest());
+
+    // The restart must drop the latched shift and the retry metadata, while the cursor survives
+    // so the new search resumes the dead search's progress; the resumed lap is marked incomplete
+    // because it has not covered the prefix in this search.
+    ReferenceChainsTestAccessor::restartSearchForTest();
+    EXPECT_EQ((size_t)kLapChunk, T8Acc::staticFieldSweepCursorForTest());
+    EXPECT_TRUE(T8Acc::staticFieldLapTruncatedForTest());
+    EXPECT_FALSE(T8Acc::staticFieldLapBoundaryShiftedForTest());
+
+    // The new search sweeps the remaining chunk and wraps without publishing; the fresh lap
+    // from class 0 covers the prefix and publishes the class count.
+    truncated = true;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_FALSE(truncated);
+    EXPECT_EQ(0, T8Acc::staticFieldSweepCursorForTest());
+    EXPECT_EQ(-1, T8Acc::staticFieldSweptClassCountForTest())
+        << "the resumed partial lap must not publish completion";
+    truncated = true;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_FALSE(truncated);
+    EXPECT_EQ((size_t)kLapChunk, T8Acc::staticFieldSweepCursorForTest());
+    truncated = true;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_FALSE(truncated);
+    EXPECT_EQ(0, T8Acc::staticFieldSweepCursorForTest());
+    EXPECT_EQ((int)classes.size(), T8Acc::staticFieldSweptClassCountForTest());
+
+    tracker->stop();
+}
+
 // A FollowReferences error after a prefix of the FIRST chunk keeps the lap's original latch across
 // the chunk retry: a resweep request raised between the latch and the retry (stood in for here by
 // an at-cap eviction after the failed attempt) stays unserved until a fresh lap from class 0
@@ -1573,7 +2182,7 @@ TEST_F(ReferenceChainsBfsTest, StaticSweepMultiChunkTruncatedChunkRetriesWithout
 // pending request. The fresh lap's unsuppressed re-report must be what re-indexes it.
 TEST_F(ReferenceChainsBfsTest, StaticSweepFirstChunkErrorRetryKeepsOriginalLatch) {
     Arguments args;
-    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=5000:firstpassbudget=5000"));
+    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=5000:firstpassbudget=5000:pausetarget=0"));
     ReferenceChainTracker *tracker = ReferenceChainTracker::instance();
     ASSERT_FALSE(tracker->start(args));
     t8KeepSearchRunning();
@@ -1633,6 +2242,163 @@ TEST_F(ReferenceChainsBfsTest, StaticSweepFirstChunkErrorRetryKeepsOriginalLatch
     EXPECT_FALSE(T8Acc::durableAnchorResweepUnservedForTest());
     EXPECT_TRUE(T8Acc::anchorIndexContainsForTest(stamped_tag))
         << "the fresh lap's unsuppressed re-report must re-index the evicted holder";
+
+    tracker->stop();
+}
+
+// End-to-end admitStaticFieldRoots() test: a single chunk holding more than
+// DURABLE_ANCHOR_INDEX_CAP + AnchorObservationBuffer::CAPACITY static-only holders overflows the
+// journal and FIFO-evicts earlier anchors on replay, yet completes and advances to the next chunk.
+TEST_F(ReferenceChainsBfsTest, StaticSweepEndToEndChunkExceedingCapPlusJournalCompletesAndAdvances) {
+    Arguments args;
+    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=1000"));
+    ReferenceChainTracker *tracker = ReferenceChainTracker::instance();
+    ASSERT_FALSE(tracker->start(args));
+    FrontierTable *frontier = tracker->frontierTable();
+
+    constexpr size_t kJournalCap = AnchorObservationBuffer::CAPACITY;
+    constexpr size_t kChunkHolders = 2 * kJournalCap + 1; // 32,769 > 8,192 + 16,384
+    constexpr int kClasses = kLapChunk + 1;               // 513 -> 2 chunks (512 + 1)
+
+    // Pre-reserve node storage so addNode() never reallocates node_tags after addClass() captures
+    // pointers into it.
+    const size_t total_nodes = (size_t)kClasses + kChunkHolders + 1;
+    node_tags.reserve(total_nodes);
+    tags_ever_assigned.reserve(total_nodes);
+
+    std::vector<int> class_nodes(kClasses);
+    for (int i = 0; i < kClasses; i++) {
+        class_nodes[i] = addNode();
+    }
+    std::vector<int> holder_nodes(kChunkHolders);
+    for (size_t i = 0; i < kChunkHolders; i++) {
+        holder_nodes[i] = addNode();
+    }
+    const int chunk1_holder = addNode();
+
+    static char sigs[kClasses][40];
+    for (int i = 0; i < kClasses; i++) {
+        snprintf(sigs[i], sizeof(sigs[i]), "Lcom/rc/e2e/C%d;", i);
+        // Tag classes in ascending negative order so class 0..511 form chunk 0 and class 512
+        // forms chunk 1 without needing resolveLoadedClasses().
+        node_tags[class_nodes[i]] = -(jlong)(kClasses - i + 100);
+        addClass((void *)&node_tags[class_nodes[i]], sigs[i]);
+    }
+
+    // Pre-admit the chunk-0 holders as root-attached STATIC_FIELD entries so the sweep exercises
+    // the REENLIST_ELIGIBLE staging + FIFO eviction path without hitting admission budget.
+    // Allocate tags through nextTag() so chunk 1's fresh admission receives a distinct tag.
+    for (size_t i = 0; i < kChunkHolders; i++) {
+        const jlong tag = tracker->nextTag();
+        ASSERT_TRUE(T8Acc::insertFrontierEntry(frontier, tag, 0, 0,
+                                               FrontierEntryState::EXPANDED,
+                                               JVMTI_HEAP_REFERENCE_STATIC_FIELD));
+        node_tags[holder_nodes[i]] = tag;
+        script.push_back({JVMTI_HEAP_REFERENCE_STATIC_FIELD, class_nodes[0],
+                          holder_nodes[i], -1});
+    }
+    const jlong first_tag = node_tags[holder_nodes.front()];
+    const jlong last_tag = node_tags[holder_nodes.back()];
+    // Chunk 1 has one fresh static-field holder to prove discovery reaches subsequent chunks.
+    script.push_back({JVMTI_HEAP_REFERENCE_STATIC_FIELD,
+                      class_nodes[kClasses - 1], chunk1_holder, -1});
+
+    int edges = 0;
+    bool truncated = false;
+
+    // Attempt 1: overflows at record 16,384, keeps chunk_start=0, replay FIFO-evicts first_tag.
+    T8Acc::admitStaticFieldRootsForTest(&mock_jvmti, &mock_jni, 1000, &edges,
+                                        &truncated);
+    EXPECT_TRUE(truncated);
+    EXPECT_EQ(0, T8Acc::staticFieldSweepCursorForTest());
+    EXPECT_FALSE(T8Acc::anchorIndexContainsForTest(first_tag))
+        << "replay of the first 16,384 static anchors must FIFO-evict the earliest entries";
+
+    // Attempt 2: suppresses the evicted first 16,384, stages the next 16,384, overflows again.
+    T8Acc::admitStaticFieldRootsForTest(&mock_jvmti, &mock_jni, 1000, &edges,
+                                        &truncated);
+    EXPECT_TRUE(truncated);
+    EXPECT_EQ(0, T8Acc::staticFieldSweepCursorForTest());
+
+    // Attempt 3: suppresses all 32,768 previously accepted holders, stages the last one, completes
+    // chunk 0, and advances the cursor to chunk 1.
+    T8Acc::admitStaticFieldRootsForTest(&mock_jvmti, &mock_jni, 1000, &edges,
+                                        &truncated);
+    EXPECT_FALSE(truncated);
+    EXPECT_EQ(kLapChunk, T8Acc::staticFieldSweepCursorForTest());
+    EXPECT_TRUE(T8Acc::anchorIndexContainsForTest(last_tag));
+
+    // Attempt 4: sweeps chunk 1 and discovers its fresh static holder under a distinct tag.
+    T8Acc::admitStaticFieldRootsForTest(&mock_jvmti, &mock_jni, 1000, &edges,
+                                        &truncated);
+    EXPECT_FALSE(truncated);
+    EXPECT_EQ(0, T8Acc::staticFieldSweepCursorForTest());
+    ASSERT_GT(tags_ever_assigned[chunk1_holder], last_tag);
+    EXPECT_TRUE(T8Acc::anchorIndexContainsForTest(
+        tags_ever_assigned[chunk1_holder]));
+
+    tracker->stop();
+}
+
+// End-to-end admitStaticFieldRoots() test for the static-sweep retry sequence window: if edge
+// order reverses between attempt 1 and attempt 2 (so attempt 2 overflows before re-visiting
+// attempt 1's prefix), attempt 3 still suppresses attempt 1's prefix via retry_base_id and
+// completes instead of ping-ponging.
+TEST_F(ReferenceChainsBfsTest, StaticSweepEndToEndReorderedRetriesAvoidPingPong) {
+    Arguments args;
+    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=1000"));
+    ReferenceChainTracker *tracker = ReferenceChainTracker::instance();
+    ASSERT_FALSE(tracker->start(args));
+    FrontierTable *frontier = tracker->frontierTable();
+
+    constexpr size_t kJournalCap = AnchorObservationBuffer::CAPACITY;
+    constexpr size_t kChunkHolders = 2 * kJournalCap + 1;
+
+    node_tags.reserve(kChunkHolders + 1);
+    tags_ever_assigned.reserve(kChunkHolders + 1);
+    const int class_node = addNode();
+    node_tags[class_node] = -200;
+    addClass((void *)&node_tags[class_node], "Lcom/rc/e2e/Reordered;");
+
+    std::vector<int> holder_nodes(kChunkHolders);
+    for (size_t i = 0; i < kChunkHolders; i++) {
+        holder_nodes[i] = addNode();
+        const jlong tag = tracker->nextTag();
+        ASSERT_TRUE(T8Acc::insertFrontierEntry(frontier, tag, 0, 0,
+                                               FrontierEntryState::EXPANDED,
+                                               JVMTI_HEAP_REFERENCE_STATIC_FIELD));
+        node_tags[holder_nodes[i]] = tag;
+        script.push_back({JVMTI_HEAP_REFERENCE_STATIC_FIELD, class_node,
+                          holder_nodes[i], -1});
+    }
+
+    int edges = 0;
+    bool truncated = false;
+
+    // Attempt 1: visits [0 .. kJournalCap-1], overflows at kJournalCap.
+    T8Acc::admitStaticFieldRootsForTest(&mock_jvmti, &mock_jni, 1000, &edges,
+                                        &truncated);
+    EXPECT_TRUE(truncated);
+    EXPECT_EQ(0, T8Acc::staticFieldSweepCursorForTest());
+
+    // Reverse edge order before attempt 2: visits [2*kJournalCap .. kJournalCap+1] and overflows
+    // at kJournalCap without ever re-stamping [0 .. kJournalCap-1].
+    std::reverse(script.begin(), script.end());
+    T8Acc::admitStaticFieldRootsForTest(&mock_jvmti, &mock_jni, 1000, &edges,
+                                        &truncated);
+    EXPECT_TRUE(truncated);
+    EXPECT_EQ(0, T8Acc::staticFieldSweepCursorForTest());
+
+    // Restore original order before attempt 3: [0 .. kJournalCap-1] (attempt 1) AND
+    // [kJournalCap+1 .. 2*kJournalCap] (attempt 2) must BOTH be suppressed via the sequence
+    // window, leaving only holder kJournalCap to stage and complete the chunk.
+    std::reverse(script.begin(), script.end());
+    T8Acc::admitStaticFieldRootsForTest(&mock_jvmti, &mock_jni, 1000, &edges,
+                                        &truncated);
+    EXPECT_FALSE(truncated)
+        << "attempt 3 must suppress both attempt 1 and attempt 2 stamps without ping-ponging";
+    EXPECT_TRUE(T8Acc::anchorIndexContainsForTest(
+        node_tags[holder_nodes[kJournalCap]]));
 
     tracker->stop();
 }
