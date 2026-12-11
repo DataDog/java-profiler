@@ -45,7 +45,7 @@ class WorkflowShellTest(unittest.TestCase):
         path.write_text(f"#!/bin/bash\nset -e\n{body}")
         path.chmod(0o700)
 
-    def run_step(self, script, expressions=None, **env):
+    def run_step(self, script, expressions=None, *, expected_exit=0, **env):
         expressions = expressions or {}
         script = re.sub(r"\$\{\{\s*(\S+?)\s*\}\}",
                         lambda match: expressions[match[1]], script)
@@ -55,7 +55,7 @@ class WorkflowShellTest(unittest.TestCase):
             env={"PATH": f"{self.stub_dir}:/usr/bin:/bin", "HOME": str(self.sandbox), **env},
             capture_output=True, timeout=10,
         )
-        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertEqual(result.returncode, expected_exit, result.stderr + result.stdout)
         return result.stdout
 
     def test_configurations_write_outputs_to_path_with_spaces(self):
@@ -100,6 +100,112 @@ class WorkflowShellTest(unittest.TestCase):
                 else:
                     self.assertIn("::warning::Jira ticket could not be filed", stdout)
                     self.assertEqual(step_summary.read_text(), "")
+
+    def test_creation_only_emits_handoff_after_successful_new_draft(self):
+        script = step_script("gh_release.yml", "Create GitHub release draft")
+        self.stub("bin/gh", '''printf '%s\\n' "$*" >> gh-args
+case "$*" in
+  *"release view --json"*)
+    if [ -n "$VIEW_URL" ]; then printf '%s\\n' "$VIEW_URL"; fi
+    exit "$VIEW_EXIT" ;;
+  "release create --verify-tag --title $RELEASE_TAG --generate-notes --draft -- $RELEASE_TAG")
+    printf '%s\\n' "$DRAFT_URL"
+    exit "$CREATE_EXIT" ;;
+  *) exit 97 ;;
+esac
+''')
+        output = self.sandbox / "github outputs"
+        gh_args = self.sandbox / "gh-args"
+        url = "https://example.test/releases/tag/untagged-abc"
+        cases = (
+            # existing draft: a rerun re-records the alert without creating anything
+            (0, url, 0, True, 1),
+            # published release: deliberate no-op, no handoff
+            (0, "", 0, False, 1),
+            # lookup failed (missing or transient): create is the duplicate guard
+            (1, "", 0, True, 2),
+            # creation failure: nothing emitted
+            (1, "", 17, False, 2),
+        )
+        for view_exit, view_url, create_exit, writes_output, calls in cases:
+            with self.subTest(view_exit=view_exit, create_exit=create_exit):
+                output.unlink(missing_ok=True)
+                gh_args.unlink(missing_ok=True)
+                self.run_step(script, expected_exit=create_exit, GITHUB_OUTPUT=str(output),
+                              RELEASE_TAG="v_1.53.0", DRAFT_URL=url, VIEW_URL=view_url,
+                              VIEW_EXIT=str(view_exit), CREATE_EXIT=str(create_exit))
+                self.assertEqual(output.exists(), writes_output)
+                if writes_output:
+                    self.assertEqual(output.read_text(), f"draft_url={url}\n")
+                self.assertEqual(len(gh_args.read_text().splitlines()), calls)
+
+    def test_snapshot_or_invalid_release_tag_is_rejected_before_work(self):
+        create = step_script("gh_release.yml", "Create GitHub release draft")
+        assets = step_script("update_assets.yml", "Validate asset release tag")
+        self.stub("bin/gh", "touch gh-called\nexit 97\n")
+        output = self.sandbox / "github outputs"
+        for script in (create, assets):
+            for tag in ("v_1.53.0-SNAPSHOT", "v_1.53", "1.53.0", "v_1.53.0 candidate"):
+                with self.subTest(tag=tag):
+                    self.run_step(script, expected_exit=1, GITHUB_OUTPUT=str(output),
+                                  GITHUB_ENV=str(output), RELEASE_TAG=tag)
+                    self.assertFalse(output.exists())
+                    self.assertFalse((self.sandbox / "gh-called").exists())
+        self.run_step(assets, GITHUB_ENV=str(output), RELEASE_TAG="v_1.53.0")
+        self.assertEqual(output.read_text(), "VERSION=1.53.0\n")
+
+    def test_asset_download_retries_until_jar_is_available(self):
+        script = step_script("update_assets.yml", "Download Assets")
+        self.stub("bin/wget", '''[[ $# == 4 && "$1" == -q && "$2" == -O && "$3" == ddprof-1.53.0.jar.part ]] || exit 97
+printf '%s\\n' "$4" >> downloads
+if [[ $(wc -l < downloads) -eq 1 ]]; then
+  printf partial > "$3"
+  exit 1
+fi
+printf complete > "$3"
+''')
+        self.stub("bin/sleep", '[[ ! -e ddprof-1.53.0.jar ]]\nprintf "%s\\n" "$*" >> sleeps\n')
+        self.run_step(script, VERSION="1.53.0")
+        url = "https://repo1.maven.org/maven2/com/datadoghq/ddprof/1.53.0/ddprof-1.53.0.jar"
+        self.assertEqual((self.sandbox / "downloads").read_text().splitlines(), [url, url])
+        self.assertEqual((self.sandbox / "sleeps").read_text(), "30\n")
+        self.assertEqual((self.sandbox / "ddprof-1.53.0.jar").read_text(), "complete")
+        self.assertFalse((self.sandbox / "ddprof-1.53.0.jar.part").exists())
+
+    def test_alert_marker_requires_known_draft(self):
+        script = step_script("release-alert.yml", "Find release draft")
+        self.stub("bin/timeout", '[[ "$1" == 20 && "$2" == gh ]]\nshift\nexec "$@"\n')
+        self.stub("bin/sleep", '[[ "$1" == 5 ]]\n')
+        self.stub("bin/gh", '''[[ $# == 8 && "$1" == release && "$2" == view && "$3" == --json && "$4" == isDraft,url ]] || exit 97
+[[ "$5" == --jq && "$6" == 'select(.isDraft) | .url' && "$7" == -- && "$8" == v_1.53.0 ]] || exit 97
+printf 'lookup\\n' >> gh-called
+[[ $(wc -l < gh-called) -gt "$FAILURES" ]] || exit 1
+printf '%s' "$LOOKUP_URL"
+''')
+        output = self.sandbox / "github outputs"
+        called = self.sandbox / "gh-called"
+        url = "https://example.test/releases/tag/untagged-abc"
+        cases = ((url, "", 0, 0, True, 0), ("", url, 0, 1, True, 0),
+                 ("", url, 2, 3, True, 0), ("", "", 0, 1, False, 0), ("", "", 3, 3, False, 1))
+        for known, looked_up, failures, lookups, expect_marker, status in cases:
+            with self.subTest(known=known, looked_up=looked_up, failures=failures):
+                output.unlink(missing_ok=True)
+                called.unlink(missing_ok=True)
+                stdout = self.run_step(script, expected_exit=status, GITHUB_OUTPUT=str(output),
+                                       DRAFT_URL=known, GITHUB_REF_NAME="v_1.53.0",
+                                       LOOKUP_URL=looked_up, FAILURES=str(failures))
+                self.assertEqual(called.read_text().count("lookup\n") if called.exists() else 0, lookups)
+                self.assertEqual(output.exists(), expect_marker)
+                if expect_marker:
+                    self.assertEqual(output.read_text(), f"draft_url={url}\n")
+                self.assertEqual("::error::Asset job failed" in stdout, status == 1)
+
+    def test_release_alert_summary_contains_direct_draft_link(self):
+        script = step_script("release-alert.yml", "Release alert ready")
+        summary = self.sandbox / "step summary"
+        url = "https://example.test/releases/tag/untagged-abc"
+        self.run_step(script, DRAFT_URL=url, GITHUB_STEP_SUMMARY=str(summary))
+        self.assertIn(f"[Open draft]({url})", summary.read_text())
 
 
 if __name__ == "__main__":

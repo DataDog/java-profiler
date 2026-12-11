@@ -23,37 +23,43 @@ permissions:
 
 jobs:
   gh-release:
-    if: (startsWith(github.event.ref, 'refs/tags/v_') || inputs.release_tag != '') && !endsWith(github.event.ref, '-SNAPSHOT')
+    if: (startsWith(github.event.ref, 'refs/tags/v_') || inputs.release_tag != '') && !endsWith(inputs.release_tag || github.ref_name, '-SNAPSHOT')
     runs-on: ubuntu-latest
+    outputs:
+      draft_url: ${{ steps.create-release.outputs.draft_url }}
     steps:
-      - name: Create Release [automatic]
-        id: create_release_auto
-        if: ${{ startsWith(github.ref, 'refs/tags/') }}
+      - name: Create GitHub release draft
+        id: create-release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
-          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
-            gh release edit "${GITHUB_REF_NAME}" --draft
-          else
-            gh release create "${GITHUB_REF_NAME}" \
-              --title "${GITHUB_REF_NAME}" \
-              --generate-notes \
-              --draft
+          if [[ ! "$RELEASE_TAG" =~ ^v_[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo '::error::Expected a release tag in v_X.Y.Z format.'
+            exit 1
           fi
-      - name: Create Release [manual]
-        id: create_release_manual
-        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          TAG="${{ inputs.release_tag }}"
-          if gh release view "${TAG}" >/dev/null 2>&1; then
-            gh release edit "${TAG}" --draft
-          else
-            gh release create "${TAG}" \
-              --title "${TAG}" \
-              --generate-notes \
-              --draft
+          # A rerun over an existing draft re-records the lost alert; a published
+          # release needs no draft alert, so it stays a no-op. When the lookup
+          # fails (missing or transient), `gh release create --verify-tag` is the
+          # guard: GitHub rejects a second release for the same tag.
+          view_status=0
+          EXISTING_URL=$(gh release view --json isDraft,url --jq 'select(.isDraft) | .url' -- "$RELEASE_TAG") || view_status=$?
+          if [ -n "$EXISTING_URL" ]; then
+            echo 'Release draft already exists; re-recording the alert.'
+            printf 'draft_url=%s\n' "$EXISTING_URL" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          if [ "$view_status" -eq 0 ]; then
+            echo 'Release already exists and is published; leaving it unchanged.'
+            exit 0
+          fi
+          DRAFT_URL=$(gh release create --verify-tag --title "$RELEASE_TAG" --generate-notes --draft -- "$RELEASE_TAG")
+          printf 'draft_url=%s\n' "$DRAFT_URL" >> "$GITHUB_OUTPUT"
+
+  record-new-draft:
+    needs: gh-release
+    if: ${{ github.event_name == 'push' && needs.gh-release.outputs.draft_url != '' }}
+    uses: ./.github/workflows/release-alert.yml
+    with:
+      draft_url: ${{ needs.gh-release.outputs.draft_url }}

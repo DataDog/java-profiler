@@ -1,0 +1,49 @@
+name: Record release alert
+
+on:
+  workflow_call:
+    inputs:
+      draft_url:
+        description: URL returned by draft creation; omit it to check for a release blocked in draft.
+        type: string
+        required: false
+
+jobs:
+  alert:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      contents: write # GitHub requires write access to see drafts.
+    steps:
+      - name: Find release draft
+        id: draft
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          DRAFT_URL: ${{ inputs.draft_url }}
+        run: |
+          if [ -z "$DRAFT_URL" ]; then
+            for attempt in 1 2 3; do
+              if DRAFT_URL=$(timeout 20 gh release view --json isDraft,url --jq 'select(.isDraft) | .url' -- "$GITHUB_REF_NAME"); then
+                break
+              fi
+              if [ "$attempt" -eq 3 ]; then
+                echo '::error::Asset job failed and GitHub release status could not be verified.'
+                exit 1
+              fi
+              sleep 5
+            done
+          fi
+          if [ -n "$DRAFT_URL" ]; then
+            printf 'draft_url=%s\n' "$DRAFT_URL" >> "$GITHUB_OUTPUT"
+          fi
+
+      # The GitLab watcher reads this step's conclusion via the public Actions API.
+      # The summary is as public as the job metadata; the draft URL is the one value
+      # that belongs here, and it returns 404 to anyone without write access.
+      - name: Release alert ready
+        if: steps.draft.outputs.draft_url != ''
+        env:
+          DRAFT_URL: ${{ steps.draft.outputs.draft_url }}
+        run: |
+          printf '## Release alert\n\n[Open draft](%s)\n' "$DRAFT_URL" >> "$GITHUB_STEP_SUMMARY"
