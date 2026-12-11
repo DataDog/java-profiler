@@ -609,10 +609,11 @@ bool Lookup::resolveVTableReceiver(VMSymbol *sym, char *buf, size_t bufsize,
   }
   // Normalize JDK 15+ hidden-class "+0x<hex>" to JVMTI's ".0x<hex>" before
   // interning so receiver entries share the same class ID and hidden status as
-  // ordinary method frames. Only done when the signal handler confirmed the
-  // receiver hidden; an ordinary receiver keeps its raw name, and an unknown
-  // one too (renaming an ordinary class whose own name ends in "+0x<hex>"
-  // would corrupt it and break its join with the JVMTI-sourced class record).
+  // ordinary method frames. `normalize_hidden` is the caller's verdict: the
+  // authoritative hidden state, or unknown on JDK 24+ where the name shape is
+  // the only signal (see resolveVTableReceiverCached); ordinary and 15-23
+  // unknown receivers keep their raw names, since renaming an ordinary class
+  // would corrupt it and break its join with the JVMTI-sourced class record.
   if (normalize_hidden && VM::hotspot_version() >= 15) {
     JVMSupport::normalizeHiddenClassName(buf, len);
   }
@@ -685,10 +686,15 @@ Lookup::VTableReceiverEntry Lookup::resolveVTableReceiverCached(void *sym, jint 
   // recorded as resolve failures via the sentinel below.
   char buf[4096];
   VTableReceiverEntry entry{0, false};
-  // Only the confirmed-hidden state renames; an ordinary or unknown receiver
-  // keeps its raw name.
+  // Rename "+0x" to ".0x" for the authoritative HIDDEN state, and for the
+  // UNKNOWN state on JDK 24+ where the access flag is not exported and the
+  // name shape is the only signal (matching readMethod and the JVMTI class
+  // pass, so hidden receivers join their class records); a legal ordinary
+  // "+0x" name there is renamed too — the accepted trade-off. Ordinary and
+  // 15-23-unknown receivers keep their raw names.
   if (!resolveVTableReceiver((VMSymbol *)sym, buf, sizeof(buf), &entry.class_id,
-                             /*normalize_hidden=*/bci == BCI_VTABLE_RECEIVER_HIDDEN,
+                             /*normalize_hidden=*/bci == BCI_VTABLE_RECEIVER_HIDDEN ||
+                                 (bci == BCI_VTABLE_RECEIVER && VM::hotspot_version() >= 24),
                              &entry.hidden)) {
     Counters::increment(VTABLE_RECEIVER_RESOLVE_FAILED);
     // Explicit sentinel so JFR renders an obvious "we couldn't read it"
@@ -792,7 +798,7 @@ MethodInfo *Lookup::resolveMethod(ASGCT_CallFrame &frame) {
   // (sigsetjmp, or JmpCtxScope on macOS), a syscall on a loop that runs once
   // per frame per trace.
   if (!isVTableReceiverBci(bci)) {
-    MethodMap::iterator it = _method_map->find(methodKey(frame, method_id, bci, 0));
+    MethodMap::iterator it = _method_map->find(methodKey(frame, method_id, bci, 0, false));
     if (it != _method_map->end() && it->second._mark) {
       return &it->second;
     }

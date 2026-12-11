@@ -609,9 +609,9 @@ public:
   // class name and feeds Method.hidden for the unknown tri-state; the
   // authoritative states come from the frame's bci instead. The cached
   // class id depends on the frame's tri-state bci (hidden-name
-  // normalization); hidden-class names embed their own address, so two
-  // live classes sharing one Symbol* with different verdicts are
-  // contrived and collapse to whichever resolved first.
+  // normalization), so the same Symbol sampled under different flag
+  // readability (unknown first, hidden later) collapses to whichever
+  // resolved first; the MethodMap key still splits the rows by verdict.
   struct VTableReceiverEntry {
     u32 class_id;
     bool hidden;
@@ -703,10 +703,12 @@ private:
   // reads of the Symbol go through SafeAccess (safefetch + bounded copy), so
   // a Symbol freed and its page unmapped between sample and dump cannot
   // SIGSEGV the dump thread. `normalize_hidden` renames "+0x<hex>" to
-  // ".0x<hex>" and must be false for a receiver the signal handler confirmed
-  // ordinary OR could not decide (renaming an ordinary class whose own name
-  // ends in "+0x<hex>" would corrupt it and break its join with the
-  // JVMTI-sourced class record). On success returns true, fills *out_class_id
+  // ".0x<hex>" and is the caller's hidden verdict: true for the
+  // authoritative hidden state and for unknown receivers on JDK 24+ (name
+  // shape is the only signal there), false for ordinary and 15-23 unknown
+  // receivers (renaming an ordinary class whose own name ends in "+0x<hex>"
+  // would corrupt it and break its join with the JVMTI-sourced class record).
+  // On success returns true, fills *out_class_id
   // with the class id and *out_hidden with the name heuristic on the final
   // stored name. `buf` is a working area used internally;
   // its contents on return are unspecified.
@@ -733,8 +735,7 @@ private:
   // class_id the caller must resolve from a VMSymbol* first -- computing a key
   // touches no VM metadata and cannot fault.
   unsigned long methodKey(const ASGCT_CallFrame &frame, jmethodID method_id,
-                          jint bci, u32 vtable_class_id,
-                          bool vtable_hidden = false);
+                          jint bci, u32 vtable_class_id, bool vtable_hidden);
   // Resolves and fills in the MethodInfo for `frame`. This is the part that
   // reads VM metadata and may therefore fault; resolveMethod() wraps it in the
   // sigsetjmp/siglongjmp window.
