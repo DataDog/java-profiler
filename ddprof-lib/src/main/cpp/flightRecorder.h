@@ -291,6 +291,14 @@ public:
     }
   }
 
+  // Removes `class_id`'s override if present. Dump-thread only.
+  void erase(u32 class_id) {
+    auto it = lowerBound(class_id);
+    if (it != _entries.end() && it->first == class_id) {
+      _entries.erase(it);
+    }
+  }
+
   // Binary search for `class_id`'s override. Returns false on a miss (and
   // leaves `*hidden` untouched); on a hit writes the value and returns true.
   bool find(u32 class_id, bool *hidden) const {

@@ -441,6 +441,11 @@ void Lookup::recordClassHidden(u32 class_id, const char *stored_name,
   }
   if (hidden != JVMSupport::isHiddenClassName(stored_name, stored_name_len)) {
     _class_hidden->set(class_id, hidden);
+  } else {
+    // Last verdict wins: an id can be re-interned by a later class of the
+    // same name (unload + reload), and a stale disagreeing entry would pin
+    // the new class's Class.hidden to the old verdict for the recording.
+    _class_hidden->erase(class_id);
   }
 }
 

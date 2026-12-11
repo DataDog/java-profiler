@@ -56,6 +56,8 @@ public:
     static void setJvmti(jvmtiEnv* env) { VM::_jvmti = env; }
     static int getHotspotVersion() { return VM::_hotspot_version; }
     static void setHotspotVersion(int v) { VM::_hotspot_version = v; }
+    static int getJavaVersion() { return VM::_java_version; }
+    static void setJavaVersion(int v) { VM::_java_version = v; }
 };
 
 class JVMSupportTestAccessor {
@@ -491,11 +493,16 @@ protected:
     bool _saved_hotspot = false;
     bool _saved_force = true;
     int _saved_trace_id_offset = -1;
+    jfieldID _saved_klass_field = nullptr;
     JVMSupportTestAccessor::LoadState _saved_state{};
 
     void SetUp() override {
         _saved_hotspot = VMTestAccessor::getHotspot();
         VMTestAccessor::setHotspot(true);
+        // The fake GetLongField ignores the field id, but fromJavaClass_or_null()
+        // gates on it like production does: VMStructs found the injected field.
+        _saved_klass_field = VMStructsTestAccessor::getKlassField();
+        VMStructsTestAccessor::setKlassField(reinterpret_cast<jfieldID>(1));
         _saved_state = JVMSupportTestAccessor::getLoadState();
         JVMSupportTestAccessor::setLoadState(JVMSupportTestAccessor::LazyLoaded());
         // fillJavaFrame() only stores raw Method* frames when jmethodIDs are
@@ -522,6 +529,7 @@ protected:
         KlassTraceId::setOffsetForTest(_saved_trace_id_offset);
         ProfilerTestAccessor::setForceJmethodID(Profiler::instance(), _saved_force);
         JVMSupportTestAccessor::setLoadState(_saved_state);
+        VMStructsTestAccessor::setKlassField(_saved_klass_field);
         VMTestAccessor::setHotspot(_saved_hotspot);
     }
 
@@ -811,6 +819,20 @@ TEST_F(HotspotLazyResolveTest, Jdk15UnknownAnonymousStatusKeepsNameFallback) {
 // Under -Xcheck:jni / -XX:+CheckJNICalls, fabricated injected-field JNI reads
 // abort HotSpot. When CheckJNICalls is flagged, tryIsHiddenClass must bail out
 // before touching JNI so callers fall back to isHiddenClassName().
+// buildDumpClasses() must use the checked-JNI-safe accessor: with
+// CheckJNICalls flagged the dump pins nothing (so lazy frames resolve as
+// unknown) instead of performing the injected-field JNI read.
+TEST_F(HotspotLazyResolveTest, BeginDumpSkipsPinningUnderCheckedJni) {
+    registerClass(_old_mirror);
+    VMStructsTestAccessor::State checked = LAYOUT;
+    checked.check_jni_calls = true;
+    VMStructsTestAccessor override_layout(checked);
+    beginDump();
+    ASGCT_CallFrame frame = sample();
+    ResolvedMethod result;
+    EXPECT_FALSE(HotspotSupport::resolve(frame.method, frame.bci, result));
+}
+
 TEST_F(HotspotLazyResolveTest, TryIsHiddenClassSkipsJniUnderCheckedJni) {
     static constexpr uint32_t JVM_ACC_IS_HIDDEN_CLASS = 0x04000000;
     jclass mirror = reinterpret_cast<jclass>(&_old_mirror);
@@ -933,6 +955,10 @@ TEST_F(HotspotLazyResolveTest, LookupRecordsAuthoritativeClassHiddenOverrides) {
     static constexpr uint32_t JVM_ACC_IS_HIDDEN_CLASS = 0x04000000;
     registerClass(_old_mirror);
     int saved_version = VMTestAccessor::getHotspotVersion();
+    // Case 2's "/<digits>" name only counts as hidden-shaped below JDK 17;
+    // pin the version instead of relying on the gtest default of 0.
+    int saved_java_version = VMTestAccessor::getJavaVersion();
+    VMTestAccessor::setJavaVersion(11);
     beginDump();
 
     MethodMap method_map;
@@ -957,6 +983,20 @@ TEST_F(HotspotLazyResolveTest, LookupRecordsAuthoritativeClassHiddenOverrides) {
         // Subsequent chunk where the class stays in _class_map without resampling.
         Lookup chunk2(/*rec=*/nullptr, &method_map, &classes, &class_hidden);
         EXPECT_TRUE(chunk2.isClassHidden(mi->_class, "a/CustomHidden"));
+
+        // A later authoritative verdict that agrees with the heuristic erases
+        // the stale override: the id is re-interned by same-named classes, so
+        // first-wins would pin the new class to the old verdict.
+        _cls.klass.access_flags = 0;
+        mi->_mark = false;  // writeMethodEntry() clears it after each chunk
+        Lookup chunk3(/*rec=*/nullptr, &method_map, &classes, &class_hidden);
+        ASGCT_CallFrame refilled = sample();
+        MethodInfo* mi3 = chunk3.resolveMethod(refilled);
+        ASSERT_NE(nullptr, mi3);
+        EXPECT_FALSE(mi3->isHidden());
+        bool erased_value = true;
+        EXPECT_FALSE(class_hidden.find(mi3->_class, &erased_value));
+        EXPECT_FALSE(chunk3.isClassHidden(mi3->_class, "a/CustomHidden"));
     }
 
     // Case 2: JDK 21 ordinary class whose name matches "/<digits>", so name
@@ -981,6 +1021,7 @@ TEST_F(HotspotLazyResolveTest, LookupRecordsAuthoritativeClassHiddenOverrides) {
 
     _cls.klass.misc_flags = 0;
     _cls.klass.access_flags = 0;
+    VMTestAccessor::setJavaVersion(saved_java_version);
     VMTestAccessor::setHotspotVersion(saved_version);
 }
 

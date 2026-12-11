@@ -480,6 +480,18 @@ TEST_F(VtableReceiverCaptureTest, TriStateBciFromAccessFlags) {
     _layout.setInstanceKlassMiscFlagsOffset(-1);
     EXPECT_EQ(reinterpret_cast<VMSymbol*>(&array_sym), capture(0x1000, 0x2000, 0x3000, &bci));
     EXPECT_EQ(BCI_VTABLE_RECEIVER_ORDINARY, bci);
+
+    // JDK 15 and 23 bound the authoritative capture range from both sides:
+    // both must still produce a verdict from the access flags alone.
+    fk.name = &sym;
+    _layout.setInstanceKlassMiscFlagsOffset((int)offsetof(FakeKlass, misc_flags));
+    _vm.setHotspotVersion(15);
+    EXPECT_EQ(reinterpret_cast<VMSymbol*>(&sym), capture(0x1000, 0x2000, 0x3000, &bci));
+    EXPECT_EQ(BCI_VTABLE_RECEIVER_ORDINARY, bci);
+    fk.access_flags = JVM_ACC_IS_HIDDEN_CLASS;
+    _vm.setHotspotVersion(23);
+    EXPECT_EQ(reinterpret_cast<VMSymbol*>(&sym), capture(0x1000, 0x2000, 0x3000, &bci));
+    EXPECT_EQ(BCI_VTABLE_RECEIVER_HIDDEN, bci);
 }
 
 // JDK 11-16 VM-anonymous receivers are dropped: the signal handler cannot
