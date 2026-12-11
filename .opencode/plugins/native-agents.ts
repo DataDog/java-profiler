@@ -12,6 +12,10 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 // them without limit.
 const MAX_TRACKED_SESSIONS = 256;
 
+// The file tools whose result reaches the model: the shell-free read paths plus the
+// batch editors (multiedit edits files like edit).
+const INJECTING_TOOLS = new Set(["read", "edit", "multiedit", "write", "patch", "apply_patch"]);
+
 // V1 passes { directory, project, worktree, ... }; V2 passes
 // { location: { directory, project: { directory } } }. Prefer the project root,
 // because the manifest and the instruction paths are relative to the checkout top.
@@ -113,7 +117,7 @@ export default {
         output: Record<string, any>,
       ) => {
         const tool = input?.tool;
-        if (tool !== "read" && tool !== "edit" && tool !== "write" && tool !== "patch" && tool !== "apply_patch") return;
+        if (!INJECTING_TOOLS.has(tool)) return;
         const sessionID = typeof input?.sessionID === "string" ? input.sessionID : "";
         if (injected.has(sessionID)) return;
         for (const path of inputPaths(tool, input?.args ?? {}, root)) {
@@ -158,7 +162,7 @@ export default {
         status?: unknown;
       };
       const tool = event?.tool;
-      if (tool !== "read" && tool !== "edit" && tool !== "write" && tool !== "patch" && tool !== "apply_patch") return;
+      if (!INJECTING_TOOLS.has(tool)) return;
       if (event?.status === "error") return; // a failed call reads no file into the model
       const sessionID = typeof event?.sessionID === "string" ? event.sessionID : "";
       if (injected.has(sessionID)) return;
