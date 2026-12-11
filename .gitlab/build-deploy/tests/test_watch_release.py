@@ -37,7 +37,7 @@ def run(path, run_id, **overrides):
 def jobs(marker):
     return [{"name": "gh-release", "conclusion": "success",
              "steps": [{"name": "Complete job", "conclusion": "success"}]},
-            {"name": "record-new-draft / alert",
+            {"name": "record-new-draft / alert", "conclusion": "success",
              "steps": [{"name": "Complete job", "conclusion": "success"},
                        {"name": "Release alert ready", "conclusion": marker}]}]
 
