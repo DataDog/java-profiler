@@ -855,9 +855,9 @@ protected:
         siglongjmp(*thread->getJmpCtx(), 1);
     }
 
-    // Java leaf and middle frames returning to the barrier, as JavaOriginA, over an
-    // unreadable chunk: append faults after the walk has accepted the boundary.
-    void faultInAppend() {
+    // Walks Java leaf and middle frames returning to the verified barrier, as JavaOriginA.
+    // The stack is local because walkVM bounds native stack reads from its own SP.
+    int walkJavaLeaf(ASGCT_CallFrame* frames, bool* truncated) {
         alignas(16) uintptr_t stack[40]{};
         stack[16 + InterpreterFrame::method_offset] = reinterpret_cast<uintptr_t>(&methods[0]);
         stack[16 + InterpreterFrame::bcp_offset()] = reinterpret_cast<uintptr_t>(constants[0].bytecode + LEAF_BCI);
@@ -870,16 +870,6 @@ protected:
         stack[32 + FRAME_PC_SLOT] = reinterpret_cast<uintptr_t>(pc(1));
         thread.entry = &stack[20];
         thread.anchor = {reinterpret_cast<uintptr_t>(&stack[2]), reinterpret_cast<uintptr_t>(&stack[16]), pc(0)};
-        void* unreadable = mmap(nullptr, 0x1000, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        ASSERT_NE(MAP_FAILED, unreadable);
-        continuation.tail = static_cast<Chunk*>(unreadable);
-        struct sigaction action{}, saved_segv{}, saved_bus{};
-        action.sa_sigaction = recoverWalkFault;
-        action.sa_flags = SA_SIGINFO | SA_NODEFER;
-        sigemptyset(&action.sa_mask);
-        ASSERT_EQ(0, sigaction(SIGSEGV, &action, &saved_segv));
-        ASSERT_EQ(0, sigaction(SIGBUS, &action, &saved_bus));
-
         ucontext_t context{};
 #ifdef __APPLE__
         _STRUCT_MCONTEXT64 machine_context{};
@@ -889,13 +879,27 @@ protected:
         frame.pc() = reinterpret_cast<uintptr_t>(pc(0));
         frame.sp() = reinterpret_cast<uintptr_t>(&stack[2]);
         frame.fp() = reinterpret_cast<uintptr_t>(&stack[16]);
+        return HotspotSupportTestAccessor::walk(&context, frames, CAPACITY, truncated);
+    }
+
+    // An unreadable chunk: append faults after the walk has accepted the boundary.
+    void faultInAppend() {
+        void* unreadable = mmap(nullptr, 0x1000, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        ASSERT_NE(MAP_FAILED, unreadable);
+        continuation.tail = static_cast<Chunk*>(unreadable);
+        struct sigaction action{}, saved_segv{}, saved_bus{};
+        action.sa_sigaction = recoverWalkFault;
+        action.sa_flags = SA_SIGINFO | SA_NODEFER;
+        sigemptyset(&action.sa_mask);
+        ASSERT_EQ(0, sigaction(SIGSEGV, &action, &saved_segv));
+        ASSERT_EQ(0, sigaction(SIGBUS, &action, &saved_bus));
         ASGCT_CallFrame frames[CAPACITY + 1]{};
         auto recovered = Counters::getCounter(WALKVM_FROZEN_RECOVERED);
         auto failed = Counters::getCounter(WALKVM_FROZEN_FAILED);
         auto declined = Counters::getCounter(WALKVM_FROZEN_DECLINED);
         auto barrier = Counters::getCounter(WALKVM_CONT_BARRIER_HIT);
         bool truncated = false;
-        int depth = HotspotSupportTestAccessor::walk(&context, frames, CAPACITY, &truncated);
+        int depth = walkJavaLeaf(frames, &truncated);
         sigaction(SIGSEGV, &saved_segv, nullptr);
         sigaction(SIGBUS, &saved_bus, nullptr);
         continuation.tail = chunk.get();
@@ -909,6 +913,30 @@ protected:
         ASSERT_GT(depth, 0);
         EXPECT_EQ(BCI_ERROR, frames[depth - 1].bci);
         EXPECT_STREQ("break_not_walkable", reinterpret_cast<const char*>(frames[depth - 1].method_id));
+    }
+
+    // Invalid chunk geometry behind a verified Java origin: append returns Failed,
+    // which walkVM counts as failed rather than declined, and the trace stays truncated.
+    void failedTraversal() {
+        chunk->sp = chunk->size + 1;
+        ASGCT_CallFrame frames[CAPACITY + 1]{};
+        auto recovered = Counters::getCounter(WALKVM_FROZEN_RECOVERED);
+        auto failed = Counters::getCounter(WALKVM_FROZEN_FAILED);
+        auto declined = Counters::getCounter(WALKVM_FROZEN_DECLINED);
+        auto barrier = Counters::getCounter(WALKVM_CONT_BARRIER_HIT);
+        bool truncated = false;
+        int depth = walkJavaLeaf(frames, &truncated);
+        chunk->sp = 2;
+
+        EXPECT_EQ(barrier + 1, Counters::getCounter(WALKVM_CONT_BARRIER_HIT));
+        EXPECT_EQ(recovered, Counters::getCounter(WALKVM_FROZEN_RECOVERED));
+        EXPECT_EQ(failed + 1, Counters::getCounter(WALKVM_FROZEN_FAILED));
+        EXPECT_EQ(declined, Counters::getCounter(WALKVM_FROZEN_DECLINED));
+        EXPECT_TRUE(truncated);
+        ASSERT_EQ(3, depth); // leaf, middle, root: nothing recovered
+        EXPECT_EQ(ids[1], frames[0].method_id);
+        EXPECT_EQ(ids[2], frames[1].method_id);
+        EXPECT_STREQ("JVM Continuation", reinterpret_cast<const char*>(frames[2].method_id));
     }
 
 };
@@ -1017,6 +1045,15 @@ TEST_F(OriginAnchorFrozenTest, AppendRecoversCompiledCallersAndInlineScopes) {
         configure();
         if (::testing::Test::HasFailure()) _exit(1);
         compiledFrames();
+        _exit(::testing::Test::HasFailure() ? 1 : 0);
+    }, ::testing::ExitedWithCode(0), "");
+}
+
+TEST_F(OriginAnchorFrozenTest, FailedTraversalCountsAsFailedNotDeclined) {
+    ASSERT_EXIT({
+        configure();
+        if (::testing::Test::HasFailure()) _exit(1);
+        failedTraversal();
         _exit(::testing::Test::HasFailure() ? 1 : 0);
     }, ::testing::ExitedWithCode(0), "");
 }

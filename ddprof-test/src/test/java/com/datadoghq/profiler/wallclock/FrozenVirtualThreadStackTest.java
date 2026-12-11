@@ -123,7 +123,10 @@ public class FrozenVirtualThreadStackTest extends CStackAwareAbstractProfilerTes
     assertRecoveredCallers(cstack, false);
   }
 
-  /** A JNI call may be sampled while older callers are frozen, but raw heap reads are unsafe. */
+  /**
+   * Native-mode samples taken while older callers are frozen stay truncated. The counter check is
+   * process-wide; originAnchorFrozen_ut covers the native-state guard that declines them.
+   */
   @TestTemplate
   @ValueSource(strings = {"vm", "vmx"})
   public void preservesTruncationDuringNativeCalls() throws Exception {
