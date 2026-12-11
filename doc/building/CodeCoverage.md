@@ -135,17 +135,28 @@ The script still writes the Java report and `summary.md`, then exits with 2. The
 `test-coverage` skill runs the host's native architecture on glibc and musl
 (the oldest and newest JDK of OpenJ9, GraalVM and HotSpot, no emulation) and merges it.
 
-## CI (prototype)
+## CI
 
-The `coverage` GitHub workflow (`.github/workflows/coverage.yml`, manual dispatch) runs one glibc x64 cell natively with `-PtestMaxHeap=2g`, exports it with
-`utils/export-coverage-cell.sh`, and a merge job runs `merge-coverage.sh` on the
-downloaded cells and uploads the `coverage-merged` artifact. Other platforms, a schedule
-and a retry-free cell matrix are not wired up.
+The `coverage` GitHub workflow (`.github/workflows/coverage.yml`, manual dispatch) runs the
+coverage build natively on 13 cells, each with `-PtestMaxHeap=2g`:
+
+| Runner | JDKs |
+|---|---|
+| glibc x64 | 8, 25, 8-j9, 17-j9, 17-graal, 25-graal |
+| glibc aarch64 | 25, 8-j9, 17-j9, 17-graal, 25-graal |
+| musl x64 (Alpine container) | 8-librca, 25-librca |
+
+Every cell builds the commit that a `pin` job resolved, exports itself with
+`.github/actions/coverage_cell` (`utils/export-coverage-cell.sh`) and uploads a
+`coverage-cell-<libc>-<arch>-<jdk>` artifact. A merge job runs `merge-coverage.sh` on the
+downloaded cells and uploads the `coverage-merged` artifact. A cell that fails still exports
+what it measured, and `summary.md` lists the cells that are missing. Musl aarch64 and a
+schedule are not wired up.
 
 `release-validated.yml` calls the same workflow on the release commit (`target_sha`) with
 `informational: true`, also on a dry run (a dry run creates no release, so it only produces the report). `create-release` does not depend on it, and the flag turns a failed
 cell or merge into a success, so a coverage failure never blocks the release. The
 `cache-jdks` call job cannot take `continue-on-error`: if the JDK cache fails, the run
-concludes as failed. The run also stays open until coverage finishes (up to about 3.5 hours),
+concludes as failed. The run also stays open until coverage finishes (up to about 3.5 hours, the timeout of a cell plus the merge),
 which delays the release train's completion report. The `coverage-merged` artifact of the
 run holds the release's coverage.

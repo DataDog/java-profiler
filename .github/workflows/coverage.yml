@@ -1,19 +1,14 @@
 name: Coverage
 
-# Prototype: one glibc x64 cell plus the merge job. Run it from the Actions tab, or via
-# release-validated.yml.
-# The cell runs `:ddprof-lib:coverageReport -PenableCoverage` natively, exports its data
-# with utils/export-coverage-cell.sh, and the merge job turns the exports into one C++
-# and one Java report with utils/merge-coverage.sh. See doc/building/CodeCoverage.md.
+# Merged C++ and Java coverage of the x64 and aarch64 runners: glibc and musl, with the
+# oldest and newest JDK of HotSpot, OpenJ9 and GraalVM. Each cell runs
+# `:ddprof-lib:coverageReport -PenableCoverage` natively and exports its data with
+# utils/export-coverage-cell.sh; the merge job turns the exports into one C++ and one Java
+# report with utils/merge-coverage.sh. See doc/building/CodeCoverage.md.
 
 on:
   workflow_dispatch:
     inputs:
-      java_version:
-        description: "Test JDK of the cell"
-        type: choice
-        default: "25"
-        options: [ "8", "8-j9", "11", "17", "17-j9", "17-graal", "21", "21-graal", "25", "25-graal" ]
       ref:
         description: "Commit to measure; defaults to the triggering ref"
         required: false
@@ -22,11 +17,6 @@ on:
   # Called by release-validated.yml, which pins the release commit through `ref`.
   workflow_call:
     inputs:
-      java_version:
-        description: "Test JDK of the cell"
-        required: false
-        type: string
-        default: "25"
       ref:
         description: "Commit to measure"
         required: false
@@ -47,16 +37,13 @@ permissions:
   contents: read
   actions: read
 
-# A run for the same branch, JDK and ref input that a newer run replaces would only burn up
-# to 180 minutes of runner time.
+# A run for the same branch and ref input that a newer run replaces would only burn up
+# to 180 minutes of runner time per cell.
 concurrency:
-  group: coverage-${{ github.ref }}-${{ inputs.java_version || '25' }}-${{ inputs.ref }}
+  group: coverage-${{ github.ref }}-${{ inputs.ref }}
   cancel-in-progress: true
 
 env:
-  # Under the -O0 JaCoCo build the default 512m test heap makes the JFR parser of
-  # ContextWallClockTest run out of memory.
-  TEST_MAX_HEAP: 2g
   # The merge job reads the cells' tracefiles, so its gcovr must be at least as new as the cells'.
   GCOVR_VERSION: "8.9"
 
@@ -65,22 +52,34 @@ jobs:
     uses: ./.github/workflows/cache_java.yml
     with:
       artifact_suffix: ${{ inputs.artifact_suffix || '' }}
-  cell:
-    needs: cache-jdks
-    name: coverage-linux-glibc-amd64 (${{ inputs.java_version || '25' }})
+  # The ref may move while the cells run; every cell and the merge job build this commit.
+  pin:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
-    continue-on-error: ${{ inputs.informational || false }}
+    timeout-minutes: 10
     outputs:
       sha: ${{ steps.commit.outputs.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           ref: ${{ inputs.ref || github.sha }}
       - name: Pin the commit
         id: commit
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+  cell-glibc-amd64:
+    needs: [cache-jdks, pin]
+    name: coverage-linux-glibc-amd64 (${{ matrix.java_version }})
+    strategy:
+      fail-fast: false
+      matrix:
+        java_version: [ "8", "25", "8-j9", "17-j9", "17-graal", "25-graal" ]
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    continue-on-error: ${{ inputs.informational || false }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ needs.pin.outputs.sha }}
       - name: Cache Gradle Wrapper Binaries
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -98,7 +97,7 @@ jobs:
       - name: Setup cached JDK
         uses: ./.github/actions/setup_cached_java
         with:
-          version: ${{ inputs.java_version || '25' }}
+          version: ${{ matrix.java_version }}
           arch: 'amd64'
       - name: Setup OS
         run: |
@@ -116,30 +115,134 @@ jobs:
           echo "/usr/lib/llvm-$clang_major/bin" >> "$GITHUB_PATH"
       - name: Extract Versions
         uses: ./.github/actions/extract_versions
-      - name: Coverage
-        env:
-          JDK: ${{ inputs.java_version || '25' }}
-        run: |
-          # The export must run after a failed Gradle too: the reports of the tests that ran
-          # are still worth merging, and the job result stays Gradle's.
-          rc=0
-          # No --build-cache: a FROM-CACHE coverage test task restores .exec data but never runs the
-          # native library, so the .gcda counts of the Java tests would be missing.
-          ./gradlew -PCI -PenableCoverage -PtestMaxHeap="$TEST_MAX_HEAP" :ddprof-lib:coverageReport \
-            --no-daemon --parallel --no-watch-fs || rc=$?
-          ./utils/export-coverage-cell.sh --out=coverage-cell --libc=glibc --arch=x64 \
-            --jdk="$JDK" --gradle-exit="$rc" || { [ "$rc" -ne 0 ] || rc=70; }
-          exit "$rc"
-      - name: Upload cell
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        # A cell without cell.properties is incomplete: the merge job must not see it.
-        if: always() && hashFiles('coverage-cell/cell.properties') != ''
+      - uses: ./.github/actions/coverage_cell
         with:
-          name: coverage-cell-glibc-x64-${{ inputs.java_version || '25' }}
-          path: coverage-cell
-          if-no-files-found: error
+          libc: glibc
+          arch: x64
+          jdk: ${{ matrix.java_version }}
+  cell-glibc-aarch64:
+    needs: [cache-jdks, pin]
+    name: coverage-linux-glibc-aarch64 (${{ matrix.java_version }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # HotSpot 8 and 11 are skipped on aarch64, as in test_workflow.yml (crashy in ASGCT).
+        java_version: [ "25", "8-j9", "17-j9", "17-graal", "25-graal" ]
+    runs-on:
+      group: ARM LINUX SHARED
+      labels: arm-4core-linux
+    timeout-minutes: 180
+    continue-on-error: ${{ inputs.informational || false }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ needs.pin.outputs.sha }}
+      - name: Cache Gradle Wrapper Binaries
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/wrapper/dists
+          key: gradle-wrapper-${{ runner.os }}-${{ hashFiles('gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-wrapper-${{ runner.os }}-
+      - name: Cache Gradle User Home
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/caches
+          key: gradle-caches-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-caches-${{ runner.os }}-
+      - name: Setup cached JDK
+        uses: ./.github/actions/setup_cached_java
+        with:
+          version: ${{ matrix.java_version }}
+          arch: 'aarch64'
+      - name: Setup OS
+        run: |
+          # Same apt setup as the aarch64 test job: ports.ubuntu.com's IPv6 route is
+          # intermittently unreachable from these runners.
+          printf 'Acquire::ForceIPv4 "true";\nAcquire::Retries "5";\n' | sudo tee /etc/apt/apt.conf.d/99force-ipv4 >/dev/null
+          sudo apt update -y
+          sudo apt remove -y g++
+          sudo apt autoremove -y
+          sudo apt install -y curl zip unzip clang make build-essential binutils gdb libgtest-dev libgmock-dev python3-venv
+          python3 -m venv "$RUNNER_TEMP/gcovr"
+          "$RUNNER_TEMP/gcovr/bin/pip" install "gcovr==$GCOVR_VERSION"
+          echo "$RUNNER_TEMP/gcovr/bin" >> "$GITHUB_PATH"
+          clang_major=$(clang++ --version | sed -n 's/.*clang version \([0-9][0-9]*\).*/\1/p' | head -n 1)
+          [ -n "$clang_major" ] || { echo "::error::cannot read the clang++ major version"; exit 1; }
+          sudo apt install -y "llvm-$clang_major"
+          echo "/usr/lib/llvm-$clang_major/bin" >> "$GITHUB_PATH"
+      - name: Extract Versions
+        uses: ./.github/actions/extract_versions
+      - uses: ./.github/actions/coverage_cell
+        with:
+          libc: glibc
+          arch: aarch64
+          jdk: ${{ matrix.java_version }}
+  cell-musl-amd64:
+    needs: [cache-jdks, pin]
+    name: coverage-linux-musl-amd64 (${{ matrix.java_version }})
+    strategy:
+      fail-fast: false
+      matrix:
+        java_version: [ "8-librca", "25-librca" ]
+    runs-on: ubuntu-latest
+    container:
+      image: "alpine:3.23"
+      options: --cpus 4 --workdir /github/workspace -v /home/runner/work/_temp:/home/runner/work/_temp
+    timeout-minutes: 180
+    continue-on-error: ${{ inputs.informational || false }}
+    steps:
+      - name: Setup OS
+        run: |
+          # Same retry as the musl test job: the Alpine mirror intermittently fails the index fetch.
+          # Alpine does not package gcovr, so it comes from PyPI; llvm provides the llvm-cov that
+          # pairs with clang.
+          for attempt in 1 2 3 4 5; do
+            if apk update && apk add curl wget linux-headers bash make g++ clang git jq cmake gtest-dev gmock tar binutils python3 py3-pip compiler-rt llvm musl-dbg >/dev/null; then
+              break
+            fi
+            if [ "$attempt" -eq 5 ]; then
+              exit 1
+            fi
+            sleep $((attempt * 10))
+          done
+          pip install --no-cache-dir --break-system-packages "gcovr==$GCOVR_VERSION"
+          # The container's checkout is owned by another user than the container's.
+          git config --global --add safe.directory '*'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ needs.pin.outputs.sha }}
+      - name: Cache Gradle Wrapper Binaries
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/wrapper/dists
+          key: gradle-wrapper-${{ runner.os }}-${{ hashFiles('gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-wrapper-${{ runner.os }}-
+      - name: Cache Gradle User Home
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/caches
+          key: gradle-caches-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-caches-${{ runner.os }}-
+      - name: Setup cached JDK
+        uses: ./.github/actions/setup_cached_java
+        with:
+          version: ${{ matrix.java_version }}
+          arch: 'amd64-musl'
+      - name: Extract Versions
+        uses: ./.github/actions/extract_versions
+      - uses: ./.github/actions/coverage_cell
+        with:
+          libc: musl
+          arch: x64
+          jdk: ${{ matrix.java_version }}
   merge:
-    needs: cell
+    needs: [pin, cell-glibc-amd64, cell-glibc-aarch64, cell-musl-amd64]
     # Merge what the cells exported even when a cell failed; its summary says what is missing.
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
@@ -149,8 +252,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          # The commit the cell built: the ref may have moved during the cell job.
-          ref: ${{ needs.cell.outputs.sha || inputs.ref || github.sha }}
+          ref: ${{ needs.pin.outputs.sha }}
       - name: Setup OS
         run: |
           sudo apt-get update
