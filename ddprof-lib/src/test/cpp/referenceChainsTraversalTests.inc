@@ -1801,8 +1801,9 @@ TEST_F(ReferenceChainsBfsTest, StaticSweepShiftBetweenChunksDoesNotPublishPlainL
 }
 
 // An attempt that returns early (chunk holder allocation failure) must not consume the expected
-// boundary recorded at the previous chunk's advance: the next attempt re-checks the same
-// boundary, so a class unloading before that attempt is still caught.
+// boundary recorded at the previous chunk's advance: the failed attempt sees the boundary still
+// matching, so only the next attempt - after the unload - can latch the shift, and only a
+// retained expectation can catch it.
 TEST_F(ReferenceChainsBfsTest, StaticSweepBoundaryExpectationSurvivesFailedChunkAttempt) {
     Arguments args;
     ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=5000:firstpassbudget=5000:pausetarget=0"));
@@ -1820,22 +1821,28 @@ TEST_F(ReferenceChainsBfsTest, StaticSweepBoundaryExpectationSurvivesFailedChunk
     EXPECT_EQ((size_t)kLapChunk, T8Acc::staticFieldSweepCursorForTest());
     t8PartitionChunks(*this, &w);
 
-    // A chunk-0 class unloads, then the chunk-1 attempt dies on the holder allocation: neither
-    // the sweep nor the expand phase (whose batch holder fails on the same knob) reaches
-    // FollowReferences, the pass reports truncated, and the cursor, retry state and recorded
-    // expectation must all survive the early return.
-    classes.erase(classes.begin() + w.chunk0[5]);
+    // Fail chunk 1's holder allocation while its boundary still matches the saved tag: the
+    // early return alone must leave the cursor, retry state and recorded expectation untouched.
+    // The direct seam drive keeps the pass's expand phase and anchor rotation - which reach
+    // FollowReferences on their own - out of the counter assertion.
     fail_new_object_array = true;
     const int follows_before = follow_references_calls_;
-    truncated = false;
-    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
-    EXPECT_TRUE(truncated);
+    int edges_admitted = 0;
+    T8Acc::admitStaticFieldRootsForTest(&mock_jvmti, &mock_jni, 5000,
+                                        &edges_admitted, &truncated);
+    EXPECT_EQ(1, new_object_array_failures)
+        << "the attempt must fail on the chunk holder allocation, not pass unexercised";
     EXPECT_EQ(follows_before, follow_references_calls_)
-        << "the failed-attempt pass must not reach FollowReferences";
+        << "the failed sweep must return before FollowReferences";
+    EXPECT_EQ(0, edges_admitted);
     EXPECT_EQ((size_t)kLapChunk, T8Acc::staticFieldSweepCursorForTest());
     EXPECT_EQ(0u, t8AdmittedHolders(*this, w, w.chunk1));
     fail_new_object_array = false;
     pending_exception = false; // the sweep's early return does not clear the pending exception
+
+    // Unload after the failed attempt: the shift must be caught by the expectation the failed
+    // attempt had to retain, not by a latch the failed attempt itself recorded.
+    classes.erase(classes.begin() + w.chunk0[5]);
 
     // The next attempt completes the shifted chunk; the retained expectation catches the shift
     // and the lap stays unpublished.
