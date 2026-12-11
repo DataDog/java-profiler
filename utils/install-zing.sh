@@ -216,6 +216,7 @@ mkdir -p "${PARENT_DIR}"
   archive=""
   stage=""
   cleanup() {
+    [[ -n "${heartbeat_pid:-}" ]] && kill "${heartbeat_pid}" 2>/dev/null
     [[ -n "${archive}" ]] && rm -f "${archive}"
     [[ -n "${stage}" ]] && rm -rf "${stage}"
     # The lock file is never unlinked: keeping the inode stable matters while
@@ -259,12 +260,21 @@ mkdir -p "${PARENT_DIR}"
   lock_owner_pid="${BASHPID:-$$}"
   lock_owned=""
   ownerless_since=""
+  heartbeat_pid=""
   # The last line is the current owner: claim writes replace the content via
   # noclobber create, never an in-place write through a reopened path.
   pid_of() { tail -n 1 "${lock_file}" 2>/dev/null || true; }
   # A pid number can be reused by an unrelated process after a successful
   # install left it behind; only a live process whose command line is this
   # installer counts as a holder, on both lock paths.
+  # An owner heartbeat keeps the lock file's mtime fresh while its installer
+  # runs, so a caller in another pid namespace — where kill -0 cannot see
+  # the owner — can still tell a live install from a crashed one.
+  lock_recently_touched() {
+    local mtime
+    mtime=$(stat -c %Y "${lock_file}" 2>/dev/null || stat -f %m "${lock_file}" 2>/dev/null) || return 1
+    [ $(( $(date +%s) - mtime )) -lt 30 ]
+  }
   holder_alive() {
     local h
     h="$(pid_of)"
@@ -273,8 +283,13 @@ mkdir -p "${PARENT_DIR}"
     # container sharing the cache re-runs the installer): a live holder is
     # never this process, which has not acquired the lock yet.
     [[ "${h}" == "${lock_owner_pid}" ]] && return 1
-    kill -0 "${h}" 2>/dev/null || return 1
-    ps -ww -p "${h}" -o command= 2>/dev/null | grep -q "install-zing.sh"
+    if kill -0 "${h}" 2>/dev/null; then
+      ps -ww -p "${h}" -o command= 2>/dev/null | grep -q "install-zing.sh" && return 0
+    fi
+    # The pid is dead here or invisible (foreign pid namespace sharing the
+    # cache): the heartbeat decides — a recently touched lock has an owner
+    # we cannot see; a stale one belongs to a crashed installer.
+    lock_recently_touched
   }
   # Linux and macOS stat differ; both print device:inode. -L dereferences
   # the /dev/fd/9 symlink to the open file's inode (plain stat reports the
@@ -486,7 +501,9 @@ mkdir -p "${PARENT_DIR}"
       kill -0 "${lock_owner_pid}" 2>/dev/null || exit 0
       touch -c "${lock_file}" 2>/dev/null || exit 0
     done
-  ) &
+  # Detached stdio: command substitution captures the installer's stdout,
+  # and an inherited pipe would make callers wait out the heartbeat's sleep.
+  ) </dev/null >/dev/null 2>&1 9<&- &
   # shellcheck disable=SC2034  # killed by the EXIT trap in cleanup
   heartbeat_pid=$!
 
