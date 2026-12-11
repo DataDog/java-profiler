@@ -279,7 +279,9 @@ bool Lookup::fillJavaMethodInfo(MethodInfo *mi, jmethodID method,
     bool entry = false;
     bool readable = false;
     CounterId skip_reason = METHOD_RESOLVE_SKIPPED_JVMTI_ERROR;
-    if (!VMMethod::check_jmethodID(method)) {
+    // DIRECT_ACCESS: a plain load, no SafeAccess. Lookup::fillMethod() runs this inside
+    // its sigsetjmp window, whose landing pad recovers a fault.
+    if (!VMMethod::check_jmethodID<DIRECT_ACCESS>(method)) {
       skip_reason = METHOD_RESOLVE_SKIPPED_INVALID_ID;
     } else if (jvmti->GetMethodDeclaringClass(method, &method_class) != JVMTI_ERROR_NONE ||
                // GetMethodDeclaringClass may return a jclass wrapping a stale/garbage oop when the class was
@@ -542,6 +544,8 @@ void Lookup::fillJavaMethodInfo(MethodInfo *mi, ResolvedMethod &resolved) {
 
 bool Lookup::resolveVTableReceiver(VMSymbol *sym, char *buf, size_t bufsize,
                                     u32 *out_class_id) {
+  // SafeAccess although fillMethod()'s window is active: a fault must still reach
+  // the cached sentinel, and a stale Symbol is freed C-heap that ASan would report.
   if (sym == nullptr || !SafeAccess::isReadable(sym)) {
     return false;
   }

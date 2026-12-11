@@ -17,6 +17,8 @@
 #include "../../main/cpp/hotspot/hotspotSupport.h"
 #include "../../main/cpp/gtest_crash_handler.h"
 #include "../../main/cpp/hotspot/vmStructs.inline.h"
+#include "../../main/cpp/threadLocalData.inline.h"
+#include "protectedWindowTestSupport.h"
 
 static constexpr char HOTSPOT_SUPPORT_TEST_NAME[] = "HotspotSupportTest";
 class HotspotSupportGlobalSetup {
@@ -34,10 +36,15 @@ public:
         return HotspotSupport::captureVtableReceiver(frame, pc, sp, fp, features);
     }
 
+    // Inside a window, as withUcontextFaultRecovery() runs it; a fault fails the test.
     static int getJavaTraceAsync(void* context, ASGCT_CallFrame* frames, int max_depth,
                                  StackContext* java_ctx, bool* truncated = nullptr) {
         HotspotStackFrame::RegisterSnapshot snapshot(context);
-        return HotspotSupport::getJavaTraceAsync(context, frames, max_depth, java_ctx, truncated, snapshot);
+        volatile int depth = -1;
+        EXPECT_TRUE(runInProtectedWindow(ProfiledThread::current(), [&] {
+            depth = HotspotSupport::getJavaTraceAsync(context, frames, max_depth, java_ctx, truncated, snapshot);
+        }));
+        return depth;
     }
 
     static int getJavaTraceAsyncWithRecovery(void* context, ASGCT_CallFrame* frames, int max_depth,
@@ -212,6 +219,12 @@ protected:
         frame.restore(0x1000, 0x2000, 0x3000);
         setReceiver(reinterpret_cast<uintptr_t>(_oop));
         _features.vtable_target = 1;
+        ProfiledThread::initCurrentThread();
+        ASSERT_NE(nullptr, ProfiledThread::current());
+    }
+
+    void TearDown() override {
+        ProfiledThread::release();
     }
 
     void setReceiver(uintptr_t receiver) {
@@ -226,9 +239,14 @@ protected:
 #endif
     }
 
+    // Captures inside a window, like walkVM() and getJavaTraceAsync() do.
     VMSymbol* capture(uintptr_t pc = 0x1000, uintptr_t sp = 0x2000, uintptr_t fp = 0x3000) {
         HotspotStackFrame frame(&_ctx);
-        return HotspotSupportTestAccessor::captureVtableReceiver(frame, pc, sp, fp, _features);
+        VMSymbol* symbol = nullptr;
+        EXPECT_TRUE(runInProtectedWindow(ProfiledThread::current(), [&] {
+            symbol = HotspotSupportTestAccessor::captureVtableReceiver(frame, pc, sp, fp, _features);
+        }));
+        return symbol;
     }
 
     static constexpr int kNarrowKlassShift = 3;
@@ -487,6 +505,7 @@ protected:
         int frame_size;
         void* method;
         signed char state;
+        const void* entry;
     };
     struct alignas(256) Block { uintptr_t used; Blob blob; };
     // Runtime-stub registration is append-only, so the registered code outlives every fixture.
@@ -506,6 +525,7 @@ public:
             block.blob.name = "vtable chunks test";
             block.blob.size = sizeof(Blob);
             block.blob.code_offset = offsetof(Blob, code);
+            block.blob.entry = block.blob.code;
 #ifdef __aarch64__
             block.blob.code[0] = 0xd65f03c0; // ret: unwind to the saved link register
 #else
@@ -556,7 +576,7 @@ protected:
         _layout.set(_frame_size_offset, offset(offsetof(Blob, frame_size)));
         _heap = {_blocks, _blocks + 2, _segmap};
         ASSERT_EQ(reinterpret_cast<VMNMethod*>(&_blocks[GetParam() ? 0 : 1].blob),
-                  CodeHeap::findNMethod(reinterpret_cast<const void*>(leafPC())));
+                  CodeHeap::findNMethod<SAFE_ACCESS>(reinterpret_cast<const void*>(leafPC())));
         const void* stub_start = nullptr;
         const char* stub_name = nullptr;
         ASSERT_EQ(GetParam(), JitCodeCache::findRuntimeStub(reinterpret_cast<const void*>(leafPC()),
@@ -698,6 +718,51 @@ TEST_P(AsgctVtableReceiverTest, VmAnchorSeededReturnAddressDoesNotCaptureInterru
     }
 }
 
+// DEBUG only: SafeAccess counts SAFEFETCH_WHILE_PROTECTED only in debug builds.
+#ifdef DEBUG
+// walkVM reads the thread, anchor, code heap, metadata and native marks with
+// plain loads inside its window. The anchor-seeded walk skips the receiver
+// capture, the one read that keeps SafeAccess.
+TEST_P(AsgctVtableReceiverTest, VmWalkIssuesNoSafeFetchInsideItsWindow) {
+    prepareWalk();
+    _thread.anchor = {reinterpret_cast<uintptr_t>(_stack), 0, reinterpret_cast<const void*>(leafPC())};
+    long long before = Counters::getCounter(SAFEFETCH_WHILE_PROTECTED);
+    ASSERT_EQ(2, HotspotSupportTestAccessor::walkVM(&_ctx, _frames, 2, _features, true));
+    EXPECT_EQ(before, Counters::getCounter(SAFEFETCH_WHILE_PROTECTED));
+}
+#endif
+
+// A compiled frame whose Method* slot is null gets an unknown-method frame;
+// walkVM must not read through the null pointer, which would end the walk in a fault.
+TEST_P(AsgctVtableReceiverTest, VmCompiledFrameWithNullMethodDoesNotFault) {
+    if (GetParam()) {
+        GTEST_SKIP() << "needs the CodeHeap-only nmethod blob";
+    }
+    ProfilerFaultHandlersScope handlers;
+    _thread.anchor = {};
+    _layout.set(TYPE_SIZE_NAME(VMMethod), uint64_t(sizeof(void*)));
+    _layout.set(_nmethod_method_offset, offset(offsetof(Blob, method)));
+    _layout.set(_nmethod_state_offset, offset(offsetof(Blob, state)));
+    // The blob size lies past every code pc, so the frame reads as incomplete.
+    _layout.set(_frame_complete_offset, offset(offsetof(Blob, size)));
+    // The aarch64 prologue unwinder offsets entry(): a null entry is UB (UBSan aborts).
+    // An offset of -1 selects the pre-JDK23 entry-address path, so entry() reads Blob::entry.
+    _layout.set(_nmethod_entry_offset, offset(-1));
+    _layout.set(_nmethod_entry_address, offset(offsetof(Blob, entry)));
+    // Any zero word reads as "no vframe array", i.e. not in deoptimization.
+    _layout.set(_thread_vframe_offset, offset(offsetof(Thread, anchor) + offsetof(Anchor, fp)));
+    _layout.set(_blocks[1].blob.name, static_cast<const char*>("nmethod"));
+    _layout.set(_blocks[1].blob.method, static_cast<void*>(nullptr));
+    auto* nmethod = reinterpret_cast<VMNMethod*>(&_blocks[1].blob);
+    ASSERT_TRUE(nmethod->isNMethod());
+    prepareWalk();
+    long long recovered = Counters::getCounter(STACKWALK_LONGJMP_RECOVERED);
+    int depth = HotspotSupportTestAccessor::walkVM(&_ctx, _frames, 3, _features, false);
+    EXPECT_EQ(recovered, Counters::getCounter(STACKWALK_LONGJMP_RECOVERED)) << "the null Method* was read";
+    ASSERT_GE(depth, 1);
+    EXPECT_EQ(JMETHODID_NOT_WALKABLE, _frames[0].method_id);
+}
+
 TEST_P(AsgctVtableReceiverTest, CompiledPrefixSaturationDoesNotRetryWithZeroBudget) {
     struct Klass { jmethodID* ids; };
     struct Pool { Klass* holder; };
@@ -722,7 +787,7 @@ TEST_P(AsgctVtableReceiverTest, CompiledPrefixSaturationDoesNotRetryWithZeroBudg
     auto* nmethod = reinterpret_cast<VMNMethod*>(&_blocks[1].blob);
     ASSERT_TRUE(nmethod->isNMethod());
     ASSERT_TRUE(nmethod->isAlive());
-    ASSERT_EQ(ids[1], nmethod->method()->id());
+    ASSERT_EQ(ids[1], nmethod->method<SAFE_ACCESS>()->id<SAFE_ACCESS>());
 
     // The registered-stub case redirects java_ctx into the unregistered compiled blob.
     StackContext java_ctx{};
@@ -794,6 +859,25 @@ TEST_P(AsgctVtableReceiverTest, UnreadableReceiverMemoryDropsOnlyTheAsgctReceive
         expectCanary(2);
     }
 }
+
+#ifdef DEBUG
+// The vtable receiver probe before the ASGCT retry is optional, so it reads the
+// candidate's range through SafeAccess: an unreadable nmethod skips the receiver
+// instead of ending the walk before the retry.
+TEST_P(AsgctVtableReceiverTest, VtableProbeReadsTheCandidateThroughSafeAccess) {
+    // A non-vtable leaf: the receiver capture, which also uses SafeAccess, stays off.
+    _layout.set(_blocks[GetParam() ? 0 : 1].blob.name, static_cast<const char*>("other test stub"));
+    auto fetches_with_probe = [&](bool vtable_target) {
+        ProfilerTestAccessor::features().vtable_target = vtable_target;
+        long long before = Counters::getCounter(SAFEFETCH_WHILE_PROTECTED);
+        walk(3);
+        return Counters::getCounter(SAFEFETCH_WHILE_PROTECTED) - before;
+    };
+    long long without_probe = fetches_with_probe(false);
+    long long with_probe = fetches_with_probe(true);
+    EXPECT_GT(with_probe, without_probe) << "the probe read the candidate with a plain load";
+}
+#endif
 
 TEST_P(AsgctVtableReceiverTest, UnreadableReceiverMemoryDropsOnlyTheVmReceiverFrame) {
     UnreadablePage bad_page;

@@ -7,6 +7,7 @@
 #ifndef _STACKWALKER_INLINE_H
 #define _STACKWALKER_INLINE_H
 
+#include "common.h"
 #include "frame.h"
 #include "stackWalker.h"
 #include "safeAccess.h"
@@ -14,6 +15,16 @@
 #include <ucontext.h>
 
 inline constexpr uintptr_t MAX_WALK_SIZE = 0x100000;
+
+// Reads a stack slot from inside a walker's sigsetjmp window, whose landing pad
+// recovers a fault. Under the sanitizers it stays out of line and uninstrumented:
+// the FP heuristics may read poisoned or misaligned memory.
+#ifdef ASAN_ENABLED
+NOINLINE NOSANITIZE_UNTRUSTED_LOAD
+#endif
+inline void* loadStackSlot(void** slot) {
+    return *slot;
+}
 inline constexpr intptr_t MAX_FRAME_SIZE_WORDS = StackWalkValidation::MAX_FRAME_SIZE / sizeof(void*);  // 0x8000 = 32768 words
 
 // AArch64: on Linux, frame link is stored at the top of the frame,

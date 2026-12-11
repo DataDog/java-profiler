@@ -104,6 +104,11 @@ it, treat any fault in profiler code as fatal.
   must stay `NOINLINE` (the fault is matched by PC). Check an untrusted C string with
   `SafeAccess::isReadableCString()` before any `strlen`/`strncmp` on it; the check does
   not cover memory unmapped after it returns.
+- Inside a `sigsetjmp` window, read with plain loads, not SafeAccess: `loadStackSlot()`
+  for stack slots, and `<DIRECT_ACCESS>` for the VMStructs accessors'
+  `template <MemoryAccess access>` (no default; `<SAFE_ACCESS>` outside a window).
+  Debug builds assert an active window on `<DIRECT_ACCESS>`. `SafeAccess::safeCopy`/`isReadableCString` stay, since libc faults are not recovered;
+  other SafeAccess reads inside a window say why at the call site.
 - Whole walks: `sigsetjmp` + `JmpCtxScope` (`guards.h`), used exactly as documented
   there — construct the scope before `sigsetjmp(ctx, ::CRASH_PROTECTION_SAVEMASK)`; at the
   landing pad call `SIGNAL_HANDLER_UNWIND_AFTER_LONGJMP()` then `restore()` before

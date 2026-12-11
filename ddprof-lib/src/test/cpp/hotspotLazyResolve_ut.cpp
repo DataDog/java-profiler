@@ -16,6 +16,8 @@
 #include "../../main/cpp/profiler.h"
 #include "../../main/cpp/threadLocalData.inline.h"
 #include "../../main/cpp/vmEntry.h"
+#include "protectedWindowTestSupport.h"
+#include "safeAccessTestSupport.h"
 
 #include <cstdint>
 #include <cstring>
@@ -506,10 +508,17 @@ protected:
         registerClass(_new_mirror);
     }
 
-    // What walkVM stores for a frame of a class without a jmethodID yet.
+    // What walkVM stores for a frame of a class without a jmethodID yet,
+    // inside a window like walkVM's.
+    static void fillInWindow(ASGCT_CallFrame& frame, FrameTypeId type, int bci, const VMMethod* method) {
+        ASSERT_TRUE(runInProtectedWindow(ProfiledThread::current(), [&] {
+            HotspotSupport::fillJavaFrame(frame, type, bci, nullptr, method);
+        }));
+    }
+
     ASGCT_CallFrame sample() {
         ASGCT_CallFrame frame{};
-        HotspotSupport::fillJavaFrame(frame, FRAME_JIT_COMPILED, 7, nullptr, _cls.vmMethod());
+        fillInWindow(frame, FRAME_JIT_COMPILED, 7, _cls.vmMethod());
         EXPECT_TRUE(FrameType::isRawPointer(frame.bci));
         return frame;
     }
@@ -693,6 +702,32 @@ TEST_F(HotspotLazyResolveTest, PartialModeFramesAreStoredUntagged) {
     EXPECT_EQ(static_cast<const void*>(_cls.vmMethod()), HotspotSupport::rawFrameMethod(frame.bci, frame.method));
 }
 
+// The walker counts the slot before fillJavaFrame() writes it, so a fault in the
+// lazy tag's plain loads must leave an unknown-method frame there, not garbage.
+TEST_F(HotspotLazyResolveTest, FaultWhileTaggingLeavesTheSlotUnknown) {
+    // No range: checkFault() then recovers every pc, the gtest binary's included.
+    Profiler::resetAddressRangeForTest();
+    // Installed first: GuardedPage::ok() probes the guard page through SafeAccess.
+    SigAction orig_segv = OS::replaceSigsegvHandler(Profiler::segvHandler);
+    SigAction orig_bus = OS::replaceSigbusHandler(Profiler::busHandler);
+    GuardedPage page;
+    if (!page.ok()) {
+        OS::replaceSigsegvHandler(orig_segv);
+        OS::replaceSigbusHandler(orig_bus);
+        FAIL() << "guard page unavailable";
+    }
+    const VMMethod* unreadable = reinterpret_cast<const VMMethod*>(page.guardStart());
+    ASGCT_CallFrame frame{};
+    bool completed = runInProtectedWindow(ProfiledThread::current(), [&] {
+        HotspotSupport::fillJavaFrame(frame, FRAME_JIT_COMPILED, 7, nullptr, unreadable);
+    });
+    OS::replaceSigsegvHandler(orig_segv);
+    OS::replaceSigbusHandler(orig_bus);
+    ASSERT_FALSE(completed) << "reading the unreadable Method* must fault into the window";
+    EXPECT_FALSE(FrameType::isRawPointer(frame.bci));
+    EXPECT_EQ(JMETHODID_NOT_WALKABLE, frame.method_id);
+}
+
 // A raw frame is later looked up by its Method* with the bits above 2^48
 // masked off, so a Method* that uses them is stored as an unknown frame in
 // every mode instead of one that would resolve to another address.
@@ -702,7 +737,7 @@ TEST_F(HotspotLazyResolveTest, RawFrameAboveTaggableAddressesIsStoredUnknown) {
         JVMSupportTestAccessor::setLoadState(lazy ? JVMSupportTestAccessor::LazyLoaded()
                                                   : JVMSupportTestAccessor::PartialLoaded());
         ASGCT_CallFrame frame{};
-        HotspotSupport::fillJavaFrame(frame, FRAME_JIT_COMPILED, 7, nullptr, high);
+        fillInWindow(frame, FRAME_JIT_COMPILED, 7, high);
         EXPECT_FALSE(FrameType::isRawPointer(frame.bci)) << "lazy=" << lazy;
         EXPECT_EQ(JMETHODID_NOT_WALKABLE, frame.method_id) << "lazy=" << lazy;
     }
@@ -990,7 +1025,7 @@ TEST_F(HotspotLazyResolveTest, LookupResolvesEachRawMethodOncePerDump) {
     registerClass(_old_mirror);
     ASGCT_CallFrame a = sample();
     ASGCT_CallFrame b{};
-    HotspotSupport::fillJavaFrame(b, FRAME_INTERPRETED, 42, nullptr, _cls.vmMethod());
+    fillInWindow(b, FRAME_INTERPRETED, 42, _cls.vmMethod());
     ASSERT_TRUE(FrameType::isRawPointer(b.bci));
     ASSERT_NE(a.bci, b.bci);
 

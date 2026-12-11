@@ -589,7 +589,7 @@ Profiler::NativeFrameResolution Profiler::resolveNativeFrameForWalkVM(uintptr_t 
     // Get symbol name and check mark
     const char *method_name = nullptr;
     lib->binarySearch(lookup_pc, &method_name);
-    char mark = (method_name != nullptr) ? NativeFunc::read_mark(method_name) : 0;
+    char mark = (method_name != nullptr) ? NativeFunc::read_mark<DIRECT_ACCESS>(method_name) : 0;
 
     if (mark != 0) {
       return NativeFrameResolution(nullptr, BCI_NATIVE_FRAME, mark);  // Marked - caller dispatches on mark
@@ -609,7 +609,7 @@ Profiler::NativeFrameResolution Profiler::resolveNativeFrameForWalkVM(uintptr_t 
     lib->binarySearch(lookup_pc, &method_name);
   }
   if (method_name != nullptr) {
-    char mark = NativeFunc::read_mark(method_name);
+    char mark = NativeFunc::read_mark<DIRECT_ACCESS>(method_name);
     if (mark != 0) {
       return NativeFrameResolution(nullptr, BCI_NATIVE_FRAME, mark);
     }
@@ -660,7 +660,7 @@ int Profiler::convertNativeTrace(int native_frames, const void **callchain,
         // binarySearch() returns symbol name, then we check mark (O(1))
         const char *method_name = nullptr;
         lib->binarySearch((void*)pc, &method_name);
-        char mark = (method_name != nullptr) ? NativeFunc::read_mark(method_name) : 0;
+        char mark = (method_name != nullptr) ? NativeFunc::read_mark<SAFE_ACCESS>(method_name) : 0;
 
         if (mark != 0) {
           if (skip_hook_prefix && mark == MARK_JAVA_PROFILER) {
@@ -695,7 +695,7 @@ int Profiler::convertNativeTrace(int native_frames, const void **callchain,
     // Fallback: Traditional symbol resolution
     const char *method_name = findNativeMethod((void*)pc);
     if (method_name != nullptr) {
-      char mark = NativeFunc::read_mark(method_name);
+      char mark = NativeFunc::read_mark<SAFE_ACCESS>(method_name);
       if (mark != 0) {
         if (skip_hook_prefix && mark == MARK_JAVA_PROFILER) {
           depth = 0;
@@ -869,7 +869,7 @@ u64 Profiler::recordJVMTISample(u64 counter, int tid, jthread thread, jint event
       if (VM::isHotspot() && VM::hotspot_version() >= 21 &&
           num_frames < _max_stack_depth) {
         VMThread* carrier = VMThread::current();
-        if (carrier != nullptr && carrier->isCarryingVirtualThread()) {
+        if (carrier != nullptr && carrier->isCarryingVirtualThread<SAFE_ACCESS>()) {
           frames[num_frames].bci = BCI_NATIVE_FRAME;
           frames[num_frames].method_id = (jmethodID) "JVM Continuation";
           LP64_ONLY(frames[num_frames].padding = 0;)

@@ -12,6 +12,7 @@
 #include "dwarf.h"
 #include "mallocFootprint.h"
 #include "nativeMem.h"
+#include "memoryAccess.h"
 #include "utils.h"
 
 #include <atomic>
@@ -110,10 +111,14 @@ public:
     return func->_lib_index;
   }
 
+  template <MemoryAccess access>
   static bool is_marked(const char *name) {
-    return read_mark(name) != 0;
+    return read_mark<access>(name) != 0;
   }
 
+  // SAFE_ACCESS reads through SafeAccess; DIRECT_ACCESS is a plain load for
+  // callers inside a sigsetjmp window (asserted in debug builds).
+  template <MemoryAccess access>
   static char read_mark(const char* name);
 
   static void set_mark(const char* name, char value) {

@@ -12,6 +12,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
+// Defined in hotspot/vmStructs.inline.h.
+inline bool crashProtectionActive();
+
 /**
  * Locates HotSpot's per-class JFR trace ID (Klass::_trace_id) by probing,
  * since gHotSpotVMStructs does not expose it.
@@ -70,21 +73,29 @@ public:
   static int offset() { return __atomic_load_n(&_offset, __ATOMIC_ACQUIRE); }
 
   /**
-   * Reads the trace ID (`raw >> 16`) of `klass` with SafeAccess, so it is
-   * usable from a signal handler on a Klass* that may be stale. Returns false
-   * if not calibrated or the field is unreadable.
+   * Reads the trace ID (`raw >> 16`) of a possibly stale `klass`: through
+   * SafeAccess with SAFE_ACCESS, as a plain load inside a sigsetjmp window with
+   * DIRECT_ACCESS. False if not calibrated or, with SAFE_ACCESS, unreadable.
    */
+  template <MemoryAccess access>
   static inline bool read(const void* klass, uint64_t* id) {
     int off = offset();
     if (off < 0 || klass == nullptr) {
       return false;
     }
-    // An all-ones raw value would mean 2^48 - 1 classes had been created, so
-    // it can serve as the fault marker.
-    void* const fault = (void*)UINTPTR_MAX;
-    void* raw = SafeAccess::loadPtr((void**)((const char*)klass + off), fault);
-    if (raw == fault) {
-      return false;
+    void** addr = (void**)((const char*)klass + off);
+    void* raw;
+    if (access == SAFE_ACCESS) {
+      // An all-ones raw value would mean 2^48 - 1 classes had been created, so
+      // it can serve as the fault marker.
+      void* const fault = (void*)UINTPTR_MAX;
+      raw = SafeAccess::loadPtr(addr, fault);
+      if (raw == fault) {
+        return false;
+      }
+    } else {
+      assert(crashProtectionActive());
+      raw = *addr;
     }
     *id = (uint64_t)(uintptr_t)raw >> 16;
     return true;
