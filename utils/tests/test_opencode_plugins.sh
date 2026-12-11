@@ -269,6 +269,9 @@ expect_step "blocks a patch whose Update header names .knowledgebase" v2 protect
 expect_step "allows a patch outside .knowledgebase" v1 protect-knowledgebase.ts \
   '[{"op":"before","tool":"patch","input":{"patchText":"*** Update File: a.txt\n*** Move to: b.txt\n@@"}}]' \
   0 outcome allow
+expect_step "blocks a patch body in the patch field" v1 protect-knowledgebase.ts \
+  "[{\"op\":\"before\",\"tool\":\"patch\",\"input\":{\"patch\":\"*** Update File: $KB\\n@@\"}}]" \
+  0 message "knowledgebase"
 
 # --- native-agents: injection, sessions, compaction, patch ---
 # A read that touches a covered dir; expected to come back with the instructions.
@@ -311,6 +314,9 @@ expect_step "patch paths below a covered dir inject" v2 native-agents.ts \
 expect_step "patch paths outside the covered dirs do not inject" v1 native-agents.ts \
   '[{"op":"after","tool":"patch","input":{"patchText":"*** Update File: a.txt\n*** Move to: b.txt\n@@"},"result":{"output":"ORIGINAL"}}]' \
   0 text ORIGINAL
+expect_step "a patch body in the patch field injects" v2 native-agents.ts \
+  "[{\"op\":\"after\",\"tool\":\"patch\",\"input\":{\"patch\":\"*** Update File: $CPP_FILE\\n@\"},\"result\":{\"output\":\"ORIGINAL\"}}]" \
+  0 text "NATIVE-RULES-TOKEN"
 expect_step "write injects" v1 native-agents.ts \
   '[{"op":"after","tool":"write","input":{"path":"ddprof-lib/src/test/fuzz/new.cpp"},"result":{"output":"ORIGINAL"}}]' \
   0 text "NATIVE-RULES-TOKEN"
@@ -431,6 +437,24 @@ mv "$TEMP_DIR/hook.bak" .claude/hooks/babysit-pr.py
 expect_step "a line-continued trigger command still spawns the hook" v1 babysit-pr.ts \
   '[{"op":"after","tool":"bash","input":{"command":"gh pr \\\ncreate --fill"},"sessionID":"s","callID":"c","result":{"output":"https://github.com/datadog/java-profiler/pull/123"}}]' \
   0 text "Babysit-pr trigger: pull request #123"
+
+# V1 has no error status in its after-hook output; the hook's own duplicate-create
+# filter must keep this failed creation from triggering, through the V1 adapter.
+node -e '
+const fs = require("fs");
+fs.writeFileSync(process.argv[1], JSON.stringify([{op: "after", tool: "bash",
+  input: {command: process.argv[2]}, sessionID: "s", callID: "c",
+  result: {output: "a pull request for branch feature already exists:\n" + process.argv[3]}}]));
+' "$TEMP_DIR/scenario.json" "gh pr create --fill" "https://github.com/datadog/java-profiler/pull/555"
+rc=0
+dup=$(OC_ROOT="$REPO" node --experimental-strip-types --no-warnings "$TEMP_DIR/driver.mjs" \
+  v1 "$REPO/.opencode/plugins/babysit-pr.ts" "$TEMP_DIR/scenario.json") || rc=$?
+if [ "$rc" -eq 0 ] && printf '%s' "$dup" | grep -qF 'https://github.com/datadog/java-profiler/pull/555' \
+  && ! printf '%s' "$dup" | grep -q "Babysit-pr trigger"; then
+  pass
+else
+  fail "v1 duplicate-create output does not trigger: '$dup' (exit $rc)"
+fi
 
 echo "$TESTS tests, $FAILED failed"
 [ "$FAILED" -eq 0 ]
