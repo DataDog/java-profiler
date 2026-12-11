@@ -28,6 +28,7 @@ bool VMStructs::_has_class_loader_data = false;
 bool VMStructs::_has_native_thread_id = false;
 bool VMStructs::_can_dereference_jmethod_id = false;
 bool VMStructs::_compact_object_headers = false;
+bool VMStructs::_check_jni_calls = true;
 VMStructs::InflatedMark VMStructs::_inflated_mark = VMStructs::InflatedMark::Unknown;
 
 char* VMStructs::_code_heap[3] = {};
@@ -90,6 +91,7 @@ DECLARE_LONG_CONSTANTS_DO(INIT_LONG_CONSTANT, INIT_LONG_CONSTANT)
 
 jfieldID VMStructs::_eetop = NULL;
 jfieldID VMStructs::_klass = NULL;
+int VMStructs::_klass_mirror_offset = -1;
 intptr_t VMStructs::_env_offset = -1;
 void* VMStructs::_java_thread_vtbl[6];
 
@@ -347,7 +349,8 @@ void VMStructs::resolveOffsets() {
     assert(VM::isHotspot() && "Should not reach here");
 
     if (_klass_offset_addr != NULL) {
-        _klass = (jfieldID)(uintptr_t)(*(int*)_klass_offset_addr << 2 | 2);
+        _klass_mirror_offset = *(int*)_klass_offset_addr;
+        _klass = (jfieldID)(uintptr_t)(_klass_mirror_offset << 2 | 2);
     }
 
     VMFlag* ccp = VMFlag::find("UseCompressedClassPointers");
@@ -363,6 +366,10 @@ void VMStructs::resolveOffsets() {
 
     // fromOop reads this only with compact headers.
     _inflated_mark = inflatedMarkFor(readBoolFlag("UseObjectMonitorTable"), VM::hotspot_version());
+
+    // Fail-closed: only allow fabricated injected-field JNI reads when HotSpot
+    // confirms CheckJNICalls is false (-Xcheck:jni aborts on injected field IDs).
+    _check_jni_calls = readBoolFlag("CheckJNICalls") != BoolFlag::False;
 
     _has_class_names = _klass_name_offset >= 0
             && (_compact_object_headers ? (_markWord_klass_shift >= 0 && _markWord_monitor_value == MONITOR_BIT)

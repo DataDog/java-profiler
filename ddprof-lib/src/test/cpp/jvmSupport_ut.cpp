@@ -50,6 +50,10 @@ public:
     static void setJvmti(jvmtiEnv* env) { VM::_jvmti = env; }
     static bool getHotspot() { return VM::_hotspot; }
     static void setHotspot(bool v) { VM::_hotspot = v; }
+    static bool getOpenJ9() { return VM::_openj9; }
+    static void setOpenJ9(bool v) { VM::_openj9 = v; }
+    static int getJavaVersion() { return VM::_java_version; }
+    static void setJavaVersion(int v) { VM::_java_version = v; }
 };
 
 // ---------------------------------------------------------------------------
@@ -427,4 +431,153 @@ TEST(JvmSupportMaxHeapTest, ThrowingGetRuntimeClearsExceptionAndKeepsMinusOne) {
 
     EXPECT_EQ(-1, JVMSupport::maxHeapBytes());
     EXPECT_GE(g_exception_clears, 1);
+}
+
+TEST(JvmSupportHiddenClassNameTest, RecognizesHiddenAndAnonymousClassNames) {
+    // The pre-17 decimal-tail cases need an explicit version: VM::_java_version
+    // defaults to 0 in the gtest binary and other tests mutate it.
+    bool saved_j9 = VMTestAccessor::getOpenJ9();
+    int saved_version = VMTestAccessor::getJavaVersion();
+    VMTestAccessor::setOpenJ9(false);
+    VMTestAccessor::setJavaVersion(11);
+    const char* hidden_names[] = {
+        "com/example/Foo$$Lambda.0x0000000800c01000",
+        "com/example/Foo$$Lambda$12.0x0000000100040000",
+        "a/B.0x1",
+        "a/B.0xABCDEF0123456789",
+        "com/example/Foo$$Lambda$1/1234567890",
+        // Klass::external_name() of a JDK 11-16 VM anonymous class: dotted
+        // name + "/0x<addr>".
+        "com.example.Foo$$Lambda$1/0x0000000012345678",
+        "com/example/Foo$$Lambda$1.0x0000000012345678",
+        "a/B/0",
+        "java/lang/invoke/LambdaForm$MH",
+        "java/lang/invoke/LambdaForm$BMH",
+        "java/lang/invoke/LambdaForm$DMH",
+    };
+    for (const char* name : hidden_names) {
+        EXPECT_TRUE(JVMSupport::isHiddenClassName(name, strlen(name))) << name;
+    }
+    // The decimal-tail form is HotSpot pre-17 only: a legal ordinary class
+    // name must not be flagged on 17+.
+    VMTestAccessor::setJavaVersion(17);
+    EXPECT_FALSE(JVMSupport::isHiddenClassName("com/example/Foo/12345",
+                                               strlen("com/example/Foo/12345")));
+    EXPECT_FALSE(JVMSupport::isHiddenClassName("com/example/Foo/0",
+                                               strlen("com/example/Foo/0")));
+    // The dot forms stay hidden on 17+.
+    EXPECT_TRUE(JVMSupport::isHiddenClassName("com/example/Foo$$Lambda.0x0000000800c01000",
+                                              strlen("com/example/Foo$$Lambda.0x0000000800c01000")));
+    VMTestAccessor::setOpenJ9(saved_j9);
+    VMTestAccessor::setJavaVersion(saved_version);
+}
+
+TEST(JvmSupportHiddenClassNameTest, RejectsNonHiddenAndMalformedNames) {
+    EXPECT_FALSE(JVMSupport::isHiddenClassName(nullptr, 0));
+    EXPECT_FALSE(JVMSupport::isHiddenClassName("", 0));
+
+    // The pre-17 decimal-tail rejections need the same explicit version as
+    // the recognition test above.
+    bool saved_j9 = VMTestAccessor::getOpenJ9();
+    int saved_version = VMTestAccessor::getJavaVersion();
+    VMTestAccessor::setOpenJ9(false);
+    VMTestAccessor::setJavaVersion(11);
+
+    const char* non_hidden_names[] = {
+        "java/lang/String",
+        "com/example/Outer$1",
+        "com/example/Outer$Inner",
+        "com.example.MyQueueTask",
+        "[I",
+        "[Ljava/lang/String;",
+        "[Lcom/example/Foo$$Lambda.0x0000000800c01000;",
+        "[Lcom/example/Foo$$Lambda$1/123456;",
+        "a/Plain+0x1234",
+        "a/Foo.0x",
+        "a/Foo/0x",
+        "a/Foo/",
+        "a/Foo.",
+        ".0x1234",
+        "/0x1234",
+        "/1234",
+        "a/Foo.0x12g",
+        "a/Foo/0x12g",
+        "a/Foo/12a",
+        "a/Foo/1stClass",
+        "java/lang/invoke/LambdaForm$Holder",
+        "java/lang/invoke/LambdaForm$MHExtra",
+        "java/lang/invoke/LambdaForm$Name",
+        "jdk/internal/reflect/GeneratedMethodAccessor",
+        "sun/reflect/GeneratedConstructorAccessor",
+    };
+    for (const char* name : non_hidden_names) {
+        EXPECT_FALSE(JVMSupport::isHiddenClassName(name, strlen(name))) << name;
+    }
+    VMTestAccessor::setOpenJ9(saved_j9);
+    VMTestAccessor::setJavaVersion(saved_version);
+}
+
+TEST(JvmSupportHiddenClassNameTest, RespectsExplicitLengthSlice) {
+    // Non-NUL-terminated slice pointing inside a longer buffer
+    const char buf[] = "a/Foo$$Lambda.0x1234TRAILING";
+    EXPECT_TRUE(JVMSupport::isHiddenClassName(buf, strlen("a/Foo$$Lambda.0x1234")));
+    EXPECT_FALSE(JVMSupport::isHiddenClassName(buf, strlen(buf)));
+}
+
+// OpenJ9 pre-17 JVMTI GetClassSignature() renders VM anonymous classes as
+// "<internal name>/0x<ROM address, 8 or 16 hex>" (J9Class::romClass->romAddress);
+// the slash form must NOT count as hidden on HotSpot, where a package segment
+// named e.g. "Foo$$Lambda$1" with class "0x0000000012345678" is legal.
+TEST(JvmSupportHiddenClassNameTest, OpenJ9Pre17SlashHexForm) {
+    bool saved_j9 = VMTestAccessor::getOpenJ9();
+    int saved_version = VMTestAccessor::getJavaVersion();
+    VMTestAccessor::setOpenJ9(true);
+    VMTestAccessor::setJavaVersion(11);
+    EXPECT_TRUE(JVMSupport::isHiddenClassName("com/example/Foo/0x12345678", strlen("com/example/Foo/0x12345678")));
+    EXPECT_TRUE(JVMSupport::isHiddenClassName("com/example/Foo/0x0000000012345678",
+                                              strlen("com/example/Foo/0x0000000012345678")));
+    // Not the ROM address width, and not the dotted Class.getName() form.
+    EXPECT_FALSE(JVMSupport::isHiddenClassName("com/example/Foo/0x123", strlen("com/example/Foo/0x123")));
+    EXPECT_TRUE(JVMSupport::isHiddenClassName("com.example.Foo/0x123", strlen("com.example.Foo/0x123")));
+    // OpenJ9 17+ emits the same dotted .0x form as HotSpot; the slash form no
+    // longer occurs.
+    VMTestAccessor::setJavaVersion(17);
+    EXPECT_FALSE(JVMSupport::isHiddenClassName("com/example/Foo/0x12345678", strlen("com/example/Foo/0x12345678")));
+    VMTestAccessor::setOpenJ9(false);
+    EXPECT_FALSE(JVMSupport::isHiddenClassName("com/example/Foo/0x12345678", strlen("com/example/Foo/0x12345678")));
+    VMTestAccessor::setOpenJ9(saved_j9);
+    VMTestAccessor::setJavaVersion(saved_version);
+}
+
+TEST(JvmSupportHiddenClassNameTest, NormalizesRawHiddenClassSuffixInPlace) {
+    char valid1[] = "app/Work$$Lambda+0x0000000800c01000";
+    JVMSupport::normalizeHiddenClassName(valid1, strlen(valid1));
+    EXPECT_STREQ("app/Work$$Lambda.0x0000000800c01000", valid1);
+    EXPECT_TRUE(JVMSupport::isHiddenClassName(valid1, strlen(valid1)));
+
+    char minimal[] = "a+0x1";
+    JVMSupport::normalizeHiddenClassName(minimal, strlen(minimal));
+    EXPECT_STREQ("a.0x1", minimal);
+
+    // Non-NUL-terminated slice inside a longer buffer
+    char sliced[] = "app/Work$$Lambda+0x123TRAILING";
+    JVMSupport::normalizeHiddenClassName(sliced, strlen("app/Work$$Lambda+0x123"));
+    EXPECT_STREQ("app/Work$$Lambda.0x123TRAILING", sliced);
+
+    JVMSupport::normalizeHiddenClassName(nullptr, 0);
+
+    const char* unchanged[] = {
+        "+0x123",
+        "app/Work+0x",
+        "app/Work+0x12g",
+        "app/Work+bar",
+        "app/a+0x1/Foo",
+        "[Lapp/Work+0x123;",
+        "app/Work$$Lambda.0x123",
+    };
+    for (const char* input : unchanged) {
+        std::string copy(input);
+        JVMSupport::normalizeHiddenClassName(&copy[0], copy.size());
+        EXPECT_EQ(input, copy) << input;
+    }
 }

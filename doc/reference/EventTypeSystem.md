@@ -53,12 +53,16 @@ enum ASGCT_CallFrameType {
     BCI_NATIVE_MALLOC = -20,       // native malloc/free sample (size stored in counter)
     BCI_VTABLE_RECEIVER = -21,     // method_id holds a VMSymbol* (receiver class name), NOT a jmethodID
     BCI_NATIVE_SOCKET = -22,       // native socket I/O sample (bytes stored in counter)
+    BCI_VTABLE_RECEIVER_ORDINARY = -23, // receiver confirmed non-hidden; VMSymbol* in method_id
+    BCI_VTABLE_RECEIVER_HIDDEN = -24,   // receiver confirmed hidden; VMSymbol* in method_id
 };
 ```
 
-`BCI_NATIVE_FRAME`, `BCI_NATIVE_FRAME_REMOTE` and `BCI_VTABLE_RECEIVER` are
-frame types whose `method_id` is not a `jmethodID`; any reader iterating frames
-must check `bci` before dereferencing `method_id` (see the comment above
+`BCI_NATIVE_FRAME`, `BCI_NATIVE_FRAME_REMOTE` and the `BCI_VTABLE_RECEIVER*`
+variants are frame types whose `method_id` is not a `jmethodID` (the three
+receiver variants differ only in what the sampling signal handler could learn
+about the receiver's hidden status); any reader iterating frames must check
+`bci` before dereferencing `method_id` (see the comment above
 `BCI_VTABLE_RECEIVER` in `vmEntry.h`).
 
 ## Upstream vs Datadog Implementation

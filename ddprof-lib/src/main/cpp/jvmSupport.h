@@ -112,6 +112,20 @@ public:
 
     // If a class is hidden class
     static inline bool isHidden(jint modifiers);
+
+    // Authoritative hidden/anonymous class check via HotSpot VMStructs (JDK 11-23).
+    // Requires a non-array InstanceKlass mirror; not async-signal-safe. Returns
+    // false when the status cannot be decided; callers keep the name fallback.
+    static bool tryIsHiddenClass(JNIEnv* jni, jclass cls, bool* out);
+
+    // Name-based fallback for hidden/anonymous classes (".0x<hex>", normalized
+    // LambdaForm$MH/BMH/DMH, dot-separated Class.getName() "/0x<hex>", plus
+    // legacy pre-17 slash suffixes). Returns false for arrays.
+    static bool isHiddenClassName(const char* name, size_t len);
+
+    // Rewrites HotSpot's raw JDK 15+ hidden-class suffix ("+0x<hex>") in-place
+    // to JVMTI's ".0x<hex>" spelling. No-op for arrays or non-matching names.
+    static void normalizeHiddenClassName(char* name, size_t len);
 };
 
 #endif // _JVMSUPPORT_H

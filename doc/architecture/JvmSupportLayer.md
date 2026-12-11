@@ -120,7 +120,9 @@ If either step fails, profiling is disabled.
 | `beginDump` / `endDump` | forwarded to `HotspotSupport` | no-op |
 | `resolve(method, bci, result)` (inline) | `HotspotSupport::resolve` (raw `Method*` frames) | `assert(false)` and returns `false`. Raw frames come only from HotSpot `walkVM` |
 | `maxHeapBytes()` | `Runtime.maxMemory()` through JNI, resolved once in `initExecution()`. `-1` until resolved | same |
-| `isHidden(modifiers)` (inline) | shared modifier-mask test | shared |
+| `isHidden(modifiers)` (inline) | shared modifier-mask test (preload heuristic) | shared |
+| `tryIsHiddenClass(jni, cls, out)` | `HotspotSupport::tryIsHiddenClass` (VMStructs on JDK 11–23) | `false` |
+| `isHiddenClassName(name, len)` | shared name-based hidden/anonymous class fallback | shared |
 
 `jvmSupport.inline.h` includes `hotspot/hotspotSupport.h` directly
 (`jvmSupport.inline.h:9`). Any file that includes the inline header therefore
@@ -232,6 +234,24 @@ If an ASGCT recovery prefix fills the frame budget, the trace is marked truncate
 
 Receiver frames store a raw `VMSymbol*`, not a `jmethodID`.
 Dump-time resolution reads the symbol with `SafeAccess` to assign the declaring class.
+
+The capture also records what the signal handler could learn about the
+receiver's hidden status in the frame's `bci` (`BCI_VTABLE_RECEIVER_HIDDEN`,
+`BCI_VTABLE_RECEIVER_ORDINARY`, or unknown via `BCI_VTABLE_RECEIVER`): on
+HotSpot JDK 15–23 the `Klass::_access_flags` hidden bit is authoritative; JDK 11–14, JDK 24+, and
+unreadable hidden flags (and JDK 15–16 with an unreadable anonymous bit)
+leave the state unknown and the dump
+falls back to the name heuristic for `Method.hidden`. The `+0x` → `.0x` name
+normalization runs only for the authoritative hidden state, and for unknown
+receivers on JDK 24+ where the name shape is the only signal (matching
+`readMethod` and the JVMTI class pass, so hidden receivers join their class
+records; a legal ordinary `+0x` name there is renamed too — the accepted
+trade-off). Ordinary and 15–23-unknown receivers keep their raw names. JDK
+11–16 VM-anonymous receivers are dropped entirely: their per-class identity
+needs a JVMTI call the signal handler must not make, and the raw
+`Klass::_name` would mislabel ordinary classes. A hidden and an ordinary
+receiver that resolve to the same class entry (the unresolved sentinel) get
+separate method rows via a hidden bit in the `MethodMap` receiver key.
 
 ### `j9/`
 

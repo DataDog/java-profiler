@@ -368,6 +368,39 @@ so the next chunk resolves the row again against that chunk's symbol and
 package IDs (`writeMethodEntry()`). `writeMethods()` writes every marked row,
 plus `_unknown_method` if it was used.
 
+### Hidden classes and methods
+
+Both `java.lang.Class` and `jdk.types.Method` include a `boolean hidden` field
+that flags hidden and VM-anonymous classes (such as `$$Lambda` proxies,
+`LambdaForm` classes, and `Lookup.defineHiddenClass` classes). Frames stay in
+the raw JFR recording; downstream consumers filter them from these flags.
+HotSpot JDK 11–23 reads the status from VMStructs (`InstanceKlass::_misc_flags`
+on JDK 11–16 — JDK 15–16 also treat the `_misc_is_unsafe_anonymous` bit as
+hidden — and `Klass::_access_flags` on JDK 15–23); on the `jmethodID` path
+(`tryIsHiddenClass`), active `-Xcheck:jni` skips the injected-field `_klass`
+JNI read and falls back to `JVMSupport::isHiddenClassName()`, as do other
+HotSpot versions, OpenJ9, Zing, and non-frame class entries.
+
+`JVMSupport::isHiddenClassName()` accepts only the suffix forms the VMs
+actually emit: `.0x<hex>` (HotSpot 15+ hidden classes, and OpenJ9 17+),
+dot-separated names with a `/0x<hex>` tail (the `Klass::external_name()` form
+of JDK 11–16 VM-anonymous classes), `/<decimal>` (the
+`InstanceKlass::signature_name()` anonymous form of HotSpot pre-17 and JDK
+11–16), OpenJ9 pre-17 `/0x` with the ROM address width, and the
+`LambdaForm$MH`/`BMH`/`DMH` family. A slash-internal name with a `/0x<hex>`
+tail is a legal ordinary class name on HotSpot and is not hidden.
+
+Under `fjmethodid=lazy`, JDK 11–16 VM-anonymous classes are named exactly as
+JVMTI `GetClassSignature()` reports them (queried on the dump's pinned class
+mirrors), so their frames join the JVMTI-sourced class records; when JVMTI
+cannot provide the signature they fall back to appending `/0x<klass_addr>` to
+the raw `Klass::_name` so they stay distinct from ordinary classes sharing it
+(the same fallback is the partial mode's only option: VM-anonymous names carry
+no `+` tail on JDK 11–16, since `ClassFileParser::mangle_hidden_class_name`
+runs only for hidden classes).
+`Recording::_class_hidden` stores any authoritative VMStructs verdict that
+disagrees with the name fallback for the lifetime of the recording.
+
 ### Unresolved frames
 
 `fillJavaMethodInfo()` writes a `jmethodID` frame as `.<unloaded>()`, with an

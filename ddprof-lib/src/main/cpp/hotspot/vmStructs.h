@@ -231,6 +231,9 @@ typedef void* address;
         field(_methods_offset, offset, MATCH_SYMBOLS("_methods"))                                                   \
         field(_jmethod_ids_offset, offset, MATCH_SYMBOLS("_methods_jmethod_ids"))                                   \
     type_end()                                                                                                      \
+    type_begin(VMInstanceKlass, MATCH_SYMBOLS("InstanceKlass"))                                                     \
+        field_with_version(_instance_klass_misc_flags_offset, offset, 11, 16, MATCH_SYMBOLS("_misc_flags"))         \
+    type_end()                                                                                                      \
     type_begin(VMClassLoaderData, MATCH_SYMBOLS("ClassLoaderData"))                                                 \
         field(_class_loader_data_next_offset, offset, MATCH_SYMBOLS("_next"))                                       \
     type_end()                                                                                                      \
@@ -337,7 +340,9 @@ typedef void* address;
 #define DECLARE_INT_CONSTANTS_DO(constant, constant_with_version)                 \
     constant(frame, entry_frame_call_wrapper_offset)                             \
     constant_with_version(ConstMethod, _has_linenumber_table, 8, 20)             \
-    constant_with_version(ConstMethodFlags, _misc_has_linenumber_table, 21, MAX_VERSION)
+    constant_with_version(ConstMethodFlags, _misc_has_linenumber_table, 21, MAX_VERSION) \
+    constant_with_version(InstanceKlass, _misc_is_anonymous, 11, 11)             \
+    constant_with_version(InstanceKlass, _misc_is_unsafe_anonymous, 12, 16)
 
 #define DECLARE_LONG_CONSTANTS_DO(constant, constant_with_version)  \
     constant_with_version(markWord, klass_shift, 24, MAX_VERSION)   \
@@ -411,6 +416,9 @@ class VMStructs {
     static bool _has_native_thread_id;
     static bool _can_dereference_jmethod_id;
     static bool _compact_object_headers;
+    // True when HotSpot's CheckJNICalls flag is enabled (or unreadable, fail-closed):
+    // checked JNI aborts on fabricated injected-field jfieldIDs like _klass.
+    static bool _check_jni_calls;
     // What an inflated compact mark holds, derived from the UseObjectMonitorTable flag.
     enum class InflatedMark { Unknown, MonitorPointer, Header };
     enum class BoolFlag { Absent, NotBool, False, True };
@@ -491,6 +499,9 @@ class VMStructs {
 
     static jfieldID _eetop;
     static jfieldID _klass;
+    // java_lang_Class::_klass_offset: where the mirror stores its Klass*.
+    // fromJavaClass_or_null reads the mirror field directly through it.
+    static int _klass_mirror_offset;
     static intptr_t _env_offset;
     static void* _java_thread_vtbl[6];
 
@@ -750,6 +761,29 @@ DECLARE(VMKlass)
         }
     }
 
+    // Reads the mirror's Klass* without JNI: a jobject on HotSpot is a handle
+    // whose slot holds the oop, and the mirror stores its Klass* at
+    // java_lang_Class::_klass_offset. Keeps the fabricated jfieldID (_klass)
+    // away from -Xcheck:jni and from the JVMTI field-access-watch probe, which
+    // asserts a real field descriptor (fastdebug abort). Returns nullptr when
+    // VMStructs, the mirror, or the read makes the lookup unsafe.
+    static VMKlass* fromJavaClass_or_null(jclass cls) {
+        if (!VM::isHotspot() || _klass == nullptr || _check_jni_calls || cls == nullptr ||
+            _klass_mirror_offset < 0 || type_size() == 0) {
+            return nullptr;
+        }
+        const void* mirror = SafeAccess::load(reinterpret_cast<void**>(cls));
+        if (mirror == nullptr) {
+            return nullptr;
+        }
+        const void* raw = sizeof(VMKlass*) == 8
+            ? reinterpret_cast<const void*>(SafeAccess::load(
+                  reinterpret_cast<void**>(reinterpret_cast<uintptr_t>(mirror) + _klass_mirror_offset)))
+            : reinterpret_cast<const void*>(static_cast<uintptr_t>(SafeAccess::load32(
+                  reinterpret_cast<int32_t*>(reinterpret_cast<uintptr_t>(mirror) + _klass_mirror_offset))));
+        return VMKlass::cast_or_null(raw);
+    }
+
     static VMKlass* fromHandle(uintptr_t handle) {
         return VMKlass::cast((const void*)handle);
     }
@@ -815,10 +849,26 @@ DECLARE(VMKlass)
     }
 
     // Klass::_access_flags (an AccessFlags, i.e. one jint) into `*flags`, or
-    // false if the VM does not export it.
+    // false if the VM does not export it or the address is unreadable.
     bool accessFlags(uint32_t* flags) {
         if (_klass_access_flags_offset < 0) return false;
-        *flags = *(const uint32_t*)at(_klass_access_flags_offset);
+        return SafeAccess::safeCopy(flags, at(_klass_access_flags_offset), sizeof(*flags));
+    }
+
+    // InstanceKlass::_misc_flags anonymous bit (JDK 11 _misc_is_anonymous,
+    // JDK 12-16 _misc_is_unsafe_anonymous). Caller must pass an InstanceKlass.
+    bool isAnonymous(bool* out) {
+        int mask = _InstanceKlass__misc_is_anonymous != -1
+            ? _InstanceKlass__misc_is_anonymous
+            : _InstanceKlass__misc_is_unsafe_anonymous;
+        if (_instance_klass_misc_flags_offset < 0 || mask == -1) {
+            return false;
+        }
+        uint16_t misc = 0;
+        if (!SafeAccess::safeCopy(&misc, at(_instance_klass_misc_flags_offset), sizeof(misc))) {
+            return false;
+        }
+        *out = (misc & static_cast<uint16_t>(mask)) != 0;
         return true;
     }
 

@@ -122,7 +122,7 @@ static bool createProbes(JNIEnv* jni, const void** klasses) {
     // An empty array of `cls` makes the JVM create the next dimension.
     jobjectArray array = jni->NewObjectArray(0, cls, nullptr);
     cls = array == nullptr ? nullptr : jni->GetObjectClass(array);
-    klasses[i] = cls == nullptr ? nullptr : VMKlass::fromJavaClass(jni, cls);
+    klasses[i] = cls == nullptr ? nullptr : VMKlass::fromJavaClass_or_null(cls);
     if (klasses[i] == nullptr) {
       cls = nullptr;
     }

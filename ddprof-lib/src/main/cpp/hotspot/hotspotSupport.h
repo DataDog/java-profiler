@@ -55,6 +55,9 @@ class ResolvedMethod {
   jvmtiLineNumberEntry* volatile _line_number_table;
   volatile int _line_number_table_size;
   volatile bool _is_thread_run;
+  volatile bool _is_hidden_class;
+  volatile bool _has_authoritative_hidden_class;
+  volatile bool _is_anonymous_class;
 
   char _method_name[MAX_METHOD_NAME_LEN];
   char _method_signature[MAX_SIGNATURE_LEN];
@@ -83,17 +86,27 @@ public:
   bool setMethodName(VMSymbol* sym);
   bool setMethodSignature(VMSymbol* sym);
   bool setKlassName(VMSymbol* sym);
+  bool setKlassNameStr(const char* name, size_t len);
+  bool isAnonymousClass() const { return _is_anonymous_class; }
 
   // Gives a hidden class the name JVMTI GetClassSignature() reports for it,
   // so frames are named the same in every fjmethodid mode. HotSpot names a
   // hidden class "<name>+0x<hex>" (ClassFileParser::mangle_hidden_class_name)
   // and InstanceKlass::signature_name() turns that last '+' into '.'. Only
-  // called for classes that may be hidden (mayBeHiddenClass() in the .cpp):
-  // on JDK 24+ the hidden flag cannot be read, so there a non-hidden class
-  // whose own name ends in "+0x<hex>" (javac never produces one, since '+'
-  // is not a Java identifier character, but bytecode generators may) is
-  // reported with '.' instead of '+'.
+  // called when VMStructs confirms hidden (JDK 15-23) or cannot decide
+  // (JDK 24+): on JDK 24+ a non-hidden class whose own name ends in
+  // "+0x<hex>" (javac never produces one, since '+' is not a Java identifier
+  // character, but bytecode generators may) is reported with '.' instead of '+'.
   void useHiddenClassSignatureName();
+
+  // Appends "/0x<klass_addr>" (the address-suffix form of
+  // Klass::external_name(), but on the raw Klass::_name) for JDK 11-16 VM
+  // anonymous classes so they stay distinct from ordinary classes sharing
+  // Klass::_name — their raw names carry no "+" tail on 11-16
+  // (ClassFileParser::mangle_hidden_class_name runs only for hidden
+  // classes). Partial mode uses it as the fallback; lazy resolution
+  // replaces the name with the exact JVMTI GetClassSignature() output.
+  bool useAnonymousClassSignatureName(const void* klass);
 
   // Internal (slash-separated) class name, e.g. "java/lang/Thread".
   const char* klassName() const {
@@ -110,6 +123,11 @@ public:
 
   // True for run()V declared by java.lang.Thread or one of its subclasses.
   bool isThreadRun() const { return _is_thread_run; }
+
+  // Whether the declaring class is a hidden/anonymous class, and whether that
+  // verdict came authoritatively from VMStructs (rather than the name fallback).
+  bool isHiddenClass() const { return _is_hidden_class; }
+  bool hasAuthoritativeHiddenClass() const { return _has_authoritative_hidden_class; }
 
   // Decoded line number table, sorted by bci as HotSpot stores it, or
   // nullptr if the method has none. Allocated with malloc().
@@ -162,8 +180,11 @@ private:
     // The caller identifies a vtable stub; pc/sp/fp must still describe that leaf, whose
     // argument registers supply the receiver. Unreadable memory yields nullptr, and the
     // caller's crash-protection scope covers a concurrent unmap. Resolved at dump time.
+    // Sets *out_bci to BCI_VTABLE_RECEIVER_{ORDINARY,HIDDEN} when VMStructs is
+    // authoritative, and returns nullptr for JDK 11-16 VM-anonymous receivers.
     static VMSymbol* captureVtableReceiver(HotspotStackFrame& frame, uintptr_t pc,
-                                         uintptr_t sp, uintptr_t fp, StackWalkFeatures features);
+                                         uintptr_t sp, uintptr_t fp, StackWalkFeatures features,
+                                         jint* out_bci);
 
     static bool loadMethodIDsIfNeededImpl(jvmtiEnv *jvmti, JNIEnv *jni, jclass klass, bool load_all);
 
@@ -198,12 +219,15 @@ private:
 
     // Their Klass*s (open addressing, power-of-two capacity), built by the
     // dump's first lazy resolution, so a dump without lazy frames never
-    // builds it. nullptr until then.
+    // builds it. nullptr until then. _dump_class_mirrors parallels it on
+    // JDK 11-16 so lazy anonymous-class resolution can query JVMTI for the
+    // exact /<identity_hash> signature.
     static const void** _dump_classes;
+    static jclass* _dump_class_mirrors;
     static size_t _dump_classes_capacity;
 
     // Whether `klass` is one of the classes pinned by the current dump.
-    static bool isDumpClass(const void* klass);
+    static bool isDumpClass(const void* klass, jclass* out_mirror = nullptr);
     static void buildDumpClasses();
 
     // Raw frame tags (frame.h). fjmethodid=lazy frames set the top tag bit
@@ -259,7 +283,8 @@ private:
     // The raw metadata walk behind resolve(): names, signature, Thread.run
     // detection and line number table of `method`. Must run with crash
     // protection installed; uses no JNI or JVMTI.
-    static bool readMethod(const void* method, ResolvedMethod* result);
+    static bool readMethod(const void* method, ResolvedMethod* result,
+                           bool append_anon_suffix = true);
 
     // Runs getJavaTraceAsync() under withUcontextFaultRecovery(), then layers
     // on its two post-processing steps: resolving frame types for the top
@@ -414,6 +439,11 @@ public:
     // unreadable, or a lazy-mode frame whose class the dump does not pin, was
     // replaced by another class, or was redefined.
     static bool resolve(const void* tagged_method, int bci, ResolvedMethod& result);
+
+    // Authoritative hidden/anonymous class check via HotSpot VMStructs (JDK 11-23).
+    // Requires a non-array InstanceKlass mirror; not async-signal-safe. Returns
+    // false when the status cannot be decided; callers keep the name fallback.
+    static bool tryIsHiddenClass(JNIEnv* jni, jclass cls, bool* out);
 
     // Store a Java frame captured from HotSpot metadata. A null jmethodID
     // triggers the raw Method* fallback only when fjmethodid=false; with
