@@ -102,9 +102,10 @@ public:
   // Appends "/0x<klass_addr>" (the address-suffix form of
   // Klass::external_name(), but on the raw Klass::_name) for JDK 11-16 VM
   // anonymous classes so they stay distinct from ordinary classes sharing
-  // Klass::_name. Partial mode uses it for JDK 11-14 only (JDK 15-16 partial
-  // mode keeps the "+0x" -> ".0x" form); lazy mode uses it as the fallback
-  // when JVMTI cannot provide the exact signature.
+  // Klass::_name — their raw names carry no "+" tail on 11-16
+  // (ClassFileParser::mangle_hidden_class_name runs only for hidden
+  // classes). Partial mode uses it as the fallback; lazy resolution
+  // replaces the name with the exact JVMTI GetClassSignature() output.
   bool useAnonymousClassSignatureName(const void* klass);
 
   // Internal (slash-separated) class name, e.g. "java/lang/Thread".

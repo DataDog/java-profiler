@@ -455,6 +455,16 @@ TEST_F(VtableReceiverCaptureTest, TriStateBciFromAccessFlags) {
     _layout.setMiscIsAnonymousConstants(1 << 5, -1);
     EXPECT_EQ(reinterpret_cast<VMSymbol*>(&sym), capture(0x1000, 0x2000, 0x3000, &bci));
     EXPECT_EQ(BCI_VTABLE_RECEIVER_ORDINARY, bci);
+
+    // An array receiver (name '[') counts as a readable non-anonymous
+    // verdict: a clear hidden bit lands on ORDINARY even on JDK 15-16 where
+    // the misc read would otherwise leave the state unknown.
+    FakeSym array_sym{6, {'[', 'L', 'j', 'a', 'v', 'a'}};
+    fk.name = &array_sym;
+    fk.access_flags = 0;
+    _layout.setInstanceKlassMiscFlagsOffset(-1);
+    EXPECT_EQ(reinterpret_cast<VMSymbol*>(&array_sym), capture(0x1000, 0x2000, 0x3000, &bci));
+    EXPECT_EQ(BCI_VTABLE_RECEIVER_ORDINARY, bci);
 }
 
 // JDK 11-16 VM-anonymous receivers are dropped: the signal handler cannot
@@ -487,7 +497,7 @@ TEST_F(VtableReceiverCaptureTest, Jdk11To16AnonymousReceiverIsDropped) {
 
     // An array receiver (name '[') skips the InstanceKlass-only misc-flags read
     // and is never dropped.
-    FakeSym array_sym{15, {'[', 'L', 'j', 'a', 'v', 'a'}};
+    FakeSym array_sym{6, {'[', 'L', 'j', 'a', 'v', 'a'}};
     fk.name = &array_sym;
     fk.misc_flags = MISC_IS_UNSAFE_ANONYMOUS;
     EXPECT_EQ(reinterpret_cast<VMSymbol*>(&array_sym), capture(0x1000, 0x2000, 0x3000, &bci));
