@@ -77,7 +77,10 @@ if [ -f "${S1_LOG}" ]; then
       . "${SCRIPT_DIR}/quarantine-lib.sh"
       [ -n "${QUARANTINE_LIST:-}" ] || QUARANTINE_LIST="$(quarantine_default_list)"
       quarantine_load "${QUARANTINE_LIST}"
-      if quarantine_find "${CONFIG_NAME}" "profiler-only" "${S1_LOG}" >/dev/null; then
+      # Only a signed match is non-gating: the runner excuses signed
+      # entries alone, so the report must reflect the certification result.
+      if quarantine_find "${CONFIG_NAME}" "profiler-only" "${S1_LOG}" >/dev/null &&
+         [ "${QUARANTINE_MATCH_SIGNED}" = "1" ]; then
         S1_STATUS="QUARANTINED"
       fi
     fi
@@ -104,7 +107,10 @@ if [ -f "${S2_LOG}" ]; then
       . "${SCRIPT_DIR}/quarantine-lib.sh"
       [ -n "${QUARANTINE_LIST:-}" ] || QUARANTINE_LIST="$(quarantine_default_list)"
       quarantine_load "${QUARANTINE_LIST}"
-      if quarantine_find "${CONFIG_NAME}" "tracer-profiler" "${S2_LOG}" >/dev/null; then
+      # Only a signed match is non-gating: the runner excuses signed
+      # entries alone, so the report must reflect the certification result.
+      if quarantine_find "${CONFIG_NAME}" "tracer-profiler" "${S2_LOG}" >/dev/null &&
+         [ "${QUARANTINE_MATCH_SIGNED}" = "1" ]; then
         S2_STATUS="QUARANTINED"
       fi
     fi
