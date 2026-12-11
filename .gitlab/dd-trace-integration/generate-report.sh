@@ -77,9 +77,21 @@ if [ -f "${S1_LOG}" ]; then
       . "${SCRIPT_DIR}/quarantine-lib.sh"
       [ -n "${QUARANTINE_LIST:-}" ] || QUARANTINE_LIST="$(quarantine_default_list)"
       quarantine_load "${QUARANTINE_LIST}"
-      # Only a signed match is non-gating: the runner excuses signed
-      # entries alone, so the report must reflect the certification result.
-      if quarantine_find "${CONFIG_NAME}" "profiler-only" "${S1_LOG}" >/dev/null &&
+      # The runner rejects the ENTIRE list when any entry is invalid, so its
+      # failures stay gating; apply the same validation before honoring a
+      # match, or the report could label a failed job non-gating.
+      if [ -z "${QUARANTINE_LIST_OK:-}" ]; then
+        if QUARANTINE_LIST="${QUARANTINE_LIST}" "${SCRIPT_DIR}/validate-quarantine.sh" >/dev/null 2>&1; then
+          QUARANTINE_LIST_OK=1
+        else
+          QUARANTINE_LIST_OK=0
+        fi
+      fi
+      # Only a signed match in a fully valid list is non-gating: the
+      # runner excuses signed entries of a validated list alone, so
+      # the report must reflect the certification result.
+      if [ "${QUARANTINE_LIST_OK}" = "1" ] &&
+         quarantine_find "${CONFIG_NAME}" "profiler-only" "${S1_LOG}" >/dev/null &&
          [ "${QUARANTINE_MATCH_SIGNED}" = "1" ]; then
         S1_STATUS="QUARANTINED"
       fi
@@ -107,9 +119,21 @@ if [ -f "${S2_LOG}" ]; then
       . "${SCRIPT_DIR}/quarantine-lib.sh"
       [ -n "${QUARANTINE_LIST:-}" ] || QUARANTINE_LIST="$(quarantine_default_list)"
       quarantine_load "${QUARANTINE_LIST}"
-      # Only a signed match is non-gating: the runner excuses signed
-      # entries alone, so the report must reflect the certification result.
-      if quarantine_find "${CONFIG_NAME}" "tracer-profiler" "${S2_LOG}" >/dev/null &&
+      # The runner rejects the ENTIRE list when any entry is invalid, so its
+      # failures stay gating; apply the same validation before honoring a
+      # match, or the report could label a failed job non-gating.
+      if [ -z "${QUARANTINE_LIST_OK:-}" ]; then
+        if QUARANTINE_LIST="${QUARANTINE_LIST}" "${SCRIPT_DIR}/validate-quarantine.sh" >/dev/null 2>&1; then
+          QUARANTINE_LIST_OK=1
+        else
+          QUARANTINE_LIST_OK=0
+        fi
+      fi
+      # Only a signed match in a fully valid list is non-gating: the
+      # runner excuses signed entries of a validated list alone, so
+      # the report must reflect the certification result.
+      if [ "${QUARANTINE_LIST_OK}" = "1" ] &&
+         quarantine_find "${CONFIG_NAME}" "tracer-profiler" "${S2_LOG}" >/dev/null &&
          [ "${QUARANTINE_MATCH_SIGNED}" = "1" ]; then
         S2_STATUS="QUARANTINED"
       fi

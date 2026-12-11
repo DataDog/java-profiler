@@ -95,7 +95,19 @@ quarantine_status() {
     quarantine_load "$(quarantine_default_list)"
     QUARANTINE_LOADED=1
   fi
-  if quarantine_find "${config}" "${scenario}" "${log_path}" >/dev/null &&
+  # The runner rejects the ENTIRE list when any entry is invalid, so its
+  # failures stay gating even when an entry would otherwise match; the
+  # reports must apply the same full-list validation before honoring a
+  # match, or a report could show a passed run the job failed.
+  if [ -z "${QUARANTINE_LIST_OK:-}" ]; then
+    if QUARANTINE_LIST="$(quarantine_default_list)" "${SCRIPT_DIR}/validate-quarantine.sh" >/dev/null 2>&1; then
+      QUARANTINE_LIST_OK=1
+    else
+      QUARANTINE_LIST_OK=0
+    fi
+  fi
+  if [ "${QUARANTINE_LIST_OK}" = "1" ] &&
+     quarantine_find "${config}" "${scenario}" "${log_path}" >/dev/null &&
      [ "${QUARANTINE_MATCH_SIGNED}" = "1" ]; then
     # Only a signed match is non-gating: the job-level excuse in
     # run-integration-test.sh applies to signed entries alone, so an
