@@ -3,9 +3,7 @@
 // and V2 (setup) alike: appends the native instructions to the first read, edit,
 // write or patch result that reaches the model for a path below a directory listed
 // in .agents/native-agents.json. Once per sessionID, and again after a compaction
-// drops them. OpenCode V2 runs one plugin instance per open directory across all
-// sessions, so the injected sessions are tracked per sessionID in a bounded Set,
-// cleared on session compaction and deletion.
+// drops them.
 import { readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 
