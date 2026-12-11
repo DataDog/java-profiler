@@ -33,7 +33,10 @@ runs:
             jdks/${{ steps.infer_build_jdk.outputs.build_jdk }}
           # glibc build JDK (jdk21): its producer hashes the installer; the
           # musl build JDK (jdk21-librca) producer does not.
-          key: ${{ steps.infer_build_jdk.outputs.build_jdk }}-${{ inputs.arch }}--${{ (contains(inputs.arch, '-musl') || !contains(inputs.version, '-zing')) && hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') || hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh', 'utils/install-zing.sh') }}
+          # The build JDK producer (plain jdk21) never hashes the installer,
+          # so this restore key must not either — a Zing-scoped hash would
+          # miss the exact key and a prefix could restore an older build JDK.
+          key: ${{ steps.infer_build_jdk.outputs.build_jdk }}-${{ inputs.arch }}--${{ hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}
           restore-keys: |
             ${{ steps.infer_build_jdk.outputs.build_jdk }}-${{ inputs.arch }}--
           enableCrossOsArchive: true

@@ -37,6 +37,7 @@ jobs:
     uses: ./.github/workflows/cache_java.yml
     with:
       artifact_suffix: ${{ inputs.artifact_suffix }}
+      tolerate_zing_cache_failure: true
   filter-musl-configs:
     # Sanitizers (asan/tsan) are not supported on musl - filter them out
     runs-on: ubuntu-latest
