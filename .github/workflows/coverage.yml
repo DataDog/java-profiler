@@ -29,8 +29,8 @@ permissions:
   contents: read
   actions: read
 
-# A run for the same branch, JDK and commit that a newer run replaces would only burn up to
-# 180 minutes of runner time.
+# A run for the same branch, JDK and ref input that a newer run replaces would only burn up
+# to 180 minutes of runner time.
 concurrency:
   group: coverage-${{ github.ref }}-${{ inputs.java_version || '25' }}-${{ inputs.ref }}
   cancel-in-progress: true
