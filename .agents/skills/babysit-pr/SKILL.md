@@ -12,7 +12,9 @@ written by it, and it dies with the session — its stop summary names what rema
 ## Launch
 
 1. **Trigger context.** The trigger names the created PR. If it is missing, resolve it
-   with the gh command from the loop preamble.
+   with the gh command from the loop preamble. The hook suppresses automatic triggers
+   in Bits Code sandboxes (`SANDBOX_IDENTITY`), CI (`CI=true`/`1`), and when
+   `DDPROF_NO_BABYSIT=1` is set.
 2. **One babysitter per PR.** If `build/babysit-pr-<n>.json` exists and records a live
    run, relay its status in chat and stop. `build/` is gitignored; the marker is the
    dedupe record, not a source file.

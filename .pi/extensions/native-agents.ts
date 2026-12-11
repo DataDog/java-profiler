@@ -41,10 +41,10 @@ function resolveToolPath(input: string, cwd: string): string | null {
 }
 
 // The instructions for rel, a path relative to root, if it is below a directory listed in
-// root's .pi/native-agents.json; null for any other path or a missing or malformed file.
+// root's .agents/native-agents.json; null for any other path or a missing or malformed file.
 function instructionsFor(root: string, rel: string): { path: string; text: string } | null {
   try {
-    const list = JSON.parse(readFileSync(join(root, ".pi", "native-agents.json"), "utf8"));
+    const list = JSON.parse(readFileSync(join(root, ".agents", "native-agents.json"), "utf8"));
     if (!list.dirs.some((dir: string) => rel.startsWith(dir + "/"))) return null;
     return { path: list.instructions, text: readFileSync(join(root, list.instructions), "utf8") };
   } catch {
@@ -54,7 +54,7 @@ function instructionsFor(root: string, rel: string): { path: string; text: strin
 
 // Pi counterpart of the native-code CLAUDE.md stubs: appends the native instructions to the
 // first read, edit or write result that reaches the model for a path below a directory listed
-// in .pi/native-agents.json. Once per session, and again after a compaction drops them.
+// in .agents/native-agents.json. Once per session, and again after a compaction drops them.
 export default function (pi: ExtensionAPI) {
   let injected = false;
   // checkoutRoot per cwd, kept for the session, so that file tool calls before the first

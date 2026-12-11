@@ -71,7 +71,21 @@ def change_digest(base, commit):
     # a base change next to a hunk therefore errs toward stale. --verbatim keeps whitespace.
     # Qualified, so a tag named origin/<branch> cannot stand in for the remote branch.
     ref = "refs/remotes/" + base if base.startswith("origin/") else base
-    mb = git("merge-base", ref, commit)
+    try:
+        mb = git("merge-base", ref, commit)
+    except EnvError:
+        shallow = subprocess.run(["git", "rev-parse", "--is-shallow-repository"],
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        if (shallow.returncode == 0 and shallow.stdout.decode().strip() == "true"
+                and subprocess.run(["git", "rev-parse", "--verify", "--quiet", ref + "^{commit}"],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+                and subprocess.run(["git", "rev-parse", "--verify", "--quiet", commit + "^{commit}"],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0):
+            raise EnvError(
+                "no merge base between %s and %s in this shallow clone; deepen or "
+                "unshallow history (e.g. `git fetch --unshallow origin`)" % (ref, commit)
+            )
+        raise
     diff = git_bytes("diff", "--no-relative", "--no-ext-diff", "--no-color", mb, commit)
     pid = git("patch-id", "--verbatim", input_bytes=diff)
     return pid.split()[0] if pid else "empty"
@@ -138,6 +152,15 @@ SHIM_TAG = "# Installed by utils/review-marker.py install-hook"
 # Runs origin/main's hook, never the checkout's: a checked-out branch may be untrusted
 # (e.g. a fork PR). -I keeps the worktree root, where git runs hooks, off sys.path.
 HOOK_SHIM = "#!/bin/sh\n" + SHIM_TAG + """.
+if ! git rev-parse --verify --quiet refs/remotes/origin/main^{commit} >/dev/null; then
+  gated=0
+  while read -r _ sha rref _ || [ -n "$rref" ]; do
+    case "$rref" in refs/heads/*) case "$sha" in *[!0]*) gated=1 ;; esac ;; esac
+  done
+  [ "$gated" -eq 0 ] && exit 0
+  echo "pre-push: refs/remotes/origin/main is missing; fetch it first (git fetch origin main:refs/remotes/origin/main) or push with --no-verify." >&2
+  exit 1
+fi
 src=$(git show refs/remotes/origin/main:.githooks/pre-push 2>/dev/null) || { cat >/dev/null; exit 0; }
 exec python3 -I -c "$src" "$@"
 """

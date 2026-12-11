@@ -98,13 +98,7 @@ def source_checks_pass(branch, local_sha):
 
 
 def main():
-    source = trusted_source("utils/review-marker.py")
-    guard = trusted_source("utils/babysit-scope-guard.py")
-    if source is None:
-        sys.stdin.read()
-        return 0  # the gate is not on the default branch yet
-    blocked = False
-    warnings = []
+    updates = []
     for line in sys.stdin:
         parts = line.split()
         if len(parts) != 4:
@@ -112,6 +106,21 @@ def main():
         local_ref, local_sha, remote_ref, remote_sha = parts
         if set(local_sha) == {"0"} or not remote_ref.startswith(HEADS):
             continue  # deletions (all-zero id, SHA-1 or SHA-256) and tags are not gated
+        updates.append((local_ref, local_sha, remote_ref, remote_sha))
+    if not updates:
+        return 0
+    source = trusted_source("utils/review-marker.py")
+    guard = trusted_source("utils/babysit-scope-guard.py")
+    if source is None:
+        if git_lines("rev-parse", "--verify", "--quiet", TRUSTED_REF + "^{commit}") is None:
+            print("pre-push: refs/remotes/origin/main is missing; fetch it first "
+                  "(git fetch origin main:refs/remotes/origin/main) or push with --no-verify.",
+                  file=sys.stderr)
+            return 1
+        return 0  # ref exists at a pre-gate commit lacking the gate
+    blocked = False
+    warnings = []
+    for local_ref, local_sha, remote_ref, remote_sha in updates:
         remote_branch = remote_ref[len(HEADS):]
         branch = marker_branch(local_ref, remote_branch)
         if not source_checks_pass(branch, local_sha):

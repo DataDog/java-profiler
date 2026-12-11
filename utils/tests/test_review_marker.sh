@@ -230,6 +230,17 @@ git tag feature HEAD
 expect "write beside a same-named tag" 0 "written for feature " marker write --tool t
 expect "check beside a same-named tag" 0 "" marker check --branch feature
 git tag -d feature >/dev/null
+
+# Shallow depth-1 checkout: fetching origin/main leaves HEAD shallow with no merge base.
+git push -q origin feature
+git clone -q --depth=1 --branch feature "file://$TEMP_DIR/m-origin.git" "$TEMP_DIR/m-shallow"
+cd "$TEMP_DIR/m-shallow"
+git fetch -q --depth=1 origin main:refs/remotes/origin/main
+expect "shallow clone without merge base reports unshallow hint" 2 "git fetch --unshallow origin" \
+  python3 "$ROOT/utils/review-marker.py" write --tool t
+expect "shallow clone with missing base ref reports git merge-base error, not shallow hint" 2 "git merge-base" \
+  python3 "$ROOT/utils/review-marker.py" write --tool t --base origin/nonexistent
+
 mkdir -p "$TEMP_DIR/nogit" && cd "$TEMP_DIR/nogit"
 expect "outside a git repo" 2 "review-marker:" python3 "$ROOT/utils/review-marker.py" check
 
@@ -324,6 +335,17 @@ git checkout -q utils/review-marker.py
 GATE=$(git rev-parse origin/main) && git update-ref refs/remotes/origin/main "$PRE_GATE"
 expect "pre-push allows while origin/main has no gate" 0 "" \
   prepush "refs/heads/feature $STALE refs/heads/feature $R"
+git update-ref -d refs/remotes/origin/main
+expect "pre-push allows branch deletion when refs/remotes/origin/main is missing" 0 "" \
+  prepush "(delete) 0000000000000000000000000000000000000000 refs/heads/feature $R"
+expect "pre-push allows tag push when refs/remotes/origin/main is missing" 0 "" \
+  prepush "refs/tags/v1 $STALE refs/tags/v1 0000000000000000000000000000000000000000"
+expect "pre-push fails closed when refs/remotes/origin/main is missing" 1 "git fetch origin main:refs/remotes/origin/main" \
+  prepush "refs/heads/feature $STALE refs/heads/feature $R"
+git tag origin/main "$PRE_GATE"
+expect "pre-push ignores tag origin/main when remote ref is missing" 1 "git fetch origin main:refs/remotes/origin/main" \
+  prepush "refs/heads/feature $STALE refs/heads/feature $R"
+git tag -d origin/main >/dev/null
 git update-ref refs/remotes/origin/main "$GATE"
 plant
 expect "pre-push ignores stdlib-named files in the checkout" 1 "is stale" \
@@ -370,6 +392,16 @@ not_run "shim with a tampered .githooks/pre-push"
 git checkout -q .githooks/pre-push
 GATE=$(git rev-parse origin/main) && git update-ref refs/remotes/origin/main "$PRE_GATE"
 expect "shim allows the push while origin/main has no gate" 0 "" git push -q origin feature
+git push -q origin feature:refs/heads/to-delete
+echo unpushed >> b.txt && git commit -qam unpushed
+git tag v-missing-ref HEAD
+git update-ref -d refs/remotes/origin/main
+expect "shim allows tag push when refs/remotes/origin/main is missing" 0 "" git push -q origin v-missing-ref
+expect "shim allows branch deletion when refs/remotes/origin/main is missing" 0 "" git push -q origin :to-delete
+expect "shim fails closed when refs/remotes/origin/main is missing" 1 "git fetch origin main:refs/remotes/origin/main" git push -q origin feature
+git tag origin/main "$PRE_GATE"
+expect "shim ignores tag origin/main when remote ref is missing" 1 "git fetch origin main:refs/remotes/origin/main" git push -q origin feature
+git tag -d origin/main v-missing-ref >/dev/null
 git update-ref refs/remotes/origin/main "$GATE"
 echo again >> b.txt && git commit -qam again
 plant
@@ -541,6 +573,26 @@ not_run "hook with a tampered utils/review-marker.py"
 git checkout -q utils/review-marker.py
 GATE=$(git rev-parse origin/main) && git update-ref refs/remotes/origin/main "$PRE_GATE"
 expect "hook allows while origin/main has no gate" 0 "" hook "gh pr create --fill"
+git update-ref -d refs/remotes/origin/main
+printf '%s' "$PAYLOAD" > utils/review-marker.py
+expect "hook fails closed when refs/remotes/origin/main is missing" 2 "git fetch origin main:refs/remotes/origin/main" hook "gh pr create --fill"
+not_run "hook with missing origin/main and tampered checkout"
+# A plain PR command targeting another repository stays exempted even when origin/main is missing.
+OLD_ORIGIN=$(git remote get-url origin)
+git remote set-url origin https://github.com/DataDog/java-profiler.git
+expect "hook still allows a foreign-repo PR when refs/remotes/origin/main is missing" 0 "" \
+  hook "gh -R other/other pr create --fill"
+git remote set-url origin "$OLD_ORIGIN"
+expect "hook still allows ready --undo when refs/remotes/origin/main is missing" 0 "" \
+  hook "gh pr ready --undo"
+expect "hook still allows ready <n> --undo when refs/remotes/origin/main is missing" 0 "" \
+  hook "gh pr ready 12 --undo"
+expect "hook still blocks ready --undo combined with create when refs/remotes/origin/main is missing" 2 \
+  "git fetch origin main:refs/remotes/origin/main" hook "gh pr ready --undo && gh pr create --fill"
+git tag origin/main "$PRE_GATE"
+expect "hook ignores tag origin/main when remote ref is missing" 2 "git fetch origin main:refs/remotes/origin/main" hook "gh pr create --fill"
+git tag -d origin/main >/dev/null
+git checkout -q utils/review-marker.py
 git update-ref refs/remotes/origin/main "$GATE"
 plant
 expect "hook ignores stdlib-named files in the checkout" 2 "$STALE_MSG" hook "gh pr create --fill"

@@ -59,12 +59,12 @@ console.log(out.join(","));
 EOF
 
 REPO="$TEMP_DIR/repo"
-mkdir -p "$REPO/.pi/extensions" "$REPO/ddprof-lib/src/main/cpp" "$REPO/ddprof-lib/src/test/fuzz" \
+mkdir -p "$REPO/.agents" "$REPO/.pi/extensions" "$REPO/ddprof-lib/src/main/cpp" "$REPO/ddprof-lib/src/test/fuzz" \
   "$REPO/ddprof-lib/src/main/java" "$REPO/malloc-shim/src"
 git -C "$REPO" init -q
 cp "$ROOT/.pi/extensions/native-agents.ts" "$REPO/.pi/extensions/"
-cp "$ROOT/.pi/native-agents.json" "$REPO/.pi/"
-INSTRUCTIONS=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["instructions"])' "$REPO/.pi/native-agents.json")
+cp "$ROOT/.agents/native-agents.json" "$REPO/.agents/"
+INSTRUCTIONS=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["instructions"])' "$REPO/.agents/native-agents.json")
 echo "NATIVE-RULES-TOKEN" > "$REPO/$INSTRUCTIONS"
 
 HIT="inject true true true"
@@ -111,10 +111,10 @@ check "a cd step to a path with a colon" "$HIT" "$REPO" cd:"$REPO/ddprof-lib/src
   tool_result:read:../cpp/a.cpp
 HOME="$TEMP_DIR" check "~ expands to HOME" "$HIT" "$REPO" tool_result:read:"~/repo/ddprof-lib/src/main/cpp/a.cpp"
 
-LIST="$REPO/.pi/native-agents.json"
+LIST="$REPO/.agents/native-agents.json"
 check "the list is re-read on each call" "none,none" "$REPO" \
   tool_result:read:ddprof-lib/src/main/java/A.java sh:"rm '$LIST'" tool_result:read:ddprof-lib/src/main/cpp/a.cpp
-cp "$ROOT/.pi/native-agents.json" "$LIST"
+cp "$ROOT/.agents/native-agents.json" "$LIST"
 mv "$LIST" "$TEMP_DIR/list.bak"
 check "a list missing at the first call and present later" "none,$HIT" "$REPO" \
   tool_result:read:ddprof-lib/src/main/cpp/a.cpp sh:"cp '$TEMP_DIR/list.bak' '$LIST'" \
@@ -123,12 +123,12 @@ echo '{"instructions": "x"}' > "$LIST"
 check "a list of the wrong shape, then fixed" "none,$HIT" "$REPO" \
   tool_result:read:ddprof-lib/src/main/cpp/a.cpp sh:"cp '$TEMP_DIR/list.bak' '$LIST'" \
   tool_result:read:ddprof-lib/src/main/cpp/a.cpp
-cp "$ROOT/.pi/native-agents.json" "$LIST"
+cp "$ROOT/.agents/native-agents.json" "$LIST"
 
 # A tree that becomes a git checkout after the first call: the root found for a cwd sticks.
 late_tree() {
-  mkdir -p "$1/.pi" "$1/ddprof-lib/src/main/cpp" "$1/ddprof-lib/src/main/java"
-  cp "$LIST" "$1/.pi/"
+  mkdir -p "$1/.agents" "$1/ddprof-lib/src/main/cpp" "$1/ddprof-lib/src/main/java"
+  cp "$LIST" "$1/.agents/"
   cp "$REPO/$INSTRUCTIONS" "$1/$INSTRUCTIONS"
 }
 late_tree "$TEMP_DIR/late1"
@@ -142,11 +142,11 @@ check "session_start drops the cached root" "none,$HIT" "$TEMP_DIR/late2/ddprof-
 mv "$REPO/$INSTRUCTIONS" "$TEMP_DIR/instructions.bak"
 check "missing instruction file" "none" "$REPO" tool_result:read:ddprof-lib/src/main/cpp/a.cpp
 mv "$TEMP_DIR/instructions.bak" "$REPO/$INSTRUCTIONS"
-mv "$REPO/.pi/native-agents.json" "$TEMP_DIR/list.bak"
+mv "$REPO/.agents/native-agents.json" "$TEMP_DIR/list.bak"
 check "missing directory list" "none" "$REPO" tool_result:read:ddprof-lib/src/main/cpp/a.cpp
-mv "$TEMP_DIR/list.bak" "$REPO/.pi/native-agents.json"
-mkdir -p "$TEMP_DIR/nogit/ddprof-lib/src/main/cpp" "$TEMP_DIR/nogit/.pi"
-cp "$REPO/.pi/native-agents.json" "$TEMP_DIR/nogit/.pi/"
+mv "$TEMP_DIR/list.bak" "$REPO/.agents/native-agents.json"
+mkdir -p "$TEMP_DIR/nogit/ddprof-lib/src/main/cpp" "$TEMP_DIR/nogit/.agents"
+cp "$REPO/.agents/native-agents.json" "$TEMP_DIR/nogit/.agents/"
 cp "$REPO/$INSTRUCTIONS" "$TEMP_DIR/nogit/$INSTRUCTIONS"
 check "outside a git checkout, paths are relative to the cwd" "$HIT" "$TEMP_DIR/nogit" \
   tool_result:read:ddprof-lib/src/main/cpp/a.cpp

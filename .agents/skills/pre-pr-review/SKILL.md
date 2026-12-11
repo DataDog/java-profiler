@@ -14,8 +14,12 @@ Only when that `git show` fails (the gate is not on `origin/main` yet) use
 `python3 utils/review-marker.py <args>`.
 
 0. **Hook.** Run `RM install-hook` (idempotent) and relay any error or note it
-   prints. Never set `core.hooksPath`: a repo-local value replaces the global hooks,
-   including Datadog's secret scanner.
+   prints. In fresh cloud or single-branch clones lacking `refs/remotes/origin/main`,
+   fetch it first (`git fetch origin main:refs/remotes/origin/main`). If the clone is
+   shallow and `git merge-base` cannot find a common ancestor with the base, deepen
+   or unshallow history first (e.g. `git fetch --unshallow origin`). Never set
+   `core.hooksPath`: a repo-local value replaces the global hooks, including
+   Datadog's secret scanner.
 
 1. **Base.** Use the PR's base as a remote ref: `origin/main`, or `origin/<branch>`
    when the work is stacked. Commit the change set first — the marker certifies
@@ -49,7 +53,10 @@ Only when that `git show` fails (the gate is not on `origin/main` yet) use
    | Only docs, skills or tests | `/code-review` medium; not low, which skips test files |
 
    <a id="no-sphinx-fallback"></a>Without Sphinx, use `/code-review` with the range as
-   its target, at high effort for the first row and medium otherwise.
+   its target, at high effort for the first row and medium otherwise. In OpenCode
+   without Sphinx MCP tools, run a fresh-context OpenCode subagent (`task` in V1,
+   `subagent` in V2) over `$MB..HEAD` at that row's effort level and record
+   `--tool opencode-subagent` in the marker.
 
    Report only — run no reviewer fix flow; step 4 does the triage and fixes. If no
    reviewer is available, say so and get explicit user sign-off; do not write a marker

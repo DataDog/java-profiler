@@ -37,7 +37,11 @@ def main():
     # origin/main's policy, never the checkout's: the branch may be untrusted (a fork PR).
     source = git_out(["show", TRUSTED_REF + ":utils/gradle-command-policy.py"], top)
     if source is None:
-        return 0  # the policy is not on the default branch yet
+        if git_out(["rev-parse", "--verify", "--quiet", TRUSTED_REF + "^{commit}"], top) is None:
+            print("Blocked gradlew: refs/remotes/origin/main is missing; fetch it first "
+                  "(git fetch origin main:refs/remotes/origin/main).", file=sys.stderr)
+            return 2
+        return 0  # ref exists at a pre-gate commit lacking the policy
     # -I keeps the checkout root off sys.path, so planted stdlib-named files are not imported.
     res = subprocess.run([sys.executable, "-I", "-c", source], cwd=top, input=command.encode(),
                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
