@@ -43,12 +43,12 @@ written by it, and it dies with the session — its stop summary names what rema
    atomically — temp file plus rename — so a concurrent guard read never sees a
    truncated JSON it would skip). The `branch` field names the local branch of
    the pushing checkout — the branch the worker actually has checked out (Pi:
-   `<branch>`; Claude Code: `<branch>-babysit`) — because the pre-push guard keys
-   on that local branch; a name that differs skips enforcement. Then launch the `babysit-pr` agent — shipped with the skill in `.pi/agents/` (Pi)
-   and `.claude/agents/` (Claude Code); it reads the loop below from the checkout —
+   `<branch>`; Claude Code and OpenCode: `<branch>-babysit`) — because the pre-push guard keys
+   on that local branch; a name that differs skips enforcement. Then launch the `babysit-pr` agent — shipped with the skill in `.pi/agents/` (Pi),
+   `.claude/agents/` (Claude Code) and `.opencode/agents/` (OpenCode); it reads the loop below from the checkout —
    as an async background subagent with worktree isolation, passing the PR number,
    the checkout path, and the branch in the task (Pi: `subagent` with `worktree:true`;
-   Claude Code: the agent on a `git worktree add` of `origin/<branch>` — a worktree
+   Claude Code and OpenCode: the agent on a `git worktree add` of `origin/<branch>` — a worktree
    added from a remote ref starts detached, so immediately create a local branch in it
    (`git checkout -b <branch>-babysit`; a distinct name — the session's checkout holds
    the branch itself), and push `HEAD:<branch>` from there. Give the child a run
@@ -56,7 +56,7 @@ written by it, and it dies with the session — its stop summary names what rema
    the default async timeout kills the worker at 30 minutes, well inside the
    two-hour cap, and its managed worktree is reaped so the run cannot be resumed;
    the launch needs a clean source tree (stash pending edits and restore them after).
-   Claude Code has no child-timeout option — there the cap is the worker's own
+   Claude Code and OpenCode have no child-timeout option — there the cap is the worker's own
    discipline (step 6) and the stop report states the elapsed time.
 5. **Handback.** When the run completes, relay its summary in chat: commits pushed,
    findings flagged (drafted design replies, persistent flakes, budget), and threads

@@ -4,8 +4,8 @@ argument-hint: "[PROF-<n>]"
 ---
 Run the ticket-triage loop for the PROF project.
 
-This file and its twin for the other harness (`.pi/prompts/triage.md` /
-`.claude/commands/triage.md`) are kept in sync: change both together.
+This file and its twins for the other harnesses (`.pi/prompts/triage.md` /
+`.opencode/commands/triage.md`) are kept in sync: change all three together.
 
 If the arguments name a ticket (`$ARGUMENTS`), validate it matches `PROF-<number>`;
 if it does not, stop with an error instead of searching. Triage only that ticket and
