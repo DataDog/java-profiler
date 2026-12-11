@@ -280,7 +280,7 @@ python3 -I utils/check-doc-links.py        # after optional guard parser setup
 
 The `markdown-links` job runs the link checker separately from `qualityChecks`.
 The `script-tests` job runs the hermetic `utils/tests/*.sh` suites with Node.js 22 for
-Pi cases; the `guard-tests` job installs the parsers and runs the two parser-dependent
+the Pi and OpenCode adapter cases; the `guard-tests` job installs the parsers and runs the two parser-dependent
 suites (`test_doc_links_guard.sh`, `test_pi_permissions_floor.sh`).
 
 #### Guard parser setup
