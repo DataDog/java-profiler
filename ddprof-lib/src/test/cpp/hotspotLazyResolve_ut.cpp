@@ -816,9 +816,6 @@ TEST_F(HotspotLazyResolveTest, Jdk15UnknownAnonymousStatusKeepsNameFallback) {
     VMTestAccessor::setHotspotVersion(saved_version);
 }
 
-// Under -Xcheck:jni / -XX:+CheckJNICalls, fabricated injected-field JNI reads
-// abort HotSpot. When CheckJNICalls is flagged, tryIsHiddenClass must bail out
-// before touching JNI so callers fall back to isHiddenClassName().
 // buildDumpClasses() must use the checked-JNI-safe accessor: with
 // CheckJNICalls flagged the dump pins nothing (so lazy frames resolve as
 // unknown) instead of performing the injected-field JNI read.
@@ -833,6 +830,9 @@ TEST_F(HotspotLazyResolveTest, BeginDumpSkipsPinningUnderCheckedJni) {
     EXPECT_FALSE(HotspotSupport::resolve(frame.method, frame.bci, result));
 }
 
+// Under -Xcheck:jni / -XX:+CheckJNICalls, fabricated injected-field JNI reads
+// abort HotSpot. When CheckJNICalls is flagged, tryIsHiddenClass must bail out
+// before touching JNI so callers fall back to isHiddenClassName().
 TEST_F(HotspotLazyResolveTest, TryIsHiddenClassSkipsJniUnderCheckedJni) {
     static constexpr uint32_t JVM_ACC_IS_HIDDEN_CLASS = 0x04000000;
     jclass mirror = reinterpret_cast<jclass>(&_old_mirror);
@@ -997,6 +997,16 @@ TEST_F(HotspotLazyResolveTest, LookupRecordsAuthoritativeClassHiddenOverrides) {
         bool erased_value = true;
         EXPECT_FALSE(class_hidden.find(mi3->_class, &erased_value));
         EXPECT_FALSE(chunk3.isClassHidden(mi3->_class, "a/CustomHidden"));
+
+        // Erasing an absent id removes nothing: a neighbouring override and
+        // the boundary guard must both survive.
+        class_hidden.erase(mi3->_class + 1);
+        class_hidden.set(mi3->_class + 2, true);
+        class_hidden.erase(mi3->_class + 1);
+        bool neighbour_value = false;
+        EXPECT_TRUE(class_hidden.find(mi3->_class + 2, &neighbour_value));
+        EXPECT_TRUE(neighbour_value);
+        EXPECT_FALSE(class_hidden.find(mi3->_class + 1, &neighbour_value));
     }
 
     // Case 2: JDK 21 ordinary class whose name matches "/<digits>", so name
