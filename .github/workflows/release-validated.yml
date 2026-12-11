@@ -288,9 +288,10 @@ jobs:
   # Informational: create-release does not need this job, and `informational` keeps a failed
   # cell from failing the run that release-train.yml monitors. A call job cannot take
   # continue-on-error itself.
+  # It also runs on a dry run, which yields a coverage report without creating a release.
   coverage:
     needs: validate-inputs
-    if: ${{ inputs.dry_run != true && inputs.skip_tests != true && inputs.release_type != 'retag' }}
+    if: ${{ inputs.release_type != 'retag' }}
     uses: ./.github/workflows/coverage.yml
     with:
       ref: ${{ needs.validate-inputs.outputs.target_sha }}

@@ -143,7 +143,7 @@ downloaded cells and uploads the `coverage-merged` artifact. Other platforms, a 
 and a retry-free cell matrix are not wired up.
 
 `release-validated.yml` calls the same workflow on the release commit (`target_sha`) with
-`informational: true`. `create-release` does not depend on it, and the flag turns a failed
+`informational: true`, also on a dry run (a dry run creates no release, so it only produces the report). `create-release` does not depend on it, and the flag turns a failed
 cell or merge into a success, so a coverage failure never blocks the release. The
 `cache-jdks` call job cannot take `continue-on-error`: if the JDK cache fails, the run
 concludes as failed. The run also stays open until coverage finishes (up to about 3.5 hours),
