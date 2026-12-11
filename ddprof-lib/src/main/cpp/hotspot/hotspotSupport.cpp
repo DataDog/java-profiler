@@ -1278,6 +1278,14 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
     return depth;
 }
 
+// call_stub is unsafe to walk; a sample standing in it ends with a call_stub frame.
+static bool reportCallStub(const void* pc, ASGCT_CallFrame* frames) {
+  if (!JitCodeCache::isCallStub(pc)) return false;
+  frames->bci = BCI_ERROR;
+  frames->method_id = (jmethodID) "call_stub";
+  return true;
+}
+
 int HotspotSupport::getJavaTraceAsync(void *ucontext, ASGCT_CallFrame *frames,
                                 int max_depth, StackContext *java_ctx,
                                 bool *truncated, HotspotStackFrame::RegisterSnapshot& ctx_snapshot) {
@@ -1314,12 +1322,7 @@ int HotspotSupport::getJavaTraceAsync(void *ucontext, ASGCT_CallFrame *frames,
   // unconditionally restores on scope exit -- covering every return here,
   // the same way it covers a recovered fault.
   if (ucontext != NULL) {
-    if (JitCodeCache::isCallStub((const void *)ctx_snapshot.pc())) {
-       // call_stub is unsafe to walk
-      frames->bci = BCI_ERROR;
-      frames->method_id = (jmethodID) "call_stub";
-      return 1;
-    }
+    if (reportCallStub((const void *)ctx_snapshot.pc(), frames)) return 1;
 
     if (!VMStructs::isSafeToWalk(ctx_snapshot.pc())) {
       frames->bci = BCI_NATIVE_FRAME;
@@ -1343,6 +1346,8 @@ int HotspotSupport::getJavaTraceAsync(void *ucontext, ASGCT_CallFrame *frames,
   JVMJavaThreadState state = vm_thread->state();
   bool in_java = (state == _thread_in_Java || state == _thread_in_Java_trans);
   if (in_java && java_ctx->sp != 0) {
+    // A context restored at a signal frame can stand in call_stub too.
+    if (reportCallStub(java_ctx->pc, frames)) return 1;
     // skip ahead to the Java frames before calling AGCT.
     frame.restore((uintptr_t)java_ctx->pc, java_ctx->sp, java_ctx->fp);
     // ASGCT retries read frame.link(); ctx_snapshot restores the signal context's own LR.
