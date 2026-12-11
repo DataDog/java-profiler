@@ -191,13 +191,17 @@ TEST_F(SignalFrameTest, RejectsIncompleteOrMisalignedSignalFrame) {
     }
 }
 
-TEST_F(SignalFrameTest, AcceptsFrameEndingAtSavedPc) {
-    constexpr size_t required = sizeof(siginfo_t) + offsetof(ucontext_t, uc_mcontext.pc) + sizeof(uint64_t);
+TEST_F(SignalFrameTest, RequiresTheWholeFrameBelowTheInterruptedSp) {
+    static_assert(context_size % 16 == 0, "the smallest interrupted SP is aligned");
     alignas(16) SignalStack stack{};
     auto* saved = savedContext(stack);
     uintptr_t base = reinterpret_cast<uintptr_t>(stack.data());
-    saved->uc_mcontext.sp = base + sizeof(siginfo_t); // keep the interrupted SP inside the bound
-    for (size_t span : {required, required - 1}) {
+    struct Case { uintptr_t interrupted_sp; uintptr_t bottom; bool recovered; };
+    for (Case c : {Case{base + sizeof(siginfo_t), base + stack.size(), false},
+                   Case{base + context_size - 16, base + stack.size(), false},
+                   Case{base + context_size, base + context_size, false},
+                   Case{base + context_size, base + context_size + 16, true}}) {
+        saved->uc_mcontext.sp = c.interrupted_sp;
         ucontext_t sampled{};
         StackFrame frame(&sampled);
         LeafLink leaf = LeafLink::fromContext(&sampled);
@@ -205,8 +209,8 @@ TEST_F(SignalFrameTest, AcceptsFrameEndingAtSavedPc) {
         pc.setReturnAddress(trampoline_code + 1);
         uintptr_t sp = base, fp = 0;
         bool truncated = false;
-        EXPECT_EQ(span == required, step(pc, sp, fp, base + span, leaf, frame, &truncated));
-        EXPECT_EQ(span != required, truncated);
+        EXPECT_EQ(c.recovered, step(pc, sp, fp, c.bottom, leaf, frame, &truncated)) << c.interrupted_sp - base;
+        EXPECT_EQ(!c.recovered, truncated) << c.interrupted_sp - base;
     }
 }
 

@@ -68,16 +68,17 @@ SignalFrame::Result SignalFrame::decode(const void* pc, uintptr_t sp, uintptr_t 
     auto* trusted = static_cast<const uint32_t*>(trustedRestorer());
     if (!vdso && (trusted == nullptr || (ip != trusted && ip != trusted + 1))) return Result::INVALID;
 
-    // Linux arm64 rt_sigframe contains siginfo_t followed by ucontext_t.
-    // Use safefetch for saved registers so the helper needs no sanitizer exemption.
-    constexpr size_t required = sizeof(siginfo_t) + offsetof(ucontext_t, uc_mcontext.pc) + sizeof(uint64_t);
-    if ((sp & 15) != 0 || sp >= bottom || bottom - sp < required) return Result::INVALID;
+    // Linux arm64 rt_sigframe holds siginfo_t then ucontext_t, all below the interrupted SP.
+    // Safefetch reads need no sanitizer exemption. The first check only skips the reads
+    // when no frame fits; the interrupted SP check below decides.
+    constexpr size_t frame_size = sizeof(siginfo_t) + sizeof(ucontext_t);
+    if ((sp & 15) != 0 || sp >= bottom || bottom - sp <= frame_size) return Result::INVALID;
     auto* context = reinterpret_cast<ucontext_t*>(sp + sizeof(siginfo_t));
     uintptr_t interrupted_sp = SafeAccess::safeFetch64(reinterpret_cast<int64_t*>(&context->uc_mcontext.sp), 0);
     uintptr_t interrupted_fp = SafeAccess::safeFetch64(reinterpret_cast<int64_t*>(&context->uc_mcontext.regs[29]), 0);
     const void* interrupted_pc = stripPointer(reinterpret_cast<const void*>(
         SafeAccess::safeFetch64(reinterpret_cast<int64_t*>(&context->uc_mcontext.pc), 0)));
-    if (interrupted_sp <= sp || interrupted_sp >= bottom || (interrupted_sp & 15) != 0 ||
+    if (interrupted_sp < sp + frame_size || interrupted_sp >= bottom || (interrupted_sp & 15) != 0 ||
         StackWalkValidation::inDeadZone(interrupted_pc) || (reinterpret_cast<uintptr_t>(interrupted_pc) & 3) != 0) {
         return Result::INVALID;
     }
