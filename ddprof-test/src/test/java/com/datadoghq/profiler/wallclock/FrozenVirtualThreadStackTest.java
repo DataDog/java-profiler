@@ -145,8 +145,8 @@ public class FrozenVirtualThreadStackTest extends CStackAwareAbstractProfilerTes
     assertTrue(counts[0] > 0, "No native-mode sample exercised the incomplete-stack fallback");
     assertEquals(0, counts[1], "Native-mode samples must acknowledge missing callers");
     assertTrue(
-        profiler.getDebugCounters().getOrDefault("walkvm_frozen_failed", 0L) > 0,
-        "Native execution must not attempt raw heap recovery");
+        profiler.getDebugCounters().getOrDefault("walkvm_frozen_declined", 0L) > 0,
+        "No frozen boundary declined heap recovery");
   }
 
   /** A second park below still-frozen callers must follow the chunk's parent link. */
@@ -191,7 +191,8 @@ public class FrozenVirtualThreadStackTest extends CStackAwareAbstractProfilerTes
     assumeTrue(usesConcurrentRelocation());
     runWorkload(true, true);
     assertEquals(0L, profiler.getDebugCounters().getOrDefault("walkvm_frozen_recovered", 0L));
-    assertTrue(profiler.getDebugCounters().getOrDefault("walkvm_frozen_failed", 0L) > 0);
+    assertEquals(0L, profiler.getDebugCounters().getOrDefault("walkvm_frozen_failed", 0L));
+    assertTrue(profiler.getDebugCounters().getOrDefault("walkvm_frozen_declined", 0L) > 0);
     int[] counts =
         reduceEvents(
             "datadog.MethodSample",
@@ -275,6 +276,8 @@ public class FrozenVirtualThreadStackTest extends CStackAwareAbstractProfilerTes
         counts[1],
         "Samples omitted the JVM-confirmed outer caller; recovered="
             + profiler.getDebugCounters().getOrDefault("walkvm_frozen_recovered", 0L)
+            + ", declined="
+            + profiler.getDebugCounters().getOrDefault("walkvm_frozen_declined", 0L)
             + ", failed="
             + profiler.getDebugCounters().getOrDefault("walkvm_frozen_failed", 0L));
     assertEquals(0, counts[2], "Samples omitted or duplicated recursive application callers");

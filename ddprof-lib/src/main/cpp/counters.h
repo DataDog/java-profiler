@@ -163,6 +163,7 @@
   X(WALKVM_CONT_BARRIER_HIT,    "walkvm_cont_barrier_hit")                     \
   X(WALKVM_CONT_THAW_HIT,       "walkvm_cont_thaw_hit")                        \
   X(WALKVM_FROZEN_RECOVERED,    "walkvm_frozen_recovered")                     \
+  X(WALKVM_FROZEN_DECLINED,     "walkvm_frozen_declined")                      \
   X(WALKVM_FROZEN_FAILED,       "walkvm_frozen_failed")                        \
   X(WALKVM_FROZEN_INTERPRETED,  "walkvm_frozen_interpreted")                   \
   X(WALKVM_FROZEN_COMPILED,     "walkvm_frozen_compiled")                      \

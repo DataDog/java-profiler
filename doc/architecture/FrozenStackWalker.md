@@ -89,11 +89,15 @@ consumed successfully. Partial output remains useful when recovery fails, but it
 trace stays truncated. Carrier recovery has its own validation and can still fail
 after complete Java caller recovery.
 
-Debug counters report successful and failed recovery attempts, interpreted and
-compiled frames, and parent chunks. A fault inside `append` that crash protection
-recovers counts as a failed attempt. `walkvm_cont_barrier_hit` establishes that the
-workload exercised a frozen continuation boundary independently of whether its
-older callers were recovered.
+Debug counters report each recovery outcome. `walkvm_frozen_recovered` counts
+complete recoveries. `walkvm_frozen_declined` counts boundaries where a precondition
+excluded recovery before any chunk was read: no supported layout, a thread outside
+Java, a nested or non-first continuation, a full output buffer, or an origin that is
+not an interpreted or compiled Java frame. `walkvm_frozen_failed` counts traversals
+that stopped early. A fault inside `append` that crash protection recovers counts as
+failed. Other counters report interpreted frames, compiled frames and parent chunks.
+`walkvm_cont_barrier_hit` establishes that the workload exercised a frozen
+continuation boundary independently of whether its older callers were recovered.
 
 ## Regression coverage
 
@@ -111,9 +115,10 @@ older callers were recovered.
   walks with anchor-verified Java frames: an ordinary native call recovers the
   frozen callers, a freeze/thaw-runtime origin or an anchor-replaced compiled
   frame keeps the rejection, and without an anchor no Java frames are
-  manufactured. It also drives `append` directly through its state, origin,
-  nesting, geometry, depth and chunk-chain guards, and checks that a fault inside
-  `append` is recovered and counted as a failed attempt.
+  manufactured. It also drives `append` directly: the state, origin, nesting and
+  full-buffer guards decline; invalid geometry, the depth limit during traversal
+  and the chunk-chain bounds fail. A fault inside `append` is
+  recovered and counted as failed.
 - `walkVmAttribution_ut.cpp` checks that freeze/thaw-marked frames keep their
   symbols in walkVM and in the FP/DWARF native-trace conversion.
 - `NestedContinuationTransitionTest` holds real child-publication and child-return

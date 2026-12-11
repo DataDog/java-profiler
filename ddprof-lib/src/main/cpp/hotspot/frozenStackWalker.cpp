@@ -135,29 +135,30 @@ void FrozenStackWalker::init() {
              layout.bottom, layout.argsize, layout.stack, layout.oop_shift);
 }
 
-bool FrozenStackWalker::append(VMThread* thread, const void* sampled_pc, unsigned int continuation_depth,
-                              ASGCT_CallFrame* frames, volatile int& depth, int max_depth,
-                              bool details) {
+FrozenRecovery FrozenStackWalker::append(VMThread* thread, const void* sampled_pc, unsigned int continuation_depth,
+                                         ASGCT_CallFrame* frames, volatile int& depth, int max_depth,
+                                         bool details) {
     if (!available() || thread == nullptr || thread->state() != _thread_in_Java
-            || continuation_depth != 0 || depth >= max_depth) return false;
+            || continuation_depth != 0 || depth >= max_depth) return FrozenRecovery::Declined;
 
     // Freeze/thaw runs without a Java-to-VM transition: mid-copy frames can be
     // on the carrier and in a chunk at once, so the caller passes either the
     // interrupted PC or a fully verified mounted Java frame's PC.
     VMNMethod* origin = CodeHeap::findNMethod(sampled_pc);
     if (origin == nullptr || (!origin->isInterpreter() &&
-            (!origin->isNMethod() || origin->level() <= 0))) return false;
+            (!origin->isNMethod() || origin->level() <= 0))) return FrozenRecovery::Declined;
 
     uintptr_t carrier = thread->carrierThreadOop();
-    if (carrier == 0) return false;
+    if (carrier == 0) return FrozenRecovery::Failed;
     // Continuation.run publishes a child in Thread.cont before enterSpecial,
     // and restores the parent after it returns. In those Java intervals the
     // native boundary belongs to the parent. Without matching native-entry
     // identity, recover only a single, outermost continuation.
     uintptr_t continuation = readOop(carrier, layout.carrier_cont);
-    if (continuation == 0 || readOop(continuation, layout.cont_parent) != 0) return false;
+    if (continuation == 0) return FrozenRecovery::Failed;
+    if (readOop(continuation, layout.cont_parent) != 0) return FrozenRecovery::Declined;
     uintptr_t chunk = readOop(continuation, layout.cont_tail);
-    if (chunk == 0) return false;
+    if (chunk == 0) return FrozenRecovery::Failed;
     int interpreted_frames = 0;
     int compiled_frames = 0;
     int parent_chunks = 0;
@@ -170,7 +171,7 @@ bool FrozenStackWalker::append(VMThread* thread, const void* sampled_pc, unsigne
         int bottom_offset = layout.bottom > 0 ? *(int*)(chunk + layout.bottom)
                 : size - *(int*)(chunk + layout.argsize);
         if (size <= 0 || size > (1 << 24) || sp_offset < 0 || sp_offset > size
-                || bottom_offset < 0 || bottom_offset > size) return false;
+                || bottom_offset < 0 || bottom_offset > size) return FrozenRecovery::Failed;
 
         uintptr_t low = chunk + layout.stack;
         uintptr_t high = low + (uintptr_t)size * sizeof(uintptr_t);
@@ -179,52 +180,58 @@ bool FrozenStackWalker::append(VMThread* thread, const void* sampled_pc, unsigne
         uintptr_t unextended_sp = sp;
 
         while (sp < end) {
-            if (depth >= max_depth || sp < low + 2 * sizeof(uintptr_t) || sp > high) return false;
+            if (depth >= max_depth || sp < low + 2 * sizeof(uintptr_t) || sp > high) {
+                return FrozenRecovery::Failed;
+            }
             const void* pc = stripPointer(((const void**)sp)[-1]);
             VMNMethod* nm = CodeHeap::findNMethod(pc);
-            if (nm == nullptr) return false;
+            if (nm == nullptr) return FrozenRecovery::Failed;
             if (nm->isInterpreter()) {
                 uintptr_t fp;
                 uintptr_t fp_slot = sp - 2 * sizeof(uintptr_t);
                 if (!relativePointer(fp_slot, *(intptr_t*)fp_slot, low, high, fp)
-                        || fp < low + 9 * sizeof(uintptr_t) || fp > high - 2 * sizeof(uintptr_t)) return false;
+                        || fp < low + 9 * sizeof(uintptr_t) || fp > high - 2 * sizeof(uintptr_t)) {
+                    return FrozenRecovery::Failed;
+                }
                 VMMethod* method = ((VMMethod**)fp)[InterpreterFrame::method_offset];
-                if (method == nullptr) return false;
+                if (method == nullptr) return FrozenRecovery::Failed;
                 jmethodID id = method->validatedId();
-                if (id == JMETHODID_NOT_WALKABLE) return false;
+                if (id == JMETHODID_NOT_WALKABLE) return FrozenRecovery::Failed;
                 // Method::bcp_from accepts either a bytecode pointer or an index.
                 uintptr_t bcp = ((uintptr_t*)fp)[InterpreterFrame::bcp_offset()];
                 uintptr_t bci = bcp <= 65535 ? bcp : bcp - (uintptr_t)method->bytecode();
-                if (bci > 65535) return false;
+                if (bci > 65535) return FrozenRecovery::Failed;
                 HotspotSupport::fillJavaFrame(frames[depth++], FRAME_INTERPRETED, bci, id, method);
                 interpreted_frames++;
 
                 uintptr_t locals;
                 // In both supported architectures locals immediately precedes bcp.
                 int locals_offset = InterpreterFrame::bcp_offset() + 1;
-                if (!relativePointer(fp, ((intptr_t*)fp)[locals_offset], low, high, locals)) return false;
+                if (!relativePointer(fp, ((intptr_t*)fp)[locals_offset], low, high, locals)) {
+                    return FrozenRecovery::Failed;
+                }
                 if (locals + sizeof(uintptr_t) >= end) {
                     sp = end;
                 } else {
                     uintptr_t next_sp = fp + 2 * sizeof(uintptr_t);
                     if (next_sp <= sp || !relativePointer(fp, ((intptr_t*)fp)[InterpreterFrame::sender_sp_offset],
-                            low, high, unextended_sp)) return false;
+                            low, high, unextended_sp)) return FrozenRecovery::Failed;
                     sp = next_sp;
                 }
             } else if (nm->isNMethod()) {
                 int frame_size = nm->frameSize();
-                if (frame_size <= 0 || frame_size > MAX_FRAME_SIZE_WORDS) return false;
+                if (frame_size <= 0 || frame_size > MAX_FRAME_SIZE_WORDS) return FrozenRecovery::Failed;
                 // If the previous frame was interpreted, its sender_sp is the
                 // compiled caller's unextended SP (StackChunkFrameStream::next).
                 uintptr_t next_sp = unextended_sp + (uintptr_t)frame_size * sizeof(uintptr_t);
-                if (next_sp <= sp || next_sp > high) return false;
+                if (next_sp <= sp || next_sp > high) return FrozenRecovery::Failed;
                 if (!appendCompiled(nm, pc, unextended_sp, low, next_sp,
-                                    frames, depth, max_depth, details)) return false;
+                                    frames, depth, max_depth, details)) return FrozenRecovery::Failed;
                 compiled_frames++;
                 sp = next_sp >= end - 2 * sizeof(uintptr_t) ? end : next_sp;
                 unextended_sp = sp;
             } else {
-                return false;
+                return FrozenRecovery::Failed;
             }
             if (sp < end) {
                 const void* next_pc = stripPointer(((const void**)sp)[-1]);
@@ -233,18 +240,20 @@ bool FrozenStackWalker::append(VMThread* thread, const void* sampled_pc, unsigne
                     uintptr_t fp;
                     uintptr_t fp_slot = sp - 2 * sizeof(uintptr_t);
                     if (!relativePointer(fp_slot, *(intptr_t*)fp_slot, low, high, fp)
-                            || fp < low + 2 * sizeof(uintptr_t) || fp > high) return false;
-                    if (!relativePointer(fp, ((intptr_t*)fp)[-2], low, high, unextended_sp)) return false;
+                            || fp < low + 2 * sizeof(uintptr_t) || fp > high) return FrozenRecovery::Failed;
+                    if (!relativePointer(fp, ((intptr_t*)fp)[-2], low, high, unextended_sp)) {
+                        return FrozenRecovery::Failed;
+                    }
                 }
             }
         }
         uintptr_t parent = readOop(chunk, layout.parent);
-        if (parent == chunk) return false;
+        if (parent == chunk) return FrozenRecovery::Failed;
         if (parent != 0) parent_chunks++;
         chunk = parent;
     }
     Counters::increment(WALKVM_FROZEN_INTERPRETED, interpreted_frames);
     Counters::increment(WALKVM_FROZEN_COMPILED, compiled_frames);
     Counters::increment(WALKVM_FROZEN_PARENT, parent_chunks);
-    return chunk == 0;
+    return chunk == 0 ? FrozenRecovery::Recovered : FrozenRecovery::Failed;
 }

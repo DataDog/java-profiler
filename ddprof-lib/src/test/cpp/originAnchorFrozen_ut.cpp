@@ -600,6 +600,7 @@ protected:
         ASGCT_CallFrame frames[CAPACITY + 1]{};
         auto recovered = Counters::getCounter(WALKVM_FROZEN_RECOVERED);
         auto failed = Counters::getCounter(WALKVM_FROZEN_FAILED);
+        auto declined = Counters::getCounter(WALKVM_FROZEN_DECLINED);
         auto interpreted = Counters::getCounter(WALKVM_FROZEN_INTERPRETED);
         auto barrier = Counters::getCounter(WALKVM_CONT_BARRIER_HIT);
         auto consumed = Counters::getCounter(WALKVM_ANCHOR_CONSUMED);
@@ -608,9 +609,10 @@ protected:
         int depth = HotspotSupportTestAccessor::walk(&context, frames, CAPACITY, &truncated);
         // Death-test children lose buffered stdio on _exit; write(2) survives
         // so CI logs reveal the failing control on remote architectures.
-        dprintf(2, "[child] control=%d depth=%d truncated=%d recovered=%d failed=%d\n",
+        dprintf(2, "[child] control=%d depth=%d truncated=%d recovered=%d declined=%d failed=%d\n",
                 static_cast<int>(control), depth, truncated,
                 static_cast<int>(Counters::getCounter(WALKVM_FROZEN_RECOVERED)),
+                static_cast<int>(Counters::getCounter(WALKVM_FROZEN_DECLINED)),
                 static_cast<int>(Counters::getCounter(WALKVM_FROZEN_FAILED)));
         if (control == NativeCallUnclassifiableB4) VMTestAccessor::setContRuntimeClassifiable(true);
         if (control == OneMountedFrameB5) stack[16 + FRAME_PC_SLOT] = saved_leaf_pc_slot;
@@ -684,7 +686,9 @@ protected:
             EXPECT_STREQ("JVM Continuation", reinterpret_cast<const char*>(frames[depth - 1].method_id));
             EXPECT_EQ(exp.recovers, !truncated);
             EXPECT_EQ(recovered + exp.recovers, Counters::getCounter(WALKVM_FROZEN_RECOVERED));
-            EXPECT_EQ(failed + !exp.recovers, Counters::getCounter(WALKVM_FROZEN_FAILED));
+            // Every rejecting control keeps a native origin, which append declines unread.
+            EXPECT_EQ(declined + !exp.recovers, Counters::getCounter(WALKVM_FROZEN_DECLINED));
+            EXPECT_EQ(failed, Counters::getCounter(WALKVM_FROZEN_FAILED));
             EXPECT_EQ(interpreted + exp.recovers, Counters::getCounter(WALKVM_FROZEN_INTERPRETED));
             EXPECT_EQ(barrier + 1, Counters::getCounter(WALKVM_CONT_BARRIER_HIT));
             EXPECT_EQ(consumed + exp.consumed_delta, Counters::getCounter(WALKVM_ANCHOR_CONSUMED));
@@ -695,6 +699,7 @@ protected:
             EXPECT_STREQ(kNativeCallSymbol, reinterpret_cast<const char*>(frames[0].method_id));
             EXPECT_EQ(recovered, Counters::getCounter(WALKVM_FROZEN_RECOVERED));
             EXPECT_EQ(failed, Counters::getCounter(WALKVM_FROZEN_FAILED));
+            EXPECT_EQ(declined, Counters::getCounter(WALKVM_FROZEN_DECLINED));
             EXPECT_EQ(interpreted, Counters::getCounter(WALKVM_FROZEN_INTERPRETED));
             EXPECT_EQ(barrier, Counters::getCounter(WALKVM_CONT_BARRIER_HIT));
             EXPECT_EQ(consumed, Counters::getCounter(WALKVM_ANCHOR_CONSUMED));
@@ -764,6 +769,7 @@ protected:
         ASGCT_CallFrame frames[CAPACITY + 1]{};
         auto recovered = Counters::getCounter(WALKVM_FROZEN_RECOVERED);
         auto failed = Counters::getCounter(WALKVM_FROZEN_FAILED);
+        auto declined = Counters::getCounter(WALKVM_FROZEN_DECLINED);
         auto barrier = Counters::getCounter(WALKVM_CONT_BARRIER_HIT);
         bool truncated = false;
         int depth = HotspotSupportTestAccessor::walk(&context, frames, CAPACITY, &truncated);
@@ -775,6 +781,7 @@ protected:
         EXPECT_EQ(barrier + 1, Counters::getCounter(WALKVM_CONT_BARRIER_HIT));
         EXPECT_EQ(recovered, Counters::getCounter(WALKVM_FROZEN_RECOVERED));
         EXPECT_EQ(failed + 1, Counters::getCounter(WALKVM_FROZEN_FAILED));
+        EXPECT_EQ(declined, Counters::getCounter(WALKVM_FROZEN_DECLINED));
         EXPECT_TRUE(truncated);
         ASSERT_GT(depth, 0);
         EXPECT_EQ(BCI_ERROR, frames[depth - 1].bci);
@@ -783,8 +790,8 @@ protected:
 
 };
 
-// Drives append directly over the configured one-frame chunk: each guard must
-// reject without consuming output, and chunk chains are bounded and counted.
+// Drives append directly over the configured one-frame chunk: precondition
+// guards decline without consuming output; traversal guards fail and bound chains.
 TEST_F(OriginAnchorFrozenTest, AppendGuardsRejectUnsafeStatesAndBoundChunkChains) {
     ASSERT_EXIT({
         configure();
@@ -797,37 +804,54 @@ TEST_F(OriginAnchorFrozenTest, AppendGuardsRejectUnsafeStatesAndBoundChunkChains
             return FrozenStackWalker::append(vm_thread, origin, continuation_depth, frames, depth,
                                              max_depth, false);
         };
-        ASSERT_TRUE(append(pc(0), 0, CAPACITY));
+        ASSERT_EQ(FrozenRecovery::Recovered, append(pc(0), 0, CAPACITY));
         ASSERT_EQ(1, depth);
         EXPECT_EQ(ids[3], frames[0].method_id);
         EXPECT_EQ(FrameType::encode(FRAME_INTERPRETED, OLDER_BCI), frames[0].bci);
 
         // Early rejects leave the output untouched.
-        auto rejects = [&](const void* origin, unsigned int continuation_depth, int max_depth) {
-            return !append(origin, continuation_depth, max_depth) && depth == 0;
+        auto declines = [&](const void* origin, unsigned int continuation_depth, int max_depth) {
+            return append(origin, continuation_depth, max_depth) == FrozenRecovery::Declined && depth == 0;
         };
-        EXPECT_TRUE(rejects(pc(0), 1, CAPACITY));
-        EXPECT_TRUE(rejects(pc(0), 0, 0));
-        EXPECT_TRUE(rejects(pc(1), 0, CAPACITY)); // stub origin
-        blocks[2].blob.level = 0;                 // native wrapper / interpreter-level nmethod
-        EXPECT_TRUE(rejects(pc(2), 0, CAPACITY));
+        auto fails = [&](const void* origin) {
+            return append(origin, 0, CAPACITY) == FrozenRecovery::Failed && depth == 0;
+        };
+        depth = 0;
+        EXPECT_EQ(FrozenRecovery::Declined,
+                  FrozenStackWalker::append(nullptr, pc(0), 0, frames, depth, CAPACITY, false));
+        EXPECT_TRUE(declines(pc(0), 1, CAPACITY));
+        EXPECT_TRUE(declines(pc(0), 0, 0));
+        EXPECT_TRUE(declines(pc(1), 0, CAPACITY)); // stub origin
+        blocks[2].blob.level = 0;                  // native wrapper / interpreter-level nmethod
+        EXPECT_TRUE(declines(pc(2), 0, CAPACITY));
         blocks[2].blob.level = 4;
-        EXPECT_TRUE(append(pc(2), 0, CAPACITY));
+        EXPECT_EQ(FrozenRecovery::Recovered, append(pc(2), 0, CAPACITY));
         EXPECT_EQ(1, depth);
         EXPECT_EQ(ids[3], frames[0].method_id);
         thread.state = _thread_in_native;
-        EXPECT_TRUE(rejects(pc(0), 0, CAPACITY));
+        EXPECT_TRUE(declines(pc(0), 0, CAPACITY));
         thread.state = _thread_in_Java;
 
         // Only a single outermost continuation is recovered.
         Continuation outer{};
         continuation.parent = &outer;
-        EXPECT_TRUE(rejects(pc(0), 0, CAPACITY));
+        EXPECT_TRUE(declines(pc(0), 0, CAPACITY));
         continuation.parent = nullptr;
+
+        // A boundary without a carrier oop, continuation or tail chunk is inconsistent.
+        carrier_oop = 0;
+        EXPECT_TRUE(fails(pc(0)));
+        carrier_oop = reinterpret_cast<uintptr_t>(&carrier);
+        carrier.continuation = nullptr;
+        EXPECT_TRUE(fails(pc(0)));
+        carrier.continuation = &continuation;
+        continuation.tail = nullptr;
+        EXPECT_TRUE(fails(pc(0)));
+        continuation.tail = chunk.get();
 
         // Invalid chunk geometry ends recovery before any frame is written.
         chunk->sp = chunk->size + 1;
-        EXPECT_TRUE(rejects(pc(0), 0, CAPACITY));
+        EXPECT_TRUE(fails(pc(0)));
         chunk->sp = 2;
 
         // A full output buffer stops before writing past max_depth.
@@ -837,16 +861,16 @@ TEST_F(OriginAnchorFrozenTest, AppendGuardsRejectUnsafeStatesAndBoundChunkChains
         second.bottom = 16;
         memcpy(second.words, chunk->words, sizeof(second.words));
         chunk->parent = &second;
-        EXPECT_FALSE(append(pc(0), 0, 1));
+        EXPECT_EQ(FrozenRecovery::Failed, append(pc(0), 0, 1));
         EXPECT_EQ(1, depth);
         auto parents = Counters::getCounter(WALKVM_FROZEN_PARENT);
-        EXPECT_TRUE(append(pc(0), 0, CAPACITY));
+        EXPECT_EQ(FrozenRecovery::Recovered, append(pc(0), 0, CAPACITY));
         EXPECT_EQ(2, depth);
         EXPECT_EQ(parents + 1, Counters::getCounter(WALKVM_FROZEN_PARENT));
 
         // A self-linked chunk cannot loop; empty chunks are bounded to 256.
         second.parent = &second;
-        EXPECT_FALSE(append(pc(0), 0, CAPACITY));
+        EXPECT_EQ(FrozenRecovery::Failed, append(pc(0), 0, CAPACITY));
         std::vector<Chunk> empty(257);
         for (size_t i = 0; i < empty.size(); i++) {
             empty[i].size = empty[i].sp = empty[i].bottom = 16;
@@ -854,9 +878,9 @@ TEST_F(OriginAnchorFrozenTest, AppendGuardsRejectUnsafeStatesAndBoundChunkChains
         }
         second.parent = &empty[0];
         empty[254].parent = nullptr; // chunk, second and 255 empties: 257 chunks
-        EXPECT_FALSE(append(pc(0), 0, CAPACITY));
+        EXPECT_EQ(FrozenRecovery::Failed, append(pc(0), 0, CAPACITY));
         empty[253].parent = nullptr; // exactly 256 chunks
-        EXPECT_TRUE(append(pc(0), 0, CAPACITY));
+        EXPECT_EQ(FrozenRecovery::Recovered, append(pc(0), 0, CAPACITY));
         EXPECT_EQ(2, depth);
         chunk->parent = nullptr;
         _exit(::testing::Test::HasFailure() ? 1 : 0);

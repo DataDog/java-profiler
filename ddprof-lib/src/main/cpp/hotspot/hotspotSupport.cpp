@@ -503,14 +503,16 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                 frozen_append_active = true;
                 // Keep append's plain loads between the flag stores, also if it gets inlined.
                 __atomic_signal_fence(__ATOMIC_SEQ_CST);
-                bool appended = FrozenStackWalker::append(vm_thread, frozen_origin, continuation_depth, frames, depth, actual_max_depth, details);
+                FrozenRecovery recovery = FrozenStackWalker::append(vm_thread, frozen_origin, continuation_depth,
+                                                                    frames, depth, actual_max_depth, details);
                 __atomic_signal_fence(__ATOMIC_SEQ_CST);
                 frozen_append_active = false;
-                if (appended) {
+                if (recovery == FrozenRecovery::Recovered) {
                     Counters::increment(WALKVM_FROZEN_RECOVERED);
                     if (truncated != nullptr) *truncated = was_truncated;
                 } else {
-                    Counters::increment(WALKVM_FROZEN_FAILED);
+                    Counters::increment(recovery == FrozenRecovery::Declined ? WALKVM_FROZEN_DECLINED
+                                                                             : WALKVM_FROZEN_FAILED);
                 }
             }
         }
