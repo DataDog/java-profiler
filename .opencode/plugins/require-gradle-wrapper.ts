@@ -30,7 +30,7 @@ function isShellTool(tool: unknown): boolean {
   return tool === "bash" || tool === "shell";
 }
 
-async function runHook(hook: string, cwd: string, command: string): Promise<never | void> {
+async function runHook(hook: string, cwd: string, command: string): Promise<void> {
   const payload = JSON.stringify({ cwd, tool_input: { command } });
   const res = spawnSync("python3", [hook], {
     input: payload,
