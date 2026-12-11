@@ -1278,7 +1278,10 @@ def cmd_apply_handoff(a):
                             raise Refused("resume probe failed at git write-tree: %s" % err.strip())
                         tree = out.strip()
                 except (EnvError, ValueError):
-                    tree = None  # a timeout or an unexpected failure proves nothing
+                    # Refused is deliberately not an EnvError: a probe failure raised
+                    # above reaches the operator with its git error. Only timeouts and
+                    # unexpected failures prove nothing.
+                    tree = None
                 resume = tree == h["tree"]
                 if not resume:
                     raise Refused("a previous apply left the checkout dirty with something other "
