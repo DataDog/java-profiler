@@ -36,7 +36,9 @@
   cache:
     policy: pull
 
-# Service account for jobs that publish artifacts or read SSM secrets
+# Service account for jobs that publish artifacts or read SSM secrets. The
+# Slack notifier jobs need only the Slack token but share this account; its
+# SSM policy is managed outside this repository.
 .deploy-sa:
   variables:
     KUBERNETES_SERVICE_ACCOUNT_OVERWRITE: java-profiler
