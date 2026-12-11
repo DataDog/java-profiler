@@ -18,10 +18,12 @@ class alignas(64) TaskBlockRateLimiter {
   static constexpr u32 DEFAULT_BUDGET = 1000;
   static constexpr u32 MAX_WEIGHT = 1u << 16;
 
-  // Sets the per-second budget (0 disables limiting) and forgets the previous recording's
-  // bucket. Called before TaskBlocks are enabled, so no admit() runs concurrently.
-  void configure(u32 budget) {
+  // Sets the per-second budget (0 disables limiting), the recording's phase seed, and forgets
+  // the previous recording's bucket. Called before TaskBlocks are enabled, so no admit() runs
+  // concurrently. Distinct seeds make recordings sample different arrival positions.
+  void configure(u32 budget, u64 seed = 0) {
     _budget.store(budget, std::memory_order_relaxed);
+    _seed.store(seed, std::memory_order_relaxed);
     _state.store(0, std::memory_order_relaxed);
   }
 
@@ -46,12 +48,14 @@ class alignas(64) TaskBlockRateLimiter {
     if (weight == 1) return 1;
     // Arrivals before this step: budget * weight / 2 (the step covers the same number again).
     u64 offset = count - 1 - static_cast<u64>(budget) * weight / 2;
-    return offset % weight == phase(current_bucket, weight, offset / weight) ? weight : 0;
+    return offset % weight == phase(_seed.load(std::memory_order_relaxed), current_bucket, weight, offset / weight) ? weight : 0;
   }
 
-  // Pseudo-random offset in [0, step) for one block of `step` arrivals (splitmix64 finalizer).
-  static u64 phase(u64 bucket, u32 step, u64 block) {
-    u64 z = ((bucket << 32 | step) ^ (block * 0xd6e8feb86659fd93ULL)) + 0x9e3779b97f4a7c15ULL;
+  // Pseudo-random offset in [0, step) for one block of `step` arrivals (splitmix64 finalizer);
+  // `seed` is the recording's, so the offset differs across recordings.
+  static u64 phase(u64 seed, u64 bucket, u32 step, u64 block) {
+    u64 z = ((bucket << 32 | step) ^ (block * 0xd6e8feb86659fd93ULL) ^ (seed * 0xff51afd7ed558ccdULL)) +
+            0x9e3779b97f4a7c15ULL;
     z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
     z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
     z ^= z >> 31;
@@ -69,6 +73,7 @@ class alignas(64) TaskBlockRateLimiter {
 
  private:
   std::atomic<u32> _budget{DEFAULT_BUDGET};
+  std::atomic<u64> _seed{0};
   // Bucket in the high 32 bits, events counted in that bucket in the low 32 bits.
   std::atomic<u64> _state{0};
 };

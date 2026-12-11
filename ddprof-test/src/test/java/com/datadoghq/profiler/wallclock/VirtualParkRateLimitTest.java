@@ -89,7 +89,14 @@ public class VirtualParkRateLimitTest extends AbstractProfilerTest {
         "eligible == emitted + sampled_out + failed (weight lost " + weightLost + ")");
     assertTrue(sawWeighted, "the budget of " + BUDGET + " must have been exceeded");
     assertTrue(events_seen >= BUDGET, "the whole budget is emitted at weight 1: " + events_seen);
-    assertTrue(events_seen < total / 4, "the limiter must cut the work: " + events_seen);
+    // The budget renews every second, so a run touching up to runSeconds + 2 buckets may emit the
+    // budget plus ceil(BUDGET / 2) events per weighted step in each of them.
+    int weightedSteps = Long.numberOfTrailingZeros(maxStep(total, BUDGET));
+    long maxEventsPerBucket = BUDGET + (long) weightedSteps * ((BUDGET + 1) / 2);
+    long maxEvents = (runSeconds + 2) * maxEventsPerBucket;
+    assertTrue(
+        events_seen <= maxEvents,
+        "the limiter must bound the work across buckets: " + events_seen + " > " + maxEvents);
     // Per one-second bucket the weight sum is unbiased and each step adds less than its weight
     // of error: one partial block at the end of the bucket and at most one more per odd-budget
     // step, so less than 2 * the largest step. A run of s seconds touches at most s + 2 buckets.

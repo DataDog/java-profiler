@@ -128,16 +128,60 @@ TEST(TaskBlockRateLimiterTest, PeriodicArrivalsDoNotAliasWithTheSelection) {
 TEST(TaskBlockRateLimiterTest, PhaseIsInsideTheStepAndVariesAcrossBucketsAndBlocks) {
   bool across_buckets = false, across_blocks = false;
   for (u32 step : {2u, 4u, 64u}) {
-    u64 first = TaskBlockRateLimiter::phase(0, step, 0);
+    u64 first = TaskBlockRateLimiter::phase(0, 0, step, 0);
     for (u64 i = 0; i < 64; i++) {
-      EXPECT_LT(TaskBlockRateLimiter::phase(i, step, 0), step);
-      EXPECT_LT(TaskBlockRateLimiter::phase(0, step, i), step);
-      across_buckets |= TaskBlockRateLimiter::phase(i, step, 0) != first;
-      across_blocks |= TaskBlockRateLimiter::phase(0, step, i) != first;
+      EXPECT_LT(TaskBlockRateLimiter::phase(0, i, step, 0), step);
+      EXPECT_LT(TaskBlockRateLimiter::phase(0, 0, step, i), step);
+      across_buckets |= TaskBlockRateLimiter::phase(0, i, step, 0) != first;
+      across_blocks |= TaskBlockRateLimiter::phase(0, 0, step, i) != first;
     }
   }
   EXPECT_TRUE(across_buckets);
   EXPECT_TRUE(across_blocks);
+}
+
+// The same arrival sequence under different seeds must not pick the same parks: the first dropped
+// arrival of a block differs, which is the pooled-recordings undercount a fixed phase causes.
+TEST(TaskBlockRateLimiterTest, RecordingSeedChangesWhichArrivalsAreSampled) {
+  constexpr u64 SEEDS = 16;
+  auto pattern = [](u64 seed) {
+    TaskBlockRateLimiter limiter;
+    limiter.configure(100, seed);
+    drive(limiter, 2 * HZ, 100);
+    std::vector<u32> picked;
+    for (int i = 0; i < 400; i++) picked.push_back(limiter.admit(2 * HZ, HZ));
+    return picked;
+  };
+  std::vector<u32> base = pattern(1);
+  EXPECT_EQ(base, pattern(1)) << "a seed must be deterministic";
+  int differing = 0;
+  for (u64 seed = 2; seed < 2 + SEEDS; seed++) differing += pattern(seed) != base;
+  EXPECT_GE(differing, static_cast<int>(SEEDS) - 1);
+  bool phase_varies = false;
+  for (u64 seed = 1; seed < 64; seed++) {
+    phase_varies |= TaskBlockRateLimiter::phase(seed, 2, 64, 5) != TaskBlockRateLimiter::phase(0, 2, 64, 5);
+  }
+  EXPECT_TRUE(phase_varies);
+}
+
+// The budget renews per bucket, so emissions over several buckets exceed total / 4 but stay within
+// budget + ceil(budget / 2) per weighted step per bucket (the bound VirtualParkRateLimitTest uses).
+TEST(TaskBlockRateLimiterTest, EmissionsAcrossBucketsStayWithinThePerBucketBound) {
+  constexpr u32 BUDGET = 51;
+  constexpr u64 BUCKETS = 4, PER_BUCKET = 500;
+  TaskBlockRateLimiter limiter;
+  limiter.configure(BUDGET, 7);
+  u64 emitted = 0;
+  for (u64 bucket = 0; bucket < BUCKETS; bucket++) {
+    u64 n = 0;
+    drive(limiter, bucket * HZ, PER_BUCKET, &n);
+    emitted += n;
+  }
+  u32 step = TaskBlockRateLimiter::weightFor(PER_BUCKET, BUDGET);
+  u64 weighted_steps = __builtin_ctz(step);
+  u64 bound = BUCKETS * (BUDGET + weighted_steps * ((BUDGET + 1) / 2));
+  EXPECT_GT(emitted, BUCKETS * PER_BUCKET / 4) << "one bucket's budget would have bounded this";
+  EXPECT_LE(emitted, bound);
 }
 
 static_assert(alignof(TaskBlockRateLimiter) == 64, "the limiter must not share a cache line");
