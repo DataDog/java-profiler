@@ -34,7 +34,8 @@ accepts the Build plan before implementation.
   required (for example for a critical area) and which are recommended (for example
   for `AGENTS.md` changes, which every session loads), each with its reason.
 - **Rollout and recovery.** State how the change reaches users, and how to stop or
-  revert it if a production check fails.
+  revert it if a production check fails. Name the owner of the recovery steps.
+  Specify a corrective action when rollback is not available.
 
 ## Acceptance criteria
 

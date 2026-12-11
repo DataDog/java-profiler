@@ -59,8 +59,9 @@ service, or library can meet the need. Propose an approach and explain material
 alternatives and trade-offs.
 
 Record what must hold, such as isolation, compatibility, correctness and
-performance, and how the change rolls out or recovers. Use targeted experiments
-for uncertain assumptions.
+performance, and how the change rolls out. Record the recovery steps for a failed
+production check and name their owner. Specify a corrective action when
+rollback is not available. Use targeted experiments for uncertain assumptions.
 
 Confirm the initial size when the change enters Design. Use the highest size
 that applies and record any size change during Design.
@@ -179,7 +180,8 @@ result alone does not confirm coverage of the required checks.
   and limitations.
 - The accepted Build plan (or a link to it) and a link to the PR.
 - A rollout plan covering production checks, applicable flags and configuration,
-  initial exposure, promotion and stop criteria, and recovery actions.
+  initial exposure, promotion and stop criteria, and recovery steps with a named
+  owner. Specify a corrective action when rollback is not available.
 
 ### Verification substrate
 
@@ -209,7 +211,27 @@ result alone does not confirm coverage of the required checks.
 2. **Ship and verify.** After merge, follow the row below for the kind of change.
    Record the result and link to the evidence on the ticket. For a library
    artifact change, follow [Release tracking](#release-tracking).
-3. **Close.** Clean up temporary flags, code and validation resources. The
+3. **Recover.** If a production check fails, the assignee coordinates the stop
+   and recovery steps with the owner named in the rollout plan. Record recovery
+   results in a ticket comment labeled `Recovery`. A check that only confirms
+   recovery is not evidence for any acceptance criterion.
+
+   If the engineer records evidence that the failure did not come from the
+   change, such as an infrastructure failure, rerun the affected production
+   checks on the same candidate. Use the signal that the
+   [production verification table](#production-verification-for-a-library)
+   names for the change kind. Otherwise, unless the engineer withdraws the
+   change, a replacement candidate meets **Ready for Deploy** again, including
+   the independent verifier, and goes through steps 1 and 2. It needs fresh
+   passing evidence for every acceptance criterion.
+
+   Run each recheck on the release, run, or session that contains the
+   candidate, under the agreed check conditions.
+
+   If the engineer withdraws the change, record that decision and why on the
+   ticket. Do not mark it Done. Track any separate corrective work in a linked
+   Intent ticket.
+4. **Close.** Clean up temporary flags, code and validation resources. The
    engineer closes the ticket once every acceptance criterion is verified,
    including any `production-check` criteria. File new findings as new Intent
    tickets linked to the original change. Do not reopen closed tickets to absorb
@@ -220,8 +242,8 @@ result alone does not confirm coverage of the required checks.
 | Change kind | Production verification |
 | --- | --- |
 | Ships in the library artifact | The [release train](building/ReleaseTrain.md) publishes the release containing the change to Maven Central. Verification completes when that release's dd-trace-java dependency bump PR merges with green CI, including profiling integration tests. When the bump is skipped because the release is older than dd-trace-java's pin, verify on publication instead: confirm the change is present in the published release and record the skip warning on the ticket. Track customer telemetry at release level, not per ticket. |
-| Repository machinery (CI, hooks, release automation, `utils/` scripts) | Verify the machinery's next real run on `main` after merge. |
-| Agent configuration (`AGENTS.md`, skills) | The ticket assignee checks the changed behavior on `main` in a fresh session with normal harness settings and a representative task. Use a real follow-up ticket if the rule only applies during real tracked work. Record the result and session on the original ticket. |
+| Repository machinery (CI, hooks, release automation, `utils/` scripts) | Verify the machinery's next real run on `main` after merge. After recovery, use a later real run on `main` that includes the change. |
+| Agent configuration (`AGENTS.md`, skills) | The assignee verifies the changed rule on `main` in a fresh agent session with normal harness settings. The session must do real tracked work on another ticket that exercises the rule. Leave the check pending until such a session occurs. If no other ticket exercises the rule within 4 weeks after merge, the assignee files a linked ticket for real work that exercises the rule. If that work has not started 4 weeks later, the engineer decides whether the criterion stays pending or changes, and records the decision on the ticket. Record the result and session on the original ticket. |
 | Docs only, with no operational effect | No `production-check` criteria by default. |
 
 If more than one kind applies, use the strictest verification that applies.
