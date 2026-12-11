@@ -1827,7 +1827,7 @@ TEST_F(ReferenceChainsBfsTest, StaticSweepBoundaryExpectationSurvivesFailedChunk
     classes.erase(classes.begin() + w.chunk0[5]);
     fail_new_object_array = true;
     const int follows_before = follow_references_calls_;
-    truncated = true;
+    truncated = false;
     ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
     EXPECT_TRUE(truncated);
     EXPECT_EQ(follows_before, follow_references_calls_)
