@@ -53,6 +53,9 @@ import org.openjdk.jmh.runner.IterationType;
  * <p>An op is the gap plus the latency, so JMH's score would mostly show the gap. The benchmark
  * keeps measurement-iteration latencies itself and prints p50/p99/p99.9/max in the trial teardown.
  *
+ * <p>The helper wakes only a worker it saw blocked. A sample is kept only if the worker was still
+ * blocked at the wake-up; the others are reported as {@code excluded}.
+ *
  * <p>The teardown fails unless {@code taskblock} emitted at least half of the ops and {@code wall}
  * none, so a gap under 1 ms fails. {@code socketRead} hooks are Linux-only; elsewhere its checks
  * are skipped.
@@ -84,6 +87,9 @@ public class TaskBlockWakeupLatencyBenchmark {
   /** Allowance for the in-flight op and for JMH or JVM threads that block once or twice. */
   private static final long SLACK = 16;
 
+  private static final long BLOCK_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(5);
+  private static final long BLOCK_POLL_NANOS = 20_000;
+
   private final AtomicReference<Throwable> helperFailure = new AtomicReference<>();
   private final Semaphore armed = new Semaphore(0);
   private final Object monitor = new Object();
@@ -100,9 +106,18 @@ public class TaskBlockWakeupLatencyBenchmark {
   private volatile boolean running;
   private volatile boolean woken;
   private volatile long wakeStamp;
+
+  /** Set by the worker just before its read; a socket read has no observable blocked state. */
+  private volatile boolean reading;
+
+  /** Whether the worker was blocked when the helper woke it. */
+  private volatile boolean blockedAtWake;
+
+  private long readStart;
   private boolean measuring;
   private int stored;
   private long measured;
+  private long excluded;
   private long calls;
   private long owned;
 
@@ -141,12 +156,14 @@ public class TaskBlockWakeupLatencyBenchmark {
         if (!running) {
           return;
         }
+        awaitBlocked();
         TaskBlockPairedApiBenchmark.parkAtLeast(TimeUnit.MICROSECONDS.toNanos(gapMicros));
         wake();
       }
-    } catch (Exception e) {
+    } catch (Throwable t) {
       if (running) {
-        helperFailure.compareAndSet(null, e);
+        helperFailure.compareAndSet(null, t);
+        releaseWorker();
       }
     } finally {
       if (recording.taskBlockActive()) {
@@ -155,15 +172,41 @@ public class TaskBlockWakeupLatencyBenchmark {
     }
   }
 
+  /** Starts the gap only once the worker is blocked, so the whole gap is blocked time. */
+  private void awaitBlocked() {
+    long deadline = System.nanoTime() + BLOCK_TIMEOUT_NANOS;
+    while (!workerBlocked()) {
+      check(System.nanoTime() < deadline, "Worker did not block within 5 s");
+      LockSupport.parkNanos(BLOCK_POLL_NANOS);
+    }
+  }
+
+  /** Park and wait show as WAITING; a socket read is native, so the worker flags it instead. */
+  private boolean workerBlocked() {
+    return "socketRead".equals(source) ? reading : worker.getState() == Thread.State.WAITING;
+  }
+
+  /** Unblocks the worker after a helper failure; {@code block} then rethrows the failure. */
+  private void releaseWorker() {
+    woken = true;
+    LockSupport.unpark(worker);
+    synchronized (monitor) {
+      monitor.notifyAll();
+    }
+    closeQuietly(accepted);
+  }
+
   private void wake() throws IOException {
     switch (source) {
       case "park":
+        blockedAtWake = workerBlocked();
         wakeStamp = System.nanoTime();
         woken = true;
         LockSupport.unpark(worker);
         break;
       case "objectWait":
         synchronized (monitor) {
+          blockedAtWake = workerBlocked();
           wakeStamp = System.nanoTime();
           woken = true;
           monitor.notify();
@@ -173,6 +216,7 @@ public class TaskBlockWakeupLatencyBenchmark {
         writeBuffer.clear();
         writeBuffer.put((byte) 1);
         writeBuffer.flip();
+        blockedAtWake = workerBlocked();
         wakeStamp = System.nanoTime();
         accepted.write(writeBuffer);
     }
@@ -196,6 +240,7 @@ public class TaskBlockWakeupLatencyBenchmark {
     printLatencies(benchmark);
     check(helperFailure.get() == null, "Helper failed: " + helperFailure.get());
     check(calls > 0, benchmark + " made no calls");
+    check(measured > 0, benchmark + " kept no wake-up sample");
     if (TaskBlockBenchmarkSupport.NONE.equals(config)) {
       return;
     }
@@ -221,7 +266,7 @@ public class TaskBlockWakeupLatencyBenchmark {
     System.out.printf(
         Locale.ROOT,
         "[taskblock-bench] latency benchmark=%s config=%s source=%s stackDepth=%d gapMicros=%d"
-            + " samples=%d dropped=%d p50Us=%.1f p99Us=%.1f p999Us=%.1f maxUs=%.1f%n",
+            + " samples=%d dropped=%d excluded=%d p50Us=%.1f p99Us=%.1f p999Us=%.1f maxUs=%.1f%n",
         benchmark,
         config,
         source,
@@ -229,6 +274,7 @@ public class TaskBlockWakeupLatencyBenchmark {
         gapMicros,
         stored,
         measured - stored,
+        excluded,
         percentile(sorted, 0.50),
         percentile(sorted, 0.99),
         percentile(sorted, 0.999),
@@ -262,6 +308,9 @@ public class TaskBlockWakeupLatencyBenchmark {
 
   private void block() throws Exception {
     woken = false;
+    reading = false;
+    readStart = Long.MIN_VALUE;
+    failIfHelperFailed();
     armed.release();
     switch (source) {
       case "park":
@@ -283,15 +332,32 @@ public class TaskBlockWakeupLatencyBenchmark {
         break;
       default:
         readBuffer.clear();
-        check(client.read(readBuffer) == 1, "Helper closed the connection");
+        reading = true;
+        readStart = System.nanoTime();
+        int read = client.read(readBuffer);
+        check(read == 1 || helperFailure.get() != null, "Helper closed the connection");
     }
     long latency = System.nanoTime() - wakeStamp;
+    failIfHelperFailed();
     calls++;
-    if (measuring) {
-      if (stored < MAX_SAMPLES) {
-        latencies[stored++] = latency;
-      }
-      measured++;
+    if (!measuring) {
+      return;
+    }
+    // A read that started after the wake found the byte already buffered and never blocked.
+    if (!blockedAtWake || readStart > wakeStamp) {
+      excluded++;
+      return;
+    }
+    if (stored < MAX_SAMPLES) {
+      latencies[stored++] = latency;
+    }
+    measured++;
+  }
+
+  private void failIfHelperFailed() {
+    Throwable failure = helperFailure.get();
+    if (failure != null) {
+      throw new IllegalStateException("Helper failed", failure);
     }
   }
 

@@ -45,8 +45,9 @@ import org.openjdk.jmh.runner.IterationType;
  * the lock, so it delays that re-entry.
  *
  * <p>The teardown prints {@code handoffUs} (release to the waiter's first user instruction) and
- * {@code holderWaitUs} p50/mean (release to the holder's re-entry), over holds taken by a waiter
- * that had waited at least {@code BLOCKED_NANOS} to enter, so it really blocked.
+ * {@code holderWaitUs} p50/mean (release to the holder's re-entry). A hold counts only if the
+ * waiter that took the lock was BLOCKED on it at the release and had waited long enough to clear
+ * the emission threshold; other holds are reported as {@code excluded}.
  *
  * <p>The teardown fails unless {@code taskblock} emitted at least half as many TaskBlocks as holds
  * and {@code wall} none.
@@ -75,8 +76,10 @@ public class TaskBlockContendedHoldBenchmark {
   /** Pause that lets the next hold start before a waiter re-enters. */
   private static final long WAITER_PAUSE_NANOS = 100_000;
 
-  /** Minimum wait that proves a waiter blocked: a fraction of the hold, far above a lock spin. */
-  private static final long BLOCKED_NANOS = 500_000;
+  /**
+   * Emission threshold (1 ms) plus the lag between a waiter's stamp and its monitor-enter event.
+   */
+  private static final long EMISSION_NANOS = 1_200_000;
 
   private static final long TAKE_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(1);
   private static final int MAX_SAMPLES = 1 << 16;
@@ -85,6 +88,7 @@ public class TaskBlockContendedHoldBenchmark {
   private final Object lock = new Object();
   private final AtomicLong handoffNanos = new AtomicLong();
   private final AtomicLong handoffs = new AtomicLong();
+  private final AtomicLong excluded = new AtomicLong();
   private JavaProfiler profiler;
   private Recording recording;
   private Thread[] threads;
@@ -94,8 +98,11 @@ public class TaskBlockContendedHoldBenchmark {
   /** Set by the holder just before release; the first waiter inside clears it. */
   private volatile long releaseStamp;
 
-  /** Whether the waiter that took the lock after the last release had blocked to enter. */
-  private volatile boolean takenBlocked;
+  /** Bit i is set when waiter i was BLOCKED on the monitor at the last release. */
+  private long blockedMask;
+
+  /** Whether the waiter that took the lock after the last release counts as a measured one. */
+  private volatile boolean takenEligible;
 
   private final AtomicLong holds = new AtomicLong();
   private final long[] holderWaits = new long[MAX_SAMPLES];
@@ -108,9 +115,11 @@ public class TaskBlockContendedHoldBenchmark {
     // This setup runs on the single JMH thread that is the holder; its blocks must not emit.
     TaskBlockBenchmarkSupport.excludeFromTaskBlock(recording.taskBlockActive() ? profiler : null);
     running = true;
+    check(waiters <= Long.SIZE, "At most " + Long.SIZE + " waiters");
     threads = new Thread[waiters];
     for (int i = 0; i < waiters; i++) {
-      threads[i] = new Thread(this::contend, "taskblock-contender-" + i);
+      int index = i;
+      threads[i] = new Thread(() -> contend(index), "taskblock-contender-" + i);
       threads[i].setDaemon(true);
       threads[i].start();
     }
@@ -122,7 +131,8 @@ public class TaskBlockContendedHoldBenchmark {
     measuring = iteration.getType() == IterationType.MEASUREMENT;
   }
 
-  private void contend() {
+  private void contend(int index) {
+    long bit = 1L << index;
     try {
       while (running) {
         long tried = System.nanoTime();
@@ -130,12 +140,16 @@ public class TaskBlockContendedHoldBenchmark {
           long now = System.nanoTime();
           long released = releaseStamp;
           if (released != 0) {
-            boolean blocked = now - tried >= BLOCKED_NANOS;
-            if (blocked && measuring) {
-              handoffNanos.addAndGet(now - released);
-              handoffs.incrementAndGet();
+            boolean eligible = (blockedMask & bit) != 0 && now - tried >= EMISSION_NANOS;
+            if (measuring) {
+              if (eligible) {
+                handoffNanos.addAndGet(now - released);
+                handoffs.incrementAndGet();
+              } else {
+                excluded.incrementAndGet();
+              }
             }
-            takenBlocked = blocked;
+            takenEligible = eligible;
             releaseStamp = 0;
           }
         }
@@ -156,7 +170,8 @@ public class TaskBlockContendedHoldBenchmark {
         // spin
       }
       holds.incrementAndGet();
-      takenBlocked = false;
+      takenEligible = false;
+      blockedMask = blockedWaiters();
       released = System.nanoTime();
       releaseStamp = released;
     }
@@ -167,7 +182,7 @@ public class TaskBlockContendedHoldBenchmark {
     }
     synchronized (lock) {
       long now = System.nanoTime();
-      if (measuring && releaseStamp == 0 && takenBlocked) {
+      if (measuring && releaseStamp == 0 && takenEligible) {
         int index = stored.get();
         if (index < MAX_SAMPLES) {
           holderWaits[index] = now - released;
@@ -175,6 +190,17 @@ public class TaskBlockContendedHoldBenchmark {
         }
       }
     }
+  }
+
+  /** Waiters in BLOCKED state; a BLOCKED waiter leaves it only by taking the lock. */
+  private long blockedWaiters() {
+    long mask = 0;
+    for (int i = 0; i < threads.length; i++) {
+      if (threads[i].getState() == Thread.State.BLOCKED) {
+        mask |= 1L << i;
+      }
+    }
+    return mask;
   }
 
   /** Reports the means and checks emission as {@code config} implies. */
@@ -196,18 +222,20 @@ public class TaskBlockContendedHoldBenchmark {
     System.out.printf(
         Locale.ROOT,
         "[taskblock-bench] contended benchmark=%s config=%s waiters=%d holds=%d handoffs=%d"
-            + " handoffUs=%.1f holderWaitSamples=%d holderWaitP50Us=%.1f holderWaitMeanUs=%.1f%n",
+            + " excluded=%d handoffUs=%.1f holderWaitSamples=%d holderWaitP50Us=%.1f holderWaitMeanUs=%.1f%n",
         benchmark,
         config,
         waiters,
         holds.get(),
         count,
+        excluded.get(),
         count == 0 ? Double.NaN : handoffNanos.get() / 1e3 / count,
         samples.length,
         samples.length == 0 ? Double.NaN : samples[(samples.length - 1) / 2] / 1e3,
         samples.length == 0 ? Double.NaN : Arrays.stream(samples).average().getAsDouble() / 1e3);
     check(failure.get() == null, "Contender failed: " + failure.get());
     check(holds.get() > 0, benchmark + " made no holds");
+    check(count > 0, benchmark + " measured no contended handoff");
     if (TaskBlockBenchmarkSupport.NONE.equals(config)) {
       return;
     }
