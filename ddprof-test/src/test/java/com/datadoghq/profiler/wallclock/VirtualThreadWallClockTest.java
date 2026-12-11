@@ -264,10 +264,15 @@ public class VirtualThreadWallClockTest extends CStackAwareAbstractProfilerTest 
     assertBlockingSamplesComplete(verifyEvents("datadog.MethodSample"));
   }
 
-  /** Test-only recording oracle shared with deterministic map-backed event checks. */
+  /**
+   * Test-only recording oracle, shared with deterministic map-backed event checks. Requires at
+   * least one blocking-workload sample, every such sample to reach {@code ForkJoinWorkerThread.run}
+   * or be marked truncated, and at least one such sample to reach it.
+   */
   public static void assertBlockingSamplesComplete(Iterable<JfrEvent> events) {
-    assertCarrierFramesVisible(events);
     int workloadSamples = 0;
+    int workloadCarrierSamples = 0;
+    String firstWorkloadStack = null;
     for (JfrEvent sample : events) {
       assertNotNull(sample.get("stackTrace"), "Method samples must contain stack traces");
       JfrStackTrace trace = sample.getStackTrace();
@@ -286,6 +291,8 @@ public class VirtualThreadWallClockTest extends CStackAwareAbstractProfilerTest 
       }
       if (workload) {
         workloadSamples++;
+        if (carrier) workloadCarrierSamples++;
+        if (firstWorkloadStack == null) firstWorkloadStack = sample.getStackTraceString();
         assertTrue(
             carrier || trace.isTruncated(),
             "Blocking workload sample omitted carrier ancestry without truncation: "
@@ -293,5 +300,12 @@ public class VirtualThreadWallClockTest extends CStackAwareAbstractProfilerTest 
       }
     }
     assertTrue(workloadSamples > 0, "No exact blocking-workload lambda sample was recorded");
+    // A carrier in an unrelated sample does not show that a workload stack reached its carrier.
+    assertTrue(
+        workloadCarrierSamples > 0,
+        "No blocking-workload sample reached ForkJoinWorkerThread.run in "
+            + workloadSamples
+            + " workload samples; first one:\n"
+            + firstWorkloadStack);
   }
 }

@@ -63,6 +63,18 @@ public class VirtualThreadWallClockCompletenessTest {
   }
 
   @Test
+  void rejectsUnrelatedCarrierWithOnlyTruncatedWorkloadSamples() {
+    assertThrows(
+        AssertionError.class,
+        () ->
+            VirtualThreadWallClockTest.assertBlockingSamplesComplete(
+                Arrays.asList(
+                    sample(
+                        WORKLOAD_CLASS, "lambda$samplesCarrierFramesFromCpuBoundVT$0", true, false),
+                    sample(WORKLOAD_CLASS, BLOCKING_LAMBDA, false, true))));
+  }
+
+  @Test
   void retainsPositiveCarrierRequirement() {
     assertThrows(
         AssertionError.class,
