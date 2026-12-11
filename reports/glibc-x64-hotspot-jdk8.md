@@ -5,7 +5,7 @@ title: glibc-x64-hotspot-jdk8
 
 ## glibc-x64-hotspot-jdk8 - ✅ PASS
 
-**Date:** 2026-12-11 05:47:05 EST
+**Date:** 2026-12-11 05:53:23 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,19 +28,19 @@ title: glibc-x64-hotspot-jdk8
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 155 |
-| Sample Rate | 2.58/sec |
-| Health Score | 161% |
-| Threads | 9 |
+| CPU Samples | 147 |
+| Sample Rate | 2.45/sec |
+| Health Score | 153% |
+| Threads | 8 |
 | Allocations | 0 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 62 |
-| Sample Rate | 1.03/sec |
-| Health Score | 64% |
+| CPU Samples | 57 |
+| Sample Rate | 0.95/sec |
+| Health Score | 59% |
 | Threads | 9 |
 | Allocations | 0 |
 
@@ -48,26 +48,26 @@ title: glibc-x64-hotspot-jdk8
 <summary>CPU Timeline (1 unique values: 11-11 cores)</summary>
 
 ```
-1796985757 11
-1796985762 11
-1796985767 11
-1796985772 11
-1796985777 11
-1796985782 11
-1796985787 11
-1796985792 11
-1796985797 11
-1796985802 11
-1796985807 11
-1796985812 11
-1796985817 11
-1796985822 11
-1796985827 11
-1796985832 11
-1796985837 11
-1796985842 11
-1796985847 11
-1796985852 11
+1796986145 11
+1796986150 11
+1796986155 11
+1796986160 11
+1796986165 11
+1796986170 11
+1796986175 11
+1796986180 11
+1796986185 11
+1796986190 11
+1796986195 11
+1796986200 11
+1796986205 11
+1796986210 11
+1796986215 11
+1796986220 11
+1796986225 11
+1796986230 11
+1796986235 11
+1796986240 11
 ```
 </details>
 
