@@ -74,6 +74,14 @@ jlong resolveThreadLocalMapClassTag(jvmtiEnv *jvmti, JNIEnv *jni) {
   return tag;
 }
 
+// The container interfaces classImplementsContainerOrMap() tests against.
+enum class ContainerInterface : u8 { COLLECTION, MAP };
+
+const char *containerInterfaceName(ContainerInterface iface) {
+  return iface == ContainerInterface::COLLECTION ? "java/util/Collection"
+                                                 : "java/util/Map";
+}
+
 } // namespace
 
 void ReferenceChainTracker::replayAnchorObservations(
@@ -315,7 +323,7 @@ ReferenceChainTracker::collectStaticFieldAnchorsForRotation(
         fresh_spent_tags.push_back(anchor.tag);
         continue;
       }
-      // Evicted non-container (no fair-tier fallback) and container shapes
+      // Evicted non-container (no fair-tier fallback) and container/unknown shapes
       // alike: the preserved queued turn is this holder's only rotation walk, so it is spent as
       // a fresh pick - spending it without a fallback would strand the holder until
       // re-enumeration and no re-enlist could restore the served turn.
@@ -830,24 +838,25 @@ bool ReferenceChainTracker::resolveContainerInterfaces(JNIEnv *jni) {
   // tracker's lifetime (java/util/Collection and java/util/Map never unload), the same pattern as
   // _cached_object_class. resolveLoadedClasses() tags every loaded class before any anchor can be
   // admitted; the tags are irrelevant here - IsAssignableFrom compares the class objects.
-  const char *names[2] = {"java/util/Collection", "java/util/Map"};
-  jclass *slots[2] = {&_collection_iface_class, &_map_iface_class};
-  for (int i = 0; i < 2; i++) {
-    if (*slots[i] != nullptr) {
+  for (ContainerInterface iface :
+       {ContainerInterface::COLLECTION, ContainerInterface::MAP}) {
+    jclass &slot = iface == ContainerInterface::COLLECTION ? _collection_iface_class
+                                                           : _map_iface_class;
+    if (slot != nullptr) {
       continue;
     }
     // Each interface is resolved independently: a transient FindClass failure on one of them must
     // not abort the other's resolution - the already-resolved global ref stays cached either way,
     // and a per-interface failure only leaves THAT ref at nullptr for this call (the caller
     // treats a false return as "shapes unknown this pass" and retries on the next reconcile).
-    jclass local = jni->FindClass(names[i]);
+    jclass local = jni->FindClass(containerInterfaceName(iface));
     if (jniExceptionCheck(jni) || local == nullptr) {
       jni->ExceptionClear();
       continue;
     }
-    *slots[i] = (jclass)jni->NewGlobalRef(local);
+    slot = static_cast<jclass>(jni->NewGlobalRef(local));
     jni->DeleteLocalRef(local);
-    if (*slots[i] == nullptr) {
+    if (slot == nullptr) {
       // NewGlobalRef failed (OOM) and pends OutOfMemoryError: clear it so the caller's later JNI
       // calls (GetObjectsWithTags, IsAssignableFrom) never run with a pending exception, and
       // leave the slot null - the next reconcile retries.
