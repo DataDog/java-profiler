@@ -16,7 +16,7 @@ from urllib.request import urlopen
 REPO = "DataDog/java-profiler"
 API = f"https://api.github.com/repos/{REPO}/actions"
 CHANNEL = "C07AM7GD8AG"  # #profiling-java-dev
-NEW_DRAFT = "Release draft open"
+NEW_DRAFT = "Release draft recorded"
 BLOCKED = "Release blocked"
 UNVERIFIED = "Release status unverified"
 ALERT_INCOMPLETE = {"failure", "timed_out", "cancelled"}
@@ -28,9 +28,12 @@ ALERT_INCOMPLETE = {"failure", "timed_out", "cancelled"}
 # alert; accepted: release tags are cut once by the release train, the worst
 # case is advisory noise or one missed Slack ping, not a wrong release result.
 RUN_CLOCK_GRACE = 30 * 60
+# (Slack headline, reusable-workflow caller job) per watched workflow. GitHub
+# lists a skipped caller under the caller name without the called job's name,
+# so the disposition check matches both spellings from this one table.
 WORKFLOWS = {
-    ".github/workflows/gh_release.yml": NEW_DRAFT,
-    ".github/workflows/update_assets.yml": BLOCKED,
+    ".github/workflows/gh_release.yml": (NEW_DRAFT, "record-new-draft"),
+    ".github/workflows/update_assets.yml": (BLOCKED, "record-blocked-draft"),
 }
 
 
@@ -110,8 +113,7 @@ def watch(tag, sha, deadline):
         except (HTTPException, OSError, ValueError, KeyError) as error:
             print(f"Could not read GitHub release runs ({type(error).__name__}); will retry.", flush=True)
             runs = {}
-        for path, title in WORKFLOWS.items():
-            caller = "record-new-draft" if title == NEW_DRAFT else "record-blocked-draft"
+        for path, (title, caller) in WORKFLOWS.items():
             run = runs.get(path)
             if path in seen or not run or run.get("status") != "completed":
                 continue
