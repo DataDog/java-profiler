@@ -215,7 +215,16 @@ mkdir -p "${PARENT_DIR}"
 (
   archive=""
   stage=""
+  release_lock_record() {
+    # Empty the owner record on exit: the heartbeat stops here, so a fresh
+    # mtime would otherwise make an immediate repeat call wait out the
+    # 30s liveness window. Only our own record; a displaced claim is left
+    # alone. The file (and its inode) stays for holders of flock on it.
+    [ "$(tail -n 1 "${lock_file}" 2>/dev/null)" = "${lock_owner_pid}" ] || return 0
+    : > "${lock_file}" 2>/dev/null || true
+  }
   cleanup() {
+    release_lock_record
     [[ -n "${heartbeat_pid:-}" ]] && kill "${heartbeat_pid}" 2>/dev/null
     [[ -n "${archive}" ]] && rm -f "${archive}"
     [[ -n "${stage}" ]] && rm -rf "${stage}"
@@ -279,10 +288,14 @@ mkdir -p "${PARENT_DIR}"
     local h
     h="$(pid_of)"
     [[ "${h}" =~ ^[0-9]+$ ]] || return 1
-    # A stale record can carry this installer's own pid after pid reuse (a
-    # container sharing the cache re-runs the installer): a live holder is
-    # never this process, which has not acquired the lock yet.
-    [[ "${h}" == "${lock_owner_pid}" ]] && return 1
+    if [[ "${h}" == "${lock_owner_pid}" ]]; then
+      # A record of our own pid is either pid reuse of a dead prior run or a
+      # foreign installer with the same number in another pid namespace — ps
+      # cannot tell them apart, so the heartbeat decides: a recently touched
+      # lock has a live owner we must wait for.
+      lock_recently_touched
+      return
+    fi
     if kill -0 "${h}" 2>/dev/null; then
       ps -ww -p "${h}" -o command= 2>/dev/null | grep -q "install-zing.sh" && return 0
     fi

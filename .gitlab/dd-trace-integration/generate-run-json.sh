@@ -223,9 +223,27 @@ if [ "$VERBOSE" = "true" ]; then
   echo "" >&2
 fi
 
+# A cell whose JDK setup failed leaves no validation logs; GitLab may still
+# run this publisher because the integration jobs allow failure. Enumerate
+# the scheduled cells and count the ones without logs so an incomplete run
+# can never report a pass.
+missing_jobs=0
+if [ -d "${RESULTS_BASE}" ]; then
+  # quarantine_known_cells only needs the static cell matrix.
+  # shellcheck disable=SC1091  # same directory at runtime
+  . "${SCRIPT_DIR}/quarantine-lib.sh"
+  while IFS= read -r config; do
+    if [ ! -f "${RESULTS_BASE}/${config}/profiler-only-${config}.log" ] ||
+       [ ! -f "${RESULTS_BASE}/${config}/tracer-profiler-${config}.log" ]; then
+      missing_jobs=$((missing_jobs + 1))
+    fi
+  done < <(quarantine_known_cells)
+fi
+
 # Determine overall status: quarantined cells are non-gating but completed,
-# so a run with failures AND quarantined cells is partial, not failed.
-if [ $failed_jobs -eq 0 ] && [ $total_jobs -gt 0 ]; then
+# so a run with failures AND quarantined cells is partial, not failed. Only
+# complete runs can pass.
+if [ $failed_jobs -eq 0 ] && [ $total_jobs -gt 0 ] && [ $missing_jobs -eq 0 ]; then
   status="passed"
 elif [ $passed_jobs -eq 0 ] && [ $quarantined_jobs -eq 0 ] && [ $total_jobs -gt 0 ]; then
   status="failed"

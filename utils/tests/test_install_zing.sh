@@ -417,12 +417,15 @@ out=$(PATH="$FAKE_BIN:/usr/bin:/bin" ZING_HOST_OS=Linux ZING_DOWNLOAD_BUDGET_SEC
 assert_eq 0 "$rc" "abandoned lock recovered and reused cache"
 assert_eq "$CONC_DEST" "$out" "abandoned lock returns dest"
 assert_eq 0 "$(wc -l < "$CALLS_STALE" | tr -d ' ')" "abandoned lock reused cache without curl"
+# The installing installer released the record on exit: the dead pid is
+# gone and the lock file (and its inode) remains for flock holders.
 owner_pid=$(tail -n 1 "$STALE_LOCK" 2>/dev/null || true)
-if [[ "$owner_pid" =~ ^[0-9]+$ && "$owner_pid" != "$dead_pid" ]]; then
-  pass "lock file records a new owner pid"
+if [[ "$owner_pid" != "$dead_pid" ]]; then
+  pass "dead owner pid released from the lock record"
 else
-  fail "lock file must record a new owner pid, got: $owner_pid"
+  fail "dead owner pid still recorded in the lock file"
 fi
+test -e "$STALE_LOCK" && pass || fail "lock file preserved after release"
 
 # 9f. A live installer's lock is never reclaimed: the waiter times out and
 # leaves it intact. The holder must look like an installer process (holder
@@ -463,11 +466,10 @@ out=$(PATH="$FAKE_BIN:/usr/bin:/bin" ZING_HOST_OS=Linux ZING_DOWNLOAD_BUDGET_SEC
 assert_eq 0 "$rc" "ownerless lock is reclaimed after the grace window"
 assert_eq "$OWNERLESS_DEST" "$out" "ownerless lock install completes"
 assert_eq 1 "$(wc -l < "$CALLS_OWNERLESS" | tr -d ' ')" "ownerless lock install downloads the JDK"
-if grep -qE '^[0-9]+$' "$OWNERLESS_LOCK" 2>/dev/null; then
-  pass "the installing installer recorded its pid in the lock file"
-else
-  fail "lock file should carry the installing installer's pid"
-fi
+# The owner record is released on exit; the lock file itself survives for
+# flock holders, and the install's cache marker proves the claim happened.
+test -e "$OWNERLESS_LOCK" && pass || fail "lock file preserved after install"
+[ -f "$OWNERLESS_DEST/.zing-sha256" ] && pass || fail "install left a cache marker"
 
 # 10. Sync check: .github/workflows/cache_java.yml pins match utils/install-zing.sh
 CACHE_YML="$SCRIPT_DIR/../../.github/workflows/cache_java.yml"
