@@ -2104,13 +2104,12 @@ void HotspotSupport::buildDumpClasses() {
             Counters::increment(LAZY_DUMP_MIRRORS_UNAVAILABLE);
         }
     }
-    JNIEnv* jni = VM::jni();
     size_t mask = capacity - 1;
     long long beyond_tag_range = 0;
     for (int c = 0; c < count; c++) {
         // fromJavaClass_or_null: checked JNI must not reach the injected-field
         // read here either; a skipped class just leaves its lazy frames unknown.
-        const void* klass = VMKlass::fromJavaClass_or_null(jni, _dump_jclasses[c]);
+        const void* klass = VMKlass::fromJavaClass_or_null(_dump_jclasses[c]);
         if (klass == nullptr) {
             continue;
         }
@@ -2352,7 +2351,7 @@ bool HotspotSupport::tryIsHiddenClass(JNIEnv* jni, jclass cls, bool* out) {
   if (version < 11 || version > 23) {
     return false;
   }
-  return tryIsHiddenKlass(VMKlass::fromJavaClass_or_null(jni, cls), out);
+  return tryIsHiddenKlass(VMKlass::fromJavaClass_or_null(cls), out);
 }
 
 // Whether `klass` is java.lang.Thread or one of its subclasses, by walking
