@@ -22,11 +22,16 @@
 #   CHAOS_WORK_DIR    scratch dir for the patched agent, downloaded jars, and
 #                     hs_err.log (default: <repo>/.chaos-harness).
 #   CHAOS_REFRESH_AGENT=1  force re-download of dd-java-agent.jar even if cached.
+#   CHAOS_NATIVE_MEMORY_LOG  native-memory sample log, replaced on every run
+#                     (default: <work dir>/native-memory.log). See
+#                     utils/chaos-native-memory.sh for the sampling knobs.
 
 set +e
 
 HERE="$( cd "$( dirname "${BASH_SOURCE[0]}" )" >/dev/null 2>&1 && pwd )"
 ROOT="$( cd "${HERE}/.." >/dev/null 2>&1 && pwd )"
+# shellcheck source=utils/chaos-native-memory.sh
+. "${HERE}/chaos-native-memory.sh"
 
 RUNTIME=${1}
 CONFIG=${2:-profiler+tracer}
@@ -257,8 +262,11 @@ rm -f "${HS_ERR}"
 # future disk-full crash is diagnosable from the job log directly.
 DDPROF_ROOT="/tmp/ddprof_root"
 rm -rf "${DDPROF_ROOT}"
-trap 'rm -rf "${DDPROF_ROOT}"' EXIT
+trap 'chaos_stop_sampler; rm -rf "${DDPROF_ROOT}"' EXIT
 echo "disk usage ($(dirname "${DDPROF_ROOT}")): $(df -h "$(dirname "${DDPROF_ROOT}")" | awk 'NR==2{print $3" used / "$2" total ("$5" full)"}')"
+
+NATIVE_MEMORY_LOG="${CHAOS_NATIVE_MEMORY_LOG:-${WORK_DIR}/native-memory.log}"
+rm -f "${NATIVE_MEMORY_LOG}"
 
 # -XX:+ExitOnOutOfMemoryError: without it, a heap OOME is "recoverable" and
 # every other allocating thread throws its own OutOfMemoryError over the
@@ -267,6 +275,7 @@ echo "disk usage ($(dirname "${DDPROF_ROOT}")): $(df -h "$(dirname "${DDPROF_ROO
 # then a SIGSEGV with no hs_err.log at all — exit immediately on the first
 # OOME instead, so a failure is a single, diagnosable event.
 CHAOS_START=$(date +%s)
+# Backgrounded (then waited on) so the sampler can follow the JVM's lifetime.
 timeout "$((RUNTIME + 300))" \
 java -javaagent:"${PATCHED_AGENT}" \
      --add-opens java.base/java.lang=ALL-UNNAMED \
@@ -286,9 +295,13 @@ java -javaagent:"${PATCHED_AGENT}" \
      -XX:+ExitOnOutOfMemoryError \
      -jar "${CHAOS_JAR}" \
      --duration ${RUNTIME}s \
-     --antagonists "${ANTAGONISTS}"
-
+     --antagonists "${ANTAGONISTS}" &
+CHAOS_TIMEOUT_PID=$!
+chaos_start_sampler "${CHAOS_TIMEOUT_PID}" "${NATIVE_MEMORY_LOG}"
+# A cancelled job signals this shell; forwarding it keeps the JVM from being orphaned.
+chaos_wait_forwarding_signals "${CHAOS_TIMEOUT_PID}"
 RC=$?
+chaos_stop_sampler
 CHAOS_ELAPSED=$(( $(date +%s) - CHAOS_START ))
 echo "RC=$RC (elapsed ${CHAOS_ELAPSED}s of ${RUNTIME}s requested)"
 

@@ -294,6 +294,16 @@ See `Main.create()` for the complete list (`bounded-pool`, `context-hop`,
 Failure criterion: a non-zero exit code (JVM crash), captured as an `hs_err.log`
 artifact. Crashes are also reported to Slack.
 
+Every chaos job also uploads:
+
+- `native-memory.log` (`utils/chaos-native-memory.sh`): every 30 s (`CHAOS_SAMPLE_INTERVAL`),
+  the JVM's RSS and thread count, the cgroup memory counters and
+  `jcmd VM.native_memory summary` (the harness runs the JVM with
+  `-XX:NativeMemoryTracking=summary`). Each `jcmd` attach is extra load on the JVM under
+  test; `CHAOS_SAMPLE_JCMD=0` turns it off.
+- `hs_*_pid*.jfr` (JFR emergency dumps such as `hs_err_pid*.jfr`) and `replay_pid*.log`,
+  which HotSpot writes to the JVM's working directory on some failures.
+
 No sanitizers are used. Tier 4 catches races that require hours at production-scale
 concurrency to trigger with meaningful probability.
 
