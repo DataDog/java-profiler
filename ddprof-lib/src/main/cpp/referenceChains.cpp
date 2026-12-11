@@ -1158,6 +1158,7 @@ void ReferenceChainTracker::restartSearch() {
   _static_field_retry_attempt_id = 0;
   _static_field_retry_base_attempt_id = 0;
   _static_field_retry_chunk_first_class_tag = 0;
+  _static_field_sweep_expected_boundary_tag = 0;
   // The shift latch must not leak into the new search: an inherited latch would block its first
   // completion even when the cursor resumes at 0. The cursor is deliberately kept: the chunk order
   // is stable across restarts (sorted by JVM-lifetime-stable class tags), so the new search
@@ -1303,6 +1304,7 @@ void ReferenceChainTracker::resetSearchStateForTest(jvmtiEnv *jvmti,
   _static_field_retry_attempt_id = 0;
   _static_field_retry_base_attempt_id = 0;
   _static_field_retry_chunk_first_class_tag = 0;
+  _static_field_sweep_expected_boundary_tag = 0;
   _consecutive_enum_errors = 0;
   _static_field_sweep_cycle_truncated = false;
   _static_field_sweep_lap_boundary_shifted = false;

@@ -1070,6 +1070,7 @@ void ReferenceChainTracker::admitStaticFieldRoots(jvmtiEnv *jvmti, JNIEnv *jni,
     _static_field_sweep_cursor = 0;
     _static_field_sweep_cycle_truncated = false;
     _static_field_sweep_lap_boundary_shifted = false;
+    _static_field_sweep_expected_boundary_tag = 0;
     _static_field_retry_chunk_start = -1;
     _static_field_retry_attempt_id = 0;
     _static_field_retry_base_attempt_id = 0;
@@ -1093,6 +1094,21 @@ void ReferenceChainTracker::admitStaticFieldRoots(jvmtiEnv *jvmti, JNIEnv *jni,
   if (chunk_start == 0 && _static_field_retry_attempt_id == 0) {
     _static_field_sweep_lap_request_gen = _durable_anchor_resweep_gen;
   }
+  // Chunk-transition boundary check: the tag recorded at the previous chunk's advance names the
+  // class this chunk must start at. Class churn between the chunks moves it across the cursor,
+  // leaving its old neighbors behind the cursor unswept this lap - a shift the retry-completion
+  // guard below can never see (it compares only the two attempts of THIS chunk), so it is caught
+  // here. Lap start (0) has no previous chunk; a retry already had its boundary judged. Either
+  // tag 0 = unknown (untagged boundary class or GetTag failure) - stay conservative, like the
+  // retry-completion guard.
+  if (chunk_start == 0) {
+    _static_field_sweep_expected_boundary_tag = 0;
+  } else if (_static_field_retry_attempt_id == 0 &&
+             _static_field_sweep_expected_boundary_tag != 0 &&
+             chunk_first_class_tag != _static_field_sweep_expected_boundary_tag) {
+    _static_field_sweep_lap_boundary_shifted = true;
+  }
+  _static_field_sweep_expected_boundary_tag = 0;
   jint chunk_end =
       std::min(chunk_start + STATIC_FIELD_SWEEP_CHUNK_CLASSES, class_count);
   jint chunk_count = chunk_end - chunk_start;
@@ -1262,12 +1278,22 @@ void ReferenceChainTracker::admitStaticFieldRoots(jvmtiEnv *jvmti, JNIEnv *jni,
     _static_field_retry_chunk_first_class_tag = 0;
     // Full advance: every class in the chunk was processed.
     _static_field_sweep_cursor = chunk_end;
+    // Record the class the next chunk must start at: its first attempt compares this tag against
+    // the boundary it actually sees to catch a class shifting across the cursor between the
+    // chunks (the transition check above). The tag vector still holds this call's snapshot - the
+    // next call re-resolves the class list, so any churn after this point shows up as a mismatch.
+    _static_field_sweep_expected_boundary_tag =
+        chunk_end < class_count ? tags[order[chunk_end]] : 0;
   }
   if (_static_field_sweep_cursor >= class_count) {
-    *cycle_complete = !_static_field_sweep_cycle_truncated;
+    // A latched boundary shift keeps the lap unpublished even when no chunk truncated: the shift
+    // itself is the missed coverage a fresh lap from class 0 must repair.
+    *cycle_complete = !_static_field_sweep_cycle_truncated &&
+                      !_static_field_sweep_lap_boundary_shifted;
     _static_field_sweep_cursor = 0;
     _static_field_sweep_cycle_truncated = false;
     _static_field_sweep_lap_boundary_shifted = false;
+    _static_field_sweep_expected_boundary_tag = 0;
   }
 }
 
