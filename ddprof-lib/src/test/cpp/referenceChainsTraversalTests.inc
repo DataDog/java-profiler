@@ -1926,10 +1926,11 @@ TEST_F(ReferenceChainsBfsTest, StaticSweepRestoredBoundaryCannotRepublishShifted
     tracker->stop();
 }
 
-// A search restart with an unfinished lap (nonzero cursor, latched boundary shift) must drop
-// the lap state but keep the cursor: the chunk order is stable across restarts, so the new
-// search resumes the dead search's progress instead of re-sweeping its prefix forever, and the
-// clean flag/latch let it record its own boundary and publish its first completed lap.
+// A search restart with an unfinished lap (nonzero cursor, latched boundary shift) must drop the
+// shift latch and retry metadata but keep the cursor, and mark the resumed lap incomplete: the
+// chunk order is stable across restarts, so the new search resumes the dead search's progress
+// instead of re-sweeping its prefix forever, but it has not covered [0, cursor) in THIS search
+// (the restart cleared the frontier and anchor state), so only a fresh full lap may publish.
 TEST_F(ReferenceChainsBfsTest, StaticSweepRestartDropsLapStateAndKeepsCursor) {
     Arguments args;
     ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=5000:firstpassbudget=5000"));
@@ -1962,14 +1963,26 @@ TEST_F(ReferenceChainsBfsTest, StaticSweepRestartDropsLapStateAndKeepsCursor) {
     EXPECT_EQ((size_t)kLapChunk, T8Acc::staticFieldSweepCursorForTest());
     EXPECT_TRUE(T8Acc::staticFieldLapBoundaryShiftedForTest());
 
-    // The restart must drop the latched shift and lap flag with the retry metadata, while the
-    // cursor survives so the new search resumes the dead search's progress.
+    // The restart must drop the latched shift and the retry metadata, while the cursor survives
+    // so the new search resumes the dead search's progress; the resumed lap is marked incomplete
+    // because it has not covered the prefix in this search.
     ReferenceChainsTestAccessor::restartSearchForTest();
     EXPECT_EQ((size_t)kLapChunk, T8Acc::staticFieldSweepCursorForTest());
-    EXPECT_FALSE(T8Acc::staticFieldLapTruncatedForTest());
+    EXPECT_TRUE(T8Acc::staticFieldLapTruncatedForTest());
     EXPECT_FALSE(T8Acc::staticFieldLapBoundaryShiftedForTest());
 
-    // The new search sweeps the remaining chunk and publishes its first completed lap.
+    // The new search sweeps the remaining chunk and wraps without publishing; the fresh lap
+    // from class 0 covers the prefix and publishes the class count.
+    truncated = true;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_FALSE(truncated);
+    EXPECT_EQ(0, T8Acc::staticFieldSweepCursorForTest());
+    EXPECT_EQ(-1, T8Acc::staticFieldSweptClassCountForTest())
+        << "the resumed partial lap must not publish completion";
+    truncated = true;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_FALSE(truncated);
+    EXPECT_EQ((size_t)kLapChunk, T8Acc::staticFieldSweepCursorForTest());
     truncated = true;
     ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
     EXPECT_FALSE(truncated);
