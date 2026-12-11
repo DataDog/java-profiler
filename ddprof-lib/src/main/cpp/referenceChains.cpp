@@ -1158,14 +1158,19 @@ void ReferenceChainTracker::restartSearch() {
   _static_field_retry_attempt_id = 0;
   _static_field_retry_base_attempt_id = 0;
   _static_field_retry_chunk_first_class_tag = 0;
-  // The lap state must not leak into the new search: an inherited flag would suppress the new
-  // search's own boundary recording, an inherited shift latch would block its first completion.
-  // The cursor is deliberately kept: the chunk order is stable across restarts (sorted by
-  // JVM-lifetime-stable class tags), so the new search resumes the dead search's progress -
-  // resetting it would make repeatedly expiring searches revisit the same first chunk forever
-  // (the same starvation the resweep-latch comment above documents for evictions).
-  _static_field_sweep_cycle_truncated = false;
+  // The shift latch must not leak into the new search: an inherited latch would block its first
+  // completion even when the cursor resumes at 0. The cursor is deliberately kept: the chunk order
+  // is stable across restarts (sorted by JVM-lifetime-stable class tags), so the new search
+  // resumes the dead search's progress - resetting it would make repeatedly expiring searches
+  // revisit the same first chunk forever (the same starvation the resweep-latch comment above
+  // documents for evictions).
   _static_field_sweep_lap_boundary_shifted = false;
+  // A resumed mid-list lap has not covered [0, cursor) in THIS search (the restart cleared the
+  // frontier and anchor state a brand-new tracker would refill from class 0), so it must not
+  // publish completion: mark it incomplete and let the next fresh lap from 0 do that. An unload
+  // between the death and the restart can additionally shift the unvisited boundary class below
+  // the cursor, and only the fresh lap covers it.
+  _static_field_sweep_cycle_truncated = _static_field_sweep_cursor != 0;
   _consecutive_enum_errors = 0;
   store(_last_pass_ns, (u64)0);
   store(_passes_run, 0);
