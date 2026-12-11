@@ -1820,18 +1820,22 @@ TEST_F(ReferenceChainsBfsTest, StaticSweepBoundaryExpectationSurvivesFailedChunk
     EXPECT_EQ((size_t)kLapChunk, T8Acc::staticFieldSweepCursorForTest());
     t8PartitionChunks(*this, &w);
 
-    // A chunk-0 class unloads, then the chunk-1 attempt dies on the holder allocation: the
-    // cursor, the retry state and the recorded expectation must all survive the early return.
+    // A chunk-0 class unloads, then the chunk-1 attempt dies on the holder allocation: neither
+    // the sweep nor the expand phase (whose batch holder fails on the same knob) reaches
+    // FollowReferences, the pass reports truncated, and the cursor, retry state and recorded
+    // expectation must all survive the early return.
     classes.erase(classes.begin() + w.chunk0[5]);
     fail_new_object_array = true;
-    truncated = false;
+    const int follows_before = follow_references_calls_;
+    truncated = true;
     ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
-    // The knob also fails the expand phase's batch holder, so the pass reports truncated; the
-    // sweep's own attempt still returned early on its null chunk holder.
+    EXPECT_TRUE(truncated);
+    EXPECT_EQ(follows_before, follow_references_calls_)
+        << "the failed-attempt pass must not reach FollowReferences";
     EXPECT_EQ((size_t)kLapChunk, T8Acc::staticFieldSweepCursorForTest());
     EXPECT_EQ(0u, t8AdmittedHolders(*this, w, w.chunk1));
     fail_new_object_array = false;
-    pending_exception = false; // the early return leaves the mock's exception pending
+    pending_exception = false; // the sweep's early return does not clear the pending exception
 
     // The next attempt completes the shifted chunk; the retained expectation catches the shift
     // and the lap stays unpublished.
