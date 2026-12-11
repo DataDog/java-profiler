@@ -5,7 +5,7 @@ title: glibc-x64-openj9-jdk21
 
 ## glibc-x64-openj9-jdk21 - ✅ PASS
 
-**Date:** 2026-12-11 10:43:43 EST
+**Date:** 2026-12-11 10:49:11 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: glibc-x64-openj9-jdk21
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 29 |
-| CPU Cores (end) | 27 |
+| CPU Cores (start) | 87 |
+| CPU Cores (end) | 70 |
 | Throttling | 0% |
 
 ### Test Results
@@ -31,7 +31,7 @@ title: glibc-x64-openj9-jdk21
 | CPU Samples | 28 |
 | Sample Rate | 0.47/sec |
 | Health Score | 29% |
-| Threads | 7 |
+| Threads | 8 |
 | Allocations | 0 |
 
 #### Scenario 2: Tracer+Profiler ✅
@@ -45,29 +45,29 @@ title: glibc-x64-openj9-jdk21
 | Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (2 unique values: 27-29 cores)</summary>
+<summary>CPU Timeline (2 unique values: 70-87 cores)</summary>
 
 ```
-1797003544 29
-1797003549 29
-1797003554 29
-1797003559 29
-1797003564 29
-1797003569 29
-1797003574 29
-1797003579 29
-1797003584 29
-1797003589 29
-1797003594 29
-1797003599 29
-1797003604 29
-1797003609 29
-1797003614 29
-1797003619 29
-1797003624 29
-1797003629 27
-1797003634 27
-1797003639 27
+1797003681 87
+1797003686 87
+1797003691 87
+1797003696 87
+1797003701 87
+1797003706 87
+1797003711 87
+1797003716 87
+1797003721 87
+1797003726 87
+1797003731 70
+1797003736 70
+1797003741 70
+1797003746 70
+1797003751 70
+1797003756 70
+1797003761 70
+1797003766 70
+1797003771 70
+1797003776 70
 ```
 </details>
 
