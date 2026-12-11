@@ -151,6 +151,14 @@ def watch(tag, sha, deadline):
                 # no-op: the job failed, or the run ended before GitHub scheduled it.
                 print(f"GitHub draft creation failed: https://github.com/{REPO}/actions/runs/{run_id}", flush=True)
                 alerts_ok = False
+            elif title == NEW_DRAFT and not any(
+                    job.get("name", "").endswith(" / alert")
+                    and job.get("conclusion") in {"skipped", "success"} for job in jobs):
+                # The creation job succeeded but the alert job never reported a
+                # disposition: the run was cancelled before it could run or be skipped.
+                print(f"GitHub did not finish recording the release alert: https://github.com/{REPO}/actions/runs/{run_id}",
+                      flush=True)
+                alerts_ok = False
             seen.add(path)
         if len(seen) == len(WORKFLOWS):
             return 0 if alerts_ok else 1
