@@ -58,7 +58,8 @@ protected:
 
     int wordsAt(int index) {
         HotspotStackFrame frame(nullptr);
-        return frame.continuationEntryFrameWords(reinterpret_cast<VMNMethod*>(&method), method.code + index);
+        return frame.continuationEntryFrameWords(HotspotStackFrame::ContinuationEntryCode(reinterpret_cast<VMNMethod*>(&method)),
+                                                 method.code + index);
     }
 };
 
@@ -99,6 +100,44 @@ TEST_F(ContinuationEntryAarch64Test, RejectsAnEntryOutsideTheBlob) {
     EXPECT_EQ(-1, wordsAt(0));
 }
 
+// call_VM_leaf_base's spill (stp x8, x12), target load, blr x8 and restore (ldp x8, x12).
+static constexpr instruction_t SPILL = 0xa9bf33e8, LOAD = 0xd2824688, CALL = 0xd63f0100, RESTORE = 0xa8c133e8;
+
+TEST_F(ContinuationEntryAarch64Test, AddsTwoWordsOnlyWhileARecognizedSpillIsLive) {
+    const instruction_t leaf[] = {SPILL, LOAD, CALL, RESTORE};
+    memcpy(method.code + 20, leaf, sizeof(leaf));
+    method.complete = 12;
+    EXPECT_EQ(10, wordsAt(20)); // before stp
+    EXPECT_EQ(12, wordsAt(21));
+    EXPECT_EQ(12, wordsAt(23)); // before ldp
+    EXPECT_EQ(10, wordsAt(24)); // restored
+}
+
+TEST_F(ContinuationEntryAarch64Test, RejectsALiveSpillWithAnUnknownCallSequence) {
+    method.complete = 12;
+    const instruction_t unknown_call[] = {SPILL, LOAD, 0xd503201f, RESTORE}; // nop instead of blr x8
+    const instruction_t unknown_restore[] = {SPILL, LOAD, CALL, 0xd503201f};
+    const instruction_t no_load[] = {SPILL, CALL, RESTORE, 0xd503201f};
+    for (const instruction_t* leaf : {unknown_call, unknown_restore, no_load}) {
+        memcpy(method.code + 20, leaf, sizeof(unknown_call));
+        HotspotStackFrame frame(nullptr);
+        EXPECT_EQ(-1, frame.continuationEntrySpillWords(HotspotStackFrame::ContinuationEntryCode(reinterpret_cast<VMNMethod*>(&method)),
+                                                         method.code + 21));
+        EXPECT_EQ(-1, wordsAt(21)); // SP is two words lower; the plain frame size would misplace the carrier
+        EXPECT_EQ(-1, wordsAt(24)); // whether ldp ran is unknown
+    }
+}
+
+TEST_F(ContinuationEntryAarch64Test, RejectsASpillWhoseRestoreLiesOutsideTheBlob) {
+    const instruction_t leaf[] = {SPILL, LOAD, CALL, RESTORE};
+    memcpy(method.code + 20, leaf, sizeof(leaf));
+    method.complete = 12;
+    cutAfter(23 * sizeof(instruction_t)); // ends before ldp
+    EXPECT_EQ(-1, wordsAt(21));
+    cutAfter(24 * sizeof(instruction_t));
+    EXPECT_EQ(12, wordsAt(21));
+}
+
 class ContEntryTableAccess : public ContEntryTable {
 public:
     static int& state() { return _state; }
@@ -124,7 +163,8 @@ TEST_F(ContEntryTableAarch64Test, MatchesTheDecodersAtEveryInstruction) {
     for (int index = 0; index < 64; index++) {
         const void* pc = method.code + index;
         EXPECT_EQ(wordsAt(index), ContEntryTable::frameWords(nm(), pc)) << "index=" << index;
-        EXPECT_EQ(HotspotStackFrame::continuationEntrySpillWords(nm(), pc), ContEntryTable::spillWords(nm(), pc))
+        EXPECT_EQ(HotspotStackFrame::continuationEntrySpillWords(HotspotStackFrame::ContinuationEntryCode(nm()), pc),
+                  ContEntryTable::spillWords(nm(), pc))
                 << "index=" << index;
     }
     EXPECT_EQ(2, ContEntryTable::spillWords(nm(), method.code + 22)); // the spill case is reached
@@ -147,11 +187,34 @@ TEST_F(ContEntryTableAarch64Test, CountsAnUnknownLayoutOnce) {
     EXPECT_EQ(unknown_before + 1, Counters::getCounter(WALKVM_CONT_ENTRY_LAYOUT_UNKNOWN));
 }
 
-TEST_F(ContEntryTableAarch64Test, IsUnknownWhileAnotherThreadBuilds) {
+TEST_F(ContEntryTableAarch64Test, DecodesDirectlyWhileAnotherThreadBuilds) {
     ContEntryTableAccess::state() = ContEntryTableAccess::building();
-    EXPECT_EQ(2, wordsAt(1));
+    auto pending_before = Counters::getCounter(WALKVM_CONT_ENTRY_TABLE_PENDING);
+    method.code[0] = 0xd503201f; // differs from a published table: the decoders reject the prologue
     EXPECT_EQ(-1, ContEntryTable::frameWords(nm(), method.code + 1));
+    setup(0);
+    EXPECT_EQ(2, ContEntryTable::frameWords(nm(), method.code + 1));
     EXPECT_EQ(ContEntryTableAccess::building(), ContEntryTableAccess::state()); // no second builder
+    EXPECT_EQ(pending_before + 2, Counters::getCounter(WALKVM_CONT_ENTRY_TABLE_PENDING));
+}
+
+TEST_F(ContEntryTableAarch64Test, IsUnknownForAnotherNMethod) {
+    const instruction_t leaf[] = {SPILL, LOAD, CALL, RESTORE};
+    memcpy(method.code + 20, leaf, sizeof(leaf));
+    EXPECT_EQ(2, ContEntryTable::spillWords(nm(), method.code + 22));
+    Method other;
+    memcpy(other.code, method.code, sizeof(other.code));
+    VMNMethod* other_nm = reinterpret_cast<VMNMethod*>(&other);
+    EXPECT_EQ(2, HotspotStackFrame::continuationEntrySpillWords(HotspotStackFrame::ContinuationEntryCode(other_nm), other.code + 22));
+    EXPECT_EQ(-1, ContEntryTable::spillWords(other_nm, other.code + 22));
+    EXPECT_EQ(-1, ContEntryTable::frameWords(other_nm, other.code + 1));
+}
+
+TEST_F(ContEntryTableAarch64Test, CountsNoPendingLookupOnceBuilt) {
+    auto pending_before = Counters::getCounter(WALKVM_CONT_ENTRY_TABLE_PENDING);
+    EXPECT_EQ(2, ContEntryTable::frameWords(nm(), method.code + 1));
+    EXPECT_EQ(2, ContEntryTable::frameWords(nm(), method.code + 2));
+    EXPECT_EQ(pending_before, Counters::getCounter(WALKVM_CONT_ENTRY_TABLE_PENDING));
 }
 
 TEST_F(ContEntryTableAarch64Test, DecodesTheSpillWhileAnotherThreadBuilds) {
@@ -160,6 +223,15 @@ TEST_F(ContEntryTableAarch64Test, DecodesTheSpillWhileAnotherThreadBuilds) {
     ContEntryTableAccess::state() = ContEntryTableAccess::building();
     EXPECT_EQ(2, ContEntryTable::spillWords(nm(), method.code + 22));
     EXPECT_EQ(0, ContEntryTable::spillWords(nm(), method.code + 1));
+}
+
+TEST_F(ContEntryTableAarch64Test, PublishesAnUnknownSpillAsUnknown) {
+    const instruction_t leaf[] = {SPILL, LOAD, 0xd503201f, RESTORE};
+    memcpy(method.code + 20, leaf, sizeof(leaf));
+    method.complete = 12;
+    EXPECT_EQ(-1, ContEntryTable::spillWords(nm(), method.code + 21));
+    EXPECT_EQ(-1, ContEntryTable::frameWords(nm(), method.code + 21));
+    EXPECT_EQ(10, ContEntryTable::frameWords(nm(), method.code + 19)); // before stp
 }
 
 TEST_F(ContEntryTableAarch64Test, RejectsAPcBetweenInstructions) {

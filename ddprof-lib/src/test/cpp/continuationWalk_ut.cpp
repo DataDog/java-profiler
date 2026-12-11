@@ -23,6 +23,8 @@
 #include "libraries.h"
 #include "stackFrame.h"
 #include "threadLocalData.inline.h"
+#include "safeAccessTestSupport.h"
+#include <memory>
 
 class JVMThreadTestAccessor {
 public:
@@ -236,14 +238,15 @@ protected:
         BeforeSave, AfterSave, BeforeAllocation, Complete, BeforeSpRestore, AfterDeallocation, AfterRestore, AfterAllocation
     };
     enum class EntryCase {
-        Native, CompiledNonPointerFp, NativeNonPointerFp, BlobNonPointerFp, SavedFpDiffersFromSampled, NullTruncated,
+        Native, CompiledNonPointerFp, CompiledNullMethod, CompiledUnreadableConstMethod, CompiledNoStackArgSlots, NativeNonPointerFp, BlobNonPointerFp, SavedFpDiffersFromSampled, NullTruncated,
         InvalidPc, MisalignedSp, OutOfBoundsSp, InvalidFrameSize, ReturnPc, UnsupportedPrologue, ExportedParentEntry, PointerAuthentication,
         ExceptionMove, ExceptionBranch, AuthenticatedExceptionMove, AuthenticatedExceptionBranch,
         ExceptionMoveWithoutBranch, ExceptionBranchWithoutMove, InterpretedEntry, UnsupportedInterpretedEntry,
         LeafSpillBeforeSave, LeafSpillMove, LeafSpillCall, LeafSpillRestore, LeafSpillAfterRestore,
         LeafSpillOneMove, LeafSpillMovn, LeafSpillLogicalImmediate, LeafSpillFourMoves, LeafSpillNativePrefix,
         LeafSpillNativePrefixExportedNull, LeafSpillNativePrefixExportedParent, LeafSpillNativePrefixExportedTrackedChild,
-        LeafSpillNativePrefixExportedInvalidSize, LeafSpillNativePrefixTableBuilding, LeafSpillUnknownSequence,
+        LeafSpillNativePrefixExportedInvalidSize, LeafSpillNativePrefixTableBuilding, LeafSpillNativePrefixUnknownSequence,
+        LeafSpillUnknownSequence,
         BarrierInterior, BarrierInteriorRoot, BarrierInteriorNativePrefix, ThawStubInteriorNativePrefix,
         X64ExceptionNativePrefixExportedNull, X64ExceptionNativePrefixExportedParent,
         X64ExceptionSample, X64ExceptionSampleExportedNull, X64ExceptionSampleExportedParent,
@@ -290,12 +293,21 @@ protected:
                 test_case == EntryCase::SignalRestoredEntryWithoutCarrierFrames || unrecorded_leaf;
         bool invalid_exported_size = test_case == EntryCase::LeafSpillNativePrefixExportedInvalidSize;
         bool table_building = test_case == EntryCase::LeafSpillNativePrefixTableBuilding;
-        bool leaf_native_prefix = test_case == EntryCase::LeafSpillNativePrefix || table_building ||
+        bool native_unknown_spill = test_case == EntryCase::LeafSpillNativePrefixUnknownSequence;
+        bool leaf_native_prefix = test_case == EntryCase::LeafSpillNativePrefix || table_building || native_unknown_spill ||
                 test_case == EntryCase::LeafSpillNativePrefixExportedNull || test_case == EntryCase::LeafSpillNativePrefixExportedParent || tracked_child || invalid_exported_size;
         alignas(16) uintptr_t stack_storage[56]{};
         uintptr_t* stack = stack_storage + 8; // room for a native frame and the temporary VM-leaf spill
         struct ConstMethod { void* constants = nullptr; unsigned short idnum = 0; unsigned short slots = 0; } const_method;
-        struct Method { ConstMethod* const_method; } method{&const_method};
+        // HotSpot's Method starts with Metadata's vtable, so _constMethod is not at offset 0.
+        struct Method { void* vtable; ConstMethod* const_method; } method{nullptr, &const_method};
+        std::unique_ptr<GuardedPage> unreadable;
+        if (test_case == EntryCase::CompiledUnreadableConstMethod) {
+            // A plausible ConstMethod* into unmapped memory, as a stale Method* can hold.
+            unreadable.reset(new GuardedPage());
+            ASSERT_TRUE(unreadable->ok());
+            method.const_method = reinterpret_cast<ConstMethod*>(unreadable->guardStart());
+        }
         struct NMethod {
             const char* name = "native nmethod";
             int frame_size = 10;
@@ -429,7 +441,8 @@ protected:
         carrier.nm.frame_size = 4;
         carrier.nm.frame_complete = 0;
         carrier.nm.code_begin = carrier.nm.entry = carrier.nm.code;
-        carrier.nm.method = &method;
+        // walkVM must not call a member on a null Method*; the frame is recorded as unwalkable.
+        carrier.nm.method = test_case == EntryCase::CompiledNullMethod ? nullptr : &method;
         if (barrier_interior) carrier.nm.frame_size = 10;
 #ifdef __aarch64__
         carrier.nm.code[0] = 0xd503201f; // nop, not an epilogue
@@ -476,7 +489,7 @@ protected:
                 blob.nm.code[13] = 0xa8c133e8;
                 blob.nm.code[14] = 0xd503201f;
             }
-            if (test_case == EntryCase::LeafSpillUnknownSequence) blob.nm.code[11] = 0xd503201f;
+            if (test_case == EntryCase::LeafSpillUnknownSequence || native_unknown_spill) blob.nm.code[11] = 0xd503201f;
         }
 #endif
         #ifdef __aarch64__
@@ -524,7 +537,10 @@ protected:
         ScopedValue<int> constmethod(_method_constmethod_offset, offsetof(Method, const_method));
         ScopedValue<int> constants(_constmethod_constants_offset, offsetof(ConstMethod, constants));
         ScopedValue<int> idnum(_constmethod_idnum_offset, offsetof(ConstMethod, idnum));
-        ScopedValue<int> slots(_constmethod_stack_arg_slots_offset, offsetof(ConstMethod, slots));
+        // No exported slots field. A zero ConstMethod size makes cast_or_null assert if the
+        // walker probes anyway; release builds compile that assert out, so only debug catches it.
+        bool no_slots = test_case == EntryCase::CompiledNoStackArgSlots;
+        ScopedValue<int> slots(_constmethod_stack_arg_slots_offset, no_slots ? -1 : static_cast<int>(offsetof(ConstMethod, slots)));
         bool exported_parent = test_case == EntryCase::ExportedParentEntry || test_case == EntryCase::LeafSpillNativePrefixExportedParent ||
                 test_case == EntryCase::X64ExceptionNativePrefixExportedParent || test_case == EntryCase::X64ExceptionSampleExportedParent;
         bool exported_entry = exported_parent || test_case == EntryCase::LeafSpillNativePrefixExportedNull || tracked_child || invalid_exported_size ||
@@ -538,7 +554,7 @@ protected:
         if (undecodable_return) thread.entry = unlinked_return ? &stack[16] : stack;
         ScopedValue<uint64_t> type_size(TYPE_SIZE_NAME(VMNMethod), sizeof(NMethod));
         ScopedValue<uint64_t> method_size(TYPE_SIZE_NAME(VMMethod), sizeof(Method));
-        ScopedValue<uint64_t> constmethod_size(TYPE_SIZE_NAME(VMConstMethod), sizeof(ConstMethod));
+        ScopedValue<uint64_t> constmethod_size(TYPE_SIZE_NAME(VMConstMethod), no_slots ? 0 : sizeof(ConstMethod));
         ScopedValue<char*> heap0(_code_heap[0], reinterpret_cast<char*>(&heap));
         ScopedValue<char*> heap1(_code_heap[1], nullptr);
         ScopedValue<char*> heap2(_code_heap[2], nullptr);
@@ -579,10 +595,13 @@ protected:
                 thaw_stub || thaw_stub_fallback ? sampled_pc : tracked_child ? blob.nm.code + 31 : _cont_entry_return_pc);
         VMTestAccessor::install(true, exported_entry ? 27 : 21);
 
-        bool nonpointer_fp = test_case == EntryCase::CompiledNonPointerFp ||
+        bool unwalkable_carrier = test_case == EntryCase::CompiledNullMethod || test_case == EntryCase::CompiledUnreadableConstMethod ||
+                test_case == EntryCase::CompiledNoStackArgSlots;
+        bool nonpointer_fp = test_case == EntryCase::CompiledNonPointerFp || unwalkable_carrier ||
                 test_case == EntryCase::NativeNonPointerFp || test_case == EntryCase::BlobNonPointerFp;
         uintptr_t saved_fp = nonpointer_fp ? 1 : (uintptr_t)&stack[24];
-        uintptr_t carrier_pc = test_case == EntryCase::CompiledNonPointerFp || test_case == EntryCase::BlobNonPointerFp
+        uintptr_t carrier_pc = test_case == EntryCase::CompiledNonPointerFp || unwalkable_carrier ||
+                test_case == EntryCase::BlobNonPointerFp
                 ? (uintptr_t)carrier.nm.code : (uintptr_t)CARRIER_PC;
         if (test_case == EntryCase::InvalidPc) carrier_pc = 1;
         stack[8] = saved_fp;
@@ -854,7 +873,7 @@ protected:
             EXPECT_FALSE(truncated);
             return;
         }
-        if (invalid_exported_size) {
+        if (invalid_exported_size || native_unknown_spill) {
             ASSERT_EQ(2, depth);
             ASSERT_EQ(BCI_ERROR, frames[1].bci);
             EXPECT_STREQ("break_cont_entry_fp", (const char*)frames[1].method_id);
@@ -876,10 +895,11 @@ protected:
             ASSERT_EQ(BCI_ERROR, frames[0].bci);
             EXPECT_STREQ(test_case == EntryCase::MisalignedSp || test_case == EntryCase::OutOfBoundsSp ||
                          test_case == EntryCase::InvalidFrameSize || test_case == EntryCase::UnsupportedPrologue ||
-                         test_case == EntryCase::UnsupportedInterpretedEntry ? "break_cont_entry_fp" : "break_cont_carrier_sp",
+                         test_case == EntryCase::UnsupportedInterpretedEntry || test_case == EntryCase::LeafSpillUnknownSequence
+                         ? "break_cont_entry_fp" : "break_cont_carrier_sp",
                          (const char*)frames[0].method_id);
             EXPECT_TRUE(truncated);
-        } else if (test_case == EntryCase::CompiledNonPointerFp) {
+        } else if (test_case == EntryCase::CompiledNonPointerFp || unwalkable_carrier) {
             EXPECT_EQ(FrameType::encode(FRAME_JIT_COMPILED, 0), frames[0].bci);
             EXPECT_EQ(JMETHODID_NOT_WALKABLE, frames[0].method_id);
             EXPECT_TRUE(truncated);
@@ -1577,6 +1597,20 @@ TEST_F(ContinuationWalkTest, CompiledCarrierAcceptsNonPointerSavedFp) {
     assertCarrierFromEntry(EntryPhase::Complete, EntryCase::CompiledNonPointerFp);
 }
 
+TEST_F(ContinuationWalkTest, CompiledCarrierWithNullMethodKeepsAnUnwalkableFrame) {
+    // No SafeAccess handler: any member call on the null Method* faults in every build.
+    assertCarrierFromEntry(EntryPhase::Complete, EntryCase::CompiledNullMethod);
+}
+
+TEST_F(ContinuationWalkTest, CompiledCarrierSkipsTheStackArgumentProbeWithoutSlots) {
+    assertCarrierFromEntry(EntryPhase::Complete, EntryCase::CompiledNoStackArgSlots);
+}
+
+TEST_F(ContinuationWalkTest, CompiledCarrierWithUnreadableConstMethodKeepsAnUnwalkableFrame) {
+    ScopedSafeAccessHandler safe_access("CompiledCarrierWithUnreadableConstMethodKeepsAnUnwalkableFrame");
+    assertCarrierFromEntry(EntryPhase::Complete, EntryCase::CompiledUnreadableConstMethod);
+}
+
 TEST_F(ContinuationWalkTest, NativeCarrierRejectsNonPointerSavedFp) {
     assertCarrierFromEntry(EntryPhase::Complete, EntryCase::NativeNonPointerFp);
 }
@@ -1753,6 +1787,10 @@ TEST_F(ContinuationWalkTest, EntryVmLeafSpillRetainsCarrier) {
 
 TEST_F(ContinuationWalkTest, EntryVmLeafSpillRequiresRecognizedSequence) {
     assertCarrierFromEntry(EntryPhase::Complete, EntryCase::LeafSpillUnknownSequence);
+}
+
+TEST_F(ContinuationWalkTest, EntryVmLeafSpillWithNativePrefixRequiresRecognizedSequence) {
+    assertCarrierFromEntry(EntryPhase::Complete, EntryCase::LeafSpillNativePrefixUnknownSequence);
 }
 
 TEST_F(ContinuationWalkTest, EntryVmLeafSpillAcceptsGeneratedConstantLoads) {

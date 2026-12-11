@@ -251,10 +251,19 @@ untrusted instruction addresses outside the known vDSO.
 The walker does not run the `enterSpecial` decoders below on each sample.
 `ContEntryTable` runs them once, at every instruction offset of the wrapper, and
 publishes the result with release/acquire. The first walker that reaches the
-wrapper builds it; until it is published, and after an interrupted build, every
-lookup is unknown. The table covers the first 1024 code bytes. An unrecognized
+wrapper builds it; until it is published, and after an interrupted build, lookups
+decode the code at the PC directly. Each lookup that finds the table being built
+increments `walkvm_cont_entry_table_pending`. The build reads the nmethod fields once, so the
+decoders make no VMStructs reads per offset. On x64 it also locates the normal
+epilogue once.
+The table covers the first 1024 code bytes. An unrecognized
 prologue at the verified entry, or a longer wrapper, increments
 `walkvm_cont_entry_layout_unknown` once.
+
+On x64 with `-XX:+CheckJNICalls`, the cleanup of JDK 24 and 25 pushes RAX and calls
+into the VM. The decoder cannot place SP there, so every complete-frame PC is unknown
+on such a JVM. Phase recovery then applies only to the prologue. The arm64 cleanup
+keeps the value in a callee-saved register, and its VM call uses the recognized spill.
 
 Directly sampled `enterSpecial` frames use
 `HotspotStackFrame::continuationEntryFrameWords()` to locate the carrier SP.
@@ -301,6 +310,8 @@ During arm64 exception-handler resolution, `call_VM_leaf_base()` temporarily
 spills `x8` and `x12`. The decoder recognizes the bounded spill, target-load,
 call and restore sequence and adds two words while the spill is live. The
 ordinary entry-frame size applies before the spill and after its restoration.
+A spill followed by an unknown sequence makes the layout unknown, because the
+spill has already moved SP. The walker then stops with `break_cont_entry_fp`.
 This adjustment reads code only and also applies when native unwinding recovers
 a return PC into the spilled entry. It does not use sampled register values at
 that recovered PC.

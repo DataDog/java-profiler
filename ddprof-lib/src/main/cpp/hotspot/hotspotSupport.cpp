@@ -568,6 +568,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
             uintptr_t spill_bytes = 0;
 #ifdef __aarch64__
             if (kind != ContBoundary::Frozen && in_entry_nm) {
+                // An unknown spill (-1) wraps to an offset that the overflow check below rejects.
                 spill_bytes = ContEntryTable::spillWords(entry_nm, walk_pc.raw()) * sizeof(uintptr_t);
             }
 #endif
@@ -835,12 +836,15 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                 FrameTypeId type = details && level >= 1 && level <= 3 ? FRAME_C1_COMPILED : FRAME_JIT_COMPILED;
 
                 VMMethod* method = nm->method();
-                jmethodID method_id = method->id();
+                // nm->method() is null for an unreadable Method*; never call a member on it.
+                jmethodID method_id = method != nullptr ? method->id() : JMETHODID_NOT_WALKABLE;
                 HotspotSupport::fillJavaFrame(frames[depth++], type, 0, method_id, method);
 
                 // Prologue/epilogue unwinds can reach a return barrier without the frame-size step.
                 if (features.carrier_frames && VMContinuationEntry::type_size() == 0) {
-                    VMConstMethod* const_method = method->constMethod_or_null();
+                    // Without the slots field there is nothing to read, so skip the per-frame probe.
+                    VMConstMethod* const_method = method != nullptr && VMConstMethod::hasStackArgSlots()
+                            ? VMConstMethod::cast_or_null(method->readableConstMethod()) : nullptr;
                     continuation_stack_args = const_method != nullptr ? const_method->stackArgWords() : -1;
                     // ConstMethod arguments do not determine an OSR frame's extension.
                     // Unknown selects validated thread-entry recovery at a frozen boundary.

@@ -423,6 +423,7 @@ class VMStructs {
     static bool _has_native_thread_id;
     static bool _can_dereference_jmethod_id;
     static bool _compact_object_headers;
+    static bool _check_jni_calls;
     // What an inflated compact mark holds, derived from the UseObjectMonitorTable flag.
     enum class InflatedMark { Unknown, MonitorPointer, Header };
     enum class BoolFlag { Absent, NotBool, False, True };
@@ -579,6 +580,12 @@ class VMStructs {
 
     static bool hasClassNames() {
         return _has_class_names;
+    }
+
+    // With CheckJNICalls, enterSpecial's x64 cleanup on JDK 24 and 25 pushes RAX and calls
+    // into the VM, moving SP at PCs the continuation-entry decoders cannot place.
+    static bool checkJniCalls() {
+        return _check_jni_calls;
     }
 
     static bool hasMethodStructs() {
@@ -1112,9 +1119,12 @@ DECLARE(VMConstantPool)
 DECLARE_END
 
 DECLARE(VMConstMethod)
+    // ConstMethod::_num_stack_arg_slots is read from JDK 21, when the JVM exports it.
+    static bool hasStackArgSlots() { return _constmethod_stack_arg_slots_offset >= 0; }
+
     // ConstMethod stores 4-byte VMReg slots; compiled frames round to whole machine words.
     int stackArgWords() const {
-        if (_constmethod_stack_arg_slots_offset < 0) return -1;
+        if (!hasStackArgSlots()) return -1;
         unsigned short slots = *(const unsigned short*)at(_constmethod_stack_arg_slots_offset);
         return (slots + 1) / 2;
     }
@@ -1155,6 +1165,9 @@ DECLARE(VMMethod)
     }
 
     inline VMConstMethod* constMethod_or_null() const;
+    // Reads the _constMethod slot with SafeAccess: this Method* must be non-null but may be
+    // bogus. nullptr if the slot holds no plausible pointer; the ConstMethod is not checked.
+    inline VMConstMethod* readableConstMethod() const;
     inline VMNMethod* code();
 
     static bool check_jmethodID(jmethodID id);
