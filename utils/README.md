@@ -258,7 +258,7 @@ Standalone, stdlib-only checks over the git-tracked files. Each prints one `<pat
 ./gradlew :ddprof-lib:qualityChecks        # signal-reachability check (+ --self-test on Linux) plus all ten; run by CI (ci.yml source-invariant-checks job)
 ```
 
-CI runs every `utils/tests/*.sh` suite in the `script-tests` job of `.github/workflows/ci.yml`, with Node.js 22 for the Pi adapter cases.
+CI runs every `utils/tests/*.sh` suite in the `script-tests` job of `.github/workflows/ci.yml`, with Node.js 22 for the Pi and OpenCode adapter cases.
 
 ### `patch-dd-java-agent.sh`
 
@@ -302,7 +302,7 @@ Core diff analysis and report generation for contribution candidate detection.
 
 ### `review-marker.py`
 
-Records that the agentic pre-PR review covered a branch, and checks it. Used by the `pre-pr-review` skill, `.githooks/pre-push` and the `require-fresh-review` hook, which runs in Claude Code (`.claude/hooks/`) and, through the thin adapter `.pi/extensions/require-fresh-review.ts`, in Pi. Pi loads project extensions only after project trust is granted.
+Records that the agentic pre-PR review covered a branch, and checks it. Used by the `pre-pr-review` skill, `.githooks/pre-push` and the `require-fresh-review` hook, which runs in Claude Code (`.claude/hooks/`), through the thin adapter `.pi/extensions/require-fresh-review.ts` in Pi, and through `.opencode/plugins/require-fresh-review.ts` in OpenCode (V1 and V2). Pi loads project extensions only after project trust is granted.
 
 - The marker certifies commits: `write` refuses uncommitted tracked changes and records the `git patch-id --verbatim` (git 2.39+) of the diff from the merge base to `HEAD`. An advancing base or a clean rebase keeps it fresh, unless the base changed lines next to the branch's hunks (context lines anchor each hunk's position, so this errs toward stale). Any change to the branch's diff, whitespace or position included, makes it stale. Untracked files are ignored.
 - The hook gates only this repository's PRs. It lets through a command that, as typed, is one plain `gh [-R OWNER/REPO] pr create|new|ready` call made only of letters, digits, spaces and `._:/=@'",+-` (no expansion, operator, redirection, comment, line continuation or flag cluster), whose single `-R`/`--repo`, or for `ready` an `https://github.com/.../pull/N` URL, names a repository that shares neither owner/repo, repo name nor GitHub fork network with `DataDog/java-profiler` or any of the checkout's remotes (every fetch and push URL git uses, after `insteadOf`, all of which must be `github.com` URLs). Flags the hook does not know keep the command gated. Everything else, including `GH_REPO` and `cd`, stays gated.
@@ -336,7 +336,7 @@ bash utils/tests/test_review_marker.sh                           # tests
 
 ### `gradle-command-policy.py`
 
-Denies shell commands that run `gradlew` directly instead of through `.claude/commands/build-and-summarize`, except `gradlew --stop` and `gradlew --version`. Reads the command on stdin; exit 2 with the reason on stderr denies it. The `require-gradle-wrapper` hook runs it in Claude Code (`.claude/hooks/`) and, through `.pi/extensions/require-gradle-wrapper.ts`, in Pi.
+Denies shell commands that run `gradlew` directly instead of through `.claude/commands/build-and-summarize`, except `gradlew --stop` and `gradlew --version`. Reads the command on stdin; exit 2 with the reason on stderr denies it. The `require-gradle-wrapper` hook runs it in Claude Code (`.claude/hooks/`), through `.pi/extensions/require-gradle-wrapper.ts` in Pi, and through `.opencode/plugins/require-gradle-wrapper.ts` in OpenCode (V1 and V2).
 
 - The hook loads the policy from the same verified canonical commit OID (`refs/ddprof-policy/main` first, else `refs/remotes/<canonical>/main`, including the Bits Code sandbox Git proxy when `SANDBOX_IDENTITY` is set) with `python3 -I`, like `review-marker.py`; it allows everything when that commit lacks the policy, and fails closed with the canonical remote or `refs/ddprof-policy/main` fetch hint when no canonical policy ref exists (accepted bootstrap cost: any command mentioning `gradlew`, including read-only or `--stop`/`--version` forms, is blocked until the canonical policy ref is fetched so command classification stays in one trusted policy file).
 - Deny by default: the command is split into simple commands at `;`, `&`, `|`, parentheses, braces, backticks and newlines, and any simple command that names `gradlew` is denied unless it starts with a read-only tool (`cat`, `grep`, `git`, `ls`, `find`, `echo`, ...). Quoted scripts such as `bash -c '...'` are checked the same way. So `if ./gradlew test`, `env -u X ./gradlew build` and `> log ./gradlew build` are denied without listing each prefix.
@@ -351,7 +351,7 @@ bash utils/tests/test_gradle_hook.sh                              # tests
 
 ### `knowledgebase-write-policy.py`
 
-Denies agent file-tool writes into `.knowledgebase/`, which only the cairn skills write. The `protect-knowledgebase` hook runs it in Claude Code (`.claude/hooks/`, for Edit, MultiEdit, Write and NotebookEdit) and, through `.pi/extensions/protect-knowledgebase.ts`, in Pi (edit and write). It loads from the verified canonical policy ref (`refs/remotes/<canonical>/main` or `refs/ddprof-policy/main`, never a fork `origin`), or from the checkout when no canonical ref carries it yet. The hook itself runs from the checkout, so it guards against accidental agent writes, not a hostile branch. Shell writes are not covered; `check-knowledgebase.py` is the backstop.
+Denies agent file-tool writes into `.knowledgebase/`, which only the cairn skills write. The `protect-knowledgebase` hook runs it in Claude Code (`.claude/hooks/`, for Edit, MultiEdit, Write and NotebookEdit), through `.pi/extensions/protect-knowledgebase.ts` in Pi (edit and write), and through `.opencode/plugins/protect-knowledgebase.ts` in OpenCode (V1 and V2; edit, write, and patch/apply_patch via the `patchText` file headers). It loads from the verified canonical policy ref (`refs/remotes/<canonical>/main` or `refs/ddprof-policy/main`, never a fork `origin`), or from the checkout when no canonical ref carries it yet. The hook itself runs from the checkout, so it guards against accidental agent writes, not a hostile branch. Shell writes are not covered; `check-knowledgebase.py` is the backstop.
 
 **Usage:**
 ```bash
