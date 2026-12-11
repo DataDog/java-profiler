@@ -16,6 +16,8 @@ const MAX_TRACKED_SESSIONS = 256;
 // batch editors (multiedit edits files like edit).
 const INJECTING_TOOLS = new Set(["read", "edit", "multiedit", "write", "patch", "apply_patch"]);
 
+// projectRoot and the V1/V2 handler bodies are copied across all five .opencode/plugins/*.ts
+// adapters (and adapted again in .pi/extensions/*.ts); change every copy together.
 // V1 passes { directory, project, worktree, ... }; V2 passes
 // { location: { directory, project: { directory } } }. Prefer the project root,
 // because the manifest and the instruction paths are relative to the checkout top.
