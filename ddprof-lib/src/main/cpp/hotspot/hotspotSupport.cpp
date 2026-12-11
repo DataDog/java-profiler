@@ -305,22 +305,26 @@ VMSymbol* HotspotSupport::captureVtableReceiver(HotspotStackFrame& frame, uintpt
         *out_bci = BCI_VTABLE_RECEIVER;
     }
     // Everything below is SafeAccess-only: this runs in the signal handler.
+    // The array/anon reads only feed the 11-16 verdicts; skip them on other
+    // versions so a vtable sample pays no extra SafeAccess reads on 8, 17+.
     int version = VM::hotspot_version();
-    int array_state = receiverNameArrayState(name);
     bool anonymous_readable = false;
     bool anonymous = false;
-    if (array_state == 1) {
-        // Array klasses are never VM anonymous: treat the verdict as
-        // readable-false so a clear hidden access bit lands on ORDINARY.
-        anonymous_readable = true;
-    } else if (version >= 11 && version <= 16 && array_state == 0) {
-        anonymous_readable = klass->isAnonymous(&anonymous);
-        if (anonymous_readable && anonymous) {
-            // JDK 11-16 VM anonymous classes: the receiver frame would need a
-            // JVMTI-provided name the signal handler must not fetch, and the
-            // raw Klass::_name mislabels ordinary classes; drop the frame.
-            Counters::increment(VTABLE_RECEIVER_ANON_DROPPED);
-            return nullptr;
+    if (version >= 11 && version <= 16) {
+        int array_state = receiverNameArrayState(name);
+        if (array_state == 1) {
+            // Array klasses are never VM anonymous: treat the verdict as
+            // readable-false so a clear hidden access bit lands on ORDINARY.
+            anonymous_readable = true;
+        } else if (array_state == 0) {
+            anonymous_readable = klass->isAnonymous(&anonymous);
+            if (anonymous_readable && anonymous) {
+                // JDK 11-16 VM anonymous classes: the receiver frame would need a
+                // JVMTI-provided name the signal handler must not fetch, and the
+                // raw Klass::_name mislabels ordinary classes; drop the frame.
+                Counters::increment(VTABLE_RECEIVER_ANON_DROPPED);
+                return nullptr;
+            }
         }
     }
     if (out_bci != nullptr && version >= 15 && version <= 23) {

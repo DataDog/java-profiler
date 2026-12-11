@@ -1066,10 +1066,12 @@ TEST_F(HotspotLazyResolveTest, Jdk11AnonymousAndOrdinaryClassesWithSameRawNameSt
 
 // BCI_VTABLE_RECEIVER* stores a raw Klass::_name VMSymbol*. Only the
 // confirmed-hidden state renames "+0x<hex>" to ".0x<hex>" so it shares the
-// ordinary method frame's class ID; an ordinary or unknown receiver keeps the
-// raw name (renaming an ordinary class whose own name ends in "+0x<hex>"
-// would corrupt it and break its join with the JVMTI-sourced class record),
-// and Method.hidden for the unknown state comes from the name heuristic.
+// ordinary method frame's class ID; an ordinary or 15-23-unknown receiver
+// keeps the raw name (renaming an ordinary class whose own name ends in
+// "+0x<hex>" would corrupt it and break its join with the JVMTI-sourced
+// class record), while a 24+-unknown receiver renames (name shape is the only
+// signal there) — and Method.hidden for the unknown state comes from the
+// name heuristic.
 TEST_F(HotspotLazyResolveTest, VTableReceiverNormalizesHiddenClassNames) {
     static constexpr uint32_t JVM_ACC_IS_HIDDEN_CLASS = 0x04000000;
     FakeClass::setSymbol(_cls.klass_name, "app/Work$$Lambda+0x123");
@@ -1093,9 +1095,9 @@ TEST_F(HotspotLazyResolveTest, VTableReceiverNormalizesHiddenClassNames) {
     };
 
     // Resolve the UNKNOWN-state receiver BEFORE the ordinary method frame:
-    // an unknown receiver keeps its raw name, so it no longer joins the
-    // hidden method frame's normalized class entry (the accepted JDK 24+
-    // attribution gap).
+    // a 15-23 unknown receiver keeps its raw name, so it does not join the
+    // hidden method frame's normalized class entry (the accepted 15-23
+    // unreadable-flags gap; JDK 24+ unknown receivers rename, see below).
     MethodInfo* vtable_mi = resolveVtable(&_cls.klass_name);
     ASSERT_NE(nullptr, vtable_mi);
 
@@ -1144,11 +1146,14 @@ TEST_F(HotspotLazyResolveTest, VTableReceiverNormalizesHiddenClassNames) {
 
     // An ordinary receiver whose own raw name ends in "+0x<hex>" must keep
     // that name (BCI_VTABLE_RECEIVER_ORDINARY): renaming it would break the
-    // join with its JVMTI-sourced class record.
+    // join with its JVMTI-sourced class record. The dot-form name makes the
+    // ORDINARY arm's false verdict observable against entry.hidden (whose
+    // name heuristic would say true).
     FakeSymbol odd_sym{};
-    FakeClass::setSymbol(odd_sym, "app/Odd+0x42");
+    FakeClass::setSymbol(odd_sym, "app/Odd.0x42");
     MethodInfo* odd_mi = resolveVtable(&odd_sym, BCI_VTABLE_RECEIVER_ORDINARY);
     ASSERT_NE(nullptr, odd_mi);
+    EXPECT_FALSE(odd_mi->isHidden());
 
     std::map<u32, const char*> collected;
     classes.standby()->collect(collected);
@@ -1167,8 +1172,11 @@ TEST_F(HotspotLazyResolveTest, VTableReceiverNormalizesHiddenClassNames) {
     EXPECT_FALSE(lookup.isClassHidden(ordinary_mi->_class, collected[ordinary_mi->_class]));
     EXPECT_STREQ("app/Hidden2.0x9", collected[hidden2_mi->_class]);
     EXPECT_TRUE(lookup.isClassHidden(hidden2_mi->_class, collected[hidden2_mi->_class]));
-    EXPECT_STREQ("app/Odd+0x42", collected[odd_mi->_class]);
-    EXPECT_FALSE(lookup.isClassHidden(odd_mi->_class, collected[odd_mi->_class]));
+    EXPECT_STREQ("app/Odd.0x42", collected[odd_mi->_class]);
+    // Method-level verdict stays false (authoritative ORDINARY); the
+    // class-level name heuristic on a .0x-shaped name is true by definition.
+    EXPECT_FALSE(odd_mi->isHidden());
+    EXPECT_TRUE(lookup.isClassHidden(odd_mi->_class, collected[odd_mi->_class]));
 
     // On JDK 11 (< 15), "+0x<hex>" is not HotSpot's hidden-class separator.
     VMTestAccessor::setHotspotVersion(11);
@@ -1180,6 +1188,32 @@ TEST_F(HotspotLazyResolveTest, VTableReceiverNormalizesHiddenClassNames) {
     classes.standby()->collect(collected);
     EXPECT_STREQ("app/Plus+0x789", collected[jdk11_mi->_class]);
     EXPECT_FALSE(lookup.isClassHidden(jdk11_mi->_class, collected[jdk11_mi->_class]));
+
+    // On JDK 24+ the unknown state renames (the name shape is the only
+    // signal there, matching readMethod and the JVMTI class pass), so the
+    // receiver joins its class record and its Method.hidden is true. JDK 23
+    // pins the boundary: its flags are exported, so unknown keeps the raw
+    // name.
+    VMTestAccessor::setHotspotVersion(23);
+    FakeSymbol jdk23_sym{};
+    FakeClass::setSymbol(jdk23_sym, "app/B23+0x5");
+    MethodInfo* jdk23_mi = resolveVtable(&jdk23_sym);
+    ASSERT_NE(nullptr, jdk23_mi);
+    collected.clear();
+    classes.standby()->collect(collected);
+    EXPECT_STREQ("app/B23+0x5", collected[jdk23_mi->_class]);
+    EXPECT_FALSE(jdk23_mi->isHidden());
+
+    VMTestAccessor::setHotspotVersion(24);
+    FakeSymbol jdk24_sym{};
+    FakeClass::setSymbol(jdk24_sym, "app/D24+0x5");
+    MethodInfo* jdk24_mi = resolveVtable(&jdk24_sym);
+    ASSERT_NE(nullptr, jdk24_mi);
+    collected.clear();
+    classes.standby()->collect(collected);
+    EXPECT_STREQ("app/D24.0x5", collected[jdk24_mi->_class]);
+    EXPECT_TRUE(jdk24_mi->isHidden());
+    EXPECT_TRUE(lookup.isClassHidden(jdk24_mi->_class, collected[jdk24_mi->_class]));
 
     _cls.klass.access_flags = 0;
     VMTestAccessor::setHotspotVersion(saved_version);
@@ -1366,6 +1400,52 @@ TEST_F(HotspotLazyResolveTest, PartialModeSuffixesOnlyAnonymousClasses) {
     }
 
     _cls.klass.misc_flags = 0;
+    VMTestAccessor::setHotspotVersion(saved_version);
+}
+
+// JDK 15-16 partial mode: unsafe-anonymous classes carry no "+" tail in
+// Klass::_name (mangle_hidden_class_name runs only for hidden classes), so
+// they need the /0x<addr> suffix to stay distinct from same-named ordinary
+// classes, exactly like JDK 11-14.
+TEST_F(HotspotLazyResolveTest, Jdk15PartialModeSuffixesUnsafeAnonymousClasses) {
+    static constexpr uint16_t MISC_IS_UNSAFE_ANONYMOUS = 1 << 5;
+    VMStructsTestAccessor::State misc16 = LAYOUT;
+    misc16.misc_is_anonymous = -1;
+    misc16.misc_is_unsafe_anonymous = MISC_IS_UNSAFE_ANONYMOUS;
+    VMStructsTestAccessor override_layout(misc16);
+
+    registerClass(_old_mirror);
+    FakeClass::setSymbol(_cls.klass_name, "a/Spin$$Lambda$1");
+    int saved_version = VMTestAccessor::getHotspotVersion();
+    JVMSupportTestAccessor::setLoadState(JVMSupportTestAccessor::PartialLoaded());
+    VMTestAccessor::setHotspotVersion(15);
+
+    char expected_anon[64];
+    snprintf(expected_anon, sizeof(expected_anon), "a/Spin$$Lambda$1/0x%0*" PRIxPTR,
+             static_cast<int>(sizeof(uintptr_t) * 2),
+             reinterpret_cast<uintptr_t>(_cls.klassPtr()));
+    _cls.klass.misc_flags = MISC_IS_UNSAFE_ANONYMOUS;
+    {
+        ASGCT_CallFrame frame = sample();
+        ResolvedMethod result;
+        ASSERT_TRUE(HotspotSupport::resolve(frame.method, frame.bci, result));
+        EXPECT_STREQ(expected_anon, result.klassName());
+        EXPECT_TRUE(result.isHiddenClass());
+        EXPECT_TRUE(result.isAnonymousClass());
+    }
+
+    // An ordinary class sharing the raw name keeps it (readable misc verdict:
+    // not anonymous, and the hidden bit is clear).
+    _cls.klass.misc_flags = 0;
+    {
+        ASGCT_CallFrame frame = sample();
+        ResolvedMethod result;
+        ASSERT_TRUE(HotspotSupport::resolve(frame.method, frame.bci, result));
+        EXPECT_STREQ("a/Spin$$Lambda$1", result.klassName());
+        EXPECT_FALSE(result.isHiddenClass());
+        EXPECT_FALSE(result.isAnonymousClass());
+    }
+
     VMTestAccessor::setHotspotVersion(saved_version);
 }
 
