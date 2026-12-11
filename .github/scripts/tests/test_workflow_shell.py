@@ -105,12 +105,9 @@ class WorkflowShellTest(unittest.TestCase):
         script = step_script("gh_release.yml", "Create GitHub release draft")
         self.stub("bin/gh", '''printf '%s\\n' "$*" >> gh-args
 case "$*" in
-  *"api -i"*)
-    if [ -n "$VIEW_STATUS" ]; then printf 'HTTP/2 %s\\n\\n%s\\n' "$VIEW_STATUS" "$VIEW_BODY"; fi
-    exit "$VIEW_EXIT" ;;
   *"release view --json"*)
     if [ -n "$VIEW_URL" ]; then printf '%s\\n' "$VIEW_URL"; fi
-    exit 0 ;;
+    exit "$VIEW_EXIT" ;;
   "release create --verify-tag --title $RELEASE_TAG --generate-notes --draft -- $RELEASE_TAG")
     printf '%s\\n' "$DRAFT_URL"
     exit "$CREATE_EXIT" ;;
@@ -122,30 +119,24 @@ esac
         url = "https://example.test/releases/tag/untagged-abc"
         cases = (
             # existing draft: a rerun re-records the alert without creating anything
-            ("200", '{"draft": true, "html_url": "' + url + '"}', url, "0", "", 0, True, 2),
+            (0, url, 0, True, 1),
             # published release: deliberate no-op, no handoff
-            ("200", '{"draft": false, "html_url": "' + url + '"}', "", "0", "", 0, False, 2),
-            # authoritative 404: create it and emit the handoff
-            ("404", '{"message": "Not Found"}', "", "0", url, 0, True, 2),
-            # server error: fail loudly instead of creating blind
-            ("503", '{"message": "upstream error"}', "", "0", "", 1, False, 1),
-            # transport failure without an HTTP status line: fail loudly
-            ("", "", "", "1", "", 1, False, 1),
+            (0, "", 0, False, 1),
+            # lookup failed (missing or transient): create is the duplicate guard
+            (1, "", 0, True, 2),
             # creation failure: nothing emitted
-            ("404", '{"message": "Not Found"}', "", "17", "", 17, False, 2),
+            (1, "", 17, False, 2),
         )
-        for view_status, view_body, view_url, view_exit, created_url, expected_exit, writes_output, calls in cases:
-            with self.subTest(view_status=view_status, view_exit=view_exit):
+        for view_exit, view_url, create_exit, writes_output, calls in cases:
+            with self.subTest(view_exit=view_exit, create_exit=create_exit):
                 output.unlink(missing_ok=True)
                 gh_args.unlink(missing_ok=True)
-                self.run_step(script, expected_exit=expected_exit, GITHUB_OUTPUT=str(output),
-                              RELEASE_TAG="v_1.53.0", DRAFT_URL=url, GH_REPO="example/profiler",
-                              VIEW_STATUS=view_status, VIEW_BODY=view_body, VIEW_URL=view_url,
-                              VIEW_EXIT=view_exit, CREATE_EXIT=str(expected_exit))
+                self.run_step(script, expected_exit=create_exit, GITHUB_OUTPUT=str(output),
+                              RELEASE_TAG="v_1.53.0", DRAFT_URL=url, VIEW_URL=view_url,
+                              VIEW_EXIT=str(view_exit), CREATE_EXIT=str(create_exit))
                 self.assertEqual(output.exists(), writes_output)
                 if writes_output:
-                    self.assertEqual(output.read_text(),
-                                     f"draft_url={created_url if created_url else url}\n")
+                    self.assertEqual(output.read_text(), f"draft_url={url}\n")
                 self.assertEqual(len(gh_args.read_text().splitlines()), calls)
 
     def test_snapshot_or_invalid_release_tag_is_rejected_before_work(self):
