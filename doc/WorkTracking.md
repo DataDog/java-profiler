@@ -216,14 +216,16 @@ result alone does not confirm coverage of the required checks.
    results in a ticket comment labeled `Recovery`. A check that only confirms
    recovery is not evidence for any acceptance criterion.
 
-   If the engineer records that the failure did not come from the change, rerun
-   the affected production checks on the same candidate, as the
+   If the engineer records evidence that the failure did not come from the
+   change, such as an infrastructure failure, rerun the affected production
+   checks on the same candidate. Use the signal that the
    [production verification table](#production-verification-for-a-library)
-   specifies. Otherwise, a replacement candidate meets **Ready for Deploy**
-   again, including the independent verifier, and goes through steps 1 and 2.
-   It needs fresh passing evidence for every acceptance criterion.
+   names for the change kind. Otherwise, unless the engineer withdraws the
+   change, a replacement candidate meets **Ready for Deploy** again, including
+   the independent verifier, and goes through steps 1 and 2. It needs fresh
+   passing evidence for every acceptance criterion.
 
-   Run each recheck against the actual release, run, or session of the
+   Run each recheck on the release, run, or session that contains the
    candidate, under the agreed check conditions.
 
    If the engineer withdraws the change, record that decision and why on the
@@ -241,7 +243,7 @@ result alone does not confirm coverage of the required checks.
 | --- | --- |
 | Ships in the library artifact | The [release train](building/ReleaseTrain.md) publishes the release containing the change to Maven Central. Verification completes when that release's dd-trace-java dependency bump PR merges with green CI, including profiling integration tests. When the bump is skipped because the release is older than dd-trace-java's pin, verify on publication instead: confirm the change is present in the published release and record the skip warning on the ticket. Track customer telemetry at release level, not per ticket. |
 | Repository machinery (CI, hooks, release automation, `utils/` scripts) | Verify the machinery's next real run on `main` after merge. After recovery, use a later real run on `main` that includes the change. |
-| Agent configuration (`AGENTS.md`, skills) | The assignee verifies the changed rule on `main` in a fresh agent session with normal harness settings. The session must do real tracked work on another ticket that exercises the rule. Leave the check pending until such a session occurs. If no other ticket exercises the rule within 4 weeks after merge, the assignee files a linked ticket for real work that exercises the rule. If that work is not scheduled, the engineer decides whether the criterion stays pending or changes, and records the decision on the ticket. Record the result and session on the original ticket. |
+| Agent configuration (`AGENTS.md`, skills) | The assignee verifies the changed rule on `main` in a fresh agent session with normal harness settings. The session must do real tracked work on another ticket that exercises the rule. Leave the check pending until such a session occurs. If no other ticket exercises the rule within 4 weeks after merge, the assignee files a linked ticket for real work that exercises the rule. If that work has not started 4 weeks later, the engineer decides whether the criterion stays pending or changes, and records the decision on the ticket. Record the result and session on the original ticket. |
 | Docs only, with no operational effect | No `production-check` criteria by default. |
 
 If more than one kind applies, use the strictest verification that applies.
