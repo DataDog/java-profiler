@@ -1941,7 +1941,9 @@ void HotspotSupport::buildDumpClasses() {
     size_t mask = capacity - 1;
     long long beyond_tag_range = 0;
     for (int c = 0; c < count; c++) {
-        const void* klass = VMKlass::fromJavaClass(jni, _dump_jclasses[c]);
+        // fromJavaClass_or_null: checked JNI must not reach the injected-field
+        // read here either; a skipped class just leaves its lazy frames unknown.
+        const void* klass = VMKlass::fromJavaClass_or_null(jni, _dump_jclasses[c]);
         if (klass == nullptr) {
             continue;
         }
