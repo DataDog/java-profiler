@@ -836,12 +836,14 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                 FrameTypeId type = details && level >= 1 && level <= 3 ? FRAME_C1_COMPILED : FRAME_JIT_COMPILED;
 
                 VMMethod* method = nm->method();
-                jmethodID method_id = method->id();
+                // nm->method() is null for an unreadable Method*; never call a member on it.
+                jmethodID method_id = method != nullptr ? method->id() : JMETHODID_NOT_WALKABLE;
                 HotspotSupport::fillJavaFrame(frames[depth++], type, 0, method_id, method);
 
                 // Prologue/epilogue unwinds can reach a return barrier without the frame-size step.
                 if (features.carrier_frames && VMContinuationEntry::type_size() == 0) {
-                    VMConstMethod* const_method = VMConstMethod::cast_or_null(method->readableConstMethod());
+                    VMConstMethod* const_method =
+                            method != nullptr ? VMConstMethod::cast_or_null(method->readableConstMethod()) : nullptr;
                     continuation_stack_args = const_method != nullptr ? const_method->stackArgWords() : -1;
                     // ConstMethod arguments do not determine an OSR frame's extension.
                     // Unknown selects validated thread-entry recovery at a frozen boundary.
