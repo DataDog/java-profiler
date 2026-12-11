@@ -233,19 +233,6 @@ FrozenRecovery FrozenStackWalker::append(VMThread* thread, const void* sampled_p
             } else {
                 return FrozenRecovery::Failed;
             }
-            if (sp < end) {
-                const void* next_pc = stripPointer(((const void**)sp)[-1]);
-                VMNMethod* next = CodeHeap::findNMethod(next_pc);
-                if (next != nullptr && next->isInterpreter()) {
-                    uintptr_t fp;
-                    uintptr_t fp_slot = sp - 2 * sizeof(uintptr_t);
-                    if (!relativePointer(fp_slot, *(intptr_t*)fp_slot, low, high, fp)
-                            || fp < low + 2 * sizeof(uintptr_t) || fp > high) return FrozenRecovery::Failed;
-                    if (!relativePointer(fp, ((intptr_t*)fp)[-2], low, high, unextended_sp)) {
-                        return FrozenRecovery::Failed;
-                    }
-                }
-            }
         }
         uintptr_t parent = readOop(chunk, layout.parent);
         if (parent == chunk) return FrozenRecovery::Failed;
