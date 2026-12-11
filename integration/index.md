@@ -13,6 +13,23 @@ Tests dd-trace-java compatibility with ddprof across multiple JDK versions and p
 
 <details markdown="1">
 <summary>
+<strong>2026-12-11 14:08</strong> | ✅ | main | Pipeline [#160152247](https://gitlab.ddbuild.io/DataDog/java-profiler/-/pipelines/160152247)
+</summary>
+
+**Version:** unknown
+**Commit:** 77dda378
+
+| Metric | Value |
+|--------|-------|
+| Jobs | 34 |
+| Passed | 30 |
+| Failed | 0 |
+| Quarantined (non-gating) | 4 |
+
+</details>
+
+<details markdown="1">
+<summary>
 <strong>2026-12-11 14:03</strong> | ✅ | main | Pipeline [#160151780](https://gitlab.ddbuild.io/DataDog/java-profiler/-/pipelines/160151780)
 </summary>
 
@@ -24,6 +41,7 @@ Tests dd-trace-java compatibility with ddprof across multiple JDK versions and p
 | Jobs | 30 |
 | Passed | 30 |
 | Failed | 0 |
+| Quarantined (non-gating) | N/A |
 
 </details>
 
@@ -40,6 +58,7 @@ Tests dd-trace-java compatibility with ddprof across multiple JDK versions and p
 | Jobs | 30 |
 | Passed | 30 |
 | Failed | 0 |
+| Quarantined (non-gating) | N/A |
 
 </details>
 
@@ -56,6 +75,7 @@ Tests dd-trace-java compatibility with ddprof across multiple JDK versions and p
 | Jobs | 30 |
 | Passed | 29 |
 | Failed | 1 |
+| Quarantined (non-gating) | N/A |
 
 **Failed Configs:** glibc-arm64-openj9-jdk8
 
@@ -74,6 +94,7 @@ Tests dd-trace-java compatibility with ddprof across multiple JDK versions and p
 | Jobs | 30 |
 | Passed | 30 |
 | Failed | 0 |
+| Quarantined (non-gating) | N/A |
 
 </details>
 
@@ -90,6 +111,7 @@ Tests dd-trace-java compatibility with ddprof across multiple JDK versions and p
 | Jobs | 30 |
 | Passed | 30 |
 | Failed | 0 |
+| Quarantined (non-gating) | N/A |
 
 </details>
 
@@ -106,6 +128,7 @@ Tests dd-trace-java compatibility with ddprof across multiple JDK versions and p
 | Jobs | 30 |
 | Passed | 30 |
 | Failed | 0 |
+| Quarantined (non-gating) | N/A |
 
 </details>
 
@@ -122,6 +145,7 @@ Tests dd-trace-java compatibility with ddprof across multiple JDK versions and p
 | Jobs | 30 |
 | Passed | 30 |
 | Failed | 0 |
+| Quarantined (non-gating) | N/A |
 
 </details>
 
@@ -138,6 +162,7 @@ Tests dd-trace-java compatibility with ddprof across multiple JDK versions and p
 | Jobs | 30 |
 | Passed | 30 |
 | Failed | 0 |
+| Quarantined (non-gating) | N/A |
 
 </details>
 
@@ -154,24 +179,7 @@ Tests dd-trace-java compatibility with ddprof across multiple JDK versions and p
 | Jobs | 30 |
 | Passed | 30 |
 | Failed | 0 |
-
-</details>
-
-<details markdown="1">
-<summary>
-<strong>2026-12-11 11:57</strong> | ⚠️ | main | Pipeline [#160099671](https://gitlab.ddbuild.io/DataDog/java-profiler/-/pipelines/160099671)
-</summary>
-
-**Version:** unknown
-**Commit:** 99ae7afc
-
-| Metric | Value |
-|--------|-------|
-| Jobs | 30 |
-| Passed | 29 |
-| Failed | 1 |
-
-**Failed Configs:** glibc-arm64-hotspot-jdk8
+| Quarantined (non-gating) | N/A |
 
 </details>
 
