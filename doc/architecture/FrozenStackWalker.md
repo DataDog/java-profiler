@@ -87,7 +87,8 @@ Before appending any frozen caller, `walkVM` marks the trace truncated. It resto
 the prior truncation state only when every reachable chunk and inline scope was
 consumed successfully. Partial output remains useful when recovery fails, but its
 trace stays truncated. Carrier recovery has its own validation and can still fail
-after complete Java caller recovery.
+after complete Java caller recovery. If the walk crossed freeze/thaw runtime frames,
+the trace stays truncated at every boundary kind, including a verified thawed one.
 
 Debug counters report each recovery outcome. `walkvm_frozen_recovered` counts
 complete recoveries. `walkvm_frozen_declined` counts boundaries where a precondition

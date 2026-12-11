@@ -398,7 +398,9 @@ Caveats:
 
 HotSpot can leave older virtual-thread callers frozen in heap `StackChunk` objects
 after a partial thaw. `walkVM` classifies continuation boundaries with `ContBoundary`:
-a verified thawed boundary proves no callers remain frozen. A verified return
+a verified thawed boundary proves no callers remain frozen. That proof does not hold
+when the walk crossed freeze/thaw runtime frames first: the transition was in
+progress, so the trace stays truncated at every boundary kind. A verified return
 barrier first marks the trace truncated, then attempts bounded heap-caller
 recovery where the sampled state, collector and layout permit it. Complete heap
 recovery removes only this boundary's new truncation; unavailable or incomplete
