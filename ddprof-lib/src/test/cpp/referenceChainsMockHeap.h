@@ -20,10 +20,13 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <map>
+#include <set>
 #include <string>
 #include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "os.h"
@@ -78,9 +81,6 @@ public:
     JNIEnv_ mock_jni{};
 
     std::unordered_map<void *, jlong> tags;
-    std::unordered_set<void *> fail_get_tag;
-    std::unordered_set<void *> fail_get_superclass;
-    std::unordered_set<void *> malformed_interfaces;
     std::vector<ScriptedClass> classes;
     std::vector<ScriptedEdge> script;
     std::vector<jlong> node_tags;
@@ -108,6 +108,7 @@ public:
     // GetObjectsWithTags(); each injects the real failure it names, leaving
     // the pending exception mock_ExceptionCheck()/ExceptionClear() model.
     bool fail_ensure_local_capacity = false;  // EnsureLocalCapacity -> JNI_ENOMEM + pending exception
+    bool fail_new_global_ref = false;        // NewGlobalRef -> nullptr + pending exception
     int fail_ensure_local_capacity_on_gotw_call = 0;  // >0: fail only the capacity call after that GetObjectsWithTags count
     bool fail_new_object_array = false;      // NewObjectArray -> nullptr + pending exception, no holder registered
     int fail_set_element_at = -1;            // array idx whose SetObjectArrayElement raises instead of recording
@@ -162,12 +163,15 @@ public:
     // "java/security/ProtectionDomain", "java/lang/ThreadLocal$ThreadLocalMap",
     // "java/lang/Thread").
     std::unordered_map<std::string, void *> find_classes;
+    std::set<std::string> fail_find_class_names;
+    std::map<std::pair<jclass, jclass>, bool> is_assignable;
     // Fake class returned by mock_GetObjectClass() for unregistered objects
     // (walkCandidateThreadLocals()'s fresh-anchor admission path).
     void *thread_class = nullptr;
 
     // DeleteGlobalRef call count (see mock_DeleteGlobalRef).
     int global_refs_deleted_ = 0;
+    int global_refs_created_ = 0;
 
     // GetClassSignature call count (see mock_GetClassSignature).
     int class_signature_calls_ = 0;
@@ -271,6 +275,7 @@ public:
         jni_tbl.FindClass = &mock_FindClass;
         jni_tbl.GetObjectClass = &mock_GetObjectClass;
         jni_tbl.GetSuperclass = &mock_JniGetSuperclass;
+        jni_tbl.IsAssignableFrom = &mock_JniIsAssignableFrom;
         jni_tbl.NewGlobalRef = &mock_NewGlobalRef;
         jni_tbl.DeleteGlobalRef = &mock_DeleteGlobalRef;
         jni_tbl.EnsureLocalCapacity = &mock_EnsureLocalCapacity;
@@ -343,10 +348,6 @@ public:
 
     static jvmtiError JNICALL mock_GetTag(jvmtiEnv *, jobject object, jlong *tag_ptr) {
         MockAllocPause alloc_pause;
-        if (active_fixture->fail_get_tag.count(object) > 0) {
-            *tag_ptr = 0;
-            return JVMTI_ERROR_INTERNAL;
-        }
         int idx = active_fixture->indexOfNode(object);
         if (idx >= 0) {
             *tag_ptr = active_fixture->node_tags[idx];
@@ -429,10 +430,6 @@ public:
         return JVMTI_ERROR_NONE;
     }
     static jclass JNICALL mock_JniGetSuperclass(JNIEnv *, jclass cls) {
-        if (active_fixture->fail_get_superclass.count(cls) > 0) {
-            active_fixture->pending_exception = true;
-            return nullptr;
-        }
         auto it = active_fixture->field_decode_hierarchy.find(cls);
         return it == active_fixture->field_decode_hierarchy.end()
                        ? nullptr
@@ -443,11 +440,6 @@ public:
         auto it = active_fixture->field_decode_hierarchy.find(cls);
         if (it == active_fixture->field_decode_hierarchy.end()) {
             return JVMTI_ERROR_INVALID_CLASS;
-        }
-        if (active_fixture->malformed_interfaces.count(cls) > 0) {
-            *count_ptr = 1;
-            *ifaces_ptr = nullptr;
-            return JVMTI_ERROR_NONE;
         }
         const std::vector<void *> &ifaces = it->second.interfaces;
         *count_ptr = (jint)ifaces.size();
@@ -494,9 +486,15 @@ public:
 
     // expandFrontier()/admitStaticFieldRoots() resolve java/lang/Object once as the holder array's
     // element type - a non-null fake jclass is all it needs (the type is never introspected, only
-    // passed to NewObjectArray()).
+    // passed to NewObjectArray()). Names in fail_find_class_names return nullptr with a pending
+    // exception, like a real FindClass failure, so resolve paths can be driven through their
+    // per-interface retry semantics.
     static jclass JNICALL mock_FindClass(JNIEnv *, const char *name) {
         MockAllocPause alloc_pause;
+        if (active_fixture->fail_find_class_names.count(name) > 0) {
+            active_fixture->pending_exception = true;
+            return nullptr;
+        }
         auto it = active_fixture->find_classes.find(name);
         if (it != active_fixture->find_classes.end()) {
             return (jclass)it->second;
@@ -511,11 +509,30 @@ public:
         return (jclass)active_fixture->thread_class;
     }
 
+    // Class-shape classification (classImplementsContainerOrMap) asks IsAssignableFrom(klass,
+    // iface); the fixture keys the answer on the (klass, iface) pointer pair, defaulting to false
+    // - only pairs registered here answer true (tests write is_assignable directly).
+    static jboolean JNICALL mock_JniIsAssignableFrom(JNIEnv *, jclass from,
+                                                      jclass to) {
+        MockAllocPause alloc_pause;
+        auto it = active_fixture->is_assignable.find({from, to});
+        return it != active_fixture->is_assignable.end() && it->second
+                   ? JNI_TRUE
+                   : JNI_FALSE;
+    }
+
 
     // The production code wraps that fake jclass in a global ref (a real local ref would dangle
-    // across JNI-entered test seams - see _cached_object_class's own comment).
+    // across JNI-entered test seams - see _cached_object_class's own comment). Counted so tests
+    // can assert the ref wrap actually happened (an echoed local ref would be indistinguishable
+    // by pointer). fail_new_global_ref simulates the OOM path: null result + pending exception.
     static jobject JNICALL mock_NewGlobalRef(JNIEnv *, jobject obj) {
         MockAllocPause alloc_pause;
+        active_fixture->global_refs_created_++;
+        if (active_fixture->fail_new_global_ref) {
+            active_fixture->pending_exception = true;
+            return nullptr;
+        }
         return obj;
     }
 

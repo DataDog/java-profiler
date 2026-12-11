@@ -74,6 +74,14 @@ jlong resolveThreadLocalMapClassTag(jvmtiEnv *jvmti, JNIEnv *jni) {
   return tag;
 }
 
+// The container interfaces classImplementsContainerOrMap() tests against.
+enum class ContainerInterface : u8 { COLLECTION, MAP };
+
+const char *containerInterfaceName(ContainerInterface iface) {
+  return iface == ContainerInterface::COLLECTION ? "java/util/Collection"
+                                                 : "java/util/Map";
+}
+
 } // namespace
 
 void ReferenceChainTracker::replayAnchorObservations(
@@ -246,8 +254,7 @@ ReferenceChainTracker::collectStaticFieldAnchorsForRotation(
           auto shape_it =
               _class_shape_cache.find(_static_anchor_own_class_tags[i]);
           is_container = shape_it != _class_shape_cache.end() &&
-                         (shape_it->second == (u8)AnchorClassShape::CONTAINER ||
-                          shape_it->second == (u8)AnchorClassShape::UNKNOWN_TRUNCATED);
+                         shape_it->second == (u8)AnchorClassShape::CONTAINER;
         }
         if (is_container) {
           if (i < _anchor_container_cursor) {
@@ -309,15 +316,14 @@ ReferenceChainTracker::collectStaticFieldAnchorsForRotation(
       }
       auto shape_it = _class_shape_cache.find(shape_tag);
       bool keep = shape_it == _class_shape_cache.end() ||
-                  shape_it->second == (u8)AnchorClassShape::CONTAINER ||
-                  shape_it->second == (u8)AnchorClassShape::UNKNOWN_TRUNCATED;
+                  shape_it->second == (u8)AnchorClassShape::CONTAINER;
       if (!keep && known != _static_anchor_index_class_tags.end()) {
         // Classified non-container and still indexed: the other tier's scan can select it,
         // so the fresh lane spends the turn here.
         fresh_spent_tags.push_back(anchor.tag);
         continue;
       }
-      // Evicted non-container (no fair-tier fallback) and container/unknown/truncated shapes
+      // Evicted non-container (no fair-tier fallback) and container/unknown shapes
       // alike: the preserved queued turn is this holder's only rotation walk, so it is spent as
       // a fresh pick - spending it without a fallback would strand the holder until
       // re-enumeration and no re-enlist could restore the served turn.
@@ -467,8 +473,7 @@ void ReferenceChainTracker::advancePendingLocalAnchorEvictionCursor() {
     auto shape = _class_shape_cache.find(
         _pending_local_anchors[_pending_local_evict_cursor].class_tag);
     if (shape == _class_shape_cache.end() ||
-        (shape->second != (u8)AnchorClassShape::CONTAINER &&
-         shape->second != (u8)AnchorClassShape::UNKNOWN_TRUNCATED)) {
+        shape->second != (u8)AnchorClassShape::CONTAINER) {
       break;
     }
     _pending_local_evict_cursor++;
@@ -485,8 +490,7 @@ bool ReferenceChainTracker::localHolderNeedsObservation(
     jlong tag, jlong own_class_tag) const {
   auto shape = _class_shape_cache.find(own_class_tag);
   if (shape != _class_shape_cache.end() &&
-      shape->second != (u8)AnchorClassShape::CONTAINER &&
-      shape->second != (u8)AnchorClassShape::UNKNOWN_TRUNCATED) {
+      shape->second != (u8)AnchorClassShape::CONTAINER) {
     return false;
   }
   if (_static_anchor_index_tags.count(tag) > 0 ||
@@ -507,8 +511,7 @@ void ReferenceChainTracker::noteLocalRootHolder(jlong tag,
                                                 jlong own_class_tag) {
   auto shape = _class_shape_cache.find(own_class_tag);
   if (shape != _class_shape_cache.end() &&
-      shape->second != (u8)AnchorClassShape::CONTAINER &&
-      shape->second != (u8)AnchorClassShape::UNKNOWN_TRUNCATED) {
+      shape->second != (u8)AnchorClassShape::CONTAINER) {
     return; // classified non-container: never indexed
   }
   if (_static_anchor_index_tags.count(tag) > 0) {
@@ -575,12 +578,8 @@ void ReferenceChainTracker::resolvePendingLocalAnchors() {
     }
     auto shape = _class_shape_cache.find(pending.class_tag);
     if (shape == _class_shape_cache.end() ||
-        (shape->second != (u8)AnchorClassShape::CONTAINER &&
-         shape->second != (u8)AnchorClassShape::UNKNOWN_TRUNCATED)) {
+        shape->second != (u8)AnchorClassShape::CONTAINER) {
       continue; // non-container, or still unclassified: dropped (see the buffer's comment).
-                // UNKNOWN_TRUNCATED indexes like a container: the bounded walk could not prove
-                // a non-match, so the holder keeps its selection eligibility (isSelectableAnchor
-                // accepts the same shapes).
     }
     if (_local_anchor_tags.size() >= LOCAL_ANCHOR_INDEX_CAP && !compacted) {
       // At most one compaction attempt per call. After a compaction that removed nothing (local
@@ -777,8 +776,7 @@ bool ReferenceChainTracker::isSelectableAnchor(const FrontierEntry &entry,
   }
   auto shape = _class_shape_cache.find(own_class_tag);
   return shape != _class_shape_cache.end() &&
-         (shape->second == (u8)AnchorClassShape::CONTAINER ||
-          shape->second == (u8)AnchorClassShape::UNKNOWN_TRUNCATED);
+         shape->second == (u8)AnchorClassShape::CONTAINER;
 }
 
 void ReferenceChainTracker::indexAnchorForRotation(jlong tag,
@@ -832,149 +830,53 @@ void ReferenceChainTracker::indexAnchorForRotation(jlong tag,
   }
 }
 
-bool ReferenceChainTracker::resolveContainerInterfaceTags(
-    jvmtiEnv *jvmti, JNIEnv *jni) {
-  if (_collection_iface_class_tag != 0 && _map_iface_class_tag != 0) {
+bool ReferenceChainTracker::resolveContainerInterfaces(JNIEnv *jni) {
+  if (_collection_iface_class != nullptr && _map_iface_class != nullptr) {
     return true;
   }
-  // resolveLoadedClasses() tags every loaded class (including these bootstrap interfaces) with its
-  // class-tag-allocator tag (a NEGATIVE value - see classTagAllocator.h's header comment) before
-  // any anchor can be admitted, but classify defensively: if an interface object somehow carries
-  // no tag yet, mint one via ClassTagAllocator::getOrMint() (as resolveLoadedClasses() does) so
-  // the comparison below is well-defined.
-  struct Iface {
-    const char *name;
-    jlong *tag_out;
-  };
-  Iface ifaces[2] = {{"java/util/Collection", &_collection_iface_class_tag},
-                     {"java/util/Map", &_map_iface_class_tag}};
-  for (const Iface &iface : ifaces) {
-    if (*iface.tag_out != 0) {
+  // Both interfaces are bootstrap classes: once resolved they are held as JNI global refs for the
+  // tracker's lifetime (java/util/Collection and java/util/Map never unload), the same pattern as
+  // _cached_object_class. resolveLoadedClasses() tags every loaded class before any anchor can be
+  // admitted; the tags are irrelevant here - IsAssignableFrom compares the class objects.
+  for (ContainerInterface iface :
+       {ContainerInterface::COLLECTION, ContainerInterface::MAP}) {
+    jclass &slot = iface == ContainerInterface::COLLECTION ? _collection_iface_class
+                                                           : _map_iface_class;
+    if (slot != nullptr) {
       continue;
     }
-    // Each interface is resolved independently: a transient JVMTI error on
-    // one of them (GetTag/SetTag/FindClass failing for exactly one) must not
-    // abort the other's resolution - the already-resolved tag stays cached in
-    // its slot either way, and a per-interface failure only leaves THAT tag
-    // at 0 for this call (the caller treats a false return as "shapes
-    // unknown this pass" and retries on the next reconcile). Failing the
-    // whole call on the first error would keep both anchors unclassified for
-    // as long as one interface keeps erroring, even though the other resolved
-    // fine.
-    jclass local = jni->FindClass(iface.name);
+    // Each interface is resolved independently: a transient FindClass failure on one of them must
+    // not abort the other's resolution - the already-resolved global ref stays cached either way,
+    // and a per-interface failure only leaves THAT ref at nullptr for this call (the caller
+    // treats a false return as "shapes unknown this pass" and retries on the next reconcile).
+    jclass local = jni->FindClass(containerInterfaceName(iface));
     if (jniExceptionCheck(jni) || local == nullptr) {
       jni->ExceptionClear();
       continue;
     }
-    jlong tag = ClassTagAllocator::getOrMint(jvmti, local);
-    if (tag != 0) {
-      *iface.tag_out = tag;
-    }
+    slot = static_cast<jclass>(jni->NewGlobalRef(local));
     jni->DeleteLocalRef(local);
-    // A per-interface GetTag/SetTag failure leaves that tag at 0 - the final
-    // check below reports false only if an interface genuinely has no tag,
-    // never as an early abort that skips the other interface.
+    if (slot == nullptr) {
+      // NewGlobalRef failed (OOM) and pends OutOfMemoryError: clear it so the caller's later JNI
+      // calls (GetObjectsWithTags, IsAssignableFrom) never run with a pending exception, and
+      // leave the slot null - the next reconcile retries.
+      jni->ExceptionClear();
+    }
   }
-  return _collection_iface_class_tag != 0 && _map_iface_class_tag != 0;
+  return _collection_iface_class != nullptr && _map_iface_class != nullptr;
 }
 
 ReferenceChainTracker::AnchorClassShape
-ReferenceChainTracker::classImplementsContainerOrMap(jvmtiEnv *jvmti,
-                                                      JNIEnv *jni,
-                                                      jclass klass) {
-  // LIFO (depth-first) walk over superclasses and interfaces; the 64-pop budget includes duplicate
-  // tagged classes so hierarchy diamonds cannot expand this per-class walk without a bound.
-  std::vector<jclass> work;
-  std::unordered_set<jlong> visited;
-  work.push_back(klass);
-  bool found = false;
-  bool incomplete = false;
-  int hops = 0;
-  while (!found && !work.empty() && hops++ < 64) {
-    jclass cur = work.back();
-    work.pop_back();
-    jlong cur_tag = 0;
-    if (jvmti->GetTag(cur, &cur_tag) != JVMTI_ERROR_NONE || cur_tag == 0) {
-      incomplete = true;
-      // Early exit: the popped ref is this walk's own (GetSuperclass/ GetImplementedInterfaces
-      // local, or the caller's klass) - delete it like the loop bottom does, or the long-lived
-      // engine thread leaks a JNI local ref per untagged hop.
-      if (cur != klass) {
-        jni->DeleteLocalRef(cur);
-      }
-      continue;
-    }
-    if (visited.count(cur_tag) > 0) {
-      // Early exit: same local-ref ownership as above - delete before continuing (a hierarchy
-      // diamond revisits interfaces here).
-      if (cur != klass) {
-        jni->DeleteLocalRef(cur);
-      }
-      continue;
-    }
-    visited.insert(cur_tag);
-    if (cur_tag == _collection_iface_class_tag ||
-        cur_tag == _map_iface_class_tag) {
-      found = true;
-      // The popped `cur` ref never reaches the loop's bottom delete.
-      if (cur != klass) {
-        jni->DeleteLocalRef(cur);
-      }
-      break;
-    }
-    jclass super = jni->GetSuperclass(cur);
-    if (jniExceptionCheck(jni)) {
-      incomplete = true;
-      if (super != nullptr) {
-        jni->DeleteLocalRef(super);
-      }
-    } else if (super != nullptr) {
-      work.push_back(super);
-    }
-    jint iface_count = 0;
-    jclass *ifaces = nullptr;
-    jvmtiError interfaces_error =
-        jvmti->GetImplementedInterfaces(cur, &iface_count, &ifaces);
-    if (interfaces_error == JVMTI_ERROR_NONE) {
-      if (iface_count > 0 && ifaces == nullptr) {
-        incomplete = true;
-      } else if (ifaces != nullptr) {
-        for (jint i = 0; i < iface_count; i++) {
-          if (ifaces[i] == nullptr) {
-            // A null element hides an unexamined interface, like a lookup error does.
-            incomplete = true;
-          } else {
-            work.push_back(ifaces[i]);
-          }
-        }
-      }
-    } else {
-      incomplete = true;
-    }
-    if (ifaces != nullptr) {
-      jvmti->Deallocate(reinterpret_cast<unsigned char *>(ifaces));
-    }
-    // `cur` is either the caller-provided klass (caller-managed ref - NOT deleted here) or a ref
-    // this walk minted (GetSuperclass/ GetImplementedInterfaces locals, deleted immediately after
-    // use).
-    if (cur != klass) {
-      jni->DeleteLocalRef(cur);
-    }
-  }
-  // Single exit: every remaining ref minted into `work` (budget exhaustion or the found-break)
-  // is deleted here rather than leaking locals for the process lifetime (the engine thread never
-  // detaches).
-  bool truncated = incomplete || (!found && !work.empty());
-  for (jclass r : work) {
-    if (r != nullptr && r != klass) {
-      jni->DeleteLocalRef(r);
-    }
-  }
-  if (found) {
-    return AnchorClassShape::CONTAINER;
-  }
-  return truncated ? AnchorClassShape::UNKNOWN_TRUNCATED
-                   : AnchorClassShape::NON_CONTAINER;
+ReferenceChainTracker::classImplementsContainerOrMap(JNIEnv *jni, jclass klass) {
+  // JNI IsAssignableFrom answers from the JVM's precomputed transitive supertype metadata (the
+  // secondary-super list carries the transitive interface closure), so the classification is
+  // conclusive: no hierarchy traversal, no bounds, no truncation semantics. The interfaces must
+  // be resolved first (resolveContainerInterfaces()); a nullptr target would be undefined JNI
+  // behavior, not a false answer.
+  return jni->IsAssignableFrom(klass, _collection_iface_class) == JNI_TRUE ||
+                 jni->IsAssignableFrom(klass, _map_iface_class) == JNI_TRUE
+             ? AnchorClassShape::CONTAINER
+             : AnchorClassShape::NON_CONTAINER;
 }
 
 std::vector<jlong>
@@ -1017,13 +919,14 @@ void ReferenceChainTracker::reconcileAnchorClassShapes(jvmtiEnv *jvmti,
   if (unknown.empty()) {
     return;
   }
-  if (!resolveContainerInterfaceTags(jvmti, jni)) {
+  if (!resolveContainerInterfaces(jni)) {
     return;
   }
-  // The per-class interface walk below mints local refs (GetSuperclass, GetImplementedInterfaces)
-  // that are only deleted as the BFS pops them; bound the outstanding count explicitly rather than
-  // relying on the JVM to grow the local-ref table.
-  if (jni->EnsureLocalCapacity(512) < 0 || jniExceptionCheck(jni)) {
+  // GetObjectsWithTags hands back one local ref per resolved class (up to
+  // ANCHOR_SHAPE_RECONCILE_BUDGET per batch) and the loop deletes them one at a time; JNI only
+  // guarantees 16 outstanding local refs, so reserve the batch explicitly.
+  if (jni->EnsureLocalCapacity(ANCHOR_SHAPE_RECONCILE_BUDGET + 16) < 0 ||
+      jniExceptionCheck(jni)) {
     jni->ExceptionClear();
     return;
   }
@@ -1055,7 +958,7 @@ void ReferenceChainTracker::reconcileAnchorClassShapes(jvmtiEnv *jvmti,
       }
       continue;
     }
-    AnchorClassShape shape = classImplementsContainerOrMap(jvmti, jni, klass);
+    AnchorClassShape shape = classImplementsContainerOrMap(jni, klass);
     _class_shape_cache[class_tag] = (u8)shape;
     // GetObjectsWithTags() returned a local ref for every resolved class - this runs on the
     // long-lived BFS thread, where undeleted locals accumulate until detach and pin their classes

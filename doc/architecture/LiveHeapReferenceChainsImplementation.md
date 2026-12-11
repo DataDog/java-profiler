@@ -219,15 +219,15 @@ An object can change after its first expansion. For example, a long-lived collec
 - **Local share.** Holders that root enumeration reports as `STACK_LOCAL` or `JNI_LOCAL` roots.
   `heapRootCallback()` passes them to `noteLocalRootHolder()`. A holder is indexed only after
   `reconcileAnchorClassShapes()` classifies its class as implementing `java.util.Collection` or
-  `java.util.Map` (or leaves a bounded hierarchy walk truncated - see below). A confirmed collection remains selectable after expansion reparents it into a
+  `java.util.Map`. A confirmed collection remains selectable after expansion reparents it into a
   deeper chain, so the tracker still observes replacement backing storage such as a resized
   `HashMap.table`. Local holders of any other class are never indexed.
 
 Classification needs JNI, which the heap-root callback cannot use. A holder whose class is not
 yet classified waits in `_pending_local_anchors`, capped at 1024 entries.
 `resolvePendingLocalAnchors()` runs after each `reconcileAnchorClassShapes()`. It indexes the
-confirmed collections and holders whose walk ended truncated, and drops everything else,
-including holders whose class is still unclassified. The next root enumeration reports a dropped holder again. Reconciliation
+confirmed collections and drops everything else, including holders whose class is still
+unclassified. The next root enumeration reports a dropped holder again. Reconciliation
 classifies pending holder classes before unclassified durable-anchor classes, within the
 128-classes-per-pass budget. When the pending buffer is full, a holder already confirmed as a
 collection (met while the local share is at its cap) evicts the oldest entry not confirmed as a
@@ -240,11 +240,13 @@ class tag and index position. A root first reported before its class was tagged 
 the later edge that delivers the resolved tag upgrades it in place, or a reparented holder could
 never re-enter the container-shape fallback.
 
-`classImplementsContainerOrMap()` walks at most 64 worklist entries per class (duplicate
-interfaces consume entries). A walk that ends without proving a non-match - missing metadata, a
-failed hierarchy lookup, or pending entries at the 64-pop limit - caches `UNKNOWN_TRUNCATED`,
-which keeps the holder selectable; only a complete no-match walk caches `NON_CONTAINER`. The
-shape cache uses process-lifetime class tags and survives search restarts.
+`classImplementsContainerOrMap()` classifies with two JNI `IsAssignableFrom` calls against the
+cached `java/util/Collection` and `java/util/Map` global refs. The JVM answers from its
+precomputed transitive supertype metadata (the secondary-super list carries the transitive
+interface closure), so the classification is conclusive with no hierarchy traversal and no
+truncation. `resolveContainerInterfaces()` resolves each interface independently; an unresolved
+interface defers all classification to the next pass. The shape cache uses process-lifetime
+class tags and survives search restarts.
 
 Anchor selection skips entries whose frontier lookup fails or whose state is `ABANDONED`; the
 index itself is compacted only by local-share compaction and durable-cap eviction, not per
