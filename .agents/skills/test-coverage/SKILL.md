@@ -21,7 +21,14 @@ matrix. Optional arguments: `ref=<git ref>` (default `origin/main`) and
 
 Stop and report on the first failure:
 - A container runtime answers: `podman info`, else `docker info`. Use it as `RT` for
-  every cell. Docker on macOS needs `colima start` first.
+  every cell. Docker on macOS needs `colima start` first. Podman's `run` and `build`
+  fail outside the CI network (the `ddtool` credential helper times out), and Docker
+  Desktop may demand a sign-in that `docker info` does not show: test with `RT ps`
+  and `RT run --rm <image> true`, not `info`. With colima, `docker` still points at
+  Docker Desktop: run every docker command, the cells included, as
+  `DOCKER_CONTEXT=colima` (set it with `export DOCKER_CONTEXT=colima && ` in front of
+  a cell's `cd`; do not change the user's default context). Start colima with at
+  least `--memory 16`.
 - The host has `java`, `python3` and `curl` on `PATH`, and a gcovr at least as new as the one in the base
   images (checked below): an older gcovr rejects the cells' tracefiles ("Wrong format
   version"). If the host's is older or missing, do not change the user's Python;
@@ -29,7 +36,8 @@ Stop and report on the first failure:
   `gcovr==<base image version>` into it, and put `$RUN/tools/venv/bin` first on `PATH`
   in step 4. Both are needed only for step 4, but check now.
 - Subagents cannot answer permission prompts. The agents need Bash allow rules for
-  `cd * && nohup bash -c './utils/run-containers-tests.sh*` and
+  `cd * && nohup bash -c './utils/run-containers-tests.sh*` (with colima also the form
+  that starts with `export DOCKER_CONTEXT=colima && `) and
   `mv -f */build/test-coverage/*` (for example in `.claude/settings.local.json`). If
   they are missing, tell the user before launching: otherwise every agent is denied
   and reports nothing run.
@@ -47,8 +55,9 @@ Stop and report on the first failure:
   newest version for the host check above. If it fails, that agent's first cell must
   pass `--rebuild-base`; the script then rebuilds the JDK images on top of it.
 
-Tell the user the slot count and that a native cell takes about 30 minutes before
-starting.
+Tell the user the slot count and that a native cell takes 10 to 20 minutes (first
+run on a new runtime: more, it builds the images) before starting. The full set of 7
+cells took about an hour with 2 slots.
 
 ## 2. Worktrees
 
@@ -76,7 +85,9 @@ Check that the worktree's `utils/run-containers-tests.sh` accepts `--coverage-ou
 
 Run at most `SLOTS` subagents at a time, in the background (general-purpose): launch
 the first `SLOTS` in one message, and launch the next one when an agent sends its
-final per-cell report (interim "waiting" notifications do not free a slot).
+final per-cell report (interim "waiting" notifications do not free a slot). With
+fewer slots than libcs, or uneven cell counts, give a free agent the leftover cells of
+the other libc: a cell takes its libc from `--libc`, not from its worktree's name.
 
 Cells per agent: the oldest and newest JDK of each of HotSpot (`8`, `25`), OpenJ9
 (`8-j9`, `17-j9`) and GraalVM (`17-graal`, `25-graal`) that CI tests on that platform
@@ -108,11 +119,15 @@ Give each agent this brief, filled in:
 > an earlier attempt's export itself. Start the cell detached so no tool
 > timeout kills it:
 > `cd <wt> && nohup bash -c './utils/run-containers-tests.sh --container=<RT>
-> --libc=<libc> --arch=<ARCH> --jdk=<jdk> --coverage-out=<cell> [--tests=<pattern>];
+> --libc=<libc> --arch=<ARCH> --jdk=<jdk> --test-max-heap=2g --coverage-out=<cell> [--tests=<pattern>];
 > echo $? > <cell>.exit' > <log> 2>&1 &`.
-> Then wait until `<cell>.exit` exists (Monitor with an until-loop, or a background
-> `while [ ! -f <cell>.exit ]; do sleep 60; done`, re-armed if it times out). Do not
-> start the next cell before the current one finishes.
+> (`--test-max-heap=2g` is needed on every cell: under the `-O0` JaCoCo build the
+> default 512m test heap makes the JFR parser of `ContextWallClockTest` run out of
+> memory, and the cell fails.)
+> Then wait until `<cell>.exit` exists (Monitor with an until-loop, re-armed if it
+> times out). Do not end your turn and do not send interim reports while a cell runs:
+> send the final report only when every cell has a `.status` file. Do not start the
+> next cell before the current one finishes.
 > Classify each cell from the exit code, `<cell>/cell.properties` and the log:
 > `passed` (exit 0); `failed` (a task failed on its own terms: compile error, test
 > failures, gtest failure — name the task and tests); `blocked` (no
