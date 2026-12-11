@@ -17,7 +17,7 @@ set -euo pipefail
 # Optional:
 # - CI_PROJECT_DIR: Project root (auto-detected if not set)
 # - JAVA_HOME: Java installation (must be set)
-# - TEST_DURATION: Test duration in seconds (default: 30)
+# - TEST_DURATION: Test duration in seconds (default: 60)
 
 # ========================================
 # Configuration
@@ -36,6 +36,9 @@ TEST_DURATION="${TEST_DURATION:-60}"
 TEST_THREADS=4
 CPU_ITERATIONS=10000
 ALLOC_RATE=1000
+# Must match -Ddd.profiling.upload.period below: the expected window count is
+# derived from it.
+UPLOAD_PERIOD=10
 VALIDATION_FAILURES=0
 SCENARIO1_FAILED=0
 SCENARIO2_FAILED=0
@@ -50,27 +53,68 @@ function log_info() {
   echo -e "${GREEN}[INFO]${NC} $*"
 }
 
-# newest_jfr <dir> — path of the most recently modified .jfr under <dir>, empty
-# when none exists. The debug dump_path holds one snapshot per upload period;
-# the newest covers the whole run window, directory order may not.
-# -nt per file instead of -exec ls -t {} + | head -1: find batches the exec
-# above ARG_MAX and ls -t orders only within a batch, so head -1 could return
-# a first-batch file rather than the globally newest one.
-newest_jfr() {
-  local newest="" f
-  # || true is not needed with this shape: the while loop reads find's output
-  # through a process substitution, so a missing <dir> fails only the
-  # substitution's find — the loop reads nothing, the function prints nothing,
-  # and always exits 0, keeping the caller's set -e assignment alive. Empty
-  # output drives the caller's not-found branch.
+# union_jfr <dir> <out-file> — concatenate every non-empty .jfr snapshot
+# under <dir>, oldest first, into <out-file>; prints the number of
+# concatenated files (0 for a missing or empty directory, without failing a
+# set -e caller). Mtime order because each chunk carries its own start time
+# and readers take chunks in file order; -ot selection sort stays portable
+# where `sort -z` and `find -printf` are not (busybox, macOS). Dumps are one
+# upload period apart, so the 1-second mtime granularity of -ot on bash 3.2
+# cannot reorder them. A 0-byte snapshot is a broken dump: it adds nothing to
+# the union and must not count as a window — min_windows already budgets a
+# lost window through its two-window subtraction.
+union_jfr() {
+  local dir="$1" out="$2" f i j tmp count=0
+  local enumeration_complete=false
+  local -a files=()
+  # An absent dump directory must stay survivable: a missing <dir> never
+  # runs find (the guard short-circuits) and a dangling symlink is walked
+  # by find with no records — either way only the marker reaches the loop,
+  # the function exits 0, and a count of 0 drives the caller's not-found
+  # branch. A find that fails mid-walk after printing some paths would
+  # otherwise validate a partial listing and could pass the window gate
+  # over snapshots it did not see, so the marker is emitted when — and only
+  # when — find ran to completion: no marker means an incomplete listing
+  # and the caller fails instead of validating what was printed.
   while IFS= read -r -d '' f; do
-    if [ -z "${newest}" ] || [ "${f}" -nt "${newest}" ]; then
-      newest="${f}"
+    if [ -z "${f}" ]; then
+      enumeration_complete=true
+      break
     fi
-  done < <(find "${1}" -name '*.jfr' -type f -print0 2>/dev/null)
-  if [ -n "${newest}" ]; then
-    printf '%s\n' "${newest}"
+    if [ -s "${f}" ]; then
+      files+=("${f}")
+    else
+      echo "union_jfr: skipping empty snapshot: ${f}" >&2
+    fi
+  done < <(
+    if [[ ! -e "${dir}" && ! -L "${dir}" ]] || find "${dir}" -name '*.jfr' -type f -print0 2>/dev/null; then
+      printf '\0'
+    fi
+  )
+  if [ "${enumeration_complete}" != true ]; then
+    printf 'union_jfr: incomplete snapshot listing: %s\n' "${dir}" >&2
+    return 1
   fi
+  count=${#files[@]}
+  # ~TEST_DURATION/UPLOAD_PERIOD files, so O(N^2) selection sort is cheap.
+  for ((i = 0; i < count; i++)); do
+    for ((j = i + 1; j < count; j++)); do
+      if [[ "${files[j]}" -ot "${files[i]}" ]]; then
+        tmp="${files[i]}"; files[i]="${files[j]}"; files[j]="$tmp"
+      fi
+    done
+  done
+  # A failed truncate or read must fail the caller: printf would report the
+  # full count over a truncated union and pass the window gate. Errexit is
+  # not in force inside the command substitution, so each write guards itself.
+  : > "${out}" || return 1
+  # Guarded by count so an empty array never expands under set -u on bash 3.2.
+  if [ "${count}" -gt 0 ]; then
+    for f in "${files[@]}"; do
+      cat "${f}" >> "${out}" || return 1
+    done
+  fi
+  printf '%d\n' "${count}"
 }
 
 function log_warn() {
@@ -99,6 +143,30 @@ if [ -z "${LIBC_VARIANT:-}" ] || [ -z "${ARCH:-}" ] || [ -z "${JVM_TYPE:-}" ] ||
   log_error "Required: LIBC_VARIANT, ARCH, JVM_TYPE, JAVA_VERSION"
   exit 1
 fi
+
+# require_component <name> <value> — the dump directories are rm -rf targets
+# built from env components, so a value must be a plain filename fragment:
+# no path separator and no empty string.
+require_component() {
+  if ! [[ "$2" =~ ^[A-Za-z0-9._-]+$ ]]; then
+    log_error "Invalid $1: '$2' (must match [A-Za-z0-9._-]+)"
+    exit 2
+  fi
+}
+require_component LIBC_VARIANT "${LIBC_VARIANT}"
+require_component ARCH "${ARCH}"
+require_component JVM_TYPE "${JVM_TYPE}"
+require_component JAVA_VERSION "${JAVA_VERSION}"
+
+# min_windows divides by UPLOAD_PERIOD and the log line interpolates the
+# value, so a non-numeric duration must fail before any setup runs, not
+# become a silent zero later.
+case "${TEST_DURATION}" in
+  ''|*[!0-9]*)
+    log_error "TEST_DURATION must be a number of seconds, got: '${TEST_DURATION}'"
+    exit 2
+    ;;
+esac
 
 # Validate JAVA_HOME
 if [ -z "${JAVA_HOME:-}" ]; then
@@ -219,6 +287,23 @@ EOF
 # Create results directory
 RESULTS_DIR="${PROJECT_ROOT}/integration-test-results/${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}"
 mkdir -p "${RESULTS_DIR}"
+CONFIG_NAME="${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}"
+
+# A rerun in a reused container or checkout must not publish the previous
+# invocation's verdicts: collect_artifacts copies every log under
+# /tmp/jfr-validation on exit, and a rerun that aborts before a validator
+# writes its log (union write failure, zero windows, any early exit) would
+# otherwise re-publish the stale pass, which the gate reads as this run's
+# result. Clear this cell's verdict logs and both scenario unions up front
+# so an aborted rerun leaves no log and the always-on artifact upload ships
+# no earlier run's union (each scenario clears its dump directory at
+# its own start).
+rm -f "/tmp/jfr-validation/profiler-only-${CONFIG_NAME}.log" \
+      "/tmp/jfr-validation/tracer-profiler-${CONFIG_NAME}.log" \
+      "${RESULTS_DIR}/profiler-only-${CONFIG_NAME}.log" \
+      "${RESULTS_DIR}/tracer-profiler-${CONFIG_NAME}.log" \
+      "${RESULTS_DIR}/profiler-only-${CONFIG_NAME}.union.jfr" \
+      "${RESULTS_DIR}/tracer-profiler-${CONFIG_NAME}.union.jfr"
 
 log_info "Results directory: ${RESULTS_DIR}"
 log_info "Java version:"
@@ -336,6 +421,48 @@ THRESHOLD_MULTIPLIER=$(awk "BEGIN {print ${PLATFORM_MULT} * ${JVM_MULT} * ${LIBC
 
 log_info "Threshold multiplier: ${THRESHOLD_MULTIPLIER} (platform=${PLATFORM_MULT}, jvm=${JVM_MULT}, libc=${LIBC_MULT})"
 
+# min_windows <duration> <period> — the guaranteed dump count for a run of
+# <duration> seconds at one snapshot per <period>. The recording start is not
+# phase-locked to the app's duration clock: the JDK-8 startup delay of up to
+# one upload period and the shutdown race together can cost two windows (an
+# arm64 hotspot-8 run delivered duration/period - 2 with a healthy profiler),
+# so <duration>/<period> - 2 bounds every phase. The floor of 1 keeps the
+# count well-defined for a duration below three periods.
+min_windows() {
+  # 10# forces base 10: a leading-zero TEST_DURATION (08, 09) is otherwise
+  # parsed as octal and aborts the arithmetic.
+  local n=$(( 10#$1 / $2 - 2 ))
+  if [ "${n}" -lt 1 ]; then
+    n=1
+  fi
+  printf '%d\n' "${n}"
+}
+
+# now_ns — current epoch time in nanoseconds. GNU date prints %N natively;
+# non-GNU date (busybox, macOS) prints a literal N, which degrades to whole
+# seconds — the recency grace is measured in tens of seconds, so a
+# one-second anchor is precise enough for the cutoff arithmetic.
+now_ns() {
+  local t
+  t=$(date +%s%N)
+  case "${t}" in (*N) t="$(date +%s)000000000" ;; esac
+  printf '%s\n' "${t}"
+}
+
+MIN_WINDOWS=$(min_windows "${TEST_DURATION}" "${UPLOAD_PERIOD}")
+# The sample floor must budget the same coverage the window gate guarantees
+# (two lost windows): scaling it on the full TEST_DURATION would demand more
+# samples than a union at the window floor can hold.
+MIN_EXEC_DURATION=$((MIN_WINDOWS * UPLOAD_PERIOD))
+# The recency gate tolerates one isolated sparse window at the end of the
+# run: its grace is the same two-upload-period subtraction the window floor
+# budgets, so the budgeted shutdown-window loss cannot flake it while a
+# sampling stop that never resumed still fails (nothing lands after it).
+RECENT_WINDOW_GRACE=$((2 * UPLOAD_PERIOD))
+
+log_info "Expected upload windows: >=${MIN_WINDOWS} (${TEST_DURATION}s at ${UPLOAD_PERIOD}s each, minus two for the unaligned start and shutdown slip)"
+log_info "Sample-floor budget: ${MIN_EXEC_DURATION}s of guaranteed union coverage"
+
 # ========================================
 # Find Patched Agent
 # ========================================
@@ -402,6 +529,14 @@ echo ""
 SCENARIO1_JFR_DIR="/tmp/jfr-profiler-only-${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}"
 SCENARIO1_LOG="/tmp/profiler-only-agent.log"
 
+# The dump path is a fixed /tmp location, so a re-run in the same container
+# would otherwise mix a previous run's windows into the union. The guard keeps
+# env-derived components from turning that cleanup into an arbitrary delete.
+if [[ "${SCENARIO1_JFR_DIR}" != /tmp/jfr-profiler-only-* || "${SCENARIO1_JFR_DIR}" == *..* ]]; then
+  log_error "Dump path must stay a fixed /tmp location, refusing: ${SCENARIO1_JFR_DIR}"
+  exit 1
+fi
+rm -rf "${SCENARIO1_JFR_DIR}"
 mkdir -p "${SCENARIO1_JFR_DIR}"
 
 # Collect system metrics at test start
@@ -425,7 +560,7 @@ echo ""
   -Ddd.trace.enabled=false \
   -Ddd.profiling.start-delay=0 \
   -Ddd.profiling.start-force-first=true \
-  -Ddd.profiling.upload.period=10 \
+  -Ddd.profiling.upload.period=${UPLOAD_PERIOD} \
   -Ddd.profiling.debug.dump_path="${SCENARIO1_JFR_DIR}" \
   -Ddd.service.name=profiler-integration-test \
   -Ddd.trace.startup.logs=true \
@@ -436,6 +571,10 @@ echo ""
     --cpu-iterations "${CPU_ITERATIONS}" \
     --alloc-rate "${ALLOC_RATE}" \
   > "${SCENARIO1_LOG}" 2>&1
+# Anchor the recency cutoff at the end of the app phase, before any artifact
+# work: validation happens later, but the cutoff must describe the run, not
+# the moment of validation.
+SCENARIO1_END_NS=$(now_ns)
 
 # Show agent startup logs
 log_info "Agent startup log (first 100 lines):"
@@ -446,52 +585,74 @@ log_info "✓ Profiler-only test completed"
 # Collect mid-test system metrics
 collect_system_metrics "mid"
 
-# Find the JFR recording (profiler writes continuously): the newest snapshot,
-# see newest_jfr.
-log_info "Locating JFR recording in ${SCENARIO1_JFR_DIR}..."
+# Collect the run's upload windows (see union_jfr): each debug dump holds one
+# upload period's chunk, so the union is a non-overlapping sum and the
+# duration-scaled thresholds below apply to that sum, not one window.
+log_info "Collecting JFR upload windows in ${SCENARIO1_JFR_DIR}..."
 
-SCENARIO1_JFR=$(newest_jfr "${SCENARIO1_JFR_DIR}")
+SCENARIO1_JFR="${RESULTS_DIR}/profiler-only-${CONFIG_NAME}.union.jfr"
+SCENARIO1_WINDOWS=$(union_jfr "${SCENARIO1_JFR_DIR}" "${SCENARIO1_JFR}")
 
-if [ -z "${SCENARIO1_JFR}" ] || [ ! -f "${SCENARIO1_JFR}" ]; then
+if [ "${SCENARIO1_WINDOWS}" -eq 0 ]; then
   # Early aborts before validation (no JFR, recording too small) still skip
   # scenario 2; the cell then has no log and gates fail-closed as "without a
   # result". Only validation failures continue to scenario 2.
-  log_error "JFR recording not found in: ${SCENARIO1_JFR_DIR}"
+  log_error "No JFR snapshots found in: ${SCENARIO1_JFR_DIR}"
   ls -la "${SCENARIO1_JFR_DIR}" || true
   exit 1
 fi
 
-log_info "Found JFR recording: ${SCENARIO1_JFR}"
+log_info "Concatenated ${SCENARIO1_WINDOWS} upload window(s) into ${SCENARIO1_JFR}"
 
 JFR_SIZE=$(stat -f%z "${SCENARIO1_JFR}" 2>/dev/null || stat -c%s "${SCENARIO1_JFR}" 2>/dev/null)
 log_info "JFR recording size: ${JFR_SIZE} bytes"
 
-if [ "${JFR_SIZE}" -lt 1024 ]; then
-  log_error "JFR recording is too small (< 1KB)"
+# The union's size must hold up per window: one non-trivial window must not
+# pass a check the single newest dump used to satisfy.
+if [ "${JFR_SIZE}" -lt $(( 1024 * SCENARIO1_WINDOWS )) ]; then
+  log_error "JFR recording is too small (< 1KB per upload window on average)"
   exit 1
 fi
 
-# Run JFR validation with conformance checking
-VALIDATION_LOG="/tmp/jfr-validation/profiler-only-${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}.log"
+# A window count below the minimum means the profiler or its uploader stopped
+# mid-run; report it as a validation failure through the same log format the
+# conformance validator writes, so the gate reads one format.
+VALIDATION_LOG="/tmp/jfr-validation/profiler-only-${CONFIG_NAME}.log"
 mkdir -p /tmp/jfr-validation
 
-log_info "Running conformance-based JFR validation..."
+if [ "${SCENARIO1_WINDOWS}" -lt "${MIN_WINDOWS}" ]; then
+  log_error "Insufficient upload windows: ${SCENARIO1_WINDOWS} found, expected >= ${MIN_WINDOWS}"
+  VALIDATION_EXIT=1
+  {
+    echo "VALIDATION_STARTED: $(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+    echo "Configuration: ddprof=true, tracer=false, duration=${TEST_DURATION}s"
+    echo "Platform: arch=${ARCH}, libc=${LIBC_VARIANT}, jvm-type=${JVM_TYPE}"
+    echo "JFR file: ${SCENARIO1_JFR}"
+    echo "Profile: ddprof_only"
+    echo "---"
+    echo "VALIDATION_FAILED: ${SCENARIO1_WINDOWS} upload window(s) found, expected >= ${MIN_WINDOWS} (${TEST_DURATION}s at ${UPLOAD_PERIOD}s per window)"
+  } > "${VALIDATION_LOG}"
+else
+  log_info "Running conformance-based JFR validation..."
 
-# Use conformance wrapper with explicit configuration flags
-# Since we're using the patched agent with ddprof, ddprof is enabled by default
-set +e
-"${PROJECT_ROOT}/test-validation/validate-jfr-conformance.sh" \
-  "${SCENARIO1_JFR}" \
-  --ddprof-enabled=true \
-  --tracer-enabled=false \
-  --test-duration="${TEST_DURATION}" \
-  --arch="${ARCH}" \
-  --libc="${LIBC_VARIANT}" \
-  --jvm-type="${JVM_TYPE}" \
-  --output="${VALIDATION_LOG}"
+  # Use conformance wrapper with explicit configuration flags
+  # Since we're using the patched agent with ddprof, ddprof is enabled by default
+  set +e
+  "${PROJECT_ROOT}/test-validation/validate-jfr-conformance.sh" \
+    "${SCENARIO1_JFR}" \
+    --ddprof-enabled=true \
+    --tracer-enabled=false \
+    --test-duration="${TEST_DURATION}" \
+    --sample-budget="${MIN_EXEC_DURATION}" \
+    --recency-cutoff=$((SCENARIO1_END_NS - RECENT_WINDOW_GRACE * 1000000000)) \
+    --arch="${ARCH}" \
+    --libc="${LIBC_VARIANT}" \
+    --jvm-type="${JVM_TYPE}" \
+    --output="${VALIDATION_LOG}"
 
-VALIDATION_EXIT=$?
-set -e
+  VALIDATION_EXIT=$?
+  set -e
+fi
 
 # Show validation output and check exit code
 if [ ${VALIDATION_EXIT} -ne 0 ]; then
@@ -517,7 +678,6 @@ else
 fi
 
 # Copy validation log to results directory for artifact collection
-CONFIG_NAME="${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}"
 if [ -f "${VALIDATION_LOG}" ]; then
   cp "${VALIDATION_LOG}" "${RESULTS_DIR}/profiler-only-${CONFIG_NAME}.log"
   log_info "Copied validation log to ${RESULTS_DIR}/profiler-only-${CONFIG_NAME}.log"
@@ -535,6 +695,12 @@ echo ""
 SCENARIO2_JFR_DIR="/tmp/jfr-tracer-profiler-${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}"
 SCENARIO2_LOG="/tmp/tracer-profiler-agent.log"
 
+# Same fixed-path cleanup as scenario 1.
+if [[ "${SCENARIO2_JFR_DIR}" != /tmp/jfr-tracer-profiler-* || "${SCENARIO2_JFR_DIR}" == *..* ]]; then
+  log_error "Dump path must stay a fixed /tmp location, refusing: ${SCENARIO2_JFR_DIR}"
+  exit 1
+fi
+rm -rf "${SCENARIO2_JFR_DIR}"
 mkdir -p "${SCENARIO2_JFR_DIR}"
 
 log_info "Running tracer+profiler test (${TEST_DURATION}s)..."
@@ -549,7 +715,7 @@ log_info "Log output: ${SCENARIO2_LOG}"
   -Ddd.trace.enabled=true \
   -Ddd.profiling.start-delay=0 \
   -Ddd.profiling.start-force-first=true \
-  -Ddd.profiling.upload.period=10 \
+  -Ddd.profiling.upload.period=${UPLOAD_PERIOD} \
   -Ddd.profiling.debug.dump_path="${SCENARIO2_JFR_DIR}" \
   -Ddd.service.name=profiler-integration-test \
   -Ddd.trace.startup.logs=true \
@@ -560,51 +726,73 @@ log_info "Log output: ${SCENARIO2_LOG}"
     --cpu-iterations "${CPU_ITERATIONS}" \
     --alloc-rate "${ALLOC_RATE}" \
   > "${SCENARIO2_LOG}" 2>&1
+# Anchor the recency cutoff at the end of the app phase, as in scenario 1.
+SCENARIO2_END_NS=$(now_ns)
 
 log_info "✓ Tracer+profiler test completed"
 
-# Find the JFR recording (profiler writes continuously) - newest snapshot, as
-# in scenario 1: the dump directory accumulates one file per upload period.
-log_info "Locating JFR recording in ${SCENARIO2_JFR_DIR}..."
+# Collect the run's upload windows, as in scenario 1 (see union_jfr): the
+# dump directory accumulates one chunk per upload period, and the thresholds
+# below apply to the non-overlapping sum.
+log_info "Collecting JFR upload windows in ${SCENARIO2_JFR_DIR}..."
 
-SCENARIO2_JFR=$(newest_jfr "${SCENARIO2_JFR_DIR}")
+SCENARIO2_JFR="${RESULTS_DIR}/tracer-profiler-${CONFIG_NAME}.union.jfr"
+SCENARIO2_WINDOWS=$(union_jfr "${SCENARIO2_JFR_DIR}" "${SCENARIO2_JFR}")
 
-if [ -z "${SCENARIO2_JFR}" ] || [ ! -f "${SCENARIO2_JFR}" ]; then
-  log_error "JFR recording not found in: ${SCENARIO2_JFR_DIR}"
+if [ "${SCENARIO2_WINDOWS}" -eq 0 ]; then
+  log_error "No JFR snapshots found in: ${SCENARIO2_JFR_DIR}"
   ls -la "${SCENARIO2_JFR_DIR}" || true
   exit 1
 fi
 
-log_info "Found JFR recording: ${SCENARIO2_JFR}"
+log_info "Concatenated ${SCENARIO2_WINDOWS} upload window(s) into ${SCENARIO2_JFR}"
 
 JFR_SIZE=$(stat -f%z "${SCENARIO2_JFR}" 2>/dev/null || stat -c%s "${SCENARIO2_JFR}" 2>/dev/null)
 log_info "JFR recording size: ${JFR_SIZE} bytes"
 
-if [ "${JFR_SIZE}" -lt 1024 ]; then
-  log_error "JFR recording is too small (< 1KB)"
+# Per-window floor as in scenario 1: one non-trivial window must not pass.
+if [ "${JFR_SIZE}" -lt $(( 1024 * SCENARIO2_WINDOWS )) ]; then
+  log_error "JFR recording is too small (< 1KB per upload window on average)"
   exit 1
 fi
 
-# Run JFR validation with conformance checking
-VALIDATION_LOG="/tmp/jfr-validation/tracer-profiler-${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}.log"
+# Run JFR validation with conformance checking, guarding the window count as
+# in scenario 1.
+VALIDATION_LOG="/tmp/jfr-validation/tracer-profiler-${CONFIG_NAME}.log"
 mkdir -p /tmp/jfr-validation
 
-log_info "Running conformance-based JFR validation..."
+if [ "${SCENARIO2_WINDOWS}" -lt "${MIN_WINDOWS}" ]; then
+  log_error "Insufficient upload windows: ${SCENARIO2_WINDOWS} found, expected >= ${MIN_WINDOWS}"
+  VALIDATION_EXIT=1
+  {
+    echo "VALIDATION_STARTED: $(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+    echo "Configuration: ddprof=true, tracer=true, duration=${TEST_DURATION}s"
+    echo "Platform: arch=${ARCH}, libc=${LIBC_VARIANT}, jvm-type=${JVM_TYPE}"
+    echo "JFR file: ${SCENARIO2_JFR}"
+    echo "Profile: ddprof_with_tracer"
+    echo "---"
+    echo "VALIDATION_FAILED: ${SCENARIO2_WINDOWS} upload window(s) found, expected >= ${MIN_WINDOWS} (${TEST_DURATION}s at ${UPLOAD_PERIOD}s per window)"
+  } > "${VALIDATION_LOG}"
+else
+  log_info "Running conformance-based JFR validation..."
 
-# Use conformance wrapper with tracer enabled
-set +e
-"${PROJECT_ROOT}/test-validation/validate-jfr-conformance.sh" \
-  "${SCENARIO2_JFR}" \
-  --ddprof-enabled=true \
-  --tracer-enabled=true \
-  --test-duration="${TEST_DURATION}" \
-  --arch="${ARCH}" \
-  --libc="${LIBC_VARIANT}" \
-  --jvm-type="${JVM_TYPE}" \
-  --output="${VALIDATION_LOG}"
+  # Use conformance wrapper with tracer enabled
+  set +e
+  "${PROJECT_ROOT}/test-validation/validate-jfr-conformance.sh" \
+    "${SCENARIO2_JFR}" \
+    --ddprof-enabled=true \
+    --tracer-enabled=true \
+    --test-duration="${TEST_DURATION}" \
+    --sample-budget="${MIN_EXEC_DURATION}" \
+    --recency-cutoff=$((SCENARIO2_END_NS - RECENT_WINDOW_GRACE * 1000000000)) \
+    --arch="${ARCH}" \
+    --libc="${LIBC_VARIANT}" \
+    --jvm-type="${JVM_TYPE}" \
+    --output="${VALIDATION_LOG}"
 
-VALIDATION_EXIT=$?
-set -e
+  VALIDATION_EXIT=$?
+  set -e
+fi
 
 # Show validation output and check exit code
 if [ ${VALIDATION_EXIT} -ne 0 ]; then

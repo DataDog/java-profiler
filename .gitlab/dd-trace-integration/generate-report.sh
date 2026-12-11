@@ -67,9 +67,9 @@ if [ -f "${S1_LOG}" ]; then
   elif grep -q "VALIDATION_FAILED" "${S1_LOG}"; then
     S1_STATUS="FAIL"
   fi
-  S1_SAMPLES=$(grep "ExecutionSample:" "${S1_LOG}" | grep -oE '[0-9]+ events' | awk '{print $1}' | head -1 || echo "N/A")
-  S1_THREADS=$(grep "Thread diversity:" "${S1_LOG}" | grep -oE '[0-9]+ threads' | awk '{print $1}' | head -1 || echo "N/A")
-  S1_ALLOC=$(grep "Allocation samples:" "${S1_LOG}" | grep -oE '[0-9]+ events' | awk '{print $1}' | head -1 || echo "N/A")
+  S1_SAMPLES=$(grep "ExecutionSample:" "${S1_LOG}" | grep -oE '[0-9]+([.][0-9]+)? events' | awk '{print $1}' | head -1 || echo "N/A")
+  S1_THREADS=$(grep "Thread diversity:" "${S1_LOG}" | grep -oE '[0-9]+([.][0-9]+)? threads' | awk '{print $1}' | head -1 || echo "N/A")
+  S1_ALLOC=$(grep "Allocation samples:" "${S1_LOG}" | grep -oE '[0-9]+([.][0-9]+)? events' | awk '{print $1}' | head -1 || echo "N/A")
 fi
 
 # Parse scenario 2 (tracer+profiler) results
@@ -85,9 +85,9 @@ if [ -f "${S2_LOG}" ]; then
   elif grep -q "VALIDATION_FAILED" "${S2_LOG}"; then
     S2_STATUS="FAIL"
   fi
-  S2_SAMPLES=$(grep "ExecutionSample:" "${S2_LOG}" | grep -oE '[0-9]+ events' | awk '{print $1}' | head -1 || echo "N/A")
-  S2_THREADS=$(grep "Thread diversity:" "${S2_LOG}" | grep -oE '[0-9]+ threads' | awk '{print $1}' | head -1 || echo "N/A")
-  S2_ALLOC=$(grep "Allocation samples:" "${S2_LOG}" | grep -oE '[0-9]+ events' | awk '{print $1}' | head -1 || echo "N/A")
+  S2_SAMPLES=$(grep "ExecutionSample:" "${S2_LOG}" | grep -oE '[0-9]+([.][0-9]+)? events' | awk '{print $1}' | head -1 || echo "N/A")
+  S2_THREADS=$(grep "Thread diversity:" "${S2_LOG}" | grep -oE '[0-9]+([.][0-9]+)? threads' | awk '{print $1}' | head -1 || echo "N/A")
+  S2_ALLOC=$(grep "Allocation samples:" "${S2_LOG}" | grep -oE '[0-9]+([.][0-9]+)? events' | awk '{print $1}' | head -1 || echo "N/A")
 fi
 
 # Calculate overall status

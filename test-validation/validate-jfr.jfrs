@@ -23,6 +23,9 @@
 #  $17 - datadog.ObjectSample registered in recording: true|false (optional, default true)
 #  $18 - jdk.ThreadAllocationStatistics registered in recording: true|false (optional, default true)
 #  $19 - datadog.Endpoint registered in recording: true|false (optional, default true)
+#  $20 - Recency cutoff in epoch nanoseconds: the tail past it must hold
+#        ExecutionSamples; 0 or empty disables the gate (optional, default 0)
+#  $21 - Minimum recent (post-cutoff) ExecutionSample count (optional, default 2)
 #
 # Thresholds are calculated by the calling bash script (validate-jfr-conformance.sh)
 # based on platform, JVM type, and libc variant. This eliminates duplicate
@@ -58,6 +61,8 @@ set has_jdk_alloc = "$16"
 set has_dd_alloc = "$17"
 set has_jdk_thread_alloc = "$18"
 set has_dd_endpoint = "$19"
+set recency_cutoff = "$20"
+set min_recent_samples = "$21"
 
 # Default min values if not provided (legacy compatibility)
 if "${min_execution_samples}" == ""
@@ -70,6 +75,14 @@ endif
 
 if "${min_thread_count}" == ""
   set min_thread_count = 2
+endif
+
+if "${recency_cutoff}" == ""
+  set recency_cutoff = "0"
+endif
+
+if "${min_recent_samples}" == ""
+  set min_recent_samples = 2
 endif
 
 # Default to 'any' for backwards compatibility
@@ -148,7 +161,7 @@ echo "✓ JFR recording opened successfully"
 echo ""
 
 echo "Validation requirements:"
-echo "  ExecutionSample: >=1 (presence check)"
+echo "  ExecutionSample: >=${min_execution_samples}"
 echo "  Stack traces: 100% coverage (all present events)"
 echo "  ObjectAllocationSample: >=${min_allocation_samples} (soft threshold)"
 echo "  Unique threads: >=${min_thread_count}"
@@ -241,6 +254,41 @@ else
     else
       echo "  ✓ ExecutionSample events present (${dd_exec_count.count})"
     endif
+  endif
+endif
+
+# The floor is the caller's platform-scaled count: a recording under it
+# under-samples the whole run — presence alone would pass a recording whose
+# sampling stopped early.
+if ${exec_count} < ${min_execution_samples}
+  echo "  ERROR: ExecutionSample events below the minimum (${exec_count} < ${min_execution_samples})"
+  set validation_failed = "true"
+endif
+
+# The aggregate floor cannot see WHEN the samples were taken: a recording
+# whose CPU sampling stopped early satisfies it from its first windows alone.
+# The recency gate catches sustained stoppage: the tail past the caller's
+# cutoff (app-phase end minus the window floor's two-window grace) must still
+# hold samples. An isolated sparse window stays tolerated; 0 disables (legacy).
+# Queries are flag-guarded like every other type query above.
+if ${recency_cutoff} > 0
+  if "${exec_event_type}" == "jdk"
+    if "${has_jdk_exec}" == "true"
+      set recent_exec = events/jdk.ExecutionSample[startTime > ${recency_cutoff}] | count()
+    else
+      set recent_exec = 0
+    endif
+  else
+    if "${has_dd_exec}" == "true"
+      set recent_exec = events/datadog.ExecutionSample[startTime > ${recency_cutoff}] | count()
+    else
+      set recent_exec = 0
+    endif
+  endif
+  echo "  Recent samples (post-cutoff): ${recent_exec.count} of ${exec_count} total (>= ${min_recent_samples} required)"
+  if ${recent_exec.count} < ${min_recent_samples}
+    echo "  ERROR: ExecutionSample events stopped before the recency cutoff (${recent_exec.count} recent of ${exec_count} total — sampling did not sustain to the end of the run)"
+    set validation_failed = "true"
   endif
 endif
 
