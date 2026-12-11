@@ -720,7 +720,9 @@ Lookup::VTableReceiverEntry Lookup::resolveVTableReceiverCached(void *sym, jint 
     } else {
       // Re-resolution failed (Symbol freed between samples): keep the old
       // class id and its normalization so a later hit can retry, but record
-      // the verdict's hidden bit against it.
+      // the verdict itself and its hidden bit against the stored class so
+      // later unknown frames use the freshest verdict available.
+      cached->second.verdict = bci;
       recordClassHidden(cached->second.class_id, bci == BCI_VTABLE_RECEIVER_HIDDEN,
                         cached->second.hidden);
     }
