@@ -183,7 +183,7 @@ class DwarfParser {
     // A malformed CIE degrades every FDE referencing it; warn once per
     // section rather than once per FDE.
     bool _cie_warning_emitted;
-    // A read stopped at the end of its window inside a value; parseCie rejects such a CIE.
+    // A value ran past its read window or was an over-long LEB; parseCie rejects such a CIE.
     bool _truncated;
 
     // True if `size` bytes can be read at _ptr without leaving the section.

@@ -198,23 +198,46 @@ TEST(DwarfEhFrame, PcExpressionOutlivesAnFpRuleAndYieldsToAReturnAddressRule) {
 TEST(DwarfEhFrame, RestoreUsesCieDefinedPcExpression) {
     const uint8_t pc = DW_REG_PC;
     for (bool indexed : {false, true}) {
-        int count;
-        auto rows = parseInstructionRows({0x41, uint8_t(0x80 | pc), 2, 0x41, uint8_t(0xc0 | pc), 0x41}, count,
-                                         PC_PLUS_8, indexed);
-        ASSERT_GE(count, 3);
-        EXPECT_EQ(PC_PLUS_8_ROW, rows.get()[0].fp_off);
-        EXPECT_EQ(DW_SAME_FP, rows.get()[1].fp_off);
-        EXPECT_EQ(-16, rows.get()[1].pc_off);
-        EXPECT_EQ(PC_PLUS_8_ROW, rows.get()[2].fp_off);
+        for (const auto& restore : std::vector<std::vector<uint8_t>>{{uint8_t(0xc0 | pc)}, {0x06, pc}}) {
+            std::vector<uint8_t> code{0x41, uint8_t(0x80 | pc), 2, 0x41};
+            code.insert(code.end(), restore.begin(), restore.end());
+            code.push_back(0x41);
+            int count;
+            auto rows = parseInstructionRows(code, count, PC_PLUS_8, indexed);
+            ASSERT_GE(count, 3);
+            EXPECT_EQ(PC_PLUS_8_ROW, rows.get()[0].fp_off);
+            EXPECT_EQ(DW_SAME_FP, rows.get()[1].fp_off);
+            EXPECT_EQ(-16, rows.get()[1].pc_off);
+            EXPECT_EQ(PC_PLUS_8_ROW, rows.get()[2].fp_off);
+        }
     }
 }
 
+TEST(DwarfEhFrame, PcExpressionFollowsRememberedStateAndSameValue) {
+    const uint8_t pc = DW_REG_PC;
+    std::vector<uint8_t> remembered = PC_PLUS_8;
+    remembered.insert(remembered.end(), {0x0a, 0x41, uint8_t(0x80 | pc), 2, 0x41, 0x0b, 0x41});
+    int count;
+    auto rows = parseInstructionRows(remembered, count);
+    ASSERT_GE(count, 3);
+    EXPECT_EQ(-16, rows.get()[1].pc_off);
+    EXPECT_EQ(PC_PLUS_8_ROW, rows.get()[2].fp_off) << "restore_state brings the PC expression back";
+
+    std::vector<uint8_t> same_value = PC_PLUS_8;
+    same_value.insert(same_value.end(), {0x41, 0x08, pc, 0x41});
+    rows = parseInstructionRows(same_value, count);
+    ASSERT_GE(count, 2);
+    EXPECT_EQ(DW_SAME_FP, rows.get()[1].fp_off) << "same_value replaces the PC expression";
+    EXPECT_EQ(INITIAL_PC_OFFSET, rows.get()[1].pc_off);
+}
+
 TEST(DwarfEhFrame, CieWithATruncatedOperandIsRejected) {
-    // Each rule's operand runs past the CIE: a missing offset, an unterminated LEB,
-    // and an expression block longer than the CIE.
+    // Each rule's operand runs past the CIE or its block: a missing offset, unterminated
+    // LEBs, a short advance_loc2, and expression blocks longer or shorter than their operands.
     for (bool indexed : {false, true}) {
         for (const auto& rules : std::vector<std::vector<uint8_t>>{
-                 {uint8_t(0x80 | DW_REG_PC)}, {0x0e, 0x80}, {0x16, DW_REG_PC, 5, uint8_t(0x70 + DW_REG_PC)}}) {
+                 {uint8_t(0x80 | DW_REG_PC)}, {0x0e, 0x80}, {0x16, DW_REG_PC, 5, uint8_t(0x70 + DW_REG_PC)},
+                 {0x03, 1}, {0x81, 0x80}, {0x16, DW_REG_PC, 1, uint8_t(0x70 + DW_REG_PC), 8}}) {
             int count;
             auto rows = parseInstructionRows({0x41}, count, rules, indexed);
             EXPECT_EQ(0, count) << "an FDE of a truncated CIE must emit no rows";

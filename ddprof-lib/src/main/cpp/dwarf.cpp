@@ -626,6 +626,8 @@ int DwarfParser::parseExpression() {
     end = _section_end;
     _truncated = true;
   }
+  // Operands stay inside the block: a short block is truncated, not read past.
+  ReadWindowScope block(_section_end, end);
 
   while (_ptr < end) {
     u8 op = get8();
