@@ -785,6 +785,8 @@ protected:
         if (signal_restored) leaf_row->flags = FrameDesc::FLAG_SIGNAL_FRAME;
         auto framesize_fallback_before = Counters::getCounter(WALKVM_STUB_FRAMESIZE_FALLBACK);
         auto thaw_hits_before = Counters::getCounter(WALKVM_CONT_THAW_HIT);
+        auto frozen_failed_before = Counters::getCounter(WALKVM_FROZEN_FAILED);
+        auto frozen_declined_before = Counters::getCounter(WALKVM_FROZEN_DECLINED);
         int depth = HotspotSupportTestAccessor::walk(&context, frames, features, MAX_DEPTH, truncated_out,
                                                      unrecorded_leaf ? MALLOC_SAMPLE : EXECUTION_SAMPLE, table_building);
         leaf_row->flags = 0;
@@ -832,6 +834,11 @@ protected:
         }
         if (barrier_interior) {
             EXPECT_EQ(thaw_hits_before + (thaw_interior ? 1 : 0), Counters::getCounter(WALKVM_CONT_THAW_HIT));
+            if (thaw_interior) {
+                // The stub skips recovery: append never runs, so neither outcome is counted.
+                EXPECT_EQ(frozen_failed_before, Counters::getCounter(WALKVM_FROZEN_FAILED));
+                EXPECT_EQ(frozen_declined_before, Counters::getCounter(WALKVM_FROZEN_DECLINED));
+            }
             if (test_case == EntryCase::BarrierInteriorNativePrefix || thaw_interior) assertCarrier(depth);
             else {
                 ASSERT_EQ(1, depth);
@@ -1247,6 +1254,19 @@ TEST_F(ContinuationWalkTest, VerifiedThawedCrossingRetainsCarrierWithoutTruncati
     bool truncated = false;
     assertCarrier(walk(true, &truncated));
     EXPECT_FALSE(truncated);
+}
+
+TEST_F(ContinuationWalkTest, ThawedCrossingThroughFreezeThawRuntimeIsTruncated) {
+    _cont_entry_return_pc = BOUNDARY_PC;
+    CodeCache* library = Libraries::instance()->findLibraryByAddress(LEAF_PC);
+    ASSERT_NE(nullptr, library);
+    auto isLeaf = [](const char* name) { return strcmp(name, "continuation_sampled_leaf") == 0; };
+    ASSERT_EQ(1, library->mark(isLeaf, MARK_CONT_RUNTIME));
+    bool truncated = false;
+    int depth = walk(true, &truncated);
+    library->mark(isLeaf, 0);
+    assertCarrier(depth);
+    EXPECT_TRUE(truncated); // the sampled leaf stands in for an in-progress thaw
 }
 
 TEST_F(ContinuationWalkTest, VerifiedFrozenCrossingRetainsCarrierAndTruncates) {
