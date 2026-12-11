@@ -1,9 +1,9 @@
 // Copyright 2026, Datadog, Inc.
 // OpenCode adapter for .claude/hooks/protect-knowledgebase.py, for OpenCode V1
-// (server) and V2 (setup) alike. Covers edit and write (filePath/path inputs) and
-// patch/apply_patch (patchText headers, so GPT-model patch runs cannot bypass the
-// guard). The hook's exit 2 blocks the call with the hook's stderr as the reason;
-// any other outcome allows it, as in Claude Code and Pi.
+// (server) and V2 (setup) alike. Covers edit, multiedit, and write (filePath/path
+// inputs) and patch/apply_patch (patchText headers, so GPT-model patch runs cannot
+// bypass the guard). The hook's exit 2 blocks the call with the hook's stderr as the
+// reason; any other outcome allows it, as in Claude Code and Pi.
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -51,6 +51,8 @@ function inputPaths(tool: string, input: Record<string, unknown>): string[] {
   return typeof path === "string" && path ? [path] : [];
 }
 
+const GUARDED_TOOLS = new Set(["edit", "multiedit", "write", "patch", "apply_patch"]);
+
 export default {
   id: "protect-knowledgebase",
   // OpenCode V1 (1.19.x, Bits Code): server(ctx) returns the named hook handlers.
@@ -59,10 +61,9 @@ export default {
     const hook = join(root, ".claude", "hooks", "protect-knowledgebase.py");
     return {
       "tool.execute.before": async (input: { tool: string }, output: { args: Record<string, unknown> }) => {
-        const tool = input?.tool;
-        if (tool !== "edit" && tool !== "write" && tool !== "patch" && tool !== "apply_patch") return;
+        if (!GUARDED_TOOLS.has(input?.tool)) return;
         if (!existsSync(hook)) return; // a checkout from before the hook
-        for (const path of inputPaths(tool, output?.args ?? {})) {
+        for (const path of inputPaths(input?.tool, output?.args ?? {})) {
           const payload = JSON.stringify({ cwd: root, tool_input: { file_path: path } });
           const res = spawnSync("python3", [hook], {
             input: payload,
@@ -84,10 +85,9 @@ export default {
     const hook = join(root, ".claude", "hooks", "protect-knowledgebase.py");
     await ctx.tool.hook("execute.before", async (raw: unknown) => {
       const event = raw as { tool?: unknown; input?: Record<string, unknown> };
-      const tool = event?.tool;
-      if (tool !== "edit" && tool !== "write" && tool !== "patch" && tool !== "apply_patch") return;
+      if (!GUARDED_TOOLS.has(event?.tool)) return;
       if (!existsSync(hook)) return; // a checkout from before the hook
-      for (const path of inputPaths(tool, event?.input ?? {})) {
+      for (const path of inputPaths(event?.tool, event?.input ?? {})) {
         const payload = JSON.stringify({ cwd: root, tool_input: { file_path: path } });
         const res = spawnSync("python3", [hook], {
           input: payload,
