@@ -120,11 +120,6 @@ TEST(ContRuntimeCapabilityTest, RequiresBothExecutableEntryFamilies) {
     EXPECT_FALSE(classify({}));
 }
 
-#ifndef UNIT_TEST
-// Exact-original-cohort builds publish the synthetic library through a
-// UNIT_TEST-compiled shim; Gradle builds use addLibraryForTest directly.
-extern "C" bool v38_register_native_lib(CodeCache* lib);
-#endif
 constexpr size_t kNativeLibSpan = 0x1000;
 constexpr size_t kFreezeOff = 0x100;
 constexpr size_t kNativeCallOff = 0x300;
@@ -222,7 +217,6 @@ protected:
         static_assert(sizeof(Block) == 256, "one blob per CodeHeap segment");
         static_assert(offsetof(Block, blob) == sizeof(uintptr_t), "real CodeHeap block header");
         static_assert(offsetof(MethodData, bytecode) == sizeof(ConstMethod), "bytecode follows header");
-        dprintf(2, "[child] configure: start\n");
         VMTestAccessor::configure();
         ASSERT_FALSE(FrozenStackWalker::available());
         pthread_key_t key = INVALID_KEY;
@@ -232,7 +226,6 @@ protected:
         ProfiledThread::initCurrentThread();
         ASSERT_NE(nullptr, ProfiledThread::current());
         ProfiledThread::current()->setJavaThread(true);
-        dprintf(2, "[child] configure: tls done\n");
         void* native_range = mmap(nullptr, kNativeLibSpan, PROT_READ | PROT_WRITE,
                                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         ASSERT_NE(MAP_FAILED, native_range);
@@ -241,9 +234,6 @@ protected:
         ASSERT_NE(MAP_FAILED, unresolved_range);
         native_base = reinterpret_cast<uintptr_t>(native_range);
         unresolved_base = reinterpret_cast<uintptr_t>(unresolved_range);
-        dprintf(2, "[child] configure: mmap ok native=%p unresolved=%p\n", native_range, unresolved_range);
-        dprintf(2, "[child] configure: bases ready\n");
-        dprintf(2, "[child] configure: pre-nativelib\n");
         native_lib = new CodeCache("origin_anchor_native", /*lib_index=*/-1,
                                    reinterpret_cast<const char*>(native_base),
                                    reinterpret_cast<const char*>(native_base + kNativeLibSpan),
@@ -264,17 +254,10 @@ protected:
                               kNativeFpOff, kNativePcOff, 0};
         }
         native_lib->setDwarfTable(native_rows, 3);
-        dprintf(2, "[child] configure: nativelib built\n");
         // The production marking path: the same predicate and mark value that
         // VM::initLibrary installs on libjvm.
         native_lib->mark(isContFreezeThawEntry, MARK_CONT_RUNTIME);
-#ifdef UNIT_TEST
         ASSERT_TRUE(Libraries::instance()->addLibraryForTest(native_lib));
-#else
-        ASSERT_TRUE(v38_register_native_lib(native_lib));
-#endif
-        dprintf(2, "[child] configure: nativelib registered\n");
-        dprintf(2, "[child] configure: pre-typemap\n");
         TYPE_SIZE_NAME(VMThread) = sizeof(Thread);
         TYPE_SIZE_NAME(VMJavaThread) = sizeof(Thread);
         TYPE_SIZE_NAME(VMJavaFrameAnchor) = sizeof(Anchor);
@@ -328,7 +311,6 @@ protected:
         _nmethod_entry_address = offsetof(Blob, entry_address);
         _code_offset = -1;
         _code_address = offsetof(Blob, code);
-        dprintf(2, "[child] configure: pre-blocks\n");
         heap = {blocks, blocks + 3, segmap};
         for (int i = 0; i < 3; i++) {
             blocks[i].used = 1;
@@ -356,10 +338,8 @@ protected:
 #endif
         static_assert(offsetof(Thread, entry) == 0, "barrier loads this thread entry");
         memcpy(const_cast<void*>(pc(1)), barrier_prefix, sizeof(barrier_prefix));
-        dprintf(2, "[child] configure: pre-entry-decode\n");
         initContEntryThreadOffset();
         ASSERT_EQ(0, contEntryThreadOffset());
-        dprintf(2, "[child] configure: entry decoded\n");
         _interpreter_nm = blob(0);
         _method_constmethod_offset = offsetof(Method, constants);
         _constmethod_constants_offset = offsetof(ConstMethod, pool);
@@ -411,13 +391,9 @@ protected:
             "_ZN26jdk_internal_vm_StackChunk14_bottom_offsetE",
             "_ZN26jdk_internal_vm_StackChunk15_argsize_offsetE",
             "_ZN23InstanceStackChunkKlass16_offset_of_stackE"};
-        dprintf(2, "[child] configure: pre-symbols\n");
         for (int i = 0; i < 9; i++) symbols.add(&offsets[i], sizeof(offsets[i]), names[i]);
         FrozenStackWalker::init();
         ASSERT_TRUE(FrozenStackWalker::available());
-        dprintf(2, "[child] configure: done available=%d entryOffset=%d\n",
-                static_cast<int>(FrozenStackWalker::available()),
-                static_cast<int>(contEntryThreadOffset()));
     }
 
     enum Control {
@@ -505,7 +481,6 @@ protected:
                                 NativeCallUnclassifiableB4, OneMountedFrameB5, GenericAnchorRedirectB6,
                                 SameBlobStubRedirectB7, EntryFrameRedirectB8, IdenticalCursorB9,
                                 SpOnlyCursorChangeB10, CompiledAnchorRedirectB11, NativeCallNoAnchorC}) {
-            dprintf(2, "[child] begin control %d\n", static_cast<int>(control));
             check(control, stack);
             if (::testing::Test::HasFailure()) return; // A must validate before the rest
         }
