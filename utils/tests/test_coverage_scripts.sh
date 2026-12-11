@@ -3,7 +3,8 @@
 # Copyright 2026, Datadog, Inc
 
 # Hermetic tests for the coverage paths of utils/run-containers-tests.sh
-# (--coverage-out, worktree sources, JDK image reuse) and for utils/merge-coverage.sh.
+# (--coverage-out, worktree sources, JDK image reuse), for utils/export-coverage-cell.sh
+# and for utils/merge-coverage.sh.
 # The container runtime, gcovr and java are stubs that record their arguments.
 # Run with: bash utils/tests/test_coverage_scripts.sh
 
@@ -589,6 +590,55 @@ merge_version=$(sed -n 's/^JACOCO_VERSION="\(.*\)"$/\1/p' "$MERGE")
 build_version=$(sed -n 's/^ *toolVersion = "\(.*\)"$/\1/p' "$UTILS_DIR/../ddprof-test/build.gradle.kts")
 [[ -n "$merge_version" && "$merge_version" == "$build_version" ]] \
   && pass || fail "JACOCO_VERSION $merge_version differs from ddprof-test toolVersion $build_version"
+
+# ---- export-coverage-cell.sh ----
+EXP="$TEMP_DIR/exp"
+mkdir -p "$EXP/utils" "$EXP/ddprof-lib/src/main/cpp" "$EXP/ddprof-lib/src/main/java"
+cp "$UTILS_DIR/export-coverage-cell.sh" "$EXP/utils/"
+touch "$EXP/ddprof-lib/src/main/cpp/a.cpp" "$EXP/ddprof-lib/src/main/java/A.java"
+git init --quiet "$EXP"
+git -C "$EXP" add -A
+git -C "$EXP" -c user.name=T -c user.email=t@t.invalid -c commit.gpgsign=false commit --quiet -m exp
+EXP_COMMIT=$(git -C "$EXP" rev-parse HEAD)
+mkdir -p "$EXP/ddprof-lib/build/reports/coverage/cpp" "$EXP/ddprof-test/build/jacoco" "$EXP/ddprof-lib/build/classes/java/main"
+echo '{}' > "$EXP/ddprof-lib/build/reports/coverage/cpp/coverage.json"
+touch "$EXP/ddprof-test/build/jacoco/testCoverage.exec" "$EXP/ddprof-lib/build/classes/java/main/A.class"
+export_cell() { "$EXP/utils/export-coverage-cell.sh" --libc=glibc --arch=x64 --jdk=25 "$@" 2>&1; }
+
+exp_out="$TEMP_DIR/exp-out"
+export_cell --out="$exp_out" --gradle-exit=3 --tests='Foo$Bar' >/dev/null
+props=$(cat "$exp_out/cell.properties")
+expect_contains "export properties" "$props" $'libc=glibc\narch=x64\njdk=25\ntests=Foo$Bar\ncommit='"$EXP_COMMIT"$'\ngradle_exit=3'
+[[ -f "$exp_out/reports/cpp/coverage.json" && -f "$exp_out/jacoco/testCoverage.exec" && -f "$exp_out/classes/A.class" ]] \
+  && pass || fail "export did not copy reports, jacoco and classes"
+[[ ! -e "$exp_out/.cell.properties.tmp" ]] && pass || fail "export left its temporary properties file"
+
+# A later export replaces the earlier one, and skips outputs the run did not produce.
+touch "$exp_out/jacoco/stale.exec"
+rm -rf "$EXP/ddprof-lib/build/classes"
+export_cell --out="$exp_out" --gradle-exit=0 >/dev/null
+[[ ! -e "$exp_out/jacoco/stale.exec" && ! -e "$exp_out/classes" && -f "$exp_out/jacoco/testCoverage.exec" ]] \
+  && pass || fail "re-export kept stale data or invented classes"
+expect_contains "re-export properties" "$(cat "$exp_out/cell.properties")" $'tests=\ncommit='
+
+# The exported cell is what merge-coverage.sh reads.
+mkdir -p "$EXP/ddprof-lib/build/classes/java/main"
+touch "$EXP/ddprof-lib/build/classes/java/main/A.class"
+export_cell --out="$exp_out" --gradle-exit=0 >/dev/null
+output=$("$MERGE" --source-root="$EXP" --out="$TEMP_DIR/exp-merged" "$exp_out" 2>&1) && pass || fail "merge rejected an exported cell: $output"
+expect_contains "merged export" "$(cat "$TEMP_DIR/exp-merged/summary.md")" "| glibc | x64 | 25 |  | 0 | yes | yes |"
+
+for bad in "--out=$TEMP_DIR/never-exp" "--out=$TEMP_DIR/never-exp --gradle-exit=x" "--out=$TEMP_DIR/never-exp --gradle-exit=" \
+           "--gradle-exit=0" "--out=$TEMP_DIR/never-exp --gradle-exit=0 --bogus=1"; do
+  # shellcheck disable=SC2086
+  if export_cell $bad >/dev/null; then fail "export accepted: $bad"; else pass; fi
+done
+[[ ! -e "$TEMP_DIR/never-exp/cell.properties" ]] && pass || fail "rejected export wrote cell.properties"
+if output=$(export_cell --out="$TEMP_DIR/never-exp" --gradle-exit=0 --tests=$'a\nb'); then
+  fail "a newline in --tests was accepted"
+else
+  expect_contains "newline rejected" "$output" "must not contain a newline"
+fi
 
 echo "$TESTS tests, $FAILED failed"
 [[ $FAILED -eq 0 ]]

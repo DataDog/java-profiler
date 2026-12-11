@@ -1,0 +1,132 @@
+name: Coverage
+
+# Prototype: one glibc x64 cell plus the merge job. Run it by hand from the Actions tab.
+# The cell runs `:ddprof-lib:coverageReport -PenableCoverage` natively, exports its data
+# with utils/export-coverage-cell.sh, and the merge job turns the exports into one C++
+# and one Java report with utils/merge-coverage.sh. See doc/building/CodeCoverage.md.
+
+on:
+  workflow_dispatch:
+    inputs:
+      java_version:
+        description: "Test JDK of the cell"
+        type: choice
+        default: "25"
+        options: [ "8", "8-j9", "11", "17", "17-j9", "17-graal", "21", "21-graal", "25", "25-graal" ]
+      ref:
+        description: "Commit to measure; defaults to the triggering ref"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  # Under the -O0 JaCoCo build the default 512m test heap makes the JFR parser of
+  # ContextWallClockTest run out of memory.
+  TEST_MAX_HEAP: 2g
+  # Must be at least the gcovr of the merge job, which reads these cells' tracefiles.
+  GCOVR_VERSION: "8.9"
+
+jobs:
+  cache-jdks:
+    uses: ./.github/workflows/cache_java.yml
+  cell:
+    needs: cache-jdks
+    name: coverage-linux-glibc-amd64 (${{ inputs.java_version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.ref || github.sha }}
+      - name: Cache Gradle Wrapper Binaries
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/wrapper/dists
+          key: gradle-wrapper-${{ runner.os }}-${{ hashFiles('gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-wrapper-${{ runner.os }}-
+      - name: Cache Gradle User Home
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/caches
+          key: gradle-caches-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-caches-${{ runner.os }}-
+      - name: Setup cached JDK
+        uses: ./.github/actions/setup_cached_java
+        with:
+          version: ${{ inputs.java_version }}
+          arch: 'amd64'
+      - name: Setup OS
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y curl zip unzip libgtest-dev libgmock-dev binutils make python3-venv
+          # gcovr 8.3+ is not packaged; a venv avoids pip's externally-managed-environment error.
+          python3 -m venv "$RUNNER_TEMP/gcovr"
+          "$RUNNER_TEMP/gcovr/bin/pip" install "gcovr==$GCOVR_VERSION"
+          echo "$RUNNER_TEMP/gcovr/bin" >> "$GITHUB_PATH"
+      - name: Extract Versions
+        uses: ./.github/actions/extract_versions
+      - name: Coverage
+        env:
+          JDK: ${{ inputs.java_version }}
+        run: |
+          # The export must run after a failed Gradle too: the reports of the tests that ran
+          # are still worth merging, and the job result stays Gradle's.
+          rc=0
+          ./gradlew -PCI -PenableCoverage -PtestMaxHeap="$TEST_MAX_HEAP" :ddprof-lib:coverageReport \
+            --no-daemon --parallel --build-cache --no-watch-fs || rc=$?
+          ./utils/export-coverage-cell.sh --out=coverage-cell --libc=glibc --arch=x64 \
+            --jdk="$JDK" --gradle-exit="$rc" || { [ "$rc" -ne 0 ] || rc=70; }
+          exit "$rc"
+      - name: Upload cell
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        # A cell without cell.properties is incomplete: the merge job must not see it.
+        if: always() && hashFiles('coverage-cell/cell.properties') != ''
+        with:
+          name: coverage-cell-glibc-x64-${{ inputs.java_version }}
+          path: coverage-cell
+          if-no-files-found: error
+  merge:
+    needs: cell
+    # Merge what the cells exported even when a cell failed; its summary says what is missing.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.ref || github.sha }}
+      - name: Setup OS
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y curl python3-venv
+          python3 -m venv "$RUNNER_TEMP/gcovr"
+          "$RUNNER_TEMP/gcovr/bin/pip" install "gcovr==$GCOVR_VERSION"
+          echo "$RUNNER_TEMP/gcovr/bin" >> "$GITHUB_PATH"
+      - name: Download cells
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: coverage-cell-*
+          path: cells
+      - name: Merge
+        run: |
+          ./utils/merge-coverage.sh --source-root=. --out=merged cells/*
+      - name: Add summary
+        if: always() && hashFiles('merged/summary.md') != ''
+        run: cat merged/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload merged reports
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && hashFiles('merged/summary.md') != ''
+        with:
+          name: coverage-merged
+          # The downloaded JaCoCo CLI is a tool, not a report.
+          path: |
+            merged
+            !merged/tools
