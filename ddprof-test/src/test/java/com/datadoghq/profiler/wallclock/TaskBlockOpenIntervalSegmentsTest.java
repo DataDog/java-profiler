@@ -177,9 +177,8 @@ public class TaskBlockOpenIntervalSegmentsTest extends AbstractProfilerTest {
   @Test
   public void spanActivatedInsidePairedIntervalIsReportedLikeTheExit() throws Exception {
     String name = "taskblock-segments-span-inside";
-    AtomicBoolean activate = new AtomicBoolean();
+    CountDownLatch began = new CountDownLatch(1);
     CountDownLatch inSpan = new CountDownLatch(1);
-    AtomicBoolean finish = new AtomicBoolean();
     AtomicBoolean recorded = new AtomicBoolean();
     Thread worker =
         worker(
@@ -187,19 +186,19 @@ public class TaskBlockOpenIntervalSegmentsTest extends AbstractProfilerTest {
             () -> {
               long token = profiler.beginTaskBlock();
               assertTrue(token != 0, "interval was not armed");
-              while (!activate.get()) Thread.sleep(5L);
+              began.countDown();
+              sleepUntilInterrupted();
               profiler.setTraceContext(0x1L, 0x2L, 0L, 0x1L, -1, null, -1, null);
               inSpan.countDown();
-              while (!finish.get()) Thread.sleep(5L);
+              sleepUntilInterrupted();
               profiler.clearTraceContext();
               recorded.set(profiler.endTaskBlock(token, BLOCKER, UNBLOCKING_SPAN_ID));
             });
     AtomicReference<Throwable> error = start(worker);
-    Path before = dumpAfter(300L);
-    activate.set(true);
-    assertTrue(inSpan.await(5, TimeUnit.SECONDS));
-    Path during = dumpAfter(300L);
-    finish.set(true);
+    Path before = dumpWhileSleeping(worker, began);
+    worker.interrupt();
+    Path during = dumpWhileSleeping(worker, inSpan);
+    worker.interrupt();
     join(worker, error);
     stopProfiler();
 
@@ -221,9 +220,8 @@ public class TaskBlockOpenIntervalSegmentsTest extends AbstractProfilerTest {
   @Test
   public void contextWindowEntryInsidePairedIntervalStopsDumpSegmentsAndExit() throws Exception {
     String name = "taskblock-segments-window-inside";
-    AtomicBoolean enter = new AtomicBoolean();
+    CountDownLatch began = new CountDownLatch(1);
     CountDownLatch inWindow = new CountDownLatch(1);
-    AtomicBoolean finish = new AtomicBoolean();
     AtomicBoolean recorded = new AtomicBoolean(true);
     Thread worker =
         worker(
@@ -231,19 +229,19 @@ public class TaskBlockOpenIntervalSegmentsTest extends AbstractProfilerTest {
             () -> {
               long token = profiler.beginTaskBlock();
               assertTrue(token != 0, "interval was not armed");
-              while (!enter.get()) Thread.sleep(5L);
+              began.countDown();
+              sleepUntilInterrupted();
               profiler.addThread();
               inWindow.countDown();
-              while (!finish.get()) Thread.sleep(5L);
+              sleepUntilInterrupted();
               profiler.removeThread();
               recorded.set(profiler.endTaskBlock(token, BLOCKER, UNBLOCKING_SPAN_ID));
             });
     AtomicReference<Throwable> error = start(worker);
-    Path before = dumpAfter(300L);
-    enter.set(true);
-    assertTrue(inWindow.await(5, TimeUnit.SECONDS));
-    Path during = dumpAfter(300L);
-    finish.set(true);
+    Path before = dumpWhileSleeping(worker, began);
+    worker.interrupt();
+    Path during = dumpWhileSleeping(worker, inWindow);
+    worker.interrupt();
     join(worker, error);
     stopProfiler();
 
@@ -339,6 +337,29 @@ public class TaskBlockOpenIntervalSegmentsTest extends AbstractProfilerTest {
   @Override
   protected String getProfilerCommand() {
     return "wall=1ms,filter=,wallprecheck=true";
+  }
+
+  /**
+   * Dumps once the worker has passed {@code reached} and sleeps: a dump that catches it between
+   * sleeps sees no SLEEPING state and correctly reports no segment.
+   */
+  private Path dumpWhileSleeping(Thread worker, CountDownLatch reached) throws Exception {
+    assertTrue(reached.await(5, TimeUnit.SECONDS), worker.getName() + " did not reach its sleep");
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+    while (worker.getState() != Thread.State.TIMED_WAITING) {
+      assertTrue(System.nanoTime() < deadline, worker.getName() + " is not sleeping");
+      Thread.sleep(1L);
+    }
+    return dumpAfter(300L);
+  }
+
+  /** Sleeps until the test interrupts the worker to start its next phase. */
+  private static void sleepUntilInterrupted() {
+    try {
+      Thread.sleep(60_000L);
+    } catch (InterruptedException nextPhase) {
+      // The test interrupts the worker after each dump.
+    }
   }
 
   private Path dumpAfter(long millis) throws Exception {
