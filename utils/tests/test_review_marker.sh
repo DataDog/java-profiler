@@ -1044,6 +1044,8 @@ expect "hook reads comma-separated labels" 0 "" \
   hook "gh pr create --title Fix --body-file conv-body.md -l AI,human_review:recommended"
 expect "hook blocks a create with a wrong label" 2 "$CONV_MSG" \
   hook "gh pr create --title Fix --body-file conv-body.md -l human_review:mandatory"
+expect "hook's create block names the fork exemption" 2 "CI exempts fork PRs from this check" \
+  hook "gh pr create --title Fix --body-file no-review.md -l human_review:recommended"
 expect "hook blocks a create without the assessment" 2 "$CONV_MSG" \
   hook "gh pr create --title Fix --body-file no-review.md -l human_review:recommended"
 expect "hook reads attached long title and body and judges the body" 2 "$CONV_MSG" \

@@ -920,6 +920,12 @@ def main():
                         if not any("$" in v or "`" in v for v in text[2]) and not is_fork:
                             reason = conventions_reason(top, text[1], text[2],
                                                         policy_commit=policy_commit)
+                            if reason:
+                                # A contributor who cloned upstream may accept gh's fork
+                                # prompt at create time; CI exempts fork PRs, so this
+                                # block does not apply to the PR that prompt creates.
+                                reason += ("\nCreating a fork PR (gh's fork prompt)? CI "
+                                           "exempts fork PRs from this check.")
         if reason:
             print("Blocked `gh pr %s`: %s" % (sub, reason), file=sys.stderr)
             return 2
