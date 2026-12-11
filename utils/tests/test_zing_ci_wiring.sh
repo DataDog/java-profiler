@@ -128,6 +128,9 @@ chmod +x "$FUNC_REPO/.gitlab/scripts/functional-tests.sh"
 
 cat > "$FUNC_REPO/.gitlab/scripts/includes.sh" <<'EOF'
 get_version() { echo "1.0.0-SNAPSHOT"; }
+# The functional script's EXIT trap collects artifacts from the host's /tmp.
+# Keep artifact moves out of this wiring fixture.
+mv() { :; }
 EOF
 
 FUNC_ZING_CALLS="$TEMP_DIR/func-zing-calls"

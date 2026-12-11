@@ -258,6 +258,7 @@ mkdir -p "${PARENT_DIR}"
   # reclaim the lock while the download is still running.
   lock_owner_pid="${BASHPID:-$$}"
   lock_owned=""
+  ownerless_since=""
   # The last line is the current owner: claim writes replace the content via
   # noclobber create, never an in-place write through a reopened path.
   pid_of() { tail -n 1 "${lock_file}" 2>/dev/null || true; }
@@ -314,53 +315,104 @@ mkdir -p "${PARENT_DIR}"
     ( set -o noclobber; printf '%s\n' "${lock_owner_pid}" > "${lock_file}" ) 2>/dev/null
   }
   if command -v flock >/dev/null 2>&1; then
+    # With flock the kernel lock is the liveness oracle: a holder keeps it
+    # for its whole install, a dead one loses it. Pid records are advisory
+    # for no-flock hosts only — a foreign pid namespace reports live
+    # installers as dead, so an existing file's pid is never trusted for
+    # reclamation once the kernel lock is held.
     while :; do
       if [[ "${SECONDS}" -ge "${deadline}" ]]; then
         echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
         exit 1
       fi
+      # Cheap gate for no-flock holders, which the kernel lock cannot see.
       if holder_alive; then sleep 0.2; continue; fi
       # Never follow a symlinked lock path into an unrelated writable file.
       if [ -L "${lock_file}" ]; then
         echo "ERROR: Lock path is a symlink: ${lock_file}" >&2
         exit 1
       fi
-      locked=""
-      if [ -e "${lock_file}" ]; then
-        # Read-only fd: flock needs no write permission, and a missing file
-        # fails here instead of being silently created empty.
-        if ! exec 9<"${lock_file}"; then
-          echo "ERROR: Cannot open lock file: ${lock_file}" >&2
-          exit 1
+      if [ ! -e "${lock_file}" ]; then
+        # Fresh claim: noclobber create, then take the kernel lock on the
+        # claimed inode and hold it for the whole install.
+        if ( set -o noclobber; printf '%s\n' "${lock_owner_pid}" > "${lock_file}" ) 2>/dev/null; then
+          if ! exec 9<"${lock_file}"; then
+            echo "ERROR: Cannot open lock file: ${lock_file}" >&2
+            exit 1
+          fi
+          if [ ! -f "${lock_file}" ] || [ -L "${lock_file}" ]; then
+            echo "ERROR: Lock path is not a regular file: ${lock_file}" >&2
+            exit 1
+          fi
+          if ! flock -w "$((deadline - SECONDS))" 9; then
+            echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
+            exit 1
+          fi
+          lock_owned=1
+          break
         fi
-        if [ ! -f "${lock_file}" ] || [ -L "${lock_file}" ]; then
-          echo "ERROR: Lock path is not a regular file: ${lock_file}" >&2
-          exit 1
-        fi
-        if ! flock -w "$((deadline - SECONDS))" 9; then
-          echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
-          exit 1
-        fi
-        # A no-flock acquirer may have replaced the file while we waited on
-        # the kernel lock; yield back if one is live.
-        if holder_alive; then
-          flock -u 9
-          sleep 0.2
-          continue
-        fi
-        locked=1
+        sleep 0.2
+        continue
       fi
-      if try_claim_lock; then
-        # Keep fd 9 open: the kernel lock excludes other flock callers for
-        # the whole install.
-        lock_owned=1
-        break
+      # Existing file: wait for the kernel lock, which its owner (if any)
+      # holds for the whole install and loses on death.
+      # Read-only fd: flock needs no write permission, and a missing file
+      # fails here instead of being silently created empty.
+      if ! exec 9<"${lock_file}"; then
+        echo "ERROR: Cannot open lock file: ${lock_file}" >&2
+        exit 1
       fi
-      [ -z "${locked}" ] || flock -u 9
-      sleep 0.2
+      if [ ! -f "${lock_file}" ] || [ -L "${lock_file}" ]; then
+        echo "ERROR: Lock path is not a regular file: ${lock_file}" >&2
+        exit 1
+      fi
+      if ! flock -w "$((deadline - SECONDS))" 9; then
+        echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
+        exit 1
+      fi
+      # A no-flock acquirer may have created the file while we waited on the
+      # kernel lock; yield back if one is live.
+      if holder_alive; then
+        flock -u 9
+        sleep 0.2
+        continue
+      fi
+      # Take the name: rename aside, restore any content that grew a new
+      # numeric owner between our read and the mv, then record our pid for
+      # no-flock hosts.
+      owner_pid="$(pid_of)"
+      trash="${lock_file}.stale.$$"
+      if ! mv "${lock_file}" "${trash}" 2>/dev/null; then
+        flock -u 9
+        sleep 0.2
+        continue
+      fi
+      tpid="$(tail -n 1 "${trash}" 2>/dev/null || true)"
+      if [ "${tpid}" != "${owner_pid}" ] && [[ "${tpid}" =~ ^[0-9]+$ ]]; then
+        mv "${trash}" "${lock_file}" 2>/dev/null || rm -f "${trash}"
+        flock -u 9
+        sleep 0.2
+        continue
+      fi
+      rm -f "${trash}"
+      if ! ( set -o noclobber; printf '%s\n' "${lock_owner_pid}" > "${lock_file}" ) 2>/dev/null; then
+        # A no-flock acquirer created the name between our mv and our
+        # create; its pid is live for the next round's gate.
+        flock -u 9
+        sleep 0.2
+        continue
+      fi
+      # Re-lock the CLAIMED inode: the retired one must not stand guard for
+      # an install performed under the new file's name.
+      exec 9<"${lock_file}"
+      if ! flock -w "$((deadline - SECONDS))" 9; then
+        echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
+        exit 1
+      fi
+      lock_owned=1
+      break
     done
   else
-    ownerless_since=""
     while :; do
       # Claim before the deadline check: an uncontended claim is instant, so
       # a zero budget must still reach the download stage, whose error
