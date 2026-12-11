@@ -16,7 +16,7 @@ int ContEntryTable::_entries_count = 0;
 ContEntryTable::Entry ContEntryTable::_entries[MAX_ENTRIES];
 
 // Runs once, on the thread that won the EMPTY -> BUILDING transition. A fault while
-// decoding leaves the state BUILDING, so every later lookup finds no entry.
+// decoding leaves the state BUILDING, so every later lookup decodes the code directly.
 void ContEntryTable::build(VMNMethod* nm) {
     const HotspotStackFrame::ContinuationEntryCode wrapper(nm);
     const char* code = wrapper.code;
@@ -51,7 +51,8 @@ void ContEntryTable::build(VMNMethod* nm) {
     __atomic_store_n(&_state, READY, __ATOMIC_RELEASE);
 }
 
-const ContEntryTable::Entry* ContEntryTable::entryAt(VMNMethod* nm, const void* pc) {
+const ContEntryTable::Entry* ContEntryTable::entryAt(VMNMethod* nm, const void* pc, bool& pending) {
+    pending = false;
     if (nm == nullptr) return nullptr;
     int state = __atomic_load_n(&_state, __ATOMIC_ACQUIRE);
     if (state == EMPTY) {
@@ -67,6 +68,7 @@ const ContEntryTable::Entry* ContEntryTable::entryAt(VMNMethod* nm, const void* 
     if (state == BUILDING) {
         // Briefly while another thread builds; on every lookup after an interrupted build.
         Counters::increment(WALKVM_CONT_ENTRY_TABLE_PENDING);
+        pending = true;
         return nullptr;
     }
     if (_nm != nm) return nullptr;
@@ -79,16 +81,23 @@ const ContEntryTable::Entry* ContEntryTable::entryAt(VMNMethod* nm, const void* 
 }
 
 int ContEntryTable::frameWords(VMNMethod* nm, const void* pc) {
-    const Entry* entry = entryAt(nm, pc);
-    return entry != nullptr ? entry->frame_words : -1;
+    bool pending;
+    const Entry* entry = entryAt(nm, pc, pending);
+    if (entry != nullptr) return entry->frame_words;
+    return pending ? HotspotStackFrame::continuationEntryFrameWords(HotspotStackFrame::ContinuationEntryCode(nm), pc) : -1;
 }
 
 #ifdef __x86_64__
 bool ContEntryTable::exceptionLayout(VMNMethod* nm, const void* pc, bool return_address,
                                      HotspotStackFrame::ContinuationEntryLayout& layout) {
-    const Entry* entry = entryAt(nm, pc);
+    bool pending;
+    const Entry* entry = entryAt(nm, pc, pending);
+    if (entry == nullptr) {
+        return pending && HotspotStackFrame::continuationEntryExceptionLayout(
+                HotspotStackFrame::ContinuationEntryCode(nm), pc, return_address, layout);
+    }
     int mode = return_address ? 1 : 0;
-    if (entry == nullptr || entry->exception_words[mode] < 0) return false;
+    if (entry->exception_words[mode] < 0) return false;
     layout = {entry->exception_words[mode], (entry->exception_saved_fp & (1 << mode)) != 0};
     return true;
 }
@@ -96,9 +105,10 @@ bool ContEntryTable::exceptionLayout(VMNMethod* nm, const void* pc, bool return_
 
 #ifdef __aarch64__
 int ContEntryTable::spillWords(VMNMethod* nm, const void* pc) {
-    const Entry* entry = entryAt(nm, pc);
-    // "No spill" cannot be the unknown answer: a live spill moves the entry frame up two words.
-    return entry != nullptr ? entry->spill_words : HotspotStackFrame::continuationEntrySpillWords(nm, pc);
+    bool pending;
+    const Entry* entry = entryAt(nm, pc, pending);
+    if (entry != nullptr) return entry->spill_words;
+    return pending ? HotspotStackFrame::continuationEntrySpillWords(HotspotStackFrame::ContinuationEntryCode(nm), pc) : -1;
 }
 #endif
 

@@ -121,7 +121,8 @@ TEST_F(ContinuationEntryAarch64Test, RejectsALiveSpillWithAnUnknownCallSequence)
     for (const instruction_t* leaf : {unknown_call, unknown_restore, no_load}) {
         memcpy(method.code + 20, leaf, sizeof(unknown_call));
         HotspotStackFrame frame(nullptr);
-        EXPECT_EQ(-1, frame.continuationEntrySpillWords(reinterpret_cast<VMNMethod*>(&method), method.code + 21));
+        EXPECT_EQ(-1, frame.continuationEntrySpillWords(HotspotStackFrame::ContinuationEntryCode(reinterpret_cast<VMNMethod*>(&method)),
+                                                         method.code + 21));
         EXPECT_EQ(-1, wordsAt(21)); // SP is two words lower; the plain frame size would misplace the carrier
         EXPECT_EQ(-1, wordsAt(24)); // whether ldp ran is unknown
     }
@@ -162,7 +163,8 @@ TEST_F(ContEntryTableAarch64Test, MatchesTheDecodersAtEveryInstruction) {
     for (int index = 0; index < 64; index++) {
         const void* pc = method.code + index;
         EXPECT_EQ(wordsAt(index), ContEntryTable::frameWords(nm(), pc)) << "index=" << index;
-        EXPECT_EQ(HotspotStackFrame::continuationEntrySpillWords(nm(), pc), ContEntryTable::spillWords(nm(), pc))
+        EXPECT_EQ(HotspotStackFrame::continuationEntrySpillWords(HotspotStackFrame::ContinuationEntryCode(nm()), pc),
+                  ContEntryTable::spillWords(nm(), pc))
                 << "index=" << index;
     }
     EXPECT_EQ(2, ContEntryTable::spillWords(nm(), method.code + 22)); // the spill case is reached
@@ -185,13 +187,27 @@ TEST_F(ContEntryTableAarch64Test, CountsAnUnknownLayoutOnce) {
     EXPECT_EQ(unknown_before + 1, Counters::getCounter(WALKVM_CONT_ENTRY_LAYOUT_UNKNOWN));
 }
 
-TEST_F(ContEntryTableAarch64Test, IsUnknownWhileAnotherThreadBuilds) {
+TEST_F(ContEntryTableAarch64Test, DecodesDirectlyWhileAnotherThreadBuilds) {
     ContEntryTableAccess::state() = ContEntryTableAccess::building();
     auto pending_before = Counters::getCounter(WALKVM_CONT_ENTRY_TABLE_PENDING);
-    EXPECT_EQ(2, wordsAt(1));
+    method.code[0] = 0xd503201f; // differs from a published table: the decoders reject the prologue
     EXPECT_EQ(-1, ContEntryTable::frameWords(nm(), method.code + 1));
+    setup(0);
+    EXPECT_EQ(2, ContEntryTable::frameWords(nm(), method.code + 1));
     EXPECT_EQ(ContEntryTableAccess::building(), ContEntryTableAccess::state()); // no second builder
-    EXPECT_EQ(pending_before + 1, Counters::getCounter(WALKVM_CONT_ENTRY_TABLE_PENDING));
+    EXPECT_EQ(pending_before + 2, Counters::getCounter(WALKVM_CONT_ENTRY_TABLE_PENDING));
+}
+
+TEST_F(ContEntryTableAarch64Test, IsUnknownForAnotherNMethod) {
+    const instruction_t leaf[] = {SPILL, LOAD, CALL, RESTORE};
+    memcpy(method.code + 20, leaf, sizeof(leaf));
+    EXPECT_EQ(2, ContEntryTable::spillWords(nm(), method.code + 22));
+    Method other;
+    memcpy(other.code, method.code, sizeof(other.code));
+    VMNMethod* other_nm = reinterpret_cast<VMNMethod*>(&other);
+    EXPECT_EQ(2, HotspotStackFrame::continuationEntrySpillWords(HotspotStackFrame::ContinuationEntryCode(other_nm), other.code + 22));
+    EXPECT_EQ(-1, ContEntryTable::spillWords(other_nm, other.code + 22));
+    EXPECT_EQ(-1, ContEntryTable::frameWords(other_nm, other.code + 1));
 }
 
 TEST_F(ContEntryTableAarch64Test, CountsNoPendingLookupOnceBuilt) {

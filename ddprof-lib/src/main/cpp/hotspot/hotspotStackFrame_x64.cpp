@@ -145,7 +145,8 @@ int HotspotStackFrame::continuationEntryThreadOffset(const unsigned char* code, 
 HotspotStackFrame::ContinuationEntryCode::ContinuationEntryCode(VMNMethod* nm)
         : blob(reinterpret_cast<const char*>(nm)), end(blob + nm->size()), code(nm->code()),
           entry(static_cast<const char*>(nm->entry())), frame_complete(code + nm->frameCompleteOffset()),
-          frame_words(nm->frameSize()), normal_exit(nullptr), normal_exit_size(0) {
+          frame_words(nm->frameSize()), check_jni_calls(VMStructs::checkJniCalls()), normal_exit(nullptr),
+          normal_exit_size(0) {
     if (!validFrameWords() || !contains(entry)) return;
     unsigned int storage = (frame_words - 2) * sizeof(uintptr_t);
     // The first normal cleanup epilogue. Cleanup first restores JavaThread::_cont_entry
@@ -213,6 +214,7 @@ int HotspotStackFrame::continuationEntryFrameWords(const ContinuationEntryCode& 
         return ip >= entry + allocated ? words : -1;
     }
 
+    if (c.check_jni_calls) return -1;
     // The exception section after the normal add rsp; pop rbp; ret restores FP and
     // moves the return PC into RDX around a resolver call. This saved-FP/stack-PC
     // layout cannot describe it, so reject it rather than apply the full frame size.

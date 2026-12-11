@@ -24,6 +24,15 @@ public:
     ScopedOffset& operator=(const ScopedOffset&) = delete;
 };
 
+class ScopedCheckJniCalls : protected VMStructs {
+    bool _saved;
+public:
+    ScopedCheckJniCalls() : _saved(_check_jni_calls) { _check_jni_calls = true; }
+    ~ScopedCheckJniCalls() { _check_jni_calls = _saved; }
+    ScopedCheckJniCalls(const ScopedCheckJniCalls&) = delete;
+    ScopedCheckJniCalls& operator=(const ScopedCheckJniCalls&) = delete;
+};
+
 class ContinuationEntryX64Test : public ::testing::Test, protected VMStructs {
 protected:
     struct Method {
@@ -271,6 +280,15 @@ TEST_F(ContinuationEntryX64Test, FindsTheNormalExitWhenReadingTheNMethod) {
     EXPECT_EQ(nullptr, HotspotStackFrame::ContinuationEntryCode(nm).normal_exit);
 }
 
+TEST_F(ContinuationEntryX64Test, RejectsCompleteFramePcsWhenCheckingJniCalls) {
+    exitSequence();
+    ASSERT_EQ(10, wordsAt(8));
+    ScopedCheckJniCalls check_jni_calls;
+    EXPECT_EQ(1, wordsAt(0)); // the prologue precedes the cleanup's VM call
+    EXPECT_EQ(2, wordsAt(1));
+    for (int offset : {8, 32, 36, 37}) EXPECT_EQ(-1, wordsAt(offset)) << "offset=" << offset;
+}
+
 TEST_F(ContinuationEntryX64Test, DecodesOnlyFromTheSnapshot) {
     acceptedExceptionExit();
     const HotspotStackFrame::ContinuationEntryCode wrapper(reinterpret_cast<VMNMethod*>(&method));
@@ -356,13 +374,18 @@ TEST_F(ContEntryTableX64Test, CountsAnUnknownLayoutOnce) {
     EXPECT_EQ(unknown_before + 1, Counters::getCounter(WALKVM_CONT_ENTRY_LAYOUT_UNKNOWN));
 }
 
-TEST_F(ContEntryTableX64Test, IsUnknownWhileAnotherThreadBuilds) {
+TEST_F(ContEntryTableX64Test, DecodesDirectlyWhileAnotherThreadBuilds) {
+    acceptedExceptionExit();
     ContEntryTableAccess::state() = ContEntryTableAccess::building();
     auto pending_before = Counters::getCounter(WALKVM_CONT_ENTRY_TABLE_PENDING);
-    EXPECT_EQ(2, wordsAt(1));
-    EXPECT_EQ(-1, ContEntryTable::frameWords(nm(), method.code + 1));
+    EXPECT_EQ(2, ContEntryTable::frameWords(nm(), method.code + 1));
+    EXPECT_EQ(10, ContEntryTable::frameWords(nm(), method.code + 30)); // body, before the normal exit
+    HotspotStackFrame::ContinuationEntryLayout layout{-1, false};
+    ASSERT_TRUE(ContEntryTable::exceptionLayout(nm(), method.code + 96, true, layout));
+    EXPECT_EQ(3, layout.words);
+    EXPECT_FALSE(ContEntryTable::exceptionLayout(nm(), method.code + 30, false, layout));
     EXPECT_EQ(ContEntryTableAccess::building(), ContEntryTableAccess::state()); // no second builder
-    EXPECT_EQ(pending_before + 1, Counters::getCounter(WALKVM_CONT_ENTRY_TABLE_PENDING));
+    EXPECT_EQ(pending_before + 4, Counters::getCounter(WALKVM_CONT_ENTRY_TABLE_PENDING));
 }
 
 TEST_F(ContEntryTableX64Test, CountsNoPendingLookupOnceBuilt) {
@@ -373,12 +396,25 @@ TEST_F(ContEntryTableX64Test, CountsNoPendingLookupOnceBuilt) {
 }
 
 TEST_F(ContEntryTableX64Test, IsUnknownForAnotherNMethod) {
+    acceptedExceptionExit();
     EXPECT_EQ(2, ContEntryTable::frameWords(nm(), method.code + 1));
     Method other;
     memcpy(other.code, method.code, sizeof(other.code));
     VMNMethod* other_nm = reinterpret_cast<VMNMethod*>(&other);
-    EXPECT_EQ(2, HotspotStackFrame::continuationEntryFrameWords(HotspotStackFrame::ContinuationEntryCode(other_nm), other.code + 1));
+    const HotspotStackFrame::ContinuationEntryCode other_code(other_nm);
+    EXPECT_EQ(2, HotspotStackFrame::continuationEntryFrameWords(other_code, other.code + 1));
     EXPECT_EQ(-1, ContEntryTable::frameWords(other_nm, other.code + 1));
+    HotspotStackFrame::ContinuationEntryLayout layout{-1, false};
+    ASSERT_TRUE(HotspotStackFrame::continuationEntryExceptionLayout(other_code, other.code + 96, true, layout));
+    EXPECT_FALSE(ContEntryTable::exceptionLayout(other_nm, other.code + 96, true, layout));
+}
+
+TEST_F(ContEntryTableX64Test, PublishesCompleteFramePcsAsUnknownWhenCheckingJniCalls) {
+    exitSequence();
+    ASSERT_EQ(10, wordsAt(8));
+    ScopedCheckJniCalls check_jni_calls;
+    EXPECT_EQ(2, ContEntryTable::frameWords(nm(), method.code + 1));
+    EXPECT_EQ(-1, ContEntryTable::frameWords(nm(), method.code + 8));
 }
 
 TEST_F(ContEntryTableX64Test, CountsAWrapperLargerThanTheTable) {

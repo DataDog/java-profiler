@@ -129,6 +129,7 @@ public:
         const char* frame_complete;
         int frame_words;
 #ifdef __x86_64__
+        bool check_jni_calls;             // VMStructs::checkJniCalls(): complete-frame PCs are unknown
         const unsigned char* normal_exit; // add rsp of the normal epilogue, or null
         int normal_exit_size;             // bytes from normal_exit through ret
 #endif
@@ -161,9 +162,6 @@ public:
     // live but its call sequence is unknown. Reads code only, so it also applies to
     // return PCs recovered while unwinding native frames.
     static int continuationEntrySpillWords(const ContinuationEntryCode& c, const void* pc);
-    static int continuationEntrySpillWords(VMNMethod* nm, const void* pc) {
-        return continuationEntrySpillWords(ContinuationEntryCode(nm), pc);
-    }
 #endif
 
     // Decodes only the return-barrier prefix that loads JavaThread::_cont_entry

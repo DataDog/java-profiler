@@ -423,6 +423,7 @@ class VMStructs {
     static bool _has_native_thread_id;
     static bool _can_dereference_jmethod_id;
     static bool _compact_object_headers;
+    static bool _check_jni_calls;
     // What an inflated compact mark holds, derived from the UseObjectMonitorTable flag.
     enum class InflatedMark { Unknown, MonitorPointer, Header };
     enum class BoolFlag { Absent, NotBool, False, True };
@@ -579,6 +580,12 @@ class VMStructs {
 
     static bool hasClassNames() {
         return _has_class_names;
+    }
+
+    // With CheckJNICalls, enterSpecial's x64 cleanup on JDK 24 and 25 pushes RAX and calls
+    // into the VM, moving SP at PCs the continuation-entry decoders cannot place.
+    static bool checkJniCalls() {
+        return _check_jni_calls;
     }
 
     static bool hasMethodStructs() {

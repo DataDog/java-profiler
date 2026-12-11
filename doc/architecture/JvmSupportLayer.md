@@ -184,14 +184,19 @@ walker, with raw `Method*` frames, and with lazy jmethodID resolution.
 The walker does not run the `enterSpecial` decoders below on each sample.
 `ContEntryTable` runs them once, at every instruction offset of the wrapper, and
 publishes the result with release/acquire. The first walker that reaches the
-wrapper builds it; until it is published, and after an interrupted build, every
-lookup is unknown. Each lookup that finds the table being built increments
-`walkvm_cont_entry_table_pending`. The build reads the nmethod fields once, so the
+wrapper builds it; until it is published, and after an interrupted build, lookups
+decode the code at the PC directly. Each lookup that finds the table being built
+increments `walkvm_cont_entry_table_pending`. The build reads the nmethod fields once, so the
 decoders make no VMStructs reads per offset. On x64 it also locates the normal
 epilogue once.
 The table covers the first 1024 code bytes. An unrecognized
 prologue at the verified entry, or a longer wrapper, increments
 `walkvm_cont_entry_layout_unknown` once.
+
+On x64 with `-XX:+CheckJNICalls`, the cleanup of JDK 24 and 25 pushes RAX and calls
+into the VM. The decoder cannot place SP there, so every complete-frame PC is unknown
+on such a JVM. Phase recovery then applies only to the prologue. The arm64 cleanup
+keeps the value in a callee-saved register, and its VM call uses the recognized spill.
 
 Directly sampled `enterSpecial` frames use
 `HotspotStackFrame::continuationEntryFrameWords()` to locate the carrier SP.
