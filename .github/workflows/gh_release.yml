@@ -40,12 +40,17 @@ jobs:
             exit 1
           fi
           # A rerun over an existing draft re-records the lost alert; a published
-          # release needs no draft alert, so it stays a no-op.
+          # release needs no draft alert, so it stays a no-op. Only an authoritative
+          # not-found lookup may proceed to create; anything else fails loudly.
           view_status=0
-          EXISTING_URL=$(gh release view --json isDraft,url --jq 'select(.isDraft) | .url' -- "$RELEASE_TAG") || view_status=$?
-          if [ -n "$EXISTING_URL" ]; then
+          VIEW_URL=$(gh release view --json isDraft,url --jq 'select(.isDraft) | .url' -- "$RELEASE_TAG" 2>&1) || view_status=$?
+          if [ "$view_status" -ne 0 ] && [[ "$VIEW_URL" != *"not found"* ]]; then
+            echo "::error::Release lookup failed: $VIEW_URL"
+            exit 1
+          fi
+          if [ "$view_status" -eq 0 ] && [ -n "$VIEW_URL" ]; then
             echo 'Release draft already exists; re-recording the alert.'
-            printf 'draft_url=%s\n' "$EXISTING_URL" >> "$GITHUB_OUTPUT"
+            printf 'draft_url=%s\n' "$VIEW_URL" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if [ "$view_status" -eq 0 ]; then

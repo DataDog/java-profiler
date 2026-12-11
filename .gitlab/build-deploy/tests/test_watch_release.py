@@ -35,7 +35,10 @@ def run(path, run_id, **overrides):
 
 
 def jobs(marker):
-    return [{"steps": [{"name": "Complete job", "conclusion": "success"},
+    return [{"name": "gh-release", "conclusion": "success",
+             "steps": [{"name": "Complete job", "conclusion": "success"}]},
+            {"name": "record-new-draft / alert",
+             "steps": [{"name": "Complete job", "conclusion": "success"},
                        {"name": "Release alert ready", "conclusion": marker}]}]
 
 
@@ -115,8 +118,8 @@ class WatchReleaseTest(unittest.TestCase):
             with self.subTest(conclusion=conclusion):
                 self.notify.reset_mock()
                 steps = jobs("skipped")
-                steps[0]["steps"].append({"name": "Find release draft", "conclusion": conclusion})
-                self.fetch.side_effect = [[run(DRAFT, 11), run(ASSETS, 22)], [], steps]
+                steps[1]["steps"].append({"name": "Find release draft", "conclusion": conclusion})
+                self.fetch.side_effect = [[run(DRAFT, 11), run(ASSETS, 22)], jobs("skipped"), steps]
                 self.assertEqual(watcher.watch(TAG, SHA, deadline=180), 0)
                 self.notify.assert_called_once()
                 message = self.notify.call_args.args[0][3]
@@ -143,7 +146,7 @@ class WatchReleaseTest(unittest.TestCase):
                                    run(DRAFT, 13, event="workflow_dispatch"),
                                    run(DRAFT, 14, head_sha="0" * 40),
                                    run(ASSETS, 22), run(ASSETS, 23, head_branch="v_1.54.0"),
-                                   run(".github/workflows/ci.yml", 24)], [], []]
+                                   run(".github/workflows/ci.yml", 24)], jobs("skipped"), jobs("skipped")]
         self.assertEqual(watcher.watch(TAG, SHA, deadline=180), 0)
         self.assertEqual(self.fetch.call_args_list[1:],
                          [call("/runs/12/attempts/2/jobs?per_page=100", "jobs"),
