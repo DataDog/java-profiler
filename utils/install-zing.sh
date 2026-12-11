@@ -276,10 +276,11 @@ mkdir -p "${PARENT_DIR}"
     kill -0 "${h}" 2>/dev/null || return 1
     ps -ww -p "${h}" -o command= 2>/dev/null | grep -q "install-zing.sh"
   }
-  # Linux and macOS stat differ; both print device:inode for an open fd's
-  # file via /dev/fd (Linux) or /dev/fd (macOS) — empty when unavailable.
+  # Linux and macOS stat differ; both print device:inode. -L dereferences
+  # the /dev/fd/9 symlink to the open file's inode (plain stat reports the
+  # symlink itself). Empty when unavailable.
   inode_of() {
-    stat -c '%d:%i' "$1" 2>/dev/null || stat -f '%d:%i' "$1" 2>/dev/null || true
+    stat -L -c '%d:%i' "$1" 2>/dev/null || stat -L -f '%d:%i' "$1" 2>/dev/null || true
   }
   try_claim_lock() {
     # Returns 0 when this process now owns the lock name, 1 to retry.
@@ -343,8 +344,10 @@ mkdir -p "${PARENT_DIR}"
         # claimed inode and hold it for the whole install.
         if ( set -o noclobber; printf '%s\n' "${lock_owner_pid}" > "${lock_file}" ) 2>/dev/null; then
           if ! exec 9<"${lock_file}"; then
-            echo "ERROR: Cannot open lock file: ${lock_file}" >&2
-            exit 1
+            # A concurrent reclaimer moved the freshly claimed file between
+            # the create and this open; retry within the deadline.
+            sleep 0.2
+            continue
           fi
           if [ ! -f "${lock_file}" ] || [ -L "${lock_file}" ]; then
             echo "ERROR: Lock path is not a regular file: ${lock_file}" >&2
@@ -365,8 +368,10 @@ mkdir -p "${PARENT_DIR}"
       # Read-only fd: flock needs no write permission, and a missing file
       # fails here instead of being silently created empty.
       if ! exec 9<"${lock_file}"; then
-        echo "ERROR: Cannot open lock file: ${lock_file}" >&2
-        exit 1
+        # A concurrent reclaimer moved the file between the existence check
+        # and this open; retry within the deadline.
+        sleep 0.2
+        continue
       fi
       if [ ! -f "${lock_file}" ] || [ -L "${lock_file}" ]; then
         echo "ERROR: Lock path is not a regular file: ${lock_file}" >&2
