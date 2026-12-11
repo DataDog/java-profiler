@@ -327,7 +327,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
     // A register-less walk reads its other registers from empty_ucontext; only
     // `leaf` tells the DWARF step whether LR belongs to the walk.
     HotspotStackFrame frame(ucontext != nullptr ? ucontext : &empty_ucontext);
-    const LeafLink leaf = LeafLink::fromContext(ucontext);
+    LeafLink leaf = LeafLink::fromContext(ucontext);
     uintptr_t bottom = (uintptr_t)&frame + MAX_WALK_SIZE;
 
     Profiler* profiler = Profiler::instance();
@@ -488,8 +488,8 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
             fillFrame(frames[depth++], BCI_NATIVE_FRAME, CONT_ROOT_FRAME);
             return false;
         }
-        // Any other exact PC was restored at a signal frame: the phase decoders would read
-        // the sample's registers, not those of the context interrupted inside enterSpecial.
+        // Any other exact PC was restored at a signal frame left undecoded: the phase decoders
+        // would read another context's registers, not those interrupted inside enterSpecial.
         if (exact_entry_pc && !sampled_entry) {
             fillFrame(frames[depth++], BCI_ERROR, "break_cont_entry_fp");
             return false;
@@ -794,7 +794,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                     }
                 }
 
-                if (depth == 0 && !seeded_from_anchor) {
+                if (!seeded_from_anchor && !walk_pc.isReturnAddress() && frame.isInterruptedPC(walk_pc.raw())) {
                     VMMethod* method = (VMMethod*)frame.method();
                     jmethodID method_id = getMethodId(method);
                     if (method_id != JMETHODID_NOT_WALKABLE) {
@@ -853,7 +853,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
 
                 if (nm->isFrameCompleteAt(walk_pc.raw())) {
                     const void* epilogue_pc = walk_pc.raw();
-                    if (!seeded_from_anchor && depth == 1 && frame.unwindEpilogue(nm, (uintptr_t&)epilogue_pc, sp, fp)) {
+                    if (!seeded_from_anchor && !walk_pc.isReturnAddress() && frame.isInterruptedPC(walk_pc.raw()) && frame.unwindEpilogue(nm, reinterpret_cast<uintptr_t&>(epilogue_pc), sp, fp)) {
                         walk_pc.setReturnAddress(epilogue_pc);
                         continue;
                     }
@@ -928,7 +928,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                 continue;
             } else {
                 // Reserve against max_depth: the truncation clamp drops the slot past it.
-                if (nm->isVTableStub() && depth == 0 && !walk_pc.isReturnAddress()
+                if (nm->isVTableStub() && !walk_pc.isReturnAddress() && frame.isInterruptedPC(walk_pc.raw())
                         && depth + 1 < max_depth) {
                     VMSymbol* symbol = captureVtableReceiver(frame, reinterpret_cast<uintptr_t>(walk_pc.raw()), sp, fp, features);
                     if (symbol != nullptr) {
@@ -1181,7 +1181,8 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
         prev_native_walk_pc = walk_pc;
         have_prev_native_pc = true;
 
-        if (!advanceDwarfFrame(walk_pc, sp, fp, bottom, leaf, profiler)) {
+        if (!advanceDwarfFrame(walk_pc, sp, fp, bottom, leaf, frame, profiler,
+                               truncated)) {
             break;
         }
     }
@@ -1277,6 +1278,14 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
     return depth;
 }
 
+// call_stub is unsafe to walk; a sample standing in it ends with a call_stub frame.
+static bool reportCallStub(const void* pc, ASGCT_CallFrame* frames) {
+  if (!JitCodeCache::isCallStub(pc)) return false;
+  frames->bci = BCI_ERROR;
+  frames->method_id = (jmethodID) "call_stub";
+  return true;
+}
+
 int HotspotSupport::getJavaTraceAsync(void *ucontext, ASGCT_CallFrame *frames,
                                 int max_depth, StackContext *java_ctx,
                                 bool *truncated, HotspotStackFrame::RegisterSnapshot& ctx_snapshot) {
@@ -1300,7 +1309,7 @@ int HotspotSupport::getJavaTraceAsync(void *ucontext, ASGCT_CallFrame *frames,
   }
 
   HotspotStackFrame frame(ucontext);
-  // ctx_snapshot (passed in by the caller) snapshotted pc/sp/fp before this
+  // ctx_snapshot (passed in by the caller) snapshotted pc/sp/fp and LR before this
   // function starts feeding them to HotSpot's own AsyncGetCallTrace below (it
   // mutates them in place via frame.restore() / frame.unwindStub() /
   // frame.unwindCompiled() to try alternate frames), so they can be put back
@@ -1313,12 +1322,7 @@ int HotspotSupport::getJavaTraceAsync(void *ucontext, ASGCT_CallFrame *frames,
   // unconditionally restores on scope exit -- covering every return here,
   // the same way it covers a recovered fault.
   if (ucontext != NULL) {
-    if (JitCodeCache::isCallStub((const void *)ctx_snapshot.pc())) {
-       // call_stub is unsafe to walk
-      frames->bci = BCI_ERROR;
-      frames->method_id = (jmethodID) "call_stub";
-      return 1;
-    }
+    if (reportCallStub((const void *)ctx_snapshot.pc(), frames)) return 1;
 
     if (!VMStructs::isSafeToWalk(ctx_snapshot.pc())) {
       frames->bci = BCI_NATIVE_FRAME;
@@ -1342,8 +1346,12 @@ int HotspotSupport::getJavaTraceAsync(void *ucontext, ASGCT_CallFrame *frames,
   JVMJavaThreadState state = vm_thread->state();
   bool in_java = (state == _thread_in_Java || state == _thread_in_Java_trans);
   if (in_java && java_ctx->sp != 0) {
+    // A context restored at a signal frame can stand in call_stub too.
+    if (reportCallStub(java_ctx->pc, frames)) return 1;
     // skip ahead to the Java frames before calling AGCT.
     frame.restore((uintptr_t)java_ctx->pc, java_ctx->sp, java_ctx->fp);
+    // ASGCT retries read frame.link(); ctx_snapshot restores the signal context's own LR.
+    if (java_ctx->lr != 0) frame.setLink(java_ctx->lr);
   } else if (state != _thread_uninitialized) {
     VMJavaFrameAnchor* a = vm_thread->anchor();
     if (a == nullptr || a->lastJavaSP() == 0) {
@@ -1539,7 +1547,7 @@ int HotspotSupport::asyncJavaTraceWithPostProcessing(void* ucontext, ASGCT_CallF
                                                       bool* truncated, ProfiledThread* prof_thread) {
   // getJavaTraceAsync() dereferences VMThread/anchor state directly, calls
   // into HotSpot's own AsyncGetCallTrace, and mutates the real ucontext's
-  // pc/sp/fp (and, via saveJavaAnchor(), the JavaThread anchor) in place
+  // pc/sp/fp and LR (and, via saveJavaAnchor(), the JavaThread anchor) in place
   // while doing so, with no crash protection of its own. withUcontextFaultRecovery()
   // installs a jmp ctx around just that path, so a SIGSEGV there (except
   // inside HotSpot's own AsyncGetCallTrace call) is caught by
