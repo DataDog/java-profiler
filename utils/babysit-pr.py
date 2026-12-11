@@ -1173,16 +1173,21 @@ def cmd_stage_handoff(a):
                 raise Refused("worker HEAD is not the PR head %s; stage uncommitted edits "
                               "on top of it, never a commit" % st["expected_head"][:9])
             files, tree = stage_tree(st, top, a.scope)
-            # Pin the tree with a ref: write-tree objects are unreferenced, and a gc
-            # prune older than gc.pruneExpire would erase the handoff before the
-            # session applies it. The pin commit itself is never pushed.
-            pin = git("commit-tree", tree, "-m", "babysit-pr handoff pin (PR %d)" % a.pr, cwd=top)
-            git("update-ref", handoff_pin_ref(a.pr), pin, cwd=top)
             with open(a.message_file) as f:
                 handoff.update(message=f.read(), files=files, scope=a.scope, tree=tree)
         validate_review_acks(st, handoff["acks"])
         require_active(st)
         ack_keys(st, handoff["acks"])
+        if handoff["kind"] == "fix":
+            # Pin the tree with a ref only once staging is accepted: write-tree objects
+            # are unreferenced, and a gc prune older than gc.pruneExpire would erase
+            # the handoff before the session applies it. The pin commit carries its
+            # own identity (a checkout without user.name would fail commit-tree) and
+            # is never pushed.
+            pin = git("-c", "user.name=babysit-pr", "-c", "user.email=babysit-pr@invalid",
+                      "-c", "commit.gpgsign=false", "commit-tree", handoff["tree"], "-m",
+                      "babysit-pr handoff pin (PR %d)" % a.pr, cwd=top)
+            git("update-ref", handoff_pin_ref(a.pr), pin, cwd=top)
         st["status"], st["pending_handoff"] = "waiting_parent", handoff
         st["heartbeat_at"] = 0  # the worker exits now; a later start must resume, not see it live
         log(st, "handoff", "%s for the session: %s" % (a.kind, summary.strip().splitlines()[0][:120]))
@@ -1267,17 +1272,13 @@ def cmd_apply_handoff(a):
                             rc, _, err = run(["git"] + step, GIT_TIMEOUT_S, cwd=root, env=renv)
                             if rc != 0:
                                 raise Refused("resume probe failed at git %s: %s"
-                                              % (step[0], err.decode("utf-8", "replace").strip()))
+                                              % (step[0], err.strip()))
                         rc, out, err = run(["git", "write-tree"], GIT_TIMEOUT_S, cwd=root, env=renv)
                         if rc != 0:
-                            raise Refused("resume probe failed at git write-tree: %s"
-                                          % err.decode("utf-8", "replace").strip())
+                            raise Refused("resume probe failed at git write-tree: %s" % err.strip())
                         tree = out.strip()
-                except EnvError as e:
-                    if isinstance(e, OutOfTime) or "resume probe failed" not in str(e):
-                        tree = None  # a timeout or an unexpected failure proves nothing
-                    else:
-                        raise
+                except (EnvError, ValueError):
+                    tree = None  # a timeout or an unexpected failure proves nothing
                 resume = tree == h["tree"]
                 if not resume:
                     raise Refused("a previous apply left the checkout dirty with something other "

@@ -2733,6 +2733,18 @@ class CliTest(unittest.TestCase):
         # The discarded fix's findings are queued again, not reported as handled.
         self.assertIn(key, st["inbox"])
         self.assertNotIn(key, st["surfaced"])
+        # The discarded handoff's pin ref goes with it.
+        self.assertEqual(self.git("for-each-ref", "refs/babysit-pr/pr-1-handoff",
+                                  "--format=%(refname)"), "")
+
+    def test_resolve_drops_the_handoff_pin(self):
+        self.cli("start")
+        self.stage_fix(self.worker())
+        self.assertEqual(self.git("for-each-ref", "refs/babysit-pr/pr-1-handoff",
+                                  "--format=%(refname)"), "refs/babysit-pr/pr-1-handoff")
+        self.cli("resolve-handoff", "--note", "drop")
+        self.assertEqual(self.git("for-each-ref", "refs/babysit-pr/pr-1-handoff",
+                                  "--format=%(refname)"), "")
 
     def test_decision_reply_from_the_session_checkout(self):
         # The worker binding must not lock the session out of a waiting_parent run:
