@@ -137,8 +137,7 @@ The script still writes the Java report and `summary.md`, then exits with 2. The
 
 ## CI (prototype)
 
-The `coverage` GitHub workflow (`.github/workflows/coverage.yml`, manual dispatch; a
-temporary `pull_request` trigger is removed before merge) runs one glibc x64 cell natively with `-PtestMaxHeap=2g`, exports it with
+The `coverage` GitHub workflow (`.github/workflows/coverage.yml`, manual dispatch) runs one glibc x64 cell natively with `-PtestMaxHeap=2g`, exports it with
 `utils/export-coverage-cell.sh`, and a merge job runs `merge-coverage.sh` on the
 downloaded cells and uploads the `coverage-merged` artifact. Other platforms, a schedule
 and a retry-free cell matrix are not wired up.

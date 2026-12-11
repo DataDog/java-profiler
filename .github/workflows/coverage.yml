@@ -1,17 +1,12 @@
 name: Coverage
 
-# Prototype: one glibc x64 cell plus the merge job. Run it from the Actions tab.
+# Prototype: one glibc x64 cell plus the merge job. Run it from the Actions tab, or via
+# release-validated.yml.
 # The cell runs `:ddprof-lib:coverageReport -PenableCoverage` natively, exports its data
 # with utils/export-coverage-cell.sh, and the merge job turns the exports into one C++
 # and one Java report with utils/merge-coverage.sh. See doc/building/CodeCoverage.md.
 
 on:
-  # TEMPORARY: lets the workflow run from a PR branch before the file is on main, which
-  # workflow_dispatch needs. Remove before merge. `inputs` is empty on this trigger, so
-  # the defaults below are spelled out where inputs are read.
-  pull_request:
-    paths:
-      - '.github/workflows/coverage.yml'
   workflow_dispatch:
     inputs:
       java_version:
