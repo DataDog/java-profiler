@@ -465,6 +465,7 @@ mkdir -p "${PARENT_DIR}"
       # a zero budget must still reach the download stage, whose error
       # reports the spent budget.
       if try_claim_lock; then
+        # shellcheck disable=SC2034  # acquisition marker for this subshell
         lock_owned=1
         break
       fi
@@ -475,6 +476,19 @@ mkdir -p "${PARENT_DIR}"
       sleep 0.2
     done
   fi
+
+  # Touch the lock file while the install runs so ownership stays visible
+  # from other pid namespaces; a subshell child does the touching so a slow
+  # download never delays it. cleanup kills it at scope exit.
+  (
+    while :; do
+      sleep 5
+      kill -0 "${lock_owner_pid}" 2>/dev/null || exit 0
+      touch -c "${lock_file}" 2>/dev/null || exit 0
+    done
+  ) &
+  # shellcheck disable=SC2034  # killed by the EXIT trap in cleanup
+  heartbeat_pid=$!
 
   validate_dest_safe || exit 1
 

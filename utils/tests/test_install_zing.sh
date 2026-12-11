@@ -404,6 +404,9 @@ dead_pid=$!
 wait "$dead_pid"
 STALE_LOCK="$TEMP_DIR/.dconc.zing.lock"
 printf '%s\n' "$dead_pid" > "$STALE_LOCK"
+# An abandoned lock is old: backdate it so the owner-heartbeat heuristic
+# (mtime freshness) does not read the planted record as a live install.
+touch -t "$(date -v-5M +%Y%m%d%H%M 2>/dev/null || date -d '5 minutes ago' +%Y%m%d%H%M)" "$STALE_LOCK"
 CALLS_STALE="$TEMP_DIR/calls-stale-lock"
 : > "$CALLS_STALE"
 rc=0
