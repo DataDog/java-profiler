@@ -51,26 +51,36 @@ runs:
           restore-keys: |
             jdk${{ inputs.version }}-${{ inputs.arch }}--
           enableCrossOsArchive: true
+      - name: Validate Zing JDK
+        if: endsWith(inputs.version, '-zing')
+        shell: bash
+        run: |
+          # Runs on exact hits too: a restore can leave a directory with a
+          # stale marker or no bin/java, and that must never be exported as
+          # JAVA_TEST_HOME. The installer repairs every such state.
+          ZING_VERSION="${{ inputs.version }}"
+          ZING_DEST="jdks/jdk${ZING_VERSION}"
+          EXPECTED_SHA=$(./utils/install-zing.sh --print-sha256 \
+            --version="${ZING_VERSION%-zing}" --arch="${{ inputs.arch }}")
+          if [ "$(cat "${ZING_DEST}/.zing-sha256" 2>/dev/null || true)" != "${EXPECTED_SHA}" ] ||
+             [ ! -x "${ZING_DEST}/bin/java" ]; then
+            # A prefix restore can leave an unmarked directory; the installer
+            # refuses to replace unmanaged content, so drop the incomplete
+            # restore first — a managed install keeps its marker file.
+            if [ -d "${ZING_DEST}" ] && [ ! -f "${ZING_DEST}/.zing-sha256" ]; then
+              rm -rf "${ZING_DEST}"
+            fi
+            ./utils/install-zing.sh --version="${ZING_VERSION%-zing}" \
+              --arch="${{ inputs.arch }}" --libc=glibc \
+              --dest="${ZING_DEST}"
+          fi
       - name: JDK cache miss
         if: steps.cache_jdk.outputs.cache-hit != 'true' || steps.cache_build_jdk.outputs.cache-hit != 'true'
         shell: bash
         run: |
           # well, the cache-hit is not alway set to 'true', even when cache is hit (but it is not freshly recreated, whatever that means)
-          if [[ "${{ inputs.version }}" == *-zing ]]; then
-            # Zing: the cache path is always validated against the installer's
-            # pinned SHA-256 — a missing directory, an installer-only pin
-            # update, or a prefix restore of an older pin all reinstall the
-            # pinned JDK instead of running tests on unverified content.
-            ZING_VERSION="${{ inputs.version }}"
-            EXPECTED_SHA=$(./utils/install-zing.sh --print-sha256 \
-              --version="${ZING_VERSION%-zing}" --arch="${{ inputs.arch }}")
-            if [ "$(cat "jdks/jdk${{ inputs.version }}/.zing-sha256" 2>/dev/null || true)" != "${EXPECTED_SHA}" ] ||
-               [ ! -x "jdks/jdk${{ inputs.version }}/bin/java" ]; then
-              ./utils/install-zing.sh --version="${ZING_VERSION%-zing}" \
-                --arch="${{ inputs.arch }}" --libc=glibc \
-                --dest="jdks/jdk${{ inputs.version }}"
-            fi
-          elif [ ! -d "jdks/jdk${{ inputs.version }}" ]; then
+          # Zing versions are handled by the Validate Zing JDK step above.
+          if [[ "${{ inputs.version }}" != *-zing ]] && [ ! -d "jdks/jdk${{ inputs.version }}" ]; then
             OWNER=${{ github.repository_owner }}
             REPO=${{ github.event.repository.name }}
             BRANCH=${{ github.ref_name }}
