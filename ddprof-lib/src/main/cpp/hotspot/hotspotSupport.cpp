@@ -327,21 +327,29 @@ VMSymbol* HotspotSupport::captureVtableReceiver(HotspotStackFrame& frame, uintpt
             }
         }
     }
-    if (out_bci != nullptr && version >= 15 && version <= 23) {
-        uint32_t flags = 0;
-        if (klass->accessFlags(&flags)) {
-            if ((flags & JVM_ACC_IS_HIDDEN_CLASS) != 0) {
-                *out_bci = BCI_VTABLE_RECEIVER_HIDDEN;
-            } else if (version <= 16) {
-                // Same rule as tryIsHiddenKlass(): the anonymous bit is part
-                // of the 15-16 verdict; unreadable keeps the unknown state
-                // instead of an authoritative ORDINARY.
-                *out_bci = anonymous_readable && !anonymous
-                    ? BCI_VTABLE_RECEIVER_ORDINARY
-                    : BCI_VTABLE_RECEIVER;
-            } else {
-                *out_bci = BCI_VTABLE_RECEIVER_ORDINARY;
+    if (out_bci != nullptr) {
+        if (version >= 15 && version <= 23) {
+            uint32_t flags = 0;
+            if (klass->accessFlags(&flags)) {
+                if ((flags & JVM_ACC_IS_HIDDEN_CLASS) != 0) {
+                    *out_bci = BCI_VTABLE_RECEIVER_HIDDEN;
+                } else if (version <= 16) {
+                    // Same rule as tryIsHiddenKlass(): the anonymous bit is part
+                    // of the 15-16 verdict; unreadable keeps the unknown state
+                    // instead of an authoritative ORDINARY.
+                    *out_bci = anonymous_readable && !anonymous
+                        ? BCI_VTABLE_RECEIVER_ORDINARY
+                        : BCI_VTABLE_RECEIVER;
+                } else {
+                    *out_bci = BCI_VTABLE_RECEIVER_ORDINARY;
+                }
             }
+        } else if (version <= 14 && anonymous_readable) {
+            // JDK 11-14: hidden == anonymous, and anonymous receivers were
+            // dropped above; a readable not-anonymous verdict is authoritative
+            // ORDINARY. Without it the unknown state's name heuristic would
+            // flag an ordinary class whose name happens to end in /<digits>.
+            *out_bci = BCI_VTABLE_RECEIVER_ORDINARY;
         }
     }
     return name;
