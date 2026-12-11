@@ -132,6 +132,8 @@ class DwarfParser {
         int cfa_off;
         int fp_off;
         int pc_off;
+        // Offset of a supported PC expression, 0 if none; it overrides pc_off.
+        int pc_expr;
     };
 
     // The per-record slice of a CIE that the FDE path needs. With a CIE
@@ -154,7 +156,7 @@ class DwarfParser {
 
     static CieInfo defaultCieInfo() {
         return CieInfo{static_cast<u32>(sizeof(instruction_t)), -static_cast<int>(sizeof(void*)), false, false, false,
-                       {DW_REG_SP, EMPTY_FRAME_SIZE, DW_SAME_FP, INITIAL_PC_OFFSET}};
+                       {DW_REG_SP, EMPTY_FRAME_SIZE, DW_SAME_FP, INITIAL_PC_OFFSET, 0}};
     }
 
     // FrameDesc::flags value implied by `cie`.
@@ -181,6 +183,8 @@ class DwarfParser {
     // A malformed CIE degrades every FDE referencing it; warn once per
     // section rather than once per FDE.
     bool _cie_warning_emitted;
+    // A read stopped at the end of its window inside a value; parseCie rejects such a CIE.
+    bool _truncated;
 
     // True if `size` bytes can be read at _ptr without leaving the section.
     // Guards against both over-reads (past _section_end) and under-reads
@@ -193,6 +197,7 @@ class DwarfParser {
     u8 get8() {
         if (!canRead(1)) {
             _ptr = _section_end;
+            _truncated = true;
             return 0;
         }
         return *_ptr++;
@@ -201,6 +206,7 @@ class DwarfParser {
     u16 get16() {
         if (!canRead(2)) {
             _ptr = _section_end;
+            _truncated = true;
             return 0;
         }
         const char* ptr = _ptr;
@@ -213,6 +219,7 @@ class DwarfParser {
     u32 get32() {
         if (!canRead(4)) {
             _ptr = _section_end;
+            _truncated = true;
             return 0;
         }
         const char* ptr = _ptr;
@@ -228,9 +235,10 @@ class DwarfParser {
             u8 b = *_ptr++;
             result |= (u32)(b & 0x7f) << shift;
             if ((b & 0x80) == 0) {
-                break;
+                return result;
             }
         }
+        _truncated = true;
         return result;
     }
 
@@ -258,9 +266,10 @@ class DwarfParser {
                 if ((b & 0x40) != 0 && (shift += 7) < 32) {
                     result |= (int)(~0U << shift);
                 }
-                break;
+                return result;
             }
         }
+        _truncated = true;
         return result;
     }
 
@@ -283,7 +292,10 @@ class DwarfParser {
     }
 
     void skipLeb() {
-        while (canRead(1) && (*_ptr++ & 0x80)) {}
+        while (canRead(1)) {
+            if ((*_ptr++ & 0x80) == 0) return;
+        }
+        _truncated = true;
     }
 
     const char* getPtr() {

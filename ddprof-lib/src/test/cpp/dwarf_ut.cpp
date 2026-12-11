@@ -177,6 +177,51 @@ TEST(DwarfEhFrame, CieKeepsRulesParsedBeforeAnUnknownInstruction) {
     EXPECT_EQ(32, static_cast<int>(rows.get()[0].cfa) >> 8);
 }
 
+// DW_CFA_val_expression for the return address: DW_OP_breg<PC> + 8.
+static const std::vector<uint8_t> PC_PLUS_8{0x16, DW_REG_PC, 2, uint8_t(0x70 + DW_REG_PC), 8};
+static const int PC_PLUS_8_ROW = DW_PC_OFFSET | (8 << 1);
+
+TEST(DwarfEhFrame, PcExpressionOutlivesAnFpRuleAndYieldsToAReturnAddressRule) {
+    const uint8_t fp = DW_REG_FP, pc = DW_REG_PC;
+    std::vector<uint8_t> code = PC_PLUS_8;
+    // The CFA change keeps row 1 distinct from row 0, which addRecord would merge.
+    code.insert(code.end(), {0x41, uint8_t(0x80 | fp), 1, 0x0e, 32, 0x41, uint8_t(0x80 | pc), 2, 0x41});
+    int count;
+    auto rows = parseInstructionRows(code, count);
+    ASSERT_GE(count, 3);
+    EXPECT_EQ(PC_PLUS_8_ROW, rows.get()[0].fp_off);
+    EXPECT_EQ(PC_PLUS_8_ROW, rows.get()[1].fp_off) << "an FP rule must not erase the PC expression";
+    EXPECT_EQ(-8, rows.get()[2].fp_off) << "a return-address rule replaces the PC expression";
+    EXPECT_EQ(-16, rows.get()[2].pc_off);
+}
+
+TEST(DwarfEhFrame, RestoreUsesCieDefinedPcExpression) {
+    const uint8_t pc = DW_REG_PC;
+    for (bool indexed : {false, true}) {
+        int count;
+        auto rows = parseInstructionRows({0x41, uint8_t(0x80 | pc), 2, 0x41, uint8_t(0xc0 | pc), 0x41}, count,
+                                         PC_PLUS_8, indexed);
+        ASSERT_GE(count, 3);
+        EXPECT_EQ(PC_PLUS_8_ROW, rows.get()[0].fp_off);
+        EXPECT_EQ(DW_SAME_FP, rows.get()[1].fp_off);
+        EXPECT_EQ(-16, rows.get()[1].pc_off);
+        EXPECT_EQ(PC_PLUS_8_ROW, rows.get()[2].fp_off);
+    }
+}
+
+TEST(DwarfEhFrame, CieWithATruncatedOperandIsRejected) {
+    // Each rule's operand runs past the CIE: a missing offset, an unterminated LEB,
+    // and an expression block longer than the CIE.
+    for (bool indexed : {false, true}) {
+        for (const auto& rules : std::vector<std::vector<uint8_t>>{
+                 {uint8_t(0x80 | DW_REG_PC)}, {0x0e, 0x80}, {0x16, DW_REG_PC, 5, uint8_t(0x70 + DW_REG_PC)}}) {
+            int count;
+            auto rows = parseInstructionRows({0x41}, count, rules, indexed);
+            EXPECT_EQ(0, count) << "an FDE of a truncated CIE must emit no rows";
+        }
+    }
+}
+
 TEST(DwarfEhFrame, NopDoesNotEndInstructionParsing) {
     for (bool indexed : {false, true}) {
         int count;

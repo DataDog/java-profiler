@@ -114,6 +114,7 @@ void DwarfParser::init(const char *name, const char *image_base, const char *ima
   _last_cie_ptr = NULL;
   _last_cie = defaultCieInfo();
   _cie_warning_emitted = false;
+  _truncated = false;
 }
 
 DwarfParser::DwarfParser(const char *name, const char *image_base,
@@ -335,7 +336,10 @@ DwarfParser::CieInfo DwarfParser::parseCie() {
     if (augmentation_size > static_cast<size_t>(cie_end - _ptr)) return cie;
     _ptr += augmentation_size;
   }
+  _truncated = false;
   parseInstructions(0, cie_end, cie, &cie.initial);
+  // A rule whose operand is cut off would read 0, e.g. a return address at CFA+0.
+  if (_truncated) { _ptr = cie_end; return cie; }
   _ptr = cie_end;
   cie.valid = true;
   return cie;
@@ -415,11 +419,17 @@ void DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
   int cfa_off = cie.initial.cfa_off;
   int fp_off = cie.initial.fp_off;
   int pc_off = cie.initial.pc_off;
+  int pc_expr = cie.initial.pc_expr;
 
   u32 rem_cfa_reg = cfa_reg;
   int rem_cfa_off = cfa_off;
   int rem_fp_off = fp_off;
   int rem_pc_off = pc_off;
+  int rem_pc_expr = pc_expr;
+  // FrameDesc stores a PC expression in fp_off; the walker then keeps FP unchanged.
+  auto emit = [&](u32 at) {
+    addRecord(at, cfa_reg, cfa_off, pc_expr != 0 ? DW_PC_OFFSET | (pc_expr << 1) : fp_off, pc_off, record_flags);
+  };
 
   while (_ptr < end) {
     u8 op = get8();
@@ -432,15 +442,15 @@ void DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         _ptr = end;
         break;
       case DW_CFA_advance_loc1:
-        if (initial == nullptr) addRecord(loc, cfa_reg, cfa_off, fp_off, pc_off, record_flags);
+        if (initial == nullptr) emit(loc);
         loc += get8() * code_align;
         break;
       case DW_CFA_advance_loc2:
-        if (initial == nullptr) addRecord(loc, cfa_reg, cfa_off, fp_off, pc_off, record_flags);
+        if (initial == nullptr) emit(loc);
         loc += get16() * code_align;
         break;
       case DW_CFA_advance_loc4:
-        if (initial == nullptr) addRecord(loc, cfa_reg, cfa_off, fp_off, pc_off, record_flags);
+        if (initial == nullptr) emit(loc);
         loc += get32() * code_align;
         break;
       case DW_CFA_offset_extended:
@@ -450,6 +460,7 @@ void DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
           break;
         case DW_REG_PC:
           pc_off = getLeb() * data_align;
+          pc_expr = 0;
           break;
         default:
           skipLeb();
@@ -464,6 +475,7 @@ void DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
           fp_off = op == DW_CFA_restore_extended ? cie.initial.fp_off : DW_SAME_FP;
         } else if (reg == DW_REG_PC) {
           pc_off = op == DW_CFA_restore_extended ? cie.initial.pc_off : INITIAL_PC_OFFSET;
+          pc_expr = op == DW_CFA_restore_extended ? cie.initial.pc_expr : 0;
         }
         break;
       }
@@ -475,6 +487,7 @@ void DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
       case DW_CFA_register:
         if (getLeb() == DW_REG_PC) {
           pc_off = DW_PC_UNTRACKED;
+          pc_expr = 0;
         }
         skipLeb();
         break;
@@ -483,12 +496,14 @@ void DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         rem_cfa_off = cfa_off;
         rem_fp_off = fp_off;
         rem_pc_off = pc_off;
+        rem_pc_expr = pc_expr;
         break;
       case DW_CFA_restore_state:
         cfa_reg = rem_cfa_reg;
         cfa_off = rem_cfa_off;
         fp_off = rem_fp_off;
         pc_off = rem_pc_off;
+        pc_expr = rem_pc_expr;
         break;
       case DW_CFA_def_cfa:
         cfa_reg = getLeb();
@@ -505,13 +520,13 @@ void DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         cfa_reg = len == 11 ? DW_REG_PLT : DW_REG_INVALID;
         cfa_off = DW_STACK_SLOT;
         _ptr += len;
-        if (_ptr > _section_end) _ptr = _section_end;
+        if (_ptr > _section_end) { _ptr = _section_end; _truncated = true; }
         break;
       }
       case DW_CFA_expression:
         skipLeb();
         _ptr += getLeb();
-        if (_ptr > _section_end) _ptr = _section_end;
+        if (_ptr > _section_end) { _ptr = _section_end; _truncated = true; }
         break;
       case DW_CFA_offset_extended_sf:
         switch (getLeb()) {
@@ -520,6 +535,7 @@ void DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
           break;
         case DW_REG_PC:
           pc_off = getSLeb() * data_align;
+          pc_expr = 0;
           break;
         default:
           skipLeb();
@@ -539,13 +555,13 @@ void DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         break;
       case DW_CFA_val_expression:
         if (getLeb() == DW_REG_PC) {
-          int pc_off = parseExpression();
-          if (pc_off != 0) {
-            fp_off = DW_PC_OFFSET | (pc_off << 1);
+          int expr_off = parseExpression();
+          if (expr_off != 0) {
+            pc_expr = expr_off;
           }
         } else {
           _ptr += getLeb();
-          if (_ptr > _section_end) _ptr = _section_end;
+          if (_ptr > _section_end) { _ptr = _section_end; _truncated = true; }
         }
         break;
 #ifdef __aarch64__
@@ -563,7 +579,7 @@ void DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
       }
       break;
     case DW_CFA_advance_loc:
-      if (initial == nullptr) addRecord(loc, cfa_reg, cfa_off, fp_off, pc_off, record_flags);
+      if (initial == nullptr) emit(loc);
       loc += (op & 0x3f) * code_align;
       break;
     case DW_CFA_offset:
@@ -573,6 +589,7 @@ void DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         break;
       case DW_REG_PC:
         pc_off = getLeb() * data_align;
+        pc_expr = 0;
         break;
       default:
         skipLeb();
@@ -583,15 +600,16 @@ void DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         fp_off = cie.initial.fp_off;
       } else if ((op & 0x3f) == DW_REG_PC) {
         pc_off = cie.initial.pc_off;
+        pc_expr = cie.initial.pc_expr;
       }
       break;
     }
   }
 
   if (initial != nullptr) {
-    *initial = InitialRules{cfa_reg, cfa_off, fp_off, pc_off};
+    *initial = InitialRules{cfa_reg, cfa_off, fp_off, pc_off, pc_expr};
   } else {
-    addRecord(loc, cfa_reg, cfa_off, fp_off, pc_off, record_flags);
+    emit(loc);
   }
 }
 
@@ -606,6 +624,7 @@ int DwarfParser::parseExpression() {
   const char *end = _ptr + len;
   if (end > _section_end) {
     end = _section_end;
+    _truncated = true;
   }
 
   while (_ptr < end) {
