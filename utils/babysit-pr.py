@@ -1173,20 +1173,30 @@ def cmd_stage_handoff(a):
                 raise Refused("worker HEAD is not the PR head %s; stage uncommitted edits "
                               "on top of it, never a commit" % st["expected_head"][:9])
             files, tree = stage_tree(st, top, a.scope)
+            # Pin the tree with a ref: write-tree objects are unreferenced, and a gc
+            # prune older than gc.pruneExpire would erase the handoff before the
+            # session applies it. The pin commit itself is never pushed.
+            pin = git("commit-tree", tree, "-m", "babysit-pr handoff pin (PR %d)" % a.pr, cwd=top)
+            git("update-ref", handoff_pin_ref(a.pr), pin, cwd=top)
             with open(a.message_file) as f:
                 handoff.update(message=f.read(), files=files, scope=a.scope, tree=tree)
         validate_review_acks(st, handoff["acks"])
-        try:
-            require_active(st)
-            ack_keys(st, handoff["acks"])
-        except (OSError, Refused):
-            raise
+        require_active(st)
+        ack_keys(st, handoff["acks"])
         st["status"], st["pending_handoff"] = "waiting_parent", handoff
         st["heartbeat_at"] = 0  # the worker exits now; a later start must resume, not see it live
         log(st, "handoff", "%s for the session: %s" % (a.kind, summary.strip().splitlines()[0][:120]))
         publish(st, save)
     emit({"result": "staged", "kind": a.kind, "files": handoff.get("files")})
     return 0
+
+
+def handoff_pin_ref(pr):
+    return "refs/babysit-pr/pr-%d-handoff" % pr
+
+
+def drop_handoff_pin(pr):
+    git("update-ref", "-d", handoff_pin_ref(pr), check=False)
 
 
 def push_pending(st):
@@ -1220,6 +1230,10 @@ def cmd_apply_handoff(a):
         # under the CWD: run them from the repository root or a valid handoff would
         # silently stage nothing when the session's shell sits in a subdirectory.
         root = git("rev-parse", "--show-toplevel")
+        # A handoff staged by an older driver, or a tree a gc pruned despite the pin,
+        # cannot be applied; refuse with the fix instead of crashing on a KeyError.
+        if not h.get("tree") or git("cat-file", "-t", h["tree"], check=False, cwd=root) != "tree":
+            raise Refused("the staged handoff tree is missing from the repository; re-stage the fix")
         operation_paths = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "sequencer", "rebase-merge", "rebase-apply")
         if any(os.path.exists(git("rev-parse", "--git-path", path)) for path in operation_paths):
             # A paused operation can have a clean index. Do not let the handoff's
@@ -1244,16 +1258,26 @@ def cmd_apply_handoff(a):
                 # handoff state in the index and worktree. Resume only when the whole
                 # tracked worktree, captured into a temporary index over the base,
                 # yields exactly the staged tree; an operator edit anywhere makes it
-                # differ and falls back to the dirty-tree refusal below. A timed-out
-                # or failed capture proves nothing.
+                # differ and falls back to the dirty-tree refusal below. A failed or
+                # timed-out capture proves nothing, and its git error is reported.
                 try:
                     with tempfile.TemporaryDirectory(dir=state_dir(), prefix=".res-") as rd:
                         renv = dict(os.environ, GIT_INDEX_FILE=os.path.join(rd, "index"))
-                        run(["git", "read-tree", h["base_head"]], GIT_TIMEOUT_S, cwd=root, env=renv)
-                        run(["git", "add", "-A"], GIT_TIMEOUT_S, cwd=root, env=renv)
-                        tree = run(["git", "write-tree"], GIT_TIMEOUT_S, cwd=root, env=renv)[1].strip()
-                except (EnvError, ValueError):
-                    tree = None
+                        for step in (["read-tree", h["base_head"]], ["add", "-A"]):
+                            rc, _, err = run(["git"] + step, GIT_TIMEOUT_S, cwd=root, env=renv)
+                            if rc != 0:
+                                raise Refused("resume probe failed at git %s: %s"
+                                              % (step[0], err.decode("utf-8", "replace").strip()))
+                        rc, out, err = run(["git", "write-tree"], GIT_TIMEOUT_S, cwd=root, env=renv)
+                        if rc != 0:
+                            raise Refused("resume probe failed at git write-tree: %s"
+                                          % err.decode("utf-8", "replace").strip())
+                        tree = out.strip()
+                except EnvError as e:
+                    if isinstance(e, OutOfTime) or "resume probe failed" not in str(e):
+                        tree = None  # a timeout or an unexpected failure proves nothing
+                    else:
+                        raise
                 resume = tree == h["tree"]
                 if not resume:
                     raise Refused("a previous apply left the checkout dirty with something other "
@@ -1268,6 +1292,7 @@ def cmd_apply_handoff(a):
                     and git("rev-parse", "%s^{tree}" % head, cwd=root) == h["tree"]:
                 h["phase"], h["commit"] = "committed", head
                 h.pop("applying", None)
+                drop_handoff_pin(a.pr)
                 save(st)
                 emit({"result": "adopted", "commit": head, "review_range": "%s..%s" % (h["base_head"], head)})
                 return 0
@@ -1283,13 +1308,17 @@ def cmd_apply_handoff(a):
         try:
             h["commit"] = commit_handoff(h, root)
         except (Refused, EnvError):
-            # Restore the base tree so the next apply-handoff starts clean.
+            # Restore the base tree so the next apply-handoff starts clean. This
+            # discards the applied handoff and any edit made inside the read-tree
+            # to rollback window: the two adjacent commands below, normally
+            # sub-second on the session's own checkout.
             git("reset", "-q", "--hard", h["base_head"], cwd=root)
             h.pop("applying", None)
             save(st)
             raise
         h.pop("applying", None)
         h["phase"] = "committed"
+        drop_handoff_pin(a.pr)
         save(st)
     emit({"result": "committed", "commit": h["commit"], "review_range": "%s..%s" % (h["base_head"], h["commit"])})
     return 0
@@ -1697,6 +1726,7 @@ def cmd_resolve_handoff(a):
                 if key in st["surfaced"]:
                     st["surfaced"].remove(key)
             st["pending_handoff"] = None
+            drop_handoff_pin(a.pr)
             st["status"], st["heartbeat_at"] = "running", 0
             st["next_poll_at"] = 0
             log(st, "asked", "push intent dropped after a confirmed rejection: %s" % a.note)
@@ -1726,6 +1756,7 @@ def cmd_resolve_handoff(a):
             # the superseded head as a fresh move.
             st["snapshot_at"] = time.time()
         st["pending_handoff"], st["status"], st["heartbeat_at"] = None, "running", 0
+        drop_handoff_pin(a.pr)
         st["next_poll_at"] = 0
         log(st, "asked", "%s resolved by the session" % h["kind"])
         publish(st, save)
