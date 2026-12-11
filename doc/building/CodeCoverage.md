@@ -142,3 +142,11 @@ temporary `pull_request` trigger is removed before merge) runs one glibc x64 cel
 `utils/export-coverage-cell.sh`, and a merge job runs `merge-coverage.sh` on the
 downloaded cells and uploads the `coverage-merged` artifact. Other platforms, a schedule
 and a retry-free cell matrix are not wired up.
+
+`release-validated.yml` calls the same workflow on the release commit (`target_sha`) with
+`informational: true`. `create-release` does not depend on it, and the flag turns a failed
+cell or merge into a success, so a coverage failure never blocks the release. The
+`cache-jdks` call job cannot take `continue-on-error`: if the JDK cache fails, the run
+concludes as failed. The run also stays open until coverage finishes (up to about 3.5 hours),
+which delays the release train's completion report. The `coverage-merged` artifact of the
+run holds the release's coverage.

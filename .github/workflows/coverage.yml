@@ -24,6 +24,29 @@ on:
         required: false
         type: string
         default: ""
+  # Called by release-validated.yml, which pins the release commit through `ref`.
+  workflow_call:
+    inputs:
+      java_version:
+        description: "Test JDK of the cell"
+        required: false
+        type: string
+        default: "25"
+      ref:
+        description: "Commit to measure"
+        required: false
+        type: string
+        default: ""
+      informational:
+        description: "Report a failed cell or merge as success, so the caller's run does not fail"
+        required: false
+        type: boolean
+        default: false
+      artifact_suffix:
+        description: "Suffix for the JDK cache artifact names; callers sharing one run must differ"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -45,11 +68,14 @@ env:
 jobs:
   cache-jdks:
     uses: ./.github/workflows/cache_java.yml
+    with:
+      artifact_suffix: ${{ inputs.artifact_suffix || '' }}
   cell:
     needs: cache-jdks
     name: coverage-linux-glibc-amd64 (${{ inputs.java_version || '25' }})
     runs-on: ubuntu-latest
     timeout-minutes: 180
+    continue-on-error: ${{ inputs.informational || false }}
     outputs:
       sha: ${{ steps.commit.outputs.sha }}
     steps:
@@ -123,6 +149,7 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    continue-on-error: ${{ inputs.informational || false }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

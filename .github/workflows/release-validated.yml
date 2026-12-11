@@ -285,6 +285,18 @@ jobs:
       ref: ${{ needs.validate-inputs.outputs.target_sha }}
       artifact_suffix: pre-release-slow
 
+  # Informational: create-release does not need this job, and `informational` keeps a failed
+  # cell from failing the run that release-train.yml monitors. A call job cannot take
+  # continue-on-error itself.
+  coverage:
+    needs: validate-inputs
+    if: ${{ inputs.dry_run != true && inputs.skip_tests != true && inputs.release_type != 'retag' }}
+    uses: ./.github/workflows/coverage.yml
+    with:
+      ref: ${{ needs.validate-inputs.outputs.target_sha }}
+      informational: true
+      artifact_suffix: pre-release-coverage
+
   create-release:
     needs: [validate-inputs, pre-release-tests, pre-release-slow-tests]
     if: always() && needs.validate-inputs.result == 'success' && (needs.pre-release-tests.result == 'success' || needs.pre-release-tests.result == 'skipped') && (needs.pre-release-slow-tests.result == 'success' || needs.pre-release-slow-tests.result == 'skipped')
