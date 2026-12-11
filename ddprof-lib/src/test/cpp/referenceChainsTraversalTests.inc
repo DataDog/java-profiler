@@ -1456,7 +1456,7 @@ void t8KeepSearchRunning() {
 // new generation unserved; the next full lap from class 0 serves it only after its final chunk.
 TEST_F(ReferenceChainsBfsTest, StaticSweepMultiChunkLapServesOnlyItsStartLatchedGeneration) {
     Arguments args;
-    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=5000:firstpassbudget=5000"));
+    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=5000:firstpassbudget=5000:pausetarget=0"));
     ReferenceChainTracker *tracker = ReferenceChainTracker::instance();
     ASSERT_FALSE(tracker->start(args));
     t8KeepSearchRunning();
@@ -1511,7 +1511,7 @@ TEST_F(ReferenceChainsBfsTest, StaticSweepMultiChunkLapServesOnlyItsStartLatched
 // resweep the overflow requested.
 TEST_F(ReferenceChainsBfsTest, StaticSweepMultiChunkTruncatedChunkRetriesWithoutServingLap) {
     Arguments args;
-    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=5000:firstpassbudget=5000"));
+    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=5000:firstpassbudget=5000:pausetarget=0"));
     ReferenceChainTracker *tracker = ReferenceChainTracker::instance();
     ASSERT_FALSE(tracker->start(args));
     t8KeepSearchRunning();
@@ -1569,7 +1569,7 @@ TEST_F(ReferenceChainsBfsTest, StaticSweepMultiChunkTruncatedChunkRetriesWithout
 // gate stops re-running the sweep on every pass once the request is answered.
 TEST_F(ReferenceChainsBfsTest, StaticSweepRetriedTruncatedChunkStillCompletesLap) {
     Arguments args;
-    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=5000:firstpassbudget=5000"));
+    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=5000:firstpassbudget=5000:pausetarget=0"));
     ReferenceChainTracker *tracker = ReferenceChainTracker::instance();
     ASSERT_FALSE(tracker->start(args));
     t8KeepSearchRunning();
@@ -1630,7 +1630,7 @@ TEST_F(ReferenceChainsBfsTest, StaticSweepRetriedTruncatedChunkStillCompletesLap
 // covers the shifted class and publishes.
 TEST_F(ReferenceChainsBfsTest, StaticSweepRetriedChunkShiftDoesNotPublishLap) {
     Arguments args;
-    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=5000:firstpassbudget=5000"));
+    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=5000:firstpassbudget=5000:pausetarget=0"));
     ReferenceChainTracker *tracker = ReferenceChainTracker::instance();
     ASSERT_FALSE(tracker->start(args));
     t8KeepSearchRunning();
@@ -1692,7 +1692,7 @@ TEST_F(ReferenceChainsBfsTest, StaticSweepRetriedChunkShiftDoesNotPublishLap) {
 // matches the replacement and publishes a lap whose shifted prefix was never re-swept.
 TEST_F(ReferenceChainsBfsTest, StaticSweepReTruncatedShiftedRetryKeepsOriginalBoundary) {
     Arguments args;
-    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=5000:firstpassbudget=5000"));
+    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=5000:firstpassbudget=5000:pausetarget=0"));
     ReferenceChainTracker *tracker = ReferenceChainTracker::instance();
     ASSERT_FALSE(tracker->start(args));
     t8KeepSearchRunning();
@@ -1766,7 +1766,7 @@ TEST_F(ReferenceChainsBfsTest, StaticSweepReTruncatedShiftedRetryKeepsOriginalBo
 // chunk's completion cannot publish before a fresh lap from class 0 covers the skipped class.
 TEST_F(ReferenceChainsBfsTest, StaticSweepLaterChunkCannotClearShiftDetectedByEarlierRetry) {
     Arguments args;
-    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=5000:firstpassbudget=5000"));
+    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=5000:firstpassbudget=5000:pausetarget=0"));
     ReferenceChainTracker *tracker = ReferenceChainTracker::instance();
     ASSERT_FALSE(tracker->start(args));
     t8KeepSearchRunning();
@@ -1850,7 +1850,7 @@ TEST_F(ReferenceChainsBfsTest, StaticSweepLaterChunkCannotClearShiftDetectedByEa
 // covered by the fresh lap the withheld publication forces.
 TEST_F(ReferenceChainsBfsTest, StaticSweepRestoredBoundaryCannotRepublishShiftedLap) {
     Arguments args;
-    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=5000:firstpassbudget=5000"));
+    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=5000:firstpassbudget=5000:pausetarget=0"));
     ReferenceChainTracker *tracker = ReferenceChainTracker::instance();
     ASSERT_FALSE(tracker->start(args));
     t8KeepSearchRunning();
@@ -1933,7 +1933,7 @@ TEST_F(ReferenceChainsBfsTest, StaticSweepRestoredBoundaryCannotRepublishShifted
 // (the restart cleared the frontier and anchor state), so only a fresh full lap may publish.
 TEST_F(ReferenceChainsBfsTest, StaticSweepRestartDropsLapStateAndKeepsCursor) {
     Arguments args;
-    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=5000:firstpassbudget=5000"));
+    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=5000:firstpassbudget=5000:pausetarget=0"));
     ReferenceChainTracker *tracker = ReferenceChainTracker::instance();
     ASSERT_FALSE(tracker->start(args));
     t8KeepSearchRunning();
@@ -2001,7 +2001,7 @@ TEST_F(ReferenceChainsBfsTest, StaticSweepRestartDropsLapStateAndKeepsCursor) {
 // pending request. The fresh lap's unsuppressed re-report must be what re-indexes it.
 TEST_F(ReferenceChainsBfsTest, StaticSweepFirstChunkErrorRetryKeepsOriginalLatch) {
     Arguments args;
-    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=5000:firstpassbudget=5000"));
+    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=5000:firstpassbudget=5000:pausetarget=0"));
     ReferenceChainTracker *tracker = ReferenceChainTracker::instance();
     ASSERT_FALSE(tracker->start(args));
     t8KeepSearchRunning();
