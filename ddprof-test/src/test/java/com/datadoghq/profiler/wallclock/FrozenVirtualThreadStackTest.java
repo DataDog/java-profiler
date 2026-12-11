@@ -222,7 +222,7 @@ public class FrozenVirtualThreadStackTest extends CStackAwareAbstractProfilerTes
     int[] counts =
         reduceEvents(
             event,
-            () -> new int[9],
+            () -> new int[10],
             (count, sample) -> {
               JfrStackTrace trace = sample.getStackTrace();
               if (containsMethod(trace, "sampledLeaf")) {
@@ -265,6 +265,13 @@ public class FrozenVirtualThreadStackTest extends CStackAwareAbstractProfilerTes
                       && !trace.isTruncated()) count[6]++;
                   return;
                 }
+                // break_compiled: walkVM could not step out of the compiled leaf before its
+                // frame was complete, so it reached no continuation boundary to recover.
+                if (trace.frames().size() == 2
+                    && "break_compiled".equals(trace.frames().get(1).methodName())) {
+                  if (!trace.isTruncated()) count[9]++;
+                  return;
+                }
                 count[0]++;
                 if (!outerSeen) count[1]++;
                 if (recursiveCallers != RECURSION_DEPTH + 1) count[2]++;
@@ -289,6 +296,7 @@ public class FrozenVirtualThreadStackTest extends CStackAwareAbstractProfilerTes
     assertEquals(0, counts[4], "Application callers were recovered in the wrong order");
     assertEquals(0, counts[5], "Recovered VM stacks must be complete");
     assertEquals(0, counts[6], "Unsafe-state samples must acknowledge missing callers");
+    assertEquals(0, counts[9], "Samples that stop in the compiled leaf must be truncated");
     assertEquals(
         0, counts[7], "Freezing/thawing samples must not duplicate heap and carrier frames");
     assertTrue(
