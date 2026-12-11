@@ -126,11 +126,7 @@ class DwarfParser {
 
     int _linked_frame_size;  // detected from FP-based DWARF entries; -1 = undetected
 
-    // The per-record slice of a CIE that the FDE path needs. With a CIE
-    // resolved per FDE these values are per-record context, not parser-wide
-    // state, so they travel by value; `valid` lets parseFde() skip a record
-    // whose CIE is malformed instead of parsing its instructions with
-    // defaults that would silently produce wrong unwind rows.
+    // A CFA rule plus the FP and return-address rules relative to it.
     struct InitialRules {
         u32 cfa_reg;
         int cfa_off;
@@ -138,6 +134,11 @@ class DwarfParser {
         int pc_off;
     };
 
+    // The per-record slice of a CIE that the FDE path needs. With a CIE
+    // resolved per FDE these values are per-record context, not parser-wide
+    // state, so they travel by value; `valid` lets parseFde() skip a record
+    // whose CIE is malformed instead of parsing its instructions with
+    // defaults that would silently produce wrong unwind rows.
     struct CieInfo {
         u32 code_align;
         int data_align;

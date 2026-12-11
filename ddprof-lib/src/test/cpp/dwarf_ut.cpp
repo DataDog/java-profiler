@@ -147,18 +147,34 @@ TEST(DwarfEhFrame, RestoreUsesCieDefinedReturnAddressRule) {
 TEST(DwarfEhFrame, FdeRowsStartFromTheCieInitialRules) {
     // A CIE can move the CFA and save FP and the return address relative to it.
     const uint8_t fp = DW_REG_FP, pc = DW_REG_PC;
+    const u32 cie_cfa = 32 << 8 | DW_REG_FP;
     for (bool indexed : {false, true}) {
-        int count;
-        auto rows = parseInstructionRows({uint8_t(0x80 | fp), 1, 0x41, uint8_t(0xc0 | fp), 0x41}, count,
-                                         {0x0e, 32, uint8_t(0x80 | fp), 4, uint8_t(0x80 | pc), 3}, indexed);
-        ASSERT_GE(count, 3);
-        for (int i : {0, 1}) {
-            EXPECT_EQ(static_cast<u32>(32 << 8 | DW_REG_SP), rows.get()[i].cfa) << i;
-            EXPECT_EQ(-24, rows.get()[i].pc_off) << i;
+        for (const auto& restore_fp : std::vector<std::vector<uint8_t>>{{uint8_t(0xc0 | fp)}, {0x06, fp}}) {
+            // Rows: CIE rules; FP and CFA changed; FP restored; state restored without a remember.
+            std::vector<uint8_t> code{0x41, uint8_t(0x80 | fp), 1, 0x0e, 48, 0x41};
+            code.insert(code.end(), restore_fp.begin(), restore_fp.end());
+            code.insert(code.end(), {0x41, 0x0b, 0x41});
+            int count;
+            auto rows = parseInstructionRows(code, count,
+                                             {0x0c, fp, 32, uint8_t(0x80 | fp), 4, uint8_t(0x80 | pc), 3}, indexed);
+            ASSERT_GE(count, 4);
+            const FrameDesc* row = rows.get();
+            EXPECT_EQ(cie_cfa, row[0].cfa);
+            EXPECT_EQ(-32, row[0].fp_off);
+            EXPECT_EQ(-24, row[0].pc_off);
+            EXPECT_EQ(-8, row[1].fp_off);
+            EXPECT_EQ(static_cast<u32>(48 << 8 | DW_REG_FP), row[1].cfa);
+            EXPECT_EQ(-32, row[2].fp_off) << "restore takes the CIE's FP rule";
+            EXPECT_EQ(cie_cfa, row[3].cfa) << "remembered state starts from the CIE rules";
         }
-        EXPECT_EQ(-8, rows.get()[0].fp_off);
-        EXPECT_EQ(-32, rows.get()[1].fp_off) << "restore takes the CIE's FP rule";
     }
+}
+
+TEST(DwarfEhFrame, CieKeepsRulesParsedBeforeAnUnknownInstruction) {
+    int count;
+    auto rows = parseInstructionRows({}, count, {0x0e, 32, 0x3f});
+    ASSERT_EQ(2, count);
+    EXPECT_EQ(32, static_cast<int>(rows.get()[0].cfa) >> 8);
 }
 
 TEST(DwarfEhFrame, NopDoesNotEndInstructionParsing) {

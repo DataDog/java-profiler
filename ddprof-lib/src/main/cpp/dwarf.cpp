@@ -557,7 +557,9 @@ void DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         break;
       default:
         Log::warn("Unknown DWARF instruction 0x%x in %s", op, _name);
-        return;
+        if (initial == nullptr) return;
+        _ptr = end;  // a CIE keeps the rules parsed so far
+        break;
       }
       break;
     case DW_CFA_advance_loc:

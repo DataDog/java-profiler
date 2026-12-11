@@ -183,8 +183,9 @@ walker, with raw `Method*` frames, and with lazy jmethodID resolution.
 
 Native DWARF steps are shared by `StackWalker::walkDwarf` and the VM walker
 through `dwarfStep.inline.h`. An FDE starts from the CFA, FP and return-address
-rules of its CIE's initial instructions. Without such rules, the return address
-is in LR on arm64, and PLT leaf descriptors use the same rule. Compact and
+rules of its CIE's initial instructions. When the CIE sets no return-address
+rule, the return address is in LR on arm64, and PLT leaf descriptors use the
+same rule. Compact and
 extended `DW_CFA_restore` for FP or the return address restore the CIE-defined
 rule, including a non-default stack offset;
 `DW_CFA_same_value` also keeps the return address in LR. A saved return-address
