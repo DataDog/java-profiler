@@ -76,3 +76,7 @@ com.datadoghq.profiler.wallclock.CollapsingSleepTest.testSleep | PROF-16583 | 20
 # intentional dlclose-vs-parseLibraries race aborts the whole binary
 # (halt_on_error) before any XML is written, which quarantine cannot express.
 # See the GTEST_SKIP in ddprof-lib/src/test/cpp/elfparser_ut.cpp.
+
+# Attempt-1 flake the fail-closed gate caught on the carrying PR's run; test itself
+# untouched there.
+com.datadoghq.profiler.nativemem.MallocArenaWarningTest.statsEventsDescribeTheArenas | PROF-17045 | 2026-12-04 | 2027-03-04 | glibc-8-orcl-debug-amd64 | Arena-walk walkStatus failed the "ok" assert on attempt 1 and passed the harness retry; environment-dependent status on Oracle JDK 8, single occurrence
