@@ -693,10 +693,17 @@ Lookup::VTableReceiverEntry Lookup::resolveVTableReceiverCached(void *sym, jint 
   if (cached != _vtable_receiver_cache.end()) {
     // A later sample of the same Symbol can carry a fresher verdict (flags
     // readable where an earlier capture raced an unload); record it even on
-    // the cache hit so the class pool never keeps a first-come unknown.
+    // the cache hit so the class pool never keeps a first-come unknown, and
+    // reconcile the provisional method row filled from the heuristic.
     if (bci != BCI_VTABLE_RECEIVER && cached->second.resolved) {
       recordClassHidden(cached->second.class_id, bci == BCI_VTABLE_RECEIVER_HIDDEN,
                         cached->second.hidden);
+      cached->second.verdict = bci;
+      // A full class dictionary yields class id 0 for unrelated receivers,
+      // which then share one row; never flip a shared row.
+      if (cached->second.class_id != 0 && cached->second.provisional_row != nullptr) {
+        cached->second.provisional_row->_hidden = bci == BCI_VTABLE_RECEIVER_HIDDEN;
+      }
     }
     return cached->second;
   }
@@ -705,7 +712,7 @@ Lookup::VTableReceiverEntry Lookup::resolveVTableReceiverCached(void *sym, jint 
   // (deeply nested LambdaForm signatures, large CGLIB proxies) and are
   // recorded as resolve failures via the sentinel below.
   char buf[4096];
-  VTableReceiverEntry entry{0, false, false};
+  VTableReceiverEntry entry{0, false, false, BCI_VTABLE_RECEIVER, nullptr};
   // Rename "+0x" to ".0x" for the authoritative HIDDEN state, and for the
   // UNKNOWN state on JDK 24+ where the access flag is not exported and the
   // name shape is the only signal (matching readMethod and the JVMTI class
@@ -729,6 +736,7 @@ Lookup::VTableReceiverEntry Lookup::resolveVTableReceiverCached(void *sym, jint 
     // cache hit must be able to record the override.
     entry.resolved = true;
     if (bci != BCI_VTABLE_RECEIVER) {
+      entry.verdict = bci;
       // The capture's verdict is authoritative for the class record too: an
       // ordinary receiver named e.g. app/123 would otherwise leave
       // writeClasses() to flag Class.hidden from the numeric-suffix heuristic
@@ -928,18 +936,35 @@ MethodInfo *Lookup::fillMethod(ASGCT_CallFrame &frame, jmethodID method_id,
   // row.
   u32 vtable_class_id = 0;
   bool vtable_hidden = false;
+  VTableReceiverEntry entry{0, false, false, BCI_VTABLE_RECEIVER, nullptr};
   if (isVTableReceiverBci(bci)) {
-    VTableReceiverEntry entry = resolveVTableReceiverCached((void *)method_id, bci);
+    entry = resolveVTableReceiverCached((void *)method_id, bci);
     vtable_class_id = entry.class_id;
     // Tri-state: the authoritative verdicts come from the capture; the
     // unknown state falls back to the name heuristic on the stored class
-    // name, the same verdict isClassHidden() would give that class entry.
-    vtable_hidden = bci == BCI_VTABLE_RECEIVER_HIDDEN
-        ? true
-        : (bci == BCI_VTABLE_RECEIVER_ORDINARY ? false : entry.hidden);
+    // name, the same verdict isClassHidden() would give that class entry --
+    // unless an authoritative verdict already superseded it for this Symbol
+    // earlier in the dump, in which case that verdict stands.
+    vtable_hidden = bci != BCI_VTABLE_RECEIVER
+        ? bci == BCI_VTABLE_RECEIVER_HIDDEN
+        : (entry.verdict != BCI_VTABLE_RECEIVER
+               ? entry.verdict == BCI_VTABLE_RECEIVER_HIDDEN
+               : entry.hidden);
   }
 
   MethodInfo *mi = &(*_method_map)[methodKey(frame, method_id, bci, vtable_class_id, vtable_hidden)];
+
+  if (bci == BCI_VTABLE_RECEIVER && entry.resolved && entry.class_id != 0 &&
+      entry.verdict == BCI_VTABLE_RECEIVER) {
+    // The heuristic-filled row: remember it so a later authoritative verdict
+    // for the same Symbol can reconcile its Method.hidden before the pools
+    // are serialized. Rows of class id 0 (dictionary full) are shared across
+    // unrelated receivers and never reconciled.
+    auto cached = _vtable_receiver_cache.find((void *)method_id);
+    if (cached != _vtable_receiver_cache.end() && cached->second.provisional_row == nullptr) {
+      cached->second.provisional_row = mi;
+    }
+  }
 
   if (!mi->_mark) {
     bool first_time = mi->_key == 0;

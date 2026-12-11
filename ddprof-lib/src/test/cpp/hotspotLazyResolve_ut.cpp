@@ -1315,6 +1315,9 @@ TEST_F(HotspotLazyResolveTest, VTableReceiverNormalizesHiddenClassNames) {
     ASSERT_NE(nullptr, late_ordinary_mi);
     EXPECT_EQ(unknown_mi->_class, late_ordinary_mi->_class);
     EXPECT_FALSE(lookup.isClassHidden(late_ordinary_mi->_class, collected[late_ordinary_mi->_class]));
+    // The provisional row filled from the unknown state's name heuristic is
+    // reconciled to the authoritative verdict before the pools serialize.
+    EXPECT_FALSE(unknown_mi->isHidden());
 
     // On JDK 24+ the unknown state renames (the name shape is the only
     // signal there, matching readMethod and the JVMTI class pass), so the
