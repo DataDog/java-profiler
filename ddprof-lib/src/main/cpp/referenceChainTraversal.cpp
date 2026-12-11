@@ -1098,17 +1098,19 @@ void ReferenceChainTracker::admitStaticFieldRoots(jvmtiEnv *jvmti, JNIEnv *jni,
   // class this chunk must start at. Class churn between the chunks moves it across the cursor,
   // leaving its old neighbors behind the cursor unswept this lap - a shift the retry-completion
   // guard below can never see (it compares only the two attempts of THIS chunk), so it is caught
-  // here. Lap start (0) has no previous chunk; a retry already had its boundary judged. Either
-  // tag 0 = unknown (untagged boundary class or GetTag failure) - stay conservative, like the
-  // retry-completion guard.
+  // here. Lap start (0) has no previous chunk; a retry already had its boundary judged.
+  // An expectation of 0 (untagged boundary class at the advance, or GetTag failure) fails open -
+  // latching would force a fresh lap for nothing wherever the tag table is at capacity, the same
+  // trade the retry-completion guard's unset recorded tag makes.
   if (chunk_start == 0) {
     _static_field_sweep_expected_boundary_tag = 0;
   } else if (_static_field_retry_attempt_id == 0 &&
              _static_field_sweep_expected_boundary_tag != 0 &&
              chunk_first_class_tag != _static_field_sweep_expected_boundary_tag) {
     _static_field_sweep_lap_boundary_shifted = true;
+    // Stale by definition now: the boundary class moved. The next advance records a fresh tag.
+    _static_field_sweep_expected_boundary_tag = 0;
   }
-  _static_field_sweep_expected_boundary_tag = 0;
   jint chunk_end =
       std::min(chunk_start + STATIC_FIELD_SWEEP_CHUNK_CLASSES, class_count);
   jint chunk_count = chunk_end - chunk_start;
@@ -1280,8 +1282,9 @@ void ReferenceChainTracker::admitStaticFieldRoots(jvmtiEnv *jvmti, JNIEnv *jni,
     _static_field_sweep_cursor = chunk_end;
     // Record the class the next chunk must start at: its first attempt compares this tag against
     // the boundary it actually sees to catch a class shifting across the cursor between the
-    // chunks (the transition check above). The tag vector still holds this call's snapshot - the
-    // next call re-resolves the class list, so any churn after this point shows up as a mismatch.
+    // chunks (the transition check above). Kept until the chunk is decided - an attempt that
+    // returns early (holder allocation failure) must let the next attempt re-check the same
+    // boundary - and overwritten at the next advance.
     _static_field_sweep_expected_boundary_tag =
         chunk_end < class_count ? tags[order[chunk_end]] : 0;
   }
