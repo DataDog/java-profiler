@@ -46,7 +46,13 @@ echo "$*" >> "$GH_LOG"
 case "$1 $2" in
   "pr list") for b in $OPEN_PRS; do [ "$b" = "$4" ] && { echo 1; exit 0; }; done
              echo 0; exit 0 ;;
-  "pr view") url_repo=""
+  "pr view") case "$*" in
+               *"--json body,labels,author,url,isCrossRepository"*)
+                 # printf, not echo: the body holds literal \n escapes that a POSIX
+                 # echo would turn into raw newlines and break the JSON.
+                 [ -n "$VIEW_EDIT_JSON" ] && printf '%s\n' "$VIEW_EDIT_JSON" && exit 0; exit 1 ;;
+             esac
+             url_repo=""
              case "$3" in
                https://github.com/*) url_repo=${3#https://github.com/}; url_repo=${url_repo%%/pull*} ;;
                */*) exit 1 ;;
@@ -591,6 +597,8 @@ VIEW_NUMBER=12 VIEW_HEAD=wt VIEW_OID=$WT_TIP VIEW_BASE=main VIEW_GRAPHQL="$(gq 2
   expect "hook fails open when the description timestamp lacks a UTC designator" 0 "" hook "gh pr ready 12"
 VIEW_NUMBER=12 VIEW_HEAD=wt VIEW_OID=$WT_TIP VIEW_BASE=main \
   expect "hook fails open when the description probe fails" 0 "" hook "gh pr ready 12"
+VIEW_NUMBER=12 VIEW_HEAD=wt VIEW_OID=$WT_TIP VIEW_BASE=main VIEW_GRAPHQL="{\"data\":{\"node\":{\"lastEditedAt\":\"2019-06-01T00:00:00Z\",\"createdAt\":\"2018-01-01T00:00:00Z\",\"headRefOid\":\"$WT_TIP\",\"commits\":{\"nodes\":[null]}}}}" \
+  expect "hook fails open on a null commit node" 0 "" hook "gh pr ready 12"
 VIEW_NUMBER=12 VIEW_HEAD=wt VIEW_OID=$WT_TIP VIEW_BASE=main VIEW_GRAPHQL="$(gq not-a-date $WT_TIP 2020-01-01T00:00:00Z)" \
   expect "hook fails open when the description timestamp is unparseable" 0 "" hook "gh pr ready 12"
 VIEW_NUMBER=12 VIEW_HEAD=wt VIEW_OID=$WT_TIP VIEW_BASE=main VIEW_GRAPHQL="{\"data\":{\"node\":{\"lastEditedAt\":\"2019-06-01T00:00:00Z\",\"createdAt\":\"2018-01-01T00:00:00Z\",\"headRefOid\":\"$WT_TIP\",\"commits\":{\"nodes\":[]}}}}" \
@@ -807,6 +815,179 @@ git update-ref -d refs/remotes/origin/tbase
 export DEFAULT_BRANCH=""
 unset GIT_AUTHOR_DATE GIT_COMMITTER_DATE
 cd "$TEMP_DIR"
+
+# --- pr-writing conventions in the Claude Code hook (create, ready and edit) ---
+new_repo c
+git checkout -q main
+mkdir -p .github/scripts
+cp "$ROOT/.github/scripts/check_pr_ticket.py" "$ROOT/.github/scripts/check_pr_conventions.py" \
+  .github/scripts/
+git add .github && git commit -qm "conventions gate" && git push -q origin main
+git checkout -q feature && git rebase -q main
+export DEFAULT_BRANCH=main
+marker write --tool t >/dev/null
+# No apostrophes in these bodies: shlex splits a single-quoted --body at them, so a
+# checklist-free JIRA line stands in for the security checkboxes here (the script treats
+# a body without either checkbox as valid; the dedicated tests cover the checklist).
+CONV_BODY='**What does this PR do?**:
+Does the thing.
+
+**Motivation**:
+Because.
+
+**Additional Notes**:
+- **Human review:** Recommended (human_review:recommended). Touches native code.
+
+**How to test the change?**:
+Tests pass.
+
+**For Datadog employees**:
+- [x] JIRA: PROF-7'
+MANDATORY_BODY=$(printf '%s' "$CONV_BODY" | sed 's/Recommended (human_review:recommended). Touches native code./Required. Signal handling./')
+NO_REVIEW_BODY=$(printf '%s' "$CONV_BODY" | grep -v 'Human review')
+printf '%s' "$CONV_BODY" > conv-body.md
+printf '%s' "$MANDATORY_BODY" > mandatory.md
+printf '%s' "$NO_REVIEW_BODY" > no-review.md
+CONV_MSG="pr-writing conventions"
+# mk_graphql <lastEdited> <committed> <bodyfile> <labels-json> <oid> <crossrepo> — full
+# GraphQL response for the ready probe, as the stub feeds it through `jq -r .`.
+mk_graphql() {
+  jq -n --arg le "$1" --arg co "$2" --rawfile b "$3" --argjson l "$4" --arg oid "$5" \
+    --arg x "$6" \
+    '{data:{node:{lastEditedAt:$le, createdAt:"2018-01-01T00:00:00Z", headRefOid:$oid,
+                  body:$b, isCrossRepository:($x=="true"), author:{login:"t"},
+                  labels:{nodes:[$l[]|{name:.}]},
+                  commits:{nodes:[{commit:{committedDate:$co}}]}}}}'
+}
+mk_edit_json() { # mk_edit_json <bodyfile> <labels-json> [crossrepo]
+  # crossrepo=true stands in for a foreign repository: the PR's gh-resolved url names
+  # DataDog/speedlab, which the URL-based exemption reads.
+  jq -n --rawfile b "$1" --argjson l "$2" --arg x "${3:-false}" \
+    '{body:$b, labels:[$l[]|{name:.}], author:{login:"t", is_bot:false},
+      url:("https://github.com/" + (if $x=="true" then "DataDog/speedlab" else "DataDog/java-profiler" end) + "/pull/12"),
+      isCrossRepository:($x=="true")}'
+}
+HEAD_OID=$(git rev-parse HEAD)
+
+expect "hook allows a conventions-clean create" 0 "" \
+  hook "gh pr create --title Fix --body-file conv-body.md -l human_review:recommended"
+expect "hook blocks a create whose labels disagree" 2 "$CONV_MSG" \
+  hook "gh pr create --title Fix --body-file conv-body.md"
+expect "hook reads repeated -l flags" 0 "" \
+  hook "gh pr create --title Fix --body-file conv-body.md -l AI -l human_review:recommended"
+expect "hook reads comma-separated labels" 0 "" \
+  hook "gh pr create --title Fix --body-file conv-body.md -l AI,human_review:recommended"
+expect "hook blocks a create with a wrong label" 2 "$CONV_MSG" \
+  hook "gh pr create --title Fix --body-file conv-body.md -l human_review:mandatory"
+expect "hook blocks a create without the assessment" 2 "$CONV_MSG" \
+  hook "gh pr create --title Fix --body-file no-review.md -l human_review:recommended"
+
+export VIEW_NUMBER=12 VIEW_HEAD=feature VIEW_OID=$HEAD_OID VIEW_BASE=main VIEW_EDIT_JSON=""
+VIEW_GRAPHQL=$(mk_graphql 2026-01-02T00:00:00Z 2026-01-01T00:00:00Z conv-body.md \
+  '["human_review:recommended"]' "$HEAD_OID" false)
+expect "hook allows ready with agreeing description and labels" 0 "" hook "gh pr ready 12"
+VIEW_GRAPHQL=$(mk_graphql 2026-01-02T00:00:00Z 2026-01-01T00:00:00Z conv-body.md '[]' "$HEAD_OID" false)
+expect "hook blocks ready on label disagreement" 2 "$CONV_MSG" hook "gh pr ready 12"
+VIEW_GRAPHQL=$(mk_graphql 2026-01-02T00:00:00Z 2026-01-01T00:00:00Z no-review.md \
+  '["human_review:recommended"]' "$HEAD_OID" false)
+expect "hook blocks ready on a missing assessment" 2 "$CONV_MSG" hook "gh pr ready 12"
+VIEW_GRAPHQL=$(mk_graphql 2026-01-02T00:00:00Z 2026-01-01T00:00:00Z conv-body.md \
+  '["human_review:recommended"]' "$HEAD_OID" true)
+expect "hook exempts a fork PR on ready" 0 "" hook "gh pr ready 12"
+
+VIEW_EDIT_JSON=$(mk_edit_json conv-body.md '["human_review:recommended"]')
+expect "hook allows an edit that keeps the conventions" 0 "" \
+  hook "gh pr edit 12 --body-file conv-body.md"
+expect "hook blocks an edit that drops the assessment" 2 "$CONV_MSG" \
+  hook "gh pr edit 12 --body-file no-review.md"
+expect "hook judges a literal --body edit" 2 "$CONV_MSG" hook 'gh pr edit 12 --body "no sections here"'
+expect "hook parses --repo before the selector" 2 "$CONV_MSG" \
+  hook "gh pr edit --repo DataDog/java-profiler 12 --body-file no-review.md"
+expect "hook allows -R naming this repository" 0 "" \
+  hook "gh pr edit 12 -R DataDog/java-profiler --body-file conv-body.md"
+VIEW_EDIT_JSON=$(mk_edit_json conv-body.md '["human_review:recommended"]' true)
+expect "hook exempts a foreign edit via isCrossRepository" 0 "" \
+  hook "gh pr edit 12 -R DataDog/speedlab --body-file conv-body.md"
+expect "hook leaves a shell-expanded edit body to CI" 0 "" \
+  hook 'gh pr edit 12 --body "$PR_BODY"'
+expect "hook leaves a shell-expanded create body to CI (regression)" 0 "" \
+  hook 'gh pr create --title Fix --body "$PR_BODY"'
+VIEW_EDIT_JSON=$(mk_edit_json conv-body.md '["human_review:recommended"]' true)
+expect "hook exempts a foreign edit via isCrossRepository (-R before pr)" 0 "" \
+  hook "gh -R DataDog/speedlab pr edit 12 --body-file conv-body.md"
+VIEW_EDIT_JSON=$(mk_edit_json no-review.md '["human_review:recommended"]' false)
+expect "hook judges a -R hidden in a flag value" 2 "$CONV_MSG" \
+  hook "gh pr edit 12 --milestone \"-R\" --body-file no-review.md"
+expect "hook gates when the pre-pr segment spans two commands" 2 "$CONV_MSG" \
+  hook "gh api x -R evil/repo; gh pr edit 12 --body-file no-review.md"
+expect "hook reads -R=value on edit" 2 "$CONV_MSG" \
+  hook "gh pr edit -R=DataDog/java-profiler 12 --body-file no-review.md"
+: > "$GH_LOG"
+expect "hook passes a host-qualified global repo to the query" 2 "$CONV_MSG" \
+  hook "gh --repo github.com/other/project pr edit 12 --body-file no-review.md"
+git remote set-url origin https://github.com/contributor/java-profiler.git
+expect "hook exempts a fork checkout's create from conventions" 0 "" \
+  hook "gh pr create --title Fix --body-file no-review.md -l human_review:recommended"
+git remote set-url origin "$TEMP_DIR/c-origin.git"
+expect "hook still gates a non-fork checkout's create" 2 "$CONV_MSG" \
+  hook "gh pr create --title Fix --body-file no-review.md -l human_review:recommended"
+grep -q -- "-R github.com/other/project" "$GH_LOG" && pass || \
+  fail "the host-qualified global repo did not reach the query"
+expect "hook reads the -R= global spelling" 2 "$CONV_MSG" \
+  hook "gh -R=other/project pr edit 12 --body-file no-review.md"
+expect "hook leaves an expanded selector to CI" 0 "" \
+  hook 'gh pr edit "$PR_NUMBER" --add-label bug'
+expect "hook leaves an expanded post-pr repo to CI" 0 "" \
+  hook 'gh pr edit 12 --repo "$TARGET_REPO" --add-label bug'
+VIEW_EDIT_JSON=$(mk_edit_json no-review.md '["human_review:recommended"]' true)
+expect "hook exempts a foreign -R=value edit via isCrossRepository" 0 "" \
+  hook "gh pr edit -R=DataDog/speedlab 12 --body-file no-review.md"
+VIEW_EDIT_JSON=$(mk_edit_json no-review.md '["human_review:recommended"]' false)
+expect "hook normalizes a host-qualified -R on edit" 2 "$CONV_MSG" \
+  hook "gh pr edit -R github.com/DataDog/java-profiler 12 --body-file no-review.md"
+expect "hook normalizes a URL-qualified -R on edit" 2 "$CONV_MSG" \
+  hook "gh pr edit -R https://github.com/DataDog/java-profiler 12 --body-file no-review.md"
+expect "hook leaves an expandable create label to CI" 0 "" \
+  hook 'gh pr create --title Fix --body-file conv-body.md -l "$REVIEW_LABEL"'
+expect "hook keeps the ticket check for an expandable create label" 2 "$TICKET_MSG" \
+  hook 'gh pr create --title Fix --body Details -l "$REVIEW_LABEL"'
+expect "hook reads the -l=value spelling" 0 "" \
+  hook "gh pr create --title Fix --body-file conv-body.md -l=human_review:recommended"
+expect "hook leaves an expandable edit label to CI" 0 "" \
+  hook 'gh pr edit 12 --add-label "$REVIEW_LABEL"'
+VIEW_NUMBER=12 VIEW_HEAD=feature VIEW_OID=$HEAD_OID VIEW_BASE=main VIEW_REPO=DataDog/java-profiler \
+  expect "hook resolves a ready --repo after pr" 0 "" hook "gh pr ready 12 --repo DataDog/java-profiler"
+VIEW_NUMBER=12 VIEW_HEAD=feature VIEW_OID=$HEAD_OID VIEW_BASE=main VIEW_REPO=DataDog/java-profiler \
+  expect "hook passes the ready --repo value to the target check" 2 "cannot resolve" \
+  hook "gh pr ready 12 --repo DataDog/speedlab"
+VIEW_NUMBER=12 VIEW_HEAD=feature VIEW_OID=$HEAD_OID VIEW_BASE=main VIEW_REPO=DataDog/java-profiler \
+  expect "hook applies the last -R on ready" 0 "" \
+  hook "gh -R DataDog/speedlab pr ready 12 --repo DataDog/java-profiler"
+unset VIEW_NUMBER VIEW_HEAD VIEW_OID VIEW_BASE VIEW_REPO
+expect "hook merges labels under --repo" 2 "$CONV_MSG" \
+  hook "gh pr edit 12 --repo DataDog/java-profiler --remove-label human_review:recommended --body-file conv-body.md"
+expect "hook judges a lone - selector" 2 "$CONV_MSG" \
+  hook "gh pr edit - --body-file no-review.md"
+expect "hook leaves an unknown short flag to CI" 0 "" hook "gh pr edit -w --body x"
+expect "hook reads a bare short flag with a value" 2 "$CONV_MSG" \
+  hook 'gh pr edit 12 -b "no sections here"'
+expect "hook leaves a trailing value flag to CI" 0 "" hook "gh pr edit 12 --body"
+expect "hook blocks an edit that removes the label" 2 "$CONV_MSG" \
+  hook "gh pr edit 12 --remove-label human_review:recommended"
+VIEW_EDIT_JSON=$(mk_edit_json conv-body.md '["human_review:mandatory"]')
+expect "hook allows an edit fixing body and label together" 0 "" \
+  hook "gh pr edit 12 --remove-label human_review:mandatory --add-label human_review:recommended --body-file conv-body.md"
+expect "hook allows an edit not touching body or labels" 0 "" hook "gh pr edit 12 --title New"
+expect "hook allows a stdin-body edit (CI checks it)" 0 "" hook "gh pr edit 12 --body-file -"
+VIEW_EDIT_JSON=""  # the stub answers nothing: gh_query fails, so the edit cannot be resolved
+expect "hook blocks an edit it cannot resolve" 2 "cannot resolve" \
+  hook "gh pr edit 12 --body x"
+VIEW_EDIT_JSON=$(mk_edit_json conv-body.md '["human_review:recommended"]' true)
+expect "hook exempts another repository's PR edit via isCrossRepository" 0 "" \
+  hook "gh pr edit https://github.com/DataDog/speedlab/pull/9 --body-file conv-body.md"
+VIEW_EDIT_JSON=$(mk_edit_json conv-body.md '["human_review:recommended"]' false)
+unset VIEW_NUMBER VIEW_HEAD VIEW_OID VIEW_BASE VIEW_EDIT_JSON VIEW_GRAPHQL
+rm conv-body.md mandatory.md no-review.md
 
 # --- .pi/extensions/require-fresh-review.ts (driven through a stub Pi API) ---
 if node --experimental-strip-types --no-warnings -e "" >/dev/null 2>&1; then

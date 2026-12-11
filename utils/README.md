@@ -309,8 +309,33 @@ Records that the agentic pre-PR review covered a branch, and checks it. Used by 
 - Markers live in `<git-common-dir>/review-markers/` (one file per branch, named by hash), shared by all worktrees and never committed.
 - `install-hook` writes a shim to `<git-common-dir>/hooks/pre-push` that runs `.githooks/pre-push` as of `refs/remotes/origin/main`, which loads `review-marker.py` from the same ref; the Claude Code hook loads it from there too. All run with `python3 -I`, so files in the checkout, which may be an untrusted branch (e.g. a fork PR), are not executed or imported. When that ref lacks the scripts (the gate is not merged yet, or there is no `origin` remote), both hooks allow everything. Out of scope: Claude Code runs `.claude/` hooks from the session's own checkout under its workspace-trust model. It never sets `core.hooksPath`, which would replace global hooks such as Datadog's secret scanner; those chain to `.git/hooks`.
 - The same shim also runs `check-copyright.py` and `check-claude-md.py` from that ref (see Source quality checks).
-- For `gh pr create`, the Claude Code hook also runs `.github/scripts/check_pr_ticket.py` from that ref on the PR title and body; a command it cannot judge passes, and the CI `PR ticket reference` workflow checks it.
-- For `gh pr ready`, after the marker check passes the hook also blocks when the PR description was last edited before the PR's head commit. One GraphQL `node(id:)` query reuses the PR gh itself resolved and compares the body's `lastEditedAt` (`createdAt` fallback) with the head commit's date from `commits(last: 1)`, pinned by the query's own `headRefOid` matching the marker-approved commit: GitHub's `updatedAt` also moves on comments and pushed commits, `commits` returns only its first page, and a PR that moved between the two calls cannot be dated. A head commit dated in the future (a broken committer clock) fails open, since no description edit can postdate it. The probes fail open.
+- For `gh pr create`, the Claude Code hook also runs `.github/scripts/check_pr_ticket.py`
+  and `.github/scripts/check_pr_conventions.py` from that ref on the PR title, body and
+  `-l/--label` flags; a command it cannot judge passes, and the CI `PR ticket reference`
+  and `PR conventions` workflows check it. `check_pr_conventions.py` verifies the PR
+  template sections are present and non-empty, that Additional Notes carries a Human
+  review assessment, and that the assessment agrees with the `human_review:*` labels;
+  bot and fork PRs are exempt.
+- For `gh pr ready`, after the marker check passes the hook also blocks when the PR
+  description was last edited before the PR's head commit, or when the live description
+  and labels violate `check_pr_conventions.py`. One GraphQL `node(id:)` query reuses the
+  PR gh itself resolved and compares the body's `lastEditedAt` (`createdAt` fallback)
+  with the head commit's date from `commits(last: 1)`, pinned by the query's own
+  `headRefOid` matching the marker-approved commit: GitHub's `updatedAt` also moves on
+  comments and pushed commits, `commits` returns only its first page, and a PR that
+  moved between the two calls cannot be dated. A head commit dated in the future (a
+  broken committer clock) fails open, since no description edit can postdate it. The
+  probes fail open.
+- For `gh pr edit`, the hook gates only edits that touch the description (`--body`,
+  `--body-file`) or the labels (`--add-label`, `--remove-label`): it resolves the PR's
+  live description and labels, applies the flags, and runs `check_pr_conventions.py`
+  on the resulting state, so a label swap and its matching assessment change must land
+  in one `gh pr edit` call. Edits the parse cannot pin down fail open (CI checks the
+  result); a PR gh cannot resolve blocks instead, because silently passing would let
+  the edit land unjudged. An edit that certainly targets another repository is not
+  gated, and the review marker and description-freshness checks do not apply to edits.
+  Draft PRs are judged like any other, as the ticket-reference check already does;
+  `gh pr ready` re-judges the live state when the draft is marked ready.
 - Exit codes: 0 fresh, written or installed; 1 missing or stale; 2 usage or environment error (e.g. missing base ref, git older than 2.39).
 - Known limits, all accepted:
   - An edit moved between two places whose surrounding lines are identical keeps the same digest, because hunk positions are left out so that rebases stay fresh.

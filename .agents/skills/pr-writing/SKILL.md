@@ -54,6 +54,12 @@ or say they are from an earlier commit.
   label — `human_review:mandatory` or `human_review:recommended`; no label when review
   is not needed. Set the label when the PR opens and swap it whenever the assessment
   changes; the label and the Additional Notes statement must always agree.
+  The mechanical subset of this skill — the template sections, the Human review
+  assessment, and the label agreement — is enforced, not advisory: the `PR conventions`
+  workflow (`.github/workflows/pr-conventions.yml` running
+  `.github/scripts/check_pr_conventions.py`) fails the PR, and the `require-fresh-review`
+  hook blocks `gh pr create|ready|edit` that would land a violating state. Bots and fork
+  PRs are exempt. The measured-numbers, tone and structure rules below stay advisory.
 - **Only the final state matters.** Never include ephemeral working knowledge —
   investigation detours, dead-end hypotheses, intermediate states, tool runs,
   session history. If a detail did not survive into the final change, it does not

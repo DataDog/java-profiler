@@ -51,10 +51,11 @@ PYEOF
 
 # 1. A successful `gh pr create` naming a protected-repo PR URL triggers (exit 2).
 run_hook "gh pr create --draft -F pr-body.md" "https://github.com/datadog/java-profiler/pull/1234"
-if [ $? -eq 2 ] && grep -q "babysit-pr" <<<"$OUT_ERR" && grep -q "#1234" <<<"$OUT_ERR"; then
+if [ $? -eq 2 ] && grep -q "babysit-pr" <<<"$OUT_ERR" && grep -q "#1234" <<<"$OUT_ERR" \
+  && grep -q "@datadog review" <<<"$OUT_ERR"; then
   pass
 else
-  fail "protected create with URL should exit 2 naming the skill and PR (got: $OUT_ERR)"
+  fail "protected create with URL should exit 2 naming the skill, PR and @datadog review (got: $OUT_ERR)"
 fi
 
 # 2. A create in another repository does not trigger.
