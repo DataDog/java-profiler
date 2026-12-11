@@ -145,10 +145,10 @@ def watch(tag, sha, deadline):
                 print(f"GitHub did not finish recording the release alert: https://github.com/{REPO}/actions/runs/{run_id}",
                       flush=True)
                 alerts_ok = False
-            elif any(job.get("name") == "gh-release" and job.get("conclusion") in ALERT_INCOMPLETE
-                     for job in jobs):
-                # A failed draft creation is not a deliberate no-op; the rerun path
-                # over an existing draft re-records the alert, so report the failure.
+            elif title == NEW_DRAFT and not any(
+                    job.get("name") == "gh-release" and job.get("conclusion") == "success" for job in jobs):
+                # A draft run without a successful creation job is not a deliberate
+                # no-op: the job failed, or the run ended before GitHub scheduled it.
                 print(f"GitHub draft creation failed: https://github.com/{REPO}/actions/runs/{run_id}", flush=True)
                 alerts_ok = False
             seen.add(path)

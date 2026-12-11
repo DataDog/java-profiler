@@ -122,10 +122,12 @@ esac
             ("0", url, "0", "", 0, True, 1),
             # published release: deliberate no-op, no handoff
             ("0", "", "0", "", 0, False, 1),
-            # no release: create it and emit the handoff
-            ("1", "", "0", url, 0, True, 2),
+            # authoritative not-found: create it and emit the handoff
+            ("1", "release not found", "0", url, 0, True, 2),
+            # transient lookup failure: fail loudly instead of creating blind
+            ("1", "connection reset", "0", "", 1, False, 1),
             # creation failure: nothing emitted
-            ("1", "", "17", "", 17, False, 2),
+            ("1", "release not found", "17", "", 17, False, 2),
         )
         for view_exit, view_url, create_exit, created_url, expected_exit, writes_output, calls in cases:
             with self.subTest(view_exit=view_exit, create_exit=create_exit):
