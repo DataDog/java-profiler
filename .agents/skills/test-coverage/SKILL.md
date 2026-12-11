@@ -56,7 +56,7 @@ Stop and report on the first failure:
   pass `--rebuild-base`; the script then rebuilds the JDK images on top of it.
 
 Tell the user the slot count and that a native cell takes 10 to 20 minutes (first
-run on a new runtime: more, it builds the images) before starting. The full set of 7
+run on a new runtime: more, it builds the images) before starting. The 7 aarch64
 cells took about an hour with 2 slots.
 
 ## 2. Worktrees

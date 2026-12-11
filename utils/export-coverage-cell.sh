@@ -43,6 +43,13 @@ done
 
 mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
+# --out is cleaned below, so it must be empty or carry the marker an earlier export wrote
+# (--out=ddprof-test/build would otherwise delete the JaCoCo data it is meant to copy).
+MARKER=".coverage-cell"
+if [[ -n "$(ls -A "$OUT")" && ! -f "$OUT/$MARKER" ]]; then
+    die "--out $OUT is neither empty nor an earlier coverage export"
+fi
+touch "$OUT/$MARKER"
 rm -rf "$OUT/cell.properties" "$OUT/.cell.properties.tmp" "$OUT/reports" "$OUT/jacoco" "$OUT/classes"
 
 copy_if_present() {

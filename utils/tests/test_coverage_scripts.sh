@@ -591,6 +591,12 @@ build_version=$(sed -n 's/^ *toolVersion = "\(.*\)"$/\1/p' "$UTILS_DIR/../ddprof
 [[ -n "$merge_version" && "$merge_version" == "$build_version" ]] \
   && pass || fail "JACOCO_VERSION $merge_version differs from ddprof-test toolVersion $build_version"
 
+# --help prints the whole option list, down to its last line.
+help_out=$("$UTILS_DIR/run-containers-tests.sh" --help)
+expect_contains "--help lists --test-max-heap" "$help_out" "--test-max-heap=SIZE"
+expect_contains "--help lists --coverage-out" "$help_out" "--coverage-out=DIR"
+expect_contains "--help ends with --help" "$help_out" "--help                   (show this help)"
+
 # ---- export-coverage-cell.sh ----
 EXP="$TEMP_DIR/exp"
 mkdir -p "$EXP/utils" "$EXP/ddprof-lib/src/main/cpp" "$EXP/ddprof-lib/src/main/java"
@@ -627,6 +633,17 @@ touch "$EXP/ddprof-lib/build/classes/java/main/A.class"
 export_cell --out="$exp_out" --gradle-exit=0 >/dev/null
 output=$("$MERGE" --source-root="$EXP" --out="$TEMP_DIR/exp-merged" "$exp_out" 2>&1) && pass || fail "merge rejected an exported cell: $output"
 expect_contains "merged export" "$(cat "$TEMP_DIR/exp-merged/summary.md")" "| glibc | x64 | 25 |  | 0 | yes | yes |"
+
+# A directory that is not an earlier export is refused and left intact.
+mkdir -p "$TEMP_DIR/not-export/jacoco"
+touch "$TEMP_DIR/not-export/jacoco/keep.exec"
+if output=$(export_cell --out="$TEMP_DIR/not-export" --gradle-exit=0); then
+  fail "export into a foreign directory was accepted"
+else
+  expect_contains "foreign directory refused" "$output" "neither empty nor an earlier coverage export"
+fi
+[[ -f "$TEMP_DIR/not-export/jacoco/keep.exec" && ! -e "$TEMP_DIR/not-export/cell.properties" ]] \
+  && pass || fail "export into a foreign directory changed it"
 
 for bad in "--out=$TEMP_DIR/never-exp" "--out=$TEMP_DIR/never-exp --gradle-exit=x" "--out=$TEMP_DIR/never-exp --gradle-exit=" \
            "--gradle-exit=0" "--out=$TEMP_DIR/never-exp --gradle-exit=0 --bogus=1"; do

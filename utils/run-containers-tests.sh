@@ -830,7 +830,7 @@ run_matrix() {
 }
 
 usage() {
-    awk 'NR >= 4 && NR <= 29 { sub(/^# ?/, ""); print }' "$0"
+    awk 'NR >= 4 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "$0"
     exit 0
 }
 
@@ -960,7 +960,7 @@ if [[ -n "$GTEST_TASK" && -n "$TESTS" ]]; then
     exit 1
 fi
 
-# A colon splits "host:container" in -v, and the safe.directory list below is colon-separated.
+# A colon splits "host:container" in the -v mount arguments.
 reject_colon() {
     if [[ "$2" == *:* ]]; then
         echo "Error: $1 ($2) must not contain a colon" >&2

@@ -29,11 +29,16 @@ permissions:
   contents: read
   actions: read
 
+# A superseded run would only burn up to 180 minutes of runner time.
+concurrency:
+  group: coverage-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   # Under the -O0 JaCoCo build the default 512m test heap makes the JFR parser of
   # ContextWallClockTest run out of memory.
   TEST_MAX_HEAP: 2g
-  # Must be at least the gcovr of the merge job, which reads these cells' tracefiles.
+  # The merge job reads the cells' tracefiles, so its gcovr must be at least as new as the cells'.
   GCOVR_VERSION: "8.9"
 
 jobs:
@@ -44,11 +49,16 @@ jobs:
     name: coverage-linux-glibc-amd64 (${{ inputs.java_version || '25' }})
     runs-on: ubuntu-latest
     timeout-minutes: 180
+    outputs:
+      sha: ${{ steps.commit.outputs.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           ref: ${{ inputs.ref || github.sha }}
+      - name: Pin the commit
+        id: commit
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Cache Gradle Wrapper Binaries
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -85,8 +95,10 @@ jobs:
           # The export must run after a failed Gradle too: the reports of the tests that ran
           # are still worth merging, and the job result stays Gradle's.
           rc=0
+          # No --build-cache: a FROM-CACHE coverage test task restores .exec data but never runs the
+          # native library, so the .gcda counts of the Java tests would be missing.
           ./gradlew -PCI -PenableCoverage -PtestMaxHeap="$TEST_MAX_HEAP" :ddprof-lib:coverageReport \
-            --no-daemon --parallel --build-cache --no-watch-fs || rc=$?
+            --no-daemon --parallel --no-watch-fs || rc=$?
           ./utils/export-coverage-cell.sh --out=coverage-cell --libc=glibc --arch=x64 \
             --jdk="$JDK" --gradle-exit="$rc" || { [ "$rc" -ne 0 ] || rc=70; }
           exit "$rc"
@@ -108,7 +120,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          ref: ${{ inputs.ref || github.sha }}
+          # The commit the cell built: the ref may have moved during the cell job.
+          ref: ${{ needs.cell.outputs.sha }}
       - name: Setup OS
         run: |
           sudo apt-get update
