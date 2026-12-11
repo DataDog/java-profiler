@@ -76,7 +76,7 @@ class WatchReleaseTest(unittest.TestCase):
         self.sleep.assert_called_once_with(60)
         self.assertEqual(self.notify.call_count, 2)
         for (args, kwargs), headline, instruction, run_id in zip(
-                self.notify.call_args_list, ("Release draft open", "Release blocked"),
+                self.notify.call_args_list, ("Release draft recorded", "Release blocked"),
                 ("Review and clean up the release notes", "rerun Update Release Assets"), (11, 22)):
             program, script, channel, message = args[0]
             self.assertEqual(program, "/opt/slack-notifier/venv/bin/python3")
@@ -263,7 +263,7 @@ class WatchReleaseTest(unittest.TestCase):
                 messages = [call.args[0][3] for call in self.notify.call_args_list]
                 self.assertEqual(len(messages), 1)
                 self.assertIn("Release blocked", messages[0])
-                self.assertNotIn("Release draft open", messages[0])
+                self.assertNotIn("Release draft recorded", messages[0])
 
     def test_cancelled_before_recorder_is_not_a_successful_noop(self):
         # The run was cancelled after the release work succeeded but before the
