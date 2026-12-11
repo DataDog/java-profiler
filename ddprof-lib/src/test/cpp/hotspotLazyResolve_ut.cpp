@@ -1315,9 +1315,10 @@ TEST_F(HotspotLazyResolveTest, VTableReceiverNormalizesHiddenClassNames) {
     ASSERT_NE(nullptr, late_ordinary_mi);
     EXPECT_EQ(unknown_mi->_class, late_ordinary_mi->_class);
     EXPECT_FALSE(lookup.isClassHidden(late_ordinary_mi->_class, collected[late_ordinary_mi->_class]));
-    // The provisional row filled from the unknown state's name heuristic is
-    // reconciled to the authoritative verdict before the pools serialize.
-    EXPECT_FALSE(unknown_mi->isHidden());
+    // The row filled from the unknown state keeps its name-heuristic verdict:
+    // method rows are never re-attributed after fill (an authoritative frame
+    // of the same Symbol keys its own row instead).
+    EXPECT_TRUE(unknown_mi->isHidden());
 
     // On JDK 24+ the unknown state renames (the name shape is the only
     // signal there, matching readMethod and the JVMTI class pass), so the
@@ -1350,8 +1351,9 @@ TEST_F(HotspotLazyResolveTest, VTableReceiverNormalizesHiddenClassNames) {
     EXPECT_STREQ("app/Late+0x7", collected[raw_class]);
     EXPECT_NE(raw_class, late_hidden_mi->_class);
     EXPECT_STREQ("app/Late.0x7", collected[late_hidden_mi->_class]);
-    EXPECT_EQ(late_hidden_mi->_class, late_unknown_mi->_class);
-    EXPECT_TRUE(late_unknown_mi->isHidden());
+    // The first (unknown) row keeps its raw-name class id and heuristic
+    // verdict; the authoritative frames serialize under the canonical entry.
+    EXPECT_STREQ("app/Late+0x7", collected[late_unknown_mi->_class]);
     EXPECT_TRUE(late_hidden_mi->isHidden());
 
     VMTestAccessor::setHotspotVersion(24);
