@@ -7,6 +7,12 @@ name: Coverage
 # report with utils/merge-coverage.sh. See doc/building/CodeCoverage.md.
 
 on:
+  # TEMPORARY: lets the workflow run from a PR branch before the file is on main, which
+  # workflow_dispatch needs. Remove before merge. `inputs` is empty on this trigger.
+  pull_request:
+    paths:
+      - '.github/workflows/coverage.yml'
+      - '.github/actions/coverage_cell/action.yml'
   workflow_dispatch:
     inputs:
       ref:
