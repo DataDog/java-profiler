@@ -17,6 +17,12 @@
 #include "../../main/cpp/hotspot/hotspotSupport.h"
 #include "../../main/cpp/gtest_crash_handler.h"
 #include "../../main/cpp/hotspot/vmStructs.inline.h"
+#include "../../main/cpp/libraries.h"
+#include "../../main/cpp/stackWalker.h"
+#include "../../main/cpp/stackWalker.inline.h"
+#include <new>
+#include <signal.h>
+#include <ucontext.h>
 
 static constexpr char HOTSPOT_SUPPORT_TEST_NAME[] = "HotspotSupportTest";
 class HotspotSupportGlobalSetup {
@@ -978,3 +984,101 @@ INSTANTIATE_TEST_SUITE_P(RuntimeAndCodeHeapStubs, AsgctVtableReceiverTest,
                         ::testing::Bool(), [](const ::testing::TestParamInfo<bool>& info) {
                             return info.param ? "RegisteredRuntimeStub" : "CodeHeapOnlyStub";
                         });
+
+#if defined(__linux__) && defined(__aarch64__)
+namespace {
+// Linux arm64 vDSO restorer: nop; mov x8, #139 (rt_sigreturn); svc #0; nop.
+alignas(16) uint32_t restorer_code[] = {0xd503201f, 0xd2801168, 0xd4000001, 0xd503201f};
+alignas(16) instruction_t libjvm_code[4] = {};
+} // namespace
+
+// walkDwarf resumes at the context a signal frame restores: an atomic stub there
+// unwinds through the restored LR, and a Java frame there exports it to the Java walk.
+class SignalRestoredJitTest : public ::testing::Test, protected VMStructs {
+protected:
+    struct Blob { const char* name; instruction_t code[4]; };
+    struct alignas(256) Block { uintptr_t used; Blob blob; };
+    struct Heap { void* low; void* high; void* map; };
+    static constexpr size_t context_size = sizeof(siginfo_t) + sizeof(ucontext_t);
+
+    VMTestAccessor _vm;
+    VMStructsTestAccessor _layout;
+    JVMThreadTestAccessor _jvm_thread;
+    uintptr_t _thread[4]{};
+    Block _block{};
+    Heap _heap{};
+    unsigned char _segmap[1]{};
+    CodeCache _libjvm_cache{"libjvm-test", -1, reinterpret_cast<const char*>(libjvm_code),
+                            reinterpret_cast<const char*>(libjvm_code + 4)};
+
+    static void SetUpTestSuite() {
+        // Library lookups are append-only, so the restorer's cache outlives every fixture.
+        static CodeCache vdso("[vdso]", -1, reinterpret_cast<const char*>(restorer_code),
+                              reinterpret_cast<const char*>(restorer_code + 4));
+        static const bool registered = Libraries::instance()->addLibraryForTest(&vdso);
+        ASSERT_TRUE(registered);
+    }
+
+    void SetUp() override {
+        ProfiledThread::initCurrentThread();
+        ASSERT_NE(nullptr, ProfiledThread::current());
+        ASSERT_TRUE(_jvm_thread.install(_thread));
+        _block.used = 1;
+        _heap = {&_block, &_block + 1, _segmap};
+        _layout.set(VMStructs::_libjvm, &_libjvm_cache);
+        _layout.set(_code_heap_low, static_cast<const void*>(&_block));
+        _layout.set(_code_heap_high, static_cast<const void*>(&_block + 1));
+        _layout.set(_code_heap[0], reinterpret_cast<char*>(&_heap));
+        _layout.set(_code_heap[1], static_cast<char*>(nullptr));
+        _layout.set(_code_heap[2], static_cast<char*>(nullptr));
+        _layout.set(_code_heap_memory_offset, offset(0));
+        _layout.set(_code_heap_segmap_offset, offset(offsetof(Heap, map)));
+        _layout.set(_code_heap_segment_shift, offset(8));
+        _layout.set(_heap_block_used_offset, offset(0));
+        _layout.set(_vs_low_offset, offset(offsetof(Heap, low)));
+        _layout.set(_vs_high_offset, offset(offsetof(Heap, high)));
+        _layout.set(_nmethod_name_offset, offset(offsetof(Blob, name)));
+        _layout.set(TYPE_SIZE_NAME(VMNMethod), uint64_t(sizeof(Blob)));
+    }
+
+    void TearDown() override { ProfiledThread::release(); }
+
+    const void* stubPc() const { return _block.blob.code; }
+    static const void* libjvmReturn() { return libjvm_code + 2; }
+
+    // Samples the vDSO restorer of a signal that interrupted the blob with LR in libjvm.
+    int walk(const char* blob_name, const void** chain, StackContext& java_ctx, uintptr_t& interrupted_sp) {
+        _block.blob.name = blob_name;
+        alignas(16) unsigned char stack[context_size + 256]{};
+        auto* saved = new (stack + sizeof(siginfo_t)) ucontext_t{};
+        interrupted_sp = reinterpret_cast<uintptr_t>(stack + context_size);
+        saved->uc_mcontext.pc = reinterpret_cast<uintptr_t>(stubPc());
+        saved->uc_mcontext.sp = interrupted_sp;
+        saved->uc_mcontext.regs[30] = reinterpret_cast<uintptr_t>(libjvmReturn());
+        ucontext_t sampled{};
+        sampled.uc_mcontext.pc = reinterpret_cast<uintptr_t>(restorer_code + 2);
+        sampled.uc_mcontext.sp = reinterpret_cast<uintptr_t>(stack);
+        return StackWalker::walkDwarf(&sampled, chain, 8, &java_ctx, nullptr);
+    }
+};
+
+TEST_F(SignalRestoredJitTest, AtomicStubUnwindsThroughTheRestoredLinkRegister) {
+    const void* chain[8]{};
+    StackContext java_ctx{};
+    uintptr_t interrupted_sp = 0;
+    int depth = walk("StubRoutines::atomic test", chain, java_ctx, interrupted_sp);
+    ASSERT_GE(depth, 2) << "the walk must not hand the stub to the Java walk";
+    EXPECT_EQ(static_cast<const void*>(restorer_code + 2), chain[0]);
+    EXPECT_EQ(attributionPC(libjvmReturn(), true), chain[1]);
+}
+
+TEST_F(SignalRestoredJitTest, JavaFrameExportsTheRestoredLinkRegister) {
+    const void* chain[8]{};
+    StackContext java_ctx{};
+    uintptr_t interrupted_sp = 0;
+    ASSERT_EQ(1, walk("compiled test", chain, java_ctx, interrupted_sp));
+    EXPECT_EQ(stubPc(), java_ctx.pc);
+    EXPECT_EQ(interrupted_sp, java_ctx.sp);
+    EXPECT_EQ(reinterpret_cast<uintptr_t>(libjvmReturn()), java_ctx.lr);
+}
+#endif // __linux__ && __aarch64__
