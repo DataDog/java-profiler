@@ -568,7 +568,8 @@ void Lookup::fillJavaMethodInfo(MethodInfo *mi, ResolvedMethod &resolved) {
 }
 
 bool Lookup::resolveVTableReceiver(VMSymbol *sym, char *buf, size_t bufsize,
-                                    u32 *out_class_id, bool normalize_hidden) {
+                                    u32 *out_class_id, bool normalize_hidden,
+                                    bool *out_hidden) {
   if (sym == nullptr || !SafeAccess::isReadable(sym)) {
     return false;
   }
@@ -609,9 +610,9 @@ bool Lookup::resolveVTableReceiver(VMSymbol *sym, char *buf, size_t bufsize,
   // Normalize JDK 15+ hidden-class "+0x<hex>" to JVMTI's ".0x<hex>" before
   // interning so receiver entries share the same class ID and hidden status as
   // ordinary method frames. Only done when the signal handler confirmed the
-  // receiver hidden, or could not decide: renaming an ordinary class whose own
-  // name ends in "+0x<hex>" would break its join with the JVMTI-sourced class
-  // record (which keeps the raw name).
+  // receiver hidden; an ordinary receiver keeps its raw name, and an unknown
+  // one too (renaming an ordinary class whose own name ends in "+0x<hex>"
+  // would corrupt it and break its join with the JVMTI-sourced class record).
   if (normalize_hidden && VM::hotspot_version() >= 15) {
     JVMSupport::normalizeHiddenClassName(buf, len);
   }
@@ -669,10 +670,11 @@ bool Lookup::resolveVTableReceiver(VMSymbol *sym, char *buf, size_t bufsize,
   // lookupClass on JVM threads — where the next rotate() will propagate.)
   *out_class_id = _classes->lookupDuringDump(stored_name, stored_name_len,
                                              Profiler::maxClassMapSize());
+  *out_hidden = JVMSupport::isHiddenClassName(stored_name, stored_name_len);
   return true;
 }
 
-u32 Lookup::resolveVTableReceiverCached(void *sym, jint bci) {
+Lookup::VTableReceiverEntry Lookup::resolveVTableReceiverCached(void *sym, jint bci) {
   auto cached = _vtable_receiver_cache.find(sym);
   if (cached != _vtable_receiver_cache.end()) {
     return cached->second;
@@ -682,20 +684,22 @@ u32 Lookup::resolveVTableReceiverCached(void *sym, jint bci) {
   // (deeply nested LambdaForm signatures, large CGLIB proxies) and are
   // recorded as resolve failures via the sentinel below.
   char buf[4096];
-  u32 class_id = 0;
-  // Only the confirmed-hidden and unknown states rename; an ordinary receiver
+  VTableReceiverEntry entry{0, false};
+  // Only the confirmed-hidden state renames; an ordinary or unknown receiver
   // keeps its raw name.
-  if (!resolveVTableReceiver((VMSymbol *)sym, buf, sizeof(buf), &class_id,
-                             /*normalize_hidden=*/bci != BCI_VTABLE_RECEIVER_ORDINARY)) {
+  if (!resolveVTableReceiver((VMSymbol *)sym, buf, sizeof(buf), &entry.class_id,
+                             /*normalize_hidden=*/bci == BCI_VTABLE_RECEIVER_HIDDEN,
+                             &entry.hidden)) {
     Counters::increment(VTABLE_RECEIVER_RESOLVE_FAILED);
     // Explicit sentinel so JFR renders an obvious "we couldn't read it"
     // marker instead of an empty class name (which is indistinguishable
     // from a parser/encoder error downstream).
     static const char kName[] = "<unresolved_vtable_receiver>";
-    class_id = _classes->lookupDuringDump(kName, sizeof(kName) - 1, Profiler::maxClassMapSize());
+    entry.class_id = _classes->lookupDuringDump(kName, sizeof(kName) - 1, Profiler::maxClassMapSize());
+    entry.hidden = false;
   }
-  _vtable_receiver_cache[sym] = class_id;
-  return class_id;
+  _vtable_receiver_cache[sym] = entry;
+  return entry;
 }
 
 static const char *const UNKNOWN_METHOD_NAME = "unknown";
@@ -722,7 +726,7 @@ void Lookup::countUnresolvedFrame(const MethodInfo *mi) const {
 
 unsigned long Lookup::methodKey(const ASGCT_CallFrame &frame,
                                 jmethodID method_id, jint bci,
-                                u32 vtable_class_id) {
+                                u32 vtable_class_id, bool vtable_hidden) {
   // A null method_id never reaches here -- both callers divert it to
   // unknownMethod(), which is not a map entry and so has no key.
   assert(method_id != nullptr);
@@ -733,7 +737,11 @@ unsigned long Lookup::methodKey(const ASGCT_CallFrame &frame,
     return MethodMap::makeKey(frame.packed_remote_frame);
   }
   if (isVTableReceiverBci(bci)) {
-    return MethodMap::makeVTableReceiverKey(vtable_class_id);
+    // The hidden bit splits a hidden and an ordinary receiver that resolve to
+    // the same class entry (the unresolved sentinel, or a class id reached
+    // under both verdicts) into two rows, so Method.hidden never flips on
+    // whichever filled first.
+    return MethodMap::makeVTableReceiverKey(vtable_class_id, vtable_hidden);
   }
   [[maybe_unused]] FrameTypeId frame_type = FrameType::decode(bci);
   assert(frame_type == FRAME_INTERPRETED || frame_type == FRAME_JIT_COMPILED ||
@@ -879,11 +887,19 @@ MethodInfo *Lookup::fillMethod(ASGCT_CallFrame &frame, jmethodID method_id,
   // name (class unload + reload within a chunk) collapse to one MethodInfo
   // row.
   u32 vtable_class_id = 0;
+  bool vtable_hidden = false;
   if (isVTableReceiverBci(bci)) {
-    vtable_class_id = resolveVTableReceiverCached((void *)method_id, bci);
+    VTableReceiverEntry entry = resolveVTableReceiverCached((void *)method_id, bci);
+    vtable_class_id = entry.class_id;
+    // Tri-state: the authoritative verdicts come from the capture; the
+    // unknown state falls back to the name heuristic on the stored class
+    // name, the same verdict isClassHidden() would give that class entry.
+    vtable_hidden = bci == BCI_VTABLE_RECEIVER_HIDDEN
+        ? true
+        : (bci == BCI_VTABLE_RECEIVER_ORDINARY ? false : entry.hidden);
   }
 
-  MethodInfo *mi = &(*_method_map)[methodKey(frame, method_id, bci, vtable_class_id)];
+  MethodInfo *mi = &(*_method_map)[methodKey(frame, method_id, bci, vtable_class_id, vtable_hidden)];
 
   if (!mi->_mark) {
     bool first_time = mi->_key == 0;
@@ -937,10 +953,7 @@ MethodInfo *Lookup::fillMethod(ASGCT_CallFrame &frame, jmethodID method_id,
       mi->_sig = _symbols.lookupSignature("()V");
       mi->_type = FRAME_NATIVE;
       mi->_is_entry = false;
-      // Authoritative only when the signal handler could read the access
-      // flags; for the unknown state the class record still carries the
-      // name-based hidden status, which the class-level check covers.
-      mi->_hidden = bci == BCI_VTABLE_RECEIVER_HIDDEN;
+      mi->_hidden = vtable_hidden;
     } else {
       filled = fillJavaMethodInfo(mi, method_id, first_time, state);
     }

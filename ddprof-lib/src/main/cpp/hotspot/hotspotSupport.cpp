@@ -306,9 +306,14 @@ VMSymbol* HotspotSupport::captureVtableReceiver(HotspotStackFrame& frame, uintpt
     }
     // Everything below is SafeAccess-only: this runs in the signal handler.
     int version = VM::hotspot_version();
+    int array_state = receiverNameArrayState(name);
     bool anonymous_readable = false;
     bool anonymous = false;
-    if (version >= 11 && version <= 16 && receiverNameArrayState(name) == 0) {
+    if (array_state == 1) {
+        // Array klasses are never VM anonymous: treat the verdict as
+        // readable-false so a clear hidden access bit lands on ORDINARY.
+        anonymous_readable = true;
+    } else if (version >= 11 && version <= 16 && array_state == 0) {
         anonymous_readable = klass->isAnonymous(&anonymous);
         if (anonymous_readable && anonymous) {
             // JDK 11-16 VM anonymous classes: the receiver frame would need a
@@ -2283,7 +2288,8 @@ bool HotspotSupport::readMethod(const void* method, ResolvedMethod* result,
   int version = VM::hotspot_version();
   // JDK 11-16 VM anonymous classes (Unsafe.defineAnonymousClass and, pre-15,
   // every VM-generated class): their raw Klass::_name carries no per-class
-  // suffix, so classes sharing it collide in _classes unless a suffix is
+  // suffix (ClassFileParser::mangle_hidden_class_name runs only for hidden
+  // classes), so classes sharing it collide in _classes unless a suffix is
   // appended. The exact JVMTI-reported signature is applied in resolveLazily();
   // here it is only detected.
   bool vm_anonymous = false;
@@ -2291,18 +2297,23 @@ bool HotspotSupport::readMethod(const void* method, ResolvedMethod* result,
   if (version >= 11 && version <= 16) {
     has_vm_anonymous = klass->isAnonymous(&vm_anonymous);
   }
-  // Match JVMTI GetClassSignature(): JDK 15+ hidden classes replace "+0x" with
-  // ".0x"; JDK 11-14 VM anonymous classes append a per-class suffix (the exact
-  // JVMTI-reported signature is applied in resolveLazily(); this is the
-  // partial-mode fallback). JDK 15-16 anonymous classes keep the "+0x" ->
-  // ".0x" form here; their exact signature is also applied lazily.
-  if (version >= 15 && (!has_vm_hidden || vm_hidden)) {
-    result->useHiddenClassSignatureName();
-  } else if (append_anon_suffix && vm_anonymous) {
+  // Match JVMTI GetClassSignature(): JDK 15+ hidden-class names replace
+  // "+0x" with ".0x" (ClassFileParser::mangle_hidden_class_name). On JDK
+  // 24+ the access flag is not exported, so the name shape is the only
+  // signal and the JVMTI class pass produces the dot form; on 15-23 the
+  // flags are readable, so an unreadable verdict leaves the name untouched
+  // rather than renaming a possibly ordinary class. JDK 11-16 VM anonymous
+  // classes append a per-class suffix instead (the exact JVMTI-reported
+  // signature is applied in resolveLazily(); this is the partial-mode
+  // fallback).
+  if (append_anon_suffix && vm_anonymous) {
     if (!result->useAnonymousClassSignatureName(klass)) {
       Counters::increment(METHOD_RESOLVE_SYMBOL_UNREADABLE);
       return false;
     }
+  } else if (version >= 15 &&
+             (version >= 24 || (has_vm_hidden && vm_hidden))) {
+    result->useHiddenClassSignatureName();
   }
   result->_is_anonymous_class = has_vm_anonymous && vm_anonymous;
   result->_has_authoritative_hidden_class = has_vm_hidden;

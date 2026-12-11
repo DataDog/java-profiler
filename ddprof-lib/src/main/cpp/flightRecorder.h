@@ -213,11 +213,17 @@ public:
 
   // BCI_VTABLE_RECEIVER* frames key by the resolved class_id (not by the
   // VMSymbol* captured at sample time), so two distinct Symbol addresses
-  // for the same class name collapse to a single MethodInfo row.
-  static unsigned long makeVTableReceiverKey(u32 class_id) {
+  // for the same class name collapse to a single MethodInfo row — except for
+  // the hidden bit: a hidden and an ordinary receiver sharing one class entry
+  // (the unresolved sentinel, or a class id reached under both verdicts) must
+  // not share a Method.hidden verdict, so the bit splits them into two rows.
+  // Bit 32 is free: the mark occupies bits 63-62 and class_id fits in 32 bits.
+  static constexpr unsigned long VTABLE_RECEIVER_HIDDEN_BIT = 0x100000000ULL;
+  static unsigned long makeVTableReceiverKey(u32 class_id, bool hidden) {
     unsigned long key = (unsigned long)class_id;
     assert((key & KEY_TYPE_MASK) == 0);
-    return (key | VTABLE_RECEIVER_MARK);
+    return (key | VTABLE_RECEIVER_MARK |
+            (hidden ? VTABLE_RECEIVER_HIDDEN_BIT : 0));
   }
 
   // JFR method-pool id allocator. Ids must be unique among the methods written
@@ -599,12 +605,19 @@ public:
   // distinct Symbol pointer per dump; (2) the resolved class_id is used
   // as the MethodMap key, so distinct Symbol* addresses for the same
   // class name (class unload/reload mid-chunk) collapse to a single
-  // MethodInfo row. The cached class id depends on the frame's tri-state
-  // bci (hidden-name normalization); hidden-class names embed their own
-  // address, so two live classes sharing one Symbol* with different
-  // verdicts are contrived and collapse to whichever resolved first.
-  std::unordered_map<void*, u32, std::hash<void*>, std::equal_to<void*>,
-                      CountingAllocator<std::pair<void* const, u32>, NM_JFR_BUFFERS>>
+  // MethodInfo row. `hidden` is the name heuristic on the final stored
+  // class name and feeds Method.hidden for the unknown tri-state; the
+  // authoritative states come from the frame's bci instead. The cached
+  // class id depends on the frame's tri-state bci (hidden-name
+  // normalization); hidden-class names embed their own address, so two
+  // live classes sharing one Symbol* with different verdicts are
+  // contrived and collapse to whichever resolved first.
+  struct VTableReceiverEntry {
+    u32 class_id;
+    bool hidden;
+  };
+  std::unordered_map<void*, VTableReceiverEntry, std::hash<void*>, std::equal_to<void*>,
+                      CountingAllocator<std::pair<void* const, VTableReceiverEntry>, NM_JFR_BUFFERS>>
       _vtable_receiver_cache;
 
   // Per-dump cache of raw Method* frame resolutions (HotSpot cstack=vm frames
@@ -691,19 +704,23 @@ private:
   // a Symbol freed and its page unmapped between sample and dump cannot
   // SIGSEGV the dump thread. `normalize_hidden` renames "+0x<hex>" to
   // ".0x<hex>" and must be false for a receiver the signal handler confirmed
-  // ordinary. On success returns true and fills *out_class_id with the
-  // normalised class id. `buf` is a working area used internally;
+  // ordinary OR could not decide (renaming an ordinary class whose own name
+  // ends in "+0x<hex>" would corrupt it and break its join with the
+  // JVMTI-sourced class record). On success returns true, fills *out_class_id
+  // with the class id and *out_hidden with the name heuristic on the final
+  // stored name. `buf` is a working area used internally;
   // its contents on return are unspecified.
   bool resolveVTableReceiver(VMSymbol *sym, char *buf, size_t bufsize,
-                             u32 *out_class_id, bool normalize_hidden);
+                             u32 *out_class_id, bool normalize_hidden, bool *out_hidden);
 
   // Cache wrapper: look up Symbol* in _vtable_receiver_cache; on miss,
   // resolve via resolveVTableReceiver and cache the result (`bci` decides
-  // whether the hidden-name normalisation runs). On any
+  // whether the hidden-name normalisation runs, and which hidden verdict
+  // feeds Method.hidden). On any
   // resolution failure (SafeAccess fault, length out of range, non-printable
   // bytes) returns the sentinel "<unresolved_vtable_receiver>" class_id and
   // increments VTABLE_RECEIVER_RESOLVE_FAILED.
-  u32 resolveVTableReceiverCached(void *sym, jint bci);
+  VTableReceiverEntry resolveVTableReceiverCached(void *sym, jint bci);
 
   // The MethodMap entry `frame` belongs to. Factored out so resolveMethod()'s
   // unprotected fast path and fillMethod()'s protected slow path can never
@@ -716,7 +733,8 @@ private:
   // class_id the caller must resolve from a VMSymbol* first -- computing a key
   // touches no VM metadata and cannot fault.
   unsigned long methodKey(const ASGCT_CallFrame &frame, jmethodID method_id,
-                          jint bci, u32 vtable_class_id);
+                          jint bci, u32 vtable_class_id,
+                          bool vtable_hidden = false);
   // Resolves and fills in the MethodInfo for `frame`. This is the part that
   // reads VM metadata and may therefore fault; resolveMethod() wraps it in the
   // sigsetjmp/siglongjmp window.

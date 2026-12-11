@@ -434,6 +434,12 @@ TEST(JvmSupportMaxHeapTest, ThrowingGetRuntimeClearsExceptionAndKeepsMinusOne) {
 }
 
 TEST(JvmSupportHiddenClassNameTest, RecognizesHiddenAndAnonymousClassNames) {
+    // The pre-17 decimal-tail cases need an explicit version: VM::_java_version
+    // defaults to 0 in the gtest binary and other tests mutate it.
+    bool saved_j9 = VMTestAccessor::getOpenJ9();
+    int saved_version = VMTestAccessor::getJavaVersion();
+    VMTestAccessor::setOpenJ9(false);
+    VMTestAccessor::setJavaVersion(11);
     const char* hidden_names[] = {
         "com/example/Foo$$Lambda.0x0000000800c01000",
         "com/example/Foo$$Lambda$12.0x0000000100040000",
@@ -452,11 +458,30 @@ TEST(JvmSupportHiddenClassNameTest, RecognizesHiddenAndAnonymousClassNames) {
     for (const char* name : hidden_names) {
         EXPECT_TRUE(JVMSupport::isHiddenClassName(name, strlen(name))) << name;
     }
+    // The decimal-tail form is HotSpot pre-17 only: a legal ordinary class
+    // name must not be flagged on 17+.
+    VMTestAccessor::setJavaVersion(17);
+    EXPECT_FALSE(JVMSupport::isHiddenClassName("com/example/Foo/12345",
+                                               strlen("com/example/Foo/12345")));
+    EXPECT_FALSE(JVMSupport::isHiddenClassName("com/example/Foo/0",
+                                               strlen("com/example/Foo/0")));
+    // The dot forms stay hidden on 17+.
+    EXPECT_TRUE(JVMSupport::isHiddenClassName("com/example/Foo$$Lambda.0x0000000800c01000",
+                                              strlen("com/example/Foo$$Lambda.0x0000000800c01000")));
+    VMTestAccessor::setOpenJ9(saved_j9);
+    VMTestAccessor::setJavaVersion(saved_version);
 }
 
 TEST(JvmSupportHiddenClassNameTest, RejectsNonHiddenAndMalformedNames) {
     EXPECT_FALSE(JVMSupport::isHiddenClassName(nullptr, 0));
     EXPECT_FALSE(JVMSupport::isHiddenClassName("", 0));
+
+    // The pre-17 decimal-tail rejections need the same explicit version as
+    // the recognition test above.
+    bool saved_j9 = VMTestAccessor::getOpenJ9();
+    int saved_version = VMTestAccessor::getJavaVersion();
+    VMTestAccessor::setOpenJ9(false);
+    VMTestAccessor::setJavaVersion(11);
 
     const char* non_hidden_names[] = {
         "java/lang/String",
@@ -488,6 +513,8 @@ TEST(JvmSupportHiddenClassNameTest, RejectsNonHiddenAndMalformedNames) {
     for (const char* name : non_hidden_names) {
         EXPECT_FALSE(JVMSupport::isHiddenClassName(name, strlen(name))) << name;
     }
+    VMTestAccessor::setOpenJ9(saved_j9);
+    VMTestAccessor::setJavaVersion(saved_version);
 }
 
 TEST(JvmSupportHiddenClassNameTest, RespectsExplicitLengthSlice) {

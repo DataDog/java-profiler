@@ -775,8 +775,9 @@ TEST_F(HotspotLazyResolveTest, Jdk12To16UnsafeAnonymousKlassDetectedViaMiscFlags
 }
 
 // JDK 15-16 with an unreadable _misc_flags: the anonymous status is unknown,
-// so readMethod() must not claim authority and the hidden status comes from
-// the name fallback after the "+0x" -> ".0x" normalization.
+// so readMethod() must not claim authority and must not rename the name
+// either (renaming an ordinary class is corruption); the hidden status comes
+// from the un-renamed name's heuristic.
 TEST_F(HotspotLazyResolveTest, Jdk15UnknownAnonymousStatusKeepsNameFallback) {
     VMStructsTestAccessor::State no_misc = LAYOUT;
     no_misc.instance_klass_misc_flags = -1;
@@ -792,8 +793,8 @@ TEST_F(HotspotLazyResolveTest, Jdk15UnknownAnonymousStatusKeepsNameFallback) {
     ASGCT_CallFrame frame = sample();
     ResolvedMethod result;
     ASSERT_TRUE(HotspotSupport::resolve(frame.method, frame.bci, result));
-    EXPECT_STREQ("a/Spin.0x123", result.klassName());
-    EXPECT_TRUE(result.isHiddenClass());
+    EXPECT_STREQ("a/Spin+0x123", result.klassName());
+    EXPECT_FALSE(result.isHiddenClass());
     EXPECT_FALSE(result.hasAuthoritativeHiddenClass());
 
     // A non-hidden-shaped name stays non-hidden without an authoritative verdict.
@@ -1063,11 +1064,12 @@ TEST_F(HotspotLazyResolveTest, Jdk11AnonymousAndOrdinaryClassesWithSameRawNameSt
     VMTestAccessor::setHotspotVersion(saved_version);
 }
 
-// BCI_VTABLE_RECEIVER* stores a raw Klass::_name VMSymbol*. Hidden receivers
-// carry "+0x<hex>" and normalize to ".0x<hex>" so they share the ordinary
-// method frame's class ID and serialize with Class.hidden=true; receivers the
-// signal handler confirmed ordinary keep the raw name; the unknown state (JDK
-// 24+, or unreadable access flags) falls back to the name heuristic.
+// BCI_VTABLE_RECEIVER* stores a raw Klass::_name VMSymbol*. Only the
+// confirmed-hidden state renames "+0x<hex>" to ".0x<hex>" so it shares the
+// ordinary method frame's class ID; an ordinary or unknown receiver keeps the
+// raw name (renaming an ordinary class whose own name ends in "+0x<hex>"
+// would corrupt it and break its join with the JVMTI-sourced class record),
+// and Method.hidden for the unknown state comes from the name heuristic.
 TEST_F(HotspotLazyResolveTest, VTableReceiverNormalizesHiddenClassNames) {
     static constexpr uint32_t JVM_ACC_IS_HIDDEN_CLASS = 0x04000000;
     FakeClass::setSymbol(_cls.klass_name, "app/Work$$Lambda+0x123");
@@ -1090,7 +1092,10 @@ TEST_F(HotspotLazyResolveTest, VTableReceiverNormalizesHiddenClassNames) {
         return lookup.resolveMethod(frame);
     };
 
-    // Resolve vtable receiver BEFORE the ordinary method frame.
+    // Resolve the UNKNOWN-state receiver BEFORE the ordinary method frame:
+    // an unknown receiver keeps its raw name, so it no longer joins the
+    // hidden method frame's normalized class entry (the accepted JDK 24+
+    // attribution gap).
     MethodInfo* vtable_mi = resolveVtable(&_cls.klass_name);
     ASSERT_NE(nullptr, vtable_mi);
 
@@ -1098,9 +1103,19 @@ TEST_F(HotspotLazyResolveTest, VTableReceiverNormalizesHiddenClassNames) {
     MethodInfo* method_mi = lookup.resolveMethod(method_frame);
     ASSERT_NE(nullptr, method_mi);
 
-    EXPECT_EQ(vtable_mi->_class, method_mi->_class);
+    EXPECT_NE(vtable_mi->_class, method_mi->_class);
     EXPECT_TRUE(method_mi->isHidden());
+    // The unknown state's Method.hidden comes from the name heuristic on the
+    // stored name; "+0x<hex>" is not a hidden shape.
     EXPECT_FALSE(vtable_mi->isHidden());
+
+    // An unknown receiver whose stored name IS a hidden shape (dot form) is
+    // flagged hidden by the same heuristic.
+    FakeSymbol dot_sym{};
+    FakeClass::setSymbol(dot_sym, "app/Dotted.0x7");
+    MethodInfo* dot_mi = resolveVtable(&dot_sym);
+    ASSERT_NE(nullptr, dot_mi);
+    EXPECT_TRUE(dot_mi->isHidden());
 
     // The HIDDEN bci must get its own row: a distinct symbol, so the row
     // filling below is not shared with the unknown-state receiver above.
@@ -1137,10 +1152,15 @@ TEST_F(HotspotLazyResolveTest, VTableReceiverNormalizesHiddenClassNames) {
 
     std::map<u32, const char*> collected;
     classes.standby()->collect(collected);
-    // 6 entries: resolveMethod()'s "" class for _unknown_method + 5 receivers.
-    EXPECT_EQ(6u, collected.size());
-    EXPECT_STREQ("app/Work$$Lambda.0x123", collected[vtable_mi->_class]);
-    EXPECT_TRUE(lookup.isClassHidden(vtable_mi->_class, collected[vtable_mi->_class]));
+    // 8 entries: resolveMethod()'s "" class for _unknown_method + 7 receivers
+    // and method frames.
+    EXPECT_EQ(8u, collected.size());
+    EXPECT_STREQ("app/Work$$Lambda+0x123", collected[vtable_mi->_class]);
+    EXPECT_FALSE(lookup.isClassHidden(vtable_mi->_class, collected[vtable_mi->_class]));
+    EXPECT_STREQ("app/Work$$Lambda.0x123", collected[method_mi->_class]);
+    EXPECT_TRUE(lookup.isClassHidden(method_mi->_class, collected[method_mi->_class]));
+    EXPECT_STREQ("app/Dotted.0x7", collected[dot_mi->_class]);
+    EXPECT_TRUE(lookup.isClassHidden(dot_mi->_class, collected[dot_mi->_class]));
     EXPECT_STREQ("java/lang/invoke/LambdaForm$MH", collected[lf_mi->_class]);
     EXPECT_TRUE(lookup.isClassHidden(lf_mi->_class, collected[lf_mi->_class]));
     EXPECT_STREQ("app/Work", collected[ordinary_mi->_class]);
@@ -1162,6 +1182,53 @@ TEST_F(HotspotLazyResolveTest, VTableReceiverNormalizesHiddenClassNames) {
     EXPECT_FALSE(lookup.isClassHidden(jdk11_mi->_class, collected[jdk11_mi->_class]));
 
     _cls.klass.access_flags = 0;
+    VMTestAccessor::setHotspotVersion(saved_version);
+}
+
+// A hidden and an ordinary unresolved receiver (resolution fails, so both map
+// to the sentinel class id) must not share one method row: the hidden bit in
+// the MethodMap key splits them, so Method.hidden never flips on whichever
+// filled first.
+TEST_F(HotspotLazyResolveTest, UnresolvedReceiversSplitByHiddenBit) {
+    registerClass(_old_mirror);
+    int saved_version = VMTestAccessor::getHotspotVersion();
+    VMTestAccessor::setHotspotVersion(21);
+    beginDump();
+
+    MethodMap method_map;
+    StringDictionary classes;
+    ClassHiddenOverrides class_hidden;
+    Lookup lookup(/*rec=*/nullptr, &method_map, &classes, &class_hidden);
+
+    // A byte below 0x20 makes resolveVTableReceiver() reject the Symbol.
+    FakeSymbol garbage_sym{};
+    FakeClass::setSymbol(garbage_sym, "app/Bad\x01Name");
+
+    auto frameFor = [&](jint bci) {
+        ASGCT_CallFrame frame{};
+        frame.bci = bci;
+        frame.method_id = reinterpret_cast<jmethodID>(&garbage_sym);
+        return frame;
+    };
+    ASGCT_CallFrame hidden_frame = frameFor(BCI_VTABLE_RECEIVER_HIDDEN);
+    ASGCT_CallFrame ordinary_frame = frameFor(BCI_VTABLE_RECEIVER_ORDINARY);
+    ASGCT_CallFrame unknown_frame = frameFor(BCI_VTABLE_RECEIVER);
+    MethodInfo* hidden_mi = lookup.resolveMethod(hidden_frame);
+    MethodInfo* ordinary_mi = lookup.resolveMethod(ordinary_frame);
+    MethodInfo* unknown_mi = lookup.resolveMethod(unknown_frame);
+    ASSERT_NE(nullptr, hidden_mi);
+    ASSERT_NE(nullptr, ordinary_mi);
+    ASSERT_NE(nullptr, unknown_mi);
+
+    // Hidden gets its own row with a true verdict; ordinary and unknown (name
+    // heuristic on the sentinel name: false) share the non-hidden row.
+    EXPECT_NE(hidden_mi, ordinary_mi);
+    EXPECT_NE(hidden_mi, unknown_mi);
+    EXPECT_EQ(ordinary_mi, unknown_mi);
+    EXPECT_TRUE(hidden_mi->isHidden());
+    EXPECT_FALSE(ordinary_mi->isHidden());
+    EXPECT_FALSE(unknown_mi->isHidden());
+
     VMTestAccessor::setHotspotVersion(saved_version);
 }
 
