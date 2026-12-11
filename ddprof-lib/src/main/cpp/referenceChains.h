@@ -102,13 +102,20 @@ private:
   // First class tag of the chunk pinned for retry, compared at retry completion to detect a
   // loaded-class set change that shifted classes across the chunk boundary (0 = unknown).
   jlong _static_field_retry_chunk_first_class_tag = 0;
+  // First class tag the NEXT sweep chunk is expected to start at, recorded when the cursor
+  // advances past a completing chunk; that chunk's first attempt compares it against the
+  // boundary it actually sees, catching class churn that moved the boundary class across the
+  // cursor between the chunks - invisible to the retry-completion guard (0 = no expectation:
+  // lap start, or the boundary class was untagged).
+  jlong _static_field_sweep_expected_boundary_tag = 0;
 
   // Set when any chunk within the current lap (the cursor's walk from 0 back to 0) truncates.
   bool _static_field_sweep_cycle_truncated;
 
   // Set for the rest of the lap once a chunk boundary is observed to have moved (at a
-  // re-truncation or a completing retry): class churn can restore the recorded tag, so only a
-  // fresh lap from class 0 may publish this lap's completion.
+  // re-truncation, a completing retry, or a chunk's first attempt against the expected boundary
+  // recorded at the previous chunk's advance): class churn can restore the recorded tag, so only
+  // a fresh lap from class 0 may publish this lap's completion.
   bool _static_field_sweep_lap_boundary_shifted;
 
   // Per-call cap on how many classes admitStaticFieldRoots() includes in one FollowReferences call
