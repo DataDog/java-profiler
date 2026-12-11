@@ -246,6 +246,8 @@ expect_step "passes with a fresh marker" v1 require-fresh-review.ts \
 for mode in v1 v2; do
   expect_step "blocks an edit below .knowledgebase" "$mode" protect-knowledgebase.ts \
     "[{\"op\":\"before\",\"tool\":\"edit\",\"input\":{\"filePath\":\"$KB\"}}]" 0 message "knowledgebase"
+  expect_step "blocks a multiedit below .knowledgebase" "$mode" protect-knowledgebase.ts \
+    "[{\"op\":\"before\",\"tool\":\"multiedit\",\"input\":{\"filePath\":\"$KB\",\"edits\":[{}]}}]" 0 message "knowledgebase"
   expect_step "blocks a write naming path" "$mode" protect-knowledgebase.ts \
     "[{\"op\":\"before\",\"tool\":\"write\",\"input\":{\"path\":\"$KB\"}}]" 0 message "knowledgebase"
   expect_step "allows an edit outside .knowledgebase" "$mode" protect-knowledgebase.ts \
@@ -353,13 +355,17 @@ expect_step "a failed create does not trigger" v2 babysit-pr.ts \
   "[{\"op\":\"before\",\"tool\":\"shell\",\"input\":{\"command\":\"gh pr create --fill\"},\"sessionID\":\"s\",\"callID\":\"c\"},{\"op\":\"after\",\"tool\":\"shell\",\"sessionID\":\"s\",\"callID\":\"c\",\"result\":{\"output\":\"error: a pull request for branch feature already exists\"},\"status\":\"error\"}]" \
   1 text "a pull request for branch feature already exists"
 for mode in v1 v2; do
+  # v2 must be exercised through its own shell tool name: a bash-only loop cannot
+  # detect a V2 adapter that misses "shell".
+  shell_tool=$([ "$mode" = v1 ] && echo bash || echo shell)
   for var in "SANDBOX_IDENTITY=sbx" "CI=true" "CI=1" "DDPROF_NO_BABYSIT=1"; do
     rc=0
     key=${var%%=*} value=${var#*=}
+    printf '%s' "[{\"op\":\"after\",\"tool\":\"$shell_tool\",\"input\":{\"command\":\"gh pr create --fill\"},\"sessionID\":\"s\",\"callID\":\"c\",\"result\":{\"output\":\"$PR_URL_LINE\"}}]" \
+      > "$TEMP_DIR/scenario.json"
     got=$(OC_ROOT="$REPO" env "$key=$value" node --experimental-strip-types --no-warnings \
       "$TEMP_DIR/driver.mjs" "$mode" "$REPO/.opencode/plugins/babysit-pr.ts" \
       "$TEMP_DIR/scenario.json") || rc=$?
-    printf '%s' "[$(after_trigger bash "{\"output\":\"$PR_URL_LINE\"}")]" > "$TEMP_DIR/scenario.json"
     if [ "$rc" -ne 0 ] || printf '%s' "$got" | grep -q "Babysit-pr trigger"; then
       fail "suppression $var [$mode]: got '$got' (exit $rc)"
     else
@@ -367,6 +373,58 @@ for mode in v1 v2; do
     fi
   done
 done
+
+# Eviction bounds: the oldest entry is dropped past the cap (a long-lived host must
+# not grow the maps without limit). One node run per generated scenario.
+node -e '
+const fs = require("fs");
+const cpp = process.argv[1];
+const reads = [];
+for (let i = 0; i < 257; i++) reads.push({op: "after", tool: "read", input: {filePath: cpp}, result: {output: "ORIGINAL"}, sessionID: "s" + i, callID: "c"});
+reads.push({op: "after", tool: "read", input: {filePath: cpp}, result: {output: "ORIGINAL"}, sessionID: "s0", callID: "c"});
+fs.writeFileSync(process.argv[2], JSON.stringify(reads));
+' "$CPP_FILE" "$TEMP_DIR/evict-sessions.json"
+rc=0
+evict=$(OC_ROOT="$REPO" node --experimental-strip-types --no-warnings "$TEMP_DIR/driver.mjs" \
+  v1 "$REPO/.opencode/plugins/native-agents.ts" "$TEMP_DIR/evict-sessions.json") || rc=$?
+# Session s0 was evicted by the 257th distinct session: without the cap its entry
+# would still be held, so only eviction lets s0's second read inject again.
+if [ "$rc" -eq 0 ] && [ "$(ocjson "$evict" 257 text | grep -c NATIVE-RULES-TOKEN)" -eq 1 ]; then
+  pass
+else
+  fail "session set evicts past the cap: '$evict' (exit $rc)"
+fi
+node -e '
+const fs = require("fs");
+const steps = [];
+for (let i = 0; i < 257; i++) steps.push({op: "before", tool: "shell", input: {command: "gh pr create --fill"}, sessionID: "s", callID: "c" + i});
+// c0 was evicted: the after hook falls back to an empty command and never spawns.
+steps.push({op: "after", tool: "shell", sessionID: "s", callID: "c0", result: {output: "https://github.com/datadog/java-profiler/pull/123"}});
+// c1 is retained: the tracked command drives the hook.
+steps.push({op: "after", tool: "shell", sessionID: "s", callID: "c1", result: {output: "https://github.com/datadog/java-profiler/pull/123"}});
+fs.writeFileSync(process.argv[1], JSON.stringify(steps));
+' "$TEMP_DIR/evict-commands.json"
+rc=0
+evict=$(OC_ROOT="$REPO" node --experimental-strip-types --no-warnings "$TEMP_DIR/driver.mjs" \
+  v2 "$REPO/.opencode/plugins/babysit-pr.ts" "$TEMP_DIR/evict-commands.json") || rc=$?
+if [ "$rc" -eq 0 ] && [ "$(ocjson "$evict" 257 text)" = "$PR_URL_LINE" ] \
+  && printf '%s' "$(ocjson "$evict" 258 text)" | grep -q "Babysit-pr trigger"; then
+  pass
+else
+  fail "command map evicts past the cap: '$evict' (exit $rc)"
+fi
+
+# A hook exit 2 with empty stderr must not append anything.
+mv .claude/hooks/babysit-pr.py "$TEMP_DIR/hook.bak"
+printf '#!/bin/sh\nexit 2\n' > .claude/hooks/babysit-pr.py
+expect_step "an exit-2 hook with no message appends nothing" v2 babysit-pr.ts \
+  "[$(after_trigger shell "{\"output\":\"$PR_URL_LINE\"}")]" 0 text "$PR_URL_LINE"
+mv "$TEMP_DIR/hook.bak" .claude/hooks/babysit-pr.py
+
+# A line-continued gh pr command still reaches the hook (the join in prefilter).
+expect_step "a line-continued trigger command still spawns the hook" v1 babysit-pr.ts \
+  '[{"op":"after","tool":"bash","input":{"command":"gh pr \\\ncreate --fill"},"sessionID":"s","callID":"c","result":{"output":"https://github.com/datadog/java-profiler/pull/123"}}]' \
+  0 text "Babysit-pr trigger: pull request #123"
 
 echo "$TESTS tests, $FAILED failed"
 [ "$FAILED" -eq 0 ]
