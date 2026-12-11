@@ -38,14 +38,23 @@ public class TaskBlockSegmentCaptureCapTest extends AbstractProfilerTest {
   private static final int CAP = 64;
   private static final String PREFIX = "taskblock-cap-";
   private static final long ONE_MS_NANOS = 1_000_000L;
+  private static final long BLOCKER = 0x16858L;
 
   @Test
   public void dumpCapturesAtMostTheCapOldestFirstAndDefersTheRest() throws Exception {
+    List<Thread> workers = new ArrayList<>();
+    try {
+      dumpCapturesAtMostTheCap(workers);
+    } finally {
+      release(workers);
+    }
+  }
+
+  private void dumpCapturesAtMostTheCap(List<Thread> workers) throws Exception {
     CountDownLatch[] began = new CountDownLatch[THREADS];
     CountDownLatch[] registered = new CountDownLatch[THREADS];
     AtomicBoolean[] go = new AtomicBoolean[THREADS];
     Set<String> exitRecorded = ConcurrentHashMap.newKeySet();
-    List<Thread> workers = new ArrayList<>();
     for (int i = 0; i < THREADS; i++) {
       began[i] = new CountDownLatch(1);
       registered[i] = new CountDownLatch(1);
@@ -71,7 +80,7 @@ public class TaskBlockSegmentCaptureCapTest extends AbstractProfilerTest {
                 }
                 // A dropped exit leaves its chain unclosed; only a recorded exit promises a
                 // closing segment.
-                if (token != 0 && profiler.endTaskBlock(token, 0x16858L, 0L)) {
+                if (token != 0 && profiler.endTaskBlock(token, BLOCKER, 0L)) {
                   exitRecorded.add(Thread.currentThread().getName());
                 }
               },
@@ -94,11 +103,13 @@ public class TaskBlockSegmentCaptureCapTest extends AbstractProfilerTest {
     long deferredByFirst = deferred() - deferredBefore;
     Thread.sleep(100L);
     Path second = dump();
+    long recordFailedBefore = counter("task_block_record_failed");
     for (Thread worker : workers) {
       worker.interrupt();
       worker.join(10_000L);
       assertFalse(worker.isAlive(), worker.getName() + " did not finish");
     }
+    long recordFailed = counter("task_block_record_failed") - recordFailedBefore;
     stopProfiler();
 
     List<JfrEvent> inFirst = workerEvents(JfrEvents.load(first, "datadog.TaskBlock"));
@@ -150,7 +161,11 @@ public class TaskBlockSegmentCaptureCapTest extends AbstractProfilerTest {
             + " deferred workers with "
             + nonWorkersInSecond
             + " other segments");
-    assertEquals(THREADS, exitRecorded.size(), "exits are serialized, so every one records");
+    // Wall samples can hold an exit's stripe and both fallbacks; only a counted failure may
+    // drop an exit.
+    assertTrue(
+        THREADS - exitRecorded.size() <= recordFailed,
+        (THREADS - exitRecorded.size()) + " exits dropped, " + recordFailed + " counted failures");
 
     Map<String, List<JfrEvent>> perThread = new TreeMap<>();
     for (List<JfrEvent> events : Arrays.asList(inFirst, inSecond, atEnd)) {
@@ -168,8 +183,16 @@ public class TaskBlockSegmentCaptureCapTest extends AbstractProfilerTest {
 
   @Test
   public void stopReportsEveryOpenIntervalBeyondTheCap() throws Exception {
-    CountDownLatch began = new CountDownLatch(THREADS);
     List<Thread> workers = new ArrayList<>();
+    try {
+      stopReportsEveryOpenInterval(workers);
+    } finally {
+      release(workers);
+    }
+  }
+
+  private void stopReportsEveryOpenInterval(List<Thread> workers) throws Exception {
+    CountDownLatch began = new CountDownLatch(THREADS);
     for (int i = 0; i < THREADS; i++) {
       Thread worker =
           new Thread(
@@ -181,7 +204,7 @@ public class TaskBlockSegmentCaptureCapTest extends AbstractProfilerTest {
                 } catch (InterruptedException released) {
                   // Released after stop; the exit then reports nothing.
                 }
-                if (token != 0) profiler.endTaskBlock(token, 0x16858L, 0L);
+                if (token != 0) profiler.endTaskBlock(token, BLOCKER, 0L);
               },
               PREFIX + i);
       worker.start();
@@ -190,10 +213,7 @@ public class TaskBlockSegmentCaptureCapTest extends AbstractProfilerTest {
     assertTrue(began.await(10, TimeUnit.SECONDS), "every interval must be armed");
     Thread.sleep(300L);
     stopProfiler();
-    for (Thread worker : workers) {
-      worker.interrupt();
-      worker.join(10_000L);
-    }
+    release(workers);
 
     List<JfrEvent> atStop = workerEvents(verifyEvents("datadog.TaskBlock", false));
     assertEquals(THREADS, atStop.size(), "stop reports every open interval, not just the cap");
@@ -227,11 +247,25 @@ public class TaskBlockSegmentCaptureCapTest extends AbstractProfilerTest {
     return recording;
   }
 
+  /** Interrupts and joins every started worker; non-daemon workers must not outlive the test. */
+  private static void release(List<Thread> workers) throws InterruptedException {
+    for (Thread worker : workers) worker.interrupt();
+    for (Thread worker : workers) worker.join(10_000L);
+  }
+
+  /**
+   * Segments and the closing exit of the workers' intervals. The sub-millisecond registration pair
+   * records an event of its own when a pause stretches it past 1 ms; it is not under test.
+   */
   private static List<JfrEvent> workerEvents(JfrEvents events) {
     List<JfrEvent> result = new ArrayList<>();
     for (JfrEvent event : events) {
       String name = event.getThreadName("eventThread");
-      if (name != null && name.startsWith(PREFIX)) result.add(event);
+      if (name != null
+          && name.startsWith(PREFIX)
+          && (event.getBoolean("continued") || event.getLong("blocker") == BLOCKER)) {
+        result.add(event);
+      }
     }
     return result;
   }
