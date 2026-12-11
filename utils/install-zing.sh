@@ -195,7 +195,13 @@ verify_sha256() {
 
 emit_result() {
   if $PRINT_ENV; then
-    printf 'export JAVA_TEST_HOME=%q\n' "${DEST}"
+    # Tests cd into subproject directories before launching: a relative DEST
+    # would resolve against the wrong directory, so always export absolute.
+    local java_test_home="${DEST}"
+    if [[ "${java_test_home}" != /* ]]; then
+      java_test_home="$(pwd -P)/${java_test_home}"
+    fi
+    printf 'export JAVA_TEST_HOME=%q\n' "${java_test_home}"
   else
     printf '%s\n' "${DEST}"
   fi
@@ -238,19 +244,22 @@ mkdir -p "${PARENT_DIR}"
   deadline=$((SECONDS + budget))
   dest_base=$(basename "${DEST}")
 
-  # Two lock protocols on one file, so hosts with and without flock exclude
-  # each other: with flock (every CI image) the kernel arbitrates — wait while
-  # a live pid holds the file, take the kernel lock, re-verify, then record
-  # our pid for the no-flock hosts. Without flock, acquisition is an atomic
-  # noclobber create of the file carrying the owner pid.
+  # One ownership protocol for hosts with and without flock, so mixed
+  # environments cannot race: ownership is the lock path's last line carrying
+  # this installer's pid, claimed by atomic noclobber create and re-verified
+  # after every disruption. Reclamation moves the name aside with mv; moved
+  # bytes that no longer match the observed owner are RESTORED, so a claimant
+  # whose pid was displaced re-reads and yields instead of installing over a
+  # live owner. flock (present in every CI image) only serializes claimants
+  # that have it, around the claim itself.
   lock_file="${PARENT_DIR}/.${dest_base}.zing.lock"
   # The pid must be captured outside the noclobber subshell: that subshell
   # exits immediately, and a dead recorded pid lets a concurrent waiter
   # reclaim the lock while the download is still running.
   lock_owner_pid="${BASHPID:-$$}"
   lock_owned=""
-  # The last line is the current owner: the flock path appends rather than
-  # truncates so a symlinked lock path can never be followed and truncated.
+  # The last line is the current owner: claim writes replace the content via
+  # noclobber create, never an in-place write through a reopened path.
   pid_of() { tail -n 1 "${lock_file}" 2>/dev/null || true; }
   # A pid number can be reused by an unrelated process after a successful
   # install left it behind; only a live process whose command line is this
@@ -266,96 +275,107 @@ mkdir -p "${PARENT_DIR}"
     kill -0 "${h}" 2>/dev/null || return 1
     ps -ww -p "${h}" -o command= 2>/dev/null | grep -q "install-zing.sh"
   }
+  try_claim_lock() {
+    # Returns 0 when this process now owns the lock name, 1 to retry.
+    local owner_pid tpid
+    owner_pid="$(pid_of)"
+    if [[ "${owner_pid}" =~ ^[0-9]+$ ]] && holder_alive; then
+      return 1
+    fi
+    if [ ! -e "${lock_file}" ]; then
+      ( set -o noclobber; printf '%s\n' "${lock_owner_pid}" > "${lock_file}" ) 2>/dev/null
+      return
+    fi
+    # Dead numeric owner, or empty/corrupt content: grace first for the
+    # non-numeric case (a racing creator whose write has not landed), then
+    # reclaim by atomic rename-verify.
+    if [[ ! "${owner_pid}" =~ ^[0-9]+$ ]]; then
+      if [[ -z "${ownerless_since}" ]]; then
+        ownerless_since="${SECONDS}"
+      elif [[ $((SECONDS - ownerless_since)) -lt 5 ]]; then
+        return 1
+      else
+        ownerless_since=""
+      fi
+    fi
+    trash="${lock_file}.stale.$$"
+    if ! mv "${lock_file}" "${trash}" 2>/dev/null; then
+      return 1
+    fi
+    tpid="$(tail -n 1 "${trash}" 2>/dev/null || true)"
+    if [ "${tpid}" != "${owner_pid}" ] && [[ "${tpid}" =~ ^[0-9]+$ ]]; then
+      # A new acquirer's pid landed between our read and the mv: give the
+      # name back with its bytes. The acquirer's own claim re-verification
+      # (last line == its pid) catches any residual swap.
+      mv "${trash}" "${lock_file}" 2>/dev/null || rm -f "${trash}"
+      return 1
+    fi
+    rm -f "${trash}"
+    ( set -o noclobber; printf '%s\n' "${lock_owner_pid}" > "${lock_file}" ) 2>/dev/null
+  }
   if command -v flock >/dev/null 2>&1; then
-    # Never follow a symlinked lock path into an unrelated writable file:
-    # reject symlinks up front and refuse non-regular files after opening.
-    if [ -L "${lock_file}" ]; then
-      echo "ERROR: Lock path is a symlink: ${lock_file}" >&2
-      exit 1
-    fi
-    exec 9>>"${lock_file}"
-    if [ ! -f "${lock_file}" ] || [ -L "${lock_file}" ]; then
-      echo "ERROR: Lock path is not a regular file: ${lock_file}" >&2
-      exit 1
-    fi
     while :; do
       if [[ "${SECONDS}" -ge "${deadline}" ]]; then
         echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
         exit 1
       fi
       if holder_alive; then sleep 0.2; continue; fi
-      if ! flock -w "$((deadline - SECONDS))" 9; then
+      # Never follow a symlinked lock path into an unrelated writable file.
+      if [ -L "${lock_file}" ]; then
+        echo "ERROR: Lock path is a symlink: ${lock_file}" >&2
+        exit 1
+      fi
+      locked=""
+      if [ -e "${lock_file}" ]; then
+        # Read-only fd: flock needs no write permission, and a missing file
+        # fails here instead of being silently created empty.
+        if ! exec 9<"${lock_file}"; then
+          echo "ERROR: Cannot open lock file: ${lock_file}" >&2
+          exit 1
+        fi
+        if [ ! -f "${lock_file}" ] || [ -L "${lock_file}" ]; then
+          echo "ERROR: Lock path is not a regular file: ${lock_file}" >&2
+          exit 1
+        fi
+        if ! flock -w "$((deadline - SECONDS))" 9; then
+          echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
+          exit 1
+        fi
+        # A no-flock acquirer may have replaced the file while we waited on
+        # the kernel lock; yield back if one is live.
+        if holder_alive; then
+          flock -u 9
+          sleep 0.2
+          continue
+        fi
+        locked=1
+      fi
+      if try_claim_lock; then
+        # Keep fd 9 open: the kernel lock excludes other flock callers for
+        # the whole install.
+        lock_owned=1
+        break
+      fi
+      [ -z "${locked}" ] || flock -u 9
+      sleep 0.2
+    done
+  else
+    ownerless_since=""
+    while :; do
+      # Claim before the deadline check: an uncontended claim is instant, so
+      # a zero budget must still reach the download stage, whose error
+      # reports the spent budget.
+      if try_claim_lock; then
+        lock_owned=1
+        break
+      fi
+      if [[ "${SECONDS}" -ge "${deadline}" ]]; then
         echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
         exit 1
       fi
-      # A no-flock acquirer may have created a pid file before we won the
-      # kernel lock; yield back to the poll loop if one is live.
-      if holder_alive; then continue; fi
-      # Record the pid through the held fd, never the path: a symlinked lock
-      # path would otherwise be followed and its target truncated. pid_of
-      # reads the last line, so this append supersedes any stale pid.
-      printf '%s\n' "${lock_owner_pid}" >&9
-      lock_owned=1
-      break
+      sleep 0.2
     done
-  else
-  ownerless_since=""
-  while ! ( set -o noclobber; printf '%s\n' "${lock_owner_pid}" > "${lock_file}" ) 2>/dev/null; do
-    if [[ "${SECONDS}" -ge "${deadline}" ]]; then
-      echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
-      exit 1
-    fi
-    owner_pid=$(pid_of)
-    if [[ "${owner_pid}" =~ ^[0-9]+$ ]]; then
-      ownerless_since=""
-      if ! holder_alive; then
-        # Reclaim a dead owner (or a pid reused by an unrelated process):
-        # rename the lock aside (atomic), verify the
-        # renamed copy still holds the dead pid, then create ours. If the
-        # renamed copy changed — a racing waiter acquired between our read
-        # and the mv — give the lock back with its recorded pid; a third
-        # installer that took the name in that instant owns it instead.
-        trash="${lock_file}.stale.$$"
-        if mv "${lock_file}" "${trash}" 2>/dev/null; then
-          tpid=$(tail -n 1 "${trash}" 2>/dev/null || true)
-          if [ "${tpid}" = "${owner_pid}" ]; then
-            rm -f "${trash}"
-            continue
-          fi
-          ( set -o noclobber; printf '%s\n' "${tpid}" > "${lock_file}" ) 2>/dev/null \
-            || rm -f "${trash}"
-          [ ! -e "${trash}" ] || rm -f "${trash}"
-        fi
-      fi
-    else
-      # Ownerless: a racing creator whose write has not landed, or an
-      # installer killed between create and write. A short grace covers the
-      # write; recovery then CLAIMS the name with an atomic rename instead of
-      # removing it: a stale empty-file observation must never delete a lock
-      # another installer acquired in the meantime — the racing creator's mv
-      # wins, the late remover's mv finds nothing to move.
-      if [[ -z "${ownerless_since}" ]]; then
-        ownerless_since="${SECONDS}"
-      elif [[ $((SECONDS - ownerless_since)) -ge 5 ]]; then
-        trash="${lock_file}.stale.$$"
-        if mv "${lock_file}" "${trash}" 2>/dev/null; then
-          if [ -s "${trash}" ]; then
-            # A pid landed between our read and the mv: give the name back.
-            ( set -o noclobber; cat "${trash}" > "${lock_file}" ) 2>/dev/null || true
-            rm -f "${trash}"
-          else
-            ( set -o noclobber; printf '%s\n' "${lock_owner_pid}" > "${lock_file}" ) 2>/dev/null \
-              || rm -f "${trash}"
-            [ ! -e "${trash}" ] || rm -f "${trash}"
-          fi
-          ownerless_since=""
-        fi
-      fi
-    fi
-    sleep 0.2
-  done
   fi
-  lock_owned=1
 
   validate_dest_safe || exit 1
 
