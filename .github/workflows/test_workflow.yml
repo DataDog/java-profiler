@@ -93,7 +93,16 @@ jobs:
             if [[ "${{ matrix.config }}" != "release" ]] && [[ "${{ matrix.config }}" != "debug" ]]; then
               echo "enabled=false" >> $GITHUB_OUTPUT
             elif ! git grep -q "isTestJvmZing" -- build-logic; then
-              echo "enabled=false" >> $GITHUB_OUTPUT
+              # A pinned release-candidate ref may predate the Zing wiring:
+              # skip. On the current head the wiring must exist — a missing
+              # grep (a rename, a broken checkout) fails loudly instead of
+              # silently dropping Zing coverage from the checks.
+              if [[ -n "${{ inputs.ref }}" ]]; then
+                echo "enabled=false" >> $GITHUB_OUTPUT
+              else
+                echo "ERROR: Zing cells require isTestJvmZing in build-logic on the current head" >&2
+                exit 1
+              fi
             fi
           fi
       - name: Cache Gradle Wrapper Binaries
@@ -480,7 +489,16 @@ jobs:
             if [[ "${{ matrix.config }}" != "release" ]] && [[ "${{ matrix.config }}" != "debug" ]]; then
               echo "enabled=false" >> $GITHUB_OUTPUT
             elif ! git grep -q "isTestJvmZing" -- build-logic; then
-              echo "enabled=false" >> $GITHUB_OUTPUT
+              # A pinned release-candidate ref may predate the Zing wiring:
+              # skip. On the current head the wiring must exist — a missing
+              # grep (a rename, a broken checkout) fails loudly instead of
+              # silently dropping Zing coverage from the checks.
+              if [[ -n "${{ inputs.ref }}" ]]; then
+                echo "enabled=false" >> $GITHUB_OUTPUT
+              else
+                echo "ERROR: Zing cells require isTestJvmZing in build-logic on the current head" >&2
+                exit 1
+              fi
             fi
           fi
       - name: Cache Gradle Wrapper Binaries
