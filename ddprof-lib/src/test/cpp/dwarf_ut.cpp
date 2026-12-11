@@ -144,6 +144,23 @@ TEST(DwarfEhFrame, RestoreUsesCieDefinedReturnAddressRule) {
     }
 }
 
+TEST(DwarfEhFrame, FdeRowsStartFromTheCieInitialRules) {
+    // A CIE can move the CFA and save FP and the return address relative to it.
+    const uint8_t fp = DW_REG_FP, pc = DW_REG_PC;
+    for (bool indexed : {false, true}) {
+        int count;
+        auto rows = parseInstructionRows({uint8_t(0x80 | fp), 1, 0x41, uint8_t(0xc0 | fp), 0x41}, count,
+                                         {0x0e, 32, uint8_t(0x80 | fp), 4, uint8_t(0x80 | pc), 3}, indexed);
+        ASSERT_GE(count, 3);
+        for (int i : {0, 1}) {
+            EXPECT_EQ(static_cast<u32>(32 << 8 | DW_REG_SP), rows.get()[i].cfa) << i;
+            EXPECT_EQ(-24, rows.get()[i].pc_off) << i;
+        }
+        EXPECT_EQ(-8, rows.get()[0].fp_off);
+        EXPECT_EQ(-32, rows.get()[1].fp_off) << "restore takes the CIE's FP rule";
+    }
+}
+
 TEST(DwarfEhFrame, NopDoesNotEndInstructionParsing) {
     for (bool indexed : {false, true}) {
         int count;

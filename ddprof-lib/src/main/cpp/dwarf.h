@@ -131,6 +131,13 @@ class DwarfParser {
     // state, so they travel by value; `valid` lets parseFde() skip a record
     // whose CIE is malformed instead of parsing its instructions with
     // defaults that would silently produce wrong unwind rows.
+    struct InitialRules {
+        u32 cfa_reg;
+        int cfa_off;
+        int fp_off;
+        int pc_off;
+    };
+
     struct CieInfo {
         u32 code_align;
         int data_align;
@@ -140,12 +147,13 @@ class DwarfParser {
         // interrupted PC. Becomes FrameDesc::FLAG_SIGNAL_FRAME on every row.
         bool is_signal_frame;
         bool valid;
-        // Return-address stack offset (or LR) established by the CIE.
-        int initial_pc_offset;
+        // Rules the CIE's initial instructions establish; every FDE starts from them.
+        InitialRules initial;
     };
 
     static CieInfo defaultCieInfo() {
-        return CieInfo{static_cast<u32>(sizeof(instruction_t)), -static_cast<int>(sizeof(void*)), false, false, false, INITIAL_PC_OFFSET};
+        return CieInfo{static_cast<u32>(sizeof(instruction_t)), -static_cast<int>(sizeof(void*)), false, false, false,
+                       {DW_REG_SP, EMPTY_FRAME_SIZE, DW_SAME_FP, INITIAL_PC_OFFSET}};
     }
 
     // FrameDesc::flags value implied by `cie`.
@@ -296,7 +304,7 @@ class DwarfParser {
     CieInfo parseCie();
     CieInfo resolveCie(const char* cie_ptr);
     void parseFde();
-    void parseInstructions(u32 loc, const char* end, const CieInfo& cie, int* initial_pc_offset = nullptr);
+    void parseInstructions(u32 loc, const char* end, const CieInfo& cie, InitialRules* initial = nullptr);
     int parseExpression();
 
     void addRecord(u32 loc, u32 cfa_reg, int cfa_off, int fp_off, int pc_off, u32 flags);

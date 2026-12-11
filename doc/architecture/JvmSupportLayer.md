@@ -182,10 +182,11 @@ walker, with raw `Method*` frames, and with lazy jmethodID resolution.
 | `klassTraceId.{h,cpp}` | Finds `Klass::_trace_id` by probing, so a stale raw frame can be told apart from a class that reused the same `Klass*` |
 
 Native DWARF steps are shared by `StackWalker::walkDwarf` and the VM walker
-through `dwarfStep.inline.h`. On arm64, an FDE's initial return-address source
-is LR, and PLT leaf descriptors use the same rule. Compact and extended
-`DW_CFA_restore` for the return address restore the CIE-defined source,
-including a non-default stack offset;
+through `dwarfStep.inline.h`. An FDE starts from the CFA, FP and return-address
+rules of its CIE's initial instructions. Without such rules, the return address
+is in LR on arm64, and PLT leaf descriptors use the same rule. Compact and
+extended `DW_CFA_restore` for FP or the return address restore the CIE-defined
+rule, including a non-default stack offset;
 `DW_CFA_same_value` also keeps the return address in LR. A saved return-address
 slot applies only while its CFI offset rule is active. On x64 the initial
 return address remains at CFA-8. LR is read only where the registers describe the
