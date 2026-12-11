@@ -201,10 +201,8 @@ public class TaskBlockOpenIntervalSegmentsTest extends AbstractProfilerTest {
       before = dumpWhileSleeping(worker, began);
       worker.interrupt();
       during = dumpWhileSleeping(worker, inSpan);
-      worker.interrupt();
     } finally {
-      worker.interrupt();
-      join(worker, error);
+      finishPhases(worker, error);
     }
     stopProfiler();
 
@@ -250,10 +248,8 @@ public class TaskBlockOpenIntervalSegmentsTest extends AbstractProfilerTest {
       before = dumpWhileSleeping(worker, began);
       worker.interrupt();
       during = dumpWhileSleeping(worker, inWindow);
-      worker.interrupt();
     } finally {
-      worker.interrupt();
-      join(worker, error);
+      finishPhases(worker, error);
     }
     stopProfiler();
 
@@ -363,6 +359,20 @@ public class TaskBlockOpenIntervalSegmentsTest extends AbstractProfilerTest {
       Thread.sleep(1L);
     }
     return dumpAfter(300L);
+  }
+
+  /**
+   * Interrupts the worker until it ends, which also ends every remaining phase after a failure,
+   * then joins it.
+   */
+  private static void finishPhases(Thread worker, AtomicReference<Throwable> error)
+      throws Exception {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    while (worker.isAlive() && System.nanoTime() < deadline) {
+      worker.interrupt();
+      worker.join(100L);
+    }
+    join(worker, error);
   }
 
   /** Sleeps until the test interrupts the worker to start its next phase. */
