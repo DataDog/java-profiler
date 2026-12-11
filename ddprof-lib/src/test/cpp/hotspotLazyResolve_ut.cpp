@@ -1334,6 +1334,26 @@ TEST_F(HotspotLazyResolveTest, VTableReceiverNormalizesHiddenClassNames) {
     EXPECT_STREQ("app/B23+0x5", collected[jdk23_mi->_class]);
     EXPECT_FALSE(jdk23_mi->isHidden());
 
+    // Unknown first, confirmed hidden later on the same Symbol: the cache
+    // hit re-canonicalizes the raw name to the .0x form so the receiver
+    // joins the ordinary method frames of the same class, and the
+    // provisional row follows.
+    FakeSymbol late_sym{};
+    FakeClass::setSymbol(late_sym, "app/Late+0x7");
+    MethodInfo* late_unknown_mi = resolveVtable(&late_sym);
+    ASSERT_NE(nullptr, late_unknown_mi);
+    u32 raw_class = late_unknown_mi->_class;
+    MethodInfo* late_hidden_mi = resolveVtable(&late_sym, BCI_VTABLE_RECEIVER_HIDDEN);
+    ASSERT_NE(nullptr, late_hidden_mi);
+    collected.clear();
+    classes.standby()->collect(collected);
+    EXPECT_STREQ("app/Late+0x7", collected[raw_class]);
+    EXPECT_NE(raw_class, late_hidden_mi->_class);
+    EXPECT_STREQ("app/Late.0x7", collected[late_hidden_mi->_class]);
+    EXPECT_EQ(late_hidden_mi->_class, late_unknown_mi->_class);
+    EXPECT_TRUE(late_unknown_mi->isHidden());
+    EXPECT_TRUE(late_hidden_mi->isHidden());
+
     VMTestAccessor::setHotspotVersion(24);
     FakeSymbol jdk24_sym{};
     FakeClass::setSymbol(jdk24_sym, "app/D24+0x5");
