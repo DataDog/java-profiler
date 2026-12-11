@@ -83,7 +83,10 @@ the worker needs:
      never commit unsigned. The scope-guard allowlist travels with the PR itself, so
      your review of the applied file list — not the file's content — is the check that
      keeps the worker's reach inside what the PR is allowed to touch.
-  2. Run the `pre-pr-review` skill on the `review_range` it prints. Findings go back
+  2. Run the `pre-pr-review` skill on the `review_range` it prints, with the marker's
+     `--base` set to the driver's verified base ref: `b status --pr <n>` reports them
+     as `remote` and `base` (in a fork checkout the base remote is not `origin`), and
+     the driver's freshness check compares base ref names exactly. Findings go back
      into the fix (amend, then review again) or to the user.
   3. `push-and-reply --pr <n>`. It checks that the PR is open, that the outgoing
      commits are signed, that the review marker is fresh for the PR's base, and both
@@ -97,7 +100,10 @@ the worker needs:
      candidate checked out and must pass the push checks again. If the outcome cannot
      be established, use `stop --park-push --reason <reason>` to stop without discarding
      the handoff. A parked run permits recovery of a confirmed landing, not a new push.
-     Bring unresolved outcomes to the user. Do not force.
+     A fresh probe proving the candidate never delivered (the tip is neither the lease
+     base nor the candidate nor a descendant) can drop the intent with
+     `resolve-handoff --pr <n> --drop-push --reason <reason>`; an uncertain probe keeps
+     it. Bring unresolved outcomes to the user. Do not force.
 - **`decision`** — a design question with options and a recommendation. Bring it to
   the user, then post the decided reply with `reply`. What happens next depends on the
   outcome:
@@ -108,11 +114,12 @@ the worker needs:
     (`start`, a fresh `worktree`) with the decided option in its task prompt. The
     implementation then goes through the same fix pipeline as any mechanical change:
     verification, review, capped push, replies.
-- **`rebase`** — a merge conflict with the worker's resolution plan. Run `git fetch
-  origin`, rebase onto `origin/<base>` here (commits stay signed), run
-  `pre-pr-review`, then `push-and-reply --pr <n>`, which refuses a HEAD that is not a
-  nonempty linear replay of the freshly fetched base. An intentional empty replay
-  requires a reviewed operator push outside the babysitter.
+- **`rebase`** — a merge conflict with the worker's resolution plan. `b status --pr <n>`
+  reports the driver's verified `remote` and `base`; run `git fetch <remote>`, rebase
+  onto `<remote>/<base>` here (commits stay signed), run `pre-pr-review`, then
+  `push-and-reply --pr <n>`, which refuses a HEAD that is not a nonempty linear replay
+  of the freshly fetched base. An intentional empty replay requires a reviewed operator
+  push outside the babysitter.
 
 Then relaunch: `start` (prints `resumed`) and launch the worker again, unless the run
 is `stopped`. When the run is stopped, relay the stop summary from `status`: commits

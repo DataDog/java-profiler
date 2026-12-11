@@ -119,6 +119,9 @@ def ci_summary(check_runs, statuses):
         gha = (run.get("app") or {}).get("slug") == GHA_APP_SLUG
         url = run.get("details_url") or ""
         m = GHA_RUN.search(url) if gha and "github.com" in url else None
+        # The event key carries this identity: two producers can publish the same
+        # display name, and one inbox entry must not swallow the other's failure.
+        ident = "%s/%s/%s:%s" % (key[0], key[1], key[2][0], key[2][1])
         if run.get("status") != "completed":
             pending.append(run.get("name"))
             if m:
@@ -130,7 +133,7 @@ def ci_summary(check_runs, statuses):
             cancelled.append(run.get("name"))
         elif run.get("conclusion") not in ("success", "neutral", "skipped"):
             failing.append({"name": run.get("name"), "kind": "gha" if gha else "other",
-                            "run_id": int(m.group(1)) if m else None, "url": url})
+                            "ident": ident, "run_id": int(m.group(1)) if m else None, "url": url})
     latest = {}
     for st in sorted(statuses, key=lambda x: x.get("updated_at") or "", reverse=True):
         latest.setdefault(st.get("context"), st)  # newest update per context; stable on ties
@@ -141,8 +144,9 @@ def ci_summary(check_runs, statuses):
         if st.get("state") == "pending":
             pending.append(ctx)
         elif st.get("state") != "success":
+            # A status context is already producer-namespaced; the context is the identity.
             failing.append({"name": ctx, "kind": "gitlab" if ctx.startswith("dd-gitlab/") else "other",
-                            "run_id": None, "url": st.get("target_url") or ""})
+                            "ident": ctx, "run_id": None, "url": st.get("target_url") or ""})
     if not observed:
         pending.append("ci-not-yet-reported")
     state = "red" if failing else "pending" if pending else "green"
@@ -361,14 +365,19 @@ def decide(state, snap, trusted, now, verify_run=None):
                 rerun.add(f["run_id"])
                 out["actions"].append(("rerun", f["run_id"], f["name"]))
         else:
-            surface(_event("ci_red", "ci:%s@%s" % (f["name"], head), check=f["name"], ci_kind=f["kind"],
+            surface(_event("ci_red", "ci:%s@%s" % (f["ident"], head), check=f["name"], ci_kind=f["kind"],
                            run_id=f["run_id"], url=f["url"]))
     if ci["cancelled"] and not ci["failing"] and sorted(ci["pending"]) == sorted(ci["cancelled"]):
         # Only cancelled checks keep CI from green and no newer run replaces them.
         surface(_event("ci_cancelled", "cancelled:" + head, head=head, checks=ci["cancelled"]))
     bits_applies = pr.get("base_ref") == BITS_BASE
     if bits == "failure":
-        surface(_event("bits_red", "bits:" + head, head=head))
+        if bits_applies:
+            surface(_event("bits_red", "bits:" + head, head=head))
+        else:
+            # A failed Bits status inherited from a commit shared with a main-targeted
+            # PR does not gate this base; only the trigger action is base-restricted.
+            out["facts"]["bits_ignored"] = True
     elif bits_applies and bits in ("pending", "missing") and (ci["state"] == "green" or pr.get("draft")) \
             and head not in state["bits_triggered"] and head not in state.get("bits_rerequested", []):
         out["actions"].append(("trigger_bits", head))
