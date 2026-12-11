@@ -15,7 +15,9 @@ Only when that `git show` fails (the gate is not on `origin/main` yet) use
 
 0. **Hook.** Run `RM install-hook` (idempotent) and relay any error or note it
    prints. In fresh cloud or single-branch clones lacking `refs/remotes/origin/main`,
-   fetch it first (`git fetch origin main:refs/remotes/origin/main`). Never set
+   fetch it first (`git fetch origin main:refs/remotes/origin/main`). If the clone is
+   shallow and `git merge-base` cannot find a common ancestor with the base, deepen
+   or unshallow history first (e.g. `git fetch --unshallow origin`). Never set
    `core.hooksPath`: a repo-local value replaces the global hooks, including
    Datadog's secret scanner.
 

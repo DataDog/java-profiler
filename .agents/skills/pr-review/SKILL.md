@@ -39,7 +39,8 @@ engineer's checkout or a checkout of `origin/main`, never from a worktree of the
      List the PR's agent-config changes: `git diff --name-only $MM <head> --
      AGENTS.md CLAUDE.md ':(glob)**/AGENTS.md' ':(glob)**/CLAUDE.md' .agents .claude
      .pi .opencode ':(glob)**/.agents/**' ':(glob)**/.claude/**' ':(glob)**/.pi/**'
-     ':(glob)**/.opencode/**' .githooks .mcp.json opencode.json opencode.jsonc`. If the list is not empty, stop when the checkout carries the PR's
+     ':(glob)**/.opencode/**' .githooks .mcp.json ':(glob)**/opencode.json'
+     ':(glob)**/opencode.jsonc'`. If the list is not empty, stop when the checkout carries the PR's
      changes. It carries PR commits if any commit that
      `git merge-base --all HEAD <head>` prints is not an ancestor of
      `refs/remotes/origin/main` (`git merge-base --is-ancestor <commit>

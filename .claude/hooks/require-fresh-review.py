@@ -430,6 +430,15 @@ def main():
     matches = list(PR_CMD.finditer(command))
     if not matches:
         return 0
+    gated = []
+    for m in matches:
+        sub = "create" if m.group(1) == "new" else m.group(1)
+        args = words(m.group(2))
+        if sub == "ready" and "--undo" in args:
+            continue
+        gated.append((m, sub, args))
+    if not gated:
+        return 0
     project = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
     top = git_out(["rev-parse", "--show-toplevel"], payload.get("cwd") or os.getcwd())
     common = top and git_out(["rev-parse", "--path-format=absolute", "--git-common-dir"], top)
@@ -438,21 +447,16 @@ def main():
         return 0  # another repository, or not a git checkout: not this repo's policy
     # origin/main's script, never the checkout's: the branch may be untrusted (a fork PR).
     source = git_out(["show", TRUSTED_REF + ":utils/review-marker.py"], top)
-    if source is None:
-        if git_out(["rev-parse", "--verify", "--quiet", TRUSTED_REF + "^{commit}"], top) is None:
-            if foreign_target(typed, top):
-                return 0  # a PR in another repository: not this repo's policy
-            print("Blocked `gh pr`: refs/remotes/origin/main is missing; fetch it first "
-                  "(git fetch origin main:refs/remotes/origin/main).", file=sys.stderr)
-            return 2
+    if source is None and git_out(["rev-parse", "--verify", "--quiet",
+                                   TRUSTED_REF + "^{commit}"], top) is not None:
         return 0  # ref exists at a pre-gate commit lacking the gate
     if foreign_target(typed, top):
         return 0  # a PR in another repository: not this repo's policy
-    for m in matches:
-        sub = "create" if m.group(1) == "new" else m.group(1)
-        args = words(m.group(2))
-        if sub == "ready" and "--undo" in args:
-            continue
+    if source is None:
+        print("Blocked `gh pr`: refs/remotes/origin/main is missing; fetch it first "
+              "(git fetch origin main:refs/remotes/origin/main).", file=sys.stderr)
+        return 2
+    for m, sub, args in gated:
         if DIR_CHANGE.search(command):
             reason = "the command may act on another checkout (cd, pushd, env -C or " \
                      "GIT_DIR).\nRun `gh pr %s` from the branch's worktree without it." % sub
