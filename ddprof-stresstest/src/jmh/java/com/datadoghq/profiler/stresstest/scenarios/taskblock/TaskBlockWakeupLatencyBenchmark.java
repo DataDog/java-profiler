@@ -157,6 +157,9 @@ public class TaskBlockWakeupLatencyBenchmark {
           return;
         }
         awaitBlocked();
+        if (!running) {
+          return;
+        }
         TaskBlockPairedApiBenchmark.parkAtLeast(TimeUnit.MICROSECONDS.toNanos(gapMicros));
         wake();
       }
@@ -175,7 +178,7 @@ public class TaskBlockWakeupLatencyBenchmark {
   /** Starts the gap only once the worker is blocked, so the whole gap is blocked time. */
   private void awaitBlocked() {
     long deadline = System.nanoTime() + BLOCK_TIMEOUT_NANOS;
-    while (!workerBlocked()) {
+    while (running && !workerBlocked()) {
       check(System.nanoTime() < deadline, "Worker did not block within 5 s");
       LockSupport.parkNanos(BLOCK_POLL_NANOS);
     }
@@ -344,6 +347,7 @@ public class TaskBlockWakeupLatencyBenchmark {
       return;
     }
     // A read that started after the wake found the byte already buffered and never blocked.
+    // A worker descheduled for the whole gap between its stamp and the syscall is not caught.
     if (!blockedAtWake || readStart > wakeStamp) {
       excluded++;
       return;
