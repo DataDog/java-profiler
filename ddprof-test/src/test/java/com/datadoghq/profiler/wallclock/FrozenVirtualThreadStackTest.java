@@ -16,6 +16,7 @@ import com.datadoghq.profiler.JfrStackTrace;
 import com.datadoghq.profiler.Platform;
 import com.datadoghq.profiler.RemoteSymHelper;
 import com.datadoghq.profiler.junit.CStack;
+import com.sun.management.HotSpotDiagnosticMXBean;
 import java.lang.management.ManagementFactory;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.locks.LockSupport;
@@ -78,7 +79,7 @@ public class FrozenVirtualThreadStackTest extends CStackAwareAbstractProfilerTes
   @TestTemplate
   @ValueSource(strings = {"vm", "vmx"})
   public void restoresFrozenCallers(@CStack String cstack) throws Exception {
-    assumeTrue(!usesConcurrentRelocation());
+    assumeTrue(supportsFrozenRecovery());
     runWorkload(true, true);
     assertRecoveredCallers(cstack, false);
   }
@@ -87,7 +88,7 @@ public class FrozenVirtualThreadStackTest extends CStackAwareAbstractProfilerTes
   @TestTemplate
   @ValueSource(strings = {"vm", "vmx"})
   public void restoresFrozenCallersForCpu(@CStack String cstack) throws Exception {
-    assumeTrue(!usesConcurrentRelocation());
+    assumeTrue(supportsFrozenRecovery());
     runWorkload(true, true);
     assertRecoveredCallers(cstack, false);
   }
@@ -96,7 +97,7 @@ public class FrozenVirtualThreadStackTest extends CStackAwareAbstractProfilerTes
   @TestTemplate
   @ValueSource(strings = {"vm", "vmx"})
   public void restoresWhileCollecting(@CStack String cstack) throws Exception {
-    assumeTrue(!usesConcurrentRelocation());
+    assumeTrue(supportsFrozenRecovery());
     long before = collectionCount();
     collecting = true;
     FutureTask<Void> task =
@@ -156,7 +157,7 @@ public class FrozenVirtualThreadStackTest extends CStackAwareAbstractProfilerTes
   @TestTemplate
   @ValueSource(strings = {"vm", "vmx"})
   public void restoresAcrossParentChunks(@CStack String cstack) throws Exception {
-    assumeTrue(!usesConcurrentRelocation());
+    assumeTrue(supportsFrozenRecovery());
     growChunks = true;
     runWorkload(true, true);
     assertRecoveredCallers(cstack, true);
@@ -187,11 +188,11 @@ public class FrozenVirtualThreadStackTest extends CStackAwareAbstractProfilerTes
     assertEquals(0, counts[2], "Depth-limited application stacks must be truncated");
   }
 
-  /** Concurrently relocating collectors retain the safe incomplete-stack fallback. */
+  /** Collectors outside the recovery allowlist retain the safe incomplete-stack fallback. */
   @TestTemplate
   @ValueSource(strings = {"vm", "vmx"})
   public void preservesTruncationWhenRecoveryUnavailable() throws Exception {
-    assumeTrue(usesConcurrentRelocation());
+    assumeTrue(!supportsFrozenRecovery());
     runWorkload(true, true);
     assertEquals(0L, profiler.getDebugCounters().getOrDefault("walkvm_frozen_recovered", 0L));
     assertEquals(0L, profiler.getDebugCounters().getOrDefault("walkvm_frozen_failed", 0L));
@@ -295,9 +296,13 @@ public class FrozenVirtualThreadStackTest extends CStackAwareAbstractProfilerTes
         "No continuation boundary recovered its frozen callers");
   }
 
-  private boolean usesConcurrentRelocation() {
-    return ManagementFactory.getGarbageCollectorMXBeans().stream()
-        .anyMatch(gc -> gc.getName().contains("ZGC") || gc.getName().contains("Shenandoah"));
+  /** Mirrors the collector allowlist in FrozenStackWalker::init; others decline recovery. */
+  private static boolean supportsFrozenRecovery() {
+    HotSpotDiagnosticMXBean vm = ManagementFactory.getPlatformMXBean(HotSpotDiagnosticMXBean.class);
+    for (String flag : new String[] {"UseG1GC", "UseSerialGC", "UseParallelGC"}) {
+      if (Boolean.parseBoolean(vm.getVMOption(flag).getValue())) return true;
+    }
+    return false;
   }
 
   private long collectionCount() {
