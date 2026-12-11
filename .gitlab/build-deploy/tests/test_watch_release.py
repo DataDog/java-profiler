@@ -236,6 +236,22 @@ class WatchReleaseTest(unittest.TestCase):
         self.notify.assert_called_once()
         self.assertIn("no terminal result verified for update_assets.yml", self.log.getvalue())
 
+    def test_failed_draft_creation_is_not_a_successful_noop(self):
+        # rkennke's rerun scenario: creation failed (or the rerun skipped the alert
+        # job), so the latest attempt carries neither a marker nor an alert record.
+        # The watcher must not report success.
+        self.fetch.side_effect = [[run(DRAFT, 11), run(ASSETS, 22)],
+                                  [{"name": "gh-release", "conclusion": "failure"}],
+                                  jobs("success")]
+        self.assertEqual(watcher.watch(TAG, SHA, deadline=180), 1)
+        self.assertIn("GitHub draft creation failed:", self.log.getvalue())
+        # Only the assets workflow's blocked-draft alert fires; the draft workflow
+        # must not notify after a failed creation.
+        messages = [call.args[0][3] for call in self.notify.call_args_list]
+        self.assertEqual(len(messages), 1)
+        self.assertIn("Release blocked", messages[0])
+        self.assertNotIn("Release draft created", messages[0])
+
     def test_notifier_failure_keeps_both_links_and_does_not_retry(self):
         self.fetch.side_effect = [[run(DRAFT, 11), run(ASSETS, 22)], jobs("success"), jobs("success")]
         self.notify.side_effect = [watcher.subprocess.TimeoutExpired("post_release_alert.py", 25), Mock()]
