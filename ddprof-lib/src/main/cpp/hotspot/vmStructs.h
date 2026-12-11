@@ -1162,6 +1162,9 @@ DECLARE(VMMethod)
     }
 
     inline VMConstMethod* constMethod_or_null() const;
+    // Reads the _constMethod slot with SafeAccess, so this Method* may be null or bogus;
+    // nullptr if the slot holds no plausible pointer. The ConstMethod is not checked.
+    inline VMConstMethod* readableConstMethod() const;
     inline VMNMethod* code();
 
     static bool check_jmethodID(jmethodID id);
