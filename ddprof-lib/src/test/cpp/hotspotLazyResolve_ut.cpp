@@ -1301,15 +1301,20 @@ TEST_F(HotspotLazyResolveTest, VTableReceiverNormalizesHiddenClassNames) {
     EXPECT_STREQ("app/123", collected[numeric_mi->_class]);
     EXPECT_FALSE(lookup.isClassHidden(numeric_mi->_class, collected[numeric_mi->_class]));
 
-    // The unknown state has no verdict: a name with no authoritative record
-    // stays on the class pool's name heuristic (no override recorded).
+    // Unknown first, authoritative verdict later on the same Symbol: the
+    // cache hit must still record the override, so the class pool never
+    // keeps a first-come name heuristic.
     FakeSymbol numeric_unknown_sym{};
-    FakeClass::setSymbol(numeric_unknown_sym, "app/987");
-    MethodInfo* numeric_unknown_mi = resolveVtable(&numeric_unknown_sym);
-    ASSERT_NE(nullptr, numeric_unknown_mi);
+    FakeClass::setSymbol(numeric_unknown_sym, "app/321");
+    MethodInfo* unknown_mi = resolveVtable(&numeric_unknown_sym);
+    ASSERT_NE(nullptr, unknown_mi);
     collected.clear();
     classes.standby()->collect(collected);
-    EXPECT_TRUE(lookup.isClassHidden(numeric_unknown_mi->_class, collected[numeric_unknown_mi->_class]));
+    EXPECT_TRUE(lookup.isClassHidden(unknown_mi->_class, collected[unknown_mi->_class]));
+    MethodInfo* late_ordinary_mi = resolveVtable(&numeric_unknown_sym, BCI_VTABLE_RECEIVER_ORDINARY);
+    ASSERT_NE(nullptr, late_ordinary_mi);
+    EXPECT_EQ(unknown_mi->_class, late_ordinary_mi->_class);
+    EXPECT_FALSE(lookup.isClassHidden(late_ordinary_mi->_class, collected[late_ordinary_mi->_class]));
 
     // On JDK 24+ the unknown state renames (the name shape is the only
     // signal there, matching readMethod and the JVMTI class pass), so the

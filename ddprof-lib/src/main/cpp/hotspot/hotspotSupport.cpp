@@ -1843,16 +1843,18 @@ void HotspotSupport::beforeClassRedefinition(jvmtiEnv *jvmti, JNIEnv *jni, jclas
     // The hook may receive another agent's global reference of the class.
     // Re-resolve it into a fresh local reference through JNI so the mirror
     // read in fromJavaClass_or_null() sees a plain handle slot regardless of
-    // how the caller's reference is encoded.
+    // how the caller's reference is encoded. Allocation failure falls through
+    // to the untracked safeguard below: the call is still forwarded to JVMTI.
     jclass mirror = reinterpret_cast<jclass>(jni->NewLocalRef(klass));
-    if (mirror == nullptr) {
-        return;
-    }
     // Only redefined classes are registered, so the mark has a place to live.
     // An entry stays after a call JVMTI rejects (without a lasting mark), and
     // is purged when the table next grows after its class is unloaded.
-    const void* vm_klass = VMKlass::fromJavaClass_or_null(mirror);
-    jni->DeleteLocalRef(mirror);
+    const void* vm_klass = mirror == nullptr
+        ? nullptr
+        : VMKlass::fromJavaClass_or_null(mirror);
+    if (mirror != nullptr) {
+        jni->DeleteLocalRef(mirror);
+    }
     if (vm_klass != nullptr && _klass_registry.add(jni, vm_klass, klass) &&
         _klass_registry.beginRedefinition(vm_klass)) {
         Counters::increment(KLASS_REGISTRY_REDEFINITIONS_MARKED);
@@ -1875,13 +1877,16 @@ void HotspotSupport::afterClassRedefinition(jvmtiEnv *jvmti, JNIEnv *jni, jclass
     // See beforeClassRedefinition(): resolve through a fresh local reference
     // first, the caller's reference may be a tagged global handle.
     jclass mirror = reinterpret_cast<jclass>(jni->NewLocalRef(klass));
-    if (mirror == nullptr) {
-        return;
-    }
     // The caller holds `klass` throughout the call, so the class cannot have
-    // been unloaded, and its Klass* still names the entry begin marked.
-    _klass_registry.endRedefinition(VMKlass::fromJavaClass_or_null(mirror), succeeded);
-    jni->DeleteLocalRef(mirror);
+    // been unloaded, and its Klass* still names the entry begin marked. A
+    // null mirror (handle allocation failure) skips the end: the begin/end
+    // counter can then go unbalanced, which fails safe by over-refusing that
+    // class's raw frames.
+    _klass_registry.endRedefinition(
+        mirror == nullptr ? nullptr : VMKlass::fromJavaClass_or_null(mirror), succeeded);
+    if (mirror != nullptr) {
+        jni->DeleteLocalRef(mirror);
+    }
     // The class's raw frames are refused from now on, so give its later
     // frames jmethodIDs. After a failed call nothing changed: its frames
     // stay raw and resolvable.
