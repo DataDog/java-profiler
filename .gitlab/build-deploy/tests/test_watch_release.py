@@ -76,7 +76,7 @@ class WatchReleaseTest(unittest.TestCase):
         self.sleep.assert_called_once_with(60)
         self.assertEqual(self.notify.call_count, 2)
         for (args, kwargs), headline, instruction, run_id in zip(
-                self.notify.call_args_list, ("Release draft created", "Release blocked"),
+                self.notify.call_args_list, ("Release draft open", "Release blocked"),
                 ("Review and clean up the release notes", "rerun Update Release Assets"), (11, 22)):
             program, script, channel, message = args[0]
             self.assertEqual(program, "/opt/slack-notifier/venv/bin/python3")
@@ -263,7 +263,7 @@ class WatchReleaseTest(unittest.TestCase):
                 messages = [call.args[0][3] for call in self.notify.call_args_list]
                 self.assertEqual(len(messages), 1)
                 self.assertIn("Release blocked", messages[0])
-                self.assertNotIn("Release draft created", messages[0])
+                self.assertNotIn("Release draft open", messages[0])
 
     def test_cancelled_before_recorder_is_not_a_successful_noop(self):
         # The run was cancelled after the release work succeeded but before the
@@ -274,6 +274,27 @@ class WatchReleaseTest(unittest.TestCase):
                                   [{"name": "update-assets-and-release", "conclusion": "failure"}]]
         self.assertEqual(watcher.watch(TAG, SHA, deadline=180), 1)
         self.assertEqual(self.log.getvalue().count("GitHub did not finish recording the release alert:"), 2)
+
+    def test_skipped_caller_names_are_deliberate_noops(self):
+        # A skipped reusable-workflow caller is reported under the caller name
+        # without the " / alert" suffix; a healthy release must not fail.
+        self.fetch.side_effect = [[run(DRAFT, 11), run(ASSETS, 22)],
+                                  [{"name": "gh-release", "conclusion": "success"},
+                                   {"name": "record-new-draft", "conclusion": "skipped"}],
+                                  [{"name": "update-assets-and-release", "conclusion": "success"},
+                                   {"name": "record-blocked-draft", "conclusion": "skipped"}]]
+        self.assertEqual(watcher.watch(TAG, SHA, deadline=180), 0)
+        self.notify.assert_not_called()
+
+    def test_cancelled_run_does_not_treat_a_skipped_caller_as_a_noop(self):
+        # In a cancelled run a skipped entry no longer proves the skip was
+        # deliberate, so the watch must not report success.
+        self.fetch.side_effect = [[run(DRAFT, 11, conclusion="cancelled"), run(ASSETS, 22)],
+                                  [{"name": "gh-release", "conclusion": "success"},
+                                   {"name": "record-new-draft", "conclusion": "skipped"}],
+                                  jobs("success")]
+        self.assertEqual(watcher.watch(TAG, SHA, deadline=180), 1)
+        self.assertIn("GitHub did not finish recording the release alert:", self.log.getvalue())
 
     def test_notifier_failure_keeps_both_links_and_does_not_retry(self):
         self.fetch.side_effect = [[run(DRAFT, 11), run(ASSETS, 22)], jobs("success"), jobs("success")]
