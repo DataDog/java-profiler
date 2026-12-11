@@ -262,6 +262,15 @@ class WatchReleaseTest(unittest.TestCase):
                 self.assertIn("Release blocked", messages[0])
                 self.assertNotIn("Release draft created", messages[0])
 
+    def test_cancelled_before_recorder_is_not_a_successful_noop(self):
+        # The run was cancelled after creation succeeded but before the alert job
+        # started, so the attempt has neither a marker nor an alert job disposition.
+        self.fetch.side_effect = [[run(DRAFT, 11), run(ASSETS, 22)],
+                                  [{"name": "gh-release", "conclusion": "success"}],
+                                  jobs("success")]
+        self.assertEqual(watcher.watch(TAG, SHA, deadline=180), 1)
+        self.assertIn("GitHub did not finish recording the release alert:", self.log.getvalue())
+
     def test_notifier_failure_keeps_both_links_and_does_not_retry(self):
         self.fetch.side_effect = [[run(DRAFT, 11), run(ASSETS, 22)], jobs("success"), jobs("success")]
         self.notify.side_effect = [watcher.subprocess.TimeoutExpired("post_release_alert.py", 25), Mock()]
