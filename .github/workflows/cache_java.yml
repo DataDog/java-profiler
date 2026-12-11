@@ -152,11 +152,11 @@ jobs:
       fail-fast: true
       matrix:
         java_variant: [ "8", "8-orcl", "8-j9", "8-ibm", "11", "11-j9", "17", "17-j9", "17-zing", "17-graal", "21", "21-j9", "21-zing", "21-graal", "25", "25-graal" ]
-    # A failed Zing download must not fail the shared cache job: that would
-    # skip every dependent Linux test cell, HotSpot and musl included. Zing
-    # test cells download on a cache miss in their own job and fail there, so
-    # the failure still gates its own cell.
-    continue-on-error: ${{ matrix.java_variant == '17-zing' || matrix.java_variant == '21-zing' }}
+    # A failed Zing download must not fail the shared cache job for callers
+    # that run dependent Linux test cells (workflow_call): those cells retry
+    # on a cache miss in their own job and fail there. A standalone scheduled
+    # or dispatched refresh has no downstream retry, so its failure must show.
+    continue-on-error: ${{ (matrix.java_variant == '17-zing' || matrix.java_variant == '21-zing') && github.event_name == 'workflow_call' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -167,7 +167,7 @@ jobs:
         with:
           path: |
             ${{ env.JDKS_DIR }}/jdk${{ matrix.java_variant }}
-          key: jdk${{matrix.java_variant }}-amd64--${{ hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh', 'utils/install-zing.sh') }}
+          key: jdk${{matrix.java_variant }}-amd64--${{ contains(matrix.java_variant, 'zing') && hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh', 'utils/install-zing.sh') || hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}
           enableCrossOsArchive: true
       - name: Is JDK cached?
         id: check-cache
@@ -206,7 +206,7 @@ jobs:
         with:
           path: |
             ${{ env.JDKS_DIR }}/jdk${{ matrix.java_variant }}
-          key: jdk${{matrix.java_variant }}-amd64--${{ hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh', 'utils/install-zing.sh') }}
+          key: jdk${{matrix.java_variant }}-amd64--${{ contains(matrix.java_variant, 'zing') && hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh', 'utils/install-zing.sh') || hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}
           enableCrossOsArchive: true
 
   cache-amd64-musl:
@@ -282,7 +282,7 @@ jobs:
         with:
           path: |
             ${{ env.JDKS_DIR }}/jdk${{ matrix.java_variant }}
-          key: jdk${{matrix.java_variant }}-aarch64--${{ hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh', 'utils/install-zing.sh') }}
+          key: jdk${{matrix.java_variant }}-aarch64--${{ contains(matrix.java_variant, 'zing') && hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh', 'utils/install-zing.sh') || hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}
           enableCrossOsArchive: true
       - name: Is JDK cached?
         id: check-cache
@@ -320,7 +320,7 @@ jobs:
         with:
           path: |
             ${{ env.JDKS_DIR }}/jdk${{ matrix.java_variant }}
-          key: jdk${{matrix.java_variant }}-aarch64--${{ hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh', 'utils/install-zing.sh') }}
+          key: jdk${{matrix.java_variant }}-aarch64--${{ contains(matrix.java_variant, 'zing') && hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh', 'utils/install-zing.sh') || hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}
           enableCrossOsArchive: true
 
   cache-aarch64-musl:
