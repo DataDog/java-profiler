@@ -20,7 +20,7 @@ zstd = "1.6.0-1"
 
 # JFR parsing for test verification (replaces JMC's FlightRecordingLoader, which can hang
 # forever if one of its internal parallel chunk-parsing workers dies from OOM)
-jafar = "0.29.0"
+jafar = "0.30.0"
 
 # Code analysis
 asm = "9.11.1"
