@@ -225,7 +225,7 @@ Downloads and caches a pinned Azul Prime (Zing) 17 or 21 tarball from Azul's pub
 # focused suite: the full testDebug suite still carries the known PROF-17119
 # Zing failures until that fix lands (CI quarantines them).
 zing_env="$(./utils/install-zing.sh --version=21 --env)" && eval "$zing_env" && \
-  ./.claude/commands/build-and-summarize :ddprof-test:testDebug -Ptests='ContendedCallTraceStorageTest' -PtestMaxHeap=2048m
+  ./.claude/commands/build-and-summarize :ddprof-test:testDebug -Ptests='ContendedCallTraceStorageTest'
 
 # Query the pinned URL or SHA-256 without downloading (works on macOS)
 ./utils/install-zing.sh --print-url --version=17 --arch=aarch64

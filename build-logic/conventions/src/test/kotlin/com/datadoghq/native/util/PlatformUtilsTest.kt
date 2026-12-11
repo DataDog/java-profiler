@@ -90,7 +90,7 @@ class PlatformUtilsTest {
 
     @Test
     fun `zingTestJvmArgs raises heap and PermGen only on Zing`() {
-        assertEquals(listOf("-Xmx1024m", "-XX:MaxPermSize=512m"), ProfilerTestPlugin.zingTestJvmArgs(true))
+        assertEquals(listOf("-Xmx2048m", "-XX:MaxPermSize=512m"), ProfilerTestPlugin.zingTestJvmArgs(true))
         assertEquals(emptyList<String>(), ProfilerTestPlugin.zingTestJvmArgs(false))
     }
 }
