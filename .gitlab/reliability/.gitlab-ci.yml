@@ -157,6 +157,8 @@ publish-reliability-gh-pages:
       artifacts: true
     - job: reliability-chaos-aarch64
       artifacts: true
+  # Serialize with the other gh-pages publishers: each force-pushes the branch.
+  resource_group: gh-pages-publish
   timeout: 10m
   script:
     - ./.gitlab/reliability/publish-gh-pages.sh

@@ -148,6 +148,14 @@ else
   log_warn "Failed to generate reliability index"
 fi
 
+# Keep the retired benchmarks archive page generated; it renders empty without history.
+log_info "Generating benchmarks archive index..."
+if "${SCRIPT_DIR}/../common/generate-index.sh" benchmarks "."; then
+  log_info "Generated benchmarks/index.md"
+else
+  log_warn "Failed to generate benchmarks archive index"
+fi
+
 # Commit and push
 TIMESTAMP=$(date -u +"%Y-%m-%d %H:%M UTC")
 log_info "Committing changes..."
