@@ -248,10 +248,13 @@ EOF
 assert_eq "JAVA_8_IBM_URL $IBM_PIN
 JAVA_11_MUSL_URL https://ok.example.invalid/musl11.tar.gz" "$(extract_urls "$TEMP_DIR/fixture.yml")" "extract_urls: top-level env JAVA_*_URL keys only"
 
-# The real workflow: the IBM pin is checked, the commented-out Zing pins are not.
+# The real workflow: the IBM pin and active Zing 17/21 pins are checked.
 real=$(extract_urls "$CACHE_JAVA")
 assert_contains "$real" "JAVA_8_IBM_URL https://" "extract_urls cache_java.yml: IBM pin"
-assert_not_contains "$real" "ZING" "extract_urls cache_java.yml: commented-out Zing pins"
+assert_contains "$real" "JAVA_17_ZING_URL https://cdn.azul.com/zing/releases/tgz/" "extract_urls cache_java.yml: Zing 17 x64 pin"
+assert_contains "$real" "JAVA_17_ZING_AARCH64_URL https://cdn.azul.com/zing/releases/tgz/" "extract_urls cache_java.yml: Zing 17 aarch64 pin"
+assert_contains "$real" "JAVA_21_ZING_URL https://cdn.azul.com/zing/releases/tgz/" "extract_urls cache_java.yml: Zing 21 x64 pin"
+assert_contains "$real" "JAVA_21_ZING_AARCH64_URL https://cdn.azul.com/zing/releases/tgz/" "extract_urls cache_java.yml: Zing 21 aarch64 pin"
 
 # --- check ---------------------------------------------------------------------
 reset_fakes
@@ -694,7 +697,29 @@ setup_case 8-ibm amd64 JAVA_8_IBM_URL "tar -xvzf - -C $GITHUB_WORKSPACE/jdks/jdk
 setup_case 8-orcl amd64 JAVA_8_ORACLE_URL "tar -xvzf - -C $GITHUB_WORKSPACE/jdks/jdk8-orcl --strip-components 1" 1
 setup_case 17-librca amd64-musl JAVA_17_MUSL_URL "tar -xvzf - -C $GITHUB_WORKSPACE/jdks/jdk17-librca --strip-components 1" 0
 setup_case 21-librca aarch64-musl JAVA_21_MUSL_AARCH64_URL "tar -xvzf - -C $GITHUB_WORKSPACE/jdks/jdk21-librca --strip-components 1" 0
-setup_case 21-zing aarch64 JAVA_21_ZING_AARCH64_URL "tar -xvzf - -C $GITHUB_WORKSPACE/jdks/jdk21-zing --strip-components 1" 1
+
+# Zing routes through the shared installer (SHA-256 verified), not fetchAndExtract:
+# the fixture installer records its invocation, and the assertions pin version,
+# architecture, libc, and destination for both runner architectures.
+reset_fakes
+export GITHUB_WORKSPACE="$TEMP_DIR/ws"
+mkdir -p "$GITHUB_WORKSPACE/utils"
+cat > "$GITHUB_WORKSPACE/utils/install-zing.sh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" > "$FAKE_CURL_LOG"
+EOF
+chmod +x "$GITHUB_WORKSPACE/utils/install-zing.sh"
+assert_zing_setup() {
+  # assert_zing_setup <variant> <arch> <installer arch>
+  reset_fakes
+  run_setup "$1" "$2" || true
+  assert_contains "$(cat "$FAKE_CURL_LOG")" \
+    "--version=${1%%-*} --arch=$3 --libc=glibc --dest=$GITHUB_WORKSPACE/jdks/jdk$1" \
+    "prepareJdk $1 $2: invokes install-zing.sh"
+}
+assert_zing_setup 21-zing amd64 x64
+assert_zing_setup 21-zing aarch64 aarch64
+rm -rf "$GITHUB_WORKSPACE/utils"
 
 reset_fakes
 export FAKE_URLS="$TEMP_DIR/dl.txt" FAKE_DOWNLOAD="$TEMP_DIR/archive.tgz" JAVA_8_IBM_URL="https://gone.example.invalid/jdk.tgz"

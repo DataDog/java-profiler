@@ -31,6 +31,11 @@ runs:
         with:
           path: |
             jdks/${{ steps.infer_build_jdk.outputs.build_jdk }}
+          # glibc build JDK (jdk21): its producer hashes the installer; the
+          # musl build JDK (jdk21-librca) producer does not.
+          # The build JDK producer (plain jdk21) never hashes the installer,
+          # so this restore key must not either — a Zing-scoped hash would
+          # miss the exact key and a prefix could restore an older build JDK.
           key: ${{ steps.infer_build_jdk.outputs.build_jdk }}-${{ inputs.arch }}--${{ hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}
           restore-keys: |
             ${{ steps.infer_build_jdk.outputs.build_jdk }}-${{ inputs.arch }}--
@@ -41,23 +46,51 @@ runs:
         with:
           path: |
             jdks/jdk${{ inputs.version }}
-          key: jdk${{ inputs.version }}-${{ inputs.arch }}--${{ hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}
+          # The installer hash only for glibc inputs: the glibc cache
+          # producers (cache_java.yml glibc jobs) hash it for every JDK, the
+          # musl producers do not — a mismatched hash would make every exact
+          # match impossible and fall back to a prefix of a different pin.
+          key: jdk${{ inputs.version }}-${{ inputs.arch }}--${{ (contains(inputs.arch, '-musl') || !contains(inputs.version, '-zing')) && hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') || hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh', 'utils/install-zing.sh') }}
           restore-keys: |
             jdk${{ inputs.version }}-${{ inputs.arch }}--
           enableCrossOsArchive: true
+      - name: Validate Zing JDK
+        if: endsWith(inputs.version, '-zing')
+        shell: bash
+        run: |
+          # Runs on exact hits too: a restore can leave a directory with a
+          # stale marker or no bin/java, and that must never be exported as
+          # JAVA_TEST_HOME. The installer repairs every such state.
+          ZING_VERSION="${{ inputs.version }}"
+          ZING_DEST="jdks/jdk${ZING_VERSION}"
+          EXPECTED_SHA=$(./utils/install-zing.sh --print-sha256 \
+            --version="${ZING_VERSION%-zing}" --arch="${{ inputs.arch }}")
+          if [ "$(cat "${ZING_DEST}/.zing-sha256" 2>/dev/null || true)" != "${EXPECTED_SHA}" ] ||
+             [ ! -x "${ZING_DEST}/bin/java" ]; then
+            # A prefix restore can leave an unmarked directory; the installer
+            # refuses to replace unmanaged content, so drop the incomplete
+            # restore first — a managed install keeps its marker file.
+            if [ -d "${ZING_DEST}" ] && [ ! -f "${ZING_DEST}/.zing-sha256" ]; then
+              rm -rf "${ZING_DEST}"
+            fi
+            ./utils/install-zing.sh --version="${ZING_VERSION%-zing}" \
+              --arch="${{ inputs.arch }}" --libc=glibc \
+              --dest="${ZING_DEST}"
+          fi
       - name: JDK cache miss
         if: steps.cache_jdk.outputs.cache-hit != 'true' || steps.cache_build_jdk.outputs.cache-hit != 'true'
         shell: bash
         run: |
           # well, the cache-hit is not alway set to 'true', even when cache is hit (but it is not freshly recreated, whatever that means)
-          if [ ! -d "jdks/jdk${{ inputs.version }}" ]; then
+          # Zing versions are handled by the Validate Zing JDK step above.
+          if [[ "${{ inputs.version }}" != *-zing ]] && [ ! -d "jdks/jdk${{ inputs.version }}" ]; then
             OWNER=${{ github.repository_owner }}
             REPO=${{ github.event.repository.name }}
             BRANCH=${{ github.ref_name }}
             WORKFLOW="cache_java.yml"
-    
+
             URL="https://github.com/$OWNER/$REPO/actions/workflows/$WORKFLOW"
-              
+
             echo "### ⚠️ JDK Cache Miss Detected" >> $GITHUB_STEP_SUMMARY
             echo "🛠️ [Click here and select ${BRANCH} branch to manually refresh the cache](<$URL>)" >> $GITHUB_STEP_SUMMARY
             exit 1

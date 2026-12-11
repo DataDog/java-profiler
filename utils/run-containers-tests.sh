@@ -9,7 +9,7 @@
 #
 # Usage: ./utils/run-containers-tests.sh [options]
 #   --libc=glibc|musl|all[,..]    (default: glibc)
-#   --jdk=8|11|17|21|25|8-j9|11-j9|17-j9|21-j9|17-graal|21-graal|25-graal|regular|j9|graal|all[,..]
+#   --jdk=8|11|17|21|25|8-j9|11-j9|17-j9|21-j9|17-graal|21-graal|25-graal|17-zing|21-zing|regular|j9|graal|zing|all[,..]
 #                                   (default: 21)
 #   --arch=x64|aarch64|all[,..]   (default: auto-detect)
 #   --config=debug|release|asan|tsan|all[,..]   (default: debug)
@@ -215,6 +215,19 @@ get_j9_jdk_url() {
     esac
 }
 
+# JDK Download URLs and digests (Azul Prime / Zing, single source of truth in install-zing.sh)
+get_zing_jdk_url() {
+    local version=$1
+    local arch=$2
+    "$SCRIPT_DIR/install-zing.sh" --print-url --version="$version" --arch="$arch" 2>/dev/null || echo ""
+}
+
+get_zing_jdk_sha256() {
+    local version=$1
+    local arch=$2
+    "$SCRIPT_DIR/install-zing.sh" --print-sha256 --version="$version" --arch="$arch" 2>/dev/null || echo ""
+}
+
 join_by() {
     local delimiter=$1
     shift
@@ -327,7 +340,8 @@ expand_jdk_dimension() {
     local regular_jdks=(8 11 17 21 25)
     local j9_jdks=(8-j9 11-j9 17-j9 21-j9)
     local graal_jdks=(17-graal 21-graal 25-graal)
-    local all_jdks=("${regular_jdks[@]}" "${j9_jdks[@]}" "${graal_jdks[@]}")
+    local zing_jdks=(17-zing 21-zing)
+    local all_jdks=("${regular_jdks[@]}" "${j9_jdks[@]}" "${graal_jdks[@]}" "${zing_jdks[@]}")
     local expanded=()
     local token
     local tokens=()
@@ -364,11 +378,17 @@ expand_jdk_dimension() {
                     append_unique_line expanded "$graal_jdk"
                 done
                 ;;
+            zing)
+                local zing_jdk
+                for zing_jdk in "${zing_jdks[@]}"; do
+                    append_unique_line expanded "$zing_jdk"
+                done
+                ;;
             *)
                 if contains_value "$token" "${all_jdks[@]}"; then
                     append_unique_line expanded "$token"
                 else
-                    echo "Error: --jdk must be one or more of: 8|11|17|21|25|8-j9|11-j9|17-j9|21-j9|17-graal|21-graal|25-graal|regular|j9|graal|all" >&2
+                    echo "Error: --jdk must be one or more of: 8|11|17|21|25|8-j9|11-j9|17-j9|21-j9|17-graal|21-graal|25-graal|17-zing|21-zing|regular|j9|graal|zing|all" >&2
                     exit 1
                 fi
                 ;;
@@ -388,8 +408,12 @@ skip_reason() {
         echo "J9/OpenJ9 is not available for musl libc"
     elif [[ "$libc" == "musl" && "$jdk" == *-graal ]]; then
         echo "GraalVM is not available for musl libc"
+    elif [[ "$libc" == "musl" && "$jdk" == *-zing ]]; then
+        echo "Zing is not available for musl libc"
     elif [[ "$jdk" == *-graal && "$config" == "asan" ]]; then
         echo "GraalVM is not compatible with ASan shadow memory ranges"
+    elif [[ "$jdk" == *-zing && ( "$config" == "asan" || "$config" == "tsan" ) ]]; then
+        echo "Zing is not compatible with sanitizer shadow memory ranges"
     elif [[ "$libc" == "glibc" && "$arch" == "aarch64" && ( "$jdk" == "8" || "$jdk" == "11" ) ]]; then
         echo "HotSpot 8/11 are skipped on glibc aarch64 in CI"
     elif [[ "$libc" == "musl" && ( "$config" == "asan" || "$config" == "tsan" ) ]]; then
@@ -1000,6 +1024,7 @@ if [[ "$JDK_VARIANT" == "$JDK_VERSION" ]]; then
 fi
 
 # Get JDK URL based on variant and libc
+JDK_SHA256=""
 if [[ "$JDK_VARIANT" == "j9" ]]; then
     if [[ "$LIBC" == "musl" ]]; then
         echo "Error: J9/OpenJ9 is not available for musl libc"
@@ -1012,6 +1037,13 @@ elif [[ "$JDK_VARIANT" == "graal" ]]; then
         exit 1
     fi
     JDK_URL=$(get_graal_jdk_url "$JDK_BASE_VERSION" "$ARCH")
+elif [[ "$JDK_VARIANT" == "zing" ]]; then
+    if [[ "$LIBC" == "musl" ]]; then
+        echo "Error: Zing is not available for musl libc"
+        exit 1
+    fi
+    JDK_URL=$(get_zing_jdk_url "$JDK_BASE_VERSION" "$ARCH")
+    JDK_SHA256=$(get_zing_jdk_sha256 "$JDK_BASE_VERSION" "$ARCH")
 elif [[ "$LIBC" == "musl" ]]; then
     JDK_URL=$(get_musl_jdk_url "$JDK_BASE_VERSION" "$ARCH")
 else
@@ -1019,13 +1051,19 @@ else
 fi
 
 if [[ -z "$JDK_URL" ]]; then
-    echo "Error: --jdk must be one of: 8, 11, 17, 21, 25, 8-j9, 11-j9, 17-j9, 21-j9, 17-graal, 21-graal, 25-graal"
+    echo "Error: --jdk must be one of: 8, 11, 17, 21, 25, 8-j9, 11-j9, 17-j9, 21-j9, 17-graal, 21-graal, 25-graal, 17-zing, 21-zing"
     exit 1
 fi
 
-# Image names for caching
+# Image names for caching. Zing images carry the pinned JDK digest in the tag:
+# an installer pin update must not silently reuse an image built with the old
+# JDK (the SHA-256 check only runs at image-build time).
 BASE_IMAGE_NAME="${BASE_IMAGE_PREFIX}:${LIBC}-${ARCH}"
-IMAGE_NAME="${IMAGE_PREFIX}:${LIBC}-jdk${JDK_VERSION}-${ARCH}"
+if [[ "$JDK_VARIANT" == "zing" ]]; then
+    IMAGE_NAME="${IMAGE_PREFIX}:${LIBC}-jdk${JDK_VERSION}-${ARCH}-${JDK_SHA256:0:8}"
+else
+    IMAGE_NAME="${IMAGE_PREFIX}:${LIBC}-jdk${JDK_VERSION}-${ARCH}"
+fi
 
 # Container platform for cross-architecture support
 CONTAINER_PLATFORM=""
@@ -1228,6 +1266,10 @@ RUN cd /tmp/gradle-setup && \\
 WORKDIR /workspace
 EOF
     else
+        JDK_SHA_CHECK=""
+        if [[ -n "$JDK_SHA256" ]]; then
+            JDK_SHA_CHECK="    echo \"$JDK_SHA256  /tmp/jdk-test.tar.gz\" | sha256sum -c - && \\"$'\n'
+        fi
         # Different JDKs for build and test
         cat > "$DOCKERFILE_DIR/Dockerfile" <<EOF
 FROM $BASE_IMAGE_NAME
@@ -1241,7 +1283,7 @@ RUN mkdir -p /jdk-build && \\
 # Download and install Test JDK (JDK $JDK_VERSION)
 RUN mkdir -p /jdk-test && \\
     wget -q "$JDK_URL" -O /tmp/jdk-test.tar.gz && \\
-    tar xzf /tmp/jdk-test.tar.gz -C /jdk-test --strip-components=1 && \\
+${JDK_SHA_CHECK}    tar xzf /tmp/jdk-test.tar.gz -C /jdk-test --strip-components=1 && \\
     rm /tmp/jdk-test.tar.gz
 
 # Set JDK environment
@@ -1299,6 +1341,44 @@ if [[ "$CONFIG" == "tsan" ]] && [[ "$ARCH" == "aarch64" ]] && [[ "$LIBC" == "gli
     GRADLE_CMD="$GRADLE_CMD -Pnative.forceCompiler=clang++-17"
 fi
 GRADLE_CMD="$GRADLE_CMD --no-daemon --parallel --build-cache --no-watch-fs"
+
+# Local Zing Java runs go through the CI quarantine classifier: the known
+# PROF-17119 test failures would otherwise fail every local Zing suite even
+# when nothing else is wrong. Same cell name shape as CI (glibc-21-zing-debug-amd64);
+# MAX_ATTEMPTS=1 keeps the full-suite retry off, matching the CI Zing cells.
+if [[ "$JDK_VERSION" == *-zing && -z "$GTEST_TASK" ]]; then
+    case "$ARCH" in
+        x64)    CELL_ARCH="amd64" ;;
+        aarch64) CELL_ARCH="aarch64" ;;
+    esac
+    QUARANTINE_CELL="${LIBC}-${JDK_VERSION}-${CONFIG}-${CELL_ARCH}"
+    # Same 2048m heap as the CI Zing functional jobs: Zing keeps its 512m
+    # PermGen inside -Xmx, and the full JFR-parsing suite exhausts 1024m
+    # total on high-core hosts.
+    GRADLE_CMD="MAX_ATTEMPTS=1 ./.github/scripts/run_tests_with_retry.sh ${QUARANTINE_CELL} -- ${GRADLE_CMD} -PtestMaxHeap=2048m"
+    # run_tests_with_retry clears the shared evidence dirs before Gradle; in a
+    # mounted developer checkout they may hold other runs' artifacts, so back
+    # them up instead of letting the wrapper delete them. The backup runs
+    # inside the test container — the same user that wrote the evidence — so
+    # rootful runs cannot leave it unremovable for the next host-side rename.
+    # Mount mode only: a clone-mode run happens in a disposable clone.
+    if ! $SHELL_MODE && $MOUNT_MODE; then
+        EVIDENCE_BACKUP='for evidence_path in ddprof-test/build/test-results flake-evidence ci-outcome build/logs/attempt.log; do
+    if [ -e "$evidence_path" ]; then
+        # --backup=numbered keeps the evidence of successive runs; -T prevents
+        # nesting when a same-named backup directory already exists.
+        evidence_backup="${evidence_path}.pre-zing"
+        if ! mv -T --backup=numbered -- "$evidence_path" "$evidence_backup"; then
+            echo "Error: could not back up $evidence_path to $evidence_backup" >&2
+            exit 1
+        fi
+        echo ">>> Backed up $evidence_path to $evidence_backup"
+    fi
+done'
+        GRADLE_CMD="${EVIDENCE_BACKUP}
+${GRADLE_CMD}"
+    fi
+fi
 
 # On aarch64 glibc TSan: reduce ASLR entropy so TSan's shadow doesn't conflict with
 # initial library load addresses. Requires --privileged for sysctl in the container.

@@ -24,10 +24,11 @@ toolchains:
 Flags that depend on the JDK version must probe the test JVM at execution time,
 not at configuration time. At configuration time, `testJavaHome()` can fall
 back to the build JDK and report the wrong version (`ProfilerTestPlugin.kt:739-745`).
-Existing probes are `PlatformUtils.testJvmMajorVersion()` (`PlatformUtils.kt:444`)
-and `isTestJvmJ9()` (`PlatformUtils.kt:463`). They are used, for example, to
-gate `HeapBaseMinAddress` for ASan on JDK 12+ (`native/config/ConfigurationPresets.kt:251`)
-and to skip J9+ASan (`ProfilerTestPlugin.kt:308`).
+Existing probes are `PlatformUtils.testJvmMajorVersion()`,
+`isTestJvmJ9()`, and `isTestJvmZing()` (`PlatformUtils.kt`). They are used, for
+example, to gate `HeapBaseMinAddress` for ASan on JDK 12+
+(`ConfigurationPresets.kt`), to skip J9+ASan, and to raise Zing's heap and
+PermGen caps (`ProfilerTestPlugin.kt`).
 
 ### Cross-JDK testing
 
@@ -115,10 +116,13 @@ CI uses the same pattern:
 ### Pinned JDK download URLs
 
 The `env` keys `JAVA_*_URL` in `.github/workflows/cache_java.yml` pin JDK
-archives that are not installed through SDKMAN! (Oracle 8, IBM SDK 8, Liberica
-musl). `prepareJdk` in `.github/scripts/java_setup.sh` downloads them only on
-a cache miss. A dead pin therefore fails an unrelated PR, and it blocks the
-Linux test matrix.
+archives that are not installed through SDKMAN! (Oracle 8, IBM SDK 8, Azul
+Prime/Zing 17 and 21, Liberica musl). `prepareJdk` in
+`.github/scripts/java_setup.sh` downloads them only on a cache miss. A dead pin
+therefore fails an unrelated PR, and it blocks the Linux test matrix. When
+bumping the Zing pins, update `utils/install-zing.sh` (URLs and SHA-256 digests)
+in the same change; `utils/tests/test_install_zing.sh` checks that both files
+agree.
 
 `.github/workflows/jdk-url-check.yml` runs `.github/scripts/check_jdk_urls.sh`
 every day, on manual dispatch, and on PRs that change `cache_java.yml` or

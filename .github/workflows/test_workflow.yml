@@ -37,6 +37,7 @@ jobs:
     uses: ./.github/workflows/cache_java.yml
     with:
       artifact_suffix: ${{ inputs.artifact_suffix }}
+      tolerate_zing_cache_failure: true
   filter-musl-configs:
     # Sanitizers (asan/tsan) are not supported on musl - filter them out
     runs-on: ubuntu-latest
@@ -63,13 +64,28 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # java_version: [ "8", "8-orcl", "8-j9", "8-zing", "8-ibm", "11", "11-j9", "11-zing", "17", "17-j9", "17-zing", "17-graal", "21", "21-zing", "21-graal", "25", "25-graal" ]
-        # FIXME: Zing disabled - Azul pulled public CDN access
-        java_version: [ "8", "8-orcl", "8-j9", "8-ibm", "11", "11-j9", "17", "17-j9", "17-graal", "21", "21-graal", "25", "25-graal" ]
+        java_version: [ "8", "8-orcl", "8-j9", "8-ibm", "11", "11-j9", "17", "17-j9", "17-zing", "17-graal", "21", "21-zing", "21-graal", "25", "25-graal" ]
         config: ${{ fromJson(inputs.configuration) }}
+        exclude:
+          - java_version: "17-zing"
+            config: "asan"
+          - java_version: "17-zing"
+            config: "tsan"
+          - java_version: "21-zing"
+            config: "asan"
+          - java_version: "21-zing"
+            config: "tsan"
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
+      # Checked out before the enabled decision: a Zing cell on a revision that
+      # predates the Zing support (release train dispatching a certified
+      # source_sha) must disable itself instead of gating pre-release testing
+      # with failures the revision cannot even classify.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.ref || github.sha }}
       - name: Set enabled flag
         id: set_enabled
         run: |
@@ -77,13 +93,19 @@ jobs:
           if [[ "${{ matrix.java_version }}" =~ -zing ]]; then
             if [[ "${{ matrix.config }}" != "release" ]] && [[ "${{ matrix.config }}" != "debug" ]]; then
               echo "enabled=false" >> $GITHUB_OUTPUT
+            elif ! git grep -q "isTestJvmZing" -- build-logic; then
+              # A pinned release-candidate ref may predate the Zing wiring:
+              # skip. On the current head the wiring must exist — a missing
+              # grep (a rename, a broken checkout) fails loudly instead of
+              # silently dropping Zing coverage from the checks.
+              if [[ -n "${{ inputs.ref }}" ]]; then
+                echo "enabled=false" >> $GITHUB_OUTPUT
+              else
+                echo "ERROR: Zing cells require isTestJvmZing in build-logic on the current head" >&2
+                exit 1
+              fi
             fi
           fi
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: steps.set_enabled.outputs.enabled == 'true'
-        with:
-          fetch-depth: 0
-          ref: ${{ inputs.ref || github.sha }}
       - name: Cache Gradle Wrapper Binaries
         if: steps.set_enabled.outputs.enabled == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -114,11 +136,6 @@ jobs:
           sudo apt-get install -y curl zip unzip libgtest-dev libgmock-dev binutils gdb
           # Install debug symbols for system libraries
           sudo apt-get install -y libc6-dbg
-          if [[ ${{ matrix.java_version }} =~ "-zing" ]]; then
-            sudo apt-get install -y g++-9 gcc-9
-            sudo update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-9 100 --slave /usr/bin/g++ g++ /usr/bin/g++-9
-            sudo update-alternatives --set gcc /usr/bin/gcc-9
-          fi
       - name: Extract Versions
         if: steps.set_enabled.outputs.enabled == 'true'
         uses: ./.github/actions/extract_versions
@@ -443,17 +460,28 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # java_version: [ "8", "8-j9", "8-zing", "11", "11-j9", "11-zing", "17", "17-j9", "17-zing", "17-graal", "21", "21-zing", "21-graal", "23", "23-graal" ]
         # FIXME: Hotspot 8 and 11 versions are rather crashy in ASGCT on aarch64, so we are skipping them for now
-        # java_version: [ "8-j9", "8-zing", "11-j9", "11-zing", "17", "17-j9", "17-zing", "17-graal", "21", "21-zing", "21-graal", "25", "25-graal" ]
-        # FIXME: Zing disabled - Azul pulled public CDN access
-        java_version: [ "8-j9", "11-j9", "17", "17-j9", "17-graal", "21", "21-graal", "25", "25-graal" ]
+        java_version: [ "8-j9", "11-j9", "17", "17-j9", "17-zing", "17-graal", "21", "21-zing", "21-graal", "25", "25-graal" ]
         config: ${{ fromJson(inputs.configuration) }}
+        exclude:
+          - java_version: "17-zing"
+            config: "asan"
+          - java_version: "17-zing"
+            config: "tsan"
+          - java_version: "21-zing"
+            config: "asan"
+          - java_version: "21-zing"
+            config: "tsan"
     runs-on:
       group: ARM LINUX SHARED
       labels: arm-4core-linux
     timeout-minutes: 180
     steps:
+      # Checked out before the enabled decision; see the amd64 job's comment.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.ref || github.sha }}
       - name: Set enabled flag
         id: set_enabled
         run: |
@@ -461,13 +489,19 @@ jobs:
           if [[ "${{ matrix.java_version }}" =~ -zing ]]; then
             if [[ "${{ matrix.config }}" != "release" ]] && [[ "${{ matrix.config }}" != "debug" ]]; then
               echo "enabled=false" >> $GITHUB_OUTPUT
+            elif ! git grep -q "isTestJvmZing" -- build-logic; then
+              # A pinned release-candidate ref may predate the Zing wiring:
+              # skip. On the current head the wiring must exist — a missing
+              # grep (a rename, a broken checkout) fails loudly instead of
+              # silently dropping Zing coverage from the checks.
+              if [[ -n "${{ inputs.ref }}" ]]; then
+                echo "enabled=false" >> $GITHUB_OUTPUT
+              else
+                echo "ERROR: Zing cells require isTestJvmZing in build-logic on the current head" >&2
+                exit 1
+              fi
             fi
           fi
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: steps.set_enabled.outputs.enabled == 'true'
-        with:
-          fetch-depth: 0
-          ref: ${{ inputs.ref || github.sha }}
       - name: Cache Gradle Wrapper Binaries
         if: steps.set_enabled.outputs.enabled == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -504,11 +538,6 @@ jobs:
           sudo apt install -y curl zip unzip clang make build-essential binutils gdb libgtest-dev libgmock-dev
           # Install debug symbols for system libraries
           sudo apt install -y libc6-dbg
-          if [[ ${{ matrix.java_version }} =~ "-zing" ]]; then
-            sudo apt -y install g++-9 gcc-9
-            sudo update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-9 100 --slave /usr/bin/g++ g++ /usr/bin/g++-9
-            sudo update-alternatives --set gcc /usr/bin/gcc-9
-          fi
       - name: Extract Versions
         if: steps.set_enabled.outputs.enabled == 'true'
         uses: ./.github/actions/extract_versions
@@ -598,11 +627,11 @@ jobs:
             exit 1
           fi
       - name: Generate Unwinding Report
-        if: success() && matrix.config == 'debug'
+        if: success() && matrix.config == 'debug' && steps.set_enabled.outputs.enabled == 'true'
         run: |
           ./gradlew -PCI :ddprof-test:unwindingReport --no-daemon
       - name: Add Unwinding Report to Job Summary
-        if: success() && matrix.config == 'debug' && hashFiles('ddprof-test/build/reports/unwinding-summary.md') != ''
+        if: success() && matrix.config == 'debug' && steps.set_enabled.outputs.enabled == 'true' && hashFiles('ddprof-test/build/reports/unwinding-summary.md') != ''
         run: |
           echo "## 🔧 Unwinding Quality Report - ${{ matrix.java_version }} (aarch64)" >> $GITHUB_STEP_SUMMARY
           cat ddprof-test/build/reports/unwinding-summary.md >> $GITHUB_STEP_SUMMARY

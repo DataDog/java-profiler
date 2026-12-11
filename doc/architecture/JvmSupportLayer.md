@@ -294,9 +294,9 @@ Caveat: `JVMThread::nativeThreadId()` sends Zing to
 `VMThread::nativeThreadId()`. That function returns -1 unless
 `_has_native_thread_id` is set (`hotspot/vmStructs.inline.h:77-83`). The flag is
 set only in `VMThread::initialize()` (`hotspot/vmStructs.cpp:667`), and Zing
-never calls that function. This is from reading the code and has not been
-checked on a Zing JVM. Zing is also currently disabled in the CI JDK matrix
-(`.github/workflows/test_workflow.yml:54-56`).
+never calls that function. CI covers Zing 17 and 21 on Linux glibc amd64 and
+aarch64 (`.github/workflows/test_workflow.yml`, `.gitlab/dd-trace-integration/.gitlab-ci.yml`,
+and `.gitlab/build-deploy/.gitlab-ci.yml`).
 
 ## Known boundary exceptions
 

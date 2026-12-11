@@ -56,7 +56,10 @@ BAD_TEST_WILDCARD_RE = re.compile(r"[*?]")
 # unrelated reasons. Sharing a cell string would let an entry meant to excuse
 # one silently excuse the other.
 KNOWN_ARCHES = ("amd64", "aarch64")
-KNOWN_LIBCS = ("glibc", "musl", "el7")
+# "deb-glibc": the GitLab functional Zing cells run on Debian while this
+# workflow's glibc cells run on Ubuntu; distinct tokens keep an environment-
+# exact quarantine from muting both (same pattern as "el7").
+KNOWN_LIBCS = ("glibc", "musl", "el7", "deb-glibc")
 # Anything that reads like an architecture. A glob naming one that CI never
 # builds silently quarantines nothing, which is how "*arm64*" shipped in this
 # file's own example: the arch is spelled aarch64.
@@ -72,7 +75,7 @@ ARCH_LIKE_RE = re.compile(r"(?:x86|x64|amd|arm|aarch|i386|ppc|s390)[\w_]*")
 # glob matching nothing synthetic, so a JDK variant missing from here makes two
 # genuinely disjoint entries look like duplicates and fail validation.
 _SYNTHETIC_JDK_BASES = ("8", "11", "17", "21", "25")
-_SYNTHETIC_JDK_SUFFIXES = ("", "-orcl", "-j9", "-ibm", "-graal")
+_SYNTHETIC_JDK_SUFFIXES = ("", "-orcl", "-j9", "-ibm", "-graal", "-zing")
 _SYNTHETIC_JDKS = tuple(
     base + suffix
     for base in _SYNTHETIC_JDK_BASES
@@ -542,7 +545,14 @@ def cmd_validate(args):
                     "builds (cells end in {}); it would quarantine nothing"
                 ).format(pattern, unknown_arch_tokens[0], " or ".join(KNOWN_ARCHES)))
             head = pattern.split("-", 1)[0]
-            if head and "*" not in head and "?" not in head and head not in KNOWN_LIBCS:
+            # Multi-token registered libcs ("deb-glibc") start with a first
+            # token that is not itself a libc, so the head check must accept
+            # any registered libc prefix, not just the first hyphen split.
+            libc_prefixed = any(
+                pattern == libc or pattern.startswith(libc + "-")
+                for libc in KNOWN_LIBCS
+            )
+            if head and "*" not in head and "?" not in head and not libc_prefixed:
                 complain(line, (
                     "cell glob '{}' starts with '{}'; cell names start with {}"
                 ).format(pattern, head, " or ".join(KNOWN_LIBCS)))

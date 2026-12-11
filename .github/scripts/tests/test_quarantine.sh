@@ -1006,10 +1006,11 @@ pass "a bare '.*' pattern is rejected"
 # duplicates.
 write_list "$LIST" \
   "$(entry a.B.c PROF-1 "$(day_offset 30)" '*17-j9*')" \
-  "$(entry a.B.c PROF-2 "$(day_offset 30)" '*21-graal*')"
+  "$(entry a.B.c PROF-2 "$(day_offset 30)" '*21-graal*')" \
+  "$(entry a.B.c PROF-3 "$(day_offset 30)" '*21-zing*')"
 python3 "$SCRIPTS/quarantine.py" --list "$LIST" validate >/dev/null 2>&1 \
-  || fail "two entries on genuinely disjoint JDK variants must validate"
-pass "disjoint JDK-variant cells are not mistaken for duplicates"
+  || fail "three entries on genuinely disjoint JDK variants must validate"
+pass "disjoint JDK-variant cells (incl. zing) are not mistaken for duplicates"
 
 echo "== cells_glob narrows on every axis =="
 

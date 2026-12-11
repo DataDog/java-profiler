@@ -14,7 +14,7 @@
 #   --test-duration=<seconds>         Test duration in seconds (default: 60)
 #   --arch=<x64|arm64>                Architecture (default: x64)
 #   --libc=<glibc|musl>               libc variant (default: glibc)
-#   --jvm-type=<hotspot|openj9>       JVM type (default: hotspot)
+#   --jvm-type=<hotspot|openj9|zing>  JVM type (default: hotspot)
 #   --output=<file>                   Output log file (default: stdout)
 #
 # Exit codes:
@@ -156,6 +156,9 @@ case "${JVM_TYPE}" in
   openj9)
     # OpenJ9 produces significantly fewer samples due to different JIT behavior
     JVM_MULT="0.3"
+    ;;
+  zing)
+    JVM_MULT="1.0"
     ;;
 esac
 
@@ -330,7 +333,8 @@ else
   # design (the absent-type HAS line is suppressed) and must not abort the
   # probe. 0.30.0 then exits 1 whenever a tracked custom type is absent, so the
   # completeness signal is PROBE_COMPLETE in the output, never the exit code.
-  EVENT_PROBE=$(eval "jbang --java 25 ${JBANG_REPOS_OPT} \"${SCRIPT_DIR}/jfr-shell.java\" script --continue-on-error \"${PROBE_SCRIPT}\" \"${JFR_FILE}\"" 2>/dev/null) || true
+  PROBE_STDERR="$(mktemp)"
+  EVENT_PROBE=$(eval "jbang --java 25 ${JBANG_REPOS_OPT} \"${SCRIPT_DIR}/jfr-shell.java\" script --continue-on-error \"${PROBE_SCRIPT}\" \"${JFR_FILE}\"" 2>"${PROBE_STDERR}") || true
   if ! echo "${EVENT_PROBE}" | grep -q "PROBE_COMPLETE"; then
     # An incomplete probe (recording unreadable, jfr-shell failure) must not
     # silently gate the queries off: default to all-present. A genuinely
@@ -339,6 +343,16 @@ else
     EVENT_PROBE=""
   fi
 fi
+
+# A missing thread-name HAS line means "key absent" only when the probe's
+# stderr shows the engine's confirmed missing-key error. Any other failure
+# (an unexpected query error) must keep gating: the flag stays true, the
+# validator then runs the groupBy itself and fails loudly.
+thread_name_probe_confirmed() {
+  local key="$1"
+  [ -n "${PROBE_STDERR:-}" ] && [ -f "${PROBE_STDERR}" ] \
+    && grep -qF "groupBy: key '${key}' matched nothing" "${PROBE_STDERR}"
+}
 
 has_event_type() {
   local type="$1"
@@ -357,6 +371,33 @@ HAS_JDK_ALLOC=$(has_event_type "jdk.ObjectAllocationSample")
 HAS_DD_ALLOC=$(has_event_type "datadog.ObjectSample")
 HAS_JDK_THREAD_ALLOC=$(has_event_type "jdk.ThreadAllocationStatistics")
 HAS_DD_ENDPOINT=$(has_event_type "datadog.Endpoint")
+
+# Sampled-thread NAME fields (eventThread/javaName for datadog events,
+# sampledThread/javaName for jdk events): grouping on an absent key aborts the
+# validation, so the main script must know before it queries. Both flags are
+# passed because the event type is auto-detected inside validate-jfr.jfrs from
+# the recording and the expected-CPU setting. Matched directly against the
+# probe output — deliberately not through has_event_type, whose probe-coverage
+# test pairs types with events/<type> queries.
+if [ -z "${EVENT_PROBE}" ] || echo "${EVENT_PROBE}" | grep -qF -- "HAS jdk.ExecutionSample.threadName "; then
+  HAS_JDK_THREAD_NAMES="true"
+elif thread_name_probe_confirmed "sampledThread/javaName"; then
+  HAS_JDK_THREAD_NAMES="false"
+else
+  log_warn "jdk.ExecutionSample thread-name probe failed unexpectedly; assuming the key is present so the validation fails loudly if it is not"
+  HAS_JDK_THREAD_NAMES="true"
+fi
+if [ -z "${EVENT_PROBE}" ] || echo "${EVENT_PROBE}" | grep -qF -- "HAS datadog.ExecutionSample.threadName "; then
+  HAS_DD_THREAD_NAMES="true"
+elif thread_name_probe_confirmed "eventThread/javaName"; then
+  HAS_DD_THREAD_NAMES="false"
+else
+  log_warn "datadog.ExecutionSample thread-name probe failed unexpectedly; assuming the key is present so the validation fails loudly if it is not"
+  HAS_DD_THREAD_NAMES="true"
+fi
+if [ -n "${PROBE_STDERR:-}" ] && [ -f "${PROBE_STDERR}" ]; then
+  rm -f "${PROBE_STDERR}"
+fi
 
 log_info "Event types registered in recording:"
 log_info "  jdk.ExecutionSample: ${HAS_JDK_EXEC}"
@@ -392,7 +433,7 @@ if [ -f /tmp/skip-jfr-validation ]; then
 fi
 
 # Pass calculated thresholds directly (single source of truth - no duplicate logic in jfrs)
-VALIDATION_CMD="jbang --java 25 ${JBANG_REPOS_OPT} \"${SCRIPT_DIR}/jfr-shell.java\" script \"${VALIDATION_SCRIPT}\" \"${JFR_FILE}\" \"${PROFILE}\" \"${MIN_EXECUTION_SAMPLES}\" \"${MIN_ALLOCATION_SAMPLES}\" \"${MIN_THREAD_COUNT}\" \"${EXPECTED_CPU_EVENT}\" \"${EXPECTED_ALLOC_EVENT}\" \"${CHECK_ENDPOINT}\" \"${UNEXPECTED_JDK_EXEC}\" \"${UNEXPECTED_JDK_ALLOC}\" \"${UNEXPECTED_DD_EXEC}\" \"${UNEXPECTED_DD_ALLOC}\" \"${UNEXPECTED_ENDPOINT}\" \"${HAS_JDK_EXEC}\" \"${HAS_DD_EXEC}\" \"${HAS_JDK_ALLOC}\" \"${HAS_DD_ALLOC}\" \"${HAS_JDK_THREAD_ALLOC}\" \"${HAS_DD_ENDPOINT}\""
+VALIDATION_CMD="jbang --java 25 ${JBANG_REPOS_OPT} \"${SCRIPT_DIR}/jfr-shell.java\" script \"${VALIDATION_SCRIPT}\" \"${JFR_FILE}\" \"${PROFILE}\" \"${MIN_EXECUTION_SAMPLES}\" \"${MIN_ALLOCATION_SAMPLES}\" \"${MIN_THREAD_COUNT}\" \"${EXPECTED_CPU_EVENT}\" \"${EXPECTED_ALLOC_EVENT}\" \"${CHECK_ENDPOINT}\" \"${UNEXPECTED_JDK_EXEC}\" \"${UNEXPECTED_JDK_ALLOC}\" \"${UNEXPECTED_DD_EXEC}\" \"${UNEXPECTED_DD_ALLOC}\" \"${UNEXPECTED_ENDPOINT}\" \"${HAS_JDK_EXEC}\" \"${HAS_DD_EXEC}\" \"${HAS_JDK_ALLOC}\" \"${HAS_DD_ALLOC}\" \"${HAS_JDK_THREAD_ALLOC}\" \"${HAS_DD_ENDPOINT}\" \"${HAS_JDK_THREAD_NAMES}\" \"${HAS_DD_THREAD_NAMES}\""
 
 if [ -n "${OUTPUT_FILE}" ]; then
   # Set up trap to write failure marker if script is killed/crashes

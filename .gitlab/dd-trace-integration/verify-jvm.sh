@@ -12,7 +12,7 @@ printf '%s\n' "${settings}"
 vm_name=$(printf '%s\n' "${settings}" | sed -n 's/^[[:space:]]*java\.vm\.name = //p')
 java_version=$(printf '%s\n' "${settings}" | sed -n 's/^[[:space:]]*java\.version = //p')
 case "${JVM_TYPE:?JVM_TYPE required}:${vm_name}" in
-  openj9:*OpenJ9*|hotspot:*HotSpot*|hotspot:*OpenJDK*) ;;
+  openj9:*OpenJ9*|hotspot:*HotSpot*|hotspot:*OpenJDK*|zing:*Zing*) ;;
   *) echo "ERROR: JVM identity mismatch: expected ${JVM_TYPE}, java.vm.name=${vm_name:-<missing>}" >&2; exit 1 ;;
 esac
 

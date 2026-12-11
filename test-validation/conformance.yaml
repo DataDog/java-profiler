@@ -151,6 +151,7 @@ multipliers:
   jvm:
     hotspot: 1.0
     openj9: 0.3         # Significantly fewer samples due to different JIT behavior
+    zing: 1.0
   combined_formula: "platform_arch * libc * jvm"
   # Worst case (arm64-musl-openj9): 0.5 * 0.15 * 0.3 = 0.0225 (2.25% of baseline)
 

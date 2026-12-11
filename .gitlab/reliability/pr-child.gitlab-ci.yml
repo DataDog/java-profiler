@@ -81,6 +81,8 @@ reliability-aarch64:
   timeout: 6h
   variables:
     RUNTIME: "120"
+    # Fabric Egress Gateway blocks cdn.azul.com by default (CONNECT 403).
+    KUBERNETES_POD_ANNOTATIONS_ZING_NO_PROXY: "beta.fabric.datadoghq.com/no-proxy-additions=cdn.azul.com"
   needs:
     - job: get-versions
       artifacts: true
@@ -90,7 +92,7 @@ reliability-aarch64:
     matrix:
       - CONFIG: ["profiler", "profiler+tracer"]
         ALLOCATOR: ["gmalloc", "jemalloc", "tcmalloc"]
-        CHAOS_JDK: ["21.0.3-tem", "25.0.3-tem"]
+        CHAOS_JDK: ["21.0.3-tem", "25.0.3-tem", "21-zing"]
   script:
     - set +e
     - echo "runtime=${RUNTIME}, config=${CONFIG}, allocator=${ALLOCATOR}, arch=${ARCH}, jdk=${CHAOS_JDK}"
@@ -130,6 +132,37 @@ reliability-chaos-aarch64:
 
 # ── PR comment ───────────────────────────────────────────────────────────────
 
+# Rolls up the chaos matrix's dotenv failure reasons into one artifact: the
+# PR-comment consumer would need all 36 chaos matrix instances (60 needs with
+# the non-chaos jobs), over GitLab's default 50-needs limit.
+chaos:summary:
+  stage: notify
+  tags: [ "arch:amd64" ]
+  image: $BENCHMARK_IMAGE_AMD64
+  needs:
+    - job: reliability-chaos-amd64
+      artifacts: true
+    - job: reliability-chaos-aarch64
+      artifacts: true
+  rules:
+    - when: always
+  script:
+    - |
+      # Dotenv artifacts of the needed jobs arrive as REASON_* variables; the
+      # grep fallback keeps an all-green run from failing the job on pipefail.
+      # build.env is published as a regular file (not a dotenv report): the
+      # consumers source it, and a merged dotenv can exceed GitLab's default
+      # per-job variable limit with many failed cells.
+      : > build.env
+      env | { grep '^REASON_' || true; } | while IFS='=' read -r key value; do
+        printf '%s=%s\n' "${key}" "${value}" >> build.env
+      done
+      cat build.env
+  artifacts:
+    paths:
+      - build.env
+    expire_in: 1 day
+
 post-reliability-pr-comment:
   extends: .retry-config
   stage: notify
@@ -143,9 +176,7 @@ post-reliability-pr-comment:
       artifacts: true
     - job: reliability-aarch64
       artifacts: true
-    - job: reliability-chaos-amd64
-      artifacts: true
-    - job: reliability-chaos-aarch64
+    - job: chaos:summary
       artifacts: true
   rules:
     - when: always

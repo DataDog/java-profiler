@@ -110,6 +110,8 @@ populate_project() {
   local dir=$1
   mkdir -p "$dir/utils" "$dir/gradle/wrapper"
   cp "$RUNNER" "$dir/utils/run-containers-tests.sh"
+  cp "$SCRIPT_DIR/../install-zing.sh" "$dir/utils/install-zing.sh"
+  chmod +x "$dir/utils/install-zing.sh"
   printf '#!/bin/sh\nexit 0\n' > "$dir/gradlew"
   chmod +x "$dir/gradlew"
   echo "distributionUrl=unused" > "$dir/gradle/wrapper/gradle-wrapper.properties"
@@ -201,6 +203,10 @@ no_clone_dir_left() {
 
 output_contains() {
   grep -qF -- "$1" "$OUTPUT"
+}
+
+output_lacks() {
+  ! grep -qF -- "$1" "$OUTPUT"
 }
 
 equals() {
@@ -398,6 +404,27 @@ test_host_clone_readable_under_strict_umask() {
     equals "$(state_value source_head_file_mode)" -rw-r--r--
 }
 
+test_zing_single_cell_and_matrix_rules() {
+  run_runner "$MAIN" -- --container=podman --libc=glibc --jdk=21-zing --arch=x64 --config=debug
+  check "21-zing glibc x64 debug exits 0 (got $STATUS)" equals "$STATUS" 0
+  check "21-zing prints Zing test JDK" output_contains "Test JDK:   21-zing"
+  check "21-zing names the digest-tagged zing image" output_contains "Image:      java-profiler-test:glibc-jdk21-zing-x64-b0d83507"
+  check "21-zing wraps gradle in the quarantine classifier" \
+    grep -qF "run_tests_with_retry.sh glibc-21-zing-debug-amd64" "$STATE"
+
+  run_runner "$MAIN" -- --container=podman --libc=glibc --jdk=21 --arch=x64 --config=debug
+  check "21 hotspot does not use the quarantine classifier" \
+    test -z "$(sed -n 's/^run_argv=//p' "$STATE" | grep -o 'run_tests_with_retry.sh' | head -n 1)"
+
+  run_runner "$MAIN" -- --container=podman --libc=musl --jdk=21-zing --arch=x64 --config=debug
+  check "21-zing on musl fails with no runnable cells" test "$STATUS" -ne 0
+  check "21-zing on musl reports musl skip reason" output_contains "Zing is not available for musl libc"
+
+  run_runner "$MAIN" -- --container=podman --libc=glibc --jdk=zing --arch=x64 --config=asan,tsan
+  check "zing with asan/tsan fails with no runnable cells" test "$STATUS" -ne 0
+  check "zing with asan/tsan reports sanitizer skip reason" output_contains "Zing is not compatible with sanitizer shadow memory ranges"
+}
+
 test_worktree_clone_mode
 test_main_checkout_clone_mode
 test_failed_run_removes_clone
@@ -414,6 +441,7 @@ test_percent_in_checkout_path
 test_clone_mode_outside_git
 test_clone_mode_without_commit
 test_host_clone_readable_under_strict_umask
+test_zing_single_cell_and_matrix_rules
 
 dump_on_failure
 echo "$TESTS tests, $FAILED failed"

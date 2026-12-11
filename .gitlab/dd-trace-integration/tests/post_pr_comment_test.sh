@@ -16,7 +16,7 @@ SCRIPT="${HERE}/../post-pr-comment.sh"
 
 # The matrix the script expects, mirrored here so a test can build a full one.
 PLATFORMS=(
-  glibc-x64-hotspot glibc-x64-openj9 glibc-arm64-hotspot glibc-arm64-openj9
+  glibc-x64-hotspot glibc-x64-openj9 glibc-x64-zing glibc-arm64-hotspot glibc-arm64-openj9 glibc-arm64-zing
   musl-x64-hotspot musl-arm64-hotspot
 )
 JDKS=(8 11 17 21 25)
@@ -84,6 +84,12 @@ add_quarantine() {
   echo "${id} | ${ticket} | 2026-11-12 | ${review_by} | ${reason}" >> "${file}"
 }
 
+# Appends a 6-field quarantine entry whose 5th field is a failure signature.
+add_signature_quarantine() {
+  local file="$1" id="$2" ticket="$3" review_by="$4" signature="$5" reason="${6:-flake}"
+  echo "${id} | ${ticket} | 2026-11-12 | ${review_by} | sig:${signature} | ${reason}" >> "${file}"
+}
+
 # Builds a full expected matrix, then applies per-config overrides:
 #   omit:<config>  -> the directory is absent entirely (a lost/timed-out job)
 #   fail:<config>  -> the logs report a validation failure
@@ -101,6 +107,10 @@ build_matrix() {
   local platform jdk config skip f
   for platform in "${PLATFORMS[@]}"; do
     for jdk in "${JDKS[@]}"; do
+      case "${platform}:${jdk}" in
+        *-zing:17|*-zing:21) ;;
+        *-zing:*) continue ;;
+      esac
       config="${platform}-jdk${jdk}"
       skip=0
       for f in "${omit[@]:-}"; do [ "${f}" = "${config}" ] && skip=1; done
@@ -165,21 +175,21 @@ assert_exit() {
 build_matrix "${WORK}/all-pass"
 run_script "${WORK}/all-pass"
 assert_exit "a complete passing matrix exits 0" 0
-assert_body_contains "it reports every configuration as passed" "All 30 integration tests passed"
+assert_body_contains "it reports every configuration as passed" "All 34 integration tests passed"
 
-assert_body_contains "the skipped configurations are counted separately" "**10 not applicable (not scheduled)**"
-assert_body_contains "the reason names the upstream runtime constraint" "OpenJ9 requires glibc; upstream publishes no musl runtime."
-assert_body_contains "the footer lists the not-applicable platforms from quarantine-lib.sh" "(not scheduled)**: musl-x64-openj9, musl-arm64-openj9. OpenJ9 requires glibc"
+assert_body_contains "the skipped configurations are counted separately" "**26 not applicable (not scheduled)**"
+assert_body_contains "the reason names the upstream runtime constraint" "OpenJ9 and Zing require glibc (no upstream musl runtime); Zing public CI covers JDK 17 and 21 only."
+assert_body_contains "the footer lists the not-applicable platforms from quarantine-lib.sh" "(not scheduled)**: musl-x64-openj9, musl-x64-zing, musl-arm64-openj9, musl-arm64-zing. OpenJ9 and Zing require glibc"
 
 # Missing applicable cells still gate, even on musl.
 
 build_matrix "${WORK}/one-missing" "omit:musl-arm64-hotspot-jdk25"
 run_script "${WORK}/one-missing"
 assert_exit "a missing cell fails the pipeline" 1
-assert_body_contains "the headline counts the passes" "**29** passed"
+assert_body_contains "the headline counts the passes" "**33** passed"
 assert_body_contains "the headline counts zero failures" "**0** failed"
 assert_body_contains "the headline counts the cell with no result" "**1** without a result"
-assert_body_contains "the headline denominator is the expected matrix" "out of **30** expected configurations"
+assert_body_contains "the headline denominator is the expected matrix" "out of **34** expected configurations"
 assert_body_contains "the missing cell is named" "musl-arm64-hotspot-jdk25"
 
 # --- an ordinary validation failure keeps the headline terse ---
@@ -188,11 +198,13 @@ build_matrix "${WORK}/one-fail" "fail:glibc-x64-hotspot-jdk11"
 run_script "${WORK}/one-fail"
 assert_exit "a validation failure fails the pipeline" 1
 assert_body_contains "the headline counts the failure" "**1** failed"
-assert_body_contains "the denominator is still the expected matrix" "out of **30** expected configurations"
+assert_body_contains "the denominator is still the expected matrix" "out of **34** expected configurations"
 assert_body_lacks "no incomplete clause when nothing is missing" "without a result"
-assert_body_contains "the failure summary still separates not-applicable cells" "**10 not applicable (not scheduled)**"
+assert_body_contains "the failure summary still separates not-applicable cells" "**26 not applicable (not scheduled)**"
 for arch in x64 arm64; do
   assert_body_contains "${arch} musl/OpenJ9 row is entirely N/A" "| musl-${arch}-openj9 | N/A | N/A | N/A | N/A | N/A |"
+  assert_body_contains "${arch} musl/Zing row is entirely N/A" "| musl-${arch}-zing | N/A | N/A | N/A | N/A | N/A |"
+  assert_body_contains "${arch} glibc/Zing row marks 8/11/25 as N/A and 17/21 as pass" "| glibc-${arch}-zing | N/A | N/A | :white_check_mark: | :white_check_mark: | N/A |"
 done
 
 # Old not-applicable artifacts count as neither coverage nor failures.
@@ -201,16 +213,20 @@ for outcome in pass fail; do
   for arch in x64 arm64; do
     for jdk in "${JDKS[@]}"; do
       write_config "${WORK}/stale-${outcome}" "musl-${arch}-openj9-jdk${jdk}" "${outcome}"
+      write_config "${WORK}/stale-${outcome}" "musl-${arch}-zing-jdk${jdk}" "${outcome}"
+    done
+    for jdk in 8 11 25; do
+      write_config "${WORK}/stale-${outcome}" "glibc-${arch}-zing-jdk${jdk}" "${outcome}"
     done
   done
   run_script "${WORK}/stale-${outcome}"
   assert_exit "stale N/A ${outcome} logs do not gate" 0
-  assert_body_contains "stale N/A ${outcome} logs are not counted as coverage" "All 30 integration tests passed"
-  assert_body_contains "stale N/A ${outcome} logs stay not applicable" "**10 not applicable (not scheduled)**"
+  assert_body_contains "stale N/A ${outcome} logs are not counted as coverage" "All 34 integration tests passed"
+  assert_body_contains "stale N/A ${outcome} logs stay not applicable" "**26 not applicable (not scheduled)**"
 done
 
 # Both sides of the applicability boundary retain failure and completeness gates.
-for config in glibc-x64-openj9-jdk8 musl-x64-hotspot-jdk8; do
+for config in glibc-x64-openj9-jdk8 glibc-x64-zing-jdk21 musl-x64-hotspot-jdk8; do
   build_matrix "${WORK}/missing-${config}" "omit:${config}"
   run_script "${WORK}/missing-${config}"
   assert_exit "missing ${config} still fails" 1
@@ -234,12 +250,13 @@ mkdir -p "${WORK}/only-not-applicable"
 for arch in x64 arm64; do
   for jdk in "${JDKS[@]}"; do
     write_config "${WORK}/only-not-applicable" "musl-${arch}-openj9-jdk${jdk}" pass
+    write_config "${WORK}/only-not-applicable" "musl-${arch}-zing-jdk${jdk}" pass
   done
 done
 run_script "${WORK}/only-not-applicable"
 assert_exit "only N/A artifacts cannot count as a passing run" 1
 assert_body_contains "only N/A artifacts leave applicable configurations without results" "No applicable configuration"
-assert_body_contains "only N/A artifacts retain the not-scheduled count" "**10 not applicable (not scheduled)**"
+assert_body_contains "only N/A artifacts retain the not-scheduled count" "**26 not applicable (not scheduled)**"
 
 # --- nothing ran at all ---
 
@@ -247,7 +264,7 @@ mkdir -p "${WORK}/empty"
 run_script "${WORK}/empty"
 assert_exit "an empty results directory fails the pipeline" 1
 assert_body_contains "an empty matrix says the tests could not run" "no results were produced"
-assert_body_contains "an empty matrix still names the N/A reason" "OpenJ9 requires glibc; upstream publishes no musl runtime."
+assert_body_contains "an empty matrix still names the N/A reason" "OpenJ9 and Zing require glibc (no upstream musl runtime); Zing public CI covers JDK 17 and 21 only."
 
 # --- a quarantined scenario failure does not gate ---
 #
@@ -264,7 +281,7 @@ add_quarantine "${Q}" "glibc-x64-openj9-jdk25/profiler-only" "PROF-16618" "2027-
 run_script "${WORK}/one-quarantined" "${Q}"
 assert_exit "a quarantined scenario failure exits 0" 0
 assert_body_contains "the quarantined cell is counted in the headline" "**1** quarantined"
-assert_body_contains "the headline keeps the expected denominator" "out of **30** expected configurations"
+assert_body_contains "the headline keeps the expected denominator" "out of **34** expected configurations"
 assert_body_lacks "the terse all-pass line is not used when something failed" "integration tests passed"
 assert_body_contains "the quarantined cell is marked in the matrix" ":shield:"
 assert_body_contains "the quarantined entry names the ticket" "PROF-16618"
@@ -419,7 +436,7 @@ Q3="${WORK}/q3.txt"
 add_quarantine "${Q3}" "glibc-x64-openj9-jdk25/profiler-only" "PROF-16618" "2027-02-10" "flake that got fixed"
 run_script "${WORK}/all-pass" "${Q3}"
 assert_exit "a quarantined-but-passing scenario still exits 0" 0
-assert_body_contains "the quarantine does not colour a passing scenario" "All 30 integration tests passed"
+assert_body_contains "the quarantine does not colour a passing scenario" "All 34 integration tests passed"
 
 # --- globs that meet only on an unscheduled cell gate disjoint scheduled cells ---
 
@@ -445,7 +462,7 @@ assert_body_contains "the glibc/OpenJ9 cell takes the first entry" '`glibc-x64-o
 assert_body_contains "the musl/HotSpot cell takes the second entry" '`musl-x64-hotspot-jdk17/profiler-only` — PROF-16014'
 # shellcheck disable=SC2016
 assert_body_lacks "the stale unscheduled cell is not reported as quarantined" '`musl-x64-openj9-jdk17/'
-assert_body_contains "the stale unscheduled cell stays N/A" "**10 not applicable (not scheduled)**"
+assert_body_contains "the stale unscheduled cell stays N/A" "**26 not applicable (not scheduled)**"
 
 # --- quarantined bullets render on separate lines ---
 
@@ -474,5 +491,54 @@ else
   sed 's/^/      /' "${BODY}" | head -12
   FAILED=1
 fi
+
+# --- a signature quarantine only excuses the documented failure ---
+
+# The 6-field entry's signature is absent from the failure log: the failure
+# must keep gating even though the cell and scenario match.
+Q_SIG_ABSENT="${WORK}/q-sig-absent.txt"
+: > "${Q_SIG_ABSENT}"
+add_signature_quarantine "${Q_SIG_ABSENT}" "glibc-x64-openj9-jdk25/profiler-only" "PROF-16618" "2027-02-10" "thread diversity" "narrow quarantine"
+build_matrix "${WORK}/sig-absent" "fail:glibc-x64-openj9-jdk25"
+run_script "${WORK}/sig-absent" "${Q_SIG_ABSENT}"
+assert_exit "a signature quarantine does not excuse an unrelated failure" 1
+assert_body_lacks "the non-matching failure is not rendered as quarantined" ":shield:"
+
+# The same entry excuses the failure once the log contains the signature.
+Q_SIG_PRESENT="${WORK}/q-sig-present.txt"
+: > "${Q_SIG_PRESENT}"
+add_signature_quarantine "${Q_SIG_PRESENT}" "glibc-x64-openj9-jdk25/profiler-only" "PROF-16618" "2027-02-10" "thread diversity" "narrow quarantine"
+build_matrix "${WORK}/sig-present"
+echo "VALIDATION_FAILED: Insufficient thread diversity (eventThread/javaName matches nothing in the recording)" > "${WORK}/sig-present/glibc-x64-openj9-jdk25/profiler-only-glibc-x64-openj9-jdk25.log"
+echo "VALIDATION_FAILED: Validation checks did not pass" >> "${WORK}/sig-present/glibc-x64-openj9-jdk25/profiler-only-glibc-x64-openj9-jdk25.log"
+run_script "${WORK}/sig-present" "${Q_SIG_PRESENT}"
+assert_exit "a signature quarantine excuses the documented failure" 0
+assert_body_contains "the matching failure is rendered as quarantined" "PROF-16618"
+
+# A missing validation log never matches a signature entry: the unknown
+# scenario still leaves the cell incomplete.
+build_matrix "${WORK}/sig-missing-log" "fail:glibc-x64-openj9-jdk25"
+rm "${WORK}/sig-missing-log/glibc-x64-openj9-jdk25/profiler-only-glibc-x64-openj9-jdk25.log"
+run_script "${WORK}/sig-missing-log" "${Q_SIG_PRESENT}"
+assert_exit "a signature quarantine does not excuse a missing log" 1
+
+# A log with the known failure AND an independent failure keeps gating: the
+# signature only excuses its own failure marker.
+build_matrix "${WORK}/sig-mixed"
+echo "ERROR: 3 ExecutionSample events missing stack traces" > "${WORK}/sig-mixed/glibc-x64-openj9-jdk25/profiler-only-glibc-x64-openj9-jdk25.log"
+echo "ERROR: Insufficient thread diversity" >> "${WORK}/sig-mixed/glibc-x64-openj9-jdk25/profiler-only-glibc-x64-openj9-jdk25.log"
+echo "VALIDATION_FAILED: One or more checks did not pass" >> "${WORK}/sig-mixed/glibc-x64-openj9-jdk25/profiler-only-glibc-x64-openj9-jdk25.log"
+run_script "${WORK}/sig-mixed" "${Q_SIG_PRESENT}"
+assert_exit "a signature quarantine does not excuse a mixed-failure log" 1
+assert_body_lacks "the mixed failure is not rendered as quarantined" ":shield:"
+
+# A signed failure in a truncated log — no completion marker, as when the
+# validation subprocess is killed mid-run — keeps gating.
+build_matrix "${WORK}/sig-truncated"
+echo "ERROR: Insufficient thread diversity (eventThread/javaName matches nothing in the recording)" > "${WORK}/sig-truncated/glibc-x64-openj9-jdk25/profiler-only-glibc-x64-openj9-jdk25.log"
+echo "VALIDATION_FAILED: One or more checks did not pass" >> "${WORK}/sig-truncated/glibc-x64-openj9-jdk25/profiler-only-glibc-x64-openj9-jdk25.log"
+run_script "${WORK}/sig-truncated" "${Q_SIG_PRESENT}"
+assert_exit "a signature quarantine does not excuse a truncated log" 1
+assert_body_lacks "the truncated failure is not rendered as quarantined" ":shield:"
 
 exit "${FAILED}"

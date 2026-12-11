@@ -21,6 +21,15 @@ on:
         required: false
         type: string
         default: ""
+      # Callers that run downstream Zing test cells set this: a failed Zing
+      # download must not skip them (the cells retry on a cache miss and fail
+      # there). Standalone refreshes leave it false so a missing entry fails
+      # the refresh instead of reporting success.
+      tolerate_zing_cache_failure:
+        description: "Do not fail the cache job when a Zing download fails"
+        required: false
+        type: boolean
+        default: false
 
 env:
   JDKS_DIR: jdks
@@ -44,15 +53,11 @@ env:
 
   JAVA_8_IBM_URL: "https://public.dhe.ibm.com/ibmdl/export/pub/systems/cloud/runtimes/java/8.0.8.75/linux/x86_64/ibm-java-jre-8.0-8.75-linux-x86_64.tgz"
 
-  # FIXME: Azul pulled public CDN access to Zing/Prime downloads - all URLs return 404
-  # JAVA_8_ZING_URL         : "https://cdn.azul.com/zing-zvm/ZVM23.05.0.0/zing23.05.0.0-2-jdk8.0.372-linux_x64.tar.gz"
-  # JAVA_8_ZING_AARCH64_URL : "https://cdn.azul.com/zing-zvm/ZVM24.10.0.0/zing24.10.0.0-4-jdk8.0.431-linux_aarch64.tar.gz"
-  # JAVA_11_ZING_URL        : "https://cdn.azul.com/zing-zvm/ZVM23.05.0.0/zing23.05.0.0-2-jdk11.0.19-linux_x64.tar.gz"
-  # JAVA_11_ZING_AARCH64_URL: "https://cdn.azul.com/zing-zvm/ZVM24.10.0.0/zing24.10.0.0-4-jdk11.0.24.0.101-linux_aarch64.tar.gz"
-  # JAVA_17_ZING_URL        : "https://cdn.azul.com/zing-zvm/ZVM23.05.0.0/zing23.05.0.0-2-jdk17.0.7-linux_x64.tar.gz"
-  # JAVA_17_ZING_AARCH64_URL: "https://cdn.azul.com/zing-zvm/ZVM24.10.0.0/zing24.10.0.0-4-jdk17.0.12.0.101-linux_aarch64.tar.gz"
-  # JAVA_21_ZING_URL        : "https://cdn.azul.com/zing-zvm/ZVM23.10.0.0/zing23.10.0.0-3-jdk21.0.1-linux_x64.tar.gz"
-  # JAVA_21_ZING_AARCH64_URL: "https://cdn.azul.com/zing-zvm/ZVM24.10.0.0/zing24.10.0.0-4-jdk21.0.4.0.101-linux_aarch64.tar.gz"
+  # Keep in sync with utils/install-zing.sh (Azul Prime / Zing 26.01.0.0-11 public CDN).
+  JAVA_17_ZING_URL        : "https://cdn.azul.com/zing/releases/tgz/zing26.01.0.0-11-jdk17.0.17.0.101-linux_x64.tar.gz"
+  JAVA_17_ZING_AARCH64_URL: "https://cdn.azul.com/zing/releases/tgz/zing26.01.0.0-11-jdk17.0.17.0.101-linux_aarch64.tar.gz"
+  JAVA_21_ZING_URL        : "https://cdn.azul.com/zing/releases/tgz/zing26.01.0.0-11-jdk21.0.9.0.101-linux_x64.tar.gz"
+  JAVA_21_ZING_AARCH64_URL: "https://cdn.azul.com/zing/releases/tgz/zing26.01.0.0-11-jdk21.0.9.0.101-linux_aarch64.tar.gz"
 
   JAVA_8_MUSL_URL : "https://download.bell-sw.com/java/8u462+11/bellsoft-jdk8u462+11-linux-x64-musl-lite.tar.gz"
   JAVA_8_MUSL_AARCH64_URL: "https://download.bell-sw.com/java/8u462+11/bellsoft-jdk8u462+11-linux-aarch64-musl-lite.tar.gz"
@@ -155,9 +160,12 @@ jobs:
     strategy:
       fail-fast: true
       matrix:
-        # java_variant: [ "8", "8-orcl", "8-zing", "8-j9", "8-ibm", "11", "11-zing", "11-j9", "17", "17-zing", "17-j9", "17-graal", "21", "21-j9", "21-zing", "21-graal", "25", "25-graal" ]
-        # FIXME: Zing disabled - Azul pulled public CDN access
-        java_variant: [ "8", "8-orcl", "8-j9", "8-ibm", "11", "11-j9", "17", "17-j9", "17-graal", "21", "21-j9", "21-graal", "25", "25-graal" ]
+        java_variant: [ "8", "8-orcl", "8-j9", "8-ibm", "11", "11-j9", "17", "17-j9", "17-zing", "17-graal", "21", "21-j9", "21-zing", "21-graal", "25", "25-graal" ]
+    # A failed Zing download must not fail the shared cache job for callers
+    # that run dependent Linux test cells (workflow_call): those cells retry
+    # on a cache miss in their own job and fail there. A standalone scheduled
+    # or dispatched refresh has no downstream retry, so its failure must show.
+    continue-on-error: ${{ (matrix.java_variant == '17-zing' || matrix.java_variant == '21-zing') && inputs.tolerate_zing_cache_failure }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -168,7 +176,7 @@ jobs:
         with:
           path: |
             ${{ env.JDKS_DIR }}/jdk${{ matrix.java_variant }}
-          key: jdk${{matrix.java_variant }}-amd64--${{ hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}
+          key: jdk${{matrix.java_variant }}-amd64--${{ contains(matrix.java_variant, 'zing') && hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh', 'utils/install-zing.sh') || hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}
           enableCrossOsArchive: true
       - name: Is JDK cached?
         id: check-cache
@@ -207,7 +215,7 @@ jobs:
         with:
           path: |
             ${{ env.JDKS_DIR }}/jdk${{ matrix.java_variant }}
-          key: jdk${{matrix.java_variant }}-amd64--${{ hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}
+          key: jdk${{matrix.java_variant }}-amd64--${{ contains(matrix.java_variant, 'zing') && hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh', 'utils/install-zing.sh') || hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}
           enableCrossOsArchive: true
 
   cache-amd64-musl:
@@ -270,9 +278,9 @@ jobs:
     strategy:
       fail-fast: true
       matrix:
-        # java_variant: [ "8", "8-zing", "8-j9", "11", "11-zing", "11-j9", "17", "17-zing", "17-j9", "17-graal", "21", "21-j9", "21-zing", "21-graal", "25", "25-graal" ]
-        # FIXME: Zing disabled - Azul pulled public CDN access
-        java_variant: [ "8", "8-j9", "11", "11-j9", "17", "17-j9", "17-graal", "21", "21-j9", "21-graal", "25", "25-graal" ]
+        java_variant: [ "8", "8-j9", "11", "11-j9", "17", "17-j9", "17-zing", "17-graal", "21", "21-j9", "21-zing", "21-graal", "25", "25-graal" ]
+    # See the comment on cache-amd64's continue-on-error.
+    continue-on-error: ${{ (matrix.java_variant == '17-zing' || matrix.java_variant == '21-zing') && inputs.tolerate_zing_cache_failure }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -283,7 +291,7 @@ jobs:
         with:
           path: |
             ${{ env.JDKS_DIR }}/jdk${{ matrix.java_variant }}
-          key: jdk${{matrix.java_variant }}-aarch64--${{ hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}
+          key: jdk${{matrix.java_variant }}-aarch64--${{ contains(matrix.java_variant, 'zing') && hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh', 'utils/install-zing.sh') || hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}
           enableCrossOsArchive: true
       - name: Is JDK cached?
         id: check-cache
@@ -321,7 +329,7 @@ jobs:
         with:
           path: |
             ${{ env.JDKS_DIR }}/jdk${{ matrix.java_variant }}
-          key: jdk${{matrix.java_variant }}-aarch64--${{ hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}
+          key: jdk${{matrix.java_variant }}-aarch64--${{ contains(matrix.java_variant, 'zing') && hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh', 'utils/install-zing.sh') || hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}
           enableCrossOsArchive: true
 
   cache-aarch64-musl:

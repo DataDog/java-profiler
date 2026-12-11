@@ -19,6 +19,13 @@
 #   review_by   YYYY-MM-DD. CI fails on and after this date, so staying
 #               quarantined is a decision somebody renews rather than the
 #               default. 90 days is the usual span.
+#   signature   Optional: the 5th field starting with "sig:" makes the line a
+#               signed entry - the fixed string after "sig:" must appear in
+#               the scenario's validation log for the entry to match, so the
+#               quarantine covers the documented failure instead of any
+#               VALIDATION_FAILED. Lines without "sig:" are legacy: the whole
+#               remainder is the reason and matches any failure. A legacy
+#               reason must not start with "sig:".
 #   reason      Free text; last field, so it may contain "|".
 #
 # A quarantined scenario STILL RUNS and still reports; only the gating is
@@ -33,23 +40,36 @@
 # below, it drives the completeness check in post-pr-comment.sh and the
 # cell-glob validation here, so the two cannot drift.
 QUARANTINE_PLATFORMS=(
-  glibc-x64-hotspot glibc-x64-openj9 glibc-arm64-hotspot glibc-arm64-openj9
-  musl-x64-hotspot musl-x64-openj9 musl-arm64-hotspot musl-arm64-openj9
+  glibc-x64-hotspot glibc-x64-openj9 glibc-x64-zing glibc-arm64-hotspot glibc-arm64-openj9 glibc-arm64-zing
+  musl-x64-hotspot musl-x64-openj9 musl-x64-zing musl-arm64-hotspot musl-arm64-openj9 musl-arm64-zing
 )
 QUARANTINE_JDKS=(8 11 17 21 25)
 
-# Platforms omitted from the CI integration matrices. The gate renders them
-# as N/A; they are not cells, so no quarantine glob can match them.
-# test_jvm_selection.py fails if this and the CI matrices disagree.
+# Platforms omitted entirely from the CI integration matrices.
 quarantine_platform_not_applicable() {
   case "$1" in
-    musl-x64-openj9|musl-arm64-openj9) return 0 ;;
+    musl-x64-openj9|musl-arm64-openj9|musl-x64-zing|musl-arm64-zing) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Cells omitted from the CI integration matrices (non-applicable platforms plus
+# Zing JDKs outside 17/21). Rendered as N/A and rejected as quarantine globs;
+# test_jvm_selection.py fails if this and the CI matrices disagree.
+quarantine_cell_not_applicable() {
+  local platform="$1" jdk="$2"
+  if quarantine_platform_not_applicable "${platform}"; then
+    return 0
+  fi
+  case "${platform}:${jdk}" in
+    *-zing:17|*-zing:21) return 1 ;;
+    *-zing:*) return 0 ;;
     *) return 1 ;;
   esac
 }
 # Consumed by post-pr-comment.sh.
 # shellcheck disable=SC2034
-QUARANTINE_NOT_APPLICABLE_REASON="OpenJ9 requires glibc; upstream publishes no musl runtime."
+QUARANTINE_NOT_APPLICABLE_REASON="OpenJ9 and Zing require glibc (no upstream musl runtime); Zing public CI covers JDK 17 and 21 only."
 
 # Consumed by validate-quarantine.sh, which sources this lib.
 # shellcheck disable=SC2034
@@ -66,6 +86,8 @@ QUARANTINE_MAX_REVIEW_DAYS=$((90 + 30))
 QUARANTINE_IDS=()
 QUARANTINE_CELL_GLOBS=()
 QUARANTINE_SCENARIO_IDS=()
+QUARANTINE_SIGNATURES=()
+QUARANTINE_HAS_SIGNATURE=()
 QUARANTINE_TICKETS=()
 QUARANTINE_ADDED=()
 QUARANTINE_REVIEW_BY=()
@@ -108,6 +130,8 @@ quarantine_load() {
   QUARANTINE_IDS=()
   QUARANTINE_CELL_GLOBS=()
   QUARANTINE_SCENARIO_IDS=()
+  QUARANTINE_SIGNATURES=()
+  QUARANTINE_HAS_SIGNATURE=()
   QUARANTINE_TICKETS=()
   QUARANTINE_ADDED=()
   QUARANTINE_REVIEW_BY=()
@@ -116,7 +140,7 @@ quarantine_load() {
   QUARANTINE_PARSE_ERRORS=()
   [ -f "${file}" ] || return 0
 
-  local line number id ticket added review_by reason
+  local line number id ticket added review_by rest signature reason has_signature tail
   number=0
   while IFS= read -r line || [ -n "${line}" ]; do
     number=$((number + 1))
@@ -129,11 +153,32 @@ quarantine_load() {
       QUARANTINE_PARSE_ERRORS+=("${number}:expected 5 '|'-separated fields, found $(( ${#pipes} + 1 ))")
       continue
     fi
-    IFS='|' read -r id ticket added review_by reason <<< "${line}"
+    # Fields 1-4 are pipe-split; the remainder is a "sig:<signature>" prefix
+    # followed by the reason on signed lines, or the reason itself on legacy
+    # lines. Splitting on the prefix instead of the pipe count keeps a legacy
+    # reason that contains "|" parsed as one field.
+    IFS='|' read -r id ticket added review_by rest <<< "${line}"
+    rest="$(quarantine_trim "${rest}")"
+    signature=""
+    has_signature=0
+    if [[ "${rest}" == sig:* ]]; then
+      has_signature=1
+      tail="${rest#sig:}"
+      if [[ "${tail}" == *"|"* ]]; then
+        signature="$(quarantine_trim "${tail%%|*}")"
+        reason="$(quarantine_trim "${tail#*|}")"
+      else
+        signature="${tail}"
+        reason=""
+      fi
+    else
+      reason="${rest}"
+    fi
     id="$(quarantine_trim "${id}")"
     ticket="$(quarantine_trim "${ticket}")"
     added="$(quarantine_trim "${added}")"
     review_by="$(quarantine_trim "${review_by}")"
+    signature="$(quarantine_trim "${signature}")"
     reason="$(quarantine_trim "${reason}")"
     if ! quarantine_split_id "${id}"; then
       QUARANTINE_PARSE_ERRORS+=("${number}:id '${id}' is not <cell-glob>/<scenario>")
@@ -142,6 +187,8 @@ quarantine_load() {
     QUARANTINE_IDS+=("${id}")
     QUARANTINE_CELL_GLOBS+=("${QUARANTINE_CELL_GLOB}")
     QUARANTINE_SCENARIO_IDS+=("${QUARANTINE_SCENARIO_ID}")
+    QUARANTINE_SIGNATURES+=("${signature}")
+    QUARANTINE_HAS_SIGNATURE+=("${has_signature}")
     QUARANTINE_TICKETS+=("${ticket}")
     QUARANTINE_ADDED+=("${added}")
     QUARANTINE_REVIEW_BY+=("${review_by}")
@@ -192,8 +239,8 @@ quarantine_date_valid() {
 quarantine_known_cells() {
   local platform jdk
   for platform in "${QUARANTINE_PLATFORMS[@]}"; do
-    quarantine_platform_not_applicable "${platform}" && continue
     for jdk in "${QUARANTINE_JDKS[@]}"; do
+      quarantine_cell_not_applicable "${platform}" "${jdk}" && continue
       printf '%s-jdk%s\n' "${platform}" "${jdk}"
     done
   done
@@ -248,8 +295,13 @@ quarantine_glob_matches_known_cell() {
 # none. An expired entry is treated as absent: the failure gates again, and
 # the validator is what turns the stale entry into a red job. Unparsable
 # entries never loaded, so they cannot excuse anything either.
+#
+# The optional third argument is the scenario's validation log. An entry with
+# a failure signature matches only when that log contains the signature, so
+# an unrelated VALIDATION_FAILED in the same cell keeps gating; without the
+# argument, or with a missing log, a signature entry never matches.
 quarantine_find() {
-  local cell="$1" scenario="$2" today
+  local cell="$1" scenario="$2" logfile="${3:-}" today
   today="$(quarantine_today)"
   if [ "${#QUARANTINE_IDS[@]}" -eq 0 ]; then
     return 1
@@ -265,8 +317,44 @@ quarantine_find() {
     if quarantine_date_lte "${QUARANTINE_REVIEW_BY[${i}]}" "${today}"; then
       continue
     fi
+    local signature="${QUARANTINE_SIGNATURES[${i}]}"
+    if [ "${QUARANTINE_HAS_SIGNATURE[${i}]}" -eq 1 ]; then
+      # The matcher is consumed by release certification independently of the
+      # list validator, so a malformed entry must fail closed here too: an
+      # empty signature, or a review_by that is not a real calendar date,
+      # never excuses anything.
+      [ -n "${signature}" ] || continue
+      quarantine_date_valid "${QUARANTINE_REVIEW_BY[${i}]}" || continue
+    fi
+    if [ -n "${signature}" ]; then
+      [ -n "${logfile}" ] && [ -f "${logfile}" ] || continue
+      grep -qF -- "${signature}" "${logfile}" || continue
+      # A signed failure cannot excuse an incomplete validation: an abort
+      # marker means the checks after the failure never ran, and a log with
+      # neither a completion nor an abort marker was truncated mid-run.
+      if grep -qE '^VALIDATION_FAILED: (Script terminated unexpectedly|jbang/jfr-shell exit code)' "${logfile}"; then
+        continue
+      fi
+      grep -qE '^(SUCCESS: All validations passed|VALIDATION_FAILED: Validation checks did not pass)' "${logfile}" || continue
+      # The signature excuses only its own failure: any other failure marker
+      # in the log (an independent regression) keeps the scenario gating.
+      # No -q on the inner grep: -q exits on the first non-matching line and,
+      # with pipefail, SIGPIPEs the upstream grep into a false negative that
+      # quarantines a log with an independent regression.
+      if grep -E 'ERROR|Query evaluation failed' "${logfile}" | grep -vF -- "${signature}" >/dev/null; then
+        continue
+      fi
+    fi
+    # Whether the matched entry carries a failure signature: only signed
+    # matches excuse the job (run-integration-test.sh) and count as
+    # non-gating in the history generator; an unsigned match leaves the
+    # failure gating in both.
+    # shellcheck disable=SC2034  # read by scripts that source this library
+    QUARANTINE_MATCH_SIGNED="${QUARANTINE_HAS_SIGNATURE[${i}]}"
     printf '%s\n' "${i}"
     return 0
   done
+  # shellcheck disable=SC2034  # reset the result for callers on a miss
+  QUARANTINE_MATCH_SIGNED=0
   return 1
 }
