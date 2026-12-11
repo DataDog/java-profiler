@@ -105,7 +105,9 @@ class WorkflowShellTest(unittest.TestCase):
         script = step_script("gh_release.yml", "Create GitHub release draft")
         self.stub("bin/gh", '''printf '%s\\n' "$*" >> gh-args
 case "$*" in
-  "release view -- $RELEASE_TAG") exit "$LOOKUP_EXIT" ;;
+  *"release view --json"*)
+    if [ -n "$VIEW_URL" ]; then printf '%s\\n' "$VIEW_URL"; fi
+    exit "$VIEW_EXIT" ;;
   "release create --verify-tag --title $RELEASE_TAG --generate-notes --draft -- $RELEASE_TAG")
     printf '%s\\n' "$DRAFT_URL"
     exit "$CREATE_EXIT" ;;
@@ -115,21 +117,28 @@ esac
         output = self.sandbox / "github outputs"
         gh_args = self.sandbox / "gh-args"
         url = "https://example.test/releases/tag/untagged-abc"
-        for lookup, create, writes_output in ((0, 0, False), (1, 0, True), (1, 17, False)):
-            with self.subTest(lookup=lookup, create=create):
+        cases = (
+            # existing draft: a rerun re-records the alert without creating anything
+            ("0", url, "0", "", 0, True, 1),
+            # published release: deliberate no-op, no handoff
+            ("0", "", "0", "", 0, False, 1),
+            # no release: create it and emit the handoff
+            ("1", "", "0", url, 0, True, 2),
+            # creation failure: nothing emitted
+            ("1", "", "17", "", 17, False, 2),
+        )
+        for view_exit, view_url, create_exit, created_url, expected_exit, writes_output, calls in cases:
+            with self.subTest(view_exit=view_exit, create_exit=create_exit):
                 output.unlink(missing_ok=True)
                 gh_args.unlink(missing_ok=True)
-                self.run_step(script, expected_exit=create, GITHUB_OUTPUT=str(output),
-                              RELEASE_TAG="v_1.53.0", DRAFT_URL=url,
-                              LOOKUP_EXIT=str(lookup), CREATE_EXIT=str(create))
+                self.run_step(script, expected_exit=expected_exit, GITHUB_OUTPUT=str(output),
+                              RELEASE_TAG="v_1.53.0", DRAFT_URL=url, VIEW_URL=view_url,
+                              VIEW_EXIT=view_exit, CREATE_EXIT=create_exit)
                 self.assertEqual(output.exists(), writes_output)
                 if writes_output:
-                    self.assertEqual(output.read_text(), f"draft_url={url}\n")
-                commands = gh_args.read_text().splitlines()
-                self.assertEqual(commands[0], "release view -- v_1.53.0")
-                self.assertEqual(len(commands), 1 if lookup == 0 else 2)
-                if lookup != 0:
-                    self.assertIn("release create --verify-tag", commands[1])
+                    self.assertEqual(output.read_text(),
+                                     f"draft_url={created_url if created_url else url}\n")
+                self.assertEqual(len(gh_args.read_text().splitlines()), calls)
 
     def test_snapshot_or_invalid_release_tag_is_rejected_before_work(self):
         create = step_script("gh_release.yml", "Create GitHub release draft")

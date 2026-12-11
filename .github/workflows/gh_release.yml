@@ -39,9 +39,17 @@ jobs:
             echo '::error::Expected a release tag in v_X.Y.Z format.'
             exit 1
           fi
-          # A rerun must not revert publication or overwrite notes already edited by hand.
-          if gh release view -- "$RELEASE_TAG" >/dev/null 2>&1; then
-            echo 'Release already exists; leaving it unchanged.'
+          # A rerun over an existing draft re-records the lost alert; a published
+          # release needs no draft alert, so it stays a no-op.
+          view_status=0
+          EXISTING_URL=$(gh release view --json isDraft,url --jq 'select(.isDraft) | .url' -- "$RELEASE_TAG") || view_status=$?
+          if [ -n "$EXISTING_URL" ]; then
+            echo 'Release draft already exists; re-recording the alert.'
+            printf 'draft_url=%s\n' "$EXISTING_URL" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$view_status" -eq 0 ]; then
+            echo 'Release already exists and is published; leaving it unchanged.'
             exit 0
           fi
           DRAFT_URL=$(gh release create --verify-tag --title "$RELEASE_TAG" --generate-notes --draft -- "$RELEASE_TAG")
