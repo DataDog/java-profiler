@@ -94,15 +94,23 @@ static DwarfParser* parseBuf(const std::vector<uint8_t>& buf) {
 static std::vector<uint8_t> buildEhFrameHdrImage(const std::vector<uint8_t>& body,
                                                 const std::vector<uint32_t>& fde_offsets);
 
+// Append appendCie's CIE with the return address in DW_REG_PC and `rules` as its
+// initial instructions; returns the CIE's offset in buf.
+static uint32_t appendCieWithRules(std::vector<uint8_t>& buf, const std::vector<uint8_t>& rules) {
+    uint32_t start = static_cast<uint32_t>(buf.size());
+    appendCie(buf);
+    buf[start + 13] = DW_REG_PC;
+    buf[start] += rules.size();
+    buf.insert(buf.end(), rules.begin(), rules.end());
+    return start;
+}
+
 // Build a real CIE/FDE instruction stream and own the parser's resulting rows.
 static std::unique_ptr<FrameDesc, decltype(&free)> parseInstructionRows(
         const std::vector<uint8_t>& instructions, int& count,
         const std::vector<uint8_t>& initial_rules = {}, bool indexed = false) {
     std::vector<uint8_t> buf;
-    appendCie(buf);
-    buf[13] = DW_REG_PC;
-    buf[0] += initial_rules.size();
-    buf.insert(buf.end(), initial_rules.begin(), initial_rules.end());
+    appendCieWithRules(buf, initial_rules);
     uint32_t fde_offset = static_cast<uint32_t>(buf.size());
     uint32_t cie_offset = fde_offset + 4;
     put32(buf, 13 + static_cast<uint32_t>(instructions.size()));
@@ -210,6 +218,17 @@ TEST(DwarfEhFrame, RestoreUsesCieDefinedPcExpression) {
             EXPECT_EQ(-16, rows.get()[1].pc_off);
             EXPECT_EQ(PC_PLUS_8_ROW, rows.get()[2].fp_off);
         }
+    }
+}
+
+TEST(DwarfEhFrame, PcExpressionReplacesAnUntrackedReturnAddressRule) {
+    // The CIE keeps the return address in another register, which the walker cannot follow.
+    for (bool indexed : {false, true}) {
+        int count;
+        auto rows = parseInstructionRows(PC_PLUS_8, count, {0x09, DW_REG_PC, 1}, indexed);
+        ASSERT_GE(count, 1);
+        EXPECT_EQ(static_cast<u32>(DW_REG_SP), rows.get()[0].cfa & 0xff) << "the CFA stays usable";
+        EXPECT_EQ(PC_PLUS_8_ROW, rows.get()[0].fp_off);
     }
 }
 
@@ -1022,6 +1041,38 @@ TEST(DwarfEhFrame, FdeAfterValidCieProducesRows) {
     EXPECT_GT(dwarf->count(), 0);
     free(dwarf->table());
     delete dwarf;
+}
+
+// A CIE between an FDE and the CIE it references must not supply the FDE's rules.
+TEST(DwarfEhFrame, FdeUsesTheCieItReferences) {
+    const uint8_t pc = DW_REG_PC;
+    std::vector<uint8_t> buf;
+    uint32_t referenced = appendCieWithRules(buf, {uint8_t(0x80 | pc), 3});
+    appendCieWithRules(buf, {uint8_t(0x80 | pc), 2});
+    appendFde(buf, referenced, 256);
+    appendTerminator(buf);
+    DwarfParser* dwarf = parseBuf(buf);
+    ASSERT_GT(dwarf->count(), 0);
+    EXPECT_EQ(-24, dwarf->table()[0].pc_off);
+    free(dwarf->table());
+    delete dwarf;
+}
+
+// An FDE whose CIE pointer leaves the section gets no rows, even when readable
+// memory holding a valid CIE lies before the section.
+TEST(DwarfEhFrame, FdeWithCiePointerBeforeTheSectionProducesNoRows) {
+    std::vector<uint8_t> buf;
+    appendCieWithRules(buf, {});
+    size_t section = buf.size();
+    appendFde(buf, 0, 256);
+    appendTerminator(buf);
+    const char* base = reinterpret_cast<const char*>(buf.data());
+    DwarfParser whole("test", base, base, buf.size());
+    EXPECT_GT(whole.count(), 0) << "control: the CIE itself is valid";
+    free(whole.table());
+    DwarfParser tail("test", base, base + section, buf.size() - section);
+    EXPECT_EQ(0, tail.count());
+    free(tail.table());
 }
 
 // ---------------------------------------------------------------------------

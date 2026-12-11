@@ -205,8 +205,6 @@ void DwarfParser::parseEhFrame(const char *eh_frame, size_t size) {
   _section_end = eh_frame + size;
   _ptr = eh_frame;
 
-  CieInfo cie = defaultCieInfo();
-
   while (_ptr + 4 <= _section_end) {
     const char *record_start = _ptr;
     u32 length = get32();
@@ -224,17 +222,18 @@ void DwarfParser::parseEhFrame(const char *eh_frame, size_t size) {
 
     u32 cie_id = get32();
 
-    if (cie_id == 0) {
-      // The linear macOS path keeps its sequential-CIE policy. Header and
-      // initial-rule decoding are shared with the indexed ELF path.
-      _ptr = record_start;
-      cie = parseCie();
-    } else {
-      // FDE: parse frame description for the covered PC range. Without a
-      // readable CIE ahead of it -- none seen yet, or the last one rejected --
-      // neither the alignment factors nor the presence of the
-      // augmentation-data-length field is known, so the record is skipped
-      // rather than decoded against platform defaults.
+    if (cie_id != 0) {
+      // FDE: its CIE pointer counts back from the pointer field, as in parseFde.
+      // Without a readable CIE, neither the alignment factors nor the presence
+      // of the augmentation-data-length field is known, so the FDE is skipped.
+      const char *cie_field = record_start + 4;
+      // Defensive: canRead also rejects a CIE before the section; this keeps the
+      // pointer arithmetic inside it.
+      if (cie_id > static_cast<size_t>(cie_field - _section_start)) {
+        _ptr = record_end;
+        continue;
+      }
+      CieInfo cie = resolveCie(cie_field - cie_id);
       if (!cie.valid) {
         _ptr = record_end;
         continue;
@@ -557,6 +556,7 @@ void DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         if (getLeb() == DW_REG_PC) {
           int expr_off = parseExpression();
           if (expr_off != 0) {
+            pc_off = INITIAL_PC_OFFSET;
             pc_expr = expr_off;
           }
         } else {
