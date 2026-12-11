@@ -95,7 +95,12 @@ quarantine_status() {
     quarantine_load "$(quarantine_default_list)"
     QUARANTINE_LOADED=1
   fi
-  if quarantine_find "${config}" "${scenario}" "${log_path}" >/dev/null; then
+  if quarantine_find "${config}" "${scenario}" "${log_path}" >/dev/null &&
+     [ "${QUARANTINE_MATCH_SIGNED}" = "1" ]; then
+    # Only a signed match is non-gating: the job-level excuse in
+    # run-integration-test.sh applies to signed entries alone, so an
+    # unsigned match must keep the raw failure in the history the
+    # certification badge reads.
     echo "quarantined"
   else
     echo "${status}"

@@ -345,8 +345,14 @@ quarantine_find() {
         continue
       fi
     fi
+    # Whether the matched entry carries a failure signature: only signed
+    # matches excuse the job (run-integration-test.sh) and count as
+    # non-gating in the history generator; an unsigned match leaves the
+    # failure gating in both.
+    QUARANTINE_MATCH_SIGNED="${QUARANTINE_HAS_SIGNATURE[${i}]}"
     printf '%s\n' "${i}"
     return 0
   done
+  QUARANTINE_MATCH_SIGNED=0
   return 1
 }

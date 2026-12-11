@@ -282,6 +282,20 @@ mkdir -p "${PARENT_DIR}"
   inode_of() {
     stat -L -c '%d:%i' "$1" 2>/dev/null || stat -L -f '%d:%i' "$1" 2>/dev/null || true
   }
+  # Publish the owner record atomically with the name: the pid file goes
+  # from nonexistent to complete in one rename, so a reclaimer never sees an
+  # empty in-progress claim and moves a live record aside only to restore
+  # it. mv -n leaves the candidate in place when the name was taken in the
+  # meantime; the candidate's persistence is the failure signal.
+  publish_claim() {
+    local candidate="${lock_file}.claim.$$"
+    printf '%s\n' "${lock_owner_pid}" > "${candidate}" || { rm -f "${candidate}"; return 1; }
+    if mv -n "${candidate}" "${lock_file}" 2>/dev/null && [ ! -e "${candidate}" ]; then
+      return 0
+    fi
+    rm -f "${candidate}"
+    return 1
+  }
   try_claim_lock() {
     # Returns 0 when this process now owns the lock name, 1 to retry.
     local owner_pid tpid
@@ -290,8 +304,8 @@ mkdir -p "${PARENT_DIR}"
       return 1
     fi
     if [ ! -e "${lock_file}" ]; then
-      ( set -o noclobber; printf '%s\n' "${lock_owner_pid}" > "${lock_file}" ) 2>/dev/null
-      return
+      publish_claim && return
+      return 1
     fi
     # Dead numeric owner, or empty/corrupt content: grace first for the
     # non-numeric case (a racing creator whose write has not landed), then
@@ -319,7 +333,7 @@ mkdir -p "${PARENT_DIR}"
       return 1
     fi
     rm -f "${trash}"
-    ( set -o noclobber; printf '%s\n' "${lock_owner_pid}" > "${lock_file}" ) 2>/dev/null
+    publish_claim
   }
   if command -v flock >/dev/null 2>&1; then
     # With flock the kernel lock is the liveness oracle: a holder keeps it
@@ -340,9 +354,9 @@ mkdir -p "${PARENT_DIR}"
         exit 1
       fi
       if [ ! -e "${lock_file}" ]; then
-        # Fresh claim: noclobber create, then take the kernel lock on the
+        # Fresh claim: atomic publish, then take the kernel lock on the
         # claimed inode and hold it for the whole install.
-        if ( set -o noclobber; printf '%s\n' "${lock_owner_pid}" > "${lock_file}" ) 2>/dev/null; then
+        if publish_claim; then
           if ! exec 9<"${lock_file}"; then
             # A concurrent reclaimer moved the freshly claimed file between
             # the create and this open; retry within the deadline.
@@ -356,6 +370,14 @@ mkdir -p "${PARENT_DIR}"
           if ! flock -w "$((deadline - SECONDS))" 9; then
             echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
             exit 1
+          fi
+          # A cross-namespace installer may have replaced the file after our
+          # open but before this flock: only the current inode may stand
+          # guard, otherwise release and re-poll.
+          if [[ "$(inode_of /dev/fd/9)" != "$(inode_of "${lock_file}")" ]]; then
+            flock -u 9
+            sleep 0.2
+            continue
           fi
           lock_owned=1
           break
@@ -415,9 +437,9 @@ mkdir -p "${PARENT_DIR}"
         continue
       fi
       rm -f "${trash}"
-      if ! ( set -o noclobber; printf '%s\n' "${lock_owner_pid}" > "${lock_file}" ) 2>/dev/null; then
+      if ! publish_claim; then
         # A no-flock acquirer created the name between our mv and our
-        # create; its pid is live for the next round's gate.
+        # publish; its pid is live for the next round's gate.
         flock -u 9
         sleep 0.2
         continue
