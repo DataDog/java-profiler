@@ -14,6 +14,11 @@
  * limitations under the License.
  */
 
+// Catches the define however it arrives (Gradle -PenableSamplerPerf, extra compiler args).
+#if defined(__PRODUCTION_BUILD__) && defined(__SAMPLER_PERF__)
+#error "__SAMPLER_PERF__ must not be compiled into a production build (__PRODUCTION_BUILD__)"
+#endif
+
 #include "samplerPerf.h"
 #include <stdio.h>
 

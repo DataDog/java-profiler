@@ -14,6 +14,11 @@
  * limitations under the License.
  */
 
+// Catches the define however it arrives (Gradle -PenableFaultInjection, extra compiler args).
+#if defined(__PRODUCTION_BUILD__) && defined(__FAULT_INJECTION__)
+#error "__FAULT_INJECTION__ must not be compiled into a production build (__PRODUCTION_BUILD__)"
+#endif
+
 #include "faultInjection.h"
 
 #if defined(__FAULT_INJECTION__) || defined(DEBUG) 
