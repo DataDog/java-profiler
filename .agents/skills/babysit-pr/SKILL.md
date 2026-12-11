@@ -9,7 +9,7 @@ A babysitting run has three actors with fixed duties:
 
 - **The driver** (`utils/babysit-pr.py`, with its sibling `babysit_pr_policy.py`) does
   every mechanical step: run state, REST polling, the trust gate, CI reruns, Bits
-  triggers, the status comment, the handoff patch, the push and the replies. Every
+  triggers, the status comment, the handoff tree, the push and the replies. Every
   command prints one JSON object. Read its docstring for exit codes; `--help` lists the
   commands.
 - **The worker** (the `babysit-pr` agent, async, in its own worktree) triages the
@@ -76,7 +76,7 @@ enforced by the CLI.
 Read `python3 -I "$T/babysit-pr.py" status --pr <n>`. `pending_handoff.kind` says what
 the worker needs:
 
-- **`fix`** — a verified patch with queued replies.
+- **`fix`** — a verified staged tree with queued replies.
   1. `apply-handoff --pr <n>` applies it in this checkout and makes the signed commit.
      It refuses a dirty or untracked-file tree, a sequencer operation, another branch,
      or a HEAD that is not the handoff base. A refused signature is a stop: report it,
