@@ -1542,18 +1542,20 @@ def ensure_landed(st, h, save):
     ready = "committed" if h["kind"] == "fix" else "staged"
     if h["phase"] not in (ready, "pushing", "pushed"):
         raise Refused("handoff phase %s cannot be pushed; run apply-handoff first" % h["phase"])
-    if h["phase"] == ready:
-        # The versions the handoff acknowledges were current at staging. A reviewer
-        # may have edited or withdrawn one since; a new push must not publish replies
-        # that answer text nobody can read anymore. A resumed `pushing` intent has
-        # already passed this gate and only retries its saved candidate.
-        validate_review_acks(st, h.get("acks"))
     path = "repos/%s/pulls/%d" % (REPO, st["pr"])
     pr = gh_api(path)
     # A staged rebase has no known candidate. Guessing from the local checkout
     # can credit a rebase nobody performed.
     candidate = saved_candidate(h)
     landed, dest, tip = probe_landing(st, h, pr, candidate)
+    if not landed and h["phase"] == ready:
+        # The versions the handoff acknowledges were current at staging. A reviewer
+        # may have edited or withdrawn one since; a new push must not publish replies
+        # that answer text nobody can read anymore. A resumed `pushing` intent has
+        # already passed this gate and only retries its saved candidate, and a
+        # confirmed landing needs no new send, so the check runs only here — after
+        # the landing probe, whose confirmed push has already moved the head.
+        validate_review_acks(st, h.get("acks"))
     if landed:
         if h["phase"] == "committed" and pr["state"] == "open":
             require_reviewed(st, candidate)

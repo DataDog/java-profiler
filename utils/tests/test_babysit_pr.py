@@ -2773,6 +2773,30 @@ class CliTest(unittest.TestCase):
         self.assertIn("review work changed", self.cli("push-and-reply", rc=1)["reason"])
         self.assertEqual(self.git("ls-remote", "origin", "refs/heads/topic").split()[0], self.head)
 
+    def test_landed_push_recovers_despite_stale_review_versions(self):
+        # The push landed but the process died before the landing save: the recovery
+        # confirms the landing and posts the replies instead of refusing on the
+        # versions the handoff acknowledged.
+        self.routes({"GET repos/o/r/pulls/1/reviews": [{"id": 30, "user": AUTHOR,
+                                                        "state": "CHANGES_REQUESTED", "body": "v1"}]})
+        self.cli("start")
+        self.cli("wait", "--immediate", "--max-wait", "0")
+        key = self.queued_key("review:30")
+        self.stage_fix(self.worker(), ack=[key])
+        self.cli("apply-handoff")
+        self.write_marker()
+        candidate = self.cli("status")["pending_handoff"]["commit"]
+        self.interrupt_push(self.load_cli(), lambda *_: None)
+        self.git("push", "-q", "origin", "%s:refs/heads/topic" % candidate)
+        # The reviewer rewrote the finding while the push ran.
+        self.routes({"GET repos/o/r/pulls/1/reviews": [{"id": 30, "user": AUTHOR,
+                                                        "state": "CHANGES_REQUESTED", "body": "v2"}]})
+        out = self.cli("push-and-reply")
+        self.assertEqual(out["commit"], candidate)
+        st = self.cli("status")
+        self.assertEqual((st["pending_handoff"], st["fix_rounds_used"]), (None, 1))
+        self.assertEqual(len([c for c in self.calls() if c["key"].endswith("/replies")]), 1)
+
     def test_reply_target_changed_since_staging_is_dead_lettered(self):
         self.cli("start")
         self.stage_fix(self.worker())
