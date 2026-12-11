@@ -6,9 +6,11 @@
 package com.datadoghq.profiler.alloc;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.datadoghq.profiler.AbstractProfilerTest;
+import com.datadoghq.profiler.DeoptScenario;
 import com.datadoghq.profiler.Platform;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -110,6 +112,66 @@ public class AllocStackVerifyTest extends AbstractProfilerTest {
           "virtual thread samples were not skipped: " + counters);
       assertEquals(0L, counters.get("alloc_stack_mismatch"), counters.toString());
     }
+  }
+
+  /**
+   * A compiled frame deoptimized while on the stack returns into its nmethod's deopt handler, which
+   * has no debug info: the walker must take the frame's bci and inlined frames from the original pc
+   * HotSpot saved in the frame, as GetStackTrace does.
+   */
+  @Test
+  public void deoptimizedFramesMatchGetStackTrace() throws Exception {
+    // Counts only walks that found a deoptimized frame's saved pc and were then compared with
+    // GetStackTrace: a walk that loses a frame past it falls back unverified.
+    long verifiedDeoptWalks = 0;
+    // The caller compiles in the background, so an attempt may run it interpreted; each retry
+    // warms up a fresh copy whose CHA dependency has not been broken yet.
+    for (int attempt = 0; attempt < 5 && verifiedDeoptWalks <= 0; attempt++) {
+      DeoptScenario scenario = DeoptScenario.warmUp();
+      // The baseline's own walks cross no deoptimized frame: other threads may add verified
+      // deopt walks, but they cannot account for every walk verified in the window.
+      Map<String, Long> start = profiler.getDebugCounters();
+      scenario.runInCaller("deopt-baseline-" + attempt, () -> new AllocStackWorkload().run());
+      Map<String, Long> end = profiler.getDebugCounters();
+      long baselineVerified = delta(start, end, "alloc_stack_verified");
+      long baselineDeopt = delta(start, end, VERIFIED_DEOPT);
+      assertTrue(baselineVerified > 0, "the baseline verified no walk: " + end);
+      assertTrue(
+          baselineDeopt < baselineVerified,
+          "walks without a deoptimized frame counted as deoptimized: "
+              + baselineDeopt
+              + " of "
+              + baselineVerified);
+      long before = counter(VERIFIED_DEOPT);
+      scenario.runInCaller(
+          "deopt-walk-" + attempt,
+          () -> {
+            scenario.deoptimizeCaller();
+            new AllocStackWorkload().run();
+          });
+      verifiedDeoptWalks = counter(VERIFIED_DEOPT) - before;
+    }
+    stopProfiler();
+    Map<String, Long> counters = profiler.getDebugCounters();
+    assertTrue(verifiedDeoptWalks > 0, "no deoptimized walk was verified: " + counters);
+    assertTrue(requireCounter(counters, "alloc_stack_verified") >= 100, counters.toString());
+    assertEquals(0L, requireCounter(counters, "alloc_stack_mismatch"), counters.toString());
+  }
+
+  private static final String VERIFIED_DEOPT = "alloc_stack_verified_deopt";
+
+  private long counter(String name) {
+    return requireCounter(profiler.getDebugCounters(), name);
+  }
+
+  private static long delta(Map<String, Long> start, Map<String, Long> end, String name) {
+    return requireCounter(end, name) - requireCounter(start, name);
+  }
+
+  private static long requireCounter(Map<String, Long> counters, String name) {
+    Long value = counters.get(name);
+    assertNotNull(value, () -> "missing profiler counter: " + name);
+    return value;
   }
 
   @Test

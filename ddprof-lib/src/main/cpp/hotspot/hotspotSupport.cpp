@@ -306,7 +306,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                         StackWalkFeatures features, EventType event_type,
                         const void* entry_pc, bool pc_is_return_address,
                         uintptr_t sp, uintptr_t fp, int lock_index, bool* truncated,
-                        bool seeded_from_anchor) {
+                        bool seeded_from_anchor, bool* deopt_recovered) {
 
     // VMStructs is only available for hotspot JVM
     assert(VM::isHotspot());
@@ -716,7 +716,17 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                         continue;
                     }
 
-                    int scope_offset = nm->findScopeOffset(walk_pc.raw());
+                    // sp is the unextended sp: an interpreted callee's sender sp comes from fp[sender_sp_offset],
+                    // and compiled frames keep sp == unextended sp, except at aarch64 JDK 8 MH call sites,
+                    // whose deopt handler isDeoptPc() does not map (see there).
+                    const void* scope_pc = nm->scopePc(walk_pc.raw(), sp);
+                    if (scope_pc != walk_pc.raw()) {
+                        Counters::increment(WALKVM_DEOPT_ORIGINAL_PC);
+                        if (deopt_recovered != nullptr) {
+                            *deopt_recovered = true;
+                        }
+                    }
+                    int scope_offset = nm->findScopeOffset(scope_pc);
                     if (scope_offset > 0) {
                         depth--;
                         ScopeDesc scope(nm);
@@ -1519,7 +1529,7 @@ int HotspotSupport::walkCurrentJavaStack(StackWalkRequest& request) {
   // The anchor pc is where the last Java frame resumes, i.e. a return address.
   int depth = walkVM(nullptr, frames, max_depth, features, eventTypeFromBCI(event_type),
                      pc, /*pc_is_return_address=*/true, sp, fp, lock_index, truncated,
-                     /*seeded_from_anchor=*/true);
+                     /*seeded_from_anchor=*/true, request.deopt_recovered);
   // Unlike a signal-time walk, this thread can still be walked by GetStackTrace,
   // which gets the whole stack: prefer that over a walk that lost frames.
   return isSafeAllocationStack(frames, depth) ? depth : 0;
