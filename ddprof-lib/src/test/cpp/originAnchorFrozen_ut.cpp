@@ -159,7 +159,7 @@ protected:
         uintptr_t header;
         Chunk* parent;
         int size, sp, bottom, argsize;
-        uintptr_t words[16];
+        uintptr_t words[32];
     };
     struct Continuation { uintptr_t header; Continuation* parent; Chunk* tail; } continuation{};
     struct Carrier { uintptr_t header; Continuation* continuation; } carrier{};
@@ -722,6 +722,129 @@ protected:
         EXPECT_LE(depth, CAPACITY);
     }
 
+    // Scope metadata for blob 2. Offsets are relative to that blob, as for nmethod-owned data.
+    struct ScopeData {
+        PcDesc pcs[1];
+        void* metadata[2];
+        unsigned char stream[8];
+        const unsigned char* stream_address;
+        int metadata_offset;
+        int orig_pc_offset;
+        int deopt_entry;
+    } scope_data{};
+
+    int blob2Offset(const void* p) {
+        return static_cast<int>(reinterpret_cast<const char*>(p) -
+                                reinterpret_cast<const char*>(&blocks[2].blob));
+    }
+
+    void useScopes(bool enabled) {
+        blocks[2].blob.scopes_pcs_base[0] = enabled ? blob2Offset(&scope_data.pcs[0]) : 0;
+        blocks[2].blob.scopes_pcs_base[1] = enabled ? blob2Offset(&scope_data.pcs[1]) : 0;
+    }
+
+    void compiledFrames() {
+        const void* deopt_pc = &blocks[2].blob.instructions[16];
+        // pc(2) has two scopes: the inlined leaf (methods[0]) inside the
+        // physical middle method (methods[1]); stream offset 0 means none.
+        unsigned char b = _unsigned5_base;
+        scope_data.pcs[0] = {static_cast<int>(static_cast<const char*>(pc(2)) - blob(2)->code()), 1, 0, 0};
+        const unsigned char stream[]{0, static_cast<unsigned char>(4 + b), static_cast<unsigned char>(1 + b),
+                                     static_cast<unsigned char>(LEAF_BCI + 1 + b), b,
+                                     static_cast<unsigned char>(2 + b),
+                                     static_cast<unsigned char>(MIDDLE_BCI + 1 + b)};
+        memcpy(scope_data.stream, stream, sizeof(stream));
+        scope_data.stream_address = scope_data.stream;
+        scope_data.metadata[0] = &methods[0];
+        scope_data.metadata[1] = &methods[1];
+        scope_data.metadata_offset = blob2Offset(scope_data.metadata);
+        scope_data.orig_pc_offset = 2 * sizeof(uintptr_t);
+        scope_data.deopt_entry = blob2Offset(deopt_pc);
+        _scopes_data_offset = -1;
+        _scopes_data_address = blob2Offset(&scope_data.stream_address);
+        _mutable_data_offset = _data_offset = -1;
+        _nmethod_metadata_offset = blob2Offset(&scope_data.metadata_offset);
+        _nmethod_orig_pc_offset = blob2Offset(&scope_data.orig_pc_offset);
+        _nmethod_deopt_handler_entry_offset = blob2Offset(&scope_data.deopt_entry);
+        _nmethod_deopt_handler_offset = _nmethod_deopt_mh_handler_offset = -1;
+        _nmethod_deopt_handler_address = _nmethod_deopt_mh_handler_address = -1;
+        ASSERT_EQ(8, blob(2)->frameSize());
+
+        VMThread* vm_thread = VMThread::current();
+        ASGCT_CallFrame frames[CAPACITY]{};
+        volatile int depth = 0;
+        Chunk frozen{};
+        continuation.tail = &frozen;
+        auto append = [&](int max_depth, bool details) {
+            depth = 0;
+            return FrozenStackWalker::append(vm_thread, pc(0), 0, frames, depth, max_depth, details);
+        };
+        auto expectFrame = [&](int i, jmethodID id, FrameTypeId type, int bci) {
+            EXPECT_EQ(id, frames[i].method_id) << i;
+            EXPECT_EQ(FrameType::encode(type, bci), frames[i].bci) << i;
+        };
+
+        // Interpreted callee (FP at word 12) over a compiled caller whose unextended SP is the
+        // callee's sender SP (word 13), one word below FP + 2: its 8-word frame ends at the
+        // chunk's last word, whereas stepping from FP + 2 would overrun the chunk and fail.
+        frozen.size = frozen.bottom = 21;
+        frozen.sp = 2;
+        frozen.words[0] = 12;
+        frozen.words[1] = reinterpret_cast<uintptr_t>(pc(0));
+        frozen.words[12 + InterpreterFrame::method_offset] = reinterpret_cast<uintptr_t>(&methods[2]);
+        frozen.words[12 + InterpreterFrame::bcp_offset()] =
+                reinterpret_cast<uintptr_t>(constants[2].bytecode + OLDER_BCI);
+        frozen.words[12 + InterpreterFrame::bcp_offset() + 1] = 15 - 12; // locals end below the caller
+        frozen.words[12 + InterpreterFrame::sender_sp_offset] = 13 - 12;
+        frozen.words[13] = reinterpret_cast<uintptr_t>(pc(2));
+        useScopes(false);
+        auto interpreted = Counters::getCounter(WALKVM_FROZEN_INTERPRETED);
+        auto compiled = Counters::getCounter(WALKVM_FROZEN_COMPILED);
+        ASSERT_EQ(FrozenRecovery::Recovered, append(CAPACITY, false));
+        ASSERT_EQ(2, depth);
+        expectFrame(0, ids[3], FRAME_INTERPRETED, OLDER_BCI);
+        expectFrame(1, ids[4], FRAME_JIT_COMPILED, 0); // no scope: the nmethod's method
+        EXPECT_EQ(interpreted + 1, Counters::getCounter(WALKVM_FROZEN_INTERPRETED));
+        EXPECT_EQ(compiled + 1, Counters::getCounter(WALKVM_FROZEN_COMPILED));
+        frozen.words[12 + InterpreterFrame::sender_sp_offset] = 14 - 12; // caller frame at FP + 2
+        EXPECT_EQ(FrozenRecovery::Failed, append(CAPACITY, false));
+
+        // A single compiled frame with inline scopes fills the whole chunk.
+        frozen = Chunk{};
+        frozen.size = frozen.bottom = 10;
+        frozen.sp = 2;
+        frozen.words[1] = reinterpret_cast<uintptr_t>(pc(2));
+        useScopes(true);
+        ASSERT_EQ(FrozenRecovery::Recovered, append(CAPACITY, false));
+        ASSERT_EQ(2, depth);
+        expectFrame(0, ids[1], FRAME_JIT_COMPILED, LEAF_BCI);
+        expectFrame(1, ids[2], FRAME_JIT_COMPILED, MIDDLE_BCI);
+        blocks[2].blob.level = 2; // C1 tier
+        ASSERT_EQ(FrozenRecovery::Recovered, append(CAPACITY, true));
+        ASSERT_EQ(2, depth);
+        expectFrame(0, ids[1], FRAME_INLINED, LEAF_BCI);
+        expectFrame(1, ids[2], FRAME_C1_COMPILED, MIDDLE_BCI);
+        blocks[2].blob.level = 4;
+        // Output full inside the inline chain: the emitted scope stays, recovery fails.
+        EXPECT_EQ(FrozenRecovery::Failed, append(1, false));
+        EXPECT_EQ(1, depth);
+        expectFrame(0, ids[1], FRAME_JIT_COMPILED, LEAF_BCI);
+
+        // A deoptimized frame returns to the handler; its original PC sits at
+        // unextended SP + orig_pc_offset and selects the scopes.
+        frozen.words[1] = reinterpret_cast<uintptr_t>(deopt_pc);
+        frozen.words[2 + 2] = reinterpret_cast<uintptr_t>(pc(2));
+        ASSERT_EQ(FrozenRecovery::Recovered, append(CAPACITY, false));
+        ASSERT_EQ(2, depth);
+        expectFrame(0, ids[1], FRAME_JIT_COMPILED, LEAF_BCI);
+        expectFrame(1, ids[2], FRAME_JIT_COMPILED, MIDDLE_BCI);
+        // Without a decodable scope its inline callers are unknown: no frame is emitted.
+        useScopes(false);
+        EXPECT_EQ(FrozenRecovery::Failed, append(CAPACITY, false));
+        EXPECT_EQ(0, depth);
+        continuation.tail = chunk.get();
+    }
+
     // Stands in for the profiler's SIGSEGV handler: it opens the signal scope the
     // landing pad unwinds, then siglongjmps as Profiler::checkFault does.
     static void recoverWalkFault(int, siginfo_t*, void*) {
@@ -883,6 +1006,17 @@ TEST_F(OriginAnchorFrozenTest, AppendGuardsRejectUnsafeStatesAndBoundChunkChains
         EXPECT_EQ(FrozenRecovery::Recovered, append(pc(0), 0, CAPACITY));
         EXPECT_EQ(2, depth);
         chunk->parent = nullptr;
+        _exit(::testing::Test::HasFailure() ? 1 : 0);
+    }, ::testing::ExitedWithCode(0), "");
+}
+
+// Compiled frames in a chunk: the interpreted-to-compiled sender SP hand-off,
+// inline scopes in Java call order, the scope depth limit and deoptimized PCs.
+TEST_F(OriginAnchorFrozenTest, AppendRecoversCompiledCallersAndInlineScopes) {
+    ASSERT_EXIT({
+        configure();
+        if (::testing::Test::HasFailure()) _exit(1);
+        compiledFrames();
         _exit(::testing::Test::HasFailure() ? 1 : 0);
     }, ::testing::ExitedWithCode(0), "");
 }

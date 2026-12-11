@@ -117,7 +117,9 @@ continuation boundary independently of whether its older callers were recovered.
   frame keeps the rejection, and without an anchor no Java frames are
   manufactured. It also drives `append` directly: the state, origin, nesting and
   full-buffer guards decline; invalid geometry, the depth limit during traversal
-  and the chunk-chain bounds fail. A fault inside `append` is
+  and the chunk-chain bounds fail. Chunks with compiled frames cover the
+  interpreted-to-compiled sender-SP hand-off, inline scopes, the depth limit
+  inside an inline chain and deoptimized frames. A fault inside `append` is
   recovered and counted as failed.
 - `walkVmAttribution_ut.cpp` checks that freeze/thaw-marked frames keep their
   symbols in walkVM and in the FP/DWARF native-trace conversion.
