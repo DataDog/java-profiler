@@ -6,6 +6,12 @@ name: Coverage
 # and one Java report with utils/merge-coverage.sh. See doc/building/CodeCoverage.md.
 
 on:
+  # TEMPORARY: lets the workflow run from a PR branch before the file is on main, which
+  # workflow_dispatch needs. Remove before merge. `inputs` is empty on this trigger, so
+  # the defaults below are spelled out where inputs are read.
+  pull_request:
+    paths:
+      - '.github/workflows/coverage.yml'
   workflow_dispatch:
     inputs:
       java_version:
@@ -35,7 +41,7 @@ jobs:
     uses: ./.github/workflows/cache_java.yml
   cell:
     needs: cache-jdks
-    name: coverage-linux-glibc-amd64 (${{ inputs.java_version }})
+    name: coverage-linux-glibc-amd64 (${{ inputs.java_version || '25' }})
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
@@ -60,7 +66,7 @@ jobs:
       - name: Setup cached JDK
         uses: ./.github/actions/setup_cached_java
         with:
-          version: ${{ inputs.java_version }}
+          version: ${{ inputs.java_version || '25' }}
           arch: 'amd64'
       - name: Setup OS
         run: |
@@ -74,7 +80,7 @@ jobs:
         uses: ./.github/actions/extract_versions
       - name: Coverage
         env:
-          JDK: ${{ inputs.java_version }}
+          JDK: ${{ inputs.java_version || '25' }}
         run: |
           # The export must run after a failed Gradle too: the reports of the tests that ran
           # are still worth merging, and the job result stays Gradle's.
@@ -89,7 +95,7 @@ jobs:
         # A cell without cell.properties is incomplete: the merge job must not see it.
         if: always() && hashFiles('coverage-cell/cell.properties') != ''
         with:
-          name: coverage-cell-glibc-x64-${{ inputs.java_version }}
+          name: coverage-cell-glibc-x64-${{ inputs.java_version || '25' }}
           path: coverage-cell
           if-no-files-found: error
   merge:
