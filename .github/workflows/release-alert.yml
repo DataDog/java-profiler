@@ -39,7 +39,8 @@ jobs:
           fi
 
       # The GitLab watcher reads this step's conclusion via the public Actions API.
-      # Put the draft URL in the summary, not in the public job metadata.
+      # The summary is as public as the job metadata; the draft URL is the one value
+      # that belongs here, and it returns 404 to anyone without write access.
       - name: Release alert ready
         if: steps.draft.outputs.draft_url != ''
         env:
