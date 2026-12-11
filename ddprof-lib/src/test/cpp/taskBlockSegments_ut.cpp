@@ -332,6 +332,222 @@ TEST_F(TaskBlockSegmentsTest, ShortRealEndBeforeRacingDumpEmitsNothing) {
   EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_SKIPPED_TOO_SHORT));
 }
 
+TEST(TaskBlockSegmentsCapTest, OnlyNonFinalDumpsAreCapped) {
+  EXPECT_EQ(OpenTaskBlockSegments::kCaptureCap, OpenTaskBlockSegments::captureLimit(false));
+  EXPECT_EQ(7u, OpenTaskBlockSegments::captureLimit(false, 7));
+  EXPECT_EQ(SIZE_MAX, OpenTaskBlockSegments::captureLimit(true)) << "stop captures all";
+  EXPECT_EQ(SIZE_MAX, OpenTaskBlockSegments::captureLimit(true, 7));
+}
+
+// More candidates than the cap: the oldest `cap` advance, the rest keep their open
+// segment untouched, and later dumps and exits report every tick exactly once.
+TEST_F(TaskBlockSegmentsTest, CandidatesBeyondTheCapKeepTheirSegmentOpen) {
+  constexpr int kThreads = 5;
+  constexpr size_t kCap = 2;
+  ThreadFilter::SlotID slots[kThreads];
+  u64 tokens[kThreads];
+  const u64 base = 10 * kMs;
+  for (int i = 0; i < kThreads; i++) {
+    slots[i] = filter.registerThread(kTid + 100 + i);
+    ASSERT_GE(slots[i], 0);
+    // Entry order is the reverse of the slot order: slot kThreads-1 is the oldest.
+    tokens[i] = tracker.enterBlockedRun(&filter, slots[i], OSThreadState::SLEEPING,
+                                        BlockRunOwner::TASK_BLOCK, base + (kThreads - i) * kMs);
+    ASSERT_NE(0ULL, tokens[i]);
+  }
+  const u64 first_dump = base + 20 * kMs;
+  RecordingSink sink;
+  {
+    OpenTaskBlockSegments segments(64);
+    segments.collectWithoutStacksForTest(&filter, &tracker, first_dump, false, kCap);
+    EXPECT_EQ(static_cast<int>(kCap), segments.emit(&sink, &filter, &tracker, first_dump, false));
+  }
+  ASSERT_EQ(kCap, sink.segments.size());
+  EXPECT_EQ(kThreads - kCap, static_cast<size_t>(Counters::getCounter(TASK_BLOCK_SEGMENTS_DEFERRED)));
+  EXPECT_EQ(kTid + 100 + kThreads - 1, sink.segments[0].tid) << "oldest first";
+  EXPECT_EQ(kTid + 100 + kThreads - 2, sink.segments[1].tid);
+
+  const u64 second_dump = base + 40 * kMs;
+  {
+    OpenTaskBlockSegments segments(64);
+    segments.collectWithoutStacksForTest(&filter, &tracker, second_dump, false, kCap);
+    // The two advanced segments are now the newest: the deferred ones go next.
+    EXPECT_EQ(static_cast<int>(kCap), segments.emit(&sink, &filter, &tracker, second_dump, false));
+  }
+  ASSERT_EQ(2 * kCap, sink.segments.size());
+  EXPECT_EQ(kTid + 100 + kThreads - 3, sink.segments[2].tid);
+  EXPECT_EQ(kTid + 100 + kThreads - 4, sink.segments[3].tid);
+  EXPECT_EQ(base + 3 * kMs, sink.segments[2].event._start)
+      << "a deferred segment is reported from its entry, not lost";
+  EXPECT_EQ(second_dump, sink.segments[2].event._end);
+
+  // Exits: reported-once threads resume from the dump, the never-captured one from entry.
+  for (int i = 0; i < kThreads; i++) {
+    BlockRunSnapshot snapshot;
+    ASSERT_TRUE(tracker.snapshotAndExitBlockedRun(
+        &filter, slots[i], WallClockBlockTracker::tokenGeneration(tokens[i]), &snapshot));
+    u64 entry = base + (kThreads - i) * kMs;
+    if (i == 0) {
+      EXPECT_FALSE(snapshot.segment_advanced) << "slot 0 was deferred by both dumps";
+      EXPECT_EQ(entry, snapshot.segment_start);
+    } else {
+      EXPECT_TRUE(snapshot.segment_advanced) << "slot " << i;
+    }
+  }
+}
+
+// Runs that emit() would reject without advancing keep the oldest starts; they must not
+// take the cap slots from an eligible run.
+TEST_F(TaskBlockSegmentsTest, RejectedRunsDoNotTakeCapSlotsFromEligibleOnes) {
+  constexpr size_t kCap = 2;
+  constexpr int kCrossed = 5;
+  const u64 base = 10 * kMs;
+  for (int i = 0; i < kCrossed; i++) {
+    ThreadFilter::SlotID crossed = filter.registerThread(kTid + 200 + i);
+    ASSERT_GE(crossed, 0);
+    ASSERT_NE(0ULL, tracker.enterBlockedRun(&filter, crossed, OSThreadState::SLEEPING,
+                                            BlockRunOwner::TASK_BLOCK, base + i * kMs));
+    ThreadFilter::Slot* identity = filter.slotForId(crossed);
+    ASSERT_TRUE(identity->enterContextWindow());
+    ASSERT_TRUE(identity->exitContextWindow());
+  }
+  const u64 eligible_start = base + 20 * kMs;
+  u64 token = enter(eligible_start);
+  const u64 dump = eligible_start + 5 * kMs;
+  RecordingSink sink;
+  OpenTaskBlockSegments segments(64);
+  segments.collectWithoutStacksForTest(&filter, &tracker, dump, false, kCap);
+  EXPECT_EQ(1, segments.emit(&sink, &filter, &tracker, dump, false));
+  ASSERT_EQ(1u, sink.segments.size());
+  EXPECT_EQ(kTid, sink.segments[0].tid) << "the eligible run, not an older crossed one";
+  EXPECT_EQ(0, Counters::getCounter(TASK_BLOCK_SEGMENTS_DEFERRED))
+      << "rejected runs are not candidates, so nothing is deferred";
+  EXPECT_TRUE(exitRun(token).segment_advanced);
+}
+
+// Runs that only the stack check rejects (an idle abandoned interval) keep the oldest starts.
+// Without rotation by last capture they would take every cap slot at every dump.
+TEST_F(TaskBlockSegmentsTest, StackRejectedRunsYieldCapSlotsToEligibleOnesAtLaterDumps) {
+  constexpr size_t kCap = 2;
+  constexpr int kAbandoned = 4;
+  constexpr int kEligible = 3;
+  const u64 base = 10 * kMs;
+  std::vector<int> abandoned_tids;
+  for (int i = 0; i < kAbandoned + kEligible; i++) {
+    int tid = kTid + 400 + i;
+    ThreadFilter::SlotID s = filter.registerThread(tid);
+    ASSERT_GE(s, 0);
+    ASSERT_NE(0ULL, tracker.enterBlockedRun(&filter, s, OSThreadState::SLEEPING,
+                                            BlockRunOwner::TASK_BLOCK, base + i * kMs));
+    if (i < kAbandoned) abandoned_tids.push_back(tid);
+  }
+  constexpr int kDumps = (kAbandoned + kEligible + kCap - 1) / kCap;
+  RecordingSink sink;
+  std::vector<int> reported;
+  for (int dump = 1; dump <= kDumps; dump++) {
+    const u64 now = base + 100 * kMs + dump * 10 * kMs;
+    OpenTaskBlockSegments segments(64);
+    segments.collectWithoutStacksForTest(&filter, &tracker, now, false, kCap, abandoned_tids);
+    segments.emit(&sink, &filter, &tracker, now, false);
+  }
+  for (const RecordedSegment& segment : sink.segments) reported.push_back(segment.tid);
+  std::sort(reported.begin(), reported.end());
+  for (int i = kAbandoned; i < kAbandoned + kEligible; i++) {
+    EXPECT_TRUE(std::binary_search(reported.begin(), reported.end(), kTid + 400 + i))
+        << "eligible run " << i << " was starved within " << kDumps << " dumps";
+  }
+  for (int tid : abandoned_tids) {
+    EXPECT_FALSE(std::binary_search(reported.begin(), reported.end(), tid));
+  }
+}
+
+// Runs that enter after a dump must not overtake a run that dump captured: its unreported
+// time starts at that dump, so it is older than theirs.
+TEST_F(TaskBlockSegmentsTest, FreshRunsDoNotStarveAPreviouslyCapturedRun) {
+  constexpr size_t kCap = 2;
+  u64 token = enter(10 * kMs);
+  const u64 first_dump = 20 * kMs;
+  RecordingSink sink;
+  {
+    OpenTaskBlockSegments segments(64);
+    segments.collectWithoutStacksForTest(&filter, &tracker, first_dump, false, kCap);
+    ASSERT_EQ(1, segments.emit(&sink, &filter, &tracker, first_dump, false));
+  }
+  for (size_t i = 0; i < kCap; i++) {
+    ThreadFilter::SlotID s = filter.registerThread(kTid + 500 + static_cast<int>(i));
+    ASSERT_GE(s, 0);
+    ASSERT_NE(0ULL, tracker.enterBlockedRun(&filter, s, OSThreadState::SLEEPING,
+                                            BlockRunOwner::TASK_BLOCK, first_dump + (i + 1) * kMs));
+  }
+  const u64 second_dump = first_dump + 20 * kMs;
+  {
+    OpenTaskBlockSegments segments(64);
+    segments.collectWithoutStacksForTest(&filter, &tracker, second_dump, false, kCap);
+    EXPECT_EQ(static_cast<int>(kCap), segments.emit(&sink, &filter, &tracker, second_dump, false));
+  }
+  ASSERT_EQ(1 + kCap, sink.segments.size());
+  const RecordedSegment* again = nullptr;
+  bool oldest_fresh = false;
+  bool newest_fresh = false;
+  for (size_t i = 1; i < sink.segments.size(); i++) {
+    if (sink.segments[i].tid == kTid) again = &sink.segments[i];
+    oldest_fresh |= sink.segments[i].tid == kTid + 500;
+    newest_fresh |= sink.segments[i].tid == kTid + 501;
+  }
+  ASSERT_NE(nullptr, again) << "fresh runs took every cap slot from the captured run";
+  EXPECT_EQ(first_dump, again->event._start);
+  EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_SEGMENTS_DEFERRED));
+  EXPECT_TRUE(oldest_fresh) << "the older fresh run takes the other slot";
+  EXPECT_FALSE(newest_fresh) << "the newest fresh run waits";
+  EXPECT_TRUE(exitRun(token).segment_advanced);
+}
+
+// A stamp written for run A (a dump that read A before A closed) must not mark the run B that
+// then opened on the same slot.
+TEST_F(TaskBlockSegmentsTest, StampOfAClosedRunDoesNotMarkTheNextRunOnTheSlot) {
+  u64 token_a = enter(10 * kMs);
+  WallClockBlockTracker::OpenSegment a;
+  ASSERT_TRUE(tracker.readOpenSegment(slot, a));
+  const u64 stamp = 15 * kMs;
+  exitRun(token_a);
+  u64 token_b = enter(20 * kMs);
+  WallClockBlockTracker::OpenSegment b;
+  ASSERT_TRUE(tracker.readOpenSegment(slot, b));
+  ASSERT_NE(a.generation(), b.generation());
+  tracker.stampSegmentAttempt(slot, a.generation(), stamp);
+  EXPECT_EQ(0u, tracker.segmentAttempt(slot, b.generation())) << "B was never captured";
+  tracker.stampSegmentAttempt(slot, b.generation(), stamp + kMs);
+  EXPECT_EQ(stamp + kMs, tracker.segmentAttempt(slot, b.generation()));
+  exitRun(token_b);
+}
+
+// Stop captures every candidate: collect() must not cap a final dump, and emit() reports all.
+TEST_F(TaskBlockSegmentsTest, FinalDumpBeyondTheCapEmitsEveryOpenSegment) {
+  const int kThreads = static_cast<int>(OpenTaskBlockSegments::kCaptureCap) + 3;
+  const u64 base = 10 * kMs;
+  std::vector<ThreadFilter::SlotID> slots;
+  for (int i = 0; i < kThreads; i++) {
+    ThreadFilter::SlotID s = filter.registerThread(kTid + 300 + i);
+    ASSERT_GE(s, 0);
+    slots.push_back(s);
+    ASSERT_NE(0ULL, tracker.enterBlockedRun(&filter, s, OSThreadState::SLEEPING,
+                                            BlockRunOwner::TASK_BLOCK, base + i * kMs));
+  }
+  const u64 dump = base + 1000 * kMs;
+  RecordingSink sink;
+  {
+    OpenTaskBlockSegments segments(64);
+    segments.collectWithoutStacksForTest(&filter, &tracker, dump, true);
+    EXPECT_EQ(kThreads, segments.emit(&sink, &filter, &tracker, dump, true));
+  }
+  EXPECT_EQ(static_cast<size_t>(kThreads), sink.segments.size());
+  EXPECT_EQ(0, Counters::getCounter(TASK_BLOCK_SEGMENTS_DEFERRED));
+  for (ThreadFilter::SlotID s : slots) {
+    WallClockBlockTracker::OpenSegment open;
+    EXPECT_FALSE(tracker.readOpenSegment(s, open)) << "stop closes every segment";
+  }
+}
+
 namespace {
 struct Segment {
   u64 generation;

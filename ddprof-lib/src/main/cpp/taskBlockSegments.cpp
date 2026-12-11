@@ -18,28 +18,56 @@
 #include "vmEntry.h"
 
 OpenTaskBlockSegments::~OpenTaskBlockSegments() {
+#ifdef UNIT_TEST
+  if (!_test_stack_infos.empty()) return;
+#endif
   if (_stacks != nullptr) {
     VM::jvmti()->Deallocate(reinterpret_cast<unsigned char*>(_stacks));
   }
 }
 
-void OpenTaskBlockSegments::collect(ThreadFilter* registry, WallClockBlockTracker* tracker) {
+void OpenTaskBlockSegments::collect(ThreadFilter* registry, WallClockBlockTracker* tracker,
+                                    bool final_dump) {
   DEBUG_ASSERT_NOT_IN_SIGNAL();
-  selectCandidates(registry, tracker, TSC::ticks());
+  selectCandidates(registry, tracker, TSC::ticks(), captureLimit(final_dump));
   captureStacks();
 }
 
 #ifdef UNIT_TEST
 void OpenTaskBlockSegments::collectWithoutStacksForTest(ThreadFilter* registry,
                                                         WallClockBlockTracker* tracker,
-                                                        u64 now_ticks) {
-  _stackless = true;
-  selectCandidates(registry, tracker, now_ticks);
+                                                        u64 now_ticks, bool final_dump, size_t cap,
+                                                        const std::vector<int>& stack_rejected_tids) {
+  selectCandidates(registry, tracker, now_ticks, captureLimit(final_dump, cap));
+  // Fake JVMTI infos through the production check: SLEEPING with a frame, or no frame.
+  _test_stack_infos.assign(_candidates.size(), jvmtiStackInfo{});
+  for (size_t i = 0; i < _candidates.size(); i++) {
+    bool rejected = std::find(stack_rejected_tids.begin(), stack_rejected_tids.end(),
+                              _candidates[i].tid) != stack_rejected_tids.end();
+    _test_stack_infos[i].state = JVMTI_THREAD_STATE_SLEEPING;
+    _test_stack_infos[i].frame_count = rejected ? 0 : 1;
+    _candidates[i].stack = static_cast<int>(i);
+  }
+  _stacks = _test_stack_infos.data();
 }
 #endif
 
+// The emit() rejections that need no stack. Selection applies them too, so a segment that
+// emit() would skip without advancing cannot take a cap slot ahead of an eligible one.
+static bool reportableSegment(ThreadFilter* registry, WallClockBlockTracker* tracker,
+                              ThreadFilter::SlotID slot, int tid,
+                              const WallClockBlockTracker::OpenSegment& segment,
+                              OSThreadState& state) {
+  ThreadFilter::Slot* identity = registry->activeSlotForId(slot, tid);
+  WallClockBlockTracker::BlockState* block = tracker->slotForId(slot);
+  state = block != nullptr ? block->activeBlockState() : OSThreadState::UNKNOWN;
+  return identity != nullptr && state != OSThreadState::UNKNOWN &&
+         block->blockGeneration() == segment.generation() &&
+         block->activeBlockRemainedOutsideContextWindow(identity);
+}
+
 void OpenTaskBlockSegments::selectCandidates(ThreadFilter* registry, WallClockBlockTracker* tracker,
-                                             u64 now_ticks) {
+                                             u64 now_ticks, size_t capture_limit) {
   for (ThreadFilter::SlotID slot = 0; slot < ThreadFilter::kMaxThreads; ++slot) {
     WallClockBlockTracker::OpenSegment segment;
     if (!tracker->readOpenSegment(slot, segment) ||
@@ -48,9 +76,25 @@ void OpenTaskBlockSegments::selectCandidates(ThreadFilter* registry, WallClockBl
     }
     ThreadFilter::Slot* identity = registry->slotForId(slot);
     int tid = identity != nullptr ? identity->nativeTid() : -1;
-    if (tid < 0 || registry->activeSlotForId(slot, tid) == nullptr) continue;
-    _candidates.push_back({slot, tid, segment, -1});
+    OSThreadState state;
+    if (tid < 0 || !reportableSegment(registry, tracker, slot, tid, segment, state)) continue;
+    u64 last_capture = tracker->segmentAttempt(slot, segment.generation());
+    _candidates.push_back({slot, tid, segment, std::max(last_capture, segment.start), -1});
   }
+  if (_candidates.size() > capture_limit) {
+    // Least recently captured or entered first: a run that entered after another's capture
+    // cannot overtake it, and a run that emit() rejects after capture (an idle abandoned
+    // interval) does not keep its old start. A deferred run is not advanced.
+    std::stable_sort(_candidates.begin(), _candidates.end(),
+                     [](const Candidate& a, const Candidate& b) {
+                       return a.rotation != b.rotation ? a.rotation < b.rotation
+                                                       : a.segment.start < b.segment.start;
+                     });
+    Counters::increment(TASK_BLOCK_SEGMENTS_DEFERRED,
+                        static_cast<long long>(_candidates.size() - capture_limit));
+    _candidates.resize(capture_limit);
+  }
+  for (const Candidate& candidate : _candidates) tracker->stampSegmentAttempt(candidate.slot, candidate.segment.generation(), now_ticks);
 }
 
 void OpenTaskBlockSegments::captureStacks() {
@@ -113,7 +157,6 @@ static jint expectedJvmtiState(OSThreadState state) {
 }
 
 bool OpenTaskBlockSegments::blockedInJvmti(const Candidate& candidate, OSThreadState state) const {
-  if (_stackless) return true;
   if (candidate.stack < 0) return false;
   const jvmtiStackInfo& info = _stacks[candidate.stack];
   jint expected = expectedJvmtiState(state);
@@ -129,14 +172,10 @@ int OpenTaskBlockSegments::emit(TaskBlockSegmentSink* sink, ThreadFilter* regist
         segment.control != candidate.segment.control) {
       continue;
     }
-    ThreadFilter::Slot* identity = registry->activeSlotForId(candidate.slot, candidate.tid);
-    WallClockBlockTracker::BlockState* block = tracker->slotForId(candidate.slot);
-    OSThreadState state = block != nullptr ? block->activeBlockState() : OSThreadState::UNKNOWN;
+    OSThreadState state;
     // Same rejections as the exit: a context crossing or a too-short segment.
-    if (identity == nullptr || state == OSThreadState::UNKNOWN ||
+    if (!reportableSegment(registry, tracker, candidate.slot, candidate.tid, segment, state) ||
         !blockedInJvmti(candidate, state) ||
-        block->blockGeneration() != segment.generation() ||
-        !block->activeBlockRemainedOutsideContextWindow(identity) ||
         checkTaskBlockDuration(segment.start, dump_ticks) != TaskBlockDurationCheck::ELIGIBLE) {
       continue;
     }

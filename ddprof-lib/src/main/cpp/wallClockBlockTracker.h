@@ -409,6 +409,12 @@ public:
     bool advanceOpenSegment(ThreadFilter::SlotID slot_id, const OpenSegment& segment,
                             u64 end_ticks, bool close_run);
 
+    // Dump rotation stamps, read and written only by the dump or stop thread under
+    // Profiler::_state_lock, so they need no atomics. A stamp carries the run generation it
+    // was written for, so a later run on the slot reads as never captured (0).
+    u64 segmentAttempt(ThreadFilter::SlotID slot_id, u64 generation) const;
+    void stampSegmentAttempt(ThreadFilter::SlotID slot_id, u64 generation, u64 dump_ticks);
+
     using TailFlush = std::function<bool(ThreadFilter::SlotID, int, bool)>;
     // Wired once before registry use. Only the drained stop path passes blocking=true;
     // elsewhere lock contention must retain the tail, not wait.
@@ -497,6 +503,9 @@ private:
     struct SegmentState {
         std::atomic<u64> control{0};
         std::atomic<u64> start[2]{};
+        // Dump-thread only: the run generation and dump ticks of the last capture.
+        u64 attempt_generation = 0;
+        u64 attempt_ticks = 0;
     };
     SegmentState* segmentForId(ThreadFilter::SlotID slot_id) const;
     void openSegment(ThreadFilter::SlotID slot_id, u64 generation, u64 start_ticks);
