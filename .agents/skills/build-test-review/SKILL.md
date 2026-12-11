@@ -58,7 +58,10 @@ for the build. The `ticket-writing` skill applies to every ticket edit and comme
    ends with a "Done:" line that names its output. Each part is self-contained: a
    fresh session can do it from the ticket alone.
 
-3. **Sub-sessions.** In Claude Code, run each sub-session as a fresh subagent: the
+3. **Sub-sessions.** Before S1, apply the [reviewer table](../pre-pr-review/SKILL.md#reviewer-table)
+   to the planned scope and verify that an approved reviewer is available where it
+   will run. If not, stop before implementation and arrange a fresh-review handoff.
+   In Claude Code, run each sub-session as a fresh subagent: the
    `Agent` tool with `general-purpose`, never `fork`, which inherits this conversation.
    The prompt names only the ticket, the part, the worktree and, for a fix round, the
    triaged findings or the failed checks, quoted, and any `blocked` check that the
@@ -128,17 +131,38 @@ for the build. The `ticket-writing` skill applies to every ticket edit and comme
 
 ## Pi
 
-In Pi, a `cd` does not persist between commands. After step 1, stop and ask the
-engineer to start Pi in the worktree with project trust, giving the command
-`cd <absolute path> && pi -a`, then to continue there with step 2. When the Build
-plan has several PRs, do the same for each later PR: create its worktree as step 1
-says, then ask the engineer to restart Pi in it with that command before that PR's
-work starts.
+Before S1, also confirm that native background delegation can enter the existing
+trusted worktree and that S3 can run without MCP. A missing or unverified capability
+requires a manual handoff before implementation: name the missing capability and
+ask the engineer to start Pi with project trust using `cd <absolute path> && pi -a`.
+If the reviewer is missing there too, arrange an approved fresh reviewer before S1.
+A manual handoff does not waive review or authorize a marker.
 
-In Pi, do not call a subagent tool for any purpose, also when an extension such as
-`pi-subagents` provides one. Say so, then run S1, S2 and S3 one after another in
-this session, with the same loop and stops. Pi has no review tool, so S2 follows
-`pre-pr-review` step 3 for a missing reviewer.
+Use native Pi background runs (`async: true`, `worktree: false`), with the literal
+absolute ticket worktree as `cwd` and no inherited conversation. The parent records the
+canonical path, branch and start SHA. Before its first edit, S1 independently checks
+all three and reports a benign denial from the target project's tool hook and a
+permitted operation. A matching cwd or inherited trust alone is not hook evidence.
+S1 is the sole implementation writer; repeat the checks before each fix run at its
+expected start SHA. If a started run fails, stop and report it without switching
+runners. `cd` does not persist across Pi tool calls; use literal checkout paths.
+
+S2 uses the first matching reviewer row for the actual committed range and each
+fix range, not the preflight prediction. Native Sphinx workers supply fresh review
+context; use a fresh native run for `/code-review` when that is the selected tool.
+The parent verifies the review's terminal state and exact base and head before
+triage. A partial report, a failed review or a report for another range is not a
+review pass.
+
+S3 runs in a fresh context without MCP. Verify server isolation at launch; a task
+instruction not to call MCP is not isolation. Create a fresh clone, then check out
+the reviewed SHA in a separate tool call using the literal absolute clone path.
+Verify that SHA and the clone's guard behavior before the checks. Keep the implementation
+branch unchanged. Only the parent records Jira evidence and writes the marker. It
+checks that HEAD still matches the reviewed and tested candidate; a new commit
+invalidates prior test evidence. Keep the existing round, cost and marker rules.
+
+See [Regression drive](regression-drive.md) for the disposable workflow fixture.
 
 ## `gh` in test drives
 
