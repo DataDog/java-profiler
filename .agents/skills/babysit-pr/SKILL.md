@@ -157,7 +157,18 @@ heads.
    and its `conclusion` is none of success/skipped/neutral — a queued or running
    check has `conclusion` null and is pending, never red; it is pending while
    `status` is not `completed` (REST statuses are lowercase: `queued`,
-   `in_progress`, `completed`); a status context is red or pending by its `state`. Then the comment surfaces, in
+   `in_progress`, `completed`); a status context is red or pending by its `state`.
+   A failed CI Opt-In check whose admitting label the PR no longer carries
+   (`$GH api repos/datadog/java-profiler/pulls/<n> --jq '.labels[].name'` — the
+   check name's caller names it: test-release → test:release, test-asan →
+   test:asan, test-tsan → test:tsan, fuzz → test:fuzz) is stale by intent —
+   the coverage was withdrawn — so it stops counting as red and is never
+   retried (a rerun re-evaluates the original label event, so the retry
+   would re-run withdrawn coverage and can cancel a newer run). The
+   check-dedupe rule above is unchanged: a fresh skipped check still
+   never masks an older non-skipped result. An unreadable label list
+   leaves the staleness unknown: the check counts as red for reporting,
+   but no rerun — a retry needs the labels proven current. Then the comment surfaces, in
    three REST reads: `$GH api --paginate repos/datadog/java-profiler/issues/<n>/comments?per_page=100`
    for top-level comments, `$GH api --paginate repos/datadog/java-profiler/pulls/<n>/reviews?per_page=100`
    for review bodies, and
@@ -215,22 +226,39 @@ heads.
    one `$GH run rerun --failed <run>` per workflow RUN, not per failing check —
    when two checks fail in the same run, a second rerun is refused while the
    first is in progress, so classify that run's other failed checks on a later
-   poll. Before any rerun, run
+   poll. Before any CI Opt-In rerun, also enumerate from the run's complete
+   paginated job list every caller the rerun would re-execute — every failed
+   job's caller, plus the families of failed-dependency skips (their failed
+   upstream shares the caller prefix) — and check each caller's admitting
+   label against the PR's current labels (step 1's mapping): if any of them
+   is withdrawn, or the job list or the label read is incomplete, skip the
+   workflow rerun entirely and log the remaining red checks — `rerun
+   --failed` re-executes every failed job under the original event's label
+   snapshot, so one withdrawn caller poisons the whole rerun and re-running
+   a single caller alone is not possible. Before any rerun, run
    `python3 utils/babysit-retry-guard.py --run <run> --repo datadog/java-profiler`
    (it resolves `gh` like this loop does): it decides from run state, not
    checks, because a newer run is invisible to check dedupe until it
    publishes a check — and rerunning the older run would re-enter its
    concurrency group and cancel it. The guard says `wait` when either:
-   - a newer not-yet-completed run of the same workflow, PR and head SHA
-     holds a group the rerun would re-enter: runs of another PR sharing
-     the branch name hold their own PR-scoped group and never block; a
-     candidate blocks when a job of the same caller failed in the failed
-     run and still runs in the candidate, or when the candidate's caller
-     has finished setup but not yet created its cells (the pre-matrix
+   - a newer not-yet-completed run of the same workflow, event scope
+     (PR-scoped for every pull_request* event, branch-ref for every
+     other event — push and manual dispatch share the branch group) and
+     head SHA holds a group the rerun would re-enter: runs of another PR
+     sharing the branch name hold their own PR-scoped group and never
+     block, and neither does a PR run block a push retry; a candidate
+     blocks when a job of the same caller failed in the failed run and
+     still runs in the candidate, when the candidate's caller has
+     finished setup but not yet created its cells (the pre-matrix
      window: matrix cells of one caller share its job-level group, a
      job-level group is held from cell creation while the job runs, and
      rerun --failed re-executes every job that neither succeeded nor was
-     skipped);
+     skipped), or when the candidate has not yet proven the failed caller
+     un-admitted (its bare skipped entry is absent — the pre-listing
+     window), or when any cell family the caller carried (the callee
+     matrix names the failed run's own cells reveal) has no entry in
+     the candidate yet — the missing family's cells may be about to
+     start;
    - the revision of the workflow file that GitHub actually ran (the PR
      merge ref for pull_request runs, the branch head otherwise) declares
      a top-level run-level group, which the run itself holds, so even

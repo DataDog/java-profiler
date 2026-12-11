@@ -51,7 +51,12 @@ case "\$1 \$2" in
   api\ repos/*/actions/runs/*)
     cat "$TEMP_DIR/cases/detail-\${2##*/}.json" ;;
   api\ repos/*/actions/workflows/*/runs*)
-    cat "$TEMP_DIR/cases/list.json" ;;
+    pg=\${2##*page=}
+    if [ -f "$TEMP_DIR/cases/list-p\$pg.json" ]; then
+      cat "$TEMP_DIR/cases/list-p\$pg.json"
+    else
+      cat "$TEMP_DIR/cases/list.json"
+    fi ;;
   *)
     echo "gh stub: unexpected call: \$*" >&2; exit 1 ;;
 esac
@@ -74,12 +79,23 @@ jobs() { # <run-id> <json> — write the run's jobs fixture (every page)
 jobs_page() { # <run-id> <page> <json> — fixture for exactly that page
   printf '%s' "$3" > "$TEMP_DIR/cases/jobs-$1-p$2.json"
 }
-list() { printf '%s' "$1" > "$TEMP_DIR/cases/list.json"; }
+list() { # <json> — write the runs fixture (total_count auto-injected)
+  case "$1" in
+    *total_count*) printf '%s' "$1" > "$TEMP_DIR/cases/list.json" ;;
+    *) python3 - "$TEMP_DIR/cases/list.json" "$1" <<'PY'
+import json, sys
+runs = json.loads(sys.argv[2])["workflow_runs"]
+json.dump({"total_count": len(runs), "workflow_runs": runs}, open(sys.argv[1], "w"))
+PY
+      ;;
+  esac
+}
+list_raw() { printf '%s' "$1" > "$TEMP_DIR/cases/list.json"; }
 # The workflow file the guard fetches to detect a run-level (top-level)
 # concurrency group; the default has only job-level groups (ci-opt-in.yml).
 wf() { # <yaml body>
   printf '{"content": "%s", "encoding": "base64"}' \
-    "$(printf '%s' "$1" | base64 -w0)" > "$TEMP_DIR/cases/workflow-file.json"
+    "$(printf '%s' "$1" | base64 | tr -d '\n')" > "$TEMP_DIR/cases/workflow-file.json"
 }
 wf 'name: CI Opt-In
 on:
@@ -205,14 +221,14 @@ jobs 46878498705 "$OVERLAP_JOBS"
 list "{\"workflow_runs\":[$(run_json 46878498705 in_progress pull_request "$SHA")]}"
 run_guard "$FAILED_RUN"
 if [ $GUARD_RC -eq 0 ] && [[ "$GUARD_OUT" == wait:* ]] \
-  && grep -q "actions/workflows/123456/runs?branch=fix%2Fc%2B%2B-alloc&per_page=100" "$CALLS"; then pass; else
+  && grep -q "actions/workflows/123456/runs?branch=fix%2Fc%2B%2B-alloc&head_sha=" "$CALLS"; then pass; else
   fail "special-chars branch must be encoded and still wait (rc=$GUARD_RC out=$GUARD_OUT)"; fi
 detail "$FAILED_RUN" "$DETAIL"
 
 # 12. A different opt-in's active run (here CI Opt-In's asan job against a
 #     failed release run; job names disjoint) has its own concurrency group:
 #     the retry is safe and the watcher must not burn its window waiting.
-jobs 46878498706 '{"total_count":1,"jobs":[{"name":"test-asan / linux cell","conclusion":null,"status":"in_progress"}]}'
+jobs 46878498706 '{"total_count":2,"jobs":[{"name":"test-asan / linux cell","conclusion":null,"status":"in_progress"},{"name":"test-matrix","conclusion":"skipped","status":"completed"}]}'
 list "{\"workflow_runs\":[$(run_json 46878498706 in_progress pull_request "$SHA")]}"
 run_guard "$FAILED_RUN"
 if [ $GUARD_RC -eq 0 ] && [[ "$GUARD_OUT" == retry:* ]]; then pass; else
@@ -377,7 +393,7 @@ wf 'name: CI Run
 concurrency:
   group: pr-ci_1104
 '
-jobs 46878498720 '{"total_count":1,"jobs":[{"name":"release-automation-tests","conclusion":null,"status":"in_progress"}]}'
+jobs 46878498720 '{"total_count":2,"jobs":[{"name":"release-automation-tests","conclusion":null,"status":"in_progress"},{"name":"test-matrix","conclusion":"skipped","status":"completed"}]}'
 jobs 46878498721 "$OVERLAP_JOBS"
 list "{\"workflow_runs\":[$(run_json 46878498720 in_progress pull_request "$SHA"),$(run_json 46878498721 in_progress pull_request "$SHA")]}"
 run_guard "$FAILED_RUN"
@@ -390,7 +406,7 @@ if [ $GUARD_RC -eq 0 ] && [[ "$GUARD_OUT" == *"run 46878498721"* ]]; then pass; 
 wf_ref() { # <git ref> <yaml body>
   local sref=${1//\//_}
   printf '{"content": "%s", "encoding": "base64"}' \
-    "$(printf '%s' "$2" | base64 -w0)" > "$TEMP_DIR/cases/wf-$sref.json"
+    "$(printf '%s' "$2" | base64 | tr -d '\n')" > "$TEMP_DIR/cases/wf-$sref.json"
 }
 wf_default_off() { rm -f "$TEMP_DIR/cases/workflow-file.json"; }
 wf_default_on() {
@@ -402,7 +418,7 @@ jobs:
 '
 }
 MERGE_REF="refs/pull/1104/merge"
-DISJOINT_JOBS='{"total_count":1,"jobs":[{"name":"release-automation-tests","conclusion":null,"status":"in_progress"}]}'
+DISJOINT_JOBS='{"total_count":2,"jobs":[{"name":"release-automation-tests","conclusion":null,"status":"in_progress"},{"name":"test-matrix","conclusion":"skipped","status":"completed"}]}'
 
 # 26. The Bits repro: a branch predating the opt-in workflow — the file is
 #     absent at the branch head (404) but the PR merge ref GitHub executed
@@ -482,8 +498,8 @@ wf_default_on
 #     cells hold ONE job-level group (pr-ci-optin-<pr>-asan), so name
 #     disjointness must not fool the guard into cancelling the active
 #     attempt — jobs compare by caller.
-jobs "$FAILED_RUN" '{"total_count":1,"jobs":[{"name":"test-asan / cell a (x)","conclusion":"failure"}]}'
-jobs 46878498723 '{"total_count":1,"jobs":[{"name":"test-asan / cell b (y)","conclusion":null,"status":"in_progress"}]}'
+jobs "$FAILED_RUN" '{"total_count":1,"jobs":[{"name":"test-asan / cell (ax)","conclusion":"failure"}]}'
+jobs 46878498723 '{"total_count":1,"jobs":[{"name":"test-asan / cell (by)","conclusion":null,"status":"in_progress"}]}'
 list "{\"workflow_runs\":[$(run_json 46878498723 in_progress pull_request "$SHA")]}"
 run_guard "$FAILED_RUN"
 if [ $GUARD_RC -eq 0 ] && [[ "$GUARD_OUT" == wait:* ]]; then pass; else
@@ -494,7 +510,7 @@ jobs "$FAILED_RUN" "$FAILED_JOBS"
 #     re-executes only the failed jobs, so an active release-only run does
 #     not block the retry of a failed ASan cell of the same PR.
 jobs "$FAILED_RUN" '{"total_count":2,"jobs":[{"name":"test-release / cell","conclusion":"success"},{"name":"test-asan / cell","conclusion":"failure"}]}'
-jobs 46878498724 '{"total_count":1,"jobs":[{"name":"test-release / cell","conclusion":null,"status":"in_progress"}]}'
+jobs 46878498724 '{"total_count":2,"jobs":[{"name":"test-release / cell","conclusion":null,"status":"in_progress"},{"name":"test-asan","conclusion":"skipped","status":"completed"}]}'
 list "{\"workflow_runs\":[$(run_json 46878498724 in_progress pull_request "$SHA")]}"
 run_guard "$FAILED_RUN"
 if [ $GUARD_RC -eq 0 ] && [[ "$GUARD_OUT" == retry:* ]]; then pass; else
@@ -513,8 +529,8 @@ if [ $GUARD_RC -eq 0 ] && [[ "$GUARD_OUT" == wait:* ]]; then pass; else
 #     only failures: with a failure on another caller, only the cancelled
 #     job's caller matches the candidate, so counting failures alone would
 #     wrongly retry and cancel it.
-jobs "$FAILED_RUN" '{"total_count":2,"jobs":[{"name":"test-release / cell","conclusion":"failure"},{"name":"test-asan / cell c (z)","conclusion":"cancelled"}]}'
-jobs 46878498726 '{"total_count":1,"jobs":[{"name":"test-asan / cell d (w)","conclusion":null,"status":"in_progress"}]}'
+jobs "$FAILED_RUN" '{"total_count":2,"jobs":[{"name":"test-release / cell","conclusion":"failure"},{"name":"test-asan / cell (cz)","conclusion":"cancelled"}]}'
+jobs 46878498726 '{"total_count":1,"jobs":[{"name":"test-asan / cell (dw)","conclusion":null,"status":"in_progress"}]}'
 list "{\"workflow_runs\":[$(run_json 46878498726 in_progress pull_request "$SHA")]}"
 run_guard "$FAILED_RUN"
 if [ $GUARD_RC -eq 0 ] && [[ "$GUARD_OUT" == wait:* ]]; then pass; else
@@ -524,8 +540,8 @@ jobs "$FAILED_RUN" "$FAILED_JOBS"
 # 35. A candidate's already-completed job holds no group anymore: a
 #     succeeded asan cell in the candidate must not block the retry of a
 #     failed asan cell while only the release cell still runs.
-jobs "$FAILED_RUN" '{"total_count":1,"jobs":[{"name":"test-asan / cell e (v)","conclusion":"failure"}]}'
-jobs 46878498727 '{"total_count":2,"jobs":[{"name":"test-asan / cell f (u)","conclusion":"success","status":"completed"},{"name":"test-release / cell","conclusion":null,"status":"in_progress"}]}'
+jobs "$FAILED_RUN" '{"total_count":1,"jobs":[{"name":"test-asan / cell (ev)","conclusion":"failure"}]}'
+jobs 46878498727 '{"total_count":2,"jobs":[{"name":"test-asan / cell (fu)","conclusion":"success","status":"completed"},{"name":"test-release / cell","conclusion":null,"status":"in_progress"}]}'
 list "{\"workflow_runs\":[$(run_json 46878498727 in_progress pull_request "$SHA")]}"
 run_guard "$FAILED_RUN"
 if [ $GUARD_RC -eq 0 ] && [[ "$GUARD_OUT" == retry:* ]]; then pass; else
@@ -536,8 +552,8 @@ jobs "$FAILED_RUN" "$FAILED_JOBS"
 #     --failed together with its whole cell family; the failed upstream
 #     itself carries the caller prefix, so the group already blocks and
 #     the candidate waits.
-jobs "$FAILED_RUN" '{"total_count":2,"jobs":[{"name":"test-asan / cache-jdks","conclusion":"failure"},{"name":"test-asan / cell g (t)","conclusion":"skipped"}]}'
-jobs 46878498728 '{"total_count":1,"jobs":[{"name":"test-asan / cell h (s)","conclusion":null,"status":"in_progress"}]}'
+jobs "$FAILED_RUN" '{"total_count":2,"jobs":[{"name":"test-asan / cache-jdks","conclusion":"failure"},{"name":"test-asan / cell (gt)","conclusion":"skipped"}]}'
+jobs 46878498728 '{"total_count":1,"jobs":[{"name":"test-asan / cell (hs)","conclusion":null,"status":"in_progress"}]}'
 list "{\"workflow_runs\":[$(run_json 46878498728 in_progress pull_request "$SHA")]}"
 run_guard "$FAILED_RUN"
 if [ $GUARD_RC -eq 0 ] && [[ "$GUARD_OUT" == wait:* ]]; then pass; else
@@ -547,8 +563,8 @@ jobs "$FAILED_RUN" "$FAILED_JOBS"
 # 37. A label-gated top-level skip (bare name, no caller prefix) never
 #     reruns: a failed release opt-in run must not wait on an active ASan
 #     run of the same PR and commit.
-jobs "$FAILED_RUN" '{"total_count":3,"jobs":[{"name":"test-release / cell r (q)","conclusion":"failure"},{"name":"test-asan","conclusion":"skipped"},{"name":"test-tsan","conclusion":"skipped"}]}'
-jobs 46878498729 '{"total_count":1,"jobs":[{"name":"test-asan / cell h (s)","conclusion":null,"status":"in_progress"}]}'
+jobs "$FAILED_RUN" '{"total_count":3,"jobs":[{"name":"test-release / cell (rq)","conclusion":"failure"},{"name":"test-asan","conclusion":"skipped"},{"name":"test-tsan","conclusion":"skipped"}]}'
+jobs 46878498729 '{"total_count":2,"jobs":[{"name":"test-asan / cell (hs)","conclusion":null,"status":"in_progress"},{"name":"test-release","conclusion":"skipped","status":"completed"}]}'
 list "{\"workflow_runs\":[$(run_json 46878498729 in_progress pull_request "$SHA")]}"
 run_guard "$FAILED_RUN"
 if [ $GUARD_RC -eq 0 ] && [[ "$GUARD_OUT" == retry:* ]]; then pass; else
@@ -567,8 +583,8 @@ jobs "$FAILED_RUN" "$FAILED_JOBS"
 
 # 39. A multi-page candidate is read whole before the groups compare: a
 #     truncated read would turn this provable retry into a permanent wait.
-jobs "$FAILED_RUN" '{"total_count":1,"jobs":[{"name":"test-asan / cell a (v)","conclusion":"failure"}]}'
-jobs_page 46878498731 1 "$(python3 -c 'import json; print(json.dumps({"total_count":150,"jobs":[{"name":"filler %d"%i,"conclusion":"success","status":"completed"} for i in range(100)]}))')"
+jobs "$FAILED_RUN" '{"total_count":1,"jobs":[{"name":"test-asan / cell (av)","conclusion":"failure"}]}'
+jobs_page 46878498731 1 "$(python3 -c 'import json; print(json.dumps({"total_count":150,"jobs":[{"name":"filler %d"%i,"conclusion":"success","status":"completed"} for i in range(99)]+[{"name":"test-asan","conclusion":"skipped","status":"completed"}]}))')"
 jobs_page 46878498731 2 "$(python3 -c 'import json; print(json.dumps({"total_count":150,"jobs":[{"name":"filler1 %d"%i,"conclusion":"success","status":"completed"} for i in range(49)]+[{"name":"other-caller / cell","conclusion":None,"status":"in_progress"}]}))')"
 list "{\"workflow_runs\":[$(run_json 46878498731 in_progress pull_request "$SHA")]}"
 run_guard "$FAILED_RUN"
@@ -583,7 +599,7 @@ FORK_RUN=46878498601
 detail "$FORK_RUN" "{\"id\":$FORK_RUN,\"workflow_id\":123456,\"name\":\"CI Opt-In\",\
 \"head_branch\":\"fork-branch\",\"head_sha\":\"$SHA\",\"event\":\"pull_request\",\
 \"path\":\".github/workflows/ci-opt-in.yml\",\"status\":\"completed\"}"
-jobs "$FORK_RUN" '{"total_count":1,"jobs":[{"name":"test-asan / cell a (v)","conclusion":"failure"}]}'
+jobs "$FORK_RUN" '{"total_count":1,"jobs":[{"name":"test-asan / cell (av)","conclusion":"failure"}]}'
 jobs 46878498732 '{"total_count":1,"jobs":[{"name":"other-caller / cell","conclusion":null,"status":"in_progress"}]}'
 list "{\"workflow_runs\":[$(run_json 46878498732 in_progress pull_request "$SHA")]}"
 run_guard "$FORK_RUN"
@@ -593,8 +609,9 @@ if [ $GUARD_RC -eq 0 ] && [[ "$GUARD_OUT" == wait:* ]]; then pass; else
 # 41. The page cap is ten: a candidate that completes exactly at page ten
 #     is read whole and proves its groups; a lower cap would make it
 #     unknown and wait forever.
-jobs "$FAILED_RUN" '{"total_count":1,"jobs":[{"name":"test-asan / cell a (v)","conclusion":"failure"}]}'
-for pg in 1 2 3 4 5 6 7 8 9; do
+jobs "$FAILED_RUN" '{"total_count":1,"jobs":[{"name":"test-asan / cell (av)","conclusion":"failure"}]}'
+jobs_page 46878498733 1 "$(python3 -c 'import json; print(json.dumps({"total_count":1000,"jobs":[{"name":"filler %d"%i,"conclusion":"success","status":"completed"} for i in range(99)]+[{"name":"test-asan","conclusion":"skipped","status":"completed"}]}))')"
+for pg in 2 3 4 5 6 7 8 9; do
   jobs_page 46878498733 "$pg" "$(python3 -c 'import json; print(json.dumps({"total_count":1000,"jobs":[{"name":"filler %d"%i,"conclusion":"success","status":"completed"} for i in range(100)]}))')"
 done
 jobs_page 46878498733 10 "$(python3 -c 'import json; print(json.dumps({"total_count":1000,"jobs":[{"name":"filler9 %d"%i,"conclusion":"success","status":"completed"} for i in range(99)]+[{"name":"other-caller / cell","conclusion":None,"status":"in_progress"}]}))')"
@@ -610,7 +627,7 @@ MAL_RUN=46878498602
 detail "$MAL_RUN" "{\"id\":$MAL_RUN,\"workflow_id\":123456,\"name\":\"CI Opt-In\",\
 \"head_branch\":\"$BRANCH\",\"head_sha\":\"$SHA\",\"event\":\"pull_request\",\
 \"path\":\".github/workflows/ci-opt-in.yml\",\"pull_requests\":[{\"url\":\"x\"}],\"status\":\"completed\"}"
-jobs "$MAL_RUN" '{"total_count":1,"jobs":[{"name":"test-asan / cell a (v)","conclusion":"failure"}]}'
+jobs "$MAL_RUN" '{"total_count":1,"jobs":[{"name":"test-asan / cell (av)","conclusion":"failure"}]}'
 jobs 46878498734 '{"total_count":1,"jobs":[{"name":"other-caller / cell","conclusion":null,"status":"in_progress"}]}'
 list "{\"workflow_runs\":[$(run_json 46878498734 in_progress pull_request "$SHA")]}"
 run_guard "$MAL_RUN"
@@ -634,7 +651,7 @@ rm -f "$TEMP_DIR/cases/detail-$TARGET_RUN.json"
 
 # 44. A jobs response without total_count cannot prove the list complete:
 #     the candidate's groups are unknown and the guard waits.
-jobs "$FAILED_RUN" '{"total_count":1,"jobs":[{"name":"test-asan / cell a (v)","conclusion":"failure"}]}'
+jobs "$FAILED_RUN" '{"total_count":1,"jobs":[{"name":"test-asan / cell (av)","conclusion":"failure"}]}'
 printf '%s' '{"jobs":[{"name":"other-caller / cell","conclusion":null,"status":"in_progress"}]}' > "$TEMP_DIR/cases/jobs-46878498736.json"
 list "{\"workflow_runs\":[$(run_json 46878498736 in_progress pull_request "$SHA")]}"
 run_guard "$FAILED_RUN"
@@ -645,8 +662,8 @@ jobs "$FAILED_RUN" "$FAILED_JOBS"
 # 45. A candidate that completes exactly on page one (len == total_count)
 #     is complete: the guard must not fetch a second page and fall to
 #     unknown on a 10-page walk over an empty tail.
-jobs "$FAILED_RUN" '{"total_count":1,"jobs":[{"name":"test-asan / cell a (v)","conclusion":"failure"}]}'
-jobs_page 46878498737 1 "$(python3 -c 'import json; print(json.dumps({"total_count":100,"jobs":[{"name":"filler %d"%i,"conclusion":"success","status":"completed"} for i in range(99)]+[{"name":"other-caller / cell","conclusion":None,"status":"in_progress"}]}))')"
+jobs "$FAILED_RUN" '{"total_count":1,"jobs":[{"name":"test-asan / cell (av)","conclusion":"failure"}]}'
+jobs_page 46878498737 1 "$(python3 -c 'import json; print(json.dumps({"total_count":100,"jobs":[{"name":"filler %d"%i,"conclusion":"success","status":"completed"} for i in range(98)]+[{"name":"test-asan","conclusion":"skipped","status":"completed"}]+[{"name":"other-caller / cell","conclusion":None,"status":"in_progress"}]}))')"
 jobs_page 46878498737 2 '{"total_count":100,"jobs":[]}'
 list "{\"workflow_runs\":[$(run_json 46878498737 in_progress pull_request "$SHA")]}"
 run_guard "$FAILED_RUN"
@@ -680,7 +697,7 @@ jobs 46878498739 '{"total_count":1,"jobs":[{"name":"other-caller / cell","conclu
 list "{\"workflow_runs\":[$(run_json 46878498739 in_progress pull_request "$SHA" 1104)]}"
 printf '\xef\xbb\xbfconcurrency:\n  group: pr-ci\n' \
   > "$TEMP_DIR/cases/wf-bom-body"
-BOM_B64=$(base64 -w0 "$TEMP_DIR/cases/wf-bom-body")
+BOM_B64=$(base64 "$TEMP_DIR/cases/wf-bom-body" | tr -d '\n')
 printf '{"content": "%s", "encoding": "base64"}' "$BOM_B64" \
   > "$TEMP_DIR/cases/workflow-file.json"
 run_guard "$BOM_RUN"
@@ -711,8 +728,8 @@ jobs "$FAILED_RUN" "$FAILED_JOBS"
 # 49. A caller whose setup jobs completed but whose cells are not created
 #     yet still holds its group: the pre-matrix window. The release retry
 #     must wait, not cancel the cells the candidate is about to start.
-jobs "$FAILED_RUN" '{"total_count":1,"jobs":[{"name":"test-release / cell r (q)","conclusion":"failure"}]}'
-jobs 46878498741 '{"total_count":2,"jobs":[{"name":"test-release / cache-jdks / cache-amd64 (8)","conclusion":"success","status":"completed"},{"name":"test-asan / cell h (s)","conclusion":null,"status":"in_progress"}]}'
+jobs "$FAILED_RUN" '{"total_count":1,"jobs":[{"name":"test-release / cell (rq)","conclusion":"failure"}]}'
+jobs 46878498741 '{"total_count":2,"jobs":[{"name":"test-release / cache-jdks / cache-amd64 (8)","conclusion":"success","status":"completed"},{"name":"test-asan / cell (hs)","conclusion":null,"status":"in_progress"}]}'
 list "{\"workflow_runs\":[$(run_json 46878498741 in_progress pull_request "$SHA")]}"
 run_guard "$FAILED_RUN"
 if [ $GUARD_RC -eq 0 ] && [[ "$GUARD_OUT" == wait:* ]]; then pass; else
@@ -722,12 +739,156 @@ jobs "$FAILED_RUN" "$FAILED_JOBS"
 # 50. A skipped cell does not prove the matrix materialised: a candidate
 #     whose only visible asan cell is skipped (musl filtered out) may still
 #     be about to create its glibc cells, so the caller still blocks.
-jobs "$FAILED_RUN" '{"total_count":1,"jobs":[{"name":"test-asan / cell a (v)","conclusion":"failure"}]}'
-jobs 46878498742 '{"total_count":2,"jobs":[{"name":"test-asan / test-linux-musl-amd64 (8, asan, regular)","conclusion":"skipped","status":"completed"},{"name":"test-release / cell r (q)","conclusion":null,"status":"in_progress"}]}'
+jobs "$FAILED_RUN" '{"total_count":1,"jobs":[{"name":"test-asan / cell (av)","conclusion":"failure"}]}'
+jobs 46878498742 '{"total_count":2,"jobs":[{"name":"test-asan / test-linux-musl-amd64 (8, asan, regular)","conclusion":"skipped","status":"completed"},{"name":"test-release / cell (rq)","conclusion":null,"status":"in_progress"}]}'
 list "{\"workflow_runs\":[$(run_json 46878498742 in_progress pull_request "$SHA")]}"
 run_guard "$FAILED_RUN"
 if [ $GUARD_RC -eq 0 ] && [[ "$GUARD_OUT" == wait:* ]]; then pass; else
   fail "skipped-only cells must keep the caller pre-matrix (rc=$GUARD_RC out=$GUARD_OUT)"; fi
+jobs "$FAILED_RUN" "$FAILED_JOBS"
+
+# 51. The pre-listing window: a just-started candidate lists only its
+#     direct top-level job (fuzz running); the failed caller (release)
+#     appears neither as a nested job nor as its bare not-admitted entry,
+#     so its admission is unknown and the guard waits.
+jobs "$FAILED_RUN" '{"total_count":1,"jobs":[{"name":"test-release / cell (rq)","conclusion":"failure"}]}'
+jobs 46878498743 '{"total_count":1,"jobs":[{"name":"fuzz","conclusion":null,"status":"in_progress"}]}'
+list "{\"workflow_runs\":[$(run_json 46878498743 in_progress pull_request "$SHA")]}"
+run_guard "$FAILED_RUN"
+if [ $GUARD_RC -eq 0 ] && [[ "$GUARD_OUT" == wait:* ]]; then pass; else
+  fail "pre-listing window must fail safe to wait (rc=$GUARD_RC out=$GUARD_OUT)"; fi
+jobs "$FAILED_RUN" "$FAILED_JOBS"
+
+# 52. A push-event run holds the branch-ref group (pr-ci_refs/heads/...);
+#     a pull_request run of the same SHA holds the PR group (pr-ci_1104).
+#     The push retry never shares the PR run's group, so the PR candidate
+#     cannot block it — even when its jobs overlap.
+PUSH_RUN=46878498606
+detail "$PUSH_RUN" "{\"id\":$PUSH_RUN,\"workflow_id\":123456,\"name\":\"CI Run\",\
+\"head_branch\":\"$BRANCH\",\"head_sha\":\"$SHA\",\"event\":\"push\",\
+\"path\":\".github/workflows/ci.yml\",\"status\":\"completed\"}"
+jobs "$PUSH_RUN" '{"total_count":1,"jobs":[{"name":"test-matrix / linux cell","conclusion":"failure"}]}'
+jobs 46878498744 "$OVERLAP_JOBS"
+list "{\"workflow_runs\":[$(run_json 46878498744 in_progress pull_request "$SHA" 1104)]}"
+wf 'name: CI Run
+concurrency:
+  group: pr-ci_refs/heads/prof-16995
+'
+run_guard "$PUSH_RUN"
+if [ $GUARD_RC -eq 0 ] && [[ "$GUARD_OUT" == retry:* ]]; then pass; else
+  fail "push-run retry must ignore same-SHA PR candidates (rc=$GUARD_RC out=$GUARD_OUT)"; fi
+rm -f "$TEMP_DIR/cases/detail-$PUSH_RUN.json"
+
+wf 'name: CI Opt-In
+on:
+  pull_request:
+    types: [synchronize, reopened, labeled]
+jobs:
+  test-release:
+    concurrency:
+      group: pr-ci-optin-1-release
+'
+
+# 53. Every pull_request* event shares the PR-scoped group: a
+#     pull_request_target candidate of the same PR blocks the retry.
+jobs 46878498745 "$OVERLAP_JOBS"
+list "{\"workflow_runs\":[$(run_json 46878498745 in_progress pull_request_target "$SHA" 1104)]}"
+run_guard "$FAILED_RUN"
+if [ $GUARD_RC -eq 0 ] && [[ "$GUARD_OUT" == wait:* ]]; then pass; else
+  fail "pull_request_target candidate must share the PR scope (rc=$GUARD_RC out=$GUARD_OUT)"; fi
+jobs "$FAILED_RUN" "$FAILED_JOBS"
+
+# 54. A candidate whose fuzz finished (bare success) proves the fuzz
+#     caller released: a failed fuzz run may retry while another opt-in
+#     caller still runs in the candidate.
+jobs "$FAILED_RUN" '{"total_count":1,"jobs":[{"name":"fuzz","conclusion":"failure"}]}'
+jobs 46878498746 '{"total_count":2,"jobs":[{"name":"fuzz","conclusion":"success","status":"completed"},{"name":"test-release / cell","conclusion":null,"status":"in_progress"}]}'
+list "{\"workflow_runs\":[$(run_json 46878498746 in_progress pull_request "$SHA")]}"
+run_guard "$FAILED_RUN"
+if [ $GUARD_RC -eq 0 ] && [[ "$GUARD_OUT" == retry:* ]]; then pass; else
+  fail "completed fuzz must not block the retry (rc=$GUARD_RC out=$GUARD_OUT)"; fi
+jobs "$FAILED_RUN" "$FAILED_JOBS"
+
+# 55. A manual dispatch run keys on the branch ref, the same group as a
+#     push run: a queued dispatch candidate of the same branch and SHA
+#     blocks the push retry.
+DISPATCH_RUN=46878498607
+detail "$DISPATCH_RUN" "{\"id\":$DISPATCH_RUN,\"workflow_id\":123456,\"name\":\"CI Run\",\
+\"head_branch\":\"$BRANCH\",\"head_sha\":\"$SHA\",\"event\":\"push\",\
+\"path\":\".github/workflows/ci.yml\",\"status\":\"completed\"}"
+jobs "$DISPATCH_RUN" '{"total_count":1,"jobs":[{"name":"test-matrix / linux cell","conclusion":"failure"}]}'
+jobs 46878498747 "$OVERLAP_JOBS"
+list "{\"workflow_runs\":[$(run_json 46878498747 queued workflow_dispatch "$SHA")]}"
+run_guard "$DISPATCH_RUN"
+if [ $GUARD_RC -eq 0 ] && [[ "$GUARD_OUT" == wait:* ]]; then pass; else
+  fail "dispatch candidate must share the push-run group (rc=$GUARD_RC out=$GUARD_OUT)"; fi
+rm -f "$TEMP_DIR/cases/detail-$DISPATCH_RUN.json"
+
+# 56. An active replacement can sit beyond the first listing page: the
+#     guard follows pages, so the run still blocks the retry.
+jobs "$FAILED_RUN" "$FAILED_JOBS"
+printf '%s' '{"total_count":1,"workflow_runs":[]}' > "$TEMP_DIR/cases/list-p1.json"
+printf '%s' "{\"total_count\":1,\"workflow_runs\":[$(run_json 46878498748 in_progress pull_request "$SHA" 1104)]}" > "$TEMP_DIR/cases/list-p2.json"
+jobs 46878498748 "$OVERLAP_JOBS"
+run_guard "$FAILED_RUN"
+if [ $GUARD_RC -eq 0 ] && [[ "$GUARD_OUT" == wait:* ]]; then pass; else
+  fail "replacement on a later listing page must block the retry (rc=$GUARD_RC out=$GUARD_OUT)"; fi
+rm -f "$TEMP_DIR/cases/list-p1.json" "$TEMP_DIR/cases/list-p2.json"
+
+# 57. A listing without total_count cannot prove it is complete: the
+#     set of replacements is unknown and the guard waits.
+list_raw "{\"workflow_runs\":[]}"
+run_guard "$FAILED_RUN"
+if [ $GUARD_RC -eq 0 ] && [[ "$GUARD_OUT" == wait:* ]]; then pass; else
+  fail "listing without total_count must fail safe to wait (rc=$GUARD_RC out=$GUARD_OUT)"; fi
+
+# 58. The listing page cap is ten: a candidate that completes exactly at
+#     page ten is read whole; a lower cap would make it unknown and wait.
+for pg in 1 2 3 4 5 6 7 8 9; do
+  python3 - "$TEMP_DIR/cases/list-p$pg.json" <<'PY'
+import json, sys
+runs = [{"id": 100000 + i, "status": "completed", "event": "pull_request",
+         "head_sha": "x", "pull_requests": [{"number": 1104}]} for i in range(10)]
+json.dump({"total_count": 91, "workflow_runs": runs}, open(sys.argv[1], "w"))
+PY
+done
+printf '%s' "{\"total_count\":91,\"workflow_runs\":[$(run_json 46878498749 in_progress pull_request "$SHA" 1104)]}" > "$TEMP_DIR/cases/list-p10.json"
+jobs 46878498749 '{"total_count":2,"jobs":[{"name":"other-caller / cell","conclusion":null,"status":"in_progress"},{"name":"test-matrix","conclusion":"skipped","status":"completed"}]}'
+run_guard "$FAILED_RUN"
+if [ $GUARD_RC -eq 0 ] && [[ "$GUARD_OUT" == retry:* ]]; then pass; else
+  fail "page-ten listing completion must be read whole (rc=$GUARD_RC out=$GUARD_OUT)"; fi
+rm -f "$TEMP_DIR"/cases/list-p*.json
+
+# 59. A discharged-looking caller still blocks while a cell family it
+#     carried has no entry: the missing family's cells may be about to
+#     start, and cell creation is a scheduling detail, not a guarantee.
+jobs "$FAILED_RUN" '{"total_count":2,"jobs":[{"name":"test-release / glibc-cell (8)","conclusion":"failure"},{"name":"test-release / musl-cell (8, musl)","conclusion":"skipped"}]}'
+jobs 46878498750 '{"total_count":3,"jobs":[{"name":"test-release / glibc-cell (8)","conclusion":"success","status":"completed"},{"name":"test-release / cache-jdks","conclusion":"success","status":"completed"},{"name":"other-caller / cell","conclusion":null,"status":"in_progress"}]}'
+list "{\"workflow_runs\":[$(run_json 46878498750 in_progress pull_request "$SHA")]}"
+run_guard "$FAILED_RUN"
+if [ $GUARD_RC -eq 0 ] && [[ "$GUARD_OUT" == wait:* ]]; then pass; else
+  fail "absent cell family must keep the caller blocking (rc=$GUARD_RC out=$GUARD_OUT)"; fi
+jobs "$FAILED_RUN" "$FAILED_JOBS"
+
+# 60. Any entry of the family — skipped included — proves it
+#     materialised: the caller discharges once every family is listed.
+jobs "$FAILED_RUN" '{"total_count":2,"jobs":[{"name":"test-release / glibc-cell (8)","conclusion":"failure"},{"name":"test-release / musl-cell (8, musl)","conclusion":"skipped"}]}'
+jobs 46878498751 '{"total_count":3,"jobs":[{"name":"test-release / glibc-cell (8)","conclusion":"success","status":"completed"},{"name":"test-release / musl-cell (8, musl)","conclusion":"skipped","status":"completed"},{"name":"other-caller / cell","conclusion":null,"status":"in_progress"}]}'
+list "{\"workflow_runs\":[$(run_json 46878498751 in_progress pull_request "$SHA")]}"
+run_guard "$FAILED_RUN"
+if [ $GUARD_RC -eq 0 ] && [[ "$GUARD_OUT" == retry:* ]]; then pass; else
+  fail "skipped family entry must discharge the caller (rc=$GUARD_RC out=$GUARD_OUT)"; fi
+jobs "$FAILED_RUN" "$FAILED_JOBS"
+
+# 61. Families come from two-segment cells only: a failed nested setup
+#     job (three segments) names no family, so a fully-listed candidate
+#     discharges and the retry proceeds.
+jobs "$FAILED_RUN" '{"total_count":2,"jobs":[{"name":"test-asan / glibc-cell (8)","conclusion":"failure"},{"name":"test-asan / cache-jdks / cache-amd64 (8)","conclusion":"failure"}]}'
+jobs 46878498752 '{"total_count":3,"jobs":[{"name":"test-asan / glibc-cell (8)","conclusion":"success","status":"completed"},{"name":"test-asan / musl-cell (8, musl)","conclusion":"skipped","status":"completed"},{"name":"other-caller / cell","conclusion":null,"status":"in_progress"}]}'
+list "{\"workflow_runs\":[$(run_json 46878498752 in_progress pull_request "$SHA")]}"
+run_guard "$FAILED_RUN"
+if [ $GUARD_RC -eq 0 ] && [[ "$GUARD_OUT" == retry:* ]]; then pass; else
+  fail "three-segment setup jobs must not name a family (rc=$GUARD_RC out=$GUARD_OUT)"; fi
 jobs "$FAILED_RUN" "$FAILED_JOBS"
 
 wf_default_on

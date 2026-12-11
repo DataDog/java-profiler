@@ -6,17 +6,24 @@ Decides, from run state alone, whether rerunning a failed workflow run is safe.
 Check-name dedupe cannot see a newer replacement run before it publishes a
 check, and rerunning the older run would re-enter the shared concurrency
 group and cancel that replacement. A candidate blocks the retry when it
-belongs to the same PR and a job of the same caller failed in the failed
-run and is still running in the candidate — matrix cells of one caller
-share its job-level group (the four CI Opt-In opt-ins), a job-level group
-is held only while the job runs, and rerun --failed re-executes every
-job that neither succeeded nor was skipped — or when the revision of
-the workflow file GitHub ran (the PR merge ref for pull_request runs)
-declares a top-level group,
+shares the failed run's event scope (PR-scoped for every pull_request*
+event, branch-ref for push) and a job of the same caller failed in the
+failed run and is still running in the candidate — matrix cells of one
+caller share its job-level group (the four CI Opt-In opt-ins), a
+job-level group is held only while the job runs, and rerun --failed
+re-executes every job that neither succeeded nor was skipped — or when
+the revision of the workflow file GitHub ran (the PR merge ref for
+pull_request runs) declares a top-level group,
 which the run itself holds, so even disjoint rerun jobs (rerun --failed)
 cancel each other. Runs of another PR that share the branch name hold
-their own PR-scoped group and never block. Empty, skipped-only,
-completed-only or page-capped job lists leave the groups unknown and fail safe to `wait`.
+their own PR-scoped group and never block, and neither does a PR run
+block a push retry (the group templates differ). A candidate that has
+not yet proven the failed caller un-admitted (no bare skipped entry, no
+nested job — the pre-listing window), or that is missing any cell family
+the caller carried (the missing family's cells may be about to start —
+cell creation is a scheduling detail, not a guarantee), also fails safe
+to `wait`, as do empty, skipped-only, completed-only or page-capped job
+lists.
 Prints one line starting with `wait` or `retry` and exits 0 for either
 decision; a failed API call exits 1 with the error on stderr — the caller
 then also skips the rerun that poll.
@@ -32,26 +39,30 @@ import sys
 from urllib.parse import quote
 
 
+def bare(name):
+    """A job segment with its trailing parenthesised suffix (nested parens
+    included) dropped; unbalanced text stands unchanged."""
+    while name.endswith(")"):
+        depth = 0
+        for i in range(len(name) - 1, -1, -1):
+            if name[i] == ")":
+                depth += 1
+            elif name[i] == "(":
+                depth -= 1
+                if depth == 0:
+                    name = name[:i].rstrip()
+                    break
+        else:
+            return name
+    return name
+
+
 def group_key(name):
     """The caller a job belongs to: matrix cells of one caller share its
     job-level concurrency group (every cell of test-asan holds
     pr-ci-optin-<pr>-asan), so jobs compare by caller — the segment before
-    ' / ' with the trailing parenthesised suffix (nested parens included)
-    dropped."""
-    key = name.split(" / ")[0]
-    while key.endswith(")"):
-        depth = 0
-        for i in range(len(key) - 1, -1, -1):
-            if key[i] == ")":
-                depth += 1
-            elif key[i] == "(":
-                depth -= 1
-                if depth == 0:
-                    key = key[:i].rstrip()
-                    break
-        else:
-            return key  # unbalanced: no trailing group to drop
-    return key
+    ' / '."""
+    return bare(name.split(" / ")[0])
 
 
 def run_jobs(repo, run_id):
@@ -70,6 +81,13 @@ def run_jobs(repo, run_id):
     return None
 
 
+def event_scope(event):
+    """The group's keying: PR number for every pull_request* event, the
+    branch ref (github.ref) for everything else — push and manual
+    dispatch share the branch group."""
+    return "pr" if event.startswith("pull_request") else "ref"
+
+
 def pr_numbers(run):
     """The run's PR numbers, skipping malformed entries."""
     numbers = set()
@@ -77,6 +95,26 @@ def pr_numbers(run):
         if isinstance(pr, dict) and isinstance(pr.get("number"), int):
             numbers.add(pr["number"])
     return numbers
+
+
+def run_listing(repo, workflow_id, branch, sha):
+    """Every run of the workflow on the branch at the head SHA, following
+    pages — the head_sha filter narrows server-side, and pagination
+    leaves no replacement invisible behind newer runs. None when the
+    listing cannot be read completely."""
+    runs = []
+    for page in range(1, 11):
+        data = gh_api(
+            "repos/%s/actions/workflows/%s/runs?branch=%s&head_sha=%s&per_page=100&page=%d"
+            % (repo, workflow_id, quote(branch, safe=""), sha, page)
+        )
+        total = data.get("total_count")
+        if total is None:
+            return None
+        runs.extend(data.get("workflow_runs", []))
+        if len(runs) >= total:
+            return runs
+    return None
 
 
 def run_level_group(repo, run, sha):
@@ -150,29 +188,40 @@ def main():
 
     failed = gh_api("repos/%s/actions/runs/%s" % (args.repo, args.run))
     branch, sha = failed["head_branch"], failed["head_sha"]
-    # One page of 100 recent runs: any active replacement is among the newest.
-    # The branch is quoted: git allows '+', '#', '&' and '%' in names, and a
-    # raw name would silently change the filter instead of failing the call.
-    listing = gh_api(
-        "repos/%s/actions/workflows/%s/runs?branch=%s&per_page=100"
-        % (args.repo, failed["workflow_id"], quote(branch, safe=""))
-    )
+    # The head_sha filter narrows server-side and pagination reads the
+    # listing whole. The branch is quoted: git allows '+', '#', '&' and '%'
+    # in names, and a raw name would silently change the filter instead of
+    # failing the call. An unreadable listing leaves the replacements
+    # unknown, so the guard fails safe.
+    listing = run_listing(args.repo, failed["workflow_id"], branch, sha)
+    if listing is None:
+        print(
+            "wait: the run listing for workflow %s on %s is unreadable; not retrying"
+            % (failed["name"], args.run)
+        )
+        return 0
     active = [
         r
-        for r in listing["workflow_runs"]
+        for r in listing
         # REST documents no closed status set, so anything not completed may
-        # still publish fresh checks ("pending" occurs in the wild).
+        # still publish fresh checks ("pending" occurs in the wild). The
+        # group template keys on the PR number for pull_request runs and
+        # on the branch ref for every other event (push and manual
+        # dispatch share the branch group), so only runs of the failed
+        # run's scope can share its group.
         if r["status"] != "completed"
-        and r["event"] == "pull_request"
+        and event_scope(r["event"]) == event_scope(failed["event"])
         and r["head_sha"] == sha
     ]
 
     where = "%s@%s" % (branch, sha[:8])
     failed_prs = pr_numbers(failed)
-    # A run of another PR that shares the branch name and SHA holds its own
-    # PR-scoped group (both group kinds embed the PR number); a payload
-    # without PR numbers cannot be excluded, so such runs stay candidates.
-    same_pr = [r for r in active if not failed_prs or not pr_numbers(r)
+    # For pull_request runs, a run of another PR that shares the branch name
+    # and SHA holds its own PR-scoped group (the group embeds the PR number);
+    # a payload without PR numbers cannot be excluded, so such runs stay
+    # candidates. Push runs hold the branch-ref group and all of them match.
+    same_pr = [r for r in active if event_scope(failed["event"]) != "pr"
+               or not failed_prs or not pr_numbers(r)
                or failed_prs & pr_numbers(r)]
     if not same_pr:
         print(
@@ -188,10 +237,18 @@ def main():
     # skip (bare name, no prefix) re-evaluates the false gate and never
     # reruns.
     failed_keys = set()
+    failed_families = {}
     failed_jobs = run_jobs(args.repo, args.run)
     if failed_jobs is not None:
         failed_keys = {group_key(j["name"]) for j in failed_jobs
                        if j.get("conclusion") not in ("success", "skipped")}
+        # Every cell family (callee matrix name, suffix stripped) the
+        # failed run's callers carried; a candidate is only proven
+        # discharged once it lists each of them.
+        for j in failed_jobs:
+            segments = j["name"].split(" / ")
+            if len(segments) == 2 and segments[1].rstrip().endswith(")"):
+                failed_families.setdefault(group_key(j["name"]), set()).add(bare(segments[1]))
     run = None
     if failed_keys:
         for r in same_pr:
@@ -222,7 +279,32 @@ def main():
                      and len(j["name"].split(" / ")) == 2
                      and j["name"].split(" / ")[1].rstrip().endswith(")")}
             active_keys |= nested - cells
-            if not active_keys or active_keys & failed_keys:
+            # A failed caller the candidate never names is unknown
+            # admission: in the pre-listing window neither its bare
+            # not-admitted entry (conclusion skipped) nor its first nested
+            # job has appeared, so the cells it would run cannot be ruled
+            # out — wait. Only a bare entry with conclusion skipped (never
+            # admitted) or success (fuzz finished), or a nested family,
+            # proves the caller holds nothing.
+            bare_done = {group_key(j["name"]) for j in jobs
+                         if " / " not in j["name"]
+                         and j.get("conclusion") in ("skipped", "success")}
+            unknown = failed_keys - bare_done - nested
+            # A discharged-looking caller still blocks while any cell
+            # family it carried in the failed run has no entry here:
+            # cell creation is a scheduling detail, not a guarantee, and
+            # the missing family's cells may be about to start (any
+            # entry — skipped included — proves the family materialised).
+            family_gaps = set()
+            for caller, wanted in failed_families.items():
+                if caller in bare_done:
+                    continue  # proven not admitted: it carries no families
+                listed = {bare(j["name"].split(" / ")[1]) for j in jobs
+                          if group_key(j["name"]) == caller
+                          and len(j["name"].split(" / ")) == 2}
+                if wanted - listed:
+                    family_gaps.add(caller)
+            if not active_keys or unknown or family_gaps or active_keys & failed_keys:
                 run = r
                 break
         if run is None and same_pr and run_level_group(args.repo, failed, sha):
