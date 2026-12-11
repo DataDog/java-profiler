@@ -288,9 +288,12 @@ mkdir -p "${PARENT_DIR}"
     mtime=$(stat -c %Y "${lock_file}" 2>/dev/null || stat -f %m "${lock_file}" 2>/dev/null) || return 1
     [ $(( $(date +%s) - mtime )) -lt 30 ]
   }
-  holder_alive() {
-    local h
-    h="$(pid_of)"
+  # Judge the liveness of ONE record: callers pass the pid they read so the
+  # verdict and the reclaimed bytes are the same observation — a fallback
+  # publisher that lands between the read and the mv changes the content and
+  # the rename-verify restores it instead of deleting a live claim.
+  record_live() {
+    local h="$1"
     [[ "${h}" =~ ^[0-9]+$ ]] || return 1
     if [[ "${h}" == "${lock_owner_pid}" ]]; then
       # A record of our own pid is either pid reuse of a dead prior run or a
@@ -307,6 +310,9 @@ mkdir -p "${PARENT_DIR}"
     # cache): the heartbeat decides — a recently touched lock has an owner
     # we cannot see; a stale one belongs to a crashed installer.
     lock_recently_touched
+  }
+  holder_alive() {
+    record_live "$(pid_of)"
   }
   # Linux and macOS stat differ; both print device:inode. -L dereferences
   # the /dev/fd/9 symlink to the open file's inode (plain stat reports the
@@ -332,7 +338,7 @@ mkdir -p "${PARENT_DIR}"
     # Returns 0 when this process now owns the lock name, 1 to retry.
     local owner_pid tpid
     owner_pid="$(pid_of)"
-    if [[ "${owner_pid}" =~ ^[0-9]+$ ]] && holder_alive; then
+    if record_live "${owner_pid}"; then
       return 1
     fi
     if [ ! -e "${lock_file}" ]; then
@@ -450,10 +456,15 @@ mkdir -p "${PARENT_DIR}"
         sleep 0.2
         continue
       fi
-      # Take the name: rename aside, restore any content that grew a new
-      # numeric owner between our read and the mv, then record our pid for
-      # no-flock hosts.
+      # Take the name: judge the record we are about to remove with one
+      # read, then rename aside and restore any content that grew a new
+      # numeric owner between that read and the mv.
       owner_pid="$(pid_of)"
+      if record_live "${owner_pid}"; then
+        flock -u 9
+        sleep 0.2
+        continue
+      fi
       trash="${lock_file}.stale.$$"
       if ! mv "${lock_file}" "${trash}" 2>/dev/null; then
         flock -u 9

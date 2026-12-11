@@ -115,7 +115,13 @@ QUARANTINED_ENTRIES=""
 scenario_status() {
   local config="$1" scenario="$2" status="$3" log="$4"
   local q
-  if [ "${status}" = "fail" ] && q=$(quarantine_find "${config}" "${scenario}" "${log}"); then
+  if [ "${status}" = "fail" ] &&
+     q=$(quarantine_find "${config}" "${scenario}" "${log}") &&
+     { [ "${QUARANTINE_HAS_SIGNATURE[${q}]}" -eq 0 ] ||
+       QUARANTINE_LIST="${QUARANTINE_LIST}" "${HERE}/validate-quarantine.sh" >/dev/null; }; then
+    # A signed match excuses only when the WHOLE list still passes the CI
+    # validation — the runner rejects invalid entries outright, so a signed
+    # entry beyond its review window must keep the failure gating here too.
     QUAR_CFG_ENTRIES+="- \`${config}/${scenario}\` — ${QUARANTINE_TICKETS[${q}]}, review_by ${QUARANTINE_REVIEW_BY[${q}]}, ${QUARANTINE_REASONS[${q}]}"$'\n'
     SCENARIO_STATUS_OUT="quarantined"
   else
