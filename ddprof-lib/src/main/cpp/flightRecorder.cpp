@@ -696,14 +696,31 @@ Lookup::VTableReceiverEntry Lookup::resolveVTableReceiverCached(void *sym, jint 
     // the cache hit so the class pool never keeps a first-come unknown, and
     // reconcile the provisional method row filled from the heuristic.
     if (bci != BCI_VTABLE_RECEIVER && cached->second.resolved) {
+      // The unknown state may have interned the raw "+0x" name; a
+      // confirmed-hidden verdict needs the canonical ".0x" class entry so
+      // the receiver joins the ordinary method frames of the same class.
+      // Re-resolve with the verdict's normalization and take the fresh ids.
+      VTableReceiverEntry refreshed{0, false, true, bci, cached->second.provisional_row};
+      char canon_buf[4096];
+      if (resolveVTableReceiver((VMSymbol *)sym, canon_buf, sizeof(canon_buf), &refreshed.class_id,
+                                /*normalize_hidden=*/bci == BCI_VTABLE_RECEIVER_HIDDEN,
+                                &refreshed.hidden)) {
+        recordClassHidden(refreshed.class_id, bci == BCI_VTABLE_RECEIVER_HIDDEN,
+                          refreshed.hidden);
+        cached->second = refreshed;
+        // A full class dictionary yields class id 0 for unrelated receivers,
+        // which then share one row; never flip a shared row.
+        if (refreshed.class_id != 0 && refreshed.provisional_row != nullptr) {
+          refreshed.provisional_row->_class = refreshed.class_id;
+          refreshed.provisional_row->_hidden = bci == BCI_VTABLE_RECEIVER_HIDDEN;
+        }
+        return refreshed;
+      }
+      // Re-resolution failed (Symbol freed between samples): keep the old
+      // entry and still record the verdict's hidden bit against its class.
       recordClassHidden(cached->second.class_id, bci == BCI_VTABLE_RECEIVER_HIDDEN,
                         cached->second.hidden);
       cached->second.verdict = bci;
-      // A full class dictionary yields class id 0 for unrelated receivers,
-      // which then share one row; never flip a shared row.
-      if (cached->second.class_id != 0 && cached->second.provisional_row != nullptr) {
-        cached->second.provisional_row->_hidden = bci == BCI_VTABLE_RECEIVER_HIDDEN;
-      }
     }
     return cached->second;
   }
