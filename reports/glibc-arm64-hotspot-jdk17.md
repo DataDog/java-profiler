@@ -5,7 +5,7 @@ title: glibc-arm64-hotspot-jdk17
 
 ## glibc-arm64-hotspot-jdk17 - ✅ PASS
 
-**Date:** 2026-12-11 10:55:45 EST
+**Date:** 2026-12-11 10:58:25 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: glibc-arm64-hotspot-jdk17
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 78 |
-| Sample Rate | 1.30/sec |
-| Health Score | 81% |
-| Threads | 7 |
-| Allocations | 65 |
+| CPU Samples | 83 |
+| Sample Rate | 1.38/sec |
+| Health Score | 86% |
+| Threads | 8 |
+| Allocations | 48 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 15 |
-| Sample Rate | 0.25/sec |
-| Health Score | 16% |
-| Threads | 7 |
-| Allocations | 11 |
+| CPU Samples | 18 |
+| Sample Rate | 0.30/sec |
+| Health Score | 19% |
+| Threads | 8 |
+| Allocations | 12 |
 
 <details>
-<summary>CPU Timeline (1 unique values: 13-13 cores)</summary>
+<summary>CPU Timeline (2 unique values: 13-44 cores)</summary>
 
 ```
-1797004306 13
-1797004311 13
-1797004316 13
-1797004321 13
-1797004326 13
-1797004331 13
-1797004336 13
-1797004341 13
-1797004346 13
-1797004351 13
-1797004356 13
-1797004361 13
-1797004366 13
-1797004371 13
-1797004376 13
-1797004381 13
-1797004386 13
-1797004391 13
-1797004396 13
-1797004401 13
+1797004377 13
+1797004382 13
+1797004387 13
+1797004392 13
+1797004397 13
+1797004402 13
+1797004407 13
+1797004412 13
+1797004417 13
+1797004422 13
+1797004427 13
+1797004432 13
+1797004437 13
+1797004442 13
+1797004447 13
+1797004452 13
+1797004457 13
+1797004462 13
+1797004467 13
+1797004472 13
 ```
 </details>
 
