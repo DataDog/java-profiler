@@ -216,6 +216,10 @@ mkdir -p "${PARENT_DIR}"
   archive=""
   stage=""
   release_lock_record() {
+    # Only an acquired lock is released: a timed-out waiter must never
+    # truncate the active installer's record, even if it carries this
+    # installer's own pid number (a foreign namespace's pid can match).
+    [[ -n "${lock_owned:-}" ]] || return 0
     # Empty the owner record on exit: the heartbeat stops here, so a fresh
     # mtime would otherwise make an immediate repeat call wait out the
     # 30s liveness window. Only our own record; a displaced claim is left
@@ -385,11 +389,12 @@ mkdir -p "${PARENT_DIR}"
         # Fresh claim: atomic publish, then take the kernel lock on the
         # claimed inode and hold it for the whole install.
         if publish_claim; then
-          if ! exec 9<"${lock_file}"; then
-            # A concurrent reclaimer moved the freshly claimed file between
-            # the create and this open; retry within the deadline.
-            sleep 0.2
-            continue
+          # Read-write: NFS with server-side locking rejects exclusive flock
+          # on a read-only fd. <> creates when missing (an empty record is
+          # handled by the grace protocol) and never truncates.
+          if ! exec 9<>"${lock_file}"; then
+            echo "ERROR: Cannot open lock file for writing: ${lock_file}" >&2
+            exit 1
           fi
           if [ ! -f "${lock_file}" ] || [ -L "${lock_file}" ]; then
             echo "ERROR: Lock path is not a regular file: ${lock_file}" >&2
@@ -415,13 +420,11 @@ mkdir -p "${PARENT_DIR}"
       fi
       # Existing file: wait for the kernel lock, which its owner (if any)
       # holds for the whole install and loses on death.
-      # Read-only fd: flock needs no write permission, and a missing file
-      # fails here instead of being silently created empty.
-      if ! exec 9<"${lock_file}"; then
-        # A concurrent reclaimer moved the file between the existence check
-        # and this open; retry within the deadline.
-        sleep 0.2
-        continue
+      # Read-write: NFS with server-side locking rejects exclusive flock on
+      # a read-only fd; <> never truncates an existing record.
+      if ! exec 9<>"${lock_file}"; then
+        echo "ERROR: Cannot open lock file for writing: ${lock_file}" >&2
+        exit 1
       fi
       if [ ! -f "${lock_file}" ] || [ -L "${lock_file}" ]; then
         echo "ERROR: Lock path is not a regular file: ${lock_file}" >&2
@@ -474,7 +477,7 @@ mkdir -p "${PARENT_DIR}"
       fi
       # Re-lock the CLAIMED inode: the retired one must not stand guard for
       # an install performed under the new file's name.
-      exec 9<"${lock_file}"
+      exec 9<>"${lock_file}"
       if ! flock -w "$((deadline - SECONDS))" 9; then
         echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
         exit 1
@@ -558,9 +561,11 @@ mkdir -p "${PARENT_DIR}"
           exit 1
           ;;
       esac
-    elif tar tzf "${archive}" >/dev/null 2>&1; then
-      if ! verify_sha256 "${ZING_SHA256}" "${archive}"; then
-        echo "ERROR: Zing archive SHA-256 does not match pinned ${ZING_SHA256}: ${DOWNLOAD_URL}" >&2
+    elif verify_sha256 "${ZING_SHA256}" "${archive}"; then
+      # Digest first: an unexpected HTTP 200 body must not be decompressed
+      # and parsed before its checksum is checked.
+      if ! tar tzf "${archive}" >/dev/null 2>&1; then
+        echo "ERROR: Zing archive is not a readable gzip tarball: ${DOWNLOAD_URL}" >&2
         exit 1
       fi
       stage=$(mktemp -d "${PARENT_DIR}/.zing-stage.XXXXXXXX")
@@ -600,7 +605,12 @@ mkdir -p "${PARENT_DIR}"
       echo "Installed Zing JDK ${VERSION} (${ARCH}) to ${DEST}" >&2
       exit 0
     else
-      echo "WARN: Zing download attempt ${attempt}/${attempts} is not a gzip tar archive: ${DOWNLOAD_URL}" >&2
+      # Digest first, tarball second: name the reason the attempt is retried.
+      if verify_sha256 "${ZING_SHA256}" "${archive}"; then
+        echo "WARN: Zing download attempt ${attempt}/${attempts} is not a gzip tar archive: ${DOWNLOAD_URL}" >&2
+      else
+        echo "WARN: Zing download attempt ${attempt}/${attempts} does not match the pinned SHA-256: ${DOWNLOAD_URL}" >&2
+      fi
     fi
 
     [[ "${attempt}" -eq "${attempts}" ]] || sleep 5

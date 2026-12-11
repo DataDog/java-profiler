@@ -64,7 +64,8 @@ runs:
             ZING_VERSION="${{ inputs.version }}"
             EXPECTED_SHA=$(./utils/install-zing.sh --print-sha256 \
               --version="${ZING_VERSION%-zing}" --arch="${{ inputs.arch }}")
-            if [ "$(cat "jdks/jdk${{ inputs.version }}/.zing-sha256" 2>/dev/null || true)" != "${EXPECTED_SHA}" ]; then
+            if [ "$(cat "jdks/jdk${{ inputs.version }}/.zing-sha256" 2>/dev/null || true)" != "${EXPECTED_SHA}" ] ||
+               [ ! -x "jdks/jdk${{ inputs.version }}/bin/java" ]; then
               ./utils/install-zing.sh --version="${ZING_VERSION%-zing}" \
                 --arch="${{ inputs.arch }}" --libc=glibc \
                 --dest="jdks/jdk${{ inputs.version }}"

@@ -216,7 +216,8 @@ PATH="$FAKE_BIN:/usr/bin:/bin" ZING_HOST_OS=Linux FAKE_CURL_CALLS="$CALLS" \
   bash "$INSTALLER" --version=21 --arch=x64 --dest="$DEST1" >/dev/null 2>&1
 assert_eq 2 "$(wc -l < "$CALLS" | tr -d ' ')" "stale marker triggers re-download"
 
-# 4. SHA-256 mismatch fails without retrying and leaves dest absent
+# 4. SHA-256 mismatch: every attempt is rejected before the archive is
+# parsed, then the run fails without touching the destination.
 DEST_BADSHA="$TEMP_DIR/badsha"
 CALLS_BADSHA="$TEMP_DIR/calls-badsha"
 : > "$CALLS_BADSHA"
@@ -226,8 +227,9 @@ out=$(PATH="$FAKE_BIN:/usr/bin:/bin" ZING_HOST_OS=Linux FAKE_CURL_CALLS="$CALLS_
   FAKE_SHA_MODE=mismatch \
   bash "$INSTALLER" --version=17 --arch=aarch64 --dest="$DEST_BADSHA" 2>&1) || rc=$?
 assert_eq 1 "$rc" "sha mismatch exits 1"
-assert_eq 1 "$(wc -l < "$CALLS_BADSHA" | tr -d ' ')" "sha mismatch does not retry"
-assert_contains "$out" "SHA-256 does not match" "sha mismatch message"
+assert_eq 5 "$(wc -l < "$CALLS_BADSHA" | tr -d ' ')" "sha mismatch retries every attempt"
+assert_contains "$out" "does not match the pinned SHA-256" "sha mismatch message"
+assert_contains "$out" "Could not download a valid Zing archive" "sha mismatch exhausts attempts"
 [[ ! -e "$DEST_BADSHA" ]] && pass || fail "sha mismatch leaves dest absent"
 
 # 5. HTTP 404 fails without retrying
