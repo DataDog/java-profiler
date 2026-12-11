@@ -320,6 +320,12 @@ expect_step "edit injects" v2 native-agents.ts \
 expect_step "a failed call does not inject" v2 native-agents.ts \
   "[{\"op\":\"after\",\"tool\":\"read\",\"input\":{\"filePath\":\"$CPP_FILE\"},\"result\":{\"output\":\"ORIGINAL\"},\"status\":\"error\"}]" \
   0 text ORIGINAL
+expect_step "an unguarded tool does not inject (v1)" v1 native-agents.ts \
+  "[{\"op\":\"after\",\"tool\":\"grep\",\"input\":{\"filePath\":\"$CPP_FILE\"},\"result\":{\"output\":\"ORIGINAL\"}}]" \
+  0 text ORIGINAL
+expect_step "an unguarded tool does not inject (v2)" v2 native-agents.ts \
+  "[{\"op\":\"after\",\"tool\":\"grep\",\"input\":{\"filePath\":\"$CPP_FILE\"},\"result\":{\"output\":\"ORIGINAL\"}}]" \
+  0 text ORIGINAL
 mv "$REPO/$NATIVE_INSTRUCTIONS" "$TEMP_DIR/instructions.bak"
 expect_step "missing instructions file injects nothing" v1 native-agents.ts \
   "[$(read_covered)]" 0 text ORIGINAL
