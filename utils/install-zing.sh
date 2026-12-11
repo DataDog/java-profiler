@@ -276,6 +276,11 @@ mkdir -p "${PARENT_DIR}"
     kill -0 "${h}" 2>/dev/null || return 1
     ps -ww -p "${h}" -o command= 2>/dev/null | grep -q "install-zing.sh"
   }
+  # Linux and macOS stat differ; both print device:inode for an open fd's
+  # file via /dev/fd (Linux) or /dev/fd (macOS) — empty when unavailable.
+  inode_of() {
+    stat -c '%d:%i' "$1" 2>/dev/null || stat -f '%d:%i' "$1" 2>/dev/null || true
+  }
   try_claim_lock() {
     # Returns 0 when this process now owns the lock name, 1 to retry.
     local owner_pid tpid
@@ -293,6 +298,7 @@ mkdir -p "${PARENT_DIR}"
     if [[ ! "${owner_pid}" =~ ^[0-9]+$ ]]; then
       if [[ -z "${ownerless_since}" ]]; then
         ownerless_since="${SECONDS}"
+        return 1
       elif [[ $((SECONDS - ownerless_since)) -lt 5 ]]; then
         return 1
       else
@@ -370,6 +376,15 @@ mkdir -p "${PARENT_DIR}"
         echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
         exit 1
       fi
+      # The kernel lock guards an inode, not the name: if the file was
+      # replaced while we waited, our lock is on a retired inode and must
+      # not authorize reclaiming the current one — release and re-poll, the
+      # next round locks the current inode and waits on its holder.
+      if [[ "$(inode_of /dev/fd/9)" != "$(inode_of "${lock_file}")" ]]; then
+        flock -u 9
+        sleep 0.2
+        continue
+      fi
       # A no-flock acquirer may have created the file while we waited on the
       # kernel lock; yield back if one is live.
       if holder_alive; then
@@ -408,6 +423,11 @@ mkdir -p "${PARENT_DIR}"
       if ! flock -w "$((deadline - SECONDS))" 9; then
         echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
         exit 1
+      fi
+      if [[ "$(inode_of /dev/fd/9)" != "$(inode_of "${lock_file}")" ]]; then
+        flock -u 9
+        sleep 0.2
+        continue
       fi
       lock_owned=1
       break
