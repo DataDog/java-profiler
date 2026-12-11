@@ -94,7 +94,10 @@ class WatchReleaseTest(unittest.TestCase):
         self.assertIn("Do not publish while assets are missing", self.notify.call_args.args[0][3])
 
     def test_skipped_or_missing_marker_does_not_notify(self):
-        self.fetch.side_effect = [[run(DRAFT, 11), run(ASSETS, 22)], jobs("skipped"), []]
+        # The recorder completed without a marker: a deliberate no-op, not a loss.
+        recorder = [{"name": "record-blocked-draft / alert", "conclusion": "success",
+                     "steps": [{"name": "Complete job", "conclusion": "success"}]}]
+        self.fetch.side_effect = [[run(DRAFT, 11), run(ASSETS, 22)], jobs("skipped"), recorder]
         self.assertEqual(watcher.watch(TAG, SHA, deadline=180), 0)
         self.notify.assert_not_called()
         self.sleep.assert_not_called()
@@ -263,13 +266,14 @@ class WatchReleaseTest(unittest.TestCase):
                 self.assertNotIn("Release draft created", messages[0])
 
     def test_cancelled_before_recorder_is_not_a_successful_noop(self):
-        # The run was cancelled after creation succeeded but before the alert job
-        # started, so the attempt has neither a marker nor an alert job disposition.
+        # The run was cancelled after the release work succeeded but before the
+        # alert job started, so the attempt has neither a marker nor an alert job
+        # disposition; the same holds for the assets workflow after its failure.
         self.fetch.side_effect = [[run(DRAFT, 11), run(ASSETS, 22)],
                                   [{"name": "gh-release", "conclusion": "success"}],
-                                  jobs("success")]
+                                  [{"name": "update-assets-and-release", "conclusion": "failure"}]]
         self.assertEqual(watcher.watch(TAG, SHA, deadline=180), 1)
-        self.assertIn("GitHub did not finish recording the release alert:", self.log.getvalue())
+        self.assertEqual(self.log.getvalue().count("GitHub did not finish recording the release alert:"), 2)
 
     def test_notifier_failure_keeps_both_links_and_does_not_retry(self):
         self.fetch.side_effect = [[run(DRAFT, 11), run(ASSETS, 22)], jobs("success"), jobs("success")]
