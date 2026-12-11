@@ -40,23 +40,30 @@ jobs:
             exit 1
           fi
           # A rerun over an existing draft re-records the lost alert; a published
-          # release needs no draft alert, so it stays a no-op. Only an authoritative
-          # not-found lookup may proceed to create; anything else fails loudly.
-          view_status=0
-          VIEW_URL=$(gh release view --json isDraft,url --jq 'select(.isDraft) | .url' -- "$RELEASE_TAG" 2>&1) || view_status=$?
-          if [ "$view_status" -ne 0 ] && [[ "$VIEW_URL" != *"not found"* ]]; then
-            echo "::error::Release lookup failed: $VIEW_URL"
+          # release needs no draft alert, so it stays a no-op. Gate the create on
+          # the HTTP status line — never on diagnostic text — so only a confirmed
+          # 404 may create, and transport or server errors fail loudly.
+          VIEW_OUT=$(gh api -i "repos/$GH_REPO/releases/tags/$RELEASE_TAG" 2>&1) && view_status=0 || view_status=$?
+          STATUS_LINE=$(printf '%s\n' "$VIEW_OUT" | grep -m1 '^HTTP/')
+          if [ -z "$STATUS_LINE" ]; then
+            echo "::error::Release lookup failed: $VIEW_OUT"
             exit 1
           fi
-          if [ "$view_status" -eq 0 ] && [ -n "$VIEW_URL" ]; then
-            echo 'Release draft already exists; re-recording the alert.'
-            printf 'draft_url=%s\n' "$VIEW_URL" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if [ "$view_status" -eq 0 ]; then
-            echo 'Release already exists and is published; leaving it unchanged.'
-            exit 0
-          fi
+          case "$STATUS_LINE" in
+            *" 200"*)
+              EXISTING_URL=$(gh release view --json isDraft,url --jq 'select(.isDraft) | .url' -- "$RELEASE_TAG")
+              if [ -n "$EXISTING_URL" ]; then
+                echo 'Release draft already exists; re-recording the alert.'
+                printf 'draft_url=%s\n' "$EXISTING_URL" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              echo 'Release already exists and is published; leaving it unchanged.'
+              exit 0 ;;
+            *" 404"*) ;;
+            *)
+              echo "::error::Release lookup failed: $STATUS_LINE"
+              exit 1 ;;
+          esac
           DRAFT_URL=$(gh release create --verify-tag --title "$RELEASE_TAG" --generate-notes --draft -- "$RELEASE_TAG")
           printf 'draft_url=%s\n' "$DRAFT_URL" >> "$GITHUB_OUTPUT"
 
