@@ -5,7 +5,7 @@ title: glibc-x64-hotspot-jdk11
 
 ## glibc-x64-hotspot-jdk11 - ✅ PASS
 
-**Date:** 2026-12-11 07:59:45 EST
+**Date:** 2026-12-11 08:03:43 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: glibc-x64-hotspot-jdk11
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 37 |
-| CPU Cores (end) | 36 |
+| CPU Cores (start) | 43 |
+| CPU Cores (end) | 38 |
 | Throttling | 0% |
 
 ### Test Results
@@ -28,46 +28,46 @@ title: glibc-x64-hotspot-jdk11
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 123 |
-| Sample Rate | 2.05/sec |
-| Health Score | 128% |
-| Threads | 10 |
-| Allocations | 59 |
+| CPU Samples | 124 |
+| Sample Rate | 2.07/sec |
+| Health Score | 129% |
+| Threads | 8 |
+| Allocations | 54 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 15 |
-| Sample Rate | 0.25/sec |
-| Health Score | 16% |
-| Threads | 7 |
+| CPU Samples | 18 |
+| Sample Rate | 0.30/sec |
+| Health Score | 19% |
+| Threads | 6 |
 | Allocations | 6 |
 
 <details>
-<summary>CPU Timeline (4 unique values: 28-45 cores)</summary>
+<summary>CPU Timeline (4 unique values: 35-52 cores)</summary>
 
 ```
-1796993643 37
-1796993648 37
-1796993653 37
-1796993658 37
-1796993663 28
-1796993668 28
-1796993673 28
-1796993678 28
-1796993683 28
-1796993688 28
-1796993693 28
-1796993698 28
-1796993703 28
-1796993708 28
-1796993713 28
-1796993718 28
-1796993723 45
-1796993728 45
-1796993733 36
-1796993738 36
+1796993887 43
+1796993892 43
+1796993897 43
+1796993902 43
+1796993907 43
+1796993912 43
+1796993917 43
+1796993922 43
+1796993927 43
+1796993932 43
+1796993937 52
+1796993942 52
+1796993947 52
+1796993952 52
+1796993957 35
+1796993962 35
+1796993967 35
+1796993972 35
+1796993977 35
+1796993982 35
 ```
 </details>
 
