@@ -129,6 +129,10 @@ public:
         t->_anchor_container_cursor = 0;
         t->_anchor_other_cursor = 0;
         t->_class_shape_cache.clear();
+        // Fake jclass values a test scripted (setContainerInterfacesForTest()) or the mock
+        // FindClass resolved; no real global refs exist here, so nulling them leaks nothing.
+        t->_collection_iface_class = nullptr;
+        t->_map_iface_class = nullptr;
         t->_thread_walk_anchor_cursor = 0;
         memset(t->_candidate_qualifying_tid_count, 0,
                sizeof(t->_candidate_qualifying_tid_count));
@@ -1259,7 +1263,7 @@ public:
 
     // Points the cached interface global refs at the mock jclasses so
     // classImplementsContainerOrMap()'s IsAssignableFrom calls hit the fixture's scripted
-    // (klass, iface) answers (setAssignableForTest()).
+    // (klass, iface) answers (ReferenceChainsMockHeap::is_assignable).
     static void setContainerInterfacesForTest(jclass collection, jclass map) {
         ReferenceChainTracker *t = ReferenceChainTracker::instance();
         t->_collection_iface_class = collection;

@@ -2779,8 +2779,16 @@ TEST_F(ReferenceChainsBfsTest, ClassShapeFromIsAssignableFromAnswers) {
     EXPECT_TRUE(ReferenceChainsTestAccessor::isNonContainerClassShapeForTest(
         plain_shape))
         << "two false IsAssignableFrom answers are a conclusive NON_CONTAINER";
+}
 
-    ReferenceChainsTestAccessor::setContainerInterfacesForTest(nullptr, nullptr);
+// The tracker is a process-wide singleton: the fixture reset must drop scripted interface refs, or
+// a cached pair short-circuits a later test's resolveContainerInterfaces() and its injected failure.
+TEST_F(ReferenceChainsBfsTest, FixtureResetClearsContainerInterfaces) {
+    ReferenceChainsTestAccessor::setContainerInterfacesForTest(
+        reinterpret_cast<jclass>(0xFACE1), reinterpret_cast<jclass>(0xFACE2));
+    ReferenceChainsTestAccessor::reset();
+    EXPECT_EQ(nullptr, ReferenceChainsTestAccessor::collectionInterfaceForTest());
+    EXPECT_EQ(nullptr, ReferenceChainsTestAccessor::mapInterfaceForTest());
 }
 
 // resolveContainerInterfaces() caches the two interface class objects as JNI global refs
@@ -2788,9 +2796,6 @@ TEST_F(ReferenceChainsBfsTest, ClassShapeFromIsAssignableFromAnswers) {
 // across retries: a transient FindClass failure on one interface defers only the classification,
 // never discards the other's resolved ref.
 TEST_F(ReferenceChainsBfsTest, ContainerInterfacesResolveToGlobalRefs) {
-    // Clear the singleton's cached refs first: an earlier test's resolve (or a full-pass
-    // reconcile) may have cached interface refs that would short-circuit the injected failure.
-    ReferenceChainsTestAccessor::setContainerInterfacesForTest(nullptr, nullptr);
     registerClassForFindClass(reinterpret_cast<void *>(0xF100), "java/util/Collection",
                               "Ljava/util/Collection;");
     fail_find_class_names.insert("java/util/Map");
@@ -2802,6 +2807,8 @@ TEST_F(ReferenceChainsBfsTest, ContainerInterfacesResolveToGlobalRefs) {
     EXPECT_EQ(reinterpret_cast<jclass>(0xF100),
               ReferenceChainsTestAccessor::collectionInterfaceForTest());
     EXPECT_EQ(nullptr, ReferenceChainsTestAccessor::mapInterfaceForTest());
+    EXPECT_FALSE(pending_exception)
+        << "the FindClass failure must be cleared before the caller's next JNI call";
     EXPECT_EQ(1, global_refs_created_ - created0)
         << "each resolved interface must be wrapped in a JNI global ref";
 
@@ -2814,17 +2821,11 @@ TEST_F(ReferenceChainsBfsTest, ContainerInterfacesResolveToGlobalRefs) {
     EXPECT_EQ(reinterpret_cast<jclass>(0xF110),
               ReferenceChainsTestAccessor::mapInterfaceForTest());
     EXPECT_EQ(2, global_refs_created_ - created0);
-
-    // Reset the singleton's cached refs so later tests script their own interface objects.
-    ReferenceChainsTestAccessor::setContainerInterfacesForTest(nullptr, nullptr);
 }
 
 // A NewGlobalRef OOM (null + pending OutOfMemoryError) must leave the slot null for the retry and
 // clear the pending exception - later JNI calls on the BFS thread must never run with one pending.
 TEST_F(ReferenceChainsBfsTest, GlobalRefFailureLeavesSlotNullAndClearsException) {
-    // Clear the singleton's cached refs first: cached refs short-circuit resolveContainerInterfaces
-    // before the injected NewGlobalRef failure can run.
-    ReferenceChainsTestAccessor::setContainerInterfacesForTest(nullptr, nullptr);
     registerClassForFindClass(reinterpret_cast<void *>(0xF100), "java/util/Collection",
                               "Ljava/util/Collection;");
     registerClassForFindClass(reinterpret_cast<void *>(0xF110), "java/util/Map",
