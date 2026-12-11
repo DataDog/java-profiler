@@ -226,7 +226,8 @@ frames were recorded. The VM walker also recognizes interrupted Java entry,
 interpreter, epilogue and vtable phases after that prefix.
 
 Invalid instructions or saved registers reject recovery without modifying either
-ucontext. Restoration requires a forward, aligned SP within the walk's stack bound.
+ucontext. Restoration requires an aligned interrupted SP within the walk's stack
+bound, above the whole `siginfo_t` and `ucontext_t`.
 Recognized restorers whose saved context is invalid remain marked truncated.
 Linux also permits custom restorers through `SA_RESTORER`
 (`arch/arm64/kernel/signal.c`, `setup_return`). An exact `mov w8/x8, #139;
