@@ -440,15 +440,15 @@ void Lookup::recordClassHidden(u32 class_id, const char *stored_name,
     return;
   }
   if (hidden != JVMSupport::isHiddenClassName(stored_name, stored_name_len)) {
-    (*_class_hidden)[class_id] = hidden;
+    _class_hidden->set(class_id, hidden);
   }
 }
 
 bool Lookup::isClassHidden(u32 class_id, const char *name) const {
   if (_class_hidden != nullptr && !_class_hidden->empty()) {
-    auto it = _class_hidden->find(class_id);
-    if (it != _class_hidden->end()) {
-      return it->second;
+    bool override_value = false;
+    if (_class_hidden->find(class_id, &override_value)) {
+      return override_value;
     }
   }
   return JVMSupport::isHiddenClassName(name, strlen(name));

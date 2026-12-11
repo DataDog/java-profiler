@@ -1023,7 +1023,7 @@ TEST_F(LookupResolveMethodJavaFrameTest, MarksHiddenClassMethodsAndClasses) {
     VMTestAccessor::setJvmti(fake.jvmti());
     MethodMap method_map;
     StringDictionary classes;
-    ClassHiddenMap class_hidden;
+    ClassHiddenOverrides class_hidden;
     Lookup lookup(/*rec=*/nullptr, &method_map, &classes, &class_hidden);
 
     const struct {
@@ -1085,17 +1085,17 @@ TEST_F(LookupResolveMethodJavaFrameTest, UnloadedRefillClearsHidden) {
     EXPECT_FALSE(again->isHidden());
 }
 
-// Recording-scoped ClassHiddenMap overrides persist across separate Lookup
+// Recording-scoped ClassHiddenOverrides overrides persist across separate Lookup
 // instances (chunk 1 -> chunk 2), overriding the name heuristic in both directions.
 TEST_F(LookupResolveMethodJavaFrameTest, ClassHiddenOverridePersistsAcrossChunks) {
     MethodMap method_map;
     StringDictionary classes;
-    ClassHiddenMap recording_overrides;
+    ClassHiddenOverrides recording_overrides;
 
     const u32 anon_without_suffix_id = 11;
     const u32 numeric_ordinary_id = 12;
-    recording_overrides[anon_without_suffix_id] = true;
-    recording_overrides[numeric_ordinary_id] = false;
+    recording_overrides.set(anon_without_suffix_id, true);
+    recording_overrides.set(numeric_ordinary_id, false);
 
     // Separate Lookup simulating a later chunk where neither method was resampled.
     Lookup chunk2(/*rec=*/nullptr, &method_map, &classes, &recording_overrides);

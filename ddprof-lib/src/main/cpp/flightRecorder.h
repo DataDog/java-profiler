@@ -7,6 +7,7 @@
 #ifndef _FLIGHTRECORDER_H
 #define _FLIGHTRECORDER_H
 
+#include <algorithm>
 #include <functional>
 #include <map>
 #include <unordered_map>
@@ -263,9 +264,63 @@ private:
   std::vector<u32> _free_ids;
 };
 
-using ClassHiddenMap = std::unordered_map<
-    u32, bool, std::hash<u32>, std::equal_to<u32>,
-    CountingAllocator<std::pair<const u32, bool>, NM_JFR_BUFFERS>>;
+// Overrides of the name-based hidden-class verdict for java.lang.Class.hidden,
+// keyed by _class_map id. The table is recording-scoped, dump-thread only,
+// sparse, and needs no concurrency, so a sorted contiguous vector of
+// (class id, hidden) pairs replaces a node-per-entry map whose small heap
+// nodes feed malloc-arena fragmentation.
+class ClassHiddenOverrides {
+public:
+  ClassHiddenOverrides() = default;
+  ClassHiddenOverrides(const ClassHiddenOverrides &) = delete;
+  ClassHiddenOverrides &operator=(const ClassHiddenOverrides &) = delete;
+
+  // Inserts or updates `class_id`'s override. Dump-thread only.
+  void set(u32 class_id, bool hidden) {
+    auto it = lowerBound(class_id);
+    if (it != _entries.end() && it->first == class_id) {
+      it->second = hidden;
+    } else {
+      _entries.insert(it, std::make_pair(class_id, hidden));
+    }
+  }
+
+  // Binary search for `class_id`'s override. Returns false on a miss (and
+  // leaves `*hidden` untouched); on a hit writes the value and returns true.
+  bool find(u32 class_id, bool *hidden) const {
+    auto it = lowerBound(class_id);
+    if (it == _entries.end() || it->first != class_id) {
+      return false;
+    }
+    *hidden = it->second;
+    return true;
+  }
+
+  bool empty() const { return _entries.empty(); }
+
+  size_t size() const { return _entries.size(); }
+
+private:
+  using Entry = std::pair<u32, bool>;
+
+  std::vector<Entry, CountingAllocator<Entry, NM_JFR_BUFFERS>>::const_iterator
+  lowerBound(u32 class_id) const {
+    return std::lower_bound(
+        _entries.begin(), _entries.end(), class_id,
+        [](const Entry &entry, u32 id) { return entry.first < id; });
+  }
+
+  std::vector<Entry, CountingAllocator<Entry, NM_JFR_BUFFERS>>::iterator
+  lowerBound(u32 class_id) {
+    return std::lower_bound(
+        _entries.begin(), _entries.end(), class_id,
+        [](const Entry &entry, u32 id) { return entry.first < id; });
+  }
+
+  // Sorted by class id ascending; CountingAllocator keeps the NM_JFR_BUFFERS
+  // accounting the node-based map had.
+  std::vector<Entry, CountingAllocator<Entry, NM_JFR_BUFFERS>> _entries;
+};
 
 class Recording {
   friend ObjectSampler;
@@ -317,8 +372,9 @@ private:
   MethodMap _method_map;
   // Recording-scoped VMStructs overrides for java.lang.Class.hidden, keyed by
   // _class_map id. Populated only when an authoritative VMStructs verdict
-  // disagrees with JVMSupport::isHiddenClassName(); dump-thread only.
-  ClassHiddenMap _class_hidden;
+  // disagrees with JVMSupport::isHiddenClassName(); dump-thread only. A sorted
+  // vector, so an override costs no per-entry allocation.
+  ClassHiddenOverrides _class_hidden;
 
   Arguments _args;
 
@@ -537,7 +593,7 @@ public:
   Recording *_rec;
   MethodMap *_method_map;
   StringDictionary *_classes;
-  ClassHiddenMap *_class_hidden;
+  ClassHiddenOverrides *_class_hidden;
   // Per-dump VMSymbol* -> resolved class_id cache for BCI_VTABLE_RECEIVER*
   // frames. Two purposes: (1) amortise the SafeAccess work to once per
   // distinct Symbol pointer per dump; (2) the resolved class_id is used
@@ -592,6 +648,10 @@ public:
   // a _key with no matching pool entry is a dangling reference in the chunk.
   // Public for that reason, matching _method_map/_symbols above.
   MethodInfo _unknown_method;
+
+  // Grants gtest access to the private recordClassHidden() guards, same
+  // pattern as RecordingTestAccessor.
+  friend class LookupClassHiddenAccessor;
 
 private:
   void fillNativeMethodInfo(MethodInfo *mi, const char *name,
@@ -672,7 +732,7 @@ private:
 
 public:
   Lookup(Recording *rec, MethodMap *method_map, StringDictionary *classes,
-         ClassHiddenMap *class_hidden = nullptr)
+         ClassHiddenOverrides *class_hidden = nullptr)
       : _rec(rec), _method_map(method_map), _classes(classes),
         _class_hidden(class_hidden), _packages(), _symbols() {}
 

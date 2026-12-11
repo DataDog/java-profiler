@@ -927,7 +927,7 @@ TEST_F(HotspotLazyResolveTest, TryIsHiddenClassViaJClassMirror) {
 
 // End-to-end Lookup::resolveMethod() -> fillRawMethod() -> recordClassHidden()
 // check: when VMStructs disagrees with isHiddenClassName(), the override is
-// recorded into ClassHiddenMap and honored by a subsequent chunk's Lookup.
+// recorded into ClassHiddenOverrides and honored by a subsequent chunk's Lookup.
 TEST_F(HotspotLazyResolveTest, LookupRecordsAuthoritativeClassHiddenOverrides) {
     static constexpr uint32_t JVM_ACC_IS_HIDDEN_CLASS = 0x04000000;
     registerClass(_old_mirror);
@@ -936,7 +936,7 @@ TEST_F(HotspotLazyResolveTest, LookupRecordsAuthoritativeClassHiddenOverrides) {
 
     MethodMap method_map;
     StringDictionary classes;
-    ClassHiddenMap class_hidden;
+    ClassHiddenOverrides class_hidden;
 
     // Case 1: JDK 21 hidden class whose name does not match isHiddenClassName(),
     // so name fallback says false while VMStructs (JVM_ACC_IS_HIDDEN_CLASS) says true.
@@ -949,8 +949,9 @@ TEST_F(HotspotLazyResolveTest, LookupRecordsAuthoritativeClassHiddenOverrides) {
         MethodInfo* mi = chunk1.resolveMethod(frame);
         ASSERT_NE(nullptr, mi);
         EXPECT_TRUE(mi->isHidden());
-        ASSERT_EQ(1u, class_hidden.count(mi->_class));
-        EXPECT_TRUE(class_hidden[mi->_class]);
+        bool override_value = true;
+        ASSERT_TRUE(class_hidden.find(mi->_class, &override_value));
+        EXPECT_TRUE(override_value);
 
         // Subsequent chunk where the class stays in _class_map without resampling.
         Lookup chunk2(/*rec=*/nullptr, &method_map, &classes, &class_hidden);
@@ -969,8 +970,9 @@ TEST_F(HotspotLazyResolveTest, LookupRecordsAuthoritativeClassHiddenOverrides) {
         MethodInfo* mi = chunk1.resolveMethod(frame);
         ASSERT_NE(nullptr, mi);
         EXPECT_FALSE(mi->isHidden());
-        ASSERT_EQ(1u, class_hidden.count(mi->_class));
-        EXPECT_FALSE(class_hidden[mi->_class]);
+        bool override_value = true;
+        ASSERT_TRUE(class_hidden.find(mi->_class, &override_value));
+        EXPECT_FALSE(override_value);
 
         Lookup chunk2(/*rec=*/nullptr, &method_map, &classes, &class_hidden);
         EXPECT_FALSE(chunk2.isClassHidden(mi->_class, "a/123"));
@@ -1008,7 +1010,7 @@ TEST_F(HotspotLazyResolveTest, Jdk11AnonymousAndOrdinaryClassesWithSameRawNameSt
 
     MethodMap method_map;
     StringDictionary classes;
-    ClassHiddenMap class_hidden;
+    ClassHiddenOverrides class_hidden;
 
     char expected_anon[64];
     snprintf(expected_anon, sizeof(expected_anon), "a/Shared/0x%0*" PRIxPTR,
@@ -1078,7 +1080,7 @@ TEST_F(HotspotLazyResolveTest, VTableReceiverNormalizesHiddenClassNames) {
 
     MethodMap method_map;
     StringDictionary classes;
-    ClassHiddenMap class_hidden;
+    ClassHiddenOverrides class_hidden;
     Lookup lookup(/*rec=*/nullptr, &method_map, &classes, &class_hidden);
 
     auto resolveVtable = [&](const void* sym, jint bci = BCI_VTABLE_RECEIVER) {
