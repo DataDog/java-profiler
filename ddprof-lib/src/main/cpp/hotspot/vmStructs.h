@@ -761,13 +761,11 @@ DECLARE(VMKlass)
         }
     }
 
-    // Reads the mirror's Klass* without entering a JNI entry point, so the
-    // fabricated jfieldID (_klass is a VMStructs offset cast) never reaches
-    // -Xcheck:jni validation or, with a JVMTI field-access watch active, the
-    // post_field_access_by_jni probe that asserts the ID resolves to a real
-    // field descriptor. A jobject on HotSpot is a handle whose slot holds the
-    // oop (JNIHandles::resolve is `*handle`), and the mirror stores its
-    // Klass* at java_lang_Class::_klass_offset. Returns nullptr when
+    // Reads the mirror's Klass* without JNI: a jobject on HotSpot is a handle
+    // whose slot holds the oop, and the mirror stores its Klass* at
+    // java_lang_Class::_klass_offset. Keeps the fabricated jfieldID (_klass)
+    // away from -Xcheck:jni and from the JVMTI field-access-watch probe, which
+    // asserts a real field descriptor (fastdebug abort). Returns nullptr when
     // VMStructs, the mirror, or the read makes the lookup unsafe.
     static VMKlass* fromJavaClass_or_null(jclass cls) {
         if (!VM::isHotspot() || _klass == nullptr || _check_jni_calls || cls == nullptr ||

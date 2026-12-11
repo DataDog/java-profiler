@@ -1617,14 +1617,19 @@ int HotspotSupport::walkCurrentJavaStack(StackWalkRequest& request) {
   return isSafeAllocationStack(frames, depth) ? depth : 0;
 }
 
-static void patchClassLoaderData(JNIEnv* jni, jclass klass) {
+static void patchClassLoaderData(JNIEnv* /*jni*/, jclass klass) {
   bool needs_patch = VM::hotspot_version() == 8;
   if (needs_patch) {
     // Workaround for JVM bug https://bugs.openjdk.org/browse/JDK-8062116
     // Preallocate space for jmethodIDs at the beginning of the list (rather than at the end)
     // This is relevant only for JDK 8 - later versions do not have this bug
     if (VMStructs::hasClassLoaderData()) {
-      VMKlass *vmklass = VMKlass::fromJavaClass(jni, klass);
+      // fromJavaClass_or_null: the fabricated jfieldID must not enter JNI
+      // (field-access-watch probe aborts on it); null just skips the patch.
+      VMKlass *vmklass = VMKlass::fromJavaClass_or_null(klass);
+      if (vmklass == nullptr) {
+        return;
+      }
       int method_count = vmklass->methodCount();
       if (method_count > 0) {
         VMClassLoaderData *cld = vmklass->classLoaderData();
@@ -1838,7 +1843,7 @@ void HotspotSupport::beforeClassRedefinition(jvmtiEnv *jvmti, JNIEnv *jni, jclas
     // Only redefined classes are registered, so the mark has a place to live.
     // An entry stays after a call JVMTI rejects (without a lasting mark), and
     // is purged when the table next grows after its class is unloaded.
-    const void* vm_klass = VMKlass::fromJavaClass(jni, klass);
+    const void* vm_klass = VMKlass::fromJavaClass_or_null(klass);
     if (vm_klass != nullptr && _klass_registry.add(jni, vm_klass, klass) &&
         _klass_registry.beginRedefinition(vm_klass)) {
         Counters::increment(KLASS_REGISTRY_REDEFINITIONS_MARKED);
@@ -1860,7 +1865,7 @@ void HotspotSupport::afterClassRedefinition(jvmtiEnv *jvmti, JNIEnv *jni, jclass
     PendingExceptionScope pending(jni);
     // The caller holds `klass` throughout the call, so the class cannot have
     // been unloaded, and its Klass* still names the entry begin marked.
-    _klass_registry.endRedefinition(VMKlass::fromJavaClass(jni, klass), succeeded);
+    _klass_registry.endRedefinition(VMKlass::fromJavaClass_or_null(klass), succeeded);
     // The class's raw frames are refused from now on, so give its later
     // frames jmethodIDs. After a failed call nothing changed: its frames
     // stay raw and resolvable.

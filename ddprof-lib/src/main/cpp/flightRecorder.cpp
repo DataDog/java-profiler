@@ -691,6 +691,13 @@ bool Lookup::resolveVTableReceiver(VMSymbol *sym, char *buf, size_t bufsize,
 Lookup::VTableReceiverEntry Lookup::resolveVTableReceiverCached(void *sym, jint bci) {
   auto cached = _vtable_receiver_cache.find(sym);
   if (cached != _vtable_receiver_cache.end()) {
+    // A later sample of the same Symbol can carry a fresher verdict (flags
+    // readable where an earlier capture raced an unload); record it even on
+    // the cache hit so the class pool never keeps a first-come unknown.
+    if (bci != BCI_VTABLE_RECEIVER) {
+      recordClassHidden(cached->second.class_id, bci == BCI_VTABLE_RECEIVER_HIDDEN,
+                        cached->second.hidden);
+    }
     return cached->second;
   }
   // Stack buffer sized to fit virtually every real class name. HotSpot

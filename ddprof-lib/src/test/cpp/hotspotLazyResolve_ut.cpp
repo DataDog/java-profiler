@@ -232,6 +232,15 @@ struct FakeKlass {
     uint16_t misc_flags;    // InstanceKlass::_misc_flags, as on JDK 11-14
 };
 
+// Fake JNI with weak-reference semantics, as in klassRegistry_ut.cpp, plus
+// the JavaVM that VM::jni() goes through. Declared before LAYOUT so the
+// mirror's Klass* field offset can be expressed with offsetof().
+struct FakeObject {
+    int id;
+    const void* klass = nullptr;  // what java.lang.Class.klass holds, for mirrors
+    bool collected = false;       // the class has been unloaded
+};
+
 const VMStructsTestAccessor::State LAYOUT = {
     /*method_constmethod*/    (int)offsetof(FakeMethod, const_method),
     /*constmethod_constants*/ (int)offsetof(FakeConstMethod, cpool),
@@ -258,6 +267,7 @@ const VMStructsTestAccessor::State LAYOUT = {
     /*symbol_size*/           sizeof(FakeSymbol),
     /*can_dereference*/       true,
     /*check_jni_calls*/       false,
+    /*klass_mirror_offset*/   (int)offsetof(FakeObject, klass),
 };
 
 // One class, com/example/Spin, with one method, spin(J)V, and no jmethodIDs.
@@ -303,14 +313,6 @@ struct FakeClass {
 
     const void* klassPtr() const { return &klass; }
     VMMethod* vmMethod() { return reinterpret_cast<VMMethod*>(&method); }
-};
-
-// Fake JNI with weak-reference semantics, as in klassRegistry_ut.cpp, plus
-// the JavaVM that VM::jni() goes through.
-struct FakeObject {
-    int id;
-    const void* klass = nullptr;  // what java.lang.Class.klass holds, for mirrors
-    bool collected = false;       // the class has been unloaded
 };
 
 struct FakeWeak {
@@ -779,7 +781,6 @@ TEST_F(HotspotLazyResolveTest, Jdk11AnonymousKlassDetectedViaMiscFlags) {
 TEST_F(HotspotLazyResolveTest, Jdk12To16UnsafeAnonymousKlassDetectedViaMiscFlags) {
     static constexpr uint16_t MISC_IS_UNSAFE_ANONYMOUS = 1 << 6;
     VMStructsTestAccessor::State state = LAYOUT;
-    state.klass_mirror_offset = (int)offsetof(FakeObject, klass);
     state.misc_is_anonymous = -1;
     state.misc_is_unsafe_anonymous = MISC_IS_UNSAFE_ANONYMOUS;
     VMStructsTestAccessor override_layout(state);
@@ -822,7 +823,6 @@ TEST_F(HotspotLazyResolveTest, Jdk12To16UnsafeAnonymousKlassDetectedViaMiscFlags
 // from the un-renamed name's heuristic.
 TEST_F(HotspotLazyResolveTest, Jdk15UnknownAnonymousStatusKeepsNameFallback) {
     VMStructsTestAccessor::State no_misc = LAYOUT;
-    no_misc.klass_mirror_offset = (int)offsetof(FakeObject, klass);
     no_misc.instance_klass_misc_flags = -1;
     VMStructsTestAccessor override_layout(no_misc);
 
@@ -857,7 +857,6 @@ TEST_F(HotspotLazyResolveTest, Jdk15UnknownAnonymousStatusKeepsNameFallback) {
 TEST_F(HotspotLazyResolveTest, BeginDumpSkipsPinningUnderCheckedJni) {
     registerClass(_old_mirror);
     VMStructsTestAccessor::State checked = LAYOUT;
-    checked.klass_mirror_offset = (int)offsetof(FakeObject, klass);
     checked.check_jni_calls = true;
     VMStructsTestAccessor override_layout(checked);
     beginDump();
@@ -954,7 +953,6 @@ TEST_F(HotspotLazyResolveTest, TryIsHiddenClassViaJClassMirror) {
     // cannot decide, so tryIsHiddenClass must return false (unknown) instead
     // of an authoritative false, letting callers keep the name fallback.
     VMStructsTestAccessor::State no_misc = LAYOUT;
-    no_misc.klass_mirror_offset = (int)offsetof(FakeObject, klass);
     no_misc.instance_klass_misc_flags = -1;
     {
         VMStructsTestAccessor override_layout(no_misc);
@@ -1293,6 +1291,16 @@ TEST_F(HotspotLazyResolveTest, VTableReceiverNormalizesHiddenClassNames) {
     EXPECT_STREQ("app/123", collected[numeric_mi->_class]);
     EXPECT_FALSE(lookup.isClassHidden(numeric_mi->_class, collected[numeric_mi->_class]));
 
+    // The unknown state has no verdict: a name with no authoritative record
+    // stays on the class pool's name heuristic (no override recorded).
+    FakeSymbol numeric_unknown_sym{};
+    FakeClass::setSymbol(numeric_unknown_sym, "app/987");
+    MethodInfo* numeric_unknown_mi = resolveVtable(&numeric_unknown_sym);
+    ASSERT_NE(nullptr, numeric_unknown_mi);
+    collected.clear();
+    classes.standby()->collect(collected);
+    EXPECT_TRUE(lookup.isClassHidden(numeric_unknown_mi->_class, collected[numeric_unknown_mi->_class]));
+
     // On JDK 24+ the unknown state renames (the name shape is the only
     // signal there, matching readMethod and the JVMTI class pass), so the
     // receiver joins its class record and its Method.hidden is true. JDK 23
@@ -1514,7 +1522,6 @@ TEST_F(HotspotLazyResolveTest, PartialModeSuffixesOnlyAnonymousClasses) {
 TEST_F(HotspotLazyResolveTest, Jdk15PartialModeSuffixesUnsafeAnonymousClasses) {
     static constexpr uint16_t MISC_IS_UNSAFE_ANONYMOUS = 1 << 5;
     VMStructsTestAccessor::State misc16 = LAYOUT;
-    misc16.klass_mirror_offset = (int)offsetof(FakeObject, klass);
     misc16.misc_is_anonymous = -1;
     misc16.misc_is_unsafe_anonymous = MISC_IS_UNSAFE_ANONYMOUS;
     VMStructsTestAccessor override_layout(misc16);
