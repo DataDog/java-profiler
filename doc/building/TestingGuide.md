@@ -14,7 +14,7 @@ they require. The memory overhead check runs next to them:
 | Tier | System | When | Sanitizers | Purpose |
 |------|--------|------|-----------|---------|
 | **C++ unit tests** | GitLab | Every branch push | ASan + TSan (+ optimised release build) | Data races and memory errors in native internals |
-| **Java functional tests** | GitHub Actions | Every PR/push (debug); nightly (ASan, slow tests) | ASan (nightly or `test:asan` label) | Correctness + memory errors in JVMTI paths |
+| **Java functional tests** | GitHub Actions | Every PR/push (debug; label opt-ins in `ci-opt-in.yml`); nightly (ASan, slow tests) | ASan (nightly or `test:asan` label) | Correctness + memory errors in JVMTI paths |
 | **dd-trace integration** | GitLab | Every branch push (not `release/*`) | None | Compatibility with the tracer agent |
 | **Chaos / reliability** | GitLab | Scheduled pipelines; PRs with `test:reliability` label | None | Long-duration stability and probabilistic crash detection |
 | **Memory overhead check** | GitLab | Every PR pipeline | None | Native-memory budget of the profiler; see [MemoryOverheadCheck](MemoryOverheadCheck.md) |
@@ -152,15 +152,20 @@ C++ gtests are skipped in the nightly (`-Pskip-gtest`) because they already run 
 every branch push in Tier 1.
 
 **Test configurations triggered by PR labels** (optional, in addition to the always-on
-debug build):
+debug build). The four GitHub Actions opt-ins below run in the separate
+`ci-opt-in.yml` workflow, which a label event admits only for its own coverage
+and which never cancels the baseline `CI Run` workflow; a new commit re-runs
+the coverage the PR's labels request:
 
 | Label | Effect |
 |-------|--------|
-| `test:release` | Run Java functional tests with release library |
-| `test:asan` | Run Java functional tests with ASan library on the PR |
-| `test:tsan` | Run Java functional tests with TSan library on the PR (expect JVM false positives) |
-| `test:fuzz` | Run the libFuzzer targets on the PR (GitHub Actions `fuzz` job) |
-| `test:reliability` | Run the Tier 4 reliability + chaos matrix as a GitLab child pipeline |
+| `test:release` | Run Java functional tests with release library (`test-release` job) |
+| `test:asan` | Run Java functional tests with ASan library on the PR (`test-asan` job) |
+| `test:tsan` | Run Java functional tests with TSan library on the PR (`test-tsan` job; expect JVM false positives) |
+| `test:fuzz` | Run the libFuzzer targets on the PR (`fuzz` job, GitHub Actions) |
+
+The `test:reliability` label opts into the Tier 4 reliability + chaos matrix
+instead, which runs as a GitLab child pipeline rather than in `ci-opt-in.yml`.
 
 **Local run:**
 ```bash

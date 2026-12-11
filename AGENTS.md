@@ -112,6 +112,10 @@ JAVA_TEST_HOME=/path/to/test/jdk ./.claude/commands/build-and-summarize :ddprof-
   `post-pr-comment.sh`, and a flaky cell+scenario is quarantined in
   `.gitlab/dd-trace-integration/quarantine.txt` with a PROF ticket and an expiry
   (see [doc/building/TestingGuide.md](doc/building/TestingGuide.md), Tier 3).
+- PR label opt-ins (`test:release`, `test:asan`, `test:tsan`, `test:fuzz`) run in the
+  separate `ci-opt-in.yml` workflow: a label event admits only its own job, and label
+  events never restart baseline `CI Run` (see
+  [doc/building/TestingGuide.md](doc/building/TestingGuide.md)).
 - Native-memory budget: the `memcheck:*` GitLab jobs fail a PR whose profiler memory
   exceeds `utils/memcheck/budget.txt`; fix the regression or raise the limit with the
   reason in the PR (see [doc/building/MemoryOverheadCheck.md](doc/building/MemoryOverheadCheck.md)).
