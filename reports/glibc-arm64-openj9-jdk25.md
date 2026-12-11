@@ -5,7 +5,7 @@ title: glibc-arm64-openj9-jdk25
 
 ## glibc-arm64-openj9-jdk25 - ✅ PASS
 
-**Date:** 2026-12-11 08:52:47 EST
+**Date:** 2026-12-11 08:57:30 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: glibc-arm64-openj9-jdk25
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 235 |
-| Sample Rate | 3.92/sec |
-| Health Score | 245% |
-| Threads | 7 |
+| CPU Samples | 256 |
+| Sample Rate | 4.27/sec |
+| Health Score | 267% |
+| Threads | 9 |
 | Allocations | 0 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 285 |
-| Sample Rate | 4.75/sec |
-| Health Score | 297% |
-| Threads | 10 |
+| CPU Samples | 385 |
+| Sample Rate | 6.42/sec |
+| Health Score | 401% |
+| Threads | 11 |
 | Allocations | 0 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 64-64 cores)</summary>
 
 ```
-1796996898 64
-1796996903 64
-1796996908 64
-1796996913 64
-1796996918 64
-1796996923 64
-1796996928 64
-1796996933 64
-1796996938 64
-1796996943 64
-1796996948 64
-1796996953 64
-1796996958 64
-1796996963 64
-1796996968 64
-1796996973 64
-1796996978 64
-1796996983 64
-1796996988 64
-1796996993 64
+1796997215 64
+1796997220 64
+1796997225 64
+1796997230 64
+1796997235 64
+1796997240 64
+1796997245 64
+1796997250 64
+1796997255 64
+1796997260 64
+1796997265 64
+1796997270 64
+1796997275 64
+1796997280 64
+1796997285 64
+1796997290 64
+1796997295 64
+1796997300 64
+1796997305 64
+1796997310 64
 ```
 </details>
 
