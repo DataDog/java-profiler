@@ -5,7 +5,7 @@ title: glibc-arm64-openj9-jdk11
 
 ## glibc-arm64-openj9-jdk11 - ✅ PASS
 
-**Date:** 2026-12-12 05:49:54 EST
+**Date:** 2026-12-13 00:03:41 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,10 +28,10 @@ title: glibc-arm64-openj9-jdk11
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 25 |
-| Sample Rate | 0.42/sec |
-| Health Score | 26% |
-| Threads | 6 |
+| CPU Samples | 31 |
+| Sample Rate | 0.52/sec |
+| Health Score | 32% |
+| Threads | 9 |
 | Allocations | 0 |
 
 #### Scenario 2: Tracer+Profiler ✅
@@ -41,33 +41,33 @@ title: glibc-arm64-openj9-jdk11
 | CPU Samples | 7 |
 | Sample Rate | 0.12/sec |
 | Health Score | 8% |
-| Threads | 7 |
+| Threads | 6 |
 | Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (2 unique values: 28-30 cores)</summary>
+<summary>CPU Timeline (1 unique values: 30-30 cores)</summary>
 
 ```
-1797072362 30
-1797072367 30
-1797072372 30
-1797072377 30
-1797072382 30
-1797072387 30
-1797072392 30
-1797072397 30
-1797072402 30
-1797072407 30
-1797072412 28
-1797072417 28
-1797072422 28
-1797072427 28
-1797072432 28
-1797072437 28
-1797072442 28
-1797072447 28
-1797072452 28
-1797072457 28
+1797138003 30
+1797138008 30
+1797138013 30
+1797138018 30
+1797138023 30
+1797138028 30
+1797138033 30
+1797138038 30
+1797138043 30
+1797138048 30
+1797138053 30
+1797138058 30
+1797138063 30
+1797138068 30
+1797138073 30
+1797138078 30
+1797138083 30
+1797138088 30
+1797138093 30
+1797138098 30
 ```
 </details>
 

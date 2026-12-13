@@ -5,7 +5,7 @@ title: glibc-x64-openj9-jdk17
 
 ## glibc-x64-openj9-jdk17 - ✅ PASS
 
-**Date:** 2026-12-12 00:04:23 EST
+**Date:** 2026-12-13 00:03:42 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: glibc-x64-openj9-jdk17
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 27 |
-| Sample Rate | 0.45/sec |
-| Health Score | 28% |
-| Threads | 7 |
+| CPU Samples | 33 |
+| Sample Rate | 0.55/sec |
+| Health Score | 34% |
+| Threads | 11 |
 | Allocations | 0 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 5 |
-| Sample Rate | 0.08/sec |
-| Health Score | 5% |
-| Threads | 4 |
+| CPU Samples | 7 |
+| Sample Rate | 0.12/sec |
+| Health Score | 8% |
+| Threads | 6 |
 | Allocations | 0 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 77-77 cores)</summary>
 
 ```
-1797051621 77
-1797051626 77
-1797051631 77
-1797051636 77
-1797051641 77
-1797051646 77
-1797051651 77
-1797051656 77
-1797051661 77
-1797051666 77
-1797051671 77
-1797051676 77
-1797051681 77
-1797051686 77
-1797051691 77
-1797051696 77
-1797051701 77
-1797051706 77
-1797051711 77
-1797051716 77
+1797137975 77
+1797137980 77
+1797137985 77
+1797137990 77
+1797137995 77
+1797138000 77
+1797138005 77
+1797138010 77
+1797138015 77
+1797138020 77
+1797138025 77
+1797138030 77
+1797138035 77
+1797138040 77
+1797138045 77
+1797138050 77
+1797138055 77
+1797138060 77
+1797138065 77
+1797138070 77
 ```
 </details>
 
