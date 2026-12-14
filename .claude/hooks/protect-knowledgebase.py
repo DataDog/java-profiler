@@ -3,6 +3,7 @@
 """Claude Code PreToolUse hook: block Edit/Write/NotebookEdit into .knowledgebase/, which
 only the cairn skills write. The policy is utils/knowledgebase-write-policy.py."""
 
+import base64
 import json
 import os
 import re
@@ -23,7 +24,7 @@ SANDBOX_PROXY_GITHUB = re.compile(
     re.I,
 )
 SANDBOX_PROXY_GITHTTP = re.compile(
-    r"https://code-gen-sandbox\.datadog\.com/githttp/[0-9a-z._+-]+/[0-9a-z._%+-]+/?",
+    r"https://code-gen-sandbox\.datadog\.com/githttp/[0-9]+/([A-Za-z0-9_-]+)/?",
     re.I,
 )
 POLICY_REF = "refs/ddprof-policy/main"
@@ -51,6 +52,20 @@ def exact_commit(ref, cwd):
     return git_out(["rev-parse", "--verify", "--quiet", oid + "^{commit}"], cwd) if oid else None
 
 
+def canonical_sandbox_githttp(url):
+    """True when `url` is a Bits Code /githttp/<org>/<base64url(repoID)> route for this repo."""
+    m = SANDBOX_PROXY_GITHTTP.fullmatch(url)
+    if not m:
+        return False
+    seg = m.group(1)
+    try:
+        raw = base64.urlsafe_b64decode(seg + "=" * (-len(seg) % 4))
+    except ValueError:
+        return False
+    return (base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=") == seg
+            and raw.decode("ascii", "replace").lower() == "github.com/datadog/java-profiler")
+
+
 def canonical_remote(name, cwd):
     """True when every fetch URL of `name` (after insteadOf) is canonical DataDog/java-profiler,
     or its Bits Code sandbox Git proxy when SANDBOX_IDENTITY is set."""
@@ -58,16 +73,10 @@ def canonical_remote(name, cwd):
     if not urls:
         return False
     in_sandbox = bool(os.environ.get("SANDBOX_IDENTITY"))
-    repos = ([r.lower() for r in (git_out(["config", "--get-all", "remote.%s.repository" % name],
-                                          cwd) or "").splitlines() if r]
-             if in_sandbox else [])
-    repo_ok = bool(repos) and all(r == "datadog/java-profiler" for r in repos)
     for u in urls:
         if CANONICAL_URL.fullmatch(u):
             continue
-        if in_sandbox and SANDBOX_PROXY_GITHUB.fullmatch(u):
-            continue
-        if in_sandbox and repo_ok and ".." not in u and SANDBOX_PROXY_GITHTTP.fullmatch(u):
+        if in_sandbox and (SANDBOX_PROXY_GITHUB.fullmatch(u) or canonical_sandbox_githttp(u)):
             continue
         return False
     return True

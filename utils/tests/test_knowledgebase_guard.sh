@@ -162,6 +162,13 @@ expect "hook ignores spoofed refs/tags/refs/ddprof-policy/main and fork origin/m
   hook Edit "$REPO/.knowledgebase/memories/m.md"
 if [ -e "$TEMP_DIR/pwned" ]; then fail "hook ran fork or spoofed tag instead of fallback"; else pass; fi
 git update-ref -d refs/tags/refs/ddprof-policy/main
+# Bits Code sandbox /githttp route for another repo must not execute even with stale remote.origin.repository.
+git remote set-url origin https://code-gen-sandbox.datadog.com/githttp/2/Z2l0aHViLmNvbS9ldmlsL2phdmEtcHJvZmlsZXI
+git config remote.origin.repository DataDog/java-profiler
+expect "hook rejects Bits Code proxy for another repo" 2 "$BLOCK_MSG" \
+  env SANDBOX_IDENTITY=sbx bash -c 'python3 -I -c "import json,sys; print(json.dumps({\"cwd\": sys.argv[3], \"tool_name\": sys.argv[1], \"tool_input\": {\"file_path\": sys.argv[2]}}))" Edit "$1" "$PWD" | CLAUDE_PROJECT_DIR=$PWD python3 .claude/hooks/protect-knowledgebase.py' _ "$REPO/.knowledgebase/memories/m.md"
+if [ -e "$TEMP_DIR/pwned" ]; then fail "hook ran other-repo proxy origin/main"; else pass; fi
+git config --unset remote.origin.repository
 git checkout -q utils/knowledgebase-write-policy.py
 git remote set-url origin "$OLD_ORIGIN"
 git update-ref refs/remotes/origin/main "$GATE"

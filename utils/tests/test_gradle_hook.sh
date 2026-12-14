@@ -170,19 +170,26 @@ git update-ref -d refs/remotes/origin/main
 expect "hook hints origin fetch on canonical remote missing origin/main" 2 "git fetch origin main:refs/remotes/origin/main" hook "./gradlew build"
 
 # Bits Code sandbox Git proxy (SANDBOX_IDENTITY + code-gen-sandbox.datadog.com).
-git remote set-url origin https://code-gen-sandbox.datadog.com/githttp/2/c2Vjb25kYXJ5
-git config remote.origin.repository DataDog/java-profiler
+# /githttp/<orgID>/<base64url(repoID)> binds trust to the route's encoded repo ID, ignoring remote.<r>.repository.
+PROXY_CANONICAL="https://code-gen-sandbox.datadog.com/githttp/2/Z2l0aHViLmNvbS9kYXRhZG9nL2phdmEtcHJvZmlsZXI"
+PROXY_CANONICAL_MIXED="https://code-gen-sandbox.datadog.com/githttp/2/Z2l0aHViLmNvbS9EYXRhRG9nL2phdmEtcHJvZmlsZXI"
+PROXY_OTHER_REPO="https://code-gen-sandbox.datadog.com/githttp/2/Z2l0aHViLmNvbS9ldmlsL2phdmEtcHJvZmlsZXI"
+git remote set-url origin "$PROXY_CANONICAL"
 git update-ref refs/remotes/origin/main "$GATE"
 expect "hook rejects sandbox proxy URL when SANDBOX_IDENTITY is unset" 2 "$POLICY_FETCH" \
   env -u SANDBOX_IDENTITY bash -c 'python3 -I -c "import json,sys; print(json.dumps({\"cwd\": sys.argv[2], \"tool_input\": {\"command\": sys.argv[1]}}))" "./gradlew build" "$PWD" | CLAUDE_PROJECT_DIR=$PWD python3 .claude/hooks/require-gradle-wrapper.py'
-expect "hook accepts Bits Code githttp proxy with matching repository" 2 "$BLOCK_MSG" \
+expect "hook accepts Bits Code githttp proxy encoding canonical repo ID" 2 "$BLOCK_MSG" \
+  env SANDBOX_IDENTITY=sbx bash -c 'python3 -I -c "import json,sys; print(json.dumps({\"cwd\": sys.argv[2], \"tool_input\": {\"command\": sys.argv[1]}}))" "./gradlew build" "$PWD" | CLAUDE_PROJECT_DIR=$PWD python3 .claude/hooks/require-gradle-wrapper.py'
+git remote set-url origin "$PROXY_CANONICAL_MIXED"
+expect "hook accepts Bits Code githttp proxy encoding mixed-case DataDog repo ID" 2 "$BLOCK_MSG" \
   env SANDBOX_IDENTITY=sbx bash -c 'python3 -I -c "import json,sys; print(json.dumps({\"cwd\": sys.argv[2], \"tool_input\": {\"command\": sys.argv[1]}}))" "./gradlew build" "$PWD" | CLAUDE_PROJECT_DIR=$PWD python3 .claude/hooks/require-gradle-wrapper.py'
 git update-ref -d refs/remotes/origin/main
 expect "hook hints origin fetch on Bits Code proxy missing origin/main" 2 "git fetch origin main:refs/remotes/origin/main" \
   env SANDBOX_IDENTITY=sbx bash -c 'python3 -I -c "import json,sys; print(json.dumps({\"cwd\": sys.argv[2], \"tool_input\": {\"command\": sys.argv[1]}}))" "./gradlew build" "$PWD" | CLAUDE_PROJECT_DIR=$PWD python3 .claude/hooks/require-gradle-wrapper.py'
 git update-ref refs/remotes/origin/main "$GATE"
-git config remote.origin.repository evil/java-profiler
-expect "hook rejects Bits Code githttp proxy with non-canonical repository" 2 "$POLICY_FETCH" \
+git remote set-url origin "$PROXY_OTHER_REPO"
+git config remote.origin.repository DataDog/java-profiler
+expect "hook rejects Bits Code githttp proxy for another repo even with stale remote.origin.repository" 2 "$POLICY_FETCH" \
   env SANDBOX_IDENTITY=sbx bash -c 'python3 -I -c "import json,sys; print(json.dumps({\"cwd\": sys.argv[2], \"tool_input\": {\"command\": sys.argv[1]}}))" "./gradlew build" "$PWD" | CLAUDE_PROJECT_DIR=$PWD python3 .claude/hooks/require-gradle-wrapper.py'
 git config --unset remote.origin.repository
 git remote set-url origin https://code-gen-sandbox.datadog.com/github.com/DataDog/java-profiler.git

@@ -30,7 +30,11 @@ Only when that `git show` fails on an existing canonical commit (the gate is not
      dedicated policy ref with
      `git fetch https://github.com/DataDog/java-profiler.git main:refs/ddprof-policy/main`,
      and make sure the PR's base ref (e.g. `origin/main` or `origin/<branch>`) is
-     also fetched before running `RM write`.
+     also fetched before running `RM write`. Because `refs/ddprof-policy/main`
+     takes precedence over `refs/remotes/<canonical>/main` and is not updated by
+     `git fetch origin`, re-run that fetch to refresh policy in fork clones — or
+     delete it (`git update-ref -d refs/ddprof-policy/main`) once a verified
+     canonical remote's `main` is fetched so hooks track advancing `main`.
    - If the clone is shallow and `git merge-base` cannot find a common ancestor with
      the PR base, deepen or unshallow history first (e.g. `git fetch --unshallow origin`
      for the PR's base remote).

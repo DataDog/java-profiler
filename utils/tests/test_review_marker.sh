@@ -443,15 +443,22 @@ expect "shim refuses legacy pre-push hook from non-origin canonical ref" 1 "pred
 not_run "shim with legacy pre-push on upstream/main"
 expect "shim still allows deletion when canonical ref has legacy pre-push" 0 "" \
   sh -c "printf '%s\n' '(delete) 0000000000000000000000000000000000000000 refs/heads/feature $R' | .git/hooks/pre-push origin https://github.com/evil/java-profiler.git"
-# Bits Code sandbox proxy on origin is accepted when SANDBOX_IDENTITY + remote.origin.repository match.
+# Bits Code sandbox proxy on origin is accepted only when SANDBOX_IDENTITY is set and /githttp encodes this repo.
+PROXY_CANONICAL="https://code-gen-sandbox.datadog.com/githttp/2/Z2l0aHViLmNvbS9kYXRhZG9nL2phdmEtcHJvZmlsZXI"
+PROXY_OTHER_REPO="https://code-gen-sandbox.datadog.com/githttp/2/Z2l0aHViLmNvbS9ldmlsL2phdmEtcHJvZmlsZXI"
 git update-ref -d refs/remotes/upstream/main && git remote remove upstream
-git remote set-url origin https://code-gen-sandbox.datadog.com/githttp/2/c2Vjb25kYXJ5
-git config remote.origin.repository DataDog/java-profiler
+git remote set-url origin "$PROXY_CANONICAL"
 git update-ref refs/remotes/origin/main "$GATE"
 expect "shim rejects Bits Code proxy without SANDBOX_IDENTITY" 1 "$POLICY_FETCH" \
-  env -u SANDBOX_IDENTITY sh -c "printf '%s\n' 'refs/heads/feature $STALE refs/heads/feature $R' | .git/hooks/pre-push origin https://code-gen-sandbox.datadog.com/githttp/2/c2Vjb25kYXJ5"
-expect "shim accepts Bits Code proxy with SANDBOX_IDENTITY and matching repository" 1 "is stale" \
-  env SANDBOX_IDENTITY=sbx sh -c "printf '%s\n' 'refs/heads/feature $STALE refs/heads/feature $R' | .git/hooks/pre-push origin https://code-gen-sandbox.datadog.com/githttp/2/c2Vjb25kYXJ5"
+  env -u SANDBOX_IDENTITY sh -c "printf '%s\n' 'refs/heads/feature $STALE refs/heads/feature $R' | .git/hooks/pre-push origin $PROXY_CANONICAL"
+expect "shim accepts Bits Code proxy with SANDBOX_IDENTITY and canonical encoded repo ID" 1 "is stale" \
+  env SANDBOX_IDENTITY=sbx sh -c "printf '%s\n' 'refs/heads/feature $STALE refs/heads/feature $R' | .git/hooks/pre-push origin $PROXY_CANONICAL"
+git remote set-url origin "$PROXY_OTHER_REPO"
+git config remote.origin.repository DataDog/java-profiler
+git update-ref refs/remotes/origin/main "$TAMPER_SHIM"
+expect "shim rejects Bits Code proxy for another repo even with stale remote.origin.repository" 1 "$POLICY_FETCH" \
+  env SANDBOX_IDENTITY=sbx sh -c "printf '%s\n' 'refs/heads/feature $STALE refs/heads/feature $R' | .git/hooks/pre-push origin $PROXY_OTHER_REPO"
+not_run "shim with other-repo Bits Code proxy"
 git config --unset remote.origin.repository
 git remote set-url origin "$OLD_ORIGIN"
 git update-ref refs/remotes/origin/main "$GATE"
@@ -660,12 +667,19 @@ expect "hook prefers refs/ddprof-policy/main over stale canonical origin/main" 2
   hook "gh pr create --fill"
 not_run "hook with stale canonical origin/main overridden by refs/ddprof-policy/main"
 git update-ref -d refs/ddprof-policy/main
-# Bits Code sandbox proxy on origin is accepted when SANDBOX_IDENTITY + remote.origin.repository match.
-git remote set-url origin https://code-gen-sandbox.datadog.com/githttp/2/c2Vjb25kYXJ5
-git config remote.origin.repository DataDog/java-profiler
+# Bits Code sandbox proxy on origin is accepted only when SANDBOX_IDENTITY is set and /githttp encodes this repo.
+PROXY_CANONICAL="https://code-gen-sandbox.datadog.com/githttp/2/Z2l0aHViLmNvbS9kYXRhZG9nL2phdmEtcHJvZmlsZXI"
+PROXY_OTHER_REPO="https://code-gen-sandbox.datadog.com/githttp/2/Z2l0aHViLmNvbS9ldmlsL2phdmEtcHJvZmlsZXI"
+git remote set-url origin "$PROXY_CANONICAL"
 git update-ref refs/remotes/origin/main "$GATE"
-expect "hook accepts Bits Code sandbox proxy with SANDBOX_IDENTITY" 2 "Run the pre-pr-review skill" \
+expect "hook accepts Bits Code sandbox proxy with SANDBOX_IDENTITY and canonical encoded repo ID" 2 "Run the pre-pr-review skill" \
   env SANDBOX_IDENTITY=sbx bash -c 'python3 -I -c "import json,sys; print(json.dumps({\"cwd\": sys.argv[2], \"tool_input\": {\"command\": sys.argv[1]}}))" "gh pr create --fill" "$PWD" | CLAUDE_PROJECT_DIR=$PWD python3 .claude/hooks/require-fresh-review.py'
+git remote set-url origin "$PROXY_OTHER_REPO"
+git config remote.origin.repository DataDog/java-profiler
+git update-ref refs/remotes/origin/main "$TAMPER_COMMIT"
+expect "hook rejects Bits Code proxy for another repo even with stale remote.origin.repository" 2 "$POLICY_FETCH" \
+  env SANDBOX_IDENTITY=sbx bash -c 'python3 -I -c "import json,sys; print(json.dumps({\"cwd\": sys.argv[2], \"tool_input\": {\"command\": sys.argv[1]}}))" "gh pr create --fill" "$PWD" | CLAUDE_PROJECT_DIR=$PWD python3 .claude/hooks/require-fresh-review.py'
+not_run "hook with other-repo Bits Code proxy"
 git config --unset remote.origin.repository
 git remote set-url origin "$OLD_ORIGIN"
 expect "hook still allows ready --undo when canonical policy ref is missing" 0 "" \

@@ -167,16 +167,14 @@ canonical_url() {
     case "$low" in
       https://code-gen-sandbox.datadog.com/github.com/datadog/java-profiler|https://code-gen-sandbox.datadog.com/github.com/datadog/java-profiler/|https://code-gen-sandbox.datadog.com/github.com/datadog/java-profiler.git|https://code-gen-sandbox.datadog.com/github.com/datadog/java-profiler.git/) return 0 ;;
       https://code-gen-sandbox.datadog.com/githttp/*)
-        [ "$2" = 1 ] || return 1
-        rest=${low#https://code-gen-sandbox.datadog.com/githttp/}
+        # /githttp/<orgID>/<base64url(repoID)>: bind trust to the route's encoded repo ID.
+        rest=${1#*/*/*/*/}
         rest=${rest%/}
-        case "$rest" in
-          */*/*|*/|/*|""|*..*) return 1 ;;
-          */*)
-            case "$rest" in
-              *[!0-9a-z._/%+-]*) return 1 ;;
-              *) return 0 ;;
-            esac ;;
+        org=${rest%%/*}
+        seg=${rest#*/}
+        case "$org" in ""|*[!0-9]*) return 1 ;; esac
+        case "$seg" in
+          Z2l0aHViLmNvbS9kYXRhZG9nL2phdmEtcHJvZmlsZXI|Z2l0aHViLmNvbS9EYXRhRG9nL2phdmEtcHJvZmlsZXI) return 0 ;;
           *) return 1 ;;
         esac ;;
     esac
@@ -187,20 +185,8 @@ remote_is_canonical() {
   r=$1
   urls=$(git remote get-url --all "$r" 2>/dev/null) || return 1
   [ -n "$urls" ] || return 1
-  repo_ok=0
-  if [ -n "${SANDBOX_IDENTITY:-}" ]; then
-    repos=$(git config --get-all "remote.$r.repository" 2>/dev/null || true)
-    if [ -n "$repos" ] && printf '%s\n' "$repos" | while IFS= read -r rp; do
-      case "$(printf '%s' "$rp" | tr '[:upper:]' '[:lower:]')" in
-        datadog/java-profiler) ;;
-        *) exit 1 ;;
-      esac
-    done; then
-      repo_ok=1
-    fi
-  fi
   printf '%s\n' "$urls" | while IFS= read -r u; do
-    canonical_url "$u" "$repo_ok" || exit 1
+    canonical_url "$u" || exit 1
   done
 }
 first_canonical=""
