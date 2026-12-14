@@ -77,6 +77,15 @@ public class LeakTagCorrelationScenarioKeepBestTest {
   }
 
   @Test
+  void waitForCorrelationOnlyWhileTheResultCanImprove() {
+    assertTrue(LeakTagCorrelationScenario.needsCorrelation(null));
+    assertTrue(LeakTagCorrelationScenario.needsCorrelation(scan(2, 5)));
+    assertFalse(LeakTagCorrelationScenario.needsCorrelation(scan(3, 5)));
+    assertFalse(LeakTagCorrelationScenario.needsCorrelation(scan(1, 5, "T:a")));
+    assertFalse(LeakTagCorrelationScenario.needsCorrelation(scan(1, 5, "N:x")));
+  }
+
+  @Test
   public void earlierViolationSurvivesBetterLaterScan() {
     LeakTagCorrelationScenario.ScanResult best = scan(1, 1, "T:a");
     LeakTagCorrelationScenario.ScanResult later = scan(3, 2);

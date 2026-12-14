@@ -410,16 +410,22 @@ public final class LeakTagCorrelationScenario {
 
     // The loose pass can leave tens of seconds of CPU-cost debt. Wait for the
     // background walker without adding leak allocations or forcing a concurrent pass.
-    if (!waitForRotation && quality(best) < 3) {
+    if (!waitForRotation && needsCorrelation(best)) {
       long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
-      while (quality(best) < 3 && System.nanoTime() - deadline < 0) {
-        Thread.sleep(1000);
+      while (needsCorrelation(best) && System.nanoTime() - deadline < 0) {
+        Thread.sleep(3000);
         profiler.dump(scratchDumpPath);
         best = keepBest(best, scan(scratchDumpPath));
       }
     }
 
     System.out.println(resultLine(best));
+  }
+
+  /** Gate violations are final regardless of any correlation a later dump may contain. */
+  static boolean needsCorrelation(ScanResult best) {
+    return best == null
+        || (quality(best) < 3 && best.transientViolations.isEmpty() && best.noiseChains.isEmpty());
   }
 
   /**
