@@ -186,6 +186,8 @@ TEST_F(NMethodScopePcTest, MissingDeoptHandlerFieldsKeepThePc) {
 
 TEST_F(NMethodScopePcTest, MissingOrigPcFieldKeepsThePc) {
     useHeaderOffsets(true);
+    // A dropped presence check would read the slot offset here and return the valid saved pc.
+    put<int>(kMissingField, kSavedPcSlot);
     _vm.setOrigPc(-1);
     EXPECT_EQ(at(kDeoptHandler), scopePc(kDeoptHandler));
 }

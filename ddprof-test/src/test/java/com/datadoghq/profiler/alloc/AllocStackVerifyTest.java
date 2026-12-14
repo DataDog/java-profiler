@@ -124,44 +124,59 @@ public class AllocStackVerifyTest extends AbstractProfilerTest {
     // Counts only walks that found a deoptimized frame's saved pc and were then compared with
     // GetStackTrace: a walk that loses a frame past it falls back unverified.
     long verifiedDeoptWalks = 0;
+    long verifiedWalks = 0;
     // The caller compiles in the background, so an attempt may run it interpreted; each retry
     // warms up a fresh copy whose CHA dependency has not been broken yet.
-    for (int attempt = 0; attempt < 5 && verifiedDeoptWalks <= 0; attempt++) {
+    for (int attempt = 0;
+        attempt < 5 && !mostlyDeoptimized(verifiedDeoptWalks, verifiedWalks);
+        attempt++) {
       DeoptScenario scenario = DeoptScenario.warmUp();
-      // The baseline's own walks cross no deoptimized frame: other threads may add verified
-      // deopt walks, but they cannot account for every walk verified in the window.
+      // The counters are process-wide, so each window is judged by proportion: other threads add
+      // only a few walks, while each worker run verifies about 200.
       Map<String, Long> start = profiler.getDebugCounters();
       scenario.runInCaller("deopt-baseline-" + attempt, () -> new AllocStackWorkload().run());
       Map<String, Long> end = profiler.getDebugCounters();
-      long baselineVerified = delta(start, end, "alloc_stack_verified");
+      long baselineVerified = delta(start, end, VERIFIED);
       long baselineDeopt = delta(start, end, VERIFIED_DEOPT);
-      assertTrue(baselineVerified > 0, "the baseline verified no walk: " + end);
       assertTrue(
-          baselineDeopt < baselineVerified,
+          baselineVerified >= MIN_VERIFIED_WALKS, "the baseline verified too few walks: " + end);
+      assertTrue(
+          baselineDeopt * 4 < baselineVerified,
           "walks without a deoptimized frame counted as deoptimized: "
               + baselineDeopt
               + " of "
               + baselineVerified);
-      long before = counter(VERIFIED_DEOPT);
+      start = profiler.getDebugCounters();
       scenario.runInCaller(
           "deopt-walk-" + attempt,
           () -> {
             scenario.deoptimizeCaller();
             new AllocStackWorkload().run();
           });
-      verifiedDeoptWalks = counter(VERIFIED_DEOPT) - before;
+      end = profiler.getDebugCounters();
+      verifiedDeoptWalks = delta(start, end, VERIFIED_DEOPT);
+      verifiedWalks = delta(start, end, VERIFIED);
     }
     stopProfiler();
     Map<String, Long> counters = profiler.getDebugCounters();
-    assertTrue(verifiedDeoptWalks > 0, "no deoptimized walk was verified: " + counters);
+    // After the deopt, every walk of deopt-walk's stack crosses the deoptimized frame.
+    assertTrue(
+        mostlyDeoptimized(verifiedDeoptWalks, verifiedWalks),
+        verifiedDeoptWalks
+            + " of "
+            + verifiedWalks
+            + " verified walks were deoptimized: "
+            + counters);
     assertTrue(requireCounter(counters, "alloc_stack_verified") >= 100, counters.toString());
     assertEquals(0L, requireCounter(counters, "alloc_stack_mismatch"), counters.toString());
   }
 
+  private static final String VERIFIED = "alloc_stack_verified";
   private static final String VERIFIED_DEOPT = "alloc_stack_verified_deopt";
+  private static final int MIN_VERIFIED_WALKS = 20;
 
-  private long counter(String name) {
-    return requireCounter(profiler.getDebugCounters(), name);
+  private static boolean mostlyDeoptimized(long deoptWalks, long walks) {
+    return walks >= MIN_VERIFIED_WALKS && deoptWalks * 2 > walks;
   }
 
   private static long delta(Map<String, Long> start, Map<String, Long> end, String name) {

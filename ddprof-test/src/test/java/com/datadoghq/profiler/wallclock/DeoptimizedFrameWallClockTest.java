@@ -5,6 +5,7 @@
 
 package com.datadoghq.profiler.wallclock;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -62,8 +63,9 @@ public class DeoptimizedFrameWallClockTest extends AbstractProfilerTest {
     }
     stopProfiler();
     assertTrue(deoptimizedWalks > 0, "no deoptimized frame was walked: " + counters());
-    // While the worker sleeps, call() is the deoptimized frame; a decode from the handler pc shows
-    // bci 0 or drops it. Incomplete walks skip the frame check but count against the majority.
+    // While the worker sleeps, call() is the deoptimized frame, parked at its task.run() call site;
+    // a
+    // wrong decode drops it or shows another bci. Incomplete walks count against the majority only.
     int sleeping = 0;
     int complete = 0;
     for (JfrEvent sample : verifyEvents("datadog.MethodSample")) {
@@ -78,8 +80,10 @@ public class DeoptimizedFrameWallClockTest extends AbstractProfilerTest {
       complete++;
       JfrFrame call = findCallerFrame(stack);
       assertNotNull(call, () -> "no DeoptCaller.call frame: " + sample.getStackTraceString());
-      assertTrue(
-          call.bytecodeIndex() > 0, () -> "call() at bci 0: " + sample.getStackTraceString());
+      assertEquals(
+          DeoptScenario.DeoptCaller.RUN_CALL_BCI,
+          call.bytecodeIndex(),
+          () -> "call() not at its task.run() call site: " + sample.getStackTraceString());
     }
     assertTrue(
         complete > 0 && complete * 2 > sleeping,

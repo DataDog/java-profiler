@@ -120,6 +120,9 @@ public final class DeoptScenario {
 
   /** Calls a task from a frame that the JIT compiles with a CHA-devirtualized call. */
   public static final class DeoptCaller implements Consumer<Runnable> {
+    /** Bci of task.run() in call(), between the shape.sides() calls at bci 3 and 17. */
+    public static final int RUN_CALL_BCI = 8;
+
     abstract static class Shape {
       abstract int sides();
     }
