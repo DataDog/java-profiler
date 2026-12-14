@@ -59,15 +59,38 @@ runs:
       # Restore it over whatever the plain key delivered so the repaired
       # content wins; when no repair exists this is a no-op. Skipped when the
       # build JDK IS the test JDK — the restore below covers that path.
+      # A broken restore must not be promoted: only a primary JDK that
+      # failed its own check is replaced by a repair entry. A healthy
+      # primary is left untouched, so a stale unusable -fixed entry can
+      # never overwrite working Java.
+      - name: Check restored JDKs
+        id: primary_check
+        shell: bash
+        run: |
+          build_ok=false
+          test_ok=false
+          [ -x "jdks/${{ steps.infer_build_jdk.outputs.build_jdk }}/bin/java" ] && build_ok=true
+          [ -x "jdks/jdk${{ inputs.version }}/bin/java" ] && test_ok=true
+          echo "build_ok=${build_ok}" >> $GITHUB_OUTPUT
+          echo "test_ok=${test_ok}" >> $GITHUB_OUTPUT
+      - name: Clear broken build JDK
+        if: ${{ steps.primary_check.outputs.build_ok != 'true' && inputs.version != '21' && inputs.version != '21-librca' }}
+        shell: bash
+        run: rm -rf "jdks/${{ steps.infer_build_jdk.outputs.build_jdk }}"
       - name: Prefer repaired build JDK cache [${{ inputs.arch }}]
-        if: ${{ inputs.version != '21' && inputs.version != '21-librca' }}
+        if: ${{ steps.primary_check.outputs.build_ok != 'true' && inputs.version != '21' && inputs.version != '21-librca' }}
         uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
           path: |
             jdks/${{ steps.infer_build_jdk.outputs.build_jdk }}
           key: ${{ steps.infer_build_jdk.outputs.build_jdk }}-${{ inputs.arch }}--${{ hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}-fixed
           enableCrossOsArchive: true
+      - name: Clear broken test JDK
+        if: ${{ steps.primary_check.outputs.test_ok != 'true' }}
+        shell: bash
+        run: rm -rf "jdks/jdk${{ inputs.version }}"
       - name: Prefer repaired JDK cache ${{ inputs.version }} [${{ inputs.arch }}]
+        if: ${{ steps.primary_check.outputs.test_ok != 'true' }}
         uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
           path: |
@@ -76,6 +99,17 @@ runs:
           # exact restore with a different pin's entry.
           key: jdk${{ inputs.version }}-${{ inputs.arch }}--${{ (contains(inputs.arch, '-musl') || !contains(inputs.version, '-zing')) && hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') || hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh', 'utils/install-zing.sh') }}-fixed
           enableCrossOsArchive: true
+      # After any repair restore: a JDK that is still broken must fail the
+      # job loudly instead of being exported as JAVA_HOME/JAVA_TEST_HOME.
+      - name: Validate restored JDKs
+        shell: bash
+        run: |
+          ok=true
+          [ -x "jdks/${{ steps.infer_build_jdk.outputs.build_jdk }}/bin/java" ] || { echo "::error::Restored build JDK cache entry is unusable; refresh the JDK cache"; ok=false; }
+          if ! [[ "${{ inputs.version }}" == *-zing ]]; then
+            [ -x "jdks/jdk${{ inputs.version }}/bin/java" ] || { echo "::error::Restored JDK cache entry for ${{ inputs.version }} is unusable; refresh the JDK cache"; ok=false; }
+          fi
+          [ "$ok" = "true" ] || exit 1
       - name: Validate Zing JDK
         if: endsWith(inputs.version, '-zing')
         shell: bash

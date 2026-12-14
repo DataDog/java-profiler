@@ -273,8 +273,12 @@ function collect_artifacts() {
   find . -maxdepth 1 -name 'javacore*.txt' -exec cp {} "${RESULTS_DIR}/" \; 2>/dev/null || true
   find . -maxdepth 1 -name 'Snap*.trc' -exec cp {} "${RESULTS_DIR}/" \; 2>/dev/null || true
 
-  # Copy validation reports
-  find /tmp/jfr-validation -name '*.log' -exec cp {} "${RESULTS_DIR}/" \; 2>/dev/null || true
+  # Copy validation reports — only this invocation's logs: the shared
+  # directory may hold other runs' (or other cells') logs that must not
+  # reach this run's results or its quarantine decision.
+  for f in "${VALIDATION_LOG_PROFILER:-}" "${VALIDATION_LOG_TRACER:-}"; do
+    [ -n "$f" ] && [ -f "$f" ] && cp "$f" "${RESULTS_DIR}/" 2>/dev/null || true
+  done
 
   # Copy any test output logs
   find /tmp -maxdepth 1 -name 'test-*.log' -exec cp {} "${RESULTS_DIR}/" \; 2>/dev/null || true
@@ -402,7 +406,7 @@ echo "  Scenario 1: Profiler-Only"
 echo "========================================"
 echo ""
 
-SCENARIO1_JFR_DIR="/tmp/jfr-profiler-only-${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}"
+SCENARIO1_JFR_DIR="/tmp/jfr-profiler-only-${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}-$$"
 SCENARIO1_LOG="/tmp/profiler-only-agent.log"
 
 mkdir -p "${SCENARIO1_JFR_DIR}"
@@ -475,14 +479,14 @@ if [ "${JFR_SIZE}" -lt 1024 ]; then
 fi
 
 # Run JFR validation with conformance checking
-VALIDATION_LOG="/tmp/jfr-validation/profiler-only-${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}.log"
+VALIDATION_LOG="/tmp/jfr-validation/profiler-only-${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}-${$}.log"
 mkdir -p /tmp/jfr-validation
-# Invocation-specific logs: a rerun in the same environment must not inherit
-# the previous run's validation log (neither the fixed /tmp path nor the
-# results-directory copy), or an early validator failure would leave a stale
-# signature for the quarantine check to excuse.
-rm -f "${VALIDATION_LOG}" \
-      "${RESULTS_DIR}/profiler-only-${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}.log" \
+VALIDATION_LOG_PROFILER="${VALIDATION_LOG}"
+
+# The results-directory copies carry the fixed cell name: a rerun in a
+# reused checkout must not read the previous run's copies, so clear both
+# before this invocation can publish new ones.
+rm -f "${RESULTS_DIR}/profiler-only-${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}.log" \
       "${RESULTS_DIR}/tracer-profiler-${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}.log"
 
 log_info "Running conformance-based JFR validation..."
@@ -542,7 +546,7 @@ echo "  Scenario 2: Tracer+Profiler"
 echo "========================================"
 echo ""
 
-SCENARIO2_JFR_DIR="/tmp/jfr-tracer-profiler-${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}"
+SCENARIO2_JFR_DIR="/tmp/jfr-tracer-profiler-${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}-$$"
 SCENARIO2_LOG="/tmp/tracer-profiler-agent.log"
 
 mkdir -p "${SCENARIO2_JFR_DIR}"
@@ -596,10 +600,9 @@ if [ "${JFR_SIZE}" -lt 1024 ]; then
 fi
 
 # Run JFR validation with conformance checking
-VALIDATION_LOG="/tmp/jfr-validation/tracer-profiler-${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}.log"
+VALIDATION_LOG="/tmp/jfr-validation/tracer-profiler-${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}-${$}.log"
 mkdir -p /tmp/jfr-validation
-# Invocation-specific log: see the profiler-only case above.
-rm -f "${VALIDATION_LOG}"
+VALIDATION_LOG_TRACER="${VALIDATION_LOG}"
 
 log_info "Running conformance-based JFR validation..."
 

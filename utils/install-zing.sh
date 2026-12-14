@@ -659,7 +659,12 @@ mkdir -p "${PARENT_DIR}"
       # received. The old tree is removed only after the new one is in place
       # and no longer reachable at DEST.
       old_dest=""
-      if [[ -e "${DEST}" ]]; then
+      # Keep a marker-managed installation aside until the new JDK is in
+      # place. For an unmanaged directory, rmdir enforces emptiness
+      # atomically at publication time, so files added after the safety
+      # check abort the install instead of being deleted with the aside
+      # copy.
+      if [[ -d "${DEST}" && ! -L "${DEST}" && -f "${DEST}/.zing-sha256" ]]; then
         old_dest="${PARENT_DIR}/.zing-old.$$.$RANDOM"
         if ! mv -T -- "${DEST}" "${old_dest}" 2>/dev/null; then
           # BSD mv lacks -T; the unique target name makes a plain mv safe.
@@ -689,6 +694,12 @@ mkdir -p "${PARENT_DIR}"
             echo "ERROR: Could not publish the staged Zing install to ${DEST}" >&2
             exit 1
           fi
+        elif rmdir "${DEST}" 2>/dev/null; then
+          # An unmanaged directory that was empty at the safety check: rmdir
+          # enforces emptiness atomically, so files added after the check
+          # abort the install here instead of being deleted with an aside
+          # copy.
+          mv -- "${stage}" "${DEST}"
         else
           # A foreign process recreated DEST between the renames: restore the
           # previous content and abort instead of discarding it. If the
