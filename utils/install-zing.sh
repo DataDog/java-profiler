@@ -287,7 +287,15 @@ mkdir -p "${PARENT_DIR}"
   lock_owner_pid="${BASHPID:-$$}"
   lock_owned=""
   heartbeat_pid=""
-  pid_of() { tail -n 1 "${lock_file}" 2>/dev/null || true; }
+  # Read the owner record through the VALIDATED fd 9 when it is open
+  # (bounded, no pathname TOCTOU); fall back to the pathname elsewhere.
+  pid_of() {
+    if lock_fd_valid 2>/dev/null; then
+      tail -n 1 <&9 2>/dev/null || true
+    else
+      tail -n 1 "${lock_file}" 2>/dev/null || true
+    fi
+  }
   # A pid number can be reused by an unrelated process after a successful
   # install left it behind; only a live process whose command line is this
   # installer counts as a holder. The owner heartbeat keeps the lock file's
@@ -324,9 +332,9 @@ mkdir -p "${PARENT_DIR}"
   lock_fd_valid() {
     [ ! -L "${lock_file}" ] && [ -f "${lock_file}" ] || return 1
     local fd_inode path_inode
-    fd_inode=$(inode_of /dev/fd/9) || return 0
-    path_inode=$(inode_of "${lock_file}") || return 0
-    [ -n "${fd_inode}" ] && [ -n "${path_inode}" ] || return 0
+    fd_inode=$(inode_of /dev/fd/9) || return 1
+    path_inode=$(inode_of "${lock_file}") || return 1
+    [ -n "${fd_inode}" ] && [ -n "${path_inode}" ] || return 1
     [ "${fd_inode##*:}" = "${path_inode##*:}" ]
   }
   # Create the lock file once with the complete owner record: the candidate
@@ -343,6 +351,10 @@ mkdir -p "${PARENT_DIR}"
       rm -rf -- "${candidate_dir}"
       return 1
     }
+    # The candidate lives inside a 0700-private mktemp directory owned by
+    # this process: no other user can rename entries inside it, so a plain
+    # pathname chmod is bound to the file we created (a rename of
+    # candidate_dir itself only makes this chmod fail harmlessly).
     chmod g+rw "${candidate}" 2>/dev/null || true
     if ln -- "${candidate}" "${lock_file}" 2>/dev/null; then
       rm -rf -- "${candidate_dir}"
@@ -357,6 +369,9 @@ mkdir -p "${PARENT_DIR}"
   # no-flock atomic claim: the post-write self-check confirms our pid won;
   # a losing concurrent rewrite is detected and retried by the caller.
   rewrite_record() {
+    # Truncate through the validated descriptor first: a crashed installer
+    # may have left a longer record, and an append would corrupt the format.
+    { printf '' >&9; } 2>/dev/null || return 1
     printf '%s\n' "${lock_owner_pid}" >&9 2>/dev/null || return 1
     [ "$(pid_of)" = "${lock_owner_pid}" ]
   }
