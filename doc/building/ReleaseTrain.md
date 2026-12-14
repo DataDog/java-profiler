@@ -67,7 +67,9 @@ from branch `ddprof/bump-<version>`. The change is two files:
 `dd-java-agent/ddprof-lib/gradle.lockfile`. The PR carries the labels
 `type: bug fix`, `comp: profiling` and `tag: ai generated` and is merged by
 a human. A run that finds an open PR from a previous attempt or a toml that
-already pins the new version exits without changes.
+already pins the new version exits without changes. A release older than
+dd-trace-java's current pin is a downgrade; the bump is skipped with a
+warning and no PR opens.
 
 ## Required secrets
 

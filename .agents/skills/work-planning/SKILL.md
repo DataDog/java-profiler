@@ -1,15 +1,16 @@
 ---
 name: work-planning
-description: Conventions for the Design, acceptance criteria and Build plan of a java-profiler ticket. Use before writing or revising a design, acceptance criteria or a Build plan, on a ticket or in a PR.
+description: Conventions for planning java-profiler work. Use before writing or revising a ticket's Design, acceptance criteria or Build plan.
 ---
 
 # Work planning
 
-The phases and their exit criteria are in `doc/WorkTracking.md`. This skill covers how
-to write the two planning artifacts and the acceptance criteria. Keep them in the
-ticket description, unless the engineer chooses another location that
-`doc/WorkTracking.md` allows. Committing a plan or design file needs the engineer's
-permission (AGENTS.md). The engineer accepts each artifact before the next phase starts.
+The phases and their exit criteria are in `doc/WorkTracking.md`. Keep the Design,
+Build plan and acceptance criteria as described in
+[Where to record work](../../../doc/WorkTracking.md#where-to-record-work).
+
+The engineer accepts the Design and acceptance criteria before planning, and
+accepts the Build plan before implementation.
 
 ## Effort
 

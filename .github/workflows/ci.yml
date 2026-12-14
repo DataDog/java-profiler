@@ -44,7 +44,8 @@ jobs:
             .github/scripts/bump-ddtrace.sh \
             utils/release.sh \
             .github/scripts/tests/test_release_automation.sh \
-            .github/scripts/tests/test_release_train.sh
+            .github/scripts/tests/test_release_train.sh \
+            .github/scripts/tests/test_file_jira_issue.sh
           shellcheck \
           .github/scripts/release.sh \
           .github/scripts/certify.sh \
@@ -53,9 +54,11 @@ jobs:
           .github/scripts/bump-ddtrace.sh \
           utils/release.sh \
             .github/scripts/tests/test_release_automation.sh \
-            .github/scripts/tests/test_release_train.sh
+            .github/scripts/tests/test_release_train.sh \
+            .github/scripts/tests/test_file_jira_issue.sh
           .github/scripts/tests/test_release_automation.sh
           .github/scripts/tests/test_release_train.sh
+          .github/scripts/tests/test_file_jira_issue.sh
           python3 .github/scripts/tests/test_workflow_shell.py
 
   ci-script-tests:
