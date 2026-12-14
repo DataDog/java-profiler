@@ -233,7 +233,8 @@ result alone does not confirm coverage of the required checks.
      It needs fresh passing evidence for every acceptance criterion.
    - **Withdrawn:** record why on the ticket. Move the ticket to Won't Fix,
      not Done. Clear `fixVersion` unless a published release contains the
-     change. Track any separate corrective work in a
+     change. If one does, keep `fixVersion` and record the release that
+     contains the revert. Track any separate corrective work in a
      linked Intent ticket.
 
    Run each recheck on a release, run, or session that includes the candidate,
@@ -251,7 +252,7 @@ result alone does not confirm coverage of the required checks.
 | --- | --- |
 | Ships in the library artifact | The [release train](building/ReleaseTrain.md) publishes the release containing the change to Maven Central. Verification completes when that release's dd-trace-java dependency bump PR merges with green CI, including profiling integration tests. When the bump is skipped because the release is older than dd-trace-java's pin, verify on publication instead: confirm the change is present in the published release and record the skip warning on the ticket. Track customer telemetry at release level, not per ticket. |
 | Repository machinery (CI, hooks, release automation, `utils/` scripts) | Verify the machinery's next real run on `main` after merge. After recovery, use a later real run on `main` that includes the candidate or its same-candidate re-land. |
-| Agent configuration (`AGENTS.md`, skills) | The assignee verifies the changed rule on `main` in a fresh agent session with normal harness settings. The session must do real tracked work on another ticket that exercises the rule. Leave the check pending until such a session occurs. If no other ticket exercises the rule within 4 weeks after merge, the assignee links an open ticket whose work will exercise the rule, or files one. When the rule applies only on a rare or failure path, such as a failed production check, the engineer may accept a fresh-session test drive on `main` that exercises the rule instead of real tracked work, and records that decision on the original ticket. If verification is still pending 4 weeks after the ticket is linked or filed, the engineer decides whether the criterion stays pending or changes, and records the decision on the original ticket. Record the result and session on the original ticket. |
+| Agent configuration (`AGENTS.md`, skills) | The assignee verifies the changed rule on `main` in a fresh agent session with normal harness settings. The session must do real tracked work on another ticket that exercises the rule. Leave the check pending until such a session occurs. If no other ticket exercises the rule within 4 weeks after merge, the assignee links an open ticket whose work will exercise the rule, or files one. When the rule applies only on a rare or failure path, such as a failed production check, the engineer may accept a fresh-session test drive on `main` that exercises the rule instead of real tracked work, at any time after merge. The engineer records that decision on the original ticket. If verification is still pending 4 weeks after the ticket is linked or filed, the engineer decides whether the criterion stays pending or changes, and records the decision on the original ticket. Record the result and session on the original ticket. |
 | Docs only, with no operational effect | No `production-check` criteria by default. |
 
 If more than one kind applies, use the strictest verification that applies.
