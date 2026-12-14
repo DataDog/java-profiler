@@ -648,7 +648,20 @@ mkdir -p "${PARENT_DIR}"
         echo "ERROR: Zing archive is not a readable gzip tarball: ${DOWNLOAD_URL}" >&2
         exit 1
       fi
-      stage=$(mktemp -d "${PARENT_DIR}/.zing-stage.XXXXXXXX")
+      # The staging directory must carry the cache's own permissions (group,
+      # setgid, default ACLs): mktemp -d would force a private 0700 that
+      # group members cannot traverse after publication. mkdir is atomic and
+      # fails on a collision, so the unique-name loop is the guard.
+      stage=""
+      while :; do
+        stage_candidate="${PARENT_DIR}/.zing-stage.$$.$RANDOM"
+        mkdir -- "${stage_candidate}" 2>/dev/null && break
+        [ -e "${stage_candidate}" ] || {
+          echo "ERROR: Cannot create the staging directory in ${PARENT_DIR}" >&2
+          exit 1
+        }
+      done
+      stage="${stage_candidate}"
       tar xzf "${archive}" -C "${stage}" --strip-components=1
       if [[ ! -x "${stage}/bin/java" ]]; then
         echo "ERROR: Zing archive does not contain an executable JDK (missing bin/java): ${DOWNLOAD_URL}" >&2

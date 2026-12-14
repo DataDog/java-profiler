@@ -264,8 +264,18 @@ function collect_artifacts() {
   # shared /tmp may hold previous runs' recordings that must not be
   # published as this run's evidence. Remove them after collection.
   for dump_dir in "${SCENARIO1_JFR_DIR:-}" "${SCENARIO2_JFR_DIR:-}"; do
-    [ -n "$dump_dir" ] && [ -d "$dump_dir" ] && cp "$dump_dir"/*.jfr "${RESULTS_DIR}/" 2>/dev/null || true
-    [ -n "$dump_dir" ] && rm -rf "$dump_dir"
+    [ -n "$dump_dir" ] && [ -d "$dump_dir" ] || continue
+    if (
+      shopt -s nullglob
+      recordings=("$dump_dir"/*.jfr)
+      [ "${#recordings[@]}" -eq 0 ] || cp -- "${recordings[@]}" "${RESULTS_DIR}/"
+    ); then
+      rm -rf -- "$dump_dir"
+    else
+      # An unavailable or full results directory must not destroy the only
+      # recording; leave the dump in place and say where it is.
+      log_warn "Could not copy JFR recordings. Preserved at ${dump_dir}"
+    fi
   done
 
   # Copy agent logs
