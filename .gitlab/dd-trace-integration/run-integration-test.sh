@@ -707,13 +707,16 @@ if [ "${VALIDATION_FAILURES}" -gt 0 ]; then
   QUARANTINE_LIST="${quarantine_list}" "${quarantine_dir}/validate-quarantine.sh" || exit 1
   quarantine_load "${quarantine_list}"
   excused=0
+  # The signature match must use THIS invocation's logs: the results
+  # directory carries fixed filenames that an overlapping run can overwrite
+  # between our copy and this check.
   if [ "${SCENARIO1_FAILED}" -ne 0 ] && \
-     quarantine_index=$(quarantine_find "${CONFIG_NAME}" "profiler-only" "${RESULTS_DIR}/profiler-only-${CONFIG_NAME}.log") && \
+     quarantine_index=$(quarantine_find "${CONFIG_NAME}" "profiler-only" "${VALIDATION_LOG_PROFILER}") && \
      [ "${QUARANTINE_HAS_SIGNATURE[${quarantine_index}]}" -eq 1 ]; then
     excused=$((excused + 1))
   fi
   if [ "${SCENARIO2_FAILED}" -ne 0 ] && \
-     quarantine_index=$(quarantine_find "${CONFIG_NAME}" "tracer-profiler" "${RESULTS_DIR}/tracer-profiler-${CONFIG_NAME}.log") && \
+     quarantine_index=$(quarantine_find "${CONFIG_NAME}" "tracer-profiler" "${VALIDATION_LOG_TRACER}") && \
      [ "${QUARANTINE_HAS_SIGNATURE[${quarantine_index}]}" -eq 1 ]; then
     excused=$((excused + 1))
   fi

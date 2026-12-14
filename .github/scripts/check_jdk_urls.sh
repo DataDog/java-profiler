@@ -193,6 +193,25 @@ cmd_check() {
     echo "::error::Cannot parse $workflow with yq"
     exit 2
   fi
+  # The Zing pins must be probed through the installer: the cache producers
+  # download via utils/install-zing.sh, so an installer-only pin update must
+  # not leave the checker probing a stale YAML copy.
+  local var url installer_url
+  local zing_specs=(
+    "JAVA_17_ZING_URL 17 x64"
+    "JAVA_17_ZING_AARCH64_URL 17 aarch64"
+    "JAVA_21_ZING_URL 21 x64"
+    "JAVA_21_ZING_AARCH64_URL 21 aarch64"
+  )
+  local spec v a
+  for spec in "${zing_specs[@]}"; do
+    read -r var v a <<< "$spec"
+    if ! installer_url=$("$ROOT_DIR/utils/install-zing.sh" --print-url --version="$v" --arch="$a" 2>/dev/null); then
+      echo "::warning::Cannot read the $var pin from utils/install-zing.sh; probing the YAML copy"
+      continue
+    fi
+    pins=$(printf '%s\n' "$pins" | awk -v v="$var" -v u="$installer_url" 'BEGIN{OFS=" "} $1==v {$2=u} {print}')
+  done
   # An empty list would pass every day while checking nothing.
   if [ -z "$pins" ]; then
     echo "::error::No env JAVA_*_URL keys found in $workflow"
