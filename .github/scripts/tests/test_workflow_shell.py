@@ -90,7 +90,7 @@ class WorkflowTriggerSplitTest(unittest.TestCase):
     """Stdlib text assertions pinning the baseline/opt-in CI split: baseline CI
     must never admit label events (any re-admission restarts baseline CI on a
     label addition), each opt-in is admitted only by its own label event or the
-    labels an opened/synchronize/reopened PR carries, and concurrency is isolated per
+    labels a synchronize/reopened PR carries, and concurrency is isolated per
     PR and opt-in so no opt-in — and no bookkeeping label — cancels another
     run."""
 
@@ -133,8 +133,8 @@ class WorkflowTriggerSplitTest(unittest.TestCase):
         self.assertNotIn("  fuzz:\n", self.ci)
 
     def test_optin_triggers(self):
-        # opened admits the labels a PR carries at creation, which fire no labeled event.
-        self.assertIn("    types: [opened, synchronize, reopened, labeled]\n", self.optin)
+        # No opened: creation-time labels fire labeled events of their own.
+        self.assertIn("    types: [synchronize, reopened, labeled]\n", self.optin)
 
     def test_optin_has_no_workflow_level_concurrency(self):
         # A workflow-level group would make different opt-ins cancel each other.

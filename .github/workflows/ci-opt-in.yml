@@ -2,15 +2,16 @@ name: CI Opt-In
 
 # Coverage requested through PR labels, split from the baseline CI Run workflow so
 # label events never cancel the baseline run of the same commit. A label event
-# admits only the job its own label names; an opened, synchronize or reopened
-# event admits the opt-ins the PR already carries, so a PR created with labels
-# runs them and a new commit re-runs them. Concurrency is
+# admits only the job its own label names; a synchronize or reopened event admits
+# the opt-ins the PR already carries, so a new commit re-runs them. No opened
+# trigger: each label applied at creation fires its own labeled event, and an
+# opened run would start a duplicate that the per-opt-in group cancels. Concurrency is
 # per PR and opt-in: only a newer run of the same opt-in on the same PR is
 # superseded, never the baseline run or another opt-in.
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, labeled]
+    types: [synchronize, reopened, labeled]
 
 permissions:
   contents: read
