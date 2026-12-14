@@ -473,11 +473,11 @@ lock_path_state || state=$?
           2) sleep 0.2; continue ;;  # symlink: never read through it
           *) echo "ERROR: Lock path is not a regular file: ${lock_file}" >&2; exit 1 ;;
         esac
-        # Route by state: missing → fresh-claim publish (the atomic creator);
-        # unreadable existing → wait (cannot judge); readable existing → the
-        # open below (reclamation handled on open failure).
-        lock_path_state
-        state=$?
+        # Route by state (reuse the status captured by the guarded call
+        # above — a second bare call would trip set -e on a missing lock):
+        # missing → fresh-claim publish (the atomic creator); unreadable
+        # existing → wait (cannot judge); readable existing → the open
+        # below (reclamation handled on open failure).
         case ${state} in
           0|2|3) : ;;
           1) if publish_claim; then
