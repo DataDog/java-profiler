@@ -429,15 +429,8 @@ void DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
   int rem_pc_off = pc_off;
   int rem_pc_expr = pc_expr;
   // FrameDesc stores a PC expression in fp_off; the walker then keeps FP unchanged.
-  // Where the expression cannot be applied to the walking pc, its rows end the walk.
   auto emit = [&](u32 at) {
-    if (pc_expr == 0) {
-      addRecord(at, cfa_reg, cfa_off, fp_off, pc_off, record_flags);
-    } else if (DW_PC_EXPRESSION_SUPPORTED) {
-      addRecord(at, cfa_reg, cfa_off, DW_PC_OFFSET | (pc_expr << 1), pc_off, record_flags);
-    } else {
-      addRecord(at, cfa_reg, cfa_off, fp_off, DW_PC_UNTRACKED, record_flags);
-    }
+    addRecord(at, cfa_reg, cfa_off, pc_expr != 0 ? DW_PC_OFFSET | (pc_expr << 1) : fp_off, pc_off, record_flags);
   };
 
   while (_ptr < end) {
@@ -571,7 +564,11 @@ void DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
       case DW_CFA_val_expression:
         if (getLeb() == DW_REG_PC) {
           int expr_off = parseExpression();
-          if (expr_off != 0) {
+          if (!DW_PC_EXPRESSION_SUPPORTED) {
+            // Any offset, zero included: the expression is LR-relative, never a saved slot.
+            pc_off = DW_PC_UNTRACKED;
+            pc_expr = 0;
+          } else if (expr_off != 0) {
             pc_off = INITIAL_PC_OFFSET;
             pc_expr = expr_off;
           }

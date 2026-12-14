@@ -418,9 +418,10 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
     VMContinuationEntry* cont_entry = nullptr;
     int continuation_stack_args = -1;
     VMNMethod* continuation_entry_nm = VMStructs::enterSpecialNMethod();
-    // A DWARF step that stopped with callers unwalked; the anchor fallback clears it
-    // when it recovers the walk, so only an unrecovered stop marks the trace truncated.
+    // A DWARF step that stopped with callers unwalked. The anchor fallback clears it when
+    // it restarts the walk, which recovers the gap only if it then records a Java frame.
     bool dwarf_stop_truncated = false;
+    int anchor_recovery_start = -1;
 
     // Saved anchor data — preserved across anchor consumption so inline
     // recovery can redirect even after the anchor pointer has been set to NULL.
@@ -1208,6 +1209,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                 Counters::increment(WALKVM_JAVA_FRAME_OK);
                 anchor = NULL;
                 while (depth > 0 && frames[depth - 1].method_id == NULL) depth--;
+                if (dwarf_stop_truncated) anchor_recovery_start = depth;
                 if (depth < actual_max_depth) {
                     const char* bytecode_start = method->bytecode();
                     const char* bcp = ((const char**)anchor_fp)[bcp_offset];
@@ -1235,6 +1237,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
             Counters::increment(WALKVM_ANCHOR_FALLBACK);
             anchor = NULL;
             while (depth > 0 && frames[depth - 1].method_id == NULL) depth--;
+            if (dwarf_stop_truncated) anchor_recovery_start = depth;
             if (sp != 0 && sp < bottom && aligned(sp)) {
                 dwarf_stop_truncated = false;
                 goto unwind_loop;
@@ -1246,6 +1249,10 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
 
     done:
     jmp_scope.disarm();
+    // Before dropUnknownLeaf shifts the frames that anchor_recovery_start indexes.
+    bool dwarf_gap_unrecovered = dwarf_stop_truncated ||
+            (anchor_recovery_start >= 0 &&
+             !Profiler::javaWalkRecoversGap(frames + anchor_recovery_start, depth - anchor_recovery_start));
 
     // Drop unknown leaf frame - it provides no useful information and breaks
     // aggregation by lumping unrelated samples under a single "unknown" entry
@@ -1262,7 +1269,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
     }
 
     if (truncated) {
-        if (dwarf_stop_truncated) *truncated = true;
+        if (dwarf_gap_unrecovered) *truncated = true;
         if (depth > max_depth) {
             *truncated = true;
             depth = max_depth;

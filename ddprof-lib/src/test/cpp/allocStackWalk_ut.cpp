@@ -269,4 +269,12 @@ TEST_F(AllocStackWalkTest, AnchorRecoveryAfterAnUnwalkableNativeFrameIsNotTrunca
     truncated = false;
     ASSERT_EQ(1, HotspotSupportTestAccessor::walkContext(&uc, walked, 8, &truncated));
     EXPECT_TRUE(truncated);
+
+    // An anchor pc outside the code heap whose sp[-1] substitute is native: the restarted
+    // walk reaches the outermost frame without a Java frame, so nothing was recovered.
+    java_stack[3] = reinterpret_cast<uintptr_t>(gapLibBase() + kOutermostOff + 8);
+    thread.anchor = {reinterpret_cast<uintptr_t>(java_stack + 4), 0, gapLibBase() + kOutermostOff + 8};
+    truncated = false;
+    ASSERT_EQ(2, HotspotSupportTestAccessor::walkContext(&uc, walked, 8, &truncated));
+    EXPECT_TRUE(truncated);
 }
