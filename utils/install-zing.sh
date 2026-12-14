@@ -291,8 +291,14 @@ mkdir -p "${PARENT_DIR}"
   # (bounded, no pathname TOCTOU); fall back to the pathname elsewhere.
   pid_of() {
     if lock_fd_valid 2>/dev/null; then
+      # Rewind the shared descriptor: the record is tiny and single-line,
+      # and leaving the offset at EOF would make the next read see nothing.
+      { printf '' >&9; } 2>/dev/null || true
       tail -n 1 <&9 2>/dev/null || true
-    else
+    elif [ -f "${lock_file}" ] && [ ! -L "${lock_file}" ]; then
+      # No valid descriptor: fall back to the pathname ONLY when it is a
+      # regular file (a FIFO would block the read past the deadline; the
+      # classifier maps FIFOs to state 3).
       tail -n 1 "${lock_file}" 2>/dev/null || true
     fi
   }
@@ -331,11 +337,20 @@ mkdir -p "${PARENT_DIR}"
   # comparison and rely on the -L/-f checks.
   lock_fd_valid() {
     [ ! -L "${lock_file}" ] && [ -f "${lock_file}" ] || return 1
-    local fd_inode path_inode
+    local fd_inode path_inode fd_dev fd_ino path_dev path_ino
     fd_inode=$(inode_of /dev/fd/9) || return 1
     path_inode=$(inode_of "${lock_file}") || return 1
     [ -n "${fd_inode}" ] && [ -n "${path_inode}" ] || return 1
-    [ "${fd_inode##*:}" = "${path_inode##*:}" ]
+    fd_dev=${fd_inode%%:*}; fd_ino=${fd_inode##*:}
+    path_dev=${path_inode%%:*}; path_ino=${path_inode##*:}
+    if [ "${fd_dev}" = "${path_dev}" ]; then
+      [ "${fd_ino}" = "${path_ino}" ]
+    else
+      # Synthetic /dev/fd device (macOS fdesc): same device number is
+      # unobtainable; equal inode numbers on the same underlying filesystem
+      # still identify the same file.
+      [ "${fd_ino}" = "${path_ino}" ]
+    fi
   }
   # Create the lock file once with the complete owner record: the candidate
   # is written inside a private per-call subdirectory (umask/ACL-derived
@@ -369,9 +384,9 @@ mkdir -p "${PARENT_DIR}"
   # no-flock atomic claim: the post-write self-check confirms our pid won;
   # a losing concurrent rewrite is detected and retried by the caller.
   rewrite_record() {
-    # Truncate through the validated descriptor first: a crashed installer
-    # may have left a longer record, and an append would corrupt the format.
-    { printf '' >&9; } 2>/dev/null || return 1
+    # Truncate through a fresh open of the validated descriptor (O_TRUNC
+    # applies to the same inode), then write the complete record.
+    { : > "${lock_file}"; } 2>/dev/null || return 1
     printf '%s\n' "${lock_owner_pid}" >&9 2>/dev/null || return 1
     [ "$(pid_of)" = "${lock_owner_pid}" ]
   }
