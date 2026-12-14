@@ -1247,7 +1247,10 @@ TEST_F(ReturnAddressAttributionTest, Test5_DwPcOffsetSetsFlag) {
                       << "verified by inspection against dwarf.cpp only. Record this in the PR.";
     }
     FrameDesc row = lib->findFrameDesc((const void*)&prof_ra_pcoff_fn);
-    if (!(row.fp_off & DW_PC_OFFSET) || (row.fp_off >> 1) != kPcOffsetK) {
+    if (!DW_PC_EXPRESSION_SUPPORTED) {
+        ASSERT_EQ(static_cast<u32>(DW_REG_INVALID), row.cfa & 0xffu)
+            << "a DW_OP_breg30 return-address row must end the walk";
+    } else if (!(row.fp_off & DW_PC_OFFSET) || (row.fp_off >> 1) != kPcOffsetK) {
         GTEST_SKIP() << "the .cfi_escape DW_CFA_val_expression row did not round-trip as "
                       << "DW_PC_OFFSET with offset " << kPcOffsetK << " (observed fp_off="
                       << row.fp_off << ") -- degrading per the tester plan, record the gap in the PR";
@@ -1260,6 +1263,14 @@ TEST_F(ReturnAddressAttributionTest, Test5_DwPcOffsetSetsFlag) {
     const void* chain[8 + 1];
     int depth = StackWalker::walkDwarf(&uc, chain, 8, &ctx, &truncated);
 
+    if (!DW_PC_EXPRESSION_SUPPORTED) {
+        // DW_OP_breg30 names LR: the walk stops at the leaf instead of inventing a caller.
+        ASSERT_EQ(1, depth);
+        EXPECT_EQ((const void*)&prof_ra_pcoff_fn, chain[0]);
+        EXPECT_FALSE(truncated);
+        ++g_gating_assertions_reached;
+        return;
+    }
     ASSERT_GE(depth, 2);
     // The ucontext leaf is byte-exact and NOT adjusted.
     ASSERT_EQ((const void*)&prof_ra_pcoff_fn, chain[0]);
@@ -1295,6 +1306,9 @@ TEST_F(ReturnAddressAttributionTest, Test5b_DwPcOffsetAppliesOffsetToRawPc) {
 #if !defined(__x86_64__) && !defined(__aarch64__)
     GTEST_SKIP() << "DW_PC_OFFSET fixture only implemented for x86_64/aarch64";
 #else
+    if (!DW_PC_EXPRESSION_SUPPORTED) {
+        GTEST_SKIP() << "no DW_PC_OFFSET rows on this architecture; Test5 asserts the walk stops";
+    }
     CodeCache* lib = Libraries::instance()->findLibraryByAddress((const void*)&prof_ra_pcoff_fn);
     if (lib == nullptr) {
         GTEST_SKIP() << "prof_ra_pcoff_fn not visible to findLibraryByAddress in this build";

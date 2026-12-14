@@ -189,6 +189,16 @@ TEST(DwarfEhFrame, CieKeepsRulesParsedBeforeAnUnknownInstruction) {
 static const std::vector<uint8_t> PC_PLUS_8{0x16, DW_REG_PC, 2, uint8_t(0x70 + DW_REG_PC), 8};
 static const int PC_PLUS_8_ROW = DW_PC_OFFSET | (8 << 1);
 
+// A PC_PLUS_8 row carries the expression where it applies to the walking pc; on
+// aarch64, where DW_OP_breg30 names LR, it is a row that ends the walk.
+static ::testing::AssertionResult isPcPlus8Row(const FrameDesc& row) {
+    if (DW_PC_EXPRESSION_SUPPORTED ? row.fp_off == PC_PLUS_8_ROW
+                                   : (row.cfa & 0xff) == static_cast<u32>(DW_REG_INVALID)) {
+        return ::testing::AssertionSuccess();
+    }
+    return ::testing::AssertionFailure() << "fp_off=" << row.fp_off << " cfa=" << row.cfa;
+}
+
 TEST(DwarfEhFrame, PcExpressionOutlivesAnFpRuleAndYieldsToAReturnAddressRule) {
     const uint8_t fp = DW_REG_FP, pc = DW_REG_PC;
     std::vector<uint8_t> code = PC_PLUS_8;
@@ -197,8 +207,8 @@ TEST(DwarfEhFrame, PcExpressionOutlivesAnFpRuleAndYieldsToAReturnAddressRule) {
     int count;
     auto rows = parseInstructionRows(code, count);
     ASSERT_GE(count, 3);
-    EXPECT_EQ(PC_PLUS_8_ROW, rows.get()[0].fp_off);
-    EXPECT_EQ(PC_PLUS_8_ROW, rows.get()[1].fp_off) << "an FP rule must not erase the PC expression";
+    EXPECT_TRUE(isPcPlus8Row(rows.get()[0]));
+    EXPECT_TRUE(isPcPlus8Row(rows.get()[1])) << "an FP rule must not erase the PC expression";
     EXPECT_EQ(-8, rows.get()[2].fp_off) << "a return-address rule replaces the PC expression";
     EXPECT_EQ(-16, rows.get()[2].pc_off);
 }
@@ -213,22 +223,23 @@ TEST(DwarfEhFrame, RestoreUsesCieDefinedPcExpression) {
             int count;
             auto rows = parseInstructionRows(code, count, PC_PLUS_8, indexed);
             ASSERT_GE(count, 3);
-            EXPECT_EQ(PC_PLUS_8_ROW, rows.get()[0].fp_off);
+            EXPECT_TRUE(isPcPlus8Row(rows.get()[0]));
             EXPECT_EQ(DW_SAME_FP, rows.get()[1].fp_off);
             EXPECT_EQ(-16, rows.get()[1].pc_off);
-            EXPECT_EQ(PC_PLUS_8_ROW, rows.get()[2].fp_off);
+            EXPECT_TRUE(isPcPlus8Row(rows.get()[2]));
         }
     }
 }
 
 TEST(DwarfEhFrame, PcExpressionReplacesAnUntrackedReturnAddressRule) {
+    if (!DW_PC_EXPRESSION_SUPPORTED) GTEST_SKIP() << "PC expression rows end the walk on this architecture";
     // The CIE keeps the return address in another register, which the walker cannot follow.
     for (bool indexed : {false, true}) {
         int count;
         auto rows = parseInstructionRows(PC_PLUS_8, count, {0x09, DW_REG_PC, 1}, indexed);
         ASSERT_GE(count, 1);
         EXPECT_EQ(static_cast<u32>(DW_REG_SP), rows.get()[0].cfa & 0xff) << "the CFA stays usable";
-        EXPECT_EQ(PC_PLUS_8_ROW, rows.get()[0].fp_off);
+        EXPECT_TRUE(isPcPlus8Row(rows.get()[0]));
     }
 }
 
@@ -240,7 +251,7 @@ TEST(DwarfEhFrame, PcExpressionFollowsRememberedStateAndSameValue) {
     auto rows = parseInstructionRows(remembered, count);
     ASSERT_GE(count, 3);
     EXPECT_EQ(-16, rows.get()[1].pc_off);
-    EXPECT_EQ(PC_PLUS_8_ROW, rows.get()[2].fp_off) << "restore_state brings the PC expression back";
+    EXPECT_TRUE(isPcPlus8Row(rows.get()[2])) << "restore_state brings the PC expression back";
 
     std::vector<uint8_t> same_value = PC_PLUS_8;
     same_value.insert(same_value.end(), {0x41, 0x08, pc, 0x41});
