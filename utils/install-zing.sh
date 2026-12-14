@@ -340,6 +340,11 @@ mkdir -p "${PARENT_DIR}"
   inode_of() {
     stat -L -c '%d:%i' "$1" 2>/dev/null || stat -L -f '%d:%i' "$1" 2>/dev/null || true
   }
+  # A FIFO/directory at the lock path must never be read (tail would block
+  # on a FIFO); every record read is gated on this type check.
+  lock_path_readable() {
+    [ ! -e "${lock_file}" ] || { [ -f "${lock_file}" ] && [ ! -L "${lock_file}" ]; }
+  }
   # The open on fd 9 is only accepted when it names a non-symlink regular
   # file at the lock path: inode_of follows symlinks on both sides, so the
   # -L/-f checks are what reject a symlinked or replaced pathname.
@@ -384,6 +389,7 @@ mkdir -p "${PARENT_DIR}"
   try_claim_lock() {
     # Returns 0 when this process now owns the lock name, 1 to retry.
     local owner_pid tpid
+    lock_path_readable || return 1
     owner_pid="$(pid_of)"
     if record_live "${owner_pid}"; then
       return 1
@@ -438,6 +444,8 @@ mkdir -p "${PARENT_DIR}"
           echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
           exit 1
         fi
+        # Type check BEFORE any record read (holder_alive tails the file).
+        if ! lock_path_readable; then sleep 0.2; continue; fi
         # Cheap gate for no-flock holders, which the kernel lock cannot see.
         if holder_alive; then sleep 0.2; continue; fi
         # Never follow a symlinked lock path into an unrelated writable file.
@@ -456,6 +464,12 @@ mkdir -p "${PARENT_DIR}"
           # Fresh claim: atomic publish, then take the kernel lock on the
           # claimed inode and hold it for the whole install.
           if publish_claim; then
+            # Narrow the open-to-validation window: re-check the type right
+            # before the open.
+            if [ -L "${lock_file}" ] || [ ! -f "${lock_file}" ]; then
+              sleep 0.2
+              continue
+            fi
             # Read-write: NFS with server-side locking rejects exclusive flock
             # on a read-only fd. <> creates when missing (an empty record is
             # handled by the grace protocol) and never truncates. The grouped
@@ -505,6 +519,10 @@ mkdir -p "${PARENT_DIR}"
           # Reclaim by rename (parent-directory write only), then take and
           # hold the kernel lock on the newly claimed inode too.
           if try_claim_lock; then
+            if [ -L "${lock_file}" ] || [ ! -f "${lock_file}" ]; then
+              sleep 0.2
+              continue
+            fi
             if ! { exec 9<>"${lock_file}"; } 2>/dev/null; then
               sleep 0.2
               continue
@@ -608,6 +626,15 @@ mkdir -p "${PARENT_DIR}"
       done
     else
       while :; do
+        # Type check BEFORE any record read (try_claim_lock tails the file).
+        if ! lock_path_readable; then
+          if [[ "${SECONDS}" -ge "${deadline}" ]]; then
+            echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
+            exit 1
+          fi
+          sleep 0.2
+          continue
+        fi
         # Claim before the deadline check: an uncontended claim is instant, so
         # a zero budget must still reach the download stage, whose error
         # reports the spent budget.
