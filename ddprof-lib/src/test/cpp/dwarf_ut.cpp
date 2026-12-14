@@ -1196,10 +1196,10 @@ TEST(DwarfPcColumn, SameValueOfPcResetsToInitialPcOffset) {
     EXPECT_EQ(INITIAL_PC_OFFSET, fde.rowAt(4)->pc_off);
 }
 
-// DW_CFA_undefined marks an outermost frame, not a return address in LR, so
-// it must not be folded into the reset above. Restoring an unrelated register
-// must not touch the column either: the case split reads its operand once.
-TEST(DwarfPcColumn, UndefinedOfPcAndRestoreOfOtherRegisterKeepTheSlot) {
+// DW_CFA_undefined marks an outermost frame, not a return address in LR or a
+// saved slot, so its rows end the walk. Restoring an unrelated register must
+// not revive the column: the case split reads its operand once.
+TEST(DwarfPcColumn, UndefinedOfPcEndsTheWalkAndRestoreOfOtherRegisterKeepsIt) {
     const uint8_t other_reg = 19;
     static_assert(other_reg != DW_REG_PC && other_reg != DW_REG_FP, "must be a third register");
     std::vector<uint8_t> insns = savePcInSlot();
@@ -1213,9 +1213,11 @@ TEST(DwarfPcColumn, UndefinedOfPcAndRestoreOfOtherRegisterKeepTheSlot) {
                                0x0e, 32,
                                DW_CFA_advance_loc_4});
     PcColumnFde fde(insns);
-    for (uint32_t offset : {0u, 4u, 8u}) {
+    ASSERT_NE(nullptr, fde.rowAt(0));
+    EXPECT_EQ(kSavedSlot, fde.rowAt(0)->pc_off);
+    for (uint32_t offset : {4u, 8u}) {
         ASSERT_NE(nullptr, fde.rowAt(offset)) << "offset " << offset;
-        EXPECT_EQ(kSavedSlot, fde.rowAt(offset)->pc_off) << "offset " << offset;
+        EXPECT_EQ(static_cast<u32>(DW_REG_INVALID), fde.rowAt(offset)->cfa & 0xff) << "offset " << offset;
     }
 }
 

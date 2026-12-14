@@ -761,10 +761,12 @@ TEST_P(AsgctVtableReceiverTest, CallStubJavaContextIsNotHandedToAsgct) {
     StackContext java_ctx{};
     java_ctx.pc = call_stub;
     java_ctx.sp = reinterpret_cast<uintptr_t>(_stack);
-    ASSERT_EQ(1, walk(3, java_ctx));
+    bool truncated = false;
+    ASSERT_EQ(1, walk(3, java_ctx, &truncated));
     EXPECT_EQ(BCI_ERROR, _frames[0].bci);
     EXPECT_STREQ("call_stub", reinterpret_cast<const char*>(_frames[0].method_id));
     EXPECT_TRUE(asgct_pcs.empty());
+    EXPECT_TRUE(truncated);
 }
 
 TEST_P(AsgctVtableReceiverTest, NotWalkableJavaAlsoCapturesReceiverBeforeRetry) {
