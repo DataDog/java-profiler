@@ -655,12 +655,20 @@ mkdir -p "${PARENT_DIR}"
       # before publication, and no second expanded JDK is ever written.
       private_stage=$(mktemp -d "${PARENT_DIR}/.zing-stage.XXXXXXXX")
       if cache_gid=$(stat -c %g "${PARENT_DIR}" 2>/dev/null || stat -f %g "${PARENT_DIR}" 2>/dev/null); then
-        chgrp "${cache_gid}" "${private_stage}" 2>/dev/null || true
-        # 2700 = private + setgid: the setgid bit is set explicitly (never
-        # cleared by an absolute chmod) so the wrapper always passes the
-        # assigned cache group down to the published tree, whether or not
-        # the cache directory itself is setgid.
-        chmod 2700 "${private_stage}" 2>/dev/null || true
+        wrapper_gid=$(stat -c %g "${private_stage}" 2>/dev/null || stat -f %g "${private_stage}" 2>/dev/null || true)
+        if [ "${wrapper_gid}" = "${cache_gid}" ] && [ -g "${private_stage}" ]; then
+          # mkdir already inherited the cache group and setgid bit. Leave the
+          # permissions untouched: a chmod or chgrp by a user outside the
+          # cache group can clear the setgid bit (the kernel strips it from
+          # files whose group the caller does not belong to), which would
+          # publish the JDK under the installer's group.
+          :
+        else
+          chgrp "${cache_gid}" "${private_stage}" 2>/dev/null || true
+          # 2700 = private + setgid, so the wrapper passes the assigned cache
+          # group down to the published tree.
+          chmod 2700 "${private_stage}" 2>/dev/null || true
+        fi
       fi
       publishable="${private_stage}/jdk"
       mkdir -- "${publishable}"
