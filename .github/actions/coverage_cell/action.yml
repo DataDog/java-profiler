@@ -16,6 +16,11 @@ inputs:
     required: false
     default: "2g"
 
+  exclude_tests:
+    description: "Comma-separated test patterns that do not finish under the instrumented build on this runner"
+    required: false
+    default: ""
+
 runs:
   using: composite
   steps:
@@ -26,13 +31,16 @@ runs:
         ARCH: ${{ inputs.arch }}
         JDK: ${{ inputs.jdk }}
         MAX_HEAP: ${{ inputs.max_heap }}
+        EXCLUDE_TESTS: ${{ inputs.exclude_tests }}
       run: |
         # The export must run after a failed Gradle too: the reports of the tests that ran
         # are still worth merging, and the step result stays Gradle's.
         rc=0
+        extra=()
+        [ -z "$EXCLUDE_TESTS" ] || extra+=(-PcoverageExcludeTests="$EXCLUDE_TESTS")
         # No --build-cache: a FROM-CACHE coverage test task restores .exec data but never runs the
         # native library, so the .gcda counts of the Java tests would be missing.
-        ./gradlew -PCI -PenableCoverage -PtestMaxHeap="$MAX_HEAP" :ddprof-lib:coverageReport \
+        ./gradlew -PCI -PenableCoverage -PtestMaxHeap="$MAX_HEAP" "${extra[@]}" :ddprof-lib:coverageReport \
           --no-daemon --parallel --no-watch-fs || rc=$?
         ./utils/export-coverage-cell.sh --out=coverage-cell --libc="$LIBC" --arch="$ARCH" \
           --jdk="$JDK" --gradle-exit="$rc" || { [ "$rc" -ne 0 ] || rc=70; }

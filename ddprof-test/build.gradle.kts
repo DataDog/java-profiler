@@ -176,6 +176,11 @@ tasks.withType<Test>().named { it in coverageTaskNames }.configureEach {
   if (project.hasProperty("tests")) {
     filter.isFailOnNoMatchingTests = false
   }
+  // -PcoverageExcludeTests=<pattern>[,<pattern>...] drops tests that cannot finish under the
+  // instrumented build on a runner (see doc/building/CodeCoverage.md); their coverage is lost.
+  (project.findProperty("coverageExcludeTests") as String?)
+    ?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
+    ?.forEach { filter.excludeTestsMatching(it) }
 }
 
 // On musl the profiler-test plugin creates the test tasks as Exec tasks (running its own

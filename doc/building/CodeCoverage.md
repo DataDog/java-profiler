@@ -146,6 +146,12 @@ coverage build natively on 13 cells, each with `-PtestMaxHeap=2g`:
 | glibc aarch64 | 25, 8-j9, 17-j9, 17-graal, 25-graal |
 | musl x64 (Alpine container) | 8-librca, 25-librca |
 
+The aarch64 JDK 25 cell excludes `FrozenVirtualThreadStackTest` with
+`-PcoverageExcludeTests` (a comma-separated list of test patterns, applied to the Java coverage
+test tasks): its 1 ms `vm`-mode sampling misses the test's 10 s deadline under the
+instrumented build on that runner, while the regular aarch64 jobs pass it. That test's
+coverage is missing from the merged report.
+
 Every cell builds the commit that a `pin` job resolved, exports itself with
 `.github/actions/coverage_cell` (`utils/export-coverage-cell.sh`) and uploads a
 `coverage-cell-<libc>-<arch>-<jdk>` artifact. A merge job runs `merge-coverage.sh` on the
