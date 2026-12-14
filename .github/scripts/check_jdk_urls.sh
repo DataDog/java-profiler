@@ -206,9 +206,12 @@ cmd_check() {
   local spec v a
   for spec in "${zing_specs[@]}"; do
     read -r var v a <<< "$spec"
+    # The YAML copy must not stand in for an unreadable pin: a 200 on the
+    # mirror would mark the pin healthy and could close a stale-pin ticket
+    # while the URL CI actually downloads was never checked.
     if ! installer_url=$("$ROOT_DIR/utils/install-zing.sh" --print-url --version="$v" --arch="$a" 2>/dev/null); then
-      echo "::warning::Cannot read the $var pin from utils/install-zing.sh; probing the YAML copy"
-      continue
+      echo "::error::Cannot read the $var pin from utils/install-zing.sh" >&2
+      return 2
     fi
     pins=$(printf '%s\n' "$pins" | awk -v v="$var" -v u="$installer_url" 'BEGIN{OFS=" "} $1==v {$2=u} {print}')
   done
