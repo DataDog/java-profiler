@@ -619,6 +619,14 @@ mkdir -p "${PARENT_DIR}"
         exit 1
       fi
       printf '%s\n' "${ZING_SHA256}" > "${stage}/.zing-sha256"
+      # Final ownership check at the destructive moment: another waiter's
+      # recovery can displace our claim while the download ran, and two
+      # owners replacing one destination would race the final move. Fail
+      # loudly; a retried install re-acquires cleanly.
+      if [ "$(pid_of)" != "${lock_owner_pid}" ]; then
+        echo "ERROR: Zing install lock was displaced during the download; retry the install: ${DEST}" >&2
+        exit 1
+      fi
       # Re-check immediately before replacement so unmanaged files created during
       # the download are never deleted.
       validate_dest_safe || exit 1

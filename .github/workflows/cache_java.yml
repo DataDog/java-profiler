@@ -245,6 +245,14 @@ jobs:
             fi
           fi
           echo "cache-hit=${cache_hit}" >> $GITHUB_OUTPUT
+          # A repair key that is itself unusable cannot be replaced in place:
+          # the reinstall below saves under an occupied key, so the entry
+          # keeps shadowing repairs until a cache eviction removes it. Surface
+          # that instead of reporting a healthy refresh.
+          if [ "${cache_hit}" = "false" ] && [ -n "${{ steps.check-cache.outputs.key_suffix }}" ]; then
+            echo "::warning::JDK cache entry and its repair are both unusable for ${{ matrix.java_variant }}; a cache eviction is required before this entry can be repaired in place" >> $GITHUB_STEP_SUMMARY
+            echo "::warning::JDK cache entry and its repair are both unusable for ${{ matrix.java_variant }}; a cache eviction is required"
+          fi
       - name: Setup OS
         if: steps.check-cache-final.outputs.cache-hit != 'true'
         run: |
@@ -370,6 +378,14 @@ jobs:
             fi
           fi
           echo "cache-hit=${cache_hit}" >> $GITHUB_OUTPUT
+          # A repair key that is itself unusable cannot be replaced in place:
+          # the reinstall below saves under an occupied key, so the entry
+          # keeps shadowing repairs until a cache eviction removes it. Surface
+          # that instead of reporting a healthy refresh.
+          if [ "${cache_hit}" = "false" ] && [ -n "${{ steps.check-cache.outputs.key_suffix }}" ]; then
+            echo "::warning::JDK cache entry and its repair are both unusable for ${{ matrix.java_variant }}; a cache eviction is required before this entry can be repaired in place" >> $GITHUB_STEP_SUMMARY
+            echo "::warning::JDK cache entry and its repair are both unusable for ${{ matrix.java_variant }}; a cache eviction is required"
+          fi
 
       - name: Install JDK ${{ matrix.java_variant }}
         if: steps.check-cache-final.outputs.cache-hit != 'true'
@@ -478,6 +494,14 @@ jobs:
             fi
           fi
           echo "cache-hit=${cache_hit}" >> $GITHUB_OUTPUT
+          # A repair key that is itself unusable cannot be replaced in place:
+          # the reinstall below saves under an occupied key, so the entry
+          # keeps shadowing repairs until a cache eviction removes it. Surface
+          # that instead of reporting a healthy refresh.
+          if [ "${cache_hit}" = "false" ] && [ -n "${{ steps.check-cache.outputs.key_suffix }}" ]; then
+            echo "::warning::JDK cache entry and its repair are both unusable for ${{ matrix.java_variant }}; a cache eviction is required before this entry can be repaired in place" >> $GITHUB_STEP_SUMMARY
+            echo "::warning::JDK cache entry and its repair are both unusable for ${{ matrix.java_variant }}; a cache eviction is required"
+          fi
       - name: Setup OS
         if: steps.check-cache-final.outputs.cache-hit != 'true'
         run: |
@@ -601,6 +625,14 @@ jobs:
             fi
           fi
           echo "cache-hit=${cache_hit}" >> $GITHUB_OUTPUT
+          # A repair key that is itself unusable cannot be replaced in place:
+          # the reinstall below saves under an occupied key, so the entry
+          # keeps shadowing repairs until a cache eviction removes it. Surface
+          # that instead of reporting a healthy refresh.
+          if [ "${cache_hit}" = "false" ] && [ -n "${{ steps.check-cache.outputs.key_suffix }}" ]; then
+            echo "::warning::JDK cache entry and its repair are both unusable for ${{ matrix.java_variant }}; a cache eviction is required before this entry can be repaired in place" >> $GITHUB_STEP_SUMMARY
+            echo "::warning::JDK cache entry and its repair are both unusable for ${{ matrix.java_variant }}; a cache eviction is required"
+          fi
 
       - name: Install JDK ${{ matrix.java_variant }}
         if: steps.check-cache-final.outputs.cache-hit != 'true'
