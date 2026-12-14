@@ -15,7 +15,8 @@ from urllib.request import urlopen
 
 REPO = "DataDog/java-profiler"
 API = f"https://api.github.com/repos/{REPO}/actions"
-CHANNEL = "C07AM7GD8AG"  # #profiling-java-dev
+CHANNEL = "C02RKV3A6CV"  # #java-profiler-lib; public, because the notifier
+# token addresses only public channels (private ones read as channel_not_found)
 NEW_DRAFT = "Release draft recorded"
 BLOCKED = "Release blocked"
 UNVERIFIED = "Release status unverified"

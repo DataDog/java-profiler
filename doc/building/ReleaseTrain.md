@@ -67,7 +67,7 @@ and publishes the release automatically.
 For a release tag push, GitLab's `watch-github-release` job polls the public
 GitHub Actions API in a 45-minute window. It reuses the GitLab Slack notifier's
 client and credential and checks that Slack accepts each message. It sends
-`@channel` to `#profiling-java-dev` when GitHub records a new draft or an
+`@channel` to `#java-profiler-lib` when GitHub records a new draft or an
 asset job fails and leaves a draft. The message links to the workflow summary,
 which links to the draft. If the draft lookup fails after retries, the alert
 instead says the release state is unknown and links to the failed run.

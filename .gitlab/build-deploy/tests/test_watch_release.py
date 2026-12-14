@@ -81,7 +81,7 @@ class WatchReleaseTest(unittest.TestCase):
             program, script, channel, message = args[0]
             self.assertEqual(program, "/opt/slack-notifier/venv/bin/python3")
             self.assertTrue(Path(script).samefile(Path(watcher.__file__).with_name("post_release_alert.py")))
-            self.assertEqual(channel, "C07AM7GD8AG")
+            self.assertEqual(channel, "C02RKV3A6CV")
             self.assertEqual(kwargs, {"check": True, "timeout": 25})
             self.assertIn(f"<!channel> *{headline}: java-profiler {TAG}*", message)
             self.assertIn(instruction, message)
@@ -324,10 +324,10 @@ class PostReleaseAlertTest(unittest.TestCase):
                     {"slack_notifier.postmessage": notifier}), patch("sys.stderr", new_callable=io.StringIO) as log:
                 client.api_call.reset_mock()
                 client.api_call.side_effect = [reply]
-                self.assertEqual(sender.post("C07AM7GD8AG", "test message"), status)
+                self.assertEqual(sender.post("C02RKV3A6CV", "test message"), status)
                 notifier.ssm_parameter.assert_called_with("slack-notifier.slack_api_token")
                 notifier.SlackClient.assert_called_with(notifier.ssm_parameter.return_value)
-                client.api_call.assert_called_once_with("chat.postMessage", channel="C07AM7GD8AG", text="test message",
+                client.api_call.assert_called_once_with("chat.postMessage", channel="C02RKV3A6CV", text="test message",
                                                        link_names=True, as_user=False, username="Gitlab CI",
                                                        icon_emoji=":gitlab:", timeout=10)
                 self.assertNotIn("private data", log.getvalue())

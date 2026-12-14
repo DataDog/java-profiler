@@ -127,7 +127,7 @@ JAVA_TEST_HOME=/path/to/test/jdk ./.claude/commands/build-and-summarize :ddprof-
   release-ready (git notes), the Friday release train cuts a minor from the
   newest unreleased certified commit, and a dd-trace-java bump PR opens when
   the Maven Central artifacts are live. The GitLab tag pipeline notifies
-  `#profiling-java-dev` when GitHub records a new draft or an asset job failure
+  `#java-profiler-lib` when GitHub records a new draft or an asset job failure
   leaves a draft — see [doc/building/ReleaseTrain.md](doc/building/ReleaseTrain.md).
 - Code quality: `spotlessApply` before committing (CI fails on `spotlessCheck`),
   `qualityChecks` (source invariants, copyright headers, `CLAUDE.md` and the native-code
