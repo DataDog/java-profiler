@@ -674,7 +674,16 @@ mkdir -p "${PARENT_DIR}"
       # mv — under the install lock only a foreign process could recreate it.
       if ! mv -T -- "${stage}" "${DEST}" 2>/dev/null; then
         if [ ! -e "${DEST}" ]; then
-          mv -- "${stage}" "${DEST}"
+          if ! mv -- "${stage}" "${DEST}" 2>/dev/null; then
+            # Publication failed with the old tree aside: preserve the backup
+            # (cleanup would delete it) and hand the caller a recovery path.
+            if [[ -n "${old_dest:-}" && -e "${old_dest}" ]]; then
+              echo "WARN: Previous Zing installation preserved at ${old_dest}" >&2
+            fi
+            old_dest=""
+            echo "ERROR: Could not publish the staged Zing install to ${DEST}" >&2
+            exit 1
+          fi
         else
           # A foreign process recreated DEST between the renames: restore the
           # previous content and abort instead of discarding it. If the
