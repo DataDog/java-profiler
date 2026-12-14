@@ -97,13 +97,25 @@ reliability-aarch64:
     - set +e
     - echo "runtime=${RUNTIME}, config=${CONFIG}, allocator=${ALLOCATOR}, arch=${ARCH}, jdk=${CHAOS_JDK}"
     - CHAOS_JDK="${CHAOS_JDK}" .gitlab/reliability/chaos_check.sh "$RUNTIME" "$CONFIG" "$ALLOCATOR" 2>err.log 1>out.log
+    - HARNESS_EXIT=$?
     - REASON=$(grep -m1 'FAIL:' err.log | cut -f2- -d':' | tr -d '\n') || true
-    - if [ -n "${REASON}" ]; then _key=$(printf 'REASON_%s_%s_%s_%sXchaos' "${CONFIG}" "${ALLOCATOR}" "${ARCH}" "${CHAOS_JDK//[.-]/_}" | tr '+' '_'); echo "${_key}=${REASON}" >> build.env; exit 1; fi
+    - |
+      if [ -n "${REASON}" ] || [ "${HARNESS_EXIT}" -ne 0 ]; then
+        if [ -z "${REASON}" ]; then
+          REASON="Harness exited ${HARNESS_EXIT} without a failure reason"
+        fi
+        _key=$(printf 'REASON_%s_%s_%s_%sXchaos' "${CONFIG}" "${ALLOCATOR}" "${ARCH}" "${CHAOS_JDK//[.-]/_}" | tr '+' '_')
+        echo "${_key}=${REASON}" >> build.env
+        echo "CHAOS_RESULT_${CONFIG}_${ALLOCATOR}_${ARCH}_${CHAOS_JDK//[.-]/_}Xchaos=fail" | tr '+' '_' >> build.env
+        exit 1
+      fi
+    - echo "CHAOS_RESULT_${CONFIG}_${ALLOCATOR}_${ARCH}_${CHAOS_JDK//[.-]/_}Xchaos=pass" | tr '+' '_' >> build.env
   after_script:
     - |
       if [[ "$CI_JOB_STATUS" == "failed" ]]; then
         _key=$(printf 'REASON_%s_%s_%s_%sXchaos' "${CONFIG}" "${ALLOCATOR}" "${ARCH}" "${CHAOS_JDK//[.-]/_}" | tr '+' '_')
         grep -q "${_key}=" build.env 2>/dev/null || echo "${_key}=Unknown failure, perhaps timeout" >> build.env
+        echo "CHAOS_RESULT_${CONFIG}_${ALLOCATOR}_${ARCH}_${CHAOS_JDK//[.-]/_}Xchaos=fail" | tr '+' '_' >> build.env
       fi
   artifacts:
     name: "chaos-results-${ARCH}"
@@ -157,6 +169,28 @@ chaos:summary:
       env | { grep '^REASON_' || true; } | while IFS='=' read -r key value; do
         printf '%s=%s\n' "${key}" "${value}" >> build.env
       done
+      # Every chaos matrix cell must have reported an explicit outcome: a
+      # cell that timed out or never ran must surface as a failure, not read
+      # as a pass by omission.
+      missing=0
+      for cfg in profiler profiler+tracer; do
+        cfg_key=${cfg//+/_}
+        for alloc in gmalloc jemalloc tcmalloc; do
+          for jdk in 21.0.3-tem 25.0.3-tem 21-zing; do
+            jdk_key=${jdk//[.-]/_}
+            for arch in amd64 aarch64; do
+              outcome_key="CHAOS_RESULT_${cfg_key}_${alloc}_${arch}_${jdk_key}Xchaos"
+              if [[ ! -v "${outcome_key}" ]]; then
+                echo "REASON_${cfg_key}_${alloc}_${arch}_${jdk_key}Xchaos=No outcome (job timeout or infrastructure failure)" >> build.env
+                missing=1
+              fi
+            done
+          done
+        done
+      done
+      if [ "${missing}" -ne 0 ]; then
+        echo "::warning::One or more chaos cells did not report an outcome; recorded as failures"
+      fi
       cat build.env
   artifacts:
     paths:

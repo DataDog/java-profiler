@@ -91,8 +91,17 @@ reliability-aarch64:
     - set +e
     - echo "runtime=${RUNTIME}, config=${CONFIG}, allocator=${ALLOCATOR}, arch=${ARCH}, jdk=${CHAOS_JDK}"
     - CHAOS_JDK="${CHAOS_JDK}" .gitlab/reliability/chaos_check.sh "$RUNTIME" "$CONFIG" "$ALLOCATOR" 2>err.log 1>out.log
+    - HARNESS_EXIT=$?
     - REASON=$(cat err.log | grep "FAIL:" | cut -f2 -d':') || true
-    - if [ -n "${REASON}" ]; then echo "REASON_${CONFIG}_${ALLOCATOR}_${ARCH}_${CHAOS_JDK//[.-]/_}Xchaos=${REASON}" | tr '+' '_' >> build.env; echo "CHAOS_RESULT_${CONFIG}_${ALLOCATOR}_${ARCH}_${CHAOS_JDK//[.-]/_}Xchaos=fail" | tr '+' '_' >> build.env; exit 1; fi
+    - |
+      if [ -n "${REASON}" ] || [ "${HARNESS_EXIT}" -ne 0 ]; then
+        if [ -z "${REASON}" ]; then
+          REASON="Harness exited ${HARNESS_EXIT} without a failure reason"
+        fi
+        echo "REASON_${CONFIG}_${ALLOCATOR}_${ARCH}_${CHAOS_JDK//[.-]/_}Xchaos=${REASON}" | tr '+' '_' >> build.env
+        echo "CHAOS_RESULT_${CONFIG}_${ALLOCATOR}_${ARCH}_${CHAOS_JDK//[.-]/_}Xchaos=fail" | tr '+' '_' >> build.env
+        exit 1
+      fi
     - echo "CHAOS_RESULT_${CONFIG}_${ALLOCATOR}_${ARCH}_${CHAOS_JDK//[.-]/_}Xchaos=pass" | tr '+' '_' >> build.env
   after_script:
     - |
@@ -164,7 +173,8 @@ chaos:summary:
           for jdk in 21.0.3-tem 25.0.3-tem 21-zing; do
             jdk_key=${jdk//[.-]/_}
             for arch in amd64 aarch64; do
-              if ! env | grep -q "^CHAOS_RESULT_${cfg_key}_${alloc}_${arch}_${jdk_key}Xchaos="; then
+              outcome_key="CHAOS_RESULT_${cfg_key}_${alloc}_${arch}_${jdk_key}Xchaos"
+              if [[ ! -v "${outcome_key}" ]]; then
                 echo "REASON_${cfg_key}_${alloc}_${arch}_${jdk_key}Xchaos=No outcome (job timeout or infrastructure failure)" >> build.env
                 missing=1
               fi
