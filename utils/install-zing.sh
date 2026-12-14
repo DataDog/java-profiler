@@ -214,7 +214,6 @@ mkdir -p "${PARENT_DIR}"
 # DEST so concurrent callers cannot delete an in-use JDK or nest staging dirs.
 (
   archive=""
-  stage=""
   private_stage=""
   old_dest=""
   # Invoked by cleanup's EXIT trap: shellcheck cannot see across the trap
@@ -237,7 +236,6 @@ mkdir -p "${PARENT_DIR}"
     release_lock_record
     [[ -n "${heartbeat_pid:-}" ]] && kill "${heartbeat_pid}" 2>/dev/null
     [[ -n "${archive}" ]] && rm -f "${archive}"
-    [[ -n "${stage}" ]] && rm -rf "${stage}"
     [[ -n "${private_stage:-}" ]] && rm -rf "${private_stage}"
     # The aside copy is the only copy of the previous JDK between the
     # rename-aside and the publication: an interrupted run must preserve it
@@ -650,16 +648,24 @@ mkdir -p "${PARENT_DIR}"
         echo "ERROR: Zing archive is not a readable gzip tarball: ${DOWNLOAD_URL}" >&2
         exit 1
       fi
-      # Extraction happens in a PRIVATE (0700) directory: a group-writable
-      # staging area would let another cache member alter the tree between
-      # the digest verification and publication.
+      # The private wrapper (0700) is placed in the destination's parent so
+      # it sits on the same filesystem for the final rename, and it carries
+      # the cache directory's group (and setgid bit on Linux) so the tree
+      # inside inherits them. No other user can touch the verified tree
+      # before publication, and no second expanded JDK is ever written.
       private_stage=$(mktemp -d "${PARENT_DIR}/.zing-stage.XXXXXXXX")
-      tar xzf "${archive}" -C "${private_stage}" --strip-components=1
-      if [[ ! -x "${private_stage}/bin/java" ]]; then
+      if cache_gid=$(stat -c %g "${PARENT_DIR}" 2>/dev/null || stat -f %g "${PARENT_DIR}" 2>/dev/null); then
+        chgrp "${cache_gid}" "${private_stage}" 2>/dev/null || true
+        chmod 2700 "${private_stage}" 2>/dev/null || true
+      fi
+      publishable="${private_stage}/jdk"
+      mkdir -- "${publishable}"
+      tar xzf "${archive}" -C "${publishable}" --strip-components=1
+      if [[ ! -x "${publishable}/bin/java" ]]; then
         echo "ERROR: Zing archive does not contain an executable JDK (missing bin/java): ${DOWNLOAD_URL}" >&2
         exit 1
       fi
-      printf '%s\n' "${ZING_SHA256}" > "${private_stage}/.zing-sha256"
+      printf '%s\n' "${ZING_SHA256}" > "${publishable}/.zing-sha256"
       # Final ownership check at the destructive moment: another waiter's
       # recovery can displace our claim while the download ran, and two
       # owners replacing one destination would race the final move. Fail
@@ -681,23 +687,6 @@ mkdir -p "${PARENT_DIR}"
         echo "ERROR: Replacing an existing Zing install requires flock(1) on this host; remove ${DEST} manually or install to a fresh --dest: ${DEST}" >&2
         exit 1
       fi
-      # The publication staging directory carries the cache's own
-      # permissions (group, setgid inheritance, default ACLs) so the
-      # published JDK is traversable by the cache group; the verified tree
-      # is cloned into it from the private extraction directory.
-      stage=""
-      while :; do
-        stage_candidate="${PARENT_DIR}/.zing-stage.$$.$RANDOM"
-        mkdir -- "${stage_candidate}" 2>/dev/null && break
-        [ -e "${stage_candidate}" ] || {
-          echo "ERROR: Cannot create the staging directory in ${PARENT_DIR}" >&2
-          exit 1
-        }
-      done
-      stage="${stage_candidate}"
-      tar -C "${private_stage}" -cf - . | tar -C "${stage}" -xf -
-      rm -rf -- "${private_stage}"
-      private_stage=""
       # Replace by rename-aside, never by deleting the live path: a stale
       # ownership observation must not delete a JDK another caller already
       # received. The old tree is removed only after the new one is in place
@@ -726,9 +715,9 @@ mkdir -p "${PARENT_DIR}"
       # mv -T replaces the destination atomically and refuses to nest (GNU);
       # BSD mv lacks -T, so there the destination is re-checked before a plain
       # mv — under the install lock only a foreign process could recreate it.
-      if ! mv -T -- "${stage}" "${DEST}" 2>/dev/null; then
+      if ! mv -T -- "${publishable}" "${DEST}" 2>/dev/null; then
         if [ ! -e "${DEST}" ]; then
-          if ! mv -- "${stage}" "${DEST}" 2>/dev/null; then
+          if ! mv -- "${publishable}" "${DEST}" 2>/dev/null; then
             # Publication failed with the old tree aside: preserve the backup
             # (cleanup would delete it) and hand the caller a recovery path.
             if [[ -n "${old_dest:-}" && -e "${old_dest}" ]]; then
@@ -744,7 +733,7 @@ mkdir -p "${PARENT_DIR}"
           # abort the install here instead of being deleted with an aside
           # copy. mv -T refuses to nest if DEST was recreated between the
           # rmdir and the move.
-          if ! mv -T -- "${stage}" "${DEST}" 2>/dev/null; then
+          if ! mv -T -- "${publishable}" "${DEST}" 2>/dev/null; then
             echo "ERROR: Destination appeared during install: ${DEST}" >&2
             exit 1
           fi
@@ -762,7 +751,8 @@ mkdir -p "${PARENT_DIR}"
           exit 1
         fi
       fi
-      stage=""
+      rm -rf -- "${private_stage}"
+      private_stage=""
       [ -z "${old_dest}" ] || rm -rf "${old_dest}"
       old_dest=""
       echo "Installed Zing JDK ${VERSION} (${ARCH}) to ${DEST}" >&2
