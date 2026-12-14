@@ -439,8 +439,9 @@ mkdir -p "${PARENT_DIR}"
           exit 1
         fi
         # A directory (or symlink) at the lock path is a corrupted cache,
-        # not a lock: reject before any open or reclamation can touch it.
-        if [ -L "${lock_file}" ] || [ ! -f "${lock_file}" ]; then
+        # not a lock: reject before any open or reclamation can touch it. A
+        # missing file is the normal fresh-claim case and passes through.
+        if [ -e "${lock_file}" ] && { [ -L "${lock_file}" ] || [ ! -f "${lock_file}" ]; }; then
           echo "ERROR: Lock path is not a regular file: ${lock_file}" >&2
           exit 1
         fi
@@ -495,20 +496,30 @@ mkdir -p "${PARENT_DIR}"
               sleep 0.2
               continue
             fi
+            if ! flock -w "$((deadline - SECONDS))" 9; then
+              echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
+              exit 1
+            fi
+            # The pathname can change while we waited for the kernel lock:
+            # only the current inode may stand guard (re-check after the
+            # wait, like every other acquisition path).
             if [[ "$(inode_of /dev/fd/9)" != "$(inode_of "${lock_file}")" ]]; then
               flock -u 9
               sleep 0.2
               continue
-            fi
-            if ! flock -w "$((deadline - SECONDS))" 9; then
-              echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
-              exit 1
             fi
             lock_owned=1
             break
           fi
           sleep 0.2
           continue
+        fi
+        # A symlink may have appeared between the pre-open validation and
+        # this open: only an open onto a regular file at the lock path is
+        # accepted.
+        if [[ "$(inode_of /dev/fd/9)" != "$(inode_of "${lock_file}")" ]] || [ ! -f "${lock_file}" ]; then
+          echo "ERROR: Lock path is not a regular file: ${lock_file}" >&2
+          exit 1
         fi
         if ! flock -w "$((deadline - SECONDS))" 9; then
           echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
