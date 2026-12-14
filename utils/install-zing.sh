@@ -656,13 +656,11 @@ mkdir -p "${PARENT_DIR}"
       private_stage=$(mktemp -d "${PARENT_DIR}/.zing-stage.XXXXXXXX")
       if cache_gid=$(stat -c %g "${PARENT_DIR}" 2>/dev/null || stat -f %g "${PARENT_DIR}" 2>/dev/null); then
         chgrp "${cache_gid}" "${private_stage}" 2>/dev/null || true
-        # Preserve a setgid bit the cache directory already supplied (an
-        # absolute chmod clears it); keep the wrapper owner-private.
-        if [ -u "${PARENT_DIR}" ]; then
-          chmod 2700 "${private_stage}" 2>/dev/null || true
-        else
-          chmod 0700 "${private_stage}" 2>/dev/null || true
-        fi
+        # 2700 = private + setgid: the setgid bit is set explicitly (never
+        # cleared by an absolute chmod) so the wrapper always passes the
+        # assigned cache group down to the published tree, whether or not
+        # the cache directory itself is setgid.
+        chmod 2700 "${private_stage}" 2>/dev/null || true
       fi
       publishable="${private_stage}/jdk"
       mkdir -- "${publishable}"
