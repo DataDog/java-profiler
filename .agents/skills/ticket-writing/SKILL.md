@@ -56,8 +56,8 @@ The `pr-writing` skill's style rules apply to every ticket text and comment.
   report it as passed. Until then, report the check as `inconclusive` for the new
   candidate, and name the earlier commit and its result.
 - **Recovery.** Record the results of recovery from a failed production check in a
-  comment labeled `Recovery`. They are not evidence for any criterion; see
-  [Deploy](../../../doc/WorkTracking.md#deploy--ship-and-verify-in-production).
+  comment labeled `Recovery`. They are evidence only for a criterion that tests
+  recovery, on the exact candidate; see [Deploy](../../../doc/WorkTracking.md#deploy--ship-and-verify-in-production).
 - **Links, not bare names.** Every commit, PR and branch is a link. A link to an
   unpushed commit does not resolve, so push first, or add the links after the push.
 - **No line numbers.** Refer to files and symbols; line numbers go stale.
