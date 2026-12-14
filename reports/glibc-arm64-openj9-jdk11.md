@@ -5,7 +5,7 @@ title: glibc-arm64-openj9-jdk11
 
 ## glibc-arm64-openj9-jdk11 - ✅ PASS
 
-**Date:** 2026-12-14 12:39:30 EST
+**Date:** 2026-12-14 14:51:47 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: glibc-arm64-openj9-jdk11
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 64 |
-| CPU Cores (end) | 64 |
+| CPU Cores (start) | 33 |
+| CPU Cores (end) | 33 |
 | Throttling | 0% |
 
 ### Test Results
@@ -38,36 +38,36 @@ title: glibc-arm64-openj9-jdk11
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 6 |
-| Sample Rate | 0.10/sec |
-| Health Score | 6% |
+| CPU Samples | 7 |
+| Sample Rate | 0.12/sec |
+| Health Score | 8% |
 | Threads | 6 |
 | Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (1 unique values: 64-64 cores)</summary>
+<summary>CPU Timeline (1 unique values: 33-33 cores)</summary>
 
 ```
-1797269728 64
-1797269733 64
-1797269738 64
-1797269743 64
-1797269748 64
-1797269753 64
-1797269758 64
-1797269763 64
-1797269768 64
-1797269773 64
-1797269778 64
-1797269783 64
-1797269788 64
-1797269793 64
-1797269798 64
-1797269803 64
-1797269808 64
-1797269813 64
-1797269818 64
-1797269823 64
+1797277643 33
+1797277648 33
+1797277653 33
+1797277658 33
+1797277663 33
+1797277668 33
+1797277673 33
+1797277678 33
+1797277683 33
+1797277688 33
+1797277693 33
+1797277698 33
+1797277703 33
+1797277708 33
+1797277713 33
+1797277718 33
+1797277723 33
+1797277728 33
+1797277733 33
+1797277738 33
 ```
 </details>
 
