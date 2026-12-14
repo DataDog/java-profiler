@@ -47,7 +47,7 @@ const int EMPTY_FRAME_SIZE = 0;
 const int LINKED_FRAME_SIZE = 0;
 const int LINKED_FRAME_CLANG_SIZE = 2 * DW_STACK_SLOT;  // clang uses different frame layout than GCC
 const int INITIAL_PC_OFFSET = DW_LINK_REGISTER;
-// DW_OP_breg30 names LR, not the pc, and the walker does not track LR past the leaf.
+// DW_OP_breg30 names LR, not the pc; rows with such an expression end the walk.
 const bool DW_PC_EXPRESSION_SUPPORTED = false;
 
 #else
