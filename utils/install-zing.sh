@@ -347,28 +347,22 @@ mkdir -p "${PARENT_DIR}"
   # meantime — GNU mv -n only promises check-then-rename, which NFS can
   # interleave.
   publish_claim() {
-    # A unique candidate per call: pid namespaces can share $$ while sharing
-    # a destination, and a same-named candidate opened by a second installer
-    # would rewrite the first one's published owner record.
-    local candidate
-    candidate=$(mktemp "${lock_file}.claim.XXXXXXXX") || return 1
-    printf '%s\n' "${lock_owner_pid}" > "${candidate}" || { rm -f "${candidate}"; return 1; }
-    # mktemp forces 0600; a group-shared cache needs the umask-derived
-    # permissions for another user's installer to open the lock read-write.
-    # A symbolic umask cannot be converted arithmetically — keep mktemp's
-    # 0600 in that case (best effort).
-    local umask_oct
-    umask_oct=$(umask) || true
-    case "${umask_oct}" in
-      ''|*[!0-9]*) : ;;
-      *) chmod "$(printf '%o' "$(( 0666 & ~(8#$umask_oct) ))")" -- "${candidate}" 2>/dev/null || true ;;
-    esac
-    if ln -- "${candidate}" "${lock_file}" 2>/dev/null; then
-      rm -f "${candidate}"
-      return 0
+    # A unique candidate directory per call: pid namespaces can share $$
+    # while sharing a destination, and a same-named candidate opened by a
+    # second installer would rewrite the first one's published owner record.
+    # The candidate is written INSIDE a fresh subdirectory so the published
+    # record's permissions derive from ordinary file creation — the umask
+    # and the cache directory's default ACL — instead of mktemp's 0600.
+    local candidate_dir candidate status=1
+    candidate_dir=$(mktemp -d "${lock_file}.claim.XXXXXXXX") || return 1
+    candidate="${candidate_dir}/owner"
+    if printf '%s\n' "${lock_owner_pid}" > "${candidate}" &&
+       ln -- "${candidate}" "${lock_file}" 2>/dev/null; then
+      status=0
     fi
-    rm -f "${candidate}"
-    return 1
+    rm -f -- "${candidate}"
+    rmdir -- "${candidate_dir}"
+    return "${status}"
   }
   try_claim_lock() {
     # Returns 0 when this process now owns the lock name, 1 to retry.
