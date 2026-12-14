@@ -354,11 +354,13 @@ mkdir -p "${PARENT_DIR}"
     # record's permissions derive from ordinary file creation — the umask
     # and the cache directory's default ACL — instead of mktemp's 0600.
     local candidate_dir candidate status=1
-    candidate_dir=$(mktemp -d "${lock_file}.claim.XXXXXXXX") || return 1
-    # A restrictive umask can mask owner execute on the fresh directory,
-    # making it untraversable for this very process.
-    # BSD chmod has no `--`; the mktemp name is dot-prefixed and safe.
-    chmod u+rwx "${candidate_dir}" || { rmdir "${candidate_dir}"; return 1; }
+    # The umask override is scoped to the mktemp: it keeps the fresh
+    # directory owner-traversable under any caller umask, and the directory
+    # still inherits the cache directory's group (and setgid bit on Linux),
+    # so the published record stays openable by the cache group. The record
+    # itself is created with the caller's umask and the directory's
+    # inherited default ACL.
+    candidate_dir=$(umask 077; mktemp -d "${lock_file}.claim.XXXXXXXX") || return 1
     candidate="${candidate_dir}/owner"
     if printf '%s\n' "${lock_owner_pid}" > "${candidate}" &&
        ln -- "${candidate}" "${lock_file}" 2>/dev/null; then
