@@ -215,6 +215,7 @@ mkdir -p "${PARENT_DIR}"
 (
   archive=""
   stage=""
+  old_dest=""
   # Invoked by cleanup's EXIT trap: shellcheck cannot see across the trap
   # indirection inside the install subshell.
   # shellcheck disable=SC2329
@@ -236,6 +237,7 @@ mkdir -p "${PARENT_DIR}"
     [[ -n "${heartbeat_pid:-}" ]] && kill "${heartbeat_pid}" 2>/dev/null
     [[ -n "${archive}" ]] && rm -f "${archive}"
     [[ -n "${stage}" ]] && rm -rf "${stage}"
+    [[ -n "${old_dest:-}" ]] && rm -rf "${old_dest}"
     # The lock file is never unlinked: keeping the inode stable matters while
     # a waiter holds flock on it; stale pids are reclaimed by liveness on the
     # next run, and the file's pid records are always advisory.
@@ -630,30 +632,43 @@ mkdir -p "${PARENT_DIR}"
       # Re-check immediately before replacement so unmanaged files created during
       # the download are never deleted.
       validate_dest_safe || exit 1
+      # Replace by rename-aside, never by deleting the live path: a stale
+      # ownership observation must not delete a JDK another caller already
+      # received. The old tree is removed only after the new one is in place
+      # and no longer reachable at DEST.
+      old_dest=""
       if [[ -e "${DEST}" ]]; then
-        if [[ -f "${DEST}/.zing-sha256" ]]; then
-          rm -rf "${DEST}"
-        else
-          # Unmanaged and empty at check time: rmdir only removes an empty
-          # directory, so files that appeared since the check abort the
-          # replacement instead of being deleted by rm -rf.
-          rmdir "${DEST}" || {
+        old_dest="${PARENT_DIR}/.zing-old.$$.$RANDOM"
+        if ! mv -T -- "${DEST}" "${old_dest}" 2>/dev/null; then
+          # BSD mv lacks -T; the unique target name makes a plain mv safe.
+          [ ! -e "${old_dest}" ] || {
             echo "ERROR: Destination changed during install: ${DEST}" >&2
             exit 1
           }
+          [ -e "${DEST}" ] || {
+            echo "ERROR: Destination changed during install: ${DEST}" >&2
+            exit 1
+          }
+          mv -- "${DEST}" "${old_dest}"
         fi
       fi
       # mv -T replaces the destination atomically and refuses to nest (GNU);
       # BSD mv lacks -T, so there the destination is re-checked before a plain
       # mv — under the install lock only a foreign process could recreate it.
       if ! mv -T -- "${stage}" "${DEST}" 2>/dev/null; then
-        [ ! -e "${DEST}" ] || {
+        if [ ! -e "${DEST}" ]; then
+          mv -- "${stage}" "${DEST}"
+        else
+          # A foreign process recreated DEST between the renames: restore the
+          # previous content and abort instead of discarding it.
+          [ -z "${old_dest}" ] || [ ! -e "${old_dest}" ] || mv -T -- "${old_dest}" "${DEST}" 2>/dev/null
           echo "ERROR: Destination appeared during install: ${DEST}" >&2
           exit 1
-        }
-        mv -- "${stage}" "${DEST}"
+        fi
       fi
       stage=""
+      [ -z "${old_dest}" ] || rm -rf "${old_dest}"
+      old_dest=""
       echo "Installed Zing JDK ${VERSION} (${ARCH}) to ${DEST}" >&2
       exit 0
     else
