@@ -63,9 +63,8 @@ public class DeoptimizedFrameWallClockTest extends AbstractProfilerTest {
     }
     stopProfiler();
     assertTrue(deoptimizedWalks > 0, "no deoptimized frame was walked: " + counters());
-    // While the worker sleeps, call() is the deoptimized frame, parked at its task.run() call site;
-    // a
-    // wrong decode drops it or shows another bci. Incomplete walks count against the majority only.
+    // While the worker sleeps, call() is the deoptimized frame, parked at its task.run() call site.
+    // A wrong decode drops it or shows another bci. Incomplete walks count against the majority.
     int sleeping = 0;
     int complete = 0;
     for (JfrEvent sample : verifyEvents("datadog.MethodSample")) {
