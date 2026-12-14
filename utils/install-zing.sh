@@ -517,31 +517,31 @@ lock_path_state || state=$?
             sleep 0.2
             continue
           fi
-          flock -u 9
-          if [ -r "${lock_file}" ]; then
-            # Readable but unwritable: the record can still be judged. If the
-            # holder is dead (a released or stale record), reclaim it by
-            # rename-verify and take the kernel lock on the new inode.
-            holder_pid=$(tail -n 1 "${lock_file}" 2>/dev/null || true)
-            if ! record_live "${holder_pid}"; then
-              if try_claim_lock; then
-                if ! { exec 9<>"${lock_file}"; } 2>/dev/null; then
-                  sleep 0.2
-                  continue
-                fi
-                if ! flock -w "$((deadline - SECONDS))" 9; then
-                  echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
-                  exit 1
-                fi
-                if ! lock_fd_valid; then
-                  flock -u 9
-                  sleep 0.2
-                  continue
-                fi
-                lock_owned=1
-                break
-              fi
+          # Holder is dead or unjudgeable. KEEP the kernel lock held through
+          # the reclaim: releasing it first would let a stale-heartbeat
+          # holder in another pid namespace reacquire a different inode while
+          # we replace the record. Reclaim by rename-verify (writable here;
+          # read-only records fall through to the wait below), then re-open
+          # and re-flock the claimed inode.
+          if [ -w "${lock_file}" ] && try_claim_lock; then
+            if ! { exec 9<>"${lock_file}"; } 2>/dev/null; then
+              sleep 0.2
+              continue
             fi
+            if ! flock -w "$((deadline - SECONDS))" 9; then
+              echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
+              exit 1
+            fi
+            if ! lock_fd_valid; then
+              flock -u 9
+              sleep 0.2
+              continue
+            fi
+            lock_owned=1
+            break
+          fi
+          if [ -w "${lock_file}" ]; then
+            flock -u 9
           fi
           # Unwritable and alive-or-unjudgeable: wait for release or death.
           sleep 0.2
