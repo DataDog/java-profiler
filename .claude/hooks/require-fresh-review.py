@@ -37,10 +37,14 @@ PLAIN_COMMAND = re.compile(r"[A-Za-z0-9 ._:/=@'\",+-]+")
 # The repository this gate protects, whatever the checkout's remotes point at.
 PROTECTED_REPO = "datadog/java-profiler"
 REMOTE_URL = re.compile(r"(?:https://|ssh://git@|git@)github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?")
-TRUSTED_REF = "refs/remotes/origin/main"  # qualified: a tag named origin/main must not win
-# git_out and the trusted-ref loading are copied in require-fresh-review.py,
+# git_out and the canonical policy-ref loader are copied in require-fresh-review.py,
 # require-gradle-wrapper.py, protect-knowledgebase.py and babysit-pr.py
 # (babysit-pr.py copies git_out only); change all four together.
+CANONICAL_URL = re.compile(
+    r"(?:https://|ssh://git@|git@)github\.com[:/]datadog/java-profiler(?:\.git)?/?", re.I
+)
+POLICY_REF = "refs/ddprof-policy/main"
+POLICY_FETCH = "git fetch https://github.com/DataDog/java-profiler.git main:" + POLICY_REF
 HEAD_FLAG = re.compile(r"(^|\s)(--head\b|-H)")
 BASE_FLAG = re.compile(r"(?:^|\s)(?:--base[= ]\s*|-B\s*)(['\"]?)([^\s'\"]+)\1")
 
@@ -49,6 +53,26 @@ def git_out(args, cwd):
     res = subprocess.run(["git", *args], cwd=cwd, stdout=subprocess.PIPE,
                          stderr=subprocess.DEVNULL)
     return res.stdout.decode(errors="replace").strip() if res.returncode == 0 else None
+
+
+def canonical_remote(name, cwd):
+    """True when every fetch URL of `name` (after insteadOf) is DataDog/java-profiler."""
+    urls = [u for u in (git_out(["remote", "get-url", "--all", name], cwd) or "").splitlines() if u]
+    return bool(urls) and all(CANONICAL_URL.fullmatch(u) for u in urls)
+
+
+def trusted_policy_ref(cwd):
+    """Qualified commit ref for executable policy: canonical remote main, else POLICY_REF."""
+    remotes = (git_out(["remote"], cwd) or "").split()
+    ordered = (["origin"] if "origin" in remotes else []) + sorted(r for r in remotes if r != "origin")
+    for remote in ordered:
+        ref = "refs/remotes/%s/main" % remote
+        if canonical_remote(remote, cwd) and git_out(["rev-parse", "--verify", "--quiet",
+                                                      ref + "^{commit}"], cwd):
+            return ref
+    if git_out(["rev-parse", "--verify", "--quiet", POLICY_REF + "^{commit}"], cwd):
+        return POLICY_REF
+    return None
 
 
 def words(text):
@@ -334,10 +358,10 @@ def pr_text(rest, cwd):
     return title + "\n" + body
 
 
-def ticket_reason(top, cwd, rest):
+def ticket_reason(top, cwd, rest, policy_ref):
     """None when the PR text references a ticket or cannot be known, else the block reason.
-    Uses origin/main's .github/scripts/check_pr_ticket.py, the script CI runs."""
-    source = git_out(["show", TRUSTED_REF + ":.github/scripts/check_pr_ticket.py"], top)
+    Uses canonical upstream's .github/scripts/check_pr_ticket.py, the script CI runs."""
+    source = git_out(["show", policy_ref + ":.github/scripts/check_pr_ticket.py"], top)
     text = pr_text(rest, cwd)
     if source is None or text is None:
         return None
@@ -445,16 +469,16 @@ def main():
     if not common or common != git_out(["rev-parse", "--path-format=absolute",
                                         "--git-common-dir"], project):
         return 0  # another repository, or not a git checkout: not this repo's policy
-    # origin/main's script, never the checkout's: the branch may be untrusted (a fork PR).
-    source = git_out(["show", TRUSTED_REF + ":utils/review-marker.py"], top)
-    if source is None and git_out(["rev-parse", "--verify", "--quiet",
-                                   TRUSTED_REF + "^{commit}"], top) is not None:
-        return 0  # ref exists at a pre-gate commit lacking the gate
+    # Canonical upstream's script, never the checkout's or a fork's: branch/fork may be untrusted.
+    policy_ref = trusted_policy_ref(top)
+    source = git_out(["show", policy_ref + ":utils/review-marker.py"], top) if policy_ref else None
+    if policy_ref is not None and source is None:
+        return 0  # canonical ref exists at a pre-gate commit lacking the gate
     if foreign_target(typed, top):
         return 0  # a PR in another repository: not this repo's policy
-    if source is None:
-        print("Blocked `gh pr`: refs/remotes/origin/main is missing; fetch it first "
-              "(git fetch origin main:refs/remotes/origin/main).", file=sys.stderr)
+    if policy_ref is None:
+        print("Blocked `gh pr`: canonical policy ref is missing; fetch it first (%s)."
+              % POLICY_FETCH, file=sys.stderr)
         return 2
     for m, sub, args in gated:
         if DIR_CHANGE.search(command):
@@ -468,7 +492,8 @@ def main():
             reason = evaluate(source, top, sub, args, command, m.group(0))
             if not reason and sub == "create":
                 # From the flags to the end: a quoted body may span lines.
-                reason = ticket_reason(top, payload.get("cwd") or os.getcwd(), command[m.start(2):])
+                reason = ticket_reason(top, payload.get("cwd") or os.getcwd(),
+                                       command[m.start(2):], policy_ref)
         if reason:
             print("Blocked `gh pr %s`: %s" % (sub, reason), file=sys.stderr)
             return 2

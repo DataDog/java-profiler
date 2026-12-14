@@ -6,11 +6,16 @@ and refuse any branch push whose commit fails the copyright or CLAUDE.md check.
 A push to a branch with an open PR that passes those gates warns to re-verify the
 PR description against the pushed commits."""
 
+import re
 import subprocess
 import sys
 
 HEADS = "refs/heads/"
-TRUSTED_REF = "refs/remotes/origin/main"  # qualified: a tag named origin/main must not win
+CANONICAL_URL = re.compile(
+    r"(?:https://|ssh://git@|git@)github\.com[:/]datadog/java-profiler(?:\.git)?/?", re.I
+)
+POLICY_REF = "refs/ddprof-policy/main"
+POLICY_FETCH = "git fetch https://github.com/DataDog/java-profiler.git main:" + POLICY_REF
 
 
 def has_open_pr(branch):
@@ -37,10 +42,35 @@ def marker_branch(local_ref, remote_branch):
     return remote_branch
 
 
-def trusted_source(path):
-    """`path` as of TRUSTED_REF, or None: checked-out files may come from an untrusted
+def git_out(*args):
+    res = subprocess.run(["git", *args], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    return res.stdout.decode(errors="replace").strip() if res.returncode == 0 else None
+
+
+def canonical_remote(name):
+    """True when every fetch URL of `name` (after insteadOf) is DataDog/java-profiler."""
+    urls = [u for u in (git_out("remote", "get-url", "--all", name) or "").splitlines() if u]
+    return bool(urls) and all(CANONICAL_URL.fullmatch(u) for u in urls)
+
+
+def trusted_policy_ref():
+    """Qualified commit ref for executable policy: canonical remote main, else POLICY_REF."""
+    remotes = (git_out("remote") or "").split()
+    ordered = (["origin"] if "origin" in remotes else []) + sorted(r for r in remotes if r != "origin")
+    for remote in ordered:
+        ref = "refs/remotes/%s/main" % remote
+        if canonical_remote(remote) and git_out("rev-parse", "--verify", "--quiet",
+                                                ref + "^{commit}"):
+            return ref
+    if git_out("rev-parse", "--verify", "--quiet", POLICY_REF + "^{commit}"):
+        return POLICY_REF
+    return None
+
+
+def trusted_source(path, policy_ref):
+    """`path` as of `policy_ref`, or None: checked-out files may come from an untrusted
     branch, and git hooks must not run them."""
-    res = subprocess.run(["git", "show", "%s:%s" % (TRUSTED_REF, path)],
+    res = subprocess.run(["git", "show", "%s:%s" % (policy_ref, path)],
                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     return res.stdout.decode() if res.returncode == 0 else None
 
@@ -50,10 +80,10 @@ def git_lines(*args):
     return res.stdout.decode().split() if res.returncode == 0 else None
 
 
-def copyright_base(branch, local_sha):
+def copyright_base(branch, local_sha, policy_ref):
     """(base, how to change it) for the copyright check, as CI compares the PR: the branch's
-    `gh-merge-base` if fetched, else whichever of origin/main and origin/release/* the
-    commit's first-parent chain adds the fewest commits to; main on a tie."""
+    `gh-merge-base` if fetched, else whichever of the canonical main ref and
+    origin/release/* the commit's first-parent chain adds the fewest commits to; main on a tie."""
     hint = "set branch.%s.gh-merge-base to change" % branch
     configured = git_lines("config", "--get", "branch.%s.gh-merge-base" % branch)
     if configured:
@@ -63,26 +93,28 @@ def copyright_base(branch, local_sha):
         hint = "gh-merge-base %s is not fetched; fetch it to use it" % name
     # First parent: a backport off release/X is closest to X, while a branch off main that
     # merges release/X is still closest to main.
-    best, best_count = "origin/main", None
-    for ref in [TRUSTED_REF] + (git_lines("for-each-ref", "--format=%(refname)",
-                                          "refs/remotes/origin/release/*") or []):
+    main_label = "origin/main" if policy_ref == "refs/remotes/origin/main" else policy_ref
+    best, best_count = main_label, None
+    for ref in [policy_ref] + (git_lines("for-each-ref", "--format=%(refname)",
+                                         "refs/remotes/origin/release/*") or []):
         count = git_lines("rev-list", "--count", "--first-parent", "%s..%s" % (ref, local_sha))
         if count and (best_count is None or int(count[0]) < best_count):
-            best, best_count = ref[len("refs/remotes/"):], int(count[0])
+            label = ref[len("refs/remotes/"):] if ref.startswith("refs/remotes/origin/") else ref
+            best, best_count = label, int(count[0])
     return best, hint
 
 
-def source_checks_pass(branch, local_sha):
+def source_checks_pass(branch, local_sha, policy_ref):
     """Run the CI source checks that are cheap enough for every push on the pushed commit;
-    False when one reports violations. Checks not on TRUSTED_REF yet are skipped."""
+    False when one reports violations. Checks not on `policy_ref` yet are skipped."""
     ok = True
     for script in ("check-copyright.py", "check-claude-md.py"):
-        source = trusted_source("utils/" + script)
+        source = trusted_source("utils/" + script, policy_ref)
         if source is None:
             continue
         extra, label = [], script
         if script == "check-copyright.py":
-            base, hint = copyright_base(branch, local_sha)
+            base, hint = copyright_base(branch, local_sha, policy_ref)
             extra = ["--base", base]
             label = "%s against %s (%s)" % (script, base, hint)
         res = subprocess.run([sys.executable, "-I", "-c", source, "--root", ".", "--head",
@@ -109,21 +141,21 @@ def main():
         updates.append((local_ref, local_sha, remote_ref, remote_sha))
     if not updates:
         return 0
-    source = trusted_source("utils/review-marker.py")
-    guard = trusted_source("utils/babysit-scope-guard.py")
+    policy_ref = trusted_policy_ref()
+    if policy_ref is None:
+        print("pre-push: canonical policy ref is missing; fetch it first (%s) "
+              "or push with --no-verify." % POLICY_FETCH, file=sys.stderr)
+        return 1
+    source = trusted_source("utils/review-marker.py", policy_ref)
+    guard = trusted_source("utils/babysit-scope-guard.py", policy_ref)
     if source is None:
-        if git_lines("rev-parse", "--verify", "--quiet", TRUSTED_REF + "^{commit}") is None:
-            print("pre-push: refs/remotes/origin/main is missing; fetch it first "
-                  "(git fetch origin main:refs/remotes/origin/main) or push with --no-verify.",
-                  file=sys.stderr)
-            return 1
-        return 0  # ref exists at a pre-gate commit lacking the gate
+        return 0  # canonical ref exists at a pre-gate commit lacking the gate
     blocked = False
     warnings = []
     for local_ref, local_sha, remote_ref, remote_sha in updates:
         remote_branch = remote_ref[len(HEADS):]
         branch = marker_branch(local_ref, remote_branch)
-        if not source_checks_pass(branch, local_sha):
+        if not source_checks_pass(branch, local_sha, policy_ref):
             print("pre-push: fix the files above (CI runs the same checks), then push again.",
                   file=sys.stderr)
             blocked = True

@@ -5,19 +5,26 @@ description: Run the mandatory agentic code review over a branch and record its 
 
 # Pre-PR review
 
-Run `review-marker.py` as of `origin/main`, never the checkout's copy: the branch may
-be untrusted, and the hooks check markers with `origin/main`'s version. Below, `RM` is:
+Run `review-marker.py` from canonical `DataDog/java-profiler`'s `main`, never from
+the checkout or an unverified fork remote: the branch or fork may be untrusted, and
+the hooks load policy only from a verified canonical remote's `main` or
+`refs/ddprof-policy/main`. Below, `RM` is (using `refs/remotes/origin/main` when
+`git remote get-url --all origin` points to `DataDog/java-profiler`, else
+`refs/ddprof-policy/main` fetched from canonical upstream):
 ```bash
-git show refs/remotes/origin/main:utils/review-marker.py | python3 -I - <args>
+git show refs/ddprof-policy/main:utils/review-marker.py | python3 -I - <args>
 ```
-Only when that `git show` fails (the gate is not on `origin/main` yet) use
-`python3 utils/review-marker.py <args>`.
+(Substitute `refs/remotes/origin/main` when `origin` is `DataDog/java-profiler`.)
+Only when that `git show` fails on an existing canonical ref (the gate is not on
+`main` yet) use `python3 utils/review-marker.py <args>`.
 
 0. **Hook.** Run `RM install-hook` (idempotent) and relay any error or note it
-   prints. In fresh cloud or single-branch clones lacking `refs/remotes/origin/main`,
-   fetch it first (`git fetch origin main:refs/remotes/origin/main`). If the clone is
-   shallow and `git merge-base` cannot find a common ancestor with the base, deepen
-   or unshallow history first (e.g. `git fetch --unshallow origin`). Never set
+   prints. In fresh cloud, fork, or single-branch clones lacking a canonical policy
+   ref, fetch it from canonical upstream first:
+   `git fetch https://github.com/DataDog/java-profiler.git main:refs/ddprof-policy/main`.
+   If the clone is shallow and `git merge-base` cannot find a common ancestor with
+   the PR base, deepen or unshallow history first (e.g. `git fetch --unshallow origin`
+   for the PR's base remote). Never set
    `core.hooksPath`: a repo-local value replaces the global hooks, including
    Datadog's secret scanner.
 
@@ -54,9 +61,11 @@ Only when that `git show` fails (the gate is not on `origin/main` yet) use
 
    <a id="no-sphinx-fallback"></a>Without Sphinx, use `/code-review` with the range as
    its target, at high effort for the first row and medium otherwise. In OpenCode
-   without Sphinx MCP tools, run a fresh-context OpenCode subagent (`task` in V1,
-   `subagent` in V2) over `$MB..HEAD` at that row's effort level and record
-   `--tool opencode-subagent` in the marker.
+   without Sphinx MCP tools, select a fresh-context OpenCode subagent (`task` in V1,
+   `subagent` in V2) whose effective model and effort match that row's required effort.
+   If the required effort is unavailable or cannot be verified, follow the
+   unavailable-reviewer path below (do not write a marker); otherwise review
+   `$MB..HEAD` and record `--tool opencode-subagent` in the marker.
 
    Report only — run no reviewer fix flow; step 4 does the triage and fixes. If no
    reviewer is available, say so and get explicit user sign-off; do not write a marker

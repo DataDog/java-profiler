@@ -5,14 +5,18 @@ only the cairn skills write. The policy is utils/knowledgebase-write-policy.py."
 
 import json
 import os
+import re
 import subprocess
 import sys
 
-TRUSTED_REF = "refs/remotes/origin/main"  # qualified: a tag named origin/main must not win
-# git_out and the trusted-ref loading are copied in require-fresh-review.py,
+# git_out and the canonical policy-ref loader are copied in require-fresh-review.py,
 # require-gradle-wrapper.py, protect-knowledgebase.py and babysit-pr.py
 # (babysit-pr.py copies git_out only); change all four together.
 # Only this hook falls back to the checkout's policy: it guards accidents, not a branch.
+CANONICAL_URL = re.compile(
+    r"(?:https://|ssh://git@|git@)github\.com[:/]datadog/java-profiler(?:\.git)?/?", re.I
+)
+POLICY_REF = "refs/ddprof-policy/main"
 POLICY = "utils/knowledgebase-write-policy.py"
 PATH_FIELDS = ("file_path", "notebook_path")
 
@@ -28,7 +32,27 @@ def read(top, rel):
 def git_out(args, cwd):
     res = subprocess.run(["git", *args], cwd=cwd, stdout=subprocess.PIPE,
                          stderr=subprocess.DEVNULL)
-    return res.stdout.decode().strip() if res.returncode == 0 else None
+    return res.stdout.decode(errors="replace").strip() if res.returncode == 0 else None
+
+
+def canonical_remote(name, cwd):
+    """True when every fetch URL of `name` (after insteadOf) is DataDog/java-profiler."""
+    urls = [u for u in (git_out(["remote", "get-url", "--all", name], cwd) or "").splitlines() if u]
+    return bool(urls) and all(CANONICAL_URL.fullmatch(u) for u in urls)
+
+
+def trusted_policy_ref(cwd):
+    """Qualified commit ref for executable policy: canonical remote main, else POLICY_REF."""
+    remotes = (git_out(["remote"], cwd) or "").split()
+    ordered = (["origin"] if "origin" in remotes else []) + sorted(r for r in remotes if r != "origin")
+    for remote in ordered:
+        ref = "refs/remotes/%s/main" % remote
+        if canonical_remote(remote, cwd) and git_out(["rev-parse", "--verify", "--quiet",
+                                                      ref + "^{commit}"], cwd):
+            return ref
+    if git_out(["rev-parse", "--verify", "--quiet", POLICY_REF + "^{commit}"], cwd):
+        return POLICY_REF
+    return None
 
 
 def common_dir(path):
@@ -77,10 +101,10 @@ def main():
         top = checkout_of(candidate)
         if not top or common_dir(top) != project:
             continue  # another repository, or not a git checkout: not this repo's policy
-        # The rule comes from origin/main, so a branch cannot change it; this hook itself runs
-        # from the checkout under Claude Code's workspace trust. A stale fork as origin falls
-        # back to the checkout's policy rather than allowing every write.
-        source = git_out(["show", TRUSTED_REF + ":" + POLICY], top) or read(top, POLICY)
+        # The rule comes from canonical upstream (never a fork origin), falling back to the
+        # checkout's policy when no canonical ref carries it yet.
+        policy_ref = trusted_policy_ref(top)
+        source = (git_out(["show", policy_ref + ":" + POLICY], top) if policy_ref else None) or read(top, POLICY)
         if source is None:
             return 0  # neither has the policy yet
         # -I keeps the checkout root off sys.path, so planted stdlib-named files are not imported.

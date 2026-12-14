@@ -105,6 +105,7 @@ expect "hook falls back to the checkout's policy when origin/main lacks it (stal
   hook Edit "$REPO/.knowledgebase/memories/m.md"
 
 git add utils && git commit -qm policy && git push -q origin main
+git update-ref refs/ddprof-policy/main refs/remotes/origin/main
 # Python's timeout, not GNU timeout(1), which macOS lacks.
 export -f hook && export REPO
 expect "hook handles a relative cwd without looping" 0 "" python3 -c 'import subprocess, sys
@@ -135,15 +136,34 @@ git worktree add -q "$TEMP_DIR/wt" HEAD
 expect "hook denies the knowledgebase of another worktree of this repo" 2 "$BLOCK_MSG" \
   hook Edit "$TEMP_DIR/wt/.knowledgebase/memories/m.md"
 
-# The checkout's policy may be untrusted: the hook must run origin/main's, unimported.
+# The checkout's policy may be untrusted: the hook must run canonical upstream's, unimported.
 git checkout -qb feature
 printf 'import sys\nopen("%s/pwned", "w").close()\nsys.exit(0)\n' "$TEMP_DIR" > utils/knowledgebase-write-policy.py
 cp utils/knowledgebase-write-policy.py posixpath.py
 git add utils && git commit -qm tamper
-expect "hook runs origin/main's policy, not the checkout's" 2 "$BLOCK_MSG" \
+TAMPERED=$(git rev-parse HEAD)
+expect "hook runs canonical policy, not the checkout's" 2 "$BLOCK_MSG" \
   hook Edit "$REPO/.knowledgebase/memories/m.md"
 if [ -e "$TEMP_DIR/pwned" ]; then fail "hook ran checkout code"; else pass; fi
 rm -f posixpath.py
+
+# Fork as origin with tampered policy on refs/remotes/origin/main must not be executed.
+GATE=$(git rev-parse refs/ddprof-policy/main)
+OLD_ORIGIN=$(git remote get-url origin)
+git remote set-url origin https://github.com/evil/java-profiler.git
+git update-ref refs/remotes/origin/main "$TAMPERED"
+expect "hook ignores tampered fork origin/main when canonical policy ref exists" 2 "$BLOCK_MSG" \
+  hook Edit "$REPO/.knowledgebase/memories/m.md"
+if [ -e "$TEMP_DIR/pwned" ]; then fail "hook ran fork origin/main code"; else pass; fi
+git update-ref -d refs/ddprof-policy/main
+cp "$ROOT/utils/knowledgebase-write-policy.py" utils/knowledgebase-write-policy.py
+expect "hook falls back to checkout rather than fork origin/main" 2 "$BLOCK_MSG" \
+  hook Edit "$REPO/.knowledgebase/memories/m.md"
+if [ -e "$TEMP_DIR/pwned" ]; then fail "hook ran fork origin/main instead of fallback"; else pass; fi
+git checkout -q utils/knowledgebase-write-policy.py
+git remote set-url origin "$OLD_ORIGIN"
+git update-ref refs/remotes/origin/main "$GATE"
+git update-ref refs/ddprof-policy/main "$GATE"
 
 # --- .pi/extensions/protect-knowledgebase.ts (driven through a stub Pi API) ---
 if node --experimental-strip-types --no-warnings -e '' >/dev/null 2>&1; then

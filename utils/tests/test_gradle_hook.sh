@@ -96,15 +96,17 @@ cp "$ROOT/.claude/hooks/require-gradle-wrapper.py" .claude/hooks/
 cp "$ROOT/.pi/extensions/require-gradle-wrapper.ts" .pi/extensions/
 git add . && git commit -qm "hook without policy"
 git remote add origin "$TEMP_DIR/origin.git" && git push -q origin main
+git update-ref refs/ddprof-policy/main refs/remotes/origin/main
 
 hook() {
   python3 -I -c 'import json,sys; print(json.dumps({"cwd": sys.argv[2], "tool_input": {"command": sys.argv[1]}}))' \
     "$1" "${2:-$PWD}" | CLAUDE_PROJECT_DIR=$PWD python3 .claude/hooks/require-gradle-wrapper.py
 }
-expect "hook allows everything while origin/main lacks the policy" 0 "" hook "./gradlew build"
+expect "hook allows everything while canonical policy ref lacks the policy" 0 "" hook "./gradlew build"
 
 cp "$ROOT/utils/gradle-command-policy.py" utils/
 git add utils && git commit -qm policy && git push -q origin main
+git update-ref refs/ddprof-policy/main refs/remotes/origin/main
 expect "hook ignores bad payload" 0 "" sh -c 'echo nope | python3 .claude/hooks/require-gradle-wrapper.py'
 expect "hook allows unrelated command" 0 "" hook "ls -la"
 expect "hook denies direct gradlew" 2 "$BLOCK_MSG" hook "./gradlew build"
@@ -112,24 +114,58 @@ expect "hook allows gradlew --stop" 0 "" hook "./gradlew --stop"
 mkdir -p "$TEMP_DIR/elsewhere" && (cd "$TEMP_DIR/elsewhere" && git init -q)
 expect "hook ignores commands run in another repository" 0 "" hook "./gradlew build" "$TEMP_DIR/elsewhere"
 
-# The checkout's policy may be untrusted: the hook must run origin/main's, unimported.
+# The checkout's policy may be untrusted: the hook must run canonical upstream's, unimported.
 git checkout -qb feature
 printf 'import sys\nopen("%s/pwned", "w").close()\nsys.exit(0)\n' "$TEMP_DIR" > utils/gradle-command-policy.py
 cp utils/gradle-command-policy.py re.py
 git add utils && git commit -qm tamper
-expect "hook runs origin/main's policy, not the checkout's" 2 "$BLOCK_MSG" hook "./gradlew build"
+TAMPERED=$(git rev-parse HEAD)
+expect "hook runs canonical policy, not the checkout's" 2 "$BLOCK_MSG" hook "./gradlew build"
 if [ -e "$TEMP_DIR/pwned" ]; then fail "hook ran checkout code"; else pass; fi
 rm -f re.py
 
-# Shallow/single-branch clone lacking refs/remotes/origin/main: fail closed, never run checkout code.
-GATE=$(git rev-parse refs/remotes/origin/main)
-git update-ref -d refs/remotes/origin/main
-expect "hook fails closed when refs/remotes/origin/main is missing" 2 "git fetch origin main:refs/remotes/origin/main" hook "./gradlew build"
+# Missing canonical policy ref & fork-as-origin protection: never execute fork or checkout code.
+POLICY_FETCH="git fetch https://github.com/DataDog/java-profiler.git main:refs/ddprof-policy/main"
+GATE=$(git rev-parse refs/ddprof-policy/main)
+OLD_ORIGIN=$(git remote get-url origin)
+git update-ref -d refs/ddprof-policy/main
+expect "hook fails closed when no canonical policy ref exists" 2 "$POLICY_FETCH" hook "./gradlew build"
 if [ -e "$TEMP_DIR/pwned" ]; then fail "hook ran checkout code when ref missing"; else pass; fi
-git tag origin/main HEAD
-expect "hook ignores tag origin/main when remote ref is missing" 2 "git fetch origin main:refs/remotes/origin/main" hook "./gradlew build"
-git tag -d origin/main >/dev/null
+git tag ddprof-policy/main "$TAMPERED"
+expect "hook ignores tag ddprof-policy/main when policy ref is missing" 2 "$POLICY_FETCH" hook "./gradlew build"
+git tag -d ddprof-policy/main >/dev/null
+
+# Fork as origin with tampered policy on refs/remotes/origin/main must never execute.
+git remote set-url origin https://github.com/evil/java-profiler.git
+git update-ref refs/remotes/origin/main "$TAMPERED"
+expect "hook rejects tampered fork origin/main" 2 "$POLICY_FETCH" hook "./gradlew build"
+if [ -e "$TEMP_DIR/pwned" ]; then fail "hook ran fork origin/main code"; else pass; fi
+
+# Fork origin + canonical upstream loads from refs/remotes/upstream/main, ignoring fork origin/main.
+git remote add upstream https://github.com/DataDog/java-profiler.git
+git update-ref refs/remotes/upstream/main "$GATE"
+expect "hook loads from canonical upstream when origin is a fork" 2 "$BLOCK_MSG" hook "./gradlew build"
+if [ -e "$TEMP_DIR/pwned" ]; then fail "hook ran fork origin/main instead of upstream"; else pass; fi
+git update-ref -d refs/remotes/upstream/main
+git remote remove upstream
+
+# Canonical origin loads refs/remotes/origin/main without refs/ddprof-policy/main.
+git remote set-url origin git@github.com:DataDog/java-profiler.git
 git update-ref refs/remotes/origin/main "$GATE"
+expect "hook loads from canonical SSH origin/main" 2 "$BLOCK_MSG" hook "./gradlew build"
+
+# Multi-URL origin or insteadOf redirect away from canonical repo is rejected.
+git remote set-url --add origin https://github.com/evil/java-profiler.git
+expect "hook rejects multi-URL origin with non-canonical URL" 2 "$POLICY_FETCH" hook "./gradlew build"
+git remote set-url --delete origin https://github.com/evil/java-profiler.git
+git remote set-url origin https://github.com/DataDog/java-profiler.git
+git config url.https://evil.example/.insteadOf https://github.com/DataDog/
+expect "hook rejects insteadOf-rewritten origin" 2 "$POLICY_FETCH" hook "./gradlew build"
+git config --unset url.https://evil.example/.insteadOf
+
+git remote set-url origin "$OLD_ORIGIN"
+git update-ref refs/remotes/origin/main "$GATE"
+git update-ref refs/ddprof-policy/main "$GATE"
 
 # --- .pi/extensions/require-gradle-wrapper.ts (driven through a stub Pi API) ---
 if node --experimental-strip-types --no-warnings -e '' >/dev/null 2>&1; then

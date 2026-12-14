@@ -149,19 +149,45 @@ def cmd_check(args):
 
 
 SHIM_TAG = "# Installed by utils/review-marker.py install-hook"
-# Runs origin/main's hook, never the checkout's: a checked-out branch may be untrusted
-# (e.g. a fork PR). -I keeps the worktree root, where git runs hooks, off sys.path.
+# Runs canonical DataDog/java-profiler's hook, never the checkout's or a fork's:
+# checked-out branches and fork remotes may be untrusted. -I keeps cwd off sys.path.
 HOOK_SHIM = "#!/bin/sh\n" + SHIM_TAG + """.
-if ! git rev-parse --verify --quiet refs/remotes/origin/main^{commit} >/dev/null; then
+canonical_url() {
+  case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in
+    https://github.com/datadog/java-profiler|https://github.com/datadog/java-profiler/|https://github.com/datadog/java-profiler.git|https://github.com/datadog/java-profiler.git/) return 0 ;;
+    ssh://git@github.com/datadog/java-profiler|ssh://git@github.com/datadog/java-profiler/|ssh://git@github.com/datadog/java-profiler.git|ssh://git@github.com/datadog/java-profiler.git/) return 0 ;;
+    git@github.com:datadog/java-profiler|git@github.com:datadog/java-profiler/|git@github.com:datadog/java-profiler.git|git@github.com:datadog/java-profiler.git/) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+policy_ref=""
+for r in origin $(git remote 2>/dev/null | grep -vx origin | LC_ALL=C sort); do
+  urls=$(git remote get-url --all "$r" 2>/dev/null) || continue
+  [ -n "$urls" ] || continue
+  ok=1
+  while IFS= read -r u; do
+    canonical_url "$u" || { ok=0; break; }
+  done <<EOF
+$urls
+EOF
+  if [ "$ok" -eq 1 ] && git rev-parse --verify --quiet "refs/remotes/$r/main^{commit}" >/dev/null; then
+    policy_ref="refs/remotes/$r/main"
+    break
+  fi
+done
+if [ -z "$policy_ref" ] && git rev-parse --verify --quiet "refs/ddprof-policy/main^{commit}" >/dev/null; then
+  policy_ref="refs/ddprof-policy/main"
+fi
+if [ -z "$policy_ref" ]; then
   gated=0
   while read -r _ sha rref _ || [ -n "$rref" ]; do
     case "$rref" in refs/heads/*) case "$sha" in *[!0]*) gated=1 ;; esac ;; esac
   done
   [ "$gated" -eq 0 ] && exit 0
-  echo "pre-push: refs/remotes/origin/main is missing; fetch it first (git fetch origin main:refs/remotes/origin/main) or push with --no-verify." >&2
+  echo "pre-push: canonical policy ref is missing; fetch it first (git fetch https://github.com/DataDog/java-profiler.git main:refs/ddprof-policy/main) or push with --no-verify." >&2
   exit 1
 fi
-src=$(git show refs/remotes/origin/main:.githooks/pre-push 2>/dev/null) || { cat >/dev/null; exit 0; }
+src=$(git show "$policy_ref:.githooks/pre-push" 2>/dev/null) || { cat >/dev/null; exit 0; }
 exec python3 -I -c "$src" "$@"
 """
 
