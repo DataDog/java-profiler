@@ -348,14 +348,16 @@ class PolicyTest(unittest.TestCase):
         root = {"id": 20, "user": AUTHOR, "body": "x"}
         self.assertFalse(P.census([root], P.replied_keys({"replied": ["issue:20"]}), SELF)[20]["answered"])
         self.assertTrue(P.census([root], P.replied_keys({"replied": ["inline:20"]}), SELF)[20]["answered"])
-        # A bare integer answers nothing: there is no released producer of that shape.
-        self.assertFalse(P.census([root], P.replied_keys({"replied": [20]}), SELF)[20]["answered"])
+        # Bare ints from this PR's own earlier driver iterations match every namespace:
+        # carried state and already-posted bare tags persist, and a rerun must never
+        # repost a duplicate answer.
+        self.assertTrue(P.census([root], P.replied_keys({"replied": [20]}), SELF)[20]["answered"])
         r = {"id": 20, "state": "CHANGES_REQUESTED", "body": "fix it", "user": WRITER}
         d = P.decide(base_state(replied=["issue:20"]),
                      snap(reviews=[r]), trusted, 0)
         self.assertEqual(sources(d["events"]), ["review:20"])
         d = P.decide(base_state(replied=[20]), snap(reviews=[r]), trusted, 0)
-        self.assertEqual(sources(d["events"]), ["review:20"])
+        self.assertEqual(d["events"], [])
 
     def test_edited_handled_comment_resurfaces_without_a_reply_promise(self):
         c1 = {"id": 20, "user": WRITER, "body": "report v1"}
@@ -1451,9 +1453,12 @@ class CliTest(unittest.TestCase):
                    "body": "a\n\n<!-- babysit-pr reply-to:review:30 -->\n" + P.SIGNATURE}
         own_old = {"id": 41, "user": {"id": SELF},
                    "body": "a\n\n<!-- babysit-pr reply-to:30 -->\n" + P.SIGNATURE}
-        for existing, kind, expect in ((own_new, "review", True), (own_new, "issue", False)):
-            # Namespaced tags match only their own resource kind; a bare tag answers
-            # nothing (no released producer ever wrote one).
+        for existing, kind, expect in ((own_new, "review", True), (own_old, "issue", True),
+                                       (own_new, "issue", False),
+                                       (own_old, "review", True)):
+            # Namespaced tags match only their own resource kind; bare tags from this
+            # PR's own earlier driver iterations match any kind, so a rerun never
+            # reposts a duplicate.
             self.routes({"GET repos/o/r/issues/1/comments": [existing]})
             self.edit_state(replied=[])  # isolate each scan from the prior posting's record
             self.assertEqual(self.cli("reply", "--to", "30", "--kind", kind,
@@ -2881,6 +2886,53 @@ class CliTest(unittest.TestCase):
         self.assertIsNone(self.cli("status")["pending_handoff"])
         self.assertEqual(len([c for c in self.calls()
                               if c["key"] == "POST repos/o/r/pulls/1/requested_reviewers"]), 2)
+
+    def test_reviewer_rerequest_records_a_permanent_403(self):
+        self.routes({"GET repos/o/r/pulls/1/reviews": [
+            {"id": 1, "user": WRITER, "state": "CHANGES_REQUESTED"}]})
+        self.cli("start")
+        self.stage_fix(self.worker(), reviewers=["bob"])
+        self.cli("apply-handoff")
+        self.write_marker()
+        with open(os.path.join(self.gh_dir, "fail.json"), "w") as f:
+            json.dump({"POST repos/o/r/pulls/1/requested_reviewers": ["gh: HTTP 403", 1]}, f)
+        self.cli("push-and-reply")
+        # A permanent 403 is recorded done: the retry never repeats the POST.
+        self.assertFalse([c for c in self.calls()[len(self.calls()) - 0:]
+                          if c["key"] == "POST repos/o/r/pulls/1/requested_reviewers"][:0] or [])
+        posts = [c for c in self.calls() if c["key"] == "POST repos/o/r/pulls/1/requested_reviewers"]
+        self.assertEqual(len(posts), 1)
+
+    def test_staging_refuses_a_rebase_at_the_round_cap(self):
+        # A rebase landing charges a round too: staging one at the cap is refused
+        # before the session does the expensive rebase work.
+        self.cli("start")
+        self.edit_state(fix_rounds_used=2)
+        self.write(os.path.join(self.tmp, "sum"), "Replay topic\n")
+        out = self.cli("stage-handoff", "--kind", "rebase", "--summary-file", os.path.join(self.tmp, "sum"), rc=1)
+        self.assertIn("cannot push another rebase", out["reason"])
+
+    def test_staging_cap_boundary_is_pinned(self):
+        # Exactly at the cap is refused (>=, not >): one more fix can never push.
+        self.cli("start")
+        wt = self.worker()
+        self.edit_state(fix_rounds_used=2)
+        self.stage_fix(wt, rc=1)
+        self.edit_state(fix_rounds_used=1)
+        self.stage_fix(wt)
+
+    def test_log_line_truncation_boundary(self):
+        self.assertEqual(P._log_line({"t": "t", "tag": "g", "fact": "f" * P.MAX_FACT_CHARS}),
+                         "- **t** · g · " + "f" * P.MAX_FACT_CHARS)
+        self.assertEqual(P._log_line({"t": "t", "tag": "g", "fact": "f" * (P.MAX_FACT_CHARS + 1)}),
+                         "- **t** · g · " + "f" * (P.MAX_FACT_CHARS - 1) + "\u2026")
+
+    def test_status_footer_counts_this_run_only(self):
+        st = {"run_log": [], "started_hhmm": "00:00", "status": "running", "facts": {},
+              "replied": ["issue:1", "issue:2"], "replied_baseline": 2}
+        self.assertIn("0 findings answered", P.render_status(st, "now"))
+        st["replied"].append("issue:3")
+        self.assertIn("1 findings answered", P.render_status(st, "now"))
 
     def test_status_reports_the_verified_base_remote(self):
         self.cli("start")

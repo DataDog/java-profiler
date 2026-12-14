@@ -917,6 +917,13 @@ def reply_tag(kind, to):
     return "<!-- babysit-pr reply-to:%s:%d -->" % (kind, to)
 
 
+def legacy_tag(to):
+    # Bare tags already on GitHub from this PR's own earlier driver iterations: they
+    # cannot say which resource they answered and match any kind, so a rerun never
+    # posts a duplicate reply under the operator's account.
+    return "<!-- babysit-pr reply-to:%d -->" % to
+
+
 def already_replied(c, to, kind, self_id):
     if not policy.is_own(c, self_id):
         return False
@@ -925,7 +932,7 @@ def already_replied(c, to, kind, self_id):
     # The correlation tag counts only in the machine footer immediately before the
     # signature: a tag quoted in a comment body is not a reply to that target.
     lines = (c.get("body") or "").rstrip().splitlines()
-    return len(lines) >= 2 and lines[-2].strip() == reply_tag(kind, to) \
+    return len(lines) >= 2 and lines[-2].strip() in (reply_tag(kind, to), legacy_tag(to)) \
         and lines[-1].strip() == policy.SIGNATURE
 
 
@@ -1191,9 +1198,10 @@ def cmd_stage_handoff(a):
             # (ensure_landed charges a round and guard_push enforces the same caps
             # for both kinds), and the session's rebase work is expensive.
             raise Refused("this run cannot push another %s (%d of %d rounds used, cap %s); "
-                          "the session pushes the rebase itself or starts a new run"
+                          "the session pushes the %s itself or starts a new run"
                           % (a.kind, st["fix_rounds_used"], MAX_ROUNDS,
-                             "passed" if time.time() >= st["deadline_at"] else "pending"))
+                             "passed" if time.time() >= st["deadline_at"] else "pending",
+                             a.kind))
         blockers = {}
         for r in gh_api("repos/%s/pulls/%d/reviews?per_page=100" % (REPO, a.pr),
                         jq=".[]", paginate=True):
@@ -1732,13 +1740,13 @@ def cmd_push_and_reply(a):
                     gh_api("repos/%s/pulls/%d/requested_reviewers" % (REPO, a.pr), "POST",
                            {"reviewers": [login]})
                 except EnvError as e:
-                    # Same terminal rule as replies (_reply_gone): 429 and 403
-                    # secondary rate limits are transient. The login stays pending so
-                    # the next invocation retries it instead of silently giving up.
-                    if isinstance(e, OutOfTime) or not _reply_gone(e):
-                        raise
+                    transient = isinstance(e, OutOfTime) or "HTTP 429" in str(e) \
+                        or "HTTP 403" not in str(e) and not _reply_gone(e) and "HTTP 4" not in str(e)
+                    if transient:
+                        raise  # retried by the next invocation; the login stays pending
+                    # Terminal (404/410/422, or a permanent 403 such as a non-
+                    # collaborator): record it so the retry never repeats the POST.
                     st["flags"].append("re-request of %s rejected: %s" % (login, e))
-                    continue
                 done.append(login)
                 save(st)
         st["pending_handoff"], st["heartbeat_at"] = None, 0
@@ -1816,7 +1824,7 @@ def cmd_resolve_handoff(a):
             return 0
         if h.get("kind") not in ("decision", "rebase", "fix") or not (
                 st["status"] == "waiting_parent"
-                or (st["status"] == "stopped" and (push_pending(st) or h.get("phase") == "staged"))):
+                or (st["status"] == "stopped" and (push_pending(st) or h.get("phase") in ("staged", "committed")))):
             raise Refused("no pending decision/rebase/fix handoff")
         if landing_recorded(st, h):
             raise Refused("the fix is pushed; finish it with push-and-reply")

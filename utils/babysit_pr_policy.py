@@ -187,10 +187,13 @@ def replied_keys(state):
     integer would hide an unanswered item whose id collides across types."""
     out = set()
     for e in state.get("replied") or []:
-        if not isinstance(e, str):
-            # Not a shape this driver ever wrote; ignore rather than guess a namespace.
-            continue
-        out.add(e)
+        if isinstance(e, int):
+            # Bare ints from this PR's own earlier driver iterations: carried state and
+            # already-posted GitHub tags persist, so match every namespace with that id
+            # rather than repost a duplicate answer.
+            out.update(("inline:%d" % e, "issue:%d" % e, "review:%d" % e))
+        elif isinstance(e, str):
+            out.add(e)
     return out
 
 
