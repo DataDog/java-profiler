@@ -362,14 +362,13 @@ mkdir -p "${PARENT_DIR}"
     # inherited default ACL.
     candidate_dir=$(umask 077; mktemp -d "${lock_file}.claim.XXXXXXXX") || return 1
     candidate="${candidate_dir}/owner"
+    # Set permissions before linking so other cache users can open the
+    # published record read-write even after a restrictive caller umask
+    # (g+rw, not just g+w: liveness checks need READ too).
     if printf '%s\n' "${lock_owner_pid}" > "${candidate}" &&
+       chmod g+rw "${candidate}" &&
        ln -- "${candidate}" "${lock_file}" 2>/dev/null; then
       status=0
-      # The lock record must stay openable read-write by any cache-group
-      # member (the protocol needs write access even on a released record);
-      # ordinary creation under umask 022 would leave it 0644 and lock later
-      # installers out.
-      chmod g+w "${lock_file}" 2>/dev/null || true
     fi
     rm -f -- "${candidate}"
     rmdir -- "${candidate_dir}"
@@ -772,7 +771,13 @@ mkdir -p "${PARENT_DIR}"
       fi
       rm -rf -- "${private_stage}"
       private_stage=""
-      [ -z "${old_dest}" ] || rm -rf "${old_dest}"
+      # A cache-group member replacing another owner's stale JDK can lack
+      # permission to remove files inside the aside copy; the new JDK is
+      # already published and runnable, so a cleanup failure is a warning,
+      # not an install failure.
+      if [ -n "${old_dest}" ] && ! rm -rf -- "${old_dest}"; then
+        echo "WARN: Could not fully remove the previous Zing installation at ${old_dest}" >&2
+      fi
       old_dest=""
       echo "Installed Zing JDK ${VERSION} (${ARCH}) to ${DEST}" >&2
       exit 0
