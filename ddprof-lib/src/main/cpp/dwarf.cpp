@@ -479,11 +479,11 @@ void DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         break;
       }
       case DW_CFA_undefined: {
-        // An undefined return address marks the outermost frame: no caller to unwind to.
         u32 reg = getLeb();
         if (reg == DW_REG_FP) {
           fp_off = DW_SAME_FP;
         } else if (reg == DW_REG_PC) {
+          // An undefined return address marks the outermost frame: no caller to unwind to.
           pc_off = DW_PC_UNTRACKED;
           pc_expr = 0;
         }
