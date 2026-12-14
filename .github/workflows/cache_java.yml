@@ -181,9 +181,15 @@ jobs:
       - name: Is JDK cached?
         id: check-cache
         run: |
-          if [ -d "jdks" ]; then
+          # A restore can create jdks/ but leave the requested JDK absent or
+          # incomplete: only a usable JDK counts as a hit, and a partial
+          # restore is dropped so it cannot block the installer as unmanaged
+          # non-empty content.
+          JDK_DIR="jdks/jdk${{ matrix.java_variant }}"
+          if [ -d "${JDK_DIR}" ] && [ -x "${JDK_DIR}/bin/java" ]; then
             echo "cache-hit=true" >> $GITHUB_OUTPUT
           else
+            rm -rf -- "${JDK_DIR}"
             echo "cache-hit=false" >> $GITHUB_OUTPUT
           fi
       - name: Setup OS
@@ -247,9 +253,15 @@ jobs:
       - name: Is JDK cached?
         id: check-cache
         run: |
-          if [ -d "jdks" ]; then
+          # A restore can create jdks/ but leave the requested JDK absent or
+          # incomplete: only a usable JDK counts as a hit, and a partial
+          # restore is dropped so it cannot block the installer as unmanaged
+          # non-empty content.
+          JDK_DIR="jdks/jdk${{ matrix.java_variant }}"
+          if [ -d "${JDK_DIR}" ] && [ -x "${JDK_DIR}/bin/java" ]; then
             echo "cache-hit=true" >> $GITHUB_OUTPUT
           else
+            rm -rf -- "${JDK_DIR}"
             echo "cache-hit=false" >> $GITHUB_OUTPUT
           fi
 
@@ -296,9 +308,15 @@ jobs:
       - name: Is JDK cached?
         id: check-cache
         run: |
-          if [ -d "jdks" ]; then
+          # A restore can create jdks/ but leave the requested JDK absent or
+          # incomplete: only a usable JDK counts as a hit, and a partial
+          # restore is dropped so it cannot block the installer as unmanaged
+          # non-empty content.
+          JDK_DIR="jdks/jdk${{ matrix.java_variant }}"
+          if [ -d "${JDK_DIR}" ] && [ -x "${JDK_DIR}/bin/java" ]; then
             echo "cache-hit=true" >> $GITHUB_OUTPUT
           else
+            rm -rf -- "${JDK_DIR}"
             echo "cache-hit=false" >> $GITHUB_OUTPUT
           fi
       - name: Setup OS
@@ -360,9 +378,15 @@ jobs:
       - name: Is JDK cached?
         id: check-cache
         run: |
-          if [ -d "jdks" ]; then
+          # A restore can create jdks/ but leave the requested JDK absent or
+          # incomplete: only a usable JDK counts as a hit, and a partial
+          # restore is dropped so it cannot block the installer as unmanaged
+          # non-empty content.
+          JDK_DIR="jdks/jdk${{ matrix.java_variant }}"
+          if [ -d "${JDK_DIR}" ] && [ -x "${JDK_DIR}/bin/java" ]; then
             echo "cache-hit=true" >> $GITHUB_OUTPUT
           else
+            rm -rf -- "${JDK_DIR}"
             echo "cache-hit=false" >> $GITHUB_OUTPUT
           fi
 

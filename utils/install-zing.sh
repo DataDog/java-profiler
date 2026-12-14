@@ -215,6 +215,9 @@ mkdir -p "${PARENT_DIR}"
 (
   archive=""
   stage=""
+  # Invoked by cleanup's EXIT trap: shellcheck cannot see across the trap
+  # indirection inside the install subshell.
+  # shellcheck disable=SC2329
   release_lock_record() {
     # Only an acquired lock is released: a timed-out waiter must never
     # truncate the active installer's record, even if it carries this
@@ -227,6 +230,7 @@ mkdir -p "${PARENT_DIR}"
     [ "$(tail -n 1 "${lock_file}" 2>/dev/null)" = "${lock_owner_pid}" ] || return 0
     : > "${lock_file}" 2>/dev/null || true
   }
+  # shellcheck disable=SC2329  # wired to EXIT via trap below
   cleanup() {
     release_lock_record
     [[ -n "${heartbeat_pid:-}" ]] && kill "${heartbeat_pid}" 2>/dev/null
@@ -541,6 +545,14 @@ mkdir -p "${PARENT_DIR}"
      [[ "$(cat "${DEST}/.zing-sha256")" == "${ZING_SHA256}" ]]; then
     echo "Using cached Zing JDK ${VERSION} (${ARCH}) at ${DEST}" >&2
     exit 0
+  fi
+
+  # The replacement swaps the destination's inode: if it is the caller's
+  # working directory, their shell stays attached to the removed directory
+  # and relative paths (./bin/java) break after a "successful" install.
+  if [[ "${DEST}" -ef . ]]; then
+    echo "ERROR: Cannot replace the current working directory; choose a different --dest: ${DEST}" >&2
+    exit 1
   fi
 
   archive=$(mktemp)
