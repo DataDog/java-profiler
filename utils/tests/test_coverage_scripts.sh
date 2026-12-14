@@ -398,7 +398,7 @@ expect_contains "jacoco merges child exec" "$java_args" "$TEMP_DIR/c2/jacoco/chi
 expect_contains "jacoco merges task exec" "$java_args" "$TEMP_DIR/c1/jacoco/testCoverage.exec"
 expect_contains "jacoco report classes" "$java_args" "$TEMP_DIR/c1/classes"
 summary=$(cat "$TEMP_DIR/merged/summary.md")
-expect_contains "summary cells" "$summary" "| glibc | aarch64 | 25-graal |  | 0 | yes | yes |"
+expect_contains "summary cells" "$summary" "| glibc | aarch64 | 25-graal |  |  | 0 | yes | yes |"
 expect_not_contains "unfiltered run has no banner" "$summary" "Filtered run"
 expect_contains "summary cpp" "$summary" "lines: 50.0% (1 out of 2)"
 expect_contains "summary java" "$summary" "line: 75.0% (3 out of 4)"
@@ -407,13 +407,13 @@ expect_not_contains "identical classes do not warn" "$output" "differ from"
 make_cell "$TEMP_DIR/c3" "$SRC_COMMIT" 17 other
 output=$("$MERGE" --source-root="$SRC" --out="$TEMP_DIR/merged3" "$TEMP_DIR/c1" "$TEMP_DIR/c3" 2>&1)
 expect_contains "differing classes warn" "$output" "classes in $TEMP_DIR/c3 differ"
-expect_contains "differing classes in summary" "$(cat "$TEMP_DIR/merged3/summary.md")" "| 17 |  | 0 | yes | partial (classes differ) |"
+expect_contains "differing classes in summary" "$(cat "$TEMP_DIR/merged3/summary.md")" "| 17 |  |  | 0 | yes | partial (classes differ) |"
 
 # The reference is the classes most cells share, not the first cell's.
 output=$("$MERGE" --source-root="$SRC" --out="$TEMP_DIR/merged3b" "$TEMP_DIR/c3" "$TEMP_DIR/c1" "$TEMP_DIR/c2" 2>&1)
 expect_contains "majority classes are the reference" "$(cat "$STUB_LOG.java")" "$TEMP_DIR/c1/classes"
-expect_contains "outlier cell is partial" "$(cat "$TEMP_DIR/merged3b/summary.md")" "| 17 |  | 0 | yes | partial (classes differ) |"
-expect_contains "majority cell is complete" "$(cat "$TEMP_DIR/merged3b/summary.md")" "| 25-graal |  | 0 | yes | yes |"
+expect_contains "outlier cell is partial" "$(cat "$TEMP_DIR/merged3b/summary.md")" "| 17 |  |  | 0 | yes | partial (classes differ) |"
+expect_contains "majority cell is complete" "$(cat "$TEMP_DIR/merged3b/summary.md")" "| 25-graal |  |  | 0 | yes | yes |"
 
 rm -f "$TEMP_DIR/c3/reports/cpp/coverage.json"
 output=$("$MERGE" --source-root="$SRC" --out="$TEMP_DIR/merged4" "$TEMP_DIR/c1" "$TEMP_DIR/c3" 2>&1)
@@ -458,13 +458,13 @@ expect_contains "filter column" "$summary" "| 21 | FooTest |"
 make_cell "$TEMP_DIR/c9" "$SRC_COMMIT" 11
 rm -f "$TEMP_DIR/c9/jacoco/testCoverage.exec" "$TEMP_DIR/c9/jacoco/children/child-1.exec"
 "$MERGE" --source-root="$SRC" --out="$TEMP_DIR/merged9" "$TEMP_DIR/c1" "$TEMP_DIR/c9" >/dev/null 2>&1
-expect_contains "no exec column" "$(cat "$TEMP_DIR/merged9/summary.md")" "| 11 |  | 0 | yes | no (no JaCoCo data) |"
+expect_contains "no exec column" "$(cat "$TEMP_DIR/merged9/summary.md")" "| 11 |  |  | 0 | yes | no (no JaCoCo data) |"
 rm -rf "$TEMP_DIR/c10"
 make_cell "$TEMP_DIR/c10" "$SRC_COMMIT" 8
 rm -rf "$TEMP_DIR/c10/classes"
 "$MERGE" --source-root="$SRC" --out="$TEMP_DIR/merged10" "$TEMP_DIR/c10" >/dev/null 2>&1
 summary=$(cat "$TEMP_DIR/merged10/summary.md")
-expect_contains "no classes column" "$summary" "| 8 |  | 0 | yes | no (no classes in any cell) |"
+expect_contains "no classes column" "$summary" "| 8 |  |  | 0 | yes | no (no classes in any cell) |"
 expect_contains "no classes summary" "$summary" "(no cell exported classes)"
 
 # A cell whose Gradle was killed is left out of both reports.
@@ -474,8 +474,21 @@ rm -f "$STUB_LOG.java"
 output=$("$MERGE" --source-root="$SRC" --out="$TEMP_DIR/merged11" "$TEMP_DIR/c1" "$TEMP_DIR/c11" 2>&1)
 expect_contains "killed cell warns" "$output" "Gradle was killed in $TEMP_DIR/c11 (exit 137)"
 expect_contains "killed cell column" "$(cat "$TEMP_DIR/merged11/summary.md")" \
-  "| 17 |  | 137 | no (Gradle killed, exit 137) | no (Gradle killed, exit 137) |"
+  "| 17 |  |  | 137 | no (Gradle killed, exit 137) | no (Gradle killed, exit 137) |"
 expect_not_contains "killed cell tracefile" "$(cat "$STUB_LOG.gcovr")" "$TEMP_DIR/c11/"
+# A cell's excluded tests and the cells that never exported are shown in summary.md.
+make_cell "$TEMP_DIR/c12" "$SRC_COMMIT" 25
+echo "excluded_tests=a.B,c.D" >> "$TEMP_DIR/c12/cell.properties"
+"$MERGE" --source-root="$SRC" --out="$TEMP_DIR/merged12" --missing="musl x64 8-librca" --missing="glibc aarch64 17" \
+  "$TEMP_DIR/c1" "$TEMP_DIR/c12" >/dev/null 2>&1
+sum12=$(cat "$TEMP_DIR/merged12/summary.md")
+expect_contains "excluded tests column header" "$sum12" "| excluded tests |"
+expect_contains "excluded tests value" "$sum12" "| 25 |  | a.B,c.D | 0 |"
+expect_contains "missing cells heading" "$sum12" "Cells that never exported (not in the totals):"
+expect_contains "missing cell listed" "$sum12" "- musl x64 8-librca"
+expect_contains "second missing cell listed" "$sum12" "- glibc aarch64 17"
+"$MERGE" --source-root="$SRC" --out="$TEMP_DIR/merged13" "$TEMP_DIR/c1" >/dev/null 2>&1
+expect_not_contains "no missing section without --missing" "$(cat "$TEMP_DIR/merged13/summary.md")" "never exported"
 expect_not_contains "killed cell exec" "$(cat "$STUB_LOG.java")" "$TEMP_DIR/c11/"
 
 # A tracefile gcovr rejects is named and left out; the rest and the Java report are still written.
@@ -485,8 +498,8 @@ output=$(STUB_GCOVR_REJECT=c2/reports "$MERGE" --source-root="$SRC" --out="$TEMP
 [[ $rc -eq 2 ]] && pass || fail "rejected tracefile exited $rc, expected 2"
 expect_contains "rejected tracefile named" "$output" "gcovr rejected the tracefile of $TEMP_DIR/c2"
 summary=$(cat "$TEMP_DIR/merged12/summary.md" 2>/dev/null || true)
-expect_contains "rejected tracefile column" "$summary" "| 25-graal |  | 0 | no (gcovr rejected tracefile) | yes |"
-expect_contains "other cell still in C++ report" "$summary" "| 21 |  | 0 | yes | yes |"
+expect_contains "rejected tracefile column" "$summary" "| 25-graal |  |  | 0 | no (gcovr rejected tracefile) | yes |"
+expect_contains "other cell still in C++ report" "$summary" "| 21 |  |  | 0 | yes | yes |"
 expect_contains "rejected tracefile keeps cpp report" "$summary" "- C++ report:"
 expect_contains "rejected tracefile keeps java report" "$summary" "- Java report:"
 # Tracefiles gcovr accepts alone but cannot merge: no C++ report, Java still written.
@@ -495,7 +508,7 @@ output=$(STUB_GCOVR_FAIL_MERGE=1 "$MERGE" --source-root="$SRC" --out="$TEMP_DIR/
   "$TEMP_DIR/c1" "$TEMP_DIR/c2" 2>&1) || rc=$?
 [[ $rc -eq 2 ]] && pass || fail "failed gcovr merge exited $rc, expected 2"
 summary=$(cat "$TEMP_DIR/merged13/summary.md" 2>/dev/null || true)
-expect_contains "failed merge column" "$summary" "| 21 |  | 0 | no (gcovr merge failed) | yes |"
+expect_contains "failed merge column" "$summary" "| 21 |  |  | 0 | no (gcovr merge failed) | yes |"
 expect_contains "failed merge summary" "$summary" "(gcovr failed:"
 expect_not_contains "failed merge has no cpp link" "$summary" "- C++ report:"
 expect_contains "failed merge keeps java report" "$summary" "- Java report:"
@@ -509,7 +522,7 @@ expect_contains "all rejected blames host gcovr" "$output" "gcovr rejected every
 expect_contains "all rejected still names the cells" "$output" "rejected the tracefile of $TEMP_DIR/c2"
 expect_not_contains "all rejected lists no cpp report" "$output" "cpp/index.html"
 summary=$(cat "$TEMP_DIR/merged14/summary.md" 2>/dev/null || true)
-expect_contains "all rejected column" "$summary" "| 21 |  | 0 | no (gcovr rejected tracefile) | yes |"
+expect_contains "all rejected column" "$summary" "| 21 |  |  | 0 | no (gcovr rejected tracefile) | yes |"
 expect_contains "all rejected summary" "$summary" "(gcovr failed:"
 expect_not_contains "all rejected has no cpp link" "$summary" "- C++ report:"
 [[ -z "$(ls -A "$TEMP_DIR/merged14/cpp")" ]] && pass || fail "all rejected left files in cpp/: $(ls "$TEMP_DIR/merged14/cpp")"
@@ -528,7 +541,7 @@ if [[ ! -x /usr/bin/gcovr && ! -x /bin/gcovr ]]; then
   [[ $rc -eq 2 ]] && pass || fail "missing gcovr exited $rc, expected 2: $output"
   expect_contains "missing gcovr reported" "$output" "gcovr not found"
   summary=$(cat "$TEMP_DIR/merged16/summary.md" 2>/dev/null || true)
-  expect_contains "missing gcovr column" "$summary" "| 21 |  | 0 | no (gcovr not found) | yes |"
+  expect_contains "missing gcovr column" "$summary" "| 21 |  |  | 0 | no (gcovr not found) | yes |"
   expect_contains "missing gcovr keeps java report" "$summary" "- Java report:"
 fi
 
@@ -612,9 +625,9 @@ touch "$EXP/ddprof-test/build/jacoco/testCoverage.exec" "$EXP/ddprof-lib/build/c
 export_cell() { "$EXP/utils/export-coverage-cell.sh" --libc=glibc --arch=x64 --jdk=25 "$@" 2>&1; }
 
 exp_out="$TEMP_DIR/exp-out"
-export_cell --out="$exp_out" --gradle-exit=3 --tests='Foo$Bar' >/dev/null
+export_cell --out="$exp_out" --gradle-exit=3 --tests='Foo$Bar' --excluded=a.B,c.D >/dev/null
 props=$(cat "$exp_out/cell.properties")
-expect_contains "export properties" "$props" $'libc=glibc\narch=x64\njdk=25\ntests=Foo$Bar\ncommit='"$EXP_COMMIT"$'\ngradle_exit=3'
+expect_contains "export properties" "$props" $'libc=glibc\narch=x64\njdk=25\ntests=Foo$Bar\nexcluded_tests=a.B,c.D\ncommit='"$EXP_COMMIT"$'\ngradle_exit=3'
 [[ -f "$exp_out/reports/cpp/coverage.json" && -f "$exp_out/jacoco/testCoverage.exec" && -f "$exp_out/classes/A.class" ]] \
   && pass || fail "export did not copy reports, jacoco and classes"
 [[ ! -e "$exp_out/.cell.properties.tmp" ]] && pass || fail "export left its temporary properties file"
@@ -625,14 +638,14 @@ rm -rf "$EXP/ddprof-lib/build/classes"
 export_cell --out="$exp_out" --gradle-exit=0 >/dev/null
 [[ ! -e "$exp_out/jacoco/stale.exec" && ! -e "$exp_out/classes" && -f "$exp_out/jacoco/testCoverage.exec" ]] \
   && pass || fail "re-export kept stale data or invented classes"
-expect_contains "re-export properties" "$(cat "$exp_out/cell.properties")" $'tests=\ncommit='
+expect_contains "re-export properties" "$(cat "$exp_out/cell.properties")" $'tests=\nexcluded_tests=\ncommit='
 
 # The exported cell is what merge-coverage.sh reads.
 mkdir -p "$EXP/ddprof-lib/build/classes/java/main"
 touch "$EXP/ddprof-lib/build/classes/java/main/A.class"
 export_cell --out="$exp_out" --gradle-exit=0 >/dev/null
 output=$("$MERGE" --source-root="$EXP" --out="$TEMP_DIR/exp-merged" "$exp_out" 2>&1) && pass || fail "merge rejected an exported cell: $output"
-expect_contains "merged export" "$(cat "$TEMP_DIR/exp-merged/summary.md")" "| glibc | x64 | 25 |  | 0 | yes | yes |"
+expect_contains "merged export" "$(cat "$TEMP_DIR/exp-merged/summary.md")" "| glibc | x64 | 25 |  |  | 0 | yes | yes |"
 
 # A directory that is not an earlier export is refused and left intact.
 mkdir -p "$TEMP_DIR/not-export/jacoco"
@@ -656,6 +669,23 @@ if output=$(export_cell --out="$TEMP_DIR/never-exp" --gradle-exit=0 --tests=$'a\
 else
   expect_contains "newline rejected" "$output" "must not contain a newline"
 fi
+
+# ---- Workflow wiring: the conditions that keep coverage informational and the report uploaded ----
+WF_DIR="$SCRIPT_DIR/../../.github/workflows"
+COVERAGE_WF=$(cat "$WF_DIR/coverage.yml")
+RELEASE_WF=$(cat "$WF_DIR/release-validated.yml")
+informational='continue-on-error: ${{ inputs.informational || false }}'
+[[ $(grep -cF "$informational" "$WF_DIR/coverage.yml") -eq 5 ]] \
+  && pass || fail "pin, three cell jobs and merge must all carry the informational continue-on-error"
+expect_contains "merge runs after failed cells" "$COVERAGE_WF" "if: \${{ !cancelled() && needs.pin.outputs.sha != '' }}"
+expect_contains "cells need a pinned commit" "$COVERAGE_WF" "if: \${{ needs.pin.outputs.sha != '' }}"
+expect_contains "C++ report uploaded without summary" "$COVERAGE_WF" "hashFiles('merged/cpp/index.html') != ''"
+expect_contains "only pull_request runs cancel" "$COVERAGE_WF" "cancel-in-progress: \${{ github.event_name == 'pull_request' }}"
+expect_contains "release calls coverage informationally" "$RELEASE_WF" "informational: true"
+expect_contains "release coverage honors skip_tests" "$RELEASE_WF" "(inputs.skip_tests != true || inputs.dry_run == true)"
+create_needs=$(grep -F 'needs: [validate-inputs, pre-release-tests, pre-release-slow-tests]' "$WF_DIR/release-validated.yml" || true)
+[[ -n "$create_needs" ]] && pass || fail "create-release needs list changed; update this test"
+expect_not_contains "create-release does not wait for coverage" "$create_needs" "coverage"
 
 echo "$TESTS tests, $FAILED failed"
 [[ $FAILED -eq 0 ]]

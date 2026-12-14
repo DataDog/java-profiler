@@ -32,6 +32,8 @@ runs:
         JDK: ${{ inputs.jdk }}
         MAX_HEAP: ${{ inputs.max_heap }}
         EXCLUDE_TESTS: ${{ inputs.exclude_tests }}
+        # The musl-specific test branches read this, as in the container coverage runner.
+        TEST_CONFIGURATION: ${{ inputs.libc }}/${{ inputs.jdk }}-coverage-${{ inputs.arch }}
       run: |
         # The export must run after a failed Gradle too: the reports of the tests that ran
         # are still worth merging, and the step result stays Gradle's.
@@ -43,7 +45,7 @@ runs:
         ./gradlew -PCI -PenableCoverage -PtestMaxHeap="$MAX_HEAP" "${extra[@]}" :ddprof-lib:coverageReport \
           --no-daemon --parallel --no-watch-fs || rc=$?
         ./utils/export-coverage-cell.sh --out=coverage-cell --libc="$LIBC" --arch="$ARCH" \
-          --jdk="$JDK" --gradle-exit="$rc" || { [ "$rc" -ne 0 ] || rc=70; }
+          --jdk="$JDK" --excluded="$EXCLUDE_TESTS" --gradle-exit="$rc" || { [ "$rc" -ne 0 ] || rc=70; }
         exit "$rc"
     - name: Upload cell
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

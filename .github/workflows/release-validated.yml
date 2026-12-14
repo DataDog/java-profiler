@@ -291,7 +291,8 @@ jobs:
   # It also runs on a dry run, which yields a coverage report without creating a release.
   coverage:
     needs: validate-inputs
-    if: ${{ inputs.release_type != 'retag' }}
+    # An emergency release (skip_tests) must not wait for coverage; a dry run still measures.
+    if: ${{ inputs.release_type != 'retag' && (inputs.skip_tests != true || inputs.dry_run == true) }}
     uses: ./.github/workflows/coverage.yml
     with:
       ref: ${{ needs.validate-inputs.outputs.target_sha }}

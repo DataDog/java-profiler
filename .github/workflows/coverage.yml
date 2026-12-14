@@ -43,11 +43,11 @@ permissions:
   contents: read
   actions: read
 
-# A run for the same branch and ref input that a newer run replaces would only burn up
-# to 180 minutes of runner time per cell.
+# Only a newer pull_request run replaces an older one. A dispatched or called run (a release, a
+# dry run, a manual run) has its own group, so it can never cancel another.
 concurrency:
-  group: coverage-${{ github.ref }}-${{ inputs.ref }}
-  cancel-in-progress: true
+  group: coverage-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   # The merge job reads the cells' tracefiles, so its gcovr must be at least as new as the cells'.
@@ -62,6 +62,7 @@ jobs:
   pin:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    continue-on-error: ${{ inputs.informational || false }}
     outputs:
       sha: ${{ steps.commit.outputs.sha }}
     steps:
@@ -73,6 +74,8 @@ jobs:
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
   cell-glibc-amd64:
     needs: [cache-jdks, pin]
+    # An informational pin failure leaves no commit to measure.
+    if: ${{ needs.pin.outputs.sha != '' }}
     name: coverage-linux-glibc-amd64 (${{ matrix.java_version }})
     strategy:
       fail-fast: false
@@ -128,12 +131,14 @@ jobs:
           jdk: ${{ matrix.java_version }}
   cell-glibc-aarch64:
     needs: [cache-jdks, pin]
+    # An informational pin failure leaves no commit to measure.
+    if: ${{ needs.pin.outputs.sha != '' }}
     name: coverage-linux-glibc-aarch64 (${{ matrix.java_version }})
     strategy:
       fail-fast: false
       matrix:
         # HotSpot 8 and 11 are skipped on aarch64, as in test_workflow.yml (crashy in ASGCT).
-        java_version: [ "25", "8-j9", "17-j9", "17-graal", "25-graal" ]
+        java_version: [ "17", "25", "8-j9", "17-j9", "17-graal", "25-graal" ]
     runs-on:
       group: ARM LINUX SHARED
       labels: arm-4core-linux
@@ -191,6 +196,8 @@ jobs:
           exclude_tests: com.datadoghq.profiler.wallclock.FrozenVirtualThreadStackTest,com.datadoghq.profiler.wallclock.HighArityVirtualThreadStackTest
   cell-musl-amd64:
     needs: [cache-jdks, pin]
+    # An informational pin failure leaves no commit to measure.
+    if: ${{ needs.pin.outputs.sha != '' }}
     name: coverage-linux-musl-amd64 (${{ matrix.java_version }})
     strategy:
       fail-fast: false
@@ -253,7 +260,7 @@ jobs:
   merge:
     needs: [pin, cell-glibc-amd64, cell-glibc-aarch64, cell-musl-amd64]
     # Merge what the cells exported even when a cell failed; its summary says what is missing.
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.pin.outputs.sha != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     continue-on-error: ${{ inputs.informational || false }}
@@ -275,17 +282,30 @@ jobs:
           pattern: coverage-cell-*
           path: cells
       - name: Merge
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           # One matching artifact is extracted straight into cells/, several into one subdirectory each.
           mapfile -t cells < <(find cells -name cell.properties -exec dirname {} \; | sort)
           [ "${#cells[@]}" -gt 0 ] || { echo "::error::no cell with a cell.properties was downloaded"; exit 1; }
-          ./utils/merge-coverage.sh --source-root=. --out=merged "${cells[@]}"
+          # The expected cells are this run's matrix jobs ("coverage-linux-<libc>-<arch> (<jdk>)", with the
+          # caller's job name in front when called). A cell that failed before exporting is listed as missing.
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --paginate --jq '.jobs[].name' \
+            | sed -nE 's/^(.* \/ )?coverage-linux-(glibc|musl)-(amd64|aarch64) \((.*)\)$/\2 \3 \4/p' \
+            | sed 's/ amd64 / x64 /' | sort -u > expected.txt || echo "::warning::could not list the matrix jobs"
+          for cell in "${cells[@]}"; do
+            echo "$(sed -n 's/^libc=//p' "$cell/cell.properties") $(sed -n 's/^arch=//p' "$cell/cell.properties") $(sed -n 's/^jdk=//p' "$cell/cell.properties")"
+          done | sort -u > found.txt
+          missing=()
+          while IFS= read -r label; do missing+=("--missing=$label"); done < <(comm -23 expected.txt found.txt)
+          ./utils/merge-coverage.sh --source-root=. --out=merged "${missing[@]}" "${cells[@]}"
       - name: Add summary
         if: always() && hashFiles('merged/summary.md') != ''
         run: cat merged/summary.md >> "$GITHUB_STEP_SUMMARY"
       - name: Upload merged reports
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always() && hashFiles('merged/summary.md') != ''
+        # A JaCoCo failure leaves no summary.md, but the finished C++ report is still worth keeping.
+        if: always() && (hashFiles('merged/summary.md') != '' || hashFiles('merged/cpp/index.html') != '')
         with:
           name: coverage-merged
           # The downloaded JaCoCo CLI is a tool, not a report.

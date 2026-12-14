@@ -97,7 +97,7 @@ tasks.register("checkCoverageTestFailures") {
     // matching nothing produces no testsuite at all. Counted from the result XML, since jacocoTestReport is skipped (not failed) when no .exec file exists.
     // Skipped when no coverage test task ran at all (the build died earlier, e.g. in
     // gtestCoverage): the real error is already reported and "no tests" would mask it.
-    if (filtered && coverageTestTasks.any { it.state.executed && it.state.failure == null }) {
+    if (filtered && coverageTestTasks.any { it.state.executed && !it.state.skipped && it.state.failure == null }) {
       fun attr(xml: String, name: String) = Regex("""<testsuite [^>]*\b$name="(\d+)"""").find(xml)?.groupValues?.get(1)?.toInt() ?: 0
       val ran = coverageTaskNames.sumOf { task ->
         resultsDir.get().dir(task).asFile.listFiles { f -> f.name.startsWith("TEST-") && f.name.endsWith(".xml") }
@@ -171,11 +171,6 @@ tasks.withType<Test>().named { it in coverageTaskNames }.configureEach {
     environment("JACOCO_CHILD_DIR", childJacocoDir.get().asFile.absolutePath)
     environment("JACOCO_INCLUDES", jacocoIncludes)
   }
-  // -Ptests filters both coverage tasks, and a pattern usually matches tests of only one
-  // (slow or not); an empty match must not stop the build before the reports.
-  if (project.hasProperty("tests")) {
-    filter.isFailOnNoMatchingTests = false
-  }
   // -PcoverageExcludeTests=<pattern>[,<pattern>...] drops tests that cannot finish under the
   // instrumented build on a runner (see doc/building/CodeCoverage.md); their coverage is lost.
   (project.findProperty("coverageExcludeTests") as String?)
@@ -187,6 +182,10 @@ tasks.withType<Test>().named { it in coverageTaskNames }.configureEach {
 // ProfilerTestRunner), which the jacoco plugin doesn't instrument -- attach the agent
 // by hand so they write the same build/jacoco/<task>.exec file a Test task would.
 tasks.withType<Exec>().named { it in coverageTaskNames }.configureEach {
+  // The musl runner takes no test exclusions: refuse the option instead of running the tests.
+  if (project.hasProperty("coverageExcludeTests")) {
+    throw GradleException("-PcoverageExcludeTests is not supported by the musl coverage tasks")
+  }
   dependsOn(extractJacocoAgent)
   val agentJar = extractJacocoAgent.map { it.destinationDir.resolve("jacocoagent.jar") }
   val execFile = layout.buildDirectory.file("jacoco/$name.exec")
@@ -239,7 +238,13 @@ tasks.named { it in coverageTaskNames }.configureEach {
 gradle.taskGraph.whenReady {
   if (hasTask(":ddprof-lib:coverageReport")) {
     allTasks.filter { it.project == project && it.name in coverageTaskNames }
-      .forEach { it.deferFailuresToCoverageReport() }
+      .forEach {
+        it.deferFailuresToCoverageReport()
+        // -Ptests filters both coverage tasks, and a pattern usually matches tests of only one
+        // (slow or not); checkCoverageTestFailures rejects a pattern that matches in neither.
+        // A coverage task run on its own keeps Gradle's no-match error.
+        if (it is Test && project.hasProperty("tests")) it.filter.isFailOnNoMatchingTests = false
+      }
   }
 }
 

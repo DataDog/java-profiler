@@ -6,9 +6,10 @@
 # utils/merge-coverage.sh accepts.
 #
 # Usage: ./utils/export-coverage-cell.sh --out=DIR --libc=glibc|musl --arch=ARCH --jdk=JDK \
-#                                        --gradle-exit=N [--tests=PATTERN]
+#                                        --gradle-exit=N [--tests=PATTERN] [--excluded=PATTERNS]
 #   --out=DIR         empty, or an earlier export (it holds .coverage-cell), which is replaced;
 #                     any other non-empty directory is refused
+#   --excluded=LIST   -PcoverageExcludeTests value of the run; recorded in cell.properties
 #   --gradle-exit=N   exit code of the Gradle run; recorded so the merge can leave out a
 #                     cell whose Gradle was killed by a signal (128 or more)
 # Reports, JaCoCo data and classes that the run did not produce are skipped; the cell
@@ -17,7 +18,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-OUT="" LIBC="" ARCH="" JDK="" GRADLE_EXIT="" TESTS=""
+OUT="" LIBC="" ARCH="" JDK="" GRADLE_EXIT="" TESTS="" EXCLUDED=""
 
 die() {
     echo "Error: $*" >&2
@@ -32,13 +33,14 @@ for arg in "$@"; do
         --jdk=*) JDK="${arg#*=}" ;;
         --gradle-exit=*) GRADLE_EXIT="${arg#*=}" ;;
         --tests=*) TESTS="${arg#*=}" ;;
+        --excluded=*) EXCLUDED="${arg#*=}" ;;
         *) die "unknown argument: $arg" ;;
     esac
 done
 [[ -n "$OUT" && -n "$LIBC" && -n "$ARCH" && -n "$JDK" ]] || die "--out, --libc, --arch and --jdk are required"
 [[ "$GRADLE_EXIT" =~ ^[0-9]+$ ]] || die "--gradle-exit must be a number"
 # One property per line: a newline in a value would split it.
-for value in "$OUT" "$LIBC" "$ARCH" "$JDK" "$TESTS"; do
+for value in "$OUT" "$LIBC" "$ARCH" "$JDK" "$TESTS" "$EXCLUDED"; do
     [[ "$value" != *$'\n'* ]] || die "arguments must not contain a newline"
 done
 
@@ -61,6 +63,6 @@ copy_if_present ddprof-test/build/jacoco jacoco
 copy_if_present ddprof-lib/build/classes/java/main classes
 
 COMMIT="$(git -C "$ROOT" rev-parse HEAD)"
-printf 'libc=%s\narch=%s\njdk=%s\ntests=%s\ncommit=%s\ngradle_exit=%s\n' \
-    "$LIBC" "$ARCH" "$JDK" "$TESTS" "$COMMIT" "$GRADLE_EXIT" > "$OUT/.cell.properties.tmp"
+printf 'libc=%s\narch=%s\njdk=%s\ntests=%s\nexcluded_tests=%s\ncommit=%s\ngradle_exit=%s\n' \
+    "$LIBC" "$ARCH" "$JDK" "$TESTS" "$EXCLUDED" "$COMMIT" "$GRADLE_EXIT" > "$OUT/.cell.properties.tmp"
 mv -f "$OUT/.cell.properties.tmp" "$OUT/cell.properties"

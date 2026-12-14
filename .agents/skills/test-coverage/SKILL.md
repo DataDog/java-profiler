@@ -99,10 +99,10 @@ CI matrices change: when the oldest or newest JDK of a family changes, update it
 | Agent | JDKs |
 |---|---|
 | glibc-x64 | 8 25 8-j9 17-j9 17-graal 25-graal |
-| glibc-aarch64 | 25 8-j9 17-j9 17-graal 25-graal |
+| glibc-aarch64 | 17 25 8-j9 17-j9 17-graal 25-graal |
 | musl-`<ARCH>` | 8 25 |
 
-glibc-aarch64 has no `8`: CI skips HotSpot 8 and 11 there, and
+glibc-aarch64 has no HotSpot `8`: CI skips HotSpot 8 and 11 there, and
 `run-containers-tests.sh` exits 1 with "matrix has no runnable cells". Never list a
 JDK the script skips.
 

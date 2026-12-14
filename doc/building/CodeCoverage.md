@@ -138,17 +138,17 @@ The script still writes the Java report and `summary.md`, then exits with 2. The
 ## CI
 
 The `coverage` GitHub workflow (`.github/workflows/coverage.yml`, manual dispatch) runs the
-coverage build natively on 13 cells, each with `-PtestMaxHeap=2g`:
+coverage build natively on 14 cells, each with `-PtestMaxHeap=2g`:
 
 | Runner | JDKs |
 |---|---|
 | glibc x64 | 8, 25, 8-j9, 17-j9, 17-graal, 25-graal |
-| glibc aarch64 | 25, 8-j9, 17-j9, 17-graal, 25-graal |
+| glibc aarch64 | 17, 25, 8-j9, 17-j9, 17-graal, 25-graal |
 | musl x64 (Alpine container) | 8-librca, 25-librca |
 
 The aarch64 cells exclude `FrozenVirtualThreadStackTest` and `HighArityVirtualThreadStackTest`
 with `-PcoverageExcludeTests` (a comma-separated list of test patterns, applied to the Java
-coverage test tasks). Under the instrumented build their 1 ms sampling takes tens of minutes
+coverage test tasks; the musl tasks reject it). Under the instrumented build their 1 ms sampling takes tens of minutes
 or misses the tests' 10 s deadline on that runner (JDK 25). `FrozenVirtualThreadStackTest`
 passes in the regular aarch64 jobs. Their coverage is missing from the merged report.
 
@@ -156,7 +156,9 @@ Every cell builds the commit that a `pin` job resolved, exports itself with
 `.github/actions/coverage_cell` (`utils/export-coverage-cell.sh`) and uploads a
 `coverage-cell-<libc>-<arch>-<jdk>` artifact. A merge job runs `merge-coverage.sh` on the
 downloaded cells and uploads the `coverage-merged` artifact. A cell that fails still exports
-what it measured, and `summary.md` lists the cells that are missing. Musl aarch64 and a
+what it measured. A cell that failed before it could export (for example during JDK setup) is
+listed in `summary.md` under "Cells that never exported", and an `excluded tests` column shows
+what each cell left out. Musl aarch64 and a
 schedule are not wired up.
 
 `release-validated.yml` calls the same workflow on the release commit (`target_sha`) with

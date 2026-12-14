@@ -4,9 +4,10 @@
 # Merge coverage exported by `run-containers-tests.sh --coverage-out=DIR` from several
 # platform cells into one C++ (gcovr) and one Java (JaCoCo) report.
 #
-# Usage: ./utils/merge-coverage.sh --source-root=DIR --out=DIR CELL_DIR...
+# Usage: ./utils/merge-coverage.sh --source-root=DIR --out=DIR [--missing=LABEL]... CELL_DIR...
 #   --source-root=DIR  checkout of the commit every cell was built from (report sources)
 #   --out=DIR          output directory (cpp/, java/, summary.md); replaced on each run
+#   --missing=LABEL    a cell that never exported; listed in summary.md (repeatable)
 #   CELL_DIR           a --coverage-out directory; needs cell.properties
 #
 # Requires java, python3 and a gcovr at least as new as the containers' (older ones
@@ -22,9 +23,10 @@ JACOCO_CLI_SHA256="811c7f8c6b358c5d68a8973cfa867f6892be7a671b697a4b13c4b447e6daf
 SOURCE_ROOT=""
 OUT=""
 CELLS=()
+MISSING=()
 
 usage() {
-    awk 'NR >= 4 && NR <= 15 { sub(/^# ?/, ""); print }' "$0"
+    awk 'NR >= 4 && NR <= 16 { sub(/^# ?/, ""); print }' "$0"
     exit "${1:-0}"
 }
 
@@ -41,6 +43,7 @@ for arg in "$@"; do
     case "$arg" in
         --source-root=*) SOURCE_ROOT="${arg#*=}" ;;
         --out=*) OUT="${arg#*=}" ;;
+        --missing=*) MISSING+=("${arg#*=}") ;;
         --help|-h) usage 0 ;;
         -*) echo "Unknown option: $arg" >&2; usage 1 ;;
         *) CELLS+=("$arg") ;;
@@ -303,12 +306,19 @@ done
         echo "- Filtered run: some cells ran only the tests matching their \`tests\` pattern"
     fi
     echo
-    echo "| libc | arch | jdk | tests | gradle exit | in C++ report | in Java report |"
-    echo "|---|---|---|---|---|---|---|"
+    echo "| libc | arch | jdk | tests | excluded tests | gradle exit | in C++ report | in Java report |"
+    echo "|---|---|---|---|---|---|---|---|"
     for i in "${!CELLS[@]}"; do
         cell=${CELLS[$i]}
-        echo "| $(prop "$cell" libc) | $(prop "$cell" arch) | $(prop "$cell" jdk) | $(t=$(prop "$cell" tests); echo "${t//|/\\|}") | $(prop "$cell" gradle_exit) | ${CELL_CPP[$i]} | ${CELL_JAVA[$i]} |"
+        echo "| $(prop "$cell" libc) | $(prop "$cell" arch) | $(prop "$cell" jdk) | $(t=$(prop "$cell" tests); echo "${t//|/\\|}") | $(t=$(prop "$cell" excluded_tests); echo "${t//|/\\|}") | $(prop "$cell" gradle_exit) | ${CELL_CPP[$i]} | ${CELL_JAVA[$i]} |"
     done
+    if (( ${#MISSING[@]} > 0 )); then
+        echo
+        echo "Cells that never exported (not in the totals):"
+        for label in "${MISSING[@]}"; do
+            echo "- $label"
+        done
+    fi
     echo
     echo "## C++ (debug build, cells marked in the C++ column)"
     echo
