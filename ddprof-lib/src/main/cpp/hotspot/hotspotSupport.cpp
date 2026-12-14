@@ -418,6 +418,9 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
     VMContinuationEntry* cont_entry = nullptr;
     int continuation_stack_args = -1;
     VMNMethod* continuation_entry_nm = VMStructs::enterSpecialNMethod();
+    // A DWARF step that stopped with callers unwalked; the anchor fallback clears it
+    // when it recovers the walk, so only an unrecovered stop marks the trace truncated.
+    bool dwarf_stop_truncated = false;
 
     // Saved anchor data — preserved across anchor consumption so inline
     // recovery can redirect even after the anchor pointer has been set to NULL.
@@ -1182,7 +1185,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
         have_prev_native_pc = true;
 
         if (!advanceDwarfFrame(walk_pc, sp, fp, bottom, leaf, frame, profiler,
-                               truncated)) {
+                               &dwarf_stop_truncated)) {
             break;
         }
     }
@@ -1215,6 +1218,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                     walk_pc.setReturnAddress(stripPointer(((void**)anchor_fp)[FRAME_PC_SLOT]));
                     fp = *(uintptr_t*)anchor_fp;
                     if (sp != 0 && sp < bottom && aligned(sp)) {
+                        dwarf_stop_truncated = false;
                         goto unwind_loop;
                     }
                 }
@@ -1232,6 +1236,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
             anchor = NULL;
             while (depth > 0 && frames[depth - 1].method_id == NULL) depth--;
             if (sp != 0 && sp < bottom && aligned(sp)) {
+                dwarf_stop_truncated = false;
                 goto unwind_loop;
             }
         } else if (anchor != NULL) {
@@ -1257,6 +1262,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
     }
 
     if (truncated) {
+        if (dwarf_stop_truncated) *truncated = true;
         if (depth > max_depth) {
             *truncated = true;
             depth = max_depth;

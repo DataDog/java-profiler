@@ -178,6 +178,14 @@ TEST(DwarfEhFrame, FdeRowsStartFromTheCieInitialRules) {
     }
 }
 
+TEST(DwarfEhFrame, CfaRegister254FromTheFileIsNotAnOutermostFrame) {
+    // DW_CFA_def_cfa r254 (ULEB128 0xfe 0x01), offset 16.
+    int count;
+    auto rows = parseInstructionRows({0x0c, 0xfe, 0x01, 16}, count);
+    ASSERT_GE(count, 1);
+    EXPECT_EQ(static_cast<u32>(DW_REG_INVALID), rows.get()[0].cfa & 0xff);
+}
+
 TEST(DwarfEhFrame, CieKeepsRulesParsedBeforeAnUnknownInstruction) {
     int count;
     auto rows = parseInstructionRows({}, count, {0x0e, 32, 0x3f});

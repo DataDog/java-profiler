@@ -275,7 +275,8 @@ private:
 
   u32 getLockIndex(int tid);
   int getNativeTrace(void *ucontext, ASGCT_CallFrame *frames, int event_type,
-                     int tid, StackContext *java_ctx, bool *truncated, int lock_index);
+                     int tid, StackContext *java_ctx, bool *truncated, int lock_index,
+                     bool *native_gap);
   void updateThreadName(jvmtiEnv *jvmti, JNIEnv *jni, jthread thread,
                         bool self = false);
   void updateJavaThreadNames();
@@ -363,6 +364,11 @@ private:
   }
 
 public:
+  // True when Java frames follow a native gap and end on a root rather than an
+  // error frame, so the gap leaves the trace complete at its root.
+  static bool javaWalkReachesRoot(const ASGCT_CallFrame *java_frames, int count) {
+    return count > 0 && java_frames[count - 1].bci != BCI_ERROR;
+  }
   // Closes both thread-registration gates (see _engines_ready) and waits for
   // the hook calls already past them. Construct it only around an actual
   // table replacement (CTimer::sizeTimerTable()) or a CPU engine change

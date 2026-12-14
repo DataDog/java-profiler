@@ -375,36 +375,22 @@ TEST_F(WalkVmNativePathTest, CallerFrameFromReturnSlotAttributesToTheCaller) {
 }  // namespace
 
 // ===========================================================================
-// The CFA-register hole in walkVM's DWARF step.
+// CFA rules the shared DWARF step (advanceDwarfFrame) cannot follow.
 //
-// walkDwarf ends its cfa_reg chain with `else break`. walkVM instead
-// pre-screens `cfa_reg == DW_REG_INVALID || cfa_reg > DW_REG_PLT` and then
-// runs the same three arms with no else, so a register that is none of
-// SP/FP/PLT and is <= DW_REG_PLT matches nothing and falls straight through
-// without breaking: sp keeps the value it had on entry to the step, and the
-// walk goes on to read the "caller's" fp and pc out of the *current* frame's
-// slots.
-//
-// Reachable from real DWARF: DwarfParser takes the register straight off the
-// wire (`cfa_reg = getLeb()` under DW_CFA_def_cfa / _def_cfa_register /
-// _def_cfa_sf) and addRecord() only rejects it above 0xFF, so nothing
-// narrows it to the three the walkers implement. A function whose CFA is
-// based on any other register -- x86_64 DWARF numbers RBX 3, R12 12, and so
-// on -- lands in the hole.
-//
-// These two tests are the same planted frame walked by each walker. walkDwarf
-// stops at the leaf; walkVM currently does not, which is the divergence that
-// has to be reconciled before the shared advanceDwarfFrame() can be a pure
-// move.
+// DwarfParser takes the CFA register straight off the wire (`cfa_reg =
+// getLeb()` under DW_CFA_def_cfa / _def_cfa_register / _def_cfa_sf), so a
+// function whose CFA is based on a register other than SP/FP -- x86_64 DWARF
+// numbers RBX 3, R12 12, and so on -- reaches the step's final branch. Both
+// walkers must stop there, with the trace truncated, rather than read the
+// "caller's" fp and pc out of the current frame's slots.
 // ===========================================================================
 
 namespace {
 
 const char* const kCfaHoleLibBase = (const char*)0x5a5c00000000ULL;
 
-// A CFA register the walkers do not implement and that the pre-screen lets
-// past: not DW_REG_SP/FP/PLT, not DW_REG_INVALID, and <= DW_REG_PLT.
-// x86_64 DWARF numbers this one RBX.
+// A CFA register the walkers do not implement: not DW_REG_SP/FP/PLT and not one
+// of the markers. x86_64 DWARF numbers this one RBX.
 const u32 kUnhandledCfaReg = 3;
 
 const int kHoleLeafOff    = 0x100;
@@ -493,7 +479,7 @@ uintptr_t plantHoleFrame(uintptr_t* scratch, size_t words, const void* planted_p
 
 }  // namespace
 
-// Baseline: walkDwarf's `else break` is what the shared helper should keep.
+// walkDwarf stops at the leaf.
 TEST_F(WalkVmNativePathTest, WalkDwarfStopsOnAnUnhandledCfaRegister) {
     ensureCfaHoleLibRegistered();
 
@@ -521,11 +507,27 @@ TEST_F(WalkVmNativePathTest, WalkDwarfStopsOnAnUnhandledCfaRegister) {
         << "walkDwarf records the leaf and then breaks: the row's CFA register is "
         << "none of SP/FP/PLT, so there is no rule to derive the caller's sp from";
     EXPECT_TRUE(truncated) << "the leaf's callers were not walked";
+
+    // A caller that walks the Java frames afterwards takes the stop separately.
+    bool stopped_unwalked = false;
+    truncated = false;
+    EXPECT_EQ(1, StackWalker::walkDwarf(&uc, callchain, kMaxDepth, &java_ctx, &truncated, &stopped_unwalked));
+    EXPECT_TRUE(stopped_unwalked);
+    EXPECT_FALSE(truncated);
 }
 
-// The divergence. Same row, same planted frame, and walkVM keeps going --
-// reading a pc out of the slot at the *leaf's* own sp, because no arm fired
-// and nothing moved sp off this frame.
+// A native gap leaves the trace complete only when Java frames follow and end on a root.
+TEST(JavaWalkReachesRootTest, OnlyFramesEndingOnARootRecoverANativeGap) {
+    ASGCT_CallFrame frames[2]{};
+    EXPECT_FALSE(Profiler::javaWalkReachesRoot(frames, 0));
+    frames[1].bci = BCI_ERROR;
+    EXPECT_FALSE(Profiler::javaWalkReachesRoot(frames, 2));
+    frames[1].bci = 0;
+    EXPECT_TRUE(Profiler::javaWalkReachesRoot(frames, 2));
+}
+
+// Same row, same planted frame: walkVM stops at the leaf too, instead of reading
+// a pc out of the slot at the leaf's own sp.
 TEST_F(WalkVmNativePathTest, WalkVmAlsoStopsOnAnUnhandledCfaRegister) {
     ensureCfaHoleLibRegistered();
 
@@ -556,11 +558,8 @@ TEST_F(WalkVmNativePathTest, WalkVmAlsoStopsOnAnUnhandledCfaRegister) {
         << "the leaf pc came from the ucontext and names the function it sits in";
 
     EXPECT_EQ(1, depth)
-        << "walkVM must break on an unhandled CFA register exactly as walkDwarf does. "
-        << "It currently does not: the pre-screen passes cfa_reg=" << kUnhandledCfaReg
-        << " through, no SP/FP/PLT arm claims it, and with no else the step carries on "
-        << "with sp unchanged -- so frame " << (depth > 1 ? 1 : 0) << " below was read "
-        << "out of the leaf's own slots rather than the caller's: "
+        << "walkVM must stop on an unhandled CFA register (cfa_reg=" << kUnhandledCfaReg
+        << ") exactly as walkDwarf does; frame 1 was read out of the leaf's own slots: "
         << (depth > 1 && nameOf(frames[1]) ? nameOf(frames[1]) : "<none>");
 }
 
@@ -597,8 +596,7 @@ TEST_F(WalkVmNativePathTest, BothWalkersEndCleanlyAtAnOutermostFrame) {
     EXPECT_FALSE(truncated) << "walkVM";
 }
 
-// The other half of the reconcile, in the other direction: walkVM sanity-checks
-// the frame pointer before deriving a CFA from it and walkDwarf did not. A
+// The shared step checks the frame pointer before deriving a CFA from it. A
 // misaligned fp whose offset re-aligns the result slips past every check that
 // looks at sp, so only a check on fp itself stops the walk here.
 TEST_F(WalkVmNativePathTest, WalkDwarfRejectsAMisalignedFramePointer) {

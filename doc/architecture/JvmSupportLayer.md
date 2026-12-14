@@ -193,10 +193,12 @@ slot applies only while its CFI offset rule is active. On x64 the initial
 return address remains at CFA-8. LR is read only where the registers describe the
 current PC: the sampled leaf, or a context restored at a signal frame. Recovered
 PCs retain the normal return-address attribution and PAC stripping.
-A row whose CFA or return-address rule the walker cannot follow ends the walk
-and marks the trace truncated. An undefined return address marks an outermost
-frame: it ends the walk without truncation. On arm64, `DW_OP_breg30` names LR,
-so a return-address expression on it is a rule the walker cannot follow.
+The walk stops at a row whose CFA rule it cannot follow, or whose return address
+is in another register. On arm64, `DW_OP_breg30` names LR, so a return-address
+expression on it also stops the walk. Such a stop marks the trace truncated
+unless the walk recovers: the VM walker's Java anchor fallback, or Java frames
+that follow a `cstack=dwarf` native walk and end on a root. An undefined return
+address marks an outermost frame: it ends the walk without truncation.
 
 For arm64 compiled callers, `StackFrame::adjustSP()` also accounts for temporary
 16-byte argument or register-save areas outside the nmethod's fixed frame.
@@ -233,7 +235,8 @@ interpreter, epilogue and vtable phases after that prefix.
 Invalid instructions or saved registers reject recovery without modifying either
 ucontext. Restoration requires an aligned interrupted SP within the walk's stack
 bound, above the whole `siginfo_t` and `ucontext_t`.
-Recognized restorers whose saved context is invalid remain marked truncated.
+Recognized restorers whose saved context is invalid stop the walk under the same
+truncation rule.
 Linux also permits custom restorers through `SA_RESTORER`
 (`arch/arm64/kernel/signal.c`, `setup_return`). An exact `mov w8/x8, #139;
 svc #0` sequence outside the vDSO stops with truncation when signal CFI is

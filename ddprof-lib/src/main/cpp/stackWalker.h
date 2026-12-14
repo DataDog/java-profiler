@@ -138,7 +138,10 @@ class StackWalker {
     // field carries no version bit, so this comment and
     // doc/reference/RemoteSymbolication.md are the contract.
     static int walkFP(void* ucontext, const void** callchain, int max_depth, StackContext* java_ctx, bool* truncated = nullptr);
-    static int walkDwarf(void* ucontext, const void** callchain, int max_depth, StackContext* java_ctx, bool* truncated = nullptr);
+    // A caller that walks the Java frames afterwards passes stopped_unwalked: a DWARF
+    // step that stopped with callers unwalked sets it instead of *truncated.
+    static int walkDwarf(void* ucontext, const void** callchain, int max_depth, StackContext* java_ctx,
+                         bool* truncated = nullptr, bool* stopped_unwalked = nullptr);
 };
 
 #endif // _STACKWALKER_H

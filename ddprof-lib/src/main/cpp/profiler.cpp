@@ -490,7 +490,7 @@ const char *Profiler::findNativeMethod(const void *address) {
 
 int Profiler::getNativeTrace(void *ucontext, ASGCT_CallFrame *frames,
                              int event_type, int tid, StackContext *java_ctx,
-                             bool *truncated, int lock_index) {
+                             bool *truncated, int lock_index, bool *native_gap) {
   if (_cstack == CSTACK_NO ||
       (event_type == BCI_ALLOC || event_type == BCI_ALLOC_OUTSIDE_TLAB) ||
       (event_type != BCI_CPU && event_type != BCI_WALL &&
@@ -512,7 +512,7 @@ int Profiler::getNativeTrace(void *ucontext, ASGCT_CallFrame *frames,
   } else if (_cstack == CSTACK_DWARF) {
     native_frames += StackWalker::walkDwarf(ucontext, callchain + native_frames,
                                             max_depth - native_frames,
-                                            java_ctx, truncated);
+                                            java_ctx, truncated, native_gap);
   } else {
     native_frames += StackWalker::walkFP(ucontext, callchain + native_frames,
                                          max_depth - native_frames,
@@ -963,14 +963,19 @@ bool Profiler::recordSample(void *ucontext, u64 counter, int tid,
 
     StackContext java_ctx = {0};
     ASGCT_CallFrame *native_stop = frames + num_frames;
+    bool native_gap = false;
     num_frames += getNativeTrace(ucontext, native_stop, event_type, tid,
-                                 &java_ctx, &truncated, lock_index);
+                                 &java_ctx, &truncated, lock_index, &native_gap);
     assert(num_frames >= 0);
 
+    int java_start = num_frames;
     int max_remaining = _max_stack_depth - num_frames;
     if (max_remaining > 0) {
       StackWalkRequest request = {event_type, lock_index, ucontext, frames + num_frames, max_remaining, &java_ctx, &truncated};
       num_frames += JVMSupport::walkJavaStack(request);
+    }
+    if (native_gap && !javaWalkReachesRoot(frames + java_start, num_frames - java_start)) {
+      truncated = true;
     }
   
     assert(num_frames >= 0);
