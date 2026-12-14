@@ -255,8 +255,13 @@ log_info "jbang version: $(jbang version 2>&1 | head -1 || true)"
 function collect_artifacts() {
   log_info "Collecting artifacts..."
 
-  # Copy JFR recordings from dump directories
-  find /tmp -type d -name 'jfr-*' -exec sh -c 'cp "$0"/*.jfr "${1}/" 2>/dev/null || true' {} "${RESULTS_DIR}" \; 2>/dev/null || true
+  # Copy JFR recordings from THIS invocation's dump directories only: the
+  # shared /tmp may hold previous runs' recordings that must not be
+  # published as this run's evidence. Remove them after collection.
+  for dump_dir in "${SCENARIO1_JFR_DIR:-}" "${SCENARIO2_JFR_DIR:-}"; do
+    [ -n "$dump_dir" ] && [ -d "$dump_dir" ] && cp "$dump_dir"/*.jfr "${RESULTS_DIR}/" 2>/dev/null || true
+    [ -n "$dump_dir" ] && rm -rf "$dump_dir"
+  done
 
   # Copy agent logs
   find /tmp -maxdepth 1 -name '*-agent.log' -exec cp {} "${RESULTS_DIR}/" \; 2>/dev/null || true
@@ -699,7 +704,10 @@ if [ "${VALIDATION_FAILURES}" -gt 0 ]; then
   # log) excuse a failure here; a legacy unsigned entry would excuse any
   # regression and weaken certification. Anything uncovered still exits 1.
   # shellcheck disable=SC1091  # sourced from the same directory at runtime
-  quarantine_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+  # SCRIPT_DIR was resolved to an absolute path at startup; re-resolving the
+  # invocation path here breaks when the caller used a relative path and the
+  # script changed into the repository root meanwhile.
+  quarantine_dir="${SCRIPT_DIR}"
   . "${quarantine_dir}/quarantine-lib.sh"
   # Certification reads this job's status alone, so the list must pass the
   # same validation the CI gate applies before any entry excuses a failure.

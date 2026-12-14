@@ -224,12 +224,12 @@ mkdir -p "${PARENT_DIR}"
     # truncate the active installer's record, even if it carries this
     # installer's own pid number (a foreign namespace's pid can match).
     [[ -n "${lock_owned:-}" ]] || return 0
-    # Empty the owner record on exit: the heartbeat stops here, so a fresh
-    # mtime would otherwise make an immediate repeat call wait out the
-    # 30s liveness window. Only our own record; a displaced claim is left
-    # alone. The file (and its inode) stays for holders of flock on it.
+    # Write the released marker (pid 0) instead of emptying the file: an
+    # empty record reads as an unfinished claim and costs the next caller
+    # the ownerless grace period. Only our own record; a displaced claim is
+    # left alone. The file (and its inode) stays for holders of flock on it.
     [ "$(tail -n 1 "${lock_file}" 2>/dev/null)" = "${lock_owner_pid}" ] || return 0
-    : > "${lock_file}" 2>/dev/null || true
+    printf '0\n' > "${lock_file}" 2>/dev/null || true
   }
   # shellcheck disable=SC2329  # wired to EXIT via trap below
   cleanup() {
@@ -313,6 +313,8 @@ mkdir -p "${PARENT_DIR}"
   record_live() {
     local h="$1"
     [[ "${h}" =~ ^[0-9]+$ ]] || return 1
+    # 0 is the released marker: no holder, immediately reclaimable.
+    [[ "${h}" == "0" ]] && return 1
     if [[ "${h}" == "${lock_owner_pid}" ]]; then
       # A record of our own pid is either pid reuse of a dead prior run or a
       # foreign installer with the same number in another pid namespace — ps
@@ -339,14 +341,16 @@ mkdir -p "${PARENT_DIR}"
     stat -L -c '%d:%i' "$1" 2>/dev/null || stat -L -f '%d:%i' "$1" 2>/dev/null || true
   }
   # Publish the owner record atomically with the name: the pid file goes
-  # from nonexistent to complete in one rename, so a reclaimer never sees an
-  # empty in-progress claim and moves a live record aside only to restore
-  # it. mv -n leaves the candidate in place when the name was taken in the
-  # meantime; the candidate's persistence is the failure signal.
+  # from nonexistent to complete in one no-replace operation, so a reclaimer
+  # never sees an empty in-progress claim and moves a live record aside only
+  # to restore it. link(2) fails atomically when the name was taken in the
+  # meantime — GNU mv -n only promises check-then-rename, which NFS can
+  # interleave.
   publish_claim() {
     local candidate="${lock_file}.claim.$$"
     printf '%s\n' "${lock_owner_pid}" > "${candidate}" || { rm -f "${candidate}"; return 1; }
-    if mv -n "${candidate}" "${lock_file}" 2>/dev/null && [ ! -e "${candidate}" ]; then
+    if ln -- "${candidate}" "${lock_file}" 2>/dev/null; then
+      rm -f "${candidate}"
       return 0
     fi
     rm -f "${candidate}"
@@ -384,9 +388,12 @@ mkdir -p "${PARENT_DIR}"
     if [ "${tpid}" != "${owner_pid}" ] && [[ "${tpid}" =~ ^[0-9]+$ ]]; then
       # A new acquirer's pid landed between our read and the mv: give the
       # name back with its bytes. The acquirer's own claim re-verification
-      # (last line == its pid) catches any residual swap.
-      mv -n "${trash}" "${lock_file}" 2>/dev/null
-      rm -f "${trash}"
+      # (last line == its pid) catches any residual swap. ln is an atomic
+      # no-replace operation, so a third installer claiming the vacant name
+      # keeps its record and ours is discarded with ours-yields semantics.
+      if ln -- "${trash}" "${lock_file}" 2>/dev/null; then
+        rm -f "${trash}"
+      fi
       return 1
     fi
     rm -f "${trash}"
@@ -495,8 +502,9 @@ mkdir -p "${PARENT_DIR}"
         fi
         tpid="$(tail -n 1 "${trash}" 2>/dev/null || true)"
         if [ "${tpid}" != "${owner_pid}" ] && [[ "${tpid}" =~ ^[0-9]+$ ]]; then
-          mv -n "${trash}" "${lock_file}" 2>/dev/null
-          rm -f "${trash}"
+          if ln -- "${trash}" "${lock_file}" 2>/dev/null; then
+            rm -f "${trash}"
+          fi
           flock -u 9
           sleep 0.2
           continue
