@@ -467,7 +467,37 @@ lock_path_state || state=$?
           *) echo "ERROR: Lock path is not a regular file: ${lock_file}" >&2; exit 1 ;;
         esac
         # Cheap gate for no-flock holders, which the kernel lock cannot see.
-        if holder_alive; then sleep 0.2; continue; fi
+        # holder_alive tails the PATH; when fd 9 is open on a validated
+        # descriptor, read the record through it instead so a concurrent
+        # pathname replacement cannot leave the read blocked on a FIFO.
+        if { exec 9<>"${lock_file}"; } 2>/dev/null && lock_fd_valid; then
+          holder_pid=$(tail -n 1 <&9 2>/dev/null || true)
+          if record_live "${holder_pid}"; then
+            flock -u 9
+            sleep 0.2
+            continue
+          fi
+          flock -u 9
+        else
+          # Open failed (restrictive permissions on another user's record):
+          # classify again and reclaim by rename when the holder is not live.
+          state=0
+          lock_path_state || state=$?
+          if [ "${state}" = "0" ] && [ -r "${lock_file}" ] && record_live "$(pid_of)"; then
+            sleep 0.2
+            continue
+          fi
+          if try_claim_lock; then
+            lock_owned=1
+            break
+          fi
+          if [[ "${SECONDS}" -ge "${deadline}" ]]; then
+            echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
+            exit 1
+          fi
+          sleep 0.2
+          continue
+        fi
         # Never follow a symlinked lock path into an unrelated writable file.
         if [ -L "${lock_file}" ]; then
           echo "ERROR: Lock path is a symlink: ${lock_file}" >&2
@@ -651,18 +681,15 @@ lock_path_state || state=$?
 lock_path_state || state=$?
         case ${state} in
           0|1) : ;;  # regular/missing: the record-read paths handle them
-          2) sleep 0.2; continue ;;  # symlink: never read through it
+          2) : ;;  # symlink: never read through it; the deadline gate below
           *) echo "ERROR: Lock path is not a regular file: ${lock_file}" >&2; exit 1 ;;
         esac
-        # Claim before the deadline check for the claimable states (an
-        # uncontended claim is instant); symlink retries run the deadline
-        # check first so a persistent symlink cannot skip past the budget.
-        if [ "${state}" != "2" ]; then
-          if try_claim_lock; then
-            # shellcheck disable=SC2034  # acquisition marker for this subshell
-            lock_owned=1
-            break
-          fi
+        # Symlink retries skip the claim (state 2) but always reach the
+        # deadline check, so a persistent symlink ends in the budget timeout.
+        if [ "${state}" != "2" ] && try_claim_lock; then
+          # shellcheck disable=SC2034  # acquisition marker for this subshell
+          lock_owned=1
+          break
         fi
         if [[ "${SECONDS}" -ge "${deadline}" ]]; then
           echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
