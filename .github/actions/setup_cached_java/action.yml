@@ -64,9 +64,9 @@ runs:
         with:
           path: |
             jdks/jdk${{ inputs.version }}
+          # Exact -fixed key only: a prefix fallback could overwrite a valid
+          # exact restore with a different pin's entry.
           key: jdk${{ inputs.version }}-${{ inputs.arch }}--${{ (contains(inputs.arch, '-musl') || !contains(inputs.version, '-zing')) && hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') || hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh', 'utils/install-zing.sh') }}-fixed
-          restore-keys: |
-            jdk${{ inputs.version }}-${{ inputs.arch }}--
           enableCrossOsArchive: true
       - name: Validate Zing JDK
         if: endsWith(inputs.version, '-zing')

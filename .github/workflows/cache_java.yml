@@ -222,9 +222,9 @@ jobs:
         with:
           path: |
             ${{ env.JDKS_DIR }}/jdk${{ matrix.java_variant }}
+          # Exact -fixed key only: a prefix fallback could restore a
+          # different pin's entry over the requested one.
           key: jdk${{matrix.java_variant }}-amd64--${{ contains(matrix.java_variant, 'zing') && hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh', 'utils/install-zing.sh') || hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}${{ steps.check-cache.outputs.key_suffix }}
-          restore-keys: |
-            jdk${{matrix.java_variant }}-amd64--
           enableCrossOsArchive: true
       - name: Is the restored JDK usable?
         id: check-cache-final
@@ -444,9 +444,9 @@ jobs:
         with:
           path: |
             ${{ env.JDKS_DIR }}/jdk${{ matrix.java_variant }}
+          # Exact -fixed key only: a prefix fallback could restore a
+          # different pin's entry over the requested one.
           key: jdk${{matrix.java_variant }}-aarch64--${{ contains(matrix.java_variant, 'zing') && hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh', 'utils/install-zing.sh') || hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}${{ steps.check-cache.outputs.key_suffix }}
-          restore-keys: |
-            jdk${{matrix.java_variant }}-aarch64--
           enableCrossOsArchive: true
       - name: Is the restored JDK usable?
         id: check-cache-final
