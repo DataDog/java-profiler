@@ -5,7 +5,7 @@ title: glibc-arm64-zing-jdk17
 
 ## glibc-arm64-zing-jdk17 - ⚠️ INCOMPLETE
 
-**Date:** 2026-12-14 10:49:51 EST
+**Date:** 2026-12-14 17:15:55 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: glibc-arm64-zing-jdk17
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 64 |
-| CPU Cores (end) | 64 |
+| CPU Cores (start) | 46 |
+| CPU Cores (end) | 46 |
 | Throttling | 0% |
 
 ### Test Results
@@ -45,29 +45,29 @@ title: glibc-arm64-zing-jdk17
 | Allocations | N/A |
 
 <details>
-<summary>CPU Timeline (1 unique values: 64-64 cores)</summary>
+<summary>CPU Timeline (1 unique values: 46-46 cores)</summary>
 
 ```
-1797263132 64
-1797263137 64
-1797263142 64
-1797263147 64
-1797263152 64
-1797263157 64
-1797263162 64
-1797263167 64
-1797263172 64
-1797263177 64
-1797263182 64
-1797263187 64
-1797263192 64
-1797263197 64
-1797263202 64
-1797263207 64
-1797263212 64
-1797263217 64
-1797263222 64
-1797263227 64
+1797286327 46
+1797286332 46
+1797286337 46
+1797286342 46
+1797286347 46
+1797286353 46
+1797286358 46
+1797286363 46
+1797286368 46
+1797286373 46
+1797286378 46
+1797286383 46
+1797286388 46
+1797286393 46
+1797286398 46
+1797286403 46
+1797286408 46
+1797286413 46
+1797286418 46
+1797286423 46
 ```
 </details>
 

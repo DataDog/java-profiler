@@ -13,6 +13,25 @@ Tests dd-trace-java compatibility with ddprof across multiple JDK versions and p
 
 <details markdown="1">
 <summary>
+<strong>2026-12-14 22:15</strong> | ❌ | main | Pipeline [#161023233](https://gitlab.ddbuild.io/DataDog/java-profiler/-/pipelines/161023233)
+</summary>
+
+**Version:** unknown
+**Commit:** d1ffe363
+
+| Metric | Value |
+|--------|-------|
+| Jobs | 34 |
+| Passed | 0 |
+| Failed | 34 |
+| Quarantined (non-gating) | 0 |
+
+**Failed Configs:** glibc-arm64-hotspot-jdk11, glibc-arm64-hotspot-jdk17, glibc-arm64-hotspot-jdk21, glibc-arm64-hotspot-jdk25, glibc-arm64-hotspot-jdk8, glibc-arm64-openj9-jdk11, glibc-arm64-openj9-jdk17, glibc-arm64-openj9-jdk21, glibc-arm64-openj9-jdk25, glibc-arm64-openj9-jdk8, glibc-arm64-zing-jdk17, glibc-arm64-zing-jdk21, glibc-x64-hotspot-jdk11, glibc-x64-hotspot-jdk17, glibc-x64-hotspot-jdk21, glibc-x64-hotspot-jdk25, glibc-x64-hotspot-jdk8, glibc-x64-openj9-jdk11, glibc-x64-openj9-jdk17, glibc-x64-openj9-jdk21, glibc-x64-openj9-jdk25, glibc-x64-openj9-jdk8, glibc-x64-zing-jdk17, glibc-x64-zing-jdk21, musl-arm64-hotspot-jdk11, musl-arm64-hotspot-jdk17, musl-arm64-hotspot-jdk21, musl-arm64-hotspot-jdk25, musl-arm64-hotspot-jdk8, musl-x64-hotspot-jdk11, musl-x64-hotspot-jdk17, musl-x64-hotspot-jdk21, musl-x64-hotspot-jdk25, musl-x64-hotspot-jdk8
+
+</details>
+
+<details markdown="1">
+<summary>
 <strong>2026-12-14 22:11</strong> | ❓ | main | Pipeline [#161026089](https://gitlab.ddbuild.io/DataDog/java-profiler/-/pipelines/161026089)
 </summary>
 
@@ -156,23 +175,6 @@ Tests dd-trace-java compatibility with ddprof across multiple JDK versions and p
 
 **Version:** unknown
 **Commit:** 7974d0ab
-
-| Metric | Value |
-|--------|-------|
-| Jobs | 30 |
-| Passed | 30 |
-| Failed | 0 |
-| Quarantined (non-gating) | N/A |
-
-</details>
-
-<details markdown="1">
-<summary>
-<strong>2026-12-14 17:03</strong> | ✅ | main | Pipeline [#160845805](https://gitlab.ddbuild.io/DataDog/java-profiler/-/pipelines/160845805)
-</summary>
-
-**Version:** unknown
-**Commit:** 3aaec5e4
 
 | Metric | Value |
 |--------|-------|

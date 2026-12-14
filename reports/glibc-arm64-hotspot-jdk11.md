@@ -3,9 +3,9 @@ layout: default
 title: glibc-arm64-hotspot-jdk11
 ---
 
-## glibc-arm64-hotspot-jdk11 - ✅ PASS
+## glibc-arm64-hotspot-jdk11 - ⚠️ INCOMPLETE
 
-**Date:** 2026-12-14 15:49:21 EST
+**Date:** 2026-12-14 17:15:54 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,56 +18,56 @@ title: glibc-arm64-hotspot-jdk11
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 21 |
-| CPU Cores (end) | 21 |
+| CPU Cores (start) | 44 |
+| CPU Cores (end) | 44 |
 | Throttling | 0% |
 
 ### Test Results
 
-#### Scenario 1: Profiler-Only ✅
+#### Scenario 1: Profiler-Only ⚠️
 | Metric | Value |
 |--------|-------|
-| Status | PASS |
-| CPU Samples | 108 |
-| Sample Rate | 1.80/sec |
-| Health Score | 112% |
-| Threads | 11 |
-| Allocations | 53 |
+| Status | N/A |
+| CPU Samples | N/A |
+| Sample Rate | N/A/sec |
+| Health Score | N/A% |
+| Threads | N/A |
+| Allocations | N/A |
 
-#### Scenario 2: Tracer+Profiler ✅
+#### Scenario 2: Tracer+Profiler ⚠️
 | Metric | Value |
 |--------|-------|
-| Status | PASS |
-| CPU Samples | 45 |
-| Sample Rate | 0.75/sec |
-| Health Score | 47% |
-| Threads | 11 |
-| Allocations | 36 |
+| Status | N/A |
+| CPU Samples | N/A |
+| Sample Rate | N/A/sec |
+| Health Score | N/A% |
+| Threads | N/A |
+| Allocations | N/A |
 
 <details>
-<summary>CPU Timeline (1 unique values: 21-21 cores)</summary>
+<summary>CPU Timeline (1 unique values: 44-44 cores)</summary>
 
 ```
-1797281098 21
-1797281103 21
-1797281108 21
-1797281113 21
-1797281118 21
-1797281123 21
-1797281128 21
-1797281133 21
-1797281138 21
-1797281143 21
-1797281148 21
-1797281153 21
-1797281158 21
-1797281163 21
-1797281168 21
-1797281173 21
-1797281178 21
-1797281183 21
-1797281188 21
-1797281193 21
+1797286279 44
+1797286284 44
+1797286289 44
+1797286294 44
+1797286299 44
+1797286304 44
+1797286309 44
+1797286314 44
+1797286319 44
+1797286324 44
+1797286329 44
+1797286334 44
+1797286339 44
+1797286344 44
+1797286349 44
+1797286354 44
+1797286359 44
+1797286364 44
+1797286369 44
+1797286374 44
 ```
 </details>
 
