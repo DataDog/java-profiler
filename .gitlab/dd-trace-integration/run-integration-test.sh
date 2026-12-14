@@ -406,7 +406,7 @@ echo "  Scenario 1: Profiler-Only"
 echo "========================================"
 echo ""
 
-SCENARIO1_JFR_DIR="/tmp/jfr-profiler-only-${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}-$$"
+SCENARIO1_JFR_DIR="$(mktemp -d "/tmp/jfr-profiler-only-${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}-XXXXXX")"
 SCENARIO1_LOG="/tmp/profiler-only-agent.log"
 
 mkdir -p "${SCENARIO1_JFR_DIR}"
@@ -479,8 +479,10 @@ if [ "${JFR_SIZE}" -lt 1024 ]; then
 fi
 
 # Run JFR validation with conformance checking
-VALIDATION_LOG="/tmp/jfr-validation/profiler-only-${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}-${$}.log"
+# mktemp guarantees a path no previous invocation (even with a reused PID)
+# can have left content at.
 mkdir -p /tmp/jfr-validation
+VALIDATION_LOG="$(mktemp "/tmp/jfr-validation/profiler-only-${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}-XXXXXX.log")"
 VALIDATION_LOG_PROFILER="${VALIDATION_LOG}"
 
 # The results-directory copies carry the fixed cell name: a rerun in a
@@ -546,7 +548,7 @@ echo "  Scenario 2: Tracer+Profiler"
 echo "========================================"
 echo ""
 
-SCENARIO2_JFR_DIR="/tmp/jfr-tracer-profiler-${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}-$$"
+SCENARIO2_JFR_DIR="$(mktemp -d "/tmp/jfr-tracer-profiler-${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}-XXXXXX")"
 SCENARIO2_LOG="/tmp/tracer-profiler-agent.log"
 
 mkdir -p "${SCENARIO2_JFR_DIR}"
@@ -600,8 +602,8 @@ if [ "${JFR_SIZE}" -lt 1024 ]; then
 fi
 
 # Run JFR validation with conformance checking
-VALIDATION_LOG="/tmp/jfr-validation/tracer-profiler-${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}-${$}.log"
 mkdir -p /tmp/jfr-validation
+VALIDATION_LOG="$(mktemp "/tmp/jfr-validation/tracer-profiler-${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}-XXXXXX.log")"
 VALIDATION_LOG_TRACER="${VALIDATION_LOG}"
 
 log_info "Running conformance-based JFR validation..."

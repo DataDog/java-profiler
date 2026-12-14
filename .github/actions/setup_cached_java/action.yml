@@ -70,7 +70,20 @@ runs:
           build_ok=false
           test_ok=false
           [ -x "jdks/${{ steps.infer_build_jdk.outputs.build_jdk }}/bin/java" ] && build_ok=true
-          [ -x "jdks/jdk${{ inputs.version }}/bin/java" ] && test_ok=true
+          TEST_JDK_DIR="jdks/jdk${{ inputs.version }}"
+          if [ -x "${TEST_JDK_DIR}/bin/java" ]; then
+            test_ok=true
+            # A Zing primary without the pinned marker is unusable downstream:
+            # treat it as broken so the repair restore gets its chance.
+            if [[ "${{ inputs.version }}" == *-zing ]]; then
+              ZING_VERSION="${{ inputs.version }}"
+              EXPECTED_SHA=$(./utils/install-zing.sh --print-sha256 \
+                --version="${ZING_VERSION%-zing}" --arch="${{ inputs.arch }}")
+              if [ "$(cat "${TEST_JDK_DIR}/.zing-sha256" 2>/dev/null || true)" != "${EXPECTED_SHA}" ]; then
+                test_ok=false
+              fi
+            fi
+          fi
           echo "build_ok=${build_ok}" >> $GITHUB_OUTPUT
           echo "test_ok=${test_ok}" >> $GITHUB_OUTPUT
       - name: Clear broken build JDK

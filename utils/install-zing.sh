@@ -698,8 +698,12 @@ mkdir -p "${PARENT_DIR}"
           # An unmanaged directory that was empty at the safety check: rmdir
           # enforces emptiness atomically, so files added after the check
           # abort the install here instead of being deleted with an aside
-          # copy.
-          mv -- "${stage}" "${DEST}"
+          # copy. mv -T refuses to nest if DEST was recreated between the
+          # rmdir and the move.
+          if ! mv -T -- "${stage}" "${DEST}" 2>/dev/null; then
+            echo "ERROR: Destination appeared during install: ${DEST}" >&2
+            exit 1
+          fi
         else
           # A foreign process recreated DEST between the renames: restore the
           # previous content and abort instead of discarding it. If the
