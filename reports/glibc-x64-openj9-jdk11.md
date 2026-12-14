@@ -5,7 +5,7 @@ title: glibc-x64-openj9-jdk11
 
 ## glibc-x64-openj9-jdk11 - ✅ PASS
 
-**Date:** 2026-12-14 10:23:59 EST
+**Date:** 2026-12-14 10:33:47 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,10 +28,10 @@ title: glibc-x64-openj9-jdk11
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 36 |
-| Sample Rate | 0.60/sec |
-| Health Score | 37% |
-| Threads | 9 |
+| CPU Samples | 29 |
+| Sample Rate | 0.48/sec |
+| Health Score | 30% |
+| Threads | 5 |
 | Allocations | 0 |
 
 #### Scenario 2: Tracer+Profiler ✅
@@ -41,33 +41,33 @@ title: glibc-x64-openj9-jdk11
 | CPU Samples | 6 |
 | Sample Rate | 0.10/sec |
 | Health Score | 6% |
-| Threads | 6 |
+| Threads | 5 |
 | Allocations | 0 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 32-32 cores)</summary>
 
 ```
-1797261579 32
-1797261584 32
-1797261589 32
-1797261594 32
-1797261599 32
-1797261604 32
-1797261609 32
-1797261614 32
-1797261620 32
-1797261625 32
-1797261630 32
-1797261635 32
-1797261640 32
-1797261645 32
-1797261650 32
-1797261655 32
-1797261660 32
-1797261665 32
-1797261670 32
-1797261675 32
+1797262116 32
+1797262121 32
+1797262126 32
+1797262131 32
+1797262136 32
+1797262141 32
+1797262146 32
+1797262151 32
+1797262156 32
+1797262161 32
+1797262166 32
+1797262171 32
+1797262176 32
+1797262181 32
+1797262186 32
+1797262191 32
+1797262196 32
+1797262201 32
+1797262206 32
+1797262211 32
 ```
 </details>
 
