@@ -1,6 +1,29 @@
 {
   "runs": [
     {
+      "id": "160771540",
+      "timestamp": "2026-12-14T14:53:57Z",
+      "ddprof_branch": "main",
+      "ddprof_sha": "c70e900c6b8324b8c013f066d480ed8433be057c",
+      "ddprof_pr": null,
+      "pipeline": {
+        "id": "160771540",
+        "url": "https://gitlab.ddbuild.io/DataDog/java-profiler/-/pipelines/160771540"
+      },
+      "lib_version": "unknown",
+      "status": "passed",
+      "summary": {
+        "total_jobs": 30,
+        "passed_jobs": 30,
+        "failed_jobs": 0,
+        "total_scenarios": 60,
+        "passed_scenarios": 60,
+        "failed_scenarios": 0,
+        "unknown_scenarios": 0,
+        "failed_configs": []
+      }
+    },
+    {
       "id": "160767866",
       "timestamp": "2026-12-14T14:42:58Z",
       "ddprof_branch": "main",
@@ -202,29 +225,6 @@
         "failed_jobs": 0,
         "total_scenarios": 0,
         "passed_scenarios": 0,
-        "failed_scenarios": 0,
-        "unknown_scenarios": 0,
-        "failed_configs": []
-      }
-    },
-    {
-      "id": "160666940",
-      "timestamp": "2026-12-14T10:52:38Z",
-      "ddprof_branch": "main",
-      "ddprof_sha": "044dc72f268700853c2b7cd81409027a6e03dcc8",
-      "ddprof_pr": null,
-      "pipeline": {
-        "id": "160666940",
-        "url": "https://gitlab.ddbuild.io/DataDog/java-profiler/-/pipelines/160666940"
-      },
-      "lib_version": "unknown",
-      "status": "passed",
-      "summary": {
-        "total_jobs": 30,
-        "passed_jobs": 30,
-        "failed_jobs": 0,
-        "total_scenarios": 60,
-        "passed_scenarios": 60,
         "failed_scenarios": 0,
         "unknown_scenarios": 0,
         "failed_configs": []
