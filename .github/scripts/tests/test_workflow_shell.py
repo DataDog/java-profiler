@@ -107,6 +107,10 @@ class WorkflowShellTest(unittest.TestCase):
         self.stub("bin/gh", '''printf '%s\\n' "$*" >> gh-args
 case "$*" in
   "api --paginate"*)
+    case "$*" in
+      *'select(.tag_name == env.RELEASE_TAG) | if .draft then "DRAFT " + .html_url else "PUBLISHED" end'*) ;;
+      *) exit 97 ;;
+    esac
     printf 'lookup\\n' >> gh-lookups
     [ "$(wc -l < gh-lookups)" -gt "$LIST_FAILURES" ] || exit 1
     printf '%s\\n' "$LIST_TEXT" ;;
@@ -129,6 +133,8 @@ esac
             (0, "DRAFT " + url + "\nDRAFT https://example.test/duplicate", 0, 0, True, 1),
             # published release: deliberate no-op, no handoff
             (0, "PUBLISHED", 0, 0, False, 1),
+            # a draft wins over a published row regardless of API row order
+            (0, "PUBLISHED\nDRAFT " + url, 0, 0, True, 1),
             # no release in the list: safe to create
             (0, "", 0, 0, True, 2),
             # creation failure: nothing emitted

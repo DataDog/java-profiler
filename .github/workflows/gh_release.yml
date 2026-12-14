@@ -1,5 +1,10 @@
 name: Github Release
 run-name: Release ${{ inputs.release_tag }} ${{ github.event.ref_name }}
+# A tag push and a manual dispatch for the same tag must not both pass the
+# draft lookup and create; serialize runs per tag.
+concurrency:
+  group: release-draft-${{ inputs.release_tag || github.ref_name }}
+  cancel-in-progress: false
 on: 
   workflow_dispatch:
     inputs:
@@ -44,7 +49,8 @@ jobs:
           # claim the tag, so creation is only guarded against published releases;
           # resolve the lookup before creating and never create on a failed lookup
           # - the rerun re-looks-up instead. The releases list sees drafts, which
-          # the tags endpoint does not.
+          # the tags endpoint does not; when both exist, the draft wins so the
+          # alert points at the notes still under review.
           lookup=""
           for attempt in 1 2 3; do
             if lookup=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq \
@@ -57,22 +63,18 @@ jobs:
             fi
             sleep 5
           done
-          case "$lookup" in
-            DRAFT*)
-              first=$(printf '%s\n' "$lookup" | head -1)
-              echo 'Release draft already exists; re-recording the alert.'
-              printf 'draft_url=%s\n' "${first#DRAFT }" >> "$GITHUB_OUTPUT"
-              exit 0
-              ;;
-            *PUBLISHED*)
-              echo 'Release already exists and is published; leaving it unchanged.'
-              exit 0
-              ;;
-            "")
-              DRAFT_URL=$(gh release create --verify-tag --title "$RELEASE_TAG" --generate-notes --draft -- "$RELEASE_TAG")
-              printf 'draft_url=%s\n' "$DRAFT_URL" >> "$GITHUB_OUTPUT"
-              ;;
-          esac
+          draft_url=$(printf '%s\n' "$lookup" | sed -n 's/^DRAFT //p' | head -1)
+          if [ -n "$draft_url" ]; then
+            echo 'Release draft already exists; re-recording the alert.'
+            printf 'draft_url=%s\n' "$draft_url" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$lookup" != "" ]; then
+            echo 'Release already exists and is published; leaving it unchanged.'
+            exit 0
+          fi
+          DRAFT_URL=$(gh release create --verify-tag --title "$RELEASE_TAG" --generate-notes --draft -- "$RELEASE_TAG")
+          printf 'draft_url=%s\n' "$DRAFT_URL" >> "$GITHUB_OUTPUT"
 
   record-new-draft:
     needs: gh-release
