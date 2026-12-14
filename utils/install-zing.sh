@@ -276,74 +276,85 @@ mkdir -p "${PARENT_DIR}"
   deadline=$((SECONDS + budget))
   dest_base=$(basename "${DEST}")
 
-  # One ownership protocol for hosts with and without flock, so mixed
-  # environments cannot race: ownership is the lock path's last line carrying
-  # this installer's pid, claimed by atomic noclobber create and re-verified
-  # after every disruption. Reclamation moves the name aside with mv; moved
-  # bytes that no longer match the observed owner are RESTORED, so a claimant
-  # whose pid was displaced re-reads and yields instead of installing over a
-  # live owner. flock (present in every CI image) only serializes claimants
-  # that have it, around the claim itself.
+  # One stable-inode lock protocol for hosts with and without flock. The
+  # lock file is created ONCE (atomic ln publish of the complete owner
+  # record) and never renamed or deleted afterwards: every installer opens
+  # the same inode, so flock — where available — provides real mutual
+  # exclusion, and reclamation REWRITES THE CONTENT under the held kernel
+  # lock instead of replacing the file. Ownership is the file's last line:
+  # our pid while held, the released marker 0 after a clean release.
   lock_file="${PARENT_DIR}/.${dest_base}.zing.lock"
-  # The pid must be captured outside the noclobber subshell: that subshell
-  # exits immediately, and a dead recorded pid lets a concurrent waiter
-  # reclaim the lock while the download is still running.
   lock_owner_pid="${BASHPID:-$$}"
   lock_owned=""
-  ownerless_since=""
   heartbeat_pid=""
-  # The last line is the current owner: claim writes replace the content via
-  # noclobber create, never an in-place write through a reopened path.
   pid_of() { tail -n 1 "${lock_file}" 2>/dev/null || true; }
   # A pid number can be reused by an unrelated process after a successful
   # install left it behind; only a live process whose command line is this
-  # installer counts as a holder, on both lock paths.
-  # An owner heartbeat keeps the lock file's mtime fresh while its installer
-  # runs, so a caller in another pid namespace — where kill -0 cannot see
-  # the owner — can still tell a live install from a crashed one.
+  # installer counts as a holder. The owner heartbeat keeps the lock file's
+  # mtime fresh while its installer runs, so a caller in another pid
+  # namespace — where kill -0 cannot see the owner — can still tell a live
+  # install from a crashed one.
   lock_recently_touched() {
     local mtime
     mtime=$(stat -c %Y "${lock_file}" 2>/dev/null || stat -f %m "${lock_file}" 2>/dev/null) || return 1
     [ $(( $(date +%s) - mtime )) -lt 30 ]
   }
-  # Judge the liveness of ONE record: callers pass the pid they read so the
-  # verdict and the reclaimed bytes are the same observation — a fallback
-  # publisher that lands between the read and the mv changes the content and
-  # the rename-verify restores it instead of deleting a live claim.
   record_live() {
     local h="$1"
     [[ "${h}" =~ ^[0-9]+$ ]] || return 1
-    # 0 is the released marker: no holder, immediately reclaimable.
     [[ "${h}" == "0" ]] && return 1
-    if [[ "${h}" == "${lock_owner_pid}" ]]; then
-      # A record of our own pid is either pid reuse of a dead prior run or a
-      # foreign installer with the same number in another pid namespace — ps
-      # cannot tell them apart, so the heartbeat decides: a recently touched
-      # lock has a live owner we must wait for.
-      lock_recently_touched
-      return
-    fi
+    [[ "${h}" == "${lock_owner_pid}" ]] && { lock_recently_touched; return; }
     if kill -0 "${h}" 2>/dev/null; then
       ps -ww -p "${h}" -o command= 2>/dev/null | grep -q "install-zing.sh" && return 0
     fi
-    # The pid is dead here or invisible (foreign pid namespace sharing the
-    # cache): the heartbeat decides — a recently touched lock has an owner
-    # we cannot see; a stale one belongs to a crashed installer.
     lock_recently_touched
   }
   holder_alive() {
     record_live "$(pid_of)"
   }
-  # Linux and macOS stat differ; both print device:inode. -L dereferences
-  # the /dev/fd/9 symlink to the open file's inode (plain stat reports the
-  # symlink itself). Empty when unavailable.
   inode_of() {
     stat -L -c '%d:%i' "$1" 2>/dev/null || stat -L -f '%d:%i' "$1" 2>/dev/null || true
   }
+  # The open on fd 9 is only accepted when it names a non-symlink regular
+  # file at the lock path: inode_of follows symlinks on both sides, so the
+  # -L/-f checks are what reject a symlinked pathname.
+  lock_fd_valid() {
+    [ ! -L "${lock_file}" ] && [ -f "${lock_file}" ] &&
+      [[ "$(inode_of /dev/fd/9)" == "$(inode_of "${lock_file}")" ]]
+  }
+  # Create the lock file once with the complete owner record: the candidate
+  # is written inside a private per-call subdirectory (umask/ACL-derived
+  # permissions, unique name across pid namespaces) and linked into place —
+  # link(2) is an atomic no-replace operation.
+  publish_claim() {
+    local candidate_dir candidate
+    candidate_dir=$(umask 077; mktemp -d "${lock_file}.claim.XXXXXXXX") || return 1
+    chmod u+rwx "${candidate_dir}" 2>/dev/null || true
+    candidate="${candidate_dir}/owner"
+    printf '%s\n' "${lock_owner_pid}" > "${candidate}" || {
+      rm -rf -- "${candidate_dir}"
+      return 1
+    }
+    chmod g+rw "${candidate}" 2>/dev/null || true
+    if ln -- "${candidate}" "${lock_file}" 2>/dev/null; then
+      rm -rf -- "${candidate_dir}"
+      return 0
+    fi
+    rm -rf -- "${candidate_dir}"
+    return 1
+  }
+  # Reclaim: rewrite the record content in place (never rename, never
+  # delete) so the inode — and every flock held or sought on it — stays
+  # stable.
+  rewrite_record() {
+    printf '%s\n' "${lock_owner_pid}" > "${lock_file}" 2>/dev/null
+  }
+  # Acquire the destination lock with whichever protocol this host supports.
+  acquire_lock() {
   # Gate every record read on the path type. A FIFO or directory at the
   # lock path can never become a valid lock (and tail would block on a
   # FIFO): fail promptly. A symlink is retried — another installer may
-  # still replace it with the real record. Prints nothing on pass.
+  # still replace it with the real record.
   # Returns: 0 readable regular file, 1 missing, 2 symlink, 3 other invalid.
   lock_path_state() {
     # Symlink check BEFORE existence: a dangling symlink must be state 2, or
@@ -355,398 +366,119 @@ mkdir -p "${PARENT_DIR}"
     [ -f "${lock_file}" ] || return 3
     return 0
   }
-  # The open on fd 9 is only accepted when it names a non-symlink regular
-  # file at the lock path: inode_of follows symlinks on both sides, so the
-  # -L/-f checks are what reject a symlinked or replaced pathname.
-  lock_fd_valid() {
-    [ ! -L "${lock_file}" ] && [ -f "${lock_file}" ] &&
-      [[ "$(inode_of /dev/fd/9)" == "$(inode_of "${lock_file}")" ]]
-  }
-  # Publish the owner record atomically with the name: the pid file goes
-  # from nonexistent to complete in one no-replace operation, so a reclaimer
-  # never sees an empty in-progress claim and moves a live record aside only
-  # to restore it. link(2) fails atomically when the name was taken in the
-  # meantime — GNU mv -n only promises check-then-rename, which NFS can
-  # interleave.
-  publish_claim() {
-    # A unique candidate directory per call: pid namespaces can share $$
-    # while sharing a destination, and a same-named candidate opened by a
-    # second installer would rewrite the first one's published owner record.
-    # The candidate is written INSIDE a fresh subdirectory so the published
-    # record's permissions derive from ordinary file creation — the umask
-    # and the cache directory's default ACL — instead of mktemp's 0600.
-    local candidate_dir candidate status=1
-    # The umask override is scoped to the mktemp: it keeps the fresh
-    # directory owner-traversable under any caller umask, and the directory
-    # still inherits the cache directory's group (and setgid bit on Linux),
-    # so the published record stays openable by the cache group. The record
-    # itself is created with the caller's umask and the directory's
-    # inherited default ACL.
-    candidate_dir=$(umask 077; mktemp -d "${lock_file}.claim.XXXXXXXX") || return 1
-    candidate="${candidate_dir}/owner"
-    # Set permissions before linking so other cache users can open the
-    # published record read-write even after a restrictive caller umask
-    # (g+rw, not just g+w: liveness checks need READ too).
-    if printf '%s\n' "${lock_owner_pid}" > "${candidate}" &&
-       chmod g+rw "${candidate}" &&
-       ln -- "${candidate}" "${lock_file}" 2>/dev/null; then
-      status=0
-    fi
-    rm -f -- "${candidate}"
-    rmdir -- "${candidate_dir}"
-    return "${status}"
-  }
-  try_claim_lock() {
-    # Returns 0 when this process now owns the lock name, 1 to retry.
-    local owner_pid tpid
-state=0
-lock_path_state || state=$?
-    case ${state} in
-      0|1) : ;;  # regular/missing: the record-read paths below handle them
-      2) return 1 ;;  # symlink: never read through it; caller retries
-      *) return 1 ;;  # other invalid types never become a lock
-    esac
-    # An unreadable EXISTING record cannot be judged (an empty read looks
-    # ownerless): never reclaim it on that evidence alone.
-    if [ -e "${lock_file}" ] && [ ! -r "${lock_file}" ]; then
-      return 1
-    fi
-    owner_pid="$(pid_of)"
-    if record_live "${owner_pid}"; then
-      return 1
-    fi
-    if [ ! -e "${lock_file}" ]; then
-      publish_claim && return
-      return 1
-    fi
-    # Dead numeric owner, or empty/corrupt content: grace first for the
-    # non-numeric case (a racing creator whose write has not landed), then
-    # reclaim by atomic rename-verify.
-    if [[ ! "${owner_pid}" =~ ^[0-9]+$ ]]; then
-      if [[ -z "${ownerless_since}" ]]; then
-        ownerless_since="${SECONDS}"
-        return 1
-      elif [[ $((SECONDS - ownerless_since)) -lt 5 ]]; then
-        return 1
-      else
-        ownerless_since=""
+  if command -v flock >/dev/null 2>&1; then
+    # With flock the kernel lock is the liveness oracle: a holder keeps it
+    # for its whole install and loses it on death. The pid record is
+    # advisory for no-flock hosts only.
+    while :; do
+      if [[ "${SECONDS}" -ge "${deadline}" ]]; then
+        echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
+        exit 1
       fi
-    fi
-    trash="${lock_file}.stale.$$"
-    if ! mv "${lock_file}" "${trash}" 2>/dev/null; then
-      return 1
-    fi
-    tpid="$(tail -n 1 "${trash}" 2>/dev/null || true)"
-    if [ "${tpid}" != "${owner_pid}" ] && [[ "${tpid}" =~ ^[0-9]+$ ]]; then
-      # A new acquirer's pid landed between our read and the mv: give the
-      # name back with its bytes. The acquirer's own claim re-verification
-      # (last line == its pid) catches any residual swap. ln is an atomic
-      # no-replace operation, so a third installer claiming the vacant name
-      # keeps its record and ours is discarded with ours-yields semantics.
-      if ln -- "${trash}" "${lock_file}" 2>/dev/null; then
-        rm -f "${trash}"
-      fi
-      return 1
-    fi
-    rm -f "${trash}"
-    publish_claim
-  }
-  # Acquire the destination lock with whichever protocol this host
-  # supports. Returns with the owner record written for this process.
-  acquire_lock() {
-    if command -v flock >/dev/null 2>&1; then
-      # With flock the kernel lock is the liveness oracle: a holder keeps it
-      # for its whole install, a dead one loses it. Pid records are advisory
-      # for no-flock hosts only — a foreign pid namespace reports live
-      # installers as dead, so an existing file's pid is never trusted for
-      # reclamation once the kernel lock is held.
-      while :; do
-        if [[ "${SECONDS}" -ge "${deadline}" ]]; then
-          echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
-          exit 1
-        fi
-        # Type check BEFORE any record read (holder_alive tails the file).
-        state=0
-lock_path_state || state=$?
-        case ${state} in
-          0|1) : ;;  # regular/missing: the record-read paths handle them
-          2) sleep 0.2; continue ;;  # symlink: never read through it
-          *) echo "ERROR: Lock path is not a regular file: ${lock_file}" >&2; exit 1 ;;
-        esac
-        # Route by state (reuse the status captured by the guarded call
-        # above — a second bare call would trip set -e on a missing lock):
-        # missing → fresh-claim publish (the atomic creator); unreadable
-        # existing → wait (cannot judge); readable existing → the open
-        # below (reclamation handled on open failure).
-        case ${state} in
-          0|2|3) : ;;
-          1) if publish_claim; then
-               # Read-write open + flock + validate the claimed inode.
-               if ! { exec 9<>"${lock_file}"; } 2>/dev/null; then
-                 sleep 0.2
-                 continue
-               fi
-               if ! flock -w "$((deadline - SECONDS))" 9; then
-                 echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
-                 exit 1
-               fi
-               if ! lock_fd_valid; then
-                 flock -u 9
-                 sleep 0.2
-                 continue
-               fi
-               lock_owned=1
-               break
+      # Type check BEFORE any record read (holder_alive tails the file).
+      state=0
+      lock_path_state || state=$?
+      case ${state} in
+        0) : ;;
+        1) # Missing: create the lock file once; the inode is then stable.
+           if publish_claim; then
+             if ! { exec 9<>"${lock_file}"; } 2>/dev/null; then
+               echo "ERROR: Cannot open lock file for writing: ${lock_file}" >&2
+               exit 1
              fi
-             sleep 0.2
-             continue ;;
-        esac
-        if [ -e "${lock_file}" ] && [ ! -r "${lock_file}" ]; then
-          # Unreadable record: cannot judge — wait.
-          sleep 0.2
-          continue
-        fi
-        # Cheap gate for no-flock holders, which the kernel lock cannot see.
-        # holder_alive tails the PATH; when fd 9 is open on a validated
-        # descriptor, read the record through it instead so a concurrent
-        # pathname replacement cannot leave the read blocked on a FIFO.
-        if { exec 9<>"${lock_file}"; } 2>/dev/null && lock_fd_valid; then
-          holder_pid=$(tail -n 1 <&9 2>/dev/null || true)
-          if record_live "${holder_pid}"; then
-            flock -u 9
-            sleep 0.2
-            continue
-          fi
-          # Holder is dead or unjudgeable. KEEP the kernel lock held through
-          # the reclaim: releasing it first would let a stale-heartbeat
-          # holder in another pid namespace reacquire a different inode while
-          # we replace the record. Reclaim by rename-verify (writable here;
-          # read-only records fall through to the wait below), then re-open
-          # and re-flock the claimed inode.
-          if [ -w "${lock_file}" ] && try_claim_lock; then
-            if ! { exec 9<>"${lock_file}"; } 2>/dev/null; then
-              sleep 0.2
-              continue
-            fi
-            if ! flock -w "$((deadline - SECONDS))" 9; then
-              echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
-              exit 1
-            fi
-            if ! lock_fd_valid; then
-              flock -u 9
-              sleep 0.2
-              continue
-            fi
-            lock_owned=1
-            break
-          fi
-          if [ -w "${lock_file}" ]; then
-            flock -u 9
-          fi
-          # Unwritable and alive-or-unjudgeable: wait for release or death.
-          sleep 0.2
-          continue
-        fi
-        # Never follow a symlinked lock path into an unrelated writable file.
-        if [ -L "${lock_file}" ]; then
-          echo "ERROR: Lock path is a symlink: ${lock_file}" >&2
-          exit 1
-        fi
-        # A directory (or symlink) at the lock path is a corrupted cache,
-        # not a lock: reject before any open or reclamation can touch it. A
-        # missing file is the normal fresh-claim case and passes through.
-        if [ -e "${lock_file}" ] && { [ -L "${lock_file}" ] || [ ! -f "${lock_file}" ]; }; then
-          echo "ERROR: Lock path is not a regular file: ${lock_file}" >&2
-          exit 1
-        fi
-        if [ ! -e "${lock_file}" ]; then
-          # Fresh claim: atomic publish, then take the kernel lock on the
-          # claimed inode and hold it for the whole install.
-          if publish_claim; then
-            # Narrow the open-to-validation window: re-check the type right
-            # before the open.
-            if [ -L "${lock_file}" ] || [ ! -f "${lock_file}" ]; then
-              sleep 0.2
-              continue
-            fi
-            # Read-write: NFS with server-side locking rejects exclusive flock
-            # on a read-only fd. <> creates when missing (an empty record is
-            # handled by the grace protocol) and never truncates. The grouped
-            # redirection scopes the stderr suppression to this open; a bare
-            # exec would silence stderr for the whole installer.
-            if ! { exec 9<>"${lock_file}"; } 2>/dev/null; then
-              echo "ERROR: Cannot open lock file for writing: ${lock_file}" >&2
-              exit 1
-            fi
-            if ! flock -w "$((deadline - SECONDS))" 9; then
-              echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
-              exit 1
-            fi
-            # A cross-namespace installer may have replaced the file after our
-            # open but before this flock: only the current inode may stand
-            # guard, otherwise release and re-poll.
-            if ! lock_fd_valid; then
-              flock -u 9
-              sleep 0.2
-              continue
-            fi
-            lock_owned=1
-            break
-          fi
-          sleep 0.2
-          continue
-        fi
-        # Existing file: wait for the kernel lock, which its owner (if any)
-        # holds for the whole install and loses on death.
-        # Read-write: NFS with server-side locking rejects exclusive flock on
-        # a read-only fd; <> never truncates an existing record. A record we
-        # cannot open read-write (a peer's restrictive-mode file) cannot be
-        # judged or flocked: wait for its holder to release or die.
-        if ! { exec 9<>"${lock_file}"; } 2>/dev/null; then
-          # READABLE but unwritable records can still be reclaimed safely by
-          # rename-verify — but only with the kernel lock taken on the new
-          # inode before proceeding.
-          if [ -r "${lock_file}" ] && try_claim_lock; then
-            if [ -L "${lock_file}" ] || [ ! -f "${lock_file}" ]; then
-              sleep 0.2
-              continue
-            fi
-            if ! { exec 9<>"${lock_file}"; } 2>/dev/null; then
-              sleep 0.2
-              continue
-            fi
-            if ! flock -w "$((deadline - SECONDS))" 9; then
-              echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
-              exit 1
-            fi
-            if ! lock_fd_valid; then
-              flock -u 9
-              sleep 0.2
-              continue
-            fi
-            lock_owned=1
-            break
-          fi
-          sleep 0.2
-          continue
-        fi
-        # A symlink or a replacement may have appeared between the pre-open
-        # validation and this open: only an open onto a non-symlink regular
-        # file at the lock path is accepted; anything else is retried like
-        # any other transient displacement.
-        if ! lock_fd_valid; then
-          sleep 0.2
-          continue
-        fi
-        if ! flock -w "$((deadline - SECONDS))" 9; then
-          echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
-          exit 1
-        fi
-        # The kernel lock guards an inode, not the name: if the file was
-        # replaced while we waited, our lock is on a retired inode and must
-        # not authorize reclaiming the current one — release and re-poll, the
-        # next round locks the current inode and waits on its holder.
-        if ! lock_fd_valid; then
-          flock -u 9
-          sleep 0.2
-          continue
-        fi
-        # A no-flock acquirer may have created the file while we waited on the
-        # kernel lock; yield back if one is live.
-        if holder_alive; then
-          flock -u 9
-          sleep 0.2
-          continue
-        fi
-        # Take the name: judge the record we are about to remove with one
-        # read, then rename aside and restore any content that grew a new
-        # numeric owner between that read and the mv.
-        owner_pid="$(pid_of)"
-        if record_live "${owner_pid}"; then
-          flock -u 9
-          sleep 0.2
-          continue
-        fi
-        trash="${lock_file}.stale.$$"
-        if ! mv "${lock_file}" "${trash}" 2>/dev/null; then
-          flock -u 9
-          sleep 0.2
-          continue
-        fi
-        tpid="$(tail -n 1 "${trash}" 2>/dev/null || true)"
-        if [ "${tpid}" != "${owner_pid}" ] && [[ "${tpid}" =~ ^[0-9]+$ ]]; then
-          if ln -- "${trash}" "${lock_file}" 2>/dev/null; then
-            rm -f "${trash}"
-          fi
-          flock -u 9
-          sleep 0.2
-          continue
-        fi
-        rm -f "${trash}"
-        if ! publish_claim; then
-          # A no-flock acquirer created the name between our mv and our
-          # publish; its pid is live for the next round's gate.
-          flock -u 9
-          sleep 0.2
-          continue
-        fi
-        # Re-lock the CLAIMED inode: the retired one must not stand guard for
-        # an install performed under the new file's name. The grouped open
-        # scopes its stderr suppression and survives failure gracefully.
-        if ! { exec 9<>"${lock_file}"; } 2>/dev/null; then
-          sleep 0.2
-          continue
-        fi
-        if ! flock -w "$((deadline - SECONDS))" 9; then
-          echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
-          exit 1
-        fi
-        if ! lock_fd_valid; then
-          flock -u 9
-          sleep 0.2
-          continue
-        fi
-        lock_owned=1
-        break
-      done
-    else
-      while :; do
-        # Type check BEFORE any record read (try_claim_lock tails the file).
-        state=0
-lock_path_state || state=$?
-        case ${state} in
-          0|1) : ;;  # regular/missing: the record-read paths handle them
-          2) : ;;  # symlink: never read through it; the deadline gate below
-          *) echo "ERROR: Lock path is not a regular file: ${lock_file}" >&2; exit 1 ;;
-        esac
-        # Symlink retries skip the claim (state 2) but always reach the
-        # deadline check, so a persistent symlink ends in the budget timeout.
-        if [ "${state}" != "2" ] && try_claim_lock; then
-          # shellcheck disable=SC2034  # acquisition marker for this subshell
-          lock_owned=1
-          break
-        fi
-        if [[ "${SECONDS}" -ge "${deadline}" ]]; then
-          echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
-          exit 1
-        fi
+             if ! flock -w "$((deadline - SECONDS))" 9; then
+               echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
+               exit 1
+             fi
+             if ! lock_fd_valid; then
+               flock -u 9
+               sleep 0.2
+               continue
+             fi
+             lock_owned=1
+             break
+           fi
+           sleep 0.2
+           continue ;;
+        2) sleep 0.2; continue ;;  # symlink: never read through it
+        *) echo "ERROR: Lock path is not a regular file: ${lock_file}" >&2; exit 1 ;;
+      esac
+      # Take the kernel lock on the stable inode first; ownership decisions
+      # happen only while it is held.
+      if ! { exec 9<>"${lock_file}"; } 2>/dev/null; then
         sleep 0.2
-      done
-    fi
+        continue
+      fi
+      if ! flock -w "$((deadline - SECONDS))" 9; then
+        echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
+        exit 1
+      fi
+      if ! lock_fd_valid; then
+        flock -u 9
+        sleep 0.2
+        continue
+      fi
+      # A live no-flock holder (or a foreign-namespace heartbeat): wait.
+      if holder_alive; then
+        flock -u 9
+        sleep 0.2
+        continue
+      fi
+      # Dead owner (or none): rewrite the record under the held lock. The
+      # inode never changes, so every flock is on the same object.
+      rewrite_record
+      lock_owned=1
+      break
+    done
+  else
+    while :; do
+      # Type check BEFORE any record read (pid_of tails the file). The
+      # deadline check runs after the type gate so a persistent symlink
+      # cannot skip it, but claimable states (0/1) claim first: an
+      # uncontended claim is instant, and a zero budget must still reach
+      # the download stage.
+      state=0
+      lock_path_state || state=$?
+      case ${state} in
+        0) : ;;
+        1) if publish_claim; then lock_owned=1; break; fi
+           sleep 0.2
+           continue ;;
+        2) sleep 0.2; continue ;;  # symlink: never read through it
+        *) echo "ERROR: Lock path is not a regular file: ${lock_file}" >&2; exit 1 ;;
+      esac
+      if [[ "${SECONDS}" -ge "${deadline}" ]]; then
+        echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
+        exit 1
+      fi
+      # No flock: ownership is the pid record alone, and this host may not
+      # even be able to write it. A live record is waited on; an unreadable
+      # record cannot be judged and is waited on too. A dead/absent-owner
+      # record is reclaimed by REWRITING THE CONTENT (never renaming), so
+      # concurrent observers always see a complete record.
+      if [ ! -r "${lock_file}" ]; then
+        sleep 0.2
+        continue
+      fi
+      if holder_alive; then
+        sleep 0.2
+        continue
+      fi
+      rewrite_record && { lock_owned=1; break; }
+      sleep 0.2
+    done
+  fi
   }
-  # Ownership re-verification: a waiter's recovery can displace a fresh
-  # claim (its record is discarded when a third installer takes the vacant
-  # name first), and the displaced claimant must not proceed to replace
-  # the destination — re-acquire like any other waiter until the record
-  # is ours again.
-  acquire_lock
+  # Ownership re-verification: if our record is not the file's last line
+  # (a concurrent rewrite won), re-acquire like any other waiter.
   until [ "$(pid_of)" = "${lock_owner_pid}" ]; do
-    lock_owned=""
+    acquire_lock
+    [ "$(pid_of)" = "${lock_owner_pid}" ] && break
     if [[ "${SECONDS}" -ge "${deadline}" ]]; then
       echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
       exit 1
     fi
-    acquire_lock
+    sleep 0.2
   done
   lock_owned=1
 
