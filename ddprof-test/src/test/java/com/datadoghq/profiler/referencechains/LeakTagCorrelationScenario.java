@@ -505,10 +505,6 @@ public final class LeakTagCorrelationScenario {
     }
   }
 
-  /**
-   * Ranks eligible {@code byte[]} chains by tag and incarnation match and records gate violations.
-   * Tight mode checks correlation even when the walk cannot name the retaining field.
-   */
   private static ScanResult scan(Path scratchDumpPath, boolean tightWindow) throws Exception {
     if (!Files.exists(scratchDumpPath)) {
       return null;
@@ -517,6 +513,14 @@ public final class LeakTagCorrelationScenario {
     try (InputStream in = Files.newInputStream(scratchDumpPath)) {
       events = JfrLoaderToolkit.loadEvents(in);
     }
+    return scan(events, tightWindow);
+  }
+
+  /**
+   * Ranks eligible {@code byte[]} chains by tag and incarnation match and records gate violations.
+   * Tight mode checks correlation even when the walk cannot name the retaining field.
+   */
+  static ScanResult scan(IItemCollection events, boolean tightWindow) {
     ScanResult result = new ScanResult();
     Map<Long, List<Long>> liveIncarnations = null;
 
