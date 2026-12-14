@@ -237,7 +237,12 @@ mkdir -p "${PARENT_DIR}"
     [[ -n "${heartbeat_pid:-}" ]] && kill "${heartbeat_pid}" 2>/dev/null
     [[ -n "${archive}" ]] && rm -f "${archive}"
     [[ -n "${stage}" ]] && rm -rf "${stage}"
-    [[ -n "${old_dest:-}" ]] && rm -rf "${old_dest}"
+    # The aside copy is the only copy of the previous JDK between the
+    # rename-aside and the publication: an interrupted run must preserve it
+    # (the success path deletes it explicitly once the new tree is in place).
+    if [[ -n "${old_dest:-}" && -e "${old_dest}" ]]; then
+      echo "WARN: Previous Zing installation preserved at ${old_dest}" >&2
+    fi
     # The lock file is never unlinked: keeping the inode stable matters while
     # a waiter holds flock on it; stale pids are reclaimed by liveness on the
     # next run, and the file's pid records are always advisory.
