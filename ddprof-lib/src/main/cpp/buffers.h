@@ -192,12 +192,12 @@ public:
     static_assert(MAX_STRING_LENGTH < (1 << 14), "the length field holds at most two varint bytes");
     const int length_at = _offset;
     int length_width = capped < 0x80 ? 1 : 2;
+    assert(static_cast<int>(_offset + length_width + capped) < limit());
     _offset += length_width;
     put(v, ascii);
     u32 out_len = ascii + static_cast<u32>(toStandardUtf8(v + ascii, len - ascii, _data + _offset,
                                                           MAX_STRING_LENGTH - ascii));
     _offset += static_cast<int>(out_len - ascii);
-    assert(_offset < limit());
     if (length_width == 2 && out_len < 0x80) {
       std::memmove(_data + length_at + 1, _data + length_at + 2, out_len);
       _offset--;

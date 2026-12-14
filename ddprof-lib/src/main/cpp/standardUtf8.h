@@ -11,7 +11,7 @@
 #include <cstring>
 
 // Returns the length of the leading ASCII run of v[0..len). Tests 16 bytes per step as two
-// 8-byte words, several times faster than a byte loop; memcpy keeps unaligned loads defined.
+// 8-byte words; memcpy keeps unaligned loads defined.
 inline uint32_t asciiPrefixLength(const char *v, uint32_t len) {
   const uint64_t high_bits = 0x8080808080808080ULL;
   uint32_t i = 0;
