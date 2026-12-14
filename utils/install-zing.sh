@@ -514,12 +514,14 @@ mkdir -p "${PARENT_DIR}"
           sleep 0.2
           continue
         fi
-        # A symlink may have appeared between the pre-open validation and
-        # this open: only an open onto a regular file at the lock path is
-        # accepted.
-        if [[ "$(inode_of /dev/fd/9)" != "$(inode_of "${lock_file}")" ]] || [ ! -f "${lock_file}" ]; then
-          echo "ERROR: Lock path is not a regular file: ${lock_file}" >&2
-          exit 1
+        # A symlink or a replacement may have appeared between the pre-open
+        # validation and this open: only an open onto a non-symlink regular
+        # file at the lock path is accepted; anything else is retried like
+        # any other transient displacement.
+        if [ -L "${lock_file}" ] || [ ! -f "${lock_file}" ] ||
+           [[ "$(inode_of /dev/fd/9)" != "$(inode_of "${lock_file}")" ]]; then
+          sleep 0.2
+          continue
         fi
         if ! flock -w "$((deadline - SECONDS))" 9; then
           echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
