@@ -186,7 +186,24 @@ jobs:
           # restore is dropped so it cannot block the installer as unmanaged
           # non-empty content.
           JDK_DIR="jdks/jdk${{ matrix.java_variant }}"
+          cache_hit=false
           if [ -d "${JDK_DIR}" ] && [ -x "${JDK_DIR}/bin/java" ]; then
+            cache_hit=true
+          fi
+          # A Zing entry without the pinned marker is unusable downstream:
+          # setup_cached_java rejects it and every test job re-downloads.
+          # Surface it here so the refresh reinstalls (or fails) instead of
+          # reporting success over an invalid entry. Musl matrices carry no
+          # Zing variants, so this only runs in the glibc producers.
+          if [ "${cache_hit}" = "true" ] && [[ "${{ matrix.java_variant }}" == *-zing ]]; then
+            ZING_VARIANT="${{ matrix.java_variant }}"
+            EXPECTED_SHA=$(./utils/install-zing.sh --print-sha256 \
+              --version="${ZING_VARIANT%-zing}" --arch="amd64")
+            if [ "$(cat "${JDK_DIR}/.zing-sha256" 2>/dev/null || true)" != "${EXPECTED_SHA}" ]; then
+              cache_hit=false
+            fi
+          fi
+          if [ "${cache_hit}" = "true" ]; then
             echo "cache-hit=true" >> $GITHUB_OUTPUT
           else
             rm -rf -- "${JDK_DIR}"
@@ -258,7 +275,24 @@ jobs:
           # restore is dropped so it cannot block the installer as unmanaged
           # non-empty content.
           JDK_DIR="jdks/jdk${{ matrix.java_variant }}"
+          cache_hit=false
           if [ -d "${JDK_DIR}" ] && [ -x "${JDK_DIR}/bin/java" ]; then
+            cache_hit=true
+          fi
+          # A Zing entry without the pinned marker is unusable downstream:
+          # setup_cached_java rejects it and every test job re-downloads.
+          # Surface it here so the refresh reinstalls (or fails) instead of
+          # reporting success over an invalid entry. Musl matrices carry no
+          # Zing variants, so this only runs in the glibc producers.
+          if [ "${cache_hit}" = "true" ] && [[ "${{ matrix.java_variant }}" == *-zing ]]; then
+            ZING_VARIANT="${{ matrix.java_variant }}"
+            EXPECTED_SHA=$(./utils/install-zing.sh --print-sha256 \
+              --version="${ZING_VARIANT%-zing}" --arch="amd64")
+            if [ "$(cat "${JDK_DIR}/.zing-sha256" 2>/dev/null || true)" != "${EXPECTED_SHA}" ]; then
+              cache_hit=false
+            fi
+          fi
+          if [ "${cache_hit}" = "true" ]; then
             echo "cache-hit=true" >> $GITHUB_OUTPUT
           else
             rm -rf -- "${JDK_DIR}"
@@ -313,7 +347,24 @@ jobs:
           # restore is dropped so it cannot block the installer as unmanaged
           # non-empty content.
           JDK_DIR="jdks/jdk${{ matrix.java_variant }}"
+          cache_hit=false
           if [ -d "${JDK_DIR}" ] && [ -x "${JDK_DIR}/bin/java" ]; then
+            cache_hit=true
+          fi
+          # A Zing entry without the pinned marker is unusable downstream:
+          # setup_cached_java rejects it and every test job re-downloads.
+          # Surface it here so the refresh reinstalls (or fails) instead of
+          # reporting success over an invalid entry. Musl matrices carry no
+          # Zing variants, so this only runs in the glibc producers.
+          if [ "${cache_hit}" = "true" ] && [[ "${{ matrix.java_variant }}" == *-zing ]]; then
+            ZING_VARIANT="${{ matrix.java_variant }}"
+            EXPECTED_SHA=$(./utils/install-zing.sh --print-sha256 \
+              --version="${ZING_VARIANT%-zing}" --arch="aarch64")
+            if [ "$(cat "${JDK_DIR}/.zing-sha256" 2>/dev/null || true)" != "${EXPECTED_SHA}" ]; then
+              cache_hit=false
+            fi
+          fi
+          if [ "${cache_hit}" = "true" ]; then
             echo "cache-hit=true" >> $GITHUB_OUTPUT
           else
             rm -rf -- "${JDK_DIR}"
@@ -383,7 +434,24 @@ jobs:
           # restore is dropped so it cannot block the installer as unmanaged
           # non-empty content.
           JDK_DIR="jdks/jdk${{ matrix.java_variant }}"
+          cache_hit=false
           if [ -d "${JDK_DIR}" ] && [ -x "${JDK_DIR}/bin/java" ]; then
+            cache_hit=true
+          fi
+          # A Zing entry without the pinned marker is unusable downstream:
+          # setup_cached_java rejects it and every test job re-downloads.
+          # Surface it here so the refresh reinstalls (or fails) instead of
+          # reporting success over an invalid entry. Musl matrices carry no
+          # Zing variants, so this only runs in the glibc producers.
+          if [ "${cache_hit}" = "true" ] && [[ "${{ matrix.java_variant }}" == *-zing ]]; then
+            ZING_VARIANT="${{ matrix.java_variant }}"
+            EXPECTED_SHA=$(./utils/install-zing.sh --print-sha256 \
+              --version="${ZING_VARIANT%-zing}" --arch="aarch64")
+            if [ "$(cat "${JDK_DIR}/.zing-sha256" 2>/dev/null || true)" != "${EXPECTED_SHA}" ]; then
+              cache_hit=false
+            fi
+          fi
+          if [ "${cache_hit}" = "true" ]; then
             echo "cache-hit=true" >> $GITHUB_OUTPUT
           else
             rm -rf -- "${JDK_DIR}"

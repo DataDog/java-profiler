@@ -371,7 +371,8 @@ mkdir -p "${PARENT_DIR}"
       # A new acquirer's pid landed between our read and the mv: give the
       # name back with its bytes. The acquirer's own claim re-verification
       # (last line == its pid) catches any residual swap.
-      mv "${trash}" "${lock_file}" 2>/dev/null || rm -f "${trash}"
+      mv -n "${trash}" "${lock_file}" 2>/dev/null
+      rm -f "${trash}"
       return 1
     fi
     rm -f "${trash}"
@@ -477,7 +478,8 @@ mkdir -p "${PARENT_DIR}"
       fi
       tpid="$(tail -n 1 "${trash}" 2>/dev/null || true)"
       if [ "${tpid}" != "${owner_pid}" ] && [[ "${tpid}" =~ ^[0-9]+$ ]]; then
-        mv "${trash}" "${lock_file}" 2>/dev/null || rm -f "${trash}"
+        mv -n "${trash}" "${lock_file}" 2>/dev/null
+        rm -f "${trash}"
         flock -u 9
         sleep 0.2
         continue
