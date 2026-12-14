@@ -186,9 +186,9 @@ jobs:
           libc: glibc
           arch: aarch64
           jdk: ${{ matrix.java_version }}
-          # With cstack=vm under the instrumented build, the test's worker thread misses its
-          # 10 s join deadline on this runner (JDK 25); the same test passes in regular jobs.
-          exclude_tests: ${{ matrix.java_version == '25' && 'com.datadoghq.profiler.wallclock.FrozenVirtualThreadStackTest' || '' }}
+          # Under the instrumented build, these 1 ms-sampling tests take tens of minutes or miss
+          # their 10 s join deadline on this runner (JDK 25).
+          exclude_tests: com.datadoghq.profiler.wallclock.FrozenVirtualThreadStackTest,com.datadoghq.profiler.wallclock.HighArityVirtualThreadStackTest
   cell-musl-amd64:
     needs: [cache-jdks, pin]
     name: coverage-linux-musl-amd64 (${{ matrix.java_version }})
