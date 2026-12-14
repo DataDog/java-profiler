@@ -5,7 +5,7 @@ title: glibc-arm64-openj9-jdk8
 
 ## glibc-arm64-openj9-jdk8 - ✅ PASS
 
-**Date:** 2026-12-14 00:02:43 EST
+**Date:** 2026-12-14 05:52:41 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,9 +28,9 @@ title: glibc-arm64-openj9-jdk8
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 19 |
-| Sample Rate | 0.32/sec |
-| Health Score | 20% |
+| CPU Samples | 26 |
+| Sample Rate | 0.43/sec |
+| Health Score | 27% |
 | Threads | 6 |
 | Allocations | 0 |
 
@@ -38,9 +38,9 @@ title: glibc-arm64-openj9-jdk8
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 15 |
-| Sample Rate | 0.25/sec |
-| Health Score | 16% |
+| CPU Samples | 11 |
+| Sample Rate | 0.18/sec |
+| Health Score | 11% |
 | Threads | 7 |
 | Allocations | 0 |
 
@@ -48,26 +48,26 @@ title: glibc-arm64-openj9-jdk8
 <summary>CPU Timeline (1 unique values: 14-14 cores)</summary>
 
 ```
-1797224309 14
-1797224314 14
-1797224319 14
-1797224324 14
-1797224329 14
-1797224334 14
-1797224339 14
-1797224344 14
-1797224349 14
-1797224354 14
-1797224359 14
-1797224364 14
-1797224369 14
-1797224374 14
-1797224379 14
-1797224384 14
-1797224389 14
-1797224394 14
-1797224399 14
-1797224404 14
+1797245351 14
+1797245356 14
+1797245361 14
+1797245366 14
+1797245371 14
+1797245376 14
+1797245381 14
+1797245386 14
+1797245391 14
+1797245396 14
+1797245401 14
+1797245406 14
+1797245411 14
+1797245416 14
+1797245421 14
+1797245426 14
+1797245431 14
+1797245436 14
+1797245441 14
+1797245446 14
 ```
 </details>
 
