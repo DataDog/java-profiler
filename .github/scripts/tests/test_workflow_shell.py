@@ -195,8 +195,10 @@ printf complete > "$3"
         script = step_script("release-alert.yml", "Find release draft")
         self.stub("bin/timeout", '[[ "$1" == 20 && "$2" == gh ]]\nshift\nexec "$@"\n')
         self.stub("bin/sleep", '[[ "$1" == 5 ]]\n')
-        self.stub("bin/gh", '''[[ $# == 8 && "$1" == release && "$2" == view && "$3" == --json && "$4" == isDraft,url ]] || exit 97
-[[ "$5" == --jq && "$6" == 'select(.isDraft) | .url' && "$7" == -- && "$8" == v_1.53.0 ]] || exit 97
+        self.stub("bin/gh", '''case "$*" in
+  "api --paginate repos/example.test/releases?per_page=100 --jq .[] | select(.tag_name == env.GITHUB_REF_NAME and .draft) | .html_url") ;;
+  *) exit 97 ;;
+esac
 printf 'lookup\\n' >> gh-called
 [[ $(wc -l < gh-called) -gt "$FAILURES" ]] || exit 1
 printf '%s' "$LOOKUP_URL"
@@ -204,14 +206,18 @@ printf '%s' "$LOOKUP_URL"
         output = self.sandbox / "github outputs"
         called = self.sandbox / "gh-called"
         url = "https://example.test/releases/tag/untagged-abc"
+        # (known DRAFT_URL input, lookup output, failures, lookups, marker, exit)
         cases = ((url, "", 0, 0, True, 0), ("", url, 0, 1, True, 0),
-                 ("", url, 2, 3, True, 0), ("", "", 0, 1, False, 0), ("", "", 3, 3, False, 1))
+                 ("", url, 2, 3, True, 0), ("", "", 0, 1, False, 0), ("", "", 3, 3, False, 1),
+                 # duplicate drafts: the first draft wins
+                 ("", url + "\nhttps://example.test/duplicate", 0, 1, True, 0))
         for known, looked_up, failures, lookups, expect_marker, status in cases:
             with self.subTest(known=known, looked_up=looked_up, failures=failures):
                 output.unlink(missing_ok=True)
                 called.unlink(missing_ok=True)
                 stdout = self.run_step(script, expected_exit=status, GITHUB_OUTPUT=str(output),
                                        DRAFT_URL=known, GITHUB_REF_NAME="v_1.53.0",
+                                       GH_REPO="example.test",
                                        LOOKUP_URL=looked_up, FAILURES=str(failures))
                 self.assertEqual(called.read_text().count("lookup\n") if called.exists() else 0, lookups)
                 self.assertEqual(output.exists(), expect_marker)

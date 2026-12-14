@@ -5,6 +5,9 @@ run-name: Release ${{ inputs.release_tag }} ${{ github.event.ref_name }}
 concurrency:
   group: release-draft-${{ inputs.release_tag || github.ref_name }}
   cancel-in-progress: false
+  # GitHub keeps one pending run per group by default; a newer manual dispatch
+  # would silently replace a queued tag-push run and skip its push-only alert.
+  queue: max
 on: 
   workflow_dispatch:
     inputs:

@@ -24,7 +24,14 @@ jobs:
         run: |
           if [ -z "$DRAFT_URL" ]; then
             for attempt in 1 2 3; do
-              if DRAFT_URL=$(timeout 20 gh release view --json isDraft,url --jq 'select(.isDraft) | .url' -- "$GITHUB_REF_NAME"); then
+              # The releases list is the only draft-aware lookup: the tags
+              # endpoint and `gh release view` can return a published release
+              # that shares the tag, which would hide a stranded draft. No
+              # pipeline: head would mask gh's exit status.
+              DRAFT_URL=""
+              if draft_urls=$(timeout 20 gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq \
+                  '.[] | select(.tag_name == env.GITHUB_REF_NAME and .draft) | .html_url'); then
+                DRAFT_URL=${draft_urls%%$'\n'*}
                 break
               fi
               if [ "$attempt" -eq 3 ]; then
