@@ -3,9 +3,9 @@ layout: default
 title: musl-x64-hotspot-jdk8
 ---
 
-## musl-x64-hotspot-jdk8 - ✅ PASS
+## musl-x64-hotspot-jdk8 - ⚠️ INCOMPLETE
 
-**Date:** 2026-12-14 10:33:48 EST
+**Date:** 2026-12-14 10:49:53 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,56 +18,56 @@ title: musl-x64-hotspot-jdk8
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 50 |
-| CPU Cores (end) | 59 |
+| CPU Cores (start) | 41 |
+| CPU Cores (end) | 58 |
 | Throttling | 0% |
 
 ### Test Results
 
-#### Scenario 1: Profiler-Only ✅
+#### Scenario 1: Profiler-Only ⚠️
 | Metric | Value |
 |--------|-------|
-| Status | PASS |
-| CPU Samples | 140 |
-| Sample Rate | 2.33/sec |
-| Health Score | 146% |
-| Threads | 9 |
-| Allocations | 0 |
+| Status | N/A |
+| CPU Samples | N/A |
+| Sample Rate | N/A/sec |
+| Health Score | N/A% |
+| Threads | N/A |
+| Allocations | N/A |
 
-#### Scenario 2: Tracer+Profiler ✅
+#### Scenario 2: Tracer+Profiler ⚠️
 | Metric | Value |
 |--------|-------|
-| Status | PASS |
-| CPU Samples | 115 |
-| Sample Rate | 1.92/sec |
-| Health Score | 120% |
-| Threads | 10 |
-| Allocations | 0 |
+| Status | N/A |
+| CPU Samples | N/A |
+| Sample Rate | N/A/sec |
+| Health Score | N/A% |
+| Threads | N/A |
+| Allocations | N/A |
 
 <details>
-<summary>CPU Timeline (2 unique values: 50-59 cores)</summary>
+<summary>CPU Timeline (2 unique values: 41-58 cores)</summary>
 
 ```
-1797262083 50
-1797262088 50
-1797262093 50
-1797262098 50
-1797262103 50
-1797262108 50
-1797262113 50
-1797262118 50
-1797262123 50
-1797262128 50
-1797262133 50
-1797262138 50
-1797262143 50
-1797262148 50
-1797262153 50
-1797262158 50
-1797262163 50
-1797262168 50
-1797262173 50
-1797262178 50
+1797263098 41
+1797263103 41
+1797263108 41
+1797263113 41
+1797263118 41
+1797263123 41
+1797263128 41
+1797263133 41
+1797263138 41
+1797263143 41
+1797263148 41
+1797263153 41
+1797263158 41
+1797263163 41
+1797263168 41
+1797263173 41
+1797263178 41
+1797263183 41
+1797263188 41
+1797263193 41
 ```
 </details>
 

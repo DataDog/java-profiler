@@ -3,9 +3,9 @@ layout: default
 title: glibc-x64-zing-jdk21
 ---
 
-## glibc-x64-zing-jdk21 - ⚠️ QUARANTINED (non-gating)
+## glibc-x64-zing-jdk21 - ⚠️ INCOMPLETE
 
-**Date:** 2026-12-11 09:08:59 EST
+**Date:** 2026-12-14 10:49:52 EST
 
 ### Configuration
 | Setting | Value |
@@ -19,7 +19,7 @@ title: glibc-x64-zing-jdk21
 | Metric | Value |
 |--------|-------|
 | CPU Cores (start) | 87 |
-| CPU Cores (end) | 87 |
+| CPU Cores (end) | 67 |
 | Throttling | 0% |
 
 ### Test Results
@@ -27,47 +27,47 @@ title: glibc-x64-zing-jdk21
 #### Scenario 1: Profiler-Only ⚠️
 | Metric | Value |
 |--------|-------|
-| Status | QUARANTINED |
-| CPU Samples | 138 |
-| Sample Rate | 2.30/sec |
-| Health Score | 144% |
-| Threads | 0 |
-| Allocations | 70 |
+| Status | N/A |
+| CPU Samples | N/A |
+| Sample Rate | N/A/sec |
+| Health Score | N/A% |
+| Threads | N/A |
+| Allocations | N/A |
 
 #### Scenario 2: Tracer+Profiler ⚠️
 | Metric | Value |
 |--------|-------|
-| Status | QUARANTINED |
-| CPU Samples | 33 |
-| Sample Rate | 0.55/sec |
-| Health Score | 34% |
-| Threads | 0 |
-| Allocations | 10 |
+| Status | N/A |
+| CPU Samples | N/A |
+| Sample Rate | N/A/sec |
+| Health Score | N/A% |
+| Threads | N/A |
+| Allocations | N/A |
 
 <details>
-<summary>CPU Timeline (1 unique values: 87-87 cores)</summary>
+<summary>CPU Timeline (3 unique values: 67-87 cores)</summary>
 
 ```
-1796997778 87
-1796997783 87
-1796997788 87
-1796997793 87
-1796997798 87
-1796997803 87
-1796997808 87
-1796997813 87
-1796997818 87
-1796997823 87
-1796997828 87
-1796997833 87
-1796997838 87
-1796997843 87
-1796997848 87
-1796997853 87
-1796997858 87
-1796997863 87
-1796997868 87
-1796997873 87
+1797263117 87
+1797263122 87
+1797263127 87
+1797263132 87
+1797263137 84
+1797263142 84
+1797263147 84
+1797263152 84
+1797263157 84
+1797263162 84
+1797263167 84
+1797263172 84
+1797263177 84
+1797263182 84
+1797263187 84
+1797263192 84
+1797263197 84
+1797263202 84
+1797263207 84
+1797263212 84
 ```
 </details>
 
