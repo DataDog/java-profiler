@@ -16,6 +16,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 import org.openjdk.jmc.common.IMCType;
 import org.openjdk.jmc.common.item.IItem;
 import org.openjdk.jmc.common.item.IItemCollection;
@@ -403,13 +404,19 @@ public final class LeakTagCorrelationScenario {
       }
       Thread.sleep(1000);
       System.gc();
-      // The first walk's CPU-cost debt can outlast this fixture. Drive the real
-      // walk and poll in the loose test; leave tight-window scheduling untouched.
-      if (debugBuild && !waitForRotation && ReferenceChainTestHooks.runReferenceChainPass0()) {
-        ReferenceChainTestHooks.pollReferenceChainTargets0();
-      }
       profiler.dump(scratchDumpPath);
       best = keepBest(best, scan(scratchDumpPath));
+    }
+
+    // The loose pass can leave tens of seconds of CPU-cost debt. Wait for the
+    // background walker without adding leak allocations or forcing a concurrent pass.
+    if (!waitForRotation && quality(best) < 3) {
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+      while (quality(best) < 3 && System.nanoTime() - deadline < 0) {
+        Thread.sleep(1000);
+        profiler.dump(scratchDumpPath);
+        best = keepBest(best, scan(scratchDumpPath));
+      }
     }
 
     System.out.println(resultLine(best));
