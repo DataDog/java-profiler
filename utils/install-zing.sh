@@ -347,7 +347,11 @@ mkdir -p "${PARENT_DIR}"
   # meantime — GNU mv -n only promises check-then-rename, which NFS can
   # interleave.
   publish_claim() {
-    local candidate="${lock_file}.claim.$$"
+    # A unique candidate per call: pid namespaces can share $$ while sharing
+    # a destination, and a same-named candidate opened by a second installer
+    # would rewrite the first one's published owner record.
+    local candidate
+    candidate=$(mktemp "${lock_file}.claim.XXXXXXXX") || return 1
     printf '%s\n' "${lock_owner_pid}" > "${candidate}" || { rm -f "${candidate}"; return 1; }
     if ln -- "${candidate}" "${lock_file}" 2>/dev/null; then
       rm -f "${candidate}"

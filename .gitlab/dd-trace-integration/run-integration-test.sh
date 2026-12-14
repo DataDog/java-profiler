@@ -252,6 +252,11 @@ log_info "jbang version: $(jbang version 2>&1 | head -1 || true)"
 # ========================================
 # Artifact Collection on Exit
 # ========================================
+# Initialized before the EXIT trap registers: a run that exits before a
+# scenario starts must not rm -rf a caller-owned directory inherited from
+# the environment.
+SCENARIO1_JFR_DIR=""
+SCENARIO2_JFR_DIR=""
 function collect_artifacts() {
   log_info "Collecting artifacts..."
 
