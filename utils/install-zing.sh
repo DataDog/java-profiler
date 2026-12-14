@@ -473,10 +473,36 @@ lock_path_state || state=$?
           2) sleep 0.2; continue ;;  # symlink: never read through it
           *) echo "ERROR: Lock path is not a regular file: ${lock_file}" >&2; exit 1 ;;
         esac
-        # An unreadable EXISTING record cannot be judged (an empty read
-        # looks ownerless): wait — the owner releases or dies. A missing
-        # file is the fresh-claim case below.
+        # Route by state: missing → fresh-claim publish (the atomic creator);
+        # unreadable existing → wait (cannot judge); readable existing → the
+        # open below (reclamation handled on open failure).
+        lock_path_state
+        state=$?
+        case ${state} in
+          0|2|3) : ;;
+          1) if publish_claim; then
+               # Read-write open + flock + validate the claimed inode.
+               if ! { exec 9<>"${lock_file}"; } 2>/dev/null; then
+                 sleep 0.2
+                 continue
+               fi
+               if ! flock -w "$((deadline - SECONDS))" 9; then
+                 echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
+                 exit 1
+               fi
+               if ! lock_fd_valid; then
+                 flock -u 9
+                 sleep 0.2
+                 continue
+               fi
+               lock_owned=1
+               break
+             fi
+             sleep 0.2
+             continue ;;
+        esac
         if [ -e "${lock_file}" ] && [ ! -r "${lock_file}" ]; then
+          # Unreadable record: cannot judge — wait.
           sleep 0.2
           continue
         fi
