@@ -518,8 +518,7 @@ mkdir -p "${PARENT_DIR}"
         # validation and this open: only an open onto a non-symlink regular
         # file at the lock path is accepted; anything else is retried like
         # any other transient displacement.
-        if [ -L "${lock_file}" ] || [ ! -f "${lock_file}" ] ||
-           [[ "$(inode_of /dev/fd/9)" != "$(inode_of "${lock_file}")" ]]; then
+        if ! lock_fd_valid; then
           sleep 0.2
           continue
         fi
