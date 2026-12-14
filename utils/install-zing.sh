@@ -293,18 +293,12 @@ mkdir -p "${PARENT_DIR}"
   # names the lock path's inode so the held kernel lock protects the read).
   # Outside the flock path (fd 9 closed), fall back to the pathname with
   # the type gate.
+  # Owner reads go through the VALIDATED fd 9 (/dev/fd/9) only — no
+  # pathname fallback. An empty result means "cannot judge" and every
+  # caller treats it as wait/retry.
   pid_of() {
-    if lock_fd_valid 2>/dev/null; then
-      tail -n 1 "/dev/fd/9" 2>/dev/null || true
-    elif [ -f "${lock_file}" ] && [ ! -L "${lock_file}" ] &&
-         [ -r "${lock_file}" ] && [ -s "${lock_file}" ] &&
-         [ "$(wc -c < "${lock_file}" 2>/dev/null || echo 99999)" -le 4096 ]; then
-      # No valid descriptor: fall back to the pathname ONLY when it is a
-      # small readable regular file — a FIFO would block the read past the
-      # deadline, and the size cap bounds the read even if the entry is
-      # swapped after this check.
-      tail -n 1 "${lock_file}" 2>/dev/null || true
-    fi
+    lock_fd_valid 2>/dev/null || return 0
+    tail -n 1 "/dev/fd/9" 2>/dev/null || true
   }
   # A pid number can be reused by an unrelated process after a successful
   # install left it behind; only a live process whose command line is this
@@ -495,7 +489,18 @@ mkdir -p "${PARENT_DIR}"
       lock_path_state || state=$?
       case ${state} in
         0) : ;;
-        1) if publish_claim; then lock_owned=1; break; fi
+        1) if publish_claim; then
+             if ! { exec 9<>"${lock_file}"; } 2>/dev/null; then
+               sleep 0.2
+               continue
+             fi
+             if ! lock_fd_valid; then
+               sleep 0.2
+               continue
+             fi
+             lock_owned=1
+             break
+           fi
            if [[ "${SECONDS}" -ge "${deadline}" ]]; then
              echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
              exit 1
@@ -510,11 +515,13 @@ mkdir -p "${PARENT_DIR}"
         exit 1
       fi
       # No flock: ownership is the pid record alone, and this host may not
-      # even be able to write it. A live record is waited on; an unreadable
-      # record cannot be judged and is waited on too. A dead/absent-owner
-      # record is reclaimed by REWRITING THE CONTENT (never renaming), so
-      # concurrent observers always see a complete record.
-      if [ ! -r "${lock_file}" ]; then
+      # even be able to write it. Open fd 9 on the validated record first so
+      # all owner reads go through the descriptor. A live record is waited
+      # on; an unreadable record cannot be judged and is waited on too. A
+      # dead/absent-owner record is reclaimed by REWRITING THE CONTENT
+      # (never renaming), so concurrent observers always see a complete
+      # record.
+      if ! { exec 9<>"${lock_file}"; } 2>/dev/null || ! lock_fd_valid; then
         sleep 0.2
         continue
       fi
