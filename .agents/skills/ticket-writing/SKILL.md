@@ -71,6 +71,7 @@ The `pr-writing` skill's style rules apply to every ticket text and comment.
 | In Review | Every planned PR is open and review is requested, after the pre-PR review gate |
 | Blocked | A dependency outside the assignee's control, such as another team or an external decision, stops all work |
 | Done | Every acceptance criterion has recorded passing evidence, including any `production-check` criteria |
+| Won't Fix | The team will not address the ticket, or the engineer withdrew the change after a failed production check; record why and clear `fixVersion` |
 
 - Move the status in the same session as the event that causes it, and say so in the
   comment.
@@ -80,7 +81,7 @@ The `pr-writing` skill's style rules apply to every ticket text and comment.
 - A blocked part, with other parts still moving, is recorded in a comment; the status
   does not change.
 - A parent ticket is In Progress while any of its child tickets is, and Done when all
-  of them are Done.
+  of them are Done or Won't Fix.
 - A merged PR with production checks still pending stays In Review. Its comment lists
   the pending checks. Merging alone is never Done.
 - When an artifact change merges, record the intended version as described in
