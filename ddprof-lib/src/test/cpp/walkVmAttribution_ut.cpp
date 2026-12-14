@@ -375,14 +375,8 @@ TEST_F(WalkVmNativePathTest, CallerFrameFromReturnSlotAttributesToTheCaller) {
 }  // namespace
 
 // ===========================================================================
-// CFA rules the shared DWARF step (advanceDwarfFrame) cannot follow.
-//
-// DwarfParser takes the CFA register straight off the wire (`cfa_reg =
-// getLeb()` under DW_CFA_def_cfa / _def_cfa_register / _def_cfa_sf), so a
-// function whose CFA is based on a register other than SP/FP -- x86_64 DWARF
-// numbers RBX 3, R12 12, and so on -- reaches the step's final branch. Both
-// walkers must stop there, with the trace truncated, rather than read the
-// "caller's" fp and pc out of the current frame's slots.
+// A CFA based on a register other than SP/FP (x86_64 RBX 3, R12 12, ...) reaches
+// the shared DWARF step's final branch: both walkers stop there, truncated.
 // ===========================================================================
 
 namespace {
@@ -516,14 +510,19 @@ TEST_F(WalkVmNativePathTest, WalkDwarfStopsOnAnUnhandledCfaRegister) {
     EXPECT_FALSE(truncated);
 }
 
-// A native gap leaves the trace complete only when Java frames follow and end on a root.
-TEST(JavaWalkReachesRootTest, OnlyFramesEndingOnARootRecoverANativeGap) {
-    ASGCT_CallFrame frames[2]{};
-    EXPECT_FALSE(Profiler::javaWalkReachesRoot(frames, 0));
-    frames[1].bci = BCI_ERROR;
-    EXPECT_FALSE(Profiler::javaWalkReachesRoot(frames, 2));
-    frames[1].bci = 0;
-    EXPECT_TRUE(Profiler::javaWalkReachesRoot(frames, 2));
+// A native gap is recovered only by a Java walk with a Java frame and no error frame.
+TEST(JavaWalkRecoversGapTest, NeedsAJavaFrameAndNoErrorFrame) {
+    auto frame = [](int bci) { ASGCT_CallFrame f{}; f.bci = bci; return f; };
+    const ASGCT_CallFrame java = frame(0), native = frame(BCI_NATIVE_FRAME), error = frame(BCI_ERROR);
+    EXPECT_FALSE(Profiler::javaWalkRecoversGap(nullptr, 0));
+    ASGCT_CallFrame recovered[] = {java, native};
+    EXPECT_TRUE(Profiler::javaWalkRecoversGap(recovered, 2));
+    ASGCT_CallFrame failed_with_continuation[] = {error, native};
+    EXPECT_FALSE(Profiler::javaWalkRecoversGap(failed_with_continuation, 2));
+    ASGCT_CallFrame error_below_java[] = {java, error};
+    EXPECT_FALSE(Profiler::javaWalkRecoversGap(error_below_java, 2));
+    ASGCT_CallFrame code_blob_only[] = {native};
+    EXPECT_FALSE(Profiler::javaWalkRecoversGap(code_blob_only, 1));
 }
 
 // Same row, same planted frame: walkVM stops at the leaf too, instead of reading

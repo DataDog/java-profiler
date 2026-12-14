@@ -974,7 +974,7 @@ bool Profiler::recordSample(void *ucontext, u64 counter, int tid,
       StackWalkRequest request = {event_type, lock_index, ucontext, frames + num_frames, max_remaining, &java_ctx, &truncated};
       num_frames += JVMSupport::walkJavaStack(request);
     }
-    if (native_gap && !javaWalkReachesRoot(frames + java_start, num_frames - java_start)) {
+    if (native_gap && !javaWalkRecoversGap(frames + java_start, num_frames - java_start)) {
       truncated = true;
     }
   

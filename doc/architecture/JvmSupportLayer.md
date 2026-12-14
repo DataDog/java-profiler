@@ -196,8 +196,8 @@ PCs retain the normal return-address attribution and PAC stripping.
 The walk stops at a row whose CFA rule it cannot follow, or whose return address
 is in another register. On arm64, `DW_OP_breg30` names LR, so a return-address
 expression on it also stops the walk. Such a stop marks the trace truncated
-unless the walk recovers: the VM walker's Java anchor fallback, or Java frames
-that follow a `cstack=dwarf` native walk and end on a root. An undefined return
+unless the walk recovers: the VM walker's Java anchor fallback, or a Java walk
+after a `cstack=dwarf` native walk that has a Java frame and no error frame. An undefined return
 address marks an outermost frame: it ends the walk without truncation.
 
 For arm64 compiled callers, `StackFrame::adjustSP()` also accounts for temporary
@@ -239,8 +239,8 @@ Recognized restorers whose saved context is invalid stop the walk under the same
 truncation rule.
 Linux also permits custom restorers through `SA_RESTORER`
 (`arch/arm64/kernel/signal.c`, `setup_return`). An exact `mov w8/x8, #139;
-svc #0` sequence outside the vDSO stops with truncation when signal CFI is
-absent, preventing the interrupted FP chain from fabricating callers.
+svc #0` sequence outside the vDSO stops the walk under the same truncation rule
+when signal CFI is absent, preventing the interrupted FP chain from fabricating callers.
 The kernel builds the same signal frame for these restorers. The walker does
 not trust the instruction pair alone to locate it outside the vDSO. It also
 trusts the restorer the kernel reports for a three-argument handler that

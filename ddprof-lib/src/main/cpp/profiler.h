@@ -364,10 +364,15 @@ private:
   }
 
 public:
-  // True when Java frames follow a native gap and end on a root rather than an
-  // error frame, so the gap leaves the trace complete at its root.
-  static bool javaWalkReachesRoot(const ASGCT_CallFrame *java_frames, int count) {
-    return count > 0 && java_frames[count - 1].bci != BCI_ERROR;
+  // True when the Java walk after a native gap recovered: it has a Java frame and no
+  // error frame. Native frames alone (a code blob, "JVM Continuation") do not count.
+  static bool javaWalkRecoversGap(const ASGCT_CallFrame *java_frames, int count) {
+    bool java = false;
+    for (int i = 0; i < count; i++) {
+      if (java_frames[i].bci == BCI_ERROR) return false;
+      java |= java_frames[i].bci != BCI_NATIVE_FRAME;
+    }
+    return java;
   }
   // Closes both thread-registration gates (see _engines_ready) and waits for
   // the hook calls already past them. Construct it only around an actual
