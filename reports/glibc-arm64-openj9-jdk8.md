@@ -5,7 +5,7 @@ title: glibc-arm64-openj9-jdk8
 
 ## glibc-arm64-openj9-jdk8 - ✅ PASS
 
-**Date:** 2026-12-14 09:55:12 EST
+**Date:** 2026-12-14 10:23:58 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: glibc-arm64-openj9-jdk8
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 22 |
-| CPU Cores (end) | 30 |
+| CPU Cores (start) | 44 |
+| CPU Cores (end) | 44 |
 | Throttling | 0% |
 
 ### Test Results
@@ -28,9 +28,9 @@ title: glibc-arm64-openj9-jdk8
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 27 |
-| Sample Rate | 0.45/sec |
-| Health Score | 28% |
+| CPU Samples | 23 |
+| Sample Rate | 0.38/sec |
+| Health Score | 24% |
 | Threads | 6 |
 | Allocations | 0 |
 
@@ -45,29 +45,29 @@ title: glibc-arm64-openj9-jdk8
 | Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (2 unique values: 22-30 cores)</summary>
+<summary>CPU Timeline (1 unique values: 44-44 cores)</summary>
 
 ```
-1797259483 22
-1797259488 22
-1797259493 22
-1797259498 22
-1797259503 22
-1797259508 22
-1797259513 22
-1797259518 22
-1797259523 22
-1797259528 22
-1797259533 22
-1797259538 22
-1797259543 30
-1797259548 30
-1797259553 30
-1797259558 30
-1797259563 30
-1797259568 30
-1797259573 30
-1797259578 30
+1797261590 44
+1797261595 44
+1797261600 44
+1797261605 44
+1797261610 44
+1797261615 44
+1797261620 44
+1797261625 44
+1797261630 44
+1797261635 44
+1797261640 44
+1797261645 44
+1797261650 44
+1797261655 44
+1797261660 44
+1797261665 44
+1797261670 44
+1797261675 44
+1797261680 44
+1797261685 44
 ```
 </details>
 
