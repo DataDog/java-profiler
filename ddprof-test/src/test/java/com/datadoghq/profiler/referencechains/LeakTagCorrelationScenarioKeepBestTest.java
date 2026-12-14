@@ -6,6 +6,7 @@
 package com.datadoghq.profiler.referencechains;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -56,6 +57,23 @@ public class LeakTagCorrelationScenarioKeepBestTest {
       best = LeakTagCorrelationScenario.keepBest(best, s);
     }
     return best;
+  }
+
+  @Test
+  void recognizesOnlyByteArraysRetainedByTheFixtureField() {
+    String fixture = LeakTagCorrelationScenario.class.getName();
+    String[] edges = {"element", "elementData", "LEAK_SINK", "static_field"};
+    assertTrue(LeakTagCorrelationScenario.isFixtureChain("byte[]", fixture, edges));
+    assertFalse(LeakTagCorrelationScenario.isFixtureChain("int[]", fixture, edges));
+    assertFalse(LeakTagCorrelationScenario.isFixtureChain("byte[]", "java.util.HexFormat", edges));
+    assertFalse(LeakTagCorrelationScenario.isFixtureChain("byte[]", fixture, null));
+    assertFalse(LeakTagCorrelationScenario.isFixtureChain("byte[]", fixture, new String[0]));
+    assertFalse(
+        LeakTagCorrelationScenario.isFixtureChain(
+            "byte[]", fixture, new String[] {"LEAK_SINK", "elementData", "static_field"}));
+    assertFalse(
+        LeakTagCorrelationScenario.isFixtureChain(
+            "byte[]", fixture, new String[] {"LEAK_SINK", "jni_global"}));
   }
 
   @Test
