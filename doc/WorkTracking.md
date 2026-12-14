@@ -224,13 +224,16 @@ result alone does not confirm coverage of the required checks.
      an infrastructure outage. Rerun the affected production checks. Use the
      signal that the
      [production verification table](#production-verification-for-a-library)
-     names for the change kind. A re-land of a reverted change is the same
-     candidate when it applies the same diff. Record the re-land commit.
+     names for the change kind. A re-land merges a reverted change again. It
+     is the same candidate when it applies the same diff, with no conflict
+     resolution or added changes. Record the re-land commit. Any other re-land
+     is a replacement candidate.
    - **Replacement candidate:** the candidate meets **Ready for Deploy** again,
      including the independent verifier. It then goes through steps 1 and 2.
      It needs fresh passing evidence for every acceptance criterion.
    - **Withdrawn:** record why on the ticket. Move the ticket to Won't Fix,
-     not Done, and clear `fixVersion`. Track any separate corrective work in a
+     not Done. Clear `fixVersion` unless a published release contains the
+     change. Track any separate corrective work in a
      linked Intent ticket.
 
    Run each recheck on a release, run, or session that includes the candidate,
@@ -248,7 +251,7 @@ result alone does not confirm coverage of the required checks.
 | --- | --- |
 | Ships in the library artifact | The [release train](building/ReleaseTrain.md) publishes the release containing the change to Maven Central. Verification completes when that release's dd-trace-java dependency bump PR merges with green CI, including profiling integration tests. When the bump is skipped because the release is older than dd-trace-java's pin, verify on publication instead: confirm the change is present in the published release and record the skip warning on the ticket. Track customer telemetry at release level, not per ticket. |
 | Repository machinery (CI, hooks, release automation, `utils/` scripts) | Verify the machinery's next real run on `main` after merge. After recovery, use a later real run on `main` that includes the candidate or its same-candidate re-land. |
-| Agent configuration (`AGENTS.md`, skills) | The assignee verifies the changed rule on `main` in a fresh agent session with normal harness settings. The session must do real tracked work on another ticket that exercises the rule. Leave the check pending until such a session occurs. If no other ticket exercises the rule within 4 weeks after merge, the assignee links an open ticket whose work will exercise the rule, or files one. When the rule applies only on a rare or failure path, such as a failed production check, the engineer may accept a fresh-session test drive on `main` that exercises the rule instead. If verification is still pending 4 weeks after the ticket is linked or filed, the engineer decides whether the criterion stays pending or changes, and records the decision on the original ticket. Record the result and session on the original ticket. |
+| Agent configuration (`AGENTS.md`, skills) | The assignee verifies the changed rule on `main` in a fresh agent session with normal harness settings. The session must do real tracked work on another ticket that exercises the rule. Leave the check pending until such a session occurs. If no other ticket exercises the rule within 4 weeks after merge, the assignee links an open ticket whose work will exercise the rule, or files one. When the rule applies only on a rare or failure path, such as a failed production check, the engineer may accept a fresh-session test drive on `main` that exercises the rule instead of real tracked work, and records that decision on the original ticket. If verification is still pending 4 weeks after the ticket is linked or filed, the engineer decides whether the criterion stays pending or changes, and records the decision on the original ticket. Record the result and session on the original ticket. |
 | Docs only, with no operational effect | No `production-check` criteria by default. |
 
 If more than one kind applies, use the strictest verification that applies.
@@ -292,7 +295,7 @@ The phases describe the work; Jira status describes where the ticket stands.
 | In Review | Every planned PR is open and review is requested after the pre-PR gate. After merge, keep this status while production checks are pending. |
 | Blocked | An external dependency outside the assignee's control stops all work. If only part is blocked, record it without changing status. |
 | Done | Every acceptance criterion has recorded passing evidence, including any required production checks. Merge alone does not qualify. |
-| Won't Fix | The team will not address the ticket, or the engineer withdrew the change after a failed production check. Record why on the ticket and clear `fixVersion`. |
+| Won't Fix | The team will not address the ticket, or the engineer withdrew the change after a failed production check. Record why on the ticket. Clear `fixVersion` unless a published release contains the change. |
 
 ## Gaps
 

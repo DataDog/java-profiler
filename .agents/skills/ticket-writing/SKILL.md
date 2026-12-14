@@ -57,7 +57,8 @@ The `pr-writing` skill's style rules apply to every ticket text and comment.
   candidate, and name the earlier commit and its result.
 - **Recovery.** Record the results of recovery from a failed production check in a
   comment labeled `Recovery`. They are evidence only for a criterion that tests
-  recovery, on the exact candidate; see [Deploy](../../../doc/WorkTracking.md#deploy--ship-and-verify-in-production).
+  recovery, on the exact candidate. A re-land of a reverted change with the same diff
+  is the same candidate; record its commit. See [Deploy](../../../doc/WorkTracking.md#deploy--ship-and-verify-in-production).
 - **Links, not bare names.** Every commit, PR and branch is a link. A link to an
   unpushed commit does not resolve, so push first, or add the links after the push.
 - **No line numbers.** Refer to files and symbols; line numbers go stale.
@@ -71,7 +72,7 @@ The `pr-writing` skill's style rules apply to every ticket text and comment.
 | In Review | Every planned PR is open and review is requested, after the pre-PR review gate |
 | Blocked | A dependency outside the assignee's control, such as another team or an external decision, stops all work |
 | Done | Every acceptance criterion has recorded passing evidence, including any `production-check` criteria |
-| Won't Fix | The team will not address the ticket, or the engineer withdrew the change after a failed production check; record why and clear `fixVersion` |
+| Won't Fix | The team will not address the ticket, or the engineer withdrew the change after a failed production check; record why, and clear `fixVersion` unless a published release contains the change |
 
 - Move the status in the same session as the event that causes it, and say so in the
   comment.
@@ -81,7 +82,8 @@ The `pr-writing` skill's style rules apply to every ticket text and comment.
 - A blocked part, with other parts still moving, is recorded in a comment; the status
   does not change.
 - A parent ticket is In Progress while any of its child tickets is, and Done when all
-  of them are Done or Won't Fix.
+  of them are Done or Won't Fix and the parent's own criteria have passing evidence.
+  A parent whose outcome is no longer pursued moves to Won't Fix.
 - A merged PR with production checks still pending stays In Review. Its comment lists
   the pending checks. Merging alone is never Done.
 - When an artifact change merges, record the intended version as described in
