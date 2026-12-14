@@ -9,17 +9,18 @@ import { join } from "node:path";
 
 // projectRoot and the V1/V2 handler bodies are copied across all five .opencode/plugins/*.ts
 // adapters (and adapted again in .pi/extensions/*.ts); change every copy together.
-// V1 passes { directory, project, worktree, ... }; V2 passes
-// { location: { directory, project: { directory } } }. Prefer the project root,
+// V1 passes { directory, worktree, ... } where directory is the session directory
+// (possibly a subdirectory) and worktree the checkout top; V2 passes
+// { location: { directory, project: { directory } } }. Prefer the checkout top,
 // which the hooks expect as CLAUDE_PROJECT_DIR.
 function projectRoot(ctx: unknown): string {
   const c = ctx as Record<string, any> | undefined;
   const candidates = [
     c?.location?.project?.directory,
     typeof c?.project === "string" ? c.project : c?.project?.directory,
+    c?.worktree,
     c?.location?.directory,
     c?.directory,
-    c?.worktree,
   ];
   for (const candidate of candidates) {
     if (typeof candidate === "string" && candidate) return candidate;
