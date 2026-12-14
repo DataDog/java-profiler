@@ -66,7 +66,7 @@ if (mode === "v1") {
         results.push({ op: "before", outcome: "block", message: String(e.message ?? e) });
       }
     } else if (step.op === "after") {
-      const output = { title: "", output: typeof step.result === "string" ? step.result : (step.result?.output ?? ""), metadata: {} };
+      const output = { title: "", output: typeof step.result === "string" ? step.result : (step.result?.output ?? ""), metadata: step.result?.metadata ?? {}, error: step.result?.error };
       await handlers["tool.execute.after"](
         { tool: step.tool, sessionID: SESSION(step.sessionID), callID: CALL(step.callID), args: step.input ?? {} },
         output);
@@ -327,6 +327,20 @@ expect_step "write injects" v1 native-agents.ts \
 expect_step "edit injects" v2 native-agents.ts \
   '[{"op":"after","tool":"edit","input":{"filePath":"ddprof-lib/src/main/cpp/a.cpp"},"result":{"content":[{"type":"text","text":"ORIGINAL"}]}}]' \
   0 text "NATIVE-RULES-TOKEN"
+# The V1 error guards on the injection path: with either error shape present the
+# read result must come back unmodified (equality is the negative check).
+for err_shape in '"error":"read failed"' '"metadata":{"error":"read failed"}'; do
+  rc=0
+  printf '%s' "[{\"op\":\"after\",\"tool\":\"read\",\"input\":{\"filePath\":\"$CPP_FILE\"},\"result\":{\"output\":\"ORIGINAL\",$err_shape}}]" \
+    > "$TEMP_DIR/scenario.json"
+  got=$(OC_ROOT="$REPO" node --experimental-strip-types --no-warnings "$TEMP_DIR/driver.mjs" \
+    v1 "$REPO/.opencode/plugins/native-agents.ts" "$TEMP_DIR/scenario.json") || rc=$?
+  if [ "$rc" -eq 0 ] && [ "$(ocjson "$got" 0 text)" = "ORIGINAL" ]; then
+    pass
+  else
+    fail "v1 error guard keeps the read result unmodified ($err_shape): '$got' (exit $rc)"
+  fi
+done
 expect_step "a failed call does not inject" v2 native-agents.ts \
   "[{\"op\":\"after\",\"tool\":\"read\",\"input\":{\"filePath\":\"$CPP_FILE\"},\"result\":{\"output\":\"ORIGINAL\"},\"status\":\"error\"}]" \
   0 text ORIGINAL
@@ -345,6 +359,20 @@ mv "$TEMP_DIR/instructions.bak" "$REPO/$NATIVE_INSTRUCTIONS"
 after_trigger() { # tool result-json-string -> the after-op object
   printf '{"op":"after","tool":"%s","input":{"command":"gh pr create --fill"},"sessionID":"s","callID":"c","result":%s}' "$1" "$2"
 }
+# The V1 error guards: with either error shape present the hook must not run, so
+# the result text must come back exactly as sent (equality is the negative check).
+for err_shape in '"error":"gh: failed"' '"metadata":{"error":"gh: failed"}'; do
+  rc=0
+  printf '%s' "[{\"op\":\"after\",\"tool\":\"bash\",\"input\":{\"command\":\"gh pr create --fill\"},\"sessionID\":\"s\",\"callID\":\"c\",\"result\":{\"output\":\"$PR_URL_LINE\",$err_shape}}]" \
+    > "$TEMP_DIR/scenario.json"
+  got=$(OC_ROOT="$REPO" node --experimental-strip-types --no-warnings "$TEMP_DIR/driver.mjs" \
+    v1 "$REPO/.opencode/plugins/babysit-pr.ts" "$TEMP_DIR/scenario.json") || rc=$?
+  if [ "$rc" -eq 0 ] && [ "$(ocjson "$got" 0 text)" = "$PR_URL_LINE" ]; then
+    pass
+  else
+    fail "v1 error guard keeps the result unmodified ($err_shape): '$got' (exit $rc)"
+  fi
+done
 expect_step "v1 triggers on a created PR URL" v1 babysit-pr.ts \
   "[$(after_trigger bash "{\"output\":\"$PR_URL_LINE\"}")]" 0 text "Babysit-pr trigger: pull request #123"
 expect_step "v2 triggers with the command from the before hook" v2 babysit-pr.ts \
