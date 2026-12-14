@@ -555,9 +555,9 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
             }
             valid_carrier_sp = true; // zero words is valid before saving/after restoring FP/LR
             if (saved_fp) {
-                uintptr_t* saved = (uintptr_t*)INJECT_FAULT_ADDRESS_UNLIKELY(carrier_sp - 2 * sizeof(uintptr_t));
-                carrier_fp = saved[0];
-                carrier_pc = (const void*)saved[1];
+                void** saved = reinterpret_cast<void**>(INJECT_FAULT_ADDRESS_UNLIKELY(carrier_sp - 2 * sizeof(uintptr_t)));
+                carrier_fp = reinterpret_cast<uintptr_t>(loadStackSlot(saved));
+                carrier_pc = loadStackSlot(saved + 1);
                 if (VMContinuationEntry::type_size() > 0) {
                     VMContinuationEntry* published = vm_thread->contEntry<DIRECT_ACCESS>();
                     if (published != nullptr && published->entryFP() == (uintptr_t)saved) cont_entry = published;
@@ -571,7 +571,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
 #else
                 carrier_pc = words == 0 ? (const void*)frame.link()
 #endif
-                        : *(const void**)INJECT_FAULT_ADDRESS_UNLIKELY(carrier_sp - sizeof(uintptr_t));
+                        : loadStackSlot(reinterpret_cast<void**>(INJECT_FAULT_ADDRESS_UNLIKELY(carrier_sp - sizeof(uintptr_t))));
             }
         } else {
             uintptr_t entry_fp;
@@ -639,9 +639,9 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
             // even if an earlier crossing left the cursor at its child.
             if (recovered_entry != nullptr) cont_entry = recovered_entry;
             // Range-check before dereferencing; crash protection handles stale memory.
-            uintptr_t* saved = (uintptr_t*)INJECT_FAULT_ADDRESS_UNLIKELY(entry_fp);
-            carrier_fp = saved[0];
-            carrier_pc = ((const void**)saved)[FRAME_PC_SLOT];
+            void** saved = reinterpret_cast<void**>(INJECT_FAULT_ADDRESS_UNLIKELY(entry_fp));
+            carrier_fp = reinterpret_cast<uintptr_t>(loadStackSlot(saved));
+            carrier_pc = loadStackSlot(saved + FRAME_PC_SLOT);
             carrier_sp = entry_fp + (FRAME_PC_SLOT + 1) * sizeof(void*);
             valid_carrier_sp = StackWalkValidation::isValidSP(carrier_sp, sp, bottom);
         }
