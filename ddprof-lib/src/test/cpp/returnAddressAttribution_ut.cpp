@@ -1244,10 +1244,6 @@ TEST_F(ReturnAddressAttributionTest, Test5_DwPcOffsetSetsFlag) {
     FrameDesc row = lib->findFrameDesc((const void*)&prof_ra_pcoff_fn);
     if (!DW_PC_EXPRESSION_SUPPORTED) {
         ASSERT_FALSE(row.fp_off & DW_PC_OFFSET) << "a DW_OP_breg30 expression must not be applied to the pc";
-        if ((row.cfa & 0xffu) != static_cast<u32>(DW_REG_INVALID)) {
-            GTEST_SKIP() << "the .cfi_escape row did not round-trip through the DWARF parser "
-                          << "(observed cfa=" << row.cfa << ")";
-        }
     } else if ((const void*)&prof_ra_pcoff_next != (const void*)((const char*)&prof_ra_pcoff_fn + kPcOffsetK)) {
         GTEST_SKIP() << "assembler/linker inserted padding after prof_ra_pcoff_fn; "
                       << "this build cannot exhibit the DW_PC_OFFSET path";
@@ -1266,7 +1262,8 @@ TEST_F(ReturnAddressAttributionTest, Test5_DwPcOffsetSetsFlag) {
 
     if (!DW_PC_EXPRESSION_SUPPORTED) {
         // DW_OP_breg30 names LR: the walk stops at the leaf instead of inventing a caller.
-        ASSERT_EQ(1, depth);
+        // Not a pc_is_ra assertion, so it does not count toward g_gating_assertions_reached.
+        ASSERT_EQ(1, depth) << "observed cfa=" << row.cfa;
         EXPECT_EQ((const void*)&prof_ra_pcoff_fn, chain[0]);
         EXPECT_FALSE(truncated);
         return;
