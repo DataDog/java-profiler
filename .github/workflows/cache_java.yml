@@ -340,6 +340,17 @@ jobs:
               echo "key_suffix=-fixed" >> $GITHUB_OUTPUT
             fi
           fi
+      - name: Try restore repaired JDK cache ${{ matrix.java_variant }}
+        if: steps.check-cache.outputs.key_suffix != ''
+        id: cache-jdk-fixed
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ env.JDKS_DIR }}/jdk${{ matrix.java_variant }}
+          # Exact -fixed key only: a prefix fallback could restore a
+          # different pin's entry over the requested one.
+          key: jdk${{matrix.java_variant }}-amd64-musl--${{ hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}${{ steps.check-cache.outputs.key_suffix }}
+          enableCrossOsArchive: true
       - name: Is the restored JDK usable?
         id: check-cache-final
         run: |
@@ -374,7 +385,7 @@ jobs:
         with:
           path: |
             ${{ env.JDKS_DIR }}/jdk${{ matrix.java_variant }}
-          key: jdk${{matrix.java_variant }}-amd64-musl--${{ hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}
+          key: jdk${{matrix.java_variant }}-amd64-musl--${{ hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}${{ steps.check-cache.outputs.key_suffix }}
           enableCrossOsArchive: true
 
   cache-aarch64:
@@ -560,6 +571,17 @@ jobs:
               echo "key_suffix=-fixed" >> $GITHUB_OUTPUT
             fi
           fi
+      - name: Try restore repaired JDK cache ${{ matrix.java_variant }}
+        if: steps.check-cache.outputs.key_suffix != ''
+        id: cache-jdk-fixed
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ env.JDKS_DIR }}/jdk${{ matrix.java_variant }}
+          # Exact -fixed key only: a prefix fallback could restore a
+          # different pin's entry over the requested one.
+          key: jdk${{matrix.java_variant }}-aarch64-musl--${{ hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}${{ steps.check-cache.outputs.key_suffix }}
+          enableCrossOsArchive: true
       - name: Is the restored JDK usable?
         id: check-cache-final
         run: |
@@ -594,5 +616,5 @@ jobs:
         with:
           path: |
             ${{ env.JDKS_DIR }}/jdk${{ matrix.java_variant }}
-          key: jdk${{matrix.java_variant }}-aarch64-musl--${{ hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}
+          key: jdk${{matrix.java_variant }}-aarch64-musl--${{ hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}${{ steps.check-cache.outputs.key_suffix }}
           enableCrossOsArchive: true

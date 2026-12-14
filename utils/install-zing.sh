@@ -378,152 +378,171 @@ mkdir -p "${PARENT_DIR}"
     rm -f "${trash}"
     publish_claim
   }
-  if command -v flock >/dev/null 2>&1; then
-    # With flock the kernel lock is the liveness oracle: a holder keeps it
-    # for its whole install, a dead one loses it. Pid records are advisory
-    # for no-flock hosts only — a foreign pid namespace reports live
-    # installers as dead, so an existing file's pid is never trusted for
-    # reclamation once the kernel lock is held.
-    while :; do
-      if [[ "${SECONDS}" -ge "${deadline}" ]]; then
-        echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
-        exit 1
-      fi
-      # Cheap gate for no-flock holders, which the kernel lock cannot see.
-      if holder_alive; then sleep 0.2; continue; fi
-      # Never follow a symlinked lock path into an unrelated writable file.
-      if [ -L "${lock_file}" ]; then
-        echo "ERROR: Lock path is a symlink: ${lock_file}" >&2
-        exit 1
-      fi
-      if [ ! -e "${lock_file}" ]; then
-        # Fresh claim: atomic publish, then take the kernel lock on the
-        # claimed inode and hold it for the whole install.
-        if publish_claim; then
-          # Read-write: NFS with server-side locking rejects exclusive flock
-          # on a read-only fd. <> creates when missing (an empty record is
-          # handled by the grace protocol) and never truncates.
-          if ! exec 9<>"${lock_file}"; then
-            echo "ERROR: Cannot open lock file for writing: ${lock_file}" >&2
-            exit 1
+  # Acquire the destination lock with whichever protocol this host
+  # supports. Returns with the owner record written for this process.
+  acquire_lock() {
+    if command -v flock >/dev/null 2>&1; then
+      # With flock the kernel lock is the liveness oracle: a holder keeps it
+      # for its whole install, a dead one loses it. Pid records are advisory
+      # for no-flock hosts only — a foreign pid namespace reports live
+      # installers as dead, so an existing file's pid is never trusted for
+      # reclamation once the kernel lock is held.
+      while :; do
+        if [[ "${SECONDS}" -ge "${deadline}" ]]; then
+          echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
+          exit 1
+        fi
+        # Cheap gate for no-flock holders, which the kernel lock cannot see.
+        if holder_alive; then sleep 0.2; continue; fi
+        # Never follow a symlinked lock path into an unrelated writable file.
+        if [ -L "${lock_file}" ]; then
+          echo "ERROR: Lock path is a symlink: ${lock_file}" >&2
+          exit 1
+        fi
+        if [ ! -e "${lock_file}" ]; then
+          # Fresh claim: atomic publish, then take the kernel lock on the
+          # claimed inode and hold it for the whole install.
+          if publish_claim; then
+            # Read-write: NFS with server-side locking rejects exclusive flock
+            # on a read-only fd. <> creates when missing (an empty record is
+            # handled by the grace protocol) and never truncates.
+            if ! exec 9<>"${lock_file}"; then
+              echo "ERROR: Cannot open lock file for writing: ${lock_file}" >&2
+              exit 1
+            fi
+            if [ ! -f "${lock_file}" ] || [ -L "${lock_file}" ]; then
+              echo "ERROR: Lock path is not a regular file: ${lock_file}" >&2
+              exit 1
+            fi
+            if ! flock -w "$((deadline - SECONDS))" 9; then
+              echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
+              exit 1
+            fi
+            # A cross-namespace installer may have replaced the file after our
+            # open but before this flock: only the current inode may stand
+            # guard, otherwise release and re-poll.
+            if [[ "$(inode_of /dev/fd/9)" != "$(inode_of "${lock_file}")" ]]; then
+              flock -u 9
+              sleep 0.2
+              continue
+            fi
+            lock_owned=1
+            break
           fi
-          if [ ! -f "${lock_file}" ] || [ -L "${lock_file}" ]; then
-            echo "ERROR: Lock path is not a regular file: ${lock_file}" >&2
-            exit 1
-          fi
-          if ! flock -w "$((deadline - SECONDS))" 9; then
-            echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
-            exit 1
-          fi
-          # A cross-namespace installer may have replaced the file after our
-          # open but before this flock: only the current inode may stand
-          # guard, otherwise release and re-poll.
-          if [[ "$(inode_of /dev/fd/9)" != "$(inode_of "${lock_file}")" ]]; then
-            flock -u 9
-            sleep 0.2
-            continue
-          fi
+          sleep 0.2
+          continue
+        fi
+        # Existing file: wait for the kernel lock, which its owner (if any)
+        # holds for the whole install and loses on death.
+        # Read-write: NFS with server-side locking rejects exclusive flock on
+        # a read-only fd; <> never truncates an existing record.
+        if ! exec 9<>"${lock_file}"; then
+          echo "ERROR: Cannot open lock file for writing: ${lock_file}" >&2
+          exit 1
+        fi
+        if [ ! -f "${lock_file}" ] || [ -L "${lock_file}" ]; then
+          echo "ERROR: Lock path is not a regular file: ${lock_file}" >&2
+          exit 1
+        fi
+        if ! flock -w "$((deadline - SECONDS))" 9; then
+          echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
+          exit 1
+        fi
+        # The kernel lock guards an inode, not the name: if the file was
+        # replaced while we waited, our lock is on a retired inode and must
+        # not authorize reclaiming the current one — release and re-poll, the
+        # next round locks the current inode and waits on its holder.
+        if [[ "$(inode_of /dev/fd/9)" != "$(inode_of "${lock_file}")" ]]; then
+          flock -u 9
+          sleep 0.2
+          continue
+        fi
+        # A no-flock acquirer may have created the file while we waited on the
+        # kernel lock; yield back if one is live.
+        if holder_alive; then
+          flock -u 9
+          sleep 0.2
+          continue
+        fi
+        # Take the name: judge the record we are about to remove with one
+        # read, then rename aside and restore any content that grew a new
+        # numeric owner between that read and the mv.
+        owner_pid="$(pid_of)"
+        if record_live "${owner_pid}"; then
+          flock -u 9
+          sleep 0.2
+          continue
+        fi
+        trash="${lock_file}.stale.$$"
+        if ! mv "${lock_file}" "${trash}" 2>/dev/null; then
+          flock -u 9
+          sleep 0.2
+          continue
+        fi
+        tpid="$(tail -n 1 "${trash}" 2>/dev/null || true)"
+        if [ "${tpid}" != "${owner_pid}" ] && [[ "${tpid}" =~ ^[0-9]+$ ]]; then
+          mv -n "${trash}" "${lock_file}" 2>/dev/null
+          rm -f "${trash}"
+          flock -u 9
+          sleep 0.2
+          continue
+        fi
+        rm -f "${trash}"
+        if ! publish_claim; then
+          # A no-flock acquirer created the name between our mv and our
+          # publish; its pid is live for the next round's gate.
+          flock -u 9
+          sleep 0.2
+          continue
+        fi
+        # Re-lock the CLAIMED inode: the retired one must not stand guard for
+        # an install performed under the new file's name.
+        exec 9<>"${lock_file}"
+        if ! flock -w "$((deadline - SECONDS))" 9; then
+          echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
+          exit 1
+        fi
+        if [[ "$(inode_of /dev/fd/9)" != "$(inode_of "${lock_file}")" ]]; then
+          flock -u 9
+          sleep 0.2
+          continue
+        fi
+        lock_owned=1
+        break
+      done
+    else
+      while :; do
+        # Claim before the deadline check: an uncontended claim is instant, so
+        # a zero budget must still reach the download stage, whose error
+        # reports the spent budget.
+        if try_claim_lock; then
+          # shellcheck disable=SC2034  # acquisition marker for this subshell
           lock_owned=1
           break
         fi
+        if [[ "${SECONDS}" -ge "${deadline}" ]]; then
+          echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
+          exit 1
+        fi
         sleep 0.2
-        continue
-      fi
-      # Existing file: wait for the kernel lock, which its owner (if any)
-      # holds for the whole install and loses on death.
-      # Read-write: NFS with server-side locking rejects exclusive flock on
-      # a read-only fd; <> never truncates an existing record.
-      if ! exec 9<>"${lock_file}"; then
-        echo "ERROR: Cannot open lock file for writing: ${lock_file}" >&2
-        exit 1
-      fi
-      if [ ! -f "${lock_file}" ] || [ -L "${lock_file}" ]; then
-        echo "ERROR: Lock path is not a regular file: ${lock_file}" >&2
-        exit 1
-      fi
-      if ! flock -w "$((deadline - SECONDS))" 9; then
-        echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
-        exit 1
-      fi
-      # The kernel lock guards an inode, not the name: if the file was
-      # replaced while we waited, our lock is on a retired inode and must
-      # not authorize reclaiming the current one — release and re-poll, the
-      # next round locks the current inode and waits on its holder.
-      if [[ "$(inode_of /dev/fd/9)" != "$(inode_of "${lock_file}")" ]]; then
-        flock -u 9
-        sleep 0.2
-        continue
-      fi
-      # A no-flock acquirer may have created the file while we waited on the
-      # kernel lock; yield back if one is live.
-      if holder_alive; then
-        flock -u 9
-        sleep 0.2
-        continue
-      fi
-      # Take the name: judge the record we are about to remove with one
-      # read, then rename aside and restore any content that grew a new
-      # numeric owner between that read and the mv.
-      owner_pid="$(pid_of)"
-      if record_live "${owner_pid}"; then
-        flock -u 9
-        sleep 0.2
-        continue
-      fi
-      trash="${lock_file}.stale.$$"
-      if ! mv "${lock_file}" "${trash}" 2>/dev/null; then
-        flock -u 9
-        sleep 0.2
-        continue
-      fi
-      tpid="$(tail -n 1 "${trash}" 2>/dev/null || true)"
-      if [ "${tpid}" != "${owner_pid}" ] && [[ "${tpid}" =~ ^[0-9]+$ ]]; then
-        mv -n "${trash}" "${lock_file}" 2>/dev/null
-        rm -f "${trash}"
-        flock -u 9
-        sleep 0.2
-        continue
-      fi
-      rm -f "${trash}"
-      if ! publish_claim; then
-        # A no-flock acquirer created the name between our mv and our
-        # publish; its pid is live for the next round's gate.
-        flock -u 9
-        sleep 0.2
-        continue
-      fi
-      # Re-lock the CLAIMED inode: the retired one must not stand guard for
-      # an install performed under the new file's name.
-      exec 9<>"${lock_file}"
-      if ! flock -w "$((deadline - SECONDS))" 9; then
-        echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
-        exit 1
-      fi
-      if [[ "$(inode_of /dev/fd/9)" != "$(inode_of "${lock_file}")" ]]; then
-        flock -u 9
-        sleep 0.2
-        continue
-      fi
-      lock_owned=1
-      break
-    done
-  else
-    while :; do
-      # Claim before the deadline check: an uncontended claim is instant, so
-      # a zero budget must still reach the download stage, whose error
-      # reports the spent budget.
-      if try_claim_lock; then
-        # shellcheck disable=SC2034  # acquisition marker for this subshell
-        lock_owned=1
-        break
-      fi
-      if [[ "${SECONDS}" -ge "${deadline}" ]]; then
-        echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
-        exit 1
-      fi
-      sleep 0.2
-    done
-  fi
+      done
+    fi
+  }
+  # Ownership re-verification: a waiter's recovery can displace a fresh
+  # claim (its record is discarded when a third installer takes the vacant
+  # name first), and the displaced claimant must not proceed to replace
+  # the destination — re-acquire like any other waiter until the record
+  # is ours again.
+  acquire_lock
+  until [ "$(pid_of)" = "${lock_owner_pid}" ]; do
+    lock_owned=""
+    if [[ "${SECONDS}" -ge "${deadline}" ]]; then
+      echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
+      exit 1
+    fi
+    acquire_lock
+  done
+  lock_owned=1
 
   # Touch the lock file while the install runs so ownership stays visible
   # from other pid namespaces; a subshell child does the touching so a slow

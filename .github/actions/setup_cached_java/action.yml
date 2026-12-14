@@ -57,9 +57,17 @@ runs:
       # A cache producer may have published a repaired entry under the
       # rotated -fixed key (GitHub cannot overwrite an existing cache entry).
       # Restore it over whatever the plain key delivered so the repaired
-      # content wins; when no repair exists this is a no-op.
+      # content wins; when no repair exists this is a no-op. Skipped when the
+      # build JDK IS the test JDK — the restore below covers that path.
+      - name: Prefer repaired build JDK cache [${{ inputs.arch }}]
+        if: ${{ inputs.version != '21' && inputs.version != '21-librca' }}
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: |
+            jdks/${{ steps.infer_build_jdk.outputs.build_jdk }}
+          key: ${{ steps.infer_build_jdk.outputs.build_jdk }}-${{ inputs.arch }}--${{ hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}-fixed
+          enableCrossOsArchive: true
       - name: Prefer repaired JDK cache ${{ inputs.version }} [${{ inputs.arch }}]
-        if: ${{ !contains(inputs.arch, '-musl') }}
         uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
         with:
           path: |
