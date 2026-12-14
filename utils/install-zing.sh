@@ -215,6 +215,7 @@ mkdir -p "${PARENT_DIR}"
 (
   archive=""
   stage=""
+  private_stage=""
   old_dest=""
   # Invoked by cleanup's EXIT trap: shellcheck cannot see across the trap
   # indirection inside the install subshell.
@@ -237,6 +238,7 @@ mkdir -p "${PARENT_DIR}"
     [[ -n "${heartbeat_pid:-}" ]] && kill "${heartbeat_pid}" 2>/dev/null
     [[ -n "${archive}" ]] && rm -f "${archive}"
     [[ -n "${stage}" ]] && rm -rf "${stage}"
+    [[ -n "${private_stage:-}" ]] && rm -rf "${private_stage}"
     # The aside copy is the only copy of the previous JDK between the
     # rename-aside and the publication: an interrupted run must preserve it
     # (the success path deletes it explicitly once the new tree is in place).
@@ -648,26 +650,16 @@ mkdir -p "${PARENT_DIR}"
         echo "ERROR: Zing archive is not a readable gzip tarball: ${DOWNLOAD_URL}" >&2
         exit 1
       fi
-      # The staging directory must carry the cache's own permissions (group,
-      # setgid, default ACLs): mktemp -d would force a private 0700 that
-      # group members cannot traverse after publication. mkdir is atomic and
-      # fails on a collision, so the unique-name loop is the guard.
-      stage=""
-      while :; do
-        stage_candidate="${PARENT_DIR}/.zing-stage.$$.$RANDOM"
-        mkdir -- "${stage_candidate}" 2>/dev/null && break
-        [ -e "${stage_candidate}" ] || {
-          echo "ERROR: Cannot create the staging directory in ${PARENT_DIR}" >&2
-          exit 1
-        }
-      done
-      stage="${stage_candidate}"
-      tar xzf "${archive}" -C "${stage}" --strip-components=1
-      if [[ ! -x "${stage}/bin/java" ]]; then
+      # Extraction happens in a PRIVATE (0700) directory: a group-writable
+      # staging area would let another cache member alter the tree between
+      # the digest verification and publication.
+      private_stage=$(mktemp -d "${PARENT_DIR}/.zing-stage.XXXXXXXX")
+      tar xzf "${archive}" -C "${private_stage}" --strip-components=1
+      if [[ ! -x "${private_stage}/bin/java" ]]; then
         echo "ERROR: Zing archive does not contain an executable JDK (missing bin/java): ${DOWNLOAD_URL}" >&2
         exit 1
       fi
-      printf '%s\n' "${ZING_SHA256}" > "${stage}/.zing-sha256"
+      printf '%s\n' "${ZING_SHA256}" > "${private_stage}/.zing-sha256"
       # Final ownership check at the destructive moment: another waiter's
       # recovery can displace our claim while the download ran, and two
       # owners replacing one destination would race the final move. Fail
@@ -689,6 +681,23 @@ mkdir -p "${PARENT_DIR}"
         echo "ERROR: Replacing an existing Zing install requires flock(1) on this host; remove ${DEST} manually or install to a fresh --dest: ${DEST}" >&2
         exit 1
       fi
+      # The publication staging directory carries the cache's own
+      # permissions (group, setgid inheritance, default ACLs) so the
+      # published JDK is traversable by the cache group; the verified tree
+      # is cloned into it from the private extraction directory.
+      stage=""
+      while :; do
+        stage_candidate="${PARENT_DIR}/.zing-stage.$$.$RANDOM"
+        mkdir -- "${stage_candidate}" 2>/dev/null && break
+        [ -e "${stage_candidate}" ] || {
+          echo "ERROR: Cannot create the staging directory in ${PARENT_DIR}" >&2
+          exit 1
+        }
+      done
+      stage="${stage_candidate}"
+      tar -C "${private_stage}" -cf - . | tar -C "${stage}" -xf -
+      rm -rf -- "${private_stage}"
+      private_stage=""
       # Replace by rename-aside, never by deleting the live path: a stale
       # ownership observation must not delete a JDK another caller already
       # received. The old tree is removed only after the new one is in place
