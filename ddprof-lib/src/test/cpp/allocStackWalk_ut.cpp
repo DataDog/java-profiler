@@ -8,6 +8,7 @@
 #include <cstring>
 #include <functional>
 #include <vector>
+#include <sys/mman.h>
 #include <ucontext.h>
 #include "codeCache.h"
 #include "dwarf.h"
@@ -200,19 +201,25 @@ TEST_F(AllocStackWalkTest, MisalignedStubSenderIsRejectedBeforeItIsRead) {
 namespace {
 
 // A native leaf whose CFA rule the walker cannot follow, and an outermost native
-// caller below the two Java blobs.
-const char* const kGapLibBase = reinterpret_cast<const char*>(0x5a6c00000000ULL);
+// caller below the two Java blobs. The code is a readable page: on Linux arm64 the
+// DWARF step reads the instructions at the pc, and this binary installs no fault handler.
+const char* gapLibBase() {
+    static const char* base = static_cast<const char*>(
+            mmap(nullptr, 0x1000, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    return base;
+}
 const int kGapLeafOff = 0x100;
 const int kOutermostOff = 0x200;
 const int kGapFuncLen = 0x10;
 
 void ensureGapLibRegistered() {
+    ASSERT_NE(MAP_FAILED, static_cast<const void*>(gapLibBase()));
     static const bool registered = [] {
-        static CodeCache lib("alloc_stack_gap", /*lib_index=*/-1, kGapLibBase, kGapLibBase + 0x1000,
-                             /*image_base=*/kGapLibBase);
-        lib.setTextBase(kGapLibBase);
-        lib.add(kGapLibBase + kGapLeafOff, kGapFuncLen, "gap_leaf");
-        lib.add(kGapLibBase + kOutermostOff, kGapFuncLen, "gap_outermost");
+        static CodeCache lib("alloc_stack_gap", /*lib_index=*/-1, gapLibBase(), gapLibBase() + 0x1000,
+                             /*image_base=*/gapLibBase());
+        lib.setTextBase(gapLibBase());
+        lib.add(gapLibBase() + kGapLeafOff, kGapFuncLen, "gap_leaf");
+        lib.add(gapLibBase() + kOutermostOff, kGapFuncLen, "gap_outermost");
         lib.sort();
         FrameDesc rows[4];
         rows[0] = {static_cast<u32>(kGapLeafOff), static_cast<u32>(DW_REG_INVALID), 0, 0, 0};
@@ -236,7 +243,7 @@ TEST_F(AllocStackWalkTest, AnchorRecoveryAfterAnUnwalkableNativeFrameIsNotTrunca
     // On the walking thread's stack, inside the walk's bound; the fixture's stack may not be.
     alignas(16) uintptr_t java_stack[16]{};
     java_stack[8 - FRAME_PC_SLOT] = reinterpret_cast<uintptr_t>(pc(2));
-    java_stack[12 - FRAME_PC_SLOT] = reinterpret_cast<uintptr_t>(kGapLibBase + kOutermostOff + 8);
+    java_stack[12 - FRAME_PC_SLOT] = reinterpret_cast<uintptr_t>(gapLibBase() + kOutermostOff + 8);
     thread.anchor = {reinterpret_cast<uintptr_t>(java_stack + 4), 0, pc(1)};
 
     ucontext_t uc{};
@@ -245,7 +252,7 @@ TEST_F(AllocStackWalkTest, AnchorRecoveryAfterAnUnwalkableNativeFrameIsNotTrunca
     uc.uc_mcontext = &mc;
 #endif
     StackFrame frame(&uc);
-    frame.pc() = reinterpret_cast<uintptr_t>(kGapLibBase + kGapLeafOff);
+    frame.pc() = reinterpret_cast<uintptr_t>(gapLibBase() + kGapLeafOff);
     frame.sp() = reinterpret_cast<uintptr_t>(java_stack);  // below the anchor: the walk only moves up
     frame.fp() = 0;
 
