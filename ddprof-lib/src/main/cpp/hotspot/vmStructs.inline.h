@@ -21,6 +21,18 @@ inline bool crashProtectionActive() {
     return false;
 }
 
+inline VMNMethod* VMStructs::enterSpecialNMethod() {
+    VMNMethod* nm = __atomic_load_n(&_enter_special_nm, __ATOMIC_ACQUIRE);
+    if (nm != nullptr) return nm;
+    // The native wrapper can be generated after profiler initialization. As with the
+    // initialization-time lookup, the result is kept; racing publishers store the same value.
+    // A plain-load lookup: the only caller, walkVM, runs it inside its sigsetjmp window.
+    const void* pc = contEntryReturnPc();
+    nm = pc != nullptr ? CodeHeap::findNMethod<DIRECT_ACCESS>(pc) : nullptr;
+    if (nm != nullptr) __atomic_store_n(&_enter_special_nm, nm, __ATOMIC_RELEASE);
+    return nm;
+}
+
 template <typename T>
 inline T* cast_to(const void* ptr) {
     assert(VM::isHotspot()); // This should only be used in HotSpot-specific code
@@ -127,9 +139,15 @@ VMConstMethod* VMMethod::constMethod_or_null() const {
 }
 
 template <MemoryAccess access>
+VMConstMethod* VMMethod::readableConstMethod() const {
+    const void* const_method = loadPtr<access>(at(_method_constmethod_offset), nullptr);
+    return goodPtr(const_method) ? VMConstMethod::cast_raw(const_method) : nullptr;
+}
+
+template <MemoryAccess access>
 const void* VMMethod::holderOrNull() const {
-    const char* const_method = (const char*) loadPtr<access>(at(_method_constmethod_offset), nullptr);
-    if (!goodPtr(const_method)) {
+    const char* const_method = reinterpret_cast<const char*>(readableConstMethod<access>());
+    if (const_method == nullptr) {
         return nullptr;
     }
     const char* cpool = (const char*) loadPtr<access>(const_method + _constmethod_constants_offset, nullptr);
@@ -144,8 +162,8 @@ template <MemoryAccess access>
 jmethodID VMMethod::id() {
     // We may find a bogus NMethod during stack walking, it does not always point to a valid VMMethod.
     // With DIRECT_ACCESS a fault on it lands in the caller's sigsetjmp window and ends the walk.
-    const char* const_method = (const char*) loadPtr<access>(at(_method_constmethod_offset), nullptr);
-    if (!goodPtr(const_method)) {
+    const char* const_method = reinterpret_cast<const char*>(readableConstMethod<access>());
+    if (const_method == nullptr) {
         return JMETHODID_NOT_WALKABLE;
     }
 

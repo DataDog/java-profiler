@@ -91,6 +91,7 @@ The terminal interaction tests require Python 3.
 ```bash
 .github/scripts/tests/test_release_automation.sh
 .github/scripts/tests/test_release_train.sh
+.github/scripts/tests/test_file_jira_issue.sh
 ```
 
 ### Automated release train

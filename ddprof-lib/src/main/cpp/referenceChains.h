@@ -616,24 +616,24 @@ private:
   size_t _pending_local_evictable_count = 0;
 
   // Shape of a class as an anchor candidate: does the class implement java/util/Collection or
-  // java/util/Map (directly or via superclasses/interfaces)? UNKNOWN_TRUNCATED preserves a bounded
-  // hierarchy walk that ended before all distinct classes could be examined.
+  // java/util/Map (directly or via superclasses/interfaces)? JNI IsAssignableFrom answers
+  // conclusively from the JVM's precomputed transitive supertype metadata, so every classified
+  // value is exact.
   enum class AnchorClassShape : u8 {
     UNKNOWN = 0,
     CONTAINER = 1,
-    NON_CONTAINER = 2,
-    UNKNOWN_TRUNCATED = 3
+    NON_CONTAINER = 2
   };
 
   // class tag -> AnchorClassShape, process-lifetime (class tags are never reused - the shared
   // class-tag allocator is deliberately not reset by restartSearch()).
   std::unordered_map<jlong, u8> _class_shape_cache;
 
-  // java/util/Collection and java/util/Map class tags, resolved once lazily by
-  // resolveContainerInterfaceTags() (0 = not yet resolved; a resolved value is NEGATIVE - class
-  // tags are a negative namespace, see classTagAllocator.h's header comment).
-  jlong _collection_iface_class_tag = 0;
-  jlong _map_iface_class_tag = 0;
+  // java/util/Collection and java/util/Map class objects, resolved once lazily by
+  // resolveContainerInterfaces() and held as JNI global refs for the tracker's lifetime (the
+  // same bootstrap interfaces as _cached_object_class; they never unload).
+  jclass _collection_iface_class = nullptr;
+  jclass _map_iface_class = nullptr;
 
   // Fair-rotation cursors (index POSITIONS, not tags) for the two cursor-fair tiers of
   // collectStaticFieldAnchorsForRotation(): _anchor_container_cursor for container-shaped anchors,
@@ -1314,14 +1314,15 @@ private:
   // Local-share entries are never evicted here. Returns the number evicted.
   size_t evictOldestDurableAnchors();
 
-  // Classifies whether `klass` implements java/util/Collection or java/util/Map. The bounded walk
-  // returns UNKNOWN_TRUNCATED rather than treating unvisited hierarchy nodes as a completed miss.
-  AnchorClassShape classImplementsContainerOrMap(jvmtiEnv *jvmti, JNIEnv *jni,
-                                                 jclass klass);
+  // Classifies whether `klass` implements java/util/Collection or java/util/Map with two JNI
+  // IsAssignableFrom calls against the resolved interface global refs; the JVM answers
+  // conclusively, so the caller must have resolved the interfaces first
+  // (resolveContainerInterfaces()).
+  AnchorClassShape classImplementsContainerOrMap(JNIEnv *jni, jclass klass);
 
-  // Resolve _collection_iface_class_tag/_map_iface_class_tag once; returns false if the interfaces
-  // cannot be resolved yet (leaves them at -1 so the next call retries).
-  bool resolveContainerInterfaceTags(jvmtiEnv *jvmti, JNIEnv *jni);
+  // Resolve _collection_iface_class/_map_iface_class once; returns false if the interfaces
+  // cannot be resolved yet (leaves the missing one at nullptr so the next call retries).
+  bool resolveContainerInterfaces(JNIEnv *jni);
 
   // Reconcile up to ANCHOR_SHAPE_RECONCILE_BUDGET unknown anchor classes per pass.
   // One GetObjectsWithTags call resolves their class objects before classification.

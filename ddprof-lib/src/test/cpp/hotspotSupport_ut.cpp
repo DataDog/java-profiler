@@ -630,32 +630,6 @@ protected:
 
 AsgctVtableReceiverTest::Block AsgctVtableReceiverTest::_blocks[2]{};
 
-// Installs Profiler's SIGSEGV/SIGBUS handlers with SA_SIGINFO | SA_RESTART | SA_NODEFER and an
-// empty mask, then restores the full previous actions. SafeAccess faults resume in place; any
-// other walk fault siglongjmps to the walker's landing pad.
-class ProfilerFaultHandlersScope {
-    struct sigaction _segv{};
-    struct sigaction _bus{};
-    static void install(int signo, SigAction handler, struct sigaction* old) {
-        struct sigaction action{};
-        action.sa_sigaction = handler;
-        action.sa_flags = SA_SIGINFO | SA_RESTART | SA_NODEFER;
-        sigemptyset(&action.sa_mask);
-        EXPECT_EQ(0, sigaction(signo, &action, old));
-    }
-public:
-    ProfilerFaultHandlersScope() {
-        install(SIGSEGV, Profiler::segvHandler, &_segv);
-        install(SIGBUS, Profiler::busHandler, &_bus);
-    }
-    ~ProfilerFaultHandlersScope() {
-        EXPECT_EQ(0, sigaction(SIGSEGV, &_segv, nullptr));
-        EXPECT_EQ(0, sigaction(SIGBUS, &_bus, nullptr));
-    }
-    ProfilerFaultHandlersScope(const ProfilerFaultHandlersScope&) = delete;
-    ProfilerFaultHandlersScope& operator=(const ProfilerFaultHandlersScope&) = delete;
-};
-
 class UnreadablePage {
     size_t _size = static_cast<size_t>(getpagesize());
     void* _addr = mmap(nullptr, _size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
