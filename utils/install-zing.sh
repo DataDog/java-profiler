@@ -475,9 +475,19 @@ mkdir -p "${PARENT_DIR}"
         # holds for the whole install and loses on death.
         # Read-write: NFS with server-side locking rejects exclusive flock on
         # a read-only fd; <> never truncates an existing record.
-        if ! exec 9<>"${lock_file}"; then
-          echo "ERROR: Cannot open lock file for writing: ${lock_file}" >&2
-          exit 1
+        if ! exec 9<>"${lock_file}" 2>/dev/null; then
+          # A record another user published with restrictive permissions:
+          # wait while its holder is live, otherwise reclaim by rename.
+          if record_live "$(pid_of)"; then
+            sleep 0.2
+            continue
+          fi
+          if try_claim_lock; then
+            lock_owned=1
+            break
+          fi
+          sleep 0.2
+          continue
         fi
         if [ ! -f "${lock_file}" ] || [ -L "${lock_file}" ]; then
           echo "ERROR: Lock path is not a regular file: ${lock_file}" >&2
