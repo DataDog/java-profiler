@@ -5,7 +5,7 @@ title: glibc-arm64-openj9-jdk25
 
 ## glibc-arm64-openj9-jdk25 - ✅ PASS
 
-**Date:** 2026-12-14 06:37:08 EST
+**Date:** 2026-12-14 06:41:14 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: glibc-arm64-openj9-jdk25
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 349 |
-| Sample Rate | 5.82/sec |
-| Health Score | 364% |
-| Threads | 8 |
+| CPU Samples | 248 |
+| Sample Rate | 4.13/sec |
+| Health Score | 258% |
+| Threads | 7 |
 | Allocations | 0 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 105 |
-| Sample Rate | 1.75/sec |
-| Health Score | 109% |
-| Threads | 7 |
+| CPU Samples | 80 |
+| Sample Rate | 1.33/sec |
+| Health Score | 83% |
+| Threads | 9 |
 | Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (1 unique values: 64-64 cores)</summary>
+<summary>CPU Timeline (2 unique values: 59-64 cores)</summary>
 
 ```
-1797248012 64
-1797248017 64
-1797248022 64
-1797248027 64
-1797248032 64
-1797248037 64
-1797248042 64
-1797248047 64
-1797248052 64
-1797248057 64
-1797248062 64
-1797248067 64
-1797248072 64
-1797248077 64
-1797248082 64
-1797248087 64
-1797248092 64
-1797248097 64
-1797248102 64
-1797248107 64
+1797248187 64
+1797248192 64
+1797248197 64
+1797248202 64
+1797248207 64
+1797248212 64
+1797248217 64
+1797248222 64
+1797248227 59
+1797248232 59
+1797248237 59
+1797248242 59
+1797248247 59
+1797248252 59
+1797248257 59
+1797248262 59
+1797248267 59
+1797248272 59
+1797248277 59
+1797248282 59
 ```
 </details>
 
