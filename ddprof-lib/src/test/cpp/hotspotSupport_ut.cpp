@@ -751,7 +751,7 @@ TEST_P(AsgctVtableReceiverTest, CompiledPrefixSaturationDoesNotRetryWithZeroBudg
     expectCanary(1);
 }
 
-TEST_P(AsgctVtableReceiverTest, CallStubJavaContextIsNotHandedToAsgct) {
+TEST_P(AsgctVtableReceiverTest, CallStubEndsTheTraceAsTruncated) {
     // A context restored at a signal frame can stand in HotSpot's call_stub.
     alignas(16) static instruction_t call_stub[4] = {};
 #ifdef __aarch64__
@@ -763,6 +763,17 @@ TEST_P(AsgctVtableReceiverTest, CallStubJavaContextIsNotHandedToAsgct) {
     java_ctx.sp = reinterpret_cast<uintptr_t>(_stack);
     bool truncated = false;
     ASSERT_EQ(1, walk(3, java_ctx, &truncated));
+    EXPECT_EQ(BCI_ERROR, _frames[0].bci);
+    EXPECT_STREQ("call_stub", reinterpret_cast<const char*>(_frames[0].method_id));
+    EXPECT_TRUE(asgct_pcs.empty());
+    EXPECT_TRUE(truncated);
+
+    // So can the sampled pc itself.
+    prepareWalk();
+    HotspotStackFrame(&_ctx).restore(reinterpret_cast<uintptr_t>(call_stub), reinterpret_cast<uintptr_t>(_stack), 0);
+    StackContext no_java_ctx{};
+    truncated = false;
+    ASSERT_EQ(1, HotspotSupportTestAccessor::getJavaTraceAsync(&_ctx, _frames, 3, &no_java_ctx, &truncated));
     EXPECT_EQ(BCI_ERROR, _frames[0].bci);
     EXPECT_STREQ("call_stub", reinterpret_cast<const char*>(_frames[0].method_id));
     EXPECT_TRUE(asgct_pcs.empty());
