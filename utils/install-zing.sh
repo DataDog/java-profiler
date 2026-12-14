@@ -400,9 +400,8 @@ mkdir -p "${PARENT_DIR}"
 state=0
 lock_path_state || state=$?
     case ${state} in
-      0) : ;;
-      1) : ;;  # missing: the fresh-claim publish below handles it
-      2) return 1 ;;  # symlink: transient, retry from the caller
+      0|1|2) : ;;  # regular, missing, or symlink: handled below (symlink and
+                   # missing are transient — the callers retry with deadline)
       *) return 1 ;;  # other invalid types never become a lock
     esac
     owner_pid="$(pid_of)"
@@ -463,9 +462,7 @@ lock_path_state || state=$?
         state=0
 lock_path_state || state=$?
         case ${state} in
-          0) : ;;
-          1) : ;;  # missing: the fresh-claim branch handles it
-          2) sleep 0.2; continue ;;  # symlink: transient
+          0|1|2) : ;;  # regular/missing/symlink: transient states retried with deadline
           *) echo "ERROR: Lock path is not a regular file: ${lock_file}" >&2; exit 1 ;;
         esac
         # Cheap gate for no-flock holders, which the kernel lock cannot see.

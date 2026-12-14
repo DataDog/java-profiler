@@ -326,6 +326,8 @@ fi
 EVENT_PROBE=""
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROBE_SCRIPT="${SCRIPT_DIR}/probe-event-types.jfrs"
+# The optional event probe only owns a log after it creates one.
+PROBE_STDERR=""
 if [ ! -f "${PROBE_SCRIPT}" ]; then
   log_warn "Probe script not found at ${PROBE_SCRIPT}; assuming all event types are present"
 else
