@@ -103,11 +103,13 @@ class WorkflowShellTest(unittest.TestCase):
 
     def test_creation_only_emits_handoff_after_successful_new_draft(self):
         script = step_script("gh_release.yml", "Create GitHub release draft")
+        self.stub("bin/sleep", '[[ "$1" == 5 ]]')
         self.stub("bin/gh", '''printf '%s\\n' "$*" >> gh-args
 case "$*" in
-  *"release view --json"*)
-    if [ -n "$VIEW_URL" ]; then printf '%s\\n' "$VIEW_URL"; fi
-    exit "$VIEW_EXIT" ;;
+  "api --paginate"*)
+    printf 'lookup\\n' >> gh-lookups
+    [ "$(wc -l < gh-lookups)" -gt "$LIST_FAILURES" ] || exit 1
+    printf '%s\\n' "$LIST_TEXT" ;;
   "release create --verify-tag --title $RELEASE_TAG --generate-notes --draft -- $RELEASE_TAG")
     printf '%s\\n' "$DRAFT_URL"
     exit "$CREATE_EXIT" ;;
@@ -116,24 +118,35 @@ esac
 ''')
         output = self.sandbox / "github outputs"
         gh_args = self.sandbox / "gh-args"
+        gh_lookups = self.sandbox / "gh-lookups"
         url = "https://example.test/releases/tag/untagged-abc"
+        # (list failures before success, list_text, create_exit, expected exit,
+        #  writes handoff, gh calls)
         cases = (
             # existing draft: a rerun re-records the alert without creating anything
-            (0, url, 0, True, 1),
+            (0, "DRAFT " + url, 0, 0, True, 1),
+            # pre-existing duplicates: the alert points at the first draft only
+            (0, "DRAFT " + url + "\nDRAFT https://example.test/duplicate", 0, 0, True, 1),
             # published release: deliberate no-op, no handoff
-            (0, "", 0, False, 1),
-            # lookup failed (missing or transient): create is the duplicate guard
-            (1, "", 0, True, 2),
+            (0, "PUBLISHED", 0, 0, False, 1),
+            # no release in the list: safe to create
+            (0, "", 0, 0, True, 2),
             # creation failure: nothing emitted
-            (1, "", 17, False, 2),
+            (0, "", 17, 17, False, 2),
+            # transient lookup failures: never create; the rerun re-looks-up
+            (3, "", 0, 1, False, 3),
+            (1, "", 0, 0, True, 3),
+            (2, "", 0, 0, True, 4),
         )
-        for view_exit, view_url, create_exit, writes_output, calls in cases:
-            with self.subTest(view_exit=view_exit, create_exit=create_exit):
+        for failures, list_text, create_exit, expected_exit, writes_output, calls in cases:
+            with self.subTest(failures=failures, create_exit=create_exit):
                 output.unlink(missing_ok=True)
                 gh_args.unlink(missing_ok=True)
-                self.run_step(script, expected_exit=create_exit, GITHUB_OUTPUT=str(output),
-                              RELEASE_TAG="v_1.53.0", DRAFT_URL=url, VIEW_URL=view_url,
-                              VIEW_EXIT=str(view_exit), CREATE_EXIT=str(create_exit))
+                gh_lookups.unlink(missing_ok=True)
+                self.run_step(script, expected_exit=expected_exit, GITHUB_OUTPUT=str(output),
+                              GH_REPO="example.test", RELEASE_TAG="v_1.53.0", DRAFT_URL=url,
+                              LIST_TEXT=list_text, LIST_FAILURES=str(failures),
+                              CREATE_EXIT=str(create_exit))
                 self.assertEqual(output.exists(), writes_output)
                 if writes_output:
                     self.assertEqual(output.read_text(), f"draft_url={url}\n")
