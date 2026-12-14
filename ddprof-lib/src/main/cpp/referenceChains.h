@@ -118,6 +118,10 @@ private:
   // a fresh lap from class 0 may publish this lap's completion.
   bool _static_field_sweep_lap_boundary_shifted;
 
+  // Pins the retried chunk's boundary class tag on its first failed attempt; a moved boundary on
+  // a later attempt latches the lap shift instead (see the definition).
+  void pinStaticFieldRetryBoundaryTag(jlong chunk_first_class_tag);
+
   // Per-call cap on how many classes admitStaticFieldRoots() includes in one FollowReferences call
   // - see that method's own comment.
   static constexpr int STATIC_FIELD_SWEEP_CHUNK_CLASSES = 512;

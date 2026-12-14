@@ -986,6 +986,19 @@ void ReferenceChainTracker::expandFrontier(jvmtiEnv *jvmti, JNIEnv *jni,
   *frontier_cap_hit = ctx.frontier_cap_hit;
 }
 
+// The first failed attempt of a chunk pins its boundary class tag; a later attempt must not
+// replace it - a shifted replacement would match the completing retry and publish a lap whose
+// prefix moved behind the cursor. A moved boundary latches the lap shift; 0 means unknown.
+void ReferenceChainTracker::pinStaticFieldRetryBoundaryTag(jlong chunk_first_class_tag) {
+  if (!_static_field_sweep_cycle_truncated &&
+      _static_field_retry_chunk_first_class_tag == 0) {
+    _static_field_retry_chunk_first_class_tag = chunk_first_class_tag;
+  } else if (_static_field_retry_chunk_first_class_tag != 0 &&
+             chunk_first_class_tag != _static_field_retry_chunk_first_class_tag) {
+    _static_field_sweep_lap_boundary_shifted = true;
+  }
+}
+
 void ReferenceChainTracker::admitStaticFieldRoots(jvmtiEnv *jvmti, JNIEnv *jni,
                                                    int hop_cap, int budget,
                                                    int *edges_admitted,
@@ -1226,6 +1239,9 @@ void ReferenceChainTracker::admitStaticFieldRoots(jvmtiEnv *jvmti, JNIEnv *jni,
     if (!retrying_static_chunk) {
       _static_field_retry_base_attempt_id = ctx.root_report_attempt_id;
     }
+    // Without the pin a shift between the failed attempt and the retry is invisible: the
+    // transition check skips retries and the completion guard would compare against 0.
+    pinStaticFieldRetryBoundaryTag(chunk_first_class_tag);
     _static_field_retry_chunk_start = chunk_start;
     _static_field_retry_attempt_id = ctx.root_report_attempt_id;
     return;
@@ -1239,19 +1255,7 @@ void ReferenceChainTracker::admitStaticFieldRoots(jvmtiEnv *jvmti, JNIEnv *jni,
     if (!retrying_static_chunk) {
       _static_field_retry_base_attempt_id = ctx.root_report_attempt_id;
     }
-    // A re-truncating retry must not replace the original boundary tag: the shifted boundary
-    // would match the next completing retry and publish a lap whose prefix moved behind the
-    // cursor. A set lap flag (an earlier chunk detected a shift) keeps the tag unset likewise.
-    if (!_static_field_sweep_cycle_truncated) {
-      _static_field_retry_chunk_first_class_tag = chunk_first_class_tag;
-    } else if (_static_field_retry_chunk_first_class_tag != 0 &&
-               chunk_first_class_tag != _static_field_retry_chunk_first_class_tag) {
-      // The boundary moved between attempts: even if class churn later restores the recorded
-      // tag, this lap can no longer prove full coverage - only a fresh lap from class 0 may
-      // publish it. An unset (0) recorded tag means unknown, not moved - the follow-error path
-      // records a retry without a boundary, and latching on it would force a lap for nothing.
-      _static_field_sweep_lap_boundary_shifted = true;
-    }
+    pinStaticFieldRetryBoundaryTag(chunk_first_class_tag);
     _static_field_sweep_cycle_truncated = true;
     _static_field_retry_chunk_start = chunk_start;
     _static_field_retry_attempt_id = ctx.root_report_attempt_id;
