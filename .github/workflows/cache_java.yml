@@ -176,7 +176,7 @@ jobs:
         with:
           path: |
             ${{ env.JDKS_DIR }}/jdk${{ matrix.java_variant }}
-          key: jdk${{matrix.java_variant }}-amd64--${{ contains(matrix.java_variant, 'zing') && hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh', 'utils/install-zing.sh') || hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}
+          key: jdk${{matrix.java_variant }}-amd64--${{ contains(matrix.java_variant, 'zing') && hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh', 'utils/install-zing.sh') || hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}${{ steps.check-cache.outputs.key_suffix }}
           enableCrossOsArchive: true
       - name: Is JDK cached?
         id: check-cache
@@ -208,6 +208,12 @@ jobs:
           else
             rm -rf -- "${JDK_DIR}"
             echo "cache-hit=false" >> $GITHUB_OUTPUT
+            # An invalid EXACT-key entry cannot be overwritten in place: the
+            # repair must be published under a rotated key that test jobs'
+            # restore-keys prefix still matches.
+            if [ "${{ steps.cache-jdk.outputs.cache-hit }}" = "true" ]; then
+              echo "key_suffix=-fixed" >> $GITHUB_OUTPUT
+            fi
           fi
       - name: Setup OS
         if: steps.check-cache.outputs.cache-hit != 'true'
@@ -238,7 +244,7 @@ jobs:
         with:
           path: |
             ${{ env.JDKS_DIR }}/jdk${{ matrix.java_variant }}
-          key: jdk${{matrix.java_variant }}-amd64--${{ contains(matrix.java_variant, 'zing') && hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh', 'utils/install-zing.sh') || hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}
+          key: jdk${{matrix.java_variant }}-amd64--${{ contains(matrix.java_variant, 'zing') && hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh', 'utils/install-zing.sh') || hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}${{ steps.check-cache.outputs.key_suffix }}
           enableCrossOsArchive: true
 
   cache-amd64-musl:
@@ -297,6 +303,12 @@ jobs:
           else
             rm -rf -- "${JDK_DIR}"
             echo "cache-hit=false" >> $GITHUB_OUTPUT
+            # An invalid EXACT-key entry cannot be overwritten in place: the
+            # repair must be published under a rotated key that test jobs'
+            # restore-keys prefix still matches.
+            if [ "${{ steps.cache-jdk.outputs.cache-hit }}" = "true" ]; then
+              echo "key_suffix=-fixed" >> $GITHUB_OUTPUT
+            fi
           fi
 
       - name: Install JDK ${{ matrix.java_variant }}
@@ -337,7 +349,7 @@ jobs:
         with:
           path: |
             ${{ env.JDKS_DIR }}/jdk${{ matrix.java_variant }}
-          key: jdk${{matrix.java_variant }}-aarch64--${{ contains(matrix.java_variant, 'zing') && hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh', 'utils/install-zing.sh') || hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}
+          key: jdk${{matrix.java_variant }}-aarch64--${{ contains(matrix.java_variant, 'zing') && hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh', 'utils/install-zing.sh') || hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}${{ steps.check-cache.outputs.key_suffix }}
           enableCrossOsArchive: true
       - name: Is JDK cached?
         id: check-cache
@@ -369,6 +381,12 @@ jobs:
           else
             rm -rf -- "${JDK_DIR}"
             echo "cache-hit=false" >> $GITHUB_OUTPUT
+            # An invalid EXACT-key entry cannot be overwritten in place: the
+            # repair must be published under a rotated key that test jobs'
+            # restore-keys prefix still matches.
+            if [ "${{ steps.cache-jdk.outputs.cache-hit }}" = "true" ]; then
+              echo "key_suffix=-fixed" >> $GITHUB_OUTPUT
+            fi
           fi
       - name: Setup OS
         if: steps.check-cache.outputs.cache-hit != 'true'
@@ -398,7 +416,7 @@ jobs:
         with:
           path: |
             ${{ env.JDKS_DIR }}/jdk${{ matrix.java_variant }}
-          key: jdk${{matrix.java_variant }}-aarch64--${{ contains(matrix.java_variant, 'zing') && hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh', 'utils/install-zing.sh') || hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}
+          key: jdk${{matrix.java_variant }}-aarch64--${{ contains(matrix.java_variant, 'zing') && hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh', 'utils/install-zing.sh') || hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}${{ steps.check-cache.outputs.key_suffix }}
           enableCrossOsArchive: true
 
   cache-aarch64-musl:
@@ -456,6 +474,12 @@ jobs:
           else
             rm -rf -- "${JDK_DIR}"
             echo "cache-hit=false" >> $GITHUB_OUTPUT
+            # An invalid EXACT-key entry cannot be overwritten in place: the
+            # repair must be published under a rotated key that test jobs'
+            # restore-keys prefix still matches.
+            if [ "${{ steps.cache-jdk.outputs.cache-hit }}" = "true" ]; then
+              echo "key_suffix=-fixed" >> $GITHUB_OUTPUT
+            fi
           fi
 
       - name: Install JDK ${{ matrix.java_variant }}
