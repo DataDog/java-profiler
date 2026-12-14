@@ -15,6 +15,7 @@
 
 const int DW_REG_PLT = 128;      // denotes special rule for PLT entries
 const int DW_REG_INVALID = 255;  // denotes unsupported configuration
+const int DW_REG_OUTERMOST = 254;  // undefined return address: no caller exists
 
 const int DW_PC_OFFSET = 1;
 const int DW_SAME_FP = 0x80000000;

@@ -1261,11 +1261,11 @@ TEST_F(ReturnAddressAttributionTest, Test5_DwPcOffsetSetsFlag) {
     int depth = StackWalker::walkDwarf(&uc, chain, 8, &ctx, &truncated);
 
     if (!DW_PC_EXPRESSION_SUPPORTED) {
-        // DW_OP_breg30 names LR: the walk stops at the leaf instead of inventing a caller.
-        // Not a pc_is_ra assertion, so it does not count toward g_gating_assertions_reached.
+        // DW_OP_breg30 names LR: the walk stops at the leaf, truncated, instead of inventing
+        // a caller. Not a pc_is_ra assertion, so it does not count toward g_gating_assertions_reached.
         ASSERT_EQ(1, depth) << "observed cfa=" << row.cfa;
         EXPECT_EQ((const void*)&prof_ra_pcoff_fn, chain[0]);
-        EXPECT_FALSE(truncated);
+        EXPECT_TRUE(truncated);
         return;
     }
     ASSERT_GE(depth, 2);

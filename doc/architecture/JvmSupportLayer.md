@@ -193,6 +193,10 @@ slot applies only while its CFI offset rule is active. On x64 the initial
 return address remains at CFA-8. LR is read only where the registers describe the
 current PC: the sampled leaf, or a context restored at a signal frame. Recovered
 PCs retain the normal return-address attribution and PAC stripping.
+A row whose CFA or return-address rule the walker cannot follow ends the walk
+and marks the trace truncated. An undefined return address marks an outermost
+frame: it ends the walk without truncation. On arm64, `DW_OP_breg30` names LR,
+so a return-address expression on it is a rule the walker cannot follow.
 
 For arm64 compiled callers, `StackFrame::adjustSP()` also accounts for temporary
 16-byte argument or register-save areas outside the nmethod's fixed frame.

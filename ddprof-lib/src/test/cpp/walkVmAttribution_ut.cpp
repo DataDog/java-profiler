@@ -434,6 +434,9 @@ const int kHoleCfaOff = 0x10;
 const int kFpGuardLeafOff = 0x300;
 const int kFpGuardCfaOff = (int)sizeof(uintptr_t) - 1;
 
+// A leaf whose row marks an outermost frame (undefined return address).
+const int kOutermostLeafOff = 0x400;
+
 void ensureCfaHoleLibRegistered() {
     static const bool registered = [] {
         static CodeCache hole_lib("walkvm_cfa_hole", /*lib_index=*/-1,
@@ -443,13 +446,14 @@ void ensureCfaHoleLibRegistered() {
         hole_lib.add(kCfaHoleLibBase + kHoleLeafOff, kHoleFuncLen, "walkvm_cfa_hole_leaf");
         hole_lib.add(kCfaHoleLibBase + kHolePhantomOff, kHoleFuncLen, "walkvm_cfa_hole_phantom");
         hole_lib.add(kCfaHoleLibBase + kFpGuardLeafOff, kHoleFuncLen, "walkvm_fp_guard_leaf");
+        hole_lib.add(kCfaHoleLibBase + kOutermostLeafOff, kHoleFuncLen, "walkvm_outermost_leaf");
         hole_lib.sort();
 
         // Row 0 covers the leaf and carries the unhandled CFA register.
         // Row 1 covers everything above it with DW_REG_INVALID, so whichever
         // walker does step past row 0 stops on the next iteration instead of
         // running on through unplanted memory.
-        FrameDesc rows[4];
+        FrameDesc rows[6];
         rows[0] = {(u32)kHoleLeafOff,
                    (u32)(kHoleCfaOff << 8) | kUnhandledCfaReg,
                    kHoleFpOff, kHolePcOff, 0};
@@ -462,10 +466,14 @@ void ensureCfaHoleLibRegistered() {
                    kHoleFpOff, kHolePcOff, 0};
         rows[3] = {(u32)(kFpGuardLeafOff + 0x80),
                    (u32)DW_REG_INVALID, kHoleFpOff, kHolePcOff, 0};
+        rows[4] = {(u32)kOutermostLeafOff,
+                   (u32)(kHoleCfaOff << 8) | (u32)DW_REG_OUTERMOST, kHoleFpOff, kHolePcOff, 0};
+        rows[5] = {(u32)(kOutermostLeafOff + 0x80),
+                   (u32)DW_REG_INVALID, kHoleFpOff, kHolePcOff, 0};
         FrameDesc* table = (FrameDesc*)malloc(sizeof(rows));
         memcpy(table, rows, sizeof(rows));
         // Before publication: setDwarfTable() asserts the cache is unpublished.
-        hole_lib.setDwarfTable(table, 4);
+        hole_lib.setDwarfTable(table, 6);
 
         return Libraries::instance()->addLibraryForTest(&hole_lib);
     }();
@@ -512,6 +520,7 @@ TEST_F(WalkVmNativePathTest, WalkDwarfStopsOnAnUnhandledCfaRegister) {
     EXPECT_EQ(1, depth)
         << "walkDwarf records the leaf and then breaks: the row's CFA register is "
         << "none of SP/FP/PLT, so there is no rule to derive the caller's sp from";
+    EXPECT_TRUE(truncated) << "the leaf's callers were not walked";
 }
 
 // The divergence. Same row, same planted frame, and walkVM keeps going --
@@ -537,11 +546,12 @@ TEST_F(WalkVmNativePathTest, WalkVmAlsoStopsOnAnUnhandledCfaRegister) {
     ASGCT_CallFrame frames[kMaxDepth + 1];
     memset(frames, 0, sizeof(frames));
     StackWalkFeatures features{};
+    bool truncated = false;
     int depth = HotspotSupportTestAccessor::walkVM(&uc, frames, kMaxDepth, features,
-                                                   EXECUTION_SAMPLE, /*lock_index=*/0,
-                                                   /*truncated=*/nullptr);
+                                                   EXECUTION_SAMPLE, /*lock_index=*/0, &truncated);
 
     ASSERT_GE(depth, 1);
+    EXPECT_TRUE(truncated) << "the leaf's callers were not walked";
     EXPECT_STREQ("walkvm_cfa_hole_leaf", nameOf(frames[0]))
         << "the leaf pc came from the ucontext and names the function it sits in";
 
@@ -552,6 +562,39 @@ TEST_F(WalkVmNativePathTest, WalkVmAlsoStopsOnAnUnhandledCfaRegister) {
         << "with sp unchanged -- so frame " << (depth > 1 ? 1 : 0) << " below was read "
         << "out of the leaf's own slots rather than the caller's: "
         << (depth > 1 && nameOf(frames[1]) ? nameOf(frames[1]) : "<none>");
+}
+
+// An outermost frame has no caller: both walkers stop at it without marking truncation.
+TEST_F(WalkVmNativePathTest, BothWalkersEndCleanlyAtAnOutermostFrame) {
+    ensureCfaHoleLibRegistered();
+
+    static uintptr_t scratch[64];
+    uintptr_t sp = plantHoleFrame(scratch, 64, kCfaHoleLibBase + kHolePlantedPcOff);
+    ucontext_t uc{};
+#ifdef __APPLE__
+    _STRUCT_MCONTEXT64 mc{};
+    uc.uc_mcontext = &mc;
+#endif
+    StackFrame frame(&uc);
+    frame.pc() = (uintptr_t)(kCfaHoleLibBase + kOutermostLeafOff);
+    frame.sp() = sp;
+    frame.fp() = sp;
+
+    const void* callchain[kMaxDepth + 1];
+    StackContext java_ctx{};
+    bool truncated = false;
+    EXPECT_EQ(1, StackWalker::walkDwarf(&uc, callchain, kMaxDepth, &java_ctx, &truncated));
+    EXPECT_FALSE(truncated) << "walkDwarf";
+
+    ASGCT_CallFrame frames[kMaxDepth + 1];
+    memset(frames, 0, sizeof(frames));
+    StackWalkFeatures features{};
+    truncated = false;
+    int depth = HotspotSupportTestAccessor::walkVM(&uc, frames, kMaxDepth, features,
+                                                   EXECUTION_SAMPLE, /*lock_index=*/0, &truncated);
+    ASSERT_EQ(1, depth);
+    EXPECT_STREQ("walkvm_outermost_leaf", nameOf(frames[0]));
+    EXPECT_FALSE(truncated) << "walkVM";
 }
 
 // The other half of the reconcile, in the other direction: walkVM sanity-checks

@@ -1208,8 +1208,8 @@ TEST(DwarfPcColumn, SameValueOfPcResetsToInitialPcOffset) {
 }
 
 // DW_CFA_undefined marks an outermost frame, not a return address in LR or a
-// saved slot, so its rows end the walk. Restoring an unrelated register must
-// not revive the column: the case split reads its operand once.
+// saved slot, so its rows end the walk without truncation. Restoring an
+// unrelated register must not revive the column: the case split reads its operand once.
 TEST(DwarfPcColumn, UndefinedOfPcEndsTheWalkAndRestoreOfOtherRegisterKeepsIt) {
     const uint8_t other_reg = 19;
     static_assert(other_reg != DW_REG_PC && other_reg != DW_REG_FP, "must be a third register");
@@ -1228,7 +1228,7 @@ TEST(DwarfPcColumn, UndefinedOfPcEndsTheWalkAndRestoreOfOtherRegisterKeepsIt) {
     EXPECT_EQ(kSavedSlot, fde.rowAt(0)->pc_off);
     for (uint32_t offset : {4u, 8u}) {
         ASSERT_NE(nullptr, fde.rowAt(offset)) << "offset " << offset;
-        EXPECT_EQ(static_cast<u32>(DW_REG_INVALID), fde.rowAt(offset)->cfa & 0xff) << "offset " << offset;
+        EXPECT_EQ(static_cast<u32>(DW_REG_OUTERMOST), fde.rowAt(offset)->cfa & 0xff) << "offset " << offset;
     }
 }
 
