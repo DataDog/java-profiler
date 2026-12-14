@@ -153,13 +153,15 @@ heads.
    publish a fresh skipped opt-in check that would otherwise mask an older
    failure; the skipped check stands only when it is the sole completed result
    for the name). A completed legacy `test-matrix / <callee>` check does
-   not count as red when a newer completed non-skipped
-   `test-<config> / <callee>` check exists and the callee is a test
+   not count as red, and is never retried, when a `test-<config> / <callee>`
+   check on the head is pending (queued or in progress) or is newer,
+   completed and not skipped, and the callee is a test
    cell — one with a `(<jdk>, <config>, <suite>)` suffix whose middle
    field names the replacement caller's opt-in (`test-linux-glibc-amd64
    (17, release, regular)` is test-release's cell): the middle field
    carries the configuration, so the same callee string is the same
-   cell, and the replacement's result stands.
+   cell, and the replacement's pending state or result stands — a
+   legacy retry would repeat coverage already in flight.
    Setup checks whose callee carries no matrix suffix (cache-jdks,
    filter-musl-configs) never transfer — they stay scoped to their
    original caller, so a failed baseline filter is never swallowed by
@@ -237,7 +239,12 @@ heads.
    one `$GH run rerun --failed <run>` per workflow RUN, not per failing check —
    when two checks fail in the same run, a second rerun is refused while the
    first is in progress, so classify that run's other failed checks on a later
-   poll. Before any CI Opt-In rerun, also enumerate from the run's complete
+   poll. Before any CI Opt-In rerun, read `$GH api repos/datadog/java-profiler/actions/runs/<run>`
+   and skip the rerun unless its `pull_requests` lists exactly the watched
+   PR: the check list is commit-scoped, so a run of another PR on the same
+   head SHA can surface there, and only the owning PR's labels authorize
+   it. An empty, ambiguous or unreadable list leaves ownership unknown and
+   skips the rerun too. Then enumerate from the run's complete
    paginated job list every caller the rerun would re-execute — every failed
    job's caller, plus the families of failed-dependency skips (their failed
    upstream shares the caller prefix) — and check each caller's admitting
