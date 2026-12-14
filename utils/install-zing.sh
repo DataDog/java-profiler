@@ -253,9 +253,16 @@ mkdir -p "${PARENT_DIR}"
         echo "ERROR: Destination exists and is not a directory: ${DEST}" >&2
         return 1
       fi
-      if [[ ! -f "${DEST}/.zing-sha256" ]] && [[ -n "$(ls -A "${DEST}")" ]]; then
-        echo "ERROR: Refusing to overwrite non-empty directory without .zing-sha256 marker: ${DEST}" >&2
-        return 1
+      if [[ ! -f "${DEST}/.zing-sha256" ]]; then
+        local dest_entries
+        if ! dest_entries=$(ls -Aq -- "${DEST}"); then
+          echo "ERROR: Cannot verify that the destination directory is empty: ${DEST}" >&2
+          return 1
+        fi
+        if [[ -n "${dest_entries}" ]]; then
+          echo "ERROR: Refusing to overwrite non-empty directory without .zing-sha256 marker: ${DEST}" >&2
+          return 1
+        fi
       fi
     fi
   }
@@ -632,6 +639,16 @@ mkdir -p "${PARENT_DIR}"
       # Re-check immediately before replacement so unmanaged files created during
       # the download are never deleted.
       validate_dest_safe || exit 1
+      # The replacement of CONTENT-BEARING destinations needs the kernel
+      # lock: without flock the path-based ownership token can be displaced
+      # between the final check and the destructive rename, and two
+      # installers would race the replacement. An empty unmanaged directory
+      # has nothing to lose and stays installable on any host.
+      if ! command -v flock >/dev/null 2>&1 && [[ -e "${DEST}" ]] && \
+         { [[ -f "${DEST}/.zing-sha256" ]] || [[ -n "$(ls -Aq -- "${DEST}")" ]]; }; then
+        echo "ERROR: Replacing an existing Zing install requires flock(1) on this host; remove ${DEST} manually or install to a fresh --dest: ${DEST}" >&2
+        exit 1
+      fi
       # Replace by rename-aside, never by deleting the live path: a stale
       # ownership observation must not delete a JDK another caller already
       # received. The old tree is removed only after the new one is in place
@@ -660,8 +677,14 @@ mkdir -p "${PARENT_DIR}"
           mv -- "${stage}" "${DEST}"
         else
           # A foreign process recreated DEST between the renames: restore the
-          # previous content and abort instead of discarding it.
-          [ -z "${old_dest}" ] || [ ! -e "${old_dest}" ] || mv -T -- "${old_dest}" "${DEST}" 2>/dev/null
+          # previous content and abort instead of discarding it. If the
+          # rollback also fails, keep the aside copy on disk — cleanup must
+          # not delete the caller's only recovery path.
+          if [ -n "${old_dest}" ] && [ -e "${old_dest}" ] && \
+             ! mv -T -- "${old_dest}" "${DEST}" 2>/dev/null; then
+            echo "WARN: Previous Zing installation preserved at ${old_dest}" >&2
+            old_dest=""
+          fi
           echo "ERROR: Destination appeared during install: ${DEST}" >&2
           exit 1
         fi

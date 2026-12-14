@@ -477,10 +477,13 @@ fi
 # Run JFR validation with conformance checking
 VALIDATION_LOG="/tmp/jfr-validation/profiler-only-${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}.log"
 mkdir -p /tmp/jfr-validation
-# Invocation-specific log: a rerun in the same environment must not inherit
-# the previous run's validation log, or an early validator failure would
-# leave a stale signature for the quarantine check to excuse.
-rm -f "${VALIDATION_LOG}"
+# Invocation-specific logs: a rerun in the same environment must not inherit
+# the previous run's validation log (neither the fixed /tmp path nor the
+# results-directory copy), or an early validator failure would leave a stale
+# signature for the quarantine check to excuse.
+rm -f "${VALIDATION_LOG}" \
+      "${RESULTS_DIR}/profiler-only-${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}.log" \
+      "${RESULTS_DIR}/tracer-profiler-${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}.log"
 
 log_info "Running conformance-based JFR validation..."
 
