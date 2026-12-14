@@ -14,6 +14,7 @@ ROOT=$(cd "$SCRIPT_DIR/../.." && pwd)
 TESTS=0
 FAILED=0
 export PYTHONDONTWRITEBYTECODE=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+unset CI SANDBOX_IDENTITY DDPROF_NO_BABYSIT 2>/dev/null || true
 
 TEMP_DIR=$(mktemp -d)
 trap 'rm -rf "$TEMP_DIR"' EXIT
@@ -71,7 +72,7 @@ if (mode === "v1") {
         output);
       results.push({ op: "after", outcome: "ok", text: output.output });
     } else if (step.op === "event") {
-      await handlers.event({}, { event: { type: step.name, properties: { sessionID: SESSION(step.sessionID) } } });
+      await handlers.event({ event: { type: step.name, properties: { sessionID: SESSION(step.sessionID) } } });
       results.push({ op: "event", outcome: "sent" });
     } else if (step.op === "wait") {
       await sleep(100);
@@ -160,6 +161,9 @@ echo NATIVE-RULES-TOKEN > ddprof-lib/src/main/cpp/AGENTS.md
 echo memory > .knowledgebase/memories/x.md
 git add -A && git commit -qm gate
 git remote add origin "$TEMP_DIR/origin.git" && git push -q origin main
+# The hooks resolve a canonical policy ref, not origin/main: register the gate
+# commit under the dedicated ref (PR 1's trust model).
+git update-ref refs/ddprof-policy/main refs/remotes/origin/main
 git checkout -qb feature
 echo change > a.txt && git add a.txt && git commit -qm change
 # No review marker yet: the require-fresh-review stale cases below run first.
