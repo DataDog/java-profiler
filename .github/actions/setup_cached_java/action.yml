@@ -54,6 +54,20 @@ runs:
           restore-keys: |
             jdk${{ inputs.version }}-${{ inputs.arch }}--
           enableCrossOsArchive: true
+      # A cache producer may have published a repaired entry under the
+      # rotated -fixed key (GitHub cannot overwrite an existing cache entry).
+      # Restore it over whatever the plain key delivered so the repaired
+      # content wins; when no repair exists this is a no-op.
+      - name: Prefer repaired JDK cache ${{ inputs.version }} [${{ inputs.arch }}]
+        if: ${{ !contains(inputs.arch, '-musl') }}
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: |
+            jdks/jdk${{ inputs.version }}
+          key: jdk${{ inputs.version }}-${{ inputs.arch }}--${{ (contains(inputs.arch, '-musl') || !contains(inputs.version, '-zing')) && hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') || hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh', 'utils/install-zing.sh') }}-fixed
+          restore-keys: |
+            jdk${{ inputs.version }}-${{ inputs.arch }}--
+          enableCrossOsArchive: true
       - name: Validate Zing JDK
         if: endsWith(inputs.version, '-zing')
         shell: bash
