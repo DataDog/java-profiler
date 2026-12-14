@@ -656,7 +656,13 @@ mkdir -p "${PARENT_DIR}"
       private_stage=$(mktemp -d "${PARENT_DIR}/.zing-stage.XXXXXXXX")
       if cache_gid=$(stat -c %g "${PARENT_DIR}" 2>/dev/null || stat -f %g "${PARENT_DIR}" 2>/dev/null); then
         chgrp "${cache_gid}" "${private_stage}" 2>/dev/null || true
-        chmod 2700 "${private_stage}" 2>/dev/null || true
+        # Preserve a setgid bit the cache directory already supplied (an
+        # absolute chmod clears it); keep the wrapper owner-private.
+        if [ -u "${PARENT_DIR}" ]; then
+          chmod 2700 "${private_stage}" 2>/dev/null || true
+        else
+          chmod 0700 "${private_stage}" 2>/dev/null || true
+        fi
       fi
       publishable="${private_stage}/jdk"
       mkdir -- "${publishable}"
