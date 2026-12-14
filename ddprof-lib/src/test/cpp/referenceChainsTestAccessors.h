@@ -129,6 +129,10 @@ public:
         t->_anchor_container_cursor = 0;
         t->_anchor_other_cursor = 0;
         t->_class_shape_cache.clear();
+        // Fake jclass values a test scripted (setContainerInterfacesForTest()) or the mock
+        // FindClass resolved; no real global refs exist here, so nulling them leaks nothing.
+        t->_collection_iface_class = nullptr;
+        t->_map_iface_class = nullptr;
         t->_thread_walk_anchor_cursor = 0;
         memset(t->_candidate_qualifying_tid_count, 0,
                sizeof(t->_candidate_qualifying_tid_count));
@@ -1249,7 +1253,7 @@ public:
     }
 
     // Prime the class-shape cache as if reconcileAnchorClassShapes() had classified `class_tag`
-    // (tests script shapes instead of driving the JNI interface walk, which needs real classes).
+    // (tests script shapes instead of driving classification, which needs real classes).
     static void primeClassShapeForTest(jlong class_tag, bool container) {
         ReferenceChainTracker::instance()->_class_shape_cache[class_tag] =
             container
@@ -1257,26 +1261,42 @@ public:
                 : static_cast<u8>(ReferenceChainTracker::AnchorClassShape::NON_CONTAINER);
     }
 
-    static void primeTruncatedClassShapeForTest(jlong class_tag) {
-        ReferenceChainTracker::instance()->_class_shape_cache[class_tag] =
-            static_cast<u8>(
-                ReferenceChainTracker::AnchorClassShape::UNKNOWN_TRUNCATED);
-    }
-
-    static u8 classifyAnchorClassForTest(jvmtiEnv *jvmti, JNIEnv *jni,
-                                         jclass klass,
-                                         jlong collection_class_tag,
-                                         jlong map_class_tag) {
+    // Points the cached interface global refs at the mock jclasses so
+    // classImplementsContainerOrMap()'s IsAssignableFrom calls hit the fixture's scripted
+    // (klass, iface) answers (ReferenceChainsMockHeap::is_assignable).
+    static void setContainerInterfacesForTest(jclass collection, jclass map) {
         ReferenceChainTracker *t = ReferenceChainTracker::instance();
-        t->_collection_iface_class_tag = collection_class_tag;
-        t->_map_iface_class_tag = map_class_tag;
-        return static_cast<u8>(
-            t->classImplementsContainerOrMap(jvmti, jni, klass));
+        t->_collection_iface_class = collection;
+        t->_map_iface_class = map;
     }
 
-    static bool isUnknownTruncatedClassShapeForTest(u8 shape) {
+    static u8 classifyAnchorClassForTest(JNIEnv *jni, jclass klass) {
+        return static_cast<u8>(
+            ReferenceChainTracker::instance()->classImplementsContainerOrMap(
+                jni, klass));
+    }
+
+    static bool resolveContainerInterfacesForTest(JNIEnv *jni) {
+        return ReferenceChainTracker::instance()->resolveContainerInterfaces(
+            jni);
+    }
+
+    static jclass collectionInterfaceForTest() {
+        return ReferenceChainTracker::instance()->_collection_iface_class;
+    }
+
+    static jclass mapInterfaceForTest() {
+        return ReferenceChainTracker::instance()->_map_iface_class;
+    }
+
+    static bool isContainerClassShapeForTest(u8 shape) {
         return shape == static_cast<u8>(
-                            ReferenceChainTracker::AnchorClassShape::UNKNOWN_TRUNCATED);
+                            ReferenceChainTracker::AnchorClassShape::CONTAINER);
+    }
+
+    static bool isNonContainerClassShapeForTest(u8 shape) {
+        return shape == static_cast<u8>(
+                            ReferenceChainTracker::AnchorClassShape::NON_CONTAINER);
     }
 
     // At-risk static-anchor FIFO (see _static_anchor_fifo in referenceChains.h).
