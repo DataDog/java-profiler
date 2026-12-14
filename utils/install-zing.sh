@@ -340,6 +340,13 @@ mkdir -p "${PARENT_DIR}"
   inode_of() {
     stat -L -c '%d:%i' "$1" 2>/dev/null || stat -L -f '%d:%i' "$1" 2>/dev/null || true
   }
+  # The open on fd 9 is only accepted when it names a non-symlink regular
+  # file at the lock path: inode_of follows symlinks on both sides, so the
+  # -L/-f checks are what reject a symlinked or replaced pathname.
+  lock_fd_valid() {
+    [ ! -L "${lock_file}" ] && [ -f "${lock_file}" ] &&
+      [[ "$(inode_of /dev/fd/9)" == "$(inode_of "${lock_file}")" ]]
+  }
   # Publish the owner record atomically with the name: the pid file goes
   # from nonexistent to complete in one no-replace operation, so a reclaimer
   # never sees an empty in-progress claim and moves a live record aside only
@@ -465,7 +472,7 @@ mkdir -p "${PARENT_DIR}"
             # A cross-namespace installer may have replaced the file after our
             # open but before this flock: only the current inode may stand
             # guard, otherwise release and re-poll.
-            if [[ "$(inode_of /dev/fd/9)" != "$(inode_of "${lock_file}")" ]]; then
+            if ! lock_fd_valid; then
               flock -u 9
               sleep 0.2
               continue
@@ -482,6 +489,12 @@ mkdir -p "${PARENT_DIR}"
         # a read-only fd; <> never truncates an existing record. The grouped
         # redirection scopes the stderr suppression to this open.
         if ! { exec 9<>"${lock_file}"; } 2>/dev/null; then
+          # Never read a record through a non-regular path: tail would block
+          # on a FIFO and a directory has no owner record to judge.
+          if [ ! -f "${lock_file}" ] || [ -L "${lock_file}" ]; then
+            sleep 0.2
+            continue
+          fi
           # A record another user published with restrictive permissions.
           # An unreadable record is never treated as ownerless (its content
           # cannot be judged); wait while its holder might be live.
@@ -503,7 +516,7 @@ mkdir -p "${PARENT_DIR}"
             # The pathname can change while we waited for the kernel lock:
             # only the current inode may stand guard (re-check after the
             # wait, like every other acquisition path).
-            if [[ "$(inode_of /dev/fd/9)" != "$(inode_of "${lock_file}")" ]]; then
+            if ! lock_fd_valid; then
               flock -u 9
               sleep 0.2
               continue
@@ -530,7 +543,7 @@ mkdir -p "${PARENT_DIR}"
         # replaced while we waited, our lock is on a retired inode and must
         # not authorize reclaiming the current one — release and re-poll, the
         # next round locks the current inode and waits on its holder.
-        if [[ "$(inode_of /dev/fd/9)" != "$(inode_of "${lock_file}")" ]]; then
+        if ! lock_fd_valid; then
           flock -u 9
           sleep 0.2
           continue
@@ -585,7 +598,7 @@ mkdir -p "${PARENT_DIR}"
           echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
           exit 1
         fi
-        if [[ "$(inode_of /dev/fd/9)" != "$(inode_of "${lock_file}")" ]]; then
+        if ! lock_fd_valid; then
           flock -u 9
           sleep 0.2
           continue
