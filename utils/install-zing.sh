@@ -287,20 +287,13 @@ mkdir -p "${PARENT_DIR}"
   lock_owner_pid="${BASHPID:-$$}"
   lock_owned=""
   heartbeat_pid=""
-  # Read the owner record through the VALIDATED fd 9 when it is open
-  # (bounded, no pathname TOCTOU); fall back to the pathname elsewhere.
+  # Read the owner record from the pathname. fd 9 exists purely for flock:
+  # reading or writing through it would advance its offset and corrupt
+  # subsequent operations. The lock_fd_valid gate (called before every
+  # record read) ensures fd 9 still names the lock path's inode, so the
+  # held kernel lock protects this read.
   pid_of() {
-    if lock_fd_valid 2>/dev/null; then
-      # Rewind the shared descriptor: the record is tiny and single-line,
-      # and leaving the offset at EOF would make the next read see nothing.
-      { printf '' >&9; } 2>/dev/null || true
-      tail -n 1 <&9 2>/dev/null || true
-    elif [ -f "${lock_file}" ] && [ ! -L "${lock_file}" ]; then
-      # No valid descriptor: fall back to the pathname ONLY when it is a
-      # regular file (a FIFO would block the read past the deadline; the
-      # classifier maps FIFOs to state 3).
-      tail -n 1 "${lock_file}" 2>/dev/null || true
-    fi
+    tail -n 1 "${lock_file}" 2>/dev/null || true
   }
   # A pid number can be reused by an unrelated process after a successful
   # install left it behind; only a live process whose command line is this
@@ -384,11 +377,13 @@ mkdir -p "${PARENT_DIR}"
   # no-flock atomic claim: the post-write self-check confirms our pid won;
   # a losing concurrent rewrite is detected and retried by the caller.
   rewrite_record() {
-    # Truncate through a fresh open of the validated descriptor (O_TRUNC
-    # applies to the same inode), then write the complete record.
+    # Replaces the complete record: O_TRUNC clears any longer stale content,
+    # then the full owner line is written. Callers hold the kernel lock on
+    # the same inode (lock_fd_valid verified it), so no flock user can
+    # interleave; no-flock users are bounded by the pid-record check below.
     { : > "${lock_file}"; } 2>/dev/null || return 1
-    printf '%s\n' "${lock_owner_pid}" >&9 2>/dev/null || return 1
-    [ "$(pid_of)" = "${lock_owner_pid}" ]
+    printf '%s\n' "${lock_owner_pid}" > "${lock_file}" 2>/dev/null || return 1
+    [ "$(tail -n 1 "${lock_file}" 2>/dev/null)" = "${lock_owner_pid}" ]
   }
   # Acquire the destination lock with whichever protocol this host supports.
   acquire_lock() {
