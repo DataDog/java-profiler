@@ -57,9 +57,9 @@ The `pr-writing` skill's style rules apply to every ticket text and comment.
   candidate, and name the earlier commit and its result.
 - **Recovery.** Record the results of recovery from a failed production check in a
   comment labeled `Recovery`. They are evidence only for a criterion that tests
-  recovery, on the exact candidate. A re-land of a reverted change is the same
-  candidate only on the same-candidate path and when it applies the same diff, with no
-  conflict resolution or added changes; record its commit. Any other re-land is a
+  recovery, on the exact candidate. On the same-candidate path, a re-land of a
+  reverted change is the same candidate when it applies the same diff, with no conflict
+  resolution or added changes. Record the re-land commit. Any other re-land is a
   replacement candidate. See [Deploy](../../../doc/WorkTracking.md#deploy--ship-and-verify-in-production).
 - **Links, not bare names.** Every commit, PR and branch is a link. A link to an
   unpushed commit does not resolve, so push first, or add the links after the push.
@@ -74,7 +74,7 @@ The `pr-writing` skill's style rules apply to every ticket text and comment.
 | In Review | Every planned PR is open and review is requested, after the pre-PR review gate |
 | Blocked | A dependency outside the assignee's control, such as another team or an external decision, stops all work |
 | Done | Every acceptance criterion has recorded passing evidence, including any `production-check` criteria |
-| Won't Fix | The team will not address the ticket, or the engineer withdrew the change after a failed production check; record why, and clear `fixVersion` unless a published release contains the change |
+| Won't Fix | The team will not address the ticket, or the engineer withdrew the change after a failed production check; record why, and clear `fixVersion` unless a published release contains the change; if one does, keep `fixVersion` and record the revert commit and the release planned to contain it |
 
 - Move the status in the same session as the event that causes it, and say so in the
   comment.
@@ -84,9 +84,10 @@ The `pr-writing` skill's style rules apply to every ticket text and comment.
 - A blocked part, with other parts still moving, is recorded in a comment; the status
   does not change.
 - A parent ticket is In Progress while any of its child tickets is. It is Done when
-  every child is Done or Won't Fix, at least one child is Done, and every criterion on
-  the parent has passing evidence. A parent whose children all end in Won't Fix, or
-  whose outcome is no longer pursued, moves to Won't Fix.
+  every child is Done or Won't Fix and every criterion on the parent has passing
+  evidence. It also needs delivered work: at least one Done child, or a criterion of
+  its own with passing evidence. A parent with nothing delivered, or whose outcome the
+  team no longer pursues, moves to Won't Fix.
 - A merged PR with production checks still pending stays In Review. Its comment lists
   the pending checks. Merging alone is never Done.
 - When an artifact change merges, record the intended version as described in
