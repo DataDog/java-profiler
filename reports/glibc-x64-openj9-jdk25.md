@@ -3,9 +3,9 @@ layout: default
 title: glibc-x64-openj9-jdk25
 ---
 
-## glibc-x64-openj9-jdk25 - ⚠️ INCOMPLETE
+## glibc-x64-openj9-jdk25 - ✅ PASS
 
-**Date:** 2026-12-14 10:49:52 EST
+**Date:** 2026-12-14 11:19:41 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,56 +18,56 @@ title: glibc-x64-openj9-jdk25
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 41 |
-| CPU Cores (end) | 41 |
+| CPU Cores (start) | 67 |
+| CPU Cores (end) | 54 |
 | Throttling | 0% |
 
 ### Test Results
 
-#### Scenario 1: Profiler-Only ⚠️
+#### Scenario 1: Profiler-Only ✅
 | Metric | Value |
 |--------|-------|
-| Status | N/A |
-| CPU Samples | N/A |
-| Sample Rate | N/A/sec |
-| Health Score | N/A% |
-| Threads | N/A |
-| Allocations | N/A |
+| Status | PASS |
+| CPU Samples | 258 |
+| Sample Rate | 4.30/sec |
+| Health Score | 269% |
+| Threads | 9 |
+| Allocations | 0 |
 
-#### Scenario 2: Tracer+Profiler ⚠️
+#### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
-| Status | N/A |
-| CPU Samples | N/A |
-| Sample Rate | N/A/sec |
-| Health Score | N/A% |
-| Threads | N/A |
-| Allocations | N/A |
+| Status | PASS |
+| CPU Samples | 75 |
+| Sample Rate | 1.25/sec |
+| Health Score | 78% |
+| Threads | 9 |
+| Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (2 unique values: 36-41 cores)</summary>
+<summary>CPU Timeline (3 unique values: 54-71 cores)</summary>
 
 ```
-1797263129 41
-1797263134 41
-1797263139 41
-1797263144 41
-1797263149 41
-1797263154 41
-1797263159 41
-1797263164 41
-1797263169 41
-1797263174 41
-1797263179 41
-1797263184 41
-1797263189 36
-1797263194 36
-1797263199 36
-1797263204 36
-1797263209 36
-1797263214 36
-1797263219 36
-1797263224 36
+1797264832 67
+1797264837 67
+1797264842 67
+1797264847 67
+1797264852 67
+1797264857 67
+1797264862 67
+1797264867 67
+1797264872 67
+1797264877 67
+1797264882 67
+1797264888 67
+1797264893 67
+1797264898 67
+1797264903 67
+1797264908 67
+1797264913 67
+1797264918 67
+1797264923 67
+1797264928 67
 ```
 </details>
 
