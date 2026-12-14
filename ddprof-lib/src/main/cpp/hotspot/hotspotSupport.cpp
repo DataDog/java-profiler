@@ -348,7 +348,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
     volatile bool frozen_append_active = false;
     int actual_max_depth = truncated ? max_depth + 1 : max_depth;
 
-    if (sigsetjmp(crash_protection_ctx, 1) != 0) {
+    if (sigsetjmp(crash_protection_ctx, ::CRASH_PROTECTION_SAVEMASK) != 0) {
         // checkFault() does a siglongjmp from inside segvHandler, bypassing
         // segvHandler's SignalHandlerScope destructor.  Compensate.
         SIGNAL_HANDLER_UNWIND_AFTER_LONGJMP();
@@ -614,6 +614,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
             uintptr_t spill_bytes = 0;
 #ifdef __aarch64__
             if (kind != ContBoundary::Frozen && in_entry_nm) {
+                // An unknown spill (-1) wraps to an offset that the overflow check below rejects.
                 spill_bytes = ContEntryTable::spillWords(entry_nm, walk_pc.raw()) * sizeof(uintptr_t);
             }
 #endif
@@ -892,13 +893,16 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                 FrameTypeId type = details && level >= 1 && level <= 3 ? FRAME_C1_COMPILED : FRAME_JIT_COMPILED;
 
                 VMMethod* method = nm->method();
-                jmethodID method_id = method->id();
+                // nm->method() is null for an unreadable Method*; never call a member on it.
+                jmethodID method_id = method != nullptr ? method->id() : JMETHODID_NOT_WALKABLE;
                 HotspotSupport::fillJavaFrame(frames[depth++], type, 0, method_id, method);
                 recordJavaOrigin(walk_pc.raw(), nm);
 
                 // Prologue/epilogue unwinds can reach a return barrier without the frame-size step.
                 if (features.carrier_frames && VMContinuationEntry::type_size() == 0) {
-                    VMConstMethod* const_method = method->constMethod_or_null();
+                    // Without the slots field there is nothing to read, so skip the per-frame probe.
+                    VMConstMethod* const_method = method != nullptr && VMConstMethod::hasStackArgSlots()
+                            ? VMConstMethod::cast_or_null(method->readableConstMethod()) : nullptr;
                     continuation_stack_args = const_method != nullptr ? const_method->stackArgWords() : -1;
                     // ConstMethod arguments do not determine an OSR frame's extension.
                     // Unknown selects validated thread-entry recovery at a frozen boundary.
@@ -1315,7 +1319,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
     }
 
     done:
-    jmp_scope.restore();
+    jmp_scope.disarm();
 
     // Drop unknown leaf frame - it provides no useful information and breaks
     // aggregation by lumping unrelated samples under a single "unknown" entry
@@ -1351,6 +1355,14 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
 #endif // DEBUG
 
     return depth;
+}
+
+// call_stub is unsafe to walk; a sample standing in it ends with a call_stub frame.
+static bool reportCallStub(const void* pc, ASGCT_CallFrame* frames) {
+  if (!JitCodeCache::isCallStub(pc)) return false;
+  frames->bci = BCI_ERROR;
+  frames->method_id = (jmethodID) "call_stub";
+  return true;
 }
 
 int HotspotSupport::getJavaTraceAsync(void *ucontext, ASGCT_CallFrame *frames,
@@ -1389,12 +1401,7 @@ int HotspotSupport::getJavaTraceAsync(void *ucontext, ASGCT_CallFrame *frames,
   // unconditionally restores on scope exit -- covering every return here,
   // the same way it covers a recovered fault.
   if (ucontext != NULL) {
-    if (JitCodeCache::isCallStub((const void *)ctx_snapshot.pc())) {
-       // call_stub is unsafe to walk
-      frames->bci = BCI_ERROR;
-      frames->method_id = (jmethodID) "call_stub";
-      return 1;
-    }
+    if (reportCallStub((const void *)ctx_snapshot.pc(), frames)) return 1;
 
     if (!VMStructs::isSafeToWalk(ctx_snapshot.pc())) {
       frames->bci = BCI_NATIVE_FRAME;
@@ -1418,6 +1425,8 @@ int HotspotSupport::getJavaTraceAsync(void *ucontext, ASGCT_CallFrame *frames,
   JVMJavaThreadState state = vm_thread->state();
   bool in_java = (state == _thread_in_Java || state == _thread_in_Java_trans);
   if (in_java && java_ctx->sp != 0) {
+    // A context restored at a signal frame can stand in call_stub too.
+    if (reportCallStub(java_ctx->pc, frames)) return 1;
     // skip ahead to the Java frames before calling AGCT.
     frame.restore((uintptr_t)java_ctx->pc, java_ctx->sp, java_ctx->fp);
     // ASGCT retries read frame.link(); ctx_snapshot restores the signal context's own LR.
@@ -1726,7 +1735,7 @@ int HotspotSupport::walkCurrentJavaStack(StackWalkRequest& request) {
   // JVMTI callbacks keep this thread's anchor stable while it is inspected.
   sigjmp_buf crash_protection_ctx;
   JmpCtxScope jmp_scope(prof_thread);
-  if (sigsetjmp(crash_protection_ctx, 1) != 0) {
+  if (sigsetjmp(crash_protection_ctx, ::CRASH_PROTECTION_SAVEMASK) != 0) {
     // checkFault() does a siglongjmp from inside segvHandler, bypassing
     // segvHandler's SignalHandlerScope destructor.  Compensate.
     SIGNAL_HANDLER_UNWIND_AFTER_LONGJMP();
@@ -1760,7 +1769,7 @@ int HotspotSupport::walkCurrentJavaStack(StackWalkRequest& request) {
   features.mixed = 0;
   features.carrier_frames = 0;
   // walkVM() chains its own crash protection onto the previous context.
-  jmp_scope.restore();
+  jmp_scope.disarm();
   // The anchor pc is where the last Java frame resumes, i.e. a return address.
   int depth = walkVM(nullptr, frames, max_depth, features, eventTypeFromBCI(event_type),
                      pc, /*pc_is_return_address=*/true, sp, fp, lock_index, truncated,
@@ -2400,14 +2409,12 @@ static bool protectedWalk(ProfiledThread* prof_thread, ResolvedMethod& result, W
   {
     sigjmp_buf crash_protection_ctx;
     JmpCtxScope jmp_scope(prof_thread);
-    // savemask must be 1: the siglongjmp originates inside segvHandler, where
-    // the kernel has SIGSEGV blocked, so without restoring the saved mask the
-    // signal would stay blocked and the next fault on this thread would be
-    // fatal.
-    if (sigsetjmp(crash_protection_ctx, 1) != 0) {
+    // The savemask is CRASH_PROTECTION_SAVEMASK; restore() below reapplies the mask
+    // on macOS (see guards.h).
+    if (sigsetjmp(crash_protection_ctx, ::CRASH_PROTECTION_SAVEMASK) != 0) {
       // checkFault() does a siglongjmp from inside segvHandler, bypassing
-      // segvHandler's SignalHandlerScope destructor. Compensate, then disarm
-      // before touching anything that could fault again.
+      // segvHandler's SignalHandlerScope destructor. Compensate, then restore()
+      // the landing pad and mask before touching anything that could fault again.
       SIGNAL_HANDLER_UNWIND_AFTER_LONGJMP();
       jmp_scope.restore();
       result.release();

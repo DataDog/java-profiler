@@ -751,6 +751,22 @@ TEST_P(AsgctVtableReceiverTest, CompiledPrefixSaturationDoesNotRetryWithZeroBudg
     expectCanary(1);
 }
 
+TEST_P(AsgctVtableReceiverTest, CallStubJavaContextIsNotHandedToAsgct) {
+    // A context restored at a signal frame can stand in HotSpot's call_stub.
+    alignas(16) static instruction_t call_stub[4] = {};
+#ifdef __aarch64__
+    for (instruction_t& insn : call_stub) insn = 0xd503201f;  // nop
+#endif
+    JitCodeCache::DynamicCodeGenerated(nullptr, "call_stub", call_stub, sizeof(call_stub));
+    StackContext java_ctx{};
+    java_ctx.pc = call_stub;
+    java_ctx.sp = reinterpret_cast<uintptr_t>(_stack);
+    ASSERT_EQ(1, walk(3, java_ctx));
+    EXPECT_EQ(BCI_ERROR, _frames[0].bci);
+    EXPECT_STREQ("call_stub", reinterpret_cast<const char*>(_frames[0].method_id));
+    EXPECT_TRUE(asgct_pcs.empty());
+}
+
 TEST_P(AsgctVtableReceiverTest, NotWalkableJavaAlsoCapturesReceiverBeforeRetry) {
     asgct_initial_error = ticks_not_walkable_Java;
     ASSERT_EQ(3, walk(3));

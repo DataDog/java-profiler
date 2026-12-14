@@ -126,6 +126,16 @@ class DwarfParser {
 
     int _linked_frame_size;  // detected from FP-based DWARF entries; -1 = undetected
 
+    // A CFA rule plus the FP and return-address rules relative to it.
+    struct InitialRules {
+        u32 cfa_reg;
+        int cfa_off;
+        int fp_off;
+        int pc_off;
+        // Offset of a supported PC expression, 0 if none; it overrides pc_off.
+        int pc_expr;
+    };
+
     // The per-record slice of a CIE that the FDE path needs. With a CIE
     // resolved per FDE these values are per-record context, not parser-wide
     // state, so they travel by value; `valid` lets parseFde() skip a record
@@ -140,12 +150,13 @@ class DwarfParser {
         // interrupted PC. Becomes FrameDesc::FLAG_SIGNAL_FRAME on every row.
         bool is_signal_frame;
         bool valid;
-        // Return-address stack offset (or LR) established by the CIE.
-        int initial_pc_offset;
+        // Rules the CIE's initial instructions establish; every FDE starts from them.
+        InitialRules initial;
     };
 
     static CieInfo defaultCieInfo() {
-        return CieInfo{static_cast<u32>(sizeof(instruction_t)), -static_cast<int>(sizeof(void*)), false, false, false, INITIAL_PC_OFFSET};
+        return CieInfo{static_cast<u32>(sizeof(instruction_t)), -static_cast<int>(sizeof(void*)), false, false, false,
+                       {DW_REG_SP, EMPTY_FRAME_SIZE, DW_SAME_FP, INITIAL_PC_OFFSET, 0}};
     }
 
     // FrameDesc::flags value implied by `cie`.
@@ -172,6 +183,8 @@ class DwarfParser {
     // A malformed CIE degrades every FDE referencing it; warn once per
     // section rather than once per FDE.
     bool _cie_warning_emitted;
+    // A value ran past its read window or was an over-long LEB; parseCie rejects such a CIE.
+    bool _truncated;
 
     // True if `size` bytes can be read at _ptr without leaving the section.
     // Guards against both over-reads (past _section_end) and under-reads
@@ -184,6 +197,7 @@ class DwarfParser {
     u8 get8() {
         if (!canRead(1)) {
             _ptr = _section_end;
+            _truncated = true;
             return 0;
         }
         return *_ptr++;
@@ -192,6 +206,7 @@ class DwarfParser {
     u16 get16() {
         if (!canRead(2)) {
             _ptr = _section_end;
+            _truncated = true;
             return 0;
         }
         const char* ptr = _ptr;
@@ -204,6 +219,7 @@ class DwarfParser {
     u32 get32() {
         if (!canRead(4)) {
             _ptr = _section_end;
+            _truncated = true;
             return 0;
         }
         const char* ptr = _ptr;
@@ -219,9 +235,10 @@ class DwarfParser {
             u8 b = *_ptr++;
             result |= (u32)(b & 0x7f) << shift;
             if ((b & 0x80) == 0) {
-                break;
+                return result;
             }
         }
+        _truncated = true;
         return result;
     }
 
@@ -249,9 +266,10 @@ class DwarfParser {
                 if ((b & 0x40) != 0 && (shift += 7) < 32) {
                     result |= (int)(~0U << shift);
                 }
-                break;
+                return result;
             }
         }
+        _truncated = true;
         return result;
     }
 
@@ -274,7 +292,10 @@ class DwarfParser {
     }
 
     void skipLeb() {
-        while (canRead(1) && (*_ptr++ & 0x80)) {}
+        while (canRead(1)) {
+            if ((*_ptr++ & 0x80) == 0) return;
+        }
+        _truncated = true;
     }
 
     const char* getPtr() {
@@ -296,7 +317,7 @@ class DwarfParser {
     CieInfo parseCie();
     CieInfo resolveCie(const char* cie_ptr);
     void parseFde();
-    void parseInstructions(u32 loc, const char* end, const CieInfo& cie, int* initial_pc_offset = nullptr);
+    void parseInstructions(u32 loc, const char* end, const CieInfo& cie, InitialRules* initial = nullptr);
     int parseExpression();
 
     void addRecord(u32 loc, u32 cfa_reg, int cfa_off, int fp_off, int pc_off, u32 flags);

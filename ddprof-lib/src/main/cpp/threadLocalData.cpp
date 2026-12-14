@@ -35,8 +35,12 @@ bool ProfiledThread::supportPriming() {
 #ifdef __GLIBC__
   bool rc = _current_thread.key() < PTHREAD_KEY_2NDLEVEL_SIZE;
   return INJECT_FAULT_BOOL_HIGH(rc);
+#elif defined(__APPLE__)
+  // macOS libpthread's pthread_setspecific stores into the thread's fixed tsd[] array
+  // without a lock or allocation, so a signal handler may attach a pool slot.
+  return true;
 #else
-  // Neither musl nor glibc (e.g. macOS libpthread): PTHREAD_KEY_2NDLEVEL_SIZE
+  // Neither musl, glibc nor macOS: PTHREAD_KEY_2NDLEVEL_SIZE
   // is a glibc NPTL implementation detail (see threadLocalData.h) that doesn't
   // describe this libc's pthread_key_t allocation scheme. Fail safe by
   // disabling signal-handler TLS priming rather than assuming glibc-compatible

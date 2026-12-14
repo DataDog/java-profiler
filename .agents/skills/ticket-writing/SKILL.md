@@ -16,9 +16,9 @@ The `pr-writing` skill's style rules apply to every ticket text and comment.
 - **Shape.** Fit the layout to the size of the work, by judgment. A small change may
   keep its Intent, Design, acceptance criteria and evidence in one ticket with one PR.
   A large one may use a parent ticket for the problem and direction, with sub-tickets
-  that each carry their own Design, acceptance criteria and Build plan (or link them,
-  as the `work-planning` skill allows) and one or more PRs. Epics are for program-level work,
-  not for one change.
+  for parts that can be delivered and verified separately. Each sub-ticket records its
+  own work as described in [Where to record work](../../../doc/WorkTracking.md#where-to-record-work).
+  Epics are for program-level work, not for one change.
 - **Component.** `library-java` for java-profiler work; `openjdk` for upstream OpenJDK
   work.
 - **Assignee.** Always set it explicitly. Without one, Jira assigns the component
@@ -50,6 +50,8 @@ The `pr-writing` skill's style rules apply to every ticket text and comment.
   what produced it: the candidate commit and the configuration (build type, platform,
   harness and version); for a production check, the deployed revision, environment and
   observation window. Put the interpretation in its own paragraph, after the table.
+- **Independent acceptance-evidence check.** In the ticket comment, record the
+  verifier's name or session ID, the exact candidate commit, and the outcome.
 - **After the candidate changes,** re-run each check on the new candidate before you
   report it as passed. Until then, report the check as `inconclusive` for the new
   candidate, and name the earlier commit and its result.
@@ -65,7 +67,7 @@ The `pr-writing` skill's style rules apply to every ticket text and comment.
 | In Progress | From the start of Design through Build and Test |
 | In Review | Every planned PR is open and review is requested, after the pre-PR review gate |
 | Blocked | A dependency outside the assignee's control, such as another team or an external decision, stops all work |
-| Done | Every acceptance criterion has recorded evidence, including the `production-check` criteria |
+| Done | Every acceptance criterion has recorded passing evidence, including any `production-check` criteria |
 
 - Move the status in the same session as the event that causes it, and say so in the
   comment.
@@ -78,4 +80,6 @@ The `pr-writing` skill's style rules apply to every ticket text and comment.
   of them are Done.
 - A merged PR with production checks still pending stays In Review. Its comment lists
   the pending checks. Merging alone is never Done.
-- Before Done, post a closing comment that maps every criterion to its evidence.
+- When an artifact change merges, record the intended version as described in
+  [Release tracking](../../../doc/WorkTracking.md#release-tracking).
+- Before Done, post a closing comment that maps every criterion to its passing evidence.

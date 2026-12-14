@@ -1,13 +1,3 @@
-<!-- cairn:knowledgebase begin (managed by cairn; do not edit manually) -->
-## Cairn knowledgebase (optional)
-
-If `.knowledgebase/memories/` exists, this repo carries distilled
-institutional memory from past cairn investigations (confirmed findings
-and refuted dead ends); if your harness also provides the cairn-memory
-skill, consult it before design, implementation, or review work here.
-If cairn is not available in your environment, skip this section —
-nothing else in this file depends on it.
-<!-- cairn:knowledgebase end -->
 
 **`.knowledgebase/` is written only by the cairn skills** (a hook blocks file-tool edits;
 `qualityChecks` checks the memory frontmatter). New memories travel with the change they
@@ -316,16 +306,15 @@ before starting tracked work** — it is the phase-by-phase process reference; s
 it must be disclosed per the rule at the top of this file. These rules always apply:
 
 - **Verification first.** No transition happens on claims: acceptance criteria before
-  code, tests and review before merge, production verification before closure. **Fix
-  the code, not the expectation**; a criterion changes only with the engineer's sign-off.
-  Agents own execution; humans approve the intent, the criteria, the merge and any
-  rollout.
-- **Evidence states.** Every check is reported as `passed` / `failed` / `blocked` /
-  `inconclusive` — never prose summaries; observed results are kept separate from
-  their interpretation; missing evidence means unverified. Evidence binds to the
-  exact candidate — a changed candidate invalidates it. "It merged" is not done:
-  closure requires the acceptance criteria demonstrably met and, for user-facing
-  changes, verified in production.
+  code, tests and review before merge. **Fix the code, not the expectation**; a criterion
+  changes only with the engineer's sign-off. Agents own execution; humans approve the
+  intent, the criteria, the merge and any rollout.
+- **Evidence states.** Report each check as `passed`, `failed`, `blocked` or `inconclusive`.
+  Keep observations separate from interpretation. Missing evidence means unverified.
+  Evidence binds to the exact candidate; a changed candidate invalidates it.
+- **Done requires evidence.** Every acceptance criterion must have passing evidence,
+  including any `production-check` criteria. [Work Tracking](doc/WorkTracking.md#production-verification-for-a-library)
+  defines production verification by change kind. Merge alone is not Done.
 - **Never weaken a gate.** The agent fixes failures — it never disables a required
   check, weakens an agreed expectation, or changes a tolerance to pass. Hooks,
   CI, and access control are authoritative even when a local hook does not fire;

@@ -134,9 +134,14 @@ VMConstMethod* VMMethod::constMethod_or_null() const {
     return VMConstMethod::load_then_cast(at(_method_constmethod_offset));
 }
 
+VMConstMethod* VMMethod::readableConstMethod() const {
+    const void* const_method = SafeAccess::load((void**) at(_method_constmethod_offset));
+    return goodPtr(const_method) ? VMConstMethod::cast_raw(const_method) : nullptr;
+}
+
 const void* VMMethod::holderOrNull() const {
-    const char* const_method = (const char*) SafeAccess::load((void**) at(_method_constmethod_offset));
-    if (!goodPtr(const_method)) {
+    const char* const_method = reinterpret_cast<const char*>(readableConstMethod());
+    if (const_method == nullptr) {
         return nullptr;
     }
     const char* cpool = (const char*) SafeAccess::load((void**)(const_method + _constmethod_constants_offset));
@@ -149,8 +154,8 @@ const void* VMMethod::holderOrNull() const {
 
 jmethodID VMMethod::id() {
     // We may find a bogus NMethod during stack walking, it does not always point to a valid VMMethod
-    const char* const_method = (const char*) SafeAccess::load((void**) at(_method_constmethod_offset));
-    if (!goodPtr(const_method)) {
+    const char* const_method = reinterpret_cast<const char*>(readableConstMethod());
+    if (const_method == nullptr) {
         return JMETHODID_NOT_WALKABLE;
     }
 

@@ -17,9 +17,9 @@ public:
     // Covers code() up to this many bytes; PCs beyond it, or in another nmethod, have no entry.
     static constexpr int MAX_CODE_BYTES = 1024;
 
-    // Lookups build the table for nm on first use. There is no entry while another thread
-    // builds it, after an interrupted build, and for a different nm. Without an entry,
-    // spillWords decodes the code at pc; the other queries return "unknown".
+    // Lookups build the table for nm on first use. While it is unpublished (another thread
+    // builds it, or a build was interrupted), they decode the code at pc directly. Any other
+    // PC without an entry, or a different nm, is "unknown".
     static int frameWords(VMNMethod* nm, const void* pc);
 #ifdef __x86_64__
     static bool exceptionLayout(VMNMethod* nm, const void* pc, bool return_address,
@@ -40,7 +40,7 @@ protected:
         uint8_t exception_saved_fp; // bit i: exception_words[i] uses the saved FP
 #endif
 #ifdef __aarch64__
-        int16_t spill_words;
+        int16_t spill_words;        // -1: a live spill with an unknown call sequence
 #endif
     };
 
@@ -52,7 +52,8 @@ protected:
     static int _entries_count;
     static Entry _entries[];
 
-    static const Entry* entryAt(VMNMethod* nm, const void* pc);
+    // pending: no entry because the table is not published yet.
+    static const Entry* entryAt(VMNMethod* nm, const void* pc, bool& pending);
     static void build(VMNMethod* nm);
 };
 
