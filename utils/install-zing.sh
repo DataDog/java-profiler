@@ -316,11 +316,18 @@ mkdir -p "${PARENT_DIR}"
     stat -L -c '%d:%i' "$1" 2>/dev/null || stat -L -f '%d:%i' "$1" 2>/dev/null || true
   }
   # The open on fd 9 is only accepted when it names a non-symlink regular
-  # file at the lock path: inode_of follows symlinks on both sides, so the
-  # -L/-f checks are what reject a symlinked pathname.
+  # file at the lock path. The inode comparison uses the INODE NUMBER only:
+  # on macOS /dev/fd/9 reports a synthetic device number, so the device
+  # component cannot be compared; both fds sit on the same filesystem, where
+  # inode numbers are unique. Platforms where either stat fails skip the
+  # comparison and rely on the -L/-f checks.
   lock_fd_valid() {
-    [ ! -L "${lock_file}" ] && [ -f "${lock_file}" ] &&
-      [[ "$(inode_of /dev/fd/9)" == "$(inode_of "${lock_file}")" ]]
+    [ ! -L "${lock_file}" ] && [ -f "${lock_file}" ] || return 1
+    local fd_inode path_inode
+    fd_inode=$(inode_of /dev/fd/9) || return 0
+    path_inode=$(inode_of "${lock_file}") || return 0
+    [ -n "${fd_inode}" ] && [ -n "${path_inode}" ] || return 0
+    [ "${fd_inode##*:}" = "${path_inode##*:}" ]
   }
   # Create the lock file once with the complete owner record: the candidate
   # is written inside a private per-call subdirectory (umask/ACL-derived
@@ -329,7 +336,8 @@ mkdir -p "${PARENT_DIR}"
   publish_claim() {
     local candidate_dir candidate
     candidate_dir=$(umask 077; mktemp -d "${lock_file}.claim.XXXXXXXX") || return 1
-    chmod u+rwx "${candidate_dir}" 2>/dev/null || true
+    # mktemp -d already created this directory 0700 for us; the chmod is
+    # redundant and dropped (a /dev/fd bind is not portable to macOS).
     candidate="${candidate_dir}/owner"
     printf '%s\n' "${lock_owner_pid}" > "${candidate}" || {
       rm -rf -- "${candidate_dir}"
@@ -343,11 +351,14 @@ mkdir -p "${PARENT_DIR}"
     rm -rf -- "${candidate_dir}"
     return 1
   }
-  # Reclaim: rewrite the record content in place (never rename, never
-  # delete) so the inode — and every flock held or sought on it — stays
-  # stable.
+  # Reclaim: rewrite the record content THROUGH THE VALIDATED DESCRIPTOR
+  # (never rename, never delete, never a pathname write) so the inode — and
+  # every flock held or sought on it — stays stable. The write is the
+  # no-flock atomic claim: the post-write self-check confirms our pid won;
+  # a losing concurrent rewrite is detected and retried by the caller.
   rewrite_record() {
-    printf '%s\n' "${lock_owner_pid}" > "${lock_file}" 2>/dev/null
+    printf '%s\n' "${lock_owner_pid}" >&9 2>/dev/null || return 1
+    [ "$(pid_of)" = "${lock_owner_pid}" ]
   }
   # Acquire the destination lock with whichever protocol this host supports.
   acquire_lock() {
@@ -442,6 +453,10 @@ mkdir -p "${PARENT_DIR}"
       case ${state} in
         0) : ;;
         1) if publish_claim; then lock_owned=1; break; fi
+           if [[ "${SECONDS}" -ge "${deadline}" ]]; then
+             echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
+             exit 1
+           fi
            sleep 0.2
            continue ;;
         2) sleep 0.2; continue ;;  # symlink: never read through it
@@ -464,21 +479,54 @@ mkdir -p "${PARENT_DIR}"
         sleep 0.2
         continue
       fi
-      rewrite_record && { lock_owned=1; break; }
+      # A released record (pid 0) we cannot write: no active holder exists,
+      # so replacing the inode via delete + atomic ln publish is safe. The
+      # window is closed by ln's no-replace failure (retry with deadline).
+      if [ "$(pid_of)" = "0" ] && [ ! -w "${lock_file}" ]; then
+        if rm -f -- "${lock_file}" && publish_claim && [ "$(pid_of)" = "${lock_owner_pid}" ]; then
+          lock_owned=1
+          break
+        fi
+        if [[ "${SECONDS}" -ge "${deadline}" ]]; then
+          echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
+          exit 1
+        fi
+        sleep 0.2
+        continue
+      fi
+      # Open the validated record read-write for the content rewrite (fd 9
+      # is the descriptor rewrite_record writes through).
+      if ! { exec 9<>"${lock_file}"; } 2>/dev/null; then
+        sleep 0.2
+        continue
+      fi
+      if ! lock_fd_valid; then
+        sleep 0.2
+        continue
+      fi
+      if rewrite_record && [ "$(pid_of)" = "${lock_owner_pid}" ]; then
+        lock_owned=1
+        break
+      fi
+      if [[ "${SECONDS}" -ge "${deadline}" ]]; then
+        echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
+        exit 1
+      fi
       sleep 0.2
     done
   fi
   }
-  # Ownership re-verification: if our record is not the file's last line
-  # (a concurrent rewrite won), re-acquire like any other waiter.
+  # Ownership re-verification: acquire_lock runs its type gate before any
+  # record read, and the record is only compared after a successful
+  # acquisition — a concurrent rewrite won means re-acquire like any other
+  # waiter.
+  acquire_lock
   until [ "$(pid_of)" = "${lock_owner_pid}" ]; do
-    acquire_lock
-    [ "$(pid_of)" = "${lock_owner_pid}" ] && break
     if [[ "${SECONDS}" -ge "${deadline}" ]]; then
       echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
       exit 1
     fi
-    sleep 0.2
+    acquire_lock
   done
   lock_owned=1
 
