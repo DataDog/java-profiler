@@ -247,12 +247,15 @@ jobs:
             fi
           fi
           echo "cache-hit=${cache_hit}" >> $GITHUB_OUTPUT
-          # A repair key that is itself unusable cannot be replaced in place:
-          # the reinstall below saves under an occupied key, so the entry
-          # keeps shadowing repairs until a cache eviction removes it. A
-          # standalone refresh has no downstream retry, so it must fail; a
-          # workflow_call run tolerates it (downstream cells retry there).
-          if [ "${cache_hit}" = "false" ] && [ -n "${{ steps.check-cache.outputs.key_suffix }}" ]; then
+          # A repair entry that EXISTS (exact -fixed restore) but fails its
+          # own validation cannot be replaced in place: the reinstall below
+          # saves under an occupied key, so the entry keeps shadowing repairs
+          # until a cache eviction removes it. A standalone refresh has no
+          # downstream retry, so it must fail; a workflow_call run tolerates
+          # it (downstream cells retry there). An ABSENT repair cache is
+          # fine: the install below creates it.
+          if [ "${cache_hit}" = "false" ] && [ -n "${{ steps.check-cache.outputs.key_suffix }}" ] &&
+             [ "${{ steps.cache-jdk-fixed.outputs.cache-hit }}" = "true" ]; then
             echo "::warning::JDK cache entry and its repair are both unusable for ${{ matrix.java_variant }}; a cache eviction is required before this entry can be repaired in place" >> $GITHUB_STEP_SUMMARY
             echo "::error::JDK cache entry and its repair are both unusable for ${{ matrix.java_variant }}; a cache eviction is required"
             if [ "${{ inputs.tolerate_zing_cache_failure }}" != "true" ]; then
@@ -384,12 +387,15 @@ jobs:
             fi
           fi
           echo "cache-hit=${cache_hit}" >> $GITHUB_OUTPUT
-          # A repair key that is itself unusable cannot be replaced in place:
-          # the reinstall below saves under an occupied key, so the entry
-          # keeps shadowing repairs until a cache eviction removes it. A
-          # standalone refresh has no downstream retry, so it must fail; a
-          # workflow_call run tolerates it (downstream cells retry there).
-          if [ "${cache_hit}" = "false" ] && [ -n "${{ steps.check-cache.outputs.key_suffix }}" ]; then
+          # A repair entry that EXISTS (exact -fixed restore) but fails its
+          # own validation cannot be replaced in place: the reinstall below
+          # saves under an occupied key, so the entry keeps shadowing repairs
+          # until a cache eviction removes it. A standalone refresh has no
+          # downstream retry, so it must fail; a workflow_call run tolerates
+          # it (downstream cells retry there). An ABSENT repair cache is
+          # fine: the install below creates it.
+          if [ "${cache_hit}" = "false" ] && [ -n "${{ steps.check-cache.outputs.key_suffix }}" ] &&
+             [ "${{ steps.cache-jdk-fixed.outputs.cache-hit }}" = "true" ]; then
             echo "::warning::JDK cache entry and its repair are both unusable for ${{ matrix.java_variant }}; a cache eviction is required before this entry can be repaired in place" >> $GITHUB_STEP_SUMMARY
             echo "::error::JDK cache entry and its repair are both unusable for ${{ matrix.java_variant }}; a cache eviction is required"
             if [ "${{ inputs.tolerate_zing_cache_failure }}" != "true" ]; then
@@ -505,12 +511,15 @@ jobs:
             fi
           fi
           echo "cache-hit=${cache_hit}" >> $GITHUB_OUTPUT
-          # A repair key that is itself unusable cannot be replaced in place:
-          # the reinstall below saves under an occupied key, so the entry
-          # keeps shadowing repairs until a cache eviction removes it. A
-          # standalone refresh has no downstream retry, so it must fail; a
-          # workflow_call run tolerates it (downstream cells retry there).
-          if [ "${cache_hit}" = "false" ] && [ -n "${{ steps.check-cache.outputs.key_suffix }}" ]; then
+          # A repair entry that EXISTS (exact -fixed restore) but fails its
+          # own validation cannot be replaced in place: the reinstall below
+          # saves under an occupied key, so the entry keeps shadowing repairs
+          # until a cache eviction removes it. A standalone refresh has no
+          # downstream retry, so it must fail; a workflow_call run tolerates
+          # it (downstream cells retry there). An ABSENT repair cache is
+          # fine: the install below creates it.
+          if [ "${cache_hit}" = "false" ] && [ -n "${{ steps.check-cache.outputs.key_suffix }}" ] &&
+             [ "${{ steps.cache-jdk-fixed.outputs.cache-hit }}" = "true" ]; then
             echo "::warning::JDK cache entry and its repair are both unusable for ${{ matrix.java_variant }}; a cache eviction is required before this entry can be repaired in place" >> $GITHUB_STEP_SUMMARY
             echo "::error::JDK cache entry and its repair are both unusable for ${{ matrix.java_variant }}; a cache eviction is required"
             if [ "${{ inputs.tolerate_zing_cache_failure }}" != "true" ]; then
@@ -640,12 +649,15 @@ jobs:
             fi
           fi
           echo "cache-hit=${cache_hit}" >> $GITHUB_OUTPUT
-          # A repair key that is itself unusable cannot be replaced in place:
-          # the reinstall below saves under an occupied key, so the entry
-          # keeps shadowing repairs until a cache eviction removes it. A
-          # standalone refresh has no downstream retry, so it must fail; a
-          # workflow_call run tolerates it (downstream cells retry there).
-          if [ "${cache_hit}" = "false" ] && [ -n "${{ steps.check-cache.outputs.key_suffix }}" ]; then
+          # A repair entry that EXISTS (exact -fixed restore) but fails its
+          # own validation cannot be replaced in place: the reinstall below
+          # saves under an occupied key, so the entry keeps shadowing repairs
+          # until a cache eviction removes it. A standalone refresh has no
+          # downstream retry, so it must fail; a workflow_call run tolerates
+          # it (downstream cells retry there). An ABSENT repair cache is
+          # fine: the install below creates it.
+          if [ "${cache_hit}" = "false" ] && [ -n "${{ steps.check-cache.outputs.key_suffix }}" ] &&
+             [ "${{ steps.cache-jdk-fixed.outputs.cache-hit }}" = "true" ]; then
             echo "::warning::JDK cache entry and its repair are both unusable for ${{ matrix.java_variant }}; a cache eviction is required before this entry can be repaired in place" >> $GITHUB_STEP_SUMMARY
             echo "::error::JDK cache entry and its repair are both unusable for ${{ matrix.java_variant }}; a cache eviction is required"
             if [ "${{ inputs.tolerate_zing_cache_failure }}" != "true" ]; then
