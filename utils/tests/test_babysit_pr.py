@@ -348,16 +348,17 @@ class PolicyTest(unittest.TestCase):
         root = {"id": 20, "user": AUTHOR, "body": "x"}
         self.assertFalse(P.census([root], P.replied_keys({"replied": ["issue:20"]}), SELF)[20]["answered"])
         self.assertTrue(P.census([root], P.replied_keys({"replied": ["inline:20"]}), SELF)[20]["answered"])
-        # Bare ints from this PR's own earlier driver iterations match every namespace:
-        # carried state and already-posted bare tags persist, and a rerun must never
-        # repost a duplicate answer.
-        self.assertTrue(P.census([root], P.replied_keys({"replied": [20]}), SELF)[20]["answered"])
+        # Bare ints from this PR's own earlier driver iterations answer nothing in the
+        # projection: expanding would suppress a same-id review as answered. The
+        # posted legacy tag is what prevents a duplicate POST (already_replied), and a
+        # resurfaced event self-corrects through it.
+        self.assertFalse(P.census([root], P.replied_keys({"replied": [20]}), SELF)[20]["answered"])
         r = {"id": 20, "state": "CHANGES_REQUESTED", "body": "fix it", "user": WRITER}
         d = P.decide(base_state(replied=["issue:20"]),
                      snap(reviews=[r]), trusted, 0)
         self.assertEqual(sources(d["events"]), ["review:20"])
         d = P.decide(base_state(replied=[20]), snap(reviews=[r]), trusted, 0)
-        self.assertEqual(d["events"], [])
+        self.assertEqual(sources(d["events"]), ["review:20"])
 
     def test_edited_handled_comment_resurfaces_without_a_reply_promise(self):
         c1 = {"id": 20, "user": WRITER, "body": "report v1"}
@@ -2898,8 +2899,6 @@ class CliTest(unittest.TestCase):
             json.dump({"POST repos/o/r/pulls/1/requested_reviewers": ["gh: HTTP 403", 1]}, f)
         self.cli("push-and-reply")
         # A permanent 403 is recorded done: the retry never repeats the POST.
-        self.assertFalse([c for c in self.calls()[len(self.calls()) - 0:]
-                          if c["key"] == "POST repos/o/r/pulls/1/requested_reviewers"][:0] or [])
         posts = [c for c in self.calls() if c["key"] == "POST repos/o/r/pulls/1/requested_reviewers"]
         self.assertEqual(len(posts), 1)
 
@@ -2926,6 +2925,46 @@ class CliTest(unittest.TestCase):
                          "- **t** · g · " + "f" * P.MAX_FACT_CHARS)
         self.assertEqual(P._log_line({"t": "t", "tag": "g", "fact": "f" * (P.MAX_FACT_CHARS + 1)}),
                          "- **t** · g · " + "f" * (P.MAX_FACT_CHARS - 1) + "\u2026")
+
+    def test_resolve_accepts_a_committed_handoff_after_stop(self):
+        # The deadline can stop a run whose fix is committed but unpushed; resolve is
+        # the only CLI way out of that state, so it must accept the phase.
+        self.cli("start")
+        self.stage_fix(self.worker())
+        self.cli("apply-handoff")
+        # stop refuses a committed fix; only the deadline path leaves the run
+        # stopped with the handoff committed.
+        # The run was mid-cycle when the cap passed (waiting_parent does not stop in
+        # wait; a running one does).
+        past = int(time.time()) - 1
+        self.edit_state(status="running", heartbeat_at=past - 1, deadline_at=past)
+        self.assertEqual(self.cli("wait", "--immediate", "--max-wait", "0")["outcome"], "stopped")
+        self.assertEqual(self.cli("start", rc=4)["result"], "handoff_pending")
+        self.cli("resolve-handoff", "--note", "abandoned")
+        self.assertIsNone(self.cli("status")["pending_handoff"])
+
+    def test_staging_refuses_past_the_deadline(self):
+        self.cli("start")
+        mod = self.load_cli()
+        deadline = self.cli("status")["deadline_at"]
+        for name, text in (("sum", "fix the bug\n"), ("msg", "Fix a\n"),
+                           ("rep", json.dumps([{"to": 10, "kind": "inline", "body": "x"}]))):
+            self.write(os.path.join(self.tmp, name), text, root="/")
+        self.git("worktree", "add", "-q", "-b", "topic-babysit", os.path.join(self.tmp, "wt"), "origin/topic")
+        self.write("ddprof-lib/src/main/cpp/a.cpp", "int a = 2;\n",
+                   root=os.path.join(self.tmp, "wt"))
+        real_api = mod.gh_api
+        with unittest.mock.patch.object(mod, "gh_api",
+                                        lambda *a, **kw: real_api(*a, **kw)), \
+                unittest.mock.patch.object(mod.time, "time",
+                                           side_effect=lambda: deadline + 1):
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                mod.main(["stage-handoff", "--pr", "1", "--kind", "fix",
+                          "--summary-file", os.path.join(self.tmp, "sum"),
+                          "--message-file", os.path.join(self.tmp, "msg"),
+                          "--replies-file", os.path.join(self.tmp, "rep"),
+                          "--scope", "ddprof-lib/src/main/cpp/a.cpp"])
+        self.assertIn("two-hour cap", json.loads(out.getvalue())["reason"])
 
     def test_status_footer_counts_this_run_only(self):
         st = {"run_log": [], "started_hhmm": "00:00", "status": "running", "facts": {},

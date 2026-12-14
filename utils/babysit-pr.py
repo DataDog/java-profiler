@@ -34,6 +34,7 @@ GH = os.environ.get("BABYSIT_GH") or (
     "/opt/dogbrew/shims/bin/gh" if os.access("/opt/dogbrew/shims/bin/gh", os.X_OK) else "gh")
 CAP_S = 2 * 3600
 MAX_ROUNDS = 2
+RE_REQUEST_RETRY_LIMIT = 3
 # A worker calls `wait` at least every few minutes while idle but may spend longer on one
 # fix; only a heartbeat older than this marks the run dead for a second launcher.
 DEAD_AFTER_S = 45 * 60
@@ -375,7 +376,7 @@ def allowlist():
 def source_dirs():
     """The scan roots for ignored untracked sources, derived from the scope guard's
     canonical source-root list — one source of truth for the fix universe."""
-    return tuple(sorted({r.rstrip("/") for r in scope_guard().SOURCE_ROOTS}))
+    return tuple(sorted(set(scope_guard().SOURCE_ROOTS)))
 
 
 def check_files(files, scope):
@@ -1768,7 +1769,7 @@ def handoff_reply_key(r):
 def _reply_gone(e):
     """A reply failure GitHub will repeat forever: the target thread is gone, or the
     body is rejected. Transient failures (5xx, 429, 403 secondary rate limits,
-    budgets) must keep retrying. The reviewer re-request loop shares this rule."""
+    budgets) must keep retrying."""
     return any(code in str(e) for code in ("HTTP 400", "HTTP 404", "HTTP 410", "HTTP 422"))
 
 

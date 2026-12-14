@@ -187,12 +187,11 @@ def replied_keys(state):
     integer would hide an unanswered item whose id collides across types."""
     out = set()
     for e in state.get("replied") or []:
-        if isinstance(e, int):
-            # Bare ints from this PR's own earlier driver iterations: carried state and
-            # already-posted GitHub tags persist, so match every namespace with that id
-            # rather than repost a duplicate answer.
-            out.update(("inline:%d" % e, "issue:%d" % e, "review:%d" % e))
-        elif isinstance(e, str):
+        # Bare ints from this PR's own earlier driver iterations are NOT expanded:
+        # expanding marks a same-id review answered because an issue comment carried
+        # the number. A resurfaced event self-corrects — already_replied recognizes
+        # the posted legacy tag and records it instead of posting a duplicate.
+        if isinstance(e, str):
             out.add(e)
     return out
 
