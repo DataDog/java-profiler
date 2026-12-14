@@ -353,6 +353,16 @@ mkdir -p "${PARENT_DIR}"
     local candidate
     candidate=$(mktemp "${lock_file}.claim.XXXXXXXX") || return 1
     printf '%s\n' "${lock_owner_pid}" > "${candidate}" || { rm -f "${candidate}"; return 1; }
+    # mktemp forces 0600; a group-shared cache needs the umask-derived
+    # permissions for another user's installer to open the lock read-write.
+    # A symbolic umask cannot be converted arithmetically — keep mktemp's
+    # 0600 in that case (best effort).
+    local umask_oct
+    umask_oct=$(umask) || true
+    case "${umask_oct}" in
+      ''|*[!0-9]*) : ;;
+      *) chmod "$(printf '%o' "$(( 0666 & ~(8#$umask_oct) ))")" -- "${candidate}" 2>/dev/null || true ;;
+    esac
     if ln -- "${candidate}" "${lock_file}" 2>/dev/null; then
       rm -f "${candidate}"
       return 0
