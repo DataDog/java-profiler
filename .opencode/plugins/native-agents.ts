@@ -18,17 +18,18 @@ const INJECTING_TOOLS = new Set(["read", "edit", "multiedit", "write", "patch", 
 
 // projectRoot and the V1/V2 handler bodies are copied across all five .opencode/plugins/*.ts
 // adapters (and adapted again in .pi/extensions/*.ts); change every copy together.
-// V1 passes { directory, project, worktree, ... }; V2 passes
-// { location: { directory, project: { directory } } }. Prefer the project root,
-// because the manifest and the instruction paths are relative to the checkout top.
+// V1 passes { directory, worktree, ... } where directory is the session directory
+// (possibly a subdirectory) and worktree the checkout top; V2 passes
+// { location: { directory, project: { directory } } }. Prefer the checkout top,
+// because the manifest and the instruction paths are relative to it.
 function projectRoot(ctx: unknown): string {
   const c = ctx as Record<string, any> | undefined;
   const candidates = [
     c?.location?.project?.directory,
     typeof c?.project === "string" ? c.project : c?.project?.directory,
+    c?.worktree,
     c?.location?.directory,
     c?.directory,
-    c?.worktree,
   ];
   for (const candidate of candidates) {
     if (typeof candidate === "string" && candidate) return candidate;
@@ -53,7 +54,7 @@ function realize(p: string): string {
 function patchPaths(patchText: string): string[] {
   const paths: string[] = [];
   for (const line of patchText.split("\n")) {
-    const m = /^\s*\*\*\* (?:Add File|Update File|Delete File|Move to): (\S.*?)\s*$/.exec(line);
+    const m = /^\s*\*\*\* (?:Add File|Update File|Delete File|Move to):\s*(\S.*?)\s*$/.exec(line);
     if (m) paths.push(m[1]);
   }
   return paths;
@@ -120,6 +121,8 @@ export default {
       ) => {
         const tool = input?.tool;
         if (!INJECTING_TOOLS.has(tool)) return;
+        const outRec = output as { error?: unknown; metadata?: { error?: unknown } } | undefined;
+        if (outRec?.error != null || outRec?.metadata?.error != null) return; // a failed call reads no file into the model
         const sessionID = typeof input?.sessionID === "string" ? input.sessionID : "";
         if (injected.has(sessionID)) return;
         for (const path of inputPaths(tool, input?.args ?? {}, root)) {
@@ -132,12 +135,14 @@ export default {
           return;
         }
       },
-      // V1 event hook: output.event is { type, properties }. Compaction re-arms the
-      // injection; a deleted session can never read again, so its entry is dropped.
-      event: (_input: unknown, output: { event?: { type?: unknown; properties?: { sessionID?: unknown } } }) => {
-        const type = output?.event?.type;
+      // V1 event hook receives the payload as its first argument, shaped
+      // { event: { type, properties } }. Compaction re-arms the injection; a
+      // deleted session can never read again, so its entry is dropped.
+      event: (payload: { event?: { type?: unknown; properties?: { sessionID?: unknown } } }) => {
+        const event = payload?.event ?? payload;
+        const type = (event as { type?: unknown })?.type;
         if (type !== "session.compacted" && type !== "session.deleted") return;
-        const sessionID = output?.event?.properties?.sessionID;
+        const sessionID = (event as { properties?: { sessionID?: unknown } })?.properties?.sessionID;
         if (typeof sessionID === "string") injected.delete(sessionID);
       },
     };
