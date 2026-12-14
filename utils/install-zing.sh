@@ -365,6 +365,11 @@ mkdir -p "${PARENT_DIR}"
     if printf '%s\n' "${lock_owner_pid}" > "${candidate}" &&
        ln -- "${candidate}" "${lock_file}" 2>/dev/null; then
       status=0
+      # The lock record must stay openable read-write by any cache-group
+      # member (the protocol needs write access even on a released record);
+      # ordinary creation under umask 022 would leave it 0644 and lock later
+      # installers out.
+      chmod g+w "${lock_file}" 2>/dev/null || true
     fi
     rm -f -- "${candidate}"
     rmdir -- "${candidate_dir}"
