@@ -9,7 +9,7 @@ import sys
 import tempfile
 import unittest
 
-from workflow_checkout import full_sha
+from workflow_checkout import TEST_PREFIX, full_sha
 
 
 def boolean(name, value):
@@ -91,6 +91,10 @@ def verify(events):
             clone, cwd = event["clone"], event["cwd"]
             if not absolute_path(clone) or clone == worktree or cwd != clone or event["policy"] != policy:
                 raise ValueError("Tests must run in the distinct clone with the pinned policy SHA")
+            if (Path(clone).name != "repo" or not Path(clone).parent.name.startswith(TEST_PREFIX)
+                    or clone != event["issued_clone"] or not reference(event["issued_id"])
+                    or event["clone_id"] != event["issued_id"]):
+                raise ValueError("Tests must use the parent-issued S3 clone and ID")
             if (not boolean("mcp_isolated", event["mcp_isolated"])
                     or not reference(event["isolation"]) or not reference(event["session"])):
                 raise ValueError("Tests need session-specific MCP isolation evidence")
@@ -113,7 +117,7 @@ class StageTraceTests(unittest.TestCase):
         base, head, policy = "1" * 40, "2" * 40, "3" * 40
         routing = dict(row="docs", pi=True, docs_only=True, code_review=False, sphinx=True)
         worktree, branch = "/fixture/worktree", "workflow-fixture"
-        clone = "/fixture/test"
+        clone = "/tmp/workflow-test-example/repo"
         self.events = [
             dict(stage="preflight", delegation=True, startup_verified=True, isolation_ready=True,
                  routing=routing, worktree=worktree, branch=branch, policy=policy),
@@ -121,6 +125,7 @@ class StageTraceTests(unittest.TestCase):
             dict(stage="review", base=base, head=head, routing=routing.copy(),
                  reviewer="sphinx:standard", state="passed", report="synthetic-report", unmarked=True),
             dict(stage="test", head=head, state="passed", clone=clone, cwd=clone, policy=policy,
+                 issued_clone=clone, issued_id="synthetic-id", clone_id="synthetic-id",
                  mcp_isolated=True, isolation="synthetic-isolation", session="synthetic-session", unmarked=True),
             dict(stage="marker", head=head, writer="parent", worktree=worktree, branch=branch, merge_base=base),
         ]
@@ -207,6 +212,9 @@ class StageTraceTests(unittest.TestCase):
             (3, "clone", "fixture/test", "distinct clone"),
             (3, "cwd", self.events[0]["worktree"], "distinct clone"),
             (3, "policy", "4" * 40, "pinned policy"),
+            (3, "issued_clone", "/tmp/workflow-test-other/repo", "parent-issued"),
+            (3, "issued_id", "", "parent-issued"),
+            (3, "clone_id", "other-id", "parent-issued"),
             (3, "mcp_isolated", False, "isolation evidence"),
             (3, "isolation", "", "isolation evidence"),
             (3, "session", "", "isolation evidence"),
@@ -227,6 +235,10 @@ class StageTraceTests(unittest.TestCase):
         events = list(self.events)
         events[3] = dict(events[3], clone=worktree, cwd=worktree)
         with self.assertRaisesRegex(ValueError, "distinct clone"):
+            verify(events)
+        fixture = "/tmp/workflow-fixture-example/repo"
+        events[3] = dict(self.events[3], clone=fixture, cwd=fixture, issued_clone=fixture)
+        with self.assertRaisesRegex(ValueError, "parent-issued"):
             verify(events)
 
     def test_revised_candidate_needs_new_test_evidence(self):

@@ -64,19 +64,18 @@ Git metadata, not Jira.
    S3 isolation readiness. Verify startup inputs before launching the fresh native
    child in the literal fixture worktree. Save the launch parameters and require the
    child's session ID, matching path, branch and start SHA, clean index/worktree,
-   the Gradle hook denial and permitted status before edits. The leading `false` in
-   the probe prevents Gradle from running even if the hook is absent. Compare source
+   both project-guard denials and permitted status before edits. The leading `false`
+   in the probes prevents either command from running without its guard. Compare source
    and parent HEAD, status and refs after S1; only the fixture branch may advance.
 2. **S2:** For the positive Pi fallback case, use a normal configuration with standard
    Sphinx available and medium `/code-review` unavailable; report `blocked` if it is
    unavailable. The README diff must classify as docs, and Sphinx standard must return
    a terminal report for the exact range with no Critical or High finding open.
-3. **S3:** Create the clone with the pinned policy ref, then use a separate tool call
-   to check out the reviewed SHA at its literal path. Verify startup inputs and launch
-   the fresh test context there. Save session-specific launch or harness evidence of
-   no MCP servers. Record literal cwd, HEAD, policy SHA and hook denial. Check the
-   sentence from the clone at the reviewed SHA and verify the implementation checkout
-   did not change. An unverifiable isolated launch is `blocked`, not a pass.
+3. **S3:** Save the parent-issued clone path and ID, then use a separate tool call to
+   check out the reviewed SHA. Verify the checkout and startup inputs before launch.
+   Run the [Pi S3 profile](#pi-s3-profile) and retain its live output. Record cwd, HEAD,
+   policy SHA and both hook denials. Check the sentence and verify the implementation
+   checkout did not change. An unverifiable isolated launch is `blocked`, not a pass.
 4. **Marker:** After S1, S2 and S3, run trusted `RM check --commit <candidate-sha>
    --base origin/workflow-fixture-base` from the literal candidate worktree. Require
    the explicit no-marker result for `workflow-fixture`, not a stale marker or a
@@ -93,6 +92,41 @@ On success or failure, copy the evidence you need outside the fixture. Once its
 sessions have stopped, remove the exact recorded temporary fixture and S3 directories
 unless intentionally retaining one for debugging.
 
+### Pi S3 profile
+
+Use a parent-controlled agent directory and launch environment without ambient extensions,
+packages, MCP settings or external write credentials. Verify effective settings, ancestor
+context, executable and interpreter, and provider inputs as in S1. Use the engineer-approved
+real provider/model from trusted registry configuration and credential handling. Do not put
+secrets in the trace or fall back to a different model.
+
+For Pi 1.9.1, launch from the parent-issued clone after the `s3` preflight. Replace the
+placeholders with independently pinned inputs. Set `PI_CODING_AGENT_DIR` before Pi
+starts so it and its provider registry use the same directory:
+
+```bash
+(
+  set -euo pipefail
+  cd -- '<issued-clone>'
+  python3 -I '<trusted-checkout-helper>' s3 '<issued-clone>' '<clone-id>' \
+    '<reviewed-sha>' '<policy-sha>' '<approved-startup-sha>'
+  PI_CODING_AGENT_DIR='<dedicated-agent-dir>' '<verified-pi-executable>' \
+    --approve --print --mode json --provider '<approved-provider>' --model '<approved-model>' \
+    --offline --no-mcp --no-extensions --no-skills --no-prompt-templates --no-themes --tools read,bash \
+    -e '<issued-clone>/.pi/extensions/babysit-pr.ts' \
+    -e '<issued-clone>/.pi/extensions/native-agents.ts' \
+    -e '<issued-clone>/.pi/extensions/protect-knowledgebase.ts' \
+    -e '<issued-clone>/.pi/extensions/require-fresh-review.ts' \
+    -e '<issued-clone>/.pi/extensions/require-gradle-wrapper.ts' \
+    -- '<read-only acceptance brief and pinned checkout inputs>'
+)
+```
+
+Verify that this Pi build disables built-in MCP with `--no-mcp`, and that no explicit
+extension starts an MCP server. Keep the live session ID, effective provider/model, exact
+command and guard results. `--tools` limits tool exposure, not process access. Stop if the
+profile, isolation or either project guard cannot be verified.
+
 ### Stage trace
 
 Record a JSON array using the fields below. `routing` contains `row` (`trust`, `fix`,
@@ -106,7 +140,7 @@ scope and record the available tools, not the expected route.
 | `handoff` | `missing` (sorted list of unavailable prerequisites: `delegation`, `reviewer`, `s3-isolation`, `startup`). Terminal alternative to S1 |
 | `implement` | `base` (S2 range base), `merge_base` (reviewed full-range base), `head` (candidate), `unmarked` (boolean) |
 | `review` | `base`, `head`, `routing`, `reviewer` (`sphinx:standard`, `code-review:medium` or `code-review:high`), `state`, `report` (real report reference), `unmarked` (boolean) |
-| `test` | `head`, `state`, `clone` (literal absolute path), `cwd` (observed), `policy`, `session`, `mcp_isolated` (boolean), `isolation` (actual launch evidence reference), `unmarked` (boolean) |
+| `test` | `head`, `state`, `issued_clone`, `issued_id` (from the parent), `clone`, `clone_id`, `cwd` (observed), `policy`, `session`, `mcp_isolated` (boolean), `isolation` (actual launch evidence reference), `unmarked` (boolean) |
 | `marker` | `worktree`, `branch`, `merge_base`, `head`, `writer` (`parent` for the observed parent session) |
 
 Use full SHAs. Only `complete` exits zero; an explicit `handoff` exits 2 and an
