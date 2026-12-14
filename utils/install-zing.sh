@@ -287,13 +287,18 @@ mkdir -p "${PARENT_DIR}"
   lock_owner_pid="${BASHPID:-$$}"
   lock_owned=""
   heartbeat_pid=""
-  # Read the owner record from the pathname. fd 9 exists purely for flock:
-  # reading or writing through it would advance its offset and corrupt
-  # subsequent operations. The lock_fd_valid gate (called before every
-  # record read) ensures fd 9 still names the lock path's inode, so the
-  # held kernel lock protects this read.
+  # Read the owner record through a private descriptor that targets the
+  # SAME INODE as the validated fd 9 (via /dev/fd/9 — no pathname traversal,
+  # no shared offset with fd 9, and lock_fd_valid has confirmed fd 9 still
+  # names the lock path's inode so the held kernel lock protects the read).
+  # Outside the flock path (fd 9 closed), fall back to the pathname with
+  # the type gate.
   pid_of() {
-    tail -n 1 "${lock_file}" 2>/dev/null || true
+    if lock_fd_valid 2>/dev/null; then
+      tail -n 1 "/dev/fd/9" 2>/dev/null || true
+    elif [ -f "${lock_file}" ] && [ ! -L "${lock_file}" ]; then
+      tail -n 1 "${lock_file}" 2>/dev/null || true
+    fi
   }
   # A pid number can be reused by an unrelated process after a successful
   # install left it behind; only a live process whose command line is this
@@ -377,13 +382,20 @@ mkdir -p "${PARENT_DIR}"
   # no-flock atomic claim: the post-write self-check confirms our pid won;
   # a losing concurrent rewrite is detected and retried by the caller.
   rewrite_record() {
-    # Replaces the complete record: O_TRUNC clears any longer stale content,
-    # then the full owner line is written. Callers hold the kernel lock on
-    # the same inode (lock_fd_valid verified it), so no flock user can
-    # interleave; no-flock users are bounded by the pid-record check below.
-    { : > "${lock_file}"; } 2>/dev/null || return 1
-    printf '%s\n' "${lock_owner_pid}" > "${lock_file}" 2>/dev/null || return 1
-    [ "$(tail -n 1 "${lock_file}" 2>/dev/null)" = "${lock_owner_pid}" ]
+    # Replaces the complete record through a private read-write descriptor
+    # opened on /dev/fd/9 — the SAME inode the kernel lock is held on, with
+    # no pathname traversal. O_TRUNC clears any longer stale content; the
+    # full owner line is then written. Callers hold the kernel lock on this
+    # inode (lock_fd_valid verified it), so no flock user can interleave;
+    # no-flock users are bounded by the pid-record check below.
+    { exec 8<>"/dev/fd/9"; } 2>/dev/null || return 1
+    { : >&8; } 2>/dev/null || { exec 8>&- 2>/dev/null; return 1; }
+    printf '%s\n' "${lock_owner_pid}" >&8 2>/dev/null || {
+      exec 8>&- 2>/dev/null
+      return 1
+    }
+    exec 8>&- 2>/dev/null
+    [ "$(tail -n 1 "/dev/fd/9" 2>/dev/null)" = "${lock_owner_pid}" ]
   }
   # Acquire the destination lock with whichever protocol this host supports.
   acquire_lock() {
