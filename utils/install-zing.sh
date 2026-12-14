@@ -473,9 +473,13 @@ lock_path_state || state=$?
           2) sleep 0.2; continue ;;  # symlink: never read through it
           *) echo "ERROR: Lock path is not a regular file: ${lock_file}" >&2; exit 1 ;;
         esac
-        # An unreadable record cannot be judged (an empty read looks
-        # ownerless): wait — the owner releases or dies, changing the record.
-        if [ ! -r "${lock_file}" ]; then sleep 0.2; continue; fi
+        # An unreadable EXISTING record cannot be judged (an empty read
+        # looks ownerless): wait — the owner releases or dies. A missing
+        # file is the fresh-claim case below.
+        if [ -e "${lock_file}" ] && [ ! -r "${lock_file}" ]; then
+          sleep 0.2
+          continue
+        fi
         # Cheap gate for no-flock holders, which the kernel lock cannot see.
         # holder_alive tails the PATH; when fd 9 is open on a validated
         # descriptor, read the record through it instead so a concurrent
@@ -546,13 +550,34 @@ lock_path_state || state=$?
         # Existing file: wait for the kernel lock, which its owner (if any)
         # holds for the whole install and loses on death.
         # Read-write: NFS with server-side locking rejects exclusive flock on
-        # a read-only fd; <> never truncates an existing record. The grouped
-        # redirection scopes the stderr suppression to this open.
-        # Read-write: NFS with server-side locking rejects exclusive flock on
         # a read-only fd; <> never truncates an existing record. A record we
         # cannot open read-write (a peer's restrictive-mode file) cannot be
         # judged or flocked: wait for its holder to release or die.
         if ! { exec 9<>"${lock_file}"; } 2>/dev/null; then
+          # READABLE but unwritable records can still be reclaimed safely by
+          # rename-verify — but only with the kernel lock taken on the new
+          # inode before proceeding.
+          if [ -r "${lock_file}" ] && try_claim_lock; then
+            if [ -L "${lock_file}" ] || [ ! -f "${lock_file}" ]; then
+              sleep 0.2
+              continue
+            fi
+            if ! { exec 9<>"${lock_file}"; } 2>/dev/null; then
+              sleep 0.2
+              continue
+            fi
+            if ! flock -w "$((deadline - SECONDS))" 9; then
+              echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
+              exit 1
+            fi
+            if ! lock_fd_valid; then
+              flock -u 9
+              sleep 0.2
+              continue
+            fi
+            lock_owned=1
+            break
+          fi
           sleep 0.2
           continue
         fi
