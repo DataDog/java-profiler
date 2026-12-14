@@ -63,27 +63,29 @@ public class LeakTagCorrelationScenarioKeepBestTest {
   void recognizesOnlyByteArraysRetainedByTheFixtureField() {
     String fixture = LeakTagCorrelationScenario.class.getName();
     String[] edges = {"element", "elementData", "LEAK_SINK", "static_field"};
-    assertTrue(LeakTagCorrelationScenario.isPayloadChain(false, "byte[]", fixture, edges));
-    assertFalse(LeakTagCorrelationScenario.isPayloadChain(false, "int[]", fixture, edges));
+    assertTrue(LeakTagCorrelationScenario.isFixtureChain("byte[]", fixture, edges));
+    assertFalse(LeakTagCorrelationScenario.isFixtureChain("int[]", fixture, edges));
+    assertFalse(LeakTagCorrelationScenario.isFixtureChain("byte[]", "java.util.HexFormat", edges));
+    assertFalse(LeakTagCorrelationScenario.isFixtureChain("byte[]", fixture, null));
+    assertFalse(LeakTagCorrelationScenario.isFixtureChain("byte[]", fixture, new String[0]));
     assertFalse(
-        LeakTagCorrelationScenario.isPayloadChain(false, "byte[]", "java.util.HexFormat", edges));
-    assertFalse(LeakTagCorrelationScenario.isPayloadChain(false, "byte[]", fixture, null));
-    assertFalse(LeakTagCorrelationScenario.isPayloadChain(false, "byte[]", fixture, new String[0]));
+        LeakTagCorrelationScenario.isFixtureChain(
+            "byte[]", fixture, new String[] {"LEAK_SINK", "elementData", "static_field"}));
     assertFalse(
-        LeakTagCorrelationScenario.isPayloadChain(
-            false, "byte[]", fixture, new String[] {"LEAK_SINK", "elementData", "static_field"}));
-    assertFalse(
-        LeakTagCorrelationScenario.isPayloadChain(
-            false, "byte[]", fixture, new String[] {"LEAK_SINK", "jni_global"}));
+        LeakTagCorrelationScenario.isFixtureChain(
+            "byte[]", fixture, new String[] {"LEAK_SINK", "jni_global"}));
   }
 
   @Test
-  void tightWindowKeepsByteArrayChainsWhenTheRetainingFieldCannotBeResolved() {
-    String fixture = LeakTagCorrelationScenario.class.getName();
+  void unresolvedFieldCanExposeUnpairedTagButCannotProveCorrelation() {
     String[] fallback = {"element", "elementData", "static_field", "static_field"};
-    assertTrue(LeakTagCorrelationScenario.isPayloadChain(true, "byte[]", fixture, fallback));
-    assertFalse(LeakTagCorrelationScenario.isPayloadChain(false, "byte[]", fixture, fallback));
-    assertFalse(LeakTagCorrelationScenario.isPayloadChain(true, "int[]", fixture, fallback));
+    boolean fixture =
+        LeakTagCorrelationScenario.isFixtureChain(
+            "byte[]", LeakTagCorrelationScenario.class.getName(), fallback);
+    assertEquals(2, LeakTagCorrelationScenario.payloadQuality(fixture, true, 0));
+    assertEquals(0, LeakTagCorrelationScenario.payloadQuality(fixture, true, 1));
+    assertEquals(0, LeakTagCorrelationScenario.payloadQuality(fixture, false, 0));
+    assertEquals(3, LeakTagCorrelationScenario.payloadQuality(true, true, 1));
   }
 
   @Test

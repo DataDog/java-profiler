@@ -533,8 +533,7 @@ public final class LeakTagCorrelationScenario {
       IMemberAccessor<?, IItem> rootKindAccessor =
           ReferenceChainAssertions.findAccessor(type, "rootKind");
       IMemberAccessor<?, IItem> incarnationAccessor = requiredAccessor(type, "leakTagIncarnation");
-      IMemberAccessor<?, IItem> edgesAccessor =
-          tightWindow ? null : requiredAccessor(type, "edges");
+      IMemberAccessor<?, IItem> edgesAccessor = requiredAccessor(type, "edges");
       for (IItem item : iterable) {
         Object chainValue = chainAccessor.getMember(item);
         if (!(chainValue instanceof Object[])) {
@@ -561,10 +560,14 @@ public final class LeakTagCorrelationScenario {
         if (NoisePayload.class.getName().equals(leaf)) {
           result.noiseChains.add(leaf + "@depth" + depth + ":" + rootKindName);
         }
-        Object root = rawChain.length > 0 ? rawChain[rawChain.length - 1] : null;
+        if (!"byte[]".equals(leaf)) {
+          continue;
+        }
+        Object root = rawChain[rawChain.length - 1];
         String owner = root instanceof IMCType ? ((IMCType) root).getFullName() : null;
-        Object edges = edgesAccessor != null ? edgesAccessor.getMember(item) : null;
-        if (!isPayloadChain(tightWindow, leaf, owner, edges)) {
+        boolean fixtureChain = isFixtureChain(leaf, owner, edgesAccessor.getMember(item));
+        boolean inPool = isPoolTag(targetTag);
+        if (!fixtureChain && !(tightWindow && inPool)) {
           continue;
         }
         long incarnation =
@@ -572,7 +575,6 @@ public final class LeakTagCorrelationScenario {
         if (incarnation == -1) {
           throw new IllegalStateException("chain leakTagIncarnation is not a numeric value");
         }
-        boolean inPool = isPoolTag(targetTag);
         int matches = 0;
         if (inPool) {
           if (liveIncarnations == null) {
@@ -582,7 +584,7 @@ public final class LeakTagCorrelationScenario {
               Collections.frequency(
                   liveIncarnations.getOrDefault(targetTag, Collections.emptyList()), incarnation);
         }
-        int candidateQuality = inPool ? (matches > 0 ? 3 : 2) : 1;
+        int candidateQuality = payloadQuality(fixtureChain, inPool, matches);
         if (candidateQuality > quality(result)) {
           List<IMCType> chain = new ArrayList<>(rawChain.length);
           for (Object element : rawChain) {
@@ -597,15 +599,19 @@ public final class LeakTagCorrelationScenario {
     return result;
   }
 
-  /** Loose mode requires fixture provenance; tight mode must still detect unpaired pool tags. */
-  static boolean isPayloadChain(boolean tightWindow, String leaf, String owner, Object edges) {
-    if (!"byte[]".equals(leaf)) {
-      return false;
+  /** An unproven tight-window path can report an unpaired tag, but cannot prove correlation. */
+  static int payloadQuality(boolean fixtureChain, boolean inPool, int matches) {
+    if (!fixtureChain) {
+      return inPool && matches == 0 ? 2 : 0;
     }
-    if (tightWindow) {
-      return true;
-    }
-    if (!LeakTagCorrelationScenario.class.getName().equals(owner) || !(edges instanceof Object[])) {
+    return inPool ? (matches > 0 ? 3 : 2) : 1;
+  }
+
+  /** The last real edge must be the fixture's static field, not an incidental byte[] root. */
+  static boolean isFixtureChain(String leaf, String owner, Object edges) {
+    if (!"byte[]".equals(leaf)
+        || !LeakTagCorrelationScenario.class.getName().equals(owner)
+        || !(edges instanceof Object[])) {
       return false;
     }
     Object[] labels = (Object[]) edges;
