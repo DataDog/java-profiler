@@ -438,19 +438,23 @@ mkdir -p "${PARENT_DIR}"
           echo "ERROR: Lock path is a symlink: ${lock_file}" >&2
           exit 1
         fi
+        # A directory (or symlink) at the lock path is a corrupted cache,
+        # not a lock: reject before any open or reclamation can touch it.
+        if [ -L "${lock_file}" ] || [ ! -f "${lock_file}" ]; then
+          echo "ERROR: Lock path is not a regular file: ${lock_file}" >&2
+          exit 1
+        fi
         if [ ! -e "${lock_file}" ]; then
           # Fresh claim: atomic publish, then take the kernel lock on the
           # claimed inode and hold it for the whole install.
           if publish_claim; then
             # Read-write: NFS with server-side locking rejects exclusive flock
             # on a read-only fd. <> creates when missing (an empty record is
-            # handled by the grace protocol) and never truncates.
-            if ! exec 9<>"${lock_file}"; then
+            # handled by the grace protocol) and never truncates. The grouped
+            # redirection scopes the stderr suppression to this open; a bare
+            # exec would silence stderr for the whole installer.
+            if ! { exec 9<>"${lock_file}"; } 2>/dev/null; then
               echo "ERROR: Cannot open lock file for writing: ${lock_file}" >&2
-              exit 1
-            fi
-            if [ ! -f "${lock_file}" ] || [ -L "${lock_file}" ]; then
-              echo "ERROR: Lock path is not a regular file: ${lock_file}" >&2
               exit 1
             fi
             if ! flock -w "$((deadline - SECONDS))" 9; then
@@ -474,24 +478,37 @@ mkdir -p "${PARENT_DIR}"
         # Existing file: wait for the kernel lock, which its owner (if any)
         # holds for the whole install and loses on death.
         # Read-write: NFS with server-side locking rejects exclusive flock on
-        # a read-only fd; <> never truncates an existing record.
-        if ! exec 9<>"${lock_file}" 2>/dev/null; then
-          # A record another user published with restrictive permissions:
-          # wait while its holder is live, otherwise reclaim by rename.
-          if record_live "$(pid_of)"; then
+        # a read-only fd; <> never truncates an existing record. The grouped
+        # redirection scopes the stderr suppression to this open.
+        if ! { exec 9<>"${lock_file}"; } 2>/dev/null; then
+          # A record another user published with restrictive permissions.
+          # An unreadable record is never treated as ownerless (its content
+          # cannot be judged); wait while its holder might be live.
+          if record_live "$(pid_of)" || [ ! -r "${lock_file}" ]; then
             sleep 0.2
             continue
           fi
+          # Reclaim by rename (parent-directory write only), then take and
+          # hold the kernel lock on the newly claimed inode too.
           if try_claim_lock; then
+            if ! { exec 9<>"${lock_file}"; } 2>/dev/null; then
+              sleep 0.2
+              continue
+            fi
+            if [[ "$(inode_of /dev/fd/9)" != "$(inode_of "${lock_file}")" ]]; then
+              flock -u 9
+              sleep 0.2
+              continue
+            fi
+            if ! flock -w "$((deadline - SECONDS))" 9; then
+              echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
+              exit 1
+            fi
             lock_owned=1
             break
           fi
           sleep 0.2
           continue
-        fi
-        if [ ! -f "${lock_file}" ] || [ -L "${lock_file}" ]; then
-          echo "ERROR: Lock path is not a regular file: ${lock_file}" >&2
-          exit 1
         fi
         if ! flock -w "$((deadline - SECONDS))" 9; then
           echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
@@ -546,8 +563,12 @@ mkdir -p "${PARENT_DIR}"
           continue
         fi
         # Re-lock the CLAIMED inode: the retired one must not stand guard for
-        # an install performed under the new file's name.
-        exec 9<>"${lock_file}"
+        # an install performed under the new file's name. The grouped open
+        # scopes its stderr suppression and survives failure gracefully.
+        if ! { exec 9<>"${lock_file}"; } 2>/dev/null; then
+          sleep 0.2
+          continue
+        fi
         if ! flock -w "$((deadline - SECONDS))" 9; then
           echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
           exit 1
