@@ -7,12 +7,6 @@ name: Coverage
 # report with utils/merge-coverage.sh. See doc/building/CodeCoverage.md.
 
 on:
-  # TEMPORARY: lets the workflow run from a PR branch before the file is on main, which
-  # workflow_dispatch needs. Remove before merge. `inputs` is empty on this trigger.
-  pull_request:
-    paths:
-      - '.github/workflows/coverage.yml'
-      - '.github/actions/coverage_cell/action.yml'
   workflow_dispatch:
     inputs:
       ref:
@@ -42,12 +36,6 @@ on:
 permissions:
   contents: read
   actions: read
-
-# Only a newer pull_request run replaces an older one. A dispatched or called run (a release, a
-# dry run, a manual run) has its own group, so it can never cancel another.
-concurrency:
-  group: coverage-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   # The merge job reads the cells' tracefiles, so its gcovr must be at least as new as the cells'.

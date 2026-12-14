@@ -680,7 +680,8 @@ informational='continue-on-error: ${{ inputs.informational || false }}'
 expect_contains "merge runs after failed cells" "$COVERAGE_WF" "if: \${{ !cancelled() && needs.pin.outputs.sha != '' }}"
 expect_contains "cells need a pinned commit" "$COVERAGE_WF" "if: \${{ needs.pin.outputs.sha != '' }}"
 expect_contains "C++ report uploaded without summary" "$COVERAGE_WF" "hashFiles('merged/cpp/index.html') != ''"
-expect_contains "only pull_request runs cancel" "$COVERAGE_WF" "cancel-in-progress: \${{ github.event_name == 'pull_request' }}"
+expect_not_contains "no run cancels another" "$COVERAGE_WF" "cancel-in-progress"
+expect_not_contains "no temporary pull_request trigger" "$COVERAGE_WF" "pull_request"
 expect_contains "release calls coverage informationally" "$RELEASE_WF" "informational: true"
 expect_contains "release coverage honors skip_tests" "$RELEASE_WF" "(inputs.skip_tests != true || inputs.dry_run == true)"
 create_needs=$(grep -F 'needs: [validate-inputs, pre-release-tests, pre-release-slow-tests]' "$WF_DIR/release-validated.yml" || true)
