@@ -296,7 +296,13 @@ mkdir -p "${PARENT_DIR}"
   pid_of() {
     if lock_fd_valid 2>/dev/null; then
       tail -n 1 "/dev/fd/9" 2>/dev/null || true
-    elif [ -f "${lock_file}" ] && [ ! -L "${lock_file}" ]; then
+    elif [ -f "${lock_file}" ] && [ ! -L "${lock_file}" ] &&
+         [ -r "${lock_file}" ] && [ -s "${lock_file}" ] &&
+         [ "$(wc -c < "${lock_file}" 2>/dev/null || echo 99999)" -le 4096 ]; then
+      # No valid descriptor: fall back to the pathname ONLY when it is a
+      # small readable regular file — a FIFO would block the read past the
+      # deadline, and the size cap bounds the read even if the entry is
+      # swapped after this check.
       tail -n 1 "${lock_file}" 2>/dev/null || true
     fi
   }
