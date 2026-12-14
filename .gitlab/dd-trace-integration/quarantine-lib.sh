@@ -220,7 +220,9 @@ quarantine_date_valid() {
   year=$((10#${d%%-*}))
   month=$((10#${d:5:2}))
   day=$((10#${d:8:2}))
-  [ "${month}" -ge 1 ] && [ "${month}" -le 12 ] || return 1
+  if [ "${month}" -lt 1 ] || [ "${month}" -gt 12 ]; then
+    return 1
+  fi
   [ "${day}" -ge 1 ] || return 1
   case "${month}" in
     2)
@@ -327,7 +329,9 @@ quarantine_find() {
       quarantine_date_valid "${QUARANTINE_REVIEW_BY[${i}]}" || continue
     fi
     if [ -n "${signature}" ]; then
-      [ -n "${logfile}" ] && [ -f "${logfile}" ] || continue
+      if [ -z "${logfile}" ] || [ ! -f "${logfile}" ]; then
+        continue
+      fi
       grep -qF -- "${signature}" "${logfile}" || continue
       # A signed failure cannot excuse an incomplete validation: an abort
       # marker means the checks after the failure never ran, and a log with

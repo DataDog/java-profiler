@@ -120,8 +120,9 @@ pass "absent JDK built-in types report count 0"
 # instead of failing spuriously.
 HAS_LINES=$(grep -cE '"?HAS [^ ]+ [0-9]+"?' "${WORK}/probe-stdout.log" || true)
 # 5 tracked types + the Datadog thread-name probe when its key resolves
-[ "${HAS_LINES}" -ge 5 ] && [ "${HAS_LINES}" -le 6 ] \
-  || fail "expected 5-6 HAS lines with numeric counts, got ${HAS_LINES}"
+if [ "${HAS_LINES}" -lt 5 ] || [ "${HAS_LINES}" -gt 6 ]; then
+  fail "expected 5-6 HAS lines with numeric counts, got ${HAS_LINES}"
+fi
 pass "every HAS line carries a numeric count"
 
 grep -qF "PROBE_COMPLETE" "${WORK}/probe-stdout.log" \
