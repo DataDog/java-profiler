@@ -5,7 +5,7 @@ title: glibc-x64-openj9-jdk11
 
 ## glibc-x64-openj9-jdk11 - ✅ PASS
 
-**Date:** 2026-12-14 12:20:16 EST
+**Date:** 2026-12-14 12:21:15 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,18 +28,18 @@ title: glibc-x64-openj9-jdk11
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 31 |
-| Sample Rate | 0.52/sec |
-| Health Score | 32% |
-| Threads | 7 |
+| CPU Samples | 34 |
+| Sample Rate | 0.57/sec |
+| Health Score | 36% |
+| Threads | 8 |
 | Allocations | 0 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 8 |
-| Sample Rate | 0.13/sec |
+| CPU Samples | 7 |
+| Sample Rate | 0.12/sec |
 | Health Score | 8% |
 | Threads | 7 |
 | Allocations | 0 |
@@ -48,26 +48,26 @@ title: glibc-x64-openj9-jdk11
 <summary>CPU Timeline (1 unique values: 78-78 cores)</summary>
 
 ```
-1797268443 78
-1797268448 78
-1797268453 78
-1797268458 78
-1797268463 78
-1797268468 78
-1797268473 78
-1797268478 78
-1797268483 78
-1797268488 78
-1797268493 78
-1797268498 78
-1797268503 78
-1797268508 78
-1797268513 78
-1797268518 78
-1797268523 78
-1797268528 78
-1797268533 78
-1797268538 78
+1797268619 78
+1797268624 78
+1797268629 78
+1797268634 78
+1797268639 78
+1797268644 78
+1797268649 78
+1797268654 78
+1797268659 78
+1797268664 78
+1797268669 78
+1797268674 78
+1797268679 78
+1797268684 78
+1797268689 78
+1797268694 78
+1797268699 78
+1797268704 78
+1797268709 78
+1797268714 78
 ```
 </details>
 
