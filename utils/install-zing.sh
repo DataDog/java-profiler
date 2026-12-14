@@ -654,16 +654,18 @@ lock_path_state || state=$?
         case ${state} in
           0) : ;;
           1) : ;;  # missing: the fresh-claim publish handles it
-          2) sleep 0.2; continue ;;  # symlink: transient
+          2) : ;;  # symlink: skip the claim and retry within the deadline
           *) echo "ERROR: Lock path is not a regular file: ${lock_file}" >&2; exit 1 ;;
         esac
-        # Claim before the deadline check: an uncontended claim is instant, so
-        # a zero budget must still reach the download stage, whose error
-        # reports the spent budget.
-        if try_claim_lock; then
-          # shellcheck disable=SC2034  # acquisition marker for this subshell
-          lock_owned=1
-          break
+        # Claim before the deadline check for the claimable states (an
+        # uncontended claim is instant); symlink retries run the deadline
+        # check first so a persistent symlink cannot skip past the budget.
+        if [ "${state}" != "2" ]; then
+          if try_claim_lock; then
+            # shellcheck disable=SC2034  # acquisition marker for this subshell
+            lock_owned=1
+            break
+          fi
         fi
         if [[ "${SECONDS}" -ge "${deadline}" ]]; then
           echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2

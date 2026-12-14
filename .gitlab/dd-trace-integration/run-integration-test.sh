@@ -216,9 +216,14 @@ EOF
   log_info "Diagnostics summary generated"
 }
 
-# Create results directory
+# Create results directory. Clear this invocation's fixed-name validation-log
+# copies HERE, before any setup step can fail: a rerun in a reused checkout
+# must never leave the previous run's logs available to the PR gate or the
+# history generator as a completed, quarantined cell.
 RESULTS_DIR="${PROJECT_ROOT}/integration-test-results/${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}"
 mkdir -p "${RESULTS_DIR}"
+rm -f "${RESULTS_DIR}/profiler-only-${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}.log" \
+      "${RESULTS_DIR}/tracer-profiler-${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}.log"
 
 log_info "Results directory: ${RESULTS_DIR}"
 log_info "Java version:"
@@ -504,12 +509,6 @@ fi
 mkdir -p /tmp/jfr-validation
 VALIDATION_LOG="$(mktemp "/tmp/jfr-validation/profiler-only-${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}-XXXXXX.log")"
 VALIDATION_LOG_PROFILER="${VALIDATION_LOG}"
-
-# The results-directory copies carry the fixed cell name: a rerun in a
-# reused checkout must not read the previous run's copies, so clear both
-# before this invocation can publish new ones.
-rm -f "${RESULTS_DIR}/profiler-only-${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}.log" \
-      "${RESULTS_DIR}/tracer-profiler-${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}.log"
 
 log_info "Running conformance-based JFR validation..."
 
