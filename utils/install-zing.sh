@@ -347,7 +347,9 @@ mkdir -p "${PARENT_DIR}"
   # Returns: 0 readable regular file, 1 missing, 2 symlink, 3 other invalid.
   lock_path_state() {
     [ -e "${lock_file}" ] || return 1
-    [ -L "${lock_file}" ] && return 2
+    if [ -L "${lock_file}" ]; then
+      return 2
+    fi
     [ -f "${lock_file}" ] || return 3
     return 0
   }
@@ -395,11 +397,12 @@ mkdir -p "${PARENT_DIR}"
   try_claim_lock() {
     # Returns 0 when this process now owns the lock name, 1 to retry.
     local owner_pid tpid
-    lock_path_state || true
-    state=$?
+state=0
+lock_path_state || state=$?
     case ${state} in
       0) : ;;
-      1|2) return 1 ;;  # missing or symlink: retry from the caller
+      1) : ;;  # missing: the fresh-claim publish below handles it
+      2) return 1 ;;  # symlink: transient, retry from the caller
       *) return 1 ;;  # other invalid types never become a lock
     esac
     owner_pid="$(pid_of)"
@@ -457,8 +460,8 @@ mkdir -p "${PARENT_DIR}"
           exit 1
         fi
         # Type check BEFORE any record read (holder_alive tails the file).
-        lock_path_state || true
-        state=$?
+        state=0
+lock_path_state || state=$?
         case ${state} in
           0) : ;;
           1) : ;;  # missing: the fresh-claim branch handles it
@@ -646,8 +649,8 @@ mkdir -p "${PARENT_DIR}"
     else
       while :; do
         # Type check BEFORE any record read (try_claim_lock tails the file).
-        lock_path_state || true
-        state=$?
+        state=0
+lock_path_state || state=$?
         case ${state} in
           0) : ;;
           1) : ;;  # missing: the fresh-claim publish handles it
