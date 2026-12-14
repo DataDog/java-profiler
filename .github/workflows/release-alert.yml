@@ -26,12 +26,13 @@ jobs:
             for attempt in 1 2 3; do
               # The releases list is the only draft-aware lookup: the tags
               # endpoint and `gh release view` can return a published release
-              # that shares the tag, which would hide a stranded draft. No
-              # pipeline: head would mask gh's exit status.
+              # that shares the tag, which would hide a stranded draft. The
+              # tag is matched in the shell, not in the jq evaluator, so the
+              # lookup does not depend on gojq reading the environment.
               DRAFT_URL=""
-              if draft_urls=$(timeout 20 gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq \
-                  '.[] | select(.tag_name == env.GITHUB_REF_NAME and .draft) | .html_url'); then
-                DRAFT_URL=${draft_urls%%$'\n'*}
+              if draft_rows=$(timeout 20 gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq \
+                  '.[] | select(.draft) | [.tag_name, .html_url] | @tsv'); then
+                DRAFT_URL=$(printf '%s\n' "$draft_rows" | awk -F'\t' -v tag="$GITHUB_REF_NAME" '$1 == tag { print $2; exit }')
                 break
               fi
               if [ "$attempt" -eq 3 ]; then
