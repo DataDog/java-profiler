@@ -121,8 +121,7 @@ int StackWalker::walkFP(void* ucontext, const void** callchain, int max_depth, S
     return depth;
 }
 
-int StackWalker::walkDwarf(void* ucontext, const void** callchain, int max_depth, StackContext* java_ctx,
-                           bool* truncated, bool* stopped_unwalked) {
+int StackWalker::walkDwarf(void* ucontext, const void** callchain, int max_depth, StackContext* java_ctx, bool* truncated) {
     uintptr_t fp;
     uintptr_t sp;
     uintptr_t bottom = (uintptr_t)&sp + MAX_WALK_SIZE;
@@ -197,7 +196,7 @@ int StackWalker::walkDwarf(void* ucontext, const void** callchain, int max_depth
         callchain[depth++] = attribution_pc;
 
         if (!advanceDwarfFrame(walk_pc, sp, fp, bottom, leaf, frame, profiler,
-                               stopped_unwalked != nullptr ? stopped_unwalked : truncated)) {
+                               truncated)) {
             break;
         }
     }

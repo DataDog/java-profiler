@@ -375,16 +375,36 @@ TEST_F(WalkVmNativePathTest, CallerFrameFromReturnSlotAttributesToTheCaller) {
 }  // namespace
 
 // ===========================================================================
-// A CFA based on a register other than SP/FP (x86_64 RBX 3, R12 12, ...) reaches
-// the shared DWARF step's final branch: both walkers stop there, truncated.
+// The CFA-register hole in walkVM's DWARF step.
+//
+// walkDwarf ends its cfa_reg chain with `else break`. walkVM instead
+// pre-screens `cfa_reg == DW_REG_INVALID || cfa_reg > DW_REG_PLT` and then
+// runs the same three arms with no else, so a register that is none of
+// SP/FP/PLT and is <= DW_REG_PLT matches nothing and falls straight through
+// without breaking: sp keeps the value it had on entry to the step, and the
+// walk goes on to read the "caller's" fp and pc out of the *current* frame's
+// slots.
+//
+// Reachable from real DWARF: DwarfParser takes the register straight off the
+// wire (`cfa_reg = getLeb()` under DW_CFA_def_cfa / _def_cfa_register /
+// _def_cfa_sf) and addRecord() only rejects it above 0xFF, so nothing
+// narrows it to the three the walkers implement. A function whose CFA is
+// based on any other register -- x86_64 DWARF numbers RBX 3, R12 12, and so
+// on -- lands in the hole.
+//
+// These two tests are the same planted frame walked by each walker. walkDwarf
+// stops at the leaf; walkVM currently does not, which is the divergence that
+// has to be reconciled before the shared advanceDwarfFrame() can be a pure
+// move.
 // ===========================================================================
 
 namespace {
 
 const char* const kCfaHoleLibBase = (const char*)0x5a5c00000000ULL;
 
-// A CFA register the walkers do not implement: not DW_REG_SP/FP/PLT and not one
-// of the markers. x86_64 DWARF numbers this one RBX.
+// A CFA register the walkers do not implement and that the pre-screen lets
+// past: not DW_REG_SP/FP/PLT, not DW_REG_INVALID, and <= DW_REG_PLT.
+// x86_64 DWARF numbers this one RBX.
 const u32 kUnhandledCfaReg = 3;
 
 const int kHoleLeafOff    = 0x100;
@@ -414,9 +434,6 @@ const int kHoleCfaOff = 0x10;
 const int kFpGuardLeafOff = 0x300;
 const int kFpGuardCfaOff = (int)sizeof(uintptr_t) - 1;
 
-// A leaf whose row marks an outermost frame (undefined return address).
-const int kOutermostLeafOff = 0x400;
-
 void ensureCfaHoleLibRegistered() {
     static const bool registered = [] {
         static CodeCache hole_lib("walkvm_cfa_hole", /*lib_index=*/-1,
@@ -426,14 +443,13 @@ void ensureCfaHoleLibRegistered() {
         hole_lib.add(kCfaHoleLibBase + kHoleLeafOff, kHoleFuncLen, "walkvm_cfa_hole_leaf");
         hole_lib.add(kCfaHoleLibBase + kHolePhantomOff, kHoleFuncLen, "walkvm_cfa_hole_phantom");
         hole_lib.add(kCfaHoleLibBase + kFpGuardLeafOff, kHoleFuncLen, "walkvm_fp_guard_leaf");
-        hole_lib.add(kCfaHoleLibBase + kOutermostLeafOff, kHoleFuncLen, "walkvm_outermost_leaf");
         hole_lib.sort();
 
         // Row 0 covers the leaf and carries the unhandled CFA register.
         // Row 1 covers everything above it with DW_REG_INVALID, so whichever
         // walker does step past row 0 stops on the next iteration instead of
         // running on through unplanted memory.
-        FrameDesc rows[6];
+        FrameDesc rows[4];
         rows[0] = {(u32)kHoleLeafOff,
                    (u32)(kHoleCfaOff << 8) | kUnhandledCfaReg,
                    kHoleFpOff, kHolePcOff, 0};
@@ -446,14 +462,10 @@ void ensureCfaHoleLibRegistered() {
                    kHoleFpOff, kHolePcOff, 0};
         rows[3] = {(u32)(kFpGuardLeafOff + 0x80),
                    (u32)DW_REG_INVALID, kHoleFpOff, kHolePcOff, 0};
-        rows[4] = {(u32)kOutermostLeafOff,
-                   (u32)(kHoleCfaOff << 8) | (u32)DW_REG_OUTERMOST, kHoleFpOff, kHolePcOff, 0};
-        rows[5] = {(u32)(kOutermostLeafOff + 0x80),
-                   (u32)DW_REG_INVALID, kHoleFpOff, kHolePcOff, 0};
         FrameDesc* table = (FrameDesc*)malloc(sizeof(rows));
         memcpy(table, rows, sizeof(rows));
         // Before publication: setDwarfTable() asserts the cache is unpublished.
-        hole_lib.setDwarfTable(table, 6);
+        hole_lib.setDwarfTable(table, 4);
 
         return Libraries::instance()->addLibraryForTest(&hole_lib);
     }();
@@ -473,7 +485,7 @@ uintptr_t plantHoleFrame(uintptr_t* scratch, size_t words, const void* planted_p
 
 }  // namespace
 
-// walkDwarf stops at the leaf.
+// Baseline: walkDwarf's `else break` is what the shared helper should keep.
 TEST_F(WalkVmNativePathTest, WalkDwarfStopsOnAnUnhandledCfaRegister) {
     ensureCfaHoleLibRegistered();
 
@@ -500,33 +512,11 @@ TEST_F(WalkVmNativePathTest, WalkDwarfStopsOnAnUnhandledCfaRegister) {
     EXPECT_EQ(1, depth)
         << "walkDwarf records the leaf and then breaks: the row's CFA register is "
         << "none of SP/FP/PLT, so there is no rule to derive the caller's sp from";
-    EXPECT_TRUE(truncated) << "the leaf's callers were not walked";
-
-    // A caller that walks the Java frames afterwards takes the stop separately.
-    bool stopped_unwalked = false;
-    truncated = false;
-    EXPECT_EQ(1, StackWalker::walkDwarf(&uc, callchain, kMaxDepth, &java_ctx, &truncated, &stopped_unwalked));
-    EXPECT_TRUE(stopped_unwalked);
-    EXPECT_FALSE(truncated);
 }
 
-// A native gap is recovered only by a Java walk with a Java frame and no error frame.
-TEST(JavaWalkRecoversGapTest, NeedsAJavaFrameAndNoErrorFrame) {
-    auto frame = [](int bci) { ASGCT_CallFrame f{}; f.bci = bci; return f; };
-    const ASGCT_CallFrame java = frame(0), native = frame(BCI_NATIVE_FRAME), error = frame(BCI_ERROR);
-    EXPECT_FALSE(Profiler::javaWalkRecoversGap(nullptr, 0));
-    ASGCT_CallFrame recovered[] = {java, native};
-    EXPECT_TRUE(Profiler::javaWalkRecoversGap(recovered, 2));
-    ASGCT_CallFrame failed_with_continuation[] = {error, native};
-    EXPECT_FALSE(Profiler::javaWalkRecoversGap(failed_with_continuation, 2));
-    ASGCT_CallFrame error_below_java[] = {java, error};
-    EXPECT_FALSE(Profiler::javaWalkRecoversGap(error_below_java, 2));
-    ASGCT_CallFrame code_blob_only[] = {native};
-    EXPECT_FALSE(Profiler::javaWalkRecoversGap(code_blob_only, 1));
-}
-
-// Same row, same planted frame: walkVM stops at the leaf too, instead of reading
-// a pc out of the slot at the leaf's own sp.
+// The divergence. Same row, same planted frame, and walkVM keeps going --
+// reading a pc out of the slot at the *leaf's* own sp, because no arm fired
+// and nothing moved sp off this frame.
 TEST_F(WalkVmNativePathTest, WalkVmAlsoStopsOnAnUnhandledCfaRegister) {
     ensureCfaHoleLibRegistered();
 
@@ -547,55 +537,25 @@ TEST_F(WalkVmNativePathTest, WalkVmAlsoStopsOnAnUnhandledCfaRegister) {
     ASGCT_CallFrame frames[kMaxDepth + 1];
     memset(frames, 0, sizeof(frames));
     StackWalkFeatures features{};
-    bool truncated = false;
     int depth = HotspotSupportTestAccessor::walkVM(&uc, frames, kMaxDepth, features,
-                                                   EXECUTION_SAMPLE, /*lock_index=*/0, &truncated);
+                                                   EXECUTION_SAMPLE, /*lock_index=*/0,
+                                                   /*truncated=*/nullptr);
 
     ASSERT_GE(depth, 1);
-    EXPECT_TRUE(truncated) << "the leaf's callers were not walked";
     EXPECT_STREQ("walkvm_cfa_hole_leaf", nameOf(frames[0]))
         << "the leaf pc came from the ucontext and names the function it sits in";
 
     EXPECT_EQ(1, depth)
-        << "walkVM must stop on an unhandled CFA register (cfa_reg=" << kUnhandledCfaReg
-        << ") exactly as walkDwarf does; frame 1 was read out of the leaf's own slots: "
+        << "walkVM must break on an unhandled CFA register exactly as walkDwarf does. "
+        << "It currently does not: the pre-screen passes cfa_reg=" << kUnhandledCfaReg
+        << " through, no SP/FP/PLT arm claims it, and with no else the step carries on "
+        << "with sp unchanged -- so frame " << (depth > 1 ? 1 : 0) << " below was read "
+        << "out of the leaf's own slots rather than the caller's: "
         << (depth > 1 && nameOf(frames[1]) ? nameOf(frames[1]) : "<none>");
 }
 
-// An outermost frame has no caller: both walkers stop at it without marking truncation.
-TEST_F(WalkVmNativePathTest, BothWalkersEndCleanlyAtAnOutermostFrame) {
-    ensureCfaHoleLibRegistered();
-
-    static uintptr_t scratch[64];
-    uintptr_t sp = plantHoleFrame(scratch, 64, kCfaHoleLibBase + kHolePlantedPcOff);
-    ucontext_t uc{};
-#ifdef __APPLE__
-    _STRUCT_MCONTEXT64 mc{};
-    uc.uc_mcontext = &mc;
-#endif
-    StackFrame frame(&uc);
-    frame.pc() = (uintptr_t)(kCfaHoleLibBase + kOutermostLeafOff);
-    frame.sp() = sp;
-    frame.fp() = sp;
-
-    const void* callchain[kMaxDepth + 1];
-    StackContext java_ctx{};
-    bool truncated = false;
-    EXPECT_EQ(1, StackWalker::walkDwarf(&uc, callchain, kMaxDepth, &java_ctx, &truncated));
-    EXPECT_FALSE(truncated) << "walkDwarf";
-
-    ASGCT_CallFrame frames[kMaxDepth + 1];
-    memset(frames, 0, sizeof(frames));
-    StackWalkFeatures features{};
-    truncated = false;
-    int depth = HotspotSupportTestAccessor::walkVM(&uc, frames, kMaxDepth, features,
-                                                   EXECUTION_SAMPLE, /*lock_index=*/0, &truncated);
-    ASSERT_EQ(1, depth);
-    EXPECT_STREQ("walkvm_outermost_leaf", nameOf(frames[0]));
-    EXPECT_FALSE(truncated) << "walkVM";
-}
-
-// The shared step checks the frame pointer before deriving a CFA from it. A
+// The other half of the reconcile, in the other direction: walkVM sanity-checks
+// the frame pointer before deriving a CFA from it and walkDwarf did not. A
 // misaligned fp whose offset re-aligns the result slips past every check that
 // looks at sp, so only a check on fp itself stops the walk here.
 TEST_F(WalkVmNativePathTest, WalkDwarfRejectsAMisalignedFramePointer) {

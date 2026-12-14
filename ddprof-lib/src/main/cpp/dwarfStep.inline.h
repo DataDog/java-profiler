@@ -64,9 +64,8 @@ struct LeafLink {
 // A recognized Linux arm64 signal trampoline also replaces the frame view
 // with the interrupted ucontext, preserving its LR and exact PC. Neither
 // ucontext is modified.
-// Recognized restorers without usable context/CFI, and CFA rules the walker
-// cannot follow other than an outermost frame, stop with *truncated set when
-// that optional result pointer is available.
+// Recognized restorers without usable context/CFI stop with *truncated set,
+// when that optional result pointer is available.
 // On a false return sp/fp/walk_pc may already have been partly updated; both
 // callers stop the walk, so no caller observes that.
 //
@@ -136,9 +135,6 @@ inline bool advanceDwarfFrame(WalkPc& walk_pc, uintptr_t& sp, uintptr_t& fp,
         // doubling decided for another.
         sp += ((uintptr_t)attribution_pc & 15) >= 11 ? cfa_off * 2 : cfa_off;
     } else {
-        // Only an outermost frame has no caller; any other rule the walker cannot
-        // follow leaves callers unwalked.
-        if (cfa_reg != DW_REG_OUTERMOST && truncated != nullptr) *truncated = true;
         return false;
     }
 

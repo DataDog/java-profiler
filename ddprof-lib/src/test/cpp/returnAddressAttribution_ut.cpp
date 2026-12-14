@@ -649,7 +649,6 @@ asm(
     "mov  $16, %edx\n"
     "mov  prof_ra_seed_ctx(%rip), %rcx\n"
     "xor  %r8d, %r8d\n"
-    "xor  %r9d, %r9d\n"
     "call *prof_ra_seed_fn(%rip)\n"
     ".globl prof_ra_seed_retaddr\n"
 "prof_ra_seed_retaddr:\n"
@@ -675,7 +674,6 @@ asm(
     "add  x3, x3, :lo12:prof_ra_seed_ctx\n"
     "ldr  x3, [x3]\n"
     "mov  x4, #0\n"
-    "mov  x5, #0\n"
     "adrp x9, prof_ra_seed_fn\n"
     "add  x9, x9, :lo12:prof_ra_seed_fn\n"
     "ldr  x9, [x9]\n"
@@ -742,9 +740,7 @@ TEST_F(ReturnAddressAttributionTest, Test2b_SeedFlagConsumedByWalkDwarf) {
 #else
     StackContext ctx{};
     prof_ra_seed_ctx = &ctx;
-    // walkDwarf takes a sixth argument, stopped_unwalked; the shim zeroes its register,
-    // so the walker sees nullptr.
-    prof_ra_seed_fn = reinterpret_cast<RaWalkFn>(&StackWalker::walkDwarf);
+    prof_ra_seed_fn = &StackWalker::walkDwarf;
     memset(prof_ra_seed_chain, 0, sizeof(prof_ra_seed_chain));
 
     int depth = prof_ra_seed_shim();
@@ -1265,11 +1261,11 @@ TEST_F(ReturnAddressAttributionTest, Test5_DwPcOffsetSetsFlag) {
     int depth = StackWalker::walkDwarf(&uc, chain, 8, &ctx, &truncated);
 
     if (!DW_PC_EXPRESSION_SUPPORTED) {
-        // DW_OP_breg30 names LR: the walk stops at the leaf, truncated, instead of inventing
-        // a caller. Not a pc_is_ra assertion, so it does not count toward g_gating_assertions_reached.
+        // DW_OP_breg30 names LR: the walk stops at the leaf instead of inventing a caller.
+        // Not a pc_is_ra assertion, so it does not count toward g_gating_assertions_reached.
         ASSERT_EQ(1, depth) << "observed cfa=" << row.cfa;
         EXPECT_EQ((const void*)&prof_ra_pcoff_fn, chain[0]);
-        EXPECT_TRUE(truncated);
+        EXPECT_FALSE(truncated);
         return;
     }
     ASSERT_GE(depth, 2);

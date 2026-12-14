@@ -275,8 +275,7 @@ private:
 
   u32 getLockIndex(int tid);
   int getNativeTrace(void *ucontext, ASGCT_CallFrame *frames, int event_type,
-                     int tid, StackContext *java_ctx, bool *truncated, int lock_index,
-                     bool *native_gap);
+                     int tid, StackContext *java_ctx, bool *truncated, int lock_index);
   void updateThreadName(jvmtiEnv *jvmti, JNIEnv *jni, jthread thread,
                         bool self = false);
   void updateJavaThreadNames();
@@ -364,16 +363,6 @@ private:
   }
 
 public:
-  // True when the Java walk after a native gap recovered: it has a Java frame and no
-  // error frame. Native frames alone (a code blob, "JVM Continuation") do not count.
-  static bool javaWalkRecoversGap(const ASGCT_CallFrame *java_frames, int count) {
-    bool java = false;
-    for (int i = 0; i < count; i++) {
-      if (java_frames[i].bci == BCI_ERROR) return false;
-      java |= java_frames[i].bci != BCI_NATIVE_FRAME;
-    }
-    return java;
-  }
   // Closes both thread-registration gates (see _engines_ready) and waits for
   // the hook calls already past them. Construct it only around an actual
   // table replacement (CTimer::sizeTimerTable()) or a CPU engine change

@@ -85,13 +85,10 @@ enum {
   DW_EH_PE_omit = 0xff,
 };
 
-// pc_off for a return address the walker cannot follow (another register, an
-// LR-relative expression); addRecord() marks such rows DW_REG_INVALID so the walk
-// stops there instead of trusting a stale LR or stack slot.
+// Parser-only pc_off state after DW_CFA_register moved the return address to a
+// register the walker does not track; addRecord() marks such rows DW_REG_INVALID
+// so the walk stops there instead of trusting a stale LR or stack slot.
 static const int DW_PC_UNTRACKED = DW_LINK_REGISTER + 1;
-// pc_off for an undefined return address; addRecord() marks such rows
-// DW_REG_OUTERMOST, where the walk ends without truncation.
-static const int DW_PC_UNDEFINED = DW_LINK_REGISTER + 2;
 
 FrameDesc FrameDesc::empty_frame = {0, DW_REG_SP | EMPTY_FRAME_SIZE << 8,
                                     DW_SAME_FP, INITIAL_PC_OFFSET};
@@ -487,7 +484,7 @@ void DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
           fp_off = DW_SAME_FP;
         } else if (reg == DW_REG_PC) {
           // An undefined return address marks the outermost frame: no caller to unwind to.
-          pc_off = DW_PC_UNDEFINED;
+          pc_off = DW_PC_UNTRACKED;
           pc_expr = 0;
         }
         break;
@@ -697,14 +694,8 @@ void DwarfParser::addRecord(u32 loc, u32 cfa_reg, int cfa_off, int fp_off,
   if (cfa_reg > 0xFF || cfa_off < -8388608 || cfa_off > 8388607) {
     return;
   }
-  if (cfa_reg == DW_REG_OUTERMOST) {
-    // A CFA register read as 254 must not pass for an outermost frame.
-    cfa_reg = DW_REG_INVALID;
-  }
   if (pc_off == DW_PC_UNTRACKED) {
     cfa_reg = DW_REG_INVALID;
-  } else if (pc_off == DW_PC_UNDEFINED) {
-    cfa_reg = DW_REG_OUTERMOST;
   }
 
   // cfa_reg and cfa_off can be encoded to a single 32 bit value, considering the existing and supported systems
