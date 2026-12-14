@@ -30,7 +30,10 @@ bool VMStructs::_has_class_loader_data = false;
 bool VMStructs::_has_native_thread_id = false;
 bool VMStructs::_can_dereference_jmethod_id = false;
 bool VMStructs::_compact_object_headers = false;
-bool VMStructs::_check_jni_calls = true;
+// Pre-resolve default follows the continuation-entry decoder (checked JNI
+// marks complete-frame PCs unknown); resolveOffsets() applies the fail-closed
+// rule for an unreadable flag.
+bool VMStructs::_check_jni_calls = false;
 VMStructs::InflatedMark VMStructs::_inflated_mark = VMStructs::InflatedMark::Unknown;
 
 char* VMStructs::_code_heap[3] = {};
