@@ -340,10 +340,16 @@ mkdir -p "${PARENT_DIR}"
   inode_of() {
     stat -L -c '%d:%i' "$1" 2>/dev/null || stat -L -f '%d:%i' "$1" 2>/dev/null || true
   }
-  # A FIFO/directory at the lock path must never be read (tail would block
-  # on a FIFO); every record read is gated on this type check.
-  lock_path_readable() {
-    [ ! -e "${lock_file}" ] || { [ -f "${lock_file}" ] && [ ! -L "${lock_file}" ]; }
+  # Gate every record read on the path type. A FIFO or directory at the
+  # lock path can never become a valid lock (and tail would block on a
+  # FIFO): fail promptly. A symlink is retried — another installer may
+  # still replace it with the real record. Prints nothing on pass.
+  # Returns: 0 readable regular file, 1 missing, 2 symlink, 3 other invalid.
+  lock_path_state() {
+    [ -e "${lock_file}" ] || return 1
+    [ -L "${lock_file}" ] && return 2
+    [ -f "${lock_file}" ] || return 3
+    return 0
   }
   # The open on fd 9 is only accepted when it names a non-symlink regular
   # file at the lock path: inode_of follows symlinks on both sides, so the
@@ -389,7 +395,13 @@ mkdir -p "${PARENT_DIR}"
   try_claim_lock() {
     # Returns 0 when this process now owns the lock name, 1 to retry.
     local owner_pid tpid
-    lock_path_readable || return 1
+    lock_path_state || true
+    state=$?
+    case ${state} in
+      0) : ;;
+      1|2) return 1 ;;  # missing or symlink: retry from the caller
+      *) return 1 ;;  # other invalid types never become a lock
+    esac
     owner_pid="$(pid_of)"
     if record_live "${owner_pid}"; then
       return 1
@@ -445,7 +457,14 @@ mkdir -p "${PARENT_DIR}"
           exit 1
         fi
         # Type check BEFORE any record read (holder_alive tails the file).
-        if ! lock_path_readable; then sleep 0.2; continue; fi
+        lock_path_state || true
+        state=$?
+        case ${state} in
+          0) : ;;
+          1) : ;;  # missing: the fresh-claim branch handles it
+          2) sleep 0.2; continue ;;  # symlink: transient
+          *) echo "ERROR: Lock path is not a regular file: ${lock_file}" >&2; exit 1 ;;
+        esac
         # Cheap gate for no-flock holders, which the kernel lock cannot see.
         if holder_alive; then sleep 0.2; continue; fi
         # Never follow a symlinked lock path into an unrelated writable file.
@@ -627,14 +646,14 @@ mkdir -p "${PARENT_DIR}"
     else
       while :; do
         # Type check BEFORE any record read (try_claim_lock tails the file).
-        if ! lock_path_readable; then
-          if [[ "${SECONDS}" -ge "${deadline}" ]]; then
-            echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
-            exit 1
-          fi
-          sleep 0.2
-          continue
-        fi
+        lock_path_state || true
+        state=$?
+        case ${state} in
+          0) : ;;
+          1) : ;;  # missing: the fresh-claim publish handles it
+          2) sleep 0.2; continue ;;  # symlink: transient
+          *) echo "ERROR: Lock path is not a regular file: ${lock_file}" >&2; exit 1 ;;
+        esac
         # Claim before the deadline check: an uncontended claim is instant, so
         # a zero budget must still reach the download stage, whose error
         # reports the spent budget.
