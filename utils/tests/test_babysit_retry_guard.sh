@@ -280,7 +280,8 @@ jobs "$FAILED_RUN" "$FAILED_JOBS"
 #     exists for it, proving the exclusion happens before its jobs are read.
 list "{\"workflow_runs\":[$(run_json 46878498711 in_progress pull_request "$SHA" 999)]}"
 run_guard "$FAILED_RUN"
-if [ $GUARD_RC -eq 0 ] && [[ "$GUARD_OUT" == retry:* ]]; then pass; else
+if [ $GUARD_RC -eq 0 ] && [[ "$GUARD_OUT" == retry:* ]] \
+    && [[ "$GUARD_OUT" == *"active runs of other PRs: 1)"* ]]; then pass; else
   fail "other-PR run sharing the branch must not block the retry (rc=$GUARD_RC out=$GUARD_OUT)"; fi
 
 # 18. Two attempts of a run-level-group workflow (baseline ci.yml) with
@@ -666,8 +667,10 @@ jobs "$FAILED_RUN" '{"total_count":1,"jobs":[{"name":"test-asan / cell (av)","co
 jobs_page 46878498737 1 "$(python3 -c 'import json; print(json.dumps({"total_count":100,"jobs":[{"name":"filler %d"%i,"conclusion":"success","status":"completed"} for i in range(98)]+[{"name":"test-asan","conclusion":"skipped","status":"completed"}]+[{"name":"other-caller / cell","conclusion":None,"status":"in_progress"}]}))')"
 jobs_page 46878498737 2 '{"total_count":100,"jobs":[]}'
 list "{\"workflow_runs\":[$(run_json 46878498737 in_progress pull_request "$SHA")]}"
+: > "$CALLS"
 run_guard "$FAILED_RUN"
-if [ $GUARD_RC -eq 0 ] && [[ "$GUARD_OUT" == retry:* ]]; then pass; else
+if [ $GUARD_RC -eq 0 ] && [[ "$GUARD_OUT" == retry:* ]] \
+    && ! grep -q "runs/46878498737/jobs?per_page=100&page=2" "$CALLS"; then pass; else
   fail "exact page completion must stop at page one (rc=$GUARD_RC out=$GUARD_OUT)"; fi
 jobs "$FAILED_RUN" "$FAILED_JOBS"
 
@@ -924,6 +927,21 @@ run_guard "$FAILED_RUN"
 if [ $GUARD_RC -eq 0 ] && [[ "$GUARD_OUT" == retry:* ]]; then pass; else
   fail "an all-skipped caller must name no families (rc=$GUARD_RC out=$GUARD_OUT)"; fi
 jobs "$FAILED_RUN" "$FAILED_JOBS"
+
+# 65. A stalled gh call times out into the error path (exit 1, reason on
+#     stderr) instead of blocking the watcher. A copy with a 1s deadline
+#     keeps the case fast; the sed must match the real constant.
+SLOW_GUARD="$TEMP_DIR/utils/slow-guard.py"
+sed 's/^GH_TIMEOUT_SECONDS = 60$/GH_TIMEOUT_SECONDS = 1/' "$GUARD" > "$SLOW_GUARD"
+printf '#!/bin/bash\nsleep 10\n' > "$TEMP_DIR/bin/gh-stall"
+chmod +x "$TEMP_DIR/bin/gh-stall"
+START=$SECONDS
+GH="$TEMP_DIR/bin/gh-stall" python3 "$SLOW_GUARD" --run "$FAILED_RUN" \
+  --repo datadog/java-profiler >/dev/null 2>"$TEMP_DIR/err"
+GUARD_RC=$?
+if grep -q '^GH_TIMEOUT_SECONDS = 1$' "$SLOW_GUARD" && [ $GUARD_RC -eq 1 ] \
+    && grep -q "timed out after 1s" "$TEMP_DIR/err" && [ $((SECONDS - START)) -lt 8 ]; then pass; else
+  fail "a stalled gh call must time out into exit 1 (rc=$GUARD_RC err=$(cat "$TEMP_DIR/err"))"; fi
 
 wf_default_on
 

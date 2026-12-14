@@ -25,8 +25,8 @@ cell creation is a scheduling detail, not a guarantee), also fails safe
 to `wait`, as do empty, skipped-only, completed-only or page-capped job
 lists.
 Prints one line starting with `wait` or `retry` and exits 0 for either
-decision; a failed API call exits 1 with the error on stderr — the caller
-then also skips the rerun that poll.
+decision; a failed or timed-out API call exits 1 with the error on stderr —
+the caller then also skips the rerun that poll.
 """
 
 import argparse
@@ -169,10 +169,19 @@ def gh_path():
     return shim if os.access(shim, os.X_OK) else "gh"
 
 
+# A stalled gh (network black hole, hung proxy) would otherwise block the
+# babysit-pr poll loop, which runs the guard synchronously before a rerun.
+GH_TIMEOUT_SECONDS = 60
+
+
 def gh_api(path):
-    res = subprocess.run(
-        [gh_path(), "api", path], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
-    )
+    try:
+        res = subprocess.run(
+            [gh_path(), "api", path], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, timeout=GH_TIMEOUT_SECONDS
+        )
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("gh api %s timed out after %ds" % (path, GH_TIMEOUT_SECONDS))
     if res.returncode != 0:
         raise RuntimeError("gh api %s failed: %s" % (path, res.stderr.strip()))
     return json.loads(res.stdout)
@@ -225,8 +234,9 @@ def main():
                or failed_prs & pr_numbers(r)]
     if not same_pr:
         print(
-            "retry: no active run of workflow %s on %s; safe to rerun failed run %s"
-            % (failed["name"], where, args.run)
+            "retry: no active run of workflow %s on %s shares failed run %s's "
+            "concurrency scope (active runs of other PRs: %d); safe to rerun"
+            % (failed["name"], where, args.run, len(active))
         )
         return 0
     # rerun --failed re-executes every job that neither succeeded nor was

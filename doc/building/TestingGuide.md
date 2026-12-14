@@ -154,8 +154,8 @@ every branch push in Tier 1.
 **Test configurations triggered by PR labels** (optional, in addition to the always-on
 debug build). The four GitHub Actions opt-ins below run in the separate
 `ci-opt-in.yml` workflow, which a label event admits only for its own coverage
-and which never cancels the baseline `CI Run` workflow; a new commit re-runs
-the coverage the PR's labels request:
+and which never cancels the baseline `CI Run` workflow. A PR opened with labels
+runs the coverage they request, and each new commit re-runs it:
 
 | Label | Effect |
 |-------|--------|

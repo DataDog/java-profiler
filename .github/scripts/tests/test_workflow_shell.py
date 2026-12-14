@@ -90,7 +90,7 @@ class WorkflowTriggerSplitTest(unittest.TestCase):
     """Stdlib text assertions pinning the baseline/opt-in CI split: baseline CI
     must never admit label events (any re-admission restarts baseline CI on a
     label addition), each opt-in is admitted only by its own label event or the
-    labels a synchronize/reopened PR carries, and concurrency is isolated per
+    labels an opened/synchronize/reopened PR carries, and concurrency is isolated per
     PR and opt-in so no opt-in — and no bookkeeping label — cancels another
     run."""
 
@@ -133,7 +133,8 @@ class WorkflowTriggerSplitTest(unittest.TestCase):
         self.assertNotIn("  fuzz:\n", self.ci)
 
     def test_optin_triggers(self):
-        self.assertIn("    types: [synchronize, reopened, labeled]\n", self.optin)
+        # opened admits the labels a PR carries at creation, which fire no labeled event.
+        self.assertIn("    types: [opened, synchronize, reopened, labeled]\n", self.optin)
 
     def test_optin_has_no_workflow_level_concurrency(self):
         # A workflow-level group would make different opt-ins cancel each other.
@@ -167,12 +168,22 @@ class WorkflowTriggerSplitTest(unittest.TestCase):
     def test_optin_fuzz_job(self):
         block = self.optin_job("fuzz")
         self.assertIn("        run: ./gradlew :ddprof-lib:fuzz:fuzz -Pfuzz-duration=120 --no-daemon\n", block)
+        # A fuzz crash must not block the PR; its crashes surface through the
+        # failure-only artifact upload, and the timeout bounds runner spend.
+        self.assertIn("    continue-on-error: true\n", block)
+        self.assertIn("    timeout-minutes: 30\n", block)
+        self.assertIn("      - name: Upload crash artifacts\n"
+                      "        if: failure()\n"
+                      "        uses: actions/upload-artifact@", block)
 
     def test_bookkeeping_labels_admit_nothing(self):
-        # dog-sitter and any other non-opt-in label match no gate: it must not
-        # appear as a gate anywhere in either workflow.
-        self.assertNotIn("dog-sitter", self.optin)
-        self.assertNotIn("dog-sitter", self.ci)
+        # Only the four opt-in labels may gate a job in either workflow, so
+        # dog-sitter or any other bookkeeping label admits nothing.
+        text = self.ci + self.optin
+        gated = set(re.findall(r"github\.event\.label\.name == '([^']+)'", text))
+        gated |= set(re.findall(r"github\.event\.pull_request\.labels\.\*\.name, '([^']+)'", text))
+        self.assertEqual(set(self.OPTINS), gated)
+        self.assertNotIn("dog-sitter", text)
 
 
 if __name__ == "__main__":

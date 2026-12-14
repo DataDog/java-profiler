@@ -355,7 +355,8 @@ jobs:
         id: compute
         run: |
           # Baseline always tests debug; release, asan, tsan and fuzz are label
-          # opt-ins admitted by .github/workflows/ci-opt-in.yml.
+          # opt-ins admitted by .github/workflows/ci-opt-in.yml. The job stays
+          # so the compute-configurations check name and test-matrix wiring do not change.
           echo "configurations=[\"debug\"]" >> "$GITHUB_OUTPUT"
 
   test-matrix:
