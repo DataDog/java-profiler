@@ -152,42 +152,95 @@ SHIM_TAG = "# Installed by utils/review-marker.py install-hook"
 # Runs canonical DataDog/java-profiler's hook, never the checkout's or a fork's:
 # checked-out branches and fork remotes may be untrusted. -I keeps cwd off sys.path.
 HOOK_SHIM = "#!/bin/sh\n" + SHIM_TAG + """.
+exact_commit() {
+  oid=$(git show-ref --verify --hash "$1" 2>/dev/null) || return 1
+  [ -n "$oid" ] && git rev-parse --verify --quiet "${oid}^{commit}" 2>/dev/null
+}
 canonical_url() {
-  case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in
+  low=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
+  case "$low" in
     https://github.com/datadog/java-profiler|https://github.com/datadog/java-profiler/|https://github.com/datadog/java-profiler.git|https://github.com/datadog/java-profiler.git/) return 0 ;;
     ssh://git@github.com/datadog/java-profiler|ssh://git@github.com/datadog/java-profiler/|ssh://git@github.com/datadog/java-profiler.git|ssh://git@github.com/datadog/java-profiler.git/) return 0 ;;
     git@github.com:datadog/java-profiler|git@github.com:datadog/java-profiler/|git@github.com:datadog/java-profiler.git|git@github.com:datadog/java-profiler.git/) return 0 ;;
-    *) return 1 ;;
   esac
-}
-policy_ref=""
-for r in origin $(git remote 2>/dev/null | grep -vx origin | LC_ALL=C sort); do
-  urls=$(git remote get-url --all "$r" 2>/dev/null) || continue
-  [ -n "$urls" ] || continue
-  ok=1
-  while IFS= read -r u; do
-    canonical_url "$u" || { ok=0; break; }
-  done <<EOF
-$urls
-EOF
-  if [ "$ok" -eq 1 ] && git rev-parse --verify --quiet "refs/remotes/$r/main^{commit}" >/dev/null; then
-    policy_ref="refs/remotes/$r/main"
-    break
+  if [ -n "${SANDBOX_IDENTITY:-}" ]; then
+    case "$low" in
+      https://code-gen-sandbox.datadog.com/github.com/datadog/java-profiler|https://code-gen-sandbox.datadog.com/github.com/datadog/java-profiler/|https://code-gen-sandbox.datadog.com/github.com/datadog/java-profiler.git|https://code-gen-sandbox.datadog.com/github.com/datadog/java-profiler.git/) return 0 ;;
+      https://code-gen-sandbox.datadog.com/githttp/*)
+        [ "$2" = 1 ] || return 1
+        rest=${low#https://code-gen-sandbox.datadog.com/githttp/}
+        rest=${rest%/}
+        case "$rest" in
+          */*/*|*/|/*|""|*..*) return 1 ;;
+          */*)
+            case "$rest" in
+              *[!0-9a-z._/%+-]*) return 1 ;;
+              *) return 0 ;;
+            esac ;;
+          *) return 1 ;;
+        esac ;;
+    esac
   fi
-done
-if [ -z "$policy_ref" ] && git rev-parse --verify --quiet "refs/ddprof-policy/main^{commit}" >/dev/null; then
+  return 1
+}
+remote_is_canonical() {
+  r=$1
+  urls=$(git remote get-url --all "$r" 2>/dev/null) || return 1
+  [ -n "$urls" ] || return 1
+  repo_ok=0
+  if [ -n "${SANDBOX_IDENTITY:-}" ]; then
+    repos=$(git config --get-all "remote.$r.repository" 2>/dev/null || true)
+    if [ -n "$repos" ] && printf '%s\n' "$repos" | while IFS= read -r rp; do
+      case "$(printf '%s' "$rp" | tr '[:upper:]' '[:lower:]')" in
+        datadog/java-profiler) ;;
+        *) exit 1 ;;
+      esac
+    done; then
+      repo_ok=1
+    fi
+  fi
+  printf '%s\n' "$urls" | while IFS= read -r u; do
+    canonical_url "$u" "$repo_ok" || exit 1
+  done
+}
+first_canonical=""
+policy_ref=""
+policy_commit=""
+if policy_commit=$(exact_commit "refs/ddprof-policy/main"); then
   policy_ref="refs/ddprof-policy/main"
 fi
-if [ -z "$policy_ref" ]; then
+for r in origin $(git remote 2>/dev/null | grep -vx origin | LC_ALL=C sort); do
+  remote_is_canonical "$r" || continue
+  [ -z "$first_canonical" ] && first_canonical=$r
+  if [ -z "$policy_commit" ] && policy_commit=$(exact_commit "refs/remotes/$r/main"); then
+    policy_ref="refs/remotes/$r/main"
+  fi
+done
+if [ -n "$first_canonical" ]; then
+  fetch_hint="git fetch $first_canonical main:refs/remotes/$first_canonical/main"
+else
+  fetch_hint="git fetch https://github.com/DataDog/java-profiler.git main:refs/ddprof-policy/main"
+fi
+has_gated_push() {
   gated=0
   while read -r _ sha rref _ || [ -n "$rref" ]; do
     case "$rref" in refs/heads/*) case "$sha" in *[!0]*) gated=1 ;; esac ;; esac
   done
-  [ "$gated" -eq 0 ] && exit 0
-  echo "pre-push: canonical policy ref is missing; fetch it first (git fetch https://github.com/DataDog/java-profiler.git main:refs/ddprof-policy/main) or push with --no-verify." >&2
+  [ "$gated" -eq 1 ]
+}
+if [ -z "$policy_commit" ]; then
+  has_gated_push || exit 0
+  echo "pre-push: canonical policy ref is missing; fetch it first ($fetch_hint) or push with --no-verify." >&2
   exit 1
 fi
-src=$(git show "$policy_ref:.githooks/pre-push" 2>/dev/null) || { cat >/dev/null; exit 0; }
+src=$(git show "$policy_commit:.githooks/pre-push" 2>/dev/null) || { cat >/dev/null; exit 0; }
+if [ "$policy_ref" != "refs/remotes/origin/main" ] && \
+   printf '%s\n' "$src" | grep -Fq 'TRUSTED_REF = "refs/remotes/origin/main"'; then
+  has_gated_push || exit 0
+  update_target=${first_canonical:-https://github.com/DataDog/java-profiler.git}
+  echo "pre-push: $policy_ref predates canonical policy selection; update it first (git fetch $update_target main:$policy_ref) or push with --no-verify." >&2
+  exit 1
+fi
 exec python3 -I -c "$src" "$@"
 """
 

@@ -7,26 +7,36 @@ description: Run the mandatory agentic code review over a branch and record its 
 
 Run `review-marker.py` from canonical `DataDog/java-profiler`'s `main`, never from
 the checkout or an unverified fork remote: the branch or fork may be untrusted, and
-the hooks load policy only from a verified canonical remote's `main` or
-`refs/ddprof-policy/main`. Below, `RM` is (using `refs/remotes/origin/main` when
-`git remote get-url --all origin` points to `DataDog/java-profiler`, else
-`refs/ddprof-policy/main` fetched from canonical upstream):
+the hooks load policy only from exact full ref `refs/ddprof-policy/main` (preferred)
+or `refs/remotes/<canonical>/main` for a verified canonical `DataDog/java-profiler`
+remote (including the Bits Code sandbox Git proxy when `SANDBOX_IDENTITY` is set).
+Below, `POLICY_OID` is the exact commit from `git show-ref --verify --hash` on
+`refs/ddprof-policy/main` if present, else on `refs/remotes/origin/main` when
+`origin` is verified canonical (`DataDog/java-profiler` or its Bits Code sandbox
+proxy), and `RM` is:
 ```bash
-git show refs/ddprof-policy/main:utils/review-marker.py | python3 -I - <args>
+git show "$POLICY_OID:utils/review-marker.py" | python3 -I - <args>
 ```
-(Substitute `refs/remotes/origin/main` when `origin` is `DataDog/java-profiler`.)
-Only when that `git show` fails on an existing canonical ref (the gate is not on
+Only when that `git show` fails on an existing canonical commit (the gate is not on
 `main` yet) use `python3 utils/review-marker.py <args>`.
 
-0. **Hook.** Run `RM install-hook` (idempotent) and relay any error or note it
-   prints. In fresh cloud, fork, or single-branch clones lacking a canonical policy
-   ref, fetch it from canonical upstream first:
-   `git fetch https://github.com/DataDog/java-profiler.git main:refs/ddprof-policy/main`.
-   If the clone is shallow and `git merge-base` cannot find a common ancestor with
-   the PR base, deepen or unshallow history first (e.g. `git fetch --unshallow origin`
-   for the PR's base remote). Never set
-   `core.hooksPath`: a repo-local value replaces the global hooks, including
-   Datadog's secret scanner.
+0. **Hook & refs.** Bootstrap missing refs before running `RM install-hook`:
+   - If `origin` is verified canonical `DataDog/java-profiler` (or the Bits Code
+     sandbox Git proxy for `DataDog/java-profiler`, where direct `github.com`
+     returns HTTP 403) and `refs/remotes/origin/main` is missing, run
+     `git fetch origin main:refs/remotes/origin/main` — this populates both the
+     canonical policy ref and the default PR base `origin/main`.
+   - If `origin` is a fork (not canonical `DataDog/java-profiler`), fetch the
+     dedicated policy ref with
+     `git fetch https://github.com/DataDog/java-profiler.git main:refs/ddprof-policy/main`,
+     and make sure the PR's base ref (e.g. `origin/main` or `origin/<branch>`) is
+     also fetched before running `RM write`.
+   - If the clone is shallow and `git merge-base` cannot find a common ancestor with
+     the PR base, deepen or unshallow history first (e.g. `git fetch --unshallow origin`
+     for the PR's base remote).
+   Then run `RM install-hook` (idempotent) and relay any error or note it prints.
+   Never set `core.hooksPath`: a repo-local value replaces the global hooks,
+   including Datadog's secret scanner.
 
 1. **Base.** Use the PR's base as a remote ref: `origin/main`, or `origin/<branch>`
    when the work is stacked. Commit the change set first — the marker certifies

@@ -156,10 +156,12 @@ expect "hook ignores tampered fork origin/main when canonical policy ref exists"
   hook Edit "$REPO/.knowledgebase/memories/m.md"
 if [ -e "$TEMP_DIR/pwned" ]; then fail "hook ran fork origin/main code"; else pass; fi
 git update-ref -d refs/ddprof-policy/main
+git update-ref refs/tags/refs/ddprof-policy/main "$TAMPERED"
 cp "$ROOT/utils/knowledgebase-write-policy.py" utils/knowledgebase-write-policy.py
-expect "hook falls back to checkout rather than fork origin/main" 2 "$BLOCK_MSG" \
+expect "hook ignores spoofed refs/tags/refs/ddprof-policy/main and fork origin/main" 2 "$BLOCK_MSG" \
   hook Edit "$REPO/.knowledgebase/memories/m.md"
-if [ -e "$TEMP_DIR/pwned" ]; then fail "hook ran fork origin/main instead of fallback"; else pass; fi
+if [ -e "$TEMP_DIR/pwned" ]; then fail "hook ran fork or spoofed tag instead of fallback"; else pass; fi
+git update-ref -d refs/tags/refs/ddprof-policy/main
 git checkout -q utils/knowledgebase-write-policy.py
 git remote set-url origin "$OLD_ORIGIN"
 git update-ref refs/remotes/origin/main "$GATE"

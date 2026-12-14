@@ -9,11 +9,21 @@ import re
 import subprocess
 import sys
 
-# git_out and the canonical policy-ref loader are copied in require-fresh-review.py,
-# require-gradle-wrapper.py, protect-knowledgebase.py and babysit-pr.py
-# (babysit-pr.py copies git_out only); change all four together.
+# git_out and the canonical policy-commit loader are copied in require-fresh-review.py,
+# require-gradle-wrapper.py, protect-knowledgebase.py, .githooks/pre-push, and
+# utils/review-marker.py (babysit-pr.py copies git_out only); change all copies together.
 CANONICAL_URL = re.compile(
-    r"(?:https://|ssh://git@|git@)github\.com[:/]datadog/java-profiler(?:\.git)?/?", re.I
+    r"(?:https://github\.com/|ssh://git@github\.com/|git@github\.com:)"
+    r"datadog/java-profiler(?:\.git)?/?",
+    re.I,
+)
+SANDBOX_PROXY_GITHUB = re.compile(
+    r"https://code-gen-sandbox\.datadog\.com/github\.com/datadog/java-profiler(?:\.git)?/?",
+    re.I,
+)
+SANDBOX_PROXY_GITHTTP = re.compile(
+    r"https://code-gen-sandbox\.datadog\.com/githttp/[0-9a-z._+-]+/[0-9a-z._%+-]+/?",
+    re.I,
 )
 POLICY_REF = "refs/ddprof-policy/main"
 POLICY_FETCH = "git fetch https://github.com/DataDog/java-profiler.git main:" + POLICY_REF
@@ -25,24 +35,50 @@ def git_out(args, cwd):
     return res.stdout.decode(errors="replace").strip() if res.returncode == 0 else None
 
 
+def exact_commit(ref, cwd):
+    """Commit OID for exact full `ref` (never resolves tags/short names), or None."""
+    oid = git_out(["show-ref", "--verify", "--hash", ref], cwd)
+    return git_out(["rev-parse", "--verify", "--quiet", oid + "^{commit}"], cwd) if oid else None
+
+
 def canonical_remote(name, cwd):
-    """True when every fetch URL of `name` (after insteadOf) is DataDog/java-profiler."""
+    """True when every fetch URL of `name` (after insteadOf) is canonical DataDog/java-profiler,
+    or its Bits Code sandbox Git proxy when SANDBOX_IDENTITY is set."""
     urls = [u for u in (git_out(["remote", "get-url", "--all", name], cwd) or "").splitlines() if u]
-    return bool(urls) and all(CANONICAL_URL.fullmatch(u) for u in urls)
+    if not urls:
+        return False
+    in_sandbox = bool(os.environ.get("SANDBOX_IDENTITY"))
+    repos = ([r.lower() for r in (git_out(["config", "--get-all", "remote.%s.repository" % name],
+                                          cwd) or "").splitlines() if r]
+             if in_sandbox else [])
+    repo_ok = bool(repos) and all(r == "datadog/java-profiler" for r in repos)
+    for u in urls:
+        if CANONICAL_URL.fullmatch(u):
+            continue
+        if in_sandbox and SANDBOX_PROXY_GITHUB.fullmatch(u):
+            continue
+        if in_sandbox and repo_ok and ".." not in u and SANDBOX_PROXY_GITHTTP.fullmatch(u):
+            continue
+        return False
+    return True
 
 
-def trusted_policy_ref(cwd):
-    """Qualified commit ref for executable policy: canonical remote main, else POLICY_REF."""
+def trusted_policy_commit(cwd):
+    """(commit_oid, fetch_hint) for executable policy.
+    Prefers exact POLICY_REF over canonical remote main so an explicit recovery fetch wins."""
     remotes = (git_out(["remote"], cwd) or "").split()
     ordered = (["origin"] if "origin" in remotes else []) + sorted(r for r in remotes if r != "origin")
-    for remote in ordered:
-        ref = "refs/remotes/%s/main" % remote
-        if canonical_remote(remote, cwd) and git_out(["rev-parse", "--verify", "--quiet",
-                                                      ref + "^{commit}"], cwd):
-            return ref
-    if git_out(["rev-parse", "--verify", "--quiet", POLICY_REF + "^{commit}"], cwd):
-        return POLICY_REF
-    return None
+    canonical = [r for r in ordered if canonical_remote(r, cwd)]
+    hint = ("git fetch %s main:refs/remotes/%s/main" % (canonical[0], canonical[0])
+            if canonical else POLICY_FETCH)
+    oid = exact_commit(POLICY_REF, cwd)
+    if oid:
+        return oid, hint
+    for remote in canonical:
+        oid = exact_commit("refs/remotes/%s/main" % remote, cwd)
+        if oid:
+            return oid, hint
+    return None, hint
 
 
 def main():
@@ -60,12 +96,12 @@ def main():
                                         "--git-common-dir"], project):
         return 0  # another repository, or not a git checkout: not this repo's policy
     # Canonical upstream's policy, never the checkout's or a fork's: branch/fork may be untrusted.
-    ref = trusted_policy_ref(top)
-    if ref is None:
+    commit, hint = trusted_policy_commit(top)
+    if commit is None:
         print("Blocked gradlew: canonical policy ref is missing; fetch it first (%s)."
-              % POLICY_FETCH, file=sys.stderr)
+              % hint, file=sys.stderr)
         return 2
-    source = git_out(["show", ref + ":utils/gradle-command-policy.py"], top)
+    source = git_out(["show", commit + ":utils/gradle-command-policy.py"], top)
     if source is None:
         return 0  # canonical ref exists at a pre-gate commit lacking the policy
     # -I keeps the checkout root off sys.path, so planted stdlib-named files are not imported.
