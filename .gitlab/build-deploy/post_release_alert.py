@@ -20,7 +20,10 @@ def post(channel, message):
         print(f"Slack API call did not complete ({type(error).__name__}).", file=sys.stderr)
         return 1
     if response.get("ok") is not True:
-        print("Slack rejected the release alert. Check that the notifier can post to the channel.", file=sys.stderr)
+        # Slack's error code (not_in_channel, missing_scope, ...) says which
+        # side is misconfigured; it is an enum, not message content.
+        print(f"Slack rejected the release alert ({response.get('error')}). "
+              "Check that the notifier can post to the channel.", file=sys.stderr)
         return 1
     return 0
 
