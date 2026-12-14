@@ -379,7 +379,7 @@ public final class LeakTagCorrelationScenario {
       // the chunks time to accumulate surviving ages and win the tagging priority. Rounds are
       // still dumped every time so the final dump always holds the freshest chains.
       if (round % 3 == 0) {
-        best = keepBest(best, scan(scratchDumpPath));
+        best = keepBest(best, scan(scratchDumpPath, waitForRotation));
         if (canStopEarly(best, waitForRotation)) {
           break;
         }
@@ -405,7 +405,7 @@ public final class LeakTagCorrelationScenario {
       Thread.sleep(1000);
       System.gc();
       profiler.dump(scratchDumpPath);
-      best = keepBest(best, scan(scratchDumpPath));
+      best = keepBest(best, scan(scratchDumpPath, waitForRotation));
     }
 
     // The loose pass can leave tens of seconds of CPU-cost debt. Wait for the
@@ -415,7 +415,7 @@ public final class LeakTagCorrelationScenario {
       while (needsCorrelation(best) && System.nanoTime() - deadline < 0) {
         Thread.sleep(3000);
         profiler.dump(scratchDumpPath);
-        best = keepBest(best, scan(scratchDumpPath));
+        best = keepBest(best, scan(scratchDumpPath, false));
       }
     }
 
@@ -506,12 +506,10 @@ public final class LeakTagCorrelationScenario {
   }
 
   /**
-   * Scans one dump: the first leaked {@code byte[]} chain (if any), whether its targetTag is in the
-   * leak-tag pool, how many {@code datadog.HeapLiveObject} events for a leaked {@code byte[]} carry
-   * that same tag in {@code leakTag}, plus the two gate regressions (transient-rooted depth<=1
-   * chains, any {@link NoisePayload} chain).
+   * Ranks eligible {@code byte[]} chains by tag and incarnation match and records gate violations.
+   * Tight mode checks correlation even when the walk cannot name the retaining field.
    */
-  private static ScanResult scan(Path scratchDumpPath) throws Exception {
+  private static ScanResult scan(Path scratchDumpPath, boolean tightWindow) throws Exception {
     if (!Files.exists(scratchDumpPath)) {
       return null;
     }
@@ -535,7 +533,8 @@ public final class LeakTagCorrelationScenario {
       IMemberAccessor<?, IItem> rootKindAccessor =
           ReferenceChainAssertions.findAccessor(type, "rootKind");
       IMemberAccessor<?, IItem> incarnationAccessor = requiredAccessor(type, "leakTagIncarnation");
-      IMemberAccessor<?, IItem> edgesAccessor = requiredAccessor(type, "edges");
+      IMemberAccessor<?, IItem> edgesAccessor =
+          tightWindow ? null : requiredAccessor(type, "edges");
       for (IItem item : iterable) {
         Object chainValue = chainAccessor.getMember(item);
         if (!(chainValue instanceof Object[])) {
@@ -564,7 +563,8 @@ public final class LeakTagCorrelationScenario {
         }
         Object root = rawChain.length > 0 ? rawChain[rawChain.length - 1] : null;
         String owner = root instanceof IMCType ? ((IMCType) root).getFullName() : null;
-        if (!isFixtureChain(leaf, owner, edgesAccessor.getMember(item))) {
+        Object edges = edgesAccessor != null ? edgesAccessor.getMember(item) : null;
+        if (!isPayloadChain(tightWindow, leaf, owner, edges)) {
           continue;
         }
         long incarnation =
@@ -597,11 +597,15 @@ public final class LeakTagCorrelationScenario {
     return result;
   }
 
-  /** The last real edge must be the fixture's static field, not an incidental byte[] root. */
-  static boolean isFixtureChain(String leaf, String owner, Object edges) {
-    if (!"byte[]".equals(leaf)
-        || !LeakTagCorrelationScenario.class.getName().equals(owner)
-        || !(edges instanceof Object[])) {
+  /** Loose mode requires fixture provenance; tight mode must still detect unpaired pool tags. */
+  static boolean isPayloadChain(boolean tightWindow, String leaf, String owner, Object edges) {
+    if (!"byte[]".equals(leaf)) {
+      return false;
+    }
+    if (tightWindow) {
+      return true;
+    }
+    if (!LeakTagCorrelationScenario.class.getName().equals(owner) || !(edges instanceof Object[])) {
       return false;
     }
     Object[] labels = (Object[]) edges;
