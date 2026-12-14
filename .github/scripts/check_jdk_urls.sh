@@ -197,6 +197,7 @@ cmd_check() {
   # leave a previous run's rows behind for the alert step to misread.
   local results="$out/results.tsv" table="$out/table.md" stale=0 ibm_url="" lookup_failed=0
   : > "$results"
+  : > "$out/ibm.txt"
   {
     echo "| Variable | URL | HTTP status | Final URL |"
     echo "| --- | --- | --- | --- |"
@@ -216,6 +217,11 @@ cmd_check() {
   local spec v a
   for spec in "${zing_specs[@]}"; do
     read -r var v a <<< "$spec"
+    # A --workflow fixture without this Zing pin (or with it commented out)
+    # selects no lookup: the check must not fail on pins it does not probe.
+    if ! awk -v v="$var" '$1 == v { found = 1 } END { exit !found }' <<< "$pins"; then
+      continue
+    fi
     if ! installer_url=$("$ROOT_DIR/utils/install-zing.sh" --print-url --version="$v" --arch="$a" 2>/dev/null); then
       echo "::error::Cannot read the $var pin from utils/install-zing.sh" >&2
       pins=$(printf '%s\n' "$pins" | awk -v v="$var" '$1!=v')
