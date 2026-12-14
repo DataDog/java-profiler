@@ -654,7 +654,9 @@ mkdir -p "${PARENT_DIR}"
       # inside inherits them. No other user can touch the verified tree
       # before publication, and no second expanded JDK is ever written.
       private_stage=$(mktemp -d "${PARENT_DIR}/.zing-stage.XXXXXXXX")
-      if cache_gid=$(stat -c %g "${PARENT_DIR}" 2>/dev/null || stat -f %g "${PARENT_DIR}" 2>/dev/null); then
+      # -L: the cache path may be a symlink whose target carries the setgid
+      # bit and group that mktemp's creation actually inherits.
+      if cache_gid=$(stat -L -c %g "${PARENT_DIR}" 2>/dev/null || stat -L -f %g "${PARENT_DIR}" 2>/dev/null); then
         wrapper_gid=$(stat -c %g "${private_stage}" 2>/dev/null || stat -f %g "${private_stage}" 2>/dev/null || true)
         if [ "${wrapper_gid}" = "${cache_gid}" ] && [ -g "${private_stage}" ]; then
           # mkdir already inherited the cache group and setgid bit. Leave the
