@@ -1756,49 +1756,87 @@ class CliTest(unittest.TestCase):
                        os.path.join(self.tmp, "b"), rc=1)
         self.assertIn("review work changed", out["reason"])
         # A legacy (non-projection) key keeps its presence-only check: the bare reply
-        # posts when the target is still readable.
+        # posts when the target is still readable. A 64-char non-hex suffix is a
+        # legacy key too, not a version.
         self.routes({"GET repos/o/r/pulls/1/reviews": [{"id": 30, "user": AUTHOR,
                                                         "state": "CHANGES_REQUESTED", "body": "v1"}]})
         self.deliver_event("review", 30)
         self.assertEqual(self.cli("reply", "--to", "30", "--kind", "review", "--body-file",
                                   os.path.join(self.tmp, "b"))["result"], "posted")
+        self.edit_state(replied=[], surfaced=["review:30:" + "z" * 64],
+                        acked={"review:30:" + "z" * 64: {"kind": "review", "key": "review:30:" + "z" * 64,
+                                                         "source": "review:30", "body": "v1"}})
+        self.routes({"GET repos/o/r/pulls/1/reviews": [{"id": 30, "user": AUTHOR,
+                                                        "state": "CHANGES_REQUESTED", "body": "v2"}]})
+        self.assertEqual(self.cli("reply", "--to", "30", "--kind", "review", "--body-file",
+                                  os.path.join(self.tmp, "b"))["result"], "posted")
+
+    def adopt_head(self, wt, summary="adopt"):
+        """The session's real adoption path: a decision handoff from the worker, then
+        resolve-handoff --adopt-head, which must record the superseded head in
+        previous_heads exactly like a push does."""
+        self.write(os.path.join(self.tmp, "sum"), summary + "\n", root="/")
+        self.cli("stage-handoff", "--kind", "decision", "--summary-file",
+                 os.path.join(self.tmp, "sum"), cwd=wt)
+        self.cli("resolve-handoff", "--adopt-head", "--note", summary)
 
     def test_adopted_external_heads_are_rollback_guarded(self):
-        # A→B→A→B with the session adopting each external move: the return to a
-        # previously adopted head must re-surface as a fresh move, not be swallowed
-        # by its old acknowledgment.
+        # A→B→A→B with the session adopting each external move through the real
+        # resolve-handoff --adopt-head path: the return to a previously adopted head
+        # must re-surface as a fresh move, not be swallowed by its old acknowledgment.
         self.cli("start")
-        a_head = self.head
+        wt = self.worker()
+        a0 = self.head
         self.git("commit", "-q", "--allow-empty", "-m", "external b")
         b = self.git("rev-parse", "HEAD")
         self.git("push", "-q", "origin", "topic")
         self.routes({}, head=b)
-        out = self.cli("wait", "--immediate", "--max-wait", "0")
+        out = self.cli("wait", "--immediate", "--max-wait", "0", cwd=wt)
         self.assertIn("head_moved", [e["kind"] for e in out["events"]])
-        # Adopt the external move the way resolve-handoff --adopt-head records it.
-        self.edit_state(status="running", worker_dir=None, expected_head=b,
-                        surfaced=["head:" + b], acked={"head:" + b: out["events"][0]},
-                        previous_heads=[a_head])
+        self.adopt_head(wt)
+        self.assertEqual(self.cli("status")["expected_head"], b)
+        self.assertEqual(self.cli("status")["previous_heads"], [a0])
+        # The relaunch rebinds the worker worktree to the adopted head; the external
+        # commits themselves are made in the session checkout, whose HEAD is not
+        # worker-bound.
+        self.git("reset", "-q", "--hard", b, cwd=wt)
         self.git("commit", "-q", "--allow-empty", "-m", "external a")
         a_head = self.git("rev-parse", "HEAD")
         self.git("push", "-q", "--force", "origin", "%s:topic" % a_head)
         self.routes({}, head=a_head)
-        out = self.cli("wait", "--immediate", "--max-wait", "0")
+        out = self.cli("wait", "--immediate", "--max-wait", "0", cwd=wt)
         self.assertIn("head_moved", [e["kind"] for e in out["events"]])
-        self.edit_state(status="running", worker_dir=None, expected_head=a_head,
-                        surfaced=["head:" + a_head], acked={"head:" + a_head: out["events"][0]},
-                        previous_heads=[b])
+        self.adopt_head(wt)
+        self.assertEqual(self.cli("status")["previous_heads"], [a0, b])
+        self.git("reset", "-q", "--hard", a_head, cwd=wt)
         # The branch ref sits at b: the return to b is a real move, and the ack for
         # head:b is voided before the projection runs.
         self.git("push", "-q", "--force", "origin", "%s:topic" % b)
         self.routes({}, head=b)
-        out = self.cli("wait", "--immediate", "--max-wait", "0")
+        out = self.cli("wait", "--immediate", "--max-wait", "0", cwd=wt)
         self.assertEqual(out["outcome"], "action_needed")
         self.assertIn("head_moved", [e["kind"] for e in out["events"]])
-        # The probe consumed the previous-heads entry and voided the old ack; the
-        # next adoption re-records it.
-        self.assertEqual(self.cli("status")["previous_heads"], [])
+        # The probe consumed b's previous-heads entry and voided the old ack; a0
+        # (a head the session did not just leave) is untouched.
+        self.assertEqual(self.cli("status")["previous_heads"], [a0])
         self.assertNotIn("head:" + b, self.cli("status")["acked"])
+
+    def test_previous_heads_cap_holds_for_adoptions(self):
+        # The adopt path trims previous_heads to the same 8-entry cap a push uses.
+        self.cli("start")
+        wt = self.worker()
+        history = ["%064x" % i for i in range(9)]
+        self.edit_state(previous_heads=history)
+        self.git("commit", "-q", "--allow-empty", "-m", "external")
+        new = self.git("rev-parse", "HEAD")
+        self.git("push", "-q", "origin", "topic")
+        self.routes({}, head=new)
+        self.cli("wait", "--immediate", "--max-wait", "0", cwd=wt)
+        self.adopt_head(wt)
+        st = self.cli("status")
+        self.assertEqual(len(st["previous_heads"]), 8)
+        self.git("reset", "-q", "--hard", new, cwd=wt)
+        self.assertIn(self.head, st["previous_heads"])
 
     def test_dismissed_review_dead_letters_the_queued_reply(self):
         # A dismissal reuses the body: a body-only digest would answer a thread that

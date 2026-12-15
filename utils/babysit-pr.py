@@ -1017,20 +1017,17 @@ def cmd_reply(a):
             if a.ack:
                 validate_review_acks(st, a.ack, target)
             elif target_event is not None:
-                # A deferred decision may omit --ack: the delivered event's version
-                # key still pins the text this decision answers, so a decision cannot
-                # post over content that changed since delivery. A projection-versioned
-                # key (64-hex suffix) must still project: current None means the
-                # source is gone or untrusted, never merely edited. Legacy keys from
-                # earlier driver iterations have no projection version to compare —
-                # presence stays their only check.
+                # A deferred decision may omit --ack, but a projection-versioned key
+                # (64-hex suffix) must still project with the same version: a mismatch
+                # means the text changed, and None means the source is gone or
+                # untrusted — never merely edited. Legacy keys from earlier driver
+                # iterations have no comparable version; presence stays their only
+                # check.
                 pr = gh_api("repos/%s/pulls/%d" % (REPO, st["pr"]))
                 current = review_projection(st, pr)[4].get(target)
                 suffix = target_event["key"].rsplit(":", 1)[-1]
                 versioned = len(suffix) == 64 and all(c in "0123456789abcdef" for c in suffix.lower())
-                stale = current != target_event["key"] if versioned else \
-                    current is not None and current != target_event["key"]
-                if stale:
+                if versioned and current != target_event["key"]:
                     raise Refused("review work changed; refresh with wait --immediate before acting")
             require_active(st, kinds=kinds)
 
