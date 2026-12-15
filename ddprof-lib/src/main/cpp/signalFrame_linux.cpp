@@ -10,7 +10,6 @@
 #ifdef __aarch64__
 #include <signal.h>
 #include <stddef.h>
-#include <string.h>
 #include <ucontext.h>
 #include "arch.h"
 #include "codeCache.h"
@@ -47,7 +46,7 @@ const void* SignalFrame::kernelRestorer(int signo, const void* handler) {
 SignalFrame::Result SignalFrame::decode(const void* pc, uintptr_t sp, uintptr_t bottom,
                                         const CodeCache* library, SignalFrame& result) {
 #ifdef __aarch64__
-    bool vdso = library != nullptr && strcmp(library->name(), "[vdso]") == 0;
+    bool vdso = library != nullptr && library->isVdso();
 
     // Current kernels ship no CFI for __kernel_rt_sigreturn; a signal-frame row, where one
     // exists, is applied before this fallback. Match the exact mov w8/x8, #139; svc #0 pair
