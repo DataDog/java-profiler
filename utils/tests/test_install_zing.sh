@@ -547,9 +547,13 @@ mkdir -p "$TO_BIN"
 cat > "$TO_BIN/timeout" <<'EOF'
 #!/bin/sh
 lim=$1; shift
+# set -m puts the child in its own process group, so the watchdog's group
+# kill covers the installer AND its surviving descendants (subshells that
+# would otherwise keep the capture pipe open past the limit).
+set -m
 "$@" &
 p=$!
-( /bin/sleep "$lim"; kill "$p" 2>/dev/null ) &
+( /bin/sleep "$lim"; kill -TERM -- "-$p" 2>/dev/null; kill -KILL -- "-$p" 2>/dev/null ) &
 w=$!
 wait "$p" 2>/dev/null
 rc=$?
@@ -573,10 +577,10 @@ rm -f "$STALE_LOCK"
 # inode under waiting flock holders would break mutual exclusion.
 RO_DEST="$TEMP_DIR/drolock"
 rc=0
-out=$(PATH="$FAKE_BIN:/usr/bin:/bin" ZING_HOST_OS=Linux \
+PATH="$FAKE_BIN:/usr/bin:/bin" ZING_HOST_OS=Linux \
   FAKE_CURL_CALLS="$TEMP_DIR/calls-rolock-1" FAKE_CURL_SCRIPT="$TEMP_DIR/default-curl" \
   FAKE_GOOD_SHA="$GOOD_SHA" FAKE_NOJAVA_SHA="$NOJAVA_SHA" \
-  bash "$INSTALLER" --version=21 --arch=x64 --dest="$RO_DEST" >/dev/null 2>&1) || rc=$?
+  bash "$INSTALLER" --version=21 --arch=x64 --dest="$RO_DEST" >/dev/null 2>&1 || rc=$?
 assert_eq 0 "$rc" "read-only lock setup install exits 0"
 RO_LOCK="$TEMP_DIR/.drolock.zing.lock"
 assert_eq "0" "$(tail -n 1 "$RO_LOCK")" "read-only lock setup released the record"

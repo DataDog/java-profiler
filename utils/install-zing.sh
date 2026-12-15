@@ -523,7 +523,7 @@ lock_path_state || state=$?
           # A cross-namespace installer may have replaced the file between
           # the open and this flock: only the current inode may stand guard.
           if ! lock_fd_valid; then
-            flock -u 9
+            { exec 9>&-; } 2>/dev/null   # close releases the flock
             sleep 0.2
             continue
           fi
@@ -531,7 +531,7 @@ lock_path_state || state=$?
           if record_live "${holder_pid}"; then
             # Live no-flock peer: the kernel lock was free but the record
             # names a live installer — do not reclaim under it.
-            flock -u 9
+            { exec 9>&-; } 2>/dev/null
             sleep 0.2
             continue
           fi
@@ -543,6 +543,10 @@ lock_path_state || state=$?
           # and re-flock the claimed inode.
           if [ -w "${lock_file}" ] && try_claim_lock; then
             if ! { exec 9<>"${lock_file}"; } 2>/dev/null; then
+              # Re-open failed (e.g. permissions changed mid-reclaim): fd 9
+              # still holds the old inode's lock — close it so peers are
+              # unblocked, then retry.
+              { exec 9>&-; } 2>/dev/null
               sleep 0.2
               continue
             fi
@@ -559,7 +563,7 @@ lock_path_state || state=$?
             break
           fi
           if [ -w "${lock_file}" ]; then
-            flock -u 9
+            { exec 9>&-; } 2>/dev/null   # close releases the flock
           fi
           # Unwritable and alive-or-unjudgeable: wait for release or death.
           sleep 0.2
