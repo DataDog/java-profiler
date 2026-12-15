@@ -738,10 +738,10 @@ In summary:
 
 - **Classes**: `MallocHooker` owns GOT patching (`_patched_libs`,
   `_initialized`, the `_entries` table of patched slots; `mallocTracer.h`). `MallocTracer :
-  Engine` owns the sampling state (`mallocTracer.h:32`). There is no
+  Engine` owns the sampling state (`mallocTracer.h`). There is no
   `free_hook` and no `calloc_hook_dummy`. The hooks are `malloc_hook`,
   `calloc_hook`, `realloc_hook`, `posix_memalign_hook`, and
-  `aligned_alloc_hook` (`mallocTracer.cpp:38-83`). `free` is not intercepted.
+  `aligned_alloc_hook` (`mallocTracer.cpp:36-76`). `free` is not intercepted.
 - **Interception**: `MallocHooker::patchLibraries()` rewrites the
   `im_malloc`/`im_realloc`/`im_aligned_alloc` GOT entries of every native
   library. It also rewrites `im_calloc`/`im_posix_memalign` unless the libc
@@ -751,16 +751,27 @@ In summary:
   recording runs, except in a library the restore walk could not verify. Libraries loaded later are patched by `Libraries::refresh()`
   (`libraries.cpp:90-91`).
 - **Signals**: none. Hooks run synchronously on the allocating thread.
-- **Sampling**: `maybeRecord()` (`mallocTracer.cpp:312`) acquires the
+- **Sampling**: `maybeRecord()` acquires the
   thread's `ProfiledThread` (if there is none, it increments
   `SAMPLES_DROPPED_THREAD_LOCAL`), enters a `CriticalSection` to block
   re-entry from the profiler's own allocations, then calls `shouldSample()`.
-  That function is a lock-free CAS on a shared `_bytes_until_sample`, with
-  Poisson-distributed intervals from a shared xoroshiro128+ state.
+  That function runs a per-thread Poisson countdown: every thread samples an
+  independent exponential process over the bytes it allocates, mean `_interval`
+  (the HotSpot `ThreadHeapSampler` model). The countdown, the per-thread
+  `xorshift64` stream and the session epoch live in `ProfiledThread`
+  (`_malloc_bytes_until_sample`, `_malloc_rng`, `_malloc_epoch`), so the
+  unsampled path writes nothing process-global; a `_epoch` mismatch on first
+  touch re-seeds the stream and redraws the countdown.
   `recordMalloc()` records `BCI_NATIVE_MALLOC` through `recordSample(NULL,
-  ...)`. A `PidController` retunes `_interval` about once per second.
-- **Lifecycle**: `start()` sets `_running` **before** patching, so a
-  concurrent `dlopen` also patches the new library (`mallocTracer.cpp:400`).
+  ...)`. A `PidController` retunes `_interval` at most once per
+  `CONFIG_UPDATE_CHECK_PERIOD_SECS`, under the `_pid_lock` spin lock taken with
+  `tryLock()` in the malloc hook.
+- **Lifecycle**: `start()` runs `MallocHooker::initialize()` first, so a
+  rejected start leaves the sampler state of the previous session untouched.
+  It then takes `_pid_lock`, resets the interval, sample count, PID controller
+  and timestamp, and bumps the session epoch `_epoch`, so stale callbacks from
+  the finished session drop their rate-control bookkeeping. It sets `_running`
+  **before** patching, so a concurrent `dlopen` also patches the new library.
   `stop()` only clears `_running`; the GOT patches stay in place.
   `MallocTracer` does not override `check()`, so it inherits `Engine::check()`,
   which always returns OK.
