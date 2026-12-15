@@ -511,6 +511,15 @@ the nested call fails `cs.entered()` and is not recorded. The critical section a
 blocks same-thread timer samples (SIGPROF/SIGVTALRM) for the short duration of
 `recordMalloc`.
 
+**Mid-session interval changes leave per-thread residuals stale.** The PID controller
+can move `_interval` while a thread still holds a countdown drawn under the previous
+interval. That thread's next sample decision still reflects the old interval while its
+weight uses the new one. Each thread carries at most one such residual per interval
+change, the sign of the induced bias alternates with the controller's direction, and
+the previous process-global counter had the same property. A fix would need the
+generating interval stored per thread and countdowns rescaled on a configuration
+change.
+
 **Hooks are uninstalled on `stop()`, but a restore can miss a library.** A library
 that was unloaded and reloaded, or replaced at the same base, is not verifiably the
 image its saved slots came from, so its entries are not restored. They are kept, up to `MAX_ORPHAN_ENTRIES`, for a

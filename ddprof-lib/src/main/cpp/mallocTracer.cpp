@@ -590,20 +590,21 @@ Error MallocTracer::start(Arguments& args) {
     if (error) return error;
 
     // Safe to block: start() runs on a profiler control thread, not a malloc hook
-    // or signal handler, and holds no allocation inside the lock. Manual pair, not a
-    // guard: a single linear reset with no early exit.
-    _pid_lock.lock();
-    _configured_interval = args._nativemem > 0 ? args._nativemem : 0;
-    __atomic_store_n(&_interval, _configured_interval, __ATOMIC_RELEASE);
-    __atomic_store_n(&_sample_count, (u64)0, __ATOMIC_RELEASE);
-    // Clear accumulated integral/derivative so a fresh session is not biased by
-    // state from a prior one (relevant for tests that stop and restart the profiler).
-    _pid.reset();
-    __atomic_store_n(&_last_config_update_ts, OS::nanotime(), __ATOMIC_RELEASE);
-    // Bumped under the lock so per-thread countdowns and bookkeeping re-validated
-    // against it cannot straddle the reset. 0 stays the clean sentinel.
-    __atomic_add_fetch(&_epoch, 1, __ATOMIC_RELEASE);
-    _pid_lock.unlock();
+    // or signal handler, and holds no allocation inside the lock. Serializes the
+    // reset against a late sampled thread's updateConfiguration().
+    {
+        ExclusiveLockGuard pid_lock_guard(&_pid_lock);
+        _configured_interval = args._nativemem > 0 ? args._nativemem : 0;
+        __atomic_store_n(&_interval, _configured_interval, __ATOMIC_RELEASE);
+        __atomic_store_n(&_sample_count, (u64)0, __ATOMIC_RELEASE);
+        // Clear accumulated integral/derivative so a fresh session is not biased by
+        // state from a prior one (relevant for tests that stop and restart the profiler).
+        _pid.reset();
+        __atomic_store_n(&_last_config_update_ts, OS::nanotime(), __ATOMIC_RELEASE);
+        // Bumped under the lock so per-thread countdowns and bookkeeping re-validated
+        // against it cannot straddle the reset. 0 stays the clean sentinel.
+        __atomic_add_fetch(&_epoch, 1, __ATOMIC_RELEASE);
+    }
 
     // Enable recording before patching so a concurrent dlopen() during patchLibraries()
     // sees running()==true and patches the new library via installHooks().
