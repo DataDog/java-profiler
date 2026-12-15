@@ -547,22 +547,26 @@ mkdir -p "$TO_BIN"
 cat > "$TO_BIN/timeout" <<'EOF'
 #!/bin/sh
 lim=$1; shift
-# set -m puts the child in its own process group, so the watchdog's group
-# kill covers the installer AND its surviving descendants (subshells that
-# would otherwise keep the capture pipe open past the limit).
-set -m
-"$@" &
+# Portable watchdog: no set -m (dash disables job control without a
+# controlling terminal) and no kill -- separator (dash's kill builtin
+# rejects it). Output goes to a file, so descendants that survive a kill
+# cannot hold the capture pipe open; the direct child is TERM-then-KILLed
+# and the shim returns once it is gone.
+out=${ZING_TIMEOUT_OUT:?ZING_TIMEOUT_OUT must be set}
+"$@" > "$out" 2>&1 &
 p=$!
-( /bin/sleep "$lim"; kill -TERM -- "-$p" 2>/dev/null; kill -KILL -- "-$p" 2>/dev/null ) &
+( /bin/sleep "$lim"; kill "$p" 2>/dev/null; /bin/sleep 1; kill -9 "$p" 2>/dev/null ) &
 w=$!
 wait "$p" 2>/dev/null
 rc=$?
 kill "$w" 2>/dev/null
+wait "$w" 2>/dev/null
+cat "$out"
 exit "$rc"
 EOF
 chmod +x "$TO_BIN/timeout"
 rc=0
-out=$(PATH="$TO_BIN:$NOFLOCK_BIN" ZING_HOST_OS=Linux ZING_DOWNLOAD_BUDGET_SECONDS=2 \
+out=$(PATH="$TO_BIN:$NOFLOCK_BIN" ZING_TIMEOUT_OUT="$TEMP_DIR/timeout-out" ZING_HOST_OS=Linux ZING_DOWNLOAD_BUDGET_SECONDS=2 \
   FAKE_CURL_CALLS="$CALLS_SYMLINK_NF" FAKE_CURL_SCRIPT="$TEMP_DIR/default-curl" \
   FAKE_GOOD_SHA="$GOOD_SHA" FAKE_NOJAVA_SHA="$NOJAVA_SHA" \
   timeout 10 bash "$INSTALLER" --version=21 --arch=x64 --dest="$CONC_DEST" 2>&1) || rc=$?
@@ -620,7 +624,7 @@ SG_PARENT="$TEMP_DIR/sgcache"
 mkdir -p "$SG_PARENT"
 chmod g+s "$SG_PARENT"
 SG_DEST="$SG_PARENT/jdk21"
-r=0
+rc=0
 ( umask 077; PATH="$FAKE_BIN:/usr/bin:/bin" ZING_HOST_OS=Linux ZING_DOWNLOAD_BUDGET_SECONDS=5 \
   FAKE_CURL_CALLS="$TEMP_DIR/calls-sg" FAKE_CURL_SCRIPT="$TEMP_DIR/default-curl" \
   FAKE_GOOD_SHA="$GOOD_SHA" FAKE_NOJAVA_SHA="$NOJAVA_SHA" \

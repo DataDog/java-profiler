@@ -562,10 +562,12 @@ lock_path_state || state=$?
             lock_owned=1
             break
           fi
-          if [ -w "${lock_file}" ]; then
-            { exec 9>&-; } 2>/dev/null   # close releases the flock
-          fi
-          # Unwritable and alive-or-unjudgeable: wait for release or death.
+          # Reclaim failed (lost race) or the pathname turned unwritable:
+          # close fd 9 unconditionally before waiting — an open descriptor
+          # retains the old inode's kernel lock and would block peers that
+          # already opened it, even when this caller cannot proceed.
+          { exec 9>&-; } 2>/dev/null
+          # Wait for release or death.
           sleep 0.2
           continue
         fi
