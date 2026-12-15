@@ -164,12 +164,40 @@ TEST_F(MallocTracerSamplingTest, StaleSessionCallbackLeavesRateControlUntouched)
   MallocTracerTestAccessor::recordMalloc((void*)0x1000, 64, 1, 0, current_epoch - 1, 1ULL << 20);
   EXPECT_EQ(MallocTracerTestAccessor::sampleCount(), 0u);
 
+  // Also stale after a stop: the !running() disjunct drops the bookkeeping too.
+  MallocTracerTestAccessor::setRunning(false);
+  MallocTracerTestAccessor::setSampleCount(7);
+  MallocTracerTestAccessor::setLastConfigUpdateTs(OS::nanotime() - 2ULL * 1000000000ULL);
+  MallocTracerTestAccessor::recordMalloc((void*)0x1000, 64, 1, 0, current_epoch, 1ULL << 20);
+  EXPECT_EQ(MallocTracerTestAccessor::sampleCount(), 7u);
+
   // Current session: the sample is counted. The window cannot fire (the last
   // update timestamp is set to now), so _interval stays untouched too.
+  MallocTracerTestAccessor::setRunning(true);
+  MallocTracerTestAccessor::setSampleCount(0);
   MallocTracerTestAccessor::setLastConfigUpdateTs(OS::nanotime());
   MallocTracerTestAccessor::recordMalloc((void*)0x1000, 64, 1, 0, current_epoch, 1ULL << 20);
   EXPECT_EQ(MallocTracerTestAccessor::sampleCount(), 1u);
   EXPECT_EQ(MallocTracerTestAccessor::interval(), interval_before);
+}
+
+// The rate-control window: a sampled allocation that finds the check period
+// elapsed takes _pid_lock, exchanges _sample_count to 0, stores the timestamp
+// and lets the PID controller move _interval. 10001 events in a ~2 s window is
+// a ~100x overshoot of the 100-per-window target, so the controller must raise
+// the interval (fewer samples); the direction and "strictly moved" are exact.
+TEST_F(MallocTracerSamplingTest, RateControlWindowFiresUnderLock) {
+  MallocTracerTestAccessor::setInterval(1ULL << 30);
+  MallocTracerTestAccessor::setSampleCount(10000);
+  MallocTracerTestAccessor::setLastConfigUpdateTs(OS::nanotime() - 2ULL * 1000000000ULL);
+  u64 interval_before = MallocTracerTestAccessor::interval();
+  u64 ts_before = MallocTracerTestAccessor::lastConfigUpdateTs();
+
+  MallocTracerTestAccessor::recordMalloc((void*)0x1000, 64, 1, 0, 1, 1ULL << 30);
+
+  EXPECT_EQ(MallocTracerTestAccessor::sampleCount(), 0u);
+  EXPECT_GT(MallocTracerTestAccessor::lastConfigUpdateTs(), ts_before);
+  EXPECT_GT(MallocTracerTestAccessor::interval(), interval_before);
 }
 
 // The countdown draw is Exp(interval): the sample mean of many draws matches
@@ -211,7 +239,7 @@ void* weightThreadBody(void* raw) {
   WeightThreadArg* arg = (WeightThreadArg*)raw;
   ProfiledThread* pt = ProfiledThread::forTid(arg->tid);
   static const size_t sizes[3] = {64, 512, 4096};
-  const int cycles = 20000;
+  const int cycles = 60000;
   u64 epoch = MallocTracerTestAccessor::epoch();
   arg->accumulated = 0;
   u64 sampled_interval = 0;
@@ -229,14 +257,15 @@ void* weightThreadBody(void* raw) {
 } // namespace
 
 // AC: multi-threaded statistical weight check. 8 threads allocate a total of
-// 8 * 20000 * (64 + 512 + 4096) ~= 2.14 GiB at a 1 MiB interval, including
-// sparse 64-byte allocations in the mix. The Horvitz-Thompson estimate
-// sum(weight * size) is unbiased for the allocated volume; its relative sd is
-// sqrt(interval / total) ~= 2.2%, so a 10% band is a >4 sigma check that also
-// absorbs the sample-weight approximation for the largest size.
+// 8 * 60000 * (64 + 512 + 4096) = 2,242,560,000 bytes (~2.09 GiB) at a 1 MiB
+// interval, including sparse 64-byte allocations in the mix. The
+// Horvitz-Thompson estimate sum(weight * size) is unbiased for the allocated
+// volume; its relative sd is sqrt(interval / total) ~= 2.2%, so the 10% band is
+// a >4 sigma check that also absorbs the sample-weight approximation for the
+// largest size.
 TEST_F(MallocTracerSamplingTest, MultiThreadedWeightEstimateMatchesVolume) {
   const int num_threads = 8;
-  const u64 per_thread_volume = 20000ULL * (64 + 512 + 4096);
+  const u64 per_thread_volume = 60000ULL * (64 + 512 + 4096);
   const u64 total_volume = per_thread_volume * num_threads;
 
   WeightThreadArg args[num_threads];

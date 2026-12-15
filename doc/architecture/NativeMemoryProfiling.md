@@ -317,12 +317,13 @@ instead. The interval is clamped to
 `[configured nativemem interval, 2^40]`, so it never drops below what the user asked
 for.
 
-`MallocTracer`'s globals are split across cache lines with
-`alignas(DEFAULT_CACHE_LINE_SIZE)`: the read-mostly group (`_running`, `_interval`,
+`MallocTracer`'s globals form two groups: the read-mostly group (`_running`, `_interval`,
 `_epoch`, `_configured_interval`) is read by every intercepted allocation, and the
 sampled-path write group (`_sample_count`, `_last_config_update_ts`, `_pid_lock`,
-`_pid`) is touched only when an allocation is sampled, so the unsampled path does not
-false-share with the rate-control bookkeeping.
+`_pid`) is touched only when an allocation is sampled. `alignas(DEFAULT_CACHE_LINE_SIZE)`
+on `_interval` and `_sample_count` starts each group on its own cache line, so the
+unsampled path does not false-share with the rate-control bookkeeping; the
+`GlobalGroupsDoNotShareCacheLines` gtest pins the layout.
 
 ### Entry gate (`maybeRecord`)
 

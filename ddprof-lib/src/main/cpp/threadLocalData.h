@@ -97,10 +97,9 @@ private:
   // xorshift64 PRNG state for compile-time fault injection (faultInjection.h).
   // Per-thread, so the signal-path draw needs no lock/atomic; must never be 0.
   FAULT_INJECTION_ONLY(u64 _fi_rng;)
-  // Per-thread Poisson countdown for MallocTracer (mallocTracer.h). Only the
-  // owning thread touches these, and only under CriticalSection, so no atomics;
-  // _malloc_rng is 0 only while clean, and _malloc_epoch carries the sampler
-  // session (0 is the clean sentinel, live sessions start at 1).
+  // Per-thread Poisson countdown for MallocTracer (mallocTracer.h): only the owning
+  // thread touches these, under CriticalSection, so no atomics. _malloc_rng is 0 only
+  // while clean; _malloc_epoch carries the sampler session (0 = clean, live >= 1).
   u64 _malloc_bytes_until_sample;
   u64 _malloc_rng;
   u64 _malloc_epoch;

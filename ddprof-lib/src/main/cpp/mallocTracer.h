@@ -89,9 +89,9 @@ class MallocTracer : public Engine {
   friend class MallocTracerTestAccessor;
 
   private:
-    // Read-mostly group: written only by start()/updateConfiguration(), read
-    // by every intercepted allocation. The alignas pins the group to its own
-    // cache line, away from the sampled-path write group below.
+    // Read-mostly group: written only by start()/updateConfiguration(), read by
+    // every intercepted allocation. alignas on the two hottest fields starts each
+    // group on its own cache line; GlobalGroupsDoNotShareCacheLines pins the layout.
     alignas(DEFAULT_CACHE_LINE_SIZE) static volatile u64 _interval;
     static u64 _configured_interval;
     // Session id of the running recording: 0 until the first start(), bumped
