@@ -358,9 +358,20 @@ mkdir -p "${PARENT_DIR}"
   # The open on fd 9 is only accepted when it names a non-symlink regular
   # file at the lock path: inode_of follows symlinks on both sides, so the
   # -L/-f checks are what reject a symlinked or replaced pathname.
+  # Darwin exposes /dev/fd/N through a synthetic fdesc device: the inode
+  # matches the target file but the device number does not. Compare
+  # device:inode everywhere; on Darwin fall back to the inode alone.
   lock_fd_valid() {
-    [ ! -L "${lock_file}" ] && [ -f "${lock_file}" ] &&
-      [[ "$(inode_of /dev/fd/9)" == "$(inode_of "${lock_file}")" ]]
+    [ ! -L "${lock_file}" ] && [ -f "${lock_file}" ] || return 1
+    local fd_id path_id
+    fd_id=$(stat -L -c '%d:%i' /dev/fd/9 2>/dev/null) || fd_id=$(/usr/bin/stat -L -f '%d:%i' /dev/fd/9 2>/dev/null) || return 1
+    path_id=$(stat -L -c '%d:%i' "${lock_file}" 2>/dev/null) || path_id=$(/usr/bin/stat -L -f '%d:%i' "${lock_file}" 2>/dev/null) || return 1
+    [ "${fd_id}" = "${path_id}" ] && return 0
+    if [ "$(uname -s)" = "Darwin" ]; then
+      [ "${fd_id##*:}" = "${path_id##*:}" ]
+    else
+      return 1
+    fi
   }
   # Publish the owner record atomically with the name: the pid file goes
   # from nonexistent to complete in one no-replace operation, so a reclaimer
@@ -535,39 +546,19 @@ lock_path_state || state=$?
             sleep 0.2
             continue
           fi
-          # Holder is dead or unjudgeable. KEEP the kernel lock held through
-          # the reclaim: releasing it first would let a stale-heartbeat
-          # holder in another pid namespace reacquire a different inode while
-          # we replace the record. Reclaim by rename-verify (writable here;
-          # read-only records fall through to the wait below), then re-open
-          # and re-flock the claimed inode.
-          if [ -w "${lock_file}" ] && try_claim_lock; then
-            if ! { exec 9<>"${lock_file}"; } 2>/dev/null; then
-              # Re-open failed (e.g. permissions changed mid-reclaim): fd 9
-              # still holds the old inode's lock — close it so peers are
-              # unblocked, then retry.
-              { exec 9>&-; } 2>/dev/null
-              sleep 0.2
-              continue
-            fi
-            if ! flock -w "$((deadline - SECONDS))" 9; then
-              echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
-              exit 1
-            fi
-            if ! lock_fd_valid; then
-              flock -u 9
-              sleep 0.2
-              continue
-            fi
+          # Holder is dead or released. The kernel lock on the CURRENT
+          # inode is held: rewrite the record in place (no rename) so
+          # waiting flock holders keep their place on this inode, and a
+          # sticky-cache caller without rename permission still recovers a
+          # group-writable peer lock. The pathname truncate targets the
+          # locked inode, which lock_fd_valid re-verifies after the write.
+          if printf '%s\n' "${lock_owner_pid}" > "${lock_file}" 2>/dev/null && lock_fd_valid; then
             lock_owned=1
             break
           fi
-          # Reclaim failed (lost race) or the pathname turned unwritable:
-          # close fd 9 unconditionally before waiting — an open descriptor
-          # retains the old inode's kernel lock and would block peers that
-          # already opened it, even when this caller cannot proceed.
+          # The write failed or the pathname was displaced mid-reclaim:
+          # close fd 9 (releases the lock) and retry.
           { exec 9>&-; } 2>/dev/null
-          # Wait for release or death.
           sleep 0.2
           continue
         fi
@@ -620,118 +611,12 @@ lock_path_state || state=$?
           sleep 0.2
           continue
         fi
-        # Existing file: wait for the kernel lock, which its owner (if any)
-        # holds for the whole install and loses on death.
-        # Read-write: NFS with server-side locking rejects exclusive flock on
-        # a read-only fd; <> never truncates an existing record. A record we
-        # cannot open read-write (a peer's restrictive-mode file) cannot be
-        # judged or flocked: wait for its holder to release or die.
-        if ! { exec 9<>"${lock_file}"; } 2>/dev/null; then
-          # READABLE but unwritable records can still be reclaimed safely by
-          # rename-verify — but only with the kernel lock taken on the new
-          # inode before proceeding.
-          if [ -r "${lock_file}" ] && try_claim_lock; then
-            if [ -L "${lock_file}" ] || [ ! -f "${lock_file}" ]; then
-              sleep 0.2
-              continue
-            fi
-            if ! { exec 9<>"${lock_file}"; } 2>/dev/null; then
-              sleep 0.2
-              continue
-            fi
-            if ! flock -w "$((deadline - SECONDS))" 9; then
-              echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
-              exit 1
-            fi
-            if ! lock_fd_valid; then
-              flock -u 9
-              sleep 0.2
-              continue
-            fi
-            lock_owned=1
-            break
-          fi
-          sleep 0.2
-          continue
-        fi
-        # A symlink or a replacement may have appeared between the pre-open
-        # validation and this open: only an open onto a non-symlink regular
-        # file at the lock path is accepted; anything else is retried like
-        # any other transient displacement.
-        if ! lock_fd_valid; then
-          sleep 0.2
-          continue
-        fi
-        if ! flock -w "$((deadline - SECONDS))" 9; then
-          echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
-          exit 1
-        fi
-        # The kernel lock guards an inode, not the name: if the file was
-        # replaced while we waited, our lock is on a retired inode and must
-        # not authorize reclaiming the current one — release and re-poll, the
-        # next round locks the current inode and waits on its holder.
-        if ! lock_fd_valid; then
-          flock -u 9
-          sleep 0.2
-          continue
-        fi
-        # A no-flock acquirer may have created the file while we waited on the
-        # kernel lock; yield back if one is live.
-        if holder_alive; then
-          flock -u 9
-          sleep 0.2
-          continue
-        fi
-        # Take the name: judge the record we are about to remove with one
-        # read, then rename aside and restore any content that grew a new
-        # numeric owner between that read and the mv.
-        owner_pid="$(pid_of)"
-        if record_live "${owner_pid}"; then
-          flock -u 9
-          sleep 0.2
-          continue
-        fi
-        trash="${lock_file}.stale.$$"
-        if ! mv "${lock_file}" "${trash}" 2>/dev/null; then
-          flock -u 9
-          sleep 0.2
-          continue
-        fi
-        tpid="$(tail -n 1 "${trash}" 2>/dev/null || true)"
-        if [ "${tpid}" != "${owner_pid}" ] && [[ "${tpid}" =~ ^[0-9]+$ ]]; then
-          if ln -- "${trash}" "${lock_file}" 2>/dev/null; then
-            rm -f "${trash}"
-          fi
-          flock -u 9
-          sleep 0.2
-          continue
-        fi
-        rm -f "${trash}"
-        if ! publish_claim; then
-          # A no-flock acquirer created the name between our mv and our
-          # publish; its pid is live for the next round's gate.
-          flock -u 9
-          sleep 0.2
-          continue
-        fi
-        # Re-lock the CLAIMED inode: the retired one must not stand guard for
-        # an install performed under the new file's name. The grouped open
-        # scopes its stderr suppression and survives failure gracefully.
-        if ! { exec 9<>"${lock_file}"; } 2>/dev/null; then
-          sleep 0.2
-          continue
-        fi
-        if ! flock -w "$((deadline - SECONDS))" 9; then
-          echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
-          exit 1
-        fi
-        if ! lock_fd_valid; then
-          flock -u 9
-          sleep 0.2
-          continue
-        fi
-        lock_owned=1
-        break
+        # Existing file: the read-write open above failed (unwritable
+        # record) or raced a replacement. The writable case is handled by
+        # the flock block above on this or the next iteration; here there
+        # is nothing to judge — wait, the deadline applies.
+        sleep 0.2
+        continue
       done
     else
       while :; do
