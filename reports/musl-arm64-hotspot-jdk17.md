@@ -3,9 +3,9 @@ layout: default
 title: musl-arm64-hotspot-jdk17
 ---
 
-## musl-arm64-hotspot-jdk17 - ⚠️ INCOMPLETE
+## musl-arm64-hotspot-jdk17 - ✅ PASS
 
-**Date:** 2026-12-15 10:23:53 EST
+**Date:** 2026-12-15 10:24:57 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,56 +18,56 @@ title: musl-arm64-hotspot-jdk17
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 64 |
+| CPU Cores (start) | 41 |
 | CPU Cores (end) | 64 |
 | Throttling | 0% |
 
 ### Test Results
 
-#### Scenario 1: Profiler-Only ⚠️
+#### Scenario 1: Profiler-Only ✅
 | Metric | Value |
 |--------|-------|
-| Status | N/A |
-| CPU Samples | N/A |
-| Sample Rate | N/A/sec |
-| Health Score | N/A% |
-| Threads | N/A |
-| Allocations | N/A |
+| Status | PASS |
+| CPU Samples | 82 |
+| Sample Rate | 1.37/sec |
+| Health Score | 86% |
+| Threads | 10 |
+| Allocations | 70 |
 
-#### Scenario 2: Tracer+Profiler ⚠️
+#### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
-| Status | N/A |
-| CPU Samples | N/A |
-| Sample Rate | N/A/sec |
-| Health Score | N/A% |
-| Threads | N/A |
-| Allocations | N/A |
+| Status | PASS |
+| CPU Samples | 19 |
+| Sample Rate | 0.32/sec |
+| Health Score | 20% |
+| Threads | 9 |
+| Allocations | 19 |
 
 <details>
-<summary>CPU Timeline (1 unique values: 64-64 cores)</summary>
+<summary>CPU Timeline (2 unique values: 41-64 cores)</summary>
 
 ```
-1797347906 64
-1797347911 64
-1797347916 64
-1797347921 64
-1797347926 64
-1797347931 64
-1797347936 64
-1797347941 64
-1797347946 64
-1797347951 64
-1797347956 64
-1797347961 64
-1797347966 64
-1797347971 64
-1797347976 64
-1797347981 64
-1797347986 64
-1797347991 64
-1797347996 64
-1797348001 64
+1797347996 41
+1797348001 41
+1797348006 41
+1797348011 41
+1797348016 41
+1797348021 41
+1797348026 41
+1797348031 41
+1797348036 41
+1797348041 41
+1797348046 41
+1797348051 41
+1797348056 41
+1797348061 41
+1797348066 64
+1797348071 64
+1797348076 64
+1797348081 64
+1797348086 64
+1797348091 64
 ```
 </details>
 

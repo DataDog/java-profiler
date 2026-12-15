@@ -3,9 +3,9 @@ layout: default
 title: musl-x64-hotspot-jdk17
 ---
 
-## musl-x64-hotspot-jdk17 - ⚠️ INCOMPLETE
+## musl-x64-hotspot-jdk17 - ✅ PASS
 
-**Date:** 2026-12-15 10:23:53 EST
+**Date:** 2026-12-15 10:24:58 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,56 +18,56 @@ title: musl-x64-hotspot-jdk17
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 75 |
-| CPU Cores (end) | 89 |
+| CPU Cores (start) | 79 |
+| CPU Cores (end) | 83 |
 | Throttling | 0% |
 
 ### Test Results
 
-#### Scenario 1: Profiler-Only ⚠️
+#### Scenario 1: Profiler-Only ✅
 | Metric | Value |
 |--------|-------|
-| Status | N/A |
-| CPU Samples | N/A |
-| Sample Rate | N/A/sec |
-| Health Score | N/A% |
-| Threads | N/A |
-| Allocations | N/A |
+| Status | PASS |
+| CPU Samples | 106 |
+| Sample Rate | 1.77/sec |
+| Health Score | 111% |
+| Threads | 9 |
+| Allocations | 44 |
 
-#### Scenario 2: Tracer+Profiler ⚠️
+#### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
-| Status | N/A |
-| CPU Samples | N/A |
-| Sample Rate | N/A/sec |
-| Health Score | N/A% |
-| Threads | N/A |
-| Allocations | N/A |
+| Status | PASS |
+| CPU Samples | 16 |
+| Sample Rate | 0.27/sec |
+| Health Score | 17% |
+| Threads | 6 |
+| Allocations | 8 |
 
 <details>
-<summary>CPU Timeline (4 unique values: 75-92 cores)</summary>
+<summary>CPU Timeline (4 unique values: 77-83 cores)</summary>
 
 ```
-1797347896 75
-1797347901 75
-1797347906 75
-1797347911 77
-1797347916 77
-1797347921 77
-1797347926 77
-1797347931 77
-1797347936 77
-1797347941 77
-1797347946 77
-1797347951 77
-1797347956 77
-1797347961 77
-1797347966 77
-1797347971 77
-1797347976 77
-1797347981 77
-1797347986 77
-1797347991 77
+1797347903 79
+1797347908 79
+1797347913 79
+1797347918 79
+1797347923 79
+1797347928 79
+1797347933 79
+1797347939 79
+1797347944 79
+1797347949 79
+1797347954 79
+1797347959 77
+1797347964 77
+1797347969 77
+1797347974 77
+1797347979 79
+1797347984 79
+1797347989 81
+1797347994 81
+1797347999 81
 ```
 </details>
 
