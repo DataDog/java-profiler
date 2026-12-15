@@ -209,15 +209,18 @@ TEST(PutUtf8Test, DecodesPastTheCapWhenTheOutputShrinks) {
 
 TEST(PutUtf8Test, FieldThatFitsOnlyAfterTheMoveBackIsAccepted) {
     // 128 input bytes reserve two length bytes; the 129-byte field ends below limit() only once
-    // the 127-byte output has moved back. One byte later, it no longer fits. No ASCII prefix, so
-    // put() checks nothing and only the final check sees the overrun.
+    // the 127-byte output has moved back, also after a 127-byte ASCII prefix and a cut character.
+    for (const std::string &name : {std::string("\xC0\x80") + std::string(126, 'a'),
+                                   std::string(127, 'a') + "\xC3"}) {
+        auto buf = std::make_unique<RecordingBuffer>();
+        const int start = buf->limit() - 130;
+        buf->skip(start);
+        buf->putUtf8(name.c_str());
+        EXPECT_EQ(buf->limit() - 1, buf->offset());
+        EXPECT_EQ('\x7F', buf->data()[start + 1]);
+    }
+    // One byte later, it no longer fits.
     const std::string name = std::string("\xC0\x80") + std::string(126, 'a');
-    auto buf = std::make_unique<RecordingBuffer>();
-    const int start = buf->limit() - 130;
-    buf->skip(start);
-    buf->putUtf8(name.c_str());
-    EXPECT_EQ(buf->limit() - 1, buf->offset());
-    EXPECT_EQ('\x7F', buf->data()[start + 1]);
     EXPECT_DEATH(
         {
             auto full = std::make_unique<RecordingBuffer>();

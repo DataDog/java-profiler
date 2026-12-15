@@ -193,17 +193,19 @@ public:
     const int length_at = _offset;
     int length_width = capped < 0x80 ? 1 : 2;
     _offset += length_width;
-    put(v, ascii);
-    u32 out_len = ascii + static_cast<u32>(toStandardUtf8(v + ascii, len - ascii, _data + _offset,
+    std::memcpy(_data + _offset, v, ascii);
+    u32 out_len = ascii + static_cast<u32>(toStandardUtf8(v + ascii, len - ascii,
+                                                          _data + _offset + ascii,
                                                           MAX_STRING_LENGTH - ascii));
-    _offset += static_cast<int>(out_len - ascii);
+    _offset += static_cast<int>(out_len);
     if (length_width == 2 && out_len < 0x80) {
       std::memmove(_data + length_at + 1, _data + length_at + 2, out_len);
       _offset--;
       length_width = 1;
     }
-    // Checks the field as written, like put(): a shrunk string may fit where its input length would
-    // not. Before the move back the payload ends one byte later, so it stays inside _data.
+    // Checks the field as written, so the prefix skips put(), which would count both reserved bytes:
+    // a shrunk string may fit where its input length would not. If the check passes, the payload
+    // before the move back, one byte longer, stayed inside _data.
     assert(_offset < limit());
     if (length_width == 1) {
       _data[length_at] = static_cast<char>(out_len);
