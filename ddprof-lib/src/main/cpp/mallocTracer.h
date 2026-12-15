@@ -173,10 +173,10 @@ class MallocTracerTestAccessor {
     static void setSampleCount(u64 v) { __atomic_store_n(&MallocTracer::_sample_count, v, __ATOMIC_RELEASE); }
     static u64 lastConfigUpdateTs() { return __atomic_load_n(&MallocTracer::_last_config_update_ts, __ATOMIC_ACQUIRE); }
     static void setLastConfigUpdateTs(u64 v) { __atomic_store_n(&MallocTracer::_last_config_update_ts, v, __ATOMIC_RELEASE); }
-    static const void* intervalAddr() { return &MallocTracer::_interval; }
-    static const void* runningAddr() { return &MallocTracer::_running; }
-    static const void* sampleCountAddr() { return &MallocTracer::_sample_count; }
-    static const void* lastConfigUpdateTsAddr() { return &MallocTracer::_last_config_update_ts; }
+    static const void* intervalAddr() { return (const void*)&MallocTracer::_interval; }
+    static const void* runningAddr() { return (const void*)&MallocTracer::_running; }
+    static const void* sampleCountAddr() { return (const void*)&MallocTracer::_sample_count; }
+    static const void* lastConfigUpdateTsAddr() { return (const void*)&MallocTracer::_last_config_update_ts; }
     static bool shouldSample(ProfiledThread* prof_thread, size_t size, u64 epoch, u64& sampled_interval) {
       return MallocTracer::shouldSample(prof_thread, size, epoch, sampled_interval);
     }
