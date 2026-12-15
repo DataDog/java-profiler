@@ -613,6 +613,42 @@ fi
 chmod 644 "$RO_LOCK" 2>/dev/null || true
 rm -f "$RO_LOCK"
 
+# 9k. A setgid shared cache with a restrictive umask publishes a group-readable
+# JDK: the publication step grants group read+traverse, so cache-group members
+# can use the installed tree (regression: umask 077 published an owner-only tree).
+SG_PARENT="$TEMP_DIR/sgcache"
+mkdir -p "$SG_PARENT"
+chmod g+s "$SG_PARENT"
+SG_DEST="$SG_PARENT/jdk21"
+r=0
+( umask 077; PATH="$FAKE_BIN:/usr/bin:/bin" ZING_HOST_OS=Linux ZING_DOWNLOAD_BUDGET_SECONDS=5 \
+  FAKE_CURL_CALLS="$TEMP_DIR/calls-sg" FAKE_CURL_SCRIPT="$TEMP_DIR/default-curl" \
+  FAKE_GOOD_SHA="$GOOD_SHA" FAKE_NOJAVA_SHA="$NOJAVA_SHA" \
+  bash "$INSTALLER" --version=21 --arch=x64 --dest="$SG_DEST" 2>"$TEMP_DIR/sg-err" ) || rc=$?
+assert_eq 0 "$rc" "setgid cache install with umask 077 succeeds"
+# The parent is setgid (the shared-cache precondition the installer keys on).
+# GNU coreutils stat (-c '%a') is tried first; BSD stat (/usr/bin/stat -f '%Lp')
+# is the fallback — GNU -f means filesystem status, not file mode.
+sg_mode_of() {
+  local m
+  m=$(stat -c '%a' "$1" 2>/dev/null) || m=$(/usr/bin/stat -f '%Lp' "$1" 2>/dev/null) || return 1
+  printf '%s' "$m"
+}
+SG_PARENT_MODE=$(sg_mode_of "$SG_PARENT")
+assert_contains "$SG_PARENT_MODE" "2" "setgid cache parent is setgid"
+# Published tree: every directory grants group traverse+read and the marker
+# grants group read, so a group member can locate and verify the JDK.
+SG_DIR_MODE=$(sg_mode_of "$SG_DEST")
+SG_MARKER_MODE=$(sg_mode_of "$SG_DEST/.zing-sha256")
+SG_GROUP_DIR=$(( 8#$SG_DIR_MODE & 8#050 ))
+assert_eq "50" "$(printf '%o' "$SG_GROUP_DIR")" "setgid cache published dir grants group read+traverse"
+SG_GROUP_MARKER=$(( 8#$SG_MARKER_MODE & 8#040 ))
+assert_eq "40" "$(printf '%o' "$SG_GROUP_MARKER")" "setgid cache marker grants group read"
+# The umask is restored after publication: the post-install record and cleanup
+# paths keep the caller's original restrictions.
+SG_STAGE_LEFT=$(find "$SG_PARENT" -maxdepth 1 -name '.zing-stage.*' | wc -l | tr -d ' ')
+assert_eq "0" "$SG_STAGE_LEFT" "setgid cache install removed the private stage"
+
 # 10. Sync check: .github/workflows/cache_java.yml pins match utils/install-zing.sh
 CACHE_YML="$SCRIPT_DIR/../../.github/workflows/cache_java.yml"
 if [[ -f "$CACHE_YML" ]]; then

@@ -865,13 +865,26 @@ lock_path_state || state=$?
         fi
       fi
       publishable="${private_stage}/jdk"
+      # A setgid cache shares the JDK with its group: a restrictive caller
+      # umask would publish an owner-only tree (dirs 0700, marker 0600) that
+      # group members cannot enter or read, defeating the chgrp above. Grant
+      # group read+traverse for the publication step only; other umask
+      # restrictions are kept, and inherited ACLs are unaffected (umask only
+      # masks modes the creators request).
+      pub_umask=""
+      if [[ -g "${PARENT_DIR}" ]]; then
+        pub_umask=$(umask)
+        umask "$(printf '%04o' "$(( pub_umask & ~0050 ))")"
+      fi
       mkdir -- "${publishable}"
       tar xzf "${archive}" -C "${publishable}" --strip-components=1
       if [[ ! -x "${publishable}/bin/java" ]]; then
+        [ -z "${pub_umask}" ] || umask "${pub_umask}"
         echo "ERROR: Zing archive does not contain an executable JDK (missing bin/java): ${DOWNLOAD_URL}" >&2
         exit 1
       fi
       printf '%s\n' "${ZING_SHA256}" > "${publishable}/.zing-sha256"
+      [ -z "${pub_umask}" ] || umask "${pub_umask}"
       # Final ownership check at the destructive moment: another waiter's
       # recovery can displace our claim while the download ran, and two
       # owners replacing one destination would race the final move. Fail
