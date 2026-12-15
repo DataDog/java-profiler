@@ -530,8 +530,13 @@ void DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         if (_ptr > _section_end) { _ptr = _section_end; _truncated = true; }
         break;
       }
+      // A return-address rule the walker cannot evaluate ends the walk at its rows,
+      // rather than leaving an earlier (possibly CIE-inherited) slot active.
       case DW_CFA_expression:
-        skipLeb();
+        if (getLeb() == DW_REG_PC) {
+          pc_off = DW_PC_UNTRACKED;
+          pc_expr = 0;
+        }
         _ptr += getLeb();
         if (_ptr > _section_end) { _ptr = _section_end; _truncated = true; }
         break;
@@ -557,19 +562,22 @@ void DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         break;
       case DW_CFA_val_offset:
       case DW_CFA_val_offset_sf:
-        skipLeb();
+        if (getLeb() == DW_REG_PC) {
+          pc_off = DW_PC_UNTRACKED;
+          pc_expr = 0;
+        }
         skipLeb();
         break;
       case DW_CFA_val_expression:
         if (getLeb() == DW_REG_PC) {
           int expr_off = parseExpression();
-          if (!DW_PC_EXPRESSION_SUPPORTED) {
-            // Any offset, zero included: the expression is LR-relative, never a saved slot.
-            pc_off = DW_PC_UNTRACKED;
-            pc_expr = 0;
-          } else if (expr_off != 0) {
+          if (DW_PC_EXPRESSION_SUPPORTED && expr_off != 0) {
             pc_off = INITIAL_PC_OFFSET;
             pc_expr = expr_off;
+          } else {
+            // An LR-relative expression (aarch64, any offset) or one parseExpression rejected.
+            pc_off = DW_PC_UNTRACKED;
+            pc_expr = 0;
           }
         } else {
           _ptr += getLeb();

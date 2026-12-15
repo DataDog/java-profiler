@@ -257,6 +257,27 @@ TEST(DwarfEhFrame, CieWithAnOverlongAugmentationLengthIsRejected) {
     }
 }
 
+TEST(DwarfEhFrame, UnevaluableReturnAddressRulesReplaceASavedSlot) {
+    // The CIE saves the return address in a slot; each FDE replaces it with a rule the
+    // walker cannot evaluate, which must end the walk rather than keep the slot.
+    const uint8_t pc = DW_REG_PC;
+    const std::vector<std::vector<uint8_t>> rules{
+        {0x10, pc, 1, 0x30},  // DW_CFA_expression, DW_OP_lit0
+        {0x14, pc, 1},        // DW_CFA_val_offset
+        {0x15, pc, 1},        // DW_CFA_val_offset_sf
+        {0x16, pc, 1, 0x30},  // DW_CFA_val_expression parseExpression rejects
+    };
+    for (bool indexed : {false, true}) {
+        for (const auto& rule : rules) {
+            int count;
+            auto rows = parseInstructionRows(rule, count, {uint8_t(0x80 | pc), 2}, indexed);
+            ASSERT_GE(count, 1);
+            EXPECT_EQ(static_cast<u32>(DW_REG_INVALID), rows.get()[0].cfa & 0xff)
+                << "opcode 0x" << std::hex << int(rule[0]) << (indexed ? " indexed" : " linear");
+        }
+    }
+}
+
 TEST(DwarfEhFrame, ZeroOffsetLinkRegisterExpressionReplacesASavedSlot) {
     if (DW_PC_EXPRESSION_SUPPORTED) GTEST_SKIP() << "breg<DW_REG_PC> names the pc on this architecture";
     // The CIE saves the return address in a slot; the FDE replaces it with DW_OP_breg30 0.
