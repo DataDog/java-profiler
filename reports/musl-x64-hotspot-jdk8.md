@@ -3,9 +3,9 @@ layout: default
 title: musl-x64-hotspot-jdk8
 ---
 
-## musl-x64-hotspot-jdk8 - ⚠️ INCOMPLETE
+## musl-x64-hotspot-jdk8 - ✅ PASS
 
-**Date:** 2026-12-15 11:12:08 EST
+**Date:** 2026-12-15 11:16:38 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,56 +18,56 @@ title: musl-x64-hotspot-jdk8
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 50 |
-| CPU Cores (end) | 50 |
+| CPU Cores (start) | 69 |
+| CPU Cores (end) | 62 |
 | Throttling | 0% |
 
 ### Test Results
 
-#### Scenario 1: Profiler-Only ⚠️
+#### Scenario 1: Profiler-Only ✅
 | Metric | Value |
 |--------|-------|
-| Status | N/A |
-| CPU Samples | N/A |
-| Sample Rate | N/A/sec |
-| Health Score | N/A% |
-| Threads | N/A |
-| Allocations | N/A |
+| Status | PASS |
+| CPU Samples | 159 |
+| Sample Rate | 2.65/sec |
+| Health Score | 166% |
+| Threads | 10 |
+| Allocations | 0 |
 
-#### Scenario 2: Tracer+Profiler ⚠️
+#### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
-| Status | N/A |
-| CPU Samples | N/A |
-| Sample Rate | N/A/sec |
-| Health Score | N/A% |
-| Threads | N/A |
-| Allocations | N/A |
+| Status | PASS |
+| CPU Samples | 152 |
+| Sample Rate | 2.53/sec |
+| Health Score | 158% |
+| Threads | 11 |
+| Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (4 unique values: 44-50 cores)</summary>
+<summary>CPU Timeline (6 unique values: 60-69 cores)</summary>
 
 ```
-1797350794 50
-1797350799 50
-1797350804 50
-1797350809 48
-1797350814 48
-1797350819 44
-1797350824 44
-1797350829 44
-1797350834 44
-1797350839 46
-1797350844 46
-1797350849 46
-1797350854 48
-1797350859 48
-1797350864 48
-1797350869 48
-1797350874 48
-1797350879 48
-1797350884 48
-1797350889 48
+1797351083 69
+1797351088 69
+1797351093 69
+1797351098 64
+1797351103 64
+1797351108 63
+1797351113 63
+1797351118 63
+1797351123 65
+1797351128 65
+1797351133 65
+1797351138 65
+1797351143 65
+1797351148 60
+1797351153 60
+1797351158 60
+1797351163 60
+1797351168 60
+1797351173 60
+1797351178 60
 ```
 </details>
 

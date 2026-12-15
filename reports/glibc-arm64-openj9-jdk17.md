@@ -3,9 +3,9 @@ layout: default
 title: glibc-arm64-openj9-jdk17
 ---
 
-## glibc-arm64-openj9-jdk17 - ⚠️ INCOMPLETE
+## glibc-arm64-openj9-jdk17 - ✅ PASS
 
-**Date:** 2026-12-15 11:12:06 EST
+**Date:** 2026-12-15 11:16:36 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,56 +18,56 @@ title: glibc-arm64-openj9-jdk17
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 30 |
-| CPU Cores (end) | 30 |
+| CPU Cores (start) | 44 |
+| CPU Cores (end) | 44 |
 | Throttling | 0% |
 
 ### Test Results
 
-#### Scenario 1: Profiler-Only ⚠️
+#### Scenario 1: Profiler-Only ✅
 | Metric | Value |
 |--------|-------|
-| Status | N/A |
-| CPU Samples | N/A |
-| Sample Rate | N/A/sec |
-| Health Score | N/A% |
-| Threads | N/A |
-| Allocations | N/A |
+| Status | PASS |
+| CPU Samples | 25 |
+| Sample Rate | 0.42/sec |
+| Health Score | 26% |
+| Threads | 6 |
+| Allocations | 0 |
 
-#### Scenario 2: Tracer+Profiler ⚠️
+#### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
-| Status | N/A |
-| CPU Samples | N/A |
-| Sample Rate | N/A/sec |
-| Health Score | N/A% |
-| Threads | N/A |
-| Allocations | N/A |
+| Status | PASS |
+| CPU Samples | 7 |
+| Sample Rate | 0.12/sec |
+| Health Score | 8% |
+| Threads | 5 |
+| Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (1 unique values: 30-30 cores)</summary>
+<summary>CPU Timeline (1 unique values: 44-44 cores)</summary>
 
 ```
-1797350832 30
-1797350837 30
-1797350842 30
-1797350847 30
-1797350852 30
-1797350857 30
-1797350862 30
-1797350867 30
-1797350872 30
-1797350877 30
-1797350882 30
-1797350887 30
-1797350892 30
-1797350897 30
-1797350902 30
-1797350907 30
-1797350912 30
-1797350917 30
-1797350922 30
-1797350927 30
+1797351102 44
+1797351107 44
+1797351112 44
+1797351117 44
+1797351122 44
+1797351127 44
+1797351132 44
+1797351137 44
+1797351142 44
+1797351147 44
+1797351152 44
+1797351157 44
+1797351162 44
+1797351167 44
+1797351172 44
+1797351177 44
+1797351182 44
+1797351187 44
+1797351192 44
+1797351197 44
 ```
 </details>
 
