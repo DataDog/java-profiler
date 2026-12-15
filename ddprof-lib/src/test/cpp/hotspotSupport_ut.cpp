@@ -645,7 +645,7 @@ public:
 };
 
 // The receiver capture keeps SAFE_ACCESS inside the window: a readable Klass whose name
-// points at an unmapped page drops only the receiver, without reaching the landing pad.
+// points at a PROT_NONE page drops only the receiver, without reaching the landing pad.
 TEST_F(VtableReceiverCaptureTest, UnreadableReceiverNameIsDroppedWithoutEndingTheWalk) {
     UnreadablePage page;
     ASSERT_NE(MAP_FAILED, page.addr());

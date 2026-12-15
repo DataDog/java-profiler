@@ -27,7 +27,7 @@ char *NativeFunc::create(const char *name, short lib_index) {
 
 void NativeFunc::destroy(char *name) { free(from(name)); }
 
-// The DIRECT_ACCESS load of read_mark(). Under the sanitizers it stays out of line and
+// The DIRECT_ACCESS load of read_mark(). Under ASan it stays out of line and
 // uninstrumented: a walk can read a NativeFunc that a library unload has freed.
 #ifdef ASAN_ENABLED
 NOINLINE NOSANITIZE_UNTRUSTED_LOAD
