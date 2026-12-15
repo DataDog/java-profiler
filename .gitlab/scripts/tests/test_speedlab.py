@@ -98,7 +98,8 @@ class SpeedlabWiringTest(unittest.TestCase):
         rules = block(base, 'rules', 2).replace('- !reference [.skip-on-release, rules]', release)
         producer = block(PRODUCER.split('build-artifact:\n', 1)[1], 'rules', 2)
         producer = producer.replace('- !reference [.skip-on-release, rules]', release)
-        branch = dict(CI_COMMIT_BRANCH='feature', CI_PIPELINE_SOURCE='push')
+        # The template's own .speedlab-sdk-benchmark rule auto-runs the job on SPEEDLAB_RUN.
+        branch = dict(CI_COMMIT_BRANCH='feature', CI_PIPELINE_SOURCE='push', SPEEDLAB_RUN='true')
         manual = {'when': 'manual', 'allow_failure': 'true'}
         for source in ('push', 'web'):
             env = branch | {'CI_PIPELINE_SOURCE': source}
