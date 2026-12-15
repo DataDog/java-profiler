@@ -5,7 +5,7 @@ title: musl-arm64-hotspot-jdk8
 
 ## musl-arm64-hotspot-jdk8 - ✅ PASS
 
-**Date:** 2026-12-14 18:54:18 EST
+**Date:** 2026-12-14 19:28:28 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: musl-arm64-hotspot-jdk8
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 112 |
-| Sample Rate | 1.87/sec |
-| Health Score | 117% |
-| Threads | 12 |
+| CPU Samples | 96 |
+| Sample Rate | 1.60/sec |
+| Health Score | 100% |
+| Threads | 9 |
 | Allocations | 0 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 102 |
-| Sample Rate | 1.70/sec |
-| Health Score | 106% |
-| Threads | 12 |
+| CPU Samples | 13 |
+| Sample Rate | 0.22/sec |
+| Health Score | 14% |
+| Threads | 7 |
 | Allocations | 0 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 30-30 cores)</summary>
 
 ```
-1797292212 30
-1797292217 30
-1797292222 30
-1797292227 30
-1797292232 30
-1797292237 30
-1797292242 30
-1797292247 30
-1797292252 30
-1797292257 30
-1797292262 30
-1797292267 30
-1797292272 30
-1797292277 30
-1797292282 30
-1797292287 30
-1797292292 30
-1797292297 30
-1797292302 30
-1797292307 30
+1797294151 30
+1797294156 30
+1797294161 30
+1797294166 30
+1797294171 30
+1797294176 30
+1797294181 30
+1797294186 30
+1797294191 30
+1797294196 30
+1797294201 30
+1797294206 30
+1797294211 30
+1797294216 30
+1797294221 30
+1797294226 30
+1797294231 30
+1797294236 30
+1797294241 30
+1797294246 30
 ```
 </details>
 
