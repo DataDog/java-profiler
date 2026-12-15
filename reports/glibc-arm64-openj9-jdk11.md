@@ -5,7 +5,7 @@ title: glibc-arm64-openj9-jdk11
 
 ## glibc-arm64-openj9-jdk11 - ✅ PASS
 
-**Date:** 2026-12-15 09:56:18 EST
+**Date:** 2026-12-15 10:18:07 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: glibc-arm64-openj9-jdk11
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 24 |
-| Sample Rate | 0.40/sec |
-| Health Score | 25% |
-| Threads | 6 |
+| CPU Samples | 26 |
+| Sample Rate | 0.43/sec |
+| Health Score | 27% |
+| Threads | 7 |
 | Allocations | 0 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 11 |
-| Sample Rate | 0.18/sec |
-| Health Score | 11% |
-| Threads | 7 |
+| CPU Samples | 9 |
+| Sample Rate | 0.15/sec |
+| Health Score | 9% |
+| Threads | 9 |
 | Allocations | 0 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 64-64 cores)</summary>
 
 ```
-1797346357 64
-1797346362 64
-1797346367 64
-1797346372 64
-1797346377 64
-1797346382 64
-1797346387 64
-1797346392 64
-1797346397 64
-1797346402 64
-1797346407 64
-1797346412 64
-1797346417 64
-1797346422 64
-1797346427 64
-1797346432 64
-1797346437 64
-1797346442 64
-1797346447 64
-1797346452 64
+1797347643 64
+1797347648 64
+1797347653 64
+1797347658 64
+1797347663 64
+1797347668 64
+1797347673 64
+1797347678 64
+1797347683 64
+1797347688 64
+1797347693 64
+1797347698 64
+1797347703 64
+1797347708 64
+1797347713 64
+1797347718 64
+1797347723 64
+1797347728 64
+1797347733 64
+1797347738 64
 ```
 </details>
 
