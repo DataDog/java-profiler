@@ -257,6 +257,7 @@ class DwarfParser {
                 return result;
             }
         }
+        _truncated = true;
         return result;
     }
 
@@ -293,6 +294,7 @@ class DwarfParser {
                 return result;
             }
         }
+        _truncated = true;
         return result;
     }
 

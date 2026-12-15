@@ -96,10 +96,12 @@ static std::vector<uint8_t> buildEhFrameHdrImage(const std::vector<uint8_t>& bod
 
 // Append appendCie's CIE with the return address in DW_REG_PC and `rules` as its
 // initial instructions; returns the CIE's offset in buf.
-static uint32_t appendCieWithRules(std::vector<uint8_t>& buf, const std::vector<uint8_t>& rules) {
+static uint32_t appendCieWithRules(std::vector<uint8_t>& buf, const std::vector<uint8_t>& rules,
+                                   uint8_t augmentation_length = 0) {
     uint32_t start = static_cast<uint32_t>(buf.size());
     appendCie(buf);
     buf[start + 13] = DW_REG_PC;
+    buf[start + 14] = augmentation_length;
     buf[start] += rules.size();
     buf.insert(buf.end(), rules.begin(), rules.end());
     return start;
@@ -108,9 +110,10 @@ static uint32_t appendCieWithRules(std::vector<uint8_t>& buf, const std::vector<
 // Build a real CIE/FDE instruction stream and own the parser's resulting rows.
 static std::unique_ptr<FrameDesc, decltype(&free)> parseInstructionRows(
         const std::vector<uint8_t>& instructions, int& count,
-        const std::vector<uint8_t>& initial_rules = {}, bool indexed = false) {
+        const std::vector<uint8_t>& initial_rules = {}, bool indexed = false,
+        uint8_t augmentation_length = 0) {
     std::vector<uint8_t> buf;
-    appendCieWithRules(buf, initial_rules);
+    appendCieWithRules(buf, initial_rules, augmentation_length);
     uint32_t fde_offset = static_cast<uint32_t>(buf.size());
     uint32_t cie_offset = fde_offset + 4;
     put32(buf, 13 + static_cast<uint32_t>(instructions.size()));
@@ -240,6 +243,17 @@ TEST(DwarfEhFrame, PcExpressionReplacesAnUntrackedReturnAddressRule) {
         ASSERT_GE(count, 1);
         EXPECT_EQ(static_cast<u32>(DW_REG_SP), rows.get()[0].cfa & 0xff) << "the CFA stays usable";
         EXPECT_TRUE(isPcPlus8Row(rows.get()[0]));
+    }
+}
+
+TEST(DwarfEhFrame, CieWithAnOverlongAugmentationLengthIsRejected) {
+    // The augmentation length continues for five bytes, past the 32-bit reader; the bytes
+    // after it would otherwise read as "return address at CFA-16".
+    const uint8_t pc = DW_REG_PC;
+    for (bool indexed : {false, true}) {
+        int count;
+        parseInstructionRows({}, count, {0x80, 0x80, 0x80, 0x80, uint8_t(0x80 | pc), 2}, indexed, 0x80);
+        EXPECT_EQ(0, count) << (indexed ? "indexed" : "linear");
     }
 }
 

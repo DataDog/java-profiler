@@ -311,6 +311,8 @@ DwarfParser::CieInfo DwarfParser::parseCie() {
     _ptr += 2;  // address_size, segment_selector_size
   }
 
+  // A header field that does not terminate inside the CIE leaves _ptr mid-field.
+  _truncated = false;
   cie.code_align = getLeb(cie_end);
   cie.data_align = getSLeb(cie_end);
   // Neither factor is ever legitimately zero: code_align multiplies every
@@ -335,7 +337,7 @@ DwarfParser::CieInfo DwarfParser::parseCie() {
     if (augmentation_size > static_cast<size_t>(cie_end - _ptr)) return cie;
     _ptr += augmentation_size;
   }
-  _truncated = false;
+  if (_truncated) return cie;
   parseInstructions(0, cie_end, cie, &cie.initial);
   // A rule whose operand is cut off would read 0, e.g. a return address at CFA+0.
   if (_truncated) { _ptr = cie_end; return cie; }
