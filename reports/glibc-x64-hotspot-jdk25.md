@@ -3,9 +3,9 @@ layout: default
 title: glibc-x64-hotspot-jdk25
 ---
 
-## glibc-x64-hotspot-jdk25 - ✅ PASS
+## glibc-x64-hotspot-jdk25 - ⚠️ INCOMPLETE
 
-**Date:** 2026-12-15 11:00:25 EST
+**Date:** 2026-12-15 11:12:06 EST
 
 ### Configuration
 | Setting | Value |
@@ -19,55 +19,55 @@ title: glibc-x64-hotspot-jdk25
 | Metric | Value |
 |--------|-------|
 | CPU Cores (start) | 74 |
-| CPU Cores (end) | 72 |
+| CPU Cores (end) | 73 |
 | Throttling | 0% |
 
 ### Test Results
 
-#### Scenario 1: Profiler-Only ✅
+#### Scenario 1: Profiler-Only ⚠️
 | Metric | Value |
 |--------|-------|
-| Status | PASS |
-| CPU Samples | 83 |
-| Sample Rate | 1.38/sec |
-| Health Score | 86% |
-| Threads | 9 |
-| Allocations | 69 |
+| Status | N/A |
+| CPU Samples | N/A |
+| Sample Rate | N/A/sec |
+| Health Score | N/A% |
+| Threads | N/A |
+| Allocations | N/A |
 
-#### Scenario 2: Tracer+Profiler ✅
+#### Scenario 2: Tracer+Profiler ⚠️
 | Metric | Value |
 |--------|-------|
-| Status | PASS |
-| CPU Samples | 12 |
-| Sample Rate | 0.20/sec |
-| Health Score | 12% |
-| Threads | 7 |
-| Allocations | 6 |
+| Status | N/A |
+| CPU Samples | N/A |
+| Sample Rate | N/A/sec |
+| Health Score | N/A% |
+| Threads | N/A |
+| Allocations | N/A |
 
 <details>
-<summary>CPU Timeline (2 unique values: 72-74 cores)</summary>
+<summary>CPU Timeline (3 unique values: 71-74 cores)</summary>
 
 ```
-1797350163 74
-1797350168 74
-1797350173 74
-1797350178 74
-1797350183 74
-1797350188 74
-1797350193 74
-1797350198 74
-1797350203 74
-1797350208 74
-1797350213 74
-1797350218 74
-1797350223 72
-1797350228 72
-1797350233 72
-1797350238 72
-1797350243 72
-1797350248 72
-1797350253 72
-1797350258 74
+1797350821 74
+1797350826 74
+1797350831 74
+1797350836 74
+1797350841 74
+1797350846 74
+1797350851 74
+1797350856 74
+1797350861 74
+1797350866 74
+1797350871 71
+1797350876 71
+1797350881 71
+1797350886 71
+1797350891 71
+1797350896 71
+1797350901 71
+1797350906 71
+1797350911 71
+1797350916 71
 ```
 </details>
 

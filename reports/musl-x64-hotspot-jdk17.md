@@ -3,9 +3,9 @@ layout: default
 title: musl-x64-hotspot-jdk17
 ---
 
-## musl-x64-hotspot-jdk17 - ✅ PASS
+## musl-x64-hotspot-jdk17 - ⚠️ INCOMPLETE
 
-**Date:** 2026-12-15 11:00:26 EST
+**Date:** 2026-12-15 11:12:08 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,56 +18,56 @@ title: musl-x64-hotspot-jdk17
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 64 |
-| CPU Cores (end) | 64 |
+| CPU Cores (start) | 48 |
+| CPU Cores (end) | 51 |
 | Throttling | 0% |
 
 ### Test Results
 
-#### Scenario 1: Profiler-Only ✅
+#### Scenario 1: Profiler-Only ⚠️
 | Metric | Value |
 |--------|-------|
-| Status | PASS |
-| CPU Samples | 109 |
-| Sample Rate | 1.82/sec |
-| Health Score | 114% |
-| Threads | 11 |
-| Allocations | 65 |
+| Status | N/A |
+| CPU Samples | N/A |
+| Sample Rate | N/A/sec |
+| Health Score | N/A% |
+| Threads | N/A |
+| Allocations | N/A |
 
-#### Scenario 2: Tracer+Profiler ✅
+#### Scenario 2: Tracer+Profiler ⚠️
 | Metric | Value |
 |--------|-------|
-| Status | PASS |
-| CPU Samples | 17 |
-| Sample Rate | 0.28/sec |
-| Health Score | 18% |
-| Threads | 9 |
-| Allocations | 16 |
+| Status | N/A |
+| CPU Samples | N/A |
+| Sample Rate | N/A/sec |
+| Health Score | N/A% |
+| Threads | N/A |
+| Allocations | N/A |
 
 <details>
-<summary>CPU Timeline (1 unique values: 64-64 cores)</summary>
+<summary>CPU Timeline (2 unique values: 48-51 cores)</summary>
 
 ```
-1797350138 64
-1797350143 64
-1797350148 64
-1797350153 64
-1797350158 64
-1797350163 64
-1797350168 64
-1797350173 64
-1797350178 64
-1797350183 64
-1797350188 64
-1797350193 64
-1797350198 64
-1797350203 64
-1797350208 64
-1797350213 64
-1797350218 64
-1797350223 64
-1797350228 64
-1797350233 64
+1797350806 48
+1797350811 48
+1797350816 48
+1797350821 48
+1797350826 48
+1797350831 48
+1797350836 48
+1797350841 48
+1797350846 48
+1797350851 48
+1797350856 48
+1797350861 48
+1797350866 48
+1797350871 48
+1797350876 51
+1797350881 51
+1797350886 51
+1797350891 51
+1797350896 51
+1797350901 51
 ```
 </details>
 

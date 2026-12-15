@@ -3,9 +3,9 @@ layout: default
 title: musl-x64-hotspot-jdk21
 ---
 
-## musl-x64-hotspot-jdk21 - ✅ PASS
+## musl-x64-hotspot-jdk21 - ⚠️ INCOMPLETE
 
-**Date:** 2026-12-15 11:00:26 EST
+**Date:** 2026-12-15 11:12:08 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,56 +18,56 @@ title: musl-x64-hotspot-jdk21
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 51 |
-| CPU Cores (end) | 47 |
+| CPU Cores (start) | 65 |
+| CPU Cores (end) | 63 |
 | Throttling | 0% |
 
 ### Test Results
 
-#### Scenario 1: Profiler-Only ✅
+#### Scenario 1: Profiler-Only ⚠️
 | Metric | Value |
 |--------|-------|
-| Status | PASS |
-| CPU Samples | 120 |
-| Sample Rate | 2.00/sec |
-| Health Score | 125% |
-| Threads | 11 |
-| Allocations | 80 |
+| Status | N/A |
+| CPU Samples | N/A |
+| Sample Rate | N/A/sec |
+| Health Score | N/A% |
+| Threads | N/A |
+| Allocations | N/A |
 
-#### Scenario 2: Tracer+Profiler ✅
+#### Scenario 2: Tracer+Profiler ⚠️
 | Metric | Value |
 |--------|-------|
-| Status | PASS |
-| CPU Samples | 20 |
-| Sample Rate | 0.33/sec |
-| Health Score | 21% |
-| Threads | 8 |
-| Allocations | 6 |
+| Status | N/A |
+| CPU Samples | N/A |
+| Sample Rate | N/A/sec |
+| Health Score | N/A% |
+| Threads | N/A |
+| Allocations | N/A |
 
 <details>
-<summary>CPU Timeline (2 unique values: 47-51 cores)</summary>
+<summary>CPU Timeline (3 unique values: 63-65 cores)</summary>
 
 ```
-1797350145 51
-1797350150 51
-1797350155 51
-1797350160 51
-1797350165 51
-1797350170 51
-1797350175 51
-1797350180 51
-1797350185 51
-1797350190 51
-1797350195 51
-1797350200 51
-1797350205 51
-1797350210 51
-1797350215 51
-1797350220 51
-1797350225 51
-1797350230 47
-1797350235 47
-1797350240 47
+1797350793 65
+1797350798 65
+1797350803 65
+1797350808 65
+1797350813 65
+1797350818 65
+1797350823 65
+1797350828 64
+1797350833 64
+1797350838 64
+1797350843 64
+1797350848 64
+1797350854 64
+1797350859 64
+1797350864 64
+1797350869 64
+1797350874 64
+1797350879 64
+1797350884 64
+1797350889 64
 ```
 </details>
 
