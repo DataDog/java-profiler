@@ -824,7 +824,11 @@ DECLARE(VMKlass)
                   reinterpret_cast<void**>(reinterpret_cast<uintptr_t>(mirror) + _klass_mirror_offset)))
             : reinterpret_cast<const void*>(static_cast<uintptr_t>(SafeAccess::load32(
                   reinterpret_cast<int32_t*>(reinterpret_cast<uintptr_t>(mirror) + _klass_mirror_offset))));
-        return VMKlass::cast_or_null(raw);
+        VMKlass* klass = VMKlass::cast_or_null(raw);
+        if (klass == nullptr) {
+            Counters::increment(VM_MIRROR_READ_NULL);
+        }
+        return klass;
     }
 
     static VMKlass* fromHandle(uintptr_t handle) {
