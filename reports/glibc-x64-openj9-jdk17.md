@@ -5,7 +5,7 @@ title: glibc-x64-openj9-jdk17
 
 ## glibc-x64-openj9-jdk17 - ✅ PASS
 
-**Date:** 2026-12-15 14:55:33 EST
+**Date:** 2026-12-15 15:09:26 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,10 +28,10 @@ title: glibc-x64-openj9-jdk17
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 31 |
-| Sample Rate | 0.52/sec |
-| Health Score | 32% |
-| Threads | 7 |
+| CPU Samples | 24 |
+| Sample Rate | 0.40/sec |
+| Health Score | 25% |
+| Threads | 4 |
 | Allocations | 0 |
 
 #### Scenario 2: Tracer+Profiler ✅
@@ -41,33 +41,33 @@ title: glibc-x64-openj9-jdk17
 | CPU Samples | 6 |
 | Sample Rate | 0.10/sec |
 | Health Score | 6% |
-| Threads | 6 |
+| Threads | 5 |
 | Allocations | 0 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 32-32 cores)</summary>
 
 ```
-1797364197 32
-1797364202 32
-1797364207 32
-1797364212 32
-1797364217 32
-1797364222 32
-1797364227 32
-1797364232 32
-1797364237 32
-1797364242 32
-1797364247 32
-1797364252 32
-1797364257 32
-1797364262 32
-1797364267 32
-1797364272 32
-1797364277 32
-1797364282 32
-1797364287 32
-1797364292 32
+1797365059 32
+1797365064 32
+1797365069 32
+1797365074 32
+1797365079 32
+1797365084 32
+1797365089 32
+1797365094 32
+1797365099 32
+1797365104 32
+1797365109 32
+1797365114 32
+1797365119 32
+1797365124 32
+1797365129 32
+1797365134 32
+1797365139 32
+1797365144 32
+1797365149 32
+1797365154 32
 ```
 </details>
 
