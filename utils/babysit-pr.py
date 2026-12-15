@@ -658,21 +658,24 @@ def poll_once(pr_number, run_id, budget_end=None):
             return None  # a concurrent poll already applied a newer snapshot
         st.setdefault("comment_digests", {})
         st.setdefault("previous_heads", [])
-        # A force-push back to a session-replaced head replays as lag while GitHub's
-        # PR view catches up. The branch ref decides: a tip that is not the expected
-        # head means the rollback is real, so the session's old decision for that
-        # head is voided and the move is re-surfaced for a fresh decision. A tip at
-        # the expected head keeps the lag treatment — the API is merely behind.
-        if snap["pr"]["head"] != st["expected_head"] and snap["pr"]["head"] in st["previous_heads"]:
+        # A force-push back to a decided head replays as lag while the PR view catches
+        # up: previous_heads holds heads the session replaced itself, surfaced holds
+        # every head whose move decision was delivered (an externally adopted head only
+        # ever reaches surfaced). The branch ref decides: a tip off the expected head is
+        # a real return — void the stale decision and re-surface; a tip at it is lag.
+        moved = snap["pr"]["head"]
+        if moved != st["expected_head"] and (moved in st["previous_heads"]
+                                             or "head:" + moved in st["surfaced"]):
             try:
                 tip = git("ls-remote", push_destination(st), "refs/heads/" + st["branch"], check=False)
             except EnvError:
                 tip = None  # an unresolvable push endpoint proves nothing: keep the lag treatment
             if tip and tip.split()[0] != st["expected_head"]:
-                st["previous_heads"].remove(snap["pr"]["head"])
-                if "head:" + snap["pr"]["head"] in st["surfaced"]:
-                    st["surfaced"].remove("head:" + snap["pr"]["head"])
-                st["acked"].pop("head:" + snap["pr"]["head"], None)
+                if moved in st["previous_heads"]:
+                    st["previous_heads"].remove(moved)
+                if "head:" + moved in st["surfaced"]:
+                    st["surfaced"].remove("head:" + moved)
+                st["acked"].pop("head:" + moved, None)
 
         runs_seen = {}
 
