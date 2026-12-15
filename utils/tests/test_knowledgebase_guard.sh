@@ -169,6 +169,11 @@ expect "hook rejects Bits Code proxy for another repo" 2 "$BLOCK_MSG" \
   env SANDBOX_IDENTITY=sbx bash -c 'python3 -I -c "import json,sys; print(json.dumps({\"cwd\": sys.argv[3], \"tool_name\": sys.argv[1], \"tool_input\": {\"file_path\": sys.argv[2]}}))" Edit "$1" "$PWD" | CLAUDE_PROJECT_DIR=$PWD python3 .claude/hooks/protect-knowledgebase.py' _ "$REPO/.knowledgebase/memories/m.md"
 if [ -e "$TEMP_DIR/pwned" ]; then fail "hook ran other-repo proxy origin/main"; else pass; fi
 git config --unset remote.origin.repository
+# Unicode lookalike hostname (dotless i U+0131) must not execute tampered origin/main.
+git remote set-url origin "$(printf 'https://g\xc4\xb1thub.com/DataDog/java-profiler.git')"
+expect "hook rejects Unicode lookalike canonical URL" 2 "$BLOCK_MSG" \
+  hook Edit "$REPO/.knowledgebase/memories/m.md"
+if [ -e "$TEMP_DIR/pwned" ]; then fail "hook ran Unicode lookalike origin/main"; else pass; fi
 git checkout -q utils/knowledgebase-write-policy.py
 git remote set-url origin "$OLD_ORIGIN"
 git update-ref refs/remotes/origin/main "$GATE"

@@ -355,6 +355,9 @@ OLD_ORIGIN=$(git remote get-url origin)
 git remote set-url origin https://github.com/evil/java-profiler.git
 expect "pre-push rejects fork origin/main when canonical policy ref is missing" 1 "$POLICY_FETCH" \
   prepush "refs/heads/feature $STALE refs/heads/feature $R"
+git remote set-url origin "$(printf 'https://g\xc4\xb1thub.com/DataDog/java-profiler.git')"
+expect "pre-push rejects Unicode lookalike canonical URL" 1 "$POLICY_FETCH" \
+  prepush "refs/heads/feature $STALE refs/heads/feature $R"
 git remote set-url origin https://github.com/DataDog/java-profiler.git
 expect "pre-push loads from canonical origin/main without refs/ddprof-policy/main" 1 "is stale" \
   prepush "refs/heads/feature $STALE refs/heads/feature $R"
@@ -460,6 +463,11 @@ expect "shim rejects Bits Code proxy for another repo even with stale remote.ori
   env SANDBOX_IDENTITY=sbx sh -c "printf '%s\n' 'refs/heads/feature $STALE refs/heads/feature $R' | .git/hooks/pre-push origin $PROXY_OTHER_REPO"
 not_run "shim with other-repo Bits Code proxy"
 git config --unset remote.origin.repository
+LOOKALIKE_URL=$(printf 'https://g\xc4\xb1thub.com/DataDog/java-profiler.git')
+git remote set-url origin "$LOOKALIKE_URL"
+expect "shim rejects Unicode lookalike canonical URL" 1 "$POLICY_FETCH" \
+  sh -c "printf '%s\n' 'refs/heads/feature $STALE refs/heads/feature $R' | .git/hooks/pre-push origin \"$LOOKALIKE_URL\""
+not_run "shim with Unicode lookalike origin/main"
 git remote set-url origin "$OLD_ORIGIN"
 git update-ref refs/remotes/origin/main "$GATE"
 # Canonical upstream remote provides policy to shim even without refs/ddprof-policy/main.
@@ -681,6 +689,9 @@ expect "hook rejects Bits Code proxy for another repo even with stale remote.ori
   env SANDBOX_IDENTITY=sbx bash -c 'python3 -I -c "import json,sys; print(json.dumps({\"cwd\": sys.argv[2], \"tool_input\": {\"command\": sys.argv[1]}}))" "gh pr create --fill" "$PWD" | CLAUDE_PROJECT_DIR=$PWD python3 .claude/hooks/require-fresh-review.py'
 not_run "hook with other-repo Bits Code proxy"
 git config --unset remote.origin.repository
+git remote set-url origin "$(printf 'https://g\xc4\xb1thub.com/DataDog/java-profiler.git')"
+expect "hook rejects Unicode lookalike canonical URL" 2 "$POLICY_FETCH" hook "gh pr create --fill"
+not_run "hook with Unicode lookalike origin/main"
 git remote set-url origin "$OLD_ORIGIN"
 expect "hook still allows ready --undo when canonical policy ref is missing" 0 "" \
   hook "gh pr ready --undo"

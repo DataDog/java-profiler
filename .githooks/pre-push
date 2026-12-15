@@ -16,15 +16,15 @@ HEADS = "refs/heads/"
 CANONICAL_URL = re.compile(
     r"(?:https://github\.com/|ssh://git@github\.com/|git@github\.com:)"
     r"datadog/java-profiler(?:\.git)?/?",
-    re.I,
+    re.I | re.A,
 )
 SANDBOX_PROXY_GITHUB = re.compile(
     r"https://code-gen-sandbox\.datadog\.com/github\.com/datadog/java-profiler(?:\.git)?/?",
-    re.I,
+    re.I | re.A,
 )
 SANDBOX_PROXY_GITHTTP = re.compile(
     r"https://code-gen-sandbox\.datadog\.com/githttp/[0-9]+/([A-Za-z0-9_-]+)/?",
-    re.I,
+    re.I | re.A,
 )
 POLICY_REF = "refs/ddprof-policy/main"
 POLICY_FETCH = "git fetch https://github.com/DataDog/java-profiler.git main:" + POLICY_REF
@@ -76,7 +76,8 @@ def canonical_sandbox_githttp(url):
     except ValueError:
         return False
     return (base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=") == seg
-            and raw.decode("ascii", "replace").lower() == "github.com/datadog/java-profiler")
+            and raw.isascii()
+            and raw.decode("ascii").lower() == "github.com/datadog/java-profiler")
 
 
 def canonical_remote(name):

@@ -157,7 +157,7 @@ exact_commit() {
   [ -n "$oid" ] && git rev-parse --verify --quiet "${oid}^{commit}" 2>/dev/null
 }
 canonical_url() {
-  low=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
+  low=$(printf '%s' "$1" | LC_ALL=C tr 'A-Z' 'a-z')
   case "$low" in
     https://github.com/datadog/java-profiler|https://github.com/datadog/java-profiler/|https://github.com/datadog/java-profiler.git|https://github.com/datadog/java-profiler.git/) return 0 ;;
     ssh://git@github.com/datadog/java-profiler|ssh://git@github.com/datadog/java-profiler/|ssh://git@github.com/datadog/java-profiler.git|ssh://git@github.com/datadog/java-profiler.git/) return 0 ;;

@@ -146,6 +146,18 @@ git update-ref refs/remotes/origin/main "$TAMPERED"
 expect "hook rejects tampered fork origin/main" 2 "$POLICY_FETCH" hook "./gradlew build"
 if [ -e "$TEMP_DIR/pwned" ]; then fail "hook ran fork origin/main code"; else pass; fi
 
+# Unicode lookalike hostname (dotless i U+0131 -> xn--gthub-n4a.com) must never match canonical.
+LOOKALIKE_URL=$(printf 'https://g\xc4\xb1thub.com/DataDog/java-profiler.git')
+git remote set-url origin "$LOOKALIKE_URL"
+expect "hook rejects Unicode lookalike canonical URL" 2 "$POLICY_FETCH" hook "./gradlew build"
+if [ -e "$TEMP_DIR/pwned" ]; then fail "hook ran Unicode lookalike origin/main code"; else pass; fi
+LOOKALIKE_PROXY=$(printf 'https://code-gen-sandbox.datadog.com/g\xc4\xb1thub.com/DataDog/java-profiler.git')
+git remote set-url origin "$LOOKALIKE_PROXY"
+expect "hook rejects Unicode lookalike Bits Code proxy URL" 2 "$POLICY_FETCH" \
+  env SANDBOX_IDENTITY=sbx bash -c 'python3 -I -c "import json,sys; print(json.dumps({\"cwd\": sys.argv[2], \"tool_input\": {\"command\": sys.argv[1]}}))" "./gradlew build" "$PWD" | CLAUDE_PROJECT_DIR=$PWD python3 .claude/hooks/require-gradle-wrapper.py'
+if [ -e "$TEMP_DIR/pwned" ]; then fail "hook ran Unicode lookalike proxy code"; else pass; fi
+git remote set-url origin https://github.com/evil/java-profiler.git
+
 # Fork origin + canonical upstream loads from refs/remotes/upstream/main, ignoring fork origin/main.
 git remote add upstream https://github.com/DataDog/java-profiler.git
 git update-ref refs/remotes/upstream/main "$GATE"
