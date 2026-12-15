@@ -336,7 +336,10 @@ Caveats:
   `<DIRECT_ACCESS>` is a
   plain load for callers inside a `sigsetjmp` window: `walkVM`,
   `getJavaTraceAsync`, `walkCurrentJavaStack` and `protectedWalk`. There, a
-  fault ends the walk at that frame. Debug builds assert an active window on
+  fault ends the walk at that frame. In `walkVM`, a partly mapped `VMThread`
+  faults on its first read, so the sample loses its native frames.
+  `STACKWALK_LONGJMP_RECOVERED` counts it together with all other recovered faults.
+  Debug builds assert an active window on
   `<DIRECT_ACCESS>`. The vtable receiver capture keeps SafeAccess, so that a fault
   drops only the receiver frame (see below). So does the nmethod range check in
   the CodeHeap probe for that capture before the ASGCT retry in

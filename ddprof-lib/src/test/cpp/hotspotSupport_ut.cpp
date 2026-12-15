@@ -19,6 +19,7 @@
 #include "../../main/cpp/hotspot/vmStructs.inline.h"
 #include "../../main/cpp/threadLocalData.inline.h"
 #include "protectedWindowTestSupport.h"
+#include "safeAccessTestSupport.h"
 
 static constexpr char HOTSPOT_SUPPORT_TEST_NAME[] = "HotspotSupportTest";
 class HotspotSupportGlobalSetup {
@@ -642,6 +643,26 @@ public:
     UnreadablePage& operator=(const UnreadablePage&) = delete;
     void* addr() const { return _addr; }
 };
+
+// The receiver capture keeps SAFE_ACCESS inside the window: a readable Klass whose name
+// points at an unmapped page drops only the receiver, without reaching the landing pad.
+TEST_F(VtableReceiverCaptureTest, UnreadableReceiverNameIsDroppedWithoutEndingTheWalk) {
+    UnreadablePage page;
+    ASSERT_NE(MAP_FAILED, page.addr());
+    ProfilerFaultHandlersScope handlers;
+    _klass = page.addr();
+    EXPECT_EQ(nullptr, capture()) << "capture() also fails if the fault reached the landing pad";
+}
+
+// load_then_cast<SAFE_ACCESS> reads the slot itself through SafeAccess, so an unreadable
+// slot yields nullptr outside any window.
+TEST_F(VtableReceiverCaptureTest, SafeLoadThenCastReturnsNullForAnUnreadableSlot) {
+    UnreadablePage page;
+    ASSERT_NE(MAP_FAILED, page.addr());
+    // A plain slot load crashes under this handler instead of resuming in place.
+    ScopedSafeAccessHandler handler("SafeLoadThenCastReturnsNullForAnUnreadableSlot");
+    EXPECT_EQ(nullptr, VMSymbol::load_then_cast<SAFE_ACCESS>(page.addr()));
+}
 
 TEST_P(AsgctVtableReceiverTest, VmReceiverPrefixReservesTheStubAtShallowDepth) {
     // Keep the native-transition anchor empty so the walk stays on the interrupted leaf.

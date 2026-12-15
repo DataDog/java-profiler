@@ -27,6 +27,15 @@ char *NativeFunc::create(const char *name, short lib_index) {
 
 void NativeFunc::destroy(char *name) { free(from(name)); }
 
+// The DIRECT_ACCESS load of read_mark(). Under the sanitizers it stays out of line and
+// uninstrumented: a walk can read a NativeFunc that a library unload has freed.
+#ifdef ASAN_ENABLED
+NOINLINE NOSANITIZE_UNTRUSTED_LOAD
+#endif
+static int32_t loadMarkPrefix(const int32_t* prefix) {
+  return *prefix;
+}
+
 template <MemoryAccess access>
 char NativeFunc::read_mark(const char* name) {
   if (name == nullptr) {
@@ -42,7 +51,7 @@ char NativeFunc::read_mark(const char* name) {
     prefix = SafeAccess::safeFetch32((int32_t*)func, 0);
   } else {
     assert(ProfiledThread::current() != nullptr && ProfiledThread::current()->isProtected());
-    prefix = *(const int32_t*)func;
+    prefix = loadMarkPrefix(reinterpret_cast<const int32_t*>(func));
   }
   // Extract mark byte: shift right by 16 bits to skip lib_index (2 bytes), mask to 1 byte
   return (char)((prefix >> 16) & 0xFF);

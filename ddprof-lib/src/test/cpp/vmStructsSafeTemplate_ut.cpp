@@ -5,6 +5,7 @@
 
 #include <gtest/gtest.h>
 
+#include "../../main/cpp/codeCache.h"
 #include "../../main/cpp/counters.h"
 #include "../../main/cpp/hotspot/klassTraceId.h"
 #include "../../main/cpp/hotspot/vmStructs.inline.h"
@@ -218,6 +219,22 @@ TEST_F(VMStructsSafeTemplateTest, KlassTraceIdReadHonorsSafe) {
         after_fault = true;
     }));
     EXPECT_FALSE(after_fault);
+}
+
+// read_mark<DIRECT_ACCESS> reads the mark inside a window. A walk can read a NativeFunc
+// that a library unload freed: under ASan the plain load must not report from the walk.
+TEST_F(VMStructsSafeTemplateTest, PlainReadMarkReadsLiveAndFreedNativeFuncs) {
+    char* name = NativeFunc::create("plain_read_mark", 1);
+    ASSERT_NE(nullptr, name);
+    NativeFunc::set_mark(name, MARK_INTERPRETER);
+    char mark = 0;
+    ASSERT_TRUE(runInProtectedWindow(_pt, [&] { mark = NativeFunc::read_mark<DIRECT_ACCESS>(name); }));
+    EXPECT_EQ(MARK_INTERPRETER, mark);
+    NativeFunc::destroy(name);
+#ifdef ASAN_ENABLED
+    volatile char sink = 0;
+    EXPECT_TRUE(runInProtectedWindow(_pt, [&] { sink = NativeFunc::read_mark<DIRECT_ACCESS>(name); }));
+#endif
 }
 
 #ifdef DEBUG
