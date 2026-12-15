@@ -5,7 +5,7 @@ title: glibc-x64-hotspot-jdk8
 
 ## glibc-x64-hotspot-jdk8 - ✅ PASS
 
-**Date:** 2026-12-15 12:15:22 EST
+**Date:** 2026-12-15 13:04:08 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: glibc-x64-hotspot-jdk8
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 75 |
-| CPU Cores (end) | 77 |
+| CPU Cores (start) | 32 |
+| CPU Cores (end) | 32 |
 | Throttling | 0% |
 
 ### Test Results
@@ -38,36 +38,36 @@ title: glibc-x64-hotspot-jdk8
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 37 |
-| Sample Rate | 0.62/sec |
-| Health Score | 39% |
-| Threads | 7 |
+| CPU Samples | 91 |
+| Sample Rate | 1.52/sec |
+| Health Score | 95% |
+| Threads | 9 |
 | Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (2 unique values: 75-77 cores)</summary>
+<summary>CPU Timeline (1 unique values: 32-32 cores)</summary>
 
 ```
-1797354608 75
-1797354613 75
-1797354618 75
-1797354623 75
-1797354628 75
-1797354633 75
-1797354638 75
-1797354643 75
-1797354648 75
-1797354653 75
-1797354658 75
-1797354663 75
-1797354668 75
-1797354673 75
-1797354678 75
-1797354683 75
-1797354688 75
-1797354693 75
-1797354698 75
-1797354703 77
+1797357517 32
+1797357522 32
+1797357527 32
+1797357532 32
+1797357537 32
+1797357542 32
+1797357547 32
+1797357552 32
+1797357557 32
+1797357562 32
+1797357567 32
+1797357572 32
+1797357577 32
+1797357582 32
+1797357587 32
+1797357592 32
+1797357597 32
+1797357602 32
+1797357607 32
+1797357612 32
 ```
 </details>
 
