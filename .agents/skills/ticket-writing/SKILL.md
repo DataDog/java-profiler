@@ -74,7 +74,7 @@ The `pr-writing` skill's style rules apply to every ticket text and comment.
 | In Review | Every planned PR is open and review is requested, after the pre-PR review gate |
 | Blocked | A dependency outside the assignee's control, such as another team or an external decision, stops all work |
 | Done | Every acceptance criterion has recorded passing evidence, including any `production-check` criteria |
-| Won't Fix | The team will not address the ticket, or the engineer withdrew the change after a failed production check; record why. For a withdrawn change, settle `fixVersion` first, as [Deploy](../../../doc/WorkTracking.md#deploy--ship-and-verify-in-production) step 3 describes |
+| Won't Fix | The team will not address the ticket, or the engineer withdrew the change after a failed production check; record why. For a withdrawn change, keep the ticket In Review and set or clear `fixVersion` as [Deploy](../../../doc/WorkTracking.md#deploy--ship-and-verify-in-production) step 3 describes |
 
 - Move the status in the same session as the event that causes it, and say so in the
   comment.
@@ -87,9 +87,11 @@ The `pr-writing` skill's style rules apply to every ticket text and comment.
   every child is Done or Won't Fix and every criterion on the parent has passing
   evidence. It also needs delivered work with passing evidence: a Done child, or a
   parent criterion that verifies new work on the parent. Move the parent to Won't Fix
-  when every child is Won't Fix and the parent has no such work. When the team no
-  longer pursues the outcome, move each open child to Won't Fix with the reason, then
-  the parent.
+  when every child is Won't Fix and no parent criterion verifies new work on the
+  parent. When the team no longer pursues the outcome, move each open child with no
+  merged change to Won't Fix with the reason. A child with a merged change completes
+  its production checks, or the engineer withdraws it as Deploy step 3 describes. Then
+  move the parent to Won't Fix.
 - A merged PR with production checks still pending stays In Review. Its comment lists
   the pending checks. Merging alone is never Done.
 - When an artifact change merges, record the intended version as described in

@@ -232,10 +232,10 @@ result alone does not confirm coverage of the required checks.
      including the independent verifier. It then goes through steps 1 and 2.
      It needs fresh passing evidence for every acceptance criterion.
    - **Withdrawn:** record why on the ticket. For a library artifact change,
-     keep the ticket In Review until the first release after the revert commit
-     is published. If a published release contains the change, keep
-     `fixVersion` and record the revert commit and that first release.
-     Otherwise clear `fixVersion`. Then move the ticket to Won't Fix, not
+     keep the ticket In Review until a published release contains the revert
+     commit. For such a change, if a published release contains the change,
+     keep `fixVersion` and record the revert commit and the first release that
+     contains it. Otherwise clear `fixVersion`. Then move the ticket to Won't Fix, not
      Done. Track any separate corrective work in a linked Intent ticket.
 
    Run each recheck on a release, run, or session that includes the candidate,
@@ -297,7 +297,7 @@ The phases describe the work; Jira status describes where the ticket stands.
 | In Review | Every planned PR is open and review is requested after the pre-PR gate. After merge, keep this status while production checks are pending. |
 | Blocked | An external dependency outside the assignee's control stops all work. If only part is blocked, record it without changing status. |
 | Done | Every acceptance criterion has recorded passing evidence, including any required production checks. Merge alone does not qualify. |
-| Won't Fix | The team will not address the ticket, or the engineer withdrew the change after a failed production check. Record why on the ticket. For a withdrawn change, settle `fixVersion` first, as Deploy step 3 describes. |
+| Won't Fix | The team will not address the ticket, or the engineer withdrew the change after a failed production check. Record why on the ticket. For a withdrawn change, keep the ticket In Review and set or clear `fixVersion` as [Deploy](#deploy--ship-and-verify-in-production) step 3 describes. |
 
 ## Gaps
 
