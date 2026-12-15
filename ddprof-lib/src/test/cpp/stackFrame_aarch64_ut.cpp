@@ -5,6 +5,9 @@
 
 #include <gtest/gtest.h>
 #include "stackFrame.h"
+#include <algorithm>
+#include <iterator>
+#include <vector>
 
 #ifdef __aarch64__
 
@@ -80,6 +83,21 @@ TEST(StackFrameArgumentsTest, ArraycopyDoesNotProbeBackwardOrDistantBranchTarget
         uintptr_t sp = 0x1000;
         frame.adjustSP(code, code + 3, sp);
         EXPECT_EQ(0x1010u, sp);
+    }
+}
+
+TEST(StackFrameArgumentsTest, ArraycopyAcceptsBranchTargetsAtTheWindowLimits) {
+    for (instruction_t words : {1u, 256u}) { // cbnz x0, +4 and +1024 bytes
+        SCOPED_TRACE(words);
+        std::vector<instruction_t> code(262, 0xd503201f);
+        const instruction_t prefix[] = {0xa9bf07e0, 0xa9bf07e0, 0x94000000, 0xa8c107e0,
+                                        0xb5000000u | (words << 5), 0xa8c107e0, 0x14000002};
+        std::copy(std::begin(prefix), std::end(prefix), code.begin());
+        code[4 + words] = 0xa8c107e0;
+        StackFrame frame(nullptr);
+        uintptr_t sp = 0x1000;
+        frame.adjustSP(code.data(), code.data() + 3, sp);
+        EXPECT_EQ(0x1020u, sp);
     }
 }
 

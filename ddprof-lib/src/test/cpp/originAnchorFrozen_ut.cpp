@@ -765,8 +765,8 @@ protected:
         _mutable_data_offset = _data_offset = -1;
         _nmethod_metadata_offset = blob2Offset(&scope_data.metadata_offset);
         _nmethod_orig_pc_offset = blob2Offset(&scope_data.orig_pc_offset);
-        _nmethod_deopt_handler_entry_offset = blob2Offset(&scope_data.deopt_entry);
-        _nmethod_deopt_handler_offset = _nmethod_deopt_mh_handler_offset = -1;
+        _nmethod_deopt_handler_offset = blob2Offset(&scope_data.deopt_entry);
+        _nmethod_deopt_mh_handler_offset = -1;
         _nmethod_deopt_handler_address = _nmethod_deopt_mh_handler_address = -1;
         ASSERT_EQ(8, blob(2)->frameSize());
 

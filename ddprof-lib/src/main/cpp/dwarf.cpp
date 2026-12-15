@@ -85,9 +85,9 @@ enum {
   DW_EH_PE_omit = 0xff,
 };
 
-// Parser-only pc_off state after DW_CFA_register moved the return address to a
-// register the walker does not track; addRecord() marks such rows DW_REG_INVALID
-// so the walk stops there instead of trusting a stale LR or stack slot.
+// pc_off for a return-address rule the walker cannot evaluate (another register, an
+// expression, a value rule); addRecord() marks such rows DW_REG_INVALID so the walk
+// stops there instead of trusting a stale LR or stack slot.
 static const int DW_PC_UNTRACKED = DW_LINK_REGISTER + 1;
 
 FrameDesc FrameDesc::empty_frame = {0, DW_REG_SP | EMPTY_FRAME_SIZE << 8,
@@ -311,6 +311,8 @@ DwarfParser::CieInfo DwarfParser::parseCie() {
     _ptr += 2;  // address_size, segment_selector_size
   }
 
+  // A header field that does not terminate within the CIE or 32 bits leaves _ptr mid-field.
+  _truncated = false;
   cie.code_align = getLeb(cie_end);
   cie.data_align = getSLeb(cie_end);
   // Neither factor is ever legitimately zero: code_align multiplies every
@@ -335,7 +337,7 @@ DwarfParser::CieInfo DwarfParser::parseCie() {
     if (augmentation_size > static_cast<size_t>(cie_end - _ptr)) return cie;
     _ptr += augmentation_size;
   }
-  _truncated = false;
+  if (_truncated) return cie;
   parseInstructions(0, cie_end, cie, &cie.initial);
   // A rule whose operand is cut off would read 0, e.g. a return address at CFA+0.
   if (_truncated) { _ptr = cie_end; return cie; }
@@ -478,11 +480,17 @@ void DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         }
         break;
       }
-      case DW_CFA_undefined:
-        if (getLeb() == DW_REG_FP) {
+      case DW_CFA_undefined: {
+        u32 reg = getLeb();
+        if (reg == DW_REG_FP) {
           fp_off = DW_SAME_FP;
+        } else if (reg == DW_REG_PC) {
+          // An undefined return address marks the outermost frame: no caller to unwind to.
+          pc_off = DW_PC_UNTRACKED;
+          pc_expr = 0;
         }
         break;
+      }
       case DW_CFA_register:
         if (getLeb() == DW_REG_PC) {
           pc_off = DW_PC_UNTRACKED;
@@ -522,8 +530,13 @@ void DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         if (_ptr > _section_end) { _ptr = _section_end; _truncated = true; }
         break;
       }
+      // A return-address rule the walker cannot evaluate ends the walk at its rows,
+      // rather than leaving an earlier (possibly CIE-inherited) slot active.
       case DW_CFA_expression:
-        skipLeb();
+        if (getLeb() == DW_REG_PC) {
+          pc_off = DW_PC_UNTRACKED;
+          pc_expr = 0;
+        }
         _ptr += getLeb();
         if (_ptr > _section_end) { _ptr = _section_end; _truncated = true; }
         break;
@@ -549,15 +562,22 @@ void DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         break;
       case DW_CFA_val_offset:
       case DW_CFA_val_offset_sf:
-        skipLeb();
+        if (getLeb() == DW_REG_PC) {
+          pc_off = DW_PC_UNTRACKED;
+          pc_expr = 0;
+        }
         skipLeb();
         break;
       case DW_CFA_val_expression:
         if (getLeb() == DW_REG_PC) {
           int expr_off = parseExpression();
-          if (expr_off != 0) {
+          if (DW_PC_EXPRESSION_SUPPORTED && expr_off != 0) {
             pc_off = INITIAL_PC_OFFSET;
             pc_expr = expr_off;
+          } else {
+            // An LR-relative expression (aarch64, any offset) or one parseExpression rejected.
+            pc_off = DW_PC_UNTRACKED;
+            pc_expr = 0;
           }
         } else {
           _ptr += getLeb();

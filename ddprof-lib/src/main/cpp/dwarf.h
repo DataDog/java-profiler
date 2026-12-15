@@ -33,6 +33,8 @@ const int EMPTY_FRAME_SIZE = DW_STACK_SLOT;
 const int LINKED_FRAME_SIZE = 2 * DW_STACK_SLOT;
 const int LINKED_FRAME_CLANG_SIZE = LINKED_FRAME_SIZE;
 const int INITIAL_PC_OFFSET = -EMPTY_FRAME_SIZE;
+// DW_OP_breg<DW_REG_PC> names RIP, so a return-address expression is relative to the walking pc.
+const bool DW_PC_EXPRESSION_SUPPORTED = true;
 
 #elif defined(__aarch64__)
 
@@ -45,6 +47,8 @@ const int EMPTY_FRAME_SIZE = 0;
 const int LINKED_FRAME_SIZE = 0;
 const int LINKED_FRAME_CLANG_SIZE = 2 * DW_STACK_SLOT;  // clang uses different frame layout than GCC
 const int INITIAL_PC_OFFSET = DW_LINK_REGISTER;
+// DW_OP_breg30 names LR, not the pc; rows with such an expression end the walk.
+const bool DW_PC_EXPRESSION_SUPPORTED = false;
 
 #else
 
@@ -57,6 +61,7 @@ const int EMPTY_FRAME_SIZE = 0;
 const int LINKED_FRAME_SIZE = 0;
 const int LINKED_FRAME_CLANG_SIZE = LINKED_FRAME_SIZE;
 const int INITIAL_PC_OFFSET = DW_LINK_REGISTER;
+const bool DW_PC_EXPRESSION_SUPPORTED = false;
 
 #endif
 
@@ -252,6 +257,7 @@ class DwarfParser {
                 return result;
             }
         }
+        _truncated = true;
         return result;
     }
 
@@ -288,6 +294,7 @@ class DwarfParser {
                 return result;
             }
         }
+        _truncated = true;
         return result;
     }
 

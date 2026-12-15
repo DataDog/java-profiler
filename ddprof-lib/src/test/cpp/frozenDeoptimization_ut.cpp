@@ -10,14 +10,14 @@
 
 class VMStructsTestAccessor {
 public:
-    static std::array<offset*, 9> deoptimizationOffsets() {
+    static std::array<offset*, 8> deoptimizationOffsets() {
         return {{&VMStructs::_nmethod_orig_pc_offset,
                  &VMStructs::_nmethod_deopt_handler_address,
                  &VMStructs::_nmethod_deopt_mh_handler_address,
                  &VMStructs::_nmethod_deopt_handler_offset,
                  &VMStructs::_nmethod_deopt_mh_handler_offset,
                  &VMStructs::_code_address, &VMStructs::_code_offset,
-                 &VMStructs::_blob_size_offset, &VMStructs::_nmethod_deopt_handler_entry_offset}};
+                 &VMStructs::_blob_size_offset}};
     }
 };
 
@@ -42,20 +42,19 @@ protected:
 
     alignas(16) char blob[512] = {};
     uintptr_t stack[16] = {};
-    std::array<offset*, 9> fields = VMStructsTestAccessor::deoptimizationOffsets();
-    std::array<offset, 9> saved;
+    std::array<offset*, 8> fields = VMStructsTestAccessor::deoptimizationOffsets();
+    std::array<offset, 8> saved;
 
     void SetUp() override {
         for (size_t i = 0; i < fields.size(); i++) saved[i] = *fields[i];
         *fields[0] = offsetof(Metadata, original_slot);
         *fields[1] = GetParam() ? -1 : offsetof(Metadata, handler);
         *fields[2] = GetParam() ? -1 : offsetof(Metadata, mh_handler);
-        *fields[3] = GetParam() == 1 ? offsetof(Metadata, handler_offset) : -1;
+        *fields[3] = GetParam() ? offsetof(Metadata, handler_offset) : -1;
         *fields[4] = GetParam() == 1 ? offsetof(Metadata, mh_handler_offset) : -1;
         *fields[5] = GetParam() ? -1 : offsetof(Metadata, code);
         *fields[6] = GetParam() ? offsetof(Metadata, code_offset) : -1;
         *fields[7] = offsetof(Metadata, size);
-        *fields[8] = GetParam() == 2 ? offsetof(Metadata, handler_offset) : -1;
         metadata().size = sizeof(blob);
         metadata().original_slot = 0;
         metadata().code = blob + 128;
@@ -155,8 +154,7 @@ TEST_P(FrozenDeoptimizationTest, MissingMetadataDeclinesRecovery) {
     *fields[0] = -1;
     EXPECT_EQ(nullptr, resolve(blob + 256));
     *fields[0] = offsetof(Metadata, original_slot);
-    *fields[2] = *fields[4] = -1;
-    *fields[8] = -1;
+    *fields[1] = *fields[2] = *fields[3] = *fields[4] = -1;
     EXPECT_EQ(nullptr, resolve(blob + 256));
 }
 

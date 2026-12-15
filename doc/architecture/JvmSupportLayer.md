@@ -216,9 +216,11 @@ never read the saved pair below the restored SP. The epilogue repair applies to
 exact interrupted PCs, while recovered return addresses keep the normal
 compiled-frame path.
 
-Linux arm64's vDSO `__kernel_rt_sigreturn` omits DWARF metadata.
-`SignalFrame::decode` in `signalFrame_linux.cpp` recognizes its instruction pair
-and validates the `siginfo_t`/`ucontext_t` layout before returning saved registers.
+Current Linux arm64 kernels ship no DWARF metadata for the vDSO's
+`__kernel_rt_sigreturn`. A kernel that marks it as a signal frame takes the CFI
+path instead. `SignalFrame::decode` in `signalFrame_linux.cpp` recognizes its
+instruction pair and validates the `siginfo_t`/`ucontext_t` layout before
+returning saved registers.
 
 The shared native step applies recovered PC, SP, FP and register-context provenance;
 unsupported ABIs return `NOT_SIGNAL` without probing code or stack memory.
@@ -247,9 +249,8 @@ continue through that restorer. `OS::replaceCrashHandler` does not set it.
 A row explicitly marked as a signal frame follows its CFI instead. Other syscall
 numbers do not activate this fallback.
 Custom-restorer instruction probes, including anonymous mappings without a
-`CodeCache`, run only on HotSpot/OpenJ9, where the profiler installs safefetch
-recovery handlers. Other VMs retain their CFI/FP fallback without probing
-untrusted instruction addresses outside the known vDSO.
+`CodeCache`, run on every JVM. Their reads go through `SafeAccess`, which the
+profiler's fault handler recovers.
 
 The walker does not run the `enterSpecial` decoders below on each sample.
 `ContEntryTable` runs them once, at every instruction offset of the wrapper, and

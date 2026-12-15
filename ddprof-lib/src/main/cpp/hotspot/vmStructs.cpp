@@ -816,11 +816,10 @@ const void* VMNMethod::originalPC(const void* pc, uintptr_t unextended_sp, uintp
     if (_nmethod_orig_pc_offset < 0) return nullptr;
     const void* deopt;
     const void* deopt_mh;
-    if (_nmethod_deopt_handler_entry_offset >= 0) {
-        deopt = deopt_mh = at(*(int*)at(_nmethod_deopt_handler_entry_offset));
-    } else if (_nmethod_deopt_handler_offset >= 0 && _nmethod_deopt_mh_handler_offset >= 0) {
+    if (_nmethod_deopt_handler_offset >= 0) {
+        // JDK 26+ exports a single handler entry and no method-handle handler.
         deopt = at(*(int*)at(_nmethod_deopt_handler_offset));
-        deopt_mh = at(*(int*)at(_nmethod_deopt_mh_handler_offset));
+        deopt_mh = _nmethod_deopt_mh_handler_offset >= 0 ? at(*(int*)at(_nmethod_deopt_mh_handler_offset)) : deopt;
     } else if (_nmethod_deopt_handler_address >= 0 && _nmethod_deopt_mh_handler_address >= 0) {
         deopt = *(const void**)at(_nmethod_deopt_handler_address);
         deopt_mh = *(const void**)at(_nmethod_deopt_mh_handler_address);

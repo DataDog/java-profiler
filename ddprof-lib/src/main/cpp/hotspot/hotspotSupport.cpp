@@ -308,7 +308,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                         StackWalkFeatures features, EventType event_type,
                         const void* entry_pc, bool pc_is_return_address,
                         uintptr_t sp, uintptr_t fp, int lock_index, bool* truncated,
-                        bool seeded_from_anchor) {
+                        bool seeded_from_anchor, bool* deopt_recovered) {
 
     // VMStructs is only available for hotspot JVM
     assert(VM::isHotspot());
@@ -916,7 +916,17 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                         continue;
                     }
 
-                    int scope_offset = nm->findScopeOffset(walk_pc.raw());
+                    // sp is the unextended sp: an interpreted callee's sender sp comes from fp[sender_sp_offset],
+                    // and compiled frames keep sp == unextended sp, except at aarch64 JDK 8 MH call sites,
+                    // whose deopt handler isDeoptPc() does not map (see there).
+                    const void* scope_pc = nm->scopePc(walk_pc.raw(), sp);
+                    if (scope_pc != walk_pc.raw()) {
+                        Counters::increment(WALKVM_DEOPT_ORIGINAL_PC);
+                        if (deopt_recovered != nullptr) {
+                            *deopt_recovered = true;
+                        }
+                    }
+                    int scope_offset = nm->findScopeOffset(scope_pc);
                     if (scope_offset > 0) {
                         depth--;
                         ScopeDesc scope(nm);
@@ -1357,11 +1367,13 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
     return depth;
 }
 
-// call_stub is unsafe to walk; a sample standing in it ends with a call_stub frame.
-static bool reportCallStub(const void* pc, ASGCT_CallFrame* frames) {
+// call_stub is unsafe to walk; a sample standing in it ends with a call_stub frame,
+// truncated because the Java frames below call_stub are not walked.
+static bool reportCallStub(const void* pc, ASGCT_CallFrame* frames, bool* truncated) {
   if (!JitCodeCache::isCallStub(pc)) return false;
   frames->bci = BCI_ERROR;
   frames->method_id = (jmethodID) "call_stub";
+  if (truncated != nullptr) *truncated = true;
   return true;
 }
 
@@ -1401,7 +1413,7 @@ int HotspotSupport::getJavaTraceAsync(void *ucontext, ASGCT_CallFrame *frames,
   // unconditionally restores on scope exit -- covering every return here,
   // the same way it covers a recovered fault.
   if (ucontext != NULL) {
-    if (reportCallStub((const void *)ctx_snapshot.pc(), frames)) return 1;
+    if (reportCallStub((const void *)ctx_snapshot.pc(), frames, truncated)) return 1;
 
     if (!VMStructs::isSafeToWalk(ctx_snapshot.pc())) {
       frames->bci = BCI_NATIVE_FRAME;
@@ -1426,7 +1438,7 @@ int HotspotSupport::getJavaTraceAsync(void *ucontext, ASGCT_CallFrame *frames,
   bool in_java = (state == _thread_in_Java || state == _thread_in_Java_trans);
   if (in_java && java_ctx->sp != 0) {
     // A context restored at a signal frame can stand in call_stub too.
-    if (reportCallStub(java_ctx->pc, frames)) return 1;
+    if (reportCallStub(java_ctx->pc, frames, truncated)) return 1;
     // skip ahead to the Java frames before calling AGCT.
     frame.restore((uintptr_t)java_ctx->pc, java_ctx->sp, java_ctx->fp);
     // ASGCT retries read frame.link(); ctx_snapshot restores the signal context's own LR.
@@ -1773,7 +1785,7 @@ int HotspotSupport::walkCurrentJavaStack(StackWalkRequest& request) {
   // The anchor pc is where the last Java frame resumes, i.e. a return address.
   int depth = walkVM(nullptr, frames, max_depth, features, eventTypeFromBCI(event_type),
                      pc, /*pc_is_return_address=*/true, sp, fp, lock_index, truncated,
-                     /*seeded_from_anchor=*/true);
+                     /*seeded_from_anchor=*/true, request.deopt_recovered);
   // Unlike a signal-time walk, this thread can still be walked by GetStackTrace,
   // which gets the whole stack: prefer that over a walk that lost frames.
   return isSafeAllocationStack(frames, depth) ? depth : 0;
