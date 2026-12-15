@@ -3,9 +3,9 @@ layout: default
 title: musl-arm64-hotspot-jdk11
 ---
 
-## musl-arm64-hotspot-jdk11 - ✅ PASS
+## musl-arm64-hotspot-jdk11 - ⚠️ INCOMPLETE
 
-**Date:** 2026-12-15 14:35:28 EST
+**Date:** 2026-12-15 14:53:17 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,56 +18,56 @@ title: musl-arm64-hotspot-jdk11
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 52 |
-| CPU Cores (end) | 20 |
+| CPU Cores (start) | 59 |
+| CPU Cores (end) | 59 |
 | Throttling | 0% |
 
 ### Test Results
 
-#### Scenario 1: Profiler-Only ✅
+#### Scenario 1: Profiler-Only ⚠️
 | Metric | Value |
 |--------|-------|
-| Status | PASS |
-| CPU Samples | 105 |
-| Sample Rate | 1.75/sec |
-| Health Score | 109% |
-| Threads | 9 |
-| Allocations | 62 |
+| Status | N/A |
+| CPU Samples | N/A |
+| Sample Rate | N/A/sec |
+| Health Score | N/A% |
+| Threads | N/A |
+| Allocations | N/A |
 
-#### Scenario 2: Tracer+Profiler ✅
+#### Scenario 2: Tracer+Profiler ⚠️
 | Metric | Value |
 |--------|-------|
-| Status | PASS |
-| CPU Samples | 29 |
-| Sample Rate | 0.48/sec |
-| Health Score | 30% |
-| Threads | 8 |
-| Allocations | 26 |
+| Status | N/A |
+| CPU Samples | N/A |
+| Sample Rate | N/A/sec |
+| Health Score | N/A% |
+| Threads | N/A |
+| Allocations | N/A |
 
 <details>
-<summary>CPU Timeline (2 unique values: 20-52 cores)</summary>
+<summary>CPU Timeline (1 unique values: 59-59 cores)</summary>
 
 ```
-1797363094 52
-1797363099 52
-1797363104 52
-1797363109 52
-1797363114 52
-1797363119 52
-1797363124 52
-1797363129 20
-1797363134 20
-1797363139 20
-1797363144 20
-1797363150 20
-1797363155 20
-1797363160 20
-1797363165 20
-1797363170 20
-1797363175 20
-1797363180 20
-1797363185 20
-1797363190 20
+1797364210 59
+1797364215 59
+1797364220 59
+1797364225 59
+1797364230 59
+1797364235 59
+1797364240 59
+1797364245 59
+1797364250 59
+1797364255 59
+1797364260 59
+1797364265 59
+1797364270 59
+1797364275 59
+1797364280 59
+1797364285 59
+1797364290 59
+1797364295 59
+1797364300 59
+1797364305 59
 ```
 </details>
 
