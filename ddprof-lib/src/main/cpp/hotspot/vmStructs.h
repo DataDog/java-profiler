@@ -175,11 +175,21 @@ T* cast_or_null(const void* ptr) {
         field_with_version(_cont_entry_parent_offset,  offset,  27, MAX_VERSION, MATCH_SYMBOLS("_parent"))    \
     type_end()
 
-// Continuation-recovery metadata that a JDK 21+ build may not export. Callers treat -1 as
-// unknown (possible OSR, unknown stack arguments), so these stay out of verify_offsets().
+// Fields a supported build may not export, so they stay out of verify_offsets(). Callers treat -1
+// as unknown: continuation recovery assumes possible OSR and unknown stack arguments, and
+// VMNMethod::scopePc() decodes deoptimized frames from the handler pc, losing their inlined frames.
 #define DECLARE_OPTIONAL_TYPE_FIELD_DO(type_begin, field, field_with_version, type_end) \
     type_begin(VMNMethod, MATCH_SYMBOLS("CompiledMethod", "nmethod"))                \
         field_with_version(_nmethod_entry_bci_offset, offset, 21, MAX_VERSION, MATCH_SYMBOLS("_entry_bci")) \
+        field(_nmethod_orig_pc_offset, offset, MATCH_SYMBOLS("_orig_pc_offset"))                                    \
+        field_with_version(_nmethod_deopt_handler_address, offset, 9, 22, MATCH_SYMBOLS("_deopt_handler_begin"))    \
+        field_with_version(_nmethod_deopt_mh_handler_address, offset, 9, 22,                                        \
+                           MATCH_SYMBOLS("_deopt_mh_handler_begin"))                                                \
+        field_with_version(_nmethod_deopt_handler_offset, offset, 23, MAX_VERSION,                                  \
+                           MATCH_SYMBOLS("_deoptimize_offset", "_deopt_handler_offset",                             \
+                                         "_deopt_handler_entry_offset"))                                            \
+        field_with_version(_nmethod_deopt_mh_handler_offset, offset, 23, 25,                                        \
+                           MATCH_SYMBOLS("_deopt_mh_handler_offset"))                                               \
     type_end()                                                                     \
     type_begin(VMConstMethod, MATCH_SYMBOLS("ConstMethod"))                        \
         field_with_version(_constmethod_stack_arg_slots_offset, offset, 21, MAX_VERSION, MATCH_SYMBOLS("_num_stack_arg_slots")) \
@@ -1329,6 +1339,36 @@ DECLARE(VMNMethod)
     }
 
     int findScopeOffset(const void* pc);
+
+    // True if pc is a deopt handler entry that frame::deoptimize() writes over
+    // the return address of a frame of this nmethod still on a stack.
+    bool isDeoptPc(const void* pc) {
+        // JDK 8 and 23+ use offsets from the nmethod header. JDK 8's MH handler is not mapped on
+        // any architecture: aarch64 JDK 8 keeps the unextended sp of an MH call site in fp, not sp.
+        if (_nmethod_deopt_handler_offset >= 0) {
+            return pc == at(*reinterpret_cast<const int*>(at(_nmethod_deopt_handler_offset))) ||
+                   (_nmethod_deopt_mh_handler_offset >= 0 &&
+                    pc == at(*reinterpret_cast<const int*>(at(_nmethod_deopt_mh_handler_offset))));
+        }
+        return (_nmethod_deopt_handler_address >= 0 &&
+                pc == *reinterpret_cast<const void* const*>(at(_nmethod_deopt_handler_address))) ||
+               (_nmethod_deopt_mh_handler_address >= 0 &&
+                pc == *reinterpret_cast<const void* const*>(at(_nmethod_deopt_mh_handler_address)));
+    }
+
+    // The pc to decode the scopes of a frame of this nmethod at pc. sp must be the frame's unextended
+    // sp, the base of HotSpot's orig_pc_addr(). A deopt handler pc has no PcDesc: decode from the saved
+    // original pc, unless it is outside this nmethod (null included) or in its prologue.
+    const void* scopePc(const void* pc, uintptr_t sp) {
+        if (_nmethod_orig_pc_offset < 0 || !isDeoptPc(pc)) {
+            return pc;
+        }
+        // Read without synchronization: a deoptimization racing this walk can leave the slot stale.
+        // SafeAccess and the bounds checks keep the read safe; at worst one sample shows wrong frames.
+        const void* original_pc = SafeAccess::load(
+            reinterpret_cast<void**>(sp + *reinterpret_cast<const int*>(at(_nmethod_orig_pc_offset))));
+        return contains(original_pc) && isFrameCompleteAt(original_pc) ? original_pc : pc;
+    }
 DECLARE_END
 
 class CodeHeap : VMStructs {

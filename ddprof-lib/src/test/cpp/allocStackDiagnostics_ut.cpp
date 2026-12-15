@@ -66,9 +66,9 @@ public:
     // tests record samples without starting the profiler.
     static void acquireStorage() { Profiler::instance()->_call_trace_storage.acquire(); }
     static void releaseStorage() { Profiler::instance()->_call_trace_storage.release(); }
-    static void verify(const ASGCT_CallFrame* frames, int count, int max_depth) {
+    static bool verify(const ASGCT_CallFrame* frames, int count, int max_depth) {
         std::vector<jvmtiFrameInfo> scratch(CallTraceBuffer::verificationDepth(max_depth));
-        Profiler::verifyAllocStack(frames, count, reinterpret_cast<jthread>(1), max_depth, scratch.data());
+        return Profiler::verifyAllocStack(frames, count, reinterpret_cast<jthread>(1), max_depth, scratch.data());
     }
 };
 
@@ -160,13 +160,14 @@ protected:
 
 TEST_F(AllocStackDiagnosticsTest, MatchingFramesCountOneCheckWithoutMismatch) {
     ASGCT_CallFrame f = frame();
-    ProfilerTestAccessor::verify(&f, 1, 8);
+    EXPECT_TRUE(ProfilerTestAccessor::verify(&f, 1, 8));
     assertCounts(1, 0);
 }
 
 TEST_F(AllocStackDiagnosticsTest, MethodMismatchAloneIsDetected) {
     ASGCT_CallFrame f = frame(2, 7);
-    ProfilerTestAccessor::verify(&f, 1, 8);
+    // A mismatch is still a completed comparison.
+    EXPECT_TRUE(ProfilerTestAccessor::verify(&f, 1, 8));
     assertCounts(1, 1);
 }
 
@@ -195,7 +196,7 @@ TEST_F(AllocStackDiagnosticsTest, FilledComparisonWindowChecksOnlyItsPrefix) {
 TEST_F(AllocStackDiagnosticsTest, FailedJvmtiCallDoesNotCountAsChecked) {
     stack_error = JVMTI_ERROR_INTERNAL;
     ASGCT_CallFrame f = frame();
-    ProfilerTestAccessor::verify(&f, 1, 8);
+    EXPECT_FALSE(ProfilerTestAccessor::verify(&f, 1, 8));
     assertCounts(0, 0);
 }
 

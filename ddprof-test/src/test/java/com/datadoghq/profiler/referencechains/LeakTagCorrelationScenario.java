@@ -7,11 +7,16 @@ package com.datadoghq.profiler.referencechains;
 
 import com.datadoghq.profiler.JavaProfiler;
 import com.datadoghq.profiler.ReferenceChainTestHooks;
+import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
 import org.openjdk.jmc.common.IMCType;
 import org.openjdk.jmc.common.item.IItem;
 import org.openjdk.jmc.common.item.IItemCollection;
@@ -209,14 +214,14 @@ public final class LeakTagCorrelationScenario {
   static final class ScanResult {
     ReferenceChainAssertions.ChainMatch payloadChain;
     boolean payloadChainInPool;
-    // ReferenceChain.leakTagIncarnation of payloadChain; -1 when the field is absent.
-    long payloadChainIncarnation = -1;
     int liveObjectMatchesForChainTag;
     final List<String> transientViolations = new ArrayList<>();
     final List<String> noiseChains = new ArrayList<>();
   }
 
-  public static void run(JavaProfiler profiler, String startCommand, Path scratchDumpPath)
+  /** Runs the fixture; tight mode waits for the parent's rotation observation before early exit. */
+  public static void run(
+      JavaProfiler profiler, String startCommand, Path scratchDumpPath, boolean waitForRotation)
       throws Exception {
     // Build the whole fixture before the profiler starts - see the class comment and
     // LeakingCacheScenario's own seed-before-start rationale.
@@ -343,14 +348,9 @@ public final class LeakTagCorrelationScenario {
     int totalRounds = 25;
     // Front-loaded growth, quiet tail (see GROWTH_ROUNDS): rounds 1..GROWTH_ROUNDS grow the leak,
     // every later round is a quiet poll with only the sparse QUIET_TOP_UP_EVERY top-up. Pass 1
-    // (the first pass that can intercept a leak tag) is gated by repaying pass 0's CPU
-    // pain-budget debt, which on a slow cell lands anywhere in the tail or grace period; with
-    // the growth already done by then, every chunk is tracked, leak-tagged, and sitting in the
-    // final elementData whenever that pass lands. Each chunk still clears the allocation
-    // sampler's floor on its own (see CHUNK_BYTES), so every allocation is sampled, tracked, and
-    // taggable - the per-round growth is only the trend signal, not a sampling-volume
-    // requirement, and in debug builds the per-round seeded ramp below keeps both trends
-    // qualifying through the quiet tail.
+    // can be delayed past the growth rounds by pass 0's CPU-cost debt. Finish resizing early so
+    // subsequent passes can reach sampled chunks through the final backing array. The seeded
+    // ramps in debug builds keep both trends qualifying through the quiet tail.
     for (int round = 1; round <= totalRounds; round++) {
       int newChunks =
           round <= GROWTH_ROUNDS
@@ -379,16 +379,16 @@ public final class LeakTagCorrelationScenario {
       // the chunks time to accumulate surviving ages and win the tagging priority. Rounds are
       // still dumped every time so the final dump always holds the freshest chains.
       if (round % 3 == 0) {
-        best = keepBest(best, scan(scratchDumpPath));
-        if (best != null && best.payloadChainInPool && best.liveObjectMatchesForChainTag > 0) {
-          break; // full correlation achieved - no need to grow further
+        best = keepBest(best, scan(scratchDumpPath, waitForRotation));
+        if (canStopEarly(best, waitForRotation)) {
+          break;
         }
       }
       Thread.sleep(300);
     }
 
     for (int attempt = 0; attempt < 5; attempt++) {
-      if (best != null && best.payloadChainInPool && best.liveObjectMatchesForChainTag > 0) {
+      if (canStopEarly(best, waitForRotation)) {
         break;
       }
       if (debugBuild) {
@@ -405,10 +405,35 @@ public final class LeakTagCorrelationScenario {
       Thread.sleep(1000);
       System.gc();
       profiler.dump(scratchDumpPath);
-      best = keepBest(best, scan(scratchDumpPath));
+      best = keepBest(best, scan(scratchDumpPath, waitForRotation));
+    }
+
+    // The loose pass can leave tens of seconds of CPU-cost debt. Wait for the
+    // background walker without adding leak allocations or forcing a concurrent pass.
+    if (!waitForRotation && needsCorrelation(best)) {
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+      while (needsCorrelation(best) && System.nanoTime() - deadline < 0) {
+        Thread.sleep(3000);
+        profiler.dump(scratchDumpPath);
+        best = keepBest(best, scan(scratchDumpPath, false));
+      }
     }
 
     System.out.println(resultLine(best));
+  }
+
+  /** Gate violations are final regardless of any correlation a later dump may contain. */
+  static boolean needsCorrelation(ScanResult best) {
+    return best == null
+        || (quality(best) < 3 && best.transientViolations.isEmpty() && best.noiseChains.isEmpty());
+  }
+
+  /**
+   * Correlation can finish before rotation. The tight scenario's parent acknowledges rotation on
+   * stdin, but the child must never block waiting for it: a broken rotation must fail the test.
+   */
+  private static boolean canStopEarly(ScanResult best, boolean waitForRotation) throws IOException {
+    return quality(best) == 3 && (!waitForRotation || System.in.available() > 0);
   }
 
   /**
@@ -480,13 +505,7 @@ public final class LeakTagCorrelationScenario {
     }
   }
 
-  /**
-   * Scans one dump: the first leaked {@code byte[]} chain (if any), whether its targetTag is in the
-   * leak-tag pool, how many {@code datadog.HeapLiveObject} events for a leaked {@code byte[]} carry
-   * that same tag in {@code leakTag}, plus the two gate regressions (transient-rooted depth<=1
-   * chains, any {@link NoisePayload} chain).
-   */
-  private static ScanResult scan(Path scratchDumpPath) throws Exception {
+  private static ScanResult scan(Path scratchDumpPath, boolean tightWindow) throws Exception {
     if (!Files.exists(scratchDumpPath)) {
       return null;
     }
@@ -494,7 +513,16 @@ public final class LeakTagCorrelationScenario {
     try (InputStream in = Files.newInputStream(scratchDumpPath)) {
       events = JfrLoaderToolkit.loadEvents(in);
     }
+    return scan(events, tightWindow);
+  }
+
+  /**
+   * Ranks eligible {@code byte[]} chains by tag and incarnation match and records gate violations.
+   * Tight mode checks correlation even when the walk cannot name the retaining field.
+   */
+  static ScanResult scan(IItemCollection events, boolean tightWindow) {
     ScanResult result = new ScanResult();
+    Map<Long, List<Long>> liveIncarnations = null;
 
     IItemCollection chains =
         events.apply(org.openjdk.jmc.common.item.ItemFilters.type("datadog.ReferenceChain"));
@@ -508,8 +536,8 @@ public final class LeakTagCorrelationScenario {
           ReferenceChainAssertions.findAccessor(type, "depth");
       IMemberAccessor<?, IItem> rootKindAccessor =
           ReferenceChainAssertions.findAccessor(type, "rootKind");
-      IMemberAccessor<?, IItem> incarnationAccessor =
-          ReferenceChainAssertions.findAccessor(type, "leakTagIncarnation");
+      IMemberAccessor<?, IItem> incarnationAccessor = requiredAccessor(type, "leakTagIncarnation");
+      IMemberAccessor<?, IItem> edgesAccessor = requiredAccessor(type, "edges");
       for (IItem item : iterable) {
         Object chainValue = chainAccessor.getMember(item);
         if (!(chainValue instanceof Object[])) {
@@ -536,89 +564,111 @@ public final class LeakTagCorrelationScenario {
         if (NoisePayload.class.getName().equals(leaf)) {
           result.noiseChains.add(leaf + "@depth" + depth + ":" + rootKindName);
         }
-        if ("byte[]".equals(leaf)) {
-          boolean inPool =
-              targetTag >= LEAK_TAG_BASE && targetTag < LEAK_TAG_BASE + LEAK_TAG_POOL_SIZE;
-          // Multiple byte[] chains exist in a single dump: every discovered instance of the
-          // candidate class gets one, and only the tracked-and-tagged instances carry a
-          // pool-range targetTag. Prefer the first in-pool (correlated) chain over any
-          // out-of-pool one seen earlier.
-          if ((inPool && !result.payloadChainInPool) || result.payloadChain == null) {
-            List<IMCType> chain = new ArrayList<>(rawChain.length);
-            for (Object element : rawChain) {
-              chain.add((IMCType) element);
-            }
-            result.payloadChain = new ReferenceChainAssertions.ChainMatch(chain, targetTag, depth);
-            result.payloadChainInPool = inPool;
-            // The (tag, incarnation) pair is the chain's identity. Fail loud on a
-            // missing or -1 stamp: tag-only matching is ambiguous across recycled tags.
-            if (incarnationAccessor == null) {
-              throw new IllegalStateException(
-                  "datadog.ReferenceChain events have no leakTagIncarnation accessor");
-            }
-            long chainIncarnation =
-                ReferenceChainAssertions.numberValue(incarnationAccessor.getMember(item));
-            if (chainIncarnation == -1) {
-              throw new IllegalStateException(
-                  "chain leakTagIncarnation is not a numeric value; "
-                      + "tag-only correlation is ambiguous across recycled tags");
-            }
-            result.payloadChainIncarnation = chainIncarnation;
-          }
+        if (!"byte[]".equals(leaf)) {
+          continue;
         }
-      }
-    }
-
-    if (result.payloadChainInPool) {
-      IItemCollection liveObjects =
-          events.apply(org.openjdk.jmc.common.item.ItemFilters.type("datadog.HeapLiveObject"));
-      for (IItemIterable iterable : liveObjects) {
-        IType<IItem> type = iterable.getType();
-        IMemberAccessor<?, IItem> leakTagAccessor =
-            ReferenceChainAssertions.findAccessor(type, "leakTag");
-        IMemberAccessor<?, IItem> objectClassAccessor =
-            ReferenceChainAssertions.findAccessor(type, "objectClass");
-        IMemberAccessor<?, IItem> incarnationAccessor =
-            ReferenceChainAssertions.findAccessor(type, "leakTagIncarnation");
-        // Fail loud when either identity accessor is missing; a silent fallback
-        // would degrade to tag-only matching.
-        if (incarnationAccessor == null) {
-          throw new IllegalStateException(
-              "datadog.HeapLiveObject events have no leakTagIncarnation accessor");
+        Object root = rawChain[rawChain.length - 1];
+        String owner = root instanceof IMCType ? ((IMCType) root).getFullName() : null;
+        boolean fixtureChain = isFixtureChain(leaf, owner, edgesAccessor.getMember(item));
+        boolean inPool = isPoolTag(targetTag);
+        if (!fixtureChain && !(tightWindow && inPool)) {
+          continue;
         }
-        if (leakTagAccessor == null) {
-          throw new IllegalStateException("datadog.HeapLiveObject events have no leakTag accessor");
+        long incarnation =
+            ReferenceChainAssertions.numberValue(incarnationAccessor.getMember(item));
+        if (incarnation == -1) {
+          throw new IllegalStateException("chain leakTagIncarnation is not a numeric value");
         }
-        for (IItem item : iterable) {
-          long leakTag = ReferenceChainAssertions.numberValue(leakTagAccessor.getMember(item));
-          long incarnation =
-              ReferenceChainAssertions.numberValue(incarnationAccessor.getMember(item));
-          // Leak tags are recycled: match on (tag, incarnation), never tag alone.
-          if (incarnation == -1
-              || leakTag != result.payloadChain.targetTag
-              || incarnation != result.payloadChainIncarnation) {
-            continue;
+        int matches = 0;
+        if (inPool) {
+          if (liveIncarnations == null) {
+            liveIncarnations = indexLiveByteArrays(events);
           }
-          Object objectClass =
-              objectClassAccessor != null ? objectClassAccessor.getMember(item) : null;
-          if (objectClass instanceof IMCType
-              && "byte[]".equals(((IMCType) objectClass).getFullName())) {
-            result.liveObjectMatchesForChainTag++;
+          matches =
+              Collections.frequency(
+                  liveIncarnations.getOrDefault(targetTag, Collections.emptyList()), incarnation);
+        }
+        int candidateQuality = payloadQuality(fixtureChain, inPool, matches);
+        if (candidateQuality > quality(result)) {
+          List<IMCType> chain = new ArrayList<>(rawChain.length);
+          for (Object element : rawChain) {
+            chain.add((IMCType) element);
           }
+          result.payloadChain = new ReferenceChainAssertions.ChainMatch(chain, targetTag, depth);
+          result.payloadChainInPool = inPool;
+          result.liveObjectMatchesForChainTag = matches;
         }
       }
     }
     return result;
   }
 
+  /** An unproven tight-window path can report an unpaired tag, but cannot prove correlation. */
+  static int payloadQuality(boolean fixtureChain, boolean inPool, int matches) {
+    if (!fixtureChain) {
+      return inPool && matches == 0 ? 2 : 0;
+    }
+    return inPool ? (matches > 0 ? 3 : 2) : 1;
+  }
+
+  /** The last real edge must be the fixture's static field, not an incidental byte[] root. */
+  static boolean isFixtureChain(String leaf, String owner, Object edges) {
+    if (!"byte[]".equals(leaf)
+        || !LeakTagCorrelationScenario.class.getName().equals(owner)
+        || !(edges instanceof Object[])) {
+      return false;
+    }
+    Object[] labels = (Object[]) edges;
+    return labels.length >= 2
+        && "LEAK_SINK".equals(labels[labels.length - 2])
+        && "static_field".equals(labels[labels.length - 1]);
+  }
+
+  /** Index both halves of the identity so an earlier unpaired chain cannot hide a match. */
+  private static Map<Long, List<Long>> indexLiveByteArrays(IItemCollection events) {
+    Map<Long, List<Long>> byTag = new HashMap<>();
+    IItemCollection liveObjects =
+        events.apply(org.openjdk.jmc.common.item.ItemFilters.type("datadog.HeapLiveObject"));
+    for (IItemIterable iterable : liveObjects) {
+      IType<IItem> type = iterable.getType();
+      IMemberAccessor<?, IItem> leakTagAccessor = requiredAccessor(type, "leakTag");
+      IMemberAccessor<?, IItem> objectClassAccessor = requiredAccessor(type, "objectClass");
+      IMemberAccessor<?, IItem> incarnationAccessor = requiredAccessor(type, "leakTagIncarnation");
+      for (IItem item : iterable) {
+        long tag = ReferenceChainAssertions.numberValue(leakTagAccessor.getMember(item));
+        Object objectClass = objectClassAccessor.getMember(item);
+        if (!isPoolTag(tag)
+            || !(objectClass instanceof IMCType)
+            || !"byte[]".equals(((IMCType) objectClass).getFullName())) {
+          continue;
+        }
+        long incarnation =
+            ReferenceChainAssertions.numberValue(incarnationAccessor.getMember(item));
+        if (incarnation == -1) {
+          throw new IllegalStateException("live object leakTagIncarnation is not a numeric value");
+        }
+        byTag.computeIfAbsent(tag, ignored -> new ArrayList<>()).add(incarnation);
+      }
+    }
+    return byTag;
+  }
+
+  private static boolean isPoolTag(long tag) {
+    return tag >= LEAK_TAG_BASE && tag < LEAK_TAG_BASE + LEAK_TAG_POOL_SIZE;
+  }
+
+  private static IMemberAccessor<?, IItem> requiredAccessor(IType<IItem> type, String field) {
+    IMemberAccessor<?, IItem> accessor = ReferenceChainAssertions.findAccessor(type, field);
+    if (accessor == null) {
+      throw new IllegalStateException(
+          type.getIdentifier() + " events have no " + field + " accessor");
+    }
+    return accessor;
+  }
+
   /**
-   * Chunk size that clears ObjectSampler's real 256KiB sampling floor on its own - same rationale
-   * as StaticFieldGrowingCollectionScenario.CHUNK_BYTES. Load-bearing here: every chunk allocation
-   * must be allocation-sampled so it becomes a live-heap tracked instance (the only instances
-   * LivenessTracker's leak-tag pool tags, and the only ones that get datadog.HeapLiveObject events
-   * to correlate against). A small leaked object only gets sampled probabilistically, which made
-   * the correlation dependent on sampling luck - observed live as pass-standalone/fail-in-suite
-   * before this.
+   * Use chunks larger than ObjectSampler's 256 KiB minimum interval to give the small leak cohort
+   * enough allocation samples. Only tracked allocations get HeapLiveObject events to correlate.
    */
   private static final int CHUNK_BYTES = 1_000_000;
 
