@@ -1370,20 +1370,32 @@ DECLARE(VMNMethod)
     // Returns nullptr if the saved slot or PC cannot be validated within this frame/nmethod.
     const void* originalPC(const void* pc, uintptr_t unextended_sp, uintptr_t low, uintptr_t frame_end);
 
+    // Sets this nmethod's deopt handler entries, nullptr where absent; false if the VM exports neither.
+    // JDK 8 and 23+ use offsets from the nmethod header; JDK 26+ has no MH handler. JDK 8's MH handler
+    // is not mapped on any architecture: aarch64 JDK 8 keeps an MH call site's unextended sp in fp.
+    bool deoptHandlers(const void*& deopt, const void*& deopt_mh) {
+        if (_nmethod_deopt_handler_offset >= 0) {
+            deopt = at(*reinterpret_cast<const int*>(at(_nmethod_deopt_handler_offset)));
+            deopt_mh = _nmethod_deopt_mh_handler_offset >= 0
+                    ? at(*reinterpret_cast<const int*>(at(_nmethod_deopt_mh_handler_offset))) : nullptr;
+            return true;
+        }
+        if (_nmethod_deopt_handler_address < 0 && _nmethod_deopt_mh_handler_address < 0) {
+            return false;
+        }
+        deopt = _nmethod_deopt_handler_address >= 0
+                ? *reinterpret_cast<const void* const*>(at(_nmethod_deopt_handler_address)) : nullptr;
+        deopt_mh = _nmethod_deopt_mh_handler_address >= 0
+                ? *reinterpret_cast<const void* const*>(at(_nmethod_deopt_mh_handler_address)) : nullptr;
+        return true;
+    }
+
     // True if pc is a deopt handler entry that frame::deoptimize() writes over
     // the return address of a frame of this nmethod still on a stack.
     bool isDeoptPc(const void* pc) {
-        // JDK 8 and 23+ use offsets from the nmethod header. JDK 8's MH handler is not mapped on
-        // any architecture: aarch64 JDK 8 keeps the unextended sp of an MH call site in fp, not sp.
-        if (_nmethod_deopt_handler_offset >= 0) {
-            return pc == at(*reinterpret_cast<const int*>(at(_nmethod_deopt_handler_offset))) ||
-                   (_nmethod_deopt_mh_handler_offset >= 0 &&
-                    pc == at(*reinterpret_cast<const int*>(at(_nmethod_deopt_mh_handler_offset))));
-        }
-        return (_nmethod_deopt_handler_address >= 0 &&
-                pc == *reinterpret_cast<const void* const*>(at(_nmethod_deopt_handler_address))) ||
-               (_nmethod_deopt_mh_handler_address >= 0 &&
-                pc == *reinterpret_cast<const void* const*>(at(_nmethod_deopt_mh_handler_address)));
+        const void* deopt;
+        const void* deopt_mh;
+        return pc != nullptr && deoptHandlers(deopt, deopt_mh) && (pc == deopt || pc == deopt_mh);
     }
 
     // The pc to decode the scopes of a frame of this nmethod at pc. sp must be the frame's unextended

@@ -813,19 +813,9 @@ VMNMethod* CodeHeap::findNMethod(char* heap, const void* pc) {
 }
 
 const void* VMNMethod::originalPC(const void* pc, uintptr_t unextended_sp, uintptr_t low, uintptr_t frame_end) {
-    if (_nmethod_orig_pc_offset < 0) return nullptr;
     const void* deopt;
     const void* deopt_mh;
-    if (_nmethod_deopt_handler_offset >= 0) {
-        // JDK 26+ exports a single handler entry and no method-handle handler.
-        deopt = at(*(int*)at(_nmethod_deopt_handler_offset));
-        deopt_mh = _nmethod_deopt_mh_handler_offset >= 0 ? at(*(int*)at(_nmethod_deopt_mh_handler_offset)) : deopt;
-    } else if (_nmethod_deopt_handler_address >= 0 && _nmethod_deopt_mh_handler_address >= 0) {
-        deopt = *(const void**)at(_nmethod_deopt_handler_address);
-        deopt_mh = *(const void**)at(_nmethod_deopt_mh_handler_address);
-    } else {
-        return nullptr;
-    }
+    if (_nmethod_orig_pc_offset < 0 || !deoptHandlers(deopt, deopt_mh)) return nullptr;
     // A null (absent) handler takes the other's address; with both absent, no PC is a
     // deopt entry or the return after its call.
     if (deopt == nullptr) deopt = deopt_mh;
