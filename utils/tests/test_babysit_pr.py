@@ -1683,7 +1683,9 @@ class CliTest(unittest.TestCase):
         wt = self.worker()
         sub = os.path.join(self.tmp, "sub")
         sh("git", "init", "-q", "-b", "main", sub, cwd=self.tmp)
-        sh("git", "-C", sub, "commit", "-q", "--allow-empty", "-m", "sub", cwd=self.tmp)
+        # CI runners have no global git identity; the fresh sub-repo needs its own.
+        sh("git", "-C", sub, "-c", "user.name=t", "-c", "user.email=t@t",
+           "commit", "-q", "--allow-empty", "-m", "sub", cwd=self.tmp)
         os.makedirs(os.path.join(wt, "vendor"))
         shutil.copytree(sub, os.path.join(wt, "vendor", "sub"))
         self.write("ddprof-lib/src/main/cpp/a.cpp", "int a = 2;\n", root=wt)
