@@ -146,6 +146,42 @@ static DdprofGlobalSetup ddprof_global_setup;
         ASSERT_EQ(0, info.size());
     }
 
+    TEST(ThreadInfoTest, testJavaToNativeMappingSurvivesCleanup) {
+        // The java-to-native tid map is the only jthread → OS tid source on
+        // JVMs whose VMStructs discovery fails (Zing): it must survive
+        // clearAll(live) so a later dump can re-populate names+ids erased
+        // by an earlier dump, and must be dropped by clearAll() at stop.
+        ThreadInfo info;
+        info.set(100, "main", 11);
+        info.set(200, "worker", 22);
+        ASSERT_EQ(11, info.nativeThreadForJavaId(11));
+        ASSERT_EQ(200, info.nativeThreadForJavaId(22));
+        ASSERT_EQ(-1, info.nativeThreadForJavaId(33));
+
+        // Erase the name/id entries the way Profiler::dump() does (only
+        // live tids survive); the reverse mapping must remain intact so
+        // the next dump can re-populate the erased records.
+        std::set<int> live;
+        live.insert(200);
+        info.clearAll(live);
+        ASSERT_EQ(100, info.nativeThreadForJavaId(11));
+        ASSERT_EQ(200, info.nativeThreadForJavaId(22));
+
+        // Full clear (stop) drops the mapping too.
+        info.clearAll();
+        ASSERT_EQ(-1, info.nativeThreadForJavaId(22));
+    }
+
+    TEST(ThreadInfoTest, testJavaToNativeMappingRebind) {
+        // Re-registering the same java tid (a fresh set() from a later
+        // ThreadStart or dump refresh) must rebind the mapping, never
+        // accumulate duplicates.
+        ThreadInfo info;
+        info.set(100, "main", 11);
+        info.set(101, "main-rebound", 11);
+        ASSERT_EQ(101, info.nativeThreadForJavaId(11));
+    }
+
     TEST(AsyncSampleMutex, testAsyncSampleMutexInterleaving) {
         ThreadLocalData data;
         EXPECT_FALSE(data.is_unwinding_Java());

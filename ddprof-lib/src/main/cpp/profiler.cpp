@@ -1534,6 +1534,19 @@ void Profiler::updateThreadName(jvmtiEnv *jvmti, JNIEnv *jni, jthread thread,
     assert(native_thread_id != -1);
   } else {
     native_thread_id = JVMThread::nativeThreadId(jni, thread);
+    if (native_thread_id < 0) {
+      // Zing's JavaThread layout does not match the HotSpot VMStructs
+      // discovery, so the jthread → OS tid mapping fails for every
+      // thread. Resolve through the java tid observed at ThreadStart
+      // instead — without it, dump-time name refresh is a no-op on Zing
+      // and every snapshot after the first dump loses javaName.
+      if (JVMThread::hasJavaThreadId()) {
+        jlong java_thread_id = JVMThread::javaThreadId(jni, thread);
+        if (java_thread_id != 0) {
+          native_thread_id = _thread_info.nativeThreadForJavaId(java_thread_id);
+        }
+      }
+    }
     if (jni->ExceptionCheck()) {
       jni->ExceptionClear();
     }

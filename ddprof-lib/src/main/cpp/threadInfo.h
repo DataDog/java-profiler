@@ -25,6 +25,15 @@ private:
   using ThreadIdsMap =
       std::map<int, u64, std::less<int>,
                CountingAllocator<std::pair<const int, u64>, NM_THREAD_INFO>>;
+  // java.lang.Thread.tid (unique per JVM thread) → the native tid observed
+  // on that thread at its ThreadStart callback. Zing's VMStructs discovery
+  // cannot map a jthread to its OS thread id (no matching JavaThread
+  // _osthread field), so the dump-time name refresh resolves the native
+  // tid through this map instead. Survives clearAll(live): its whole
+  // purpose is to re-populate entries that clearAll(live) erased.
+  using JavaToNativeMap =
+      std::map<u64, int, std::less<u64>,
+               CountingAllocator<std::pair<const u64, int>, NM_THREAD_INFO>>;
 
   // std::string's own heap allocation (for names exceeding the implementation's
   // small-string-optimization inline buffer) isn't tracked by ThreadNamesMap's
@@ -43,6 +52,7 @@ private:
   Mutex _ti_lock;
   ThreadNamesMap _thread_names;
   ThreadIdsMap _thread_ids;
+  JavaToNativeMap _java_to_native;
 
 public:
   // disallow copy and assign to avoid issues with the mutex
@@ -53,6 +63,11 @@ public:
 
   void set(int tid, const char *name, u64 java_thread_id);
   std::pair<std::shared_ptr<std::string>, u64> get(int tid);
+
+  // Returns the native tid recorded at ThreadStart for the given
+  // java.lang.Thread.tid, or -1 when the mapping is unknown (thread never
+  // passed through its own ThreadStart callback with profiling enabled).
+  int nativeThreadForJavaId(u64 java_thread_id);
 
   void updateThreadName(int tid, std::function<std::string(int)> resolver);
 

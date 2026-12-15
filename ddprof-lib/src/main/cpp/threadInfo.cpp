@@ -18,6 +18,15 @@ void ThreadInfo::set(int tid, const char *name, u64 java_thread_id) {
     NativeMem::record(NM_THREAD_INFO, new_bytes - old_bytes);
   }
   _thread_ids[tid] = java_thread_id;
+  if (java_thread_id != 0) {
+    _java_to_native[java_thread_id] = tid;
+  }
+}
+
+int ThreadInfo::nativeThreadForJavaId(u64 java_thread_id) {
+  MutexLocker ml(_ti_lock);
+  auto it = _java_to_native.find(java_thread_id);
+  return it != _java_to_native.end() ? it->second : -1;
 }
 
 std::pair<std::shared_ptr<std::string>, u64> ThreadInfo::get(int threadId) {
@@ -50,6 +59,7 @@ void ThreadInfo::clearAll() {
   }
   _thread_names.clear();
   _thread_ids.clear();
+  _java_to_native.clear();
 }
 
 void ThreadInfo::clearAll(std::set<int> &live_thread_ids) {
