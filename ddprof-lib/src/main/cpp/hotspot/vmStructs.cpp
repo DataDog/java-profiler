@@ -813,9 +813,13 @@ VMNMethod* CodeHeap::findNMethod(char* heap, const void* pc) {
 }
 
 const void* VMNMethod::originalPC(const void* pc, uintptr_t unextended_sp, uintptr_t low, uintptr_t frame_end) {
+    // With one handler unknown, its deopt pc would pass as an ordinary pc; only JDK 26+ has one entry.
+    bool complete = _nmethod_deopt_handler_offset >= 0
+            ? _nmethod_deopt_mh_handler_offset >= 0 || VM::hotspot_version() >= 26
+            : _nmethod_deopt_handler_address >= 0 && _nmethod_deopt_mh_handler_address >= 0;
     const void* deopt;
     const void* deopt_mh;
-    if (_nmethod_orig_pc_offset < 0 || !deoptHandlers(deopt, deopt_mh)) return nullptr;
+    if (_nmethod_orig_pc_offset < 0 || !complete || !deoptHandlers(deopt, deopt_mh)) return nullptr;
     // A null (absent) handler takes the other's address; with both absent, no PC is a
     // deopt entry or the return after its call.
     if (deopt == nullptr) deopt = deopt_mh;

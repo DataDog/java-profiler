@@ -7,6 +7,7 @@
 #include <array>
 #include <cstddef>
 #include "hotspot/vmStructs.h"
+#include "vmEntry.h"
 
 class VMStructsTestAccessor {
 public:
@@ -19,6 +20,18 @@ public:
                  &VMStructs::_code_address, &VMStructs::_code_offset,
                  &VMStructs::_blob_size_offset}};
     }
+};
+
+// Scoped HotSpot major version: only JDK 26+ may export a single deopt handler entry.
+class VMTestAccessor {
+    bool _old_hotspot = VM::_hotspot;
+    int _old_version = VM::_hotspot_version;
+
+public:
+    explicit VMTestAccessor(int version) { VM::_hotspot = true; VM::_hotspot_version = version; }
+    ~VMTestAccessor() { VM::_hotspot = _old_hotspot; VM::_hotspot_version = _old_version; }
+    VMTestAccessor(const VMTestAccessor&) = delete;
+    VMTestAccessor& operator=(const VMTestAccessor&) = delete;
 };
 
 namespace {
@@ -44,6 +57,7 @@ protected:
     uintptr_t stack[16] = {};
     std::array<offset*, 8> fields = VMStructsTestAccessor::deoptimizationOffsets();
     std::array<offset, 8> saved;
+    VMTestAccessor jdk{GetParam() == 0 ? 21 : GetParam() == 1 ? 23 : 26};
 
     void SetUp() override {
         for (size_t i = 0; i < fields.size(); i++) saved[i] = *fields[i];
@@ -156,6 +170,22 @@ TEST_P(FrozenDeoptimizationTest, MissingMetadataDeclinesRecovery) {
     *fields[0] = offsetof(Metadata, original_slot);
     *fields[1] = *fields[2] = *fields[3] = *fields[4] = -1;
     EXPECT_EQ(nullptr, resolve(blob + 256));
+}
+
+TEST_P(FrozenDeoptimizationTest, PartialHandlerMetadataDeclinesRecovery) {
+    if (GetParam() == 0) {
+        *fields[2] = -1;
+        EXPECT_EQ(nullptr, resolve(blob + 256));
+        *fields[2] = offsetof(Metadata, mh_handler);
+        *fields[1] = -1;
+        EXPECT_EQ(nullptr, resolve(blob + 288));
+    } else if (GetParam() == 1) {
+        *fields[4] = -1;
+        EXPECT_EQ(nullptr, resolve(blob + 256));
+    } else {
+        VMTestAccessor jdk25(25);
+        EXPECT_EQ(nullptr, resolve(blob + 256)) << "a single handler entry is JDK 26+ only";
+    }
 }
 
 INSTANTIATE_TEST_SUITE_P(HandlerLayouts, FrozenDeoptimizationTest, ::testing::Values(0, 1, 2));

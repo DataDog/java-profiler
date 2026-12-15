@@ -1370,9 +1370,8 @@ DECLARE(VMNMethod)
     // Returns nullptr if the saved slot or PC cannot be validated within this frame/nmethod.
     const void* originalPC(const void* pc, uintptr_t unextended_sp, uintptr_t low, uintptr_t frame_end);
 
-    // Sets this nmethod's deopt handler entries, nullptr where absent; false if the VM exports neither.
-    // JDK 8 and 23+ use offsets from the nmethod header; JDK 26+ has no MH handler. JDK 8's MH handler
-    // is not mapped on any architecture: aarch64 JDK 8 keeps an MH call site's unextended sp in fp.
+    // Sets this nmethod's deopt handler entries, nullptr where a field is unknown; false if all are.
+    // Offsets from the nmethod header (JDK 8 via _deoptimize_offset, 23+) win over addresses (9-22).
     bool deoptHandlers(const void*& deopt, const void*& deopt_mh) {
         if (_nmethod_deopt_handler_offset >= 0) {
             deopt = at(*reinterpret_cast<const int*>(at(_nmethod_deopt_handler_offset)));
@@ -1391,7 +1390,8 @@ DECLARE(VMNMethod)
     }
 
     // True if pc is a deopt handler entry that frame::deoptimize() writes over
-    // the return address of a frame of this nmethod still on a stack.
+    // the return address of a frame of this nmethod still on a stack. JDK 8's MH handler is not mapped:
+    // aarch64 JDK 8 keeps an MH call site's unextended sp in fp, not sp.
     bool isDeoptPc(const void* pc) {
         const void* deopt;
         const void* deopt_mh;
