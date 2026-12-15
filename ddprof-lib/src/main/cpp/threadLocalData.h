@@ -103,6 +103,7 @@ private:
   u64 _malloc_bytes_until_sample;
   u64 _malloc_rng;
   u64 _malloc_epoch;
+  u64 _malloc_generating_interval;
 
   bool _otel_ctx_initialized;
   // alignas(8) + sizeof(OtelThreadContextRecord)==640 (multiple of 8) guarantee
@@ -119,7 +120,7 @@ private:
         _wall_epoch(0), _call_trace_id(0), _recording_epoch(0), _misc_flags(0),
         _park_block_token(0), _filter_slot_id(-1), _init_window(0),
         _signal_depth(0),
-        _malloc_bytes_until_sample(0), _malloc_rng(0), _malloc_epoch(0),
+        _malloc_bytes_until_sample(0), _malloc_rng(0), _malloc_epoch(0), _malloc_generating_interval(0),
         _otel_ctx_initialized(false),
         _otel_ctx_record{}, _otel_tag_encodings{}, _otel_local_root_span_id(0) {
 #ifdef __FAULT_INJECTION__
@@ -190,10 +191,11 @@ public:
 
   // Dirties the malloc-sampler countdown state so reset tests can observe
   // unclaimAndReset() restoring it (threadLocalDataPool_ut.cpp).
-  void setMallocSamplerStateForTest(u64 countdown, u64 rng, u64 epoch) {
+  void setMallocSamplerStateForTest(u64 countdown, u64 rng, u64 epoch, u64 interval) {
     _malloc_bytes_until_sample = countdown;
     _malloc_rng = rng;
     _malloc_epoch = epoch;
+    _malloc_generating_interval = interval;
   }
   u64 mallocBytesUntilSampleForTest() const { return _malloc_bytes_until_sample; }
   u64 mallocEpochForTest() const { return _malloc_epoch; }
@@ -222,6 +224,7 @@ public:
     u64 malloc_countdown;
     u64 malloc_rng;
     u64 malloc_epoch;
+    u64 malloc_generating_interval;
   };
 
   ResetStateForTest snapshotForTest() const {
@@ -233,7 +236,7 @@ public:
       _park_block_token, _filter_slot_id, _init_window,
       __atomic_load_n(&_signal_depth, __ATOMIC_RELAXED),
       _in_critical_section, _otel_ctx_initialized, _otel_local_root_span_id,
-      _malloc_bytes_until_sample, _malloc_rng, _malloc_epoch
+      _malloc_bytes_until_sample, _malloc_rng, _malloc_epoch, _malloc_generating_interval
     };
   }
 #endif

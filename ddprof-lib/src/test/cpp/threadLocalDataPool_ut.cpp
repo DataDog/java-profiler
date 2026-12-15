@@ -111,7 +111,7 @@ TEST_F(ThreadLocalDataPoolTest, reclaimedSlotHasResetState) {
     // Dirty the fields unclaimAndReset() is responsible for restoring.
     first->setFilterSlotId(7);
     EXPECT_TRUE(first->tryEnterCriticalSection());
-    first->setMallocSamplerStateForTest(0xDEAD, 0xBEEF, 7);
+    first->setMallocSamplerStateForTest(0xDEAD, 0xBEEF, 7, 4096);
 
     ASSERT_TRUE(pool->unclaimForTest(first));
 
@@ -125,6 +125,7 @@ TEST_F(ThreadLocalDataPoolTest, reclaimedSlotHasResetState) {
     // sampler side of the reseed).
     EXPECT_EQ(second->mallocBytesUntilSampleForTest(), 0u);
     EXPECT_EQ(second->mallocEpochForTest(), 0u);
+    EXPECT_EQ(second->snapshotForTest().malloc_generating_interval, 0u);
     // If _in_critical_section had leaked as true, this compare-and-swap would
     // fail because the slot would already look "entered".
     EXPECT_TRUE(second->tryEnterCriticalSection());
@@ -166,7 +167,7 @@ TEST(ProfiledThreadTest, UnclaimAndResetMatchesFreshInstance) {
     dirty->enterSignalScope();
     ASSERT_TRUE(dirty->tryEnterCriticalSection());
     dirty->markContextInitialized();
-    dirty->setMallocSamplerStateForTest(0xDEAD, 0xBEEF, 7);
+    dirty->setMallocSamplerStateForTest(0xDEAD, 0xBEEF, 7, 4096);
     ASSERT_TRUE(dirty->enterCrashHandler());
     memset(dirty->getOtelContextRecord(), 0xAB, sizeof(OtelThreadContextRecord));
     u32* tags = dirty->getOtelTagEncodingsPtr();
@@ -211,6 +212,7 @@ TEST(ProfiledThreadTest, UnclaimAndResetMatchesFreshInstance) {
     EXPECT_EQ(reset_snapshot.malloc_countdown, fresh_snapshot.malloc_countdown);
     EXPECT_EQ(reset_snapshot.malloc_rng, fresh_snapshot.malloc_rng);
     EXPECT_EQ(reset_snapshot.malloc_epoch, fresh_snapshot.malloc_epoch);
+    EXPECT_EQ(reset_snapshot.malloc_generating_interval, fresh_snapshot.malloc_generating_interval);
 
     OtelThreadContextRecord zero_record{};
     EXPECT_EQ(memcmp(dirty->getOtelContextRecord(), &zero_record, sizeof(OtelThreadContextRecord)), 0);

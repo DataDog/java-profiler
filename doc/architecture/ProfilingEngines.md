@@ -758,10 +758,9 @@ In summary:
   That function runs a per-thread Poisson countdown: every thread samples an
   independent exponential process over the bytes it allocates, mean `_interval`
   (the HotSpot `ThreadHeapSampler` model). The countdown, the per-thread
-  `xorshift64` stream and the session epoch live in `ProfiledThread`
-  (`_malloc_bytes_until_sample`, `_malloc_rng`, `_malloc_epoch`), so the
-  unsampled path writes nothing process-global; a `_epoch` mismatch on first
-  touch re-seeds the stream and redraws the countdown.
+  `xorshift64` stream, session epoch, and generating interval live in
+  `ProfiledThread`. An epoch mismatch reseeds and redraws. An interval mismatch
+  redraws before sampling so the decision and weight use the same interval.
   `recordMalloc()` records `BCI_NATIVE_MALLOC` through `recordSample(NULL,
   ...)`. A `PidController` retunes `_interval` at most once per
   `CONFIG_UPDATE_CHECK_PERIOD_SECS`, under the `_pid_lock` spin lock taken with

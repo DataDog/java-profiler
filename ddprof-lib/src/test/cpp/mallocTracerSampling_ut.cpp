@@ -116,7 +116,7 @@ TEST_F(MallocTracerSamplingTest, UnsampledPathWritesNoSamplerGlobals) {
   MallocTracerTestAccessor::setLastConfigUpdateTs(12345);
   ProfiledThread* pt = ProfiledThread::forTid(1);
   // Known countdown and epoch: every draw below is an unsampled subtract.
-  pt->setMallocSamplerStateForTest(1ULL << 20, 0x9e3779b97f4a7c15ULL, 1);
+  pt->setMallocSamplerStateForTest(1ULL << 20, 0x9e3779b97f4a7c15ULL, 1, 1ULL << 20);
   u64 sampled_interval = 0;
   for (int i = 0; i < 1000; i++) {
     ASSERT_FALSE(MallocTracerTestAccessor::shouldSample(pt, 1, 1, sampled_interval));
@@ -124,6 +124,32 @@ TEST_F(MallocTracerSamplingTest, UnsampledPathWritesNoSamplerGlobals) {
   EXPECT_EQ(pt->mallocBytesUntilSampleForTest(), (1ULL << 20) - 1000);
   EXPECT_EQ(MallocTracerTestAccessor::sampleCount(), 0u);
   EXPECT_EQ(MallocTracerTestAccessor::lastConfigUpdateTs(), 12345u);
+  ProfiledThread::deleteForTest(pt);
+}
+
+TEST_F(MallocTracerSamplingTest, RetuneDiscardsCountdownBeforeSampling) {
+  ProfiledThread* pt = ProfiledThread::forTid(1);
+  constexpr u64 epoch = 1;
+  for (u64 interval : {512ULL, 2048ULL}) {
+    const u64 previous = 1024;
+    MallocTracerTestAccessor::setInterval(previous);
+    pt->setMallocSamplerStateForTest(2, 1, epoch, previous);
+    u64 sampled_interval = 0;
+    EXPECT_FALSE(MallocTracerTestAccessor::shouldSample(pt, 1, epoch, sampled_interval));
+    EXPECT_EQ(pt->mallocBytesUntilSampleForTest(), 1u);
+
+    MallocTracerTestAccessor::setInterval(interval);
+    u64 rng = 1;
+    const u64 fresh_countdown = MallocTracerTestAccessor::poissonCountdown(rng, interval);
+    EXPECT_GT(fresh_countdown, 1u);
+    EXPECT_FALSE(MallocTracerTestAccessor::shouldSample(pt, 1, epoch, sampled_interval));
+    const auto state = pt->snapshotForTest();
+    EXPECT_EQ(state.malloc_countdown, fresh_countdown - 1);
+    EXPECT_EQ(state.malloc_rng, rng);
+    EXPECT_EQ(state.malloc_generating_interval, interval);
+    EXPECT_TRUE(MallocTracerTestAccessor::shouldSample(pt, fresh_countdown - 1, epoch, sampled_interval));
+    EXPECT_EQ(sampled_interval, interval);
+  }
   ProfiledThread::deleteForTest(pt);
 }
 
