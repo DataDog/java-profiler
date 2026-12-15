@@ -511,8 +511,26 @@ lock_path_state || state=$?
         # descriptor, read the record through it instead so a concurrent
         # pathname replacement cannot leave the read blocked on a FIFO.
         if { exec 9<>"${lock_file}"; } 2>/dev/null && lock_fd_valid; then
+          # Kernel lock BEFORE judging the record: a live holder keeps the
+          # lock for its whole install, so this flock blocks until it dies
+          # or releases; a stale-heartbeat holder in another pid namespace
+          # still holds it, and reclamation never proceeds while its lock
+          # is held.
+          if ! flock -w "$((deadline - SECONDS))" 9; then
+            echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
+            exit 1
+          fi
+          # A cross-namespace installer may have replaced the file between
+          # the open and this flock: only the current inode may stand guard.
+          if ! lock_fd_valid; then
+            flock -u 9
+            sleep 0.2
+            continue
+          fi
           holder_pid=$(tail -n 1 <&9 2>/dev/null || true)
           if record_live "${holder_pid}"; then
+            # Live no-flock peer: the kernel lock was free but the record
+            # names a live installer — do not reclaim under it.
             flock -u 9
             sleep 0.2
             continue

@@ -539,17 +539,29 @@ ln -sf "$FAKE_BIN/sha256sum" "$NOFLOCK_BIN/sha256sum" 2>/dev/null
 # Linux) is invisible, forcing the no-flock branch. All other tools the
 # installer needs are symlinked into NOFLOCK_BIN above.
 # Independent 10s timeout: the installer's own deadline may regress without
-# producing a test failure (the test hangs instead). The watchdog targets the
-# installer's PID (not the process group) and is cancelled after the install.
-bash "$INSTALLER" --version=21 --arch=x64 --dest="$CONC_DEST" 2>&1 &
-INSTALL_PID=$!
-(
-  sleep 10; kill "$INSTALL_PID" 2>/dev/null
-) &
-WATCHDOG_PID=$!
-wait "$INSTALL_PID" 2>/dev/null; rc=$?
-kill "$WATCHDOG_PID" 2>/dev/null || true
-wait "$WATCHDOG_PID" 2>/dev/null || true
+# producing a test failure (the test hangs instead). A portable timeout shim
+# (absolute sleep path, builtin kill/wait) keeps the invocation captured and
+# the flock-free PATH intact.
+TO_BIN="$TEMP_DIR/tobin"
+mkdir -p "$TO_BIN"
+cat > "$TO_BIN/timeout" <<'EOF'
+#!/bin/sh
+lim=$1; shift
+"$@" &
+p=$!
+( /bin/sleep "$lim"; kill "$p" 2>/dev/null ) &
+w=$!
+wait "$p" 2>/dev/null
+rc=$?
+kill "$w" 2>/dev/null
+exit "$rc"
+EOF
+chmod +x "$TO_BIN/timeout"
+rc=0
+out=$(PATH="$TO_BIN:$NOFLOCK_BIN" ZING_HOST_OS=Linux ZING_DOWNLOAD_BUDGET_SECONDS=2 \
+  FAKE_CURL_CALLS="$CALLS_SYMLINK_NF" FAKE_CURL_SCRIPT="$TEMP_DIR/default-curl" \
+  FAKE_GOOD_SHA="$GOOD_SHA" FAKE_NOJAVA_SHA="$NOJAVA_SHA" \
+  timeout 10 bash "$INSTALLER" --version=21 --arch=x64 --dest="$CONC_DEST" 2>&1) || rc=$?
 assert_eq 1 "$rc" "symlink lock times out without flock"
 assert_contains "$out" "Timed out waiting for Zing install lock" "symlink no-flock timeout message"
 rm -f "$STALE_LOCK"
