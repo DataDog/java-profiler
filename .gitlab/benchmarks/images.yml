@@ -1,5 +1,5 @@
-# Only the images and steps/mem_watch.sh remain in this directory. They are the
-# shared runner for the reliability jobs and the Renaissance workload they run.
+# These images and steps/mem_watch.sh are the shared runner for the reliability
+# jobs and the Renaissance workload they run. speedlab.yml does not use them.
 stages:
   - images
 

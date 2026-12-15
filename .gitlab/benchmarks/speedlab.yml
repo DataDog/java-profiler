@@ -1,0 +1,55 @@
+# Copyright 2026, Datadog, Inc.
+
+include:
+  - project: DataDog/apm-reliability/speedlab
+    ref: 'bc51e4b58fb45e476516605644b970d13316364e'
+    file: /.gitlab/ci-speedlab-template.yml
+
+.speedlab-java-profiler-manual:
+  extends: .speedlab-sdk-benchmark
+  stage: benchmarks
+  needs:
+    - job: build-artifact
+      artifacts: true
+  interruptible: false
+  variables:
+    SPEEDLAB_SDK: java-profiler
+    CLEANUP: 'true'
+    GIT_STRATEGY: clone
+  before_script:
+    # Play-time variables override YAML variables; exporting keeps the pin, the SDK
+    # and the (empty) list of extra host variables fixed.
+    - export SPEEDLAB_REF='bc51e4b58fb45e476516605644b970d13316364e' SPEEDLAB_SDK=java-profiler SPEEDLAB_HOST_ENV_VARS=''
+    - bash "$CI_PROJECT_DIR/.gitlab/benchmarks/check-speedlab-artifact.sh"
+    - !reference [.speedlab-sdk-benchmark, before_script]
+  rules:
+    # CANCELLED from prepare:start's dotenv cannot reach rules; the preflight
+    # rejects the missing JAR a cancelled build-artifact leaves behind.
+    - if: '$CANCELLED == "true"'
+      when: never
+    - !reference [.skip-on-release, rules]
+    - if: '$JDK_VERSION != null || $DEBUG_LEVEL != null || $HASH != null || $DOWNSTREAM != null'
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "schedule" || $CI_PIPELINE_SOURCE == "merge_request_event"'
+      when: never
+    - if: '$CI_COMMIT_BRANCH =~ /^mq-working-branch-/ || $CI_COMMIT_TAG'
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "push" || $CI_PIPELINE_SOURCE == "web"'
+      when: manual
+      allow_failure: true
+    - when: never
+
+speedlab-java-profiler-petclinic-load:
+  extends: .speedlab-java-profiler-manual
+  variables:
+    SPEEDLAB_SUITE: suites/java/java-load-petclinic-ddprof.yaml
+
+speedlab-java-profiler-petclinic-startup:
+  extends: .speedlab-java-profiler-manual
+  variables:
+    SPEEDLAB_SUITE: suites/java/java-startup-petclinic-ddprof.yaml
+
+speedlab-java-profiler-dacapo-tomcat:
+  extends: .speedlab-java-profiler-manual
+  variables:
+    SPEEDLAB_SUITE: suites/java/java-dacapo-tomcat-tracing-ddprof.yaml
