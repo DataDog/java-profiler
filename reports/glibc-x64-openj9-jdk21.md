@@ -5,7 +5,7 @@ title: glibc-x64-openj9-jdk21
 
 ## glibc-x64-openj9-jdk21 - ✅ PASS
 
-**Date:** 2026-12-14 21:02:43 EST
+**Date:** 2026-12-14 22:08:26 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: glibc-x64-openj9-jdk21
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 37 |
-| CPU Cores (end) | 36 |
+| CPU Cores (start) | 77 |
+| CPU Cores (end) | 77 |
 | Throttling | 0% |
 
 ### Test Results
@@ -38,36 +38,36 @@ title: glibc-x64-openj9-jdk21
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 9 |
-| Sample Rate | 0.15/sec |
-| Health Score | 9% |
-| Threads | 7 |
+| CPU Samples | 7 |
+| Sample Rate | 0.12/sec |
+| Health Score | 8% |
+| Threads | 6 |
 | Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (4 unique values: 36-48 cores)</summary>
+<summary>CPU Timeline (1 unique values: 77-77 cores)</summary>
 
 ```
-1797299984 37
-1797299989 37
-1797299994 46
-1797299999 46
-1797300004 46
-1797300009 46
-1797300014 46
-1797300019 46
-1797300024 46
-1797300029 46
-1797300034 46
-1797300039 46
-1797300044 48
-1797300049 48
-1797300054 48
-1797300059 48
-1797300064 48
-1797300069 48
-1797300074 48
-1797300079 48
+1797303882 77
+1797303887 77
+1797303892 77
+1797303897 77
+1797303902 77
+1797303907 77
+1797303912 77
+1797303917 77
+1797303922 77
+1797303927 77
+1797303932 77
+1797303937 77
+1797303942 77
+1797303947 77
+1797303952 77
+1797303957 77
+1797303962 77
+1797303967 77
+1797303972 77
+1797303977 77
 ```
 </details>
 
