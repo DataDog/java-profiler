@@ -5,7 +5,7 @@ title: glibc-arm64-openj9-jdk11
 
 ## glibc-arm64-openj9-jdk11 - ✅ PASS
 
-**Date:** 2026-12-15 06:13:56 EST
+**Date:** 2026-12-15 06:22:52 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: glibc-arm64-openj9-jdk11
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 26 |
-| CPU Cores (end) | 26 |
+| CPU Cores (start) | 33 |
+| CPU Cores (end) | 33 |
 | Throttling | 0% |
 
 ### Test Results
@@ -28,9 +28,9 @@ title: glibc-arm64-openj9-jdk11
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 28 |
-| Sample Rate | 0.47/sec |
-| Health Score | 29% |
+| CPU Samples | 25 |
+| Sample Rate | 0.42/sec |
+| Health Score | 26% |
 | Threads | 7 |
 | Allocations | 0 |
 
@@ -45,29 +45,29 @@ title: glibc-arm64-openj9-jdk11
 | Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (1 unique values: 26-26 cores)</summary>
+<summary>CPU Timeline (1 unique values: 33-33 cores)</summary>
 
 ```
-1797333032 26
-1797333037 26
-1797333042 26
-1797333047 26
-1797333052 26
-1797333057 26
-1797333062 26
-1797333067 26
-1797333072 26
-1797333077 26
-1797333082 26
-1797333087 26
-1797333092 26
-1797333097 26
-1797333102 26
-1797333107 26
-1797333112 26
-1797333117 26
-1797333122 26
-1797333127 26
+1797333481 33
+1797333486 33
+1797333491 33
+1797333496 33
+1797333501 33
+1797333506 33
+1797333511 33
+1797333516 33
+1797333521 33
+1797333526 33
+1797333531 33
+1797333536 33
+1797333541 33
+1797333546 33
+1797333551 33
+1797333556 33
+1797333561 33
+1797333566 33
+1797333571 33
+1797333576 33
 ```
 </details>
 
