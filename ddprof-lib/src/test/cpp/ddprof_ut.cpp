@@ -1,3 +1,4 @@
+// Copyright 2026, Datadog, Inc.
     #include <gtest/gtest.h>
 
     #include "asyncSampleMutex.h"
