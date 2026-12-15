@@ -340,6 +340,9 @@ Renaissance results and receives no new runs.
 
 The reliability jobs still use `renaissance.jar` as a workload, not as a benchmark.
 
+The `benchmarks` stage has optional manual Speedlab jobs that measure profiling overhead.
+See [SpeedlabBenchmarks](SpeedlabBenchmarks.md).
+
 ---
 
 ## Why the Split

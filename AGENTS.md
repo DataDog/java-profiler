@@ -151,6 +151,10 @@ debug symbols via `buildDebug`, memory errors via ASan, suppressions in
 
 ## Build System Architecture
 
+The optional Speedlab parent benchmark jobs require `build-artifact` from the same
+pipeline. Keep the Speedlab template include and checkout at the same reviewed full
+SHA. See [Speedlab Benchmarks](doc/building/SpeedlabBenchmarks.md) for job rules and result checks.
+
 Custom Kotlin-based native build plugin (`build-logic/`) instead of Gradle's
 `cpp-library`/`cpp-application` plugins; it invokes `clang++`/`g++` directly. Build
 configurations are discovered dynamically from `ConfigurationPresets.kt`, never hardcoded.
