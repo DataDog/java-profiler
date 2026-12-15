@@ -7,13 +7,15 @@ Enforces the human-review label contract from doc/WorkTracking.md:
     human_review:recommended, or human_review:author.
   - human_review:waived is valid only alongside human_review:recommended.
     Waiving human_review:mandatory fails the check.
-  - Bot actors (*[bot] or sender type Bot) may not apply human_review:waived
-    on labeled events.
+  - When PR_WAIVER_EVENTS is supplied and human_review:waived is present, the
+    most recent labeled event for human_review:waived must come from a human
+    actor (not sender type Bot or login ending in [bot]).
   - Unknown human_review:* labels are rejected.
 
-Reads PR_LABELS (JSON array of label name strings) and optional event actor
-fields (PR_EVENT_ACTION, PR_EVENT_LABEL, PR_EVENT_SENDER, PR_EVENT_SENDER_TYPE)
-from the environment, so workflow expressions never reach a shell.
+Reads PR_LABELS (JSON array of live label name strings) and optional
+PR_WAIVER_EVENTS (JSON array of {actor, actor_type} objects for chronological
+human_review:waived labeled events) from the environment, so workflow
+expressions never reach a shell.
 
 Exit codes: 0 valid, 1 invalid labels, bot waiver, or malformed input.
 """
@@ -71,17 +73,34 @@ def validate(labels):
     return errors
 
 
-def validate_waiver_actor(event_action, event_label, sender, sender_type):
-    """Reject bot actors applying human_review:waived on labeled events."""
-    if event_action.lower() != "labeled":
+def validate_waiver_events(labels, raw_events):
+    """Verify the latest human_review:waived labeled event came from a human."""
+    has_waived = any(label.lower() == WAIVED for label in labels)
+    if not has_waived or raw_events is None:
         return []
-    if event_label.lower() != WAIVED:
-        return []
-    if sender_type.lower() == "bot" or sender.lower().endswith("[bot]"):
-        actor = sender or "<unknown>"
+    if not raw_events.strip():
+        return ["PR_WAIVER_EVENTS is empty while %s is present" % WAIVED]
+    try:
+        events = json.loads(raw_events)
+    except json.JSONDecodeError as exc:
+        return ["PR_WAIVER_EVENTS is not valid JSON: %s" % exc]
+    if not isinstance(events, list) or not all(isinstance(e, dict) for e in events):
+        return ["PR_WAIVER_EVENTS must be a JSON array of objects"]
+    if not events:
+        return [
+            "%s is present but no labeled event was found to verify a human applied it"
+            % WAIVED
+        ]
+
+    latest = events[-1]
+    actor = latest.get("actor")
+    actor_type = latest.get("actor_type")
+    if not isinstance(actor, str) or not isinstance(actor_type, str):
+        return ["PR_WAIVER_EVENTS entries must have string actor and actor_type fields"]
+    if actor_type.lower() == "bot" or actor.lower().endswith("[bot]") or not actor.strip():
         return [
             "%s may only be applied by a human, not bot actor %s"
-            % (WAIVED, actor)
+            % (WAIVED, actor.strip() or "<unknown>")
         ]
     return []
 
@@ -101,14 +120,7 @@ def main():
         return 1
 
     errors = validate(parsed)
-    errors.extend(
-        validate_waiver_actor(
-            os.environ.get("PR_EVENT_ACTION", ""),
-            os.environ.get("PR_EVENT_LABEL", ""),
-            os.environ.get("PR_EVENT_SENDER", ""),
-            os.environ.get("PR_EVENT_SENDER_TYPE", ""),
-        )
-    )
+    errors.extend(validate_waiver_events(parsed, os.environ.get("PR_WAIVER_EVENTS")))
     if errors:
         for err in errors:
             print("error: %s" % err, file=sys.stderr)

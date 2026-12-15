@@ -29,16 +29,13 @@ expect() {
   fi
 }
 
-# expect_event <name> <expected-exit> <labels> <action> <label> <sender> <sender-type> [err]
-expect_event() {
-  local name=$1 want=$2 labels=$3 action=$4 label=$5 sender=$6 stype=$7 want_err=${8:-}
+# expect_events <name> <expected-exit> <labels> <waiver-events-json> [err]
+expect_events() {
+  local name=$1 want=$2 labels=$3 events=$4 want_err=${5:-}
   local rc=0 stderr=""
   stderr=$(
     PR_LABELS=$labels \
-    PR_EVENT_ACTION=$action \
-    PR_EVENT_LABEL=$label \
-    PR_EVENT_SENDER=$sender \
-    PR_EVENT_SENDER_TYPE=$stype \
+    PR_WAIVER_EVENTS=$events \
     python3 "$CHECK" 2>&1 >/dev/null
   ) || rc=$?
   TESTS=$((TESTS + 1))
@@ -73,7 +70,7 @@ expect "waiving author is blocked" 1 '["human_review:author", "human_review:waiv
 expect "waived alone is blocked" 1 '["human_review:waived"]' \
   "human_review:waived requires human_review:recommended"
 
-# Mutually exclusive assessment labels
+# Mutually exclusive assessment labels (exact boundary: 2 rejected)
 expect "mandatory + recommended" 1 '["human_review:mandatory", "human_review:recommended"]' \
   "multiple human_review assessment labels"
 expect "mandatory + author" 1 '["human_review:mandatory", "human_review:author"]' \
@@ -86,28 +83,40 @@ expect "mandatory + recommended + waived reports mandatory block" 1 \
   '["human_review:mandatory", "human_review:recommended", "human_review:waived"]' \
   "human_review:mandatory cannot be waived"
 
-# Bot waiver actor checks
-expect_event "human applies waived on recommended" 0 \
+# Persistent waiver actor verification (timeline events, independent of triggering event)
+expect_events "human latest waiver passes" 0 \
   '["human_review:recommended", "human_review:waived"]' \
-  "labeled" "human_review:waived" "jbachorik" "User"
-expect_event "bot sender type applies waived" 1 \
+  '[{"actor": "jbachorik", "actor_type": "User"}]'
+expect_events "human re-applies after earlier bot waiver passes" 0 \
   '["human_review:recommended", "human_review:waived"]' \
-  "labeled" "human_review:waived" "datadog-bot" "Bot" \
-  "human_review:waived may only be applied by a human"
-expect_event "bot suffix login applies waived" 1 \
+  '[{"actor": "dependabot[bot]", "actor_type": "Bot"}, {"actor": "jbachorik", "actor_type": "User"}]'
+expect_events "bot latest waiver fails even after earlier human waiver" 1 \
   '["human_review:recommended", "human_review:waived"]' \
-  "labeled" "human_review:waived" "dependabot[bot]" "User" \
-  "human_review:waived may only be applied by a human"
-expect_event "bot applies waived case-insensitive" 1 \
-  '["human_review:recommended", "Human_Review:Waived"]' \
-  "labeled" "Human_Review:Waived" "github-actions[bot]" "Bot" \
-  "human_review:waived may only be applied by a human"
-expect_event "bot applies non-waived label is allowed" 0 \
+  '[{"actor": "jbachorik", "actor_type": "User"}, {"actor": "datadog-bot", "actor_type": "Bot"}]' \
+  "human_review:waived may only be applied by a human, not bot actor datadog-bot"
+expect_events "bot suffix login fails regardless of actor_type" 1 \
+  '["human_review:recommended", "human_review:waived"]' \
+  '[{"actor": "dependabot[bot]", "actor_type": "User"}]' \
+  "human_review:waived may only be applied by a human, not bot actor dependabot[bot]"
+expect_events "empty actor string reports <unknown>" 1 \
+  '["human_review:recommended", "human_review:waived"]' \
+  '[{"actor": "", "actor_type": "Bot"}]' \
+  "not bot actor <unknown>"
+expect_events "missing waiver event fails closed" 1 \
+  '["human_review:recommended", "human_review:waived"]' \
+  '[]' \
+  "no labeled event was found"
+expect_events "malformed PR_WAIVER_EVENTS fails closed" 1 \
+  '["human_review:recommended", "human_review:waived"]' \
+  '[bad-json' \
+  "not valid JSON"
+expect_events "empty PR_WAIVER_EVENTS string fails closed" 1 \
+  '["human_review:recommended", "human_review:waived"]' \
+  '' \
+  "PR_WAIVER_EVENTS is empty"
+expect_events "no waiver label ignores PR_WAIVER_EVENTS" 0 \
   '["human_review:recommended"]' \
-  "labeled" "human_review:recommended" "github-actions[bot]" "Bot"
-expect_event "synchronize by bot with existing waiver is allowed" 0 \
-  '["human_review:recommended", "human_review:waived"]' \
-  "synchronize" "" "github-actions[bot]" "Bot"
+  '[]'
 
 # Unknown human_review:* labels
 expect "unknown human_review label" 1 '["human_review:optional"]' \

@@ -19,7 +19,9 @@ setup_repo() {
   local work=$1
   mkdir -p "$work/origin.git" "$work/repo" "$work/bin"
   git init --bare --quiet "$work/origin.git"
+  git -C "$work/origin.git" config core.hooksPath /dev/null
   git -C "$work/repo" init --quiet -b main
+  git -C "$work/repo" config core.hooksPath /dev/null
   git -C "$work/repo" config user.name "Test User"
   git -C "$work/repo" config user.email "test@example.com"
   git -C "$work/repo" config commit.gpgsign false
@@ -124,8 +126,11 @@ cat > "$W2/pr.json" <<EOF
 EOF
 write_gh_stub "$W2/bin" "$W2/pr.json" "$W2/create.args"
 (cd "$W2/repo" && PATH="$W2/bin:$PATH" USER="tester" bash "$BACKPORT" 1.0._ 43 >/dev/null)
+CREATE2_CALLED=0
+[ -f "$W2/create.args" ] && CREATE2_CALLED=1
+assert_eq "all-filtered case still invokes gh pr create" "$CREATE2_CALLED" "1"
 HAS_LABEL_FLAG=0
-if grep -qx -- "--label" "$W2/create.args"; then
+if [ -f "$W2/create.args" ] && grep -qx -- "--label" "$W2/create.args"; then
   HAS_LABEL_FLAG=1
 fi
 assert_eq "omits --label when all source labels filtered out" "$HAS_LABEL_FLAG" "0"

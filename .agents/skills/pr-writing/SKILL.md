@@ -58,8 +58,11 @@ or say they are from an earlier commit.
   comment/doc edits, straightforward hermetic tests). Set the label when the PR opens
   and swap it whenever the assessment changes; the label and the Additional Notes
   statement must always agree. Never add or remove `human_review:waived` (human-only;
-  valid only alongside `human_review:recommended`, never `human_review:mandatory`). Do
-  not add the retired `AI` or `AI: Author Signed-off` labels.
+  valid only alongside `human_review:recommended`, never `human_review:mandatory`).
+  If a PR already carries `human_review:waived` and the assessment must change away
+  from `human_review:recommended`, ask the human to remove `human_review:waived`
+  before swapping the assessment label. Do not add the retired `AI` or
+  `AI: Author Signed-off` labels.
 - **Only the final state matters.** Never include ephemeral working knowledge —
   investigation detours, dead-end hypotheses, intermediate states, tool runs,
   session history. If a detail did not survive into the final change, it does not

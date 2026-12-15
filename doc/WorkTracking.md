@@ -114,12 +114,14 @@ or remove `human_review:waived`. Only humans may set `human_review:waived`;
 agents never add or remove it. Only `human_review:recommended` may be waived.
 
 **Enforcement.** `.github/workflows/pr-human-review-labels.yml`
-(`check-human-review-labels`) fails on mutually exclusive or unknown
+(`check-human-review-labels`) fetches the PR's live labels and waiver event
+history on each `pull_request` run. It fails on mutually exclusive or unknown
 `human_review:*` labels, on `human_review:waived` paired with
 `human_review:mandatory` / `human_review:author` / no assessment label, and on
-bot actors (`*[bot]`) applying `human_review:waived` on `labeled` events. The
-check blocks the merge queue once on `main`, and blocks direct merges once
-registered in the branch ruleset's `required_status_checks`. Outside
+any active `human_review:waived` whose latest application came from a bot actor
+(`*[bot]`). The workflow publishes a PR-head check (it does not subscribe to
+GitHub's native `merge_group` event); it enforces merges once registered as a
+required check in the repository ruleset or merge-queue configuration. Outside
 `.github/CODEOWNERS` sensitive paths (`codeowner-review/head`), teammate
 approval on `human_review:mandatory` PRs, waiver freshness across pushes, and
 the no-waiver rule for non-bot user-token agents are team and agent policy —

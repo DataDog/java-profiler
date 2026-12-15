@@ -1,4 +1,5 @@
 #!/bin/bash
+# Copyright 2026, Datadog, Inc.
 # create-image-update-pr.sh - Create GitHub PR for image updates
 #
 # Takes JSON output from check-image-updates.sh and creates a PR on GitHub
@@ -384,8 +385,10 @@ main() {
 
     log_info "PR created: ${pr_url}"
 
-    # Try to add label (may fail if label doesn't exist)
+    # Try to add labels (may fail if a label doesn't exist). Image updates edit
+    # files under /.gitlab/ (a sensitive CODEOWNERS path), so peer review is mandatory.
     GH_TOKEN="$gh_token" gh pr edit "$pr_url" --add-label "CI" 2>/dev/null || true
+    GH_TOKEN="$gh_token" gh pr edit "$pr_url" --add-label "human_review:mandatory" 2>/dev/null || true
 
     echo "$pr_url"
 }
