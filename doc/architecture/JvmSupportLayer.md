@@ -217,8 +217,9 @@ compiled-frame path.
 
 Current Linux arm64 kernels ship no DWARF metadata for the vDSO's
 `__kernel_rt_sigreturn`. A kernel that marks it as a signal frame takes the CFI
-path instead. `SignalFrame::decode` in `signalFrame_linux.cpp` recognizes its instruction pair
-and validates the `siginfo_t`/`ucontext_t` layout before returning saved registers.
+path instead. `SignalFrame::decode` in `signalFrame_linux.cpp` recognizes its
+instruction pair and validates the `siginfo_t`/`ucontext_t` layout before
+returning saved registers.
 
 The shared native step applies recovered PC, SP, FP and register-context provenance;
 unsupported ABIs return `NOT_SIGNAL` without probing code or stack memory.

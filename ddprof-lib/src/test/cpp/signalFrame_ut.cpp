@@ -14,6 +14,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 #include "os.h"
+#include "safeAccessTestSupport.h"
 
 #if defined(__linux__) && defined(__aarch64__)
 class VMTestAccessor {
@@ -406,6 +407,27 @@ TEST_F(SignalFrameTest, UnregisteredRestorersStopWithTruncationOnEveryVm) {
             EXPECT_FALSE(step(pc, sp, fp, reinterpret_cast<uintptr_t>(stack + 32), leaf, frame, &truncated));
             EXPECT_TRUE(truncated);
             EXPECT_EQ(unregistered_restorer + instruction, pc.raw());
+        }
+    }
+}
+
+TEST_F(SignalFrameTest, UnreadableCodeIsNotASignalFrameOnEveryVm) {
+    ScopedSafeAccessHandler handler("SignalFrameTest.UnreadableCodeIsNotASignalFrameOnEveryVm");
+    GuardedPage page;
+    ASSERT_TRUE(page.ok());
+    // A mov w8, #139 in the last readable word, so the svc probe lands on the guard page.
+    auto* guard = reinterpret_cast<uint32_t*>(page.guardStart());
+    guard[-1] = 0x52801168;
+    alignas(16) SignalStack stack{};
+    savedContext(stack);
+    for (int vm : {0, 1, 2}) {
+        SCOPED_TRACE(vm);
+        VMTestAccessor vm_kind(vm == 0, vm == 1);
+        for (const uint32_t* pc : {static_cast<const uint32_t*>(guard), static_cast<const uint32_t*>(guard - 1)}) {
+            SignalFrame result{};
+            EXPECT_EQ(SignalFrame::Result::NOT_SIGNAL,
+                      SignalFrame::decode(pc, reinterpret_cast<uintptr_t>(stack.data()),
+                                          reinterpret_cast<uintptr_t>(stack.data() + stack.size()), nullptr, result));
         }
     }
 }
