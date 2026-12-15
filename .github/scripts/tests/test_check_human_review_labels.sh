@@ -16,7 +16,7 @@ FAILED=0
 expect() {
   local name=$1 want=$2 labels=$3 want_err=${4:-}
   local rc=0 stderr=""
-  stderr=$(PR_LABELS=$labels python3 "$CHECK" 2>&1 >/dev/null) || rc=$?
+  stderr=$(env -u PR_WAIVER_EVENTS PR_LABELS="$labels" python3 "$CHECK" 2>&1 >/dev/null) || rc=$?
   TESTS=$((TESTS + 1))
   if [ "$rc" -ne "$want" ]; then
     FAILED=$((FAILED + 1))
@@ -34,8 +34,8 @@ expect_events() {
   local name=$1 want=$2 labels=$3 events=$4 want_err=${5:-}
   local rc=0 stderr=""
   stderr=$(
-    PR_LABELS=$labels \
-    PR_WAIVER_EVENTS=$events \
+    PR_LABELS="$labels" \
+    PR_WAIVER_EVENTS="$events" \
     python3 "$CHECK" 2>&1 >/dev/null
   ) || rc=$?
   TESTS=$((TESTS + 1))
@@ -50,24 +50,33 @@ expect_events() {
   fi
 }
 
+HUMAN_EVENT='[{"actor": "jbachorik", "actor_type": "User"}]'
+
 # Valid combinations
 expect "no labels" 0 '[]'
 expect "unrelated labels only" 0 '["bug", "test:asan"]'
 expect "mandatory alone" 0 '["human_review:mandatory"]'
 expect "recommended alone" 0 '["human_review:recommended"]'
 expect "author alone" 0 '["human_review:author"]'
-expect "recommended + waived" 0 '["human_review:recommended", "human_review:waived"]'
-expect "recommended + waived + unrelated" 0 '["test:release", "human_review:recommended", "human_review:waived"]'
-expect "case-insensitive valid" 0 '["Human_Review:Recommended", "Human_Review:Waived"]'
+expect_events "recommended + waived by human" 0 \
+  '["human_review:recommended", "human_review:waived"]' "$HUMAN_EVENT"
+expect_events "recommended + waived + unrelated" 0 \
+  '["test:release", "human_review:recommended", "human_review:waived"]' "$HUMAN_EVENT"
+expect_events "case-insensitive valid" 0 \
+  '["Human_Review:Recommended", "Human_Review:Waived"]' "$HUMAN_EVENT"
 
 # Invalid waiver combinations
-expect "waiving mandatory is blocked" 1 '["human_review:mandatory", "human_review:waived"]' \
+expect_events "waiving mandatory is blocked" 1 \
+  '["human_review:mandatory", "human_review:waived"]' "$HUMAN_EVENT" \
   "human_review:mandatory cannot be waived"
-expect "waiving mandatory case-insensitive" 1 '["Human_Review:Mandatory", "HUMAN_REVIEW:WAIVED"]' \
+expect_events "waiving mandatory case-insensitive" 1 \
+  '["Human_Review:Mandatory", "HUMAN_REVIEW:WAIVED"]' "$HUMAN_EVENT" \
   "human_review:mandatory cannot be waived"
-expect "waiving author is blocked" 1 '["human_review:author", "human_review:waived"]' \
+expect_events "waiving author is blocked" 1 \
+  '["human_review:author", "human_review:waived"]' "$HUMAN_EVENT" \
   "human_review:waived requires human_review:recommended"
-expect "waived alone is blocked" 1 '["human_review:waived"]' \
+expect_events "waived alone is blocked" 1 \
+  '["human_review:waived"]' "$HUMAN_EVENT" \
   "human_review:waived requires human_review:recommended"
 
 # Mutually exclusive assessment labels (exact boundary: 2 rejected)
@@ -79,29 +88,45 @@ expect "recommended + author" 1 '["human_review:recommended", "human_review:auth
   "multiple human_review assessment labels"
 expect "all three assessments" 1 '["human_review:mandatory", "human_review:recommended", "human_review:author"]' \
   "multiple human_review assessment labels"
-expect "mandatory + recommended + waived reports mandatory block" 1 \
-  '["human_review:mandatory", "human_review:recommended", "human_review:waived"]' \
+expect_events "mandatory + recommended + waived reports mandatory block" 1 \
+  '["human_review:mandatory", "human_review:recommended", "human_review:waived"]' "$HUMAN_EVENT" \
   "human_review:mandatory cannot be waived"
 
-# Persistent waiver actor verification (timeline events, independent of triggering event)
-expect_events "human latest waiver passes" 0 \
+# Persistent waiver actor verification (fail closed when provenance is missing/unverified)
+expect "unset PR_WAIVER_EVENTS with active waiver fails closed" 1 \
   '["human_review:recommended", "human_review:waived"]' \
-  '[{"actor": "jbachorik", "actor_type": "User"}]'
+  "PR_WAIVER_EVENTS is missing or empty"
 expect_events "human re-applies after earlier bot waiver passes" 0 \
   '["human_review:recommended", "human_review:waived"]' \
   '[{"actor": "dependabot[bot]", "actor_type": "Bot"}, {"actor": "jbachorik", "actor_type": "User"}]'
 expect_events "bot latest waiver fails even after earlier human waiver" 1 \
   '["human_review:recommended", "human_review:waived"]' \
   '[{"actor": "jbachorik", "actor_type": "User"}, {"actor": "datadog-bot", "actor_type": "Bot"}]' \
-  "human_review:waived may only be applied by a human, not bot actor datadog-bot"
+  "human_review:waived may only be applied by a human User, not datadog-bot (Bot)"
 expect_events "bot suffix login fails regardless of actor_type" 1 \
   '["human_review:recommended", "human_review:waived"]' \
   '[{"actor": "dependabot[bot]", "actor_type": "User"}]' \
-  "human_review:waived may only be applied by a human, not bot actor dependabot[bot]"
+  "human_review:waived may only be applied by a human User, not dependabot[bot] (User)"
+expect_events "unknown empty actor_type fails closed" 1 \
+  '["human_review:recommended", "human_review:waived"]' \
+  '[{"actor": "automation", "actor_type": ""}]' \
+  "not automation (unknown type)"
+expect_events "non-User actor_type fails closed" 1 \
+  '["human_review:recommended", "human_review:waived"]' \
+  '[{"actor": "datadog", "actor_type": "Organization"}]' \
+  "not datadog (Organization)"
 expect_events "empty actor string reports <unknown>" 1 \
   '["human_review:recommended", "human_review:waived"]' \
   '[{"actor": "", "actor_type": "Bot"}]' \
-  "not bot actor <unknown>"
+  "not <unknown> (Bot)"
+expect_events "non-string actor fails closed" 1 \
+  '["human_review:recommended", "human_review:waived"]' \
+  '[{"actor": 123, "actor_type": "User"}]' \
+  "must have string actor and actor_type fields"
+expect_events "non-string actor_type fails closed" 1 \
+  '["human_review:recommended", "human_review:waived"]' \
+  '[{"actor": "jbachorik", "actor_type": null}]' \
+  "must have string actor and actor_type fields"
 expect_events "missing waiver event fails closed" 1 \
   '["human_review:recommended", "human_review:waived"]' \
   '[]' \
@@ -113,7 +138,7 @@ expect_events "malformed PR_WAIVER_EVENTS fails closed" 1 \
 expect_events "empty PR_WAIVER_EVENTS string fails closed" 1 \
   '["human_review:recommended", "human_review:waived"]' \
   '' \
-  "PR_WAIVER_EVENTS is empty"
+  "PR_WAIVER_EVENTS is missing or empty"
 expect_events "no waiver label ignores PR_WAIVER_EVENTS" 0 \
   '["human_review:recommended"]' \
   '[]'

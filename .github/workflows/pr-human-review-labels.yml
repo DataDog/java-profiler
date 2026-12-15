@@ -3,8 +3,8 @@ name: PR human review labels
 # Enforce the human_review:* label contract (doc/WorkTracking.md): at most one
 # assessment label, no unknown human_review:* labels, only human_review:recommended
 # may be paired with human_review:waived, and any active waiver must have been
-# applied by a human actor. Fetches live PR labels and waiver events via the API
-# so re-runs and subsequent commits validate current state rather than a stale
+# applied by a human User actor. Fetches live PR labels and waiver events via the
+# API so re-runs and subsequent commits validate current state rather than a stale
 # event snapshot. Separate from ci.yml so unlabeled events and label-contract
 # validation run independently of the build matrix (ci.yml also subscribes to
 # labeled for test:* matrix selection).
@@ -52,17 +52,19 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
+          set -euo pipefail
           script=.github/scripts/check_human_review_labels.py
           if [ ! -f "$script" ]; then
             script=pr-head/.github/scripts/check_human_review_labels.py
           fi
-          PR_LABELS=$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/labels" \
-            --paginate --slurp --jq '[.[][] | .name]')
+          # gh api forbids combining --slurp with --jq; pipe paginated pages to jq.
+          PR_LABELS=$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/labels?per_page=100" \
+            --paginate --slurp | jq -c '[.[][] | .name]')
           export PR_LABELS
-          if printf '%s' "$PR_LABELS" | jq -e 'any(.[]; ascii_downcase == "human_review:waived")' >/dev/null; then
-            PR_WAIVER_EVENTS=$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/events" \
-              --paginate --slurp \
-              --jq '[.[][] | select(.event == "labeled" and ((.label.name // "") | ascii_downcase) == "human_review:waived") | {actor: (.actor.login // ""), actor_type: (.actor.type // "")}]')
+          HAS_WAIVED=$(printf '%s' "$PR_LABELS" | jq -r 'any(.[]; ascii_downcase == "human_review:waived")')
+          if [ "$HAS_WAIVED" = "true" ]; then
+            PR_WAIVER_EVENTS=$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/events?per_page=100" \
+              --paginate --slurp | jq -c '[.[][] | select(.event == "labeled" and ((.label.name // "") | ascii_downcase) == "human_review:waived") | {actor: (.actor.login // ""), actor_type: (.actor.type // "")}]')
             export PR_WAIVER_EVENTS
           fi
           python3 "$script"

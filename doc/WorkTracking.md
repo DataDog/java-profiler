@@ -118,14 +118,16 @@ agents never add or remove it. Only `human_review:recommended` may be waived.
 history on each `pull_request` run. It fails on mutually exclusive or unknown
 `human_review:*` labels, on `human_review:waived` paired with
 `human_review:mandatory` / `human_review:author` / no assessment label, and on
-any active `human_review:waived` whose latest application came from a bot actor
-(`*[bot]`). The workflow publishes a PR-head check (it does not subscribe to
-GitHub's native `merge_group` event); it enforces merges once registered as a
-required check in the repository ruleset or merge-queue configuration. Outside
-`.github/CODEOWNERS` sensitive paths (`codeowner-review/head`), teammate
-approval on `human_review:mandatory` PRs, waiver freshness across pushes, and
-the no-waiver rule for non-bot user-token agents are team and agent policy —
-not verified by `check-human-review-labels`.
+any active `human_review:waived` whose latest application did not come from a
+human `User` actor. The workflow publishes a PR-head check (compatible with
+PR-status rulesets and queues that evaluate PR checks; it does not handle
+GitHub's native `merge_group` event, so do not register it in GitHub's native
+merge queue without adding `merge_group` support). It blocks merges once
+registered as a required check in the repository ruleset or PR-based merge
+queue. Outside `.github/CODEOWNERS` sensitive paths (`codeowner-review/head`),
+teammate approval on `human_review:mandatory` PRs, waiver freshness across
+pushes, and the no-waiver rule for non-bot user-token agents are team and agent
+policy — not verified by `check-human-review-labels`.
 
 Write acceptance criteria before implementation. State what must change and what
 must stay true, using representative inputs or workloads, expected results and

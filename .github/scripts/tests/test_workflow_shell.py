@@ -240,6 +240,49 @@ printf '%s' "$LOOKUP_ROWS"
         self.run_step(script, DRAFT_URL=url, GITHUB_STEP_SUMMARY=str(summary))
         self.assertIn(f"[Open draft]({url})", summary.read_text())
 
+    def test_human_review_labels_workflow_fetches_live_labels_and_events(self):
+        script = step_script("pr-human-review-labels.yml", "Validate live human_review:* labels")
+        validator_src = Path(__file__).resolve().parents[1] / "check_human_review_labels.py"
+        dst = self.sandbox / ".github/scripts/check_human_review_labels.py"
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_text(validator_src.read_text())
+        events_called = self.sandbox / "events-called"
+        # Mirror real gh api: reject combining --slurp with --jq.
+        self.stub("bin/gh", (
+            'has_slurp=0; has_jq=0\n'
+            'for a in "$@"; do\n'
+            '  [ "$a" = "--slurp" ] && has_slurp=1\n'
+            '  [ "$a" = "--jq" ] && has_jq=1\n'
+            'done\n'
+            'if [ "$has_slurp" -eq 1 ] && [ "$has_jq" -eq 1 ]; then\n'
+            '  echo "--slurp is not supported with --jq" >&2; exit 1\n'
+            'fi\n'
+            'case "$2" in\n'
+            '  */labels*) printf "%s\\n" "$LABELS_PAGES" ;;\n'
+            '  */events*) echo hit >> "$EVENTS_CALLED"; printf "%s\\n" "$EVENTS_PAGES" ;;\n'
+            '  *) echo "unexpected gh api path: $2" >&2; exit 1 ;;\n'
+            'esac\n'
+        ))
+        cases = (
+            ("unwaived mandatory skips events", '[[{"name":"human_review:mandatory"}]]', "[]", 0, False),
+            ("human waiver passes", '[[{"name":"human_review:recommended"},{"name":"human_review:waived"}]]',
+             '[[{"event":"labeled","label":{"name":"human_review:waived"},"actor":{"login":"alice","type":"User"}}]]', 0, True),
+            ("bot waiver fails", '[[{"name":"human_review:recommended"},{"name":"human_review:waived"}]]',
+             '[[{"event":"labeled","label":{"name":"human_review:waived"},"actor":{"login":"bot[bot]","type":"Bot"}}]]', 1, True),
+            ("waiving mandatory fails", '[[{"name":"human_review:mandatory"},{"name":"human_review:waived"}]]',
+             '[[{"event":"labeled","label":{"name":"human_review:waived"},"actor":{"login":"alice","type":"User"}}]]', 1, True),
+        )
+        for name, labels_pages, events_pages, want_rc, want_events in cases:
+            with self.subTest(name=name):
+                events_called.unlink(missing_ok=True)
+                self.run_step(
+                    script, expected_exit=want_rc,
+                    GITHUB_REPOSITORY="example/repo", PR_NUMBER="42",
+                    LABELS_PAGES=labels_pages, EVENTS_PAGES=events_pages,
+                    EVENTS_CALLED=str(events_called),
+                )
+                self.assertEqual(events_called.exists(), want_events)
+
 
 if __name__ == "__main__":
     unittest.main()

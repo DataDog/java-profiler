@@ -385,10 +385,12 @@ main() {
 
     log_info "PR created: ${pr_url}"
 
-    # Try to add labels (may fail if a label doesn't exist). Image updates edit
-    # files under /.gitlab/ (a sensitive CODEOWNERS path), so peer review is mandatory.
-    GH_TOKEN="$gh_token" gh pr edit "$pr_url" --add-label "CI" 2>/dev/null || true
-    GH_TOKEN="$gh_token" gh pr edit "$pr_url" --add-label "human_review:mandatory" 2>/dev/null || true
+    # Image updates edit files under /.gitlab/ (a sensitive CODEOWNERS path), so
+    # peer review is mandatory. Warn visibly if labeling fails.
+    GH_TOKEN="$gh_token" gh pr edit "$pr_url" --add-label "CI" 2>/dev/null || \
+        log_warn "Failed to add CI label to ${pr_url}"
+    GH_TOKEN="$gh_token" gh pr edit "$pr_url" --add-label "human_review:mandatory" 2>/dev/null || \
+        log_warn "Failed to add human_review:mandatory label to ${pr_url}"
 
     echo "$pr_url"
 }
