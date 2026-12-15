@@ -311,7 +311,7 @@ DwarfParser::CieInfo DwarfParser::parseCie() {
     _ptr += 2;  // address_size, segment_selector_size
   }
 
-  // A header field that does not terminate inside the CIE leaves _ptr mid-field.
+  // A header field that does not terminate within the CIE or 32 bits leaves _ptr mid-field.
   _truncated = false;
   cie.code_align = getLeb(cie_end);
   cie.data_align = getSLeb(cie_end);
