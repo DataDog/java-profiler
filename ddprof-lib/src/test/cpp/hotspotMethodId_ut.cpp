@@ -14,7 +14,6 @@
 #include "../../main/cpp/threadLocalData.inline.h"
 #include "../../main/cpp/vmEntry.h"
 
-#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <new>
@@ -377,33 +376,18 @@ TEST(HotspotMethodIdTest, IdReturnsValidIdForPopulatedSlot) {
 // HotspotSupport::resolve() crash protection
 //
 // resolve() turns a raw Method* captured at sample time into its class name,
-// method name, signature and line number table on the JFR dump thread. GC or class unloading can free that metadata in between, so
-// every dereference in the walk (constMethod -> constants -> name/signature ->
-// holder -> klass->name, then Symbol length/body) can fault. resolve() installs
-// a sigsetjmp landing pad via JmpCtxScope so Profiler::checkFault() recovers and
-// resolve() reports the method as unresolved (false) instead of taking the JVM
-// down mid-dump.
+// method name, signature and line number table on the JFR dump thread. GC or
+// class unloading can free that metadata in between, so every dereference in the
+// walk can fault. resolve() installs a sigsetjmp landing pad via JmpCtxScope so
+// Profiler::checkFault() recovers and resolve() reports the method as unresolved
+// (false) instead of taking the JVM down mid-dump.
 //
-// checkFault() gates recovery on the faulting pc lying inside the profiler
-// library's address range. setupSignalHandlers() never runs in this gtest binary
-// (the library sources are linked straight into the executable), so the range
-// stays (0, 0) and checkFault takes its "not initialized" fallback, recovering
-// unconditionally without ever evaluating the comparison. SetUp() therefore
-// installs a fabricated range via the UNIT_TEST-only
-// Profiler::setAddressRangeForTest(), spanning the executable's whole text. The
-// accessors' template instantiations are placed by the linker anywhere in it, so
-// a range around one translation unit can miss them: the fault is then refused,
-// the faulting load re-executes, and the test hangs. This
-// covers the acceptance half of the gate only; the rejection half is already
-// tested for real by
+// checkFault() recovers a fault only if its pc lies inside the profiler library's
+// address range. This gtest binary never runs setupSignalHandlers(), so SetUp()
+// installs the executable's whole text via Profiler::setAddressRangeForTest(): a
+// narrower range can miss a linker-placed accessor instantiation, the fault is
+// refused and the faulting load re-executes forever. Rejection is covered by
 // StackWalkerCrashRecoveryTest.CheckFaultRejectsFaultOutsideProfilerRange.
-//
-// In a DEBUG build these tests additionally pin the crashProtectionActive()
-// interaction (vmStructs.h:33-45): VMStructs::at() asserts
-// `crashProtectionActive() || SafeAccess::isReadable(ptr)`, which without an
-// installed jmp ctx raises SIGABRT -- uncatchable by crash protection -- so
-// DEBUG builds used to die here where release survived. Passing in both
-// gtestDebug_ and gtestRelease_ is the evidence that the two now converge.
 // ---------------------------------------------------------------------------
 
 namespace {

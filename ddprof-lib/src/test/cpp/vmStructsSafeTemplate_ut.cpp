@@ -249,6 +249,7 @@ TEST_F(VMStructsSafeTemplateDeathTest, PlainAccessOutsideAWindowAborts) {
     EXPECT_DEATH(VMStructsLoads::load32<DIRECT_ACCESS>(&value, 0), "crashProtectionActive");
     EXPECT_DEATH(vmReadableRange<DIRECT_ACCESS>(&word, sizeof(word)), "crashProtectionActive");
     EXPECT_DEATH(KlassTraceId::read<DIRECT_ACCESS>(&word, &id), "crashProtectionActive");
+    EXPECT_DEATH(VMSymbol::load_then_cast<DIRECT_ACCESS>(&word), "crashProtectionActive");
     KlassTraceId::setOffsetForTest(-1);
 }
 #endif
