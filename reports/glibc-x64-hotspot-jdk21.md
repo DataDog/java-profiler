@@ -3,9 +3,9 @@ layout: default
 title: glibc-x64-hotspot-jdk21
 ---
 
-## glibc-x64-hotspot-jdk21 - ⚠️ INCOMPLETE
+## glibc-x64-hotspot-jdk21 - ✅ PASS
 
-**Date:** 2026-12-15 09:35:07 EST
+**Date:** 2026-12-15 09:56:19 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,56 +18,56 @@ title: glibc-x64-hotspot-jdk21
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 66 |
-| CPU Cores (end) | 63 |
+| CPU Cores (start) | 61 |
+| CPU Cores (end) | 66 |
 | Throttling | 0% |
 
 ### Test Results
 
-#### Scenario 1: Profiler-Only ⚠️
+#### Scenario 1: Profiler-Only ✅
 | Metric | Value |
 |--------|-------|
-| Status | N/A |
-| CPU Samples | N/A |
-| Sample Rate | N/A/sec |
-| Health Score | N/A% |
-| Threads | N/A |
-| Allocations | N/A |
+| Status | PASS |
+| CPU Samples | 118 |
+| Sample Rate | 1.97/sec |
+| Health Score | 123% |
+| Threads | 8 |
+| Allocations | 73 |
 
-#### Scenario 2: Tracer+Profiler ⚠️
+#### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
-| Status | N/A |
-| CPU Samples | N/A |
-| Sample Rate | N/A/sec |
-| Health Score | N/A% |
-| Threads | N/A |
-| Allocations | N/A |
+| Status | PASS |
+| CPU Samples | 18 |
+| Sample Rate | 0.30/sec |
+| Health Score | 19% |
+| Threads | 5 |
+| Allocations | 7 |
 
 <details>
-<summary>CPU Timeline (3 unique values: 63-68 cores)</summary>
+<summary>CPU Timeline (3 unique values: 61-66 cores)</summary>
 
 ```
-1797345036 66
-1797345041 68
-1797345046 68
-1797345051 68
-1797345056 68
-1797345061 68
-1797345066 68
-1797345071 68
-1797345076 66
-1797345081 66
-1797345086 66
-1797345091 66
-1797345096 66
-1797345101 66
-1797345106 68
-1797345111 68
-1797345116 68
-1797345121 68
-1797345126 66
-1797345131 66
+1797346285 61
+1797346290 61
+1797346295 61
+1797346300 63
+1797346305 63
+1797346310 63
+1797346315 63
+1797346320 63
+1797346325 63
+1797346330 63
+1797346335 63
+1797346340 63
+1797346345 63
+1797346350 63
+1797346355 63
+1797346360 63
+1797346365 63
+1797346370 63
+1797346375 63
+1797346380 63
 ```
 </details>
 
