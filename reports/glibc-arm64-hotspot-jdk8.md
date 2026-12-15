@@ -5,7 +5,7 @@ title: glibc-arm64-hotspot-jdk8
 
 ## glibc-arm64-hotspot-jdk8 - ✅ PASS
 
-**Date:** 2026-12-14 22:08:24 EST
+**Date:** 2026-12-15 00:03:25 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: glibc-arm64-hotspot-jdk8
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 46 |
-| CPU Cores (end) | 46 |
+| CPU Cores (start) | 39 |
+| CPU Cores (end) | 39 |
 | Throttling | 0% |
 
 ### Test Results
@@ -38,36 +38,36 @@ title: glibc-arm64-hotspot-jdk8
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 16 |
-| Sample Rate | 0.27/sec |
-| Health Score | 17% |
-| Threads | 7 |
+| CPU Samples | 28 |
+| Sample Rate | 0.47/sec |
+| Health Score | 29% |
+| Threads | 6 |
 | Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (1 unique values: 46-46 cores)</summary>
+<summary>CPU Timeline (1 unique values: 39-39 cores)</summary>
 
 ```
-1797303891 46
-1797303896 46
-1797303901 46
-1797303906 46
-1797303911 46
-1797303916 46
-1797303921 46
-1797303926 46
-1797303931 46
-1797303936 46
-1797303941 46
-1797303946 46
-1797303951 46
-1797303956 46
-1797303961 46
-1797303966 46
-1797303971 46
-1797303976 46
-1797303981 46
-1797303986 46
+1797310764 39
+1797310769 39
+1797310774 39
+1797310779 39
+1797310784 39
+1797310789 39
+1797310794 39
+1797310799 39
+1797310804 39
+1797310809 39
+1797310814 39
+1797310819 39
+1797310824 39
+1797310829 39
+1797310834 39
+1797310839 39
+1797310844 39
+1797310849 39
+1797310854 39
+1797310859 39
 ```
 </details>
 
