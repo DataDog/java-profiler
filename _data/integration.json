@@ -1,6 +1,29 @@
 {
   "runs": [
     {
+      "id": "161202246",
+      "timestamp": "2026-12-15T12:16:02Z",
+      "ddprof_branch": "main",
+      "ddprof_sha": "18a84bf4f7f386c6990a747383ef6d27eb13d34e",
+      "ddprof_pr": null,
+      "pipeline": {
+        "id": "161202246",
+        "url": "https://gitlab.ddbuild.io/DataDog/java-profiler/-/pipelines/161202246"
+      },
+      "lib_version": "unknown",
+      "status": "passed",
+      "summary": {
+        "total_jobs": 30,
+        "passed_jobs": 30,
+        "failed_jobs": 0,
+        "total_scenarios": 60,
+        "passed_scenarios": 60,
+        "failed_scenarios": 0,
+        "unknown_scenarios": 0,
+        "failed_configs": []
+      }
+    },
+    {
       "id": "161179279",
       "timestamp": "2026-12-15T11:22:49Z",
       "ddprof_branch": "main",
@@ -211,67 +234,6 @@
         "failed_configs": [
           "glibc-x64-openj9-jdk8"
         ]
-      }
-    },
-    {
-      "id": "161023233",
-      "timestamp": "2026-12-14T22:15:52Z",
-      "ddprof_branch": "main",
-      "ddprof_sha": "d1ffe36384e720e982adea13e5f24615f0e02fb6",
-      "ddprof_pr": null,
-      "pipeline": {
-        "id": "161023233",
-        "url": "https://gitlab.ddbuild.io/DataDog/java-profiler/-/pipelines/161023233"
-      },
-      "lib_version": "unknown",
-      "status": "failed",
-      "summary": {
-        "total_jobs": 34,
-        "passed_jobs": 0,
-        "failed_jobs": 34,
-        "quarantined_jobs": 0,
-        "total_scenarios": 68,
-        "passed_scenarios": 0,
-        "failed_scenarios": 0,
-        "quarantined_scenarios": 0,
-        "unknown_scenarios": 68,
-        "failed_configs": [
-          "glibc-arm64-hotspot-jdk11",
-          "glibc-arm64-hotspot-jdk17",
-          "glibc-arm64-hotspot-jdk21",
-          "glibc-arm64-hotspot-jdk25",
-          "glibc-arm64-hotspot-jdk8",
-          "glibc-arm64-openj9-jdk11",
-          "glibc-arm64-openj9-jdk17",
-          "glibc-arm64-openj9-jdk21",
-          "glibc-arm64-openj9-jdk25",
-          "glibc-arm64-openj9-jdk8",
-          "glibc-arm64-zing-jdk17",
-          "glibc-arm64-zing-jdk21",
-          "glibc-x64-hotspot-jdk11",
-          "glibc-x64-hotspot-jdk17",
-          "glibc-x64-hotspot-jdk21",
-          "glibc-x64-hotspot-jdk25",
-          "glibc-x64-hotspot-jdk8",
-          "glibc-x64-openj9-jdk11",
-          "glibc-x64-openj9-jdk17",
-          "glibc-x64-openj9-jdk21",
-          "glibc-x64-openj9-jdk25",
-          "glibc-x64-openj9-jdk8",
-          "glibc-x64-zing-jdk17",
-          "glibc-x64-zing-jdk21",
-          "musl-arm64-hotspot-jdk11",
-          "musl-arm64-hotspot-jdk17",
-          "musl-arm64-hotspot-jdk21",
-          "musl-arm64-hotspot-jdk25",
-          "musl-arm64-hotspot-jdk8",
-          "musl-x64-hotspot-jdk11",
-          "musl-x64-hotspot-jdk17",
-          "musl-x64-hotspot-jdk21",
-          "musl-x64-hotspot-jdk25",
-          "musl-x64-hotspot-jdk8"
-        ],
-        "quarantined_configs": []
       }
     }
   ]
