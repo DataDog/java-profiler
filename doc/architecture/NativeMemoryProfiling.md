@@ -263,11 +263,14 @@ bool MallocTracer::shouldSample(ProfiledThread* prof_thread, size_t size,
         sampled_interval = interval;
         return true;
     }
-    if (prof_thread->_malloc_epoch != epoch) {
-        prof_thread->_malloc_rng = xorshift::seed(
-            (u64)(uintptr_t)prof_thread ^ ((u64)(u32)prof_thread->tid() << 32) ^ TSC::ticks(), epoch);
+    if (prof_thread->_malloc_epoch != epoch || prof_thread->_malloc_generating_interval != interval) {
+        if (prof_thread->_malloc_epoch != epoch) {
+            prof_thread->_malloc_rng = xorshift::seed(
+                (u64)(uintptr_t)prof_thread ^ ((u64)(u32)prof_thread->tid() << 32) ^ TSC::ticks(), epoch);
+            prof_thread->_malloc_epoch = epoch;
+        }
         prof_thread->_malloc_bytes_until_sample = poissonCountdown(prof_thread->_malloc_rng, interval);
-        prof_thread->_malloc_epoch = epoch;
+        prof_thread->_malloc_generating_interval = interval;
     }
     u64 countdown = prof_thread->_malloc_bytes_until_sample;
     sampled_interval = interval;
@@ -282,7 +285,7 @@ bool MallocTracer::shouldSample(ProfiledThread* prof_thread, size_t size,
 
 Each thread runs an independent Poisson process over the bytes it allocates, with mean
 `_interval` (the HotSpot `ThreadHeapSampler` model). The countdown state lives in
-`ProfiledThread` (`_malloc_bytes_until_sample`, `_malloc_rng`, `_malloc_epoch`); only
+`ProfiledThread` (countdown, RNG, session epoch, and generating interval); only
 the owning thread touches these fields, and only under the `CriticalSection` taken in
 `maybeRecord()`, so no atomics are needed and the unsampled path writes nothing
 process-global. Because exponential inter-arrival distances are memoryless and
@@ -295,6 +298,10 @@ address, the tid and the TSC, and draws an initial countdown. `_epoch` starts at
 is bumped by every successful `start()`, so a live session always has `_epoch >= 1` and
 0 is the clean sentinel; an epoch mismatch re-seeds the stream and invalidates the
 countdown.
+
+When the thread observes a different sampling interval, it redraws the countdown
+before testing the allocation. The decision and the sample weight use the same
+interval snapshot. An interval change does not reseed the RNG.
 
 The countdown is drawn as `floor(raw) + 1` from `-interval * ln(u)`, with a saturation
 cap before the narrowing cast, so `size < countdown` is the exact complement of
@@ -489,7 +496,7 @@ writeCurrentContext(buf);
 | GOT patching and restoring across threads | Linux: `LibraryPatcher::_lock`, held by the `LiveLibraryWalk` that patches or restores; macOS: `MallocHooker::_patch_lock` (Mutex) |
 | Library unload during patching or restoring | Linux: the walk visits only libraries the loader keeps mapped, after an identity check; macOS: an `UnloadProtection` handle per library |
 | Refresher re-hooking after `stop()` | Refresher stopped before `malloc_tracer.stop()`; `running()` re-checked under the walk's lock |
-| Allocation byte countdown | Per-thread state in `ProfiledThread` (`_malloc_bytes_until_sample`, `_malloc_rng`, `_malloc_epoch`); only the owning thread touches it, under `CriticalSection` |
+| Allocation byte countdown | Per-thread state in `ProfiledThread`; redraw on an epoch or interval mismatch under `CriticalSection` |
 | PID rate control | `_pid_lock` SpinLock: `tryLock()` in the malloc hook (never blocks), `lock()` in `start()`; the session `_epoch` is re-checked under the lock |
 | Reentrant allocations from the profiler | `CriticalSection` in `maybeRecord` — nested calls do not record |
 | Recording / JFR buffer writes | Per-lock-index try-lock with 3 attempts in `Profiler::recordSample`; samples dropped on contention |
@@ -510,15 +517,6 @@ not the GOT. Double-counting is prevented by the `CriticalSection` in `maybeReco
 the nested call fails `cs.entered()` and is not recorded. The critical section also
 blocks same-thread timer samples (SIGPROF/SIGVTALRM) for the short duration of
 `recordMalloc`.
-
-**Mid-session interval changes leave per-thread residuals stale.** The PID controller
-can move `_interval` while a thread still holds a countdown drawn under the previous
-interval. That thread's next sample decision still reflects the old interval while its
-weight uses the new one. Each thread carries at most one such residual per interval
-change, the sign of the induced bias alternates with the controller's direction, and
-the previous process-global counter had the same property. A fix would need the
-generating interval stored per thread and countdowns rescaled on a configuration
-change.
 
 **Hooks are uninstalled on `stop()`, but a restore can miss a library.** A library
 that was unloaded and reloaded, or replaced at the same base, is not verifiably the

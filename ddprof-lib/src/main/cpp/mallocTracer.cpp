@@ -462,15 +462,15 @@ bool MallocTracer::shouldSample(ProfiledThread* prof_thread, size_t size, u64 ep
         sampled_interval = interval;
         return true;
     }
-    // First touch in this session (fresh thread, reused pool slot, or
-    // profiler restart): seed the thread's stream and draw the initial
-    // countdown. The seed mixes the instance address, the tid and the TSC so
-    // concurrent threads and successive sessions get independent streams.
-    if (prof_thread->_malloc_epoch != epoch) {
-        prof_thread->_malloc_rng = xorshift::seed(
-            (u64)(uintptr_t)prof_thread ^ ((u64)(u32)prof_thread->tid() << 32) ^ TSC::ticks(), epoch);
+    // Redraw before consuming bytes so the decision and weight use the same interval.
+    if (prof_thread->_malloc_epoch != epoch || prof_thread->_malloc_generating_interval != interval) {
+        if (prof_thread->_malloc_epoch != epoch) {
+            prof_thread->_malloc_rng = xorshift::seed(
+                (u64)(uintptr_t)prof_thread ^ ((u64)(u32)prof_thread->tid() << 32) ^ TSC::ticks(), epoch);
+            prof_thread->_malloc_epoch = epoch;
+        }
         prof_thread->_malloc_bytes_until_sample = poissonCountdown(prof_thread->_malloc_rng, interval);
-        prof_thread->_malloc_epoch = epoch;
+        prof_thread->_malloc_generating_interval = interval;
     }
     u64 countdown = prof_thread->_malloc_bytes_until_sample;
     sampled_interval = interval;
