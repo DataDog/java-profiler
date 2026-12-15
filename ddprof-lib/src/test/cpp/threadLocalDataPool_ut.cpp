@@ -111,6 +111,7 @@ TEST_F(ThreadLocalDataPoolTest, reclaimedSlotHasResetState) {
     // Dirty the fields unclaimAndReset() is responsible for restoring.
     first->setFilterSlotId(7);
     EXPECT_TRUE(first->tryEnterCriticalSection());
+    first->setMallocSamplerStateForTest(0xDEAD, 0xBEEF, 7);
 
     ASSERT_TRUE(pool->unclaimForTest(first));
 
@@ -118,6 +119,12 @@ TEST_F(ThreadLocalDataPoolTest, reclaimedSlotHasResetState) {
     ASSERT_EQ(second, first) << "capacity-1 pool must hand back the same slot";
     EXPECT_EQ(second->tid(), 200);
     EXPECT_EQ(second->filterSlotId(), -1);
+    // The malloc-sampler countdown state must not leak across slot reuse:
+    // a stale epoch or countdown would make the next owner sample from the
+    // previous owner's Poisson stream (mallocTracerSampling_ut.cpp covers the
+    // sampler side of the reseed).
+    EXPECT_EQ(second->mallocBytesUntilSampleForTest(), 0u);
+    EXPECT_EQ(second->mallocEpochForTest(), 0u);
     // If _in_critical_section had leaked as true, this compare-and-swap would
     // fail because the slot would already look "entered".
     EXPECT_TRUE(second->tryEnterCriticalSection());
@@ -159,6 +166,7 @@ TEST(ProfiledThreadTest, UnclaimAndResetMatchesFreshInstance) {
     dirty->enterSignalScope();
     ASSERT_TRUE(dirty->tryEnterCriticalSection());
     dirty->markContextInitialized();
+    dirty->setMallocSamplerStateForTest(0xDEAD, 0xBEEF, 7);
     ASSERT_TRUE(dirty->enterCrashHandler());
     memset(dirty->getOtelContextRecord(), 0xAB, sizeof(OtelThreadContextRecord));
     u32* tags = dirty->getOtelTagEncodingsPtr();
@@ -172,6 +180,7 @@ TEST(ProfiledThreadTest, UnclaimAndResetMatchesFreshInstance) {
     // Sanity-check the dirtying above actually took effect, so a broken
     // mutator can't make the post-reset comparison pass vacuously.
     ASSERT_NE(dirty->snapshotForTest().misc_flags, fresh->snapshotForTest().misc_flags);
+    ASSERT_NE(dirty->snapshotForTest().malloc_epoch, fresh->snapshotForTest().malloc_epoch);
 
     dirty->unclaimAndResetForTest();
 
@@ -199,6 +208,9 @@ TEST(ProfiledThreadTest, UnclaimAndResetMatchesFreshInstance) {
     EXPECT_EQ(reset_snapshot.in_critical_section, fresh_snapshot.in_critical_section);
     EXPECT_EQ(reset_snapshot.otel_ctx_initialized, fresh_snapshot.otel_ctx_initialized);
     EXPECT_EQ(reset_snapshot.otel_local_root_span_id, fresh_snapshot.otel_local_root_span_id);
+    EXPECT_EQ(reset_snapshot.malloc_countdown, fresh_snapshot.malloc_countdown);
+    EXPECT_EQ(reset_snapshot.malloc_rng, fresh_snapshot.malloc_rng);
+    EXPECT_EQ(reset_snapshot.malloc_epoch, fresh_snapshot.malloc_epoch);
 
     OtelThreadContextRecord zero_record{};
     EXPECT_EQ(memcmp(dirty->getOtelContextRecord(), &zero_record, sizeof(OtelThreadContextRecord)), 0);

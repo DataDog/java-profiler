@@ -1,0 +1,319 @@
+/*
+ * Copyright 2026, Datadog, Inc.
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+#include <gtest/gtest.h>
+#include <pthread.h>
+
+#include "mallocTracer.h"
+#include "threadLocalData.h"
+#include "profiler.h"
+#include "gtest_crash_handler.h"
+#include "os.h"
+#include "xorshift.h"
+
+static constexpr char MALLOC_TRACER_SAMPLING_TEST_NAME[] = "MallocTracerSamplingTest";
+class MallocTracerSamplingGlobalSetup {
+public:
+  MallocTracerSamplingGlobalSetup()  { installGtestCrashHandler<MALLOC_TRACER_SAMPLING_TEST_NAME>(); }
+  ~MallocTracerSamplingGlobalSetup() { restoreDefaultSignalHandlers(); }
+};
+static MallocTracerSamplingGlobalSetup malloc_tracer_sampling_global_setup;
+
+// Every test drives MallocTracer's per-thread Poisson sampler through
+// MallocTracerTestAccessor, without the GOT hooks: the sampler state is
+// process-global for the binary, so the fixture snapshots and restores it.
+class MallocTracerSamplingTest : public ::testing::Test {
+protected:
+  u64 _interval;
+  u64 _epoch;
+  bool _running;
+  u64 _sample_count;
+  u64 _last_config_update_ts;
+
+  void SetUp() override {
+    _interval = MallocTracerTestAccessor::interval();
+    _epoch = MallocTracerTestAccessor::epoch();
+    _running = MallocTracer::running();
+    _sample_count = MallocTracerTestAccessor::sampleCount();
+    _last_config_update_ts = MallocTracerTestAccessor::lastConfigUpdateTs();
+    MallocTracerTestAccessor::setInterval(1ULL << 20);
+    MallocTracerTestAccessor::setEpoch(1);
+    MallocTracerTestAccessor::setRunning(true);
+    MallocTracerTestAccessor::setSampleCount(0);
+  }
+
+  void TearDown() override {
+    MallocTracerTestAccessor::setInterval(_interval);
+    MallocTracerTestAccessor::setEpoch(_epoch);
+    MallocTracerTestAccessor::setRunning(_running);
+    MallocTracerTestAccessor::setSampleCount(_sample_count);
+    MallocTracerTestAccessor::setLastConfigUpdateTs(_last_config_update_ts);
+  }
+};
+
+// The read-mostly group (_interval, _running) and the sampled-path write group
+// (_sample_count, _last_config_update_ts) must sit on different cache lines, or
+// every unsampled allocation false-shares with the PID bookkeeping.
+TEST_F(MallocTracerSamplingTest, GlobalGroupsDoNotShareCacheLines) {
+  u64 line_interval = (uintptr_t)MallocTracerTestAccessor::intervalAddr() / DEFAULT_CACHE_LINE_SIZE;
+  u64 line_running = (uintptr_t)MallocTracerTestAccessor::runningAddr() / DEFAULT_CACHE_LINE_SIZE;
+  u64 line_sample_count = (uintptr_t)MallocTracerTestAccessor::sampleCountAddr() / DEFAULT_CACHE_LINE_SIZE;
+  u64 line_last_ts = (uintptr_t)MallocTracerTestAccessor::lastConfigUpdateTsAddr() / DEFAULT_CACHE_LINE_SIZE;
+  EXPECT_NE(line_interval, line_sample_count);
+  EXPECT_NE(line_running, line_last_ts);
+  EXPECT_NE(line_interval, line_last_ts);
+}
+
+// interval == 0 and interval == 1 sample every allocation, and the reported
+// sampled interval drives a unit weight in recordMalloc().
+TEST_F(MallocTracerSamplingTest, IntervalAtOrBelowOneSamplesEverythingWithUnitWeight) {
+  ProfiledThread* pt = ProfiledThread::forTid(1);
+  u64 sampled_interval = 0;
+  MallocTracerTestAccessor::setInterval(0);
+  for (int i = 0; i < 100; i++) {
+    EXPECT_TRUE(MallocTracerTestAccessor::shouldSample(pt, 64, 1, sampled_interval));
+  }
+  EXPECT_EQ(sampled_interval, 0u);
+  MallocTracerTestAccessor::setInterval(1);
+  for (int i = 0; i < 100; i++) {
+    EXPECT_TRUE(MallocTracerTestAccessor::shouldSample(pt, 64, 1, sampled_interval));
+  }
+  EXPECT_EQ(sampled_interval, 1u);
+  EXPECT_EQ(MallocTracerTestAccessor::computeWeight(64, 0), 1.0);
+  EXPECT_EQ(MallocTracerTestAccessor::computeWeight(64, 1), 1.0);
+  EXPECT_EQ(MallocTracerTestAccessor::computeWeight(0, 1000), 1.0);
+  ProfiledThread::deleteForTest(pt);
+}
+
+// A thread's first touch in a session must draw a fresh randomized countdown,
+// not use a sentinel that samples the first allocation of every short-lived
+// thread. With interval = 1 MiB, P(first 64-byte allocation is sampled) is
+// 64 / 2^20, so a fresh-draw implementation samples about one thread in 16k,
+// while a 0 sentinel would sample all of them.
+TEST_F(MallocTracerSamplingTest, FirstTouchDrawsRandomizedCountdown) {
+  MallocTracerTestAccessor::setInterval(1ULL << 20);
+  const int threads = 20000;
+  int sampled = 0;
+  for (int i = 0; i < threads; i++) {
+    ProfiledThread* pt = ProfiledThread::forTid(i);
+    u64 sampled_interval = 0;
+    if (MallocTracerTestAccessor::shouldSample(pt, 64, 1, sampled_interval)) {
+      sampled++;
+    } else {
+      // The countdown is bytes remaining; it must never reach 0 while clean.
+      EXPECT_GE(pt->mallocBytesUntilSampleForTest(), 1u);
+    }
+    ProfiledThread::deleteForTest(pt);
+  }
+  EXPECT_LE(sampled, 100);
+}
+
+// Unsampled allocations touch only the thread's own countdown: no write to
+// _sample_count or _last_config_update_ts (and none to the read-mostly group).
+TEST_F(MallocTracerSamplingTest, UnsampledPathWritesNoSamplerGlobals) {
+  MallocTracerTestAccessor::setLastConfigUpdateTs(12345);
+  ProfiledThread* pt = ProfiledThread::forTid(1);
+  // Known countdown and epoch: every draw below is an unsampled subtract.
+  pt->setMallocSamplerStateForTest(1ULL << 20, 0x9e3779b97f4a7c15ULL, 1);
+  u64 sampled_interval = 0;
+  for (int i = 0; i < 1000; i++) {
+    ASSERT_FALSE(MallocTracerTestAccessor::shouldSample(pt, 1, 1, sampled_interval));
+  }
+  EXPECT_EQ(pt->mallocBytesUntilSampleForTest(), (1ULL << 20) - 1000);
+  EXPECT_EQ(MallocTracerTestAccessor::sampleCount(), 0u);
+  EXPECT_EQ(MallocTracerTestAccessor::lastConfigUpdateTs(), 12345u);
+  ProfiledThread::deleteForTest(pt);
+}
+
+// An epoch bump (restart) makes the next touch re-seed the thread's stream and
+// redraw the countdown; the stale epoch never matches again.
+TEST_F(MallocTracerSamplingTest, RestartEpochReseedsThreadCountdown) {
+  ProfiledThread* pt = ProfiledThread::forTid(1);
+  u64 sampled_interval = 0;
+  MallocTracerTestAccessor::shouldSample(pt, 64, 1, sampled_interval);
+  EXPECT_EQ(pt->mallocEpochForTest(), 1u);
+  EXPECT_GE(pt->mallocBytesUntilSampleForTest(), 1u);
+  u64 countdown_before = pt->mallocBytesUntilSampleForTest();
+
+  MallocTracerTestAccessor::bumpEpoch();
+  MallocTracerTestAccessor::shouldSample(pt, 64, 2, sampled_interval);
+  EXPECT_EQ(pt->mallocEpochForTest(), 2u);
+  EXPECT_GE(pt->mallocBytesUntilSampleForTest(), 1u);
+  // Different stream (epoch mixed into the seed) and a fresh draw: the new
+  // countdown is not the residue of the old one minus the allocation size.
+  EXPECT_NE(pt->mallocBytesUntilSampleForTest(), countdown_before - 64);
+  ProfiledThread::deleteForTest(pt);
+}
+
+// A callback carrying a finished session's epoch records its sample (dropped by
+// recordSample in this binary, which has no recording memory) but must not
+// touch _sample_count or _interval; the current session's callback does.
+TEST_F(MallocTracerSamplingTest, StaleSessionCallbackLeavesRateControlUntouched) {
+  MallocTracerTestAccessor::setSampleCount(0);
+  u64 interval_before = MallocTracerTestAccessor::interval();
+
+  MallocTracerTestAccessor::recordMalloc((void*)0x1000, 64, 1, 0, /*epoch=*/0, 1ULL << 20);
+  EXPECT_EQ(MallocTracerTestAccessor::sampleCount(), 0u);
+  EXPECT_EQ(MallocTracerTestAccessor::interval(), interval_before);
+
+  // Also stale after a restart: the epoch moved on under the callback.
+  MallocTracerTestAccessor::bumpEpoch();
+  u64 current_epoch = MallocTracerTestAccessor::epoch();
+  MallocTracerTestAccessor::recordMalloc((void*)0x1000, 64, 1, 0, current_epoch - 1, 1ULL << 20);
+  EXPECT_EQ(MallocTracerTestAccessor::sampleCount(), 0u);
+
+  // Current session: the sample is counted. The window cannot fire (the last
+  // update timestamp is set to now), so _interval stays untouched too.
+  MallocTracerTestAccessor::setLastConfigUpdateTs(OS::nanotime());
+  MallocTracerTestAccessor::recordMalloc((void*)0x1000, 64, 1, 0, current_epoch, 1ULL << 20);
+  EXPECT_EQ(MallocTracerTestAccessor::sampleCount(), 1u);
+  EXPECT_EQ(MallocTracerTestAccessor::interval(), interval_before);
+}
+
+// The countdown draw is Exp(interval): the sample mean of many draws matches
+// the interval, and the floor(raw) + 1 shift keeps every countdown >= 1.
+TEST_F(MallocTracerSamplingTest, PoissonCountdownMeanMatchesInterval) {
+  const u64 interval = 1ULL << 30;
+  u64 rng = xorshift::seed(0xDEADBEEF, 42);
+  const int draws = 200000;
+  u64 total = 0;
+  for (int i = 0; i < draws; i++) {
+    u64 countdown = MallocTracerTestAccessor::poissonCountdown(rng, interval);
+    ASSERT_GE(countdown, 1u);
+    total += countdown;
+  }
+  double mean = (double)total / draws;
+  // sd of the sample mean is interval / sqrt(draws) ~= 0.22% of the interval.
+  EXPECT_NEAR(mean, (double)interval, 0.02 * (double)interval);
+}
+
+// Sparse weight: for size 64 at a 1 GiB interval the sampling probability is
+// ~5.96e-8. double resolves it exactly; a float computation underflows
+// 1 - exp(-size / interval) to 0 and would report weight 1.0.
+TEST_F(MallocTracerSamplingTest, SparseWeightsStayExactInDouble) {
+  const u64 interval = 1ULL << 30;
+  double weight = MallocTracerTestAccessor::computeWeight(64, interval);
+  EXPECT_GT(weight, 1e6);
+  EXPECT_NEAR(weight, (double)interval / 64.0, 0.01 * (double)interval / 64.0);
+}
+
+namespace {
+struct WeightThreadArg {
+  u64 accumulated;
+  int tid;
+};
+
+// Each thread allocates a known byte volume in a fixed mixed-size pattern and
+// accumulates weight * size over the sampled allocations.
+void* weightThreadBody(void* raw) {
+  WeightThreadArg* arg = (WeightThreadArg*)raw;
+  ProfiledThread* pt = ProfiledThread::forTid(arg->tid);
+  static const size_t sizes[3] = {64, 512, 4096};
+  const int cycles = 20000;
+  u64 epoch = MallocTracerTestAccessor::epoch();
+  arg->accumulated = 0;
+  u64 sampled_interval = 0;
+  for (int c = 0; c < cycles; c++) {
+    for (int s = 0; s < 3; s++) {
+      size_t size = sizes[s];
+      if (MallocTracerTestAccessor::shouldSample(pt, size, epoch, sampled_interval)) {
+        arg->accumulated += (u64)(MallocTracerTestAccessor::computeWeight(size, sampled_interval) * (double)size);
+      }
+    }
+  }
+  ProfiledThread::deleteForTest(pt);
+  return nullptr;
+}
+} // namespace
+
+// AC: multi-threaded statistical weight check. 8 threads allocate a total of
+// 8 * 20000 * (64 + 512 + 4096) ~= 2.14 GiB at a 1 MiB interval, including
+// sparse 64-byte allocations in the mix. The Horvitz-Thompson estimate
+// sum(weight * size) is unbiased for the allocated volume; its relative sd is
+// sqrt(interval / total) ~= 2.2%, so a 10% band is a >4 sigma check that also
+// absorbs the sample-weight approximation for the largest size.
+TEST_F(MallocTracerSamplingTest, MultiThreadedWeightEstimateMatchesVolume) {
+  const int num_threads = 8;
+  const u64 per_thread_volume = 20000ULL * (64 + 512 + 4096);
+  const u64 total_volume = per_thread_volume * num_threads;
+
+  WeightThreadArg args[num_threads];
+  pthread_t threads[num_threads];
+  for (int i = 0; i < num_threads; i++) {
+    args[i].accumulated = 0;
+    args[i].tid = i + 1;
+    ASSERT_EQ(0, pthread_create(&threads[i], nullptr, weightThreadBody, &args[i]));
+  }
+  u64 estimate = 0;
+  for (int i = 0; i < num_threads; i++) {
+    pthread_join(threads[i], nullptr);
+    estimate += args[i].accumulated;
+  }
+
+  double relative_error = (double)(estimate > total_volume ? estimate - total_volume
+                                                           : total_volume - estimate) / (double)total_volume;
+  EXPECT_LT(relative_error, 0.10);
+}
+
+namespace {
+// Sparse variant of the volume check: size-64 allocations at a 1 GiB interval.
+// lambda ~= 32 samples over 8 * 4 GiB, so the bounds are Poisson-wide (4 sigma)
+// rather than tight; the point is unbiasedness, not precision.
+struct SparseThreadArg {
+  u64 accumulated;
+  int sampled;
+  int tid;
+};
+
+void* sparseThreadBody(void* raw) {
+  SparseThreadArg* arg = (SparseThreadArg*)raw;
+  ProfiledThread* pt = ProfiledThread::forTid(arg->tid);
+  const int iterations = 64 * 1000 * 1000;
+  u64 epoch = MallocTracerTestAccessor::epoch();
+  arg->accumulated = 0;
+  arg->sampled = 0;
+  u64 sampled_interval = 0;
+  for (int i = 0; i < iterations; i++) {
+    if (MallocTracerTestAccessor::shouldSample(pt, 64, epoch, sampled_interval)) {
+      arg->sampled++;
+      arg->accumulated += (u64)(MallocTracerTestAccessor::computeWeight(64, sampled_interval) * 64.0);
+    }
+  }
+  ProfiledThread::deleteForTest(pt);
+  return nullptr;
+}
+} // namespace
+
+TEST_F(MallocTracerSamplingTest, SparseIntervalVolumeEstimateMatchesVolume) {
+  MallocTracerTestAccessor::setInterval(1ULL << 30);
+  const int num_threads = 8;
+  const u64 total_volume = 8ULL * 64 * 1000 * 1000 * 64;
+  const double lambda = (double)total_volume / (double)(1ULL << 30);
+
+  SparseThreadArg args[num_threads];
+  pthread_t threads[num_threads];
+  for (int i = 0; i < num_threads; i++) {
+    args[i].accumulated = 0;
+    args[i].sampled = 0;
+    args[i].tid = i + 1;
+    ASSERT_EQ(0, pthread_create(&threads[i], nullptr, sparseThreadBody, &args[i]));
+  }
+  u64 estimate = 0;
+  int sampled = 0;
+  for (int i = 0; i < num_threads; i++) {
+    pthread_join(threads[i], nullptr);
+    estimate += args[i].accumulated;
+    sampled += args[i].sampled;
+  }
+
+  // Poisson(32): 4 sigma around the mean.
+  EXPECT_GE(sampled, 9);
+  EXPECT_LE(sampled, 55);
+  // Every sampled weight resolves the sparse probability in double.
+  EXPECT_GE(estimate / (sampled > 0 ? sampled : 1), (u64)1e6);
+  double relative_error = (double)(estimate > total_volume ? estimate - total_volume
+                                                           : total_volume - estimate) / (double)total_volume;
+  EXPECT_LT(relative_error, 0.75);
+}
