@@ -3,9 +3,9 @@ layout: default
 title: glibc-x64-hotspot-jdk8
 ---
 
-## glibc-x64-hotspot-jdk8 - ⚠️ INCOMPLETE
+## glibc-x64-hotspot-jdk8 - ✅ PASS
 
-**Date:** 2026-12-15 14:53:16 EST
+**Date:** 2026-12-15 14:54:16 EST
 
 ### Configuration
 | Setting | Value |
@@ -19,55 +19,55 @@ title: glibc-x64-hotspot-jdk8
 | Metric | Value |
 |--------|-------|
 | CPU Cores (start) | 51 |
-| CPU Cores (end) | 51 |
+| CPU Cores (end) | 53 |
 | Throttling | 0% |
 
 ### Test Results
 
-#### Scenario 1: Profiler-Only ⚠️
+#### Scenario 1: Profiler-Only ✅
 | Metric | Value |
 |--------|-------|
-| Status | N/A |
-| CPU Samples | N/A |
-| Sample Rate | N/A/sec |
-| Health Score | N/A% |
-| Threads | N/A |
-| Allocations | N/A |
+| Status | PASS |
+| CPU Samples | 137 |
+| Sample Rate | 2.28/sec |
+| Health Score | 142% |
+| Threads | 7 |
+| Allocations | 0 |
 
-#### Scenario 2: Tracer+Profiler ⚠️
+#### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
-| Status | N/A |
-| CPU Samples | N/A |
-| Sample Rate | N/A/sec |
-| Health Score | N/A% |
-| Threads | N/A |
-| Allocations | N/A |
+| Status | PASS |
+| CPU Samples | 132 |
+| Sample Rate | 2.20/sec |
+| Health Score | 138% |
+| Threads | 15 |
+| Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (1 unique values: 51-51 cores)</summary>
+<summary>CPU Timeline (2 unique values: 51-53 cores)</summary>
 
 ```
-1797364192 51
-1797364197 51
-1797364202 51
-1797364207 51
-1797364212 51
-1797364217 51
-1797364222 51
-1797364227 51
-1797364232 51
-1797364237 51
-1797364242 51
-1797364247 51
-1797364252 51
-1797364257 51
-1797364262 51
-1797364267 51
-1797364272 51
-1797364277 51
-1797364282 51
-1797364288 51
+1797364185 51
+1797364190 51
+1797364195 51
+1797364200 51
+1797364205 51
+1797364210 51
+1797364215 51
+1797364220 51
+1797364225 51
+1797364230 51
+1797364235 51
+1797364240 51
+1797364245 51
+1797364250 51
+1797364255 51
+1797364260 51
+1797364265 51
+1797364270 51
+1797364275 51
+1797364280 51
 ```
 </details>
 
