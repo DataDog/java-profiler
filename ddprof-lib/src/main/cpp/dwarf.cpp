@@ -206,7 +206,10 @@ void DwarfParser::parseEhFrame(const char *eh_frame, size_t size) {
 
   CieInfo cie = defaultCieInfo();
 
-  while (_ptr + 4 <= _section_end) {
+  // canRead(), not `_ptr + 4 <= _section_end`: a per-record `continue` can leave
+  // _ptr at the section end, and forming _ptr + 4 from there is a pointer past
+  // one-past-the-end (UB) even though it is never dereferenced.
+  while (canRead(4)) {
     const char *record_start = _ptr;
     u32 length = get32();
     if (length == 0) {
@@ -221,6 +224,14 @@ void DwarfParser::parseEhFrame(const char *eh_frame, size_t size) {
     }
     const char *record_end = record_start + 4 + length;
 
+    // The CIE id / CIE pointer is the first four bytes of the record. A shorter
+    // record is neither a CIE nor an FDE: reading the id anyway would take bytes
+    // from the next record, and a zero there would pass for a CIE and clear the
+    // active one, so every later FDE would be skipped.
+    if (length < 4) {
+      _ptr = record_end;
+      continue;
+    }
     u32 cie_id = get32();
 
     if (cie_id == 0) {
@@ -281,19 +292,27 @@ void DwarfParser::parseEhFrame(const char *eh_frame, size_t size) {
       // Assumes DW_EH_PE_pcrel | DW_EH_PE_sdata4 encoding for range-start (clang macOS default).
       // The augmentation data length field (and the data itself) is only present when the CIE
       // augmentation string starts with 'z'.
-      if (_ptr + 8 > record_end) {
-        break;
+      // rule 1: compare in integer space — `_ptr + 8` can form a pointer past
+      // one-past-the-end when the record ends at the backing buffer boundary
+      if (record_end - _ptr < 8) {
+        // Same per-record granularity as the augmentation-length rejection
+        // below: the record boundary is known, so skip it and keep parsing.
+        _ptr = record_end;
+        continue;
       }
       u32 range_start = (u32)(getPtr() - _image_base);
       u32 range_len = get32();
       if (cie.has_z_augmentation) {
-        // An unreadable length, or one that overruns the record, ends the walk. Check in
-        // integer space before the advance (an unchecked `_ptr += aug_len` is UB past the
-        // section); a successful read leaves _ptr <= record_end, so the difference
-        // cannot underflow.
+        // An unreadable length, or one that overruns the record, rejects this record.
+        // Check in integer space before the advance (an unchecked `_ptr += aug_len` is
+        // UB past the section); a successful read leaves _ptr <= record_end, so the
+        // difference cannot underflow. Rejecting this record must not stop the section
+        // parse: the record boundary is still known, so later records remain parseable
+        // -- same granularity as parseFde().
         u32 aug_len;
         if (!getLeb(record_end, aug_len) || aug_len > (size_t)(record_end - _ptr)) {
-          break;
+          _ptr = record_end;
+          continue;
         }
         _ptr += aug_len;
       }
@@ -420,7 +439,7 @@ void DwarfParser::parseFde() {
   if (!cie.valid) return;
   _ptr = fde_start + 4;
 
-  if (_ptr + 8 > fde_end) return;
+  if (fde_end - _ptr < 8) return;  // rule 1: integer-space bound, no pointer formed
   u32 range_start = getPtr() - _image_base;
   u32 range_len = get32();
   if (cie.has_z_augmentation) {
