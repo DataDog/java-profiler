@@ -138,8 +138,12 @@ Profiler::start()
    `malloc_tracer.stop()`, the socket sampler, `_wall_engine->stop()`,
    `_cpu_engine->stop()`.
 
-`Profiler::check()` runs the same selection and calls each engine's `check()`
-without starting anything. It runs only while the profiler is `IDLE`
+Before probing engines, `Profiler::check()` runs `checkJvmCapabilities()` because engine `check()`
+probes can touch process state such as `ITIMER_PROF`. It then applies the same argument validation
+and calls each engine's `check()` without starting anything. A successful preflight can still be
+followed by `start()` rejecting the configuration with `No profiling events specified`: an
+initialized idle profiler accepts a no-op-only event set through the no-op engine's `check()`,
+which `start()` rejects because its event mask is empty. It runs only while the profiler is `IDLE`
 (`checkState()` rejects a `RUNNING` profiler) and selects into locals, so it
 never replaces the engine slots that thread exits still route to.
 
