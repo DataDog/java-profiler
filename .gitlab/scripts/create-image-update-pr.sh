@@ -386,7 +386,6 @@ main() {
 
     # Try to add label (may fail if label doesn't exist)
     GH_TOKEN="$gh_token" gh pr edit "$pr_url" --add-label "CI" 2>/dev/null || true
-    GH_TOKEN="$gh_token" gh pr edit "$pr_url" --add-label "AI" 2>/dev/null || true
 
     echo "$pr_url"
 }
