@@ -74,7 +74,7 @@ The `pr-writing` skill's style rules apply to every ticket text and comment.
 | In Review | Every planned PR is open and review is requested, after the pre-PR review gate |
 | Blocked | A dependency outside the assignee's control, such as another team or an external decision, stops all work |
 | Done | Every acceptance criterion has recorded passing evidence, including any `production-check` criteria |
-| Won't Fix | The team will not address the ticket, or the engineer withdrew the change after a failed production check; record why, and clear `fixVersion` unless a published release contains the change; if one does, keep `fixVersion` and record the revert commit and the release planned to contain it |
+| Won't Fix | The team will not address the ticket, or the engineer withdrew the change after a failed production check; record why. While a release run that includes the change has not published, stay In Review until it publishes or is canceled. Then clear `fixVersion` unless a published release contains the change; if one does, keep `fixVersion` and record the revert commit and the release planned to contain it |
 
 - Move the status in the same session as the event that causes it, and say so in the
   comment.
@@ -85,9 +85,9 @@ The `pr-writing` skill's style rules apply to every ticket text and comment.
   does not change.
 - A parent ticket is In Progress while any of its child tickets is. It is Done when
   every child is Done or Won't Fix and every criterion on the parent has passing
-  evidence. It also needs delivered work: at least one Done child, or a criterion of
-  its own with passing evidence. A parent with nothing delivered, or whose outcome the
-  team no longer pursues, moves to Won't Fix.
+  evidence. It also needs a Done child or a delivered outcome of its own. Move the
+  parent to Won't Fix when every child is Done or Won't Fix and nothing was delivered,
+  or when the team no longer pursues its outcome.
 - A merged PR with production checks still pending stays In Review. Its comment lists
   the pending checks. Merging alone is never Done.
 - When an artifact change merges, record the intended version as described in

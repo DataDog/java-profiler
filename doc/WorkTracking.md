@@ -231,8 +231,10 @@ result alone does not confirm coverage of the required checks.
    - **Replacement candidate:** the candidate meets **Ready for Deploy** again,
      including the independent verifier. It then goes through steps 1 and 2.
      It needs fresh passing evidence for every acceptance criterion.
-   - **Withdrawn:** record why on the ticket. Move the ticket to Won't Fix,
-     not Done. Clear `fixVersion` unless a published release contains the
+   - **Withdrawn:** record why on the ticket. If a release run that includes
+     the change has not published, keep the ticket In Review until that run
+     publishes or is canceled. Then move the ticket to Won't Fix, not Done.
+     Clear `fixVersion` unless a published release contains the
      change. If one does, keep `fixVersion`. Record the revert commit and the
      release planned to contain it. Track any separate corrective work in a
      linked Intent ticket.
@@ -296,7 +298,7 @@ The phases describe the work; Jira status describes where the ticket stands.
 | In Review | Every planned PR is open and review is requested after the pre-PR gate. After merge, keep this status while production checks are pending. |
 | Blocked | An external dependency outside the assignee's control stops all work. If only part is blocked, record it without changing status. |
 | Done | Every acceptance criterion has recorded passing evidence, including any required production checks. Merge alone does not qualify. |
-| Won't Fix | The team will not address the ticket, or the engineer withdrew the change after a failed production check. Record why on the ticket. Clear `fixVersion` unless a published release contains the change. If one does, keep `fixVersion` and record the revert commit and the release planned to contain it. |
+| Won't Fix | The team will not address the ticket, or the engineer withdrew the change after a failed production check. Record why on the ticket. While a release run that includes the change has not published, keep the ticket In Review until it publishes or is canceled. Then clear `fixVersion` unless a published release contains the change. If one does, keep `fixVersion` and record the revert commit and the release planned to contain it. |
 
 ## Gaps
 
