@@ -389,6 +389,29 @@ TEST_F(UnwindNMethodHelperContractTest, NativeWrapperPendingAllocationRestoresSa
     }
 }
 
+TEST_F(UnwindNMethodHelperContractTest, NativeWrapperPendingAllocationFrameSizeLimits) {
+    code()[0] = 0xa9bf7bfd;
+    code()[1] = 0x910003fd;
+    uintptr_t* slot = stackSlot();
+    slot[0] = kOtherSlot;
+    slot[1] = kSenderRa;
+    // Past 512 words the encoded immediate spills into sub's shift bit, so it must not match.
+    const struct { int words; uint32_t sub; bool matched; } cases[] = {
+        {2, 0xd10003ff, true}, {512, 0xd13fc3ff, true}, {514, 0xd14003ff, false}};
+    for (const auto& c : cases) {
+        SCOPED_TRACE(c.words);
+        code()[2] = c.sub;
+        *reinterpret_cast<int*>(bytes() + kFrameSizeOffset) = c.words;
+        uintptr_t pc = reinterpret_cast<uintptr_t>(code() + 2);
+        uintptr_t sp = reinterpret_cast<uintptr_t>(slot);
+        uintptr_t fp = sp;
+        HotspotStackFrame frame(&_uc);
+        ASSERT_TRUE(frame.unwindPrologue(nmethod(), pc, sp, fp));
+        EXPECT_EQ(c.matched ? kSenderRa : kLinkReg, pc);
+        EXPECT_EQ(reinterpret_cast<uintptr_t>(c.matched ? slot + 2 : slot), sp);
+    }
+}
+
 TEST_F(UnwindNMethodHelperContractTest, NativeWrapperEpilogueRestoresOnlyTheLiveRegisterSave) {
     const uint32_t tail[] = {0x910003bf, 0xa8c17bfd, 0xf9400788, 0xb5000048, 0xd65f03c0};
     memcpy(code() + 4, tail, sizeof(tail));

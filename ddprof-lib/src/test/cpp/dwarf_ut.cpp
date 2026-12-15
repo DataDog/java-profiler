@@ -374,11 +374,6 @@ TEST(DwarfEhFrame, SameValueUsesLrEvenWhenCieDefinesStackSlot) {
     ASSERT_EQ(2, count);
     EXPECT_EQ(DW_LINK_REGISTER, rows.get()[0].pc_off);
 }
-
-TEST(DwarfEhFrame, PltLeafReturnsThroughLinkRegister) {
-    EXPECT_EQ(DW_LINK_REGISTER, FrameDesc::empty_frame.pc_off);
-    EXPECT_EQ(DW_SAME_FP, FrameDesc::empty_frame.fp_off);
-}
 #endif
 
 TEST(DwarfEhFrame, EmptySection) {
@@ -1371,6 +1366,7 @@ TEST(DwarfPcColumn, PltRangeBelowFirstRowUsesInitialPcOffset) {
     // empty_frame, not the default frame: CFA is SP-based.
     EXPECT_EQ(static_cast<u32>(DW_REG_SP), row.cfa & 0xff);
     EXPECT_EQ(INITIAL_PC_OFFSET, row.pc_off);
+    EXPECT_EQ(DW_SAME_FP, row.fp_off) << "PLT stubs do not save FP";
 }
 
 #endif  // DWARF_SUPPORTED
