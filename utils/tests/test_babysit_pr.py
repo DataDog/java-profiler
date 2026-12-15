@@ -1732,6 +1732,74 @@ class CliTest(unittest.TestCase):
                                   os.path.join(self.tmp, "b"))["result"], "posted")
         self.assertIn(key, self.cli("status")["surfaced"])
 
+    def test_bare_reply_refused_when_the_source_stops_projecting(self):
+        # A trust revocation or a deleted source drops the delivered event from the
+        # refreshed projection: a bare reply must refuse instead of publishing under
+        # the operator's account in a thread nobody can vouch for.
+        self.routes({"GET repos/o/r/pulls/1/reviews": [{"id": 30, "user": AUTHOR,
+                                                        "state": "CHANGES_REQUESTED", "body": "v1"}]})
+        self.cli("start")
+        self.cli("wait", "--immediate", "--max-wait", "0")
+        key = self.queued_key("review:30")
+        self.assertTrue(key.count(":") == 2 and len(key.rsplit(":", 1)[-1]) == 64)
+        # The source vanished from the projection (deleted): current is None.
+        self.routes({"GET repos/o/r/pulls/1/reviews": []})
+        with open(os.path.join(self.tmp, "b"), "w") as f:
+            f.write("Resolved.")
+        out = self.cli("reply", "--to", "30", "--kind", "review", "--body-file",
+                       os.path.join(self.tmp, "b"), rc=1)
+        self.assertIn("review work changed", out["reason"])
+        # The same refusal when the author lost trust: the projection omits the event.
+        self.routes({"GET repos/o/r/pulls/1/reviews": [{"id": 30, "user": {"login": "stranger", "id": 77},
+                                                        "state": "CHANGES_REQUESTED", "body": "v1"}]})
+        out = self.cli("reply", "--to", "30", "--kind", "review", "--body-file",
+                       os.path.join(self.tmp, "b"), rc=1)
+        self.assertIn("review work changed", out["reason"])
+        # A legacy (non-projection) key keeps its presence-only check: the bare reply
+        # posts when the target is still readable.
+        self.routes({"GET repos/o/r/pulls/1/reviews": [{"id": 30, "user": AUTHOR,
+                                                        "state": "CHANGES_REQUESTED", "body": "v1"}]})
+        self.deliver_event("review", 30)
+        self.assertEqual(self.cli("reply", "--to", "30", "--kind", "review", "--body-file",
+                                  os.path.join(self.tmp, "b"))["result"], "posted")
+
+    def test_adopted_external_heads_are_rollback_guarded(self):
+        # A→B→A→B with the session adopting each external move: the return to a
+        # previously adopted head must re-surface as a fresh move, not be swallowed
+        # by its old acknowledgment.
+        self.cli("start")
+        a_head = self.head
+        self.git("commit", "-q", "--allow-empty", "-m", "external b")
+        b = self.git("rev-parse", "HEAD")
+        self.git("push", "-q", "origin", "topic")
+        self.routes({}, head=b)
+        out = self.cli("wait", "--immediate", "--max-wait", "0")
+        self.assertIn("head_moved", [e["kind"] for e in out["events"]])
+        # Adopt the external move the way resolve-handoff --adopt-head records it.
+        self.edit_state(status="running", worker_dir=None, expected_head=b,
+                        surfaced=["head:" + b], acked={"head:" + b: out["events"][0]},
+                        previous_heads=[a_head])
+        self.git("commit", "-q", "--allow-empty", "-m", "external a")
+        a_head = self.git("rev-parse", "HEAD")
+        self.git("push", "-q", "--force", "origin", "%s:topic" % a_head)
+        self.routes({}, head=a_head)
+        out = self.cli("wait", "--immediate", "--max-wait", "0")
+        self.assertIn("head_moved", [e["kind"] for e in out["events"]])
+        self.edit_state(status="running", worker_dir=None, expected_head=a_head,
+                        surfaced=["head:" + a_head], acked={"head:" + a_head: out["events"][0]},
+                        previous_heads=[b])
+        # The branch ref sits at b: the return to b is a real move, and the ack for
+        # head:b is voided before the projection runs.
+        self.git("push", "-q", "--force", "origin", "%s:topic" % b)
+        self.routes({}, head=b)
+        out = self.cli("wait", "--immediate", "--max-wait", "0")
+        self.assertEqual(out["outcome"], "action_needed")
+        self.assertIn("head_moved", [e["kind"] for e in out["events"]])
+        # The probe consumed the previous-heads entry and voided the old ack; the
+        # next adoption re-records it.
+        self.assertEqual(self.cli("status")["previous_heads"], [])
+        self.assertNotIn("head:" + b, self.cli("status")["acked"])
+
     def test_dismissed_review_dead_letters_the_queued_reply(self):
         # A dismissal reuses the body: a body-only digest would answer a thread that
         # no longer blocks.

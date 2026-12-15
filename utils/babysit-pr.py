@@ -1019,10 +1019,18 @@ def cmd_reply(a):
             elif target_event is not None:
                 # A deferred decision may omit --ack: the delivered event's version
                 # key still pins the text this decision answers, so a decision cannot
-                # post over content that changed since delivery.
+                # post over content that changed since delivery. A projection-versioned
+                # key (64-hex suffix) must still project: current None means the
+                # source is gone or untrusted, never merely edited. Legacy keys from
+                # earlier driver iterations have no projection version to compare —
+                # presence stays their only check.
                 pr = gh_api("repos/%s/pulls/%d" % (REPO, st["pr"]))
                 current = review_projection(st, pr)[4].get(target)
-                if current is not None and current != target_event["key"]:
+                suffix = target_event["key"].rsplit(":", 1)[-1]
+                versioned = len(suffix) == 64 and all(c in "0123456789abcdef" for c in suffix.lower())
+                stale = current != target_event["key"] if versioned else \
+                    current is not None and current != target_event["key"]
+                if stale:
                     raise Refused("review work changed; refresh with wait --immediate before acting")
             require_active(st, kinds=kinds)
 
@@ -1923,6 +1931,13 @@ def cmd_resolve_handoff(a):
                           "Pass --adopt-head to watch the new head, or handle the "
                           "head_moved decision first" % current[:9])
         if a.adopt_head:
+            # The adopted head joins previous_heads exactly like a session push:
+            # a later return to it must be a re-surfaced move, not a lag replay
+            # or a suppressed ack (A→B→A→B with external adoptions included).
+            old = st["expected_head"]
+            if old != current and old not in st.setdefault("previous_heads", []):
+                st["previous_heads"].append(old)
+                del st["previous_heads"][:-8]
             st["expected_head"] = current
             # A snapshot read before the adoption must not commit after it and report
             # the superseded head as a fresh move.
