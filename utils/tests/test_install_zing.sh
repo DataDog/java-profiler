@@ -485,6 +485,80 @@ assert_eq 1 "$(wc -l < "$CALLS_OWNERLESS" | tr -d ' ')" "ownerless lock install 
 test -e "$OWNERLESS_LOCK" && pass || fail "lock file preserved after install"
 [ -f "$OWNERLESS_DEST/.zing-sha256" ] && pass || fail "install left a cache marker"
 
+# 9h. A stale record LONGER than the new owner's pid is truncated, not
+# overwritten in place with trailing leftovers: residual bytes would break
+# the last-line ownership check and wedge a free lock until the deadline.
+(exit 0) &
+dead_long_pid=$!
+wait "$dead_long_pid"
+LONG_RECORD="9${dead_long_pid}99"   # longer than any real pid
+printf '%s\n' "$LONG_RECORD" > "$STALE_LOCK"
+touch -t "$(date -v-5M +%Y%m%d%H%M 2>/dev/null || date -d '5 minutes ago' +%Y%m%d%H%M)" "$STALE_LOCK"
+CALLS_TRUNC="$TEMP_DIR/calls-trunc-lock"
+: > "$CALLS_TRUNC"
+rc=0
+out=$(PATH="$FAKE_BIN:/usr/bin:/bin" ZING_HOST_OS=Linux ZING_DOWNLOAD_BUDGET_SECONDS=5 \
+  FAKE_CURL_CALLS="$CALLS_TRUNC" FAKE_CURL_SCRIPT="$TEMP_DIR/default-curl" \
+  FAKE_GOOD_SHA="$GOOD_SHA" FAKE_NOJAVA_SHA="$NOJAVA_SHA" \
+  bash "$INSTALLER" --version=21 --arch=x64 --dest="$CONC_DEST" 2>"$TEMP_DIR/trunc.err") || rc=$?
+assert_eq 0 "$rc" "over-long stale record reclaimed and reused cache"
+assert_eq "$CONC_DEST" "$out" "over-long stale record returns dest"
+assert_eq 0 "$(wc -l < "$CALLS_TRUNC" | tr -d ' ')" "over-long stale record reused cache without curl"
+assert_eq "0" "$(tail -n 1 "$STALE_LOCK")" "over-long stale record rewritten and released"
+
+# 9i. A persistent symlink at the lock path respects the deadline in the
+# no-flock loop too (the symlink branch must not skip the timeout check).
+ln -sf "$TEMP_DIR/symlink-lock-target" "$STALE_LOCK"
+CALLS_SYMLINK="$TEMP_DIR/calls-symlink-lock"
+: > "$CALLS_SYMLINK"
+rc=0
+out=$(PATH="$FAKE_BIN:/usr/bin:/bin" ZING_HOST_OS=Linux ZING_DOWNLOAD_BUDGET_SECONDS=2 \
+  FAKE_CURL_CALLS="$CALLS_SYMLINK" FAKE_CURL_SCRIPT="$TEMP_DIR/default-curl" \
+  FAKE_GOOD_SHA="$GOOD_SHA" FAKE_NOJAVA_SHA="$NOJAVA_SHA" \
+  bash "$INSTALLER" --version=21 --arch=x64 --dest="$CONC_DEST" 2>&1) || rc=$?
+assert_eq 1 "$rc" "symlink lock times out within the budget"
+assert_contains "$out" "Timed out waiting for Zing install lock" "symlink lock timeout message"
+assert_eq 0 "$(wc -l < "$CALLS_SYMLINK" | tr -d ' ')" "symlink lock timeout skips curl"
+rm -f "$STALE_LOCK"
+
+# 9j. A released (pid 0) record the caller cannot WRITE is still recovered
+# without flock: the owner is judged through a read-only descriptor and the
+# claim is republished by delete + atomic ln. With flock this must time out
+# instead — the kernel lock needs the read-write open, and replacing the
+# inode under waiting flock holders would break mutual exclusion.
+RO_DEST="$TEMP_DIR/drolock"
+rc=0
+out=$(PATH="$FAKE_BIN:/usr/bin:/bin" ZING_HOST_OS=Linux \
+  FAKE_CURL_CALLS="$TEMP_DIR/calls-rolock-1" FAKE_CURL_SCRIPT="$TEMP_DIR/default-curl" \
+  FAKE_GOOD_SHA="$GOOD_SHA" FAKE_NOJAVA_SHA="$NOJAVA_SHA" \
+  bash "$INSTALLER" --version=21 --arch=x64 --dest="$RO_DEST" >/dev/null 2>&1) || rc=$?
+assert_eq 0 "$rc" "read-only lock setup install exits 0"
+RO_LOCK="$TEMP_DIR/.drolock.zing.lock"
+assert_eq "0" "$(tail -n 1 "$RO_LOCK")" "read-only lock setup released the record"
+chmod 444 "$RO_LOCK"
+if PATH="$FAKE_BIN:/usr/bin:/bin" command -v flock >/dev/null 2>&1; then
+  rc=0
+  out=$(PATH="$FAKE_BIN:/usr/bin:/bin" ZING_HOST_OS=Linux ZING_DOWNLOAD_BUDGET_SECONDS=2 \
+    FAKE_CURL_CALLS="$TEMP_DIR/calls-rolock-2" FAKE_CURL_SCRIPT="$TEMP_DIR/default-curl" \
+    FAKE_GOOD_SHA="$GOOD_SHA" FAKE_NOJAVA_SHA="$NOJAVA_SHA" \
+    bash "$INSTALLER" --version=21 --arch=x64 --dest="$RO_DEST" 2>&1) || rc=$?
+  assert_eq 1 "$rc" "unwritable lock times out under flock"
+  assert_contains "$out" "Timed out waiting for Zing install lock" "flock unwritable lock timeout message"
+else
+  CALLS_ROLOCK="$TEMP_DIR/calls-rolock-2"
+  : > "$CALLS_ROLOCK"
+  rc=0
+  out=$(PATH="$FAKE_BIN:/usr/bin:/bin" ZING_HOST_OS=Linux ZING_DOWNLOAD_BUDGET_SECONDS=5 \
+    FAKE_CURL_CALLS="$CALLS_ROLOCK" FAKE_CURL_SCRIPT="$TEMP_DIR/default-curl" \
+    FAKE_GOOD_SHA="$GOOD_SHA" FAKE_NOJAVA_SHA="$NOJAVA_SHA" \
+    bash "$INSTALLER" --version=21 --arch=x64 --dest="$RO_DEST" 2>&1) || rc=$?
+  assert_eq 0 "$rc" "read-only released lock recovered without flock"
+  assert_eq "$RO_DEST" "$out" "read-only released lock returns dest"
+  assert_eq 0 "$(wc -l < "$CALLS_ROLOCK" | tr -d ' ')" "read-only released lock reused cache without curl"
+fi
+chmod 644 "$RO_LOCK" 2>/dev/null || true
+rm -f "$RO_LOCK"
+
 # 10. Sync check: .github/workflows/cache_java.yml pins match utils/install-zing.sh
 CACHE_YML="$SCRIPT_DIR/../../.github/workflows/cache_java.yml"
 if [[ -f "$CACHE_YML" ]]; then

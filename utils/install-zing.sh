@@ -382,14 +382,37 @@ mkdir -p "${PARENT_DIR}"
   # no-flock atomic claim: the post-write self-check confirms our pid won;
   # a losing concurrent rewrite is detected and retried by the caller.
   rewrite_record() {
-    # Replaces the complete record through a private read-write descriptor
-    # opened on /dev/fd/9 — the SAME inode the kernel lock is held on, with
-    # no pathname traversal. O_TRUNC clears any longer stale content; the
-    # full owner line is then written. Callers hold the kernel lock on this
-    # inode (lock_fd_valid verified it), so no flock user can interleave;
-    # no-flock users are bounded by the pid-record check below.
-    { exec 8<>"/dev/fd/9"; } 2>/dev/null || return 1
-    { : >&8; } 2>/dev/null || { exec 8>&- 2>/dev/null; return 1; }
+    # Replaces the complete record through a private write-only descriptor
+    # opened with O_TRUNC on /dev/fd/9 — the SAME inode the kernel lock is
+    # held on, with no pathname traversal. Callers hold the kernel lock on
+    # this inode (lock_fd_valid verified it), so no flock user can
+    # interleave; no-flock users are bounded by the pid-record check below.
+    # O_TRUNC clears longer stale content on Linux; macOS fdesc ignores it
+    # (the reopen dups the description), so the previous length is measured
+    # first and any surviving content is overwritten with repeats of the
+    # owner line — ownership is the file's LAST line, and the trailing
+    # self-check plus release's pathname write keep the record well-formed.
+    { exec 8>"/dev/fd/9"; } 2>/dev/null || return 1
+    local record_size=0
+    # Measured AFTER the reopen: 0 when O_TRUNC shrank the file (Linux),
+    # the old length when the reopen dup'd the description (macOS fdesc).
+    record_size=$(stat -c %s "/dev/fd/9" 2>/dev/null || stat -f %z "/dev/fd/9" 2>/dev/null) || record_size=0
+    if [ "${record_size:-0}" -gt 0 ]; then
+      local owner_len copies i
+      owner_len=$(( ${#lock_owner_pid} + 1 ))
+      copies=$(( record_size / owner_len + 1 ))
+      for ((i = 0; i < copies; i++)); do
+        printf '%s\n' "${lock_owner_pid}" >&8 2>/dev/null || {
+          exec 8>&- 2>/dev/null
+          return 1
+        }
+      done
+    else
+      printf '%s\n' "${lock_owner_pid}" >&8 2>/dev/null || {
+        exec 8>&- 2>/dev/null
+        return 1
+      }
+    fi
     printf '%s\n' "${lock_owner_pid}" >&8 2>/dev/null || {
       exec 8>&- 2>/dev/null
       return 1
@@ -507,7 +530,12 @@ mkdir -p "${PARENT_DIR}"
            fi
            sleep 0.2
            continue ;;
-        2) sleep 0.2; continue ;;  # symlink: never read through it
+        2) if [[ "${SECONDS}" -ge "${deadline}" ]]; then
+             echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
+             exit 1
+           fi
+           sleep 0.2
+           continue ;;  # symlink: never read through it
         *) echo "ERROR: Lock path is not a regular file: ${lock_file}" >&2; exit 1 ;;
       esac
       if [[ "${SECONDS}" -ge "${deadline}" ]]; then
@@ -521,7 +549,16 @@ mkdir -p "${PARENT_DIR}"
       # dead/absent-owner record is reclaimed by REWRITING THE CONTENT
       # (never renaming), so concurrent observers always see a complete
       # record.
-      if ! { exec 9<>"${lock_file}"; } 2>/dev/null || ! lock_fd_valid; then
+      # Write access is required only for an in-place rewrite; a caller
+      # who can merely READ the record still opens fd 9 (read-only) so the
+      # owner can be judged — and a released record is recovered below.
+      if ! { exec 9<>"${lock_file}"; } 2>/dev/null; then
+        if ! { exec 9<"${lock_file}"; } 2>/dev/null; then
+          sleep 0.2
+          continue
+        fi
+      fi
+      if ! lock_fd_valid; then
         sleep 0.2
         continue
       fi
@@ -533,9 +570,15 @@ mkdir -p "${PARENT_DIR}"
       # so replacing the inode via delete + atomic ln publish is safe. The
       # window is closed by ln's no-replace failure (retry with deadline).
       if [ "$(pid_of)" = "0" ] && [ ! -w "${lock_file}" ]; then
-        if rm -f -- "${lock_file}" && publish_claim && [ "$(pid_of)" = "${lock_owner_pid}" ]; then
-          lock_owned=1
-          break
+        if rm -f -- "${lock_file}" && publish_claim; then
+          # The published inode is NEW: revalidate fd 9 against it before
+          # trusting an owner read through the descriptor.
+          exec 9>&- 2>/dev/null
+          if { exec 9<>"${lock_file}" || exec 9<"${lock_file}"; } 2>/dev/null && \
+             lock_fd_valid && [ "$(pid_of)" = "${lock_owner_pid}" ]; then
+            lock_owned=1
+            break
+          fi
         fi
         if [[ "${SECONDS}" -ge "${deadline}" ]]; then
           echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
