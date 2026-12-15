@@ -197,13 +197,35 @@ jmethodID VMMethod::validatedId() {
     if (method_id == JMETHODID_NOT_WALKABLE || method_id == nullptr) {
         return method_id;
     }
-    // Check if the value make sense
-    if (!_can_dereference_jmethod_id ||
-        ((goodPtr(method_id) && SafeAccess::loadPtr((void**)method_id, nullptr) == this))) {
+    if (!_can_dereference_jmethod_id) {
         return method_id;
     }
-
+    if (!goodPtr(method_id)) {
+        return JMETHODID_NOT_WALKABLE;
+    }
+    const void* target = SafeAccess::loadPtr((void**)method_id, nullptr);
+    if (target == this) {
+        return method_id;
+    }
+    if (isRedefinedAs(target)) {
+        Counters::increment(WALKVM_REDEFINED_METHOD);
+        return method_id;
+    }
     return JMETHODID_NOT_WALKABLE;
+}
+
+bool VMMethod::isRedefinedAs(const void* target) const {
+    VMMethod* newer = VMMethod::cast_or_null(target);
+    if (newer == nullptr) {
+        return false;
+    }
+    VMConstMethod* mine = constMethod_or_null();
+    VMConstMethod* theirs = newer->constMethod_or_null();
+    if (mine == nullptr || theirs == nullptr) {
+        return false;
+    }
+    const void* holder = holderOrNull();
+    return holder != nullptr && holder == newer->holderOrNull() && mine->idnum() == theirs->idnum();
 }
 
 VMKlass* VMConstantPool::holder_or_null() const {
