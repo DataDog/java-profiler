@@ -57,10 +57,10 @@ protected:
 // (_sample_count, _last_config_update_ts) must sit on different cache lines, or
 // every unsampled allocation false-shares with the PID bookkeeping.
 TEST_F(MallocTracerSamplingTest, GlobalGroupsDoNotShareCacheLines) {
-  u64 line_interval = (uintptr_t)MallocTracerTestAccessor::intervalAddr() / DEFAULT_CACHE_LINE_SIZE;
-  u64 line_running = (uintptr_t)MallocTracerTestAccessor::runningAddr() / DEFAULT_CACHE_LINE_SIZE;
-  u64 line_sample_count = (uintptr_t)MallocTracerTestAccessor::sampleCountAddr() / DEFAULT_CACHE_LINE_SIZE;
-  u64 line_last_ts = (uintptr_t)MallocTracerTestAccessor::lastConfigUpdateTsAddr() / DEFAULT_CACHE_LINE_SIZE;
+  u64 line_interval = MallocTracerTestAccessor::intervalAddr() / DEFAULT_CACHE_LINE_SIZE;
+  u64 line_running = MallocTracerTestAccessor::runningAddr() / DEFAULT_CACHE_LINE_SIZE;
+  u64 line_sample_count = MallocTracerTestAccessor::sampleCountAddr() / DEFAULT_CACHE_LINE_SIZE;
+  u64 line_last_ts = MallocTracerTestAccessor::lastConfigUpdateTsAddr() / DEFAULT_CACHE_LINE_SIZE;
   EXPECT_NE(line_interval, line_sample_count);
   EXPECT_NE(line_running, line_last_ts);
   EXPECT_NE(line_interval, line_last_ts);
