@@ -403,21 +403,21 @@ mkdir -p "${PARENT_DIR}"
       copies=$(( record_size / owner_len + 1 ))
       for ((i = 0; i < copies; i++)); do
         printf '%s\n' "${lock_owner_pid}" >&8 2>/dev/null || {
-          exec 8>&- 2>/dev/null
+          { exec 8>&-; } 2>/dev/null
           return 1
         }
       done
     else
       printf '%s\n' "${lock_owner_pid}" >&8 2>/dev/null || {
-        exec 8>&- 2>/dev/null
+        { exec 8>&-; } 2>/dev/null
         return 1
       }
     fi
     printf '%s\n' "${lock_owner_pid}" >&8 2>/dev/null || {
-      exec 8>&- 2>/dev/null
+      { exec 8>&-; } 2>/dev/null
       return 1
     }
-    exec 8>&- 2>/dev/null
+    { exec 8>&-; } 2>/dev/null
     [ "$(tail -n 1 "/dev/fd/9" 2>/dev/null)" = "${lock_owner_pid}" ]
   }
   # Acquire the destination lock with whichever protocol this host supports.
@@ -477,6 +477,32 @@ mkdir -p "${PARENT_DIR}"
       # Take the kernel lock on the stable inode first; ownership decisions
       # happen only while it is held.
       if ! { exec 9<>"${lock_file}"; } 2>/dev/null; then
+        # Read-write open failed: a peer's restrictive-mode record. If it is
+        # readable and released (pid 0) or the holder is dead, recover by
+        # mv-verify + rewrite — no flock user holds this inode (pid 0 means
+        # released; a dead holder loses its kernel lock).
+        if [ -r "${lock_file}" ]; then
+          holder_pid=$(tail -n 1 "${lock_file}" 2>/dev/null || true)
+          if ! record_live "${holder_pid}"; then
+            old_lock="${lock_file}.replaced.$$.$RANDOM"
+            if mv -T -- "${lock_file}" "${old_lock}" 2>/dev/null; then
+              moved=$(tail -n 1 "${old_lock}" 2>/dev/null || true)
+              if [ "${moved}" = "${holder_pid}" ]; then
+                rm -f -- "${old_lock}"
+                if publish_claim; then
+                  exec 9>&- 2>/dev/null || true
+                  if { exec 9<>"${lock_file}"; } 2>/dev/null && \
+                     lock_fd_valid && [ "$(pid_of)" = "${lock_owner_pid}" ]; then
+                    lock_owned=1
+                    break
+                  fi
+                fi
+              else
+                mv -T -- "${old_lock}" "${lock_file}" 2>/dev/null || true
+              fi
+            fi
+          fi
+        fi
         sleep 0.2
         continue
       fi
@@ -567,18 +593,26 @@ mkdir -p "${PARENT_DIR}"
         continue
       fi
       # A released record (pid 0) we cannot write: no active holder exists,
-      # so replacing the inode via delete + atomic ln publish is safe. The
-      # window is closed by ln's no-replace failure (retry with deadline).
+      # so the inode can be safely replaced. Move it aside atomically (the
+      # unique target name makes a plain mv safe even without -T), verify
+      # the moved copy still holds the released marker, then publish ours.
       if [ "$(pid_of)" = "0" ] && [ ! -w "${lock_file}" ]; then
-        if rm -f -- "${lock_file}" && publish_claim; then
-          # The published inode is NEW: revalidate fd 9 against it before
-          # trusting an owner read through the descriptor.
-          exec 9>&- 2>/dev/null
-          if { exec 9<>"${lock_file}" || exec 9<"${lock_file}"; } 2>/dev/null && \
-             lock_fd_valid && [ "$(pid_of)" = "${lock_owner_pid}" ]; then
-            lock_owned=1
-            break
+        old_lock="${lock_file}.replaced.$$.$RANDOM"
+        mv -- "${lock_file}" "${old_lock}" 2>/dev/null
+        released=$(tail -n 1 "${old_lock}" 2>/dev/null || true)
+        if [ "${released}" = "0" ]; then
+          rm -f -- "${old_lock}"
+          if publish_claim; then
+            { exec 9>&-; } 2>/dev/null || true
+            if { exec 9<>"${lock_file}" || exec 9<"${lock_file}"; } 2>/dev/null && \
+               lock_fd_valid && [ "$(pid_of)" = "${lock_owner_pid}" ]; then
+              lock_owned=1
+              break
+            fi
           fi
+        else
+          # Someone else's claim: restore it and wait.
+          mv -- "${old_lock}" "${lock_file}" 2>/dev/null || true
         fi
         if [[ "${SECONDS}" -ge "${deadline}" ]]; then
           echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
@@ -588,8 +622,16 @@ mkdir -p "${PARENT_DIR}"
         continue
       fi
       # Open the validated record read-write for the content rewrite (fd 9
-      # is the descriptor rewrite_record writes through).
+      # is the descriptor rewrite_record writes through). If the open fails
+      # on a released (pid 0) record the caller cannot write, delete and
+      # republish — no active holder exists and ln closes the recreation
+      # window.
       if ! { exec 9<>"${lock_file}"; } 2>/dev/null; then
+        holder_pid=$(tail -n 1 "${lock_file}" 2>/dev/null || true)
+        if [ "${holder_pid}" = "0" ] && rm -f -- "${lock_file}" && publish_claim; then
+          lock_owned=1
+          break
+        fi
         sleep 0.2
         continue
       fi

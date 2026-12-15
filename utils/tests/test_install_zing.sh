@@ -519,6 +519,28 @@ out=$(PATH="$FAKE_BIN:/usr/bin:/bin" ZING_HOST_OS=Linux ZING_DOWNLOAD_BUDGET_SEC
 assert_eq 1 "$rc" "symlink lock times out within the budget"
 assert_contains "$out" "Timed out waiting for Zing install lock" "symlink lock timeout message"
 assert_eq 0 "$(wc -l < "$CALLS_SYMLINK" | tr -d ' ')" "symlink lock timeout skips curl"
+
+# 9h-bis. Same symlink deadline on the no-flock path (flock excluded) — the
+# no-flock retry must also hit the deadline, not loop indefinitely.
+CALLS_SYMLINK_NF="$TEMP_DIR/calls-symlink-noflock"
+: > "$CALLS_SYMLINK_NF"
+rc=0
+# Provide a fake flock that reports unavailable, forcing the no-flock path
+# even on Linux CI hosts where /usr/bin/flock exists.
+NOFLOCK_BIN="$TEMP_DIR/noflock"
+mkdir -p "$NOFLOCK_BIN"
+for tool in bash sh dirname basename mktemp rm mv ln chmod printf tail head wc sleep grep sed cat ls stat date env true false; do
+  [ -e "/usr/bin/$tool" ] && ln -sf "/usr/bin/$tool" "$NOFLOCK_BIN/$tool" 2>/dev/null
+  [ -e "/bin/$tool" ] && ln -sf "/bin/$tool" "$NOFLOCK_BIN/$tool" 2>/dev/null
+done
+ln -sf "$FAKE_BIN/curl" "$NOFLOCK_BIN/curl" 2>/dev/null
+ln -sf "$FAKE_BIN/sha256sum" "$NOFLOCK_BIN/sha256sum" 2>/dev/null
+out=$(PATH="$NOFLOCK_BIN:/usr/bin:/bin" ZING_HOST_OS=Linux ZING_DOWNLOAD_BUDGET_SECONDS=2 \
+  FAKE_CURL_CALLS="$CALLS_SYMLINK_NF" FAKE_CURL_SCRIPT="$TEMP_DIR/default-curl" \
+  FAKE_GOOD_SHA="$GOOD_SHA" FAKE_NOJAVA_SHA="$NOJAVA_SHA" \
+  bash "$INSTALLER" --version=21 --arch=x64 --dest="$CONC_DEST" 2>&1) || rc=$?
+assert_eq 1 "$rc" "symlink lock times out without flock"
+assert_contains "$out" "Timed out waiting for Zing install lock" "symlink no-flock timeout message"
 rm -f "$STALE_LOCK"
 
 # 9j. A released (pid 0) record the caller cannot WRITE is still recovered
@@ -536,7 +558,12 @@ assert_eq 0 "$rc" "read-only lock setup install exits 0"
 RO_LOCK="$TEMP_DIR/.drolock.zing.lock"
 assert_eq "0" "$(tail -n 1 "$RO_LOCK")" "read-only lock setup released the record"
 chmod 444 "$RO_LOCK"
-if PATH="$FAKE_BIN:/usr/bin:/bin" command -v flock >/dev/null 2>&1; then
+if [ -w "$RO_LOCK" ]; then
+  # Running as root (or effective capabilities make 0444 writable): the
+  # read-only recovery scenario cannot be exercised — skip rather than
+  # assert a timeout that will never happen.
+  pass "read-only fixture is writable by this user; skipping the timeout case"
+elif PATH="$FAKE_BIN:/usr/bin:/bin" command -v flock >/dev/null 2>&1; then
   rc=0
   out=$(PATH="$FAKE_BIN:/usr/bin:/bin" ZING_HOST_OS=Linux ZING_DOWNLOAD_BUDGET_SECONDS=2 \
     FAKE_CURL_CALLS="$TEMP_DIR/calls-rolock-2" FAKE_CURL_SCRIPT="$TEMP_DIR/default-curl" \
@@ -551,7 +578,7 @@ else
   out=$(PATH="$FAKE_BIN:/usr/bin:/bin" ZING_HOST_OS=Linux ZING_DOWNLOAD_BUDGET_SECONDS=5 \
     FAKE_CURL_CALLS="$CALLS_ROLOCK" FAKE_CURL_SCRIPT="$TEMP_DIR/default-curl" \
     FAKE_GOOD_SHA="$GOOD_SHA" FAKE_NOJAVA_SHA="$NOJAVA_SHA" \
-    bash "$INSTALLER" --version=21 --arch=x64 --dest="$RO_DEST" 2>&1) || rc=$?
+    bash "$INSTALLER" --version=21 --arch=x64 --dest="$RO_DEST" 2>"$TEMP_DIR/ro-err") || rc=$?
   assert_eq 0 "$rc" "read-only released lock recovered without flock"
   assert_eq "$RO_DEST" "$out" "read-only released lock returns dest"
   assert_eq 0 "$(wc -l < "$CALLS_ROLOCK" | tr -d ' ')" "read-only released lock reused cache without curl"
