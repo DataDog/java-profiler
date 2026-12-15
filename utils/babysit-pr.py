@@ -1812,13 +1812,16 @@ def cmd_push_and_reply(a):
                            {"reviewers": [login]})
                 except EnvError as e:
                     attempts = h.setdefault("re_request_attempts", {})
-                    # 404/410/422 are terminal (gone or invalid). A 429 is transient
-                    # outright — the limit clears. A 403 is ambiguous — a non-
-                    # collaborator is permanent, a secondary rate limit is not — and
-                    # the two cannot be told apart by string: retry it, bounded, and
-                    # record it as terminal once the bound is spent.
+                    # 400/404/410/422 are terminal (gone or invalid). A 429 is
+                    # transient outright — the limit clears. A 403 is ambiguous — a
+                    # non-collaborator is permanent, a secondary rate limit is not —
+                    # and the two cannot be told apart by string: retry it, bounded,
+                    # and record it as terminal once the bound is spent. Everything
+                    # else (5xx, network, timeouts) stays transient.
                     transient = isinstance(e, OutOfTime) or "HTTP 429" in str(e) \
-                        or ("HTTP 403" in str(e) and attempts.get(login, 0) < RE_REQUEST_RETRY_LIMIT)
+                        or ("HTTP 403" in str(e) and attempts.get(login, 0) < RE_REQUEST_RETRY_LIMIT) \
+                        or not any(c in str(e) for c in
+                                   ("HTTP 400", "HTTP 403", "HTTP 404", "HTTP 410", "HTTP 422"))
                     if transient:
                         attempts[login] = attempts.get(login, 0) + 1
                         if not isinstance(e, OutOfTime):

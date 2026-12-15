@@ -3089,6 +3089,23 @@ class CliTest(unittest.TestCase):
         self.assertEqual(len([c for c in self.calls()
                               if c["key"] == "POST repos/o/r/pulls/1/requested_reviewers"]), 4)
 
+    def test_reviewer_rerequest_retries_a_server_error(self):
+        # A 502 is transient: the retry must never record the login as done, or the
+        # blocking reviewer would silently miss the re-request.
+        self.routes({"GET repos/o/r/pulls/1/reviews": [
+            {"id": 1, "user": WRITER, "state": "CHANGES_REQUESTED"}]})
+        self.cli("start")
+        wt = self.worker()
+        self.stage_fix(wt, reviewers=["bob"])
+        self.cli("apply-handoff")
+        self.write_marker()
+        with open(os.path.join(self.gh_dir, "fail.json"), "w") as f:
+            json.dump({"POST repos/o/r/pulls/1/requested_reviewers": ["gh: HTTP 502", 1]}, f)
+        self.cli("push-and-reply", rc=2)
+        self.assertEqual(self.cli("push-and-reply")["result"], "pushed")
+        self.assertEqual(len([c for c in self.calls()
+                              if c["key"] == "POST repos/o/r/pulls/1/requested_reviewers"]), 2)
+
     def test_reviewer_rerequest_records_a_permanent_403(self):
         self.routes({"GET repos/o/r/pulls/1/reviews": [
             {"id": 1, "user": WRITER, "state": "CHANGES_REQUESTED"}]})
