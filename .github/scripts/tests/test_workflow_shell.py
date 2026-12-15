@@ -196,7 +196,7 @@ printf complete > "$3"
         self.stub("bin/timeout", '[[ "$1" == 20 && "$2" == gh ]]\nshift\nexec "$@"\n')
         self.stub("bin/sleep", '[[ "$1" == 5 ]]\n')
         self.stub("bin/gh", '''case "$*" in
-  "api --paginate repos/example.test/releases?per_page=100 --jq .[] | select(.draft) | [.tag_name, .html_url] | @tsv") ;;
+  "api --paginate repos/example.test/releases?per_page=100 --jq .[] | [.tag_name, (.draft|tostring), .html_url] | @tsv") ;;
   *) exit 97 ;;
 esac
 printf 'lookup\\n' >> gh-called
@@ -208,13 +208,17 @@ printf '%s' "$LOOKUP_ROWS"
         url = "https://example.test/releases/tag/untagged-abc"
         # (known DRAFT_URL input, lookup rows, failures, lookups, marker, exit)
         cases = ((url, "", 0, 0, True, 0),
-                 ("", "v_1.53.0\t" + url, 0, 1, True, 0),
-                 ("", "v_1.53.0\t" + url, 2, 3, True, 0),
-                 ("", "", 0, 1, False, 0), ("", "", 3, 3, False, 1),
+                 ("", "v_1.53.0\ttrue\t" + url, 0, 1, True, 0),
+                 ("", "v_1.53.0\ttrue\t" + url, 2, 3, True, 0),
+                 ("", "", 3, 3, False, 1),
                  # duplicate drafts: the first matching draft wins
-                 ("", "v_1.53.0\t" + url + "\nv_1.53.0\thttps://example.test/duplicate", 0, 1, True, 0),
-                 # a draft of another tag must not satisfy the lookup
-                 ("", "other\thttps://example.test/other", 0, 1, False, 0))
+                 ("", "v_1.53.0\ttrue\t" + url + "\nv_1.53.0\ttrue\thttps://example.test/duplicate", 0, 1, True, 0),
+                 # a published release satisfies the lookup as a silent no-op
+                 ("", "v_1.53.0\tfalse\thttps://example.test/published", 0, 1, False, 0),
+                 # a missing release is not a verified no-draft: retry, then
+                 # report unverified so the asset failure is still announced
+                 ("", "", 0, 3, False, 1),
+                 ("", "other\ttrue\thttps://example.test/other", 0, 3, False, 1))
         for known, looked_up, failures, lookups, expect_marker, status in cases:
             with self.subTest(known=known, looked_up=looked_up, failures=failures):
                 output.unlink(missing_ok=True)

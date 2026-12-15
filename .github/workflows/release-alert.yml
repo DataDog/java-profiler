@@ -26,14 +26,20 @@ jobs:
             for attempt in 1 2 3; do
               # The releases list is the only draft-aware lookup: the tags
               # endpoint and `gh release view` can return a published release
-              # that shares the tag, which would hide a stranded draft. The
-              # tag is matched in the shell, not in the jq evaluator, so the
-              # lookup does not depend on gojq reading the environment.
+              # that shares the tag, which would hide a stranded draft. Rows
+              # are tag/draft/url triples matched in the shell, so the lookup
+              # does not depend on gojq reading the environment. A missing
+              # release is not a verified no-draft: the parallel draft
+              # workflow may not have created it yet, so keep retrying and
+              # then report unverified instead of a silent no-op.
               DRAFT_URL=""
-              if draft_rows=$(timeout 20 gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq \
-                  '.[] | select(.draft) | [.tag_name, .html_url] | @tsv'); then
-                DRAFT_URL=$(printf '%s\n' "$draft_rows" | awk -F'\t' -v tag="$GITHUB_REF_NAME" '$1 == tag { print $2; exit }')
-                break
+              if release_rows=$(timeout 20 gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq \
+                  '.[] | [.tag_name, (.draft|tostring), .html_url] | @tsv'); then
+                matching=$(printf '%s\n' "$release_rows" | awk -F'\t' -v tag="$GITHUB_REF_NAME" '$1 == tag')
+                if [ -n "$matching" ]; then
+                  DRAFT_URL=$(printf '%s\n' "$matching" | awk -F'\t' '$2 == "true" { print $3; exit }')
+                  break
+                fi
               fi
               if [ "$attempt" -eq 3 ]; then
                 echo '::error::Asset job failed and GitHub release status could not be verified.'

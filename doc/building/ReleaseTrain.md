@@ -69,8 +69,9 @@ GitHub Actions API in a 45-minute window. It reuses the GitLab Slack notifier's
 client and credential and checks that Slack accepts each message. It sends
 `@channel` to `#java-profiler-lib` when GitHub records a new draft or an
 asset job fails and leaves a draft. The message links to the workflow summary,
-which links to the draft. If the draft lookup fails after retries, the alert
-instead says the release state is unknown and links to the failed run.
+which links to the draft. If the draft lookup fails after retries, or the tag
+has no release at all, the alert instead says the release state is unknown and
+links to the failed run.
 Manually dispatching a GitHub workflow does not trigger an alert. Retrying
 the GitLab job, or rerunning the tag-push `Github Release` workflow over an
 existing draft, can repeat an alert.
