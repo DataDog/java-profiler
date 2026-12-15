@@ -538,10 +538,20 @@ ln -sf "$FAKE_BIN/sha256sum" "$NOFLOCK_BIN/sha256sum" 2>/dev/null
 # PATH excludes /usr/bin and /bin entirely: flock (which lives there on
 # Linux) is invisible, forcing the no-flock branch. All other tools the
 # installer needs are symlinked into NOFLOCK_BIN above.
+# Independent 10s timeout: the installer's own deadline may regress without
+# producing a test failure (the test hangs instead). The background kill
+# guarantees the test terminates.
+INSTALL_PID=""
+(
+  sleep 10; kill "${INSTALL_PID:-0}" 2>/dev/null
+) &
+KILLER_PID=$!
 out=$(PATH="$NOFLOCK_BIN" ZING_HOST_OS=Linux ZING_DOWNLOAD_BUDGET_SECONDS=2 \
   FAKE_CURL_CALLS="$CALLS_SYMLINK_NF" FAKE_CURL_SCRIPT="$TEMP_DIR/default-curl" \
   FAKE_GOOD_SHA="$GOOD_SHA" FAKE_NOJAVA_SHA="$NOJAVA_SHA" \
   bash "$INSTALLER" --version=21 --arch=x64 --dest="$CONC_DEST" 2>&1) || rc=$?
+kill "$KILLER_PID" 2>/dev/null || true
+wait "$KILLER_PID" 2>/dev/null || true
 assert_eq 1 "$rc" "symlink lock times out without flock"
 assert_contains "$out" "Timed out waiting for Zing install lock" "symlink no-flock timeout message"
 rm -f "$STALE_LOCK"
