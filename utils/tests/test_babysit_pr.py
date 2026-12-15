@@ -3405,6 +3405,9 @@ class CliTest(unittest.TestCase):
         out = self.cli("wait", "--immediate", "--max-wait", "0")
         self.assertEqual(out["outcome"], "action_needed")
         self.assertIn("head_moved", [e["kind"] for e in out["events"]])
+        # The void retires the head from previous_heads: a stale entry would keep a
+        # later return to it in the lag treatment.
+        self.assertNotIn(self.head, self.cli("status")["previous_heads"])
 
     def test_return_to_an_adopted_head_is_re_surfaced_across_polls(self):
         # A→B→A→B where the session acks and adopts every external move: B's first
