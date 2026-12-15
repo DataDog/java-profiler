@@ -85,9 +85,9 @@ enum {
   DW_EH_PE_omit = 0xff,
 };
 
-// Parser-only pc_off state after DW_CFA_register moved the return address to a
-// register the walker does not track; addRecord() marks such rows DW_REG_INVALID
-// so the walk stops there instead of trusting a stale LR or stack slot.
+// pc_off for a return-address rule the walker cannot evaluate (another register, an
+// expression, a value rule); addRecord() marks such rows DW_REG_INVALID so the walk
+// stops there instead of trusting a stale LR or stack slot.
 static const int DW_PC_UNTRACKED = DW_LINK_REGISTER + 1;
 
 FrameDesc FrameDesc::empty_frame = {0, DW_REG_SP | EMPTY_FRAME_SIZE << 8,
