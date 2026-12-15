@@ -92,28 +92,23 @@ public class RedefinedFrameWallClockTest extends AbstractProfilerTest {
     int complete = 0;
     for (JfrEvent sample : verifyEvents("datadog.MethodSample")) {
       JfrStackTrace stack = sample.getStackTrace();
-      if (!WORKER.equals(sample.getThreadName("eventThread")) || !hasMethod(stack, "parkNanos")) {
+      if (!WORKER.equals(sample.getThreadName("eventThread"))
+          || !WallClockStacks.hasMethod(stack, "parkNanos")) {
         continue;
       }
       parked++;
-      if (hasParkFrame(stack) && reachesThreadRun(stack)) {
+      if (hasParkFrame(stack) && WallClockStacks.reachesThreadRun(stack)) {
         complete++;
       }
     }
     assertTrue(
         complete > 0 && complete * 2 > parked,
         complete + " of " + parked + " samples of " + WORKER + " in parkNanos reach Thread.run");
-    assertTrue(
-        redefinedWalks > 0, "no frame on a redefined method was walked: " + REDEFINED_METHOD);
-  }
-
-  private static boolean hasMethod(JfrStackTrace stack, String name) {
-    for (JfrFrame frame : stack.frames()) {
-      if (name.equals(frame.methodName())) {
-        return true;
-      }
+    // From JDK 26 a jmethodID no longer holds the Method*, so validatedId() never compares them.
+    if (!Platform.isJavaVersionAtLeast(26)) {
+      assertTrue(
+          redefinedWalks > 0, "no frame on a redefined method was walked: " + REDEFINED_METHOD);
     }
-    return false;
   }
 
   private static boolean hasParkFrame(JfrStackTrace stack) {
@@ -124,14 +119,6 @@ public class RedefinedFrameWallClockTest extends AbstractProfilerTest {
       }
     }
     return false;
-  }
-
-  private static boolean reachesThreadRun(JfrStackTrace stack) {
-    if (stack.isEmpty()) {
-      return false;
-    }
-    JfrFrame root = stack.frames().get(stack.frames().size() - 1);
-    return "run".equals(root.methodName()) && Thread.class.getName().equals(root.className());
   }
 
   private long counter(String name) {
