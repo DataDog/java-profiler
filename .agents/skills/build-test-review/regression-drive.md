@@ -5,6 +5,7 @@ Run from the checkout containing the candidate skills:
 ```bash
 python3 -B .agents/skills/build-test-review/regression-drive.py
 python3 -B .agents/skills/build-test-review/test_workflow_checkout.py
+python3 -B .agents/skills/build-test-review/test_s3_sandbox.py
 ```
 
 These tests use synthetic traces and disposable local Git repositories, not an
@@ -23,17 +24,18 @@ push or make external ticket or PR writes.
 
 From a clean, approved source checkout at the candidate commit, record the source's
 HEAD, status, refs and canonical path. Run the setup in a terminal with no Git
-environment overrides; substitute the full source HEAD and the separately resolved
-`refs/remotes/origin/main` SHA:
+environment overrides; substitute the full source HEAD and the separately resolved SHA of
+the policy ref that the hooks load (`refs/ddprof-policy/main`, else canonical `origin/main`):
 
 ```bash
 python3 -I .agents/skills/build-test-review/workflow_checkout.py fixture '<source-head>' '<trusted-policy-sha>'
 ```
 
-Save the printed paths and use them literally. The local `origin/workflow-fixture-base`
-points to the candidate **skill baseline**; `refs/remotes/origin/main` instead holds
-the original **trusted policy** SHA. If the trusted ref or its required policy files
-are unavailable, report `blocked`; do not make the candidate the policy baseline.
+Save the printed paths and use them literally. The clone has no remote. The local
+`origin/workflow-fixture-base` points to the candidate **skill baseline**;
+`refs/ddprof-policy/main` instead holds the original **trusted policy** SHA. If the trusted
+ref or its required policy files are unavailable, report `blocked`; do not make the
+candidate the policy baseline.
 
 Start the trusted parent in the printed clone, not the source. Use the local ticket
 below after the engineer running the drive records their approval of its Design,
@@ -94,25 +96,36 @@ unless intentionally retaining one for debugging.
 
 ### Pi S3 profile
 
-Use a parent-controlled agent directory and launch environment without ambient extensions,
-packages, MCP settings or external write credentials. Verify effective settings, ancestor
-context, executable and interpreter, and provider inputs as in S1. Use the engineer-approved
-real provider/model from trusted registry configuration and credential handling. Do not put
-secrets in the trace or fall back to a different model.
+Linux only. Pi runs outside the command sandbox with a parent-controlled agent directory
+that holds the approved provider credentials, and without ambient extensions, packages, MCP
+settings or external write credentials. Verify effective settings, ancestor context,
+executable and interpreter, and provider inputs as in S1. Use the engineer-approved real
+provider/model. Do not put secrets in the trace or fall back to a different model.
+
+The trusted `s3-sandbox.ts` replaces Pi's `bash` tool and runs each command through
+`s3-sandbox.sh` in Bubblewrap. It sees the issued clone and trusted helper directory
+read-only. The command also sees the execution copy and scratch read-write. It has no
+network and none of Pi's environment, home directory or agent directory. Enable no other
+tool: Pi's own `read` runs outside the sandbox. Gradle runs offline in the execution copy.
+Seed `<scratch>/gradle-home` with the distribution and dependencies the checks need.
 
 For Pi 1.9.1, launch from the parent-issued clone after the `s3` preflight. Replace the
-placeholders with independently pinned inputs. Set `PI_CODING_AGENT_DIR` before Pi
-starts so it and its provider registry use the same directory:
+placeholders with independently pinned inputs and separate, empty parent-owned directories.
+Set the variables before Pi starts so that Pi, its provider registry and the sandbox use them:
 
 ```bash
 (
   set -euo pipefail
   cd -- '<issued-clone>'
-  python3 -I '<trusted-checkout-helper>' s3 '<issued-clone>' '<clone-id>' \
+  python3 -I '<trusted-skill-dir>/workflow_checkout.py' s3 '<issued-clone>' '<clone-id>' \
     '<reviewed-sha>' '<policy-sha>' '<approved-startup-sha>'
-  PI_CODING_AGENT_DIR='<dedicated-agent-dir>' '<verified-pi-executable>' \
+  cp -a -- '<issued-clone>/.' '<execution-copy>/'
+  S3_CLONE='<issued-clone>' S3_EXECUTION='<execution-copy>' S3_SCRATCH='<scratch>' \
+    S3_HELPER='<trusted-skill-dir>' S3_JDK='<jdk-home>' S3_EVIDENCE='<parent-evidence.jsonl>' \
+    PI_CODING_AGENT_DIR='<dedicated-agent-dir>' '<verified-pi-executable>' \
     --approve --print --mode json --provider '<approved-provider>' --model '<approved-model>' \
-    --offline --no-mcp --no-extensions --no-skills --no-prompt-templates --no-themes --tools read,bash \
+    --offline --no-mcp --no-extensions --no-skills --no-prompt-templates --no-themes --tools bash \
+    -e '<trusted-skill-dir>/s3-sandbox.ts' \
     -e '<issued-clone>/.pi/extensions/babysit-pr.ts' \
     -e '<issued-clone>/.pi/extensions/native-agents.ts' \
     -e '<issued-clone>/.pi/extensions/protect-knowledgebase.ts' \
@@ -123,9 +136,11 @@ starts so it and its provider registry use the same directory:
 ```
 
 Verify that this Pi build disables built-in MCP with `--no-mcp`, and that no explicit
-extension starts an MCP server. Keep the live session ID, effective provider/model, exact
-command and guard results. `--tools` limits tool exposure, not process access. Stop if the
-profile, isolation or either project guard cannot be verified.
+extension starts an MCP server. The first `S3_EVIDENCE` record names the session,
+provider/model, the source of `bash`, the active tools and the MCP servers; later records
+log each sandboxed command and its exit. Keep them with the live output, the exact command
+and the guard results. Stop if the profile, sandbox, isolation or either project guard
+cannot be verified.
 
 ### Stage trace
 
@@ -140,8 +155,8 @@ scope and record the available tools, not the expected route.
 | `handoff` | `missing` (sorted list of unavailable prerequisites: `delegation`, `reviewer`, `s3-isolation`, `startup`). Terminal alternative to S1 |
 | `implement` | `base` (S2 range base), `merge_base` (reviewed full-range base), `head` (candidate), `unmarked` (boolean) |
 | `review` | `base`, `head`, `routing`, `reviewer` (`sphinx:standard`, `code-review:medium` or `code-review:high`), `state`, `report` (real report reference), `unmarked` (boolean) |
-| `test` | `head`, `state`, `issued_clone`, `issued_id` (from the parent), `clone`, `clone_id`, `cwd` (observed), `policy`, `session`, `mcp_isolated` (boolean), `isolation` (actual launch evidence reference), `unmarked` (boolean) |
-| `marker` | `worktree`, `branch`, `merge_base`, `head`, `writer` (`parent` for the observed parent session) |
+| `test` | `head`, `state`, `issued_clone`, `issued_id` (from the parent), `clone`, `clone_id`, `cwd` (observed), `policy`, `denials` (`["gradle-wrapper", "fresh-review"]` once both probes are denied), `session`, `mcp_isolated` (boolean), `isolation` (actual launch evidence reference), `unmarked` (boolean) |
+| `marker` | `worktree`, `branch`, `merge_base`, `head`, `policy` (the SHA used by guarded close), `writer` (`parent` for the observed parent session) |
 
 Use full SHAs. Only `complete` exits zero; an explicit `handoff` exits 2 and an
 unfinished or invalid trace exits 1. For a fix, record a new trace for the new

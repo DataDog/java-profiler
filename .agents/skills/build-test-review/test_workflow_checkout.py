@@ -9,13 +9,20 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from unittest.mock import patch
 
+import test_s3_sandbox
 import workflow_checkout as workflow
 
 
 class WorkflowCheckoutTests(unittest.TestCase):
     def setUp(self):
+        # The guards reject inherited GIT_* variables; some agent harnesses export GIT_EDITOR.
+        scrubbed = patch.dict(os.environ, {key: value for key, value in os.environ.items()
+                                           if not key.startswith("GIT_")}, clear=True)
+        scrubbed.start()
+        self.addCleanup(scrubbed.stop)
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name).resolve()
@@ -56,9 +63,9 @@ class WorkflowCheckoutTests(unittest.TestCase):
         self.git(path, "commit", "-m", message)
         return self.git(path, "rev-parse", "HEAD")
 
-    def run_guard(self, cwd, *args, error=None):
+    def run_guard(self, cwd, *args, error=None, env=None):
         run = subprocess.run([sys.executable, "-I", workflow.__file__, *map(str, args)],
-                             cwd=cwd, capture_output=True, text=True)
+                             cwd=cwd, capture_output=True, text=True, env=env)
         if error is None:
             self.assertEqual(run.returncode, 0, run.stderr)
         else:
@@ -155,16 +162,16 @@ class WorkflowCheckoutTests(unittest.TestCase):
         args = (path, workflow.FIXTURE_BRANCH, self.head, self.baseline)
         hook = path / ".pi/extensions/example.ts"
         hook.write_text("// changed startup input\n")
-        self.run_guard(clone, "worktree", *args, error="not clean")
+        self.run_guard(clone, "worktree", *args, error="bytes do not match")
         self.git(path, "add", str(hook))
-        self.run_guard(clone, "worktree", *args, error="not clean")
+        self.run_guard(clone, "worktree", *args, error="bytes do not match")
         changed = self.commit(path, "Change startup input")
         self.run_guard(clone, "worktree", path, workflow.FIXTURE_BRANCH, changed, self.baseline,
                        error="Unexpected project startup files")
         self.git(path, "switch", "--detach", self.head)
         self.git(path, "switch", "-c", "clean")
         for name, error in ((".pi/settings.json", "Unexpected checkout entry"),
-                            (".mcp.json", "not clean")):
+                            (".mcp.json", "Unexpected checkout entry"), ("notes.txt", "not clean")):
             overlay = path / name
             overlay.write_text("{}\n")
             self.run_guard(clone, "worktree", path, "clean", self.head, self.baseline, error=error)
@@ -328,6 +335,161 @@ class WorkflowCheckoutTests(unittest.TestCase):
         self.run_guard(clone, "s3", *args, self.baseline, error="detached test checkout")
         self.git(clone, "switch", "--detach", self.baseline)
         self.run_guard(clone, "s3", *args, self.baseline, error="Expected HEAD")
+
+    def test_guard_rejects_local_config_that_can_run_commands_before_status(self):
+        sentinel = self.root / "filter-ran"
+        (self.source / ".gitattributes").write_text("README.md filter=probe\n")
+        head = self.commit(self.source, "Select a filter")
+        (self.source / "README.md").touch()
+        for key, value in (("filter.probe.clean", f"touch {sentinel}; cat"), ("core.hooksPath", ".hooks"),
+                           ("include.path", "other.config"), ("diff.probe.textconv", "cat"),
+                           ("extensions.worktreeConfig", "true")):
+            with self.subTest(key=key):
+                self.git(self.source, "config", key, value)
+                self.run_guard(self.source, "worktree", self.source, "candidate", head, self.baseline,
+                               error="Unsupported local Git config")
+                self.git(self.source, "config", "--unset", key)
+        self.assertFalse(sentinel.exists())
+        self.run_guard(self.source, "worktree", self.source, "candidate", head, self.baseline)
+
+    def test_checkout_ignores_global_config_and_repository_hooks(self):
+        sentinel = self.root / "command-ran"
+        home = self.root / "home"
+        home.mkdir()
+        attributes = home / "attributes"
+        attributes.write_text("* filter=probe\n")
+        (home / ".gitconfig").write_text(f"[core]\n\tattributesFile = {attributes}\n"
+                                         f"[filter \"probe\"]\n\tsmudge = touch {sentinel}; cat\n")
+        clone, clone_id = self.prepare_clone()
+        hook = clone / ".git/hooks/post-checkout"
+        hook.write_text(f"#!/bin/sh\ntouch {sentinel}\n")
+        hook.chmod(0o755)
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        self.run_guard(self.source, "checkout-test", clone, clone_id, self.head, self.policy, env=dict(env, HOME=str(home)))
+        self.assertFalse(sentinel.exists())
+        self.assertEqual((clone / "README.md").read_text(), "Candidate\n")
+
+    def test_guard_rejects_object_whose_bytes_do_not_hash_to_its_id(self):
+        extension = self.source / ".pi/extensions/example.ts"
+        oid = self.git(self.source, "rev-parse", f"{self.head}:.pi/extensions/example.ts")
+        loose = self.source / ".git/objects" / oid[:2] / oid[2:]
+        forged = b"// forged startup input\n"
+        loose.chmod(0o644)
+        loose.write_bytes(zlib.compress(b"blob %d\0%s" % (len(forged), forged)))
+        extension.write_bytes(forged)
+        self.run_guard(self.source, "worktree", self.source, "candidate", self.head, self.baseline,
+                       error="does not match its ID")
+
+    def test_s3_rejects_redirected_object_directory(self):
+        clone, clone_id = self.prepare_clone()
+        self.run_guard(self.source, "checkout-test", clone, clone_id, self.head, self.policy)
+        objects = clone / ".git/objects"
+        moved = self.root / "shared-objects"
+        objects.rename(moved)
+        objects.symlink_to(moved)
+        self.run_guard(clone, "s3", clone, clone_id, self.head, self.policy, self.baseline,
+                       error="must own their objects")
+        objects = self.source / ".git/objects"
+        objects.rename(self.root / "source-objects")
+        objects.symlink_to(self.root / "source-objects")
+        self.run_guard(self.source, "worktree", self.source, "candidate", self.head, self.baseline,
+                       error="objects must be a real directory")
+
+    def test_startup_covers_instruction_files_at_any_depth(self):
+        nested = self.source / "ddprof-test/AGENTS.md"
+        nested.parent.mkdir()
+        nested.write_text("Unreviewed instructions\n")
+        head = self.commit(self.source, "Add nested instructions")
+        self.run_guard(self.source, "worktree", self.source, "candidate", head, self.baseline,
+                       error="Unexpected project startup files")
+        self.run_guard(self.source, "worktree", self.source, "candidate", head, head)
+        (self.source / ".git/info/exclude").write_text("/build/\n")
+        overlay = self.source / "build/CLAUDE.md"
+        overlay.parent.mkdir()
+        overlay.write_text("Ignored instructions\n")
+        self.run_guard(self.source, "worktree", self.source, "candidate", head, head,
+                       error="untracked instruction file")
+        overlay.unlink()
+        native = self.source / "ddprof-lib/src"
+        native.rename(self.root / "native-copy")
+        native.symlink_to(self.root / "native-copy")
+        self.run_guard(self.source, "worktree", self.source, "candidate", head, head,
+                       error="Expected a real checkout directory")
+
+    def test_clone_test_carries_an_approved_startup_commit_from_an_uncopied_ref(self):
+        self.git(self.source, "switch", "-c", "approved", self.head)
+        (self.source / "approved.txt").write_text("Source-only approval\n")
+        approved = self.commit(self.source, "Approved startup")
+        self.git(self.source, "update-ref", "refs/approved/startup", approved)
+        self.git(self.source, "switch", "candidate")
+        self.git(self.source, "branch", "-D", "approved")
+        with patch.object(tempfile, "tempdir", str(self.root)), redirect_stdout(io.StringIO()) as output:
+            clone = workflow.prepare_clone(self.source, self.head, self.policy, approved)
+        clone_id = output.getvalue().split("S3 clone ID: ")[1].splitlines()[0]
+        self.assertEqual(self.git(clone, "remote"), "")
+        self.run_guard(self.source, "checkout-test", clone, clone_id, self.head, self.policy)
+        self.run_guard(clone, "s3", clone, clone_id, self.head, self.policy, approved)
+
+    def test_s3_walks_deep_trees_and_accepts_only_matching_source_links(self):
+        deep = self.source
+        for _ in range(1100):  # Path.mkdir(parents=True) and os.makedirs recurse once per level.
+            deep /= "d"
+            deep.mkdir()
+        (deep / "leaf.txt").write_text("Deep\n")
+        link = self.source / "fixtures/readme"
+        link.parent.mkdir()
+        link.symlink_to("../README.md")
+        self.head = self.commit(self.source, "Deep tree and source link")
+        clone, clone_id = self.prepare_clone()
+        args = (clone, clone_id, self.head, self.policy)
+        self.run_guard(self.source, "checkout-test", *args)
+        self.run_guard(clone, "s3", *args, self.baseline)
+        (clone / "fixtures/readme").unlink()
+        (clone / "fixtures/readme").symlink_to("../policy.txt")
+        self.run_guard(clone, "s3", *args, self.baseline, error="Unexpected link target")
+
+    def test_policy_follows_the_hooks_policy_ref(self):
+        self.git(self.source, "update-ref", "-d", workflow.POLICY_REF)
+        self.run_guard(self.source, "marker-source", self.source, self.policy, error="No verifiable policy ref")
+        self.git(self.source, "update-ref", workflow.ORIGIN_MAIN, self.policy)
+        self.git(self.source, "remote", "add", "origin", "https://example.com/fork/java-profiler.git")
+        self.run_guard(self.source, "marker-source", self.source, self.policy, error="No verifiable policy ref")
+        self.git(self.source, "remote", "set-url", "origin", "git@github.com:DataDog/java-profiler.git")
+        self.run_guard(self.source, "marker-source", self.source, self.policy, error="No regular utils/review-marker.py")
+        self.git(self.source, "update-ref", workflow.POLICY_REF, self.head)
+        self.run_guard(self.source, "marker-source", self.source, self.policy, error="Expected trusted policy")
+
+    def test_marker_source_emits_the_policy_blob_bytes(self):
+        self.git(self.source, "switch", "--detach", self.policy)
+        script = self.source / "utils/review-marker.py"
+        script.parent.mkdir()
+        script.write_bytes(b"print('trusted writer')\r\n")
+        policy = self.commit(self.source, "Policy with a marker writer")
+        self.git(self.source, "update-ref", workflow.POLICY_REF, policy)
+        self.git(self.source, "switch", "candidate")
+        run = subprocess.run([sys.executable, "-I", workflow.__file__, "marker-source", str(self.source), policy],
+                             cwd=self.source, capture_output=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.stdout, b"print('trusted writer')\r\n")
+
+    @unittest.skipUnless(test_s3_sandbox.bubblewrap_works(), "needs unprivileged Bubblewrap")
+    def test_s3_guard_runs_inside_the_command_sandbox(self):
+        clone, clone_id = self.prepare_clone()
+        args = (clone, clone_id, self.head, self.policy)
+        self.run_guard(self.source, "checkout-test", *args)
+        helper = Path(workflow.__file__).resolve().parent
+        execution, scratch = self.root / "execution", self.root / "scratch"
+        execution.mkdir()
+        scratch.mkdir()
+        command = " ".join(["python3", "-I", str(helper / "workflow_checkout.py"), "s3", *map(str, args), self.baseline])
+        env = dict(PATH="/usr/bin:/bin", S3_CLONE=str(clone), S3_EXECUTION=str(execution),
+                   S3_SCRATCH=str(scratch), S3_HELPER=str(helper))
+        run = subprocess.run([str(test_s3_sandbox.SANDBOX), command], env=env, capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        run = subprocess.run([str(test_s3_sandbox.SANDBOX), command.replace(self.head, self.baseline, 1)],
+                             env=env, capture_output=True, text=True)
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("independently issued S3 clone", run.stderr)
 
 
 if __name__ == "__main__":

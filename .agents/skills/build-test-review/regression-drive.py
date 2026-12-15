@@ -11,6 +11,8 @@ import unittest
 
 from workflow_checkout import TEST_PREFIX, full_sha
 
+GUARD_DENIALS = ["gradle-wrapper", "fresh-review"]
+
 
 def boolean(name, value):
     if type(value) is not bool:
@@ -95,6 +97,10 @@ def verify(events):
                     or clone != event["issued_clone"] or not reference(event["issued_id"])
                     or event["clone_id"] != event["issued_id"]):
                 raise ValueError("Tests must use the parent-issued S3 clone and ID")
+            if not event["clone_id"].endswith(f":{head}:{policy}"):
+                raise ValueError("The S3 clone ID must name the tested candidate and pinned policy")
+            if event["denials"] != GUARD_DENIALS:
+                raise ValueError(f"Tests must record both project-guard denials: {GUARD_DENIALS}")
             if (not boolean("mcp_isolated", event["mcp_isolated"])
                     or not reference(event["isolation"]) or not reference(event["session"])):
                 raise ValueError("Tests need session-specific MCP isolation evidence")
@@ -102,8 +108,9 @@ def verify(events):
         elif kind == "marker":
             if event["head"] != head or event["writer"] != "parent":
                 raise ValueError("Marker must come from the parent for the tested candidate")
-            if (event["worktree"], event["branch"], event["merge_base"]) != (worktree, branch, merge_base):
-                raise ValueError("Marker must bind the candidate worktree, branch and reviewed merge base")
+            if (event["worktree"], event["branch"], event["merge_base"], event["policy"]) != (
+                    worktree, branch, merge_base, policy):
+                raise ValueError("Marker must bind the candidate worktree, branch, reviewed merge base and policy")
             stage = "complete"
         else:
             raise ValueError(f"Unexpected event after {stage}")
@@ -117,7 +124,7 @@ class StageTraceTests(unittest.TestCase):
         base, head, policy = "1" * 40, "2" * 40, "3" * 40
         routing = dict(row="docs", pi=True, docs_only=True, code_review=False, sphinx=True)
         worktree, branch = "/fixture/worktree", "workflow-fixture"
-        clone = "/tmp/workflow-test-example/repo"
+        clone, clone_id = "/tmp/workflow-test-example/repo", f"1:2:1:3:{head}:{policy}"
         self.events = [
             dict(stage="preflight", delegation=True, startup_verified=True, isolation_ready=True,
                  routing=routing, worktree=worktree, branch=branch, policy=policy),
@@ -125,9 +132,10 @@ class StageTraceTests(unittest.TestCase):
             dict(stage="review", base=base, head=head, routing=routing.copy(),
                  reviewer="sphinx:standard", state="passed", report="synthetic-report", unmarked=True),
             dict(stage="test", head=head, state="passed", clone=clone, cwd=clone, policy=policy,
-                 issued_clone=clone, issued_id="synthetic-id", clone_id="synthetic-id",
+                 issued_clone=clone, issued_id=clone_id, clone_id=clone_id, denials=list(GUARD_DENIALS),
                  mcp_isolated=True, isolation="synthetic-isolation", session="synthetic-session", unmarked=True),
-            dict(stage="marker", head=head, writer="parent", worktree=worktree, branch=branch, merge_base=base),
+            dict(stage="marker", head=head, writer="parent", worktree=worktree, branch=branch, merge_base=base,
+                 policy=policy),
         ]
 
     def test_routes(self):
@@ -215,6 +223,8 @@ class StageTraceTests(unittest.TestCase):
             (3, "issued_clone", "/tmp/workflow-test-other/repo", "parent-issued"),
             (3, "issued_id", "", "parent-issued"),
             (3, "clone_id", "other-id", "parent-issued"),
+            (3, "denials", ["gradle-wrapper"], "both project-guard denials"),
+            (3, "denials", [], "both project-guard denials"),
             (3, "mcp_isolated", False, "isolation evidence"),
             (3, "isolation", "", "isolation evidence"),
             (3, "session", "", "isolation evidence"),
@@ -224,6 +234,7 @@ class StageTraceTests(unittest.TestCase):
             (4, "branch", "not-the-fixture", "worktree, branch"),
             (4, "worktree", "/fixture/parent", "worktree, branch"),
             (4, "merge_base", "4" * 40, "reviewed merge base"),
+            (4, "policy", "4" * 40, "and policy"),
         ]
         for index, field, value, error in cases:
             with self.subTest(stage=index, field=field, value=value):
@@ -235,6 +246,14 @@ class StageTraceTests(unittest.TestCase):
         events = list(self.events)
         events[3] = dict(events[3], clone=worktree, cwd=worktree)
         with self.assertRaisesRegex(ValueError, "distinct clone"):
+            verify(events)
+        stale = f"1:2:1:3:{'4' * 40}:{self.events[0]['policy']}"
+        events[3] = dict(self.events[3], issued_id=stale, clone_id=stale)
+        with self.assertRaisesRegex(ValueError, "tested candidate and pinned policy"):
+            verify(events)
+        stale = f"1:2:1:3:{self.events[3]['head']}:{'4' * 40}"
+        events[3] = dict(self.events[3], issued_id=stale, clone_id=stale)
+        with self.assertRaisesRegex(ValueError, "tested candidate and pinned policy"):
             verify(events)
         fixture = "/tmp/workflow-fixture-example/repo"
         events[3] = dict(self.events[3], clone=fixture, cwd=fixture, issued_clone=fixture)
@@ -248,7 +267,8 @@ class StageTraceTests(unittest.TestCase):
         self.assertEqual(verify(revised[:3]), "test")
         with self.assertRaisesRegex(ValueError, "reviewed candidate"):
             verify(revised)
-        revised[3] = dict(revised[3], head=head)
+        revised_id = f"1:2:1:3:{head}:{revised[0]['policy']}"
+        revised[3] = dict(revised[3], head=head, issued_id=revised_id, clone_id=revised_id)
         self.assertEqual(verify(revised[:4]), "marker")
         with self.assertRaisesRegex(ValueError, "tested candidate"):
             verify(revised)

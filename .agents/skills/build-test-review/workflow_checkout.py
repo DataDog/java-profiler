@@ -2,39 +2,55 @@
 """Check Pi stage checkouts and prepare disposable local clones."""
 
 import argparse
-import io
+import hashlib
 import os
 from pathlib import Path
 import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 
-POLICY_REF = "refs/remotes/origin/main"
+POLICY_REF = "refs/ddprof-policy/main"
+ORIGIN_MAIN = "refs/remotes/origin/main"
+# Same pattern as CANONICAL_URL in .claude/hooks/require-gradle-wrapper.py.
+CANONICAL_URL = re.compile(r"(?:https://github\.com/|ssh://git@github\.com/|git@github\.com:)"
+                           r"datadog/java-profiler(?:\.git)?/?", re.I | re.A)
 FIXTURE_BRANCH = "workflow-fixture"
 FIXTURE_BASE = "refs/remotes/origin/workflow-fixture-base"
 FIXTURE_PREFIX = "workflow-fixture-"
 TEST_PREFIX = "workflow-test-"
-STARTUP_PATHS = (".pi", ".agents", ".claude", ".githooks", ".mcp.json", "AGENTS.md", "CLAUDE.md",
-                 "ddprof-lib/src/main/cpp/AGENTS.md")
+STARTUP_PATHS = (".pi", ".agents", ".claude", ".githooks", ".mcp.json", "AGENTS.md", "CLAUDE.md")
+INSTRUCTION_NAMES = ("AGENTS.md", "CLAUDE.md")
+MARKER_SCRIPT = Path("utils/review-marker.py")
 SKILLS_LINK = Path(".claude/skills")
 SKILLS_TARGET = Path(".agents/skills")
+# Repository-local keys that cannot name a command, hook, filter, include or object source.
+ALLOWED_CONFIG = re.compile(r"core\.(?:repositoryformatversion|filemode|bare|logallrefupdates|symlinks|ignorecase"
+                            r"|precomposeunicode)|remote\..+\.(?:url|fetch)|branch\..+\.(?:remote|merge|pushremote"
+                            r"|rebase)", re.S)
+# System and global config, system attributes and hooks are off, so only checked local config applies.
+GIT_ENV = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_ATTR_NOSYSTEM": "1",
+           "GIT_ALLOW_PROTOCOL": "file", "GIT_TERMINAL_PROMPT": "0"}
+GIT_OPTIONS = ("--no-optional-locks", "--no-replace-objects", "-c", "core.fsmonitor=false",
+               "-c", f"core.hooksPath={os.devnull}", "-c", "core.warnAmbiguousRefs=true")
 
 
 def full_sha(value):
     return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}", value) is not None
 
 
-def git_bytes(cwd, *args, data=None):
+def git_command(*args):
     overrides = sorted(key for key in os.environ if key.startswith("GIT_"))
     if overrides:
         raise ValueError(f"Unset Git environment overrides: {', '.join(overrides)}")
-    result = subprocess.run(
-        ["git", "--no-optional-locks", "--no-replace-objects", "-c", "core.fsmonitor=false",
-         "-c", "core.warnAmbiguousRefs=true", *args],
-        cwd=cwd, env=dict(os.environ, GIT_ALLOW_PROTOCOL="file"), input=data, capture_output=True,
-    )
+    return ["git", *GIT_OPTIONS, *args], dict(os.environ, **GIT_ENV)
+
+
+def git_bytes(cwd, *args, data=None):
+    command, env = git_command(*args)
+    result = subprocess.run(command, cwd=cwd, env=env, input=data, capture_output=True)
     if result.returncode:
         raise ValueError(f"git {' '.join(args)} failed in {cwd}: {os.fsdecode(result.stderr).strip()}")
     return result.stdout
@@ -44,6 +60,50 @@ def git(cwd, *args):
     return os.fsdecode(git_bytes(cwd, *args)).rstrip("\n")
 
 
+class Objects:
+    """Read raw Git objects one at a time and verify that each one hashes to its requested ID."""
+
+    def __init__(self, cwd):
+        command, env = git_command("cat-file", "--batch")
+        self.process = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.PIPE,
+                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.process.stdin.close()
+        self.process.stdout.close()
+        self.process.wait()
+
+    def read(self, oid, kind):
+        self.process.stdin.write(oid + b"\n")
+        self.process.stdin.flush()
+        header = self.process.stdout.readline().split()
+        if len(header) != 3 or header[:2] != [oid, kind] or not header[2].isdigit():
+            raise ValueError(f"Missing Git {kind.decode()} {oid.decode()}")
+        data = self.process.stdout.read(int(header[2]))
+        if (self.process.stdout.read(1) != b"\n"
+                or hashlib.sha1(b"%s %d\0%s" % (kind, len(data), data)).hexdigest().encode() != oid):
+            raise ValueError(f"Git object does not match its ID: {oid.decode()}")
+        return data
+
+    def tree(self, oid):
+        data, entries = self.read(oid, b"tree"), []
+        while data:
+            mode, rest = data.split(b" ", 1)
+            name, rest = rest.split(b"\0", 1)
+            entries.append((mode.rjust(6, b"0"), name, rest[:20].hex().encode()))
+            data = rest[20:]
+        return entries
+
+    def root(self, commit):
+        line = self.read(commit.encode("ascii"), b"commit").split(b"\n", 1)[0]
+        if not re.fullmatch(rb"tree [0-9a-f]{40}", line):
+            raise ValueError(f"Malformed commit: {commit}")
+        return line[5:]
+
+
 def check_root(path):
     if not path.is_absolute() or path.resolve(strict=True) != path:
         raise ValueError(f"Expected a literal canonical checkout path: {path}")
@@ -51,8 +111,26 @@ def check_root(path):
         raise ValueError(f"Not the root of the expected checkout: {path}")
 
 
-def check_object_view(path):
+def local_config(path):
+    """Return repository-local config; reject any key that could run a command or redirect Git."""
+    config = {}
+    for entry in filter(None, git(path, "config", "--local", "--no-includes", "--list", "-z").split("\0")):
+        key, _, value = entry.partition("\n")
+        if not ALLOWED_CONFIG.fullmatch(key):
+            raise ValueError(f"Unsupported local Git config {key} in {path}")
+        config.setdefault(key, []).append(value)
+    return config
+
+
+def check_git_environment(path):
     # The trusted marker writer uses ordinary Git. Reject alternate histories before either view is used.
+    local_config(path)
+    if git(path, "rev-parse", "--show-object-format") != "sha1":
+        raise ValueError(f"Only SHA-1 repositories are supported: {path}")
+    common = Path(git(path, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    objects = Path(git(path, "rev-parse", "--path-format=absolute", "--git-path", "objects"))
+    if objects != common / "objects" or not stat.S_ISDIR(objects.lstat().st_mode):
+        raise ValueError(f"Git objects must be a real directory in the repository: {path}")
     if git(path, "for-each-ref", "--format=%(refname)", "refs/replace/"):
         raise ValueError(f"Replacement refs are not supported: {path}")
     grafts = git(path, "rev-parse", "--path-format=absolute", "--git-path", "info/grafts")
@@ -71,7 +149,7 @@ def check_clean(path):
 
 def check_identity(path, head, branch=None):
     check_root(path)
-    check_object_view(path)
+    check_git_environment(path)
     if branch is not None and git(path, "symbolic-ref", "HEAD") != f"refs/heads/{branch}":
         raise ValueError(f"Expected branch {branch} in {path}")
     if (not full_sha(head) or git(path, "rev-parse", "--verify", "HEAD") != head
@@ -79,52 +157,33 @@ def check_identity(path, head, branch=None):
         raise ValueError(f"Expected HEAD {head} in {path}")
 
 
-def tree_entries(path, head, scopes=()):
+def startup_path(relative):
+    return relative.name in INSTRUCTION_NAMES or any(relative.is_relative_to(root) for root in STARTUP_PATHS)
+
+
+def tree_entries(path, head, select=None):
+    """Map each selected path in head's verified tree to (mode, object ID)."""
     entries = {}
-    roots = tuple(map(Path, scopes))
-    for entry in git_bytes(path, "ls-tree", "-r", "-t", "-z", "--full-tree", head, "--", *scopes).split(b"\0"):
-        if entry:
-            metadata, name = entry.split(b"\t", 1)
-            mode, _, oid = metadata.split()
-            relative = Path(os.fsdecode(name))
-            # ls-tree -t includes ancestor trees whose IDs also cover out-of-scope files.
-            if not roots or any(relative.is_relative_to(root) for root in roots):
-                entries[relative] = (mode, oid)
+    with Objects(path) as objects:
+        pending = [(Path("."), objects.root(head))]
+        while pending:
+            parent, oid = pending.pop()
+            for mode, name, child_oid in objects.tree(oid):
+                relative = parent / os.fsdecode(name)
+                if select is None or select(relative):
+                    entries[relative] = (mode, child_oid)
+                if mode == b"040000":
+                    pending.append((relative, child_oid))
     return entries
 
 
-def check_checkout_bytes(path, entries, scopes):
-    """Match the filesystem to Git tree entries without checkout filters or index stat data."""
-    checked = set()
-    regular = {}
+def check_checkout_bytes(path, entries, scopes, *, startup):
+    """Match the filesystem to Git tree entries without checkout filters or index stat data.
 
-    def visit(relative):
-        file = path / relative
-        expected, oid = entries.get(relative, (None, None))
-        try:
-            mode = file.lstat().st_mode
-        except FileNotFoundError:
-            if expected is not None:
-                raise ValueError(f"Missing checkout entry: {file}") from None
-            return
-        checked.add(relative)
-        if (expected == b"040000" or relative == Path(".")) and stat.S_ISDIR(mode):
-            for child in sorted(file.iterdir()):
-                if relative != Path(".") or child.name != ".git":
-                    visit(relative / child.name)
-        elif expected in (b"100644", b"100755") and stat.S_ISREG(mode):
-            if bool(mode & stat.S_IXUSR) != (expected == b"100755"):
-                raise ValueError(f"Unexpected executable bit: {file}")
-            regular[relative] = oid
-        elif expected == b"120000" and relative == SKILLS_LINK and stat.S_ISLNK(mode):
-            target = "../.agents/skills"
-            if (os.readlink(file) != target or file.resolve(strict=True) != path / SKILLS_TARGET
-                    or entries.get(SKILLS_TARGET, (None,))[0] != b"040000"
-                    or git_bytes(path, "cat-file", "blob", oid.decode("ascii")) != os.fsencode(target)):
-                raise ValueError(f"Unexpected skills link target: {file}")
-        else:
-            raise ValueError(f"Unexpected checkout entry or file type: {file}")
-
+    Startup scopes allow only the repository's skills link; the full source check accepts any
+    tracked link whose target text equals its blob, without following it.
+    """
+    checked, regular, links, pending = set(), {}, {}, []
     for relative in scopes:
         for parent in reversed(relative.parents):
             if not (path / parent).is_dir() or (path / parent).is_symlink():
@@ -132,33 +191,65 @@ def check_checkout_bytes(path, entries, scopes):
                     break
                 raise ValueError(f"Expected a real checkout directory: {path / parent}")
         else:
-            visit(relative)
+            pending.append(relative)
+    while pending:
+        relative = pending.pop()
+        file = path / relative
+        expected, oid = entries.get(relative, (None, None))
+        try:
+            mode = file.lstat().st_mode
+        except FileNotFoundError:
+            if expected is not None:
+                raise ValueError(f"Missing checkout entry: {file}") from None
+            continue
+        checked.add(relative)
+        if (expected == b"040000" or relative == Path(".")) and stat.S_ISDIR(mode):
+            pending.extend(relative / child.name for child in file.iterdir()
+                           if relative != Path(".") or child.name != ".git")
+        elif expected in (b"100644", b"100755") and stat.S_ISREG(mode):
+            if bool(mode & stat.S_IXUSR) != (expected == b"100755"):
+                raise ValueError(f"Unexpected executable bit: {file}")
+            regular[relative] = oid
+        elif expected == b"120000" and stat.S_ISLNK(mode) and (not startup or relative == SKILLS_LINK):
+            links[relative] = oid
+        else:
+            raise ValueError(f"Unexpected checkout entry or file type: {file}")
     if missing := entries.keys() - checked:
         raise ValueError(f"Missing checkout entry: {path / min(missing)}")
 
-    # Batch reads direct blobs; text conversions, smudge filters and stat-cache hits cannot define the evidence.
-    blobs = io.BytesIO(git_bytes(path, "cat-file", "--batch", data=b"".join(oid + b"\n" for oid in regular.values())))
-    for relative, oid in regular.items():
-        header = blobs.readline().split()
-        if len(header) != 3 or header[:2] != [oid, b"blob"]:
-            raise ValueError(f"Missing checkout blob: {path / relative}")
-        if (path / relative).read_bytes() != blobs.read(int(header[2])) or blobs.read(1) != b"\n":
-            raise ValueError(f"Checkout bytes do not match the Git blob: {path / relative}")
+    # Verified raw objects: text conversions, smudge filters and stat-cache hits cannot define the evidence.
+    with Objects(path) as objects:
+        for relative, oid in sorted(links.items()):
+            file = path / relative
+            target = objects.read(oid, b"blob")
+            if os.fsencode(os.readlink(file)) != target:
+                raise ValueError(f"Unexpected link target: {file}")
+            # The walk has already rejected symlinked parents, so the target text fixes the resolved directory.
+            if startup and (target != b"../.agents/skills" or entries.get(SKILLS_TARGET, (None,))[0] != b"040000"):
+                raise ValueError(f"Unexpected skills link target: {file}")
+        for relative, oid in sorted(regular.items()):
+            if (path / relative).read_bytes() != objects.read(oid, b"blob"):
+                raise ValueError(f"Checkout bytes do not match the Git blob: {path / relative}")
 
 
 def check_startup(path, head, approved_startup):
     if not full_sha(approved_startup) or git(path, "cat-file", "-t", approved_startup) != "commit":
         raise ValueError("Expected a full approved startup commit SHA")
-    entries = tree_entries(path, approved_startup, STARTUP_PATHS)
-    if tree_entries(path, head, STARTUP_PATHS) != entries:
+    entries = tree_entries(path, approved_startup, startup_path)
+    if tree_entries(path, head, startup_path) != entries:
         raise ValueError(f"Unexpected project startup files in {path}: startup tree differs from {approved_startup}")
-    check_checkout_bytes(path, entries, map(Path, STARTUP_PATHS))
+    instructions = {relative for relative in entries if relative.name in INSTRUCTION_NAMES}
+    check_checkout_bytes(path, entries, sorted(set(map(Path, STARTUP_PATHS)) | instructions), startup=True)
+    # Untracked and ignored instruction files are context overlays, whatever the ignore rules say.
+    for name in git(path, "ls-files", "-z", "--others").split("\0"):
+        if Path(name).name in INSTRUCTION_NAMES:
+            raise ValueError(f"Unexpected untracked instruction file: {path / name}")
 
 
 def check_worktree(path, branch, head, approved_startup):
     check_identity(path, head, branch)
-    check_clean(path)
     check_startup(path, head, approved_startup)
+    check_clean(path)
 
 
 def commit_ref(path, ref):
@@ -168,6 +259,21 @@ def commit_ref(path, ref):
     if not full_sha(sha) or git(path, "cat-file", "-t", sha) != "commit":
         raise ValueError(f"Expected a direct commit ref: {ref}")
     return sha
+
+
+def policy_commit(path):
+    """Return the policy commit the project hooks load: refs/ddprof-policy/main, else canonical origin's main."""
+    if git(path, "for-each-ref", "--format=%(refname)", POLICY_REF):
+        return commit_ref(path, POLICY_REF)
+    urls = local_config(path).get("remote.origin.url", [])
+    if not urls or not all(CANONICAL_URL.fullmatch(url) for url in urls):
+        raise ValueError(f"No verifiable policy ref: expected {POLICY_REF} or a canonical origin in {path}")
+    return commit_ref(path, ORIGIN_MAIN)
+
+
+def check_policy(path, policy):
+    if not full_sha(policy) or policy_commit(path) != policy:
+        raise ValueError(f"Expected trusted policy {policy} in {path}")
 
 
 def check_close(path, branch, base, merge_base, head, policy):
@@ -189,6 +295,19 @@ def check_close(path, branch, base, merge_base, head, policy):
     check_clean(path)
 
 
+def marker_source(path, policy):
+    """Write the policy commit's verified marker-writer bytes to stdout, without textconv or filters."""
+    check_root(path)
+    check_git_environment(path)
+    check_policy(path, policy)
+    entries = tree_entries(path, policy, lambda relative: relative in (MARKER_SCRIPT.parent, MARKER_SCRIPT))
+    mode, oid = entries.get(MARKER_SCRIPT, (None, None))
+    if mode not in (b"100644", b"100755"):
+        raise ValueError(f"No regular {MARKER_SCRIPT} in policy {policy}")
+    with Objects(path) as objects:
+        sys.stdout.buffer.write(objects.read(oid, b"blob"))
+
+
 def check_disposable_clone(path, *, fixture):
     prefix = FIXTURE_PREFIX if fixture else TEST_PREFIX
     if path.name != "repo" or not path.parent.name.startswith(prefix):
@@ -200,13 +319,10 @@ def check_disposable_clone(path, *, fixture):
     for flag in ("--absolute-git-dir", "--git-common-dir"):
         if git(path, "rev-parse", "--path-format=absolute", flag) != str(git_dir):
             raise ValueError(f"Git metadata does not belong to the disposable clone: {path}")
-    if os.path.lexists(git_dir / "objects/info/alternates") or os.path.lexists(git_dir / "objects/info/http-alternates"):
+    objects = git_dir / "objects"
+    if (not stat.S_ISDIR(objects.lstat().st_mode) or os.path.lexists(objects / "info/alternates")
+            or os.path.lexists(objects / "info/http-alternates")):
         raise ValueError(f"Disposable clones must own their objects: {path}")
-
-
-def check_policy(path, policy):
-    if not full_sha(policy) or commit_ref(path, POLICY_REF) != policy:
-        raise ValueError(f"Expected trusted policy {policy} in {path}")
 
 
 def clone_identity(path, head, policy):
@@ -230,20 +346,26 @@ def fixture_worktree(clone):
     return destination
 
 
-def prepare_clone(source, head, policy, *, fixture=False):
-    """Copy the selected commit and the source's qualified policy ref separately."""
+def prepare_clone(source, head, policy, approved_startup=None, *, fixture=False):
+    """Copy the selected commit, the trusted policy and the approved startup commit into a remote-less clone."""
     check_identity(source, head)
     check_clean(source)
     check_policy(source, policy)
+    if approved_startup is not None and not full_sha(approved_startup):
+        raise ValueError("Expected a full approved startup commit SHA")
     scratch = Path(tempfile.mkdtemp(prefix=FIXTURE_PREFIX if fixture else TEST_PREFIX))
     try:
         clone = scratch.resolve(strict=True) / "repo"
         git(source, "clone", "--no-local", "--no-checkout", "--", str(source), str(clone))
         check_disposable_clone(clone, fixture=fixture)
+        # No remote: a Git command in the clone cannot update refs in the source checkout.
+        git(clone, "remote", "remove", "origin")
         git(clone, "cat-file", "-e", f"{head}^{{commit}}")
-        git(clone, "fetch", "--no-tags", "--", str(source), policy)
+        git(clone, "fetch", "--no-tags", "--", str(source), *{policy, approved_startup} - {None})
         git(clone, "update-ref", POLICY_REF, policy)
         check_policy(clone, policy)
+        if approved_startup is not None:
+            git(clone, "cat-file", "-e", f"{approved_startup}^{{commit}}")
         if fixture:
             git(clone, "switch", "--detach", head)
             worktree = fixture_worktree(clone)
@@ -276,9 +398,9 @@ def check_s3(path, clone_id, head, policy, approved_startup):
     if git(path, "rev-parse", "--symbolic-full-name", "HEAD") != "HEAD":
         raise ValueError(f"Expected a detached test checkout: {path}")
     check_policy(path, policy)
-    check_clean(path)
     check_startup(path, head, approved_startup)
-    check_checkout_bytes(path, tree_entries(path, head), (Path("."),))
+    check_checkout_bytes(path, tree_entries(path, head), (Path("."),), startup=False)
+    check_clean(path)
 
 
 def main():
@@ -287,8 +409,9 @@ def main():
     for stage, fields in {
         "worktree": ("path", "branch", "head", "approved_startup"),
         "close": ("path", "branch", "base", "merge_base", "head", "policy"),
+        "marker-source": ("path", "policy"),
         "fixture": ("head", "policy"),
-        "clone-test": ("head", "policy"),
+        "clone-test": ("head", "policy", "approved_startup"),
         "checkout-test": ("path", "clone_id", "head", "policy"),
         "s3": ("path", "clone_id", "head", "policy", "approved_startup"),
     }.items():
@@ -301,8 +424,8 @@ def main():
         if stage in {"fixture", "clone-test"}:
             prepare_clone(Path.cwd(), **args, fixture=stage == "fixture")
         else:
-            {"worktree": check_worktree, "close": check_close, "checkout-test": checkout_test,
-             "s3": check_s3}[stage](**args)
+            {"worktree": check_worktree, "close": check_close, "marker-source": marker_source,
+             "checkout-test": checkout_test, "s3": check_s3}[stage](**args)
     except (ValueError, OSError) as error:
         parser.exit(1, f"{stage}: {error}\n")
 
