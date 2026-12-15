@@ -18,7 +18,7 @@ include:
     GIT_STRATEGY: clone
   before_script:
     # Play-time variables override YAML variables; exporting keeps the pin, the SDK
-    # and the (empty) list of extra host variables fixed.
+    # and the (empty) list of extra host variables fixed. Each job exports its suite.
     - export SPEEDLAB_REF='bc51e4b58fb45e476516605644b970d13316364e' SPEEDLAB_SDK=java-profiler SPEEDLAB_HOST_ENV_VARS=''
     - bash "$CI_PROJECT_DIR/.gitlab/benchmarks/check-speedlab-artifact.sh"
     - !reference [.speedlab-sdk-benchmark, before_script]
@@ -41,15 +41,18 @@ include:
 
 speedlab-java-profiler-petclinic-load:
   extends: .speedlab-java-profiler-manual
-  variables:
-    SPEEDLAB_SUITE: suites/java/java-load-petclinic-ddprof.yaml
+  before_script:
+    - export SPEEDLAB_SUITE='suites/java/java-load-petclinic-ddprof.yaml'
+    - !reference [.speedlab-java-profiler-manual, before_script]
 
 speedlab-java-profiler-petclinic-startup:
   extends: .speedlab-java-profiler-manual
-  variables:
-    SPEEDLAB_SUITE: suites/java/java-startup-petclinic-ddprof.yaml
+  before_script:
+    - export SPEEDLAB_SUITE='suites/java/java-startup-petclinic-ddprof.yaml'
+    - !reference [.speedlab-java-profiler-manual, before_script]
 
 speedlab-java-profiler-dacapo-tomcat:
   extends: .speedlab-java-profiler-manual
-  variables:
-    SPEEDLAB_SUITE: suites/java/java-dacapo-tomcat-tracing-ddprof.yaml
+  before_script:
+    - export SPEEDLAB_SUITE='suites/java/java-dacapo-tomcat-tracing-ddprof.yaml'
+    - !reference [.speedlab-java-profiler-manual, before_script]

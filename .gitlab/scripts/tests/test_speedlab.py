@@ -77,7 +77,8 @@ class SpeedlabWiringTest(unittest.TestCase):
             'dacapo-tomcat': 'java-dacapo-tomcat-tracing-ddprof',
         }.items():
             self.assertEqual(block(CONFIG, f'speedlab-java-profiler-{job}'),
-                             f'extends: {BASE}\nvariables:\nSPEEDLAB_SUITE: suites/java/{suite}.yaml')
+                             f"extends: {BASE}\nbefore_script:\n- export SPEEDLAB_SUITE='suites/java/{suite}.yaml'\n"
+                             f'- !reference [{BASE}, before_script]')
         self.assertIn('python3 .gitlab/scripts/tests/test_speedlab.py', block(PARENT, 'shell-unit-tests'))
 
     def test_pins_and_activation(self):
@@ -97,7 +98,7 @@ class SpeedlabWiringTest(unittest.TestCase):
         rules = block(base, 'rules', 2).replace('- !reference [.skip-on-release, rules]', release)
         producer = block(PRODUCER.split('build-artifact:\n', 1)[1], 'rules', 2)
         producer = producer.replace('- !reference [.skip-on-release, rules]', release)
-        branch = dict(CI_COMMIT_BRANCH='feature', CI_PIPELINE_SOURCE='push', SPEEDLAB_RUN='true')
+        branch = dict(CI_COMMIT_BRANCH='feature', CI_PIPELINE_SOURCE='push')
         manual = {'when': 'manual', 'allow_failure': 'true'}
         for source in ('push', 'web'):
             env = branch | {'CI_PIPELINE_SOURCE': source}
@@ -191,10 +192,17 @@ class ArtifactHandoffTest(unittest.TestCase):
         jar.unlink()
         jar.symlink_to(f'ddprof-{VERSION}-debug.jar')
         self.rejects(checkout, 'Missing or empty build-artifact JAR')
+        jar.unlink()
+        jar.mkdir()
+        (jar / 'entry').write_bytes(b'x')
+        self.rejects(checkout, 'Missing or empty build-artifact JAR')
         metadata = checkout / 'version.txt'
         metadata.rename(checkout / 'other.txt')
         self.rejects(checkout, 'Missing build-artifact version.txt')
         metadata.symlink_to('other.txt')
+        self.rejects(checkout, 'Missing build-artifact version.txt')
+        metadata.unlink()
+        metadata.mkdir()
         self.rejects(checkout, 'Missing build-artifact version.txt')
 
     def test_unsafe_job_settings(self):

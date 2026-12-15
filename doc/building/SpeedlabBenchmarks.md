@@ -12,7 +12,8 @@ The parent `.gitlab-ci.yml` includes
 [`.gitlab/benchmarks/speedlab.yml`](../../.gitlab/benchmarks/speedlab.yml). That
 fragment pins the Speedlab project include `ref` and the checkout `SPEEDLAB_REF`
 to the same reviewed full Speedlab commit SHA. Bump the two pins together in one
-reviewed change. A play-time variable cannot override the checkout pin.
+reviewed change. Each job exports its suite path. A play-time variable cannot
+override the checkout pin or the suite.
 
 These jobs appear in the parent `benchmarks` stage of eligible
 branch push and web pipelines. They do not appear for tags, `release/*`, merge
