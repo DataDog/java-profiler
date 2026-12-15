@@ -664,6 +664,10 @@ TEST_F(VtableReceiverCaptureTest, SafeLoadThenCastReturnsNullForAnUnreadableSlot
     EXPECT_EQ(nullptr, VMSymbol::load_then_cast<SAFE_ACCESS>(page.addr()));
 }
 
+TEST_F(VtableReceiverCaptureTest, SafeLoadThenCastReadsAReadableSlot) {
+    EXPECT_EQ(reinterpret_cast<VMSymbol*>(&_symbol), VMSymbol::load_then_cast<SAFE_ACCESS>(&_klass));
+}
+
 TEST_P(AsgctVtableReceiverTest, VmReceiverPrefixReservesTheStubAtShallowDepth) {
     // Keep the native-transition anchor empty so the walk stays on the interrupted leaf.
     _thread.anchor = {};
