@@ -29,10 +29,10 @@ accepts the Build plan before implementation.
   clean checkout versus a working copy, local tool versions, and each supported agent
   harness. An environment the design does not name is where findings come from.
 - **Critical areas and human review.** Name each critical area from
-  `doc/WorkTracking.md` the change touches, and signal-handler code (the Critical
-  Invariants in `ddprof-lib/src/main/cpp/AGENTS.md`). State which human reviews are
-  required (for example for a critical area) and which are recommended (for example
-  for `AGENTS.md` changes, which every session loads), each with its reason.
+  `doc/WorkTracking.md` the change touches (including signal-reachable and unsafe
+  native internals from `ddprof-lib/src/main/cpp/AGENTS.md`). Classify the change into
+  the lowest matching tier from `doc/WorkTracking.md` (*Human review tiers*):
+  `mandatory`, `recommended`, `author`, or none, with its reason.
 - **Rollout and recovery.** State how the change reaches users, and how to stop or
   revert it if a production check fails.
 

@@ -98,8 +98,9 @@ engineer's checkout or a checkout of `origin/main`, never from a worktree of the
    - the row, and why it matched;
    - the reviewer;
    - the findings by severity;
-   - the critical areas that the PR touches, from the list in `doc/WorkTracking.md`,
-     so that the engineer knows which human reviews the PR needs.
+   - the critical areas that the PR touches and the matching human-review tier from
+     `doc/WorkTracking.md` (*Human review tiers*), so that the engineer knows whether
+     peer review is mandatory, recommended, author-only, or not needed.
 
 6. **Post.** Post on the PR only when the engineer agrees. The agreement can be part
    of the original request, for example "review PR 1234, post your findings". Post
