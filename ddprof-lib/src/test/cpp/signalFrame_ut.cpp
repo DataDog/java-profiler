@@ -256,7 +256,9 @@ TEST_F(SignalFrameTest, DoesNotRestoreAtUnrecognizedVdsoInstruction) {
     WalkPc pc;
     pc.setReturnAddress(trampoline_code + 3);
     uintptr_t sp = reinterpret_cast<uintptr_t>(stack.data()), fp = 0;
-    EXPECT_FALSE(step(pc, sp, fp, reinterpret_cast<uintptr_t>(stack.data() + stack.size()), leaf, frame));
+    bool truncated = false;
+    EXPECT_FALSE(step(pc, sp, fp, reinterpret_cast<uintptr_t>(stack.data() + stack.size()), leaf, frame, &truncated));
+    EXPECT_FALSE(truncated) << "ordinary vDSO code keeps the CFI/FP fallback";
     EXPECT_TRUE(frame.isInterruptedPC(trampoline_code + 3));
 }
 
@@ -383,9 +385,11 @@ TEST_F(SignalFrameTest, OtherSyscallsRetainNormalCfiWithoutTruncation) {
     EXPECT_TRUE(frame.isInterruptedPC(other_syscall_code + 1));
 }
 
-TEST_F(SignalFrameTest, UnregisteredRestorersStopWithTruncationOnRecoveringVms) {
-    for (bool hotspot : {true, false}) {
-        VMTestAccessor vm_kind(hotspot, !hotspot);
+TEST_F(SignalFrameTest, UnregisteredRestorersStopWithTruncationOnEveryVm) {
+    // HotSpot, OpenJ9, and neither (Zing).
+    for (int vm : {0, 1, 2}) {
+        SCOPED_TRACE(vm);
+        VMTestAccessor vm_kind(vm == 0, vm == 1);
         for (int instruction : {1, 2}) {
             alignas(16) uintptr_t stack[32]{};
             uintptr_t sp = reinterpret_cast<uintptr_t>(stack), fp = reinterpret_cast<uintptr_t>(stack + 4);
@@ -404,25 +408,6 @@ TEST_F(SignalFrameTest, UnregisteredRestorersStopWithTruncationOnRecoveringVms) 
             EXPECT_EQ(unregistered_restorer + instruction, pc.raw());
         }
     }
-}
-
-TEST_F(SignalFrameTest, NonRecoveringVmsDoNotProbeUnmappedCode) {
-    VMTestAccessor vm_kind(false, false);
-    alignas(16) uintptr_t stack[32]{};
-    uintptr_t sp = reinterpret_cast<uintptr_t>(stack), fp = reinterpret_cast<uintptr_t>(stack + 4);
-    stack[4] = fp + 16;
-    stack[5] = reinterpret_cast<uintptr_t>(caller_pc);
-    ucontext_t sampled{};
-    sampled.uc_mcontext.pc = 0x5a5f00000908ULL; // deliberately has no readable backing
-    StackFrame frame(&sampled);
-    LeafLink leaf = LeafLink::fromContext(&sampled);
-    WalkPc pc;
-    pc.setExactAddress(reinterpret_cast<const void*>(sampled.uc_mcontext.pc));
-    ASSERT_EQ(nullptr, Profiler::instance()->findLibraryByAddress(pc.attribution()));
-    bool truncated = false;
-    EXPECT_TRUE(step(pc, sp, fp, reinterpret_cast<uintptr_t>(stack + 32), leaf, frame, &truncated));
-    EXPECT_FALSE(truncated);
-    EXPECT_EQ(caller_pc, pc.raw());
 }
 } // namespace
 #else

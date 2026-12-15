@@ -16,7 +16,6 @@
 #include "codeCache.h"
 #include "safeAccess.h"
 #include "stackWalker.h"
-#include "vmEntry.h"
 #include <sys/syscall.h>
 #include <unistd.h>
 #endif
@@ -49,12 +48,10 @@ SignalFrame::Result SignalFrame::decode(const void* pc, uintptr_t sp, uintptr_t 
                                         const CodeCache* library, SignalFrame& result) {
 #ifdef __aarch64__
     bool vdso = library != nullptr && strcmp(library->name(), "[vdso]") == 0;
-    // Unknown code can be unmapped. Only HotSpot/OpenJ9 install our safefetch
-    // recovery handlers; other VMs retain their ordinary CFI/FP fallback.
-    if (!vdso && !VM::isHotspot() && !VM::isOpenJ9()) return Result::NOT_SIGNAL;
 
-    // Linux omits CFI for __kernel_rt_sigreturn. Match its exact
-    // mov w8/x8, #139; svc #0 pair before interpreting the signal stack.
+    // Current kernels ship no CFI for __kernel_rt_sigreturn; a signal-frame row, where one
+    // exists, is applied before this fallback. Match the exact mov w8/x8, #139; svc #0 pair
+    // before interpreting the signal stack. Unknown code can be unmapped: safeFetch recovers.
     auto* ip = const_cast<uint32_t*>(static_cast<const uint32_t*>(pc));
     uint32_t instruction = SafeAccess::safeFetch32(reinterpret_cast<int*>(ip), 0);
     bool trampoline = (instruction & 0x7fffffffU) == 0x52801168U &&
