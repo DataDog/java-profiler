@@ -10,11 +10,13 @@
 #include <stdarg.h>
 #include "common.h"
 #include "hotspot/vmStructs.inline.h"
+#include "hotspot/hotspotStackFrame.h"
 #include "vmEntry.h"
 #include "jniHelper.h"
 #include "jvmHeap.h"
 #include "jvmThread.h"
 #include "safeAccess.h"
+#include "signalSafety.h"
 #include "spinLock.h"
 #include "threadLocalData.inline.h"
 #include "threadState.h"
@@ -28,6 +30,7 @@ bool VMStructs::_has_class_loader_data = false;
 bool VMStructs::_has_native_thread_id = false;
 bool VMStructs::_can_dereference_jmethod_id = false;
 bool VMStructs::_compact_object_headers = false;
+bool VMStructs::_check_jni_calls = false;
 VMStructs::InflatedMark VMStructs::_inflated_mark = VMStructs::InflatedMark::Unknown;
 
 char* VMStructs::_code_heap[3] = {};
@@ -39,7 +42,10 @@ int VMStructs::_interpreter_frame_bcp_offset = 0;
 unsigned char VMStructs::_unsigned5_base = 0;
 const void* VMStructs::_call_stub_return = nullptr;
 const void* VMStructs::_cont_return_barrier   = nullptr;
+const void* VMStructs::_cont_thaw = nullptr;
+int VMStructs::_cont_entry_thread_offset = -1;
 const void* VMStructs::_cont_entry_return_pc  = nullptr;
+address VMStructs::_cont_entry_return_pc_addr = nullptr;
 VMNMethod*  VMStructs::_enter_special_nm       = nullptr;
 const void* VMStructs::_interpreter_start = nullptr;
 VMNMethod* VMStructs::_interpreter_nm = nullptr;
@@ -70,6 +76,7 @@ DECLARE_V27_TYPES_DO(INIT_TYPE_SIZE)
 
 DECLARE_TYPE_FIELD_DO(DO_NOTHING, INIT_FIELD, INIT_FIELD_WITH_VERSION, DO_NOTHING)
 DECLARE_V27_TYPE_FIELD_DO(DO_NOTHING, INIT_FIELD, INIT_FIELD_WITH_VERSION, DO_NOTHING)
+DECLARE_OPTIONAL_TYPE_FIELD_DO(DO_NOTHING, INIT_FIELD, INIT_FIELD_WITH_VERSION, DO_NOTHING)
 
 #undef INIT_FIELD
 #undef INIT_FIELD_WITH_VERSION
@@ -184,6 +191,7 @@ void VMStructs::init_offsets_and_addresses() {
 #define END_TYPE() }
         DECLARE_TYPE_FIELD_DO(MATCH_TYPE_NAMES, READ_FIELD_VALUE, READ_FIELD_VALUE_WITH_VERSION, END_TYPE)
         DECLARE_V27_TYPE_FIELD_DO(MATCH_TYPE_NAMES, READ_FIELD_VALUE, READ_FIELD_VALUE_WITH_VERSION, END_TYPE)
+        DECLARE_OPTIONAL_TYPE_FIELD_DO(MATCH_TYPE_NAMES, READ_FIELD_VALUE, READ_FIELD_VALUE_WITH_VERSION, END_TYPE)
 #undef MATCH_TYPE_NAMES
 #undef READ_FIELD_VALUE
 #undef READ_FIELD_VALUE_WITH_VERSION
@@ -292,7 +300,7 @@ void VMStructs::verify_offsets() {
 // Verify offsets and addresses
 // Note: DECLARE_V27_TYPE_FIELD_DO is intentionally excluded here.
 // Continuation-related fields (_cont_entry_offset, _cont_return_barrier_addr,
-// _cont_entry_return_pc_addr, _cont_entry_parent_offset) are absent from
+// _cont_entry_return_pc_field, _cont_entry_parent_offset) are absent from
 // gHotSpotVMStructs in all JDK 21-26 builds: ContinuationEntry was not
 // exported in the vmStructs table until JDK 27 (JDK-8378985). walkVM degrades
 // gracefully when they are missing.
@@ -343,6 +351,36 @@ void VMStructs::initOffsets() {
 #endif
 }
 
+// VM::ready reruns the table reader, which stores plainly into the staging field; signal
+// handlers read only the address published here, so the rerun only republishes it.
+void VMStructs::publishContEntryReturnPc() {
+    address addr = _cont_entry_return_pc_field;
+    if (addr == nullptr && VM::hotspot_version() >= 21) {
+        addr = const_cast<void*>(_libjvm->findSymbol("_ZN17ContinuationEntry10_return_pcE"));
+    }
+    if (addr != nullptr) {
+        __atomic_store_n(&_cont_entry_return_pc, *static_cast<const void**>(addr), __ATOMIC_RELEASE);
+        __atomic_store_n(&_cont_entry_return_pc_addr, addr, __ATOMIC_RELEASE);
+    }
+}
+
+// Signal handlers acquire-load both stub starts, which a VM::ready rerun republishes.
+// Symbol names use Itanium C++ ABI mangling (GCC/Clang), the HotSpot build toolchain.
+void VMStructs::publishContStubs() {
+    const void* barrier = _cont_return_barrier_addr != nullptr ? *static_cast<const void**>(_cont_return_barrier_addr) : nullptr;
+    if (barrier == nullptr && VM::hotspot_version() >= 21) {
+        const void* const* sym = static_cast<const void* const*>(_libjvm->findSymbol("_ZN12StubRoutines19_cont_returnBarrierE"));
+        if (sym != nullptr) barrier = *sym;
+    }
+    if (barrier != nullptr) __atomic_store_n(&_cont_return_barrier, barrier, __ATOMIC_RELEASE);
+    // Resolved by symbol only; without it the walker unwinds cont_thaw generically,
+    // which on x64 works only before the stub pops its return PC.
+    if (VM::hotspot_version() >= 21) {
+        const void* const* sym = static_cast<const void* const*>(_libjvm->findSymbol("_ZN12StubRoutines10_cont_thawE"));
+        if (sym != nullptr && *sym != nullptr) __atomic_store_n(&_cont_thaw, *sym, __ATOMIC_RELEASE);
+    }
+}
+
 void VMStructs::resolveOffsets() {
     assert(VM::isHotspot() && "Should not reach here");
 
@@ -360,6 +398,8 @@ void VMStructs::resolveOffsets() {
     if (coh != NULL && coh->get()) {
         _compact_object_headers = true;
     }
+
+    _check_jni_calls = readBoolFlag("CheckJNICalls") == BoolFlag::True;
 
     // fromOop reads this only with compact headers.
     _inflated_mark = inflatedMarkFor(readBoolFlag("UseObjectMonitorTable"), VM::hotspot_version());
@@ -408,25 +448,8 @@ void VMStructs::resolveOffsets() {
     if (_call_stub_return_addr != NULL) {
         _call_stub_return = *(const void**)_call_stub_return_addr;
     }
-    if (_cont_return_barrier_addr != NULL) {
-        _cont_return_barrier = *(const void**)_cont_return_barrier_addr;
-    }
-    if (_cont_entry_return_pc_addr != NULL) {
-        _cont_entry_return_pc = *(const void**)_cont_entry_return_pc_addr;
-    }
-    // Fallback for JDK 21-26: StubRoutines::_cont_returnBarrier and
-    // ContinuationEntry::_return_pc are absent from gHotSpotVMStructs before
-    // JDK 27 (added via JDK-8378985).  Resolve them via C++ symbol lookup.
-    // Symbol names use Itanium C++ ABI mangling (GCC/Clang), which matches
-    // the HotSpot build toolchain on all supported platforms.
-    if (_cont_return_barrier == nullptr && VM::hotspot_version() >= 21) {
-        const void** sym = (const void**)_libjvm->findSymbol("_ZN12StubRoutines19_cont_returnBarrierE");
-        if (sym != nullptr) _cont_return_barrier = *sym;
-    }
-    if (_cont_entry_return_pc == nullptr && VM::hotspot_version() >= 21) {
-        const void** sym = (const void**)_libjvm->findSymbol("_ZN17ContinuationEntry10_return_pcE");
-        if (sym != nullptr) _cont_entry_return_pc = *sym;
-    }
+    publishContEntryReturnPc();
+    publishContStubs();
 
     // Since JDK 23, _metadata_offset is relative to _data_offset. See metadata()
     if (_nmethod_immutable_offset < 0) {
@@ -476,14 +499,29 @@ void VMStructs::resolveOffsets() {
     if (_interpreter_nm == NULL && _interpreter_start != NULL) {
         _interpreter_nm = CodeHeap::findNMethod(_interpreter_start);
     }
-    if (_enter_special_nm == NULL && _cont_entry_return_pc != NULL) {
-        // On JDK 27+, enterSpecial is a proper nmethod; findNMethod succeeds.
-        // On JDK 21-26, it is a RuntimeBlob; findNMethod returns NULL and
-        // _enter_special_nm stays NULL.  The cont_entry_return_pc boundary is
-        // then detected via isContEntryReturnPc() in the walk loop rather than
-        // nmethod identity.
-        _enter_special_nm = CodeHeap::findNMethod(_cont_entry_return_pc);
+    if (__atomic_load_n(&_enter_special_nm, __ATOMIC_ACQUIRE) == NULL && _cont_entry_return_pc != NULL) {
+        __atomic_store_n(&_enter_special_nm, CodeHeap::findNMethod(_cont_entry_return_pc), __ATOMIC_RELEASE);
     }
+    initContEntryThreadOffset();
+}
+
+void VMStructs::initContEntryThreadOffset() {
+    DEBUG_ASSERT_NOT_IN_SIGNAL();
+    int offset = -1;
+    unsigned char code[8];
+    uintptr_t barrier = (uintptr_t)_cont_return_barrier;
+    uint64_t thread_size = TYPE_SIZE_NAME(VMJavaThread);
+    if (VM::hotspot_version() >= 21 && barrier != 0 && CodeHeap::contains((const void*)barrier) &&
+        (uintptr_t)_code_heap_high - barrier >= sizeof(code) &&
+        SafeAccess::safeCopy(code, (const void*)barrier, sizeof(code))) {
+        int decoded = HotspotStackFrame::continuationEntryThreadOffset(code, sizeof(code));
+        if (decoded >= 0 && (decoded & (sizeof(uintptr_t) - 1)) == 0 &&
+            thread_size >= sizeof(uintptr_t) && (uint64_t)decoded <= thread_size - sizeof(uintptr_t)) {
+            offset = decoded;
+        }
+    }
+    // VM::ready can run again while an existing profiler instance is active.
+    __atomic_store_n(&_cont_entry_thread_offset, offset, __ATOMIC_RELEASE);
 }
 
 void VMStructs::initJvmFunctions() {

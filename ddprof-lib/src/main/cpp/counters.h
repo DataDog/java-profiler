@@ -107,6 +107,9 @@
   /* VERIFIED counts completed comparisons, including mismatches. */           \
   X(ALLOC_STACK_VERIFIED, "alloc_stack_verified")                              \
   X(ALLOC_STACK_MISMATCH, "alloc_stack_mismatch")                              \
+  /* VERIFIED_DEOPT counts the VERIFIED comparisons whose walk found a         \
+     deoptimized frame's saved pc. */                                          \
+  X(ALLOC_STACK_VERIFIED_DEOPT, "alloc_stack_verified_deopt")                  \
   X(CALLTRACE_STORAGE_DROPPED, "calltrace_storage_dropped_traces")             \
   X(CALLTRACE_STORAGE_EXPANSION_SKIPPED, "calltrace_storage_expansion_skipped") \
   X(LINE_NUMBER_TABLES, "line_number_tables")                                  \
@@ -128,6 +131,7 @@
   X(WALKVM_CODEH_NO_VM, "walkvm_codeh_no_vm")                                  \
   X(WALKVM_DEPTH_ZERO, "walkvm_depth_zero")                                    \
   X(WALKVM_HIT_CODEHEAP, "walkvm_hit_codeheap")                                \
+  X(WALKVM_DEOPT_ORIGINAL_PC, "walkvm_deopt_original_pc")                      \
   X(WALKVM_ANCHOR_FALLBACK_FAIL, "walkvm_anchor_fallback_fail")                \
   X(WALKVM_ANCHOR_CONSUMED, "walkvm_anchor_consumed")                          \
   X(WALKVM_BREAK_INTERPRETED, "walkvm_break_interpreted")                      \
@@ -161,9 +165,12 @@
   X(WALKVM_FP_CHAIN_REACHED_CODEHEAP, "walkvm_fp_chain_reached_codeheap")    \
   X(WALKVM_ANCHOR_NOT_IN_JAVA,  "walkvm_anchor_not_in_java")                   \
   X(WALKVM_CONT_BARRIER_HIT,    "walkvm_cont_barrier_hit")                     \
+  X(WALKVM_CONT_THAW_HIT,       "walkvm_cont_thaw_hit")                        \
   X(WALKVM_ENTER_SPECIAL_HIT,   "walkvm_enter_special_hit")                    \
   X(WALKVM_CONT_SPECULATIVE_HIT,"walkvm_cont_speculative_hit")                 \
   X(WALKVM_CONT_ENTRY_NULL,     "walkvm_cont_entry_null")                      \
+  X(WALKVM_CONT_ENTRY_LAYOUT_UNKNOWN, "walkvm_cont_entry_layout_unknown")      \
+  X(WALKVM_CONT_ENTRY_TABLE_PENDING, "walkvm_cont_entry_table_pending")        \
   X(NATIVE_LIBS_DROPPED, "native_libs_dropped")                                \
   X(SIGACTION_PATCHED_LIBS, "sigaction_patched_libs")                          \
   X(SIGACTION_INTERCEPTED, "sigaction_intercepted")                            \

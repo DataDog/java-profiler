@@ -1,13 +1,3 @@
-<!-- cairn:knowledgebase begin (managed by cairn; do not edit manually) -->
-## Cairn knowledgebase (optional)
-
-If `.knowledgebase/memories/` exists, this repo carries distilled
-institutional memory from past cairn investigations (confirmed findings
-and refuted dead ends); if your harness also provides the cairn-memory
-skill, consult it before design, implementation, or review work here.
-If cairn is not available in your environment, skip this section —
-nothing else in this file depends on it.
-<!-- cairn:knowledgebase end -->
 
 **`.knowledgebase/` is written only by the cairn skills** (a hook blocks file-tool edits;
 `qualityChecks` checks the memory frontmatter). New memories travel with the change they
@@ -136,8 +126,9 @@ JAVA_TEST_HOME=/path/to/test/jdk ./.claude/commands/build-and-summarize :ddprof-
 - Releases are automated: nightly certification marks a commit as
   release-ready (git notes), the Friday release train cuts a minor from the
   newest unreleased certified commit, and a dd-trace-java bump PR opens when
-  the Maven Central artifacts are live — see
-  [doc/building/ReleaseTrain.md](doc/building/ReleaseTrain.md).
+  the Maven Central artifacts are live. The GitLab tag pipeline notifies
+  `#java-profiler-lib` when GitHub records a new draft or an asset job failure
+  leaves a draft — see [doc/building/ReleaseTrain.md](doc/building/ReleaseTrain.md).
 - Code quality: `spotlessApply` before committing (CI fails on `spotlessCheck`),
   `qualityChecks` (source invariants, copyright headers, `CLAUDE.md` and the native-code
   stubs), `scanBuild` (Linux only), `:ddprof-stresstest:runStressTests`,

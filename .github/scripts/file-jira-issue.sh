@@ -83,16 +83,13 @@ BASE="${ATLASSIAN_BASE_URL%/}"
 AUTH="$ATLASSIAN_USER_EMAIL:$ATLASSIAN_API_TOKEN"
 API="$BASE/rest/api/3"
 
-# Escaped JQL for the dedupe lookup; summary text is plain ASCII produced by
-# the callers (no quotes), but escape anyway. The /search endpoint is retired;
-# /search/jql takes a POST body and may return issues or issueKeys.
-JQL_SUMMARY=$(jq -rn --arg s "$SUMMARY" '$s | gsub("\\\\"; "\\\\\\\\") | gsub("\""; "\\\\\"")')
-# Exact-phrase match the whole summary: in JQL '~' the outer quotes only
-# delimit the operand — unescaped, the words match in any order (OR terms),
-# and the shared fixed words would let one commit's failure dedupe onto
-# another commit's ticket. The phrase form needs escaped quotes INSIDE the
-# operand; quotes in the summary arrive pre-escaped by JQL_SUMMARY and stay
-# JQL escapes.
+# Two-layer escape for JQL double-quoted string + inner Lucene phrase:
+# '\' -> '\\\\' and '"' -> '\\\"' so JQL hands Lucene '\\' and '\"'.
+# /search is retired; /search/jql takes a POST body (issues or issueKeys).
+JQL_SUMMARY=$(jq -rn --arg s "$SUMMARY" '$s | gsub("\\\\"; "\\\\\\\\") | gsub("\""; "\\\\\\\"")')
+# Exact-phrase match: in JQL '~' outer quotes only delimit the operand —
+# unquoted words match in any order (OR terms), so shared words would dedupe
+# onto another commit's ticket. Inner '\"...\"' forces a phrase match.
 JQL="project = $PROJECT AND summary ~ \"\\\"$JQL_SUMMARY\\\"\" AND resolution = Unresolved"
 # resolve-jira-issue.sh can close an alert into a done status that leaves the
 # resolution unset; skip must not mistake it for open and drop a new alert.
