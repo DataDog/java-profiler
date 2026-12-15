@@ -654,6 +654,16 @@ TEST_F(VtableReceiverCaptureTest, UnreadableReceiverNameIsDroppedWithoutEndingTh
     EXPECT_EQ(nullptr, capture()) << "capture() also fails if the fault reached the landing pad";
 }
 
+// load_then_cast<SAFE_ACCESS> reads the slot itself through SafeAccess, so an unreadable
+// slot yields nullptr outside any window.
+TEST_F(VtableReceiverCaptureTest, SafeLoadThenCastReturnsNullForAnUnreadableSlot) {
+    UnreadablePage page;
+    ASSERT_NE(MAP_FAILED, page.addr());
+    // A plain slot load crashes under this handler instead of resuming in place.
+    ScopedSafeAccessHandler handler("SafeLoadThenCastReturnsNullForAnUnreadableSlot");
+    EXPECT_EQ(nullptr, VMSymbol::load_then_cast<SAFE_ACCESS>(page.addr()));
+}
+
 TEST_P(AsgctVtableReceiverTest, VmReceiverPrefixReservesTheStubAtShallowDepth) {
     // Keep the native-transition anchor empty so the walk stays on the interrupted leaf.
     _thread.anchor = {};

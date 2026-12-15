@@ -124,7 +124,8 @@ T* cast_or_null(const void* ptr) {
         template <MemoryAccess access> \
         static name * load_then_cast(const void* ptr) {     \
             if (ptr == nullptr) return nullptr;             \
-            return cast_or_null<access>(*(const void**)ptr); }
+            return cast_or_null<access>(access == SAFE_ACCESS ? loadPtr<SAFE_ACCESS>(ptr, nullptr) \
+                                                              : *(const void**)ptr); }
 
 #define DECLARE_END  };
 
