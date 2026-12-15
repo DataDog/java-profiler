@@ -108,6 +108,16 @@ private:
   // cursor between the chunks - invisible to the retry-completion guard (0 = no expectation:
   // lap start, or the boundary class was untagged).
   jlong _static_field_sweep_expected_boundary_tag = 0;
+  // Identity of the swept prefix [0, _static_field_sweep_prefix_len) of the lap, recorded when the
+  // cursor advances past a completing chunk and re-derived from the freshly sorted class list at
+  // every later attempt of the lap: an order-independent hash and count of the prefix's tagged
+  // classes. The boundary-tag proxies above only see the class AT the cursor, so a class unloading
+  // from the swept prefix while a newly loaded one sorts into it - boundary and class count both
+  // unchanged - is visible only here. Untagged classes are not part of the identity (fail-open,
+  // like the boundary tags). -1 length = nothing recorded (lap start, or a restart dropped it).
+  u64 _static_field_sweep_prefix_hash = 0;
+  jint _static_field_sweep_prefix_tagged = 0;
+  jint _static_field_sweep_prefix_len = -1;
 
   // Set when any chunk within the current lap (the cursor's walk from 0 back to 0) truncates.
   bool _static_field_sweep_cycle_truncated;
@@ -117,6 +127,12 @@ private:
   // recorded at the previous chunk's advance): class churn can restore the recorded tag, so only
   // a fresh lap from class 0 may publish this lap's completion.
   bool _static_field_sweep_lap_boundary_shifted;
+
+  void clearStaticFieldSweepPrefix() {
+    _static_field_sweep_prefix_hash = 0;
+    _static_field_sweep_prefix_tagged = 0;
+    _static_field_sweep_prefix_len = -1;
+  }
 
   // Pins the retried chunk's boundary class tag on its first failed attempt; a moved boundary on
   // a later attempt latches the lap shift instead (see the definition).

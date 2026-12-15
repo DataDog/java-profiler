@@ -75,6 +75,7 @@ public:
         t->_static_field_retry_attempt_id = 0;
         t->_static_field_retry_base_attempt_id = 0;
         t->_static_field_retry_chunk_first_class_tag = 0;
+        t->clearStaticFieldSweepPrefix();
         t->_static_field_sweep_cycle_truncated = false;
         t->_static_field_sweep_lap_boundary_shifted = false;
         t->_consecutive_enum_errors = 0;
