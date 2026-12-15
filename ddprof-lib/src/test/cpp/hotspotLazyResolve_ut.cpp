@@ -335,7 +335,6 @@ public:
         _jni_tbl.IsSameObject = &isSameObject;
         _jni_tbl.NewLocalRef = &newLocalRef;
         _jni_tbl.DeleteLocalRef = &deleteLocalRef;
-        _jni_tbl.GetLongField = &getLongField;
         _jni_tbl.ExceptionCheck = &exceptionCheck;
         _jni_tbl.ExceptionClear = &exceptionClear;
         _jni_tbl.ExceptionOccurred = &exceptionOccurred;
@@ -454,11 +453,6 @@ private:
         return s_instance->wrapLocal(s_instance->resolve(ref));
     }
     static void JNICALL deleteLocalRef(JNIEnv*, jobject) {}
-    // VMKlass::fromJavaClass() reads java.lang.Class.klass through this.
-    static jlong JNICALL getLongField(JNIEnv*, jobject obj, jfieldID) {
-        checkNoException();
-        return (jlong)(uintptr_t)reinterpret_cast<FakeObject*>(s_instance->resolve(obj))->klass;
-    }
     // A jmethodID preload (loadMethodIDsIfNeededImpl()); only the call is
     // recorded. Resolution never makes it: only a successful redefinition
     // preloads.
@@ -539,8 +533,8 @@ protected:
     void SetUp() override {
         _saved_hotspot = VMTestAccessor::getHotspot();
         VMTestAccessor::setHotspot(true);
-        // The fake GetLongField ignores the field id, but fromJavaClass_or_null()
-        // gates on it like production does: VMStructs found the injected field.
+        // fromJavaClass_or_null() gates on _klass like production does:
+        // VMStructs found the injected field.
         _saved_klass_field = VMStructsTestAccessor::getKlassField();
         VMStructsTestAccessor::setKlassField(reinterpret_cast<jfieldID>(1));
         // fromJavaClass_or_null() reads the mirror oop's Klass* field at this
@@ -785,6 +779,37 @@ TEST_F(HotspotLazyResolveTest, Jdk11AnonymousKlassDetectedViaMiscFlags) {
     VMTestAccessor::setHotspotVersion(saved_version);
 }
 
+// The JVMTI-signature override switches between ResolvedMethod's inline
+// klass-name buffer and the malloc'd long name exactly at MAX_KLASS_NAME_LEN:
+// a stripped signature of MAX_KLASS_NAME_LEN - 1 characters stays inline, one
+// of MAX_KLASS_NAME_LEN takes the malloc path, and both resolve to the same
+// name.
+TEST_F(HotspotLazyResolveTest, JvmtiSignatureNameAtInlineBufferBoundary) {
+    static constexpr uint16_t MISC_IS_ANONYMOUS = 1 << 5;
+    registerClass(_old_mirror);
+    int saved_version = VMTestAccessor::getHotspotVersion();
+    VMTestAccessor::setHotspotVersion(13);
+    beginDump();
+
+    const size_t lens[] = {ResolvedMethod::MAX_KLASS_NAME_LEN - 1,
+                           ResolvedMethod::MAX_KLASS_NAME_LEN};
+    for (size_t name_len : lens) {
+        SCOPED_TRACE(name_len);
+        std::string name = "a/";
+        name.append(name_len - 2, 'x');
+        std::string sig = "L" + name + ";";
+        _jvm.mirror_signatures[_jvm.mirror(_old_mirror)] = sig.c_str();
+        _cls.klass.misc_flags = MISC_IS_ANONYMOUS;
+        ASGCT_CallFrame frame = sample();
+        ResolvedMethod result;
+        ASSERT_TRUE(HotspotSupport::resolve(frame.method, frame.bci, result));
+        EXPECT_STREQ(name.c_str(), result.klassName());
+        EXPECT_TRUE(result.isHiddenClass());
+        _jvm.mirror_signatures.clear();
+    }
+    VMTestAccessor::setHotspotVersion(saved_version);
+}
+
 // JDK 12-16 renamed the misc bit to _misc_is_unsafe_anonymous; with that
 // constant exported (and _misc_is_anonymous absent), VM anonymous classes are
 // still detected and named.
@@ -870,9 +895,12 @@ TEST_F(HotspotLazyResolveTest, BeginDumpSkipsPinningUnderCheckedJni) {
     checked.check_jni_calls = true;
     VMStructsTestAccessor override_layout(checked);
     beginDump();
+    long long null_reads = Counters::getCounter(VM_MIRROR_READ_NULL);
     ASGCT_CallFrame frame = sample();
     ResolvedMethod result;
     EXPECT_FALSE(HotspotSupport::resolve(frame.method, frame.bci, result));
+    // The skipped pinning is not silent: one class, one null mirror read.
+    EXPECT_EQ(null_reads + 1, Counters::getCounter(VM_MIRROR_READ_NULL));
 }
 
 // Under -Xcheck:jni / -XX:+CheckJNICalls, fabricated injected-field JNI reads
@@ -1534,7 +1562,6 @@ TEST_F(HotspotLazyResolveTest, PartialModeSuffixesOnlyAnonymousClasses) {
         ASSERT_TRUE(HotspotSupport::resolve(frame.method, frame.bci, result));
         EXPECT_STREQ("a/Spin$$Lambda$1", result.klassName());
         EXPECT_FALSE(result.isHiddenClass());
-        EXPECT_FALSE(result.isAnonymousClass());
     }
 
     char expected_anon[64];
@@ -1548,7 +1575,6 @@ TEST_F(HotspotLazyResolveTest, PartialModeSuffixesOnlyAnonymousClasses) {
         ASSERT_TRUE(HotspotSupport::resolve(frame.method, frame.bci, result));
         EXPECT_STREQ(expected_anon, result.klassName());
         EXPECT_TRUE(result.isHiddenClass());
-        EXPECT_TRUE(result.isAnonymousClass());
     }
 
     _cls.klass.misc_flags = 0;
@@ -1583,7 +1609,6 @@ TEST_F(HotspotLazyResolveTest, Jdk15PartialModeSuffixesUnsafeAnonymousClasses) {
         ASSERT_TRUE(HotspotSupport::resolve(frame.method, frame.bci, result));
         EXPECT_STREQ(expected_anon, result.klassName());
         EXPECT_TRUE(result.isHiddenClass());
-        EXPECT_TRUE(result.isAnonymousClass());
     }
 
     // An ordinary class sharing the raw name keeps it (readable misc verdict:
@@ -1595,7 +1620,6 @@ TEST_F(HotspotLazyResolveTest, Jdk15PartialModeSuffixesUnsafeAnonymousClasses) {
         ASSERT_TRUE(HotspotSupport::resolve(frame.method, frame.bci, result));
         EXPECT_STREQ("a/Spin$$Lambda$1", result.klassName());
         EXPECT_FALSE(result.isHiddenClass());
-        EXPECT_FALSE(result.isAnonymousClass());
     }
 
     VMTestAccessor::setHotspotVersion(saved_version);

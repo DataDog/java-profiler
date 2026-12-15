@@ -30,8 +30,9 @@ public class CheckJniHiddenFrameTest extends AbstractProcessProfilerTest {
   @Test
   public void dumpSucceedsUnderCheckJni() throws Exception {
     Assumptions.assumeFalse(Platform.isJ9() || Platform.isZing(), "HotSpot only");
-    // JDK 8's pre-existing patchClassLoaderData() calls VMKlass::fromJavaClass() during start,
-    // which aborts under -Xcheck:jni independently of tryIsHiddenClass() (JDK 11-23 only).
+    // The feature under test (hidden/anonymous-class naming and the checked-JNI
+    // skips around it) targets JDK 11+; JDK 8 has no lambda hidden classes and
+    // patchClassLoaderData() now skips its mirror read under checked JNI.
     Assumptions.assumeTrue(Platform.isJavaVersionAtLeast(11), "JDK 11+");
 
     Path jfr = Files.createTempFile("check-jni-hidden-", ".jfr");

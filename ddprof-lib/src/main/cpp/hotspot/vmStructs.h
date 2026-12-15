@@ -799,27 +799,24 @@ DECLARE(VMClassLoaderData)
 DECLARE_END
 
 DECLARE(VMKlass)    
-    static VMKlass* fromJavaClass(JNIEnv* env, jclass cls) {
-        if (sizeof(VMKlass*) == 8) {
-            return VMKlass::cast((const void*)(intptr_t)env->GetLongField(cls, _klass));
-        } else {
-            return VMKlass::cast((const void*)(intptr_t)env->GetIntField(cls, _klass));
-        }
-    }
-
     // Reads the mirror's Klass* without JNI: a jobject on HotSpot is a handle
     // whose slot holds the oop, and the mirror stores its Klass* at
     // java_lang_Class::_klass_offset. Keeps the fabricated jfieldID (_klass)
     // away from -Xcheck:jni and from the JVMTI field-access-watch probe, which
     // asserts a real field descriptor (fastdebug abort). Returns nullptr when
-    // VMStructs, the mirror, or the read makes the lookup unsafe.
+    // VMStructs, the mirror, or the read makes the lookup unsafe; null returns
+    // for a live reference are counted via VM_MIRROR_READ_NULL.
     static VMKlass* fromJavaClass_or_null(jclass cls) {
         if (!VM::isHotspot() || _klass == nullptr || _check_jni_calls || cls == nullptr ||
             _klass_mirror_offset < 0 || type_size() == 0) {
+            if (cls != nullptr) {
+                Counters::increment(VM_MIRROR_READ_NULL);
+            }
             return nullptr;
         }
         const void* mirror = SafeAccess::load(reinterpret_cast<void**>(cls));
         if (mirror == nullptr) {
+            Counters::increment(VM_MIRROR_READ_NULL);
             return nullptr;
         }
         const void* raw = sizeof(VMKlass*) == 8

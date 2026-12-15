@@ -33,6 +33,7 @@ class VMSymbol;
 // after any of these allocations, bypassing ~ResolvedMethod(), which is why
 // its fault-recovery path calls release() explicitly.
 class ResolvedMethod {
+ public:
   // Hard ceiling for the malloc fallback in setName(). Not a JVM/class-file
   // limit (Symbol::length() is a u2, so up to 65535 is legal).
   static constexpr size_t MAX_SYMBOL_LEN = 64 * 1024;
@@ -87,7 +88,6 @@ public:
   bool setMethodSignature(VMSymbol* sym);
   bool setKlassName(VMSymbol* sym);
   bool setKlassNameStr(const char* name, size_t len);
-  bool isAnonymousClass() const { return _is_anonymous_class; }
 
   // Gives a hidden class the name JVMTI GetClassSignature() reports for it,
   // so frames are named the same in every fjmethodid mode. HotSpot names a

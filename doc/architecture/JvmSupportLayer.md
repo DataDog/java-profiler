@@ -374,8 +374,11 @@ Dump-time resolution reads the symbol with `SafeAccess` to assign the declaring 
 The capture also records what the signal handler could learn about the
 receiver's hidden status in the frame's `bci` (`BCI_VTABLE_RECEIVER_HIDDEN`,
 `BCI_VTABLE_RECEIVER_ORDINARY`, or unknown via `BCI_VTABLE_RECEIVER`): on
-HotSpot JDK 15–23 the `Klass::_access_flags` hidden bit is authoritative; JDK 11–14, JDK 24+, and
-unreadable hidden flags (and JDK 15–16 with an unreadable anonymous bit)
+HotSpot JDK 15–23 the `Klass::_access_flags` hidden bit is authoritative;
+JDK 11–14 reads the anonymous bit instead — a readable clear bit is
+authoritative ORDINARY, a set bit drops the receiver, and only an unreadable
+bit leaves the state unknown. JDK 24+ and unreadable hidden flags (and
+JDK 15–16 with an unreadable anonymous bit)
 leave the state unknown and the dump
 falls back to the name heuristic for `Method.hidden`. The `+0x` → `.0x` name
 normalization runs only for the authoritative hidden state, and for unknown

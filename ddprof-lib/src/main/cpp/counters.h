@@ -251,6 +251,10 @@
    * anonymous classes could not be allocated: their anonymous lazy frames   \
    * fall back to the /0x<addr> name suffix. */                               \
   X(LAZY_DUMP_MIRRORS_UNAVAILABLE, "lazy_dump_mirrors_unavailable")           \
+  /* fromJavaClass_or_null() could not recover a class's Klass* for a live   \
+   * reference: checked JNI skip, unreadable handle, or failed read. Exposes  \
+   * the silent dump-pinning skips. */                                        \
+  X(VM_MIRROR_READ_NULL, "vm_mirror_read_null")                               \
   /* Raw Method* frame occurrences answered from Lookup's per-dump cache    \
    * instead of resolving them again. */                                     \
   X(RAW_FRAME_RESOLVE_CACHE_HITS, "raw_frame_resolve_cache_hits")             \
