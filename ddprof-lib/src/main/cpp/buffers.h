@@ -192,7 +192,6 @@ public:
     static_assert(MAX_STRING_LENGTH < (1 << 14), "the length field holds at most two varint bytes");
     const int length_at = _offset;
     int length_width = capped < 0x80 ? 1 : 2;
-    assert(static_cast<int>(_offset + length_width + capped) < limit());
     _offset += length_width;
     put(v, ascii);
     u32 out_len = ascii + static_cast<u32>(toStandardUtf8(v + ascii, len - ascii, _data + _offset,
@@ -203,6 +202,9 @@ public:
       _offset--;
       length_width = 1;
     }
+    // Checks the field as written, like put(): a shrunk string may fit where its input length would
+    // not. Before the move back the payload ends one byte later, so it stays inside _data.
+    assert(_offset < limit());
     if (length_width == 1) {
       _data[length_at] = static_cast<char>(out_len);
     } else {

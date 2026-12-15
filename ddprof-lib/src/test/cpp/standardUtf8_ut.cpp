@@ -193,6 +193,38 @@ TEST(PutUtf8Test, LengthFieldIsPatchedAfterDecodingAsAMinimalVarint) {
     expectLengthField(nuls, "\x40", std::string(64, '\0'));
     // A 128-byte output keeps both reserved bytes.
     expectLengthField(std::string(127, 'a') + "\xC0\x80", "\x80\x01", std::string(127, 'a') + '\0');
+    // 128 input bytes that stay 128 bytes keep both reserved bytes.
+    expectLengthField(std::string(126, 'a') + "\xC3\xA9", "\x80\x01", std::string(126, 'a') + "\xC3\xA9");
+    // A low length byte whose bit 7 is clear (300 = 0x12C) still carries the continuation bit.
+    expectLengthField(std::string(298, 'a') + "\xC3\xA9", "\xAC\x02", std::string(298, 'a') + "\xC3\xA9");
+}
+
+TEST(PutUtf8Test, DecodesPastTheCapWhenTheOutputShrinks) {
+    // C0 80 decodes to one byte, so the input past the cap still fills the capped output.
+    std::string name = std::string("\xC0\x80") + std::string(8200, 'a');
+    auto buf = std::make_unique<RecordingBuffer>();
+    buf->putUtf8(name.c_str(), name.size());
+    EXPECT_EQ(std::string(1, '\0') + std::string(MAX_STRING_LENGTH - 1, 'a'), readJfrString(*buf));
+}
+
+TEST(PutUtf8Test, FieldThatFitsOnlyAfterTheMoveBackIsAccepted) {
+    // 128 input bytes reserve two length bytes; the 129-byte field ends below limit() only once
+    // the 127-byte output has moved back. One byte later, it no longer fits. No ASCII prefix, so
+    // put() checks nothing and only the final check sees the overrun.
+    const std::string name = std::string("\xC0\x80") + std::string(126, 'a');
+    auto buf = std::make_unique<RecordingBuffer>();
+    const int start = buf->limit() - 130;
+    buf->skip(start);
+    buf->putUtf8(name.c_str());
+    EXPECT_EQ(buf->limit() - 1, buf->offset());
+    EXPECT_EQ('\x7F', buf->data()[start + 1]);
+    EXPECT_DEATH(
+        {
+            auto full = std::make_unique<RecordingBuffer>();
+            full->skip(full->limit() - 129);
+            full->putUtf8(name.c_str());
+        },
+        "Assertion .*");
 }
 
 TEST(AsciiPrefixLengthTest, StopsAtTheFirstNonAsciiByteAtEveryPosition) {
