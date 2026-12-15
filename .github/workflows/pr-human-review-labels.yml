@@ -1,0 +1,48 @@
+name: PR human review labels
+
+# Enforce the human_review:* label contract (doc/WorkTracking.md): at most one
+# assessment label, no unknown human_review:* labels, only human_review:recommended
+# may be paired with human_review:waived, and bot actors may not apply
+# human_review:waived. Separate from ci.yml so unlabeled events and label-contract
+# validation run independently of the build matrix (ci.yml also subscribes to
+# labeled for test:* matrix selection).
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+jobs:
+  check-human-review-labels:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Run the validator from refs/heads/main so a PR cannot soften the script it is
+      # checked against. Residual: GitHub loads this workflow definition from the PR
+      # merge ref; edits to .github/workflows/ require owner approval via CODEOWNERS.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - name: Check out validator from PR head (bootstrap before main carries it)
+        if: ${{ github.event.pull_request.number != 0 }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/pull/${{ github.event.pull_request.number }}/head
+          path: pr-head
+          persist-credentials: false
+          sparse-checkout: .github/scripts/check_human_review_labels.py
+      - name: Validate human_review:* labels
+        env:
+          PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          PR_EVENT_ACTION: ${{ github.event.action }}
+          PR_EVENT_LABEL: ${{ github.event.label.name }}
+          PR_EVENT_SENDER: ${{ github.event.sender.login }}
+          PR_EVENT_SENDER_TYPE: ${{ github.event.sender.type }}
+        run: |
+          script=.github/scripts/check_human_review_labels.py
+          if [ ! -f "$script" ]; then
+            script=pr-head/.github/scripts/check_human_review_labels.py
+          fi
+          python3 "$script"
