@@ -121,12 +121,10 @@ T* cast_or_null(const void* ptr) {
         template <MemoryAccess access> \
         static name * cast_or_null(const void* ptr) { return ::cast_or_null<name, access>(ptr); } \
         static name * cast_raw(const void* ptr) { return (name *)ptr; } \
-        /* The DIRECT_ACCESS slot is a plain load with no window assert, as before the template. */ \
         template <MemoryAccess access> \
         static name * load_then_cast(const void* ptr) {     \
             if (ptr == nullptr) return nullptr;             \
-            return cast_or_null<access>(access == SAFE_ACCESS ? loadPtr<SAFE_ACCESS>(ptr, nullptr) \
-                                                              : *(const void**)ptr); }
+            return cast_or_null<access>(loadPtr<access>(ptr, nullptr)); }
 
 #define DECLARE_END  };
 

@@ -390,9 +390,10 @@ TEST(HotspotMethodIdTest, IdReturnsValidIdForPopulatedSlot) {
 // stays (0, 0) and checkFault takes its "not initialized" fallback, recovering
 // unconditionally without ever evaluating the comparison. SetUp() therefore
 // installs a fabricated range via the UNIT_TEST-only
-// Profiler::setAddressRangeForTest(), anchored on two exported symbols from
-// hotspotSupport.cpp so it brackets that translation unit's whole text --
-// including the file-static helpers, whose addresses a test cannot take. This
+// Profiler::setAddressRangeForTest(), spanning the executable's whole text. The
+// accessors' template instantiations are placed by the linker anywhere in it, so
+// a range around one translation unit can miss them: the fault is then refused,
+// the faulting load re-executes, and the test hangs. This
 // covers the acceptance half of the gate only; the rejection half is already
 // tested for real by
 // StackWalkerCrashRecoveryTest.CheckFaultRejectsFaultOutsideProfilerRange.
@@ -520,12 +521,13 @@ constexpr int RESOLVE_KLASS_SUPER_OFFSET = offsetof(ResolveFakes::Klass, super_k
 
 } // namespace
 
+// Linker-provided bounds of the executable's text; the library sources are linked
+// straight into this binary.
+extern "C" char __executable_start;
+extern "C" char etext;
+
 class HotspotResolveCrashProtectionTest : public ::testing::Test {
 protected:
-    // Generous enough to bracket hotspotSupport.cpp's compiled text in any build
-    // config, while staying far below the distance to unrelated libraries.
-    static constexpr uintptr_t kRangeMargin = 512 * 1024;
-
     void SetUp() override {
         ProfiledThread::initCurrentThread();
         _pt = ProfiledThread::current();
@@ -540,11 +542,8 @@ protected:
         ASSERT_NE(MAP_FAILED, _region);
         ASSERT_EQ(0, mprotect((char*)_region + kPageSize(), kPageSize(), PROT_NONE));
 
-        // Two exported symbols from hotspotSupport.cpp, far apart in that TU.
-        uintptr_t a = (uintptr_t)&HotspotSupport::resolve;
-        uintptr_t b = (uintptr_t)&HotspotSupport::walkJavaStack;
-        _range_lo = std::min(a, b) - kRangeMargin;
-        _range_hi = std::max(a, b) + kRangeMargin;
+        _range_lo = reinterpret_cast<uintptr_t>(&__executable_start);
+        _range_hi = reinterpret_cast<uintptr_t>(&etext);
         Profiler::setAddressRangeForTest(_range_lo, _range_hi);
     }
 
