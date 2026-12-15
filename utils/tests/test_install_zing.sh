@@ -529,13 +529,16 @@ rc=0
 # even on Linux CI hosts where /usr/bin/flock exists.
 NOFLOCK_BIN="$TEMP_DIR/noflock"
 mkdir -p "$NOFLOCK_BIN"
-for tool in bash sh dirname basename mktemp rm mv ln chmod printf tail head wc sleep grep sed cat ls stat date env true false; do
+for tool in bash sh dirname basename mktemp rm mv ln chmod printf tail head wc sleep grep sed cat ls stat date env true false ps uname mkdir touch sort awk cut tr find tee; do
   [ -e "/usr/bin/$tool" ] && ln -sf "/usr/bin/$tool" "$NOFLOCK_BIN/$tool" 2>/dev/null
   [ -e "/bin/$tool" ] && ln -sf "/bin/$tool" "$NOFLOCK_BIN/$tool" 2>/dev/null
 done
 ln -sf "$FAKE_BIN/curl" "$NOFLOCK_BIN/curl" 2>/dev/null
 ln -sf "$FAKE_BIN/sha256sum" "$NOFLOCK_BIN/sha256sum" 2>/dev/null
-out=$(PATH="$NOFLOCK_BIN:/usr/bin:/bin" ZING_HOST_OS=Linux ZING_DOWNLOAD_BUDGET_SECONDS=2 \
+# PATH excludes /usr/bin and /bin entirely: flock (which lives there on
+# Linux) is invisible, forcing the no-flock branch. All other tools the
+# installer needs are symlinked into NOFLOCK_BIN above.
+out=$(PATH="$NOFLOCK_BIN" ZING_HOST_OS=Linux ZING_DOWNLOAD_BUDGET_SECONDS=2 \
   FAKE_CURL_CALLS="$CALLS_SYMLINK_NF" FAKE_CURL_SCRIPT="$TEMP_DIR/default-curl" \
   FAKE_GOOD_SHA="$GOOD_SHA" FAKE_NOJAVA_SHA="$NOJAVA_SHA" \
   bash "$INSTALLER" --version=21 --arch=x64 --dest="$CONC_DEST" 2>&1) || rc=$?
