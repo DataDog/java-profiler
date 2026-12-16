@@ -54,7 +54,7 @@ namespace {
 struct Calls {
     int redefine = 0;
     int retransform = 0;
-    int get_long_field = 0;    // VMKlass::fromJavaClass()
+    int get_long_field = 0;    // JNI GetLongField canary: the hooks must not read fields
     int get_class_methods = 0; // jmethodID preload
     jint last_count = 0;
     const void* last_array = nullptr;

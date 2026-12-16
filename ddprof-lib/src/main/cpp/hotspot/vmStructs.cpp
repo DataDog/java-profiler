@@ -30,6 +30,8 @@ bool VMStructs::_has_class_loader_data = false;
 bool VMStructs::_has_native_thread_id = false;
 bool VMStructs::_can_dereference_jmethod_id = false;
 bool VMStructs::_compact_object_headers = false;
+// Pre-resolve default follows the continuation-entry decoder (checked JNI
+// marks complete-frame PCs unknown); resolveOffsets() applies the actual flag.
 bool VMStructs::_check_jni_calls = false;
 VMStructs::InflatedMark VMStructs::_inflated_mark = VMStructs::InflatedMark::Unknown;
 
@@ -97,6 +99,7 @@ DECLARE_LONG_CONSTANTS_DO(INIT_LONG_CONSTANT, INIT_LONG_CONSTANT)
 
 jfieldID VMStructs::_eetop = NULL;
 jfieldID VMStructs::_klass = NULL;
+int VMStructs::_klass_mirror_offset = -1;
 intptr_t VMStructs::_env_offset = -1;
 void* VMStructs::_java_thread_vtbl[6];
 
@@ -385,7 +388,8 @@ void VMStructs::resolveOffsets() {
     assert(VM::isHotspot() && "Should not reach here");
 
     if (_klass_offset_addr != NULL) {
-        _klass = (jfieldID)(uintptr_t)(*(int*)_klass_offset_addr << 2 | 2);
+        _klass_mirror_offset = *(int*)_klass_offset_addr;
+        _klass = (jfieldID)(uintptr_t)(_klass_mirror_offset << 2 | 2);
     }
 
     VMFlag* ccp = VMFlag::find("UseCompressedClassPointers");
