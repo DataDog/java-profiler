@@ -3,9 +3,9 @@ layout: default
 title: glibc-arm64-hotspot-jdk25
 ---
 
-## glibc-arm64-hotspot-jdk25 - ✅ PASS
+## glibc-arm64-hotspot-jdk25 - ⚠️ INCOMPLETE
 
-**Date:** 2026-12-16 00:03:18 EST
+**Date:** 2026-12-16 05:45:47 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,56 +18,56 @@ title: glibc-arm64-hotspot-jdk25
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 39 |
-| CPU Cores (end) | 39 |
+| CPU Cores (start) | 62 |
+| CPU Cores (end) | 64 |
 | Throttling | 0% |
 
 ### Test Results
 
-#### Scenario 1: Profiler-Only ✅
+#### Scenario 1: Profiler-Only ⚠️
 | Metric | Value |
 |--------|-------|
-| Status | PASS |
-| CPU Samples | 92 |
-| Sample Rate | 1.53/sec |
-| Health Score | 96% |
-| Threads | 11 |
-| Allocations | 57 |
+| Status | N/A |
+| CPU Samples | N/A |
+| Sample Rate | N/A/sec |
+| Health Score | N/A% |
+| Threads | N/A |
+| Allocations | N/A |
 
-#### Scenario 2: Tracer+Profiler ✅
+#### Scenario 2: Tracer+Profiler ⚠️
 | Metric | Value |
 |--------|-------|
-| Status | PASS |
-| CPU Samples | 22 |
-| Sample Rate | 0.37/sec |
-| Health Score | 23% |
-| Threads | 8 |
-| Allocations | 16 |
+| Status | N/A |
+| CPU Samples | N/A |
+| Sample Rate | N/A/sec |
+| Health Score | N/A% |
+| Threads | N/A |
+| Allocations | N/A |
 
 <details>
-<summary>CPU Timeline (1 unique values: 39-39 cores)</summary>
+<summary>CPU Timeline (2 unique values: 62-64 cores)</summary>
 
 ```
-1797397206 39
-1797397211 39
-1797397216 39
-1797397221 39
-1797397226 39
-1797397231 39
-1797397236 39
-1797397241 39
-1797397246 39
-1797397251 39
-1797397256 39
-1797397262 39
-1797397267 39
-1797397272 39
-1797397277 39
-1797397282 39
-1797397287 39
-1797397292 39
-1797397297 39
-1797397302 39
+1797417703 62
+1797417708 62
+1797417713 62
+1797417718 62
+1797417723 62
+1797417728 64
+1797417733 64
+1797417738 64
+1797417743 64
+1797417748 64
+1797417753 64
+1797417758 64
+1797417763 64
+1797417768 62
+1797417773 62
+1797417778 62
+1797417783 62
+1797417788 62
+1797417793 62
+1797417798 62
 ```
 </details>
 
