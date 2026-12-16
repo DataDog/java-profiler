@@ -26,11 +26,20 @@ TEST(WallClockTimerTest, WorkAndWakeLatenessDoNotAccumulate) {
     EXPECT_EQ(850000ULL, timer.nextSleep(3150000, 1000000));
 }
 
+TEST(WallClockTimerTest, TickLessThanAPeriodLateFiresAtOnceAndKeepsTheSchedule) {
+    WallClockTimer timer(1000000);
+    EXPECT_EQ(0ULL, timer.nextSleep(2000000, 1000000));
+    EXPECT_EQ(0ULL, timer.nextSleep(3999999, 1000000));
+    EXPECT_EQ(0ULL, timer.nextSleep(4000000, 1000000));
+    EXPECT_EQ(900000ULL, timer.nextSleep(4100000, 1000000));
+}
+
 TEST(WallClockTimerTest, MissedDeadlineRestartsWithoutCatchUpBurst) {
     WallClockTimer timer(1000000);
-    EXPECT_EQ(1000000ULL, timer.nextSleep(2000000, 1000000));
     EXPECT_EQ(1000000ULL, timer.nextSleep(9000000, 1000000));
+    // The schedule restarted at now + interval: no zero-length sleeps follow.
     EXPECT_EQ(900000ULL, timer.nextSleep(10100000, 1000000));
+    EXPECT_EQ(900000ULL, timer.nextSleep(11100000, 1000000));
 }
 
 TEST(WallClockTimerTest, DitheredPeriodsStayOnTheSameSchedule) {

@@ -98,7 +98,7 @@ Profiler::start()
 
 - The wall engine is enabled before its thread starts because
   `timerLoopCommon()` checks `_enabled` once on entry and returns if it is
-  false (`wallClock.h:50`, the EM_WALL branch of `Profiler::start()`).
+  false (the EM_WALL branch of `Profiler::start()`).
 - The CPU engine is enabled last (`Profiler::enableCpuEngine()`). CPU handlers check
   `_enabled` on every signal, so nothing is lost by enabling late. It is not
   enabled when its own `start()` failed, even if another mode activated, so fds
@@ -511,11 +511,11 @@ to ASGCT with a warning.
 
 ### `BaseWallClock` timer loop
 
-`BaseWallClock::start()` (`wallClock.cpp:308`) sets `_interval` (default
+`BaseWallClock::start()` (`wallClock.cpp`) sets `_interval` (default
 `DEFAULT_WALL_INTERVAL`, 50 ms) and `_reservoir_size` (default
 `DEFAULT_WALL_THREADS_PER_TICK`, 16; see `arguments.h:29-31`). It then calls
 the subclass `initialize()`, which installs the `SIGVTALRM` handler, and
-creates the timer thread. `timerLoopCommon()` (`wallClock.h:49`) runs:
+creates the timer thread. `timerLoopCommon()` runs:
 
 ```
 loop while _running:
@@ -527,13 +527,15 @@ loop while _running:
   for each: sampleThreads(t)    OS::sendSignalWithCookie(tid, SIGVTALRM,
                                 SignalCookie::wallclock())
   update WallClockEpochEvent; emit it on a pool or outcome change, or every >= 1 s
-  advance monotonic opportunity deadline by the dithered interval
-  OS::sleep(remaining time)             overdue deadline -> now + interval
+  period = normal(interval, interval/10), clamped to [1, 2*interval-1] ns
+  deadline = nextWallClockTick(deadline, period, now); sleep until deadline
 ```
 
-The dithered interval is clamped to `[1, 2*interval-1]` ns. Timer work
-and wake lateness shorten the next wait; missed opportunities never cause catch-up
-bursts. Optional fixed-size phase diagnostics are emitted after join; see
+The loop sleeps until an absolute deadline (`WallClockTimer`), so per-tick work
+and wake lateness shorten the next wait instead of lengthening the period. A tick
+less than one period late fires at once and keeps the schedule; a tick one full
+period late waits one period from now, so a missed deadline never causes a
+catch-up burst. Optional fixed-size phase diagnostics are emitted after join; see
 [SamplerPerfCounters](../reference/SamplerPerfCounters.md#wall-timer-cadence-and-phase-diagnostics).
 
 Both context-filtered and unfiltered prechecks run **after** uniform reservoir
@@ -606,28 +608,28 @@ Context boundaries skip clean owned-run writes and retain unowned context and ep
 
 | Platform | Sender | Origin check |
 |----------|--------|--------------|
-| Linux | `rt_tgsigqueueinfo` with `SI_QUEUE` and the cookie in `sival_ptr` (`os_linux.cpp:411`) | Accept only `SI_QUEUE` with the wallclock cookie (`wallClock.cpp:211`) |
+| Linux | `rt_tgsigqueueinfo` with `SI_QUEUE` and the cookie in `sival_ptr` (`OS::sendSignalWithCookie`, `os_linux.cpp`) | Accept only `SI_QUEUE` with the wallclock cookie (`wallClock.cpp`) |
 | macOS | Raw per-thread signal syscall; no cookie (`os_macos.cpp:304-329`) | `shouldProcessSignal()` always returns true (`os_macos.cpp:339`) |
 
 ### Handler
 
-`WallClockASGCT::sharedSignalHandler()` (`wallClock.cpp:205`) follows the
+`WallClockASGCT::sharedSignalHandler()` follows the
 common skeleton and then:
 
 - Applies the optional `wallprecheck` once-per-run suppression for threads
   with no active trace context (`prepareWallPrecheck()`,
-  `wallClock.cpp:94`). This can suppress a sample, or weight an "unowned
+  `wallClock.cpp`). This can suppress a sample, or weight an "unowned
   blocked" sample.
 - With `_collapsing`, reuses a cached call-trace ID keyed on PC, SP, and span
   context, which skips the unwind and increments `SKIPPED_WALLCLOCK_UNWINDS`
-  (`wallClock.cpp:266-281`).
+  (`wallClock.cpp`).
 - Sets the thread state from `getOSThreadState()`. When that state is
   `UNKNOWN`, it uses `inSyscall(ucontext)` to choose between `SYSCALL` and
   `RUNNABLE`.
 - Calls `recordSample(..., BCI_WALL, ...)`.
 
 `WallClockJvmti` is identical except that it calls `recordSampleDelegated()`
-with `ucontext = nullptr` and has no collapsing (`wallClock.cpp:448-493`).
+with `ucontext = nullptr` and has no collapsing (`wallClock.cpp`).
 
 ### `J9WallClock` (`j9/j9WallClock.cpp`)
 
@@ -690,7 +692,9 @@ engine produces it; `ObjectSampler` always records `BCI_ALLOC`.
      keeps that memory resident in those threads' arenas. `allocstack=jvmti`
      forces `GetStackTrace`; `allocstack=verify` cross-checks every VM walk
      against it (`alloc_stack_verified` counts comparisons, including mismatches;
-     `alloc_stack_mismatch` counts differing comparisons). When JVMTI fills the
+     `alloc_stack_mismatch` counts differing comparisons;
+     `alloc_stack_verified_deopt` counts comparisons of walks that found a
+     deoptimized frame's saved pc). When JVMTI fills the
      verification window, only that prefix is compared.
      Verification reserves up to 1024 JVMTI frames per stripe beyond its captured
      frames; other modes reserve no verification space. Changing modes resizes
