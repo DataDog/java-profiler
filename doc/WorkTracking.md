@@ -159,24 +159,33 @@ affected checks stay `blocked` or `inconclusive`. Missing evidence is `blocked` 
 <a id="carry-forward"></a>**Carry forward.** A check's result at an earlier
 commit can carry forward to a follow-up commit only if every input of the check
 other than this repository's production code is the same at both commits. These
-inputs include its test code, fixtures, workload, harness scripts and flags, and
-every version that it resolves at run time, such as the agent snapshot or the
-JDK. It then carries forward in two cases:
+inputs include its test code, fixtures, workload, harness scripts and flags, the
+build configuration and toolchain, and every version that it resolves at run
+time, such as the agent snapshot or the JDK. Identify each input from outside
+this repository by a content hash or an immutable coordinate, such as a full JDK
+build version or a resolved release version. If the identity of an input at the
+follow-up commit cannot be shown, the result does not carry forward. Examples
+are an unpinned snapshot, a "latest" download, or a value that only a run of the
+check resolves. The run environment, such as the host, kernel or container
+image, must match the environment recorded for the earlier run. The result then
+carries forward in two cases:
 
 - **Same artifact.** Every artifact built from this repository that the check
   loads is byte-identical at both commits. Record the sha256 values at both
   commits. The artifacts are per check: the stripped release library and the
   profiler's compiled class files for benchmarks and dd-trace integration, the
-  gtest binary for a gtest. Compare the class files, not the jar. Build both in
-  the same directory, because the library embeds absolute source paths. A
-  mismatch only means no carry-over.
+  gtest binary for a gtest. The dd-trace integration check carries forward only
+  with a pinned agent snapshot, not with the default floating snapshot. Compare
+  the class files, not the jar. Build both in the same directory, because the
+  library embeds absolute source paths. A mismatch only means no carry-over.
 - **Off the checked path.** The diff between the commits does not touch code
   that the check exercises.
 
 Record each carry-over beside the evidence: the earlier commit, the diff range,
-the case, the reason and the versions resolved at run time. The engineer can veto
-a carry-over; the check then reruns. A carried-forward result is current for the
-new candidate. Review verdicts follow the `pre-pr-review` skill, not this rule.
+the case, the reason, the identities of the inputs from outside this repository
+and the run environment. The engineer can veto a carry-over; the check then
+reruns. A carried-forward result is current for the new candidate. Review
+verdicts follow the `pre-pr-review` skill, not this rule.
 
 An earlier `blocked` result stays `blocked`. Any other earlier result that does
 not carry forward is stale until the check reruns on the new candidate. Report a
