@@ -55,8 +55,8 @@ The `pr-writing` skill's style rules apply to every ticket text and comment.
 - **After the candidate changes,** re-run each check on the new candidate before you
   report it as passed, or record that its result
   [carries forward](../../../doc/WorkTracking.md#carry-forward). Until then, report the
-  check as that rule says for a stale result, and name the earlier commit and its
-  result.
+  check as `inconclusive` (a stale result under that rule), or as `blocked` if it was
+  `blocked`, and name the earlier commit and its result.
 - **Recovery.** Record the results of recovery from a failed production check in a
   comment labeled `Recovery`. They are evidence only for a criterion that tests
   recovery, on the exact candidate. On the same-candidate path, a re-land of a

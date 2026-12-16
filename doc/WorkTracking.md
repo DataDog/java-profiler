@@ -153,7 +153,8 @@ telemetry with the baseline. Fix the implementation, not the agreed expectation.
 
 Record checks as `passed`, `failed`, `blocked` or `inconclusive`. Keep observed
 results separate from interpretation. Record unsupported verification as a gap;
-affected checks stay `blocked` or `inconclusive`. Missing evidence is not a pass.
+affected checks stay `blocked` or `inconclusive`. Missing evidence is `blocked` or
+`inconclusive`, never a pass.
 
 <a id="carry-forward"></a>**Carry forward.** A check's result at an earlier
 commit carries forward to a follow-up commit in two cases:
