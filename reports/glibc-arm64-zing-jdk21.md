@@ -5,7 +5,7 @@ title: glibc-arm64-zing-jdk21
 
 ## glibc-arm64-zing-jdk21 - ⚠️ INCOMPLETE
 
-**Date:** 2026-12-16 08:21:57 EST
+**Date:** 2026-12-16 09:08:56 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: glibc-arm64-zing-jdk21
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 46 |
-| CPU Cores (end) | 64 |
+| CPU Cores (start) | 12 |
+| CPU Cores (end) | 44 |
 | Throttling | 0% |
 
 ### Test Results
@@ -45,29 +45,29 @@ title: glibc-arm64-zing-jdk21
 | Allocations | N/A |
 
 <details>
-<summary>CPU Timeline (2 unique values: 46-64 cores)</summary>
+<summary>CPU Timeline (2 unique values: 12-44 cores)</summary>
 
 ```
-1797427048 46
-1797427053 46
-1797427058 46
-1797427063 46
-1797427068 46
-1797427073 46
-1797427078 46
-1797427083 46
-1797427088 46
-1797427093 46
-1797427098 46
-1797427103 46
-1797427108 46
-1797427113 46
-1797427118 46
-1797427123 46
-1797427128 46
-1797427133 64
-1797427138 64
-1797427143 64
+1797429912 12
+1797429917 12
+1797429922 12
+1797429927 12
+1797429932 12
+1797429937 12
+1797429942 12
+1797429947 12
+1797429952 12
+1797429957 12
+1797429962 12
+1797429967 12
+1797429972 12
+1797429977 12
+1797429982 12
+1797429987 44
+1797429992 44
+1797429997 44
+1797430002 44
+1797430007 44
 ```
 </details>
 

@@ -3,9 +3,9 @@ layout: default
 title: glibc-arm64-openj9-jdk8
 ---
 
-## glibc-arm64-openj9-jdk8 - ✅ PASS
+## glibc-arm64-openj9-jdk8 - ⚠️ INCOMPLETE
 
-**Date:** 2026-12-16 08:43:43 EST
+**Date:** 2026-12-16 09:08:56 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,56 +18,56 @@ title: glibc-arm64-openj9-jdk8
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 40 |
-| CPU Cores (end) | 44 |
+| CPU Cores (start) | 21 |
+| CPU Cores (end) | 26 |
 | Throttling | 0% |
 
 ### Test Results
 
-#### Scenario 1: Profiler-Only ✅
+#### Scenario 1: Profiler-Only ⚠️
 | Metric | Value |
 |--------|-------|
-| Status | PASS |
-| CPU Samples | 29 |
-| Sample Rate | 0.48/sec |
-| Health Score | 30% |
-| Threads | 9 |
-| Allocations | 0 |
+| Status | N/A |
+| CPU Samples | N/A |
+| Sample Rate | N/A/sec |
+| Health Score | N/A% |
+| Threads | N/A |
+| Allocations | N/A |
 
-#### Scenario 2: Tracer+Profiler ✅
+#### Scenario 2: Tracer+Profiler ⚠️
 | Metric | Value |
 |--------|-------|
-| Status | PASS |
-| CPU Samples | 13 |
-| Sample Rate | 0.22/sec |
-| Health Score | 14% |
-| Threads | 5 |
-| Allocations | 0 |
+| Status | N/A |
+| CPU Samples | N/A |
+| Sample Rate | N/A/sec |
+| Health Score | N/A% |
+| Threads | N/A |
+| Allocations | N/A |
 
 <details>
-<summary>CPU Timeline (2 unique values: 40-44 cores)</summary>
+<summary>CPU Timeline (3 unique values: 21-39 cores)</summary>
 
 ```
-1797428337 40
-1797428342 40
-1797428347 40
-1797428352 40
-1797428357 40
-1797428362 40
-1797428367 40
-1797428372 40
-1797428377 40
-1797428382 40
-1797428387 40
-1797428392 44
-1797428397 44
-1797428402 44
-1797428407 44
-1797428412 44
-1797428417 44
-1797428422 44
-1797428427 44
-1797428432 44
+1797429891 21
+1797429896 21
+1797429901 39
+1797429906 39
+1797429911 21
+1797429916 21
+1797429921 21
+1797429926 21
+1797429931 21
+1797429936 21
+1797429941 21
+1797429946 21
+1797429951 21
+1797429956 21
+1797429961 21
+1797429966 21
+1797429971 26
+1797429976 26
+1797429981 26
+1797429986 26
 ```
 </details>
 
