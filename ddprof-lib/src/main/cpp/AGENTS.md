@@ -105,7 +105,7 @@ it, treat any fault in profiler code as fatal.
   `SafeAccess::isReadableCString()` before any `strlen`/`strncmp` on it; the check does
   not cover memory unmapped after it returns.
 - Whole walks: `sigsetjmp` + `JmpCtxScope` (`guards.h`), used exactly as documented
-  there — construct the scope before `sigsetjmp(ctx, 1)` (savemask must be 1); at the
+  there — construct the scope before `sigsetjmp(ctx, ::CRASH_PROTECTION_SAVEMASK)`; at the
   landing pad call `SIGNAL_HANDLER_UNWIND_AFTER_LONGJMP()` then `restore()` before
   anything else; locals written after `sigsetjmp` and read at the landing pad must be
   `volatile`. `Profiler::checkFault()` only `siglongjmp`s when the faulting PC is
@@ -113,7 +113,7 @@ it, treat any fault in profiler code as fatal.
   `memcpy` for a struct copy) or in JVM code inside a protected region is **not**
   recovered and crashes the JVM. Use inline loads or `SafeAccess::safeCopy` on
   untrusted memory. Enforced in CI: the `qualityChecks` task verifies every
-  `sigsetjmp` site uses the `JmpCtxScope` shape (scope before the call, savemask 1,
+  `sigsetjmp` site uses the `JmpCtxScope` shape (scope before the call, `::CRASH_PROTECTION_SAVEMASK`,
   `SIGNAL_HANDLER_UNWIND_AFTER_LONGJMP()` + `restore()` at the landing pad).
 - `siglongjmp` skips every C++ destructor between the fault and the landing pad. No
   RAII guard, held lock, or counter may be live across it unless the landing pad

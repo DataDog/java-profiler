@@ -523,7 +523,8 @@ loop while _running:
   for each: sampleThreads(t)    OS::sendSignalWithCookie(tid, SIGVTALRM,
                                 SignalCookie::wallclock())
   update WallClockEpochEvent; emit it on change or every >= 1 s
-  OS::sleep(normal(interval, interval/10)), clamped to [1, 2*interval-1] ns
+  period = normal(interval, interval/10), clamped to [1, 2*interval-1] ns
+  deadline = nextWallClockTick(deadline, period, now); sleep until deadline
 ```
 
 Both context-filtered and unfiltered prechecks run **after** uniform reservoir
@@ -561,6 +562,11 @@ on first registry registration and keeps it until destruction. In-flight owner h
 carry slot IDs across `stop()`, so the backing outlives the recording; it is charged
 to its own `NM_WALL_BLOCK_TRACKER` category because `NM_WALLCLOCK` reads 0 when idle.
 Allocation failure leaves suppression inactive; a later registration retries.
+
+The loop sleeps until an absolute deadline, so per-tick work and `nanosleep`
+overshoot do not lengthen the average period. A tick less than one period late
+fires at once and keeps the schedule. A tick one full period late waits one
+period from now.
 
 `stop()` clears `_running`, wakes the thread with `pthread_kill(WAKEUP_SIGNAL)`
 (`SIGIO`, `os.h:23`), and joins it (`wallClock.cpp:330-339`).
@@ -653,7 +659,9 @@ engine produces it; `ObjectSampler` always records `BCI_ALLOC`.
      keeps that memory resident in those threads' arenas. `allocstack=jvmti`
      forces `GetStackTrace`; `allocstack=verify` cross-checks every VM walk
      against it (`alloc_stack_verified` counts comparisons, including mismatches;
-     `alloc_stack_mismatch` counts differing comparisons). When JVMTI fills the
+     `alloc_stack_mismatch` counts differing comparisons;
+     `alloc_stack_verified_deopt` counts comparisons of walks that found a
+     deoptimized frame's saved pc). When JVMTI fills the
      verification window, only that prefix is compared.
      Verification reserves up to 1024 JVMTI frames per stripe beyond its captured
      frames; other modes reserve no verification space. Changing modes resizes

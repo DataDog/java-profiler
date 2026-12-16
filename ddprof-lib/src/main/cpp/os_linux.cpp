@@ -170,16 +170,18 @@ void OS::sleep(u64 nanos) {
 }
 
 void OS::sleepWhile(u64 max_nanos, std::atomic<bool>& keep_sleeping) {
-    // Compute the deadline once and reuse it across EINTR retries so
-    // unrelated signals don't shorten the wait.
+    // Re-evaluate the deadline after every wake-up, so a signal cannot end the wait early.
+    // A nanosleep that keeps failing busy-loops until the deadline instead of returning early.
     u64 deadline = OS::nanotime() + max_nanos;
-    struct timespec ts;
-    ts.tv_sec  = (time_t)(deadline / 1000000000ULL);
-    ts.tv_nsec = (long)(deadline % 1000000000ULL);
-    while (keep_sleeping.load(std::memory_order_acquire) &&
-           clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr) == EINTR) {
-        // Re-issue against the same absolute deadline.  EINTR absorbs
-        // SIGCHLD, SIGSTOP/CONT, etc. without arithmetic on remaining time.
+    while (keep_sleeping.load(std::memory_order_acquire)) {
+        u64 now = OS::nanotime();
+        if (now >= deadline) {
+            return;
+        }
+        u64 remaining = deadline - now;
+        struct timespec ts = {static_cast<time_t>(remaining / 1000000000ULL),
+                              static_cast<long>(remaining % 1000000000ULL)};
+        nanosleep(&ts, nullptr);
     }
 }
 
@@ -1667,6 +1669,13 @@ void OS::resetSignalHandlersForTesting() {
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
 
     // _real_sigaction is intentionally not reset: safe to reuse across tests
+}
+
+SignalMaskSnapshot OS::captureSignalMask() {
+    return SignalMaskSnapshot();
+}
+
+void OS::applySignalMask(const SignalMaskSnapshot&) {
 }
 
 #endif // __linux__

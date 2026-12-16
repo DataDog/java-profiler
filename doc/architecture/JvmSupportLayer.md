@@ -120,7 +120,9 @@ If either step fails, profiling is disabled.
 | `beginDump` / `endDump` | forwarded to `HotspotSupport` | no-op |
 | `resolve(method, bci, result)` (inline) | `HotspotSupport::resolve` (raw `Method*` frames) | `assert(false)` and returns `false`. Raw frames come only from HotSpot `walkVM` |
 | `maxHeapBytes()` | `Runtime.maxMemory()` through JNI, resolved once in `initExecution()`. `-1` until resolved | same |
-| `isHidden(modifiers)` (inline) | shared modifier-mask test | shared |
+| `isHidden(modifiers)` (inline) | shared modifier-mask test (preload heuristic) | shared |
+| `tryIsHiddenClass(jni, cls, out)` | `HotspotSupport::tryIsHiddenClass` (VMStructs on JDK 11–23) | `false` |
+| `isHiddenClassName(name, len)` | shared name-based hidden/anonymous class fallback | shared |
 
 `jvmSupport.inline.h` includes `hotspot/hotspotSupport.h` directly
 (`jvmSupport.inline.h:9`). Any file that includes the inline header therefore
@@ -173,23 +175,154 @@ walker, with raw `Method*` frames, and with lazy jmethodID resolution.
 | File | Role |
 |---|---|
 | `hotspotSupport.{h,cpp}` | `HotspotSupport`: `walkJavaStack`/`walkVM`, ASGCT with fault recovery (`withUcontextFaultRecovery`), jmethodID preload policy, `fjmethodid=lazy` (`registerClass`, `resolve`, redefinition tracking, dump-time class pinning). `JVMSupport` is a friend (`hotspotSupport.h:131`), and the walker internals are private |
-| `hotspotStackFrame.h`, `hotspotStackFrame_{x64,aarch64}.cpp` | `HotspotStackFrame`: unwinds through compiled frames, stubs, prologues, and epilogues, and saves and restores the `JavaFrameAnchor` on fault recovery |
+| `contEntryTable.{h,cpp}` | `ContEntryTable`: the per-PC `enterSpecial` layout, decoded once per JVM by the first walker that reaches the wrapper |
+| `hotspotStackFrame.h`, `hotspotStackFrame_{x64,aarch64}.cpp` | `HotspotStackFrame`: unwinds through compiled frames, stubs, prologues, epilogues and sampled continuation-entry phases, and saves and restores the `JavaFrameAnchor` on fault recovery |
 | `vmStructs.{h,inline.h,cpp}` | Reads `gHotSpotVMStructs` offsets, and defines `VMThread`, `VMMethod`, `VMFlag`, `CodeHeap`, and related types |
 | `jitCodeCache.{h,cpp}` | JIT and runtime-stub address ranges from `CompiledMethodLoad`/`DynamicCodeGenerated`, used by `isJitCode` and `runtimeStubsMemoryUsage` |
 | `stubUnwindInfo.{h,cpp}` | Per-PC unwind phases for HotSpot runtime stubs (aarch64 only). They are computed in the `DynamicCodeGenerated` callback, and the walker reads them without locks |
 | `klassRegistry.{h,cpp}` | Redefinition marks keyed by `Klass*` for `fjmethodid=lazy` (`HotspotSupport::_klass_registry`, `hotspotSupport.h:161`) |
 | `klassTraceId.{h,cpp}` | Finds `Klass::_trace_id` by probing, so a stale raw frame can be told apart from a class that reused the same `Klass*` |
 
+The walker does not run the `enterSpecial` decoders below on each sample.
+`ContEntryTable` runs them once, at every instruction offset of the wrapper, and
+publishes the result with release/acquire. The first walker that reaches the
+wrapper builds it; until it is published, and after an interrupted build, lookups
+decode the code at the PC directly. Each lookup that finds the table being built
+increments `walkvm_cont_entry_table_pending`. The build reads the nmethod fields once, so the
+decoders make no VMStructs reads per offset. On x64 it also locates the normal
+epilogue once.
+The table covers the first 1024 code bytes. An unrecognized
+prologue at the verified entry, or a longer wrapper, increments
+`walkvm_cont_entry_layout_unknown` once.
+
+On x64 with `-XX:+CheckJNICalls`, the cleanup of JDK 24 and 25 pushes RAX and calls
+into the VM. The decoder cannot place SP there, so every complete-frame PC is unknown
+on such a JVM. Phase recovery then applies only to the prologue. The arm64 cleanup
+keeps the value in a callee-saved register, and its VM call uses the recognized spill.
+
+Directly sampled `enterSpecial` frames use
+`HotspotStackFrame::continuationEntryFrameWords()` to locate the carrier SP.
+The helper distinguishes the prologue's register save and storage allocation,
+the complete frame, and the normal epilogue's storage deallocation and register
+restore. The walker checks bounds and alignment before reading saved FP/PC;
+before the save and after the restore it uses the sampled FP and LR (aarch64)
+or return-PC stack slot (x64). Unknown prologues fail rather than applying the
+complete-frame size. Pointer-authentication instructions are recognized on
+arm64, and recovered PCs have PAC bits stripped.
+
+On x64, `continuationEntryExceptionLayout()` decodes the generated exception
+section separately from the scalar normal-frame helper. A bounded scan identifies
+the normal epilogue, then validates the exception cleanup, resolver arguments,
+stack-alignment branches, calls and final `pop rax; pop rdx; jmp rbx` sequence.
+The layout distinguishes saved RBP from restored RBP: after `push rax`, the old
+saved-RBP slot contains an exception object, not a frame pointer. The carrier PC
+is the last live stack word until `pop rdx`; a direct sample at the final jump
+uses interrupted RDX instead. Both near calls and full-address RAX calls are
+recognized, including HotSpot's byte-test optimization for stack alignment.
+
+A native unwind returning to a recognized x64 resolver call uses its reconstructed
+SP and RBP and the still-stacked carrier PC. Only actual call-return instruction
+boundaries qualify; an older PC after `pop rdx` must not borrow interrupted RDX.
+Recovery does not follow `JavaThread::_cont_entry`, which can already name a
+parent, or advance the nested-entry cursor to the retiring spill. Unknown code,
+invalid branch targets, non-instruction PCs and out-of-blob reads fail with
+truthful error/truncation. Carrier SP alignment/bounds and FP/PC admission checks
+remain shared with normal recovery.
+
+Interpreter-only execution uses a separate entry before the verified compiled
+entry on both architectures. The decoder locates that entry's recognized frame
+setup with a bounded scan before the compiled entry. Its prologue and established
+frame then use their own setup rather than the later compiled frame-complete
+offset. Unknown setup sequences fail conservatively.
+
+On arm64 the exception epilogue finishes with `mov x3, lr; br x1` after
+`leave()` has restored SP and FP/LR. A sample at either instruction uses the
+restored FP and LR, including when `leave()` authenticates LR. The decoder
+requires both instructions and bounds the forward read to the same code blob.
+An isolated move or branch does not select this recovery path.
+
+During arm64 exception-handler resolution, `call_VM_leaf_base()` temporarily
+spills `x8` and `x12`. The decoder recognizes the bounded spill, target-load,
+call and restore sequence and adds two words while the spill is live. The
+ordinary entry-frame size applies before the spill and after its restoration.
+A spill followed by an unknown sequence makes the layout unknown, because the
+spill has already moved SP. The walker then stops with `break_cont_entry_fp`.
+This adjustment reads code only and also applies when native unwinding recovers
+a return PC into the spilled entry. It does not use sampled register values at
+that recovered PC.
+
+Normal prologue/epilogue phase recovery applies only to the exact sampled PC.
+Apart from recognized VM-leaf resolver layouts, recovered return addresses keep
+the existing continuation-entry metadata and stack-argument recovery. On x64, a
+return to the exact entry return PC skips the phase decoders because its entry is
+still published. Another return the decoders reject uses the exported chain only
+when the next entry starts at SP, where `enterSpecial` publishes it. On both
+architectures, any PC inside `enterSpecial` follows the exported chain only when
+the entry it names starts at SP; after cleanup unlinks the entry, the chain names
+the parent. During
+entry publication and removal, `JavaThread::_cont_entry` can name the enclosing
+entry; a sampled entry only advances the nested-entry cursor when the published
+entry matches its own saved-register slots. The carrier validation and
+continuation truncation policy are shared by both recovery paths.
+
+On HotSpot JDK 21+, initialization recognizes the return-barrier prefix that
+loads `JavaThread::_cont_entry` into SP: `ldr x8, [x28, #offset]; mov sp, x8`
+on arm64, or `mov rsp, [r15 + offset]` on x64. It copies a bounded eight bytes,
+checks the instruction shape and the field's alignment and bounds within the
+exported `JavaThread` size, then publishes the inferred offset with release
+semantics. Bounds use `JavaThread` independently of the smaller `Thread` base
+type used by `VMThread` casts. Walkers acquire-load the offset. Unknown prefixes leave the capability
+unavailable. This inferred offset stays separate from the continuation fields
+that some JVMs export and does not change anchor redirection or nested-entry handling.
+
+Sampled return barriers, including those reached through native signal trampolines,
+may lack Java stack-argument metadata. Without exported entries, they read the current
+entry through the inferred thread offset.
+
+The `enterSpecial` nmethod's validated frame size locates its saved FP/PC pair.
+Stack range, alignment and carrier admission checks apply before proceeding.
+Frozen boundaries remain marked truncated even when carrier recovery succeeds.
+
+Positive ConstMethod argument counts do not determine an OSR frame's extension.
+Such OSR frames mark the count unknown (`-1`) and use validated thread-entry recovery
+for both nonzero and zero-extension layouts, rather than guessing padding.
+
+Ordinary invocation counts and zero-argument frames retain SP-based recovery.
+Missing or invalid inferred metadata rejects unknown-count recovery.
+
+A consumed top entry below the current SP cannot be reused at a later nested crossing.
+Exported entries retain parent-cursor traversal.
+
+Recognized arm64 VM-leaf spills also recover an entry that exception cleanup has
+already unlinked from the thread. Exported layouts must agree with the entry FP
+derived from the nmethod size. The nested-entry cursor records that physical entry
+so the next crossing follows its parent once.
+
+Native thaw calls return inside the barrier stub, where SP has already changed.
+The runtime-stub lookup identifies these PCs by matching the registered stub's
+start to the known return-barrier entry. They use the current thread's entry
+metadata, independently of any earlier Java frame's stack-argument count.
+Both stopping at the synthetic root and continuing onto the carrier retain the
+frozen-boundary truncation flag. Missing entry metadata still rejects recovery.
+A remount's `cont_thaw` stub recovers the same way. On x64 it pops its return PC
+before calling into the VM, so its interior PCs cannot be unwound to `enterSpecial`.
+The walker finds the stub's start through the `StubRoutines::_cont_thaw` symbol.
+
+Every continuation crossing retires both the live Java frame anchor and its saved
+recovery SP. The post-loop anchor fallback must not append frames from the consumed
+continuation again, whether the walk stops at the synthetic root or continues onto
+the carrier.
+
 Caveats:
 
 - **Architecture-specific unwinding.** `unwindAtomicStub` always returns
-  `false` on x86_64 (`hotspot/hotspotStackFrame_x64.cpp:179-181`). On aarch64 it
+  `false` on x86_64 (`hotspot/hotspotStackFrame_x64.cpp`). On aarch64 it
   unwinds through generated `Stub*` code when the link register points into
-  libjvm (`hotspot/hotspotStackFrame_aarch64.cpp:335-343`). The unwind helpers
+  libjvm (`hotspot/hotspotStackFrame_aarch64.cpp`). The unwind helpers
   return the raw return address on every architecture. When the result is
   written back into the ucontext for an ASGCT retry,
   `stepIntoCallForAsgct()` subtracts one only on x86_64
-  (`hotspot/hotspotStackFrame.h:125-131`).
+  (`hotspot/hotspotStackFrame.h`).
 - **Stub unwind tables.** `StubUnwindInfo` exists only on aarch64. On x64,
   `unwindStub()` ignores the `info` argument (`hotspot/hotspotStackFrame.h`,
   comment on `unwindStub`).
@@ -212,9 +345,14 @@ callers, so reaching a carrier does not clear that flag.
 
 `Recording::writeStackTraceHeader` preserves the walker flag even when the final
 Java frame is an entry method such as `Thread.run`. A verified thawed crossing also
-preserves truncation established earlier in the walk. The blocking virtual-thread
-wall-clock regression checks truthful truncation when carrier ancestry is missing;
-carrier recovery itself remains a separate correctness requirement.
+preserves truncation established earlier in the walk.
+
+The blocking wall-clock oracle requires positive carrier visibility and exact
+blocking-workload lambda samples. Every selected sample must retain carrier ancestry
+or report truncation.
+
+`FrozenVirtualThreadStackTest` separately compares logical callers and verifies truthful
+completeness reporting. Deterministic oracle tests reject mixed good/bad and CPU-only data.
 
 ### HotSpot vtable receiver frames
 
@@ -232,6 +370,27 @@ If an ASGCT recovery prefix fills the frame budget, the trace is marked truncate
 
 Receiver frames store a raw `VMSymbol*`, not a `jmethodID`.
 Dump-time resolution reads the symbol with `SafeAccess` to assign the declaring class.
+
+The capture also records what the signal handler could learn about the
+receiver's hidden status in the frame's `bci` (`BCI_VTABLE_RECEIVER_HIDDEN`,
+`BCI_VTABLE_RECEIVER_ORDINARY`, or unknown via `BCI_VTABLE_RECEIVER`): on
+HotSpot JDK 15–23 the `Klass::_access_flags` hidden bit is authoritative;
+JDK 11–14 reads the anonymous bit instead — a readable clear bit is
+authoritative ORDINARY, a set bit drops the receiver, and only an unreadable
+bit leaves the state unknown. JDK 24+ and unreadable hidden flags (and
+JDK 15–16 with an unreadable anonymous bit)
+leave the state unknown and the dump
+falls back to the name heuristic for `Method.hidden`. The `+0x` → `.0x` name
+normalization runs only for the authoritative hidden state, and for unknown
+receivers on JDK 24+ where the name shape is the only signal (matching
+`readMethod` and the JVMTI class pass, so hidden receivers join their class
+records; a legal ordinary `+0x` name there is renamed too — the accepted
+trade-off). Ordinary and 15–23-unknown receivers keep their raw names. JDK
+11–16 VM-anonymous receivers are dropped entirely: their per-class identity
+needs a JVMTI call the signal handler must not make, and the raw
+`Klass::_name` would mislabel ordinary classes. A hidden and an ordinary
+receiver that resolve to the same class entry (the unresolved sentinel) get
+separate method rows via a hidden bit in the `MethodMap` receiver key.
 
 ### `j9/`
 

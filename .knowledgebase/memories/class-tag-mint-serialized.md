@@ -5,10 +5,16 @@ kind: finding
 tags: [jvmti, tags, concurrency, refchains, liveness]
 applies_to: [ddprof-lib/src/main/cpp/classTagAllocator.h]
 source: feedback-1/find-c9-classtag-race
-status: active
+status: superseded
 recorded: 2026-11-02
+updated: 2026-12-11
 valid_at: 2026-11-02
+invalid_at: 2026-12-11
+superseded_by: class-tag-mint-via-getormint
+retired_reason: "superseded by class-tag-mint-via-getormint"
+retired_by: class-tag-mint-via-getormint
 ---
+
 
 
 JVMTI has no tag compare-and-set. The reference-chain tracker (`resolveLoadedClasses()`,
