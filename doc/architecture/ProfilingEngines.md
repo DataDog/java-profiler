@@ -534,8 +534,8 @@ loop while _running:
 The loop sleeps until an absolute deadline (`WallClockTimer`), so per-tick work
 and wake lateness shorten the next wait instead of lengthening the period. A tick
 less than one period late fires at once and keeps the schedule; a tick one full
-period late waits one period from now, so a missed deadline never causes a
-catch-up burst. Optional fixed-size phase diagnostics are emitted after join; see
+period late waits one period from now, so at most one extra tick fires at once
+and missed opportunities are never replayed in a catch-up burst. Optional fixed-size phase diagnostics are emitted after join; see
 [SamplerPerfCounters](../reference/SamplerPerfCounters.md#wall-timer-cadence-and-phase-diagnostics).
 
 Both context-filtered and unfiltered prechecks run **after** uniform reservoir
