@@ -423,7 +423,8 @@ recovery removes only this boundary's new truncation; unavailable or incomplete
 recovery and unverified crossings retain it. Reaching a carrier alone does not
 establish completeness.
 
-With `cstack=vm`, each crossing ends the walk with a `JVM Continuation` root. With
+With `cstack=vm`, each crossing ends the walk, with a `JVM Continuation` root when
+the buffer has room. With
 `cstack=vmx`, the walk continues on the carrier; a crossing it cannot complete
 emits an error frame, so the sample is marked truncated. Without exported
 `ContinuationEntry` metadata, known boundaries derive the entry from SP, the
