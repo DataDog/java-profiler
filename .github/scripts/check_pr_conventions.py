@@ -181,12 +181,11 @@ def scan_fences_and_comments(text):
     return stripped, flags
 
 
-def parse_sections(body):
-    """Return {section_key: [lines]} for each matched template section."""
-    cleaned_lines, fenced = scan_fences_and_comments(body)
+def parse_sections(lines):
+    """Group scanned (line, is_fenced) pairs by template section."""
     sections = {}
     current = None
-    for line, is_fenced in zip(cleaned_lines, fenced):
+    for line, is_fenced in lines:
         if not is_fenced:
             matched = None
             for key, _title, pat in SECTION_PATTERNS:
@@ -198,32 +197,16 @@ def parse_sections(body):
                 current, inline = matched
                 sections.setdefault(current, [])
                 if inline.strip():
-                    sections[current].append(inline)
+                    # Inline content inherits the unfenced state of the heading line.
+                    sections[current].append((inline, is_fenced))
                 continue
         if current is not None:
-            sections[current].append(line)
+            sections[current].append((line, is_fenced))
     return sections
 
 
-def fence_flags(lines):
-    """Per-line booleans: True when the line sits inside a fenced block (the opening
-    fence line included). Both the assessment scan and the placeholder scan skip fenced
-    lines: quoted template text is not an assessment or a placeholder. CommonMark
-    closing rule: same fence character, at least the opener's length, no info string
-    (and a backtick fence's info string cannot hold backticks)."""
-    flags = []
-    in_fence = False
-    fence_char = ""
-    for line in lines:
-        marker = fence_delimiter(line, fence_char if in_fence else "")
-        if marker:
-            in_fence, fence_char = not in_fence, marker
-        flags.append(in_fence)
-    return flags
-
-
 def has_content(lines):
-    return any(not EMPTY_LINE_NOISE.fullmatch(line) for line in lines)
+    return any(not EMPTY_LINE_NOISE.fullmatch(line) for line, _ in lines)
 
 
 def normalize_level(label_token, word_token):
@@ -238,16 +221,15 @@ def normalize_level(label_token, word_token):
 
 
 def parse_human_review(lines):
-    """Parse Human review assessment(s) inside Additional Notes.
+    """Parse Human review assessment(s) from scanned lines inside Additional Notes.
 
     Returns (level, errors) where level is 'mandatory', 'recommended', 'none', or None
     when missing/invalid/conflicting.
     """
     errors = []
     levels = []
-    fenced = fence_flags(lines)
-    for idx, raw in enumerate(lines):
-        if fenced[idx]:
+    for idx, (raw, is_fenced) in enumerate(lines):
+        if is_fenced:
             continue
         plain = raw.replace("**", "").replace("__", "")
         m_hdr = HUMAN_REVIEW_HEADER.match(plain)
@@ -299,8 +281,8 @@ def parse_human_review(lines):
             # Allow the reason on an immediate continuation or indented sub-bullet.
             has_followup = False
             for j in range(idx + 1, len(lines)):
-                nxt = lines[j]
-                if fenced[j]:
+                nxt, nxt_fenced = lines[j]
+                if nxt_fenced:
                     continue  # a code fence is never the reason
                 if not nxt.strip():
                     break
@@ -348,7 +330,8 @@ def parse_labels(raw):
 def validate(body, labels):
     """Return list of violation strings (empty when valid)."""
     violations = []
-    sections = parse_sections(body)
+    plain_lines, fenced = scan_fences_and_comments(body)
+    sections = parse_sections(zip(plain_lines, fenced))
 
     for key, title in REQUIRED_SECTIONS:
         if key not in sections:
@@ -359,11 +342,9 @@ def validate(body, labels):
             )
 
     if "datadog_employees" in sections:
-        emp_lines = sections["datadog_employees"]
-        emp_fenced = fence_flags(emp_lines)
         # Quoted template lines in a code fence document the checklist; they are not
         # the author's answers.
-        unfenced = [l for l, f in zip(emp_lines, emp_fenced) if not f]
+        unfenced = [line for line, is_fenced in sections["datadog_employees"] if not is_fenced]
         m_sign = [m for m in map(SECURITY_SIGNING_ITEM.search, unfenced) if m]
         m_none = [m for m in map(SECURITY_NONE_ITEM.search, unfenced) if m]
         checked = any(m.group(1) != " " for m in m_sign + m_none)
@@ -375,9 +356,8 @@ def validate(body, labels):
     # An unfilled JIRA-XXXX placeholder on a template-shaped Jira line (the template's
     # own entry) outside a code fence is a leftover template line; prose or inline code
     # that merely mentions the placeholder is not.
-    plain_lines, fenced = scan_fences_and_comments(body)
     if any(JIRA_TEMPLATE_LINE.search(line)
-           for line, f in zip(plain_lines, fenced) if not f):
+           for line, is_fenced in zip(plain_lines, fenced) if not is_fenced):
         violations.append("unfilled template placeholder JIRA-XXXX in the PR description.")
 
     level = None

@@ -206,6 +206,16 @@ expect "backticks in a backtick opener's info string do not hide headings" 0 \
   "$(printf '%s\n%s' '```lang`name' "$MD_BODY")" '[]' alice
 expect_grep "backticks in a tilde opener's info string do not prevent fencing" \
   "missing required PR template section" "$(printf '%s\n%s' '~~~lang`name' "$MD_BODY")" '[]' alice
+expect "inline tildes on the Additional Notes heading do not hide the assessment" 0 \
+  "$(sed 's/^## Additional Notes$/& ~~~text/' <<<"$MD_BODY")" '[]' alice
+UNCHECKED_MD=$(sed "s/^- \[x\] This PR doesn't/- [ ] This PR doesn't/" <<<"$MD_BODY")
+expect_grep "inline tildes on the employees heading do not hide an unchecked checklist" \
+  "security review checklist.*has no option checked" \
+  "$(sed 's/^## For Datadog employees$/& ~~~text/' <<<"$UNCHECKED_MD")" '[]' alice
+expect_grep "a fenced checked box does not satisfy the employees checklist" \
+  "security review checklist.*has no option checked" \
+  "$(printf '%s\n%s\n' "$UNCHECKED_MD" $'```text\n- [x] This PR doesn\'t touch any of that.\n```')" \
+  '[]' alice
 
 # --- human review assessment and label agreement ---
 expect "required with mandatory label" 0 "$(full '- **Human review:** Required. Signal handling.')" \
