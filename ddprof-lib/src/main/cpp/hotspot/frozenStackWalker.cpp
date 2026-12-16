@@ -196,13 +196,12 @@ FrozenRecovery FrozenStackWalker::append(VMThread* thread, const void* sampled_p
                 if (method == nullptr) return FrozenRecovery::Failed;
                 jmethodID id = method->validatedId();
                 if (id == JMETHODID_NOT_WALKABLE) return FrozenRecovery::Failed;
-                // The slot holds a bytecode pointer, never an index (Method::bcp_from). Bounding it by
-                // this method's code ties it to the Method* above, so a misplaced slot read fails.
-                VMConstMethod* const_method = method->constMethod_or_null();
-                if (const_method == nullptr) return FrozenRecovery::Failed;
-                uintptr_t code = reinterpret_cast<uintptr_t>(method->bytecode());
+                // The slot holds a pointer into this method's bytecode. Bounding it by the code size
+                // ties it to the Method* above, so a misplaced slot read fails.
+                const char* code = method->bytecode(); // follows the ConstMethod header
+                VMConstMethod* const_method = VMConstMethod::cast_raw(code - VMConstMethod::type_size());
                 uintptr_t bcp = reinterpret_cast<uintptr_t*>(fp)[InterpreterFrame::bcp_offset()];
-                uintptr_t bci = bcp - code; // wraps past codeSize() when bcp < code
+                uintptr_t bci = bcp - reinterpret_cast<uintptr_t>(code); // wraps when bcp < code
                 if (bci >= const_method->codeSize()) return FrozenRecovery::Failed;
                 HotspotSupport::fillJavaFrame(frames[depth++], FRAME_INTERPRETED, bci, id, method);
                 interpreted_frames++;

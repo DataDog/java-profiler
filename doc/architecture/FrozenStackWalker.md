@@ -65,7 +65,8 @@ that this reader does not provide and are excluded.
 The walker follows `Continuation.tail` and chunk parent links, bounded to 256
 chunks and the caller's remaining output-frame capacity. Each chunk's size,
 current SP and bottom offset are checked before use. A non-forward frame step,
-invalid method, unsupported frame kind or invalid relative pointer ends recovery.
+invalid method, bytecode pointer outside its method's code, unsupported frame
+kind or invalid relative pointer ends recovery.
 
 Compiled frames use nmethod frame sizes. Scope decoding restores inlined methods
 in Java call order. For a deoptimized frame, `VMNMethod::originalPC` recognizes
@@ -123,8 +124,9 @@ continuation boundary independently of whether its older callers were recovered.
   full-buffer guards decline; invalid geometry, the depth limit during traversal
   and the chunk-chain bounds fail. Chunks with compiled frames cover the
   interpreted-to-compiled sender-SP hand-off, inline scopes, the depth limit
-  inside an inline chain and deoptimized frames. A fault inside `append` is
-  recovered and counted as failed.
+  inside an inline chain and deoptimized frames. An interpreted bytecode pointer
+  outside its method's code fails, also when read one slot off. A fault inside
+  `append` is recovered and counted as failed.
 - `walkVmAttribution_ut.cpp` checks that freeze/thaw-marked frames keep their
   symbols in walkVM and in the FP/DWARF native-trace conversion.
 - `NestedContinuationTransitionTest` holds real child-publication and child-return
