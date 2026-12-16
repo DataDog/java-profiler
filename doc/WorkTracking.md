@@ -154,8 +154,6 @@ telemetry with the baseline. Fix the implementation, not the agreed expectation.
 Record checks as `passed`, `failed`, `blocked` or `inconclusive`. Keep observed
 results separate from interpretation. Record unsupported verification as a gap;
 affected checks stay `blocked` or `inconclusive`. Missing evidence is not a pass.
-Rerun checks on a changed candidate before reporting them as passed, unless
-their results carry forward.
 
 <a id="carry-forward"></a>**Carry forward.** A check's result at an earlier
 commit carries forward to a follow-up commit in two cases:
@@ -171,10 +169,13 @@ commit carries forward to a follow-up commit in two cases:
 A check's own test code, fixtures, workload and harness flags are always on its
 checked path. Record each carry-over beside the evidence: the earlier commit,
 the diff range, the case and the reason. The engineer can veto a carry-over; the
-check then reruns. A carried-forward result is current for the new candidate. It
-is not `inconclusive` and does not stop the work. An earlier result that does not
-carry forward is `inconclusive` for the new candidate until the check reruns.
+check then reruns. A carried-forward result is current for the new candidate.
 Review verdicts follow the `pre-pr-review` skill, not this rule.
+
+An earlier `blocked` result stays `blocked`. Any other earlier result that does
+not carry forward is stale until the check reruns on the new candidate. Report a
+stale result as `inconclusive`, with the earlier commit and its result, and never
+as passed. A stale result does not stop the work.
 
 Once the required pre-deployment checks have passing results, the agent session
 that coordinated Build and Test launches a fresh verifier if supported. Pass the

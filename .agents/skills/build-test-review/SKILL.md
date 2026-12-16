@@ -102,9 +102,8 @@ for the build. The `ticket-writing` skill applies to every ticket edit and comme
    Evidence binds to a commit. After each new commit, the orchestrator decides for
    each earlier S3 result whether it
    [carries forward](../../../doc/WorkTracking.md#carry-forward), and records each
-   carry-over on the ticket. Every other earlier S3 result is `inconclusive` for the
-   new candidate until S3 runs on it. After each step, update the checklist on the
-   ticket.
+   carry-over on the ticket. Every other earlier S3 result is stale under that rule
+   until S3 runs on it. After each step, update the checklist on the ticket.
 
 5. **Stops.** Stop and ask the engineer when:
    - a finding or a test result needs a change to the accepted Design or acceptance
