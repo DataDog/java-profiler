@@ -153,9 +153,13 @@ scenario_status() {
   fi
 }
 
+SCAN_N=0
 for config_dir in "${RESULTS_DIR}"/*; do
-  [ -d "${config_dir}" ] || continue
+  SCAN_N=$((SCAN_N + 1))
+  log_info "DEBUG scan#${SCAN_N}: dir=${config_dir}"
+  [ -d "${config_dir}" ] || { log_info "DEBUG scan#${SCAN_N}: not a dir"; continue; }
   config_name=$(basename "${config_dir}")
+  log_info "DEBUG scan#${SCAN_N}: config=${config_name}"
   # Stale artifacts must not turn a not-scheduled combination into test coverage.
   if quarantine_cell_not_applicable "${config_name%-jdk*}" "${config_name##*-jdk}"; then
     continue
@@ -185,6 +189,7 @@ for config_dir in "${RESULTS_DIR}"/*; do
     fi
   fi
 
+  log_info "DEBUG scan#${SCAN_N}: s1=${s1_status} s2=${s2_status}"
   QUAR_CFG_ENTRIES=""
   scenario_status "${config_name}" "profiler-only" "${s1_status}" "${s1_log}"
   s1_status="${SCENARIO_STATUS_OUT}"
@@ -222,6 +227,7 @@ for config_dir in "${RESULTS_DIR}"/*; do
   QUARANTINED_ENTRIES+="${QUAR_CFG_ENTRIES}"
 done
 
+log_info "DEBUG scan done: iterations=${SCAN_N} recorded=${#RESULT_CONFIGS[@]}"
 # Quarantined scenarios are observed results too: a run whose only outcomes
 # are quarantined (every cell otherwise incomplete, so TOTAL is 0) must still
 # render its quarantine details, not the "no results were produced" branch.
