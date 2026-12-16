@@ -550,7 +550,10 @@ def poll_once(pr_number, now):
                 # Checkpoint per lookup: a budget expiry mid-loop must not refetch the
                 # already-resolved names on every later poll.
                 save(st)
-            run["workflow"] = st["wf_cache"][str(rid)]
+            if st["wf_cache"][str(rid)]:
+                # An unresolvable run keeps no workflow key: the dedup key then falls back
+                # to its own check suite instead of merging unrelated unresolved runs.
+                run["workflow"] = st["wf_cache"][str(rid)]
 
         try:
             d = policy.decide(state_view, snap, make_trusted(st, snap["pr"]["author_id"], snap["pr"]["author"]), now,

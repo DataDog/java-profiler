@@ -70,11 +70,15 @@ def _check_key(run):
     """Attempts of one logical check share the producing Checks app, display name and
     workflow: the display name alone is not producer identity (two workflows can publish
     the same check name, and one workflow's newer result must not erase the other's
-    failure). The check suite id is deliberately not part of the key: a re-triggered
-    workflow publishes a new suite, and a newer run there must supersede an older failed
-    one of the same workflow. Unresolvable workflows normalize to "" so mixed keys stay
-    sortable; "" groups only with other unresolvable runs of the same name."""
-    return ((run.get("app") or {}).get("id"), run.get("name"), run.get("workflow") or "")
+    failure). The check suite id is deliberately not part of the key for resolved runs:
+    a re-triggered workflow publishes a new suite, and a newer run there must supersede
+    an older failed one of the same workflow. Runs whose workflow could not be resolved
+    fall back to their own suite, so unresolved attempts stay distinct instead of one
+    newer success erasing an older unrelated failure."""
+    wf = run.get("workflow")
+    if not wf:
+        wf = str((run.get("check_suite") or {}).get("id") or "")
+    return ((run.get("app") or {}).get("id"), run.get("name"), wf)
 
 
 def dedupe_checks(check_runs):

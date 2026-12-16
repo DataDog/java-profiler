@@ -304,13 +304,17 @@ class PolicyTest(unittest.TestCase):
 
     def test_check_suite_change_supersedes_an_older_failed_run(self):
         # A re-triggered workflow publishes a new check suite; its newer result must
-        # replace the older suite's failure instead of keeping CI pending forever.
-        old = gha_run("build", "failure", run_id=5, started_at="2026-01-01T00:00:00Z")
-        new = gha_run("build", "success", run_id=6, started_at="2026-01-02T00:00:00Z")
+        # replace the older suite's failure instead of keeping CI pending forever. The
+        # CLI resolves the workflow name for both runs, so the key is workflow-scoped.
+        old = dict(gha_run("build", "failure", run_id=5, started_at="2026-01-01T00:00:00Z"),
+                   workflow="CI Run")
+        new = dict(gha_run("build", "success", run_id=6, started_at="2026-01-02T00:00:00Z"),
+                   workflow="CI Run")
         d = P.ci_summary([old, new], snap()["statuses"])
         self.assertEqual(d["state"], "green")
         # An in-flight run in yet another suite still wins over every completed one.
-        live = gha_run("build", status="in_progress", run_id=7, started_at="2026-01-01T12:00:00Z")
+        live = dict(gha_run("build", status="in_progress", run_id=7, started_at="2026-01-01T12:00:00Z"),
+                    workflow="CI Run")
         d = P.ci_summary([old, new, live], snap()["statuses"])
         self.assertEqual(d["state"], "pending")
 
@@ -871,6 +875,25 @@ class CliTest(unittest.TestCase):
                      "GET repos/o/r/actions/runs/6": {"name": "CI Run", "head_sha": head}})
         self.cli("wait", "--immediate", "--max-wait", "0")
         self.assertEqual(self.cli("status")["facts"]["ci"], "red")
+
+    def test_unresolved_runs_fall_back_to_their_own_suite(self):
+        # A lookup that answers 404 leaves the workflow unresolved; the run then groups by
+        # its own check suite, so a newer successful unresolved run of one suite can never
+        # erase an older failure of another suite publishing the same check name.
+        self.cli("start")
+        head = self.head
+        failed = self.gha_run("fuzz", "failure", run_id=5)  # actions/runs/5 not routed
+        newer = dict(self.gha_run("fuzz", "success", run_id=6), started_at="2026-01-02T00:00:00Z")
+        self.routes({"GET repos/o/r/commits/%s/check-runs" % head: {"check_runs": [failed, newer]},
+                     "GET repos/o/r/actions/runs/6": {"head_sha": head}})  # 404: no name
+        self.cli("wait", "--immediate", "--max-wait", "0")
+        self.assertEqual(self.cli("status")["facts"]["ci"], "red")
+        # Two attempts of the SAME suite still supersede each other.
+        same = dict(self.gha_run("fuzz", "success", run_id=7), started_at="2026-01-02T00:00:00Z")
+        same["check_suite"] = failed["check_suite"]
+        self.routes({"GET repos/o/r/commits/%s/check-runs" % head: {"check_runs": [failed, same]}})
+        self.cli("wait", "--immediate", "--max-wait", "0")
+        self.assertEqual(self.cli("status")["facts"]["ci"], "green")
 
     def test_worker_writes_refuse_a_stopped_run(self):
         self.cli("start")
