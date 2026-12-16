@@ -70,6 +70,14 @@ log_info "DEBUG ls ${RESULTS_DIR}:"
 ls -la "${RESULTS_DIR}" 2>&1 | head -n 10 || true
 log_info "DEBUG find logs anywhere:"
 find . -maxdepth 3 -name "profiler-only-*.log" 2>/dev/null | head -n 5 || true
+log_info "DEBUG inside one config dir:"
+D="$(ls -d "${RESULTS_DIR}"/*/ 2>/dev/null | head -1)"
+echo "D=$D"
+ls -la "$D" 2>&1 | head -n 15 || true
+log_info "DEBUG archive of that dir? find deeper:"
+find "${RESULTS_DIR}" -maxdepth 4 -type f 2>/dev/null | head -n 10 || true
+log_info "DEBUG total files under results:"
+find "${RESULTS_DIR}" -type f 2>/dev/null | wc -l
 
 # Config -> status map, kept as parallel indexed arrays: macOS /bin/bash is
 # 3.2, which has no associative arrays (no 'declare -A').
