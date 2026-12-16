@@ -37,7 +37,8 @@ GIT_STATE_CHANGE = re.compile(r"\bgit\b[^\n;&|]*?\s(commit|switch|checkout|rebas
 # text does not pair with a "$(" in a later argument. Single-quoted targets are
 # literal in bash and never run substitutions.
 REDIRECTION_SUBST = re.compile(
-    r"[0-9]*[<>]{1,2}&?[ \t]*"
+    r"(?:^|[\s;&|()])"
+    r"[0-9]*(?<!\\\\)[<>]{1,2}&?[ \t]*"
     r"[^ \t;&|()\n`]*"
     r"(\$(?=\()|`)"
 )
@@ -134,6 +135,175 @@ def trusted_policy_commit(cwd):
         if oid:
             return oid, hint
     return None, hint
+
+
+def _lex_shell(text):
+    """[(kind, start, end)] over `text` per bash's token rules. Kinds:
+    "comment" (# at a word boundary to end of line), "redir" (redirection operator
+    with optional fd digits -- the target word is NOT included), "sub" ($( ) or
+    backtick command substitution -- the body is opaque, nested quotes are skipped),
+    "op" (; & | parentheses and newlines -- command boundaries), "data" (quoted
+    spans, including the delimiters, and bare words). Substitutions inside double
+    quotes are emitted separately from their literal parts, because bash expands
+    them there; single-quoted text never contains them. Unterminated constructs are
+    emitted as data for the rest of the line, failing toward data."""
+    spans = []
+    word_start = True
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "\\" and i + 1 < n:
+            # an escaped character (\>, \<, ...) is data, never an operator
+            i += 2
+            word_start = False
+            continue
+        if ch == "#" and word_start:
+            end = text.find("\n", i)
+            end = n if end == -1 else end
+            spans.append(("comment", i, end))
+            i = end
+            word_start = True
+            continue
+        if ch in "<>":
+            start = i
+            if word_start:
+                while start > 0 and text[start - 1].isdigit():
+                    start -= 1
+            j = i
+            while j < n and text[j] in "<>&":
+                j += 1
+            op_text = text[start:j]
+            if op_text != "<<" and text[j:j + 1] != "(":
+                spans.append(("redir", start, j))
+                i = j
+                word_start = True
+                continue
+            spans.append(("op", start, j))
+            i = j
+            word_start = False
+            continue
+        if ch in ";&|()":
+            j = i + 1
+            while j < n and text[j] == ch and ch in ";&":
+                j += 1
+            spans.append(("op", i, j))
+            i = j
+            word_start = True
+            continue
+        if ch == "\n":
+            spans.append(("op", i, i + 1))
+            i += 1
+            word_start = True
+            continue
+        if ch == "'":
+            j = i + 1
+            while j < n and text[j] != "'":
+                j += 1
+            end = min(j + 1, n)
+            spans.append(("data", i, end))
+            i = end
+            word_start = False
+            continue
+        if ch == "$" and text[i + 1:i + 2] == "'":
+            j = i + 2
+            while j < n and text[j] != "'":
+                if text[j] == "\\":
+                    j += 1
+                j += 1
+            end = min(j + 1, n)
+            spans.append(("data", i, end))
+            i = end
+            word_start = False
+            continue
+        if ch == '"' or (ch == "$" and text[i + 1:i + 2] == '"'):
+            start = i
+            j = i + (2 if ch == "$" else 1)
+            while j < n and text[j] != '"':
+                if text[j] == "\\":
+                    j += 2
+                    continue
+                if text[j] == "$" and text[j + 1:j + 2] == "(":
+                    if j > start:
+                        spans.append(("data", start, j))
+                    sub_start = j
+                    depth = 1
+                    j += 2
+                    while j < n and depth:
+                        c = text[j]
+                        if c in "'\"":
+                            q = c
+                            j += 1
+                            while j < n and text[j] != q:
+                                if q == '"' and text[j] == "\\":
+                                    j += 1
+                                j += 1
+                        elif c == "(":
+                            depth += 1
+                        elif c == ")":
+                            depth -= 1
+                        j += 1
+                    spans.append(("sub", sub_start, min(j, n)))
+                    start = min(j, n)
+                    j -= 1
+                    continue
+                if text[j] == "`":
+                    if j > start:
+                        spans.append(("data", start, j))
+                    k = j + 1
+                    while k < n and text[k] != "`":
+                        if text[k] == "\\":
+                            k += 1
+                        k += 1
+                    spans.append(("sub", j, min(k + 1, n)))
+                    start = min(k + 1, n)
+                    j = start
+                    continue
+                j += 1
+            end = min(j + 1, n)
+            spans.append(("data", start, end))
+            i = end
+            word_start = False
+            continue
+        if ch == "$" and text[i + 1:i + 2] == "(":
+            sub_start = i
+            depth = 1
+            j = i + 2
+            while j < n and depth:
+                c = text[j]
+                if c in "'\"":
+                    q = c
+                    j += 1
+                    while j < n and text[j] != q:
+                        if q == '"' and text[j] == "\\":
+                            j += 1
+                        j += 1
+                elif c == "(":
+                    depth += 1
+                elif c == ")":
+                    depth -= 1
+                j += 1
+            spans.append(("sub", sub_start, min(j, n)))
+            i = min(j, n)
+            word_start = False
+            continue
+        if ch == "`":
+            j = i + 1
+            while j < n and text[j] != "`":
+                if text[j] == "\\":
+                    j += 1
+                j += 1
+            spans.append(("sub", i, min(j + 1, n)))
+            i = min(j + 1, n)
+            word_start = False
+            continue
+        if ch == "\\" and i + 1 < n:
+            spans.append(("data", i, i + 2))
+            i += 2
+            word_start = False
+            continue
+        word_start = ch in " \t"
+        i += 1
+    return spans
 
 
 def _strip_shell_noise(text):
@@ -323,6 +493,31 @@ def strip_quoted_literals(command):
     text = "".join(masked)
     candidate = text.strip(" \t\n")
     return text if simple and "\n" not in candidate and SIMPLE_PR.match(candidate) else "".join(out)
+
+
+def _is_plain_gh(text):
+    return bool(SIMPLE_PR.match(text))
+
+
+def redirect_substitution(text):
+    """True when a redirection's target runs a command substitution: the target
+    executes while the gated gh command runs. For plain gh calls a lexer-based
+    walk identifies the actual redirect operators (no false positives on ">" in
+    quoted titles); for compound commands a conservative raw-text scan catches
+    the pattern even inside quoted wrappers like bash -c."""
+    if not _is_plain_gh(text):
+        return bool(re.search(r"[<>][ \t]*[^;\n]*?\$\(", text))
+    spans = _lex_shell(text)
+    in_target = False
+    for kind, s, e in spans:
+        if kind == "redir":
+            in_target = True
+        elif kind == "sub":
+            if in_target:
+                return True
+        elif kind == "op":
+            in_target = False
+    return False
 
 
 def words(text):
@@ -1040,6 +1235,9 @@ def main():
                      "which the check cannot see beforehand.\nRun `gh pr %s` as its own " \
                      "command." % sub
         elif REDIRECTION_SUBST.search(gate_text):
+            reason = "the redirection runs a command substitution, which the check " \
+                     "cannot see beforehand.\nRun the substitution as its own command."
+        elif redirect_substitution(typed):
             reason = "the redirection runs a command substitution, which the check " \
                      "cannot see beforehand.\nRun the substitution as its own command."
         else:

@@ -1309,6 +1309,12 @@ printf '%s' "$NO_REVIEW_BODY" > no-review.md
 export VIEW_EDIT_JSON=$(mk_edit_json no-review.md '["human_review:recommended"]')
 expect "hook masks a quoted redirect target" 0 "" \
   hook 'gh pr edit 12 --title "fix git checkout behavior" > "build log"'
+expect "hook allows an escaped angle bracket before a substitution" 0 "" \
+  hook 'gh pr edit 12 -b "\\> $(x)"'
+expect "hook gates a quoted redirect target with spaces and a substitution" 2 "command substitution" \
+  hook 'gh pr edit 12 --body-file no-review.md > "my dir/$(compute).txt"'
+expect "hook gates an unquoted substitution target" 2 "command substitution" \
+  hook 'gh pr edit 12 --body-file no-review.md >$(git push origin main)'
 expect "hook keeps a branch selector ending in digits before a redirect" 2 "$CONV_MSG" \
   hook 'gh pr edit feature42>/dev/null --body-file no-review.md'
 if grep -qxF 'pr view feature42 --json body,labels,author,url,isCrossRepository' "$GH_LOG"; then
