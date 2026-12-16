@@ -281,7 +281,7 @@ TEST(DwarfEhFrame, UnevaluableReturnAddressRulesReplaceASavedSlot) {
 TEST(DwarfEhFrame, LinkRegisterPlusZeroExpressionUsesTheLinkRegister) {
     if (DW_PC_EXPRESSION_SUPPORTED) GTEST_SKIP() << "breg<DW_REG_PC> names the pc on this architecture";
     // The CIE saves the return address in a slot; each FDE replaces it with an LR-relative
-    // expression. Only a complete one that evaluates to LR + 0 is the LR rule.
+    // expression. Only breg, then const-plus/minus pairs, worth LR + 0, is the LR rule.
     const uint8_t pc = DW_REG_PC, breg = uint8_t(0x70 + pc);
     const std::vector<std::pair<std::vector<uint8_t>, bool>> cases{
         {{0x16, pc, 2, breg, 0}, true},                    // DW_OP_breg30 0
@@ -289,6 +289,10 @@ TEST(DwarfEhFrame, LinkRegisterPlusZeroExpressionUsesTheLinkRegister) {
         {{0x16, pc, 5, breg, 8, 0x08, 8, 0x1c}, true},     // DW_OP_breg30 8; const1u 8; minus
         {{0x16, pc, 2, breg, 8}, false},                   // DW_OP_breg30 8
         {{0x16, pc, 5, breg, 0, 0x08, 8, 0x22}, false},    // DW_OP_breg30 0; const1u 8; plus
+        {{0x16, pc, 4, breg, 0, 0x08, 8}, false},          // a trailing const is the result
+        {{0x16, pc, 3, breg, 0, 0x1c}, false},             // minus without a const
+        {{0x16, pc, 5, 0x08, 8, breg, 8, 0x1c}, false},    // const before the breg: 8 - (LR + 8)
+        {{0x16, pc, 4, breg, 8, breg, 0}, false},          // a second breg
         {{0x16, pc, 3, breg, 0, 0x30}, false},             // DW_OP_lit0 is rejected
         {{0x16, pc, 2, breg, 0x80}, false},                // offset runs past the block
     };
@@ -306,6 +310,24 @@ TEST(DwarfEhFrame, LinkRegisterPlusZeroExpressionUsesTheLinkRegister) {
             EXPECT_EQ(static_cast<u32>(DW_REG_INVALID), row.cfa & 0xff);
         }
     }
+}
+
+TEST(DwarfEhFrame, LinkRegisterExpressionTruncationIsJudgedPerBlock) {
+    if (DW_PC_EXPRESSION_SUPPORTED) GTEST_SKIP() << "breg<DW_REG_PC> names the pc on this architecture";
+    const uint8_t pc = DW_REG_PC, breg = uint8_t(0x70 + pc);
+    const std::vector<uint8_t> truncated{0x16, pc, 2, breg, 0x80};  // offset runs past the block
+    // Rows: truncated; a saved slot, so equal rows do not merge; truncated again; LR + 0.
+    std::vector<uint8_t> code = truncated;
+    code.insert(code.end(), {0x41, uint8_t(0x80 | pc), 2, 0x41});
+    code.insert(code.end(), truncated.begin(), truncated.end());
+    code.insert(code.end(), {0x41, 0x16, pc, 2, breg, 0});
+    int count;
+    auto rows = parseInstructionRows(code, count, {uint8_t(0x80 | pc), 2});
+    ASSERT_GE(count, 4);
+    EXPECT_EQ(static_cast<u32>(DW_REG_INVALID), rows.get()[0].cfa & 0xff);
+    EXPECT_EQ(-16, rows.get()[1].pc_off);
+    EXPECT_EQ(static_cast<u32>(DW_REG_INVALID), rows.get()[2].cfa & 0xff) << "an earlier truncation hides none";
+    EXPECT_EQ(DW_LINK_REGISTER, rows.get()[3].pc_off) << "nor poisons a complete expression";
 }
 
 TEST(DwarfEhFrame, PcExpressionFollowsRememberedStateAndSameValue) {

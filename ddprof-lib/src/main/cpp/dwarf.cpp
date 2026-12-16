@@ -570,10 +570,10 @@ void DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         break;
       case DW_CFA_val_expression:
         if (getLeb() == DW_REG_PC) {
-          bool pc_relative;
-          int expr_off = parseExpression(&pc_relative);
-          // On aarch64 a complete LR-relative expression that evaluates to LR + 0 is LR itself.
-          bool link_register = !DW_PC_EXPRESSION_SUPPORTED && pc_relative && expr_off == 0;
+          bool breg_form;
+          int expr_off = parseExpression(&breg_form);
+          // On aarch64 an exactly evaluated LR-relative expression worth LR + 0 is LR itself.
+          bool link_register = !DW_PC_EXPRESSION_SUPPORTED && breg_form && expr_off == 0;
           if (DW_PC_EXPRESSION_SUPPORTED && expr_off != 0) {
             pc_off = INITIAL_PC_OFFSET;
             pc_expr = expr_off;
@@ -581,7 +581,7 @@ void DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
             pc_off = DW_LINK_REGISTER;
             pc_expr = 0;
           } else {
-            // A non-zero LR offset (aarch64) or an expression parseExpression rejected.
+            // Any other LR-relative result (aarch64), or an expression not evaluated exactly.
             pc_off = DW_PC_UNTRACKED;
             pc_expr = 0;
           }
@@ -639,16 +639,17 @@ void DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
   }
 }
 
-// Parse a limited subset of DWARF expressions, which is used in
-// DW_CFA_val_expression to point to the previous PC relative to the current PC.
-// Returns the offset of the previous PC from the current PC. *pc_relative is true
-// only when the whole block parsed, untruncated, and used DW_OP_breg<DW_REG_PC>.
-int DwarfParser::parseExpression(bool* pc_relative) {
+// Parse the DW_CFA_val_expression subset that offsets the previous PC from the current
+// one, and return that offset. *breg_form is true only for an untruncated block of
+// DW_OP_breg<DW_REG_PC> followed by const-then-plus/minus pairs, the shape this evaluates exactly.
+int DwarfParser::parseExpression(bool* breg_form) {
   int pc_off = 0;
   int tos = 0;
-  bool breg_pc = false;
+  // 0: expects the breg; 1: complete; 2: a const awaits plus/minus; -1: another shape.
+  int form = 0;
   bool was_truncated = _truncated;
-  if (pc_relative != nullptr) *pc_relative = false;
+  _truncated = false;
+  if (breg_form != nullptr) *breg_form = false;
 
   u32 len = getLeb();
   const char *end = _ptr + len;
@@ -664,44 +665,57 @@ int DwarfParser::parseExpression(bool* pc_relative) {
     switch (op) {
     case DW_OP_breg_pc:
       pc_off = getSLeb();
-      breg_pc = true;
+      form = form == 0 ? 1 : -1;
       break;
     case DW_OP_const1u:
       tos = get8();
+      form = form == 1 ? 2 : -1;
       break;
     case DW_OP_const1s:
       tos = (signed char)get8();
+      form = form == 1 ? 2 : -1;
       break;
     case DW_OP_const2u:
       tos = get16();
+      form = form == 1 ? 2 : -1;
       break;
     case DW_OP_const2s:
       tos = (short)get16();
+      form = form == 1 ? 2 : -1;
       break;
     case DW_OP_const4u:
     case DW_OP_const4s:
       tos = get32();
+      form = form == 1 ? 2 : -1;
       break;
     case DW_OP_constu:
       tos = getLeb();
+      form = form == 1 ? 2 : -1;
       break;
     case DW_OP_consts:
       tos = getSLeb();
+      form = form == 1 ? 2 : -1;
       break;
     case DW_OP_minus:
       pc_off -= tos;
+      form = form == 2 ? 1 : -1;
       break;
     case DW_OP_plus:
       pc_off += tos;
+      form = form == 2 ? 1 : -1;
       break;
     default:
       Log::warn("Unknown DWARF opcode 0x%x in %s", op, _name);
       _ptr = end;
+      _truncated = _truncated || was_truncated;
       return 0;
     }
   }
 
-  if (pc_relative != nullptr) *pc_relative = breg_pc && _truncated == was_truncated;
+  // Truncation is judged for this block alone, then merged back into the parser's state.
+  bool truncated = _truncated;
+  _truncated = truncated || was_truncated;
+  if (breg_form != nullptr) *breg_form = form == 1 && !truncated;
   return pc_off;
 }
 
