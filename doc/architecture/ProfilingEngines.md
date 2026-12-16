@@ -594,11 +594,18 @@ clear membership and eagerly reset all tracker slots. Same-recording context tra
 original fields; see [TLSContext](TLSContext.md#retained-unowned-wall-context).
 
 Timer backing capacity is accounted with allocation deltas and retracted on exit,
-not by replacing the shared `NM_WALLCLOCK` gauge. The tracker's slots and context sidecars
-are allocated lazily and kept until tracker destruction. In-flight owner hooks can carry
-slot IDs across `stop()`, so this backing outlives the recording; it is charged to its own
-`NM_WALL_BLOCK_TRACKER` category because `NM_WALLCLOCK` reads 0 when idle.
-Block-slot allocation failure leaves suppression inactive; a later registration retries.
+not by replacing the shared `NM_WALLCLOCK` gauge. The tracker stores its per-slot
+state and context sidecars in 256-slot chunks, indexed like the `ThreadFilter` chunks.
+Registry registration allocates the registered slot's block chunk, and its context chunk
+while unowned context retention is enabled, under the registry lock. A chunk is
+release-published once and kept until tracker destruction. Signal-handler and timer
+lookups acquire-load the chunk pointer; an unallocated chunk reads as no state.
+Full resets and root walks visit only allocated chunks; each block chunk holds the root
+bits of its own slots, so a root never names an unallocated chunk. In-flight owner hooks
+can carry slot IDs across `stop()`, so this backing outlives the recording; it is charged
+to its own `NM_WALL_BLOCK_TRACKER` category because `NM_WALLCLOCK` reads 0 when idle.
+Block-chunk allocation failure leaves suppression inactive for that chunk; a later
+registration of a slot in it retries.
 Context boundaries skip clean owned-run writes and retain unowned context and epoch segments.
 
 `stop()` clears `_running`, wakes the thread with `pthread_kill(WAKEUP_SIGNAL)`

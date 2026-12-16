@@ -571,7 +571,7 @@ public:
 private:
   void timerLoop() override {
     auto collect = [](std::vector<ThreadEntry>& entries) {
-      for (int tid = 1; tid <= 32; ++tid) entries.push_back({tid, nullptr, -1, 0, 0});
+      for (int tid = 1; tid <= 32; ++tid) entries.push_back({tid, -1, nullptr, 0, 0});
     };
     auto sample = [](ThreadEntry, int&, int&, int&, int&, bool) {
       return WallClockCandidateOutcome::SIGNAL_SENT;

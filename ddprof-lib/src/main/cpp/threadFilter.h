@@ -349,6 +349,8 @@ private:
     bool indexOrRollback(Slot& slot, SlotID slot_id, int tid);
     void refreshSlotForRecording(SlotID slot_id, Slot* slot, RecordingEpoch epoch,
                                   u64 logical_window_state);
+    // Allocates the tracker chunk holding slot_id; called under _registry_lock.
+    void ensureBlockStateLocked(SlotID slot_id);
     // False if the index could not be allocated; it then stays null.
     bool ensureTidIndexLocked();
     void unregisterThreadLocked(SlotID slot_id, int expected_tid = -1);
@@ -360,12 +362,14 @@ private:
 };
 
 // Snapshot entry produced by ThreadFilter::collect for the wall-clock timer.
+// The two ints lead so the entry packs into 32 bytes with no padding.
 struct ThreadEntry {
     int tid;
-    ThreadFilter::Slot* slot;
     ThreadFilter::SlotID slot_id;
+    ThreadFilter::Slot* slot;
     u64 lifecycle_generation;
     ThreadFilter::RecordingEpoch recording_epoch;
 };
+static_assert(sizeof(ThreadEntry) == 32, "ThreadEntry must stay padding-free");
 
 #endif // _THREADFILTER_H

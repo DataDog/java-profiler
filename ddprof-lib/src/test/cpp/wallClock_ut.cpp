@@ -87,7 +87,7 @@ private:
             single += count == 1;
             large += count > 16;
             for (size_t tid = 1; tid <= count; ++tid) {
-                entries.push_back(ThreadEntry{static_cast<int>(tid), nullptr, -1, 0, 0});
+                entries.push_back(ThreadEntry{static_cast<int>(tid), -1, nullptr, 0, 0});
             }
             std::this_thread::sleep_for(std::chrono::microseconds(100));
         };
@@ -276,7 +276,7 @@ private:
 class WallClockAccountingTest : public ::testing::Test {
 protected:
     void SetUp() override {
-        ASSERT_TRUE(tracker.ensureAllocated());
+        ASSERT_TRUE(tracker.ensureAllocated(0));
         tracker_bytes = NativeMem::live(NM_WALL_BLOCK_TRACKER);
         ASSERT_GT(tracker_bytes, 0);
         original = NativeMem::live(NM_WALLCLOCK);
@@ -402,7 +402,7 @@ private:
         int visited_count = 0;
         auto collect = [](std::vector<ThreadEntry>& entries) {
             for (int tid = 1; tid <= kPoolSize; ++tid) {
-                entries.push_back(ThreadEntry{tid, nullptr, -1, 0, 0});
+                entries.push_back(ThreadEntry{tid, -1, nullptr, 0, 0});
             }
         };
         auto sample = [&](ThreadEntry entry, int&, int&, int&, int& lookups, bool) {
@@ -596,7 +596,7 @@ TEST_F(WallClockCapacityTest, ExhaustionKeepsSendingSignalsAcrossRecordings) {
     for (int recording = 0; recording < 2; ++recording) {
         ASSERT_EQ(-1, registry.registerThread(tid));
         sampling_signal_received = 0;
-        ThreadEntry entry{tid, nullptr, -1, 0, 0};
+        ThreadEntry entry{tid, -1, nullptr, 0, 0};
         int failures = 0, exited = 0, denied = 0, lookups = 0;
         EXPECT_EQ(WallClockCandidateOutcome::SIGNAL_SENT,
                   clock.sampleThreadCommon(entry, failures, exited, denied, lookups,
@@ -633,7 +633,7 @@ TEST_F(WallClockCapacityTest, ProbeExhaustionDropsOptimizationNotSignal) {
     long long exhausted = Counters::getCounter(WC_PRECHECK_REGISTRY_PROBE_EXHAUSTED);
     sampling_signal_received = 0;
     AccountingWallClock clock;
-    ThreadEntry entry{tid, nullptr, -1, 0, 0};
+    ThreadEntry entry{tid, -1, nullptr, 0, 0};
     int failures = 0, exited = 0, denied = 0, lookups = 0;
     EXPECT_EQ(WallClockCandidateOutcome::SIGNAL_SENT,
               clock.sampleThreadCommon(entry, failures, exited, denied, lookups,
@@ -676,7 +676,7 @@ TEST_F(WallClockPrecheckSignalTest, InBudgetMetadataSuppressesOnlySampledOwnedRu
     ASSERT_NE(0u, tracker->enterBlockedRun(registry, slot_id, OSThreadState::SLEEPING));
     ASSERT_NE(nullptr, tracker->slotForId(slot_id));
     AccountingWallClock clock;
-    ThreadEntry entry{OS::threadId(), nullptr, -1, 0, 0};
+    ThreadEntry entry{OS::threadId(), -1, nullptr, 0, 0};
     int failures = 0, exited = 0, denied = 0, lookups = 0;
     unsigned probes = registry->tidIndexProbesForTest();
     long long exhausted = Counters::getCounter(WC_PRECHECK_REGISTRY_PROBE_EXHAUSTED);
