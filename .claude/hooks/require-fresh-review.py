@@ -32,8 +32,9 @@ SIMPLE_PR = re.compile(r"gh[ \t]+(?:(?:-R[ \t]*|--repo(?:=|[ \t]+))[^ \t]+[ \t]+
 GIT_STATE_CHANGE = re.compile(r"\bgit\b[^\n;&|]*?\s(commit|switch|checkout|rebase|reset|"
                               r"merge|cherry-pick|am|pull|revert|stash|restore)\b")
 # A redirection whose target runs a command substitution executes it while the gated
-# gh command runs, so it gets its own guard regardless of the substituted command.
-REDIRECTION_SUBST = re.compile(r"[0-9]*[<>]{1,2}&?[ \t]*(\"[^\"]*|'[^']*|&?[^;\\n]*?)?(\$(\()|`)")
+# gh command runs, so it gets its own guard regardless of the substituted command;
+# redirect_substitution() detects it with a quote-aware walk (a regex cannot pair the
+# operator with its own target without also pairing a ">" inside quoted gh arguments).
 # What an exempted command must spell its target as: no host aliases or other forms.
 OWNER_REPO = re.compile(r"[\w.-]+/[\w.-]+")
 PR_URL = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/\d+/?")
@@ -985,6 +986,72 @@ def evaluate(source, cwd, sub, args, command, pre, policy_commit=None):
     return "cannot check the review marker: %s\nRerunning the review will not help." % reason
 
 
+def redirect_substitution(text):
+    """True when an unquoted redirection's target runs a command substitution ($(")
+    or backticks), quoted or not: the target executes while the gated gh command
+    runs, so it gets its own guard regardless of the substituted command. Quote-aware
+    for the same reason the masking is: a ">" inside quoted gh arguments is title
+    text, not an operator."""
+    word_start = True
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        pair = text[i:i + 2]
+        if ch == "\\":
+            i += 2
+            word_start = False
+            continue
+        if ch in "'\"":
+            quote = ch
+            j = i + 1
+            while j < n and text[j] != quote:
+                if quote == '"' and text[j] == "\\":
+                    j += 1
+                j += 1
+            i = j + 1
+            word_start = False
+            continue
+        if ch == "$" and pair in ("$'", '$"'):
+            j = i + 2
+            while j < n and text[j] != "'":
+                if text[j] == "\\":
+                    j += 1
+                j += 1
+            i = j + 1
+            word_start = False
+            continue
+        redir_fd = r"[0-9]*[<>]{1,2}&?" if word_start else r"[<>]{1,2}&?"
+        m_redir = re.match(redir_fd + r"[ \t]*", text[i:])
+        if m_redir and not m_redir.group(0).startswith("<<"):
+            j = i + m_redir.end()
+            while j < n and text[j] in " \t":
+                j += 1
+            target = ""
+            if j < n and text[j] in "'\"":
+                q = text[j]
+                k = j + 1
+                while k < n and text[k] != q:
+                    k += 1
+                end = (k + 1) if k < n else n
+                target = text[j:end]
+                while end < n and text[end] not in " \t;&|()<>`'\"\n":
+                    target += text[end]
+                    end += 1
+            else:
+                m_target = re.match(r"[^\s;&|()<>]*", text[j:])
+                end = j + m_target.end()
+                target = text[j:end]
+            if (target == "$" and text[j + 1:j + 2] == "(") or "$(" in target \
+                    or "`" in target:
+                return True
+            word_start = True
+            i = end
+            continue
+        word_start = ch in " \t\n"
+        i += 1
+    return False
+
+
 def main():
     try:
         payload = json.load(sys.stdin)
@@ -1032,7 +1099,7 @@ def main():
             reason = "the command also changes git state (commit, switch, rebase, ...), " \
                      "which the check cannot see beforehand.\nRun `gh pr %s` as its own " \
                      "command." % sub
-        elif REDIRECTION_SUBST.search(gate_text):
+        elif redirect_substitution(typed):
             reason = "the redirection runs a command substitution, which the check " \
                      "cannot see beforehand.\nRun the substitution as its own command."
         else:

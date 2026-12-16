@@ -1319,6 +1319,10 @@ fi
 
 expect "hook keeps a substitution-bearing redirect target visible to the guard" 2 "command substitution" \
   hook 'gh pr edit 1095 >"$(git push origin main)"'
+expect "hook keeps an unquoted substitution target visible to the guard" 2 "command substitution" \
+  hook "gh pr edit 1095 >\$(git push origin main)"
+expect "hook allows a title containing > with a substitution in a gh argument" 0 "" \
+  hook 'gh pr create --title "a > b" --body "$(notes)"'
 expect "hook masks a plain quoted redirect target" 0 "" \
   hook 'gh pr edit 12 --title "fix git checkout behavior" > "build log"'
 
