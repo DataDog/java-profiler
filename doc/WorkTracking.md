@@ -183,6 +183,13 @@ result alone does not confirm coverage of the required checks.
   initial exposure, promotion and stop criteria, and recovery steps with a named
   owner. Specify a corrective action when rollback is not available.
 
+### PR handoff recovery
+
+A babysitter handoff is not evidence that a fix landed. The session's driver records
+which commit it intends to push. It records the landing before it posts fix replies.
+If interrupted, use the [driver's recovery rules](../utils/README.md#babysit-prpy);
+local `HEAD` alone does not establish what reached the PR.
+
 ### Verification substrate
 
 - **Local execution:** use the documented commands in the
