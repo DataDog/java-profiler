@@ -5,7 +5,7 @@ title: glibc-x64-openj9-jdk8
 
 ## glibc-x64-openj9-jdk8 - ❌ FAIL
 
-**Date:** 2026-12-16 16:09:32 EST
+**Date:** 2026-12-16 16:19:25 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: glibc-x64-openj9-jdk8
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 50 |
-| CPU Cores (end) | 48 |
+| CPU Cores (start) | 79 |
+| CPU Cores (end) | 79 |
 | Throttling | 0% |
 
 ### Test Results
@@ -38,36 +38,36 @@ title: glibc-x64-openj9-jdk8
 | Metric | Value |
 |--------|-------|
 | Status | FAIL |
-| CPU Samples | 1 |
-| Sample Rate | 0.02/sec |
-| Health Score | 1% |
-| Threads | 1 |
+| CPU Samples | 0 |
+| Sample Rate | 0.00/sec |
+| Health Score | 0% |
+| Threads | 0 |
 | Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (3 unique values: 46-50 cores)</summary>
+<summary>CPU Timeline (2 unique values: 77-79 cores)</summary>
 
 ```
-1797455091 50
-1797455096 50
-1797455101 50
-1797455106 50
-1797455111 50
-1797455116 50
-1797455121 50
-1797455126 50
-1797455131 50
-1797455136 50
-1797455141 50
-1797455146 48
-1797455151 48
-1797455156 48
-1797455161 48
-1797455166 48
-1797455171 46
-1797455176 46
-1797455181 48
-1797455186 48
+1797455676 79
+1797455681 79
+1797455686 79
+1797455691 79
+1797455696 79
+1797455701 79
+1797455706 79
+1797455711 79
+1797455716 79
+1797455721 79
+1797455726 79
+1797455731 79
+1797455736 79
+1797455741 79
+1797455746 77
+1797455751 77
+1797455756 77
+1797455761 77
+1797455766 77
+1797455771 77
 ```
 </details>
 
