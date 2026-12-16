@@ -575,7 +575,9 @@ void DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
             pc_off = INITIAL_PC_OFFSET;
             pc_expr = expr_off;
           } else {
-            // An LR-relative expression (aarch64, any offset) or one parseExpression rejected.
+            // End the walk rather than keep the rule in force, which may not locate the return address
+            // here. Reached on aarch64 by any such expression (LR-relative or rejected), on x86_64
+            // by one that evaluates to offset 0 or that parseExpression rejected.
             pc_off = DW_PC_UNTRACKED;
             pc_expr = 0;
           }
