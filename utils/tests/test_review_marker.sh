@@ -1083,6 +1083,14 @@ expect "hook blocks an edit that drops the assessment" 2 "$CONV_MSG" \
   hook "gh pr edit 12 --body-file no-review.md"
 expect "hook judges a literal --body edit" 2 "$CONV_MSG" hook 'gh pr edit 12 --body "no sections here"'
 expect "hook judges a quoted empty edit body" 2 "$CONV_MSG" hook 'gh pr edit 12 --body ""'
+expect "hook lets a redirect keep the title literal masked" 0 "" \
+  hook 'gh pr edit 12 --title "fix git checkout behavior" > log'
+expect "hook judges a quoted body starting with a hash" 2 "$CONV_MSG" \
+  hook 'gh pr edit 12 --body "## no sections"'
+expect "hook keeps a numeric selector before a redirection" 2 "$CONV_MSG" \
+  hook 'gh pr edit 42 --body "no sections here" > log'
+expect "hook keeps the ticket check when a create label is CSV-quoted" 2 "$TICKET_MSG" \
+  hook 'gh pr create --title Fix --body Details -l "bug,human_review:recommended"'
 expect "hook parses --repo before the selector" 2 "$CONV_MSG" \
   hook "gh pr edit --repo DataDog/java-profiler 12 --body-file no-review.md"
 expect "hook allows -R naming this repository" 0 "" \
