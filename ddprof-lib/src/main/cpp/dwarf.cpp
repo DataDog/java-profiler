@@ -569,12 +569,13 @@ void DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         skipLeb();
         break;
       case DW_CFA_val_expression:
-        if (getLeb() == DW_REG_PC) {
+        if (const char *reg = _ptr; getLeb() == DW_REG_PC) {
           const char *expr = _ptr;
           int expr_off = parseExpression();
-          // Exactly {length 2, DW_OP_breg<LR>, 0}: the return address is LR itself.
-          bool link_register = !DW_PC_EXPRESSION_SUPPORTED && _ptr - expr == 3 && expr[0] == 2 &&
-                               static_cast<u8>(expr[1]) == DW_OP_breg_pc && expr[2] == 0;
+          // Exactly {register LR, length 2, DW_OP_breg<LR>, 0}: the return address is LR itself.
+          // Each is one byte, so no LEB128 value can alias into this shape.
+          bool link_register = !DW_PC_EXPRESSION_SUPPORTED && expr - reg == 1 && _ptr - expr == 3 &&
+                               expr[0] == 2 && static_cast<u8>(expr[1]) == DW_OP_breg_pc && expr[2] == 0;
           if (DW_PC_EXPRESSION_SUPPORTED && expr_off != 0) {
             pc_off = INITIAL_PC_OFFSET;
             pc_expr = expr_off;

@@ -290,6 +290,7 @@ TEST(DwarfEhFrame, ZeroOffsetLinkRegisterExpressionUsesTheLinkRegister) {
         {{0x16, pc, 5, breg, 0, 0x08, 0, 0x22}, false},          // LR + 0 + 0: not canonical
         {{0x16, pc, 0x82, 0x80, 0x80, 0x80, 0x10, breg, 0}, false},  // a 5-byte length that reads 2
         {{0x16, pc, 3, breg, 0, 0x30}, false},                   // DW_OP_lit0 is rejected
+        {{0x16, uint8_t(0x80 | pc), 0x80, 0x80, 0x80, 0x10, 2, breg, 0}, false},  // register 2^32 + 30 reads 30
     };
     for (const auto& c : cases) {
         SCOPED_TRACE(testing::PrintToString(c.first));
