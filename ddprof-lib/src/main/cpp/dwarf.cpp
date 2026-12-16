@@ -570,18 +570,12 @@ void DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         break;
       case DW_CFA_val_expression:
         if (getLeb() == DW_REG_PC) {
-          bool breg_form;
-          int expr_off = parseExpression(&breg_form);
-          // On aarch64 an exactly evaluated LR-relative expression worth LR + 0 is LR itself.
-          bool link_register = !DW_PC_EXPRESSION_SUPPORTED && breg_form && expr_off == 0;
+          int expr_off = parseExpression();
           if (DW_PC_EXPRESSION_SUPPORTED && expr_off != 0) {
             pc_off = INITIAL_PC_OFFSET;
             pc_expr = expr_off;
-          } else if (link_register) {
-            pc_off = DW_LINK_REGISTER;
-            pc_expr = 0;
           } else {
-            // Any other LR-relative result (aarch64), or an expression not evaluated exactly.
+            // An LR-relative expression (aarch64, any offset) or one parseExpression rejected.
             pc_off = DW_PC_UNTRACKED;
             pc_expr = 0;
           }
@@ -639,25 +633,14 @@ void DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
   }
 }
 
-// Parse the DW_CFA_val_expression subset that offsets the previous PC from the current
-// one, and return that offset. *breg_form is true only for an untruncated block of
-// DW_OP_breg<DW_REG_PC> followed by const-then-plus/minus pairs, the shape this evaluates exactly.
-int DwarfParser::parseExpression(bool* breg_form) {
+// Parse a limited subset of DWARF expressions, which is used in
+// DW_CFA_val_expression to point to the previous PC relative to the current PC.
+// Returns the offset of the previous PC from the current PC.
+int DwarfParser::parseExpression() {
   int pc_off = 0;
   int tos = 0;
-  // pc_off and tos are 32-bit; the exact_* shadows are 64-bit and decide breg_form.
-  long long exact_off = 0;
-  long long exact_tos = 0;
-  // 0: expects the breg; 1: complete; 2: a const awaits plus/minus; -1: another shape.
-  int form = 0;
-  bool was_truncated = _truncated;
-  _truncated = false;
-  if (breg_form != nullptr) *breg_form = false;
 
-  const char *length = _ptr;
   u32 len = getLeb();
-  // Like an operand, a length LEB128 longer than 4 bytes may have lost bits above 32.
-  bool exact_length = _ptr - length <= 4;
   const char *end = _ptr + len;
   if (end > _section_end) {
     end = _section_end;
@@ -668,74 +651,45 @@ int DwarfParser::parseExpression(bool* breg_form) {
 
   while (_ptr < end) {
     u8 op = get8();
-    // A LEB128 longer than 4 bytes may have lost bits above 32 in getLeb/getSLeb.
-    const char *operand = _ptr;
     switch (op) {
     case DW_OP_breg_pc:
       pc_off = getSLeb();
-      exact_off = pc_off;
-      form = form == 0 && _ptr - operand <= 4 ? 1 : -1;
       break;
     case DW_OP_const1u:
-      exact_tos = tos = get8();
-      form = form == 1 ? 2 : -1;
+      tos = get8();
       break;
     case DW_OP_const1s:
-      exact_tos = tos = (signed char)get8();
-      form = form == 1 ? 2 : -1;
+      tos = (signed char)get8();
       break;
     case DW_OP_const2u:
-      exact_tos = tos = get16();
-      form = form == 1 ? 2 : -1;
+      tos = get16();
       break;
     case DW_OP_const2s:
-      exact_tos = tos = (short)get16();
-      form = form == 1 ? 2 : -1;
+      tos = (short)get16();
       break;
-    case DW_OP_const4u: {
-      u32 value = get32();
-      tos = value;
-      exact_tos = value;
-      form = form == 1 ? 2 : -1;
-      break;
-    }
+    case DW_OP_const4u:
     case DW_OP_const4s:
-      exact_tos = tos = get32();
-      form = form == 1 ? 2 : -1;
+      tos = get32();
       break;
-    case DW_OP_constu: {
-      u32 value = getLeb();
-      tos = value;
-      exact_tos = value;
-      form = form == 1 && _ptr - operand <= 4 ? 2 : -1;
+    case DW_OP_constu:
+      tos = getLeb();
       break;
-    }
     case DW_OP_consts:
-      exact_tos = tos = getSLeb();
-      form = form == 1 && _ptr - operand <= 4 ? 2 : -1;
+      tos = getSLeb();
       break;
     case DW_OP_minus:
-      pc_off = static_cast<int>(static_cast<u32>(pc_off) - static_cast<u32>(tos));
-      exact_off -= exact_tos;
-      form = form == 2 ? 1 : -1;
+      pc_off -= tos;
       break;
     case DW_OP_plus:
-      pc_off = static_cast<int>(static_cast<u32>(pc_off) + static_cast<u32>(tos));
-      exact_off += exact_tos;
-      form = form == 2 ? 1 : -1;
+      pc_off += tos;
       break;
     default:
       Log::warn("Unknown DWARF opcode 0x%x in %s", op, _name);
       _ptr = end;
-      _truncated = _truncated || was_truncated;
       return 0;
     }
   }
 
-  // Truncation is judged for this block alone, then merged back into the parser's state.
-  bool truncated = _truncated;
-  _truncated = truncated || was_truncated;
-  if (breg_form != nullptr) *breg_form = exact_length && form == 1 && !truncated && exact_off == pc_off;
   return pc_off;
 }
 
