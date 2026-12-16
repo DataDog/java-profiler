@@ -1571,6 +1571,13 @@ void Profiler::updateThreadName(jvmtiEnv *jvmti, JNIEnv *jni, jthread thread,
     jvmti->GetThreadInfo(thread, &thread_info) == 0) {
     jlong java_thread_id = JVMThread::javaThreadId(jni, thread);
     _thread_info.set(native_thread_id, thread_info.name, java_thread_id);
+    if (self && java_thread_id != 0) {
+      // Registration happens ONLY here, on the thread itself at
+      // ThreadStart: the tid is observed firsthand, and dump-time refresh
+      // must not re-register — a refresh racing ThreadEnd reclamation
+      // would resurrect a dead thread's mapping.
+      _thread_info.registerJavaToNative(java_thread_id, native_thread_id);
+    }
     jvmti->Deallocate((unsigned char *)thread_info.name);
   }
 }

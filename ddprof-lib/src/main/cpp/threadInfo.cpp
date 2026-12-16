@@ -18,8 +18,12 @@ void ThreadInfo::set(int tid, const char *name, u64 java_thread_id) {
     NativeMem::record(NM_THREAD_INFO, new_bytes - old_bytes);
   }
   _thread_ids[tid] = java_thread_id;
+}
+
+void ThreadInfo::registerJavaToNative(u64 java_thread_id, int native_tid) {
+  MutexLocker ml(_ti_lock);
   if (java_thread_id != 0) {
-    _java_to_native[java_thread_id] = tid;
+    _java_to_native[java_thread_id] = native_tid;
   }
 }
 

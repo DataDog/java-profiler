@@ -154,7 +154,9 @@ static DdprofGlobalSetup ddprof_global_setup;
         // by an earlier dump, and must be dropped by clearAll() at stop.
         ThreadInfo info;
         info.set(100, "main", 11);
+        info.registerJavaToNative(11, 100);
         info.set(200, "worker", 22);
+        info.registerJavaToNative(22, 200);
         ASSERT_EQ(100, info.nativeThreadForJavaId(11));
         ASSERT_EQ(200, info.nativeThreadForJavaId(22));
         ASSERT_EQ(-1, info.nativeThreadForJavaId(33));
@@ -174,12 +176,21 @@ static DdprofGlobalSetup ddprof_global_setup;
     }
 
     TEST(ThreadInfoTest, testJavaToNativeMappingRebind) {
-        // Re-registering the same java tid (a fresh set() from a later
-        // ThreadStart or dump refresh) must rebind the mapping, never
-        // accumulate duplicates.
+        // Re-registering the same java tid from a fresh ThreadStart must
+        // rebind the mapping, never accumulate duplicates. Dump-time
+        // refresh (set() without registerJavaToNative) must NOT touch the
+        // mapping — a refresh racing ThreadEnd reclamation would otherwise
+        // resurrect a dead thread's mapping.
         ThreadInfo info;
         info.set(100, "main", 11);
+        info.registerJavaToNative(11, 100);
         info.set(101, "main-rebound", 11);
+        info.registerJavaToNative(11, 101);
+        ASSERT_EQ(101, info.nativeThreadForJavaId(11));
+
+        // A dump-time refresh (set() only) over the same java tid leaves
+        // the registration alone.
+        info.set(102, "main-refreshed", 11);
         ASSERT_EQ(101, info.nativeThreadForJavaId(11));
     }
 
@@ -189,7 +200,9 @@ static DdprofGlobalSetup ddprof_global_setup;
         // tid belongs to the live successor and must survive.
         ThreadInfo info;
         info.set(100, "main", 11);
+        info.registerJavaToNative(11, 100);
         info.set(200, "worker", 22);
+        info.registerJavaToNative(22, 200);
 
         // Terminating tid 100 owns java tid 11: reclaimed.
         info.removeJavaToNative(11, 100);
@@ -198,6 +211,7 @@ static DdprofGlobalSetup ddprof_global_setup;
         // Java tid 22 rebound to tid 201 by a fresh ThreadStart: a removal
         // attempt naming the OLD tid (200) must not erase the new binding.
         info.set(201, "worker-rebound", 22);
+        info.registerJavaToNative(22, 201);
         info.removeJavaToNative(22, 200);
         ASSERT_EQ(201, info.nativeThreadForJavaId(22));
 

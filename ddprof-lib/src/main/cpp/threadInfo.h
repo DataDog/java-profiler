@@ -64,6 +64,13 @@ public:
   void set(int tid, const char *name, u64 java_thread_id);
   std::pair<std::shared_ptr<std::string>, u64> get(int tid);
 
+  // Registers the java tid → native tid pair from the thread's own
+  // ThreadStart callback — the only writer: the tid there comes from the
+  // thread itself, and dump-time name refresh must NOT re-register, or a
+  // refresh racing ThreadEnd reclamation would resurrect a dead thread's
+  // mapping (native-memory growth under thread churn).
+  void registerJavaToNative(u64 java_thread_id, int native_tid);
+
   // Returns the native tid recorded at ThreadStart for the given
   // java.lang.Thread.tid, or -1 when the mapping is unknown (thread never
   // passed through its own ThreadStart callback with profiling enabled).
