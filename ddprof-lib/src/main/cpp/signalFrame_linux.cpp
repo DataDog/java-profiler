@@ -47,9 +47,9 @@ SignalFrame::Result SignalFrame::decode(const void* pc, uintptr_t sp, uintptr_t 
                                         const CodeCache* library, SignalFrame& result) {
 #ifdef __aarch64__
     auto* ip = const_cast<uint32_t*>(static_cast<const uint32_t*>(pc));
-    // Decode only at the vDSO's restorer or the one the kernel reports for our handlers (musl's
-    // __restore_rt). Reading code at every native pc costs a cache miss per frame; any other
-    // restorer keeps the CFI/FP walk. This runs before any read, so other pcs read nothing.
+    // Outside the vDSO, decode only at the restorer the kernel reports for our handlers (musl's
+    // __restore_rt), comparing before any read: reading code at every native pc costs a cache
+    // miss per frame. Any other restorer keeps the CFI/FP walk.
     if (library == nullptr || !library->isVdso()) {
         auto* trusted = static_cast<const uint32_t*>(trustedRestorer());
         if (trusted == nullptr || (ip != trusted && ip != trusted + 1)) return Result::NOT_SIGNAL;

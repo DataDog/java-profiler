@@ -5,6 +5,7 @@
 
 #include <gtest/gtest.h>
 #include "codeCache.h"
+#include "counters.h"
 #include "dwarfStep.inline.h"
 #include "libraries.h"
 #include <array>
@@ -400,16 +401,33 @@ TEST_F(SignalFrameTest, UntrustedRestorersKeepTheFpWalk) {
     }
 }
 
-// Without a SafeAccess handler a code read here would crash the test.
+// A recovered code read bumps SAFEFETCH_FAILED: on a guard page the trusted restorer
+// costs one, an ordinary pc none.
 TEST_F(SignalFrameTest, OrdinaryNativePcsReadNoCode) {
+    ScopedSafeAccessHandler handler("SignalFrameTest.OrdinaryNativePcsReadNoCode");
+    GuardedPage page;
+    ASSERT_TRUE(page.ok());
+    auto* guard = reinterpret_cast<const uint32_t*>(page.guardStart());
+    TrustedRestorerScope trusted(guard);
+    alignas(16) SignalStack stack{};
+    uintptr_t sp = reinterpret_cast<uintptr_t>(stack.data());
+    uintptr_t bottom = reinterpret_cast<uintptr_t>(stack.data() + stack.size());
+    SignalFrame result{};
+    long long faults = Counters::getCounter(SAFEFETCH_FAILED);
+    EXPECT_EQ(SignalFrame::Result::NOT_SIGNAL, SignalFrame::decode(guard, sp, bottom, nullptr, result));
+    ASSERT_EQ(faults + 1, Counters::getCounter(SAFEFETCH_FAILED)) << "the trusted restorer is read";
+    EXPECT_EQ(SignalFrame::Result::NOT_SIGNAL, SignalFrame::decode(guard + 2, sp, bottom, nullptr, result));
+    EXPECT_EQ(faults + 1, Counters::getCounter(SAFEFETCH_FAILED)) << "an ordinary pc reads no code";
+}
+
+TEST_F(SignalFrameTest, TrustedRestorerOutsideVdsoRejectsAnInvalidFrame) {
     TrustedRestorerScope trusted(kernel_restorer + 1);
     alignas(16) SignalStack stack{};
-    const void* unmapped = reinterpret_cast<const void*>(0x5a5f00000908ULL);
-    SignalFrame result{stack.data(), caller_pc, 16, 32, leaf_code};
-    EXPECT_EQ(SignalFrame::Result::NOT_SIGNAL,
-              SignalFrame::decode(unmapped, reinterpret_cast<uintptr_t>(stack.data()),
+    savedContext(stack);
+    SignalFrame result{};
+    EXPECT_EQ(SignalFrame::Result::INVALID,
+              SignalFrame::decode(kernel_restorer + 1, reinterpret_cast<uintptr_t>(stack.data()) + 8,
                                   reinterpret_cast<uintptr_t>(stack.data() + stack.size()), nullptr, result));
-    EXPECT_EQ(caller_pc, result.pc);
 }
 
 TEST_F(SignalFrameTest, UnreadableCodeAtTheTrustedRestorerIsNotASignalFrame) {

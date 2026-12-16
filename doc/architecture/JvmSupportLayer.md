@@ -243,10 +243,11 @@ wall-clock engine has installed its handler, walks across a nested handler
 continue through that restorer. `OS::replaceCrashHandler` does not set it.
 A row explicitly marked as a signal frame follows its CFI instead. Other syscall
 numbers do not activate this fallback.
-`decode` compares the pc with these two restorers before it reads any code, so
-other native pcs read no code. Reading it at every native pc would cost a cache
-miss per frame. Any other restorer keeps its CFI or the FP-chain walk, which can
-drop the interrupted frame at that boundary.
+`decode` reads code only in the vDSO and at the trusted restorer. Elsewhere it
+compares the pc with the trusted restorer before any read, because reading code
+at every native pc would cost a cache miss per frame. Any other restorer keeps
+its CFI or the FP-chain walk. At that boundary the walk can drop the interrupted
+frame or report a wrong caller from a stale LR.
 
 The walker does not run the `enterSpecial` decoders below on each sample.
 `ContEntryTable` runs them once, at every instruction offset of the wrapper, and
