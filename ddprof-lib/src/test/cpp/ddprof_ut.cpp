@@ -155,7 +155,7 @@ static DdprofGlobalSetup ddprof_global_setup;
         ThreadInfo info;
         info.set(100, "main", 11);
         info.set(200, "worker", 22);
-        ASSERT_EQ(11, info.nativeThreadForJavaId(11));
+        ASSERT_EQ(100, info.nativeThreadForJavaId(11));
         ASSERT_EQ(200, info.nativeThreadForJavaId(22));
         ASSERT_EQ(-1, info.nativeThreadForJavaId(33));
 
@@ -181,6 +181,29 @@ static DdprofGlobalSetup ddprof_global_setup;
         info.set(100, "main", 11);
         info.set(101, "main-rebound", 11);
         ASSERT_EQ(101, info.nativeThreadForJavaId(11));
+    }
+
+    TEST(ThreadInfoTest, testJavaToNativeMappingReclaimAtThreadEnd) {
+        // onThreadEnd reclaims the mapping of the terminating thread — but
+        // only when it still points at that thread's tid: a rebound java
+        // tid belongs to the live successor and must survive.
+        ThreadInfo info;
+        info.set(100, "main", 11);
+        info.set(200, "worker", 22);
+
+        // Terminating tid 100 owns java tid 11: reclaimed.
+        info.removeJavaToNative(11, 100);
+        ASSERT_EQ(-1, info.nativeThreadForJavaId(11));
+
+        // Java tid 22 rebound to tid 201 by a fresh ThreadStart: a removal
+        // attempt naming the OLD tid (200) must not erase the new binding.
+        info.set(201, "worker-rebound", 22);
+        info.removeJavaToNative(22, 200);
+        ASSERT_EQ(201, info.nativeThreadForJavaId(22));
+
+        // Removal with the current tid erases it.
+        info.removeJavaToNative(22, 201);
+        ASSERT_EQ(-1, info.nativeThreadForJavaId(22));
     }
 
     TEST(AsyncSampleMutex, testAsyncSampleMutexInterleaving) {

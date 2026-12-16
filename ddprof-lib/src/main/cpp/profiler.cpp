@@ -142,6 +142,21 @@ void Profiler::onThreadEnd(jvmtiEnv *jvmti, JNIEnv *jni, jthread thread) {
     }
 
     updateThreadName(jvmti, jni, thread, false);
+    // Reclaim the java→native tid mapping recorded at this thread's
+    // ThreadStart: the thread is terminating, so no later dump can refresh
+    // it — leaving the entry would grow the map with every terminated
+    // thread. Must run AFTER updateThreadName above, whose set() would
+    // otherwise re-add the mapping. Only erased when it still points at
+    // this thread's tid: a rebound java tid belongs to the live successor.
+    if (thread != nullptr && JVMThread::hasJavaThreadId()) {
+      jlong java_thread_id = JVMThread::javaThreadId(jni, thread);
+      if (java_thread_id != 0) {
+        _thread_info.removeJavaToNative(java_thread_id, tid);
+      }
+      if (jni->ExceptionCheck()) {
+        jni->ExceptionClear();
+      }
+    }
     if (_reference_chains_active) {
       // Queue this thread's global ref for deferred deletion so a dead
       // thread's ref doesn't pin the Thread object or anchor a reused tid

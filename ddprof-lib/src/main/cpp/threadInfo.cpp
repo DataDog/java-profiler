@@ -29,6 +29,15 @@ int ThreadInfo::nativeThreadForJavaId(u64 java_thread_id) {
   return it != _java_to_native.end() ? it->second : -1;
 }
 
+void ThreadInfo::removeJavaToNative(u64 java_thread_id, int native_tid) {
+  MutexLocker ml(_ti_lock);
+  auto it = _java_to_native.find(java_thread_id);
+  // A rebound java tid belongs to the live replacement thread — leave it.
+  if (it != _java_to_native.end() && it->second == native_tid) {
+    _java_to_native.erase(it);
+  }
+}
+
 std::pair<std::shared_ptr<std::string>, u64> ThreadInfo::get(int threadId) {
   MutexLocker ml(_ti_lock);
   auto it = _thread_names.find(threadId);

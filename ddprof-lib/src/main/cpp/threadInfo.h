@@ -69,6 +69,11 @@ public:
   // passed through its own ThreadStart callback with profiling enabled).
   int nativeThreadForJavaId(u64 java_thread_id);
 
+  // Reclaims the mapping recorded for java_thread_id, but only when it
+  // still points at native_tid — a rebound java tid (a fresh ThreadStart
+  // overwrote it) belongs to the new thread and must survive.
+  void removeJavaToNative(u64 java_thread_id, int native_tid);
+
   void updateThreadName(int tid, std::function<std::string(int)> resolver);
 
   int size();
