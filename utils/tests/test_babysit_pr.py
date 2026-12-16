@@ -2672,6 +2672,92 @@ class CliTest(unittest.TestCase):
         self.assertIn("the push landed",
                       self.cli("resolve-handoff", "--drop-push", "--note", "x", rc=1)["reason"])
 
+    def test_drop_push_refuses_a_retryable_or_uncertain_intent(self):
+        self.cli("start")
+        wt = self.worker()
+        self.stage_fix(wt)
+        self.cli("apply-handoff")
+        self.write_marker()
+        self.interrupt_push(self.load_cli(), lambda *_: None)
+        # The remote never moved: the intent is retryable, not rejected.
+        self.assertIn("not a confirmed rejection",
+                      self.cli("resolve-handoff", "--drop-push", "--note", "x", rc=1)["reason"])
+        self.assertIsNotNone(self.cli("status")["pending_handoff"])
+        # An unreachable remote cannot prove a rejection either: the probe fails and
+        # the intent is kept for push-and-reply.
+        self.git("remote", "rename", "origin", "unreachable")
+        self.assertEqual(self.cli("resolve-handoff", "--drop-push", "--note", "x", rc=2)["result"],
+                         "error")
+        self.assertEqual(self.cli("status")["pending_handoff"]["phase"], "pushing")
+        self.git("remote", "rename", "unreachable", "origin")
+
+    def test_drop_push_restores_the_handoffs_acked_events(self):
+        self.routes({"GET repos/o/r/pulls/1/reviews": [{"id": 30, "user": AUTHOR,
+                                                        "state": "CHANGES_REQUESTED", "body": "v1"}]})
+        self.cli("start")
+        self.cli("wait", "--immediate", "--max-wait", "0")
+        key = self.queued_key("review:30")
+        wt = self.worker()
+        self.stage_fix(wt, ack=[key])
+        self.cli("apply-handoff")
+        self.write_marker()
+        self.interrupt_push(self.load_cli(), lambda *_: None)
+        other = os.path.join(self.tmp, "other")
+        sh("git", "clone", "-q", "-b", "topic", self.origin, other, cwd=self.tmp)
+        sh("git", "-c", "user.email=x@x", "-c", "user.name=x", "commit", "-q", "--allow-empty",
+           "-m", "rival", cwd=other)
+        sh("git", "push", "-q", "origin", "topic", cwd=other)
+        self.cli("resolve-handoff", "--drop-push", "--note", "confirmed rejection")
+        st = self.cli("status")
+        # The discarded fix's findings are queued again, not reported as handled.
+        self.assertIn(key, st["inbox"])
+        self.assertNotIn(key, st["surfaced"])
+
+    def test_decision_reply_from_the_session_checkout(self):
+        # The worker binding must not lock the session out of a waiting_parent run:
+        # the decision reply is the session's own step.
+        self.cli("start")
+        wt = self.worker()
+        self.write(os.path.join(self.tmp, "sum"), "question\n", root="/")
+        self.cli("stage-handoff", "--kind", "decision", "--summary-file", os.path.join(self.tmp, "sum"),
+                 cwd=wt)
+        self.write(os.path.join(self.tmp, "b"), "decided: option A", root="/")
+        out = self.cli("reply", "--to", "10", "--kind", "inline", "--body-file", os.path.join(self.tmp, "b"))
+        self.assertEqual(out["result"], "posted")
+
+    def test_poll_bits_trigger_rechecks_the_head(self):
+        self.cli("start")
+        mod = self.load_cli()
+        run_id = self.cli("status")["run_id"]
+        moved = "c" * 40
+        self.routes(dict(self.bits_routes("pending"),
+                         **{"GET repos/o/r/commits/%s/check-runs" % self.head:
+                            {"check_runs": [self.gha_run("g", "success")]}}))
+        pr_reads = []
+        real = mod.gh_api
+
+        def gh(path, *args, **kw):
+            res = real(path, *args, **kw)
+            if path == "repos/o/r/pulls/1":
+                pr_reads.append(res["head"]["sha"])
+                if len(pr_reads) == 2:
+                    res = dict(res, head=dict(res["head"], sha=moved))
+            return res
+
+        with unittest.mock.patch.object(mod, "gh_api", gh):
+            # No event to deliver: the only work the poll had was the skipped trigger.
+            self.assertIsNone(mod.poll_once(1, run_id))
+        # The trigger was skipped for the abandoned head; the next poll surfaces the move.
+        st = self.cli("status")
+        self.assertNotIn(self.head, st["bits_triggered"])
+        self.assertTrue(any("trigger skipped" in str(e) for e in st["run_log"]))
+
+    def test_status_reports_the_verified_base_remote(self):
+        self.cli("start")
+        st = self.cli("status")
+        self.assertEqual(st["base_remote"], "origin")
+        self.assertEqual(st["remote"], "origin")
+
     def test_push_revalidates_edited_reviews_and_reply_targets(self):
         self.routes({"GET repos/o/r/pulls/1/reviews": [{"id": 30, "user": AUTHOR,
                                                         "state": "CHANGES_REQUESTED", "body": "v1"}]})

@@ -392,13 +392,6 @@ def cmd_worktree(a):
     head = pr["head"]["sha"]
     if head != a.head:
         raise Refused("PR head changed; verify the new revision before creating a worker worktree")
-    with locked(a.pr) as (box, save):
-        st = box["state"]
-        if st is not None:
-            # Bind the run to this launch: a worker left behind by a relaunch runs from
-            # a stale worktree and must not keep submitting work for the run.
-            st["worker_dir"] = os.path.realpath(a.dir)
-            save(st)
     base = pr["head"]["ref"]
     base_repo = ((pr.get("base") or {}).get("repo") or {}).get("full_name")
     _, endpoint = trusted_remote({"base_repo": base_repo})
@@ -423,6 +416,16 @@ def cmd_worktree(a):
     rc, _, err = run(["git", "worktree", "add", "-b", candidate, a.dir, head], GIT_TIMEOUT_S)
     if rc != 0:
         raise Refused("git worktree add failed: %s" % err.strip()[-500:])
+    # Bind the run only after the worktree exists: a failed launch must not leave the
+    # run pointing at a directory that was never created, which would refuse the
+    # still-valid previous worker's writes.
+    with locked(a.pr) as (box, save):
+        st = box["state"]
+        if st is not None:
+            # A worker left behind by a relaunch runs from a stale worktree and must
+            # not keep submitting work for the run.
+            st["worker_dir"] = os.path.realpath(a.dir)
+            save(st)
     emit({"result": "created", "dir": a.dir, "branch": candidate, "head": head})
     return 0
 
@@ -616,12 +619,12 @@ def ensure_worker_marker(st):
     os.replace(tmp, path)
 
 
-def poll_once(pr_number, run_id):
+def poll_once(pr_number, run_id, budget_end=None):
     """Read and project under one lock so a concurrent poll or adoption cannot
     publish an older snapshot over the state it just accepted."""
     read_at = time.time()
     snap = snapshot(pr_number)  # network reads stay outside the state lock
-    with locked(pr_number) as (box, save):
+    with locked(pr_number, budget_end) as (box, save):
         st = require(box, pr_number)
         if st["run_id"] != run_id or st["status"] != "running":
             return {"outcome": st["status"]} if st["status"] != "running" else None
@@ -717,8 +720,14 @@ def poll_once(pr_number, run_id):
                 # stalls the run until the cap. The snapshot drove this action; re-read the
                 # PR so the request cannot fire for a head the PR abandoned meanwhile.
                 pr_now = gh_api("repos/%s/pulls/%d" % (REPO, pr_number))
-                if pr_now["state"] != "open" or pr_now["head"]["sha"] != act[1] \
-                        or act[1] != st["expected_head"]:
+                # The cap was checked before the re-read; the write is re-guarded after
+                # it, because the read itself consumed time.
+                if time.time() >= st["deadline_at"]:
+                    break
+                if pr_now["state"] != "open" or pr_now["head"]["sha"] != act[1]:
+                    # The projection only emits actions for the snapshot head, which is
+                    # the expected head; the re-read against the live PR is the check
+                    # that can actually fail here.
                     log(st, "Bits", "trigger skipped: head moved to `%s`" % pr_now["head"]["sha"][:9])
                     continue
                 gh_api("repos/%s/issues/%d/comments" % (REPO, pr_number), "POST",
@@ -816,7 +825,7 @@ def wait_loop(a, end):
             run_id = st["run_id"]
         if refresh:
             immediate = False
-            res = poll_once(a.pr, run_id)
+            res = poll_once(a.pr, run_id, budget_end=_budget_end)
             if res:
                 emit(res)
                 return 0
@@ -1001,7 +1010,11 @@ def cmd_trigger_bits(a):
         # The statuses read and the checks above take API calls: re-read the PR so the
         # request cannot fire for a head the PR abandoned between the two reads.
         pr_now = gh_api("repos/%s/pulls/%d" % (REPO, a.pr))
-        if pr_now["state"] != "open" or pr_now["head"]["sha"] != head or head != st["expected_head"]:
+        # The re-read lands after the cap check above: recheck immediately before the
+        # write it protects, or a slow read pushes the POST past the run's deadline.
+        if time.time() >= st["deadline_at"]:
+            raise Refused("the run's two-hour cap is reached; no review requested")
+        if pr_now["state"] != "open" or pr_now["head"]["sha"] != head:
             emit({"result": "head_moved", "event_head": head, "current": pr_now["head"]["sha"]})
             return 0
         gh_api("repos/%s/issues/%d/comments" % (REPO, a.pr), "POST", {"body": policy.BITS_TRIGGER})
@@ -1113,16 +1126,17 @@ def cmd_stage_handoff(a):
     if not summary.strip():
         raise Refused("a handoff needs a non-empty summary")
     replies = load_replies(a.replies_file)
+    for r in replies:
+        # Pin the version the drafted reply answers, outside the state lock: a reviewer
+        # who edits or deletes the finding before the push lands must not receive an
+        # answer to stale text. The reply loop re-checks the digest at post time.
+        d = target_digest({"pr": a.pr}, r["kind"], r["to"])
+        if d is None:
+            raise Refused("reply target %s %d no longer exists" % (r["kind"], r["to"]))
+        r["target_digest"] = d
     with locked(a.pr) as (box, save):
         st = require(box, a.pr)
         require_active(st)
-        for r in replies:
-            # Pin the version the drafted reply answers: a reviewer who edits or deletes
-            # the finding before the push lands must not receive an answer to stale text.
-            d = target_digest(st, r["kind"], r["to"])
-            if d is None:
-                raise Refused("reply target %s %d no longer exists" % (r["kind"], r["to"]))
-            r["target_digest"] = d
         if st.get("pending_handoff"):
             raise Refused("run is %s; a handoff is staged only from a running run" % st["status"])
         if a.kind == "fix" and (st["fix_rounds_used"] >= MAX_ROUNDS or time.time() >= st["deadline_at"]):
@@ -1673,17 +1687,33 @@ def cmd_resolve_handoff(a):
         st = require(box, a.pr)
         h = st.get("pending_handoff") or {}
         if a.drop_push:
-            # A confirmed rejection is recoverable: the probe proves the candidate is
-            # not on the branch and not merged, so the intent can never land. An error
-            # or an uncertain probe keeps the intent; only push-and-reply may act on it.
+            # A confirmed rejection is recoverable, but only the branch itself can
+            # prove it: the observed tip must be neither the lease base (a retry
+            # can still land), nor the candidate, nor a descendant of it. A missing
+            # or unreachable tip, a moved base or a probe error leave the intent
+            # for push-and-reply, which may still reconcile it.
             if not push_pending(st):
                 raise Refused("no push intent to drop")
-            if landing_recorded(st, h):
+            if landing_recorded(st, h) or h["phase"] != "pushing" or not h.get("candidate"):
                 raise Refused("the push landed; finish it with push-and-reply")
             pr = gh_api("repos/%s/pulls/%d" % (REPO, a.pr))
-            landed, _, _ = probe_landing(st, h, pr, saved_candidate(h))
+            landed, _, tip = probe_landing(st, h, pr, h["candidate"])
+            rejected = not landed and pr["state"] == "open" and tip \
+                and tip != h["base_head"] and not is_ancestor(h["candidate"], tip)
             if landed:
                 raise Refused("the push landed; finish it with push-and-reply")
+            if not rejected:
+                raise Refused("the push outcome is not a confirmed rejection; "
+                              "reconcile with push-and-reply or stop --park-push")
+            # The handoff's acknowledgments moved out of the inbox at staging; the
+            # queued work they represent is being discarded, so restore the events
+            # for the next worker instead of reporting the findings as handled.
+            for key in h.get("acks") or []:
+                ev = st["acked"].pop(key, None)
+                if ev is not None:
+                    st["inbox"][key] = ev
+                if key in st["surfaced"]:
+                    st["surfaced"].remove(key)
             st["pending_handoff"] = None
             st["status"], st["heartbeat_at"] = "running", 0
             st["next_poll_at"] = 0
@@ -1772,7 +1802,14 @@ def cmd_stop(a):
 
 def cmd_status(a):
     with locked(a.pr) as (box, _):
-        emit(require(box, a.pr))
+        st = require(box, a.pr)
+        # The session uses this ref for the rebase and pre-pr-review --base steps; the
+        # push remote is the head repository's, not the trusted base repository's.
+        try:
+            st["base_remote"] = trusted_remote(st)[0]
+        except EnvError:
+            st["base_remote"] = None  # the trust gate reports its own failure elsewhere
+        emit(st)
     return 0
 
 
