@@ -47,7 +47,7 @@ const int EMPTY_FRAME_SIZE = 0;
 const int LINKED_FRAME_SIZE = 0;
 const int LINKED_FRAME_CLANG_SIZE = 2 * DW_STACK_SLOT;  // clang uses different frame layout than GCC
 const int INITIAL_PC_OFFSET = DW_LINK_REGISTER;
-// DW_OP_breg30 names LR, not the pc: breg30 0 is the LR rule, any other such expression ends the walk.
+// DW_OP_breg30 names LR, not the pc: an expression worth LR + 0 is the LR rule, any other ends the walk.
 const bool DW_PC_EXPRESSION_SUPPORTED = false;
 
 #else
@@ -325,7 +325,7 @@ class DwarfParser {
     CieInfo resolveCie(const char* cie_ptr);
     void parseFde();
     void parseInstructions(u32 loc, const char* end, const CieInfo& cie, InitialRules* initial = nullptr);
-    int parseExpression();
+    int parseExpression(bool* pc_relative = nullptr);
 
     void addRecord(u32 loc, u32 cfa_reg, int cfa_off, int fp_off, int pc_off, u32 flags);
     FrameDesc* addRecordRaw(u32 loc, int cfa, int fp_off, int pc_off, u32 flags);

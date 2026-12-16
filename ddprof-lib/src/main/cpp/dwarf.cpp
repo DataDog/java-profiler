@@ -570,11 +570,10 @@ void DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         break;
       case DW_CFA_val_expression:
         if (getLeb() == DW_REG_PC) {
-          const char *expr = _ptr;
-          int expr_off = parseExpression();
-          // Exactly {length 2, DW_OP_breg<LR>, 0}: the return address is LR itself.
-          bool link_register = !DW_PC_EXPRESSION_SUPPORTED && _ptr - expr == 3 && expr[0] == 2 &&
-                               static_cast<u8>(expr[1]) == DW_OP_breg_pc && expr[2] == 0;
+          bool pc_relative;
+          int expr_off = parseExpression(&pc_relative);
+          // On aarch64 a complete LR-relative expression that evaluates to LR + 0 is LR itself.
+          bool link_register = !DW_PC_EXPRESSION_SUPPORTED && pc_relative && expr_off == 0;
           if (DW_PC_EXPRESSION_SUPPORTED && expr_off != 0) {
             pc_off = INITIAL_PC_OFFSET;
             pc_expr = expr_off;
@@ -642,10 +641,14 @@ void DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
 
 // Parse a limited subset of DWARF expressions, which is used in
 // DW_CFA_val_expression to point to the previous PC relative to the current PC.
-// Returns the offset of the previous PC from the current PC.
-int DwarfParser::parseExpression() {
+// Returns the offset of the previous PC from the current PC. *pc_relative is true
+// only when the whole block parsed, untruncated, and used DW_OP_breg<DW_REG_PC>.
+int DwarfParser::parseExpression(bool* pc_relative) {
   int pc_off = 0;
   int tos = 0;
+  bool breg_pc = false;
+  bool was_truncated = _truncated;
+  if (pc_relative != nullptr) *pc_relative = false;
 
   u32 len = getLeb();
   const char *end = _ptr + len;
@@ -661,6 +664,7 @@ int DwarfParser::parseExpression() {
     switch (op) {
     case DW_OP_breg_pc:
       pc_off = getSLeb();
+      breg_pc = true;
       break;
     case DW_OP_const1u:
       tos = get8();
@@ -697,6 +701,7 @@ int DwarfParser::parseExpression() {
     }
   }
 
+  if (pc_relative != nullptr) *pc_relative = breg_pc && _truncated == was_truncated;
   return pc_off;
 }
 

@@ -278,19 +278,34 @@ TEST(DwarfEhFrame, UnevaluableReturnAddressRulesReplaceASavedSlot) {
     }
 }
 
-TEST(DwarfEhFrame, ZeroOffsetLinkRegisterExpressionUsesTheLinkRegister) {
+TEST(DwarfEhFrame, LinkRegisterPlusZeroExpressionUsesTheLinkRegister) {
     if (DW_PC_EXPRESSION_SUPPORTED) GTEST_SKIP() << "breg<DW_REG_PC> names the pc on this architecture";
-    // The CIE saves the return address in a slot; the FDE replaces it with DW_OP_breg30 0.
-    const uint8_t pc = DW_REG_PC;
-    int count;
-    auto rows = parseInstructionRows({0x16, pc, 2, uint8_t(0x70 + pc), 0}, count, {uint8_t(0x80 | pc), 2});
-    ASSERT_GE(count, 1);
-    EXPECT_EQ(DW_LINK_REGISTER, rows.get()[0].pc_off);
-    EXPECT_NE(static_cast<u32>(DW_REG_INVALID), rows.get()[0].cfa & 0xff);
-    // The same operation followed by another one is not LR itself: the row ends the walk.
-    rows = parseInstructionRows({0x16, pc, 3, uint8_t(0x70 + pc), 0, 0x30}, count, {uint8_t(0x80 | pc), 2});
-    ASSERT_GE(count, 1);
-    EXPECT_EQ(static_cast<u32>(DW_REG_INVALID), rows.get()[0].cfa & 0xff);
+    // The CIE saves the return address in a slot; each FDE replaces it with an LR-relative
+    // expression. Only a complete one that evaluates to LR + 0 is the LR rule.
+    const uint8_t pc = DW_REG_PC, breg = uint8_t(0x70 + pc);
+    const std::vector<std::pair<std::vector<uint8_t>, bool>> cases{
+        {{0x16, pc, 2, breg, 0}, true},                    // DW_OP_breg30 0
+        {{0x16, pc, 3, breg, 0x80, 0x00}, true},           // zero offset in a padded SLEB128
+        {{0x16, pc, 5, breg, 8, 0x08, 8, 0x1c}, true},     // DW_OP_breg30 8; const1u 8; minus
+        {{0x16, pc, 2, breg, 8}, false},                   // DW_OP_breg30 8
+        {{0x16, pc, 5, breg, 0, 0x08, 8, 0x22}, false},    // DW_OP_breg30 0; const1u 8; plus
+        {{0x16, pc, 3, breg, 0, 0x30}, false},             // DW_OP_lit0 is rejected
+        {{0x16, pc, 2, breg, 0x80}, false},                // offset runs past the block
+    };
+    for (const auto& c : cases) {
+        SCOPED_TRACE(testing::PrintToString(c.first));
+        int count;
+        auto rows = parseInstructionRows(c.first, count, {uint8_t(0x80 | pc), 2});
+        ASSERT_GE(count, 1);
+        const FrameDesc& row = rows.get()[0];
+        if (c.second) {
+            EXPECT_EQ(DW_LINK_REGISTER, row.pc_off);
+            EXPECT_NE(static_cast<u32>(DW_REG_INVALID), row.cfa & 0xff);
+            EXPECT_FALSE(row.fp_off & DW_PC_OFFSET) << "no expression offset is left on the row";
+        } else {
+            EXPECT_EQ(static_cast<u32>(DW_REG_INVALID), row.cfa & 0xff);
+        }
+    }
 }
 
 TEST(DwarfEhFrame, PcExpressionFollowsRememberedStateAndSameValue) {
