@@ -302,6 +302,7 @@ TEST(DwarfEhFrame, LinkRegisterPlusZeroExpressionUsesTheLinkRegister) {
         {{0x16, pc, 9, breg, 0, 0x11, 0x80, 0x80, 0x80, 0x80, 0x10, 0x22}, false},  // a 5-byte consts
         {{0x16, pc, 8, breg, 0x7f, 0x0c, 0xff, 0xff, 0xff, 0xff, 0x1c}, false},  // LR - 1 - (2^32 - 1) wraps
         {{0x16, pc, 8, breg, 8, 0x0d, 0xf8, 0xff, 0xff, 0xff, 0x22}, true},      // LR + 8 + const4s -8
+        {{0x16, pc, 0x82, 0x80, 0x80, 0x80, 0x10, breg, 0}, false},  // a 5-byte length of 2^32 + 2 reads 2
     };
     for (const auto& c : cases) {
         SCOPED_TRACE(testing::PrintToString(c.first));

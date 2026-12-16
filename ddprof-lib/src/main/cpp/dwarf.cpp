@@ -654,7 +654,10 @@ int DwarfParser::parseExpression(bool* breg_form) {
   _truncated = false;
   if (breg_form != nullptr) *breg_form = false;
 
+  const char *length = _ptr;
   u32 len = getLeb();
+  // Like an operand, a length LEB128 longer than 4 bytes may have lost bits above 32.
+  bool exact_length = _ptr - length <= 4;
   const char *end = _ptr + len;
   if (end > _section_end) {
     end = _section_end;
@@ -732,7 +735,7 @@ int DwarfParser::parseExpression(bool* breg_form) {
   // Truncation is judged for this block alone, then merged back into the parser's state.
   bool truncated = _truncated;
   _truncated = truncated || was_truncated;
-  if (breg_form != nullptr) *breg_form = form == 1 && !truncated && exact_off == pc_off;
+  if (breg_form != nullptr) *breg_form = exact_length && form == 1 && !truncated && exact_off == pc_off;
   return pc_off;
 }
 
