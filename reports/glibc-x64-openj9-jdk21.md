@@ -5,7 +5,7 @@ title: glibc-x64-openj9-jdk21
 
 ## glibc-x64-openj9-jdk21 - ✅ PASS
 
-**Date:** 2026-12-16 09:16:02 EST
+**Date:** 2026-12-16 09:21:06 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: glibc-x64-openj9-jdk21
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 96 |
-| CPU Cores (end) | 96 |
+| CPU Cores (start) | 86 |
+| CPU Cores (end) | 86 |
 | Throttling | 0% |
 
 ### Test Results
@@ -28,10 +28,10 @@ title: glibc-x64-openj9-jdk21
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 26 |
-| Sample Rate | 0.43/sec |
-| Health Score | 27% |
-| Threads | 7 |
+| CPU Samples | 25 |
+| Sample Rate | 0.42/sec |
+| Health Score | 26% |
+| Threads | 6 |
 | Allocations | 0 |
 
 #### Scenario 2: Tracer+Profiler ✅
@@ -45,29 +45,29 @@ title: glibc-x64-openj9-jdk21
 | Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (1 unique values: 96-96 cores)</summary>
+<summary>CPU Timeline (2 unique values: 86-88 cores)</summary>
 
 ```
-1797430128 96
-1797430133 96
-1797430138 96
-1797430143 96
-1797430148 96
-1797430153 96
-1797430158 96
-1797430163 96
-1797430168 96
-1797430173 96
-1797430178 96
-1797430183 96
-1797430188 96
-1797430193 96
-1797430198 96
-1797430203 96
-1797430208 96
-1797430213 96
-1797430218 96
-1797430223 96
+1797430635 86
+1797430640 86
+1797430645 86
+1797430650 86
+1797430655 86
+1797430660 86
+1797430665 86
+1797430670 86
+1797430675 86
+1797430680 86
+1797430685 88
+1797430690 88
+1797430695 88
+1797430700 86
+1797430705 86
+1797430710 86
+1797430715 86
+1797430720 86
+1797430725 86
+1797430730 86
 ```
 </details>
 
