@@ -21,7 +21,9 @@ import sys
 import time
 
 # The fix universe: production source and tests. Everything else — skills, hooks, agent
-# personas, CI, build system, docs — is banned by omission.
+# personas, CI, build system, docs — is banned by omission. SOURCE_ROOTS is the canonical
+# root list; the driver derives its ignored-untracked scan from it, so update only here.
+SOURCE_ROOTS = ("ddprof-lib/src/", "ddprof-test/src/", "ddprof-stresstest/src/", "malloc-shim/src/")
 ALLOWLIST = re.compile(r"^(ddprof-lib/src/(main|test)/|ddprof-test/src/|ddprof-stresstest/src/|malloc-shim/src/)")
 ZERO = set("0")
 

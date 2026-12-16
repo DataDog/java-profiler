@@ -48,8 +48,6 @@ GITHUB_HOST = "github.com"
 REMOTE_SCHEMES = ("https", "ssh", "git", "git+ssh", "ssh+git")
 CARRIED = ("bits_triggered", "bits_rerequested", "replied", "retried_runs")
 REVIEW_EVENTS = frozenset({"thread", "review", "comment", "comment_updated"})
-SOURCE_DIRS = ("ddprof-lib/src", "ddprof-test/src", "ddprof-test-native/src", "ddprof-test-tracer/src",
-               "ddprof-stresstest/src", "malloc-shim/src", "demo-java-leak/src")
 
 
 class Refused(Exception):
@@ -362,12 +360,22 @@ def trusted_source(path, rev):
 
 
 @functools.lru_cache(maxsize=1)
-def allowlist():
+def scope_guard():
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "babysit-scope-guard.py")
     spec = importlib.util.spec_from_file_location("babysit_scope_guard", path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    return mod.ALLOWLIST
+    return mod
+
+
+def allowlist():
+    return scope_guard().ALLOWLIST
+
+
+def source_dirs():
+    """The scan roots for ignored untracked sources, derived from the scope guard's
+    canonical source-root list — one source of truth for the fix universe."""
+    return tuple(sorted({r.rstrip("/") for r in scope_guard().SOURCE_ROOTS}))
 
 
 def check_files(files, scope):
@@ -441,7 +449,10 @@ def cmd_start(a):
             emit({"result": "live", "heartbeat_age_s": int(now - st["heartbeat_at"])})
             return 3
         if st and (st["status"] == "waiting_parent"
-                   or (st["status"] == "stopped" and push_pending(st))):
+                   or (st["status"] == "stopped" and (push_pending(st) or st.get("pending_handoff")))):
+            # A stopped run with any pending handoff (parked push, or a staged fix /
+            # decision / rebase) is not fresh: rebuilding the state would silently
+            # discard the worker's tree and drafted replies. Handle it first.
             emit({"result": "handoff_pending", "handoff": st["pending_handoff"]})
             return 4
         fresh = st is None or st["status"] == "stopped"
@@ -464,7 +475,9 @@ def cmd_start(a):
             st = dict(carried, pr=a.pr, branch=branch, base=pr["base"]["ref"],
                       base_repo=((pr.get("base") or {}).get("repo") or {}).get("full_name"),
                       trusted_branch=((pr.get("base") or {}).get("repo") or {}).get("default_branch"),
-                      head_repo=(pr.get("head") or {}).get("repo", {}).get("full_name"),
+                      # A deleted fork reports head.repo as null, not missing: the `or {}`
+                      # after the get keeps `start` on the one-JSON contract.
+                      head_repo=((pr.get("head") or {}).get("repo") or {}).get("full_name"),
                       remote=remote,
                       parent_checkout=git("rev-parse", "--show-toplevel"),
                       self_id=gh_api("user")["id"], started_at=now, started_hhmm=hhmm(now),
@@ -472,7 +485,9 @@ def cmd_start(a):
                       status_comment_id=reuse, run_log=[], surfaced=[], inbox={}, untrusted={},
                       perm_cache={}, comment_digests={}, previous_heads=[], facts={}, idle_polls=0,
                       next_poll_at=0, pushed=[], flags=[], pending_handoff=None, acked={},
-                      run_id=run_id)
+                      # `replied` is carried across runs; the baseline keeps the status
+                      # footer's "findings answered" count scoped to this run.
+                      replied_baseline=len((st or {}).get("replied") or []), run_id=run_id)
             log(st, "started", "head `%s`" % st["expected_head"][:9])
             # The default tracking remote is only a guess; validate that it actually
             # pushes to the PR's head repository before the run can ever use it.
@@ -902,12 +917,6 @@ def reply_tag(kind, to):
     return "<!-- babysit-pr reply-to:%s:%d -->" % (kind, to)
 
 
-def legacy_tag(to):
-    # Tags posted before reply records were namespaced; kept so a crash-recovery scan
-    # still recognizes an answer whose state save was lost.
-    return "<!-- babysit-pr reply-to:%d -->" % to
-
-
 def already_replied(c, to, kind, self_id):
     if not policy.is_own(c, self_id):
         return False
@@ -916,7 +925,7 @@ def already_replied(c, to, kind, self_id):
     # The correlation tag counts only in the machine footer immediately before the
     # signature: a tag quoted in a comment body is not a reply to that target.
     lines = (c.get("body") or "").rstrip().splitlines()
-    return len(lines) >= 2 and lines[-2].strip() in (reply_tag(kind, to), legacy_tag(to)) \
+    return len(lines) >= 2 and lines[-2].strip() == reply_tag(kind, to) \
         and lines[-1].strip() == policy.SIGNATURE
 
 
@@ -959,10 +968,20 @@ def cmd_reply(a):
         # run is the worker's own recovery path. Staging and Bits stay running-only.
         kinds = ("running", "waiting_parent")
         require_active(st, kinds=kinds)
+        # The trust gate does not stop at --ack: a bare reply must still target
+        # something the projection delivered as an event (or the worker acked into a
+        # staged handoff). Otherwise a steered worker could publish under the
+        # operator's account in a stranger's thread.
+        source = {"issue": "comment", "inline": "thread", "review": "review"}[a.kind]
+        target = "%s:%d" % (source, a.to)
+        if not any((ev or {}).get("source") == target
+                   for ev in list(st["inbox"].values()) + list(st["acked"].values())):
+            raise Refused("reply target %s was never delivered as an event; answer the "
+                          "event the trust gate returned instead" % target)
 
         def before_send():
-            source = {"issue": "comment", "inline": "thread", "review": "review"}[a.kind]
-            validate_review_acks(st, a.ack, "%s:%d" % (source, a.to))
+            src = {"issue": "comment", "inline": "thread", "review": "review"}[a.kind]
+            validate_review_acks(st, a.ack, "%s:%d" % (src, a.to))
             require_active(st, kinds=kinds)
 
         posted = post_reply(st, a.to, a.kind, body, before_send=before_send)
@@ -1040,13 +1059,64 @@ def load_replies(path):
     return replies
 
 
+def parse_raw_delta(raw):
+    """Parse one `git diff --raw --no-renames -z` capture into (files, bad_modes,
+    typechanges). Raw -z records are ":<src mode> <dst mode> <src sha> <dst sha>
+    <status>\0<path>\0"; modes and status come straight from Git, so mode flips,
+    symlinks, gitlinks (embedded repository pointers) and type changes are visible
+    without parsing prose like --summary, and the check is delta-scoped by
+    construction. Used by staging (index vs base) and by apply (base vs the staged
+    tree) so both sides enforce the identical guard."""
+    records = raw.split(b"\0")
+    files, bad_modes, typechanges = [], [], []
+    for meta, path in zip(records[0::2], records[1::2]):
+        if not meta:
+            continue
+        p = nul_paths(path + b"\0")[0]
+        files.append(p)
+        fields = meta.split()
+        src_mode, dst_mode, status = fields[0][1:], fields[1], fields[4]
+        if b"T" in status:
+            typechanges.append(p)
+        elif status == b"A" and dst_mode != b"100644":
+            # Only plain-file creations: an executable, symlink or gitlink entry
+            # cannot ride in as a new file, so a moved executable cannot dodge
+            # the guard as a rename pair (--no-renames keeps the delta split).
+            bad_modes.append(p)
+        elif status == b"M" and (dst_mode != src_mode
+                                 or dst_mode not in (b"100644", b"100755")):
+            # A content-only change to a tracked executable is fine; a mode flip
+            # or a retargeted symlink/gitlink is not.
+            bad_modes.append(p)
+    return sorted(files), sorted(bad_modes), sorted(typechanges)
+
+
+def refuse_tree_delta(base, tree, scope, cwd):
+    """The guard over one tree-to-tree delta, applied wherever the delta matters:
+    staging (worker) and apply-handoff (session). Apply re-derives this from the Git
+    objects themselves because the handoff state is worker-writable — a tree the
+    worker staged behind the driver's back must fail here, not get signed."""
+    rc, raw, err = run(["git", "diff", "--raw", "--no-renames", "-z", base, tree],
+                       GIT_TIMEOUT_S, binary=True, cwd=cwd)
+    if rc != 0:
+        raise Refused("git diff failed: %s" % err.decode("utf-8", "replace").strip())
+    files, bad_modes, typechanges = parse_raw_delta(raw)
+    if not files:
+        raise Refused("no changes to hand off")
+    if typechanges:
+        raise Refused("staged changes replace file types: " + ", ".join(typechanges[:5]))
+    if bad_modes:
+        raise Refused("staged changes alter file modes or add non-regular files: "
+                      + ", ".join(bad_modes[:5]))
+    check_files(files, scope)
+    return files
+
+
 def stage_tree(st, top, scope):
     """Collect the validated changes from a temporary index, never the worker's, and
     return (files, tree). The handoff contract is the tree OID: apply-handoff commits
     exactly this tree, so no patch bytes are captured or compared and no diff view
-    (renames, prefixes, quoting, CWD scoping) can disagree about what changed. Every
-    guard reads the one raw diff of the index against the base, which describes the
-    delta once, with modes."""
+    (renames, prefixes, quoting, CWD scoping) can disagree about what changed."""
     with tempfile.TemporaryDirectory(dir=state_dir(), prefix=".idx-") as index_dir:
         env_index = dict(os.environ, GIT_INDEX_FILE=os.path.join(index_dir, "index"))
 
@@ -1060,45 +1130,21 @@ def stage_tree(st, top, scope):
         # Seed the index so ignored tracked files stay in the handoff. Enumerate
         # ignored untracked sources separately: tests can compile them without Git.
         index_git("read-tree", st["expected_head"])
-        ignored = index_git("ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", *SOURCE_DIRS)
+        ignored = index_git("ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", *source_dirs())
         skipped = [p for p in ignored.split("\0") if p]
         if skipped:
             raise Refused("source files ignored by Git are missing from the handoff: " + ", ".join(skipped[:5]))
         index_git("add", "-A")
-        # Raw -z records are ":<src mode> <dst mode> <src sha> <dst sha> <status>\0<path>\0".
-        # Modes and status come straight from Git, so mode flips, symlinks, gitlinks
-        # (embedded repository pointers) and type changes are visible without parsing
-        # prose like --summary, and the check is delta-scoped by construction.
         raw = index_git("diff", "--cached", "--raw", "--no-renames", "-z",
                         st["expected_head"], binary=True)
-        records = raw.split(b"\0")
-        files, bad_modes, typechanges = [], [], []
-        for meta, path in zip(records[0::2], records[1::2]):
-            if not meta:
-                continue
-            p = nul_paths(path + b"\0")[0]
-            files.append(p)
-            fields = meta.split()
-            src_mode, dst_mode, status = fields[0][1:], fields[1], fields[4]
-            if b"T" in status:
-                typechanges.append(p)
-            elif status == b"A" and dst_mode != b"100644":
-                # Only plain-file creations: an executable, symlink or gitlink entry
-                # cannot ride in as a new file, so a moved executable cannot dodge
-                # the guard as a rename pair (--no-renames keeps the delta split).
-                bad_modes.append(p)
-            elif status == b"M" and (dst_mode != src_mode
-                                     or dst_mode not in (b"100644", b"100755")):
-                # A content-only change to a tracked executable is fine; a mode flip
-                # or a retargeted symlink/gitlink is not.
-                bad_modes.append(p)
+        files, bad_modes, typechanges = parse_raw_delta(raw)
         if not files:
             raise Refused("no changes to hand off")
         if typechanges:
-            raise Refused("staged changes replace file types: " + ", ".join(sorted(typechanges)[:5]))
+            raise Refused("staged changes replace file types: " + ", ".join(typechanges[:5]))
         if bad_modes:
             raise Refused("staged changes alter file modes or add non-regular files: "
-                          + ", ".join(sorted(bad_modes)[:5]))
+                          + ", ".join(bad_modes[:5]))
         files = sorted(files)
         check_files(files, scope)
         skipped = [p for p in scope if p not in files and os.path.exists(os.path.join(top, p))
@@ -1140,11 +1186,13 @@ def cmd_stage_handoff(a):
         require_active(st)
         if st.get("pending_handoff"):
             raise Refused("run is %s; a handoff is staged only from a running run" % st["status"])
-        if a.kind == "fix" and (st["fix_rounds_used"] >= MAX_ROUNDS or time.time() >= st["deadline_at"]):
-            # Refuse before any staging: an accepted fix this run can never push.
-            raise Refused("this run cannot push another fix (%d of %d rounds used, cap %s); "
-                          "the session pushes the fix itself or starts a new run"
-                          % (st["fix_rounds_used"], MAX_ROUNDS,
+        if a.kind in ("fix", "rebase") and (st["fix_rounds_used"] >= MAX_ROUNDS or time.time() >= st["deadline_at"]):
+            # Refuse before any staging: a fix or rebase this run can never push
+            # (ensure_landed charges a round and guard_push enforces the same caps
+            # for both kinds), and the session's rebase work is expensive.
+            raise Refused("this run cannot push another %s (%d of %d rounds used, cap %s); "
+                          "the session pushes the rebase itself or starts a new run"
+                          % (a.kind, st["fix_rounds_used"], MAX_ROUNDS,
                              "passed" if time.time() >= st["deadline_at"] else "pending"))
         blockers = {}
         for r in gh_api("repos/%s/pulls/%d/reviews?per_page=100" % (REPO, a.pr),
@@ -1239,13 +1287,20 @@ def cmd_apply_handoff(a):
         # cannot be applied; refuse with the fix instead of crashing on a KeyError.
         if not h.get("tree") or git("cat-file", "-t", h["tree"], check=False, cwd=root) != "tree":
             raise Refused("the staged handoff tree is missing from the repository; re-stage the fix")
+        # The handoff state is worker-writable: re-derive every guard from the Git
+        # objects themselves. A tree the worker staged behind the driver's back (a
+        # symlink to ~/.ssh, a 100755 script on an allowlisted path) fails here instead
+        # of being materialized and signed by the session.
+        refuse_tree_delta(h["base_head"], h["tree"], h["scope"], root)
         operation_paths = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "sequencer", "rebase-merge", "rebase-apply")
         if any(os.path.exists(git("rev-parse", "--git-path", path)) for path in operation_paths):
             # A paused operation can have a clean index. Do not let the handoff's
             # commit complete the operator's operation instead.
             raise Refused("a merge or sequencer operation is in progress; abort or conclude "
                           "it before applying the handoff")
-        untracked = git("ls-files", "--others", "--exclude-standard").splitlines()
+        # Repo-wide on purpose: untracked files elsewhere in the checkout would be
+        # overwritten by read-tree or ride along in local builds.
+        untracked = git("ls-files", "--others", "--exclude-standard", cwd=root).splitlines()
         if untracked:
             raise Refused("session checkout has untracked, non-ignored files that would ride "
                           "along in local builds while staying out of the commit: %s"
@@ -1632,6 +1687,13 @@ def cmd_push_and_reply(a):
         todo = [r for r in h["replies"] if handoff_reply_key(r) not in settled]
         existing = {k: comments(a.pr, k) for k in {r["kind"] for r in todo}}
         for r in todo:
+            # The idempotency check precedes the validity check: a reply already on
+            # GitHub (posted before a crash that lost the save) is recorded as posted,
+            # never re-judged against a target the reviewer may have edited since.
+            if any(already_replied(c, r["to"], r["kind"], st["self_id"]) for c in existing[r["kind"]]):
+                h["posted"].append(handoff_reply_key(r))
+                save(st)
+                continue
             if "target_digest" in r:
                 # Re-check against the live target at post time: the landing resume must
                 # not answer a finding the reviewer edited while the push ran.
@@ -1670,9 +1732,13 @@ def cmd_push_and_reply(a):
                     gh_api("repos/%s/pulls/%d/requested_reviewers" % (REPO, a.pr), "POST",
                            {"reviewers": [login]})
                 except EnvError as e:
-                    if isinstance(e, OutOfTime) or "HTTP 4" not in str(e):
-                        raise  # transient; the retry resumes from reviewers_done
+                    # Same terminal rule as replies (_reply_gone): 429 and 403
+                    # secondary rate limits are transient. The login stays pending so
+                    # the next invocation retries it instead of silently giving up.
+                    if isinstance(e, OutOfTime) or not _reply_gone(e):
+                        raise
                     st["flags"].append("re-request of %s rejected: %s" % (login, e))
+                    continue
                 done.append(login)
                 save(st)
         st["pending_handoff"], st["heartbeat_at"] = None, 0
@@ -1693,8 +1759,28 @@ def handoff_reply_key(r):
 
 def _reply_gone(e):
     """A reply failure GitHub will repeat forever: the target thread is gone, or the
-    body is rejected. Transient failures (5xx, rate limits, budgets) must keep retrying."""
+    body is rejected. Transient failures (5xx, 429, 403 secondary rate limits,
+    budgets) must keep retrying. The reviewer re-request loop shares this rule."""
     return any(code in str(e) for code in ("HTTP 400", "HTTP 404", "HTTP 410", "HTTP 422"))
+
+
+def discard_handoff(st, pr, restore_acks):
+    """The single teardown for any path that drops pending_handoff: a discarded
+    handoff's acknowledgments move back to the inbox (the queued work is being
+    thrown away, not handled — a dropped fix must not report its findings as
+    answered), the tree pin goes with it, and the applying intent clears. resolve,
+    drop-push and start-after-abandonment all go through here."""
+    h = st.get("pending_handoff") or {}
+    if restore_acks:
+        for key in h.get("acks") or []:
+            ev = st["acked"].pop(key, None)
+            if ev is not None:
+                st["inbox"][key] = ev
+            if key in st["surfaced"]:
+                st["surfaced"].remove(key)
+    st["pending_handoff"] = None
+    st.pop("applying", None)
+    drop_handoff_pin(pr)
 
 
 def cmd_resolve_handoff(a):
@@ -1720,17 +1806,8 @@ def cmd_resolve_handoff(a):
             if not rejected:
                 raise Refused("the push outcome is not a confirmed rejection; "
                               "reconcile with push-and-reply or stop --park-push")
-            # The handoff's acknowledgments moved out of the inbox at staging; the
-            # queued work they represent is being discarded, so restore the events
-            # for the next worker instead of reporting the findings as handled.
-            for key in h.get("acks") or []:
-                ev = st["acked"].pop(key, None)
-                if ev is not None:
-                    st["inbox"][key] = ev
-                if key in st["surfaced"]:
-                    st["surfaced"].remove(key)
-            st["pending_handoff"] = None
-            drop_handoff_pin(a.pr)
+            # The discarded fix's findings return to the inbox (see discard_handoff).
+            discard_handoff(st, a.pr, restore_acks=True)
             st["status"], st["heartbeat_at"] = "running", 0
             st["next_poll_at"] = 0
             log(st, "asked", "push intent dropped after a confirmed rejection: %s" % a.note)
@@ -1739,7 +1816,7 @@ def cmd_resolve_handoff(a):
             return 0
         if h.get("kind") not in ("decision", "rebase", "fix") or not (
                 st["status"] == "waiting_parent"
-                or (st["status"] == "stopped" and push_pending(st))):
+                or (st["status"] == "stopped" and (push_pending(st) or h.get("phase") == "staged"))):
             raise Refused("no pending decision/rebase/fix handoff")
         if landing_recorded(st, h):
             raise Refused("the fix is pushed; finish it with push-and-reply")
@@ -1759,8 +1836,11 @@ def cmd_resolve_handoff(a):
             # A snapshot read before the adoption must not commit after it and report
             # the superseded head as a fresh move.
             st["snapshot_at"] = time.time()
-        st["pending_handoff"], st["status"], st["heartbeat_at"] = None, "running", 0
-        drop_handoff_pin(a.pr)
+        # A discarded fix's findings return to the inbox (see discard_handoff); a
+        # decided question or a dropped rebase keeps its acknowledgments — the
+        # session already acted on them.
+        discard_handoff(st, a.pr, restore_acks=h.get("kind") == "fix")
+        st["status"], st["heartbeat_at"] = "running", 0
         st["next_poll_at"] = 0
         log(st, "asked", "%s resolved by the session" % h["kind"])
         publish(st, save)

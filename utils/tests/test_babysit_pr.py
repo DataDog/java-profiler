@@ -348,13 +348,14 @@ class PolicyTest(unittest.TestCase):
         root = {"id": 20, "user": AUTHOR, "body": "x"}
         self.assertFalse(P.census([root], P.replied_keys({"replied": ["issue:20"]}), SELF)[20]["answered"])
         self.assertTrue(P.census([root], P.replied_keys({"replied": ["inline:20"]}), SELF)[20]["answered"])
-        self.assertTrue(P.census([root], P.replied_keys({"replied": [20]}), SELF)[20]["answered"])
+        # A bare integer answers nothing: there is no released producer of that shape.
+        self.assertFalse(P.census([root], P.replied_keys({"replied": [20]}), SELF)[20]["answered"])
         r = {"id": 20, "state": "CHANGES_REQUESTED", "body": "fix it", "user": WRITER}
         d = P.decide(base_state(replied=["issue:20"]),
                      snap(reviews=[r]), trusted, 0)
         self.assertEqual(sources(d["events"]), ["review:20"])
         d = P.decide(base_state(replied=[20]), snap(reviews=[r]), trusted, 0)
-        self.assertEqual(d["events"], [])
+        self.assertEqual(sources(d["events"]), ["review:20"])
 
     def test_edited_handled_comment_resurfaces_without_a_reply_promise(self):
         c1 = {"id": 20, "user": WRITER, "body": "report v1"}
@@ -364,7 +365,7 @@ class PolicyTest(unittest.TestCase):
         key = d["events"][0]["key"]
         edited = snap(issue_comments=[dict(c1, body="report v2")])
         acked = base_state(surfaced=[key])
-        for st in (acked, base_state(comment_digests={"20": P._digest("report v1")}, replied=[20])):
+        for st in (acked, base_state(comment_digests={"20": P._digest("report v1")}, replied=["issue:20"])):
             d = P.decide(st, edited, trusted, 0)
             self.assertEqual([e["kind"] for e in d["events"]], ["comment_updated"])
             self.assertNotEqual(d["events"][0]["key"], key)
@@ -457,8 +458,8 @@ class PolicyTest(unittest.TestCase):
                          ["bits_red"])
 
 
-def sh(*cmd, cwd, env=None, check=True):
-    res = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True)
+def sh(*cmd, cwd, env=None, check=True, input=None):
+    res = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, input=input)
     if check and res.returncode != 0:
         raise AssertionError("%s failed: %s%s" % (cmd, res.stdout, res.stderr))
     return res
@@ -515,8 +516,8 @@ class CliTest(unittest.TestCase):
         with open(os.path.join(root or self.repo, path), "w") as f:
             f.write(text)
 
-    def git(self, *args, cwd=None):
-        return sh("git", *args, cwd=cwd or self.repo).stdout.strip()
+    def git(self, *args, cwd=None, stdin=None):
+        return sh("git", *args, cwd=cwd or self.repo, input=stdin).stdout.strip()
 
     def routes(self, extra, head=None, pr_state="open", base_ref="main", base_sha=None):
         if base_sha is None:
@@ -566,6 +567,17 @@ class CliTest(unittest.TestCase):
 
     def queued_key(self, source):
         return next(k for k, e in self.cli("status")["inbox"].items() if e.get("source") == source)
+
+    def deliver_event(self, kind, to):
+        """Seed the projection with one delivered event for a reply target, the way the
+        trust gate would have returned it. Every reply must answer a delivered event."""
+        source = {"inline": "thread", "issue": "comment", "review": "review"}[kind]
+        target = "%s:%d" % (source, to)
+        key = target + ":v1"
+        self.edit_state(inbox=dict(self.cli("status").get("inbox") or {},
+                                   **{key: {"kind": source, "key": key, "source": target,
+                                            "body": "finding", "gist": "finding"}}))
+        return key
 
     def worker(self):
         wt = os.path.join(self.tmp, "wt")
@@ -1338,6 +1350,7 @@ class CliTest(unittest.TestCase):
         self.cli("start")
         self.write(os.path.join(self.tmp, "sum"), "q\n", root="/")
         self.cli("stage-handoff", "--kind", "decision", "--summary-file", os.path.join(self.tmp, "sum"))
+        self.deliver_event("issue", 20)
         self.write(os.path.join(self.tmp, "b"), "answer", root="/")
         out = self.cli("reply", "--to", "20", "--kind", "issue",
                        "--body-file", os.path.join(self.tmp, "b"))
@@ -1421,6 +1434,8 @@ class CliTest(unittest.TestCase):
         # The durable recovery tag names the resource: a review reply and an issue-comment
         # reply to the same number must never shadow each other's crash recovery.
         self.cli("start")
+        self.deliver_event("review", 30)
+        self.deliver_event("issue", 30)
         self.write(os.path.join(self.tmp, "b"), "answer", root="/")
         self.cli("reply", "--to", "30", "--kind", "review", "--body-file", os.path.join(self.tmp, "b"))
         self.cli("reply", "--to", "30", "--kind", "issue", "--body-file", os.path.join(self.tmp, "b"))
@@ -1436,11 +1451,9 @@ class CliTest(unittest.TestCase):
                    "body": "a\n\n<!-- babysit-pr reply-to:review:30 -->\n" + P.SIGNATURE}
         own_old = {"id": 41, "user": {"id": SELF},
                    "body": "a\n\n<!-- babysit-pr reply-to:30 -->\n" + P.SIGNATURE}
-        for existing, kind, expect in ((own_new, "review", True), (own_old, "issue", True),
-                                       (own_new, "issue", False),
-                                       (own_old, "review", True)):
-            # Legacy bare tags cannot say which resource they answered and match any kind;
-            # namespaced tags match only their own.
+        for existing, kind, expect in ((own_new, "review", True), (own_new, "issue", False)):
+            # Namespaced tags match only their own resource kind; a bare tag answers
+            # nothing (no released producer ever wrote one).
             self.routes({"GET repos/o/r/issues/1/comments": [existing]})
             self.edit_state(replied=[])  # isolate each scan from the prior posting's record
             self.assertEqual(self.cli("reply", "--to", "30", "--kind", kind,
@@ -1963,6 +1976,8 @@ class CliTest(unittest.TestCase):
 
     def test_issue_reply_is_idempotent(self):
         self.cli("start")
+        self.deliver_event("issue", 20)
+        self.deliver_event("issue", 21)
         own = {"id": 50, "user": {"id": SELF}, "body": "x\n\n<!-- babysit-pr reply-to:20 -->\n" + P.SIGNATURE}
         quoted = {"id": 51, "user": {"id": SELF},
                   "body": "quoted: <!-- babysit-pr reply-to:20 -->\n\n<!-- babysit-pr reply-to:99 -->\n"
@@ -2513,6 +2528,7 @@ class CliTest(unittest.TestCase):
         self.write(path, "answer\n")
         self.routes(self.bits_routes())
         self.cli("wait", "--immediate", "--max-wait", "0")
+        self.deliver_event("issue", 20)
         for args, read_path in ((["trigger-bits", "--head", self.head, "--reason", "all reviewed"],
                                  "repos/o/r/commits/%s/status" % self.head),
                                 (["reply", "--to", "20", "--kind", "issue", "--body-file", path],
@@ -2754,6 +2770,7 @@ class CliTest(unittest.TestCase):
         self.write(os.path.join(self.tmp, "sum"), "question\n", root="/")
         self.cli("stage-handoff", "--kind", "decision", "--summary-file", os.path.join(self.tmp, "sum"),
                  cwd=wt)
+        self.deliver_event("inline", 10)
         self.write(os.path.join(self.tmp, "b"), "decided: option A", root="/")
         out = self.cli("reply", "--to", "10", "--kind", "inline", "--body-file", os.path.join(self.tmp, "b"))
         self.assertEqual(out["result"], "posted")
@@ -2784,6 +2801,86 @@ class CliTest(unittest.TestCase):
         st = self.cli("status")
         self.assertNotIn(self.head, st["bits_triggered"])
         self.assertTrue(any("trigger skipped" in str(e) for e in st["run_log"]))
+
+    def test_apply_reguards_the_staged_tree(self):
+        # The handoff state is worker-writable: apply re-derives the mode, type and
+        # scope guards from the staged tree itself, so a symlink staged behind the
+        # driver's back is refused instead of materialized and signed.
+        self.cli("start")
+        self.stage_fix(self.worker())
+        blob = self.git("hash-object", "-w", "--stdin", cwd=self.repo, stdin="~/.ssh/id_ed25519\n")
+        # mktree builds one level at a time: wrap the symlink entry in nested trees
+        # up to the repository root.
+        tree = self.git("mktree", cwd=self.repo, stdin="120000 blob %s\ta.cpp\n" % blob)
+        for name in ("main", "src", "ddprof-lib"):
+            tree = self.git("mktree", cwd=self.repo, stdin="40000 tree %s\t%s\n" % (tree, name))
+        h = self.cli("status")["pending_handoff"]
+        self.edit_state(pending_handoff=dict(h, tree=tree))
+        self.git("read-tree", "--reset", "-u", tree)
+        self.git("commit", "-qm", "Fix a")
+        self.assertIn("non-regular files", self.cli("apply-handoff", rc=1)["reason"])
+
+    def test_start_after_stop_reports_a_staged_handoff(self):
+        # A stopped run with a staged fix is not fresh: rebuilding the state would
+        # silently discard the worker's tree and drafted replies.
+        self.cli("start")
+        self.stage_fix(self.worker())
+        intent = self.cli("status")["pending_handoff"]
+        self.cli("stop", "--reason", "x")
+        self.assertEqual(self.cli("start", rc=4)["handoff"], intent)
+        # The explicit discard path tears the handoff down: acks restored, pin dropped.
+        self.routes({"GET repos/o/r/pulls/1/reviews": [{"id": 30, "user": AUTHOR,
+                                                        "state": "CHANGES_REQUESTED", "body": "v1"}]})
+        self.cli("start", rc=4)
+        self.cli("resolve-handoff", "--note", "abandoned")
+        st = self.cli("status")
+        self.assertIsNone(st["pending_handoff"])
+        self.assertEqual(self.git("for-each-ref", "refs/babysit-pr/pr-1-handoff",
+                                  "--format=%(refname)"), "")
+
+    def test_resolve_restores_a_staged_fix_acks(self):
+        self.routes({"GET repos/o/r/pulls/1/reviews": [{"id": 30, "user": AUTHOR,
+                                                        "state": "CHANGES_REQUESTED", "body": "v1"}]})
+        self.cli("start")
+        self.cli("wait", "--immediate", "--max-wait", "0")
+        key = self.queued_key("review:30")
+        self.stage_fix(self.worker(), ack=[key])
+        self.cli("resolve-handoff", "--note", "drop the fix")
+        st = self.cli("status")
+        # The discarded fix's findings are queued again, not reported as handled.
+        self.assertIn(key, st["inbox"])
+        self.assertNotIn(key, st["surfaced"])
+        self.assertIsNone(st["pending_handoff"])
+
+    def test_reply_refuses_an_undelivered_target(self):
+        self.cli("start")
+        self.write(os.path.join(self.tmp, "b"), "answer-marker-xyzzy", root="/")
+        out = self.cli("reply", "--to", "99", "--kind", "issue", "--body-file", os.path.join(self.tmp, "b"), rc=1)
+        self.assertIn("never delivered as an event", out["reason"])
+        # Only the status comment was posted; no reply left the driver.
+        self.assertFalse([c for c in self.calls() if c["key"] == "POST repos/o/r/issues/1/comments"
+                          and "answer-marker-xyzzy" in (c["body"] or {}).get("body", "")])
+
+    def test_reviewer_rerequest_retries_rate_limits(self):
+        self.routes({"GET repos/o/r/pulls/1/reviews": [
+            {"id": 1, "user": WRITER, "state": "CHANGES_REQUESTED"}]})
+        self.cli("start")
+        wt = self.worker()
+        self.stage_fix(wt, reviewers=["bob"])
+        self.cli("apply-handoff")
+        self.write_marker()
+        with open(os.path.join(self.gh_dir, "fail.json"), "w") as f:
+            json.dump({"POST repos/o/r/pulls/1/requested_reviewers": ["gh: HTTP 429", 1]}, f)
+        # A 429 is transient: push-and-reply aborts after the recorded landing and the
+        # handoff stays alive so the next invocation retries the re-request.
+        self.cli("push-and-reply", rc=2)
+        h = self.cli("status")["pending_handoff"]
+        self.assertEqual(h["phase"], "pushed")
+        self.assertNotIn("bob", h["reviewers_done"])
+        self.assertEqual(self.cli("push-and-reply")["result"], "pushed")
+        self.assertIsNone(self.cli("status")["pending_handoff"])
+        self.assertEqual(len([c for c in self.calls()
+                              if c["key"] == "POST repos/o/r/pulls/1/requested_reviewers"]), 2)
 
     def test_status_reports_the_verified_base_remote(self):
         self.cli("start")

@@ -184,14 +184,13 @@ def trust_of(user, pr_author_id, self_id, permission, trusted_ids):
 def replied_keys(state):
     """Ids the babysitter already answered, namespaced by comment type: GitHub uses
     separate id spaces for reviews, issue comments and inline comments, and a bare
-    integer would hide an unanswered item whose id collides across types. Legacy bare
-    ints (this PR's own earlier runs) match every namespace with that id."""
+    integer would hide an unanswered item whose id collides across types."""
     out = set()
     for e in state.get("replied") or []:
-        if isinstance(e, int):
-            out.update(("inline:%d" % e, "issue:%d" % e, "review:%d" % e))
-        else:
-            out.add(e)
+        if not isinstance(e, str):
+            # Not a shape this driver ever wrote; ignore rather than guess a namespace.
+            continue
+        out.add(e)
     return out
 
 
@@ -419,8 +418,11 @@ def render_status(state, now_hhmm):
         footer = "✅ *stopped %s UTC · %s*" % (state.get("stopped_at", now_hhmm),
                                               (state.get("stop_reason") or "")[:MAX_FACT_CHARS])
     else:
+        # The baseline recorded at a fresh start keeps the count run-scoped: `replied`
+        # is carried across runs, and a relaunched run answered nothing yet.
+        answered = len(state["replied"]) - state.get("replied_baseline", 0)
         footer = "👀 *watching · since %s UTC · CI %s · %d findings answered · Bits %s*" % (
-            state["started_hhmm"], f.get("ci", "unknown"), len(state["replied"]), f.get("bits", "unknown"))
+            state["started_hhmm"], f.get("ci", "unknown"), answered, f.get("bits", "unknown"))
     tmpl = ("🐶 **babysit-pr** is watching this PR — CI breakages and mechanical findings are "
             "fixed and pushed automatically; design decisions are always brought to you.\n\n"
             "<details><summary>This run</summary>\n\n@LOG@\n\n</details>\n\n%s\n\n%s" % (footer, SIGNATURE))
