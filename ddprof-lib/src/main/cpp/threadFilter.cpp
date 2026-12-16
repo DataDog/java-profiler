@@ -669,7 +669,7 @@ void ThreadFilter::collect(std::vector<ThreadEntry>& entries) const {
             int slot_tid = slot.nativeTid();
             if (slot_tid != -1 && slot.inContextWindow()) {
                 SlotID slot_id = (chunk_idx << kChunkShift) | slot_idx;
-                entries.push_back({slot_tid, &slot, slot_id, slot.lifecycleGeneration(),
+                entries.push_back({slot_tid, slot_id, &slot, slot.lifecycleGeneration(),
                                    slot.recordingEpoch()});
             }
         }

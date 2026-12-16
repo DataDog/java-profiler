@@ -302,12 +302,14 @@ private:
 };
 
 // Snapshot entry produced by ThreadFilter::collect for the wall-clock timer.
+// The two ints lead so the entry packs into 32 bytes with no padding.
 struct ThreadEntry {
     int tid;
-    ThreadFilter::Slot* slot;
     ThreadFilter::SlotID slot_id;
+    ThreadFilter::Slot* slot;
     u64 lifecycle_generation;
     ThreadFilter::RecordingEpoch recording_epoch;
 };
+static_assert(sizeof(ThreadEntry) == 32, "ThreadEntry must stay padding-free");
 
 #endif // _THREADFILTER_H

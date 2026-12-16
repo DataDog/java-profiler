@@ -162,7 +162,7 @@ TEST_F(WallClockBlockTrackerTest, NewRecordingRefreshesBlockStateLazily) {
     tracker->slotForId(slot_id)->markSampledThisRun(OSThreadState::SLEEPING);
 
     ThreadFilter::Slot* identity = registry.slotForId(slot_id);
-    ThreadEntry stale{5001, identity, slot_id, identity->lifecycleGeneration(),
+    ThreadEntry stale{5001, slot_id, identity, identity->lifecycleGeneration(),
                       identity->recordingEpoch()};
     ASSERT_TRUE(tracker->shouldSuppressOwnedBlock(&registry, stale));
 
@@ -357,7 +357,7 @@ TEST_F(WallClockBlockTrackerTest, AllocationFailureKeepsRegistrationAndSuppressi
     EXPECT_EQ(nullptr, tracker->slotForId(slot_id));
     EXPECT_EQ(0u, tracker->enterBlockedRun(filter.get(), slot_id, OSThreadState::SLEEPING));
     auto* identity = filter->slotForId(slot_id);
-    ThreadEntry entry{9002, identity, slot_id, identity->lifecycleGeneration(),
+    ThreadEntry entry{9002, slot_id, identity, identity->lifecycleGeneration(),
                       identity->recordingEpoch()};
     EXPECT_FALSE(tracker->shouldSuppressOwnedBlock(filter.get(), entry));
     EXPECT_FALSE(tracker->exitBlockedRun(slot_id, 1));
@@ -446,7 +446,7 @@ TEST_F(WallClockBlockTrackerTest, SameIdentityExitAndReentryInvalidatesFinalVali
     auto* block = tracker->slotForId(slot_id);
     block->markSampledThisRun(OSThreadState::SLEEPING);
     auto* identity = filter->slotForId(slot_id);
-    ThreadEntry entry{8001, identity, slot_id, identity->lifecycleGeneration(),
+    ThreadEntry entry{8001, slot_id, identity, identity->lifecycleGeneration(),
                       identity->recordingEpoch()};
     ASSERT_TRUE(tracker->shouldSuppressOwnedBlock(filter.get(), entry));
     struct Reentry {

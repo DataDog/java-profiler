@@ -160,7 +160,7 @@ TEST_P(WallClockBlockRestartTest, PausedHookDoesNotMutateReplacementAcrossRestar
     if (block->activeBlockOwner() != BlockRunOwner::NONE) {
         block->markSampledThisRun(hookState());
     }
-    ThreadEntry replacement{current->tid(), identity, replacement_slot,
+    ThreadEntry replacement{current->tid(), replacement_slot, identity,
                              identity->lifecycleGeneration(), identity->recordingEpoch()};
     EXPECT_FALSE(tracker->shouldSuppressOwnedBlock(registry, replacement))
         << "A thread that never entered a block became suppressible";
@@ -186,7 +186,7 @@ TEST_P(WallClockBlockRestartTest, SurvivingOwnerRefreshesOnlyRecordingState) {
     u64 generation = identity->lifecycleGeneration();
     u64 epoch = registry->recordingEpoch();
     block->markSampledThisRun(hookState());
-    ThreadEntry stale{current->tid(), identity, slot_id, generation, epoch};
+    ThreadEntry stale{current->tid(), slot_id, identity, generation, epoch};
     ASSERT_TRUE(tracker->shouldSuppressOwnedBlock(registry, stale));
 
     registry->deactivateRecording();
