@@ -225,8 +225,9 @@
   X(METHOD_RESOLVE_LAZY_RESOLVED, "method_resolve_lazy_resolved")             \
   /* STALE: the class now at the frame's holder address is a different load \
    * (its trace ID differs); serializes as "unknown".                        \
-   * UNTAGGABLE: a Method* using address bits the raw-frame tag needs, or   \
-   * an unreadable holder trace ID; the frame is stored as not walkable. */  \
+   * UNTAGGABLE: a Method* using address bits the raw-frame tag needs, a    \
+   * null holder or an unknown trace ID offset; the frame is stored as not   \
+   * walkable. An unreadable holder faults into the walk's landing pad. */   \
   X(METHOD_RESOLVE_LAZY_STALE, "method_resolve_lazy_stale")                   \
   /* REDEFINED: raw frame of a class that has been redefined (its Method*s   \
    * may have been freed and reused); serializes as "unknown". */            \
