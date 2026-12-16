@@ -539,6 +539,14 @@ class CliTest(unittest.TestCase):
         self.git("remote", "add", "fork", "git@github.com:someone/other.git")
         self.assertEqual(self.cli("start")["result"], "started")
 
+    def test_trusted_remote_single_remote_must_still_match_by_url(self):
+        # Even a sole remote is not trusted on its name: its URL must name the PR's
+        # repositories. The push-destination check fires first for the head repo; the
+        # trusted-remote check refuses a base URL mismatch the same way.
+        self.git("remote", "set-url", "origin", "git@github.com:someone/other.git")
+        out = self.cli("start", rc=2)
+        self.assertIn("fix the checkout's remote before starting the run", out["reason"])
+
     def test_worker_writes_refuse_a_stopped_run(self):
         self.cli("start")
         self.cli("stop", "--reason", "done")

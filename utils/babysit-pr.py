@@ -236,16 +236,16 @@ def remote_hosts_repo(url, full_name):
 
 
 def trusted_remote(st):
-    """The remote hosting the PR's base repository, recorded at start. `origin` is only a
-    local name: in a fork clone it can point at the fork, whose main would then be read
-    as the trusted policy source."""
+    """The remote hosting the PR's base repository. `origin` is only a local name: in a
+    fork clone it can point at the fork, whose main would then be read as the trusted
+    policy source. Every remote must prove itself by URL, including a sole one."""
     if st.get("trusted_remote"):
         return st["trusted_remote"]
     remotes = git("remote").split()
-    if len(remotes) == 1:
-        return remotes[0]  # single remote: it hosts the base, whatever its URL says
     base_repo = st.get("base_repo")
     if not base_repo:
+        if len(remotes) == 1:
+            return remotes[0]  # nothing to match against; the sole remote is the base
         raise EnvError("multiple remotes %s and the PR's base repository is unknown; cannot "
                        "tell which to trust for %s" % (", ".join(remotes), st["base"]))
     hosts = [r for r in remotes
@@ -254,9 +254,9 @@ def trusted_remote(st):
                     + (git("config", "--get-all", "remote.%s.pushurl" % r, check=False) or "").splitlines())]
     if len(hosts) == 1:
         return hosts[0]
-    raise EnvError("cannot tell which of %s hosts the base repository %s; run start in a "
-                   "clone whose single remote or remote URL names it"
-                   % (", ".join(remotes), base_repo))
+    raise EnvError("no remote's URL names the base repository %s among %s; fix the "
+                   "checkout's remotes before starting the run"
+                   % (base_repo, ", ".join(remotes)))
 
 
 def fetch_trusted_rev(st):
