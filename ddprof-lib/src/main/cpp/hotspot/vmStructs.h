@@ -428,8 +428,8 @@ class VMStructs {
     static bool _has_native_thread_id;
     static bool _can_dereference_jmethod_id;
     static bool _compact_object_headers;
-    // True when HotSpot's CheckJNICalls flag is enabled (or unreadable, fail-closed):
-    // checked JNI aborts on fabricated injected-field jfieldIDs like _klass.
+    // HotSpot's CheckJNICalls flag: gates the mirror-read skip and marks
+    // complete-frame PCs unknown for the continuation-entry decoders.
     static bool _check_jni_calls;
     // What an inflated compact mark holds, derived from the UseObjectMonitorTable flag.
     enum class InflatedMark { Unknown, MonitorPointer, Header };
@@ -804,13 +804,14 @@ DECLARE(VMKlass)
     // java_lang_Class::_klass_offset. Keeps the fabricated jfieldID (_klass)
     // away from -Xcheck:jni and from the JVMTI field-access-watch probe, which
     // asserts a real field descriptor (fastdebug abort). Returns nullptr when
-    // VMStructs, the mirror, or the read makes the lookup unsafe; null returns
-    // for a live reference are counted via VM_MIRROR_READ_NULL.
+    // VMStructs, the mirror, or the read makes the lookup unsafe; gated skips
+    // and failed reads are counted separately (VM_MIRROR_READ_SKIPPED /
+    // VM_MIRROR_READ_NULL).
     static VMKlass* fromJavaClass_or_null(jclass cls) {
         if (!VM::isHotspot() || _klass == nullptr || _check_jni_calls || cls == nullptr ||
             _klass_mirror_offset < 0 || type_size() == 0) {
             if (cls != nullptr) {
-                Counters::increment(VM_MIRROR_READ_NULL);
+                Counters::increment(VM_MIRROR_READ_SKIPPED);
             }
             return nullptr;
         }

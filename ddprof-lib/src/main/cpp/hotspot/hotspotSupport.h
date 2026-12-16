@@ -34,10 +34,6 @@ class VMSymbol;
 // its fault-recovery path calls release() explicitly.
 class ResolvedMethod {
  public:
-  // Hard ceiling for the malloc fallback in setName(). Not a JVM/class-file
-  // limit (Symbol::length() is a u2, so up to 65535 is legal).
-  static constexpr size_t MAX_SYMBOL_LEN = 64 * 1024;
-
   // Fast-path buffer sizes, deliberately small enough that the malloc
   // fallback in setName() still gets exercised occasionally. A name that does
   // not fit even the fallback serializes as "unknown";
@@ -45,6 +41,11 @@ class ResolvedMethod {
   static constexpr size_t MAX_KLASS_NAME_LEN  = 1024;  // internal names; realistically < 256
   static constexpr size_t MAX_METHOD_NAME_LEN =  512;  // realistically < 64
   static constexpr size_t MAX_SIGNATURE_LEN   = 1024;
+
+ private:
+  // Hard ceiling for the malloc fallback in setName(). Not a JVM/class-file
+  // limit (Symbol::length() is a u2, so up to 65535 is legal).
+  static constexpr size_t MAX_SYMBOL_LEN = 64 * 1024;
 
   // volatile: resolve() mutates these between sigsetjmp() and a possible
   // siglongjmp() out of a fault, and release() reads them back at the landing
@@ -88,6 +89,10 @@ public:
   bool setMethodSignature(VMSymbol* sym);
   bool setKlassName(VMSymbol* sym);
   bool setKlassNameStr(const char* name, size_t len);
+
+  // Whether the class name lives in the malloc'd long-name buffer; test-only
+  // observable for the inline-buffer boundary.
+  bool usesLongKlassName() const { return _long_klass_name != nullptr; }
 
   // Gives a hidden class the name JVMTI GetClassSignature() reports for it,
   // so frames are named the same in every fjmethodid mode. HotSpot names a

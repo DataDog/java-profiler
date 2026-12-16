@@ -805,6 +805,10 @@ TEST_F(HotspotLazyResolveTest, JvmtiSignatureNameAtInlineBufferBoundary) {
         ASSERT_TRUE(HotspotSupport::resolve(frame.method, frame.bci, result));
         EXPECT_STREQ(name.c_str(), result.klassName());
         EXPECT_TRUE(result.isHiddenClass());
+        // The switch is >= MAX_KLASS_NAME_LEN, not >: the malloc'd long-name
+        // buffer is used exactly at the boundary.
+        EXPECT_EQ(name_len == ResolvedMethod::MAX_KLASS_NAME_LEN,
+                  result.usesLongKlassName());
         _jvm.mirror_signatures.clear();
     }
     VMTestAccessor::setHotspotVersion(saved_version);
@@ -886,26 +890,24 @@ TEST_F(HotspotLazyResolveTest, Jdk15UnknownAnonymousStatusKeepsNameFallback) {
     VMTestAccessor::setHotspotVersion(saved_version);
 }
 
-// buildDumpClasses() must use the checked-JNI-safe accessor: with
-// CheckJNICalls flagged the dump pins nothing (so lazy frames resolve as
-// unknown) instead of performing the injected-field JNI read.
+// buildDumpClasses() must skip mirror reads under checked JNI: the dump pins
+// nothing (so lazy frames resolve as unknown), counted in vm_mirror_read_null.
 TEST_F(HotspotLazyResolveTest, BeginDumpSkipsPinningUnderCheckedJni) {
     registerClass(_old_mirror);
     VMStructsTestAccessor::State checked = LAYOUT;
     checked.check_jni_calls = true;
     VMStructsTestAccessor override_layout(checked);
     beginDump();
-    long long null_reads = Counters::getCounter(VM_MIRROR_READ_NULL);
+    long long null_reads = Counters::getCounter(VM_MIRROR_READ_SKIPPED);
     ASGCT_CallFrame frame = sample();
     ResolvedMethod result;
     EXPECT_FALSE(HotspotSupport::resolve(frame.method, frame.bci, result));
-    // The skipped pinning is not silent: one class, one null mirror read.
-    EXPECT_EQ(null_reads + 1, Counters::getCounter(VM_MIRROR_READ_NULL));
+    // The skipped pinning is not silent: one class, one gated skip.
+    EXPECT_EQ(null_reads + 1, Counters::getCounter(VM_MIRROR_READ_SKIPPED));
 }
 
-// Under -Xcheck:jni / -XX:+CheckJNICalls, fabricated injected-field JNI reads
-// abort HotSpot. When CheckJNICalls is flagged, tryIsHiddenClass must bail out
-// before touching JNI so callers fall back to isHiddenClassName().
+// With CheckJNICalls flagged, tryIsHiddenClass bails out before the mirror
+// read so callers fall back to isHiddenClassName().
 TEST_F(HotspotLazyResolveTest, TryIsHiddenClassSkipsJniUnderCheckedJni) {
     static constexpr uint32_t JVM_ACC_IS_HIDDEN_CLASS = 0x04000000;
     jclass mirror = _jvm.mirror(_old_mirror);
