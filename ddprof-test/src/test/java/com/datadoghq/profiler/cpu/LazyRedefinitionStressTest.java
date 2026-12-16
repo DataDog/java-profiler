@@ -14,13 +14,9 @@ import com.datadoghq.profiler.JfrFrame;
 import com.datadoghq.profiler.Platform;
 import com.datadoghq.profiler.SpinClasses;
 import java.io.IOException;
-import java.io.OutputStream;
 import java.lang.instrument.ClassDefinition;
 import java.lang.instrument.Instrumentation;
-import java.lang.management.ManagementFactory;
 import java.lang.reflect.Method;
-import java.net.URL;
-import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -28,9 +24,6 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.jar.Attributes;
-import java.util.jar.JarOutputStream;
-import java.util.jar.Manifest;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -62,7 +55,7 @@ public class LazyRedefinitionStressTest extends AbstractProfilerTest {
   public void concurrentRedefinitionDoesNotCrashOrMisresolve() throws Exception {
     Assumptions.assumeFalse(
         Platform.isZing() || Platform.isJ9() || Platform.isGraal(), "HotSpot only");
-    Instrumentation inst = loadAgent();
+    Instrumentation inst = RetransformAgent.load();
     Assumptions.assumeTrue(
         inst != null && inst.isRedefineClassesSupported(), "class redefinition not available");
     waitForProfilerReady(2000);
@@ -253,64 +246,5 @@ public class LazyRedefinitionStressTest extends AbstractProfilerTest {
     assertTrue(
         spinFrames > 0,
         "frames of the redefined class sampled after the redefinitions did not resolve");
-  }
-
-  /**
-   * Loads {@link RetransformAgent} into this JVM through the attach API (by reflection: it lives in
-   * jdk.attach, or tools.jar on JDK 8, neither of which the test sources compile against) and
-   * returns its {@link Instrumentation}, or null if self-attach is unavailable.
-   */
-  private static Instrumentation loadAgent() throws Exception {
-    if (RetransformAgent.instrumentation != null) {
-      return RetransformAgent.instrumentation;
-    }
-    Class<?> vmClass = attachApi();
-    if (vmClass == null) {
-      return null;
-    }
-    Path jar = Files.createTempFile("lazy-redefinition-agent-", ".jar");
-    Manifest manifest = new Manifest();
-    Attributes attributes = manifest.getMainAttributes();
-    attributes.put(Attributes.Name.MANIFEST_VERSION, "1.0");
-    attributes.putValue("Agent-Class", RetransformAgent.class.getName());
-    attributes.putValue("Can-Redefine-Classes", "true");
-    attributes.putValue("Can-Retransform-Classes", "true");
-    try (OutputStream out = Files.newOutputStream(jar);
-        JarOutputStream ignored = new JarOutputStream(out, manifest)) {
-      // Manifest only: the agent class is loaded from the test classpath.
-    }
-    String pid = ManagementFactory.getRuntimeMXBean().getName().split("@")[0];
-    Object vm = vmClass.getMethod("attach", String.class).invoke(null, pid);
-    try {
-      vmClass.getMethod("loadAgent", String.class).invoke(vm, jar.toString());
-    } finally {
-      vmClass.getMethod("detach").invoke(vm);
-      Files.deleteIfExists(jar);
-    }
-    return RetransformAgent.instrumentation;
-  }
-
-  /**
-   * Returns {@code com.sun.tools.attach.VirtualMachine}, or null if this JVM has no attach API. On
-   * JDK 9+ it comes from the jdk.attach module. On JDK 8 it lives in the JDK's {@code
-   * lib/tools.jar}, which isn't on the test classpath, so it is loaded from there with a child
-   * class loader; {@code AttachProvider} finds its Linux/macOS provider through the same loader.
-   */
-  private static Class<?> attachApi() throws Exception {
-    try {
-      return Class.forName("com.sun.tools.attach.VirtualMachine");
-    } catch (ClassNotFoundException e) {
-      // JDK 8: java.home is <jdk>/jre
-      Path toolsJar =
-          Paths.get(System.getProperty("java.home"), "..", "lib", "tools.jar").normalize();
-      if (!Files.isRegularFile(toolsJar)) {
-        return null;
-      }
-      ClassLoader loader =
-          new URLClassLoader(
-              new URL[] {toolsJar.toUri().toURL()},
-              LazyRedefinitionStressTest.class.getClassLoader());
-      return Class.forName("com.sun.tools.attach.VirtualMachine", true, loader);
-    }
   }
 }

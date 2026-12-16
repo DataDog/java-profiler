@@ -1164,6 +1164,11 @@ DECLARE(VMMethod)
     // Performs extra validation when VMMethod comes from incomplete frame
     inline jmethodID validatedId();
 
+    // True if `target` (the Method* this method's jmethodID points to) has this
+    // method's holder and idnum: RedefineClasses keeps both for a running method's
+    // EMCP version, and for an obsolete one only once the class has no idnums left.
+    inline bool isRedefinedAs(const void* target) const;
+
     // The holder Klass* (constMethod -> constants -> pool holder), read with
     // SafeAccess so it is usable from a signal handler; nullptr if any link
     // is unreadable.
