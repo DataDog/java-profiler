@@ -611,7 +611,14 @@ TEST(WallClockBlockTrackerChunkTest, FullResetsVisitOnlyAllocatedChunks) {
         for (Block* block : blocks) {
             ASSERT_NO_FATAL_FAILURE(buildUnownedBlockedTail(block));
         }
-        local_tracker.resetUnownedBlockedTails();
+        u64 pending = 0;
+        for (Block* block : blocks) {
+            const u64 weight = block->unowned_blocked_pending_weight.load();
+            ASSERT_NE(0U, weight);
+            pending += weight;
+        }
+        // Both chunks' pending weight is reported as dropped.
+        EXPECT_EQ(pending, local_tracker.resetUnownedBlockedTails());
         for (Block* block : blocks) {
             u64 trace_id = 0, weight = 0;
             OSThreadState state = OSThreadState::UNKNOWN;
