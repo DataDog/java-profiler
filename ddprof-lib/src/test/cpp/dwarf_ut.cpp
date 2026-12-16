@@ -295,6 +295,10 @@ TEST(DwarfEhFrame, LinkRegisterPlusZeroExpressionUsesTheLinkRegister) {
         {{0x16, pc, 4, breg, 8, breg, 0}, false},          // a second breg
         {{0x16, pc, 3, breg, 0, 0x30}, false},             // DW_OP_lit0 is rejected
         {{0x16, pc, 2, breg, 0x80}, false},                // offset runs past the block
+        {{0x16, pc, 8, breg, 8, 0x0c, 8, 0, 0, 0, 0x1c}, true},              // LR + 8 - const4u 8
+        {{0x16, pc, 8, breg, 1, 0x0c, 0xff, 0xff, 0xff, 0xff, 0x22}, false},  // LR + 2^32 wraps in 32 bits
+        {{0x16, pc, 6, breg, 0x80, 0x80, 0x80, 0x80, 0x10}, false},         // a 5-byte offset of 2^32 reads 0
+        {{0x16, pc, 9, breg, 0, 0x10, 0x80, 0x80, 0x80, 0x80, 0x10, 0x22}, false},  // a 5-byte constu
     };
     for (const auto& c : cases) {
         SCOPED_TRACE(testing::PrintToString(c.first));
@@ -310,6 +314,14 @@ TEST(DwarfEhFrame, LinkRegisterPlusZeroExpressionUsesTheLinkRegister) {
             EXPECT_EQ(static_cast<u32>(DW_REG_INVALID), row.cfa & 0xff);
         }
     }
+}
+
+// parseCie rejects a CIE whose rules were truncated, also when a later expression is rejected.
+TEST(DwarfEhFrame, CieTruncationSurvivesALaterRejectedExpression) {
+    const uint8_t pc = DW_REG_PC, breg = uint8_t(0x70 + pc);
+    int count;
+    parseInstructionRows({}, count, {0x16, pc, 2, breg, 0x80, 0x16, pc, 1, 0x30});
+    EXPECT_EQ(0, count);
 }
 
 TEST(DwarfEhFrame, LinkRegisterExpressionTruncationIsJudgedPerBlock) {

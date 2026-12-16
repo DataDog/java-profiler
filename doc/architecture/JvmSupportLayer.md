@@ -189,8 +189,9 @@ same rule. Compact and
 extended `DW_CFA_restore` for FP or the return address restore the CIE-defined
 rule, including a non-default stack offset;
 `DW_CFA_same_value` also keeps the return address in LR, as does a
-`DW_CFA_val_expression` that evaluates to LR + 0, such as `DW_OP_breg30 0`. Any
-other return-address expression on arm64 ends the walk. A saved return-address
+`DW_CFA_val_expression` of `DW_OP_breg30`, optionally followed by constant then
+plus or minus pairs, that evaluates to LR + 0. Any other return-address
+expression on arm64 ends the walk. A saved return-address
 slot applies only while its CFI offset rule is active. On x64 the initial
 return address remains at CFA-8. LR is read only where the registers describe the
 current PC: the sampled leaf, or a context restored at a signal frame. Recovered
