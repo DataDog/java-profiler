@@ -2716,7 +2716,8 @@ TEST(WallClockEpochRootsTest, RootsInLaterChunksUseTheirGlobalSlot) {
         ASSERT_TRUE(tracker.ensureAllocated(id));
         ASSERT_TRUE(tracker.ensureUnownedContextAllocated(id));
     }
-    // An unallocated chunk can hold neither a trace nor a root.
+    // A block chunk left unallocated holds neither a trace nor a root, even with a context chunk.
+    ASSERT_TRUE(tracker.ensureUnownedContextAllocated(kUnallocated));
     EXPECT_FALSE(tracker.publishUnownedTrace(kUnallocated, 0x3003, OSThreadState::SLEEPING, Context{}));
     tracker.publishUnownedTrace(kUnallocated, 0x3003, OSThreadState::SLEEPING);
     EXPECT_EQ(nullptr, tracker.slotForId(kUnallocated));
