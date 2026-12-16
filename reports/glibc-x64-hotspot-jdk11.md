@@ -3,9 +3,9 @@ layout: default
 title: glibc-x64-hotspot-jdk11
 ---
 
-## glibc-x64-hotspot-jdk11 - ⚠️ INCOMPLETE
+## glibc-x64-hotspot-jdk11 - ✅ PASS
 
-**Date:** 2026-12-16 09:08:56 EST
+**Date:** 2026-12-16 09:16:01 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,56 +18,56 @@ title: glibc-x64-hotspot-jdk11
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 78 |
-| CPU Cores (end) | 80 |
+| CPU Cores (start) | 77 |
+| CPU Cores (end) | 78 |
 | Throttling | 0% |
 
 ### Test Results
 
-#### Scenario 1: Profiler-Only ⚠️
+#### Scenario 1: Profiler-Only ✅
 | Metric | Value |
 |--------|-------|
-| Status | N/A |
-| CPU Samples | N/A |
-| Sample Rate | N/A/sec |
-| Health Score | N/A% |
-| Threads | N/A |
-| Allocations | N/A |
+| Status | PASS |
+| CPU Samples | 146 |
+| Sample Rate | 2.43/sec |
+| Health Score | 152% |
+| Threads | 11 |
+| Allocations | 42 |
 
-#### Scenario 2: Tracer+Profiler ⚠️
+#### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
-| Status | N/A |
-| CPU Samples | N/A |
-| Sample Rate | N/A/sec |
-| Health Score | N/A% |
-| Threads | N/A |
-| Allocations | N/A |
+| Status | PASS |
+| CPU Samples | 27 |
+| Sample Rate | 0.45/sec |
+| Health Score | 28% |
+| Threads | 9 |
+| Allocations | 12 |
 
 <details>
-<summary>CPU Timeline (4 unique values: 73-80 cores)</summary>
+<summary>CPU Timeline (4 unique values: 76-80 cores)</summary>
 
 ```
-1797429848 78
-1797429853 78
-1797429858 78
-1797429863 73
-1797429868 73
-1797429873 73
-1797429878 73
-1797429883 73
-1797429888 73
-1797429893 75
-1797429898 75
-1797429904 75
-1797429909 75
-1797429914 75
-1797429919 75
-1797429924 75
-1797429929 75
-1797429934 80
-1797429939 80
-1797429944 80
+1797430137 77
+1797430142 77
+1797430147 77
+1797430152 77
+1797430157 77
+1797430162 77
+1797430167 77
+1797430172 77
+1797430177 77
+1797430182 77
+1797430187 77
+1797430192 77
+1797430197 77
+1797430202 77
+1797430207 77
+1797430212 77
+1797430217 77
+1797430222 77
+1797430227 80
+1797430232 80
 ```
 </details>
 

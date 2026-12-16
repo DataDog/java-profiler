@@ -3,9 +3,9 @@ layout: default
 title: glibc-arm64-openj9-jdk11
 ---
 
-## glibc-arm64-openj9-jdk11 - ⚠️ INCOMPLETE
+## glibc-arm64-openj9-jdk11 - ✅ PASS
 
-**Date:** 2026-12-16 09:08:56 EST
+**Date:** 2026-12-16 09:16:01 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,56 +18,56 @@ title: glibc-arm64-openj9-jdk11
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 12 |
-| CPU Cores (end) | 12 |
+| CPU Cores (start) | 64 |
+| CPU Cores (end) | 64 |
 | Throttling | 0% |
 
 ### Test Results
 
-#### Scenario 1: Profiler-Only ⚠️
+#### Scenario 1: Profiler-Only ✅
 | Metric | Value |
 |--------|-------|
-| Status | N/A |
-| CPU Samples | N/A |
-| Sample Rate | N/A/sec |
-| Health Score | N/A% |
-| Threads | N/A |
-| Allocations | N/A |
+| Status | PASS |
+| CPU Samples | 24 |
+| Sample Rate | 0.40/sec |
+| Health Score | 25% |
+| Threads | 5 |
+| Allocations | 0 |
 
-#### Scenario 2: Tracer+Profiler ⚠️
+#### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
-| Status | N/A |
-| CPU Samples | N/A |
-| Sample Rate | N/A/sec |
-| Health Score | N/A% |
-| Threads | N/A |
-| Allocations | N/A |
+| Status | PASS |
+| CPU Samples | 11 |
+| Sample Rate | 0.18/sec |
+| Health Score | 11% |
+| Threads | 7 |
+| Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (2 unique values: 12-32 cores)</summary>
+<summary>CPU Timeline (1 unique values: 64-64 cores)</summary>
 
 ```
-1797429901 12
-1797429906 12
-1797429911 12
-1797429916 12
-1797429921 12
-1797429926 12
-1797429931 12
-1797429936 12
-1797429941 12
-1797429946 12
-1797429951 12
-1797429956 12
-1797429961 12
-1797429966 12
-1797429971 12
-1797429976 12
-1797429981 12
-1797429986 12
-1797429991 12
-1797429996 12
+1797430177 64
+1797430182 64
+1797430187 64
+1797430192 64
+1797430197 64
+1797430202 64
+1797430207 64
+1797430212 64
+1797430217 64
+1797430222 64
+1797430227 64
+1797430232 64
+1797430237 64
+1797430242 64
+1797430247 64
+1797430252 64
+1797430257 64
+1797430262 64
+1797430267 64
+1797430272 64
 ```
 </details>
 
