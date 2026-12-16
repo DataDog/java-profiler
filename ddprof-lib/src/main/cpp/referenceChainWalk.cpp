@@ -349,7 +349,7 @@ jint JNICALL ReferenceChainTracker::heapReferenceCallback(
         if (ctx->static_field_seed) {
           ctx->frontier->markRootReportObserved(
               frontier_tag, root_kind, ctx->root_report_attempt_id,
-              /*static_sweep=*/true);
+              /*static_sweep=*/true, FrontierRootReport::SWEEP_REENLIST_MASK);
         }
       }
       // Auto-mark: record this as a discovered instance, with eviction rights over uncorrelated
@@ -439,7 +439,7 @@ jint JNICALL ReferenceChainTracker::heapReferenceCallback(
       if (ctx->static_field_seed) {
         ctx->frontier->markRootReportObserved(
             *tag_ptr, root_kind, ctx->root_report_attempt_id,
-            /*static_sweep=*/true);
+            /*static_sweep=*/true, FrontierRootReport::SWEEP_REENLIST_MASK);
       }
     }
     // Auto-mark: if this object's class matches a watched leak class, record its frontier tag so
@@ -543,6 +543,8 @@ jint JNICALL ReferenceChainTracker::heapReferenceCallback(
           isDurableAnchorRootKind((u8)reference_kind);
       u8 pending_actions = 0;
       u32 pending_at_risk_klass_id = 0;
+      u8 observed_sweep_actions = 0;
+      u8 completed_sweep_actions = 0;
       bool durable_report_complete = false;
       AnchorObservationReservationGuard root_reservation;
       if (durable_edge) {
@@ -559,23 +561,37 @@ jint JNICALL ReferenceChainTracker::heapReferenceCallback(
               ctx->root_report_attempt_id,
               ctx->root_report_previous_attempt_id,
               ctx->root_report_retrying_incomplete,
-              /*weaker_root_noop=*/nullptr, /*static_sweep=*/true);
+              /*weaker_root_noop=*/nullptr, /*static_sweep=*/true,
+              ctx->root_report_retry_base_id, &observed_sweep_actions);
         }
-        if (!durable_report_complete) {
+        const bool reenlist_observed =
+            durable_report_complete &&
+            (observed_sweep_actions &
+             FrontierRootReport::SWEEP_REENLIST_MASK) != 0;
+        const bool at_risk_observed =
+            durable_report_complete &&
+            (observed_sweep_actions &
+             FrontierRootReport::SWEEP_AT_RISK_MASK) != 0;
+        const bool refresh_class_tag =
+            reenlist_observed &&
+            current.root_report_sweep_attempt != ctx->root_report_attempt_id &&
+            ctx->tracker->indexedAnchorNeedsClassTagRefresh(*tag_ptr, class_tag);
+        if (!reenlist_observed || refresh_class_tag) {
           // Recorded for indexed tags too: the replay's dedup turns it into the 0 -> resolved
           // own-class-tag upgrade (main's repeated-sighting refresh), and into a plain no-op
           // once the stored tag is resolved.
           if (found && ctx->tracker->isSelectableAnchor(current, class_tag)) {
             pending_actions |= AnchorObservation::REENLIST_ELIGIBLE;
           }
-          if (reference_kind == JVMTI_HEAP_REFERENCE_STATIC_FIELD && found &&
-              current.parent_tag != 0) {
-            pending_at_risk_klass_id =
-                ctx->tracker->classTags()->resolve(class_tag);
-            if (ctx->anchor_scope.reserveAtRiskStaging(
-                    *tag_ptr, pending_at_risk_klass_id)) {
-              pending_actions |= AnchorObservation::AT_RISK;
-            }
+        }
+        if (!at_risk_observed &&
+            reference_kind == JVMTI_HEAP_REFERENCE_STATIC_FIELD && found &&
+            current.parent_tag != 0) {
+          pending_at_risk_klass_id =
+              ctx->tracker->classTags()->resolve(class_tag);
+          if (ctx->anchor_scope.reserveAtRiskStaging(
+                  *tag_ptr, pending_at_risk_klass_id)) {
+            pending_actions |= AnchorObservation::AT_RISK;
           }
         }
         if ((upgrade_possible || pending_actions != 0) &&
@@ -593,6 +609,7 @@ jint JNICALL ReferenceChainTracker::heapReferenceCallback(
           root_reservation.commit(makeAnchorObservation(
               *tag_ptr, upgraded_class_tag, 0, AnchorObservation::DURABLE_ADD,
               (u8)reference_kind));
+          completed_sweep_actions |= FrontierRootReport::SWEEP_REENLIST_MASK;
           durable_report_complete = true;
         }
         ctx->tracker->deferResolvedChainInvalidation(
@@ -608,13 +625,21 @@ jint JNICALL ReferenceChainTracker::heapReferenceCallback(
                 ? pending_at_risk_klass_id
                 : 0,
             pending_actions, 0));
+        if ((pending_actions & AnchorObservation::REENLIST_ELIGIBLE) != 0) {
+          completed_sweep_actions |= FrontierRootReport::SWEEP_REENLIST_MASK;
+        }
+        if ((pending_actions & AnchorObservation::AT_RISK) != 0) {
+          completed_sweep_actions |= FrontierRootReport::SWEEP_AT_RISK_MASK;
+        }
         durable_report_complete = true;
       }
       if (ctx->static_field_seed && durable_report_complete &&
           reference_kind == JVMTI_HEAP_REFERENCE_STATIC_FIELD) {
+        const u8 sweep_actions =
+            static_cast<u8>(observed_sweep_actions | completed_sweep_actions);
         ctx->frontier->markRootReportObserved(
             *tag_ptr, (u8)reference_kind, ctx->root_report_attempt_id,
-            /*static_sweep=*/true);
+            /*static_sweep=*/true, sweep_actions);
       }
     }
   }

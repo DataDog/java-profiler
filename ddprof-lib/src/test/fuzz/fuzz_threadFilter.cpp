@@ -252,7 +252,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
 
       for (auto& kv : g_owner) {
         auto* identity = g_filter->slotForId(kv.second);
-        ThreadEntry stale{kv.first, identity, kv.second, identity->lifecycleGeneration(),
+        ThreadEntry stale{kv.first, kv.second, identity, identity->lifecycleGeneration(),
                           identity->recordingEpoch()};
         if (g_tracker->isOwnedBlockSuppressionCandidate(g_filter, stale)) {
           // Retained payload from the previous epoch cannot suppress a sample (I3).
@@ -284,7 +284,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         __builtin_trap();
       }
       // I6: the suppression decision is two-sided.
-      ThreadEntry entry{kv.first, identity, kv.second, identity->lifecycleGeneration(),
+      ThreadEntry entry{kv.first, kv.second, identity, identity->lifecycleGeneration(),
                         identity->recordingEpoch()};
       auto armed = g_armed.find(kv.first);
       bool expected = armed != g_armed.end() && g_fresh.count(kv.first) != 0 &&

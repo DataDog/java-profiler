@@ -1,5 +1,13 @@
 name: Github Release
 run-name: Release ${{ inputs.release_tag }} ${{ github.event.ref_name }}
+# A tag push and a manual dispatch for the same tag must not both pass the
+# draft lookup and create; serialize runs per tag.
+concurrency:
+  group: release-draft-${{ inputs.release_tag || github.ref_name }}
+  cancel-in-progress: false
+  # GitHub keeps one pending run per group by default; a newer manual dispatch
+  # would silently replace a queued tag-push run and skip its push-only alert.
+  queue: max
 on: 
   workflow_dispatch:
     inputs:
@@ -23,37 +31,57 @@ permissions:
 
 jobs:
   gh-release:
-    if: (startsWith(github.event.ref, 'refs/tags/v_') || inputs.release_tag != '') && !endsWith(github.event.ref, '-SNAPSHOT')
+    if: (startsWith(github.event.ref, 'refs/tags/v_') || inputs.release_tag != '') && !endsWith(inputs.release_tag || github.ref_name, '-SNAPSHOT')
     runs-on: ubuntu-latest
+    outputs:
+      draft_url: ${{ steps.create-release.outputs.draft_url }}
     steps:
-      - name: Create Release [automatic]
-        id: create_release_auto
-        if: ${{ startsWith(github.ref, 'refs/tags/') }}
+      - name: Create GitHub release draft
+        id: create-release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
-          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
-            gh release edit "${GITHUB_REF_NAME}" --draft
-          else
-            gh release create "${GITHUB_REF_NAME}" \
-              --title "${GITHUB_REF_NAME}" \
-              --generate-notes \
-              --draft
+          if [[ ! "$RELEASE_TAG" =~ ^v_[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo '::error::Expected a release tag in v_X.Y.Z format.'
+            exit 1
           fi
-      - name: Create Release [manual]
-        id: create_release_manual
-        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          TAG="${{ inputs.release_tag }}"
-          if gh release view "${TAG}" >/dev/null 2>&1; then
-            gh release edit "${TAG}" --draft
-          else
-            gh release create "${TAG}" \
-              --title "${TAG}" \
-              --generate-notes \
-              --draft
+          # A rerun over an existing draft re-records the lost alert; a published
+          # release needs no draft alert, so it stays a no-op. A draft does not
+          # claim the tag, so creation is only guarded against published releases;
+          # resolve the lookup before creating and never create on a failed lookup
+          # - the rerun re-looks-up instead. The releases list sees drafts, which
+          # the tags endpoint does not; when both exist, the draft wins so the
+          # alert points at the notes still under review.
+          lookup=""
+          for attempt in 1 2 3; do
+            if lookup=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq \
+                '.[] | select(.tag_name == env.RELEASE_TAG) | if .draft then "DRAFT " + .html_url else "PUBLISHED" end'); then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo '::error::Release lookup failed; not creating a draft to avoid a duplicate.'
+              exit 1
+            fi
+            sleep 5
+          done
+          draft_url=$(printf '%s\n' "$lookup" | sed -n 's/^DRAFT //p' | head -1)
+          if [ -n "$draft_url" ]; then
+            echo 'Release draft already exists; re-recording the alert.'
+            printf 'draft_url=%s\n' "$draft_url" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          if [ "$lookup" != "" ]; then
+            echo 'Release already exists and is published; leaving it unchanged.'
+            exit 0
+          fi
+          DRAFT_URL=$(gh release create --verify-tag --title "$RELEASE_TAG" --generate-notes --draft -- "$RELEASE_TAG")
+          printf 'draft_url=%s\n' "$DRAFT_URL" >> "$GITHUB_OUTPUT"
+
+  record-new-draft:
+    needs: gh-release
+    if: ${{ github.event_name == 'push' && needs.gh-release.outputs.draft_url != '' }}
+    uses: ./.github/workflows/release-alert.yml
+    with:
+      draft_url: ${{ needs.gh-release.outputs.draft_url }}

@@ -260,7 +260,7 @@ class BaseWallClock : public Engine {
         threads.clear();
         cleanThreads();
 
-        // Get a random sleep duration
+        // Get a random period
         // clamp the random interval to <1,2N-1>
         // the probability of clamping is extremely small, close to zero
         u64 period_ns = std::min(std::max((long int)1,
@@ -274,7 +274,7 @@ class BaseWallClock : public Engine {
           phase_start = now;
         }
         epoch_lock.unlock();
-        OS::sleepWhile(sleep_ns, _running);
+        if (sleep_ns > 0) OS::sleepWhile(sleep_ns, _running);
         if (_timer_diagnostics) phases.actual_sleep_ns += OS::nanotime() - phase_start;
       }
       {
