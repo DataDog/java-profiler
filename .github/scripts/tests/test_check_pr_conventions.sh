@@ -364,8 +364,6 @@ Tests pass.
 expect_grep "a section containing only an empty code fence is unfilled" "empty PR template section" \
   "$EMPTYFENCE_MD" '["human_review:recommended"]' alice
 
-echo "$TESTS tests, $FAILED failed"
-[ "$FAILED" -eq 0 ]
 
 # --- round-6 scanner regressions ---
 MULTILINE_MD='**What does this PR do?**:
@@ -405,3 +403,6 @@ Tests pass.
 - [x] JIRA: PROF-7'
 expect "a comment after an unmatched backtick stays comment-hidden" 0 \
   "$UNMATCHED_MD" '["human_review:recommended"]' alice
+
+echo "$TESTS tests, $FAILED failed"
+[ "$FAILED" -eq 0 ]

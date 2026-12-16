@@ -31,6 +31,9 @@ SIMPLE_PR = re.compile(r"gh[ \t]+(?:(?:-R[ \t]*|--repo(?:=|[ \t]+))[^ \t]+[ \t]+
 # would be judged on the pre-command state.
 GIT_STATE_CHANGE = re.compile(r"\bgit\b[^\n;&|]*?\s(commit|switch|checkout|rebase|reset|"
                               r"merge|cherry-pick|am|pull|revert|stash|restore)\b")
+# A redirection whose target runs a command substitution executes it while the gated
+# gh command runs, so it gets its own guard regardless of the substituted command.
+REDIRECTION_SUBST = re.compile(r"[0-9]*[<>]{1,2}&?[ \t]*(\"[^\"]*|'[^']*|&?[^;\n]*?)?(\$(\(|\{)|`)")
 # What an exempted command must spell its target as: no host aliases or other forms.
 OWNER_REPO = re.compile(r"[\w.-]+/[\w.-]+")
 PR_URL = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/\d+/?")
@@ -175,11 +178,22 @@ def _strip_shell_noise(text):
                 while k < n and text[k] != q:
                     k += 1
                 end = (k + 1) if k < n else n
-            else:
-                m_target = re.match(r"[^\s;&|()<>]*", text[j:])
-                end = j + m_target.end()
+                if q == '"' and ("$(" in text[j:end] or "`" in text[j:end]):
+                    end = j  # a substitution target is code: keep it visible
+                else:
+                    # an adjacent suffix ("build log".txt) belongs to the same word
+                    while end < n and text[end] not in " \t;&|()<>`'\"":
+                        end += 1
+                out[i:end] = " " * (end - i)
+                i = max(end, j)
+                word_start = True
+                continue
+            m_target = re.match(r"[^\s;&|()<>]*", text[j:])
+            end = j + m_target.end()
+            if "$(" in text[j:end] or "`" in text[j:end]:
+                end = j  # a substitution target is code: keep it visible
             out[i:end] = " " * (end - i)
-            i = end
+            i = max(end, j)
             word_start = True
             continue
         if ch == "#" and word_start:
@@ -224,23 +238,32 @@ def strip_quoted_literals(command):
             while j < n and command[j] in " \t":
                 j += 1
             if j < n and command[j] in "'\"":
-                # a quoted target is a file path: consume the span as data too
+                # a quoted target is a file path: consume the span as data too --
+                # but bash evaluates $( ) and backticks inside double quotes, so a
+                # target carrying substitutions is code and stays visible
                 q = command[j]
                 k = j + 1
                 while k < n and command[k] != q:
                     k += 1
                 if k >= n:
                     return command
-                blank = " " * (k + 1 - i)
+                if q == '"' and ("$(" in command[j:k] or "`" in command[j:k]):
+                    return command
+                end = k + 1
+                while end < n and command[end] not in " \t;&|()<>`'\"":
+                    end += 1
+                blank = " " * (end - i)
                 out.append(blank)
                 masked.append(blank)
                 word_start = True
-                i = k + 1
+                i = end
                 continue
             m_target = re.match(r"[^\s;&|()<>`'\"]*", command[j:])
             if not m_target.group(0):
                 return command
             end = j + m_target.end()
+            if "$(" in command[j:end] or "`" in command[j:end]:
+                return command
             blank = " " * (end - i)
             out.append(blank)
             masked.append(blank)
@@ -1001,6 +1024,9 @@ def main():
         if DIR_CHANGE.search(gate_text):
             reason = "the command may act on another checkout (cd, pushd, env -C or " \
                      "GIT_DIR).\nRun `gh pr %s` from the branch's worktree without it." % sub
+        elif REDIRECTION_SUBST.search(gate_text):
+            reason = "the redirection runs a command substitution, which the check " \
+                     "cannot see beforehand.\nRun the substitution as its own command."
         elif GIT_STATE_CHANGE.search(gate_text):
             reason = "the command also changes git state (commit, switch, rebase, ...), " \
                      "which the check cannot see beforehand.\nRun `gh pr %s` as its own " \

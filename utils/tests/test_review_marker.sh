@@ -1311,6 +1311,16 @@ expect "hook masks a quoted redirect target" 0 "" \
   hook 'gh pr edit 12 --title "fix git checkout behavior" > "build log"'
 expect "hook keeps a branch selector ending in digits before a redirect" 2 "$CONV_MSG" \
   hook 'gh pr edit feature42>/dev/null --body-file no-review.md'
+if grep -qxF 'pr view feature42 --json body,labels,author,url,isCrossRepository' "$GH_LOG"; then
+  pass
+else
+  fail "the branch selector ending in digits did not reach gh pr view"
+fi
+
+expect "hook keeps a substitution-bearing redirect target visible to the guard" 2 "command substitution" \
+  hook 'gh pr edit 1095 >"$(git push origin main)"'
+expect "hook masks a plain quoted redirect target" 0 "" \
+  hook 'gh pr edit 12 --title "fix git checkout behavior" > "build log"'
 
 echo "$TESTS tests, $FAILED failed"
 [ "$FAILED" -eq 0 ]
