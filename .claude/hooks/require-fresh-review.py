@@ -33,7 +33,7 @@ GIT_STATE_CHANGE = re.compile(r"\bgit\b[^\n;&|]*?\s(commit|switch|checkout|rebas
                               r"merge|cherry-pick|am|pull|revert|stash|restore)\b")
 # A redirection whose target runs a command substitution executes it while the gated
 # gh command runs, so it gets its own guard regardless of the substituted command.
-REDIRECTION_SUBST = re.compile(r"[0-9]*[<>]{1,2}&?[ \t]*(\"[^\"]*|'[^']*|&?[^;\n]*?)?(\$(\(|\{)|`)")
+REDIRECTION_SUBST = re.compile(r"[0-9]*[<>]{1,2}&?[ \t]*(\"[^\"]*|'[^']*|&?[^;\\n]*?)?(\$(\()|`)")
 # What an exempted command must spell its target as: no host aliases or other forms.
 OWNER_REPO = re.compile(r"[\w.-]+/[\w.-]+")
 PR_URL = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/\d+/?")
@@ -137,7 +137,7 @@ def _strip_shell_noise(text):
     spans are untouched, so quoted values -- including ones starting with `#` or
     shell punctuation -- survive shlex as data."""
     out = list(text)
-    operators = ";&|()<>"
+    operators = ";&|()<>\n"
     word_start = True
     i, n = 0, len(text)
     while i < n:
@@ -188,10 +188,14 @@ def _strip_shell_noise(text):
                 i = max(end, j)
                 word_start = True
                 continue
-            m_target = re.match(r"[^\s;&|()<>]*", text[j:])
+            m_target = re.match(r"[^\s;&|()<>`]*", text[j:])
             end = j + m_target.end()
-            if "$(" in text[j:end] or "`" in text[j:end]:
-                end = j  # a substitution target is code: keep it visible
+            # a target starting a command substitution is code: blank only the
+            # operator and let the substitution reach the guard's scan (the class
+            # stops at '(' , so a bare "$" followed by "(" is the tell)
+            if (m_target.group(0) == "$" and text[j + 1:j + 2] == "(") \
+                    or "`" in text[j:end]:
+                end = j
             out[i:end] = " " * (end - i)
             i = max(end, j)
             word_start = True
@@ -259,11 +263,11 @@ def strip_quoted_literals(command):
                 i = end
                 continue
             m_target = re.match(r"[^\s;&|()<>`'\"]*", command[j:])
-            if not m_target.group(0):
+            if (not m_target.group(0) or (m_target.group(0) == "$"
+                    and command[j + 1:j + 2] == "(")
+                    or "`" in command[j:j + m_target.end()]):
                 return command
             end = j + m_target.end()
-            if "$(" in command[j:end] or "`" in command[j:end]:
-                return command
             blank = " " * (end - i)
             out.append(blank)
             masked.append(blank)
@@ -1024,13 +1028,13 @@ def main():
         if DIR_CHANGE.search(gate_text):
             reason = "the command may act on another checkout (cd, pushd, env -C or " \
                      "GIT_DIR).\nRun `gh pr %s` from the branch's worktree without it." % sub
-        elif REDIRECTION_SUBST.search(gate_text):
-            reason = "the redirection runs a command substitution, which the check " \
-                     "cannot see beforehand.\nRun the substitution as its own command."
         elif GIT_STATE_CHANGE.search(gate_text):
             reason = "the command also changes git state (commit, switch, rebase, ...), " \
                      "which the check cannot see beforehand.\nRun `gh pr %s` as its own " \
                      "command." % sub
+        elif REDIRECTION_SUBST.search(gate_text):
+            reason = "the redirection runs a command substitution, which the check " \
+                     "cannot see beforehand.\nRun the substitution as its own command."
         else:
             if sub == "edit":
                 # From the flags to the end: a quoted body may span lines. The prefix
