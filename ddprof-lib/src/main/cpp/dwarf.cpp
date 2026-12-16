@@ -570,14 +570,21 @@ void DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         break;
       case DW_CFA_val_expression:
         if (getLeb() == DW_REG_PC) {
+          const char *expr = _ptr;
           int expr_off = parseExpression();
+          // Exactly {length 2, DW_OP_breg<LR>, 0}: the return address is LR itself.
+          bool link_register = !DW_PC_EXPRESSION_SUPPORTED && _ptr - expr == 3 && expr[0] == 2 &&
+                               static_cast<u8>(expr[1]) == DW_OP_breg_pc && expr[2] == 0;
           if (DW_PC_EXPRESSION_SUPPORTED && expr_off != 0) {
             pc_off = INITIAL_PC_OFFSET;
             pc_expr = expr_off;
+          } else if (link_register) {
+            pc_off = DW_LINK_REGISTER;
+            pc_expr = 0;
           } else {
             // End the walk rather than keep the rule in force, which may not locate the return address
-            // here. Reached on aarch64 by any such expression (LR-relative or rejected), on x86_64
-            // by one that evaluates to offset 0 or that parseExpression rejected.
+            // here. Reached on aarch64 by any other such expression (LR-relative or rejected), on
+            // x86_64 by one that evaluates to offset 0 or that parseExpression rejected.
             pc_off = DW_PC_UNTRACKED;
             pc_expr = 0;
           }

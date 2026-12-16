@@ -188,7 +188,9 @@ rule, the return address is in LR on arm64, and PLT leaf descriptors use the
 same rule. Compact and
 extended `DW_CFA_restore` for FP or the return address restore the CIE-defined
 rule, including a non-default stack offset;
-`DW_CFA_same_value` also keeps the return address in LR. A saved return-address
+`DW_CFA_same_value` also keeps the return address in LR, as does a
+`DW_CFA_val_expression` of exactly `DW_OP_breg30 0` in its canonical encoding.
+Any other return-address expression on arm64 ends the walk. A saved return-address
 slot applies only while its CFI offset rule is active. On x64 the initial
 return address remains at CFA-8. LR is read only where the registers describe the
 current PC: the sampled leaf, or a context restored at a signal frame. Recovered
