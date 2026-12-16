@@ -78,6 +78,15 @@ log_info "DEBUG archive of that dir? find deeper:"
 find "${RESULTS_DIR}" -maxdepth 4 -type f 2>/dev/null | head -n 10 || true
 log_info "DEBUG total files under results:"
 find "${RESULTS_DIR}" -type f 2>/dev/null | wc -l
+log_info "DEBUG shell flags: [$-]"
+shopt -p 2>/dev/null | grep -iE "glob|dotglob" || log_info "DEBUG no glob shopts set"
+FIRST="$(ls -d "${RESULTS_DIR}"/*/ 2>/dev/null | head -1)"
+log_info "DEBUG first dir: ${FIRST:-NONE}"
+for d in "${RESULTS_DIR}"/*; do log_info "DEBUG glob iter: ${d}"; break; done
+C="glibc-x64-hotspot-jdk17"
+if quarantine_cell_not_applicable "${C%-jdk*}" "${C##*-jdk}"; then log_info "DEBUG na-check: NOT-APPLICABLE(bug)"; else log_info "DEBUG na-check: applicable"; fi
+L="${RESULTS_DIR}/glibc-x64-openj9-jdk8/profiler-only-glibc-x64-openj9-jdk8.log"
+if [ -f "$L" ]; then log_info "DEBUG -f test: log exists"; grep -c "SUCCESS:\|VALIDATION_FAILED" "$L" | sed 's/^/DEBUG grep hits: /' | while read -r l; do log_info "$l"; done; else log_info "DEBUG -f test: log MISSING"; fi
 
 # Config -> status map, kept as parallel indexed arrays: macOS /bin/bash is
 # 3.2, which has no associative arrays (no 'declare -A').
