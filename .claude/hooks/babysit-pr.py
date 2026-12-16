@@ -52,7 +52,19 @@ def strings(value):
             yield from strings(child)
 
 
+def suppressed():
+    """True in Bits Code sandboxes, CI, or explicit opt-out runs where launching an
+    interactive background babysitter is unsupported."""
+    if os.environ.get("SANDBOX_IDENTITY"):
+        return True
+    if os.environ.get("CI", "").strip().lower() in ("1", "true"):
+        return True
+    return os.environ.get("DDPROF_NO_BABYSIT", "").strip().lower() in ("1", "true")
+
+
 def main():
+    if suppressed():
+        return 0
     try:
         payload = json.load(sys.stdin)
     except ValueError:

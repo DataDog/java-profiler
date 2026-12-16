@@ -165,13 +165,10 @@ ThreadFilter::SlotID ThreadFilter::registerThread(int tid, u64 logical_window_st
     if (!_registry_active.load(std::memory_order_acquire)) {
         return -1;
     }
-    if (_block_tracker != nullptr) {
-        // Failure disables suppression, not identity registration.
-        _block_tracker->ensureAllocated();
-    }
-
     SlotID existing = lookupSlotIdByTid(tid);
     if (existing >= 0) {
+        // Retries a chunk whose allocation failed at the first registration.
+        ensureBlockStateLocked(existing);
         if (_block_tracker != nullptr) _block_tracker->ensureUnownedContextAllocated(existing);
         RecordingEpoch epoch = recordingEpoch();
         if (epoch != 0) {
@@ -188,6 +185,7 @@ ThreadFilter::SlotID ThreadFilter::registerThread(int tid, u64 logical_window_st
         Slot* slot = slotForId(reused_slot);
         slot->lifecycle_generation.fetch_add(1, std::memory_order_acq_rel);
         slot->recording_epoch.store(0, std::memory_order_relaxed);
+        ensureBlockStateLocked(reused_slot);
         if (_block_tracker != nullptr) {
             _block_tracker->resetSlotForReuse(reused_slot);
             _block_tracker->ensureUnownedContextAllocated(reused_slot);
@@ -237,6 +235,7 @@ ThreadFilter::SlotID ThreadFilter::registerThread(int tid, u64 logical_window_st
     Slot* slot = slotForId(index);
     slot->lifecycle_generation.fetch_add(1, std::memory_order_acq_rel);
     slot->recording_epoch.store(0, std::memory_order_relaxed);
+    ensureBlockStateLocked(index);
     if (_block_tracker != nullptr) {
         _block_tracker->resetSlot(index);
         _block_tracker->ensureUnownedContextAllocated(index);
@@ -252,6 +251,13 @@ ThreadFilter::SlotID ThreadFilter::registerThread(int tid, u64 logical_window_st
     }
 
     return index;
+}
+
+void ThreadFilter::ensureBlockStateLocked(SlotID slot_id) {
+    if (_block_tracker != nullptr) {
+        // Failure disables suppression for the slot's chunk, not identity registration.
+        _block_tracker->ensureAllocated(slot_id);
+    }
 }
 
 void ThreadFilter::refreshSlotForRecording(SlotID slot_id, Slot* slot, RecordingEpoch epoch,
@@ -297,8 +303,8 @@ bool ThreadFilter::refreshOwnerSlotForRecording(const ThreadEntry& owner,
     }
     // Retained owners need the same cold provisioning as registerThread():
     // snapshot mode may have changed, or an earlier allocation may have failed.
+    ensureBlockStateLocked(owner.slot_id);
     if (_block_tracker != nullptr) {
-        _block_tracker->ensureAllocated();
         _block_tracker->ensureUnownedContextAllocated(owner.slot_id);
     }
     // Validate under the allocation lock before resetSlot() can clear a run.
@@ -332,7 +338,7 @@ ThreadFilter::SlotID ThreadFilter::ensureOwnerSlot(ProfiledThread& owner) {
     }
     slot = slotForId(id);
     if (slot != nullptr && slot->nativeTid() == tid && unfilteredWallTrackingActive()) {
-        ThreadEntry request{tid, slot, id, slot->lifecycleGeneration(), recordingEpoch()};
+        ThreadEntry request{tid, id, slot, slot->lifecycleGeneration(), recordingEpoch()};
         if (refreshOwnerSlotForRecording(request, owner.logicalContextWindowState()) &&
             activeSlotForId(id, tid) == slot) {
             return id;
@@ -926,7 +932,7 @@ void ThreadFilter::collect(std::vector<ThreadEntry>& entries) const {
             int slot_tid = slot.nativeTid();
             if (slot_tid != -1 && slot.inContextWindow()) {
                 SlotID slot_id = (chunk_idx << kChunkShift) | slot_idx;
-                entries.push_back({slot_tid, &slot, slot_id, slot.lifecycleGeneration(),
+                entries.push_back({slot_tid, slot_id, &slot, slot.lifecycleGeneration(),
                                    slot.recordingEpoch()});
             }
         }

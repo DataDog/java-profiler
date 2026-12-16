@@ -159,9 +159,10 @@ signal-based engine is armed, so `OS::nanotime()`'s lazy first-call setup (macOS
 The shared ASGCT/JVMTI wall timer schedules opportunities against a monotonic
 nanosecond deadline. Each unchanged dithered interval advances that deadline;
 collection, selection, sends, serialization and wakeup lateness reduce the next
-wait instead of being added to every period. If work or descheduling has already
-passed the next deadline, the timer restarts at now plus that interval. It does
-not replay missed opportunities in a catch-up burst. `OS::sleepWhile` retries
+wait instead of being added to every period. A tick less than one interval
+late fires at once and keeps the schedule; at a full interval late the timer
+restarts at now plus that interval. It does not replay missed opportunities in a
+catch-up burst. `OS::sleepWhile` retries
 interruptions against the wait's deadline and exits when stop clears the running
 flag and wakes the timer. This adds monotonic clock reads on the timer only, not
 in signal handlers. The reservoir is consumed by reference before its next use,
