@@ -465,6 +465,21 @@ TEST_F(WallClockBlockTrackerTest, LaterChunkAllocationFailureKeepsEarlierChunkAn
     EXPECT_EQ(before + 2 * kTrackerChunkBytes, NativeMem::live(NM_WALL_BLOCK_TRACKER));
 }
 
+TEST_F(WallClockBlockTrackerTest, ReusedSlotRetriesItsFailedChunk) {
+    const long long before = NativeMem::live(NM_WALL_BLOCK_TRACKER);
+    constexpr ThreadFilter::SlotID kFirstInSecondChunk = ThreadFilter::kChunkSize;
+    ASSERT_NO_FATAL_FAILURE(registerThroughSlot(filter.get(), 40000, kFirstInSecondChunk - 1));
+    tracker->setAllocationFailureForTest(true);
+    ASSERT_EQ(kFirstInSecondChunk, filter->registerThread(40000 + kFirstInSecondChunk));
+    ASSERT_EQ(nullptr, tracker->slotForId(kFirstInSecondChunk));
+    filter->unregisterThread(kFirstInSecondChunk);
+
+    tracker->setAllocationFailureForTest(false);
+    ASSERT_EQ(kFirstInSecondChunk, filter->registerThread(49999));
+    EXPECT_NE(nullptr, tracker->slotForId(kFirstInSecondChunk));
+    EXPECT_EQ(before + 2 * kTrackerChunkBytes, NativeMem::live(NM_WALL_BLOCK_TRACKER));
+}
+
 TEST(WallClockBlockTrackerChunkTest, EnsureAllocatedRejectsOutOfRangeSlots) {
     const long long before = NativeMem::live(NM_WALL_BLOCK_TRACKER);
     WallClockBlockTracker local_tracker;
