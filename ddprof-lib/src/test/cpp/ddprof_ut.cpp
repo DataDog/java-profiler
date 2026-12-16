@@ -238,13 +238,12 @@ static DdprofGlobalSetup ddprof_global_setup;
         std::set<u64> candidates = info.javaToNativeKeys();
         std::set<u64> live;
         live.insert(11);
-        live.insert(33);  // registered during the enumeration
+        // Registered during the enumeration — deliberately NOT in the live
+        // snapshot: only the pre-snapshot candidate restriction keeps it.
         info.registerJavaToNative(33, 300);
         info.reapDeadJavaToNative(live, candidates);
         ASSERT_EQ(100, info.nativeThreadForJavaId(11));
         ASSERT_EQ(-1, info.nativeThreadForJavaId(22));
-        // Registered during the enumeration: retained despite being absent
-        // from the snapshot's live set.
         ASSERT_EQ(300, info.nativeThreadForJavaId(33));
 
         // An empty live enumeration (no java threads at all) drops every
