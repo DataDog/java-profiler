@@ -1582,6 +1582,9 @@ void Profiler::reapJavaToNativeAgainstLiveThreads() {
   // cannot detect their death once the TID was recycled by an unrelated
   // thread. Enumerated here, not in signal context; GetAllThreads failure
   // just skips the reap for this round.
+  // Snapshot BEFORE the enumeration: a ThreadStart that registers during
+  // the loop must not be pruned by a snapshot that predates it.
+  std::set<u64> prune_candidates = _thread_info.javaToNativeKeys();
   jvmtiEnv *jvmti = VM::jvmti();
   jint thread_count;
   jthread *thread_objects;
@@ -1603,7 +1606,7 @@ void Profiler::reapJavaToNativeAgainstLiveThreads() {
     jni->DeleteLocalRef(thread_objects[i]);
   }
   jvmti->Deallocate((unsigned char *)thread_objects);
-  _thread_info.reapDeadJavaToNative(live_java_ids);
+  _thread_info.reapDeadJavaToNative(live_java_ids, prune_candidates);
 }
 
 void Profiler::updateJavaThreadNames() {

@@ -231,18 +231,28 @@ static DdprofGlobalSetup ddprof_global_setup;
         info.set(2, "worker", 22);
         info.registerJavaToNative(22, 200);
 
+        // Snapshot the candidates BEFORE the (simulated) enumeration — the
+        // pruner only considers pre-snapshot mappings, so a thread that
+        // registered during the enumeration survives a snapshot that
+        // predates it.
+        std::set<u64> candidates = info.javaToNativeKeys();
         std::set<u64> live;
         live.insert(11);
-        info.reapDeadJavaToNative(live);
+        live.insert(33);  // registered during the enumeration
+        info.registerJavaToNative(33, 300);
+        info.reapDeadJavaToNative(live, candidates);
         ASSERT_EQ(100, info.nativeThreadForJavaId(11));
         ASSERT_EQ(-1, info.nativeThreadForJavaId(22));
+        // Registered during the enumeration: retained despite being absent
+        // from the snapshot's live set.
+        ASSERT_EQ(300, info.nativeThreadForJavaId(33));
 
         // An empty live enumeration (no java threads at all) drops every
-        // mapping.
-        info.registerJavaToNative(22, 200);
-        info.reapDeadJavaToNative(std::set<u64>());
+        // pre-snapshot mapping.
+        candidates = info.javaToNativeKeys();
+        info.reapDeadJavaToNative(std::set<u64>(), candidates);
         ASSERT_EQ(-1, info.nativeThreadForJavaId(11));
-        ASSERT_EQ(-1, info.nativeThreadForJavaId(22));
+        ASSERT_EQ(-1, info.nativeThreadForJavaId(33));
     }
 
     TEST(AsyncSampleMutex, testAsyncSampleMutexInterleaving) {

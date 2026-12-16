@@ -33,18 +33,27 @@ int ThreadInfo::nativeThreadForJavaId(u64 java_thread_id) {
   return it != _java_to_native.end() ? it->second : -1;
 }
 
-void ThreadInfo::reapDeadJavaToNative(const std::set<u64> &live_java_ids) {
-  // The map key IS the java identity (java.lang.Thread.tid, unique per
-  // JVM thread): a mapping whose java thread is not in the live
-  // enumeration is gone for good, whether or not its native TID was
-  // recycled by an unrelated thread.
+std::set<u64> ThreadInfo::javaToNativeKeys() {
   MutexLocker ml(_ti_lock);
-  auto it = _java_to_native.begin();
-  while (it != _java_to_native.end()) {
-    if (live_java_ids.find(it->first) == live_java_ids.end()) {
-      it = _java_to_native.erase(it);
-    } else {
-      ++it;
+  std::set<u64> keys;
+  for (const auto &entry : _java_to_native) {
+    keys.insert(entry.first);
+  }
+  return keys;
+}
+
+void ThreadInfo::reapDeadJavaToNative(const std::set<u64> &live_java_ids,
+                                      const std::set<u64> &prune_candidates) {
+  // The map key IS the java identity (java.lang.Thread.tid, unique per
+  // JVM thread): a pre-existing mapping whose java thread is not in the
+  // live enumeration is gone for good, whether or not its native TID was
+  // recycled by an unrelated thread. Only pre-snapshot candidates are
+  // pruned: a thread that registered while the enumeration ran has no
+  // snapshot to lose.
+  MutexLocker ml(_ti_lock);
+  for (const u64 java_thread_id : prune_candidates) {
+    if (live_java_ids.find(java_thread_id) == live_java_ids.end()) {
+      _java_to_native.erase(java_thread_id);
     }
   }
 }
