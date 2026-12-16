@@ -6,17 +6,28 @@
 set -euo pipefail
 
 [[ $# == 1 ]] || { echo "usage: s3-sandbox.sh <command>" >&2; exit 2; }
-for name in S3_CLONE S3_EXECUTION S3_SCRATCH S3_HELPER; do
+mounts=(S3_CLONE S3_EXECUTION S3_SCRATCH S3_HELPER)
+[[ -z ${S3_JDK:-} ]] || mounts+=(S3_JDK)
+for name in "${mounts[@]}"; do
   value=${!name:-}
   if [[ $value != /* || ! -d $value || $(realpath -e -- "$value") != "$value" ]]; then
     echo "s3-sandbox: $name must name an existing literal absolute directory" >&2
     exit 2
   fi
 done
+[[ -z ${S3_JDK:-} || -x $S3_JDK/bin/java ]] || { echo "s3-sandbox: S3_JDK must be an absolute JDK" >&2; exit 2; }
+# A nested mount would hide or expose part of another, and the scratch mkdir below would write into it.
+for outer in "${mounts[@]}"; do
+  for inner in "${mounts[@]}"; do
+    if [[ $outer != "$inner" && ( ${!inner} == "${!outer}" || ${!inner} == "${!outer%/}"/* ) ]]; then
+      echo "s3-sandbox: $outer and $inner must be disjoint directories" >&2
+      exit 2
+    fi
+  done
+done
 path=/usr/local/bin:/usr/bin
 jdk=()
 if [[ -n ${S3_JDK:-} ]]; then
-  [[ $S3_JDK == /* && -x $S3_JDK/bin/java ]] || { echo "s3-sandbox: S3_JDK must be an absolute JDK" >&2; exit 2; }
   jdk=(--ro-bind "$S3_JDK" "$S3_JDK" --setenv JAVA_HOME "$S3_JDK")
   path=$S3_JDK/bin:$path
 fi

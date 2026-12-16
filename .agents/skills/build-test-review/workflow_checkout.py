@@ -14,7 +14,7 @@ import tempfile
 
 POLICY_REF = "refs/ddprof-policy/main"
 ORIGIN_MAIN = "refs/remotes/origin/main"
-# Same pattern as CANONICAL_URL in .claude/hooks/require-gradle-wrapper.py.
+# Same pattern as CANONICAL_URL in the hooks' policy loaders; a test checks that the copies match.
 CANONICAL_URL = re.compile(r"(?:https://github\.com/|ssh://git@github\.com/|git@github\.com:)"
                            r"datadog/java-profiler(?:\.git)?/?", re.I | re.A)
 FIXTURE_BRANCH = "workflow-fixture"

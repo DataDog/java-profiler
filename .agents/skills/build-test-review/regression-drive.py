@@ -2,8 +2,10 @@
 """Exercise and check review-stage evidence without issuing a review marker."""
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -12,6 +14,9 @@ import unittest
 from workflow_checkout import TEST_PREFIX, full_sha
 
 GUARD_DENIALS = ["gradle-wrapper", "fresh-review"]
+REVIEWER_SKILL = Path(__file__).resolve().parent.parent / "pre-pr-review/SKILL.md"
+# Digest of the reviewer table and its fallbacks that reviewer() models; a policy edit must update both.
+REVIEWER_POLICY_SHA256 = "312bad71eaafaa8029209f98ed9d903386da7a416016ee2b94889d5e55418804"
 
 
 def boolean(name, value):
@@ -29,6 +34,21 @@ def absolute_path(value):
         return False
     path = Path(value)
     return path.is_absolute() and str(path) == value and ".." not in path.parts
+
+
+def reviewer_policy_digest(text):
+    lines = [line.strip() for line in text.splitlines()]
+    try:
+        start = lines.index("| The range changes | Reviewer |")
+        end = next(i for i in range(start, len(lines)) if lines[i].startswith("Report only"))
+    except (ValueError, StopIteration):
+        raise ValueError(f"No reviewer table in {REVIEWER_SKILL}") from None
+    return hashlib.sha256("\n".join(lines[start:end]).encode()).hexdigest()
+
+
+def check_reviewer_policy(text):
+    if reviewer_policy_digest(text) != REVIEWER_POLICY_SHA256:
+        raise ValueError(f"The reviewer table in {REVIEWER_SKILL} changed; update reviewer() and REVIEWER_POLICY_SHA256")
 
 
 def reviewer(row, *, pi, docs_only, code_review, sphinx):
@@ -160,6 +180,30 @@ class StageTraceTests(unittest.TestCase):
             with self.subTest(row=row), self.assertRaisesRegex(ValueError, "Inconsistent"):
                 reviewer(row, pi=True, docs_only=docs_only, code_review=True, sphinx=True)
 
+    def test_reviewer_model_matches_the_skill_table(self):
+        text = REVIEWER_SKILL.read_text(encoding="utf-8")
+        check_reviewer_policy(text)
+        edited = text.replace("| Only docs, skills or tests | `/code-review` medium;", "| Only docs | `/code-review` medium;")
+        self.assertNotEqual(edited, text)
+        with self.assertRaisesRegex(ValueError, "update reviewer"):
+            check_reviewer_policy(edited)
+        with self.assertRaisesRegex(ValueError, "No reviewer table"):
+            check_reviewer_policy(text.replace("| The range changes | Reviewer |", ""))
+        with tempfile.TemporaryDirectory() as tmp:
+            skills = Path(tmp) / "skills"
+            drive = skills / "build-test-review"
+            drive.mkdir(parents=True)
+            for name in (Path(__file__).name, "workflow_checkout.py"):
+                shutil.copy(Path(__file__).with_name(name), drive)
+            (skills / "pre-pr-review").mkdir()
+            (skills / "pre-pr-review/SKILL.md").write_text(edited, encoding="utf-8")
+            trace = Path(tmp) / "trace.json"
+            trace.write_text(json.dumps(self.events), encoding="utf-8")
+            run = subprocess.run([sys.executable, "-B", str(drive / Path(__file__).name), "--evidence", str(trace)],
+                                 capture_output=True, text=True)
+            self.assertEqual(run.returncode, 1, run.stderr)
+            self.assertIn("update reviewer() and REVIEWER_POLICY_SHA256", run.stderr)
+
     def test_stage_order(self):
         for length, next_stage in enumerate(("preflight", "implement", "review", "test", "marker", "complete")):
             self.assertEqual(verify(self.events[:length]), next_stage)
@@ -202,6 +246,7 @@ class StageTraceTests(unittest.TestCase):
     def test_rejected_evidence(self):
         cases = [
             (0, "worktree", "relative/path", "Preflight"),
+            (0, "worktree", "/fixture/../worktree", "Preflight"),
             (0, "branch", "", "Preflight"),
             (0, "policy", "stale", "Preflight"),
             (1, "head", "1" * 40, "distinct"),
@@ -303,6 +348,7 @@ def main():
     if args.evidence is None:
         unittest.main(argv=[__file__], verbosity=2)
     try:
+        check_reviewer_policy(REVIEWER_SKILL.read_text(encoding="utf-8"))
         result = verify(json.loads(args.evidence.read_text(encoding="utf-8")))
     except (KeyError, TypeError, ValueError, OSError) as error:
         parser.exit(1, f"Invalid stage trace: {error}\n")

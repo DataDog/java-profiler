@@ -9,7 +9,9 @@ python3 -B .agents/skills/build-test-review/test_s3_sandbox.py
 ```
 
 These tests use synthetic traces and disposable local Git repositories, not an
-agent or MCP. For the live drive, add `--evidence <trace.json>` to the first command
+agent or MCP. CI's `script-tests` job runs all three through
+`utils/tests/test_build_test_review_skill.sh`; there, a missing Bubblewrap or
+Node.js 22.6+ fails the sandbox and extension cases instead of skipping them. For the live drive, add `--evidence <trace.json>` to the first command
 once the harness observations have been collected. The parent still authenticates
 the actual reports and decides whether to write a marker.
 

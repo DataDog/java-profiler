@@ -1,10 +1,12 @@
 # Copyright 2026, Datadog, Inc.
 """Exercise checkout guards using only newly created local repositories."""
 
+import ast
 from contextlib import redirect_stdout
 import io
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -14,6 +16,23 @@ from unittest.mock import patch
 
 import test_s3_sandbox
 import workflow_checkout as workflow
+
+
+def remove_contents(root):
+    """Empty `root` without recursion: Python 3.10's shutil.rmtree recurses once per directory level."""
+    stack = [entry.path for entry in os.scandir(root)]
+    while stack:
+        path = stack[-1]
+        if os.path.islink(path) or not os.path.isdir(path):
+            os.unlink(path)
+            stack.pop()
+            continue
+        children = [entry.path for entry in os.scandir(path)]
+        if children:
+            stack.extend(children)
+        else:
+            os.rmdir(path)
+            stack.pop()
 
 
 class WorkflowCheckoutTests(unittest.TestCase):
@@ -431,6 +450,7 @@ class WorkflowCheckoutTests(unittest.TestCase):
         self.run_guard(clone, "s3", clone, clone_id, self.head, self.policy, approved)
 
     def test_s3_walks_deep_trees_and_accepts_only_matching_source_links(self):
+        self.addCleanup(remove_contents, self.root)
         deep = self.source
         for _ in range(1100):  # Path.mkdir(parents=True) and os.makedirs recurse once per level.
             deep /= "d"
@@ -472,7 +492,8 @@ class WorkflowCheckoutTests(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertEqual(run.stdout, b"print('trusted writer')\r\n")
 
-    @unittest.skipUnless(test_s3_sandbox.bubblewrap_works(), "needs unprivileged Bubblewrap")
+    @unittest.skipUnless(test_s3_sandbox.REQUIRED or test_s3_sandbox.bubblewrap_works(),
+                         "needs unprivileged Bubblewrap")
     def test_s3_guard_runs_inside_the_command_sandbox(self):
         clone, clone_id = self.prepare_clone()
         args = (clone, clone_id, self.head, self.policy)
@@ -490,6 +511,25 @@ class WorkflowCheckoutTests(unittest.TestCase):
                              env=env, capture_output=True, text=True)
         self.assertEqual(run.returncode, 1)
         self.assertIn("independently issued S3 clone", run.stderr)
+
+
+class CanonicalUrlTests(unittest.TestCase):
+    HOOKS = (".claude/hooks/require-gradle-wrapper.py", ".claude/hooks/require-fresh-review.py",
+             ".claude/hooks/protect-knowledgebase.py", ".githooks/pre-push")
+
+    def test_canonical_url_matches_the_hooks(self):
+        root = Path(workflow.__file__).resolve().parents[3]
+        for hook in self.HOOKS:
+            with self.subTest(hook=hook):
+                tree = ast.parse((root / hook).read_text(encoding="utf-8"))
+                assign = [node for node in tree.body if isinstance(node, ast.Assign)
+                          and [getattr(target, "id", None) for target in node.targets] == ["CANONICAL_URL"]]
+                self.assertEqual(len(assign), 1)
+                namespace = {"re": re}
+                exec(compile(ast.Module(assign, []), hook, "exec"), namespace)
+                pattern = namespace["CANONICAL_URL"]
+                self.assertEqual((pattern.pattern, pattern.flags),
+                                 (workflow.CANONICAL_URL.pattern, workflow.CANONICAL_URL.flags))
 
 
 if __name__ == "__main__":
