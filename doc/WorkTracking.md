@@ -157,23 +157,26 @@ affected checks stay `blocked` or `inconclusive`. Missing evidence is `blocked` 
 `inconclusive`, never a pass.
 
 <a id="carry-forward"></a>**Carry forward.** A check's result at an earlier
-commit can carry forward to a follow-up commit only if the diff between the
-commits leaves the check's definition unchanged: its test code, fixtures,
-workload and harness flags. It then carries forward in two cases:
+commit can carry forward to a follow-up commit only if every input of the check
+other than this repository's production code is the same at both commits. These
+inputs include its test code, fixtures, workload, harness scripts and flags, and
+every version that it resolves at run time, such as the agent snapshot or the
+JDK. It then carries forward in two cases:
 
-- **Same artifact.** Every artifact that the check loads is byte-identical at
-  both commits. Record the sha256 values at both commits. The artifacts are per
-  check: the stripped release library and the profiler's compiled class files
-  for benchmarks and dd-trace integration, the gtest binary for a gtest. Compare
-  the class files, not the jar. Build both in the same directory, because the
-  library embeds absolute source paths. A mismatch only means no carry-over.
+- **Same artifact.** Every artifact built from this repository that the check
+  loads is byte-identical at both commits. Record the sha256 values at both
+  commits. The artifacts are per check: the stripped release library and the
+  profiler's compiled class files for benchmarks and dd-trace integration, the
+  gtest binary for a gtest. Compare the class files, not the jar. Build both in
+  the same directory, because the library embeds absolute source paths. A
+  mismatch only means no carry-over.
 - **Off the checked path.** The diff between the commits does not touch code
   that the check exercises.
 
-Record each carry-over beside the evidence: the earlier commit,
-the diff range, the case and the reason. The engineer can veto a carry-over; the
-check then reruns. A carried-forward result is current for the new candidate.
-Review verdicts follow the `pre-pr-review` skill, not this rule.
+Record each carry-over beside the evidence: the earlier commit, the diff range,
+the case, the reason and the versions resolved at run time. The engineer can veto
+a carry-over; the check then reruns. A carried-forward result is current for the
+new candidate. Review verdicts follow the `pre-pr-review` skill, not this rule.
 
 An earlier `blocked` result stays `blocked`. Any other earlier result that does
 not carry forward is stale until the check reruns on the new candidate. Report a
