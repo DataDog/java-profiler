@@ -5,13 +5,16 @@
  */
 
 #include <cctype>
+#include <cinttypes>
 #include <climits>
+#include <cstdio>
 #include <cstdlib>
 #include "asyncSampleMutex.h"
 #include "faultInjection.h"
 #include "frames.h"
 #include "guards.h"
 #include "hotspot/contBoundary.h"
+#include "hotspot/contEntryTable.h"
 #include "hotspot/hotspotSupport.h"
 #include "hotspot/jitCodeCache.h"
 #include "hotspot/klassTraceId.h"
@@ -19,6 +22,7 @@
 #include "jvmSupport.inline.h"
 #include "jvmThread.h"
 #include "profiler.h"
+#include "signalSafety.h"
 #include "dwarfStep.inline.h"
 #include "stackWalker.inline.h"
 #include "threadLocal.h"
@@ -251,8 +255,35 @@ void HotspotSupport::fillJavaFrame(ASGCT_CallFrame& frame, FrameTypeId type, int
     }
 }
 
+// JVM_ACC_IS_HIDDEN_CLASS (Klass::_access_flags, JDK 15+).
+static constexpr uint32_t JVM_ACC_IS_HIDDEN_CLASS = 0x04000000;
+
+// The klass behind a vtable receiver oop may be an ArrayKlass; isAnonymous()
+// must only run on an InstanceKlass, whose _misc_flags offset lies past the
+// ArrayKlass layout. The name Symbol's leading '[' is the discriminator.
+// Returns 1 for an array name, 0 otherwise, and -1 when the Symbol could not
+// be read (the caller must then skip the misc-flags read entirely: on an
+// ArrayKlass it would read past the klass layout and SafeAccess only guards
+// against the fault, not against garbage).
+static int receiverNameArrayState(VMSymbol* name) {
+    if (VMSymbol::lengthOffset() < 0 || VMSymbol::bodyOffset() < 0) {
+        return -1;
+    }
+    uint16_t len = 0;
+    if (!SafeAccess::safeCopy(&len, (const char*)name + VMSymbol::lengthOffset(),
+                              sizeof(len))) {
+        return -1;
+    }
+    char first = 0;
+    if (len == 0 || !SafeAccess::safeCopy(&first, (const char*)name + VMSymbol::bodyOffset(), 1)) {
+        return -1;
+    }
+    return first == '[' ? 1 : 0;
+}
+
 VMSymbol* HotspotSupport::captureVtableReceiver(HotspotStackFrame& frame, uintptr_t pc,
-                                              uintptr_t sp, uintptr_t fp, StackWalkFeatures features) {
+                                              uintptr_t sp, uintptr_t fp, StackWalkFeatures features,
+                                              jint* out_bci) {
     if (!features.vtable_target || !VMStructs::hasClassNames()
             || frame.pc() != pc || frame.sp() != sp || frame.fp() != fp) {
         return nullptr;
@@ -262,7 +293,67 @@ VMSymbol* HotspotSupport::captureVtableReceiver(HotspotStackFrame& frame, uintpt
         return nullptr;
     }
     VMKlass* klass = VMKlass::fromOop(receiver);
-    return klass != nullptr ? klass->name() : nullptr;
+    if (klass == nullptr) {
+        return nullptr;
+    }
+    VMSymbol* name = klass->name();
+    if (name == nullptr) {
+        return nullptr;
+    }
+    if (out_bci != nullptr) {
+        // Unknown unless VMStructs can decide below; the dump then falls back
+        // to the name-based hidden heuristic.
+        *out_bci = BCI_VTABLE_RECEIVER;
+    }
+    // Everything below is SafeAccess-only: this runs in the signal handler.
+    // The array/anon reads only feed the 11-16 verdicts; skip them on other
+    // versions so a vtable sample pays no extra SafeAccess reads on 8, 17+.
+    int version = VM::hotspot_version();
+    bool anonymous_readable = false;
+    bool anonymous = false;
+    if (version >= 11 && version <= 16) {
+        int array_state = receiverNameArrayState(name);
+        if (array_state == 1) {
+            // Array klasses are never VM anonymous: treat the verdict as
+            // readable-false so a clear hidden access bit lands on ORDINARY.
+            anonymous_readable = true;
+        } else if (array_state == 0) {
+            anonymous_readable = klass->isAnonymous(&anonymous);
+            if (anonymous_readable && anonymous) {
+                // JDK 11-16 VM anonymous classes: the receiver frame would need a
+                // JVMTI-provided name the signal handler must not fetch, and the
+                // raw Klass::_name mislabels ordinary classes; drop the frame.
+                Counters::increment(VTABLE_RECEIVER_ANON_DROPPED);
+                return nullptr;
+            }
+        }
+    }
+    if (out_bci != nullptr) {
+        if (version >= 15 && version <= 23) {
+            uint32_t flags = 0;
+            if (klass->accessFlags(&flags)) {
+                if ((flags & JVM_ACC_IS_HIDDEN_CLASS) != 0) {
+                    *out_bci = BCI_VTABLE_RECEIVER_HIDDEN;
+                } else if (version <= 16) {
+                    // Same rule as tryIsHiddenKlass(): the anonymous bit is part
+                    // of the 15-16 verdict; unreadable keeps the unknown state
+                    // instead of an authoritative ORDINARY.
+                    *out_bci = anonymous_readable && !anonymous
+                        ? BCI_VTABLE_RECEIVER_ORDINARY
+                        : BCI_VTABLE_RECEIVER;
+                } else {
+                    *out_bci = BCI_VTABLE_RECEIVER_ORDINARY;
+                }
+            }
+        } else if (version <= 14 && anonymous_readable) {
+            // JDK 11-14: hidden == anonymous, and anonymous receivers were
+            // dropped above; a readable not-anonymous verdict is authoritative
+            // ORDINARY. Without it the unknown state's name heuristic would
+            // flag an ordinary class whose name happens to end in /<digits>.
+            *out_bci = BCI_VTABLE_RECEIVER_ORDINARY;
+        }
+    }
+    return name;
 }
 
 static ucontext_t empty_ucontext{};
@@ -306,7 +397,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                         StackWalkFeatures features, EventType event_type,
                         const void* entry_pc, bool pc_is_return_address,
                         uintptr_t sp, uintptr_t fp, int lock_index, bool* truncated,
-                        bool seeded_from_anchor) {
+                        bool seeded_from_anchor, bool* deopt_recovered) {
 
     // VMStructs is only available for hotspot JVM
     assert(VM::isHotspot());
@@ -344,7 +435,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
     volatile int depth = 0;
     int actual_max_depth = truncated ? max_depth + 1 : max_depth;
 
-    if (sigsetjmp(crash_protection_ctx, 1) != 0) {
+    if (sigsetjmp(crash_protection_ctx, ::CRASH_PROTECTION_SAVEMASK) != 0) {
         // checkFault() does a siglongjmp from inside segvHandler, bypassing
         // segvHandler's SignalHandlerScope destructor.  Compensate.
         SIGNAL_HANDLER_UNWIND_AFTER_LONGJMP();
@@ -415,6 +506,8 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
 
     // Last ContinuationEntry crossed; advanced via parent() for nested continuations.
     VMContinuationEntry* cont_entry = nullptr;
+    int continuation_stack_args = -1;
+    VMNMethod* continuation_entry_nm = VMStructs::enterSpecialNMethod();
 
     // Saved anchor data — preserved across anchor consumption so inline
     // recovery can redirect even after the anchor pointer has been set to NULL.
@@ -454,66 +547,193 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
     //     Java callers may remain frozen in a heap StackChunk and be skipped by
     //     this walker, so the sample is marked truncated. That covers Frozen
     //     (return barrier) and Unverified (speculative unknown-nmethod crossing).
-    //   Layout: on JDK 21-26, where ContinuationEntry type size is absent from
-    //     vmStructs and contEntry() returns nullptr, entry_fp is fp for
-    //     Thawed/Unverified and *fp for Frozen. For Unverified this is a
-    //     best-effort thawed guess; if it is wrong, the fp/sp validation below
-    //     emits BCI_ERROR.
+    //   Layout: exported ContinuationEntry metadata is followed when present. Without it,
+    //     known boundaries use SP, stack arguments and enterSpecial's frame size, Frozen
+    //     ones may use the thread's entry, and only unknown Thawed/Unverified guess from fp.
     //
-    // Returns true to continue the walk, false to break.
-    auto walkThroughContinuation = [&](ContBoundary kind) -> bool {
+    // Returns true to continue the walk, false to break. Interior return-barrier
+    // PCs (use_thread_entry) read the thread's entry, because thaw has changed SP.
+    auto walkThroughContinuation = [&](ContBoundary kind, bool use_thread_entry = false) -> bool {
+        // Crossing the continuation consumes its Java anchor. Replaying that
+        // anchor would append frames from below the boundary a second time.
+        anchor = NULL;
+        saved_anchor_sp = 0;
         // Unless the boundary is verified fully thawed, older Java callers may
         // remain in heap StackChunks, which this walker skips even when carrier
         // walking succeeds.
         if (!contBoundaryProvesComplete(kind) && truncated != nullptr) {
             *truncated = true;
         }
+        bool in_entry_nm = continuation_entry_nm != nullptr
+                && CodeHeap::findNMethod(walk_pc.raw()) == continuation_entry_nm;
+        bool exact_entry_pc = !walk_pc.isReturnAddress() && in_entry_nm;
+        // Only at the interrupted pc/sp do frame's registers describe enterSpecial; depth
+        // does not tell, since some native frames are unwound without being recorded.
+        bool sampled_entry = exact_entry_pc && leaf.owns(walk_pc, sp);
+        // A remount samples enterSpecial before thaw while its callers are still frozen,
+        // so no PC sampled inside it proves the stack complete, its exception exit included.
+        if (exact_entry_pc && truncated != nullptr) *truncated = true;
         if (depth >= actual_max_depth) return false;
         if (!features.carrier_frames) {
             fillFrame(frames[depth++], BCI_NATIVE_FRAME, CONT_ROOT_FRAME);
             return false;
         }
-
-        uintptr_t entry_fp;
-
-        if (VMContinuationEntry::type_size() > 0) {
-            // ContinuationEntry is known via vmStructs (JDK 27+, added by
-            // JDK-8378985).  Walk the linked list of entries for nested-
-            // continuation support and derive the enterSpecial frame FP from
-            // the struct layout (entry + type_size).
-            cont_entry = (cont_entry != nullptr) ? cont_entry->parent() : vm_thread->contEntry();
-            if (cont_entry == nullptr) {
-                Counters::increment(WALKVM_CONT_ENTRY_NULL);
-                fillFrame(frames[depth++], BCI_ERROR, "break_cont_entry_null");
-                return false;
-            }
-            entry_fp = cont_entry->entryFP();
-        } else {
-            // ContinuationEntry absent from vmStructs (JDK 21-26).
-            // Derive the enterSpecial frame FP from the current fp:
-            //   thawed or unverified (pc == cont_entry_return_pc, or a
-            //     speculative crossing): fp is taken as the enterSpecial
-            //     frame FP.
-            //   frozen (pc == cont_returnBarrier): the saved caller FP at *fp
-            //     leads to the enterSpecial frame on the carrier stack.
-            // Nested continuation tracking is unavailable without type_size().
-            entry_fp = contBoundaryEntryFpIsCurrentFp(kind) ? fp : (uintptr_t)SafeAccess::load((void**)fp);
-        }
-
-        if (!StackWalkValidation::isValidFP(entry_fp)) {
+        // Any other exact PC was restored at a signal frame: the phase decoders would read
+        // the sample's registers, not those of the context interrupted inside enterSpecial.
+        if (exact_entry_pc && !sampled_entry) {
             fillFrame(frames[depth++], BCI_ERROR, "break_cont_entry_fp");
             return false;
         }
-        // entry_fp has been range-checked by isValidFP above; any remaining
-        // SIGSEGV from a stale/concurrently-freed pointer is caught by the
-        // sigsetjmp crash protection in walkVM (checkFault -> siglongjmp).
-        uintptr_t* carrier_fp_addr = (uintptr_t*)INJECT_FAULT_ADDRESS_UNLIKELY(entry_fp);
-        uintptr_t carrier_fp = *carrier_fp_addr;
-        const void* carrier_pc = ((const void**)carrier_fp_addr)[FRAME_PC_SLOT];
-        uintptr_t carrier_sp = entry_fp + (FRAME_PC_SLOT + 1) * sizeof(void*);
-        if (!StackWalkValidation::isValidFP(carrier_fp) ||
+
+        uintptr_t carrier_fp, carrier_sp;
+        const void* carrier_pc;
+        bool valid_carrier_sp;
+        int words = sampled_entry ? ContEntryTable::frameWords(continuation_entry_nm, walk_pc.raw()) : -1;
+        bool saved_fp = words >= 2;
+        bool exception_entry = false;
+#ifdef __x86_64__
+        // A return to the exact entry return PC precedes cleanup, so its entry is still
+        // published; it keeps the metadata recovery below without phase decoding.
+        if (sampled_entry || (in_entry_nm && !VMStructs::isContEntryReturnPc(walk_pc.raw()))) {
+            if (!sampled_entry) words = ContEntryTable::frameWords(continuation_entry_nm, walk_pc.raw());
+            if (words < 0) {
+                HotspotStackFrame::ContinuationEntryLayout layout;
+                if (!ContEntryTable::exceptionLayout(continuation_entry_nm, walk_pc.raw(), !sampled_entry, layout)) {
+                    // enterSpecial publishes its entry at SP, and cleanup unlinks it, so
+                    // the exported chain remains valid for an undecoded return only then.
+                    VMContinuationEntry* next_entry = sampled_entry ? nullptr
+                            : cont_entry != nullptr ? cont_entry->parent() : vm_thread->contEntry();
+                    if (next_entry == nullptr || reinterpret_cast<uintptr_t>(next_entry) != sp) {
+                        fillFrame(frames[depth++], BCI_ERROR, "break_cont_entry_fp");
+                        return false;
+                    }
+                } else {
+                    exception_entry = true;
+                    words = layout.words;
+                    saved_fp = layout.saved_fp;
+                }
+            }
+        }
+#endif
+        if (sampled_entry || exception_entry) {
+            // Publication/removal of JavaThread::_cont_entry happens inside
+            // enterSpecial. At these PCs it can describe the parent, and SP
+            // need not include the complete ContinuationEntry allocation.
+            // Exception resolver returns use reconstructed SP/FP, not sampled
+            // registers; their PC still resides in the last live stack word.
+            if (words < 0 || !StackWalkValidation::isValidFP(sp) ||
+                sp > UINTPTR_MAX - words * sizeof(uintptr_t)) {
+                fillFrame(frames[depth++], BCI_ERROR, "break_cont_entry_fp");
+                return false;
+            }
+            carrier_sp = sp + words * sizeof(uintptr_t);
+            if ((carrier_sp & 15) != 0 || carrier_sp >= bottom) {
+                fillFrame(frames[depth++], BCI_ERROR, "break_cont_entry_fp");
+                return false;
+            }
+            valid_carrier_sp = true; // zero words is valid before saving/after restoring FP/LR
+            if (saved_fp) {
+                uintptr_t* saved = (uintptr_t*)INJECT_FAULT_ADDRESS_UNLIKELY(carrier_sp - 2 * sizeof(uintptr_t));
+                carrier_fp = saved[0];
+                carrier_pc = (const void*)saved[1];
+                if (VMContinuationEntry::type_size() > 0) {
+                    VMContinuationEntry* published = vm_thread->contEntry();
+                    if (published != nullptr && published->entryFP() == (uintptr_t)saved) cont_entry = published;
+                }
+            } else {
+                carrier_fp = fp;
+#ifdef __x86_64__
+                // Zero words occurs only after pop rdx at an interrupted jump.
+                // The decoder never permits that phase for an older return PC.
+                carrier_pc = words == 0 ? (const void*)frame.arg2()
+#else
+                carrier_pc = words == 0 ? (const void*)frame.link()
+#endif
+                        : *(const void**)INJECT_FAULT_ADDRESS_UNLIKELY(carrier_sp - sizeof(uintptr_t));
+            }
+        } else {
+            uintptr_t entry_fp;
+            VMContinuationEntry* recovered_entry = nullptr;
+            VMNMethod* entry_nm = continuation_entry_nm;
+            uintptr_t spill_bytes = 0;
+#ifdef __aarch64__
+            if (kind != ContBoundary::Frozen && in_entry_nm) {
+                // An unknown spill (-1) wraps to an offset that the overflow check below rejects.
+                spill_bytes = ContEntryTable::spillWords(entry_nm, walk_pc.raw()) * sizeof(uintptr_t);
+            }
+#endif
+            if (spill_bytes != 0) {
+                // Exception cleanup unlinks the entry before resolving its
+                // handler. The recognized spill still lies below its live frame.
+                entry_fp = sp > UINTPTR_MAX - spill_bytes ? 0 : entry_nm->continuationEntryFP(sp + spill_bytes, 0);
+                if (VMContinuationEntry::type_size() > 0 && entry_fp != 0) {
+                    VMContinuationEntry* entry = (VMContinuationEntry*)(sp + spill_bytes);
+                    if (entry->entryFP() != entry_fp) entry_fp = 0;
+                    else recovered_entry = entry;
+                }
+            } else if (VMContinuationEntry::type_size() > 0) {
+                // Exported entries form a chain for nested continuations.
+                cont_entry = (cont_entry != nullptr) ? cont_entry->parent() : vm_thread->contEntry();
+                if (cont_entry == nullptr) {
+                    Counters::increment(WALKVM_CONT_ENTRY_NULL);
+                    fillFrame(frames[depth++], BCI_ERROR, "break_cont_entry_null");
+                    return false;
+                }
+                // Inside enterSpecial the live entry sits at SP. Once cleanup unlinks it,
+                // the chain names the parent, whose entry FP is not this frame's.
+                if (in_entry_nm && reinterpret_cast<uintptr_t>(cont_entry) != sp) {
+                    fillFrame(frames[depth++], BCI_ERROR, "break_cont_entry_fp");
+                    return false;
+                }
+                entry_fp = cont_entry->entryFP();
+            } else {
+                bool known_boundary = VMStructs::isContReturnBarrier(walk_pc.raw())
+                        || VMStructs::isContEntryReturnPc(walk_pc.raw())
+                        || in_entry_nm;
+                int entry_offset = VMStructs::contEntryThreadOffset();
+                if (entry_nm != nullptr && kind == ContBoundary::Frozen &&
+                        (continuation_stack_args < 0 || use_thread_entry)) {
+                    // Sampled barriers and positive-argument OSR frames lack a
+                    // reliable argument extension. Use the entry loaded by the
+                    // JVM's validated barrier prefix instead of guessing padding.
+                    uintptr_t entry_sp = entry_offset < 0 ? 0 :
+                            (uintptr_t)SafeAccess::loadPtr((void**)((char*)vm_thread + entry_offset), nullptr);
+                    entry_fp = entry_sp >= sp && entry_sp < bottom ? entry_nm->continuationEntryFP(entry_sp, 0) : 0;
+                } else if (entry_nm != nullptr && known_boundary) {
+                    // Fast thaw does not repair FP links. Recover the entry from SP,
+                    // stack-argument padding and enterSpecial's generated frame size.
+                    entry_fp = entry_nm->continuationEntryFP(sp, kind == ContBoundary::Frozen ? continuation_stack_args : 0);
+                } else {
+                    entry_fp = contBoundaryEntryFpIsCurrentFp(kind) ? fp : 0;
+                }
+            }
+
+            if (!StackWalkValidation::isValidFP(entry_fp) || entry_fp < sp ||
+                entry_fp >= bottom || bottom - entry_fp <= (FRAME_PC_SLOT + 1) * sizeof(void*)) {
+                fillFrame(frames[depth++], BCI_ERROR, "break_cont_entry_fp");
+                return false;
+            }
+            // The next nested crossing must advance from the recovered entry,
+            // even if an earlier crossing left the cursor at its child.
+            if (recovered_entry != nullptr) cont_entry = recovered_entry;
+            // Range-check before dereferencing; crash protection handles stale memory.
+            uintptr_t* saved = (uintptr_t*)INJECT_FAULT_ADDRESS_UNLIKELY(entry_fp);
+            carrier_fp = saved[0];
+            carrier_pc = ((const void**)saved)[FRAME_PC_SLOT];
+            carrier_sp = entry_fp + (FRAME_PC_SLOT + 1) * sizeof(void*);
+            valid_carrier_sp = StackWalkValidation::isValidSP(carrier_sp, sp, bottom);
+        }
+        carrier_pc = stripPointer(carrier_pc);
+        // Compiled carrier code can use FP as a general-purpose register.
+        // Its sender is recovered from nmethod frame metadata instead.
+        bool valid_carrier_fp = StackWalkValidation::isValidFP(carrier_fp);
+        if (!valid_carrier_fp) {
+            VMNMethod* carrier_nm = CodeHeap::findNMethod(carrier_pc);
+            valid_carrier_fp = carrier_nm != nullptr && carrier_nm->isNMethod();
+        }
+        if (!valid_carrier_fp ||
             StackWalkValidation::inDeadZone(carrier_pc) ||
-            !StackWalkValidation::isValidSP(carrier_sp, sp, bottom)) {
+            !valid_carrier_sp) {
             fillFrame(frames[depth++], BCI_ERROR, "break_cont_carrier_sp");
             return false;
         }
@@ -585,8 +805,8 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                 // marked truncated, because only a verified fully-thawed
                 // boundary proves completeness (a possible false positive is
                 // preferred over silently dropping frozen callers).
-                // Known limitation: for a frozen continuation reached here on
-                // JDK 21-26 the layout guess may be off by one frame.
+                // A frozen continuation reached here can fail carrier recovery
+                // because the unverified crossing uses the thawed layout guess.
                 if (!CONT_UNWIND_DISABLED
                         && features.carrier_frames
                         && VM::hotspot_version() >= 21
@@ -641,6 +861,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
             }
 
             if (nm->isInterpreter()) {
+                continuation_stack_args = 0;
                 if (vm_thread != NULL && vm_thread->inDeopt()) {
                     fillFrame(frames[depth++], BCI_ERROR, "break_deopt");
                     break;
@@ -686,11 +907,10 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                 fillFrame(frames[depth++], BCI_ERROR, "break_interpreted");
                 break;
             } else if (nm->isNMethod()) {
-                // enterSpecial is a generated native nmethod that acts as the
-                // continuation entry stub on JDK 27+. It has no JavaCallWrapper, so
-                // isEntryFrame() will not fire for it. Detect it by identity
-                // and navigate to the carrier thread via ContinuationEntry.
-                if (!CONT_UNWIND_DISABLED && nm == VMStructs::enterSpecialNMethod()) {
+                // enterSpecial is the generated native nmethod that enters a
+                // continuation (JDK 21+). It has no JavaCallWrapper, so isEntryFrame()
+                // misses it: detect it by identity and cross to the carrier.
+                if (!CONT_UNWIND_DISABLED && nm == continuation_entry_nm) {
                     Counters::increment(WALKVM_ENTER_SPECIAL_HIT);
                     if (walkThroughContinuation(CONT_BOUNDARY_AT_ENTER_SPECIAL_NM)) continue;
                     break;
@@ -706,8 +926,20 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                 FrameTypeId type = details && level >= 1 && level <= 3 ? FRAME_C1_COMPILED : FRAME_JIT_COMPILED;
 
                 VMMethod* method = nm->method();
-                jmethodID method_id = method->id();
+                // nm->method() is null for an unreadable Method*; never call a member on it.
+                jmethodID method_id = method != nullptr ? method->id() : JMETHODID_NOT_WALKABLE;
                 HotspotSupport::fillJavaFrame(frames[depth++], type, 0, method_id, method);
+
+                // Prologue/epilogue unwinds can reach a return barrier without the frame-size step.
+                if (features.carrier_frames && VMContinuationEntry::type_size() == 0) {
+                    // Without the slots field there is nothing to read, so skip the per-frame probe.
+                    VMConstMethod* const_method = method != nullptr && VMConstMethod::hasStackArgSlots()
+                            ? VMConstMethod::cast_or_null(method->readableConstMethod()) : nullptr;
+                    continuation_stack_args = const_method != nullptr ? const_method->stackArgWords() : -1;
+                    // ConstMethod arguments do not determine an OSR frame's extension.
+                    // Unknown selects validated thread-entry recovery at a frozen boundary.
+                    if (continuation_stack_args > 0 && nm->mayBeOsr()) continuation_stack_args = -1;
+                }
 
                 if (nm->isFrameCompleteAt(walk_pc.raw())) {
                     const void* epilogue_pc = walk_pc.raw();
@@ -716,7 +948,17 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                         continue;
                     }
 
-                    int scope_offset = nm->findScopeOffset(walk_pc.raw());
+                    // sp is the unextended sp: an interpreted callee's sender sp comes from fp[sender_sp_offset],
+                    // and compiled frames keep sp == unextended sp, except at aarch64 JDK 8 MH call sites,
+                    // whose deopt handler isDeoptPc() does not map (see there).
+                    const void* scope_pc = nm->scopePc(walk_pc.raw(), sp);
+                    if (scope_pc != walk_pc.raw()) {
+                        Counters::increment(WALKVM_DEOPT_ORIGINAL_PC);
+                        if (deopt_recovered != nullptr) {
+                            *deopt_recovered = true;
+                        }
+                    }
+                    int scope_offset = nm->findScopeOffset(scope_pc);
                     if (scope_offset > 0) {
                         depth--;
                         ScopeDesc scope(nm);
@@ -788,11 +1030,12 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                 // Reserve against max_depth: the truncation clamp drops the slot past it.
                 if (nm->isVTableStub() && depth == 0 && !walk_pc.isReturnAddress()
                         && depth + 1 < max_depth) {
-                    VMSymbol* symbol = captureVtableReceiver(frame, reinterpret_cast<uintptr_t>(walk_pc.raw()), sp, fp, features);
+                    jint receiver_bci = BCI_VTABLE_RECEIVER;
+                    VMSymbol* symbol = captureVtableReceiver(frame, reinterpret_cast<uintptr_t>(walk_pc.raw()), sp, fp, features, &receiver_bci);
                     if (symbol != nullptr) {
-                        // BCI_VTABLE_RECEIVER stores a raw VMSymbol*, not a jmethodID.
+                        // BCI_VTABLE_RECEIVER* stores a raw VMSymbol*, not a jmethodID.
                         // Lookup::resolveVTableReceiver uses SafeAccess at dump time.
-                        fillFrame(frames[depth++], BCI_VTABLE_RECEIVER, symbol);
+                        fillFrame(frames[depth++], receiver_bci, symbol);
                     }
                 }
 
@@ -814,6 +1057,22 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                 }
 #endif
 
+                // A native thaw call returns inside the barrier, after SP has
+                // changed. Its registered start still identifies the boundary;
+                // recover from JavaThread's entry rather than the interior SP.
+                if (!CONT_UNWIND_DISABLED && VMStructs::isContReturnBarrier(start)) {
+                    Counters::increment(WALKVM_CONT_BARRIER_HIT);
+                    if (walkThroughContinuation(CONT_BOUNDARY_AT_RETURN_BARRIER, true)) continue;
+                    break;
+                }
+                // cont_thaw runs with SP at the published entry (x64 has popped its return PC),
+                // so recover the same way. The remount's callers stay frozen until the thaw copies them.
+                if (!CONT_UNWIND_DISABLED && VMStructs::isContThaw(start)) {
+                    Counters::increment(WALKVM_CONT_THAW_HIT);
+                    if (walkThroughContinuation(CONT_BOUNDARY_AT_THAW_STUB, true)) continue;
+                    break;
+                }
+
                 if (details) {
                     fillFrame(frames[depth++], BCI_NATIVE_FRAME, name);
                 }
@@ -821,12 +1080,18 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                     break;
                 }
 
+                // Thawed frames return to the entry return PC; a stub that does is the
+                // remount's cont_thaw call, so the virtual thread's callers are still frozen.
+                auto markThawInProgress = [&]() {
+                    if (truncated != nullptr && VMStructs::isContEntryReturnPc(walk_pc.raw())) *truncated = true;
+                };
                 const void* stub_pc = walk_pc.raw();
                 // Anchored stacks have complete frames and no interrupted registers.
                 // Use metadata rather than heuristics that may read the context's LR.
                 if (!seeded_from_anchor &&
                     frame.unwindStub((instruction_t*)start, name, (uintptr_t&)stub_pc, sp, fp, stub_info)) {
                     walk_pc.setReturnAddress(stub_pc);
+                    markThawInProgress();
                     continue;
                 }
 
@@ -850,6 +1115,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                     fp = ((uintptr_t*)sp)[-FRAME_PC_SLOT - 1];
                     // Saved return address of the caller frame.
                     walk_pc.setReturnAddress(stripPointer(((const void**)sp)[-FRAME_PC_SLOT]));
+                    markThawInProgress();
                     continue;
                 }
 
@@ -945,6 +1211,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                             const char* bcp = ((const char**)recovery_fp)[bcp_offset];
                             int bci = bytecode_start == NULL || bcp < bytecode_start ? 0 : bcp - bytecode_start;
                             HotspotSupport::fillJavaFrame(frames[depth++], FRAME_INTERPRETED, bci, method_id, method);
+                            continuation_stack_args = 0;
                             sp = ((uintptr_t*)recovery_fp)[InterpreterFrame::sender_sp_offset];
                             walk_pc.setReturnAddress(stripPointer(((void**)recovery_fp)[FRAME_PC_SLOT]));
                             fp = *(uintptr_t*)recovery_fp;
@@ -1043,6 +1310,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                     const char* bcp = ((const char**)anchor_fp)[bcp_offset];
                     int bci = bytecode_start == NULL || bcp < bytecode_start ? 0 : bcp - bytecode_start;
                     HotspotSupport::fillJavaFrame(frames[depth++], FRAME_INTERPRETED, bci, method_id, method);
+                    continuation_stack_args = 0;
                     sp = ((uintptr_t*)anchor_fp)[InterpreterFrame::sender_sp_offset];
                     walk_pc.setReturnAddress(stripPointer(((void**)anchor_fp)[FRAME_PC_SLOT]));
                     fp = *(uintptr_t*)anchor_fp;
@@ -1072,7 +1340,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
     }
 
     done:
-    jmp_scope.restore();
+    jmp_scope.disarm();
 
     // Drop unknown leaf frame - it provides no useful information and breaks
     // aggregation by lumping unrelated samples under a single "unknown" entry
@@ -1209,6 +1477,7 @@ int HotspotSupport::getJavaTraceAsync(void *ucontext, ASGCT_CallFrame *frames,
        trace.num_frames == ticks_not_walkable_Java) &&
       !(safe_mode & UNKNOWN_JAVA) && ucontext != NULL) {
     VMSymbol* receiver_symbol = nullptr;
+    jint receiver_bci = BCI_VTABLE_RECEIVER;
     StackWalkFeatures features = Profiler::instance()->stackWalkFeatures();
     if (cstack != CSTACK_NO && max_depth >= 3 && features.vtable_target) {
       VMNMethod* leaf = CodeHeap::findNMethod(reinterpret_cast<const void*>(frame.pc()));
@@ -1216,7 +1485,7 @@ int HotspotSupport::getJavaTraceAsync(void *ucontext, ASGCT_CallFrame *frames,
         // A java_ctx redirect leaves the interrupted argument registers behind.
         // Only matching pc/sp/fp can use them as the leaf stub's receiver;
         // unwindStub changes that context for the ASGCT retry.
-        receiver_symbol = captureVtableReceiver(frame, ctx_snapshot.pc(), ctx_snapshot.sp(), ctx_snapshot.fp(), features);
+        receiver_symbol = captureVtableReceiver(frame, ctx_snapshot.pc(), ctx_snapshot.sp(), ctx_snapshot.fp(), features, &receiver_bci);
       }
     }
     const void* stub_start;
@@ -1229,7 +1498,7 @@ int HotspotSupport::getJavaTraceAsync(void *ucontext, ASGCT_CallFrame *frames,
 #endif
       if (cstack != CSTACK_NO) {
         if (receiver_symbol != nullptr) {
-          max_depth -= makeFrame(trace.frames++, BCI_VTABLE_RECEIVER, reinterpret_cast<jmethodID>(receiver_symbol));
+          max_depth -= makeFrame(trace.frames++, receiver_bci, reinterpret_cast<jmethodID>(receiver_symbol));
         }
         max_depth -= makeFrame(trace.frames++, BCI_NATIVE_FRAME, stub_name);
         if (max_depth == 0) {
@@ -1273,7 +1542,7 @@ int HotspotSupport::getJavaTraceAsync(void *ucontext, ASGCT_CallFrame *frames,
       } else if (nmethod != NULL) {
         if (cstack != CSTACK_NO) {
           if (receiver_symbol != nullptr) {
-            max_depth -= makeFrame(trace.frames++, BCI_VTABLE_RECEIVER, reinterpret_cast<jmethodID>(receiver_symbol));
+            max_depth -= makeFrame(trace.frames++, receiver_bci, reinterpret_cast<jmethodID>(receiver_symbol));
           }
           max_depth -=
               makeFrame(trace.frames++, BCI_NATIVE_FRAME, nmethod->name());
@@ -1481,7 +1750,7 @@ int HotspotSupport::walkCurrentJavaStack(StackWalkRequest& request) {
   // JVMTI callbacks keep this thread's anchor stable while it is inspected.
   sigjmp_buf crash_protection_ctx;
   JmpCtxScope jmp_scope(prof_thread);
-  if (sigsetjmp(crash_protection_ctx, 1) != 0) {
+  if (sigsetjmp(crash_protection_ctx, ::CRASH_PROTECTION_SAVEMASK) != 0) {
     // checkFault() does a siglongjmp from inside segvHandler, bypassing
     // segvHandler's SignalHandlerScope destructor.  Compensate.
     SIGNAL_HANDLER_UNWIND_AFTER_LONGJMP();
@@ -1515,24 +1784,29 @@ int HotspotSupport::walkCurrentJavaStack(StackWalkRequest& request) {
   features.mixed = 0;
   features.carrier_frames = 0;
   // walkVM() chains its own crash protection onto the previous context.
-  jmp_scope.restore();
+  jmp_scope.disarm();
   // The anchor pc is where the last Java frame resumes, i.e. a return address.
   int depth = walkVM(nullptr, frames, max_depth, features, eventTypeFromBCI(event_type),
                      pc, /*pc_is_return_address=*/true, sp, fp, lock_index, truncated,
-                     /*seeded_from_anchor=*/true);
+                     /*seeded_from_anchor=*/true, request.deopt_recovered);
   // Unlike a signal-time walk, this thread can still be walked by GetStackTrace,
   // which gets the whole stack: prefer that over a walk that lost frames.
   return isSafeAllocationStack(frames, depth) ? depth : 0;
 }
 
-static void patchClassLoaderData(JNIEnv* jni, jclass klass) {
+static void patchClassLoaderData(JNIEnv* /*jni*/, jclass klass) {
   bool needs_patch = VM::hotspot_version() == 8;
   if (needs_patch) {
     // Workaround for JVM bug https://bugs.openjdk.org/browse/JDK-8062116
     // Preallocate space for jmethodIDs at the beginning of the list (rather than at the end)
     // This is relevant only for JDK 8 - later versions do not have this bug
     if (VMStructs::hasClassLoaderData()) {
-      VMKlass *vmklass = VMKlass::fromJavaClass(jni, klass);
+      // fromJavaClass_or_null: the fabricated jfieldID must not enter JNI
+      // (field-access-watch probe aborts on it); null just skips the patch.
+      VMKlass *vmklass = VMKlass::fromJavaClass_or_null(klass);
+      if (vmklass == nullptr) {
+        return;
+      }
       int method_count = vmklass->methodCount();
       if (method_count > 0) {
         VMClassLoaderData *cld = vmklass->classLoaderData();
@@ -1633,6 +1907,7 @@ bool HotspotSupport::_redefinitions_untracked = false;
 const jclass* HotspotSupport::_dump_jclasses = nullptr;
 int HotspotSupport::_dump_jclass_count = 0;
 const void** HotspotSupport::_dump_classes = nullptr;
+jclass* HotspotSupport::_dump_class_mirrors = nullptr;
 size_t HotspotSupport::_dump_classes_capacity = 0;
 
 bool HotspotSupport::canResolveLazily() {
@@ -1742,10 +2017,21 @@ void HotspotSupport::beforeClassRedefinition(jvmtiEnv *jvmti, JNIEnv *jni, jclas
         return;
     }
     PendingExceptionScope pending(jni);
+    // The hook may receive another agent's global reference of the class.
+    // Re-resolve it into a fresh local reference through JNI so the mirror
+    // read in fromJavaClass_or_null() sees a plain handle slot regardless of
+    // how the caller's reference is encoded. Allocation failure falls through
+    // to the untracked safeguard below: the call is still forwarded to JVMTI.
+    jclass mirror = reinterpret_cast<jclass>(jni->NewLocalRef(klass));
     // Only redefined classes are registered, so the mark has a place to live.
     // An entry stays after a call JVMTI rejects (without a lasting mark), and
     // is purged when the table next grows after its class is unloaded.
-    const void* vm_klass = VMKlass::fromJavaClass(jni, klass);
+    const void* vm_klass = mirror == nullptr
+        ? nullptr
+        : VMKlass::fromJavaClass_or_null(mirror);
+    if (mirror != nullptr) {
+        jni->DeleteLocalRef(mirror);
+    }
     if (vm_klass != nullptr && _klass_registry.add(jni, vm_klass, klass) &&
         _klass_registry.beginRedefinition(vm_klass)) {
         Counters::increment(KLASS_REGISTRY_REDEFINITIONS_MARKED);
@@ -1765,9 +2051,19 @@ void HotspotSupport::afterClassRedefinition(jvmtiEnv *jvmti, JNIEnv *jni, jclass
         return;
     }
     PendingExceptionScope pending(jni);
+    // See beforeClassRedefinition(): resolve through a fresh local reference
+    // first, the caller's reference may be a tagged global handle.
+    jclass mirror = reinterpret_cast<jclass>(jni->NewLocalRef(klass));
     // The caller holds `klass` throughout the call, so the class cannot have
-    // been unloaded, and its Klass* still names the entry begin marked.
-    _klass_registry.endRedefinition(VMKlass::fromJavaClass(jni, klass), succeeded);
+    // been unloaded, and its Klass* still names the entry begin marked. A
+    // null mirror (handle allocation failure) skips the end: the begin/end
+    // counter can then go unbalanced, which fails safe by over-refusing that
+    // class's raw frames.
+    _klass_registry.endRedefinition(
+        mirror == nullptr ? nullptr : VMKlass::fromJavaClass_or_null(mirror), succeeded);
+    if (mirror != nullptr) {
+        jni->DeleteLocalRef(mirror);
+    }
     // The class's raw frames are refused from now on, so give its later
     // frames jmethodIDs. After a failed call nothing changed: its frames
     // stay raw and resolvable.
@@ -1782,7 +2078,10 @@ bool HotspotSupport::registerClass(jvmtiEnv *jvmti, JNIEnv *jni, jclass klass) {
     return true;
 }
 
-bool HotspotSupport::isDumpClass(const void* klass) {
+bool HotspotSupport::isDumpClass(const void* klass, jclass* out_mirror) {
+    if (out_mirror != nullptr) {
+        *out_mirror = nullptr;
+    }
     if (_dump_classes == nullptr) {
         buildDumpClasses();
     }
@@ -1792,6 +2091,9 @@ bool HotspotSupport::isDumpClass(const void* klass) {
     size_t mask = _dump_classes_capacity - 1;
     for (size_t i = klassSlot(klass, _dump_classes_capacity); ; i = (i + 1) & mask) {
         if (_dump_classes[i] == klass) {
+            if (out_mirror != nullptr && _dump_class_mirrors != nullptr) {
+                *out_mirror = _dump_class_mirrors[i];
+            }
             return true;
         }
         if (_dump_classes[i] == nullptr) {
@@ -1827,11 +2129,23 @@ void HotspotSupport::buildDumpClasses() {
         _dump_jclasses = nullptr;  // every lazy frame of this dump resolves as unknown
         return;
     }
-    JNIEnv* jni = VM::jni();
+    // JDK 11-16 only: resolveLazily() queries JVMTI GetClassSignature() on the
+    // mirror of every VM anonymous class it resolves, for its exact signature.
+    jclass* mirrors = nullptr;
+    if (VM::hotspot_version() >= 11 && VM::hotspot_version() <= 16) {
+        mirrors = (jclass*)OS::safeAlloc(capacity * sizeof(jclass));
+        if (mirrors == nullptr) {
+            // The table still works; anonymous classes fall back to the
+            // /0x<addr> name suffix.
+            Counters::increment(LAZY_DUMP_MIRRORS_UNAVAILABLE);
+        }
+    }
     size_t mask = capacity - 1;
     long long beyond_tag_range = 0;
     for (int c = 0; c < count; c++) {
-        const void* klass = VMKlass::fromJavaClass(jni, _dump_jclasses[c]);
+        // fromJavaClass_or_null: checked JNI must not reach the injected-field
+        // read here either; a skipped class just leaves its lazy frames unknown.
+        const void* klass = VMKlass::fromJavaClass_or_null(_dump_jclasses[c]);
         if (klass == nullptr) {
             continue;
         }
@@ -1845,6 +2159,9 @@ void HotspotSupport::buildDumpClasses() {
             }
             if (table[i] == nullptr) {
                 table[i] = klass;
+                if (mirrors != nullptr) {
+                    mirrors[i] = _dump_jclasses[c];
+                }
                 break;
             }
         }
@@ -1857,13 +2174,18 @@ void HotspotSupport::buildDumpClasses() {
     Counters::set(LAZY_DUMP_PIN_NS, (long long)(OS::nanotime() - start));
     _dump_classes_capacity = capacity;
     _dump_classes = table;
+    _dump_class_mirrors = mirrors;
 }
 
 void HotspotSupport::endDump() {
     if (_dump_classes != nullptr) {
         OS::safeFree(_dump_classes, _dump_classes_capacity * sizeof(const void*));
     }
+    if (_dump_class_mirrors != nullptr) {
+        OS::safeFree(_dump_class_mirrors, _dump_classes_capacity * sizeof(jclass));
+    }
     _dump_classes = nullptr;
+    _dump_class_mirrors = nullptr;
     _dump_classes_capacity = 0;
     _dump_jclasses = nullptr;
     _dump_jclass_count = 0;
@@ -1875,7 +2197,10 @@ ResolvedMethod::ResolvedMethod() :
   _long_klass_name(nullptr),
   _line_number_table(nullptr),
   _line_number_table_size(0),
-  _is_thread_run(false) {
+  _is_thread_run(false),
+  _is_hidden_class(false),
+  _has_authoritative_hidden_class(false),
+  _is_anonymous_class(false) {
   _method_name[0] = '\0';
   _method_signature[0] = '\0';
   _klass_name[0] = '\0';
@@ -1904,6 +2229,9 @@ void ResolvedMethod::release() {
   }
   _line_number_table_size = 0;
   _is_thread_run = false;
+  _is_hidden_class = false;
+  _has_authoritative_hidden_class = false;
+  _is_anonymous_class = false;
 }
 
 bool ResolvedMethod::setName(char* short_name, char* volatile& long_name, size_t short_limit, VMSymbol* sym) {
@@ -1943,18 +2271,60 @@ bool ResolvedMethod::setKlassName(VMSymbol* sym) {
   return setName(_klass_name, _long_klass_name, MAX_KLASS_NAME_LEN, sym);
 }
 
-void ResolvedMethod::useHiddenClassSignatureName() {
-  char* name = _long_klass_name != nullptr ? _long_klass_name : _klass_name;
-  char* plus = strrchr(name, '+');
-  if (plus == nullptr || plus[1] != '0' || plus[2] != 'x' || plus[3] == '\0') {
-    return;
+bool ResolvedMethod::setKlassNameStr(const char* name, size_t len) {
+  if (len == 0 || len >= MAX_SYMBOL_LEN) {
+    return false;
   }
-  for (const char* c = plus + 3; *c != '\0'; c++) {
-    if (!isxdigit((unsigned char)*c)) {
-      return;
+  char* dest = _klass_name;
+  if (len >= MAX_KLASS_NAME_LEN) {
+    dest = static_cast<char*>(malloc(len + 1));
+    if (dest == nullptr) {
+      return false;
     }
   }
-  *plus = '.';
+  memcpy(dest, name, len);
+  dest[len] = '\0';
+  if (dest != _klass_name) {
+    free(_long_klass_name);
+    _long_klass_name = dest;
+  } else {
+    free(_long_klass_name);
+    _long_klass_name = nullptr;
+  }
+  return true;
+}
+
+void ResolvedMethod::useHiddenClassSignatureName() {
+  char* name = _long_klass_name != nullptr ? _long_klass_name : _klass_name;
+  JVMSupport::normalizeHiddenClassName(name, strlen(name));
+}
+
+bool ResolvedMethod::useAnonymousClassSignatureName(const void* klass) {
+  char suffix[32];
+  int suffix_len = snprintf(
+      suffix, sizeof(suffix), "/0x%0*" PRIxPTR,
+      static_cast<int>(sizeof(uintptr_t) * 2),
+      reinterpret_cast<uintptr_t>(klass));
+  if (suffix_len <= 0 || static_cast<size_t>(suffix_len) >= sizeof(suffix)) {
+    return false;
+  }
+  const char* current = _long_klass_name != nullptr ? _long_klass_name : _klass_name;
+  size_t current_len = strlen(current);
+  size_t total_len = current_len + static_cast<size_t>(suffix_len);
+  if (_long_klass_name == nullptr && total_len < MAX_KLASS_NAME_LEN) {
+    memcpy(_klass_name + current_len, suffix, static_cast<size_t>(suffix_len) + 1);
+    return true;
+  }
+  char* grown = static_cast<char*>(malloc(total_len + 1));
+  if (grown == nullptr) {
+    return false;
+  }
+  memcpy(grown, current, current_len);
+  memcpy(grown + current_len, suffix, static_cast<size_t>(suffix_len) + 1);
+  char* old = _long_klass_name;
+  _long_klass_name = grown;
+  free(old);
+  return true;
 }
 
 // Compares a Symbol's contents with `expected` without touching the Symbol
@@ -1971,27 +2341,57 @@ static bool symbolEquals(VMSymbol* sym, const char* expected, size_t expected_le
          memcmp(buf, expected, expected_len) == 0;
 }
 
-// Whether `klass` is java.lang.Thread or one of its subclasses, by walking
-// the Klass::_super chain. Unknown (no _super offset) is reported as false.
-// Whether `klass` may be a hidden class, so that its name needs the
-// treatment useHiddenClassSignatureName() gives it. Hidden classes came with
-// JDK 15. Up to JDK 23 they carry JVM_ACC_IS_HIDDEN_CLASS in
-// Klass::_access_flags (utilities/accessFlags.hpp); JDK 24 moved the flag to
-// Klass::_misc_flags, which vmStructs does not export, so from then on only
-// the name tells.
-static bool mayBeHiddenClass(VMKlass* klass) {
-  static const uint32_t JVM_ACC_IS_HIDDEN_CLASS = 0x04000000;
-  int version = VM::hotspot_version();
-  if (version < 15) {
+// Authoritative hidden/anonymous check via HotSpot VMStructs: JDK 15-23 reads
+// Klass::_access_flags (JVM_ACC_IS_HIDDEN_CLASS; JDK 15-16 also treats VM
+// anonymous classes as hidden); JDK 11-16 reads InstanceKlass::_misc_flags
+// (InstanceKlass only). Returns false when it cannot decide (read failure),
+// so callers keep the name fallback.
+static bool tryIsHiddenKlass(VMKlass* klass, bool* out) {
+  if (klass == nullptr) {
     return false;
   }
-  uint32_t flags;
-  if (version <= 23 && klass->accessFlags(&flags)) {
-    return (flags & JVM_ACC_IS_HIDDEN_CLASS) != 0;
+  int version = VM::hotspot_version();
+  if (version >= 15 && version <= 23) {
+    uint32_t flags = 0;
+    if (!klass->accessFlags(&flags)) {
+      return false;
+    }
+    if ((flags & JVM_ACC_IS_HIDDEN_CLASS) != 0) {
+      *out = true;
+      return true;
+    }
+    if (version <= 16) {
+      // JDK 15-16: Unsafe.defineAnonymousClass classes carry no hidden access
+      // flag; their _misc_is_unsafe_anonymous bit marks them. An unreadable
+      // bit leaves the status unknown: claiming an authoritative false would
+      // suppress the name fallback and could leave an anonymous frame visible.
+      bool anonymous = false;
+      if (!klass->isAnonymous(&anonymous)) {
+        return false;
+      }
+      *out = anonymous;
+      return true;
+    }
+    *out = false;
+    return true;
   }
-  return true;
+  if (version >= 11 && version <= 14) {
+    return klass->isAnonymous(out);
+  }
+  return false;
 }
 
+bool HotspotSupport::tryIsHiddenClass(JNIEnv* jni, jclass cls, bool* out) {
+  DEBUG_ASSERT_NOT_IN_SIGNAL();
+  int version = VM::hotspot_version();
+  if (version < 11 || version > 23) {
+    return false;
+  }
+  return tryIsHiddenKlass(VMKlass::fromJavaClass_or_null(cls), out);
+}
+
+// Whether `klass` is java.lang.Thread or one of its subclasses, by walking
+// the Klass::_super chain. Unknown (no _super offset) is reported as false.
 static bool isThreadSubclass(VMKlass* klass) {
   static const char THREAD_CLASS[] = "java/lang/Thread";
   // Real hierarchies are far shallower; the cap only guards against a cycle
@@ -2065,7 +2465,8 @@ static bool readLineNumberTable(VMConstMethod* const_method,
 // whole protected region stays inside this library, where
 // Profiler::checkFault() can recover. Allocations it makes are owned by
 // `result` as soon as they are made, so the landing pad can free them.
-bool HotspotSupport::readMethod(const void* method, ResolvedMethod* result) {
+bool HotspotSupport::readMethod(const void* method, ResolvedMethod* result,
+                                bool append_anon_suffix) {
   VMMethod* vm_method = VMMethod::cast_or_null(method);
   if (vm_method == nullptr) {
     return false;
@@ -2098,8 +2499,47 @@ bool HotspotSupport::readMethod(const void* method, ResolvedMethod* result) {
     Counters::increment(METHOD_RESOLVE_SYMBOL_UNREADABLE);
     return false;
   }
-  if (mayBeHiddenClass(klass)) {
+  bool vm_hidden = false;
+  bool has_vm_hidden = tryIsHiddenKlass(klass, &vm_hidden);
+  int version = VM::hotspot_version();
+  // JDK 11-16 VM anonymous classes (Unsafe.defineAnonymousClass and, pre-15,
+  // every VM-generated class): their raw Klass::_name carries no per-class
+  // suffix (ClassFileParser::mangle_hidden_class_name runs only for hidden
+  // classes), so classes sharing it collide in _classes unless a suffix is
+  // appended. The exact JVMTI-reported signature is applied in resolveLazily();
+  // here it is only detected.
+  bool vm_anonymous = false;
+  bool has_vm_anonymous = false;
+  if (version >= 11 && version <= 16) {
+    has_vm_anonymous = klass->isAnonymous(&vm_anonymous);
+  }
+  // Match JVMTI GetClassSignature(): JDK 15+ hidden-class names replace
+  // "+0x" with ".0x" (ClassFileParser::mangle_hidden_class_name). On JDK
+  // 24+ the access flag is not exported, so the name shape is the only
+  // signal and the JVMTI class pass produces the dot form; on 15-23 the
+  // flags are readable, so an unreadable verdict leaves the name untouched
+  // rather than renaming a possibly ordinary class. JDK 11-16 VM anonymous
+  // classes append a per-class suffix instead (the exact JVMTI-reported
+  // signature is applied in resolveLazily(); this is the partial-mode
+  // fallback).
+  if (append_anon_suffix && vm_anonymous) {
+    if (!result->useAnonymousClassSignatureName(klass)) {
+      Counters::increment(METHOD_RESOLVE_SYMBOL_UNREADABLE);
+      return false;
+    }
+  } else if (version >= 15 &&
+             (version >= 24 || (has_vm_hidden && vm_hidden))) {
     result->useHiddenClassSignatureName();
+  }
+  result->_is_anonymous_class = has_vm_anonymous && vm_anonymous;
+  result->_has_authoritative_hidden_class = has_vm_hidden;
+  if (has_vm_hidden) {
+    result->_is_hidden_class = vm_hidden;
+  } else if (result->_is_anonymous_class) {
+    result->_is_hidden_class = true;
+  } else {
+    const char* kname = result->klassName();
+    result->_is_hidden_class = JVMSupport::isHiddenClassName(kname, strlen(kname));
   }
 
   if (strcmp(result->methodName(), "run") == 0 && strcmp(result->methodSignature(), "()V") == 0) {
@@ -2155,14 +2595,12 @@ static bool protectedWalk(ProfiledThread* prof_thread, ResolvedMethod& result, W
   {
     sigjmp_buf crash_protection_ctx;
     JmpCtxScope jmp_scope(prof_thread);
-    // savemask must be 1: the siglongjmp originates inside segvHandler, where
-    // the kernel has SIGSEGV blocked, so without restoring the saved mask the
-    // signal would stay blocked and the next fault on this thread would be
-    // fatal.
-    if (sigsetjmp(crash_protection_ctx, 1) != 0) {
+    // The savemask is CRASH_PROTECTION_SAVEMASK; restore() below reapplies the mask
+    // on macOS (see guards.h).
+    if (sigsetjmp(crash_protection_ctx, ::CRASH_PROTECTION_SAVEMASK) != 0) {
       // checkFault() does a siglongjmp from inside segvHandler, bypassing
-      // segvHandler's SignalHandlerScope destructor. Compensate, then disarm
-      // before touching anything that could fault again.
+      // segvHandler's SignalHandlerScope destructor. Compensate, then restore()
+      // the landing pad and mask before touching anything that could fault again.
       SIGNAL_HANDLER_UNWIND_AFTER_LONGJMP();
       jmp_scope.restore();
       result.release();
@@ -2228,6 +2666,34 @@ bool HotspotSupport::resolve(const void* tagged_method, int bci, ResolvedMethod&
   }
   return resolveLazily(prof_thread, vm_method, holder, idnum, tag & TAG_VALUE_MASK, result);
 }
+// Replaces the resolved klass name with the one JVMTI GetClassSignature()
+// reports for `mirror` (InstanceKlass::signature_name(), e.g. "Lapp/Work/123;"
+// stripped to "app/Work/123"). Runs on the dump thread, outside crash
+// protection -- no VM memory is dereferenced, only JVMTI-allocated strings.
+// Returns false (keeping the caller's name) when JVMTI cannot provide a
+// usable signature.
+static bool overrideWithJVMTISignature(jvmtiEnv* jvmti, jclass mirror,
+                                       ResolvedMethod& result) {
+  char* sig = nullptr;
+  char* generic = nullptr;
+  jvmtiError err = jvmti->GetClassSignature(mirror, &sig, &generic);
+  bool ok = err == JVMTI_ERROR_NONE && sig != nullptr;
+  size_t len = 0;
+  if (ok) {
+    len = strlen(sig);
+    ok = len >= 3 && sig[0] == 'L' && sig[len - 1] == ';';
+  }
+  if (ok) {
+    ok = result.setKlassNameStr(sig + 1, len - 2);
+  }
+  if (sig != nullptr) {
+    jvmti->Deallocate(reinterpret_cast<unsigned char*>(sig));
+  }
+  if (generic != nullptr) {
+    jvmti->Deallocate(reinterpret_cast<unsigned char*>(generic));
+  }
+  return ok;
+}
 
 // Runs on the dump thread between beginDump() and endDump(), so every class in
 // _dump_classes stays loaded throughout. Nothing here dereferences vm_method
@@ -2237,7 +2703,8 @@ bool HotspotSupport::resolve(const void* tagged_method, int bci, ResolvedMethod&
 bool HotspotSupport::resolveLazily(ProfiledThread* prof_thread, VMMethod* vm_method,
                                    const void* holder, int idnum, uint32_t trace_id_bits,
                                    ResolvedMethod& result) {
-  if (!isDumpClass(holder)) {
+  jclass mirror = nullptr;
+  if (!isDumpClass(holder, &mirror)) {
     // The class was unloaded after the sample was taken, or `holder` was read
     // from a freed Method* and is garbage.
     Counters::increment(METHOD_RESOLVE_LAZY_UNLOADED);
@@ -2269,7 +2736,11 @@ bool HotspotSupport::resolveLazily(ProfiledThread* prof_thread, VMMethod* vm_met
     // While the class is pinned its metadata stays allocated, except what a
     // concurrent redefinition frees; protectedWalk() covers that case, and
     // the mark check below rejects whatever it read.
-    resolved = protectedWalk(prof_thread, result, [&] { return readMethod(vm_method, &result); });
+    resolved = protectedWalk(prof_thread, result, [&] {
+      // The exact JVMTI signature (if any) is applied below; do not append
+      // the /0x<addr> fallback here.
+      return readMethod(vm_method, &result, /*append_anon_suffix=*/false);
+    });
   }
   // The class is marked before a redefinition swaps its methods. If the mark
   // is still absent now, every read above happened before that swap, so the
@@ -2285,6 +2756,27 @@ bool HotspotSupport::resolveLazily(ProfiledThread* prof_thread, VMMethod* vm_met
     result.release();
     Counters::increment(METHOD_RESOLVE_LAZY_REDEFINED);
     return false;
+  }
+  if (resolved && result._is_anonymous_class) {
+    // JDK 11-16 VM anonymous class: name it exactly as JVMTI
+    // GetClassSignature() reports it (InstanceKlass::signature_name(),
+    // e.g. "Lapp/Work/123;" stripped to "app/Work/123"), so lazy-mode
+    // frames match the JVMTI-sourced class records and two anonymous
+    // classes sharing Klass::_name stay distinct. JVMTI runs outside the
+    // protected walk; the class is pinned for the whole dump.
+    bool named = false;
+    if (mirror != nullptr) {
+      named = overrideWithJVMTISignature(VM::jvmti(), mirror, result);
+    }
+    if (!named) {
+      resolved = result.useAnonymousClassSignatureName(holder);
+    }
+    if (resolved) {
+      result._is_hidden_class = true;
+      result._has_authoritative_hidden_class = true;
+    } else {
+      Counters::increment(METHOD_RESOLVE_SYMBOL_UNREADABLE);
+    }
   }
   if (resolved) {
     Counters::increment(METHOD_RESOLVE_LAZY_RESOLVED);

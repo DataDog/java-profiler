@@ -279,12 +279,12 @@ Retained unowned wall contexts use separate lazy tracker backing:
 
 | Backing | Accounted bytes | Lifetime |
 |---------|-----------------|----------|
-| `SlotStorage` | `2048 × 64 + 32 × 8 = 131,328` | First cold registration to tracker destruction |
+| Block chunks (`SlotChunk`) | `B × 16,448` (`256 × 64` block states plus `4 × 8` root words, padded to a 64-byte line), with `0 ≤ B ≤ 8`: at most 131,584 | Cold registration of a slot in the chunk to tracker destruction |
 | Context chunks | `C × 256 × 128 = C × 32,768`, with `0 ≤ C ≤ 8` | Cold registration, or a context-filtered start for chunks with live owners, in the enabled retention mode to tracker destruction |
 
 These allocations are charged to `NM_WALL_BLOCK_TRACKER`. Recording resets retain backing;
 disabled retention does not allocate context chunks. Existing backing is released
-at tracker destruction. The eight chunk pointers, mode flag, storage pointer and
+at tracker destruction. The sixteen chunk pointers, mode flag and
 ABI padding belong to the tracker object, not the chunk payload. Unit-test hooks
 are not production metadata.
 
@@ -305,7 +305,7 @@ recording), and the CPU timer table (`ctimer`; `pid_max × 4` bytes, 16 MiB at a
 since it was patched (see [Stopping](../architecture/NativeMemoryProfiling.md#stopping)).
 What stays: the context-value dictionary (so the `dictionary` gauge stays non-zero),
 per-thread state (`thread_local`), parsed native symbols (`native_symbols`), the thread
-filter, the wall-clock block tracker's slots and retained-context chunks
+filter, the wall-clock block tracker's block and retained-context chunks
 (`wall_block_tracker`, once a thread-registry registration allocated them), the persistent
 `pthread_create`/`sigaction` GOT hooks, and `PerfEvents`' per-thread events. `ProfilerLifecycleTest` asserts that `calltrace`, `jfr_buffers`, `wallclock`,
 `line_tables`, `method_map`, `liveness` and `ctimer`, and the two per-dictionary

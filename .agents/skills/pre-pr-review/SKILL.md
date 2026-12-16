@@ -5,16 +5,41 @@ description: Run the mandatory agentic code review over a branch and record its 
 
 # Pre-PR review
 
-Run `review-marker.py` as of `origin/main`, never the checkout's copy: the branch may
-be untrusted, and the hooks check markers with `origin/main`'s version. Below, `RM` is:
+Run `review-marker.py` from canonical `DataDog/java-profiler`'s `main`, never from
+the checkout or an unverified fork remote: the branch or fork may be untrusted, and
+the hooks load policy only from exact full ref `refs/ddprof-policy/main` (preferred)
+or `refs/remotes/<canonical>/main` for a verified canonical `DataDog/java-profiler`
+remote (including the Bits Code sandbox Git proxy when `SANDBOX_IDENTITY` is set).
+Below, `POLICY_OID` is the exact commit from `git show-ref --verify --hash` on
+`refs/ddprof-policy/main` if present, else on `refs/remotes/origin/main` when
+`origin` is verified canonical (`DataDog/java-profiler` or its Bits Code sandbox
+proxy), and `RM` is:
 ```bash
-git show refs/remotes/origin/main:utils/review-marker.py | python3 -I - <args>
+git show "$POLICY_OID:utils/review-marker.py" | python3 -I - <args>
 ```
-Only when that `git show` fails (the gate is not on `origin/main` yet) use
-`python3 utils/review-marker.py <args>`.
+Only when that `git show` fails on an existing canonical commit (the gate is not on
+`main` yet) use `python3 utils/review-marker.py <args>`.
 
-0. **Hook.** Run `RM install-hook` (idempotent) and relay any error or note it
-   prints. Never set `core.hooksPath`: a repo-local value replaces the global hooks,
+0. **Hook & refs.** Bootstrap missing refs before running `RM install-hook`:
+   - If `origin` is verified canonical `DataDog/java-profiler` (or the Bits Code
+     sandbox Git proxy for `DataDog/java-profiler`, where direct `github.com`
+     returns HTTP 403) and `refs/remotes/origin/main` is missing, run
+     `git fetch origin main:refs/remotes/origin/main` — this populates both the
+     canonical policy ref and the default PR base `origin/main`.
+   - If `origin` is a fork (not canonical `DataDog/java-profiler`), fetch the
+     dedicated policy ref with
+     `git fetch https://github.com/DataDog/java-profiler.git main:refs/ddprof-policy/main`,
+     and make sure the PR's base ref (e.g. `origin/main` or `origin/<branch>`) is
+     also fetched before running `RM write`. Because `refs/ddprof-policy/main`
+     takes precedence over `refs/remotes/<canonical>/main` and is not updated by
+     `git fetch origin`, re-run that fetch to refresh policy in fork clones — or
+     delete it (`git update-ref -d refs/ddprof-policy/main`) once a verified
+     canonical remote's `main` is fetched so hooks track advancing `main`.
+   - If the clone is shallow and `git merge-base` cannot find a common ancestor with
+     the PR base, deepen or unshallow history first (e.g. `git fetch --unshallow origin`
+     for the PR's base remote).
+   Then run `RM install-hook` (idempotent) and relay any error or note it prints.
+   Never set `core.hooksPath`: a repo-local value replaces the global hooks,
    including Datadog's secret scanner.
 
 1. **Base.** Use the PR's base as a remote ref: `origin/main`, or `origin/<branch>`
@@ -49,7 +74,12 @@ Only when that `git show` fails (the gate is not on `origin/main` yet) use
    | Only docs, skills or tests | `/code-review` medium; not low, which skips test files |
 
    <a id="no-sphinx-fallback"></a>Without Sphinx, use `/code-review` with the range as
-   its target, at high effort for the first row and medium otherwise.
+   its target, at high effort for the first row and medium otherwise. In OpenCode
+   without Sphinx MCP tools, select a fresh-context OpenCode subagent (`task` in V1,
+   `subagent` in V2) whose effective model and effort match that row's required effort.
+   If the required effort is unavailable or cannot be verified, follow the
+   unavailable-reviewer path below (do not write a marker); otherwise review
+   `$MB..HEAD` and record `--tool opencode-subagent` in the marker.
 
    Report only — run no reviewer fix flow; step 4 does the triage and fixes. If no
    reviewer is available, say so and get explicit user sign-off; do not write a marker
