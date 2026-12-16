@@ -154,14 +154,34 @@ telemetry with the baseline. Fix the implementation, not the agreed expectation.
 Record checks as `passed`, `failed`, `blocked` or `inconclusive`. Keep observed
 results separate from interpretation. Record unsupported verification as a gap;
 affected checks stay `blocked` or `inconclusive`. Missing evidence is not a pass.
-Rerun checks on a changed candidate before reporting them as passed.
+Rerun checks on a changed candidate before reporting them as passed, unless
+their results carry forward.
+
+<a id="carry-forward"></a>**Carry forward.** A check's result at an earlier
+commit carries forward to a follow-up commit in two cases:
+
+- **Same artifact.** The artifact that the check runs against is byte-identical
+  at both commits. Record the sha256 of both. The artifact is per check: the
+  stripped release library for benchmarks and dd-trace integration, the gtest
+  binary for a gtest. Build both in the same directory, because the library
+  embeds absolute source paths. A mismatch only means no carry-over.
+- **Off the checked path.** The diff between the commits does not touch code
+  that the check exercises.
+
+A check's own test code, fixtures, workload and harness flags are always on its
+checked path. Record each carry-over beside the evidence: the earlier commit,
+the diff range, the case and the reason. The engineer can veto a carry-over; the
+check then reruns. A carried-forward result is current for the new candidate. It
+is not `inconclusive` and does not stop the work. Review verdicts follow the
+`pre-pr-review` skill, not this rule.
 
 Once the required pre-deployment checks have passing results, the agent session
 that coordinated Build and Test launches a fresh verifier if supported. Pass the
 acceptance criteria, exact commit or build, and evidence links, not the prior conversation.
 
 The verifier confirms that the results cover every required check and apply to
-that exact commit or build.
+that exact commit or build, directly or through a recorded
+[carry-over](#carry-forward).
 
 If a fresh verifier is unavailable or cannot complete the check, the engineer
 who drove the work can verify if they did not implement it. Steering the agent
@@ -175,7 +195,8 @@ result alone does not confirm coverage of the required checks.
 **Ready for Deploy:** the ticket has all of the following:
 
 - Passing results for all required pre-deployment checks on the exact candidate,
-  with confirmation from the independent verifier.
+  run on it or [carried forward](#carry-forward) to it, with confirmation from
+  the independent verifier.
 - The exact build and configuration, mock and fixture versions, observed results
   and limitations.
 - The accepted Build plan (or a link to it) and a link to the PR.
@@ -206,7 +227,8 @@ result alone does not confirm coverage of the required checks.
 ## Deploy — ship and verify in production
 
 1. **Review and merge.** Run agentic review, address findings, and obtain the
-   required human approvals. Rerun checks after fixes. Use merge queue automation
+   required human approvals. Rerun checks after fixes, except results that
+   [carry forward](#carry-forward). Use merge queue automation
    where available. Existing production-change and review rules still apply.
 2. **Ship and verify.** After merge, follow the row below for the kind of change.
    Record the result and link to the evidence on the ticket. For a library
