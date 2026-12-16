@@ -246,9 +246,9 @@ numbers do not activate this fallback.
 `decode` reads code only in the vDSO and at the trusted restorer. Elsewhere it
 compares the pc with the trusted restorer before any read, because reading code
 at every native pc would cost a cache miss per frame. Any other restorer keeps
-its CFI or the FP-chain walk. That walk continues from the interrupted LR in the
-kernel's frame record, not the exact pc: the interrupted frame is missing, or
-shows the right function at its last call site.
+its CFI or the FP-chain walk. Without signal CFI, the FP-chain walk continues
+from the interrupted LR in the kernel's frame record instead of the exact pc,
+so frames at that boundary can be missing or misattributed.
 
 The walker does not run the `enterSpecial` decoders below on each sample.
 `ContEntryTable` runs them once, at every instruction offset of the wrapper, and
