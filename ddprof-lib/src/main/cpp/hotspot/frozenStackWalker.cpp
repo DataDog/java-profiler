@@ -239,8 +239,10 @@ FrozenRecovery FrozenStackWalker::append(VMThread* thread, const void* sampled_p
         if (parent != 0) parent_chunks++;
         chunk = parent;
     }
+    // The chunk bound was reached: the walk failed, so its frames are not counted.
+    if (chunk != 0) return FrozenRecovery::Failed;
     Counters::increment(WALKVM_FROZEN_INTERPRETED, interpreted_frames);
     Counters::increment(WALKVM_FROZEN_COMPILED, compiled_frames);
     Counters::increment(WALKVM_FROZEN_PARENT, parent_chunks);
-    return chunk == 0 ? FrozenRecovery::Recovered : FrozenRecovery::Failed;
+    return FrozenRecovery::Recovered;
 }

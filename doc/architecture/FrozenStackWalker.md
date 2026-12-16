@@ -98,7 +98,8 @@ not an interpreted or compiled Java frame. `walkvm_frozen_failed` counts a missi
 carrier, continuation or tail chunk, and traversals that stopped early, such as on
 invalid chunk geometry, an unreadable frame, or an output buffer that filled during
 traversal. A fault inside `append` that crash protection recovers counts as failed.
-Other counters report interpreted frames, compiled frames and parent chunks.
+Other counters report the interpreted frames, compiled frames and parent chunks of
+complete recoveries only.
 `walkvm_cont_barrier_hit` establishes that the workload exercised a frozen
 continuation boundary independently of whether its older callers were recovered.
 

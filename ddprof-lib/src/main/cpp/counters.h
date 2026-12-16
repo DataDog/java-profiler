@@ -169,6 +169,8 @@
   X(WALKVM_FROZEN_RECOVERED,    "walkvm_frozen_recovered")                     \
   X(WALKVM_FROZEN_DECLINED,     "walkvm_frozen_declined")                      \
   X(WALKVM_FROZEN_FAILED,       "walkvm_frozen_failed")                        \
+  /* Frames and parent chunks of complete frozen recoveries only; a recovery    \
+   * that fails part-way counts in walkvm_frozen_failed instead. */             \
   X(WALKVM_FROZEN_INTERPRETED,  "walkvm_frozen_interpreted")                   \
   X(WALKVM_FROZEN_COMPILED,     "walkvm_frozen_compiled")                      \
   X(WALKVM_FROZEN_PARENT,       "walkvm_frozen_parent")                        \

@@ -1028,7 +1028,11 @@ TEST_F(OriginAnchorFrozenTest, AppendGuardsRejectUnsafeStatesAndBoundChunkChains
         }
         second.parent = &empty[0];
         empty[254].parent = nullptr; // chunk, second and 255 empties: 257 chunks
+        auto bound_interpreted = Counters::getCounter(WALKVM_FROZEN_INTERPRETED);
+        auto bound_parents = Counters::getCounter(WALKVM_FROZEN_PARENT);
         EXPECT_EQ(FrozenRecovery::Failed, append(pc(0), 0, CAPACITY));
+        EXPECT_EQ(bound_interpreted, Counters::getCounter(WALKVM_FROZEN_INTERPRETED)) << "a failed walk counts no frames";
+        EXPECT_EQ(bound_parents, Counters::getCounter(WALKVM_FROZEN_PARENT));
         empty[253].parent = nullptr; // exactly 256 chunks
         EXPECT_EQ(FrozenRecovery::Recovered, append(pc(0), 0, CAPACITY));
         EXPECT_EQ(2, depth);
