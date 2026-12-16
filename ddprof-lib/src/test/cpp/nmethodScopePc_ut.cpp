@@ -167,6 +167,13 @@ TEST_F(NMethodScopePcTest, AddressesMhDeoptHandlerDecodesFromSavedPc) {
     EXPECT_EQ(at(kOriginalPc), scopePc(kDeoptMhHandler));
 }
 
+// A handler that was not generated has a null address; a null pc must not match it.
+TEST_F(NMethodScopePcTest, NullPcDoesNotMatchANullHandlerAddress) {
+    useAddresses();
+    put<const char*>(kDeoptMhField, nullptr);
+    EXPECT_EQ(nullptr, scopePc(nullptr));
+}
+
 TEST_F(NMethodScopePcTest, NonDeoptPcIsKept) {
     useHeaderOffsets(true);
     EXPECT_EQ(at(kCodeStart + 32), scopePc(kCodeStart + 32));

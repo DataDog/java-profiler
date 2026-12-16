@@ -8,9 +8,11 @@
 #include <string.h>
 #include <unistd.h>
 #include <stdarg.h>
+#include "arch.h"
 #include "common.h"
 #include "hotspot/vmStructs.inline.h"
 #include "hotspot/hotspotStackFrame.h"
+#include "hotspot/frozenStackWalker.h"
 #include "vmEntry.h"
 #include "jniHelper.h"
 #include "jvmHeap.h"
@@ -134,6 +136,7 @@ void VMStructs::init(CodeCache* libjvm) {
 // Run when VM is initialized and JNI is available
 void VMStructs::ready() {
     resolveOffsets();
+    FrozenStackWalker::init();
     patchSafeFetch();
 }
 
@@ -807,6 +810,34 @@ VMNMethod* CodeHeap::findNMethod(char* heap, const void* pc) {
         return NULL;
     }
     return nm;
+}
+
+const void* VMNMethod::originalPC(const void* pc, uintptr_t unextended_sp, uintptr_t low, uintptr_t frame_end) {
+    // With one handler unknown, its deopt pc would pass as an ordinary pc; only JDK 26+ has one entry.
+    bool complete = _nmethod_deopt_handler_offset >= 0
+            ? _nmethod_deopt_mh_handler_offset >= 0 || VM::hotspot_version() >= 26
+            : _nmethod_deopt_handler_address >= 0 && _nmethod_deopt_mh_handler_address >= 0;
+    const void* deopt;
+    const void* deopt_mh;
+    if (_nmethod_orig_pc_offset < 0 || !complete || !deoptHandlers(deopt, deopt_mh)) return nullptr;
+    // A null (absent) handler takes the other's address; with both absent, no PC is a
+    // deopt entry or the return after its call.
+    if (deopt == nullptr) deopt = deopt_mh;
+    if (deopt_mh == nullptr) deopt_mh = deopt;
+    if (deopt == nullptr) return pc;
+    // Its saved original PC is not decoded, so the frame stays unrecovered and truncated.
+    if (pc == static_cast<const char*>(deopt) + deoptHandlerCallSize ||
+            pc == static_cast<const char*>(deopt_mh) + deoptHandlerCallSize) return nullptr;
+    if (pc != deopt && pc != deopt_mh) return pc;
+
+    // Mirrors StackChunkFrameStream::orig_pc(), including its use of unextended_sp().
+    int offset = *reinterpret_cast<const int*>(at(_nmethod_orig_pc_offset));
+    if (offset < 0 || offset % sizeof(uintptr_t) != 0 || unextended_sp < low
+            || unextended_sp > frame_end || frame_end - unextended_sp < sizeof(uintptr_t)
+            || static_cast<uintptr_t>(offset) > frame_end - unextended_sp - sizeof(uintptr_t)) return nullptr;
+    const void* original = stripPointer(*reinterpret_cast<const void* const*>(unextended_sp + offset));
+    return original >= code() && contains(original) && original != deopt && original != deopt_mh
+            ? original : nullptr;
 }
 
 int VMNMethod::findScopeOffset(const void* pc) {

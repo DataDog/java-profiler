@@ -175,9 +175,9 @@ T* cast_or_null(const void* ptr) {
         field_with_version(_cont_entry_parent_offset,  offset,  27, MAX_VERSION, MATCH_SYMBOLS("_parent"))    \
     type_end()
 
-// Fields a supported build may not export, so they stay out of verify_offsets(). Callers treat -1
-// as unknown: continuation recovery assumes possible OSR and unknown stack arguments, and
-// VMNMethod::scopePc() decodes deoptimized frames from the handler pc, losing their inlined frames.
+// Fields a supported build may not export, so they stay out of verify_offsets(). Callers treat -1 or
+// nullptr as unknown: continuation recovery assumes possible OSR and unknown stack arguments, scopePc()
+// decodes from the handler pc, and originalPC() and FrozenStackWalker::init skip frozen recovery.
 #define DECLARE_OPTIONAL_TYPE_FIELD_DO(type_begin, field, field_with_version, type_end) \
     type_begin(VMNMethod, MATCH_SYMBOLS("CompiledMethod", "nmethod"))                \
         field_with_version(_nmethod_entry_bci_offset, offset, 21, MAX_VERSION, MATCH_SYMBOLS("_entry_bci")) \
@@ -193,6 +193,16 @@ T* cast_or_null(const void* ptr) {
     type_end()                                                                     \
     type_begin(VMConstMethod, MATCH_SYMBOLS("ConstMethod"))                        \
         field_with_version(_constmethod_stack_arg_slots_offset, offset, 21, MAX_VERSION, MATCH_SYMBOLS("_num_stack_arg_slots")) \
+    type_end()                                                                     \
+    type_begin(VMJavaThread, MATCH_SYMBOLS("JavaThread", "Thread"))                \
+        field_with_version(_thread_oop_offset, offset, 21, MAX_VERSION, MATCH_SYMBOLS("_threadObj")) \
+    type_end()                                                                     \
+    type_begin(VMOopHandle, MATCH_SYMBOLS("OopHandle"))                                                             \
+        field_with_version(_oop_handle_offset, offset, 21, MAX_VERSION, MATCH_SYMBOLS("_obj"))                     \
+    type_end()                                                                                                      \
+    type_begin(VMCompressedOops, MATCH_SYMBOLS("CompressedOops"))                                                  \
+        field_with_version(_narrow_oop_base_addr, address, 21, MAX_VERSION, MATCH_SYMBOLS("_narrow_oop._base", "_base")) \
+        field_with_version(_narrow_oop_shift_addr, address, 21, MAX_VERSION, MATCH_SYMBOLS("_narrow_oop._shift", "_shift")) \
     type_end()
 
 /**
@@ -853,7 +863,9 @@ DECLARE(VMKlass)
             if (narrow_klass == 0) {
                 return nullptr;
             }
-            return VMKlass::cast_or_null(_narrow_klass_base + (narrow_klass << _narrow_klass_shift));
+            // A valid JVM zero base is an integer address, not a C++ array pointer.
+            return VMKlass::cast_or_null(reinterpret_cast<const void*>(
+                    reinterpret_cast<uintptr_t>(_narrow_klass_base) + (narrow_klass << _narrow_klass_shift)));
         } else {
             return VMKlass::cast_or_null(SafeAccess::load(reinterpret_cast<void**>(oop + _oop_klass_offset)));
         }
@@ -1054,6 +1066,13 @@ DECLARE(VMThread)
     OSThreadState osThreadState();
 
     JVMJavaThreadState state();
+
+    // Only read under a collector/state guard and walkVM's fault recovery.
+    uintptr_t carrierThreadOop() {
+        if (_thread_oop_offset < 0 || _oop_handle_offset < 0) return 0;
+        uintptr_t* handle = *reinterpret_cast<uintptr_t* const*>(at(_thread_oop_offset + _oop_handle_offset));
+        return handle == nullptr ? 0 : __atomic_load_n(handle, __ATOMIC_ACQUIRE);
+    }
 
     bool inDeopt() {
         if (!isJavaThread(this)) return false;
@@ -1340,20 +1359,45 @@ DECLARE(VMNMethod)
 
     int findScopeOffset(const void* pc);
 
-    // True if pc is a deopt handler entry that frame::deoptimize() writes over
-    // the return address of a frame of this nmethod still on a stack.
-    bool isDeoptPc(const void* pc) {
-        // JDK 8 and 23+ use offsets from the nmethod header. JDK 8's MH handler is not mapped on
-        // any architecture: aarch64 JDK 8 keeps the unextended sp of an MH call site in fp, not sp.
+    // On JDK 21-25, nmethod::is_deopt_pc also accepts the return address after a JVMCI
+    // handler's call, NativeCall::instruction_size bytes past the handler; rejecting it on
+    // other JDKs only leaves the frame unrecovered.
+#if defined(__x86_64__)
+    static constexpr uintptr_t deoptHandlerCallSize = 5;
+#else
+    static constexpr uintptr_t deoptHandlerCallSize = 4;
+#endif
+
+    // A deoptimized frozen frame stores its original PC relative to unextended SP.
+    // Returns nullptr if the saved slot or PC cannot be validated within this frame/nmethod.
+    const void* originalPC(const void* pc, uintptr_t unextended_sp, uintptr_t low, uintptr_t frame_end);
+
+    // Sets this nmethod's deopt handler entries, nullptr where a field is unknown; false if all are.
+    // Offsets from the nmethod header (JDK 8 via _deoptimize_offset, 23+) win over addresses (9-22).
+    bool deoptHandlers(const void*& deopt, const void*& deopt_mh) {
         if (_nmethod_deopt_handler_offset >= 0) {
-            return pc == at(*reinterpret_cast<const int*>(at(_nmethod_deopt_handler_offset))) ||
-                   (_nmethod_deopt_mh_handler_offset >= 0 &&
-                    pc == at(*reinterpret_cast<const int*>(at(_nmethod_deopt_mh_handler_offset))));
+            deopt = at(*reinterpret_cast<const int*>(at(_nmethod_deopt_handler_offset)));
+            deopt_mh = _nmethod_deopt_mh_handler_offset >= 0
+                    ? at(*reinterpret_cast<const int*>(at(_nmethod_deopt_mh_handler_offset))) : nullptr;
+            return true;
         }
-        return (_nmethod_deopt_handler_address >= 0 &&
-                pc == *reinterpret_cast<const void* const*>(at(_nmethod_deopt_handler_address))) ||
-               (_nmethod_deopt_mh_handler_address >= 0 &&
-                pc == *reinterpret_cast<const void* const*>(at(_nmethod_deopt_mh_handler_address)));
+        if (_nmethod_deopt_handler_address < 0 && _nmethod_deopt_mh_handler_address < 0) {
+            return false;
+        }
+        deopt = _nmethod_deopt_handler_address >= 0
+                ? *reinterpret_cast<const void* const*>(at(_nmethod_deopt_handler_address)) : nullptr;
+        deopt_mh = _nmethod_deopt_mh_handler_address >= 0
+                ? *reinterpret_cast<const void* const*>(at(_nmethod_deopt_mh_handler_address)) : nullptr;
+        return true;
+    }
+
+    // True if pc is a deopt handler entry that frame::deoptimize() writes over
+    // the return address of a frame of this nmethod still on a stack. JDK 8's MH handler is not mapped:
+    // aarch64 JDK 8 keeps an MH call site's unextended sp in fp, not sp.
+    bool isDeoptPc(const void* pc) {
+        const void* deopt;
+        const void* deopt_mh;
+        return pc != nullptr && deoptHandlers(deopt, deopt_mh) && (pc == deopt || pc == deopt_mh);
     }
 
     // The pc to decode the scopes of a frame of this nmethod at pc. sp must be the frame's unextended
