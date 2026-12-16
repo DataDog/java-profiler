@@ -3,9 +3,9 @@ layout: default
 title: glibc-x64-zing-jdk21
 ---
 
-## glibc-x64-zing-jdk21 - ⚠️ INCOMPLETE
+## glibc-x64-zing-jdk21 - ✅ PASS
 
-**Date:** 2026-12-16 09:55:42 EST
+**Date:** 2026-12-16 11:49:23 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,56 +18,56 @@ title: glibc-x64-zing-jdk21
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 63 |
-| CPU Cores (end) | 61 |
+| CPU Cores (start) | 74 |
+| CPU Cores (end) | 90 |
 | Throttling | 0% |
 
 ### Test Results
 
-#### Scenario 1: Profiler-Only ⚠️
+#### Scenario 1: Profiler-Only ✅
 | Metric | Value |
 |--------|-------|
-| Status | N/A |
-| CPU Samples | N/A |
-| Sample Rate | N/A/sec |
-| Health Score | N/A% |
-| Threads | N/A |
-| Allocations | N/A |
+| Status | PASS |
+| CPU Samples | 127 |
+| Sample Rate | 2.12/sec |
+| Health Score | 132% |
+| Threads | 9 |
+| Allocations | 51 |
 
-#### Scenario 2: Tracer+Profiler ⚠️
+#### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
-| Status | N/A |
-| CPU Samples | N/A |
-| Sample Rate | N/A/sec |
-| Health Score | N/A% |
-| Threads | N/A |
-| Allocations | N/A |
+| Status | PASS |
+| CPU Samples | 14 |
+| Sample Rate | 0.23/sec |
+| Health Score | 14% |
+| Threads | 8 |
+| Allocations | 4 |
 
 <details>
-<summary>CPU Timeline (4 unique values: 61-66 cores)</summary>
+<summary>CPU Timeline (5 unique values: 70-90 cores)</summary>
 
 ```
-1797432716 63
-1797432721 63
-1797432726 63
-1797432731 63
-1797432736 63
-1797432741 63
-1797432746 63
-1797432751 63
-1797432756 63
-1797432761 63
-1797432766 63
-1797432771 65
-1797432776 65
-1797432781 66
-1797432786 66
-1797432791 66
-1797432796 66
-1797432801 63
-1797432806 63
-1797432811 63
+1797439470 74
+1797439475 74
+1797439480 74
+1797439485 74
+1797439491 74
+1797439496 72
+1797439501 72
+1797439506 72
+1797439511 72
+1797439516 72
+1797439521 72
+1797439526 72
+1797439531 72
+1797439536 72
+1797439541 70
+1797439546 70
+1797439551 70
+1797439556 70
+1797439561 70
+1797439566 70
 ```
 </details>
 
