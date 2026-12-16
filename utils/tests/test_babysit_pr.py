@@ -2,6 +2,7 @@
 """Tests for utils/babysit_pr_policy.py and utils/babysit-pr.py (run by test_babysit_pr.sh)."""
 
 import contextlib
+import fcntl
 import importlib.util
 import io
 import json
@@ -11,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 import unittest.mock
 
@@ -263,9 +265,13 @@ class PolicyTest(unittest.TestCase):
         d = P.decide(base_state(), snap(check_runs=runs), trusted, 0)
         self.assertEqual((d["actions"], d["events"]), ([("rerun", 5, "g")], []))
         d = P.decide(base_state(retried_runs=[5]), snap(check_runs=runs), trusted, 0)
-        self.assertEqual([e["key"] for e in d["events"]], ["ci:g@" + HEAD])
+        # The key carries the logical check identity: a same-named check from another
+        # producer must not collapse into this event. The policy helper has no workflow
+        # id, so the identity falls back to the check suite.
+        key = "ci:15368/g/suite:905@" + HEAD
+        self.assertEqual([e["key"] for e in d["events"]], [key])
         self.assertEqual(d["outcome"], "action_needed")
-        d = P.decide(base_state(retried_runs=[5], surfaced=["ci:g@" + HEAD]), snap(check_runs=runs), trusted, 0)
+        d = P.decide(base_state(retried_runs=[5], surfaced=[key]), snap(check_runs=runs), trusted, 0)
         self.assertEqual(d["outcome"], "continue")
 
     def test_bits_triggered_once_on_green(self):
@@ -425,6 +431,31 @@ class PolicyTest(unittest.TestCase):
         # Literal seconds: the third idle poll is the one that backs off to 20 minutes.
         self.assertEqual([P.next_interval(n) for n in range(5)], [600, 600, 600, 1200, 1200])
 
+    def test_same_named_failures_get_distinct_event_keys(self):
+        # Two producers publishing the same display name: each failing check keeps its
+        # own inbox entry, and acknowledging one cannot suppress the other.
+        runs = [{"name": "build", "status": "completed", "conclusion": "failure",
+                 "app": {"id": 1, "slug": "ci-a"}, "check_suite": {"id": 10}},
+                {"name": "build", "status": "completed", "conclusion": "failure",
+                 "app": {"id": 2, "slug": "ci-b"}, "check_suite": {"id": 20}}]
+        d = P.decide(base_state(), snap(check_runs=runs), trusted, 0)
+        keys = [e["key"] for e in d["events"]]
+        self.assertEqual(len(keys), 2)
+        self.assertNotEqual(keys[0], keys[1])
+        self.assertEqual(d["outcome"], "action_needed")
+
+    def test_bits_failure_on_another_base_is_not_an_event(self):
+        # A commit shared with a main-targeted PR can carry a failed Bits status; on a
+        # release-branch base that failure is inherited, not actionable here.
+        s = snap(statuses=[{"context": P.BITS_CONTEXT, "state": "failure"}])
+        s["pr"]["base_ref"] = "release/1.2"
+        d = P.decide(base_state(), s, trusted, 0)
+        self.assertEqual([e for e in d["events"] if e["kind"] == "bits_red"], [])
+        self.assertTrue(d["facts"].get("bits_ignored"))
+        s2 = snap(statuses=[{"context": P.BITS_CONTEXT, "state": "failure"}])
+        self.assertEqual([e["kind"] for e in P.decide(base_state(), s2, trusted, 0)["events"]],
+                         ["bits_red"])
+
 
 def sh(*cmd, cwd, env=None, check=True):
     res = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True)
@@ -499,6 +530,13 @@ class CliTest(unittest.TestCase):
         r = {"GET repos/o/r/pulls/1": pr, "GET user": {"id": SELF},
              "GET repos/o/r/pulls/1/comments": [], "GET repos/o/r/pulls/1/reviews": [],
              "GET repos/o/r/issues/1/comments": [],
+             # Reply targets the handoff replies cite: staging and posting digest them.
+             "GET repos/o/r/pulls/comments/10": {"id": 10, "user": AUTHOR, "body": "finding"},
+             "GET repos/o/r/issues/comments/10": {"id": 10, "user": AUTHOR, "body": "finding"},
+             "GET repos/o/r/pulls/1/reviews/10": {"id": 10, "user": AUTHOR, "body": "finding"},
+             "GET repos/o/r/pulls/comments/11": {"id": 11, "user": AUTHOR, "body": "finding"},
+             "GET repos/o/r/issues/comments/11": {"id": 11, "user": AUTHOR, "body": "finding"},
+             "GET repos/o/r/pulls/1/reviews/11": {"id": 11, "user": AUTHOR, "body": "finding"},
              "GET repos/o/r/commits/%s/check-runs" % (head or self.head): {"check_runs": []},
              "GET repos/o/r/commits/%s/status" % (head or self.head): {"statuses": []}}
         r.update(extra)
@@ -545,7 +583,7 @@ class CliTest(unittest.TestCase):
             json.dump(st, f)
 
     def stage_fix(self, wt, path="ddprof-lib/src/main/cpp/a.cpp", scope=None, rc=0, replies=None,
-                  reviewers=()):
+                  reviewers=(), ack=None):
         self.write(path, "int a = 2;\n", root=wt)
         for name, text in (("sum", "fix the bug\n"), ("msg", "Fix a\n"),
                            ("rep", json.dumps(replies or [{"to": 10, "kind": "inline", "body": "Fixed in {commit}."}]))):
@@ -553,6 +591,7 @@ class CliTest(unittest.TestCase):
         return self.cli("stage-handoff", "--kind", "fix", "--summary-file", os.path.join(self.tmp, "sum"),
                         "--message-file", os.path.join(self.tmp, "msg"), "--replies-file",
                         os.path.join(self.tmp, "rep"), "--scope", *(scope or [path]),
+                        *( ["--ack", *ack] if ack else [] ),
                         *(["--reviewers", *reviewers] if reviewers else []), cwd=wt, rc=rc)
 
     def write_marker(self):
@@ -2145,7 +2184,7 @@ class CliTest(unittest.TestCase):
         self.stage_fix(self.worker())
         mod = self.load_cli()
 
-        def timed_out(h):
+        def timed_out(h, cwd=None):
             raise mod.EnvError("timed out after 120s: git commit")
         mod.commit_handoff = timed_out
         with contextlib.redirect_stdout(io.StringIO()):
@@ -2602,6 +2641,171 @@ class CliTest(unittest.TestCase):
         self.assertTrue(fetched)
         self.assertIn("two-hour cap has passed", json.loads(out.getvalue())["reason"])
         self.assertEqual(self.git("ls-remote", "origin", "refs/heads/topic").split()[0], self.head)
+
+    def test_drop_push_clears_a_confirmed_rejection(self):
+        self.cli("start")
+        wt = self.worker()
+        self.stage_fix(wt)
+        self.cli("apply-handoff")
+        self.write_marker()
+        self.interrupt_push(self.load_cli(), lambda *_: None)
+        other = os.path.join(self.tmp, "other")
+        sh("git", "clone", "-q", "-b", "topic", self.origin, other, cwd=self.tmp)
+        sh("git", "-c", "user.email=x@x", "-c", "user.name=x", "commit", "-q", "--allow-empty",
+           "-m", "rival", cwd=other)
+        sh("git", "push", "-q", "origin", "topic", cwd=other)
+        self.assertIn("push outcome not recorded",
+                      self.cli("resolve-handoff", "--note", "drop", rc=1)["reason"])
+        out = self.cli("resolve-handoff", "--drop-push", "--note", "confirmed rejection")
+        self.assertEqual(out["result"], "resolved")
+        self.assertIsNone(self.cli("status")["pending_handoff"])
+        # The run is live again and a later fix round can start from a clean state.
+        self.assertEqual(self.cli("status")["status"], "running")
+        # A landing is never dropped: the recovery path records it instead.
+        self.git("reset", "-q", "--hard", self.head)
+        self.git("push", "-q", "--force", "origin", "%s:refs/heads/topic" % self.head)
+        self.stage_fix(wt)
+        candidate = self.cli("apply-handoff")["commit"]
+        self.write_marker()
+        self.interrupt_push(self.load_cli(), lambda *_: None)
+        self.git("push", "-q", "--force", "origin", "%s:refs/heads/topic" % candidate)
+        self.assertIn("the push landed",
+                      self.cli("resolve-handoff", "--drop-push", "--note", "x", rc=1)["reason"])
+
+    def test_push_revalidates_edited_reviews_and_reply_targets(self):
+        self.routes({"GET repos/o/r/pulls/1/reviews": [{"id": 30, "user": AUTHOR,
+                                                        "state": "CHANGES_REQUESTED", "body": "v1"}]})
+        self.cli("start")
+        self.cli("wait", "--immediate", "--max-wait", "0")
+        key = self.queued_key("review:30")
+        self.stage_fix(self.worker(), ack=[key])
+        # The reviewer rewrites the finding while the session is reviewing the fix.
+        self.routes({"GET repos/o/r/pulls/1/reviews": [{"id": 30, "user": AUTHOR,
+                                                        "state": "CHANGES_REQUESTED", "body": "v2"}]})
+        self.cli("apply-handoff")
+        self.write_marker()
+        self.assertIn("review work changed", self.cli("push-and-reply", rc=1)["reason"])
+        self.assertEqual(self.git("ls-remote", "origin", "refs/heads/topic").split()[0], self.head)
+
+    def test_reply_target_changed_since_staging_is_dead_lettered(self):
+        self.cli("start")
+        self.stage_fix(self.worker())
+        self.cli("apply-handoff")
+        self.write_marker()
+        self.routes({"GET repos/o/r/pulls/comments/10": {"id": 10, "user": AUTHOR,
+                                                         "body": "rewritten finding"}})
+        out = self.cli("push-and-reply")
+        self.assertEqual(out["result"], "pushed")
+        # The dead reply moved to the run summary: the handoff itself is settled.
+        self.assertEqual([d["reason"] for d in self.cli("status")["replies_dead"]],
+                         ["reply target inline 10 changed or was deleted since staging"])
+        self.assertFalse([c for c in self.calls() if c["key"].endswith("/replies")])
+
+    def test_stage_refuses_a_reply_target_that_is_gone(self):
+        self.cli("start")
+        self.routes({"GET repos/o/r/pulls/comments/10": {}})
+        out = self.stage_fix(self.worker(), rc=1)
+        self.assertIn("no longer exists", out["reason"])
+
+    def test_rollback_after_a_confirmed_head_is_a_move(self):
+        self.cli("start")
+        self.git("commit", "-q", "--allow-empty", "-m", "moved")
+        e2 = self.git("rev-parse", "HEAD")
+        self.git("push", "-q", "origin", "topic")
+        self.edit_state(expected_head=e2, previous_heads=[self.head])
+        # A poll that observes the expected head closes the lag window of every
+        # earlier head.
+        self.routes({}, head=e2)
+        self.cli("wait", "--immediate", "--max-wait", "0")
+        self.assertEqual(self.cli("status")["previous_heads"], [])
+        # A rollback to the old head is now a real move, not lag: the worker must
+        # hear about it instead of skipping the restored branch.
+        self.routes({}, head=self.head)
+        out = self.cli("wait", "--immediate", "--max-wait", "0")
+        self.assertEqual(out["outcome"], "action_needed")
+        self.assertIn("head_moved", [e["kind"] for e in out["events"]])
+
+    def test_bits_trigger_rechecks_the_head_before_posting(self):
+        self.cli("start")
+        self.routes(self.bits_routes())
+        self.cli("wait", "--immediate", "--max-wait", "0")
+        self.assertIn("bits:" + self.head, self.cli("status")["inbox"])
+        mod = self.load_cli()
+        pr_reads = []
+        real = mod.gh_api
+        moved = "b" * 40
+
+        def gh(path, *args, **kw):
+            res = real(path, *args, **kw)
+            if path == "repos/o/r/pulls/1":
+                pr_reads.append(res["head"]["sha"])
+                if len(pr_reads) == 2:
+                    res = dict(res, head=dict(res["head"], sha=moved))
+            return res
+
+        with unittest.mock.patch.object(mod, "gh_api", gh), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(mod.main(["trigger-bits", "--pr", "1", "--head", self.head,
+                                       "--reason", "all-refuted"]), 0)
+        self.assertEqual(json.loads(out.getvalue())["result"], "head_moved")
+        self.assertFalse([c for c in self.calls() if c["key"] == "POST repos/o/r/issues/1/comments"
+                          and c["body"].get("body") == P.BITS_TRIGGER])
+
+    def test_replaced_worker_is_refused(self):
+        self.cli("start")
+        wt = os.path.join(self.tmp, "wt")
+        self.cli("worktree", "--head", self.head, "--dir", wt)
+        # A replacement launch rebinds the run to its own worktree.
+        self.edit_state(worker_dir="/gone/worktree")
+        out = self.cli("ack", "whatever", cwd=wt, rc=1)
+        self.assertIn("not the run's current worker worktree", out["reason"])
+        # The session checkout is equally refused for worker-owned work.
+        self.assertIn("not the run's current worker worktree",
+                      self.cli("ack", "whatever", rc=1)["reason"])
+
+    def test_wait_lock_acquisition_respects_the_budget(self):
+        self.cli("start")
+        mod = self.load_cli()
+        lock_path = os.path.join(self.repo, ".git", "babysit-pr", "pr-1.lock")
+        with open(lock_path, "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            mod._budget_end = time.time() + 0.5
+            a = types.SimpleNamespace(pr=1, immediate=False, max_wait=8)
+            started = time.time()
+            with contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaises(mod.OutOfTime):
+                    mod.wait_loop(a, time.time() + 60)
+            self.assertLess(time.time() - started, 30)
+            fcntl.flock(lock, fcntl.LOCK_UN)
+
+    def test_apply_runs_from_a_subdirectory(self):
+        self.cli("start")
+        self.stage_fix(self.worker())
+        out = self.cli("apply-handoff", cwd=os.path.join(self.repo, "ddprof-lib/src/main/cpp"))
+        self.assertEqual(out["result"], "committed")
+
+    def test_mnemonic_prefix_config_keeps_the_handoff_byte_exact(self):
+        self.git("config", "diff.mnemonicPrefix", "true")
+        self.cli("start")
+        self.stage_fix(self.worker())
+        self.cli("apply-handoff")
+        self.write_marker()
+        out = self.cli("push-and-reply")
+        self.assertEqual(out["result"], "pushed")
+
+    def test_status_reports_the_verified_base_ref(self):
+        self.cli("start")
+        st = self.cli("status")
+        self.assertEqual((st["remote"], st["base"]), ("origin", "main"))
+
+    def test_trigger_bits_refuses_a_non_bits_base(self):
+        self.cli("start")
+        self.routes(self.bits_routes(), base_ref="release/1.2")
+        # Seeded directly: a wait on this base surfaces no bits_red event at all.
+        self.edit_state(inbox={"bits:" + self.head: {"kind": "bits_red", "key": "bits:" + self.head,
+                                                     "source": "bits:" + self.head}})
+        out = self.cli("trigger-bits", "--head", self.head, "--reason", "all-refuted", rc=1)
+        self.assertIn("Bits reviews only", out["reason"])
 
 
 if __name__ == "__main__":
