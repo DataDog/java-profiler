@@ -98,24 +98,25 @@ class SpeedlabWiringTest(unittest.TestCase):
         rules = block(base, 'rules', 2).replace('- !reference [.skip-on-release, rules]', release)
         producer = block(PRODUCER.split('build-artifact:\n', 1)[1], 'rules', 2)
         producer = producer.replace('- !reference [.skip-on-release, rules]', release)
-        # The template's own .speedlab-sdk-benchmark rule auto-runs the job on SPEEDLAB_RUN.
-        branch = dict(CI_COMMIT_BRANCH='feature', CI_PIPELINE_SOURCE='push', SPEEDLAB_RUN='true')
         manual = {'when': 'manual', 'allow_failure': 'true'}
-        for source in ('push', 'web'):
-            env = branch | {'CI_PIPELINE_SOURCE': source}
-            with self.subTest(env=env):
-                self.assertEqual(outcome(rules, env), manual)
-                self.assertEqual(outcome(producer, env), {'when': 'on_success'})
-        for override in (
-            {'CI_COMMIT_BRANCH': 'release/1.52'}, {'CI_COMMIT_TAG': 'v_1.52.0'},
-            {'CI_COMMIT_BRANCH': 'mq-working-branch-main'}, {'CANCELLED': 'true'},
-            *({'CI_PIPELINE_SOURCE': source} for source in
-              ('schedule', 'merge_request_event', 'pipeline', 'trigger', 'parent_pipeline', 'api')),
-            *({'CI_PIPELINE_SOURCE': 'web', variable: '1'} for variable in
-              ('JDK_VERSION', 'DEBUG_LEVEL', 'HASH', 'DOWNSTREAM')),
-        ):
-            with self.subTest(override=override):
-                self.assertEqual(outcome(rules, branch | override), {'when': 'never'})
+        # The template's rules auto-run on SPEEDLAB_RUN; the fragment's overriding rules must stay manual with it set.
+        for extra in ({}, {'SPEEDLAB_RUN': 'true'}):
+            branch = dict(CI_COMMIT_BRANCH='feature', CI_PIPELINE_SOURCE='push') | extra
+            for source in ('push', 'web'):
+                env = branch | {'CI_PIPELINE_SOURCE': source}
+                with self.subTest(env=env):
+                    self.assertEqual(outcome(rules, env), manual)
+                    self.assertEqual(outcome(producer, env), {'when': 'on_success'})
+            for override in (
+                {'CI_COMMIT_BRANCH': 'release/1.52'}, {'CI_COMMIT_TAG': 'v_1.52.0'},
+                {'CI_COMMIT_BRANCH': 'mq-working-branch-main'}, {'CANCELLED': 'true'},
+                *({'CI_PIPELINE_SOURCE': source} for source in
+                  ('schedule', 'merge_request_event', 'pipeline', 'trigger', 'parent_pipeline', 'api')),
+                *({'CI_PIPELINE_SOURCE': 'web', variable: '1'} for variable in
+                  ('JDK_VERSION', 'DEBUG_LEVEL', 'HASH', 'DOWNSTREAM')),
+            ):
+                with self.subTest(override=override, extra=extra):
+                    self.assertEqual(outcome(rules, branch | override), {'when': 'never'})
 
 
 class ArtifactHandoffTest(unittest.TestCase):
