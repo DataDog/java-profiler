@@ -232,13 +232,16 @@ result alone does not confirm coverage of the required checks.
      including the independent verifier. It then goes through steps 1 and 2.
      It needs fresh passing evidence for every acceptance criterion.
    - **Withdrawn:** record why on the ticket. For a library artifact change,
-     keep the ticket In Review until a published release contains the revert
-     or the planned forward fix. If the change was backported to a release
-     branch, also wait for a published patch release on that branch that
-     contains its revert or forward fix. If a published release contains the
-     change, keep `fixVersion` and record each corrective commit and the first
-     release that contains it. Otherwise clear `fixVersion`. Then move the
-     ticket to Won't Fix, not Done. Track any separate corrective work in a linked Intent ticket.
+     keep the ticket In Review until a published release from `main` contains
+     the revert or the forward fix. If the change was backported to release
+     branches, also wait until the correction is merged on each such branch.
+     If a published patch release on a branch already contains the backport,
+     also wait for a published patch release on that branch that contains the
+     correction. If a published release contains the change, keep
+     `fixVersion` and add each published patch version that contains it.
+     Record each corrective commit and the first release that contains it.
+     Otherwise clear `fixVersion`. Then move the ticket to Won't Fix, not
+     Done. Track any separate corrective work in a linked Intent ticket.
 
    Run each recheck on a release, run, or session that includes the candidate,
    under the agreed check conditions.
