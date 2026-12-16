@@ -19,7 +19,6 @@ import functools
 import importlib.util
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -47,6 +46,9 @@ DENIAL_TTL_S = MAX_WAIT_S + GH_TIMEOUT_S
 GITHUB_HOST = "github.com"
 REMOTE_SCHEMES = ("https", "ssh", "git", "git+ssh", "ssh+git")
 CARRIED = ("bits_triggered", "bits_rerequested", "replied", "retried_runs")
+REVIEW_EVENTS = frozenset({"thread", "review", "comment", "comment_updated"})
+SOURCE_DIRS = ("ddprof-lib/src", "ddprof-test/src", "ddprof-test-native/src", "ddprof-test-tracer/src",
+               "ddprof-stresstest/src", "malloc-shim/src", "demo-java-leak/src")
 
 
 class Refused(Exception):
@@ -670,8 +672,14 @@ def poll_once(pr_number, now):
                 changed = True
                 log(st, "CI" if key == "ci" else "Bits", "%s on `%s`" % (d["facts"][key], snap["pr"]["head"][:9]))
         st["facts"].update(d["facts"])
+        st["polled_head"] = snap["pr"]["head"]
         st["idle_polls"] = 0 if changed else st["idle_polls"] + 1
         st["next_poll_at"] = now + policy.next_interval(st["idle_polls"])
+        if any(e["kind"] in REVIEW_EVENTS for e in st["inbox"].values()):
+            # Do not deliver a queued review past the expiry of a cached grant.
+            grants = (entry["until"] for entry in st["perm_cache"].values() if isinstance(entry, dict)
+                      and entry["permission"] in policy.TRUSTED_PERMISSIONS and entry["until"] > now)
+            st["next_poll_at"] = min(now + PERMISSION_TTL_S, min(grants, default=st["next_poll_at"]))
         # Inbox events still need the worker; reviews and comments are not open_threads.
         if d["outcome"] == "stop" or (d["outcome"] == "green_done" and not st["inbox"]):
             reason = d["facts"].get("reason") or "CI green, Bits passed, threads answered"
@@ -681,13 +689,20 @@ def poll_once(pr_number, now):
             publish(st, save)
         else:
             save(st)
-        if st["inbox"]:
-            return inbox_result(st)
-        return None
+        return inbox_result(st)
 
 
 def inbox_result(st):
-    return {"outcome": "action_needed", "events": sorted(st["inbox"].values(), key=lambda e: e["key"]),
+    """Deliver only the head-move decision while the observed head differs."""
+    observed = st.get("polled_head", st["expected_head"])
+    if observed == st["expected_head"]:
+        events = [e for e in st["inbox"].values() if e["kind"] != "head_moved"]
+    else:
+        move = st["inbox"].get("head:" + observed)
+        events = [move] if move else []
+    if not events:
+        return None
+    return {"outcome": "action_needed", "events": sorted(events, key=lambda e: e["key"]),
             "fix_rounds_left": MAX_ROUNDS - st["fix_rounds_used"],
             "seconds_left": int(st["deadline_at"] - time.time())}
 
@@ -730,13 +745,18 @@ def wait_loop(a, end):
                     out["events"] = sorted(st["inbox"].values(), key=lambda e: e["key"])
                 emit(out)
                 return 0
-            save(st)
-            if st["inbox"] and not immediate:
-                emit(inbox_result(st))
-                return 0
             due = st["next_poll_at"]
+            queued = inbox_result(st)
+            refresh = immediate or (due <= now and (queued is not None or now < end))
+            if refresh:
+                # If a refresh fails, a retry must not deliver the old snapshot.
+                st["next_poll_at"] = 0
+            save(st)
+            if queued and not refresh:
+                emit(queued)
+                return 0
             deadline = st["deadline_at"]
-        if immediate or (due <= now < end):
+        if refresh:
             immediate = False
             res = poll_once(a.pr, now)
             if res:
@@ -853,8 +873,12 @@ def cmd_trigger_bits(a):
     with locked(a.pr) as (box, save):
         st = require(box, a.pr)
         require_active(st)
-        head = gh_api("repos/%s/pulls/%d" % (REPO, a.pr))["head"]["sha"]
-        if a.head and a.head != head:
+        pr = gh_api("repos/%s/pulls/%d" % (REPO, a.pr))
+        require_active(st)
+        if pr["state"] != "open":
+            raise Refused("PR is no longer open")
+        head = pr["head"]["sha"]
+        if a.head != head or head != st["expected_head"]:
             # The refuted findings belong to the event's head; re-requesting the current
             # head would spend a slot no review has considered yet.
             emit({"result": "head_moved", "event_head": a.head, "current": head})
@@ -866,14 +890,18 @@ def cmd_trigger_bits(a):
                 save(st)
             emit({"result": "already_requested", "head": head})
             return 0
+        key = "bits:" + head
+        if (st["inbox"].get(key) or {}).get("kind") != "bits_red":
+            raise Refused("no pending failed Bits review to re-request for this head")
+        if any(e["kind"] in REVIEW_EVENTS for e in st["inbox"].values()):
+            raise Refused("handle the queued review findings before re-requesting Bits")
+        statuses = gh_api("repos/%s/commits/%s/status?per_page=100" % (REPO, head), jq=".statuses[]", paginate=True)
+        if policy.bits_state(statuses) != "failure":
+            raise Refused("Bits is not failing on this head")
         require_active(st)
         gh_api("repos/%s/issues/%d/comments" % (REPO, a.pr), "POST", {"body": policy.BITS_TRIGGER})
         st["bits_rerequested"].append(head)
-        key = "bits:" + head
-        if key in st["inbox"]:
-            # Consumed in the same state update as the request: a wait before the next
-            # poll would otherwise return the stale event and wedge the worker.
-            ack_keys(st, [key])
+        ack_keys(st, [key])
         log(st, "Bits", "re-review requested on `%s` (%s)" % (head[:9], a.reason))
         publish(st, save)
     emit({"result": "requested", "head": head})
@@ -894,9 +922,43 @@ def load_replies(path):
     return replies
 
 
+def stage_patch(st, top, scope):
+    """Collect the validated changes from a temporary index, never the worker's."""
+    with tempfile.TemporaryDirectory(dir=state_dir(), prefix=".idx-") as index_dir:
+        env_index = dict(os.environ, GIT_INDEX_FILE=os.path.join(index_dir, "index"))
+
+        def index_git(*args, binary=False):
+            rc, out, err = run(["git", *args], GIT_TIMEOUT_S, cwd=top, env=env_index, binary=binary)
+            if rc != 0:
+                detail = err.decode("utf-8", "replace") if binary else err
+                raise Refused("git %s failed: %s" % (args[0], detail.strip()))
+            return out
+
+        # Seed the index so ignored tracked files stay in the patch. Enumerate
+        # ignored untracked sources separately: tests can compile them without Git.
+        index_git("read-tree", st["expected_head"])
+        ignored = index_git("ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", *SOURCE_DIRS)
+        skipped = [p for p in ignored.split("\0") if p]
+        if skipped:
+            raise Refused("source files ignored by Git are missing from the patch: " + ", ".join(skipped[:5]))
+        index_git("add", "-A")
+        files = [f for f in index_git("diff", "--cached", "--name-only", "--no-renames", "-z",
+                                      st["expected_head"]).split("\0") if f]
+        if not files:
+            raise Refused("no changes to hand off")
+        check_files(files, scope)
+        skipped = [p for p in scope if p not in files and os.path.exists(os.path.join(top, p))
+                   and git("ls-files", "--error-unmatch", p, check=False, cwd=top) is None]
+        if skipped:
+            raise Refused("declared files are not staged: " + ", ".join(skipped))
+        return files, index_git("diff", "--cached", "--binary", "--full-index", st["expected_head"], binary=True)
+
+
 def cmd_stage_handoff(a):
     with open(a.summary_file) as f:
         summary = f.read()
+    if not summary.strip():
+        raise Refused("a handoff needs a non-empty summary")
     replies = load_replies(a.replies_file)
     with locked(a.pr) as (box, save):
         st = require(box, a.pr)
@@ -912,10 +974,9 @@ def cmd_stage_handoff(a):
         blockers = {}
         for r in gh_api("repos/%s/pulls/%d/reviews?per_page=100" % (REPO, a.pr),
                         jq=".[]", paginate=True):
-            if r.get("user") and r.get("state") != "PENDING":
-                blockers[r["user"]["login"]] = r["state"]  # the API returns reviews in order
-        # A reviewer whose latest submitted state is approval no longer blocks the PR;
-        # re-requesting them anyway would ping someone the PR no longer needs.
+            if r.get("user") and r.get("state") in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
+                blockers[r["user"]["login"]] = r["state"]
+        # COMMENTED and PENDING do not replace an earlier approval or change request.
         blockers = {login for login, state in blockers.items() if state == "CHANGES_REQUESTED"}
         strangers = [r for r in a.reviewers or [] if r not in blockers]
         if strangers:
@@ -936,50 +997,23 @@ def cmd_stage_handoff(a):
             if git("rev-parse", "HEAD") != st["expected_head"]:
                 raise Refused("worker HEAD is not the PR head %s; stage uncommitted edits "
                               "on top of it, never a commit" % st["expected_head"][:9])
-            index = os.path.join(tempfile.mkdtemp(dir=state_dir(), prefix=".idx-"), "index")
-            env_index = dict(os.environ, GIT_INDEX_FILE=index)
-            try:
-                # Seed the temp index from the expected head first: an empty index would
-                # report every tracked file a local ignore rule skips as deleted.
-                for cmd in (["git", "read-tree", st["expected_head"]], ["git", "add", "-A"]):
-                    rc, _, err = run(cmd, GIT_TIMEOUT_S, cwd=top, env=env_index)
-                    if rc != 0:
-                        raise Refused("git %s failed: %s" % (cmd[1], err.strip()))
-                files = [f for f in run(["git", "diff", "--cached", "--name-only", "--no-renames", "-z",
-                                         st["expected_head"]], GIT_TIMEOUT_S, cwd=top,
-                                        env=env_index)[1].split("\0") if f]
-                if not files:
-                    raise Refused("no changes to hand off")
-                check_files(files, a.scope)
-                # A declared new file that a local ignore rule skipped is missing from
-                # the patch: the worker's tests saw it, the session's commit would not.
-                skipped = [p for p in a.scope if p not in files
-                           and os.path.exists(os.path.join(top, p))
-                           and git("ls-files", "--error-unmatch", p, check=False, cwd=top) is None]
-                if skipped:
-                    raise Refused("declared files exist in the worktree but are not "
-                                  "staged (ignored by a local rule?): %s" % ", ".join(skipped))
-                patch = os.path.join(state_dir(), "pr-%d-%s-%d.patch"
-                                     % (a.pr, st["expected_head"][:12], int(time.time())))
-                # The patch goes to its own unique file only after the write succeeds: a
-                # later stop summary must not point at rewritten bytes.
-                fd, tmp_patch = tempfile.mkstemp(dir=state_dir(), prefix=".patch-")
-                rc = run(["git", "diff", "--cached", "--binary", "--full-index", st["expected_head"]],
-                         GIT_TIMEOUT_S, cwd=top, env=env_index, binary=True)
-                if rc[0] != 0:
-                    os.close(fd)
-                    os.unlink(tmp_patch)
-                    raise Refused("git diff failed: %s" % rc[2].decode("utf-8", "replace").strip())
-                with os.fdopen(fd, "wb") as f:
-                    f.write(rc[1])
-                os.replace(tmp_patch, patch)
-            except Refused:
-                shutil.rmtree(os.path.dirname(index), ignore_errors=True)
-                raise
-            shutil.rmtree(os.path.dirname(index), ignore_errors=True)
+            files, data = stage_patch(st, top, a.scope)
             with open(a.message_file) as f:
-                handoff.update(message=f.read(), files=files, scope=a.scope, patch=patch)
-        ack_keys(st, handoff["acks"])
+                handoff.update(message=f.read(), files=files, scope=a.scope)
+        patch = None
+        try:
+            if a.kind == "fix":
+                with tempfile.NamedTemporaryFile("wb", delete=False, dir=state_dir(),
+                                                 prefix="pr-%d-" % a.pr, suffix=".patch") as f:
+                    patch = f.name
+                    f.write(data)
+                handoff["patch"] = patch
+            require_active(st)
+            ack_keys(st, handoff["acks"])
+        except (OSError, Refused):
+            if patch is not None:
+                os.unlink(patch)
+            raise
         st["status"], st["pending_handoff"] = "waiting_parent", handoff
         st["heartbeat_at"] = 0  # the worker exits now; a later start must resume, not see it live
         log(st, "handoff", "%s for the session: %s" % (a.kind, summary.strip().splitlines()[0][:120]))
@@ -1315,11 +1349,17 @@ def ensure_landed(st, h, save):
         if tip != h["base_head"]:
             raise Refused("push refused: remote tip is not the lease base or a confirmed candidate; handoff retained")
         candidate = prepare_candidate(st, h)
-        h["phase"], h["candidate"] = "pushing", candidate
-        save(st)
-        # The deadline can pass during the fetch or intent save. Never send a new
-        # push past the cap, even when retrying the same candidate.
+        prior_phase = h["phase"]
+        if prior_phase != "pushing":
+            h["phase"], h["candidate"] = "pushing", candidate
+            save(st)
         if time.time() >= st["deadline_at"]:
+            # This invocation has not sent a push. Only an intent saved by an
+            # earlier invocation can still be uncertain.
+            if prior_phase != "pushing":
+                h["phase"] = prior_phase
+                del h["candidate"]
+                save(st)
             raise Refused("the run's two-hour cap has passed; no push attempted")
         ref = "refs/heads/" + st["branch"]
         # The lease covers one branch, not tags. Pin the source as well: HEAD may
@@ -1427,6 +1467,7 @@ def cmd_resolve_handoff(a):
         if a.adopt_head:
             st["expected_head"] = current
         st["pending_handoff"], st["status"], st["heartbeat_at"] = None, "running", 0
+        st["next_poll_at"] = 0
         log(st, "asked", "%s resolved by the session" % h["kind"])
         publish(st, save)
     emit({"result": "resolved", "expected_head": st["expected_head"]})
@@ -1513,7 +1554,7 @@ def main(argv):
     r.add_argument("--ack", nargs="*")
     t = add("trigger-bits", cmd_trigger_bits, "request a fresh Bits review once per head")
     t.add_argument("--reason", required=True)
-    t.add_argument("--head", help="the head whose bits_red event is handled; refused when "
+    t.add_argument("--head", required=True, help="the head whose bits_red event is handled; refused when "
                                   "the PR has moved on")
     s = add("stage-handoff", cmd_stage_handoff, "hand a fix, decision or rebase to the session")
     s.add_argument("--kind", choices=("fix", "decision", "rebase"), required=True)
