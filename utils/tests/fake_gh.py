@@ -46,6 +46,11 @@ if key not in routes:
     print(json.dumps({"id": 900000 + n}))
     sys.exit(0)
 resp = routes[key]
+if "actions/runs/" in key and method == "GET":
+    # Real GitHub run payloads always carry status/conclusion; default the ones a
+    # route omits so tests state only what they assert on.
+    resp.setdefault("status", "completed")
+    resp.setdefault("conclusion", "success")
 if jq:
     items = resp.get(jq[1:-2]) if jq != ".[]" else resp
     for item in items:

@@ -34,7 +34,7 @@ GH = os.environ.get("BABYSIT_GH") or (
     "/opt/dogbrew/shims/bin/gh" if os.access("/opt/dogbrew/shims/bin/gh", os.X_OK) else "gh")
 CAP_S = 2 * 3600
 MAX_ROUNDS = 2
-RE_REQUEST_RETRY_LIMIT = 3
+RE_REQUEST_RETRY_LIMIT = 3  # bounded 403 retries for reviewer re-requests, see below
 # A worker calls `wait` at least every few minutes while idle but may spend longer on one
 # fix; only a heartbeat older than this marks the run dead for a second launcher.
 DEAD_AFTER_S = 45 * 60
@@ -494,9 +494,11 @@ def cmd_start(a):
             # pushes to the PR's head repository before the run can ever use it.
             dest = push_destination(st)
             if not st.get("head_repo") or not remote_hosts_repo(dest, st["head_repo"]):
-                raise EnvError("remote %s pushes to %s, not the PR head repo %s; fix the "
-                                "checkout's remote before starting the run"
-                                % (st["remote"], dest, st.get("head_repo")))
+                # The push URL itself can carry embedded credentials; only the remote
+                # name and the expected repository belong in the error transcript.
+                raise EnvError("remote %s does not push to the PR head repo %s; fix the "
+                               "checkout's remote before starting the run"
+                               % (st["remote"], st.get("head_repo")))
         else:
             st["parent_checkout"] = git("rev-parse", "--show-toplevel")
             log(st, "resumed", "worker relaunched on `%s`" % st["expected_head"][:9])
@@ -652,15 +654,33 @@ def poll_once(pr_number, run_id, budget_end=None):
             return None  # a concurrent poll already applied a newer snapshot
         st.setdefault("comment_digests", {})
         st.setdefault("previous_heads", [])
+        # A force-push back to a session-replaced head replays as lag while GitHub's
+        # PR view catches up. The branch ref decides: a tip that is not the expected
+        # head means the rollback is real, so the session's old decision for that
+        # head is voided and the move is re-surfaced for a fresh decision. A tip at
+        # the expected head keeps the lag treatment — the API is merely behind.
+        if snap["pr"]["head"] != st["expected_head"] and snap["pr"]["head"] in st["previous_heads"]:
+            try:
+                tip = git("ls-remote", push_destination(st), "refs/heads/" + st["branch"], check=False)
+            except EnvError:
+                tip = None  # an unresolvable push endpoint proves nothing: keep the lag treatment
+            if tip and tip.split()[0] != st["expected_head"]:
+                st["previous_heads"].remove(snap["pr"]["head"])
+                if "head:" + snap["pr"]["head"] in st["surfaced"]:
+                    st["surfaced"].remove("head:" + snap["pr"]["head"])
+                st["acked"].pop("head:" + snap["pr"]["head"], None)
 
         runs_seen = {}
 
         def verify_run(run_id):
             # A details_url-supplied run id may point anywhere; the rerun write happens
-            # only for a GitHub Actions run of exactly the commit being polled.
+            # only for a finished GitHub Actions run of exactly the commit being polled.
+            # A cancelled run stays refused: its concurrency group superseded it, and
+            # rerunning it would cancel the live run.
             if run_id not in runs_seen:
                 res = gh_api("repos/%s/actions/runs/%d" % (REPO, run_id), ok404=True)
-                runs_seen[run_id] = bool(res) and res.get("head_sha") == snap["pr"]["head"]
+                runs_seen[run_id] = bool(res) and res.get("head_sha") == snap["pr"]["head"] \
+                    and res.get("status") == "completed" and res.get("conclusion") != "cancelled"
             return runs_seen[run_id]
 
         # Workflow IDs, not names or suites, identify separate workflow files.
@@ -819,6 +839,7 @@ def wait_loop(a, end):
                 emit(out)
                 return 0
             ensure_worker_marker(st)
+            require_worker_checkout(st)
             st["heartbeat_at"] = now
             if now >= st["deadline_at"]:
                 # The cap stops the run even with a full inbox: the pending events ride
@@ -986,14 +1007,27 @@ def cmd_reply(a):
                    for ev in list(st["inbox"].values()) + list(st["acked"].values())):
             raise Refused("reply target %s was never delivered as an event; answer the "
                           "event the trust gate returned instead" % target)
+        # The review-shaped target's delivered event pins a version: it validates the
+        # bare reply against the live projection and is consumed with the reply.
+        target_event = next((e for e in list(st["inbox"].values()) + list(st["acked"].values())
+                             if (e or {}).get("source") == target and e.get("kind") in REVIEW_EVENTS),
+                            None)
 
         def before_send():
-            src = {"issue": "comment", "inline": "thread", "review": "review"}[a.kind]
-            validate_review_acks(st, a.ack, "%s:%d" % (src, a.to))
+            if a.ack:
+                validate_review_acks(st, a.ack, target)
+            elif target_event is not None:
+                # A deferred decision may omit --ack: the delivered event's version
+                # key still pins the text this decision answers, so a decision cannot
+                # post over content that changed since delivery.
+                pr = gh_api("repos/%s/pulls/%d" % (REPO, st["pr"]))
+                current = review_projection(st, pr)[4].get(target)
+                if current is not None and current != target_event["key"]:
+                    raise Refused("review work changed; refresh with wait --immediate before acting")
             require_active(st, kinds=kinds)
 
         posted = post_reply(st, a.to, a.kind, body, before_send=before_send)
-        ack_keys(st, a.ack)
+        ack_keys(st, a.ack or ([target_event["key"]] if target_event else []))
         log(st, "answered", "%s %d" % (a.kind, a.to))
         publish(st, save)
     emit({"result": "posted" if posted else "already_replied", "id": posted})
@@ -1006,6 +1040,7 @@ def cmd_trigger_bits(a):
         require_active(st)
         pr = gh_api("repos/%s/pulls/%d" % (REPO, a.pr))
         require_active(st)
+        require_worker_checkout(st)
         if pr["state"] != "open":
             raise Refused("PR is no longer open")
         head = pr["head"]["sha"]
@@ -1104,8 +1139,8 @@ def refuse_tree_delta(base, tree, scope, cwd):
     staging (worker) and apply-handoff (session). Apply re-derives this from the Git
     objects themselves because the handoff state is worker-writable — a tree the
     worker staged behind the driver's back must fail here, not get signed."""
-    rc, raw, err = run(["git", "diff", "--raw", "--no-renames", "-z", base, tree],
-                       GIT_TIMEOUT_S, binary=True, cwd=cwd)
+    rc, raw, err = run(["git", "diff", "--ignore-submodules=none", "--raw", "--no-renames",
+                        "-z", base, tree], GIT_TIMEOUT_S, binary=True, cwd=cwd)
     if rc != 0:
         raise Refused("git diff failed: %s" % err.decode("utf-8", "replace").strip())
     files, bad_modes, typechanges = parse_raw_delta(raw)
@@ -1143,8 +1178,11 @@ def stage_tree(st, top, scope):
         if skipped:
             raise Refused("source files ignored by Git are missing from the handoff: " + ", ".join(skipped[:5]))
         index_git("add", "-A")
-        raw = index_git("diff", "--cached", "--raw", "--no-renames", "-z",
-                        st["expected_head"], binary=True)
+        # --ignore-submodules=none overrides a diff.ignoreSubmodules config that would
+        # otherwise hide a staged gitlink from this capture and let it escape the
+        # scope and mode checks the tree still carries.
+        raw = index_git("diff", "--ignore-submodules=none", "--cached", "--raw", "--no-renames",
+                        "-z", st["expected_head"], binary=True)
         files, bad_modes, typechanges = parse_raw_delta(raw)
         if not files:
             raise Refused("no changes to hand off")
@@ -1172,7 +1210,15 @@ def target_digest(st, kind, to):
     c = gh_api(path % args, ok404=True)
     if c is None or c.get("body") is None:
         return None
-    return hashlib.sha256(c["body"].encode("utf-8", "surrogatepass")).hexdigest()
+    if kind == "review":
+        # A dismissal reuses the body: a body-only digest would answer a thread that
+        # no longer blocks. The author id rides along so a re-posted review by a
+        # different account cannot inherit the old digest.
+        payload = json.dumps({"body": c.get("body"), "state": c.get("state"),
+                              "user": (c.get("user") or {}).get("id")}, sort_keys=True)
+    else:
+        payload = c["body"]
+    return hashlib.sha256(payload.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def cmd_stage_handoff(a):
@@ -1192,6 +1238,15 @@ def cmd_stage_handoff(a):
     with locked(a.pr) as (box, save):
         st = require(box, a.pr)
         require_active(st)
+        for r in replies:
+            # A queued reply publishes under the operator's signature, so it must
+            # target an event the projection actually delivered — the same gate the
+            # direct cmd_reply applies. The digest check above only proves existence.
+            src = {"issue": "comment", "inline": "thread", "review": "review"}[r["kind"]]
+            if not any((ev or {}).get("source") == "%s:%d" % (src, r["to"])
+                       for ev in list(st["inbox"].values()) + list(st["acked"].values())):
+                raise Refused("queued reply target %s %d was never delivered as an event"
+                              % (r["kind"], r["to"]))
         if st.get("pending_handoff"):
             raise Refused("run is %s; a handoff is staged only from a running run" % st["status"])
         if a.kind in ("fix", "rebase") and (st["fix_rounds_used"] >= MAX_ROUNDS or time.time() >= st["deadline_at"]):
@@ -1314,6 +1369,15 @@ def cmd_apply_handoff(a):
             raise Refused("session checkout has untracked, non-ignored files that would ride "
                           "along in local builds while staying out of the commit: %s"
                           % ", ".join(untracked[:5]))
+        # read-tree --reset -u materializes the tree wholesale and would silently
+        # overwrite a local file git ignores at any path the handoff adds or rewrites.
+        for p in nul_paths(run(["git", "diff", "--ignore-submodules=none", "--raw", "--no-renames",
+                                "--diff-filter=AM", "-z", h["base_head"], h["tree"]],
+                               GIT_TIMEOUT_S, binary=True, cwd=root)[1])[1::2]:
+            if os.path.lexists(os.path.join(root, p)) \
+                    and git("check-ignore", "-q", p, check=False, cwd=root) is not None:
+                raise Refused("the handoff overwrites a locally ignored file: %s; move or "
+                              "remove it first" % p)
         head = git("rev-parse", "HEAD")
         resume = False
         if head == h["base_head"] and h.get("applying"):
@@ -1402,8 +1466,9 @@ def nul_paths(raw):
 def committed_files(base, commit, cwd=None):
     # -z keeps paths raw: line output quotes non-ASCII names and would never match
     # the handoff's stored file list. --name-only carries no diff prefixes.
-    return sorted(nul_paths(run(["git", "diff", "--name-only", "--no-renames", "-z", base,
-                                 commit], GIT_TIMEOUT_S, binary=True, cwd=cwd)[1]))
+    return sorted(nul_paths(run(["git", "diff", "--ignore-submodules=none", "--name-only",
+                                 "--no-renames", "-z", base, commit],
+                                GIT_TIMEOUT_S, binary=True, cwd=cwd)[1]))
 
 
 def is_signed(commit):
@@ -1700,6 +1765,11 @@ def cmd_push_and_reply(a):
             # GitHub (posted before a crash that lost the save) is recorded as posted,
             # never re-judged against a target the reviewer may have edited since.
             if any(already_replied(c, r["to"], r["kind"], st["self_id"]) for c in existing[r["kind"]]):
+                # Record the receipt in the run's replied set too: the handoff dies at
+                # the end of this command, and a receipt only on it is lost with it,
+                # reviving the answered comment as work in the next projection.
+                if handoff_reply_key(r) not in policy.replied_keys(st):
+                    st["replied"].append(handoff_reply_key(r))
                 h["posted"].append(handoff_reply_key(r))
                 save(st)
                 continue
@@ -1741,12 +1811,21 @@ def cmd_push_and_reply(a):
                     gh_api("repos/%s/pulls/%d/requested_reviewers" % (REPO, a.pr), "POST",
                            {"reviewers": [login]})
                 except EnvError as e:
+                    attempts = h.setdefault("re_request_attempts", {})
+                    # 404/410/422 are terminal (gone or invalid). A 429 is transient
+                    # outright — the limit clears. A 403 is ambiguous — a non-
+                    # collaborator is permanent, a secondary rate limit is not — and
+                    # the two cannot be told apart by string: retry it, bounded, and
+                    # record it as terminal once the bound is spent.
                     transient = isinstance(e, OutOfTime) or "HTTP 429" in str(e) \
-                        or "HTTP 403" not in str(e) and not _reply_gone(e) and "HTTP 4" not in str(e)
+                        or ("HTTP 403" in str(e) and attempts.get(login, 0) < RE_REQUEST_RETRY_LIMIT)
                     if transient:
-                        raise  # retried by the next invocation; the login stays pending
-                    # Terminal (404/410/422, or a permanent 403 such as a non-
-                    # collaborator): record it so the retry never repeats the POST.
+                        attempts[login] = attempts.get(login, 0) + 1
+                        if not isinstance(e, OutOfTime):
+                            save(st)
+                        raise  # the next invocation retries; the login stays pending
+                    # Terminal (404/410/422, or a 403 that stayed rejected past the
+                    # retry bound): record it so the retry never repeats the POST.
                     st["flags"].append("re-request of %s rejected: %s" % (login, e))
                 done.append(login)
                 save(st)

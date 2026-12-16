@@ -600,8 +600,23 @@ class CliTest(unittest.TestCase):
     def stage_fix(self, wt, path="ddprof-lib/src/main/cpp/a.cpp", scope=None, rc=0, replies=None,
                   reviewers=(), ack=None):
         self.write(path, "int a = 2;\n", root=wt)
+        replies = replies or [{"to": 10, "kind": "inline", "body": "Fixed in {commit}."}]
+        # A queued reply must target a delivered event; the worker's poll would have
+        # put it in the inbox. Seed the same projection the poll writes so tests that
+        # shortcut the wait still stage through the production gate.
+        src = {"issue": "comment", "inline": "thread", "review": "review"}
+        with open(self.state_path()) as f:
+            st = json.load(f)
+        inbox = st.setdefault("inbox", {})
+        for r in replies:
+            key = "%s:%d" % (r["kind"], r["to"])
+            if key not in inbox:
+                inbox[key] = {"kind": r["kind"], "key": key, "source": "%s:%d" % (src[r["kind"]], r["to"]),
+                              "head": st["expected_head"]}
+        with open(self.state_path(), "w") as f:
+            json.dump(st, f)
         for name, text in (("sum", "fix the bug\n"), ("msg", "Fix a\n"),
-                           ("rep", json.dumps(replies or [{"to": 10, "kind": "inline", "body": "Fixed in {commit}."}]))):
+                           ("rep", json.dumps(replies))):
             self.write(os.path.join(self.tmp, name), text, root="/")
         return self.cli("stage-handoff", "--kind", "fix", "--summary-file", os.path.join(self.tmp, "sum"),
                         "--message-file", os.path.join(self.tmp, "msg"), "--replies-file",
@@ -1645,6 +1660,132 @@ class CliTest(unittest.TestCase):
                 os.unlink(path)
         self.assertEqual(self.cli("apply-handoff")["result"], "committed")
 
+    def test_apply_refuses_to_overwrite_a_locally_ignored_file(self):
+        # read-tree --reset -u materializes the tree wholesale: a file git ignores at
+        # a path the handoff adds would be silently overwritten by the apply.
+        self.cli("start")
+        wt = self.worker()
+        self.write("ddprof-lib/src/main/cpp/generated.h", "int gen;\n", root=wt)
+        self.stage_fix(wt, replies=[{"to": 10, "kind": "inline", "body": "Fixed in {commit}."}],
+                       scope=["ddprof-lib/src/main/cpp/a.cpp", "ddprof-lib/src/main/cpp/generated.h"])
+        # The worker does not ignore the path; the session checkout does. The rule is
+        # installed after staging so only the apply-side collision is exercised.
+        self.write("ddprof-lib/src/main/cpp/generated.h", "local generated\n", root=self.repo)
+        with open(os.path.join(self.repo, ".git", "info", "exclude"), "a") as f:
+            f.write("ddprof-lib/src/main/cpp/generated.h\n")
+        out = self.cli("apply-handoff", rc=1)
+        self.assertIn("locally ignored file", out["reason"])
+
+    def test_staging_refuses_a_gitlink_hidden_by_submodule_config(self):
+        # diff.ignoreSubmodules=all hides a staged gitlink from a plain --raw diff;
+        # the capture must force it visible so the mode guard can refuse it.
+        self.cli("start")
+        wt = self.worker()
+        sub = os.path.join(self.tmp, "sub")
+        sh("git", "init", "-q", "-b", "main", sub, cwd=self.tmp)
+        sh("git", "-C", sub, "commit", "-q", "--allow-empty", "-m", "sub", cwd=self.tmp)
+        os.makedirs(os.path.join(wt, "vendor"))
+        shutil.copytree(sub, os.path.join(wt, "vendor", "sub"))
+        self.write("ddprof-lib/src/main/cpp/a.cpp", "int a = 2;\n", root=wt)
+        self.git("config", "diff.ignoreSubmodules", "all", cwd=wt)
+        self.git("add", "vendor/sub", cwd=wt)  # an embedded repo stages as a gitlink
+        out = self.stage_fix(wt, rc=1)
+        self.assertIn("non-regular files", out["reason"])
+
+    def test_staging_refuses_a_reply_target_never_delivered(self):
+        # A queued reply publishes under the operator's signature: it must target an
+        # event the projection delivered, exactly like a direct reply.
+        self.cli("start")
+        wt = self.worker()
+        self.write("ddprof-lib/src/main/cpp/a.cpp", "int a = 2;\n", root=wt)
+        # The target exists on GitHub (the digest check runs first) but was never
+        # delivered as an event: only the trust gate catches this one.
+        self.routes({"GET repos/o/r/pulls/comments/4242": {"id": 4242, "user": AUTHOR, "body": "finding"}})
+        for name, text in (("sum", "fix the bug\n"), ("msg", "Fix a\n"),
+                           ("rep", json.dumps([{"to": 4242, "kind": "inline", "body": "Fixed."}]))):
+            self.write(os.path.join(self.tmp, name), text, root="/")
+        out = self.cli("stage-handoff", "--kind", "fix", "--summary-file", os.path.join(self.tmp, "sum"),
+                       "--message-file", os.path.join(self.tmp, "msg"), "--replies-file",
+                       os.path.join(self.tmp, "rep"), "--scope", "ddprof-lib/src/main/cpp/a.cpp", rc=1, cwd=wt)
+        self.assertIn("never delivered as an event", out["reason"])
+
+    def test_deferred_reply_without_ack_validates_the_delivered_version(self):
+        # A deferred decision may omit --ack, but the target's delivered event still
+        # pins a version: a bare reply must not post over text that changed since
+        # delivery.
+        self.routes({"GET repos/o/r/pulls/1/reviews": [{"id": 30, "user": AUTHOR,
+                                                        "state": "CHANGES_REQUESTED", "body": "v1"}]})
+        self.cli("start")
+        self.cli("wait", "--immediate", "--max-wait", "0")
+        key = self.queued_key("review:30")
+        self.routes({"GET repos/o/r/pulls/1/reviews": [{"id": 30, "user": AUTHOR,
+                                                        "state": "CHANGES_REQUESTED", "body": "v2"}]})
+        with open(os.path.join(self.tmp, "b"), "w") as f:
+            f.write("Resolved.")
+        out = self.cli("reply", "--to", "30", "--kind", "review", "--body-file",
+                       os.path.join(self.tmp, "b"), rc=1)
+        self.assertIn("review work changed", out["reason"])
+        # With the delivery still current, the bare reply posts.
+        self.routes({"GET repos/o/r/pulls/1/reviews": [{"id": 30, "user": AUTHOR,
+                                                        "state": "CHANGES_REQUESTED", "body": "v1"}]})
+        self.assertEqual(self.cli("reply", "--to", "30", "--kind", "review", "--body-file",
+                                  os.path.join(self.tmp, "b"))["result"], "posted")
+        self.assertIn(key, self.cli("status")["surfaced"])
+
+    def test_dismissed_review_dead_letters_the_queued_reply(self):
+        # A dismissal reuses the body: a body-only digest would answer a thread that
+        # no longer blocks.
+        self.cli("start")
+        self.stage_fix(self.worker(), replies=[{"to": 10, "kind": "review", "body": "Done."}])
+        self.cli("apply-handoff")
+        self.write_marker()
+        self.routes({"GET repos/o/r/pulls/1/reviews/10": {"id": 10, "user": AUTHOR,
+                                                          "body": "finding", "state": "DISMISSED"}})
+        out = self.cli("push-and-reply")
+        self.assertEqual(out["result"], "pushed")
+        self.assertEqual([d["reason"] for d in out["replies_dead"]],
+                         ["reply target review 10 changed or was deleted since staging"])
+        self.assertNotIn("review:10", self.cli("status")["replied"])
+
+    def test_recovered_reply_receipt_survives_the_handoff(self):
+        self.routes({"GET repos/o/r/pulls/1/reviews": [{"id": 30, "user": AUTHOR,
+                                                        "state": "CHANGES_REQUESTED", "body": "v1"}],
+                     "GET repos/o/r/pulls/1/reviews/30": {"id": 30, "user": AUTHOR,
+                                                          "state": "CHANGES_REQUESTED", "body": "v1"}})
+        self.cli("start")
+        self.stage_fix(self.worker(), replies=[{"to": 30, "kind": "review", "body": "Done."}])
+        self.cli("apply-handoff")
+        self.write_marker()
+        # The crash between GitHub accepting the reply and the save: the tagged reply
+        # is already on GitHub when the retry runs.
+        self.routes({"GET repos/o/r/issues/1/comments": [
+            {"id": 500, "user": {"login": "babysit-pr", "id": SELF},
+             "body": "Done.\n\n<!-- babysit-pr reply-to:review:30 -->\n" + P.SIGNATURE}]})
+        out = self.cli("push-and-reply")
+        self.assertEqual(out["replies_posted"], ["review:30"])
+        self.assertIsNone(self.cli("status")["pending_handoff"])
+        # The receipt is in the run's replied set, not only on the cleared handoff:
+        # the next projection must not revive review:30 as unanswered work.
+        self.assertIn("review:30", self.cli("status")["replied"])
+
+    def test_start_error_names_no_push_url(self):
+        self.git("remote", "add", "elsewhere", "https://token@elsewhere.example/o/other.git")
+        self.git("config", "branch.topic.remote", "elsewhere")
+        self.git("config", "remote.elsewhere.pushurl",
+                 "https://secret-token@elsewhere.example/o/other.git")
+        out = self.cli("start", rc=2)
+        self.assertIn("elsewhere", out["reason"])
+        self.assertNotIn("secret-token", out["reason"])
+
+    def test_stale_worker_checkout_cannot_wait(self):
+        self.cli("start")
+        wt = self.worker()
+        # A relaunch rebinds the run to the fresh worktree; the replaced worker must
+        # not keep polling, renewing the heartbeat or issuing writes.
+        self.edit_state(worker_dir="/nonexistent/relaunched-worktree")
+        out = self.cli("wait", "--immediate", "--max-wait", "0", cwd=wt, rc=1)
+        self.assertIn("not the run's current worker worktree", out["reason"])
+
     def test_apply_resumes_after_crash_between_apply_and_commit(self):
         self.cli("start")
         wt = self.worker()
@@ -1925,6 +2066,42 @@ class CliTest(unittest.TestCase):
         self.assertIn("HTTP 502", self.cli("wait", "--immediate", "--max-wait", "0", rc=2)["reason"])
         out = self.cli("wait", "--immediate", "--max-wait", "0")
         self.assertEqual([ev["body"] for ev in out["events"] if ev["kind"] == "comment_updated"], [edited["body"]])
+
+    def test_cancelled_workflow_run_is_not_rerun(self):
+        # A cancelled run was superseded by its concurrency group: rerunning it would
+        # cancel the live run, so the failure is surfaced, never written.
+        self.cli("start")
+        runs = [self.gha_run("j", "failure", run_id=77)]
+        self.routes({"GET repos/o/r/commits/%s/check-runs" % self.head: {"check_runs": runs},
+                     "GET repos/o/r/actions/runs/77": {"head_sha": self.head, "conclusion": "cancelled"}})
+        out = self.cli("wait", "--immediate", "--max-wait", "0")
+        self.assertEqual(sorted(e["check"] for e in out["events"]), ["j"])
+        self.assertEqual(self.cli("status")["retried_runs"], [])
+        self.assertFalse([c for c in self.calls()
+                          if c["key"] == "POST repos/o/r/actions/runs/77/rerun-failed-jobs"])
+
+    def test_landed_push_recovers_from_the_committed_phase(self):
+        # The fix was committed in this checkout and an operator pushed it out of
+        # band; the recovery must confirm the landing from the committed phase, not
+        # only from an interrupted pushing intent.
+        self.routes({"GET repos/o/r/pulls/1/reviews": [{"id": 30, "user": AUTHOR,
+                                                        "state": "CHANGES_REQUESTED", "body": "v1"}]})
+        self.cli("start")
+        self.cli("wait", "--immediate", "--max-wait", "0")
+        key = self.queued_key("review:30")
+        self.stage_fix(self.worker(), ack=[key])
+        self.cli("apply-handoff")
+        self.write_marker()
+        candidate = self.cli("status")["pending_handoff"]["commit"]
+        self.git("push", "-q", "origin", "%s:refs/heads/topic" % candidate)
+        self.routes({"GET repos/o/r/pulls/1/reviews": [{"id": 30, "user": AUTHOR,
+                                                        "state": "CHANGES_REQUESTED", "body": "v2"}]},
+                    head=candidate)
+        out = self.cli("push-and-reply")
+        self.assertEqual(out["commit"], candidate)
+        self.assertEqual((self.cli("status")["pending_handoff"], self.cli("status")["fix_rounds_used"]),
+                         (None, 1))
+        self.assertEqual(len([c for c in self.calls() if c["key"].endswith("/replies")]), 1)
 
     def test_already_running_rerun_is_retried_later(self):
         self.cli("start")
@@ -2888,6 +3065,30 @@ class CliTest(unittest.TestCase):
         self.assertEqual(len([c for c in self.calls()
                               if c["key"] == "POST repos/o/r/pulls/1/requested_reviewers"]), 2)
 
+    def test_reviewer_rerequest_retries_a_rate_limited_403_then_records_it(self):
+        # A 403 is ambiguous (non-collaborator vs secondary rate limit) and cannot be
+        # told apart by string: it retries, bounded, and only a 403 that stays
+        # rejected past the bound is recorded terminal.
+        self.routes({"GET repos/o/r/pulls/1/reviews": [
+            {"id": 1, "user": WRITER, "state": "CHANGES_REQUESTED"}]})
+        self.cli("start")
+        wt = self.worker()
+        self.stage_fix(wt, reviewers=["bob"])
+        self.cli("apply-handoff")
+        self.write_marker()
+        with open(os.path.join(self.gh_dir, "fail.json"), "w") as f:
+            json.dump({"POST repos/o/r/pulls/1/requested_reviewers": ["gh: HTTP 403", 99]}, f)
+        for _ in range(3):  # attempts 1..3 are transient
+            self.cli("push-and-reply", rc=2)
+            self.assertIn("bob", self.cli("status")["pending_handoff"]["reviewers"])
+        # The bound is spent: the rejection is recorded, the retry never repeats it.
+        self.cli("push-and-reply")
+        h = self.cli("status")["pending_handoff"]
+        self.assertIsNone(h)
+        self.assertTrue(any("re-request of bob rejected" in f for f in self.cli("status")["flags"]))
+        self.assertEqual(len([c for c in self.calls()
+                              if c["key"] == "POST repos/o/r/pulls/1/requested_reviewers"]), 4)
+
     def test_reviewer_rerequest_records_a_permanent_403(self):
         self.routes({"GET repos/o/r/pulls/1/reviews": [
             {"id": 1, "user": WRITER, "state": "CHANGES_REQUESTED"}]})
@@ -2897,10 +3098,12 @@ class CliTest(unittest.TestCase):
         self.write_marker()
         with open(os.path.join(self.gh_dir, "fail.json"), "w") as f:
             json.dump({"POST repos/o/r/pulls/1/requested_reviewers": ["gh: HTTP 403", 1]}, f)
+        # The first 403 is a bounded-retry transient; the second invocation succeeds.
+        self.cli("push-and-reply", rc=2)
         self.cli("push-and-reply")
-        # A permanent 403 is recorded done: the retry never repeats the POST.
+        self.assertIsNone(self.cli("status")["pending_handoff"])
         posts = [c for c in self.calls() if c["key"] == "POST repos/o/r/pulls/1/requested_reviewers"]
-        self.assertEqual(len(posts), 1)
+        self.assertEqual(len(posts), 2)
 
     def test_staging_refuses_a_rebase_at_the_round_cap(self):
         # A rebase landing charges a round too: staging one at the cap is refused
@@ -3052,6 +3255,28 @@ class CliTest(unittest.TestCase):
         # A rollback to the old head is now a real move, not lag: the worker must
         # hear about it instead of skipping the restored branch.
         self.routes({}, head=self.head)
+        out = self.cli("wait", "--immediate", "--max-wait", "0")
+        self.assertEqual(out["outcome"], "action_needed")
+        self.assertIn("head_moved", [e["kind"] for e in out["events"]])
+
+    def test_rolled_back_head_is_re_surfaced_despite_a_prior_ack(self):
+        # The session already decided on this head once. A return to it after the
+        # branch tip moved elsewhere is a fresh move: the old ack must not swallow
+        # the event, or the run stalls on a decision nobody re-delivers.
+        self.cli("start")
+        self.git("commit", "-q", "--allow-empty", "-m", "moved")
+        e2 = self.git("rev-parse", "HEAD")
+        self.git("push", "-q", "origin", "topic")
+        self.edit_state(expected_head=e2, previous_heads=[self.head])
+        self.routes({}, head=self.head)
+        # The PR view replays the old head while the branch tip still sits at the
+        # expected head: lag, silent.
+        self.assertEqual(self.cli("wait", "--immediate", "--max-wait", "0")["outcome"], "continue")
+        # The branch itself rolled back: a real move, re-surfaced for a fresh decision.
+        self.git("push", "-q", "--force", "origin", "%s:topic" % self.head)
+        self.edit_state(surfaced=["head:" + self.head],
+                        acked={"head:" + self.head: {"kind": "head_moved", "key": "head:" + self.head,
+                                                     "source": "head:" + self.head, "head": self.head}})
         out = self.cli("wait", "--immediate", "--max-wait", "0")
         self.assertEqual(out["outcome"], "action_needed")
         self.assertIn("head_moved", [e["kind"] for e in out["events"]])
