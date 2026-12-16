@@ -13,6 +13,22 @@ Tests dd-trace-java compatibility with ddprof across multiple JDK versions and p
 
 <details markdown="1">
 <summary>
+<strong>2026-12-16 13:43</strong> | ✅ | main | Pipeline [#161729211](https://gitlab.ddbuild.io/DataDog/java-profiler/-/pipelines/161729211)
+</summary>
+
+**Version:** unknown
+**Commit:** 179da2be
+
+| Metric | Value |
+|--------|-------|
+| Jobs | 30 |
+| Passed | 30 |
+| Failed | 0 |
+
+</details>
+
+<details markdown="1">
+<summary>
 <strong>2026-12-16 13:27</strong> | ✅ | main | Pipeline [#161723910](https://gitlab.ddbuild.io/DataDog/java-profiler/-/pipelines/161723910)
 </summary>
 
@@ -158,24 +174,6 @@ Tests dd-trace-java compatibility with ddprof across multiple JDK versions and p
 | Failed | 1 |
 
 **Failed Configs:** glibc-x64-openj9-jdk8
-
-</details>
-
-<details markdown="1">
-<summary>
-<strong>2026-12-16 10:45</strong> | ❌ | main | Pipeline [#161666109](https://gitlab.ddbuild.io/DataDog/java-profiler/-/pipelines/161666109)
-</summary>
-
-**Version:** unknown
-**Commit:** 52cee1d0
-
-| Metric | Value |
-|--------|-------|
-| Jobs | 34 |
-| Passed | 0 |
-| Failed | 34 |
-
-**Failed Configs:** glibc-arm64-hotspot-jdk11, glibc-arm64-hotspot-jdk17, glibc-arm64-hotspot-jdk21, glibc-arm64-hotspot-jdk25, glibc-arm64-hotspot-jdk8, glibc-arm64-openj9-jdk11, glibc-arm64-openj9-jdk17, glibc-arm64-openj9-jdk21, glibc-arm64-openj9-jdk25, glibc-arm64-openj9-jdk8, glibc-arm64-zing-jdk17, glibc-arm64-zing-jdk21, glibc-x64-hotspot-jdk11, glibc-x64-hotspot-jdk17, glibc-x64-hotspot-jdk21, glibc-x64-hotspot-jdk25, glibc-x64-hotspot-jdk8, glibc-x64-openj9-jdk11, glibc-x64-openj9-jdk17, glibc-x64-openj9-jdk21, glibc-x64-openj9-jdk25, glibc-x64-openj9-jdk8, glibc-x64-zing-jdk17, glibc-x64-zing-jdk21, musl-arm64-hotspot-jdk11, musl-arm64-hotspot-jdk17, musl-arm64-hotspot-jdk21, musl-arm64-hotspot-jdk25, musl-arm64-hotspot-jdk8, musl-x64-hotspot-jdk11, musl-x64-hotspot-jdk17, musl-x64-hotspot-jdk21, musl-x64-hotspot-jdk25, musl-x64-hotspot-jdk8
 
 </details>
 
