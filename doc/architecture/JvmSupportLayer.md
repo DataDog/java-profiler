@@ -423,6 +423,14 @@ recovery removes only this boundary's new truncation; unavailable or incomplete
 recovery and unverified crossings retain it. Reaching a carrier alone does not
 establish completeness.
 
+With `cstack=vm`, each crossing ends the walk with a `JVM Continuation` root. With
+`cstack=vmx`, the walk continues on the carrier; a crossing it cannot complete
+emits an error frame, so the sample is marked truncated. Without exported
+`ContinuationEntry` metadata, known boundaries derive the entry from SP, the
+stack-argument count and `enterSpecial`'s frame size. Frozen boundaries may use
+the thread's entry, and only unknown thawed or unverified boundaries guess it
+from FP.
+
 `Recording::writeStackTraceHeader` preserves the walker flag even when the final
 Java frame is an entry method such as `Thread.run`. A verified thawed crossing also
 preserves truncation established earlier in the walk.

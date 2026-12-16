@@ -460,27 +460,9 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
 
     static const char* CONT_ROOT_FRAME = "JVM Continuation";
 
-    // Advances through a continuation boundary to the carrier frame.
-    // Without carrier_frames (default, cstack=vm): always stops with a "JVM Continuation"
-    // synthetic root frame after recovering frozen callers where supported.
-    // With carrier_frames (cstack=vmx): attempts to walk through; failures emit BCI_ERROR
-    // so the sample is truthfully marked truncated.
-    // Walks cont_entry->parent() on repeated calls to handle nested continuations
-    // (_parent not triggered by standard single-level VTs today, but required
-    // once any runtime layers continuations on top of VTs).
-    //
-    // kind: how the caller classified the boundary (see hotspot/contBoundary.h).
-    //   Completeness: unless kind proves completeness (verified Thawed), older
-    //     Java callers may remain frozen in a heap StackChunk. Frozen boundaries
-    //     attempt heap recovery unless recover_frozen is false (no verified Java origin
-    //     can precede them) and clear the new truncation only on success;
-    //     Unverified crossings stay truncated without attempting heap recovery.
-    //   Layout: exported ContinuationEntry metadata is followed when present. Without it,
-    //     known boundaries use SP, stack arguments and enterSpecial's frame size, Frozen
-    //     ones may use the thread's entry, and only unknown Thawed/Unverified guess from fp.
-    //
-    // Returns true to continue the walk, false to break. Interior return-barrier
-    // PCs (use_thread_entry) read the thread's entry, because thaw has changed SP.
+    // Crosses a continuation boundary of the given kind (hotspot/contBoundary.h) toward the carrier;
+    // completeness, frozen-caller recovery and layout rules are in doc/architecture/JvmSupportLayer.md.
+    // Returns false to stop the walk; use_thread_entry reads the thread's entry, as thaw moved SP.
     auto walkThroughContinuation = [&](ContBoundary kind, bool use_thread_entry = false,
                                        bool recover_frozen = true) -> bool {
         // Crossing the continuation consumes its Java anchor. Replaying that

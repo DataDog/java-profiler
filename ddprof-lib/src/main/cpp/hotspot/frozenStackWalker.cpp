@@ -150,10 +150,9 @@ FrozenRecovery FrozenStackWalker::append(VMThread* thread, const void* sampled_p
 
     uintptr_t carrier = thread->carrierThreadOop();
     if (carrier == 0) return FrozenRecovery::Failed;
-    // Continuation.run publishes a child in Thread.cont before enterSpecial,
-    // and restores the parent after it returns. In those Java intervals the
-    // native boundary belongs to the parent. Without matching native-entry
-    // identity, recover only a single, outermost continuation.
+    // Continuation.run publishes a child in Thread.cont before enterSpecial and restores the
+    // parent after it returns, so in those Java intervals the native boundary is the parent's.
+    // Without matching native-entry identity, recover only a single, outermost continuation.
     uintptr_t continuation = readOop(carrier, layout.carrier_cont);
     if (continuation == 0) return FrozenRecovery::Failed;
     if (readOop(continuation, layout.cont_parent) != 0) return FrozenRecovery::Declined;
