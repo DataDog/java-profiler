@@ -5,7 +5,7 @@ title: musl-x64-hotspot-jdk17
 
 ## musl-x64-hotspot-jdk17 - ⚠️ INCOMPLETE
 
-**Date:** 2026-12-16 07:28:59 EST
+**Date:** 2026-12-16 08:21:58 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: musl-x64-hotspot-jdk17
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 60 |
-| CPU Cores (end) | 60 |
+| CPU Cores (start) | 63 |
+| CPU Cores (end) | 63 |
 | Throttling | 0% |
 
 ### Test Results
@@ -45,29 +45,29 @@ title: musl-x64-hotspot-jdk17
 | Allocations | N/A |
 
 <details>
-<summary>CPU Timeline (1 unique values: 60-60 cores)</summary>
+<summary>CPU Timeline (1 unique values: 63-63 cores)</summary>
 
 ```
-1797423822 60
-1797423827 60
-1797423832 60
-1797423837 60
-1797423842 60
-1797423847 60
-1797423852 60
-1797423857 60
-1797423862 60
-1797423867 60
-1797423872 60
-1797423877 60
-1797423882 60
-1797423887 60
-1797423892 60
-1797423897 60
-1797423902 60
-1797423907 60
-1797423912 60
-1797423917 60
+1797426958 63
+1797426963 63
+1797426968 63
+1797426973 63
+1797426978 63
+1797426983 63
+1797426988 63
+1797426993 63
+1797426998 63
+1797427003 63
+1797427008 63
+1797427014 63
+1797427019 63
+1797427024 63
+1797427029 63
+1797427034 63
+1797427039 63
+1797427044 63
+1797427049 63
+1797427054 63
 ```
 </details>
 

@@ -5,7 +5,7 @@ title: glibc-arm64-openj9-jdk8
 
 ## glibc-arm64-openj9-jdk8 - ⚠️ INCOMPLETE
 
-**Date:** 2026-12-16 07:28:57 EST
+**Date:** 2026-12-16 08:21:56 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: glibc-arm64-openj9-jdk8
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 19 |
-| CPU Cores (end) | 19 |
+| CPU Cores (start) | 46 |
+| CPU Cores (end) | 64 |
 | Throttling | 0% |
 
 ### Test Results
@@ -45,29 +45,29 @@ title: glibc-arm64-openj9-jdk8
 | Allocations | N/A |
 
 <details>
-<summary>CPU Timeline (1 unique values: 19-19 cores)</summary>
+<summary>CPU Timeline (2 unique values: 46-64 cores)</summary>
 
 ```
-1797423802 19
-1797423807 19
-1797423812 19
-1797423817 19
-1797423822 19
-1797423827 19
-1797423832 19
-1797423837 19
-1797423842 19
-1797423847 19
-1797423852 19
-1797423857 19
-1797423862 19
-1797423867 19
-1797423872 19
-1797423877 19
-1797423882 19
-1797423887 19
-1797423892 19
-1797423897 19
+1797426973 46
+1797426978 46
+1797426983 46
+1797426988 46
+1797426993 46
+1797426998 46
+1797427003 46
+1797427008 46
+1797427013 46
+1797427018 46
+1797427023 46
+1797427028 46
+1797427033 46
+1797427038 46
+1797427043 46
+1797427048 46
+1797427053 46
+1797427058 46
+1797427063 46
+1797427068 46
 ```
 </details>
 

@@ -5,7 +5,7 @@ title: glibc-x64-hotspot-jdk11
 
 ## glibc-x64-hotspot-jdk11 - ⚠️ INCOMPLETE
 
-**Date:** 2026-12-16 07:28:57 EST
+**Date:** 2026-12-16 08:21:57 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: glibc-x64-hotspot-jdk11
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 38 |
-| CPU Cores (end) | 58 |
+| CPU Cores (start) | 84 |
+| CPU Cores (end) | 84 |
 | Throttling | 0% |
 
 ### Test Results
@@ -45,29 +45,29 @@ title: glibc-x64-hotspot-jdk11
 | Allocations | N/A |
 
 <details>
-<summary>CPU Timeline (4 unique values: 38-77 cores)</summary>
+<summary>CPU Timeline (1 unique values: 84-84 cores)</summary>
 
 ```
-1797423796 38
-1797423801 38
-1797423806 38
-1797423811 38
-1797423816 38
-1797423821 38
-1797423826 38
-1797423831 38
-1797423836 38
-1797423841 38
-1797423846 38
-1797423851 38
-1797423856 38
-1797423861 38
-1797423866 38
-1797423871 60
-1797423876 60
-1797423881 60
-1797423886 60
-1797423891 60
+1797426974 84
+1797426979 84
+1797426984 84
+1797426989 84
+1797426994 84
+1797426999 84
+1797427004 84
+1797427009 84
+1797427014 84
+1797427019 84
+1797427024 84
+1797427029 84
+1797427034 84
+1797427039 84
+1797427044 84
+1797427049 84
+1797427054 84
+1797427059 84
+1797427064 84
+1797427069 84
 ```
 </details>
 

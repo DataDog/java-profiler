@@ -5,7 +5,7 @@ title: glibc-arm64-hotspot-jdk25
 
 ## glibc-arm64-hotspot-jdk25 - ⚠️ INCOMPLETE
 
-**Date:** 2026-12-16 07:28:56 EST
+**Date:** 2026-12-16 08:21:56 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: glibc-arm64-hotspot-jdk25
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 64 |
-| CPU Cores (end) | 64 |
+| CPU Cores (start) | 27 |
+| CPU Cores (end) | 32 |
 | Throttling | 0% |
 
 ### Test Results
@@ -45,29 +45,29 @@ title: glibc-arm64-hotspot-jdk25
 | Allocations | N/A |
 
 <details>
-<summary>CPU Timeline (1 unique values: 64-64 cores)</summary>
+<summary>CPU Timeline (2 unique values: 27-32 cores)</summary>
 
 ```
-1797423840 64
-1797423845 64
-1797423850 64
-1797423855 64
-1797423860 64
-1797423865 64
-1797423870 64
-1797423875 64
-1797423880 64
-1797423885 64
-1797423890 64
-1797423895 64
-1797423900 64
-1797423905 64
-1797423910 64
-1797423915 64
-1797423920 64
-1797423925 64
-1797423930 64
-1797423935 64
+1797427016 27
+1797427021 27
+1797427026 27
+1797427031 32
+1797427036 32
+1797427041 32
+1797427046 32
+1797427051 32
+1797427056 32
+1797427061 32
+1797427066 32
+1797427071 32
+1797427076 32
+1797427081 32
+1797427086 32
+1797427091 32
+1797427096 32
+1797427101 32
+1797427106 32
+1797427111 32
 ```
 </details>
 

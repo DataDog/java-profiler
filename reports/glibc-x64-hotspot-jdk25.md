@@ -5,7 +5,7 @@ title: glibc-x64-hotspot-jdk25
 
 ## glibc-x64-hotspot-jdk25 - ⚠️ INCOMPLETE
 
-**Date:** 2026-12-16 07:28:57 EST
+**Date:** 2026-12-16 08:21:57 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: glibc-x64-hotspot-jdk25
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 60 |
-| CPU Cores (end) | 61 |
+| CPU Cores (start) | 89 |
+| CPU Cores (end) | 91 |
 | Throttling | 0% |
 
 ### Test Results
@@ -45,29 +45,29 @@ title: glibc-x64-hotspot-jdk25
 | Allocations | N/A |
 
 <details>
-<summary>CPU Timeline (4 unique values: 58-67 cores)</summary>
+<summary>CPU Timeline (2 unique values: 89-91 cores)</summary>
 
 ```
-1797423807 60
-1797423812 60
-1797423817 60
-1797423822 60
-1797423827 60
-1797423832 60
-1797423837 60
-1797423842 60
-1797423847 60
-1797423852 60
-1797423857 60
-1797423862 60
-1797423867 60
-1797423872 60
-1797423877 58
-1797423882 58
-1797423887 67
-1797423892 67
-1797423897 67
-1797423902 61
+1797427034 89
+1797427039 89
+1797427044 89
+1797427049 89
+1797427054 89
+1797427059 89
+1797427064 89
+1797427069 89
+1797427074 89
+1797427079 89
+1797427085 89
+1797427090 89
+1797427095 89
+1797427100 89
+1797427105 89
+1797427110 89
+1797427115 89
+1797427120 89
+1797427125 89
+1797427130 91
 ```
 </details>
 

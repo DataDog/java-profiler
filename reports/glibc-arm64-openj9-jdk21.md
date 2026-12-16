@@ -5,7 +5,7 @@ title: glibc-arm64-openj9-jdk21
 
 ## glibc-arm64-openj9-jdk21 - ⚠️ INCOMPLETE
 
-**Date:** 2026-12-16 07:28:57 EST
+**Date:** 2026-12-16 08:21:56 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: glibc-arm64-openj9-jdk21
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 64 |
-| CPU Cores (end) | 64 |
+| CPU Cores (start) | 32 |
+| CPU Cores (end) | 32 |
 | Throttling | 0% |
 
 ### Test Results
@@ -45,29 +45,29 @@ title: glibc-arm64-openj9-jdk21
 | Allocations | N/A |
 
 <details>
-<summary>CPU Timeline (1 unique values: 64-64 cores)</summary>
+<summary>CPU Timeline (2 unique values: 27-32 cores)</summary>
 
 ```
-1797423839 64
-1797423844 64
-1797423849 64
-1797423854 64
-1797423859 64
-1797423864 64
-1797423869 64
-1797423874 64
-1797423879 64
-1797423884 64
-1797423889 64
-1797423894 64
-1797423899 64
-1797423904 64
-1797423909 64
-1797423914 64
-1797423919 64
-1797423924 64
-1797423929 64
-1797423934 64
+1797427123 32
+1797427128 32
+1797427133 32
+1797427138 32
+1797427143 32
+1797427148 32
+1797427153 27
+1797427158 27
+1797427163 27
+1797427168 27
+1797427173 27
+1797427178 27
+1797427183 27
+1797427188 27
+1797427193 27
+1797427198 27
+1797427203 27
+1797427208 27
+1797427213 27
+1797427218 27
 ```
 </details>
 

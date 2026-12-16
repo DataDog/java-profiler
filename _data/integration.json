@@ -1,6 +1,67 @@
 {
   "runs": [
     {
+      "id": "161721781",
+      "timestamp": "2026-12-16T13:21:53Z",
+      "ddprof_branch": "main",
+      "ddprof_sha": "190af5bb21fa4db19834ea19d4661fdce5288237",
+      "ddprof_pr": null,
+      "pipeline": {
+        "id": "161721781",
+        "url": "https://gitlab.ddbuild.io/DataDog/java-profiler/-/pipelines/161721781"
+      },
+      "lib_version": "unknown",
+      "status": "failed",
+      "summary": {
+        "total_jobs": 34,
+        "passed_jobs": 0,
+        "failed_jobs": 34,
+        "quarantined_jobs": 0,
+        "total_scenarios": 68,
+        "passed_scenarios": 0,
+        "failed_scenarios": 0,
+        "quarantined_scenarios": 0,
+        "unknown_scenarios": 68,
+        "failed_configs": [
+          "glibc-arm64-hotspot-jdk11",
+          "glibc-arm64-hotspot-jdk17",
+          "glibc-arm64-hotspot-jdk21",
+          "glibc-arm64-hotspot-jdk25",
+          "glibc-arm64-hotspot-jdk8",
+          "glibc-arm64-openj9-jdk11",
+          "glibc-arm64-openj9-jdk17",
+          "glibc-arm64-openj9-jdk21",
+          "glibc-arm64-openj9-jdk25",
+          "glibc-arm64-openj9-jdk8",
+          "glibc-arm64-zing-jdk17",
+          "glibc-arm64-zing-jdk21",
+          "glibc-x64-hotspot-jdk11",
+          "glibc-x64-hotspot-jdk17",
+          "glibc-x64-hotspot-jdk21",
+          "glibc-x64-hotspot-jdk25",
+          "glibc-x64-hotspot-jdk8",
+          "glibc-x64-openj9-jdk11",
+          "glibc-x64-openj9-jdk17",
+          "glibc-x64-openj9-jdk21",
+          "glibc-x64-openj9-jdk25",
+          "glibc-x64-openj9-jdk8",
+          "glibc-x64-zing-jdk17",
+          "glibc-x64-zing-jdk21",
+          "musl-arm64-hotspot-jdk11",
+          "musl-arm64-hotspot-jdk17",
+          "musl-arm64-hotspot-jdk21",
+          "musl-arm64-hotspot-jdk25",
+          "musl-arm64-hotspot-jdk8",
+          "musl-x64-hotspot-jdk11",
+          "musl-x64-hotspot-jdk17",
+          "musl-x64-hotspot-jdk21",
+          "musl-x64-hotspot-jdk25",
+          "musl-x64-hotspot-jdk8"
+        ],
+        "quarantined_configs": []
+      }
+    },
+    {
       "id": "161705603",
       "timestamp": "2026-12-16T12:28:54Z",
       "ddprof_branch": "main",
@@ -271,29 +332,6 @@
       "pipeline": {
         "id": "161595594",
         "url": "https://gitlab.ddbuild.io/DataDog/java-profiler/-/pipelines/161595594"
-      },
-      "lib_version": "unknown",
-      "status": "passed",
-      "summary": {
-        "total_jobs": 30,
-        "passed_jobs": 30,
-        "failed_jobs": 0,
-        "total_scenarios": 60,
-        "passed_scenarios": 60,
-        "failed_scenarios": 0,
-        "unknown_scenarios": 0,
-        "failed_configs": []
-      }
-    },
-    {
-      "id": "161502014",
-      "timestamp": "2026-12-15T21:59:28Z",
-      "ddprof_branch": "main",
-      "ddprof_sha": "9abb012eb42060a3c6a389612afa34b45468f8da",
-      "ddprof_pr": null,
-      "pipeline": {
-        "id": "161502014",
-        "url": "https://gitlab.ddbuild.io/DataDog/java-profiler/-/pipelines/161502014"
       },
       "lib_version": "unknown",
       "status": "passed",

@@ -5,7 +5,7 @@ title: glibc-arm64-openj9-jdk17
 
 ## glibc-arm64-openj9-jdk17 - ⚠️ INCOMPLETE
 
-**Date:** 2026-12-16 07:28:57 EST
+**Date:** 2026-12-16 08:21:56 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: glibc-arm64-openj9-jdk17
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 30 |
-| CPU Cores (end) | 30 |
+| CPU Cores (start) | 27 |
+| CPU Cores (end) | 64 |
 | Throttling | 0% |
 
 ### Test Results
@@ -45,29 +45,29 @@ title: glibc-arm64-openj9-jdk17
 | Allocations | N/A |
 
 <details>
-<summary>CPU Timeline (1 unique values: 30-30 cores)</summary>
+<summary>CPU Timeline (2 unique values: 27-32 cores)</summary>
 
 ```
-1797423860 30
-1797423865 30
-1797423870 30
-1797423875 30
-1797423880 30
-1797423885 30
-1797423890 30
-1797423895 30
-1797423900 30
-1797423905 30
-1797423910 30
-1797423916 30
-1797423921 30
-1797423926 30
-1797423931 30
-1797423936 30
-1797423941 30
-1797423946 30
-1797423951 30
-1797423956 30
+1797427018 27
+1797427023 27
+1797427028 27
+1797427033 32
+1797427038 32
+1797427043 32
+1797427048 32
+1797427053 32
+1797427058 32
+1797427063 32
+1797427068 32
+1797427073 32
+1797427078 32
+1797427083 32
+1797427088 32
+1797427093 32
+1797427098 32
+1797427103 32
+1797427108 32
+1797427113 32
 ```
 </details>
 
