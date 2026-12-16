@@ -37,7 +37,6 @@ GIT_STATE_CHANGE = re.compile(r"\bgit\b[^\n;&|]*?\s(commit|switch|checkout|rebas
 # text does not pair with a "$(" in a later argument. Single-quoted targets are
 # literal in bash and never run substitutions.
 REDIRECTION_SUBST = re.compile(
-    r"(?:^|[\s;&|()])"
     r"[0-9]*[<>]{1,2}&?[ \t]*"
     r"[^ \t;&|()\n`]*"
     r"(\$(?=\()|`)"
