@@ -304,6 +304,9 @@ function collect_artifacts() {
   for f in "${VALIDATION_LOG_PROFILER:-}" "${VALIDATION_LOG_TRACER:-}"; do
     [ -n "$f" ] && [ -f "$f" ] && cp "$f" "${RESULTS_DIR}/" 2>/dev/null || true
   done
+  # The mktemp validation logs are 0600 and the rollup user is not the
+  # cell's user: nothing under the results dir may stay owner-only.
+  chmod -R a+rX "${RESULTS_DIR}" 2>/dev/null || true
 
   # Copy any test output logs
   find /tmp -maxdepth 1 -name 'test-*.log' -exec cp {} "${RESULTS_DIR}/" \; 2>/dev/null || true
@@ -555,6 +558,10 @@ fi
 CONFIG_NAME="${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}"
 if [ -f "${VALIDATION_LOG}" ]; then
   cp "${VALIDATION_LOG}" "${RESULTS_DIR}/profiler-only-${CONFIG_NAME}.log"
+  # mktemp creates the source 0600 and cp preserves it; the PR-comment rollup
+  # runs as a different user (fsGroup grants nothing without group bits) and
+  # could never read the uploaded log.
+  chmod 0644 "${RESULTS_DIR}/profiler-only-${CONFIG_NAME}.log"
   log_info "Copied validation log to ${RESULTS_DIR}/profiler-only-${CONFIG_NAME}.log"
 fi
 
@@ -668,6 +675,7 @@ fi
 # Copy validation log to results directory for artifact collection
 if [ -f "${VALIDATION_LOG}" ]; then
   cp "${VALIDATION_LOG}" "${RESULTS_DIR}/tracer-profiler-${CONFIG_NAME}.log"
+  chmod 0644 "${RESULTS_DIR}/tracer-profiler-${CONFIG_NAME}.log"
   log_info "Copied validation log to ${RESULTS_DIR}/tracer-profiler-${CONFIG_NAME}.log"
 fi
 

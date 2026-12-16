@@ -64,36 +64,6 @@ log_info "Collecting results for branch: ${DDPROF_COMMIT_BRANCH:-<unset>}"
 # Collect test results
 log_info "Collecting test results from ${RESULTS_DIR}..."
 
-# TEMPORARY DEBUG (remove before merge): ground truth for the empty-results investigation.
-log_info "DEBUG pwd=$(pwd)"
-log_info "DEBUG ls ${RESULTS_DIR}:"
-ls -la "${RESULTS_DIR}" 2>&1 | head -n 10 || true
-log_info "DEBUG find logs anywhere:"
-find . -maxdepth 3 -name "profiler-only-*.log" 2>/dev/null | head -n 5 || true
-log_info "DEBUG inside one config dir:"
-D="$(ls -d "${RESULTS_DIR}"/*/ 2>/dev/null | head -1)"
-echo "D=$D"
-ls -la "$D" 2>&1 | head -n 15 || true
-log_info "DEBUG archive of that dir? find deeper:"
-find "${RESULTS_DIR}" -maxdepth 4 -type f 2>/dev/null | head -n 10 || true
-log_info "DEBUG total files under results:"
-find "${RESULTS_DIR}" -type f 2>/dev/null | wc -l
-log_info "DEBUG shell flags: [$-]"
-shopt -p 2>/dev/null | grep -iE "glob|dotglob" || log_info "DEBUG no glob shopts set"
-FIRST="$(ls -d "${RESULTS_DIR}"/*/ 2>/dev/null | head -1)"
-log_info "DEBUG first dir: ${FIRST:-NONE}"
-for d in "${RESULTS_DIR}"/*; do log_info "DEBUG glob iter: ${d}"; break; done
-C="glibc-x64-hotspot-jdk17"
-if quarantine_cell_not_applicable "${C%-jdk*}" "${C##*-jdk}"; then log_info "DEBUG na-check: NOT-APPLICABLE(bug)"; else log_info "DEBUG na-check: applicable"; fi
-L="${RESULTS_DIR}/glibc-x64-openj9-jdk8/profiler-only-glibc-x64-openj9-jdk8.log"
-if [ -f "$L" ]; then
-  log_info "DEBUG -f test: log exists"
-  grep -c "SUCCESS" "$L" > /tmp/zdbg-grep.out 2>/dev/null || true
-  log_info "DEBUG grep SUCCESS hits: $(cat /tmp/zdbg-grep.out 2>/dev/null || echo err)"
-else
-  log_info "DEBUG -f test: log MISSING"
-fi
-
 # Config -> status map, kept as parallel indexed arrays: macOS /bin/bash is
 # 3.2, which has no associative arrays (no 'declare -A').
 RESULT_CONFIGS=()
@@ -159,13 +129,9 @@ scenario_status() {
   fi
 }
 
-SCAN_N=0
 for config_dir in "${RESULTS_DIR}"/*; do
-  SCAN_N=$((SCAN_N + 1))
-  log_info "DEBUG scan#${SCAN_N}: dir=${config_dir}"
-  [ -d "${config_dir}" ] || { log_info "DEBUG scan#${SCAN_N}: not a dir"; continue; }
+  [ -d "${config_dir}" ] || continue
   config_name=$(basename "${config_dir}")
-  log_info "DEBUG scan#${SCAN_N}: config=${config_name}"
   # Stale artifacts must not turn a not-scheduled combination into test coverage.
   if quarantine_cell_not_applicable "${config_name%-jdk*}" "${config_name##*-jdk}"; then
     continue
@@ -195,7 +161,6 @@ for config_dir in "${RESULTS_DIR}"/*; do
     fi
   fi
 
-  log_info "DEBUG scan#${SCAN_N}: s1=${s1_status} s2=${s2_status}"
   QUAR_CFG_ENTRIES=""
   scenario_status "${config_name}" "profiler-only" "${s1_status}" "${s1_log}"
   s1_status="${SCENARIO_STATUS_OUT}"
@@ -233,7 +198,6 @@ for config_dir in "${RESULTS_DIR}"/*; do
   QUARANTINED_ENTRIES+="${QUAR_CFG_ENTRIES}"
 done
 
-log_info "DEBUG scan done: iterations=${SCAN_N} recorded=${#RESULT_CONFIGS[@]}"
 # Quarantined scenarios are observed results too: a run whose only outcomes
 # are quarantined (every cell otherwise incomplete, so TOTAL is 0) must still
 # render its quarantine details, not the "no results were produced" branch.
