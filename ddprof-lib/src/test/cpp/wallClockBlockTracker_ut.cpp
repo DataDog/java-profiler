@@ -1028,6 +1028,23 @@ TEST_F(WallClockBlockTrackerTest, FilteredRestartSkipsChunksWithoutLiveOwners) {
               NativeMem::live(NM_WALL_BLOCK_TRACKER));
 }
 
+TEST_F(WallClockBlockTrackerTest, FilteredRestartRetriesBlockChunksOfRetainedSlots) {
+    tracker->setAllocationFailureForTest(true);
+    for (int i = 0; i <= ThreadFilter::kChunkSize; ++i) {
+        ASSERT_EQ(i, filter->registerThread(21000 + i));
+    }
+    tracker->setAllocationFailureForTest(false);
+    // Only chunk 1 keeps a live owner; chunk 0 must stay unallocated.
+    for (int i = 0; i < ThreadFilter::kChunkSize; ++i) {
+        filter->unregisterThread(i, 21000 + i);
+    }
+    const int retained = ThreadFilter::kChunkSize;
+    ASSERT_EQ(nullptr, tracker->slotForId(retained));
+    filter->init("0");
+    EXPECT_NE(nullptr, tracker->slotForId(retained));
+    EXPECT_EQ(nullptr, tracker->slotForId(0));
+}
+
 TEST_F(WallClockBlockTrackerTest, FilteredRestartCountsContextAllocationFailure) {
     const int id = filter->registerThread(7755);
     ASSERT_GE(id, 0);

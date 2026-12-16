@@ -619,7 +619,8 @@ bits of its own slots, so a root never names an unallocated chunk. In-flight own
 can carry slot IDs across `stop()`, so this backing outlives the recording; it is charged
 to its own `NM_WALL_BLOCK_TRACKER` category because `NM_WALLCLOCK` reads 0 when idle.
 Block-chunk allocation failure leaves suppression inactive for that chunk; a later
-registration of a slot in it retries.
+registration of a slot in it, or a context-filtered start while it holds a live owner,
+retries.
 Context boundaries skip clean owned-run writes and retain unowned context and epoch segments
 in both filtered and unfiltered stackful ASGCT recordings. Paired TaskBlock runs survive
 context crossings so their exits can reject context-ineligible durations.
