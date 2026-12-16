@@ -306,8 +306,6 @@ expect_grep "invalid labels JSON fails loudly" "invalid PR_LABELS JSON" \
   "$(full '- **Human review:** not needed — none.')" 'not-json' alice
 expect "empty PR_LABELS with not-needed body" 0 "$MD_BODY" '' alice
 
-echo "$TESTS tests, $FAILED failed"
-[ "$FAILED" -eq 0 ]
 
 # --- scanner edge cases (round-5) ---
 SPANRUN_MD='**What does this PR do?**:
@@ -365,3 +363,45 @@ Tests pass.
 - [x] JIRA: PROF-7'
 expect_grep "a section containing only an empty code fence is unfilled" "empty PR template section" \
   "$EMPTYFENCE_MD" '["human_review:recommended"]' alice
+
+echo "$TESTS tests, $FAILED failed"
+[ "$FAILED" -eq 0 ]
+
+# --- round-6 scanner regressions ---
+MULTILINE_MD='**What does this PR do?**:
+Does the thing.
+
+**Motivation**:
+Because.
+
+**Additional Notes**:
+- **Human review:** Recommended (human_review:recommended). Docs only.
+
+**How to test the change?**:
+<!-- Multiline template instruction
+     spanning lines with no answer -->
+
+**For Datadog employees**:
+- [ ] If this PR touches code that signs or publishes.
+- [x] This PR doesn'\''t touch any of that.
+- [x] JIRA: PROF-7'
+expect_grep "a multiline template comment is not an answer" "empty PR template section" \
+  "$MULTILINE_MD" '["human_review:recommended"]' alice
+UNMATCHED_MD='**What does this PR do?**:
+Uses a stray ` mark. <!-- filled with JIRA: [JIRA-XXXX] -->
+
+**Motivation**:
+Because.
+
+**Additional Notes**:
+- **Human review:** Recommended (human_review:recommended). Docs only.
+
+**How to test the change?**:
+Tests pass.
+
+**For Datadog employees**:
+- [ ] If this PR touches code that signs or publishes.
+- [x] This PR doesn'\''t touch any of that.
+- [x] JIRA: PROF-7'
+expect "a comment after an unmatched backtick stays comment-hidden" 0 \
+  "$UNMATCHED_MD" '["human_review:recommended"]' alice

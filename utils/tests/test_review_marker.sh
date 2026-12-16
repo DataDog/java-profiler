@@ -1304,5 +1304,13 @@ else
   echo "SKIP: pi adapter tests (node with --experimental-strip-types not found)"
 fi
 
+cd "$TEMP_DIR/c"
+printf '%s' "$NO_REVIEW_BODY" > no-review.md
+export VIEW_EDIT_JSON=$(mk_edit_json no-review.md '["human_review:recommended"]')
+expect "hook masks a quoted redirect target" 0 "" \
+  hook 'gh pr edit 12 --title "fix git checkout behavior" > "build log"'
+expect "hook keeps a branch selector ending in digits before a redirect" 2 "$CONV_MSG" \
+  hook 'gh pr edit feature42>/dev/null --body-file no-review.md'
+
 echo "$TESTS tests, $FAILED failed"
 [ "$FAILED" -eq 0 ]

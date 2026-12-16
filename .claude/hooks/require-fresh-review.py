@@ -163,13 +163,21 @@ def _strip_shell_noise(text):
             i = j + 1
             word_start = False
             continue
-        m_redir = re.match(r"[0-9]*[<>]{1,2}&?[ \t]*", text[i:])
+        redir_fd = r"[0-9]*[<>]{1,2}&?" if word_start else r"[<>]{1,2}&?"
+        m_redir = re.match(redir_fd + r"[ \t]*", text[i:])
         if m_redir and not m_redir.group(0).startswith("<<"):
             j = i + m_redir.end()
             while j < n and text[j] in " \t":
                 j += 1
-            m_target = re.match(r"[^\s;&|()<>]*", text[j:])
-            end = j + m_target.end()
+            if j < n and text[j] in "'\"":
+                q = text[j]
+                k = j + 1
+                while k < n and text[k] != q:
+                    k += 1
+                end = (k + 1) if k < n else n
+            else:
+                m_target = re.match(r"[^\s;&|()<>]*", text[j:])
+                end = j + m_target.end()
             out[i:end] = " " * (end - i)
             i = end
             word_start = True
@@ -206,7 +214,8 @@ def strip_quoted_literals(command):
             continue
         if ch == "`" or pair in ("$(", "${", "$[", '$"', "<<", "<(", ">(", "((", "[["):
             return command
-        m_redir = re.match(r"[0-9]*[<>]{1,2}&?[ \t]*", command[i:])
+        redir_fd = r"[0-9]*[<>]{1,2}&?" if word_start else r"[<>]{1,2}&?"
+        m_redir = re.match(redir_fd + r"[ \t]*", command[i:])
         if m_redir and not m_redir.group(0).startswith("<<"):
             # An unquoted redirection is never code: its operator and a plain target
             # are data for the gates, so both tracks blank the whole construct. An
@@ -214,6 +223,20 @@ def strip_quoted_literals(command):
             j = i + m_redir.end()
             while j < n and command[j] in " \t":
                 j += 1
+            if j < n and command[j] in "'\"":
+                # a quoted target is a file path: consume the span as data too
+                q = command[j]
+                k = j + 1
+                while k < n and command[k] != q:
+                    k += 1
+                if k >= n:
+                    return command
+                blank = " " * (k + 1 - i)
+                out.append(blank)
+                masked.append(blank)
+                word_start = True
+                i = k + 1
+                continue
             m_target = re.match(r"[^\s;&|()<>`'\"]*", command[j:])
             if not m_target.group(0):
                 return command

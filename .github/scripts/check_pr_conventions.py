@@ -128,7 +128,9 @@ def _scan_plain_line(line, in_comment):
         if line.startswith("<!--", i):
             end = line.find("-->", i + 4)
             if end == -1:
-                break
+                # an unclosed opener consumes the rest of the line and the state
+                # carries to the next line
+                return "".join(out), True
             i = end + 3
             continue
         if line[i] == "`":
@@ -141,8 +143,10 @@ def _scan_plain_line(line, in_comment):
                 out.append(line[i:closer.end()])
                 i = closer.end()
             else:
-                out.append(line[i:])
-                i = n
+                # an unmatched run is literal text: keep scanning the rest of the
+                # line, where a real comment (and its placeholder content) may start
+                out.append(line[i:run])
+                i = run
             continue
         out.append(line[i])
         i += 1
