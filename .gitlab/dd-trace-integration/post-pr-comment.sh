@@ -64,6 +64,13 @@ log_info "Collecting results for branch: ${DDPROF_COMMIT_BRANCH:-<unset>}"
 # Collect test results
 log_info "Collecting test results from ${RESULTS_DIR}..."
 
+# TEMPORARY DEBUG (remove before merge): ground truth for the empty-results investigation.
+log_info "DEBUG pwd=$(pwd)"
+log_info "DEBUG ls ${RESULTS_DIR}:"
+ls -la "${RESULTS_DIR}" 2>&1 | head -n 10 || true
+log_info "DEBUG find logs anywhere:"
+find . -maxdepth 3 -name "profiler-only-*.log" 2>/dev/null | head -n 5 || true
+
 # Config -> status map, kept as parallel indexed arrays: macOS /bin/bash is
 # 3.2, which has no associative arrays (no 'declare -A').
 RESULT_CONFIGS=()
