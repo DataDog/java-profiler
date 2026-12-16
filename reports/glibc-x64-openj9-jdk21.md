@@ -3,9 +3,9 @@ layout: default
 title: glibc-x64-openj9-jdk21
 ---
 
-## glibc-x64-openj9-jdk21 - ⚠️ INCOMPLETE
+## glibc-x64-openj9-jdk21 - ✅ PASS
 
-**Date:** 2026-12-16 08:21:57 EST
+**Date:** 2026-12-16 08:27:09 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,56 +18,56 @@ title: glibc-x64-openj9-jdk21
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 69 |
-| CPU Cores (end) | 77 |
+| CPU Cores (start) | 57 |
+| CPU Cores (end) | 65 |
 | Throttling | 0% |
 
 ### Test Results
 
-#### Scenario 1: Profiler-Only ⚠️
+#### Scenario 1: Profiler-Only ✅
 | Metric | Value |
 |--------|-------|
-| Status | N/A |
-| CPU Samples | N/A |
-| Sample Rate | N/A/sec |
-| Health Score | N/A% |
-| Threads | N/A |
-| Allocations | N/A |
+| Status | PASS |
+| CPU Samples | 26 |
+| Sample Rate | 0.43/sec |
+| Health Score | 27% |
+| Threads | 6 |
+| Allocations | 0 |
 
-#### Scenario 2: Tracer+Profiler ⚠️
+#### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
-| Status | N/A |
-| CPU Samples | N/A |
-| Sample Rate | N/A/sec |
-| Health Score | N/A% |
-| Threads | N/A |
-| Allocations | N/A |
+| Status | PASS |
+| CPU Samples | 7 |
+| Sample Rate | 0.12/sec |
+| Health Score | 8% |
+| Threads | 6 |
+| Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (2 unique values: 69-77 cores)</summary>
+<summary>CPU Timeline (4 unique values: 57-65 cores)</summary>
 
 ```
-1797426960 69
-1797426965 69
-1797426970 69
-1797426975 69
-1797426980 69
-1797426985 69
-1797426990 69
-1797426995 69
-1797427001 69
-1797427006 69
-1797427011 69
-1797427016 69
-1797427021 69
-1797427026 69
-1797427031 69
-1797427036 69
-1797427041 69
-1797427046 69
-1797427051 69
-1797427056 69
+1797427336 57
+1797427341 57
+1797427346 57
+1797427351 57
+1797427356 57
+1797427361 57
+1797427366 57
+1797427371 57
+1797427376 57
+1797427381 60
+1797427386 60
+1797427391 60
+1797427396 60
+1797427401 63
+1797427406 63
+1797427411 63
+1797427416 63
+1797427421 63
+1797427426 63
+1797427431 63
 ```
 </details>
 
