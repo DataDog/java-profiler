@@ -167,7 +167,7 @@ protected:
     uintptr_t carrier_oop = reinterpret_cast<uintptr_t>(&carrier);
     struct Holder { jmethodID* ids; } holder{};
     struct Pool { Holder* holder; } pool{};
-    struct ConstMethod { Pool* pool; unsigned short number; unsigned short padding; };
+    struct ConstMethod { Pool* pool; unsigned short number; unsigned short code_size; };
     struct MethodData { ConstMethod header; unsigned char bytecode[96]; } constants[4]{};
     struct Method { ConstMethod* constants; } methods[4]{};
     Method* method_slots[4]{};
@@ -344,6 +344,7 @@ protected:
         _method_constmethod_offset = offsetof(Method, constants);
         _constmethod_constants_offset = offsetof(ConstMethod, pool);
         _constmethod_idnum_offset = offsetof(ConstMethod, number);
+        _constmethod_code_size_offset = offsetof(ConstMethod, code_size);
         _pool_holder_offset = offsetof(Pool, holder);
         _jmethod_ids_offset = offsetof(Holder, ids);
         _can_dereference_jmethod_id = true;
@@ -351,7 +352,8 @@ protected:
         pool.holder = &holder;
         ids[0] = reinterpret_cast<jmethodID>(4); // ids[0] is the cache length
         for (int i = 0; i < 4; i++) {
-            constants[i].header = {&pool, static_cast<unsigned short>(i), 0};
+            constants[i].header = {&pool, static_cast<unsigned short>(i),
+                                   static_cast<unsigned short>(sizeof(constants[i].bytecode))};
             methods[i].constants = &constants[i].header;
             method_slots[i] = &methods[i];
             ids[i + 1] = reinterpret_cast<jmethodID>(&method_slots[i]);
@@ -938,6 +940,48 @@ protected:
         EXPECT_STREQ("JVM Continuation", reinterpret_cast<const char*>(frames[2].method_id));
     }
 
+    void interpretedBcpBounds() {
+        VMThread* vm_thread = VMThread::current();
+        ASGCT_CallFrame frames[CAPACITY]{};
+        volatile int depth = 0;
+        auto append = [&]() {
+            depth = 0;
+            return FrozenStackWalker::append(vm_thread, pc(0), 0, frames, depth, CAPACITY, false);
+        };
+        const int bcp_offset = InterpreterFrame::bcp_offset();
+        uintptr_t& bcp = chunk->words[12 + bcp_offset];
+        const uintptr_t code = reinterpret_cast<uintptr_t>(constants[2].bytecode);
+        const uintptr_t size = sizeof(constants[2].bytecode);
+        struct Case { uintptr_t bcp; bool recovers; } cases[]{
+                {code, true},
+                {code + size - 1, true},
+                {code - 1, false},
+                {code + size, false},
+                {reinterpret_cast<uintptr_t>(constants[3].bytecode + OLDER_BCI), false}, // another method
+        };
+        for (const Case& c : cases) {
+            bcp = c.bcp;
+            if (c.recovers) {
+                EXPECT_EQ(FrozenRecovery::Recovered, append());
+                EXPECT_EQ(1, depth);
+                EXPECT_EQ(FrameType::encode(FRAME_INTERPRETED, static_cast<jint>(c.bcp - code)), frames[0].bci);
+            } else {
+                EXPECT_EQ(FrozenRecovery::Failed, append()) << c.bcp - code;
+                EXPECT_EQ(0, depth);
+            }
+        }
+        bcp = code + OLDER_BCI;
+        // Neighbors as freeze leaves them: initial_sp is FP-relative, cache is a pointer.
+        chunk->words[12 + bcp_offset - 1] = static_cast<uintptr_t>(intptr_t(2 - 12));
+        chunk->words[12 + bcp_offset + 2] = reinterpret_cast<uintptr_t>(&pool);
+        for (int shift : {-1, 1}) {
+            _interpreter_frame_bcp_offset = bcp_offset + shift;
+            EXPECT_EQ(FrozenRecovery::Failed, append()) << shift;
+            EXPECT_EQ(0, depth);
+        }
+        _interpreter_frame_bcp_offset = bcp_offset;
+        EXPECT_EQ(FrozenRecovery::Recovered, append());
+    }
 };
 
 // Drives append directly over the configured one-frame chunk: precondition
@@ -1037,6 +1081,17 @@ TEST_F(OriginAnchorFrozenTest, AppendGuardsRejectUnsafeStatesAndBoundChunkChains
         EXPECT_EQ(FrozenRecovery::Recovered, append(pc(0), 0, CAPACITY));
         EXPECT_EQ(2, depth);
         chunk->parent = nullptr;
+        _exit(::testing::Test::HasFailure() ? 1 : 0);
+    }, ::testing::ExitedWithCode(0), "");
+}
+
+// A frozen interpreted frame holds a bytecode pointer into its own method's code. Any other
+// value, such as a neighbor slot read with the bcp offset one word off, fails the walk.
+TEST_F(OriginAnchorFrozenTest, InterpretedBcpMustLieInItsMethodCode) {
+    ASSERT_EXIT({
+        configure();
+        if (::testing::Test::HasFailure()) _exit(1);
+        interpretedBcpBounds();
         _exit(::testing::Test::HasFailure() ? 1 : 0);
     }, ::testing::ExitedWithCode(0), "");
 }
