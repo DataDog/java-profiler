@@ -1,3 +1,8 @@
+/*
+ * Copyright 2023, 2026, Datadog, Inc.
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 #ifndef _BUFFERS_H
 #define _BUFFERS_H
 
@@ -9,6 +14,7 @@
 #include <arpa/inet.h>
 
 #include "os.h"
+#include "standardUtf8.h"
 
 const int BUFFER_SIZE = 1024;
 const int BUFFER_LIMIT = BUFFER_SIZE - 128;
@@ -167,12 +173,46 @@ public:
     }
   }
 
+  // Writes a JFR UTF-8 string as standard UTF-8 (see toStandardUtf8), capped at MAX_STRING_LENGTH
+  // without splitting a character. It is never longer than len, so callers size flushes from len.
   __attribute__((no_sanitize("bounds")))
   void putUtf8(const char *v, u32 len) {
-    len = len < MAX_STRING_LENGTH ? len : MAX_STRING_LENGTH;
+    // Probe only bytes that can be written: Profiler::dump writes constant pools under lockAll().
+    const u32 capped = len < MAX_STRING_LENGTH ? len : MAX_STRING_LENGTH;
+    const u32 ascii = asciiPrefixLength(v, capped);
     put8(3);
-    putVar32(len);
-    put(v, len);
+    if (ascii == capped) {
+      putVar32(capped);
+      put(v, capped);
+      return;
+    }
+    // Decodes in one pass after a length field as wide as capped's varint, patched afterwards.
+    // The output is never longer than capped, so the field fits; an output that needs one varint
+    // byte less is moved back by one byte, so the length is always a minimal varint.
+    static_assert(MAX_STRING_LENGTH < (1 << 14), "the length field holds at most two varint bytes");
+    const int length_at = _offset;
+    int length_width = capped < 0x80 ? 1 : 2;
+    _offset += length_width;
+    std::memcpy(_data + _offset, v, ascii);
+    u32 out_len = ascii + static_cast<u32>(toStandardUtf8(v + ascii, len - ascii,
+                                                          _data + _offset + ascii,
+                                                          MAX_STRING_LENGTH - ascii));
+    _offset += static_cast<int>(out_len);
+    if (length_width == 2 && out_len < 0x80) {
+      std::memmove(_data + length_at + 1, _data + length_at + 2, out_len);
+      _offset--;
+      length_width = 1;
+    }
+    // Checks the field as written, so the prefix skips put(), which would count both reserved bytes:
+    // a shrunk string may fit where its input length would not. If the check passes, the payload
+    // before the move back, one byte longer, stayed inside _data.
+    assert(_offset < limit());
+    if (length_width == 1) {
+      _data[length_at] = static_cast<char>(out_len);
+    } else {
+      _data[length_at] = static_cast<char>(out_len | 0x80);
+      _data[length_at + 1] = static_cast<char>(out_len >> 7);
+    }
   }
 
   __attribute__((no_sanitize("bounds")))

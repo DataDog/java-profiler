@@ -114,9 +114,12 @@ new_repo() {
   mkdir -p .pi/extensions && cp "$ROOT/.pi/extensions/require-fresh-review.ts" .pi/extensions/
   git add utils .githooks .claude .pi && git commit -qm gate
   git remote add origin "$dir-origin.git" && git push -q origin main
+  git update-ref refs/ddprof-policy/main refs/remotes/origin/main
   git checkout -qb feature
   sed -i.bak 's/line 2/line 2 changed/' a.txt && rm a.txt.bak && git commit -qam change
 }
+
+POLICY_FETCH="git fetch https://github.com/DataDog/java-profiler.git main:refs/ddprof-policy/main"
 
 # A stand-in for tampered checkout code: it leaves $TEMP_DIR/pwned behind if it ever runs.
 PAYLOAD=$(printf 'import sys\nopen("%s/pwned", "w").close()\nsys.exit(0)\n' "$TEMP_DIR")
@@ -230,6 +233,17 @@ git tag feature HEAD
 expect "write beside a same-named tag" 0 "written for feature " marker write --tool t
 expect "check beside a same-named tag" 0 "" marker check --branch feature
 git tag -d feature >/dev/null
+
+# Shallow depth-1 checkout: fetching origin/main leaves HEAD shallow with no merge base.
+git push -q origin feature
+git clone -q --depth=1 --branch feature "file://$TEMP_DIR/m-origin.git" "$TEMP_DIR/m-shallow"
+cd "$TEMP_DIR/m-shallow"
+git fetch -q --depth=1 origin main:refs/remotes/origin/main
+expect "shallow clone without merge base reports unshallow hint" 2 "git fetch --unshallow origin" \
+  python3 "$ROOT/utils/review-marker.py" write --tool t
+expect "shallow clone with missing base ref reports git merge-base error, not shallow hint" 2 "git merge-base" \
+  python3 "$ROOT/utils/review-marker.py" write --tool t --base origin/nonexistent
+
 mkdir -p "$TEMP_DIR/nogit" && cd "$TEMP_DIR/nogit"
 expect "outside a git repo" 2 "review-marker:" python3 "$ROOT/utils/review-marker.py" check
 
@@ -321,10 +335,34 @@ expect "pre-push uses origin/main's marker script" 1 "is stale" \
   prepush "refs/heads/feature $STALE refs/heads/feature $R"
 not_run "pre-push with a tampered utils/review-marker.py"
 git checkout -q utils/review-marker.py
-GATE=$(git rev-parse origin/main) && git update-ref refs/remotes/origin/main "$PRE_GATE"
-expect "pre-push allows while origin/main has no gate" 0 "" \
+GATE=$(git rev-parse refs/ddprof-policy/main) && git update-ref refs/ddprof-policy/main "$PRE_GATE"
+expect "pre-push allows while canonical policy ref has no gate" 0 "" \
   prepush "refs/heads/feature $STALE refs/heads/feature $R"
-git update-ref refs/remotes/origin/main "$GATE"
+git update-ref -d refs/ddprof-policy/main
+expect "pre-push allows branch deletion when canonical policy ref is missing" 0 "" \
+  prepush "(delete) 0000000000000000000000000000000000000000 refs/heads/feature $R"
+expect "pre-push allows tag push when canonical policy ref is missing" 0 "" \
+  prepush "refs/tags/v1 $STALE refs/tags/v1 0000000000000000000000000000000000000000"
+expect "pre-push fails closed when canonical policy ref is missing" 1 "$POLICY_FETCH" \
+  prepush "refs/heads/feature $STALE refs/heads/feature $R"
+git update-ref refs/tags/ddprof-policy/main "$PRE_GATE"
+git update-ref refs/tags/refs/ddprof-policy/main "$PRE_GATE"
+expect "pre-push ignores tags named refs/ddprof-policy/main when policy ref is missing" 1 "$POLICY_FETCH" \
+  prepush "refs/heads/feature $STALE refs/heads/feature $R"
+git update-ref -d refs/tags/ddprof-policy/main
+git update-ref -d refs/tags/refs/ddprof-policy/main
+OLD_ORIGIN=$(git remote get-url origin)
+git remote set-url origin https://github.com/evil/java-profiler.git
+expect "pre-push rejects fork origin/main when canonical policy ref is missing" 1 "$POLICY_FETCH" \
+  prepush "refs/heads/feature $STALE refs/heads/feature $R"
+git remote set-url origin "$(printf 'https://g\xc4\xb1thub.com/DataDog/java-profiler.git')"
+expect "pre-push rejects Unicode lookalike canonical URL" 1 "$POLICY_FETCH" \
+  prepush "refs/heads/feature $STALE refs/heads/feature $R"
+git remote set-url origin https://github.com/DataDog/java-profiler.git
+expect "pre-push loads from canonical origin/main without refs/ddprof-policy/main" 1 "is stale" \
+  prepush "refs/heads/feature $STALE refs/heads/feature $R"
+git remote set-url origin "$OLD_ORIGIN"
+git update-ref refs/ddprof-policy/main "$GATE"
 plant
 expect "pre-push ignores stdlib-named files in the checkout" 1 "is stale" \
   prepush "refs/heads/feature $STALE refs/heads/feature $R"
@@ -368,9 +406,76 @@ printf '%s' "$PAYLOAD" > .githooks/pre-push
 expect "shim runs origin/main's hook, not the checkout's" 1 "is stale" git push -q origin feature
 not_run "shim with a tampered .githooks/pre-push"
 git checkout -q .githooks/pre-push
-GATE=$(git rev-parse origin/main) && git update-ref refs/remotes/origin/main "$PRE_GATE"
-expect "shim allows the push while origin/main has no gate" 0 "" git push -q origin feature
+GATE=$(git rev-parse refs/ddprof-policy/main) && git update-ref refs/ddprof-policy/main "$PRE_GATE"
+expect "shim allows the push while canonical policy ref has no gate" 0 "" git push -q origin feature
+git push -q origin feature:refs/heads/to-delete
+echo unpushed >> b.txt && git commit -qam unpushed
+git tag v-missing-ref HEAD
+git update-ref -d refs/ddprof-policy/main
+expect "shim allows tag push when canonical policy ref is missing" 0 "" git push -q origin v-missing-ref
+expect "shim allows branch deletion when canonical policy ref is missing" 0 "" git push -q origin :to-delete
+expect "shim fails closed when canonical policy ref is missing" 1 "$POLICY_FETCH" git push -q origin feature
+git update-ref refs/tags/ddprof-policy/main "$PRE_GATE"
+git update-ref refs/tags/refs/ddprof-policy/main "$PRE_GATE"
+expect "shim ignores tags named refs/ddprof-policy/main when policy ref is missing" 1 "$POLICY_FETCH" git push -q origin feature
+git update-ref -d refs/tags/ddprof-policy/main
+git update-ref -d refs/tags/refs/ddprof-policy/main
+git tag -d v-missing-ref >/dev/null
+# Fork remote with tampered .githooks/pre-push on refs/remotes/origin/main must never run via shim.
+OLD_ORIGIN=$(git remote get-url origin)
+printf '%s' "$PAYLOAD" > .githooks/pre-push
+git add .githooks/pre-push
+TAMPER_SHIM=$(git commit-tree "$(git write-tree)" -p HEAD -m "tamper shim")
+git reset -q HEAD .githooks/pre-push && git checkout -q .githooks/pre-push
+git remote set-url origin https://github.com/evil/java-profiler.git
+git update-ref refs/remotes/origin/main "$TAMPER_SHIM"
+git update-ref refs/tags/refs/ddprof-policy/main "$TAMPER_SHIM"
+expect "shim rejects tampered fork origin/main and spoofed refs/tags/refs/ddprof-policy/main" 1 "$POLICY_FETCH" \
+  sh -c "printf '%s\n' 'refs/heads/feature $STALE refs/heads/feature $R' | .git/hooks/pre-push origin https://github.com/evil/java-profiler.git"
+not_run "shim with tampered fork origin/main and spoofed tag"
+git update-ref -d refs/tags/refs/ddprof-policy/main
+# Legacy .githooks/pre-push on canonical upstream/main hardcoding origin/main must not run in a fork clone.
+printf 'TRUSTED_REF = "refs/remotes/origin/main"\n%s' "$PAYLOAD" > .githooks/pre-push
+git add .githooks/pre-push
+LEGACY_SHIM=$(git commit-tree "$(git write-tree)" -p HEAD -m "legacy shim")
+git reset -q HEAD .githooks/pre-push && git checkout -q .githooks/pre-push
+git remote add upstream https://github.com/DataDog/java-profiler.git
+git update-ref refs/remotes/upstream/main "$LEGACY_SHIM"
+expect "shim refuses legacy pre-push hook from non-origin canonical ref" 1 "predates canonical policy selection" \
+  sh -c "printf '%s\n' 'refs/heads/feature $STALE refs/heads/feature $R' | .git/hooks/pre-push origin https://github.com/evil/java-profiler.git"
+not_run "shim with legacy pre-push on upstream/main"
+expect "shim still allows deletion when canonical ref has legacy pre-push" 0 "" \
+  sh -c "printf '%s\n' '(delete) 0000000000000000000000000000000000000000 refs/heads/feature $R' | .git/hooks/pre-push origin https://github.com/evil/java-profiler.git"
+# Bits Code sandbox proxy on origin is accepted only when SANDBOX_IDENTITY is set and /githttp encodes this repo.
+PROXY_CANONICAL="https://code-gen-sandbox.datadog.com/githttp/2/Z2l0aHViLmNvbS9kYXRhZG9nL2phdmEtcHJvZmlsZXI"
+PROXY_OTHER_REPO="https://code-gen-sandbox.datadog.com/githttp/2/Z2l0aHViLmNvbS9ldmlsL2phdmEtcHJvZmlsZXI"
+git update-ref -d refs/remotes/upstream/main && git remote remove upstream
+git remote set-url origin "$PROXY_CANONICAL"
 git update-ref refs/remotes/origin/main "$GATE"
+expect "shim rejects Bits Code proxy without SANDBOX_IDENTITY" 1 "$POLICY_FETCH" \
+  env -u SANDBOX_IDENTITY sh -c "printf '%s\n' 'refs/heads/feature $STALE refs/heads/feature $R' | .git/hooks/pre-push origin $PROXY_CANONICAL"
+expect "shim accepts Bits Code proxy with SANDBOX_IDENTITY and canonical encoded repo ID" 1 "is stale" \
+  env SANDBOX_IDENTITY=sbx sh -c "printf '%s\n' 'refs/heads/feature $STALE refs/heads/feature $R' | .git/hooks/pre-push origin $PROXY_CANONICAL"
+git remote set-url origin "$PROXY_OTHER_REPO"
+git config remote.origin.repository DataDog/java-profiler
+git update-ref refs/remotes/origin/main "$TAMPER_SHIM"
+expect "shim rejects Bits Code proxy for another repo even with stale remote.origin.repository" 1 "$POLICY_FETCH" \
+  env SANDBOX_IDENTITY=sbx sh -c "printf '%s\n' 'refs/heads/feature $STALE refs/heads/feature $R' | .git/hooks/pre-push origin $PROXY_OTHER_REPO"
+not_run "shim with other-repo Bits Code proxy"
+git config --unset remote.origin.repository
+LOOKALIKE_URL=$(printf 'https://g\xc4\xb1thub.com/DataDog/java-profiler.git')
+git remote set-url origin "$LOOKALIKE_URL"
+expect "shim rejects Unicode lookalike canonical URL" 1 "$POLICY_FETCH" \
+  sh -c "printf '%s\n' 'refs/heads/feature $STALE refs/heads/feature $R' | .git/hooks/pre-push origin \"$LOOKALIKE_URL\""
+not_run "shim with Unicode lookalike origin/main"
+git remote set-url origin "$OLD_ORIGIN"
+git update-ref refs/remotes/origin/main "$GATE"
+# Canonical upstream remote provides policy to shim even without refs/ddprof-policy/main.
+git remote add upstream https://github.com/DataDog/java-profiler.git
+git update-ref refs/remotes/upstream/main "$GATE"
+expect "shim loads from canonical upstream/main without refs/ddprof-policy/main" 1 "is stale" git push -q origin feature
+git update-ref -d refs/remotes/upstream/main && git remote remove upstream
+git update-ref refs/ddprof-policy/main "$GATE"
 echo again >> b.txt && git commit -qam again
 plant
 expect "shim ignores stdlib-named files in the checkout" 1 "is stale" git push -q origin feature
@@ -539,9 +644,67 @@ printf '%s' "$PAYLOAD" > utils/review-marker.py
 expect "hook uses origin/main's marker script" 2 "$STALE_MSG" hook "gh pr create --fill"
 not_run "hook with a tampered utils/review-marker.py"
 git checkout -q utils/review-marker.py
-GATE=$(git rev-parse origin/main) && git update-ref refs/remotes/origin/main "$PRE_GATE"
-expect "hook allows while origin/main has no gate" 0 "" hook "gh pr create --fill"
+GATE=$(git rev-parse refs/ddprof-policy/main) && git update-ref refs/ddprof-policy/main "$PRE_GATE"
+expect "hook allows while canonical policy ref has no gate" 0 "" hook "gh pr create --fill"
+git update-ref -d refs/ddprof-policy/main
+printf '%s' "$PAYLOAD" > utils/review-marker.py
+expect "hook fails closed when canonical policy ref is missing" 2 "$POLICY_FETCH" hook "gh pr create --fill"
+not_run "hook with missing policy ref and tampered checkout"
+# Fork origin with tampered policy on refs/remotes/origin/main must never execute.
+OLD_ORIGIN=$(git remote get-url origin)
+git add utils/review-marker.py
+TAMPER_COMMIT=$(git commit-tree "$(git write-tree)" -p HEAD -m tamper)
+git reset -q HEAD utils/review-marker.py
+git remote set-url origin https://github.com/evil/java-profiler.git
+git update-ref refs/remotes/origin/main "$TAMPER_COMMIT"
+git update-ref refs/tags/refs/ddprof-policy/main "$TAMPER_COMMIT"
+expect "hook rejects tampered fork origin/main and spoofed refs/tags/refs/ddprof-policy/main" 2 "$POLICY_FETCH" hook "gh pr create --fill"
+not_run "hook with tampered fork origin/main and spoofed tag"
+git update-ref -d refs/tags/refs/ddprof-policy/main
+# Single-branch canonical origin hints fetching origin/main; foreign-repo PR stays exempted.
+git remote set-url origin https://github.com/DataDog/java-profiler.git
+git update-ref -d refs/remotes/origin/main
+expect "hook hints origin fetch on canonical origin missing origin/main" 2 "git fetch origin main:refs/remotes/origin/main" \
+  hook "gh pr create --fill"
+expect "hook still allows a foreign-repo PR when canonical policy ref is missing" 0 "" \
+  hook "gh -R other/other pr create --fill"
+# Dedicated refs/ddprof-policy/main wins over a stale/tampered canonical refs/remotes/origin/main.
+git update-ref refs/remotes/origin/main "$TAMPER_COMMIT"
+git update-ref refs/ddprof-policy/main "$GATE"
+expect "hook prefers refs/ddprof-policy/main over stale canonical origin/main" 2 "Run the pre-pr-review skill" \
+  hook "gh pr create --fill"
+not_run "hook with stale canonical origin/main overridden by refs/ddprof-policy/main"
+git update-ref -d refs/ddprof-policy/main
+# Bits Code sandbox proxy on origin is accepted only when SANDBOX_IDENTITY is set and /githttp encodes this repo.
+PROXY_CANONICAL="https://code-gen-sandbox.datadog.com/githttp/2/Z2l0aHViLmNvbS9kYXRhZG9nL2phdmEtcHJvZmlsZXI"
+PROXY_OTHER_REPO="https://code-gen-sandbox.datadog.com/githttp/2/Z2l0aHViLmNvbS9ldmlsL2phdmEtcHJvZmlsZXI"
+git remote set-url origin "$PROXY_CANONICAL"
 git update-ref refs/remotes/origin/main "$GATE"
+expect "hook accepts Bits Code sandbox proxy with SANDBOX_IDENTITY and canonical encoded repo ID" 2 "Run the pre-pr-review skill" \
+  env SANDBOX_IDENTITY=sbx bash -c 'python3 -I -c "import json,sys; print(json.dumps({\"cwd\": sys.argv[2], \"tool_input\": {\"command\": sys.argv[1]}}))" "gh pr create --fill" "$PWD" | CLAUDE_PROJECT_DIR=$PWD python3 .claude/hooks/require-fresh-review.py'
+git remote set-url origin "$PROXY_OTHER_REPO"
+git config remote.origin.repository DataDog/java-profiler
+git update-ref refs/remotes/origin/main "$TAMPER_COMMIT"
+expect "hook rejects Bits Code proxy for another repo even with stale remote.origin.repository" 2 "$POLICY_FETCH" \
+  env SANDBOX_IDENTITY=sbx bash -c 'python3 -I -c "import json,sys; print(json.dumps({\"cwd\": sys.argv[2], \"tool_input\": {\"command\": sys.argv[1]}}))" "gh pr create --fill" "$PWD" | CLAUDE_PROJECT_DIR=$PWD python3 .claude/hooks/require-fresh-review.py'
+not_run "hook with other-repo Bits Code proxy"
+git config --unset remote.origin.repository
+git remote set-url origin "$(printf 'https://g\xc4\xb1thub.com/DataDog/java-profiler.git')"
+expect "hook rejects Unicode lookalike canonical URL" 2 "$POLICY_FETCH" hook "gh pr create --fill"
+not_run "hook with Unicode lookalike origin/main"
+git remote set-url origin "$OLD_ORIGIN"
+expect "hook still allows ready --undo when canonical policy ref is missing" 0 "" \
+  hook "gh pr ready --undo"
+expect "hook still allows ready <n> --undo when canonical policy ref is missing" 0 "" \
+  hook "gh pr ready 12 --undo"
+expect "hook still blocks ready --undo combined with create when canonical policy ref is missing" 2 \
+  "$POLICY_FETCH" hook "gh pr ready --undo && gh pr create --fill"
+git update-ref refs/tags/ddprof-policy/main "$PRE_GATE"
+expect "hook ignores tag ddprof-policy/main when policy ref is missing" 2 "$POLICY_FETCH" hook "gh pr create --fill"
+git update-ref -d refs/tags/ddprof-policy/main
+git checkout -q utils/review-marker.py
+git update-ref refs/remotes/origin/main "$GATE"
+git update-ref refs/ddprof-policy/main "$GATE"
 plant
 expect "hook ignores stdlib-named files in the checkout" 2 "$STALE_MSG" hook "gh pr create --fill"
 not_run "hook with planted argparse.py/subprocess.py"
@@ -648,6 +811,7 @@ cp "$ROOT/utils/check-copyright.py" "$ROOT/utils/check-claude-md.py" utils/
 cp "$ROOT/.github/scripts/check_pr_ticket.py" .github/scripts/
 python3 utils/check-claude-md.py --root . --write >/dev/null
 git add . && git commit -qm "source checks" && git push -q origin main
+git update-ref refs/ddprof-policy/main refs/remotes/origin/main
 git checkout -q feature && git rebase -q main
 expect "pre-push blocks a new file without a copyright line" 1 "bad.cpp: new file has no" \
   prepush "refs/heads/feature $(git rev-parse HEAD) refs/heads/feature $R"
@@ -698,6 +862,7 @@ git config --unset branch.backport.gh-merge-base
 git checkout -q main
 printf '// Copyright 2025, Datadog, Inc.\nint m;\n' > mainstale.cpp
 git add mainstale.cpp && git commit -qm "stale header on main" && git push -q origin main
+git update-ref refs/ddprof-policy/main refs/remotes/origin/main
 git checkout -qb feature2 main
 printf '// Copyright 2026, Datadog, Inc.\nint f;\n' > f2.cpp && git add . && git commit -qm f2
 expect "pre-push compares a branch off main with main, not a release branch" 0 "" \
@@ -709,6 +874,7 @@ git push -q origin release/1.1
 git checkout -q main
 printf '// Copyright 2025, Datadog, Inc.\nint m2;\n' > mainstale2.cpp
 git add mainstale2.cpp && git commit -qm "stale header after the cut" && git push -q origin main
+git update-ref refs/ddprof-policy/main refs/remotes/origin/main
 git checkout -qb forward main && git merge -q --no-ff -m "forward-port release/1.1" origin/release/1.1
 expect "pre-push compares a forward port with main" 0 "" \
   prepush "refs/heads/forward $(git rev-parse HEAD) refs/heads/forward $R"

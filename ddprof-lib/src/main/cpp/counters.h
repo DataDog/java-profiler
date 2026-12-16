@@ -136,6 +136,9 @@
   /* VERIFIED counts completed comparisons, including mismatches. */           \
   X(ALLOC_STACK_VERIFIED, "alloc_stack_verified")                              \
   X(ALLOC_STACK_MISMATCH, "alloc_stack_mismatch")                              \
+  /* VERIFIED_DEOPT counts the VERIFIED comparisons whose walk found a         \
+     deoptimized frame's saved pc. */                                          \
+  X(ALLOC_STACK_VERIFIED_DEOPT, "alloc_stack_verified_deopt")                  \
   X(CALLTRACE_STORAGE_DROPPED, "calltrace_storage_dropped_traces")             \
   X(CALLTRACE_STORAGE_EXPANSION_SKIPPED, "calltrace_storage_expansion_skipped") \
   X(LINE_NUMBER_TABLES, "line_number_tables")                                  \
@@ -146,6 +149,9 @@
   X(REMOTE_SYMBOLICATION_LIBS_WITH_BUILD_ID, "remote_symbolication_libs_with_build_id") \
   X(REMOTE_SYMBOLICATION_BUILD_ID_CACHE_HITS, "remote_symbolication_build_id_cache_hits") \
   X(VTABLE_RECEIVER_RESOLVE_FAILED, "vtable_receiver_resolve_failed")           \
+  /* JDK 11-16 VM-anonymous receivers dropped by the capture (no per-class   \
+   * identity the signal handler could fetch). */                             \
+  X(VTABLE_RECEIVER_ANON_DROPPED, "vtable_receiver_anon_dropped")              \
   X(THREAD_ENTRY_MARK_DETECTIONS, "thread_entry_mark_detections")              \
   X(WALKVM_THREAD_INACCESSIBLE, "walkvm_thread_inaccessible")                  \
   X(WALKVM_ANCHOR_NULL, "walkvm_anchor_null")                                  \
@@ -157,6 +163,7 @@
   X(WALKVM_CODEH_NO_VM, "walkvm_codeh_no_vm")                                  \
   X(WALKVM_DEPTH_ZERO, "walkvm_depth_zero")                                    \
   X(WALKVM_HIT_CODEHEAP, "walkvm_hit_codeheap")                                \
+  X(WALKVM_DEOPT_ORIGINAL_PC, "walkvm_deopt_original_pc")                      \
   X(WALKVM_ANCHOR_FALLBACK_FAIL, "walkvm_anchor_fallback_fail")                \
   X(WALKVM_ANCHOR_CONSUMED, "walkvm_anchor_consumed")                          \
   X(WALKVM_BREAK_INTERPRETED, "walkvm_break_interpreted")                      \
@@ -190,9 +197,12 @@
   X(WALKVM_FP_CHAIN_REACHED_CODEHEAP, "walkvm_fp_chain_reached_codeheap")    \
   X(WALKVM_ANCHOR_NOT_IN_JAVA,  "walkvm_anchor_not_in_java")                   \
   X(WALKVM_CONT_BARRIER_HIT,    "walkvm_cont_barrier_hit")                     \
+  X(WALKVM_CONT_THAW_HIT,       "walkvm_cont_thaw_hit")                        \
   X(WALKVM_ENTER_SPECIAL_HIT,   "walkvm_enter_special_hit")                    \
   X(WALKVM_CONT_SPECULATIVE_HIT,"walkvm_cont_speculative_hit")                 \
   X(WALKVM_CONT_ENTRY_NULL,     "walkvm_cont_entry_null")                      \
+  X(WALKVM_CONT_ENTRY_LAYOUT_UNKNOWN, "walkvm_cont_entry_layout_unknown")      \
+  X(WALKVM_CONT_ENTRY_TABLE_PENDING, "walkvm_cont_entry_table_pending")        \
   X(NATIVE_LIBS_DROPPED, "native_libs_dropped")                                \
   X(SIGACTION_PATCHED_LIBS, "sigaction_patched_libs")                          \
   X(SIGACTION_INTERCEPTED, "sigaction_intercepted")                            \
@@ -276,6 +286,15 @@
    * their Klass*s. */                                                        \
   X(LAZY_DUMP_CLASSES, "lazy_dump_classes")                                   \
   X(LAZY_DUMP_PIN_NS, "lazy_dump_pin_ns")                                     \
+  /* Dumps on JDK 11-16 where the mirrors for JVMTI signature lookup of VM  \
+   * anonymous classes could not be allocated: their anonymous lazy frames   \
+   * fall back to the /0x<addr> name suffix. */                               \
+  X(LAZY_DUMP_MIRRORS_UNAVAILABLE, "lazy_dump_mirrors_unavailable")           \
+  /* fromJavaClass_or_null() skipped a live reference (checked JNI, missing   \
+   * VMStructs) or failed to recover its Klass*: separate counters so a real  \
+   * failed read is not drowned out by per-method gated skips. */             \
+  X(VM_MIRROR_READ_SKIPPED, "vm_mirror_read_skipped")                          \
+  X(VM_MIRROR_READ_NULL, "vm_mirror_read_null")                               \
   /* Raw Method* frame occurrences answered from Lookup's per-dump cache    \
    * instead of resolving them again. */                                     \
   X(RAW_FRAME_RESOLVE_CACHE_HITS, "raw_frame_resolve_cache_hits")             \
