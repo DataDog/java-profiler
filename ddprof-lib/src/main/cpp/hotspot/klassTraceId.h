@@ -15,6 +15,15 @@
 // Defined in hotspot/vmStructs.inline.h.
 inline bool crashProtectionActive();
 
+// The DIRECT_ACCESS read of Klass::_trace_id. Under ASan it stays out of line and
+// uninstrumented: a stale Klass* can point into poisoned memory.
+#ifdef ASAN_ENABLED
+NOINLINE NOSANITIZE_UNTRUSTED_LOAD
+#endif
+inline void* loadKlassTraceIdWord(void* const* addr) {
+  return *addr;
+}
+
 /**
  * Locates HotSpot's per-class JFR trace ID (Klass::_trace_id) by probing,
  * since gHotSpotVMStructs does not expose it.
@@ -95,7 +104,7 @@ public:
       }
     } else {
       assert(crashProtectionActive());
-      raw = *addr;
+      raw = loadKlassTraceIdWord(addr);
     }
     *id = (uint64_t)(uintptr_t)raw >> 16;
     return true;

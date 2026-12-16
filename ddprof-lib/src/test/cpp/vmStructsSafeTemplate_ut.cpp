@@ -17,6 +17,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <memory>
 
 // The `template <MemoryAccess access>` contract: SAFE_ACCESS reads through SafeAccess and
 // returns the fallback on a fault; DIRECT_ACCESS is a plain load that only a
@@ -42,14 +43,12 @@ protected:
         // Profiler's handler: SafeAccess faults resume with the fallback, any
         // other fault in a window siglongjmps to its landing pad. No address
         // range is set, so checkFault() recovers every pc.
-        _orig_segv = OS::replaceSigsegvHandler(Profiler::segvHandler);
-        _orig_bus = OS::replaceSigbusHandler(Profiler::busHandler);
+        _handlers = std::make_unique<ProfilerFaultHandlersScope>();
         ASSERT_TRUE(_page.ok());
     }
 
     void TearDown() override {
-        OS::replaceSigsegvHandler(_orig_segv);
-        OS::replaceSigbusHandler(_orig_bus);
+        _handlers.reset();
         ProfiledThread::release();
     }
 
@@ -57,8 +56,7 @@ protected:
 
     ProfiledThread* _pt = nullptr;
     GuardedPage _page;
-    SigAction _orig_segv = nullptr;
-    SigAction _orig_bus = nullptr;
+    std::unique_ptr<ProfilerFaultHandlersScope> _handlers;
 };
 
 TEST_F(VMStructsSafeTemplateTest, SafeLoadsReturnTheFallbackOnAFault) {

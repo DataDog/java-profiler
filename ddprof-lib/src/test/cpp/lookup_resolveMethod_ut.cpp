@@ -569,6 +569,30 @@ TEST_F(LookupResolveMethodJavaFrameTest, InvalidJmethodIdCountsInvalidId) {
     expectSkippedFor(lookup, mi, before, METHOD_RESOLVE_SKIPPED_INVALID_ID);
 }
 
+// An unreadable jmethodID slot must end as a marked "<unloaded>" row, not as a
+// fault out of fillMethod() that leaves the row unmarked for every later frame.
+TEST_F(LookupResolveMethodJavaFrameTest, UnreadableJmethodIdSlotIsMarkedUnloadedOnce) {
+    VMTestAccessor::setHotspotVersion(25);
+    GuardedPage page;
+    ASSERT_TRUE(page.ok());
+    ScopedFakeJvmAndJni fake;
+    VMTestAccessor::setJvmti(fake.jvmti());
+    MethodMap method_map;
+    StringDictionary classes;
+    Lookup lookup(/*rec=*/nullptr, &method_map, &classes);
+    jmethodID unreadable = reinterpret_cast<jmethodID>(page.guardStart());
+    SkipCounters before;
+    long long recovered = Counters::getCounter(METHOD_RESOLVE_FAULT_RECOVERED);
+
+    MethodInfo* first = resolveJavaFrame(lookup, unreadable);
+    MethodInfo* second = resolveJavaFrame(lookup, unreadable);
+
+    expectSkippedFor(lookup, first, before, METHOD_RESOLVE_SKIPPED_INVALID_ID);
+    ASSERT_EQ(first, second);
+    EXPECT_TRUE(first->_mark);
+    EXPECT_EQ(recovered, Counters::getCounter(METHOD_RESOLVE_FAULT_RECOVERED));
+}
+
 TEST_F(LookupResolveMethodJavaFrameTest, J9UnloadedLoaderClassCountsInvalidId) {
     VMTestAccessor::setOpenJ9(true);
     VMTestAccessor::setHotspot(false);

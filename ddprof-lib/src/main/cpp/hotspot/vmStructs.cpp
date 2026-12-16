@@ -1039,7 +1039,9 @@ bool VMMethod::check_jmethodID_hotspot(jmethodID id) {
     return true;
 }
 
-// Only Lookup::fillJavaMethodInfo() calls it, inside fillMethod()'s sigsetjmp window.
+// Only Lookup::fillJavaMethodInfo() calls it, with SAFE_ACCESS. DIRECT_ACCESS has no
+// production caller.
+template bool VMMethod::check_jmethodID<SAFE_ACCESS>(jmethodID id);
 template bool VMMethod::check_jmethodID<DIRECT_ACCESS>(jmethodID id);
 
 bool VMMethod::check_jmethodID_J9(jmethodID id) {

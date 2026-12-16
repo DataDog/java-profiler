@@ -1560,21 +1560,14 @@ TEST_F(HotspotLazyResolveTest, FaultWhileTaggingLeavesTheSlotUnknown) {
     // No range: checkFault() then recovers every pc, the gtest binary's included.
     Profiler::resetAddressRangeForTest();
     // Installed first: GuardedPage::ok() probes the guard page through SafeAccess.
-    SigAction orig_segv = OS::replaceSigsegvHandler(Profiler::segvHandler);
-    SigAction orig_bus = OS::replaceSigbusHandler(Profiler::busHandler);
+    ProfilerFaultHandlersScope handlers;
     GuardedPage page;
-    if (!page.ok()) {
-        OS::replaceSigsegvHandler(orig_segv);
-        OS::replaceSigbusHandler(orig_bus);
-        FAIL() << "guard page unavailable";
-    }
+    ASSERT_TRUE(page.ok()) << "guard page unavailable";
     const VMMethod* unreadable = reinterpret_cast<const VMMethod*>(page.guardStart());
     ASGCT_CallFrame frame{};
     bool completed = runInProtectedWindow(ProfiledThread::current(), [&] {
         HotspotSupport::fillJavaFrame(frame, FRAME_JIT_COMPILED, 7, nullptr, unreadable);
     });
-    OS::replaceSigsegvHandler(orig_segv);
-    OS::replaceSigbusHandler(orig_bus);
     ASSERT_FALSE(completed) << "reading the unreadable Method* must fault into the window";
     EXPECT_FALSE(FrameType::isRawPointer(frame.bci));
     EXPECT_EQ(JMETHODID_NOT_WALKABLE, frame.method_id);
