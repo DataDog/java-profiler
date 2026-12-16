@@ -47,7 +47,7 @@ const int EMPTY_FRAME_SIZE = 0;
 const int LINKED_FRAME_SIZE = 0;
 const int LINKED_FRAME_CLANG_SIZE = 2 * DW_STACK_SLOT;  // clang uses different frame layout than GCC
 const int INITIAL_PC_OFFSET = DW_LINK_REGISTER;
-// DW_OP_breg30 names LR, not the pc; rows with such an expression end the walk.
+// DW_OP_breg30 names LR, not the pc: breg30 0 is the LR rule, any other such expression ends the walk.
 const bool DW_PC_EXPRESSION_SUPPORTED = false;
 
 #else

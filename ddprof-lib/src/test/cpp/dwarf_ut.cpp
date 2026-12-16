@@ -278,12 +278,17 @@ TEST(DwarfEhFrame, UnevaluableReturnAddressRulesReplaceASavedSlot) {
     }
 }
 
-TEST(DwarfEhFrame, ZeroOffsetLinkRegisterExpressionReplacesASavedSlot) {
+TEST(DwarfEhFrame, ZeroOffsetLinkRegisterExpressionUsesTheLinkRegister) {
     if (DW_PC_EXPRESSION_SUPPORTED) GTEST_SKIP() << "breg<DW_REG_PC> names the pc on this architecture";
     // The CIE saves the return address in a slot; the FDE replaces it with DW_OP_breg30 0.
     const uint8_t pc = DW_REG_PC;
     int count;
     auto rows = parseInstructionRows({0x16, pc, 2, uint8_t(0x70 + pc), 0}, count, {uint8_t(0x80 | pc), 2});
+    ASSERT_GE(count, 1);
+    EXPECT_EQ(DW_LINK_REGISTER, rows.get()[0].pc_off);
+    EXPECT_NE(static_cast<u32>(DW_REG_INVALID), rows.get()[0].cfa & 0xff);
+    // The same operation followed by another one is not LR itself: the row ends the walk.
+    rows = parseInstructionRows({0x16, pc, 3, uint8_t(0x70 + pc), 0, 0x30}, count, {uint8_t(0x80 | pc), 2});
     ASSERT_GE(count, 1);
     EXPECT_EQ(static_cast<u32>(DW_REG_INVALID), rows.get()[0].cfa & 0xff);
 }
