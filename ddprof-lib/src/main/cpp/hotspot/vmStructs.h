@@ -1070,7 +1070,7 @@ DECLARE(VMThread)
     // Only read under a collector/state guard and walkVM's fault recovery.
     uintptr_t carrierThreadOop() {
         if (_thread_oop_offset < 0 || _oop_handle_offset < 0) return 0;
-        uintptr_t* handle = *(uintptr_t**)at(_thread_oop_offset + _oop_handle_offset);
+        uintptr_t* handle = *reinterpret_cast<uintptr_t* const*>(at(_thread_oop_offset + _oop_handle_offset));
         return handle == nullptr ? 0 : __atomic_load_n(handle, __ATOMIC_ACQUIRE);
     }
 

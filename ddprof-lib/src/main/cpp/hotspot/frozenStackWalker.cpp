@@ -28,25 +28,25 @@ struct ChunkLayout {
 ChunkLayout layout = {};
 
 int readOffset(CodeCache* libjvm, const char* name) {
-    const int* address = (const int*)libjvm->findSymbol(name);
+    const int* address = static_cast<const int*>(libjvm->findSymbol(name));
     if (address == nullptr || *address <= 0 || *address > 4096) return -1;
     return *address;
 }
 
 uintptr_t readOop(uintptr_t object, int offset) {
     if (layout.oop_shift >= 0) {
-        unsigned int narrow = __atomic_load_n((unsigned int*)(object + offset), __ATOMIC_ACQUIRE);
-        return narrow == 0 ? 0 : layout.oop_base + ((uintptr_t)narrow << layout.oop_shift);
+        unsigned int narrow = __atomic_load_n(reinterpret_cast<unsigned int*>(object + offset), __ATOMIC_ACQUIRE);
+        return narrow == 0 ? 0 : layout.oop_base + (static_cast<uintptr_t>(narrow) << layout.oop_shift);
     }
-    return __atomic_load_n((uintptr_t*)(object + offset), __ATOMIC_ACQUIRE);
+    return __atomic_load_n(reinterpret_cast<uintptr_t*>(object + offset), __ATOMIC_ACQUIRE);
 }
 
 // Interpreted frames in a chunk store FP, last_sp, sender_sp and locals as
 // word offsets, rather than the native-stack pointers used by walkVM.
 // See OpenJDK's StackChunkFrameStream::{fp,next_for_interpreter_frame}.
 bool relativePointer(uintptr_t base, intptr_t words, uintptr_t low, uintptr_t high, uintptr_t& result) {
-    if (words < -(intptr_t)((base - low) / sizeof(uintptr_t)) ||
-            words > (intptr_t)((high - base) / sizeof(uintptr_t))) return false;
+    if (words < -static_cast<intptr_t>((base - low) / sizeof(uintptr_t)) ||
+            words > static_cast<intptr_t>((high - base) / sizeof(uintptr_t))) return false;
     result = base + words * sizeof(uintptr_t);
     return true;
 }
@@ -122,8 +122,8 @@ void FrozenStackWalker::init() {
     if (compressed == nullptr) return;
     if (compressed->get()) {
         if (_narrow_oop_base_addr == nullptr || _narrow_oop_shift_addr == nullptr) return;
-        layout.oop_base = *(uintptr_t*)_narrow_oop_base_addr;
-        layout.oop_shift = *(int*)_narrow_oop_shift_addr;
+        layout.oop_base = *static_cast<uintptr_t*>(_narrow_oop_base_addr);
+        layout.oop_shift = *static_cast<int*>(_narrow_oop_shift_addr);
         if (layout.oop_shift < 0 || layout.oop_shift > 16) return;
     }
     bool supported = layout.carrier_cont > 0 && layout.cont_parent > 0 && layout.cont_tail > 0
@@ -165,40 +165,40 @@ FrozenRecovery FrozenStackWalker::append(VMThread* thread, const void* sampled_p
     // Empty chunks do not consume output depth. Bound their traversal as well
     // so corrupt parent links cannot loop indefinitely in a signal handler.
     for (int chunks = 0; chunk != 0 && chunks < 256; chunks++) {
-        int size = *(int*)(chunk + layout.size);
-        int sp_offset = *(int*)(chunk + layout.sp);
-        int bottom_offset = layout.bottom > 0 ? *(int*)(chunk + layout.bottom)
-                : size - *(int*)(chunk + layout.argsize);
+        int size = *reinterpret_cast<int*>(chunk + layout.size);
+        int sp_offset = *reinterpret_cast<int*>(chunk + layout.sp);
+        int bottom_offset = layout.bottom > 0 ? *reinterpret_cast<int*>(chunk + layout.bottom)
+                : size - *reinterpret_cast<int*>(chunk + layout.argsize);
         if (size <= 0 || size > (1 << 24) || sp_offset < 0 || sp_offset > size
                 || bottom_offset < 0 || bottom_offset > size) return FrozenRecovery::Failed;
 
         uintptr_t low = chunk + layout.stack;
-        uintptr_t high = low + (uintptr_t)size * sizeof(uintptr_t);
-        uintptr_t end = low + (uintptr_t)bottom_offset * sizeof(uintptr_t);
-        uintptr_t sp = low + (uintptr_t)sp_offset * sizeof(uintptr_t);
+        uintptr_t high = low + static_cast<uintptr_t>(size) * sizeof(uintptr_t);
+        uintptr_t end = low + static_cast<uintptr_t>(bottom_offset) * sizeof(uintptr_t);
+        uintptr_t sp = low + static_cast<uintptr_t>(sp_offset) * sizeof(uintptr_t);
         uintptr_t unextended_sp = sp;
 
         while (sp < end) {
             if (depth >= max_depth || sp < low + 2 * sizeof(uintptr_t) || sp > high) {
                 return FrozenRecovery::Failed;
             }
-            const void* pc = stripPointer(((const void**)sp)[-1]);
+            const void* pc = stripPointer(reinterpret_cast<const void**>(sp)[-1]);
             VMNMethod* nm = CodeHeap::findNMethod(pc);
             if (nm == nullptr) return FrozenRecovery::Failed;
             if (nm->isInterpreter()) {
                 uintptr_t fp;
                 uintptr_t fp_slot = sp - 2 * sizeof(uintptr_t);
-                if (!relativePointer(fp_slot, *(intptr_t*)fp_slot, low, high, fp)
+                if (!relativePointer(fp_slot, *reinterpret_cast<intptr_t*>(fp_slot), low, high, fp)
                         || fp < low + 9 * sizeof(uintptr_t) || fp > high - 2 * sizeof(uintptr_t)) {
                     return FrozenRecovery::Failed;
                 }
-                VMMethod* method = ((VMMethod**)fp)[InterpreterFrame::method_offset];
+                VMMethod* method = reinterpret_cast<VMMethod**>(fp)[InterpreterFrame::method_offset];
                 if (method == nullptr) return FrozenRecovery::Failed;
                 jmethodID id = method->validatedId();
                 if (id == JMETHODID_NOT_WALKABLE) return FrozenRecovery::Failed;
                 // Method::bcp_from accepts either a bytecode pointer or an index.
-                uintptr_t bcp = ((uintptr_t*)fp)[InterpreterFrame::bcp_offset()];
-                uintptr_t bci = bcp <= 65535 ? bcp : bcp - (uintptr_t)method->bytecode();
+                uintptr_t bcp = reinterpret_cast<uintptr_t*>(fp)[InterpreterFrame::bcp_offset()];
+                uintptr_t bci = bcp <= 65535 ? bcp : bcp - reinterpret_cast<uintptr_t>(method->bytecode());
                 if (bci > 65535) return FrozenRecovery::Failed;
                 HotspotSupport::fillJavaFrame(frames[depth++], FRAME_INTERPRETED, bci, id, method);
                 interpreted_frames++;
@@ -206,14 +206,14 @@ FrozenRecovery FrozenStackWalker::append(VMThread* thread, const void* sampled_p
                 uintptr_t locals;
                 // In both supported architectures locals immediately precedes bcp.
                 int locals_offset = InterpreterFrame::bcp_offset() + 1;
-                if (!relativePointer(fp, ((intptr_t*)fp)[locals_offset], low, high, locals)) {
+                if (!relativePointer(fp, reinterpret_cast<intptr_t*>(fp)[locals_offset], low, high, locals)) {
                     return FrozenRecovery::Failed;
                 }
                 if (locals + sizeof(uintptr_t) >= end) {
                     sp = end;
                 } else {
                     uintptr_t next_sp = fp + 2 * sizeof(uintptr_t);
-                    if (next_sp <= sp || !relativePointer(fp, ((intptr_t*)fp)[InterpreterFrame::sender_sp_offset],
+                    if (next_sp <= sp || !relativePointer(fp, reinterpret_cast<intptr_t*>(fp)[InterpreterFrame::sender_sp_offset],
                             low, high, unextended_sp)) return FrozenRecovery::Failed;
                     sp = next_sp;
                 }
@@ -222,7 +222,7 @@ FrozenRecovery FrozenStackWalker::append(VMThread* thread, const void* sampled_p
                 if (frame_size <= 0 || frame_size > MAX_FRAME_SIZE_WORDS) return FrozenRecovery::Failed;
                 // If the previous frame was interpreted, its sender_sp is the
                 // compiled caller's unextended SP (StackChunkFrameStream::next).
-                uintptr_t next_sp = unextended_sp + (uintptr_t)frame_size * sizeof(uintptr_t);
+                uintptr_t next_sp = unextended_sp + static_cast<uintptr_t>(frame_size) * sizeof(uintptr_t);
                 if (next_sp <= sp || next_sp > high) return FrozenRecovery::Failed;
                 if (!appendCompiled(nm, pc, unextended_sp, low, next_sp,
                                     frames, depth, max_depth, details)) return FrozenRecovery::Failed;

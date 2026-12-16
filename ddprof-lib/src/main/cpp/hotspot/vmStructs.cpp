@@ -831,11 +831,11 @@ const void* VMNMethod::originalPC(const void* pc, uintptr_t unextended_sp, uintp
     if (pc != deopt && pc != deopt_mh) return pc;
 
     // Mirrors StackChunkFrameStream::orig_pc(), including its use of unextended_sp().
-    int offset = *(int*)at(_nmethod_orig_pc_offset);
+    int offset = *reinterpret_cast<const int*>(at(_nmethod_orig_pc_offset));
     if (offset < 0 || offset % sizeof(uintptr_t) != 0 || unextended_sp < low
             || unextended_sp > frame_end || frame_end - unextended_sp < sizeof(uintptr_t)
-            || (uintptr_t)offset > frame_end - unextended_sp - sizeof(uintptr_t)) return nullptr;
-    const void* original = stripPointer(*(const void**)(unextended_sp + offset));
+            || static_cast<uintptr_t>(offset) > frame_end - unextended_sp - sizeof(uintptr_t)) return nullptr;
+    const void* original = stripPointer(*reinterpret_cast<const void* const*>(unextended_sp + offset));
     return original >= code() && contains(original) && original != deopt && original != deopt_mh
             ? original : nullptr;
 }
