@@ -214,15 +214,17 @@ public:
     static_assert(std::atomic<u64>::is_always_lock_free,
                   "BlockState u64 fields must be lock-free for signal-handler safety");
 
-    // Not signal-safe. Registry registration prepares backing under its mutex;
-    // failure leaves lookups inert and the next registration retries.
-    bool ensureAllocated();
+    // Not signal-safe. Allocates the 256-slot chunk holding slot_id; registry
+    // registration calls it under its mutex. Failure leaves that chunk's lookups
+    // inert and the next registration of a slot in it retries.
+    bool ensureAllocated(ThreadFilter::SlotID slot_id);
 
-    // Returns nullptr for an invalid slot or before backing allocation.
+    // Returns nullptr for an invalid slot or before its chunk is allocated.
     inline BlockState* slotForId(ThreadFilter::SlotID slot_id) const {
         if (slot_id < 0 || slot_id >= ThreadFilter::kMaxThreads) return nullptr;
-        SlotStorage* storage = _storage.load(std::memory_order_acquire);
-        return storage != nullptr ? &storage->slots[slot_id] : nullptr;
+        SlotChunk* chunk = _chunks[slot_id >> ThreadFilter::kChunkShift].load(
+            std::memory_order_acquire);
+        return chunk != nullptr ? &chunk->slots[slot_id & ThreadFilter::kChunkMask] : nullptr;
     }
 
     // Block-run tokens returned by enterBlockedRun() pack the generation in the
@@ -279,10 +281,12 @@ public:
 #endif
 
 private:
-    struct SlotStorage {
-        std::array<BlockState, ThreadFilter::kMaxThreads> slots;
+    // Chunked like ThreadFilter::ChunkStorage, so slot_id indexes both alike.
+    // A chunk is published once by release CAS and freed only by the destructor.
+    struct SlotChunk {
+        std::array<BlockState, ThreadFilter::kChunkSize> slots;
     };
-    std::atomic<SlotStorage*> _storage{nullptr};
+    std::atomic<SlotChunk*> _chunks[ThreadFilter::kMaxChunks]{};
 
 #ifdef UNIT_TEST
     std::atomic<bool> _allocation_failure{false};

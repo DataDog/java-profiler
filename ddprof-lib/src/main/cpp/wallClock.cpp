@@ -451,7 +451,7 @@ void WallClockASGCT::timerLoop() {
           // enough; we also want to avoid the kill() round-trip and any
           // pending-signal accumulation).
           if (tid != OS::threadId() && tid != refresher_tid) {
-            entries.push_back({tid, nullptr, -1, 0, 0});
+            entries.push_back({tid, -1, nullptr, 0, 0});
           }
         }
         delete thread_list;
@@ -581,7 +581,7 @@ void WallClockJvmti::timerLoop() {
         // Exclude the wallclock timer thread itself and the Libraries
         // refresher (profiler-internal).
         if (tid != OS::threadId() && tid != refresher_tid) {
-          entries.push_back({tid, nullptr, -1, 0, 0});
+          entries.push_back({tid, -1, nullptr, 0, 0});
         }
       }
       delete thread_list;

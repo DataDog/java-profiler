@@ -148,13 +148,10 @@ ThreadFilter::SlotID ThreadFilter::registerThread(int tid) {
         return -1;
     }
 
-    if (_block_tracker != nullptr) {
-        // Failure disables suppression, not identity registration.
-        _block_tracker->ensureAllocated();
-    }
-
     SlotID existing = lookupSlotIdByTid(tid);
     if (existing >= 0) {
+        // Retries a chunk whose allocation failed at the first registration.
+        ensureBlockStateLocked(existing);
         RecordingEpoch epoch = recordingEpoch();
         if (epoch != 0) {
             refreshSlotForRecording(existing, slotForId(existing), epoch);
@@ -171,6 +168,7 @@ ThreadFilter::SlotID ThreadFilter::registerThread(int tid) {
         slot->lifecycle_generation.fetch_add(1, std::memory_order_acq_rel);
         slot->recording_epoch.store(0, std::memory_order_relaxed);
         slot->context_window_state.store(0, std::memory_order_relaxed);
+        ensureBlockStateLocked(reused_slot);
         if (_block_tracker != nullptr) {
             _block_tracker->resetSlot(reused_slot, OSThreadState::UNKNOWN);
         }
@@ -216,6 +214,7 @@ ThreadFilter::SlotID ThreadFilter::registerThread(int tid) {
     slot->lifecycle_generation.fetch_add(1, std::memory_order_acq_rel);
     slot->recording_epoch.store(0, std::memory_order_relaxed);
     slot->context_window_state.store(0, std::memory_order_relaxed);
+    ensureBlockStateLocked(index);
     if (_block_tracker != nullptr) {
         _block_tracker->resetSlot(index, OSThreadState::UNKNOWN);
     }
@@ -228,6 +227,13 @@ ThreadFilter::SlotID ThreadFilter::registerThread(int tid) {
     }
 
     return index;
+}
+
+void ThreadFilter::ensureBlockStateLocked(SlotID slot_id) {
+    if (_block_tracker != nullptr) {
+        // Failure disables suppression for the slot's chunk, not identity registration.
+        _block_tracker->ensureAllocated(slot_id);
+    }
 }
 
 void ThreadFilter::refreshSlotForRecording(SlotID slot_id, Slot* slot, RecordingEpoch epoch) {
@@ -669,7 +675,7 @@ void ThreadFilter::collect(std::vector<ThreadEntry>& entries) const {
             int slot_tid = slot.nativeTid();
             if (slot_tid != -1 && slot.inContextWindow()) {
                 SlotID slot_id = (chunk_idx << kChunkShift) | slot_idx;
-                entries.push_back({slot_tid, &slot, slot_id, slot.lifecycleGeneration(),
+                entries.push_back({slot_tid, slot_id, &slot, slot.lifecycleGeneration(),
                                    slot.recordingEpoch()});
             }
         }
