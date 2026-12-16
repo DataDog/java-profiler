@@ -233,12 +233,8 @@ ucontext. Restoration requires an aligned interrupted SP within the walk's stack
 bound, above the whole `siginfo_t` and `ucontext_t`.
 Recognized restorers whose saved context is invalid remain marked truncated.
 Linux also permits custom restorers through `SA_RESTORER`
-(`arch/arm64/kernel/signal.c`, `setup_return`). An exact `mov w8/x8, #139;
-svc #0` sequence outside the vDSO stops with truncation when signal CFI is
-absent, preventing the interrupted FP chain from fabricating callers.
-The kernel builds the same signal frame for these restorers. The walker does
-not trust the instruction pair alone to locate it outside the vDSO. It also
-trusts the restorer the kernel reports for a three-argument handler that
+(`arch/arm64/kernel/signal.c`, `setup_return`). Outside the vDSO, the walker
+decodes only at the restorer the kernel reports for a three-argument handler that
 `OS::installSignalHandler` installed. It reads the restorer back with
 `rt_sigaction` right after the install, if the kernel still holds that handler,
 and passes it to `SignalFrame::trustRestorer`; the trust then persists. musl
@@ -247,9 +243,10 @@ wall-clock engine has installed its handler, walks across a nested handler
 continue through that restorer. `OS::replaceCrashHandler` does not set it.
 A row explicitly marked as a signal frame follows its CFI instead. Other syscall
 numbers do not activate this fallback.
-Custom-restorer instruction probes, including anonymous mappings without a
-`CodeCache`, run on every JVM. Their reads go through `SafeAccess`, which the
-profiler's fault handler recovers.
+`decode` compares the pc with these two restorers before it reads any code, so
+other native pcs read no code. Reading it at every native pc would cost a cache
+miss per frame. Any other restorer keeps its CFI or the FP-chain walk, which can
+drop the interrupted frame at that boundary.
 
 The walker does not run the `enterSpecial` decoders below on each sample.
 `ContEntryTable` runs them once, at every instruction offset of the wrapper, and

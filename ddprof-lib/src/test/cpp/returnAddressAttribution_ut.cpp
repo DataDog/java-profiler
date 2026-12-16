@@ -1500,23 +1500,26 @@ asm(
 
 extern "C" void prof_ra_sigreturn_without_signal_cfi(void);
 
-TEST_F(ReturnAddressAttributionTest, UnsupportedSigreturnDoesNotFollowInterruptedFp) {
+// A sigreturn stub outside the vDSO that the kernel did not report for our handlers is not
+// decoded: the walk follows its CFI, as for any other code.
+TEST_F(ReturnAddressAttributionTest, UntrustedSigreturnKeepsItsCfiWalk) {
     VMTestAccessor recovering_vm;
     static uintptr_t scratch[64];
     ucontext_t uc = makeFabricatedContext(reinterpret_cast<const void*>(&prof_ra_sigreturn_without_signal_cfi), scratch, 64);
-    // Model the FP-based fallback with a plausible but unrelated saved PC.
     reinterpret_cast<uintptr_t*>(uc.uc_mcontext.regs[29])[0] = uc.uc_mcontext.regs[29] + 16;
     reinterpret_cast<uintptr_t*>(uc.uc_mcontext.regs[29])[1] = reinterpret_cast<uintptr_t>(&prof_ra_lr_next);
-    StackContext ctx{};
-    bool truncated = false;
-    const void* chain[9];
-    EXPECT_EQ(1, StackWalker::walkDwarf(&uc, chain, 8, &ctx, &truncated));
-    EXPECT_TRUE(truncated);
+    const void* expected = reinterpret_cast<const char*>(&prof_ra_lr_next) - 1;
     // A sample may also land on the syscall instruction itself.
-    uc.uc_mcontext.pc += sizeof(instruction_t);
-    truncated = false;
-    EXPECT_EQ(1, StackWalker::walkDwarf(&uc, chain, 8, &ctx, &truncated));
-    EXPECT_TRUE(truncated);
+    for (int offset : {0, static_cast<int>(sizeof(instruction_t))}) {
+        SCOPED_TRACE(offset);
+        ucontext_t sampled = uc;
+        sampled.uc_mcontext.pc += offset;
+        StackContext ctx{};
+        bool truncated = false;
+        const void* chain[9];
+        ASSERT_GE(StackWalker::walkDwarf(&sampled, chain, 8, &ctx, &truncated), 2);
+        EXPECT_EQ(expected, chain[1]);
+    }
 }
 
 #endif // __aarch64__

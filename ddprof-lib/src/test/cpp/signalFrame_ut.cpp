@@ -164,9 +164,11 @@ TEST_F(SignalFrameTest, DecoderLeavesOutputUnchangedWhenRestorerIsInvalid) {
     alignas(16) SignalStack stack{};
     savedContext(stack);
     SignalFrame result{stack.data(), caller_pc, 16, 32, leaf_code};
+    CodeCache* vdso = Profiler::instance()->findLibraryByAddress(trampoline_code + 1);
+    ASSERT_NE(nullptr, vdso);
     EXPECT_EQ(SignalFrame::Result::INVALID,
-              SignalFrame::decode(custom_restorer + 1, reinterpret_cast<uintptr_t>(stack.data()),
-                                  reinterpret_cast<uintptr_t>(stack.data() + stack.size()), nullptr, result));
+              SignalFrame::decode(trampoline_code + 1, reinterpret_cast<uintptr_t>(stack.data()) + 8,
+                                  reinterpret_cast<uintptr_t>(stack.data() + stack.size()), vdso, result));
     EXPECT_EQ(stack.data(), result.context);
     EXPECT_EQ(caller_pc, result.pc);
     EXPECT_EQ(16u, result.sp);
@@ -263,25 +265,13 @@ TEST_F(SignalFrameTest, DoesNotRestoreAtUnrecognizedVdsoInstruction) {
     EXPECT_TRUE(frame.isInterruptedPC(trampoline_code + 3));
 }
 
-TEST_F(SignalFrameTest, TruncatesAtRestorerOutsideVdso) {
-    alignas(16) SignalStack stack{};
-    savedContext(stack);
-    ucontext_t sampled{};
-    sampled.uc_mcontext.pc = reinterpret_cast<uintptr_t>(custom_restorer + 1);
-    StackFrame frame(&sampled);
-    LeafLink leaf = LeafLink::fromContext(&sampled);
-    WalkPc pc;
-    pc.setReturnAddress(custom_restorer + 1);
-    uintptr_t sp = reinterpret_cast<uintptr_t>(stack.data()), fp = 0;
-    bool truncated = false;
-    EXPECT_FALSE(step(pc, sp, fp, reinterpret_cast<uintptr_t>(stack.data() + stack.size()), leaf, frame, &truncated));
-    EXPECT_TRUE(truncated);
-    EXPECT_TRUE(frame.isInterruptedPC(custom_restorer + 1));
-}
-
 TEST_F(SignalFrameTest, RecoversAtTheTrustedRestorerOutsideVdso) {
     TrustedRestorerScope trusted(kernel_restorer + 1);
+    // HotSpot, OpenJ9, and neither (Zing): recovery does not depend on the VM.
+    for (int vm : {0, 1, 2})
     for (int instruction : {1, 2}) {
+        SCOPED_TRACE(vm);
+        VMTestAccessor vm_kind(vm == 0, vm == 1);
         alignas(16) SignalStack stack{};
         auto* saved = savedContext(stack);
         ucontext_t sampled{};
@@ -298,13 +288,13 @@ TEST_F(SignalFrameTest, RecoversAtTheTrustedRestorerOutsideVdso) {
         EXPECT_EQ(saved->uc_mcontext.sp, sp);
         EXPECT_EQ(reinterpret_cast<uintptr_t>(caller_pc), frame.link());
     }
-    // The same instruction pair elsewhere, or a pair starting one word before the trusted address, truncates.
+    // The same instruction pair elsewhere, or a pair starting one word before the trusted address, is not decoded.
     for (bool shifted : {false, true}) {
         TrustedRestorerScope moved(shifted ? kernel_restorer + 2 : kernel_restorer + 1);
         alignas(16) SignalStack stack{};
         savedContext(stack);
         SignalFrame result{};
-        EXPECT_EQ(SignalFrame::Result::INVALID,
+        EXPECT_EQ(SignalFrame::Result::NOT_SIGNAL,
                   SignalFrame::decode(shifted ? kernel_restorer + 1 : custom_restorer + 1,
                                       reinterpret_cast<uintptr_t>(stack.data()),
                                       reinterpret_cast<uintptr_t>(stack.data() + stack.size()), nullptr, result));
@@ -369,6 +359,7 @@ TEST_F(SignalFrameTest, SuccessfulRecoveryPreservesPriorTruncation) {
 }
 
 TEST_F(SignalFrameTest, OtherSyscallsRetainNormalCfiWithoutTruncation) {
+    TrustedRestorerScope trusted(other_syscall_code + 1);
     alignas(16) SignalStack stack{};
     ucontext_t sampled{};
     sampled.uc_mcontext.pc = reinterpret_cast<uintptr_t>(other_syscall_code + 1);
@@ -386,33 +377,43 @@ TEST_F(SignalFrameTest, OtherSyscallsRetainNormalCfiWithoutTruncation) {
     EXPECT_TRUE(frame.isInterruptedPC(other_syscall_code + 1));
 }
 
-TEST_F(SignalFrameTest, UnregisteredRestorersStopWithTruncationOnEveryVm) {
-    // HotSpot, OpenJ9, and neither (Zing).
-    for (int vm : {0, 1, 2}) {
-        SCOPED_TRACE(vm);
-        VMTestAccessor vm_kind(vm == 0, vm == 1);
-        for (int instruction : {1, 2}) {
-            alignas(16) uintptr_t stack[32]{};
-            uintptr_t sp = reinterpret_cast<uintptr_t>(stack), fp = reinterpret_cast<uintptr_t>(stack + 4);
-            stack[4] = fp + 16;
-            stack[5] = reinterpret_cast<uintptr_t>(caller_pc);
-            ucontext_t sampled{};
-            sampled.uc_mcontext.pc = reinterpret_cast<uintptr_t>(unregistered_restorer + instruction);
-            StackFrame frame(&sampled);
-            LeafLink leaf = LeafLink::fromContext(&sampled);
-            WalkPc pc;
-            pc.setExactAddress(unregistered_restorer + instruction);
-            ASSERT_EQ(nullptr, Profiler::instance()->findLibraryByAddress(pc.attribution()));
-            bool truncated = false;
-            EXPECT_FALSE(step(pc, sp, fp, reinterpret_cast<uintptr_t>(stack + 32), leaf, frame, &truncated));
-            EXPECT_TRUE(truncated);
-            EXPECT_EQ(unregistered_restorer + instruction, pc.raw());
-        }
+TEST_F(SignalFrameTest, UntrustedRestorersKeepTheFpWalk) {
+    TrustedRestorerScope trusted(kernel_restorer + 1);
+    for (const uint32_t* restorer : {static_cast<const uint32_t*>(custom_restorer),
+                                     static_cast<const uint32_t*>(unregistered_restorer)})
+    for (int instruction : {1, 2}) {
+        alignas(16) uintptr_t stack[32]{};
+        uintptr_t sp = reinterpret_cast<uintptr_t>(stack), fp = reinterpret_cast<uintptr_t>(stack + 4);
+        stack[4] = fp + 16;
+        stack[5] = reinterpret_cast<uintptr_t>(caller_pc);
+        ucontext_t sampled{};
+        sampled.uc_mcontext.pc = reinterpret_cast<uintptr_t>(restorer + instruction);
+        StackFrame frame(&sampled);
+        LeafLink leaf = LeafLink::fromContext(&sampled);
+        WalkPc pc;
+        pc.setExactAddress(restorer + instruction);
+        bool truncated = false;
+        EXPECT_TRUE(step(pc, sp, fp, reinterpret_cast<uintptr_t>(stack + 32), leaf, frame, &truncated));
+        EXPECT_FALSE(truncated);
+        EXPECT_EQ(caller_pc, pc.raw());
+        EXPECT_TRUE(frame.isInterruptedPC(restorer + instruction)) << "the sampled context is kept";
     }
 }
 
-TEST_F(SignalFrameTest, UnreadableCodeIsNotASignalFrameOnEveryVm) {
-    ScopedSafeAccessHandler handler("SignalFrameTest.UnreadableCodeIsNotASignalFrameOnEveryVm");
+// Without a SafeAccess handler a code read here would crash the test.
+TEST_F(SignalFrameTest, OrdinaryNativePcsReadNoCode) {
+    TrustedRestorerScope trusted(kernel_restorer + 1);
+    alignas(16) SignalStack stack{};
+    const void* unmapped = reinterpret_cast<const void*>(0x5a5f00000908ULL);
+    SignalFrame result{stack.data(), caller_pc, 16, 32, leaf_code};
+    EXPECT_EQ(SignalFrame::Result::NOT_SIGNAL,
+              SignalFrame::decode(unmapped, reinterpret_cast<uintptr_t>(stack.data()),
+                                  reinterpret_cast<uintptr_t>(stack.data() + stack.size()), nullptr, result));
+    EXPECT_EQ(caller_pc, result.pc);
+}
+
+TEST_F(SignalFrameTest, UnreadableCodeAtTheTrustedRestorerIsNotASignalFrame) {
+    ScopedSafeAccessHandler handler("SignalFrameTest.UnreadableCodeAtTheTrustedRestorerIsNotASignalFrame");
     GuardedPage page;
     ASSERT_TRUE(page.ok());
     // A mov w8, #139 in the last readable word, so the svc probe lands on the guard page.
@@ -420,15 +421,12 @@ TEST_F(SignalFrameTest, UnreadableCodeIsNotASignalFrameOnEveryVm) {
     guard[-1] = 0x52801168;
     alignas(16) SignalStack stack{};
     savedContext(stack);
-    for (int vm : {0, 1, 2}) {
-        SCOPED_TRACE(vm);
-        VMTestAccessor vm_kind(vm == 0, vm == 1);
-        for (const uint32_t* pc : {static_cast<const uint32_t*>(guard), static_cast<const uint32_t*>(guard - 1)}) {
-            SignalFrame result{};
-            EXPECT_EQ(SignalFrame::Result::NOT_SIGNAL,
-                      SignalFrame::decode(pc, reinterpret_cast<uintptr_t>(stack.data()),
-                                          reinterpret_cast<uintptr_t>(stack.data() + stack.size()), nullptr, result));
-        }
+    for (const uint32_t* pc : {static_cast<const uint32_t*>(guard), static_cast<const uint32_t*>(guard - 1)}) {
+        TrustedRestorerScope trusted(pc);
+        SignalFrame result{};
+        EXPECT_EQ(SignalFrame::Result::NOT_SIGNAL,
+                  SignalFrame::decode(pc, reinterpret_cast<uintptr_t>(stack.data()),
+                                      reinterpret_cast<uintptr_t>(stack.data() + stack.size()), nullptr, result));
     }
 }
 } // namespace
