@@ -298,17 +298,34 @@ def autofill(cwd, base, mode):
                                                   for s, b in commits)
 
 
+SHELL_PUNCTUATION = "();<>|&\n"
+
+
 def shell_words(text):
-    """`text` split into shell words, with each unquoted operator, redirection and newline
-    as its own token; None when the quoting does not parse."""
+    """`text` split into shell words, with punctuation tokenized separately when
+    unquoted; None when the quoting does not parse."""
     try:
-        lexer = shlex.shlex(text, posix=True, punctuation_chars="();<>|&\n")
+        lexer = shlex.shlex(text, posix=True, punctuation_chars=SHELL_PUNCTUATION)
         lexer.whitespace = " \t\r"
         lexer.commenters = ""
         lexer.whitespace_split = True
         return list(lexer)
     except ValueError:
         return None
+
+
+def first_command_args(tokens):
+    """Keep arguments before a shell operator, redirection, newline or comment.
+
+    shlex loses quote provenance, so a word that looks like shell punctuation also
+    ends the command; an empty quoted argument is a value, not an operator.
+    """
+    for i, t in enumerate(tokens):
+        if (t and set(t).issubset(SHELL_PUNCTUATION)) or t.startswith("#"):
+            # shlex splits `2>&1` into "2", ">&", "1": the fd number is not an argument.
+            fd = i > 0 and t[:1] in "<>" and tokens[i - 1].isdigit()
+            return tokens[:i - 1 if fd else i]
+    return tokens
 
 
 def foreign_target(command, top):
@@ -443,15 +460,7 @@ def pr_text(rest, cwd):
     tokens = shell_words(rest)
     if tokens is None:
         return None
-    # The command ends at any unquoted operator, redirection, newline or comment. A quoted
-    # value that looks like one also ends it, and parse_flags then reports the missing value.
-    for i, t in enumerate(tokens):
-        if set(t) <= set("();<>|&\n") or t.startswith("#"):
-            # shlex splits `2>&1` into "2", ">&", "1": the fd number is not an argument.
-            fd = i > 0 and t[:1] in "<>" and tokens[i - 1].isdigit()
-            tokens = tokens[:i - 1 if fd else i]
-            break
-    parsed = parse_flags(tokens)
+    parsed = parse_flags(first_command_args(tokens))
     if parsed is None:
         return None
     values, others = parsed
@@ -646,17 +655,8 @@ def edit_flags(tokens):
     """({long flag: [values]}, [selectors]) for a `gh pr edit` argument list, or None
     when a value flag lacks its value, or an unknown short flag or cluster appears — a
     command the parse cannot judge must not be gated on a guess."""
+    tokens = first_command_args(tokens)
     values, selectors, i = {}, [], 0
-    # The gh command ends at any unquoted operator, redirection or comment, as in
-    # pr_text: tokens after one belong to the shell, never to gh, so they are neither
-    # selectors (which would fail the parse open and skip the check) nor arguments.
-    for i, t in enumerate(tokens):
-        if set(t) <= set("();<>|&\n") or t.startswith("#") or t in ("&&", "||", "<<<"):
-            # shlex splits `2>&1` into "2", ">&", "1": the fd number is not an argument.
-            fd = i > 0 and t[:1] in "<>" and tokens[i - 1].isdigit()
-            tokens = tokens[:i - 1 if fd else i]
-            break
-    i = 0
     while i < len(tokens):
         t = tokens[i]
         if t.startswith("--"):
@@ -776,8 +776,11 @@ def edit_reason(top, cwd, args_text, pre_text, policy_commit=None):
     labels.discard(None)
     labels.discard("")
     actor = pr.get("author") or {}
+    # Raw GraphQL carries the actor type; gh pr view exports an is_bot boolean instead.
+    is_bot = (actor["__typename"] == "Bot" if "__typename" in actor
+              else actor.get("is_bot") is True)
     return conventions_reason(top, body, sorted(labels), author=actor.get("login") or "",
-                              is_bot=bool(actor.get("is_bot")), prefix="after this edit, ",
+                              is_bot=is_bot, prefix="after this edit, ",
                               policy_commit=policy_commit)
 
 

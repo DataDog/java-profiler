@@ -1026,10 +1026,13 @@ mk_graphql() {
                   labels:{nodes:[$l[]|{name:.}]},
                   commits:{nodes:[{commit:{committedDate:$co}}]}}}}'
 }
-mk_edit_json() { # mk_edit_json <bodyfile> <labels-json> [crossrepo] [url]
+# A null in labels-json stands for a label object with no name field.
+mk_edit_json() { # mk_edit_json <bodyfile> <labels-json> [crossrepo] [url] [author-json]
+  local user='{"login":"t","is_bot":false,"id":"U_test","name":"Test User"}'
   jq -n --rawfile b "$1" --argjson l "$2" --arg x "${3:-false}" \
     --arg url "${4:-https://github.com/DataDog/java-profiler/pull/12}" \
-    '{body:$b, labels:[$l[]|{name:.}], author:{login:"t", is_bot:false},
+    --argjson author "${5:-$user}" \
+    '{body:$b, labels:[$l[]|if . == null then {} else {name:.} end], author:$author,
       url:$url, isCrossRepository:($x=="true")}'
 }
 HEAD_OID=$(git rev-parse HEAD)
@@ -1044,14 +1047,16 @@ expect "hook reads comma-separated labels" 0 "" \
   hook "gh pr create --title Fix --body-file conv-body.md -l AI,human_review:recommended"
 expect "hook blocks a create with a wrong label" 2 "$CONV_MSG" \
   hook "gh pr create --title Fix --body-file conv-body.md -l human_review:mandatory"
-expect "hook's create block names the fork exemption" 2 "CI exempts fork PRs from this check" \
-  hook "gh pr create --title Fix --body-file no-review.md -l human_review:recommended"
 expect "hook blocks a create without the assessment" 2 "$CONV_MSG" \
   hook "gh pr create --title Fix --body-file no-review.md -l human_review:recommended"
+grep -Fxq "Creating a fork PR (gh's fork prompt)? CI exempts fork PRs from this check." \
+  "$TEMP_DIR/err" && pass || fail "the create block must put the fork hint on its own line"
 expect "hook reads attached long title and body and judges the body" 2 "$CONV_MSG" \
   hook 'gh pr create --title="Fix PROF-7" --body="no sections here"'
 expect "hook strips the separator from an attached short body" 0 "" \
   hook "gh pr create -t=Fix -b='$CONV_BODY' -l human_review:recommended"
+expect "hook judges a quoted empty create body" 2 "$CONV_MSG" \
+  hook 'gh pr create --title "Fix PROF-7" --body ""'
 expect "hook treats a bare -b= as a supplied body, not a prompt" 2 "$CONV_MSG" \
   hook 'gh pr create -t="Fix PROF-7" -b='
 expect "hook treats a bare -t= as a supplied title, not a prompt" 2 "$TICKET_MSG" \
@@ -1076,10 +1081,26 @@ expect "hook allows an edit that keeps the conventions" 0 "" \
 expect "hook blocks an edit that drops the assessment" 2 "$CONV_MSG" \
   hook "gh pr edit 12 --body-file no-review.md"
 expect "hook judges a literal --body edit" 2 "$CONV_MSG" hook 'gh pr edit 12 --body "no sections here"'
+expect "hook judges a quoted empty edit body" 2 "$CONV_MSG" hook 'gh pr edit 12 --body ""'
 expect "hook parses --repo before the selector" 2 "$CONV_MSG" \
   hook "gh pr edit --repo DataDog/java-profiler 12 --body-file no-review.md"
 expect "hook allows -R naming this repository" 0 "" \
   hook "gh pr edit 12 -R DataDog/java-profiler --body-file conv-body.md"
+VIEW_EDIT_JSON=$(mk_edit_json conv-body.md '[null,"human_review:recommended"]')
+expect "hook ignores a nameless label and still judges the edit" 2 "$CONV_MSG" \
+  hook "gh pr edit 12 --body-file no-review.md"
+VIEW_EDIT_JSON=$(mk_edit_json no-review.md '["human_review:recommended"]' false '' \
+  '{"login":"automation","__typename":"Bot"}')
+expect "hook exempts a Bot-typed edit without a bot-style login" 0 "" \
+  hook "gh pr edit 12 --body-file no-review.md"
+VIEW_EDIT_JSON=$(mk_edit_json no-review.md '["human_review:recommended"]' false '' \
+  '{"login":"app/automation","is_bot":true}')
+expect "hook exempts an edit with gh's CLI bot author shape" 0 "" \
+  hook "gh pr edit 12 --body-file no-review.md"
+VIEW_EDIT_JSON=$(mk_edit_json no-review.md '["human_review:recommended"]' false \
+  https://github.com/DataDog/java-profiler.git/pull/12)
+expect "hook gates an edit when the resolved repository URL has a .git suffix" 2 "$CONV_MSG" \
+  hook "gh pr edit 12 --body-file no-review.md"
 VIEW_EDIT_JSON=$(mk_edit_json no-review.md '["human_review:recommended"]' true)
 expect "hook exempts a fork edit even when its URL names the protected repository" 0 "" \
   hook "gh pr edit 12 --body-file no-review.md"
