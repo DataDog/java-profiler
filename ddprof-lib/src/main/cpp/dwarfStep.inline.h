@@ -1,6 +1,6 @@
 /*
  * Copyright The async-profiler authors
- * Copyright 2026 Datadog, Inc
+ * Copyright 2026, Datadog, Inc.
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -12,11 +12,24 @@
 #include "faultInjection.h"
 #include "profiler.h"
 #include "safeAccess.h"
+#include "signalFrame.h"
 #include "stackFrame.h"
 #include "stackWalker.inline.h"
 
-// The interrupted frame's registers, captured once by a walker that has a real
-// ucontext. LR holds a return address only for that frame: once the walk has
+// True when the frame's registers describe walk_pc: the sampled leaf, or a context
+// restored at a signal frame. Only then may LR-based recovery read frame.link().
+inline bool atInterruptedContext(StackFrame& frame, const WalkPc& walk_pc) {
+    return !walk_pc.isReturnAddress() && frame.isInterruptedPC(walk_pc.raw());
+}
+
+// The LR a Java walk needs at walk_pc: a signal-restored context's own LR, else 0
+// (keep the sampled one).
+inline uintptr_t restoredLink(StackFrame& frame, const WalkPc& walk_pc, int depth) {
+    return depth > 0 && atInterruptedContext(frame, walk_pc) ? frame.link() : 0;
+}
+
+// The interrupted frame's registers: the sampled ucontext, or a context restored at
+// a signal frame. LR holds a return address only for that frame: once the walk has
 // moved off it (or a stub unwind consumed LR), the value belongs to no frame.
 struct LeafLink {
     const void* pc;
@@ -48,6 +61,11 @@ struct LeafLink {
 // Advances sp/fp/walk_pc from the current frame to its caller. Returns false
 // where the walk must stop -- an unusable CFA rule, an implausible sp or fp,
 // or no forward progress -- and true when the caller may record another frame.
+// A recognized Linux arm64 signal trampoline also replaces the frame view
+// with the interrupted ucontext, preserving its LR and exact PC. Neither
+// ucontext is modified.
+// Recognized restorers without usable context/CFI stop with *truncated set,
+// when that optional result pointer is available.
 // On a false return sp/fp/walk_pc may already have been partly updated; both
 // callers stop the walk, so no caller observes that.
 //
@@ -61,8 +79,8 @@ struct LeafLink {
 // instrumentation it exists to avoid.
 __attribute__((always_inline))
 inline bool advanceDwarfFrame(WalkPc& walk_pc, uintptr_t& sp, uintptr_t& fp,
-                              uintptr_t bottom, const LeafLink& leaf,
-                              Profiler* profiler) {
+                              uintptr_t bottom, LeafLink& leaf, StackFrame& frame,
+                              Profiler* profiler, bool* truncated = nullptr) {
     using StackWalkValidation::inDeadZone;
     using StackWalkValidation::aligned;
     using StackWalkValidation::MAX_FRAME_SIZE;
@@ -77,6 +95,23 @@ inline bool advanceDwarfFrame(WalkPc& walk_pc, uintptr_t& sp, uintptr_t& fp,
     uintptr_t prev_sp = sp;
     CodeCache* cc = profiler->findLibraryByAddress(attribution_pc);
     FrameDesc f = cc != NULL ? cc->findFrameDesc(attribution_pc) : FrameDesc::fallback_default_frame();
+    if (!f.isSignalFrame()) {
+        SignalFrame signal_frame;
+        SignalFrame::Result result = SignalFrame::decode(walk_pc.raw(), sp, bottom, cc, signal_frame);
+        if (result == SignalFrame::Result::INVALID) {
+            if (truncated != nullptr) *truncated = true;
+            return false;
+        }
+        if (result == SignalFrame::Result::RECOVERED) {
+            sp = signal_frame.sp;
+            fp = signal_frame.fp;
+            walk_pc.setExactAddress(signal_frame.pc);
+            frame = StackFrame(signal_frame.context);
+            // The restored context's LR belongs to the walk while it stands at that pc and sp.
+            leaf = LeafLink{signal_frame.pc, signal_frame.sp, signal_frame.lr, true};
+            return true;
+        }
+    }
 
     u8 cfa_reg = (u8)f.cfa;
     int cfa_off = f.cfa >> 8;

@@ -225,6 +225,16 @@ TEST(ReturnAddressAttributionCharacterizationTest, MarkVisibleAtAdjustedBoundary
 #include "stackWalker.inline.h"
 #include "threadLocalData.inline.h"
 
+class VMTestAccessor {
+    bool _old_hotspot = VM::_hotspot;
+
+public:
+    VMTestAccessor() { VM::_hotspot = true; }
+    ~VMTestAccessor() { VM::_hotspot = _old_hotspot; }
+    VMTestAccessor(const VMTestAccessor&) = delete;
+    VMTestAccessor& operator=(const VMTestAccessor&) = delete;
+};
+
 [[maybe_unused]] static long long* _return_addr_attr_ut_counters_init = Counters::getCounters();
 
 // Each gating test below (Test1/3/4/5/6) has toolchain-dependent preconditions
@@ -1137,7 +1147,8 @@ TEST_F(ReturnAddressAttributionTest, Test4_DwRegPltArmUsesAttributionAddress) {
 // ReturnAddressAttributionCharacterizationTest.
 
 // ===========================================================================
-// Test 5 -- DW_PC_OFFSET sets pc_is_ra = true (coverage row 6).
+// Test 5 -- DW_PC_OFFSET sets pc_is_ra = true (coverage row 6). On aarch64,
+// where DW_OP_breg30 names LR, the same CFI ends the walk at the leaf.
 // ===========================================================================
 
 #if defined(__x86_64__)
@@ -1223,21 +1234,20 @@ TEST_F(ReturnAddressAttributionTest, Test5_DwPcOffsetSetsFlag) {
 #if !defined(__x86_64__) && !defined(__aarch64__)
     GTEST_SKIP() << "DW_PC_OFFSET fixture only implemented for x86_64/aarch64";
 #else
-    // Precondition: adjacency, and that the .cfi_escape round-tripped into a
-    // DW_PC_OFFSET row through ElfParser.
-    if ((const void*)&prof_ra_pcoff_next != (const void*)((const char*)&prof_ra_pcoff_fn + kPcOffsetK)) {
-        GTEST_SKIP() << "assembler/linker inserted padding after prof_ra_pcoff_fn; "
-                      << "this build cannot exhibit the DW_PC_OFFSET path";
-    }
-
+    // Precondition: the .cfi_escape round-tripped through ElfParser. The
+    // DW_PC_OFFSET case also needs prof_ra_pcoff_next right after the function.
     CodeCache* lib = Libraries::instance()->findLibraryByAddress((const void*)&prof_ra_pcoff_fn);
     if (lib == nullptr) {
-        GTEST_SKIP() << "prof_ra_pcoff_fn not visible to findLibraryByAddress; degrading -- "
-                      << "stackWalker.cpp:198-199 ships with no gating coverage in this build, "
-                      << "verified by inspection against dwarf.cpp only. Record this in the PR.";
+        GTEST_SKIP() << "prof_ra_pcoff_fn not visible to findLibraryByAddress; the walker's "
+                      << "PC-expression path has no gating coverage in this build";
     }
     FrameDesc row = lib->findFrameDesc((const void*)&prof_ra_pcoff_fn);
-    if (!(row.fp_off & DW_PC_OFFSET) || (row.fp_off >> 1) != kPcOffsetK) {
+    if (!DW_PC_EXPRESSION_SUPPORTED) {
+        ASSERT_FALSE(row.fp_off & DW_PC_OFFSET) << "a DW_OP_breg30 expression must not be applied to the pc";
+    } else if ((const void*)&prof_ra_pcoff_next != (const void*)((const char*)&prof_ra_pcoff_fn + kPcOffsetK)) {
+        GTEST_SKIP() << "assembler/linker inserted padding after prof_ra_pcoff_fn; "
+                      << "this build cannot exhibit the DW_PC_OFFSET path";
+    } else if (!(row.fp_off & DW_PC_OFFSET) || (row.fp_off >> 1) != kPcOffsetK) {
         GTEST_SKIP() << "the .cfi_escape DW_CFA_val_expression row did not round-trip as "
                       << "DW_PC_OFFSET with offset " << kPcOffsetK << " (observed fp_off="
                       << row.fp_off << ") -- degrading per the tester plan, record the gap in the PR";
@@ -1250,6 +1260,14 @@ TEST_F(ReturnAddressAttributionTest, Test5_DwPcOffsetSetsFlag) {
     const void* chain[8 + 1];
     int depth = StackWalker::walkDwarf(&uc, chain, 8, &ctx, &truncated);
 
+    if (!DW_PC_EXPRESSION_SUPPORTED) {
+        // DW_OP_breg30 names LR: the walk stops at the leaf instead of inventing a caller.
+        // Not a pc_is_ra assertion, so it does not count toward g_gating_assertions_reached.
+        ASSERT_EQ(1, depth) << "observed cfa=" << row.cfa;
+        EXPECT_EQ((const void*)&prof_ra_pcoff_fn, chain[0]);
+        EXPECT_FALSE(truncated);
+        return;
+    }
     ASSERT_GE(depth, 2);
     // The ucontext leaf is byte-exact and NOT adjusted.
     ASSERT_EQ((const void*)&prof_ra_pcoff_fn, chain[0]);
@@ -1285,6 +1303,9 @@ TEST_F(ReturnAddressAttributionTest, Test5b_DwPcOffsetAppliesOffsetToRawPc) {
 #if !defined(__x86_64__) && !defined(__aarch64__)
     GTEST_SKIP() << "DW_PC_OFFSET fixture only implemented for x86_64/aarch64";
 #else
+    if (!DW_PC_EXPRESSION_SUPPORTED) {
+        GTEST_SKIP() << "no DW_PC_OFFSET rows on this architecture; Test5 asserts the walk stops";
+    }
     CodeCache* lib = Libraries::instance()->findLibraryByAddress((const void*)&prof_ra_pcoff_fn);
     if (lib == nullptr) {
         GTEST_SKIP() << "prof_ra_pcoff_fn not visible to findLibraryByAddress in this build";
@@ -1420,6 +1441,89 @@ TEST_F(ReturnAddressAttributionTest, Test6_LinkRegisterRecoverySetsFlag) {
 #endif  // __aarch64__
 }
 
+#if defined(__aarch64__)
+
+asm(
+    ".text\n"
+    ".globl prof_ra_restored_lr_fn\n"
+    ".type prof_ra_restored_lr_fn,%function\n"
+"prof_ra_restored_lr_fn:\n"
+    ".cfi_startproc\n"
+    "stp x29, x30, [sp, #-32]!\n"
+    ".cfi_def_cfa_offset 32\n"
+    ".cfi_offset 29, -32\n"
+    ".cfi_offset 30, -24\n"
+    "ldp x29, x30, [sp], #32\n"
+    ".cfi_restore 29\n"
+    ".cfi_restore 30\n"
+    ".cfi_def_cfa_offset 0\n"
+    ".globl prof_ra_restored_lr_pc\n"
+"prof_ra_restored_lr_pc:\n"
+    "nop\n"
+    "ret\n"
+    ".cfi_endproc\n"
+    ".size prof_ra_restored_lr_fn, .-prof_ra_restored_lr_fn\n"
+);
+
+extern "C" void prof_ra_restored_lr_pc(void);
+
+TEST_F(ReturnAddressAttributionTest, RestoredLinkRegisterIgnoresStaleStackSlot) {
+    static uintptr_t scratch[64];
+    ucontext_t uc = makeFabricatedContext(reinterpret_cast<const void*>(&prof_ra_restored_lr_pc), scratch, 64);
+    uc.uc_mcontext.regs[30] = reinterpret_cast<unsigned long>(&prof_ra_lr_next);
+    // A signal can overwrite the callee's old LR slot after SP is restored.
+    // Populate it with a plausible code address to expose a phantom caller.
+    reinterpret_cast<uintptr_t*>(uc.uc_mcontext.sp)[-3] = reinterpret_cast<uintptr_t>(&prof_ra_lr_fn) + 1;
+    StackContext ctx{};
+    bool truncated = false;
+    const void* chain[9];
+    int depth = StackWalker::walkDwarf(&uc, chain, 8, &ctx, &truncated);
+    ASSERT_GE(depth, 2);
+    EXPECT_EQ(reinterpret_cast<const void*>(&prof_ra_restored_lr_pc), chain[0]);
+    EXPECT_EQ(reinterpret_cast<const char*>(&prof_ra_lr_next) - 1, chain[1]);
+}
+
+asm(
+    ".text\n"
+    ".globl prof_ra_sigreturn_without_signal_cfi\n"
+    ".type prof_ra_sigreturn_without_signal_cfi,%function\n"
+"prof_ra_sigreturn_without_signal_cfi:\n"
+    ".cfi_startproc\n"
+    ".cfi_def_cfa x29, 0\n"
+    ".cfi_offset 29, 0\n"
+    ".cfi_offset 30, 8\n"
+    "mov x8, #139\n"
+    "svc #0\n"
+    ".cfi_endproc\n"
+    ".size prof_ra_sigreturn_without_signal_cfi, .-prof_ra_sigreturn_without_signal_cfi\n"
+);
+
+extern "C" void prof_ra_sigreturn_without_signal_cfi(void);
+
+// A sigreturn stub outside the vDSO that the kernel did not report for our handlers is not
+// decoded: the walk follows its CFI, as for any other code.
+TEST_F(ReturnAddressAttributionTest, UntrustedSigreturnKeepsItsCfiWalk) {
+    VMTestAccessor recovering_vm;
+    static uintptr_t scratch[64];
+    ucontext_t uc = makeFabricatedContext(reinterpret_cast<const void*>(&prof_ra_sigreturn_without_signal_cfi), scratch, 64);
+    reinterpret_cast<uintptr_t*>(uc.uc_mcontext.regs[29])[0] = uc.uc_mcontext.regs[29] + 16;
+    reinterpret_cast<uintptr_t*>(uc.uc_mcontext.regs[29])[1] = reinterpret_cast<uintptr_t>(&prof_ra_lr_next);
+    const void* expected = reinterpret_cast<const char*>(&prof_ra_lr_next) - 1;
+    // A sample may also land on the syscall instruction itself.
+    for (int offset : {0, static_cast<int>(sizeof(instruction_t))}) {
+        SCOPED_TRACE(offset);
+        ucontext_t sampled = uc;
+        sampled.uc_mcontext.pc += offset;
+        StackContext ctx{};
+        bool truncated = false;
+        const void* chain[9];
+        ASSERT_GE(StackWalker::walkDwarf(&sampled, chain, 8, &ctx, &truncated), 2);
+        EXPECT_EQ(expected, chain[1]);
+    }
+}
+
+#endif // __aarch64__
+
 // ===========================================================================
 // Test 8 -- A signal-frame row suppresses the attribution adjustment
 // (DWARF CIE augmentation 'S', emitted by .cfi_signal_frame).
@@ -1454,8 +1558,10 @@ asm(
     ".cfi_startproc\n"
     ".cfi_signal_frame\n"
     ".cfi_def_cfa sp, 16\n"
-    ".cfi_offset x30, -8\n"  // the planted return-address slot, not LR
-    "nop\nnop\n"
+    // Signal CFI takes precedence over conservative syscall recognition.
+    ".cfi_offset 30, -8\n"
+    "mov x8, #139\n"
+    "svc #0\n"
     ".cfi_endproc\n"
     ".size prof_ra_sig_seed, .-prof_ra_sig_seed\n"
 );

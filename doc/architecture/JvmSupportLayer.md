@@ -181,6 +181,77 @@ walker, with raw `Method*` frames, and with lazy jmethodID resolution.
 | `klassRegistry.{h,cpp}` | Redefinition marks keyed by `Klass*` for `fjmethodid=lazy` (`HotspotSupport::_klass_registry`, `hotspotSupport.h:161`) |
 | `klassTraceId.{h,cpp}` | Finds `Klass::_trace_id` by probing, so a stale raw frame can be told apart from a class that reused the same `Klass*` |
 
+Native DWARF steps are shared by `StackWalker::walkDwarf` and the VM walker
+through `dwarfStep.inline.h`. An FDE starts from the CFA, FP and return-address
+rules of its CIE's initial instructions. When the CIE sets no return-address
+rule, the return address is in LR on arm64, and PLT leaf descriptors use the
+same rule. Compact and
+extended `DW_CFA_restore` for FP or the return address restore the CIE-defined
+rule, including a non-default stack offset;
+`DW_CFA_same_value` also keeps the return address in LR, as does a
+`DW_CFA_val_expression` of exactly `DW_OP_breg30 0` in its canonical encoding.
+Any other return-address expression on arm64 ends the walk. A saved return-address
+slot applies only while its CFI offset rule is active. On x64 the initial
+return address remains at CFA-8. LR is read only where the registers describe the
+current PC: the sampled leaf, or a context restored at a signal frame. Recovered
+PCs retain the normal return-address attribution and PAC stripping.
+
+For arm64 compiled callers, `StackFrame::adjustSP()` also accounts for temporary
+16-byte argument or register-save areas outside the nmethod's fixed frame.
+C1 subtype checks and VM-leaf calls are recognized at their pending stack pop,
+with a matching push before the call. A bounded scan allows far-call address
+setup between the push and call; it stops at the method entry and rejects
+unrelated instructions and fixed FP/LR saves. Continuation-entry spills use
+their separate entry-phase decoder before ordinary compiled-frame dispatch.
+C1 object-arraycopy has a second live save area around its subtype-check call.
+Matching pair pops on both paths of the following result branch establish the
+additional 16 bytes; the branch-target probe is bounded to 1,024 bytes.
+
+Interrupted arm64 JNI wrappers use their generated register-save phases rather
+than the complete frame size. Before the local-storage subtraction, only the
+saved FP/LR pair is popped. The bounded normal tail decoder requires
+`mov sp, fp; ldp fp, lr, [sp], #16`, optional LR authentication, the thread's
+pending-exception load, its conditional branch and `ret`. At the pending `ldp`
+it restores the two live stack words; later phases use the interrupted LR and
+never read the saved pair below the restored SP. The epilogue repair applies to
+exact interrupted PCs, while recovered return addresses keep the normal
+compiled-frame path.
+
+Current Linux arm64 kernels ship no DWARF metadata for the vDSO's
+`__kernel_rt_sigreturn`. A kernel that marks it as a signal frame takes the CFI
+path instead. `SignalFrame::decode` in `signalFrame_linux.cpp` recognizes its
+instruction pair and validates the `siginfo_t`/`ucontext_t` layout before
+returning saved registers.
+
+The shared native step applies recovered PC, SP, FP and register-context provenance;
+unsupported ABIs return `NOT_SIGNAL` without probing code or stack memory.
+
+The interrupted PC is exact; its LR can seed the next leaf after native handler
+frames were recorded. The VM walker also recognizes interrupted Java entry,
+interpreter, epilogue and vtable phases after that prefix.
+
+Invalid instructions or saved registers reject recovery without modifying either
+ucontext. Restoration requires an aligned interrupted SP within the walk's stack
+bound, above the whole `siginfo_t` and `ucontext_t`.
+Recognized restorers whose saved context is invalid remain marked truncated.
+Linux also permits custom restorers through `SA_RESTORER`
+(`arch/arm64/kernel/signal.c`, `setup_return`). Outside the vDSO, the walker
+decodes only at the restorer the kernel reports for a three-argument handler that
+`OS::installSignalHandler` installed. It reads the restorer back with
+`rt_sigaction` right after the install, if the kernel still holds that handler,
+and passes it to `SignalFrame::trustRestorer`; the trust then persists. musl
+always installs its own `__restore_rt`. On musl arm64, once the CPU or
+wall-clock engine has installed its handler, walks across a nested handler
+continue through that restorer. `OS::replaceCrashHandler` does not set it.
+A row explicitly marked as a signal frame follows its CFI instead. Other syscall
+numbers do not activate this fallback.
+`decode` reads code only in the vDSO and at the trusted restorer. Elsewhere it
+compares the pc with the trusted restorer before any read, because reading code
+at every native pc would cost a cache miss per frame. Any other restorer keeps
+its CFI or the FP-chain walk. Without signal CFI, the FP-chain walk continues
+from the interrupted LR in the kernel's frame record instead of the exact pc,
+so frames at that boundary can be missing or misattributed.
+
 The walker does not run the `enterSpecial` decoders below on each sample.
 `ContEntryTable` runs them once, at every instruction offset of the wrapper, and
 publishes the result with release/acquire. The first walker that reaches the
