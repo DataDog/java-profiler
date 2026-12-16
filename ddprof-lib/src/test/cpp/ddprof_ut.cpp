@@ -220,6 +220,23 @@ static DdprofGlobalSetup ddprof_global_setup;
         ASSERT_EQ(-1, info.nativeThreadForJavaId(22));
     }
 
+    TEST(ThreadInfoTest, testJavaToNativeReapDead) {
+        // Threads that terminate while the profiler is stopped post no
+        // ThreadEnd callback; reapDeadJavaToNative drops exactly the
+        // mappings whose native thread is gone and keeps the live ones.
+        ThreadInfo info;
+        info.set(1, "main", 11);
+        info.registerJavaToNative(11, getpid());
+        // A pid beyond the kernel pid_max can never exist: ESRCH is
+        // deterministic for it.
+        info.set(2, "worker", 22);
+        info.registerJavaToNative(22, 1073741824);
+
+        info.reapDeadJavaToNative();
+        ASSERT_EQ(getpid(), info.nativeThreadForJavaId(11));
+        ASSERT_EQ(-1, info.nativeThreadForJavaId(22));
+    }
+
     TEST(AsyncSampleMutex, testAsyncSampleMutexInterleaving) {
         ThreadLocalData data;
         EXPECT_FALSE(data.is_unwinding_Java());

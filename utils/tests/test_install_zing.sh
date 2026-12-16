@@ -595,13 +595,22 @@ if [ -w "$RO_LOCK" ]; then
   # assert a timeout that will never happen.
   pass "read-only fixture is writable by this user; skipping the timeout case"
 elif PATH="$FAKE_BIN:/usr/bin:/bin" command -v flock >/dev/null 2>&1; then
+  # The read-write open of a peer's 0444 record fails, but the record is
+  # released and the cached JDK is complete: the read-only judge path flocks
+  # the inode, sees pid 0, and reuses the cache without writing anything
+  # (fs.protected_regular makes the O_CREAT-carrying <> open impossible for
+  # another user's lock in a sticky cache, and timing out there would waste
+  # a valid install).
+  CALLS_ROLOCK="$TEMP_DIR/calls-rolock-2"
+  : > "$CALLS_ROLOCK"
   rc=0
   out=$(PATH="$FAKE_BIN:/usr/bin:/bin" ZING_HOST_OS=Linux ZING_DOWNLOAD_BUDGET_SECONDS=2 \
-    FAKE_CURL_CALLS="$TEMP_DIR/calls-rolock-2" FAKE_CURL_SCRIPT="$TEMP_DIR/default-curl" \
+    FAKE_CURL_CALLS="$CALLS_ROLOCK" FAKE_CURL_SCRIPT="$TEMP_DIR/default-curl" \
     FAKE_GOOD_SHA="$GOOD_SHA" FAKE_NOJAVA_SHA="$NOJAVA_SHA" \
     bash "$INSTALLER" --version=21 --arch=x64 --dest="$RO_DEST" 2>&1) || rc=$?
-  assert_eq 1 "$rc" "unwritable lock times out under flock"
-  assert_contains "$out" "Timed out waiting for Zing install lock" "flock unwritable lock timeout message"
+  assert_eq 0 "$rc" "unwritable released lock reuses the cache under flock"
+  assert_contains "$out" "Using cached Zing JDK" "flock unwritable released lock reuse message"
+  assert_eq 0 "$(wc -l < "$CALLS_ROLOCK" | tr -d ' ')" "flock unwritable released lock reused cache without curl"
 else
   CALLS_ROLOCK="$TEMP_DIR/calls-rolock-2"
   : > "$CALLS_ROLOCK"

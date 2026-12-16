@@ -612,9 +612,40 @@ lock_path_state || state=$?
           continue
         fi
         # Existing file: the read-write open above failed (unwritable
-        # record) or raced a replacement. The writable case is handled by
-        # the flock block above on this or the next iteration; here there
-        # is nothing to judge — wait, the deadline applies.
+        # record) or raced a replacement. One more judge path before
+        # waiting: a peer's lock in a root-owned sticky/setgid cache can
+        # deny the read-write open even when the record is group-writable
+        # (fs.protected_regular rejects O_CREAT opens on another user's
+        # file there — bash's <> always carries O_CREAT). Open read-only
+        # (flock(LOCK_EX) on a read-only fd is legal on Linux), judge, and
+        # when the kernel lock is free and the record is released, the
+        # destination holds the previous install's complete JDK — validate
+        # and reuse it without writing anything.
+        if [ -r "${lock_file}" ] && { exec 9<"${lock_file}"; } 2>/dev/null && lock_fd_valid; then
+          if ! flock -w "$((deadline - SECONDS))" 9; then
+            echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
+            exit 1
+          fi
+          if ! lock_fd_valid; then
+            { exec 9>&-; } 2>/dev/null
+            sleep 0.2
+            continue
+          fi
+          holder_pid="$(tail -n 1 <&9 2>/dev/null || true)"
+          record_released=0
+          if ! record_live "${holder_pid}"; then
+            record_released=1
+          fi
+          { exec 9>&-; } 2>/dev/null
+          if [ "${record_released}" -eq 1 ] && [[ -x "${DEST}/bin/java" && -f "${DEST}/.zing-sha256" ]] && \
+             [[ "$(cat "${DEST}/.zing-sha256" 2>/dev/null)" == "${ZING_SHA256}" ]]; then
+            echo "Using cached Zing JDK ${VERSION} (${ARCH}) at ${DEST}" >&2
+            exit 0
+          fi
+          sleep 0.2
+          continue
+        fi
+        # Unwritable record or a raced replacement: wait; the deadline applies.
         sleep 0.2
         continue
       done

@@ -1548,20 +1548,9 @@ void Profiler::updateThreadName(jvmtiEnv *jvmti, JNIEnv *jni, jthread thread,
     native_thread_id = ProfiledThread::currentTid();
     assert(native_thread_id != -1);
   } else {
+    // On Zing the VMStructs mapping fails and nativeThreadId resolves
+    // through the ThreadStart java-tid map internally.
     native_thread_id = JVMThread::nativeThreadId(jni, thread);
-    if (native_thread_id < 0) {
-      // Zing's JavaThread layout does not match the HotSpot VMStructs
-      // discovery, so the jthread → OS tid mapping fails for every
-      // thread. Resolve through the java tid observed at ThreadStart
-      // instead — without it, dump-time name refresh is a no-op on Zing
-      // and every snapshot after the first dump loses javaName.
-      if (JVMThread::hasJavaThreadId()) {
-        jlong java_thread_id = JVMThread::javaThreadId(jni, thread);
-        if (java_thread_id != 0) {
-          native_thread_id = _thread_info.nativeThreadForJavaId(java_thread_id);
-        }
-      }
-    }
     if (jni->ExceptionCheck()) {
       jni->ExceptionClear();
     }
@@ -1582,7 +1571,14 @@ void Profiler::updateThreadName(jvmtiEnv *jvmti, JNIEnv *jni, jthread thread,
   }
 }
 
+int Profiler::nativeThreadForJavaId(u64 java_thread_id) {
+  return instance()->_thread_info.nativeThreadForJavaId(java_thread_id);
+}
+
 void Profiler::updateJavaThreadNames() {
+  // Threads that terminated while the profiler was stopped post no
+  // ThreadEnd callback: reap their mappings before the refresh re-reads.
+  _thread_info.reapDeadJavaToNative();
   jvmtiEnv *jvmti = VM::jvmti();
   jint thread_count;
   jthread *thread_objects;
@@ -2257,6 +2253,9 @@ Error Profiler::start(Arguments &args, bool reset) {
 
   if (activated) {
     switchThreadEvents(JVMTI_ENABLE);
+    // Threads that terminated while the profiler was stopped post no
+    // ThreadEnd callback; resume must reap their stale mappings.
+    _thread_info.reapDeadJavaToNative();
 
     if (_reference_chains_active) {
       // Pre-existing threads must be registered from the profiler lifecycle

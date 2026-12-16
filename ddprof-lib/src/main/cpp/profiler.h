@@ -363,6 +363,11 @@ private:
   }
 
 public:
+  // The java tid → native tid map recorded at ThreadStart; the only
+  // jthread → OS tid source on JVMs whose VMStructs discovery fails
+  // (Zing). Static so jvmThread.cpp's nativeThreadId can consult it.
+  static int nativeThreadForJavaId(u64 java_thread_id);
+
   // Closes both thread-registration gates (see _engines_ready) and waits for
   // the hook calls already past them. Construct it only around an actual
   // table replacement (CTimer::sizeTimerTable()) or a CPU engine change

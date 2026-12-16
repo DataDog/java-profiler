@@ -81,6 +81,13 @@ public:
   // overwrote it) belongs to the new thread and must survive.
   void removeJavaToNative(u64 java_thread_id, int native_tid);
 
+  // Drops mappings whose native thread no longer exists (kill(pid, 0)
+  // reports ESRCH): ThreadEnd callbacks are disabled while the profiler is
+  // stopped, so threads that terminate between stop() and resume() would
+  // otherwise accumulate map nodes across resume cycles. A live-but-foreign
+  // pid yields EPERM and is kept, like any thread we cannot judge.
+  void reapDeadJavaToNative();
+
   void updateThreadName(int tid, std::function<std::string(int)> resolver);
 
   int size();
