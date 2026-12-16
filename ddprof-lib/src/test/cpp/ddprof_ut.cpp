@@ -222,18 +222,26 @@ static DdprofGlobalSetup ddprof_global_setup;
 
     TEST(ThreadInfoTest, testJavaToNativeReapDead) {
         // Threads that terminate while the profiler is stopped post no
-        // ThreadEnd callback; reapDeadJavaToNative drops exactly the
-        // mappings whose native thread is gone and keeps the live ones.
+        // ThreadEnd callback. Reconciliation runs on the JAVA identity —
+        // the map key — so a recycled native TID cannot resurrect a
+        // terminated thread's mapping.
         ThreadInfo info;
         info.set(1, "main", 11);
-        info.registerJavaToNative(11, getpid());
-        // A pid beyond the kernel pid_max can never exist: ESRCH is
-        // deterministic for it.
+        info.registerJavaToNative(11, 100);
         info.set(2, "worker", 22);
-        info.registerJavaToNative(22, 1073741824);
+        info.registerJavaToNative(22, 200);
 
-        info.reapDeadJavaToNative();
-        ASSERT_EQ(getpid(), info.nativeThreadForJavaId(11));
+        std::set<u64> live;
+        live.insert(11);
+        info.reapDeadJavaToNative(live);
+        ASSERT_EQ(100, info.nativeThreadForJavaId(11));
+        ASSERT_EQ(-1, info.nativeThreadForJavaId(22));
+
+        // An empty live enumeration (no java threads at all) drops every
+        // mapping.
+        info.registerJavaToNative(22, 200);
+        info.reapDeadJavaToNative(std::set<u64>());
+        ASSERT_EQ(-1, info.nativeThreadForJavaId(11));
         ASSERT_EQ(-1, info.nativeThreadForJavaId(22));
     }
 

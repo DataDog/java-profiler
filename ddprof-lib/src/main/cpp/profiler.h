@@ -368,6 +368,10 @@ public:
   // (Zing). Static so jvmThread.cpp's nativeThreadId can consult it.
   static int nativeThreadForJavaId(u64 java_thread_id);
 
+  // Drops the java→native tid mappings of java threads that are not in
+  // the live enumeration (see ThreadInfo::reapDeadJavaToNative).
+  void reapJavaToNativeAgainstLiveThreads();
+
   // Closes both thread-registration gates (see _engines_ready) and waits for
   // the hook calls already past them. Construct it only around an actual
   // table replacement (CTimer::sizeTimerTable()) or a CPU engine change

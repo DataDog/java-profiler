@@ -4,9 +4,6 @@
  */
 
 #include "threadInfo.h"
-
-#include <cerrno>
-#include <signal.h>
 #include "counters.h"
 #include "mutex.h"
 
@@ -36,16 +33,15 @@ int ThreadInfo::nativeThreadForJavaId(u64 java_thread_id) {
   return it != _java_to_native.end() ? it->second : -1;
 }
 
-void ThreadInfo::reapDeadJavaToNative() {
-  // kill(pid, 0) is a existence probe: ESRCH means the native thread is
-  // gone (its mapping can never be looked up again), EPERM means it exists
-  // but belongs to another user — keep it. Resumes are rare and the map
-  // holds at most the threads seen since profiler load, so the O(n) probe
-  // is bounded and off any hot path.
+void ThreadInfo::reapDeadJavaToNative(const std::set<u64> &live_java_ids) {
+  // The map key IS the java identity (java.lang.Thread.tid, unique per
+  // JVM thread): a mapping whose java thread is not in the live
+  // enumeration is gone for good, whether or not its native TID was
+  // recycled by an unrelated thread.
   MutexLocker ml(_ti_lock);
   auto it = _java_to_native.begin();
   while (it != _java_to_native.end()) {
-    if (kill(it->second, 0) == -1 && errno == ESRCH) {
+    if (live_java_ids.find(it->first) == live_java_ids.end()) {
       it = _java_to_native.erase(it);
     } else {
       ++it;

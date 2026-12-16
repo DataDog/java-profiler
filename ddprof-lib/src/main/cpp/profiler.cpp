@@ -1575,10 +1575,41 @@ int Profiler::nativeThreadForJavaId(u64 java_thread_id) {
   return instance()->_thread_info.nativeThreadForJavaId(java_thread_id);
 }
 
+void Profiler::reapJavaToNativeAgainstLiveThreads() {
+  // Reconcile the java→native tid map against the LIVE java thread
+  // enumeration: threads that terminated while the profiler was stopped
+  // post no ThreadEnd callback, and a native-TID liveness probe alone
+  // cannot detect their death once the TID was recycled by an unrelated
+  // thread. Enumerated here, not in signal context; GetAllThreads failure
+  // just skips the reap for this round.
+  jvmtiEnv *jvmti = VM::jvmti();
+  jint thread_count;
+  jthread *thread_objects;
+  if (jvmti->GetAllThreads(&thread_count, &thread_objects) != 0) {
+    return;
+  }
+  JNIEnv *jni = VM::jni();
+  std::set<u64> live_java_ids;
+  for (int i = 0; i < thread_count; i++) {
+    if (thread_objects[i] == nullptr) {
+      continue;
+    }
+    if (JVMThread::hasJavaThreadId()) {
+      jlong java_thread_id = JVMThread::javaThreadId(jni, thread_objects[i]);
+      if (java_thread_id != 0) {
+        live_java_ids.insert(static_cast<u64>(java_thread_id));
+      }
+    }
+    jni->DeleteLocalRef(thread_objects[i]);
+  }
+  jvmti->Deallocate((unsigned char *)thread_objects);
+  _thread_info.reapDeadJavaToNative(live_java_ids);
+}
+
 void Profiler::updateJavaThreadNames() {
   // Threads that terminated while the profiler was stopped post no
   // ThreadEnd callback: reap their mappings before the refresh re-reads.
-  _thread_info.reapDeadJavaToNative();
+  reapJavaToNativeAgainstLiveThreads();
   jvmtiEnv *jvmti = VM::jvmti();
   jint thread_count;
   jthread *thread_objects;
@@ -2255,7 +2286,7 @@ Error Profiler::start(Arguments &args, bool reset) {
     switchThreadEvents(JVMTI_ENABLE);
     // Threads that terminated while the profiler was stopped post no
     // ThreadEnd callback; resume must reap their stale mappings.
-    _thread_info.reapDeadJavaToNative();
+    reapJavaToNativeAgainstLiveThreads();
 
     if (_reference_chains_active) {
       // Pre-existing threads must be registered from the profiler lifecycle
