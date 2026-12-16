@@ -7,6 +7,7 @@
 #ifndef _FLIGHTRECORDER_H
 #define _FLIGHTRECORDER_H
 
+#include <algorithm>
 #include <functional>
 #include <map>
 #include <unordered_map>
@@ -131,13 +132,15 @@ public:
 class MethodInfo {
 public:
   MethodInfo()
-      : _mark(false), _is_entry(false), _referenced(false), _unloaded(false), _age(0), _key(0), _class(0),
-        _name(0), _sig(0), _modifiers(0), _line_number_table(nullptr), _type() {}
+      : _mark(false), _is_entry(false), _referenced(false), _unloaded(false),
+        _hidden(false), _age(0), _key(0), _class(0), _name(0), _sig(0),
+        _modifiers(0), _line_number_table(nullptr), _type() {}
 
   bool _mark;
   bool _is_entry;
   bool _referenced;  // Tracked during writeStackTraces() for cleanup
   bool _unloaded;    // Last fill wrote the "<unloaded>" sentinel
+  bool _hidden;      // Declaring class is a hidden/anonymous class
   int _age;          // Consecutive chunks without reference (0 = recently used)
   u32 _key;
   u32 _class;
@@ -162,7 +165,7 @@ public:
 //   00 - jmethodID, or with bit 61 set a raw Method* (see makeRawKey())
 //   10 - void* address (native frame names)
 //   01 - RemoteFrameInfo (packed remote symbolication)
-//   11 - vtable_receiver class_id (BCI_VTABLE_RECEIVER frames)
+//   11 - vtable_receiver class_id (BCI_VTABLE_RECEIVER* frames)
 class MethodMap
     : public std::map<unsigned long, MethodInfo, std::less<unsigned long>,
                        CountingAllocator<std::pair<const unsigned long, MethodInfo>,
@@ -208,13 +211,19 @@ public:
            ((unsigned long)(tag & RAW_METHOD_TAG_MASK) << RAW_METHOD_TAG_SHIFT);
   }
 
-  // BCI_VTABLE_RECEIVER frames key by the resolved class_id (not by the
+  // BCI_VTABLE_RECEIVER* frames key by the resolved class_id (not by the
   // VMSymbol* captured at sample time), so two distinct Symbol addresses
-  // for the same class name collapse to a single MethodInfo row.
-  static unsigned long makeVTableReceiverKey(u32 class_id) {
+  // for the same class name collapse to a single MethodInfo row — except for
+  // the hidden bit: a hidden and an ordinary receiver sharing one class entry
+  // (the unresolved sentinel, or a class id reached under both verdicts) must
+  // not share a Method.hidden verdict, so the bit splits them into two rows.
+  // Bit 32 is free: the mark occupies bits 63-62 and class_id fits in 32 bits.
+  static constexpr unsigned long VTABLE_RECEIVER_HIDDEN_BIT = 0x100000000ULL;
+  static unsigned long makeVTableReceiverKey(u32 class_id, bool hidden) {
     unsigned long key = (unsigned long)class_id;
     assert((key & KEY_TYPE_MASK) == 0);
-    return (key | VTABLE_RECEIVER_MARK);
+    return (key | VTABLE_RECEIVER_MARK |
+            (hidden ? VTABLE_RECEIVER_HIDDEN_BIT : 0));
   }
 
   // JFR method-pool id allocator. Ids must be unique among the methods written
@@ -259,6 +268,72 @@ private:
   u32 _id_high_water = 0;
   u32 _unknown_method_id = 0;
   std::vector<u32> _free_ids;
+};
+
+// Overrides of the name-based hidden-class verdict for java.lang.Class.hidden,
+// keyed by _class_map id. The table is recording-scoped, dump-thread only,
+// sparse, and needs no concurrency, so a sorted contiguous vector of
+// (class id, hidden) pairs replaces a node-per-entry map whose small heap
+// nodes feed malloc-arena fragmentation.
+class ClassHiddenOverrides {
+public:
+  ClassHiddenOverrides() = default;
+  ClassHiddenOverrides(const ClassHiddenOverrides &) = delete;
+  ClassHiddenOverrides &operator=(const ClassHiddenOverrides &) = delete;
+
+  // Inserts or updates `class_id`'s override. Dump-thread only.
+  void set(u32 class_id, bool hidden) {
+    auto it = lowerBound(class_id);
+    if (it != _entries.end() && it->first == class_id) {
+      it->second = hidden;
+    } else {
+      _entries.insert(it, std::make_pair(class_id, hidden));
+    }
+  }
+
+  // Removes `class_id`'s override if present. Dump-thread only.
+  void erase(u32 class_id) {
+    auto it = lowerBound(class_id);
+    if (it != _entries.end() && it->first == class_id) {
+      _entries.erase(it);
+    }
+  }
+
+  // Binary search for `class_id`'s override. Returns false on a miss (and
+  // leaves `*hidden` untouched); on a hit writes the value and returns true.
+  bool find(u32 class_id, bool *hidden) const {
+    auto it = lowerBound(class_id);
+    if (it == _entries.end() || it->first != class_id) {
+      return false;
+    }
+    *hidden = it->second;
+    return true;
+  }
+
+  bool empty() const { return _entries.empty(); }
+
+  size_t size() const { return _entries.size(); }
+
+private:
+  using Entry = std::pair<u32, bool>;
+
+  std::vector<Entry, CountingAllocator<Entry, NM_JFR_BUFFERS>>::const_iterator
+  lowerBound(u32 class_id) const {
+    return std::lower_bound(
+        _entries.begin(), _entries.end(), class_id,
+        [](const Entry &entry, u32 id) { return entry.first < id; });
+  }
+
+  std::vector<Entry, CountingAllocator<Entry, NM_JFR_BUFFERS>>::iterator
+  lowerBound(u32 class_id) {
+    return std::lower_bound(
+        _entries.begin(), _entries.end(), class_id,
+        [](const Entry &entry, u32 id) { return entry.first < id; });
+  }
+
+  // Sorted by class id ascending; CountingAllocator keeps the NM_JFR_BUFFERS
+  // accounting the node-based map had.
+  std::vector<Entry, CountingAllocator<Entry, NM_JFR_BUFFERS>> _entries;
 };
 
 class Recording {
@@ -309,6 +384,11 @@ private:
   int _fd;
   off_t _chunk_start;
   MethodMap _method_map;
+  // Recording-scoped VMStructs overrides for java.lang.Class.hidden, keyed by
+  // _class_map id. Populated only when an authoritative VMStructs verdict
+  // disagrees with JVMSupport::isHiddenClassName(); dump-thread only. A sorted
+  // vector, so an override costs no per-entry allocation.
+  ClassHiddenOverrides _class_hidden;
 
   Arguments _args;
 
@@ -527,14 +607,36 @@ public:
   Recording *_rec;
   MethodMap *_method_map;
   StringDictionary *_classes;
-  // Per-dump VMSymbol* -> resolved class_id cache for BCI_VTABLE_RECEIVER
+  ClassHiddenOverrides *_class_hidden;
+  // Per-dump VMSymbol* -> resolved class_id cache for BCI_VTABLE_RECEIVER*
   // frames. Two purposes: (1) amortise the SafeAccess work to once per
   // distinct Symbol pointer per dump; (2) the resolved class_id is used
   // as the MethodMap key, so distinct Symbol* addresses for the same
   // class name (class unload/reload mid-chunk) collapse to a single
-  // MethodInfo row.
-  std::unordered_map<void*, u32, std::hash<void*>, std::equal_to<void*>,
-                      CountingAllocator<std::pair<void* const, u32>, NM_JFR_BUFFERS>>
+  // MethodInfo row. `hidden` is the name heuristic on the final stored
+  // class name and feeds Method.hidden for the unknown tri-state; the
+  // authoritative states come from the frame's bci instead. The cached
+  // class id depends on the frame's tri-state bci (hidden-name
+  // normalization), so the same Symbol sampled under different flag
+  // readability (unknown first, hidden later) collapses to whichever
+  // resolved first; the MethodMap key still splits the rows by verdict.
+  struct VTableReceiverEntry {
+    u32 class_id;
+    bool hidden;
+    // False for the failed-resolve sentinel row: overrides must never be
+    // recorded against that shared class id.
+    bool resolved;
+    // Last authoritative verdict for this Symbol, BCI_VTABLE_RECEIVER when
+    // only the unknown state was seen so far. Later unknown frames use it
+    // instead of the name heuristic.
+    jint verdict;
+    // The verdict whose normalization the stored class_id reflects; a cache
+    // hit with a different authoritative verdict re-resolves (retrying after
+    // a failed refresh), an identical one reuses the id unchanged.
+    jint canonical_for_verdict;
+  };
+  std::unordered_map<void*, VTableReceiverEntry, std::hash<void*>, std::equal_to<void*>,
+                      CountingAllocator<std::pair<void* const, VTableReceiverEntry>, NM_JFR_BUFFERS>>
       _vtable_receiver_cache;
 
   // Per-dump cache of raw Method* frame resolutions (HotSpot cstack=vm frames
@@ -579,6 +681,10 @@ public:
   // Public for that reason, matching _method_map/_symbols above.
   MethodInfo _unknown_method;
 
+  // Grants gtest access to the private recordClassHidden() guards, same
+  // pattern as RecordingTestAccessor.
+  friend class LookupClassHiddenAccessor;
+
 private:
   void fillNativeMethodInfo(MethodInfo *mi, const char *name,
                             const char *lib_name, ResolveMethodState& state);
@@ -593,11 +699,17 @@ private:
   // Fills mi from a raw Method* already resolved by HotspotSupport::resolve(),
   // taking ownership of its line number table. No JNI/JVMTI.
   void fillJavaMethodInfo(MethodInfo *mi, ResolvedMethod& resolved);
-  // Sets mi's class/name/signature ids, applying the synthetic-accessor and
-  // LambdaForm class name normalisation. class_name is an internal name
-  // ("java/lang/Object"), not necessarily NUL-terminated at class_name_len.
+  // Sets mi's class/name/signature ids with synthetic-accessor/LambdaForm
+  // normalisation and records any authoritative hidden-class override.
+  // class_name is an internal name, not necessarily NUL-terminated at class_name_len.
   void fillJavaMethodNames(MethodInfo *mi, const char *class_name, size_t class_name_len,
-                           const char *method_name, const char *method_sig);
+                           const char *method_name, const char *method_sig,
+                           bool hidden, bool authoritative);
+  void recordClassHidden(u32 class_id, const char *stored_name, size_t stored_name_len,
+                         bool hidden, bool authoritative);
+  // The verdict vs the name-heuristic form, for callers holding the hidden
+  // state but not the stored name (vtable receivers).
+  void recordClassHidden(u32 class_id, bool hidden, bool name_hidden);
   bool has_prefix(const char *str, const char *prefix) const {
     return strncmp(str, prefix, strlen(prefix)) == 0;
   }
@@ -607,23 +719,32 @@ private:
     return buf_len >= plen && strncmp(buf, prefix, plen) == 0;
   }
 
-  // Resolves a VMSymbol* captured at sample time (BCI_VTABLE_RECEIVER) into a
+  // Resolves a VMSymbol* captured at sample time (BCI_VTABLE_RECEIVER*) into a
   // class id in _classes, applying the synthetic-accessor/LambdaForm
   // normalisation inline. Crash-safe under concurrent class unloading: all
   // reads of the Symbol go through SafeAccess (safefetch + bounded copy), so
   // a Symbol freed and its page unmapped between sample and dump cannot
-  // SIGSEGV the dump thread. On success returns true and fills *out_class_id
-  // with the normalised class id. `buf` is a working area used internally;
+  // SIGSEGV the dump thread. `normalize_hidden` renames "+0x<hex>" to
+  // ".0x<hex>" and is the caller's hidden verdict: true for the
+  // authoritative hidden state and for unknown receivers on JDK 24+ (name
+  // shape is the only signal there), false for ordinary and 15-23 unknown
+  // receivers (renaming an ordinary class whose own name ends in "+0x<hex>"
+  // would corrupt it and break its join with the JVMTI-sourced class record).
+  // On success returns true, fills *out_class_id
+  // with the class id and *out_hidden with the name heuristic on the final
+  // stored name. `buf` is a working area used internally;
   // its contents on return are unspecified.
   bool resolveVTableReceiver(VMSymbol *sym, char *buf, size_t bufsize,
-                             u32 *out_class_id);
+                             u32 *out_class_id, bool normalize_hidden, bool *out_hidden);
 
   // Cache wrapper: look up Symbol* in _vtable_receiver_cache; on miss,
-  // resolve via resolveVTableReceiver and cache the result. On any
+  // resolve via resolveVTableReceiver and cache the result (`bci` decides
+  // whether the hidden-name normalisation runs, and which hidden verdict
+  // feeds Method.hidden). On any
   // resolution failure (SafeAccess fault, length out of range, non-printable
   // bytes) returns the sentinel "<unresolved_vtable_receiver>" class_id and
   // increments VTABLE_RECEIVER_RESOLVE_FAILED.
-  u32 resolveVTableReceiverCached(void *sym);
+  VTableReceiverEntry resolveVTableReceiverCached(void *sym, jint bci);
 
   // The MethodMap entry `frame` belongs to. Factored out so resolveMethod()'s
   // unprotected fast path and fillMethod()'s protected slow path can never
@@ -632,11 +753,11 @@ private:
   // the bci branching below is the only thing that gives the payload a meaning.
   //
   // Reads the union's *value* only: MethodMap::makeKey() hashes a pointer, it
-  // never dereferences it. So for every bci except BCI_VTABLE_RECEIVER -- whose
+  // never dereferences it. So for every bci except BCI_VTABLE_RECEIVER* -- whose
   // class_id the caller must resolve from a VMSymbol* first -- computing a key
   // touches no VM metadata and cannot fault.
   unsigned long methodKey(const ASGCT_CallFrame &frame, jmethodID method_id,
-                          jint bci, u32 vtable_class_id);
+                          jint bci, u32 vtable_class_id, bool vtable_hidden);
   // Resolves and fills in the MethodInfo for `frame`. This is the part that
   // reads VM metadata and may therefore fault; resolveMethod() wraps it in the
   // sigsetjmp/siglongjmp window.
@@ -651,15 +772,17 @@ private:
   MethodInfo *unknownMethod();
 
 public:
-  Lookup(Recording *rec, MethodMap *method_map, StringDictionary *classes)
-      : _rec(rec), _method_map(method_map), _classes(classes), _packages(),
-        _symbols() {}
+  Lookup(Recording *rec, MethodMap *method_map, StringDictionary *classes,
+         ClassHiddenOverrides *class_hidden = nullptr)
+      : _rec(rec), _method_map(method_map), _classes(classes),
+        _class_hidden(class_hidden), _packages(), _symbols() {}
 
   MethodInfo *resolveMethod(ASGCT_CallFrame &frame);
   // Counts one written frame that resolved to mi, if it is the "<unloaded>"
   // sentinel or the shared unknown row; per frame, not weighted by samples.
   // Recording::writeStackTrace() calls it once per frame of each trace.
   void countUnresolvedFrame(const MethodInfo *mi) const;
+  bool isClassHidden(u32 class_id, const char *name) const;
   u32 getPackage(const char *class_name);
   u32 getSymbol(const char *name);
 };

@@ -112,6 +112,10 @@ JAVA_TEST_HOME=/path/to/test/jdk ./.claude/commands/build-and-summarize :ddprof-
   `post-pr-comment.sh`, and a flaky cell+scenario is quarantined in
   `.gitlab/dd-trace-integration/quarantine.txt` with a PROF ticket and an expiry
   (see [doc/building/TestingGuide.md](doc/building/TestingGuide.md), Tier 3).
+- PR label opt-ins (`test:release`, `test:asan`, `test:tsan`, `test:fuzz`) run in the
+  separate `ci-opt-in.yml` workflow: a label event admits only its own job, and label
+  events never restart baseline `CI Run` (see
+  [doc/building/TestingGuide.md](doc/building/TestingGuide.md)).
 - Native-memory budget: the `memcheck:*` GitLab jobs fail a PR whose profiler memory
   exceeds `utils/memcheck/budget.txt`; fix the regression or raise the limit with the
   reason in the PR (see [doc/building/MemoryOverheadCheck.md](doc/building/MemoryOverheadCheck.md)).
@@ -126,8 +130,9 @@ JAVA_TEST_HOME=/path/to/test/jdk ./.claude/commands/build-and-summarize :ddprof-
 - Releases are automated: nightly certification marks a commit as
   release-ready (git notes), the Friday release train cuts a minor from the
   newest unreleased certified commit, and a dd-trace-java bump PR opens when
-  the Maven Central artifacts are live — see
-  [doc/building/ReleaseTrain.md](doc/building/ReleaseTrain.md).
+  the Maven Central artifacts are live. The GitLab tag pipeline notifies
+  `#java-profiler-lib` when GitHub records a new draft or an asset job failure
+  leaves a draft — see [doc/building/ReleaseTrain.md](doc/building/ReleaseTrain.md).
 - Code quality: `spotlessApply` before committing (CI fails on `spotlessCheck`),
   `qualityChecks` (source invariants, copyright headers, `CLAUDE.md` and the native-code
   stubs), `scanBuild` (Linux only), `:ddprof-stresstest:runStressTests`,

@@ -30,7 +30,7 @@ memcheck-calibrate:x64:
       - build/memcheck-*/
     expire_in: 30 days
 
-# Never-conditions of the per-PR memcheck jobs; mirrors .benchmarks-skip-rules.
+# Never-conditions of the per-PR memcheck jobs.
 # CANCELLED (no open PR) comes from prepare:start's dotenv, which rules cannot
 # see: the jobs need prepare:start, and the default before_script ends them.
 .memcheck-pr-skip:

@@ -111,6 +111,7 @@ public:
     bool fail_new_global_ref = false;        // NewGlobalRef -> nullptr + pending exception
     int fail_ensure_local_capacity_on_gotw_call = 0;  // >0: fail only the capacity call after that GetObjectsWithTags count
     bool fail_new_object_array = false;      // NewObjectArray -> nullptr + pending exception, no holder registered
+    int new_object_array_failures = 0;       // knob-guarded NewObjectArray calls that returned nullptr
     int fail_set_element_at = -1;            // array idx whose SetObjectArrayElement raises instead of recording
     jvmtiError follow_references_error = JVMTI_ERROR_NONE;  // returned before any callback runs
 
@@ -573,6 +574,7 @@ public:
                                                      jobject) {
         MockAllocPause alloc_pause;
         if (active_fixture->fail_new_object_array) {
+            active_fixture->new_object_array_failures++;
             active_fixture->pending_exception = true;
             return nullptr;
         }

@@ -6,9 +6,11 @@
 package com.datadoghq.profiler.alloc;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.datadoghq.profiler.AbstractProfilerTest;
+import com.datadoghq.profiler.DeoptScenario;
 import com.datadoghq.profiler.Platform;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -110,6 +112,81 @@ public class AllocStackVerifyTest extends AbstractProfilerTest {
           "virtual thread samples were not skipped: " + counters);
       assertEquals(0L, counters.get("alloc_stack_mismatch"), counters.toString());
     }
+  }
+
+  /**
+   * A compiled frame deoptimized while on the stack returns into its nmethod's deopt handler, which
+   * has no debug info: the walker must take the frame's bci and inlined frames from the original pc
+   * HotSpot saved in the frame, as GetStackTrace does.
+   */
+  @Test
+  public void deoptimizedFramesMatchGetStackTrace() throws Exception {
+    // Counts only walks that found a deoptimized frame's saved pc and were then compared with
+    // GetStackTrace: a walk that loses a frame past it falls back unverified.
+    long verifiedDeoptWalks = 0;
+    long verifiedWalks = 0;
+    // The caller compiles in the background, so an attempt may run it interpreted; each retry
+    // warms up a fresh copy whose CHA dependency has not been broken yet.
+    for (int attempt = 0;
+        attempt < 5 && !mostlyDeoptimized(verifiedDeoptWalks, verifiedWalks);
+        attempt++) {
+      DeoptScenario scenario = DeoptScenario.warmUp();
+      // The counters are process-wide, so each window is judged by proportion: other threads add
+      // only a few walks, while each worker run verifies about 200.
+      Map<String, Long> start = profiler.getDebugCounters();
+      scenario.runInCaller("deopt-baseline-" + attempt, () -> new AllocStackWorkload().run());
+      Map<String, Long> end = profiler.getDebugCounters();
+      long baselineVerified = delta(start, end, VERIFIED);
+      long baselineDeopt = delta(start, end, VERIFIED_DEOPT);
+      assertTrue(
+          baselineVerified >= MIN_VERIFIED_WALKS, "the baseline verified too few walks: " + end);
+      assertTrue(
+          baselineDeopt * 4 < baselineVerified,
+          "walks without a deoptimized frame counted as deoptimized: "
+              + baselineDeopt
+              + " of "
+              + baselineVerified);
+      start = profiler.getDebugCounters();
+      scenario.runInCaller(
+          "deopt-walk-" + attempt,
+          () -> {
+            scenario.deoptimizeCaller();
+            new AllocStackWorkload().run();
+          });
+      end = profiler.getDebugCounters();
+      verifiedDeoptWalks = delta(start, end, VERIFIED_DEOPT);
+      verifiedWalks = delta(start, end, VERIFIED);
+    }
+    stopProfiler();
+    Map<String, Long> counters = profiler.getDebugCounters();
+    // After the deopt, every walk of deopt-walk's stack crosses the deoptimized frame.
+    assertTrue(
+        mostlyDeoptimized(verifiedDeoptWalks, verifiedWalks),
+        verifiedDeoptWalks
+            + " of "
+            + verifiedWalks
+            + " verified walks were deoptimized: "
+            + counters);
+    assertTrue(requireCounter(counters, "alloc_stack_verified") >= 100, counters.toString());
+    assertEquals(0L, requireCounter(counters, "alloc_stack_mismatch"), counters.toString());
+  }
+
+  private static final String VERIFIED = "alloc_stack_verified";
+  private static final String VERIFIED_DEOPT = "alloc_stack_verified_deopt";
+  private static final int MIN_VERIFIED_WALKS = 20;
+
+  private static boolean mostlyDeoptimized(long deoptWalks, long walks) {
+    return walks >= MIN_VERIFIED_WALKS && deoptWalks * 2 > walks;
+  }
+
+  private static long delta(Map<String, Long> start, Map<String, Long> end, String name) {
+    return requireCounter(end, name) - requireCounter(start, name);
+  }
+
+  private static long requireCounter(Map<String, Long> counters, String name) {
+    Long value = counters.get(name);
+    assertNotNull(value, () -> "missing profiler counter: " + name);
+    return value;
   }
 
   @Test

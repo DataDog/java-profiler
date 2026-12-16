@@ -66,11 +66,9 @@ import java.util.regex.Pattern;
  *       to (never reassigned) after its owning class has already been swept once by {@code
  *       admitStaticFieldRoots()} - mirroring the real leak generator found in the {@code
  *       prof-analyzer-hotdog-jb} pod.
- *   <li>leak-correlation "&lt;start command&gt;|||&lt;scratch dump path&gt;" - same packing and
- *       lifecycle as {@code leak-cache} above, but runs {@link LeakTagCorrelationScenario}: a
- *       static-collection leak coexisting with ephemeral stack-local noise and a large live filler
- *       graph, asserting the emitted chain's targetTag is a leak-tag-pool tag matching a
- *       HeapLiveObject's leakTag.
+ *   <li>leak-correlation or leak-correlation-tight "&lt;start command&gt;|||&lt;scratch dump
+ *       path&gt;" - runs {@link LeakTagCorrelationScenario}. The tight mode also accepts a stdin
+ *       acknowledgment of FRONTIER rotation before exiting early after correlation.
  *   <li>threadlocal-leak / threadlocal-leak-late "&lt;start command&gt;|||&lt;scratch dump
  *       path&gt;" - same packing and lifecycle as {@code leak-cache} above, but runs {@link
  *       ThreadLocalLeakScenario}: a growing {@code byte[]} collection held only through the leaking
@@ -565,13 +563,11 @@ public class ExternalLauncher {
         StaticFieldGrowingCollectionScenario.run(instance, commands, Paths.get(scratchPath));
         System.out.flush();
         System.exit(0);
-      } else if (args[0].equals("leak-correlation")) {
-        // Same packing as leak-cache (unpackScenarioArgs()).
-        String[] packed = unpackScenarioArgs("leak-correlation", args);
-        String commands = packed[0];
-        String scratchPath = packed[1];
+      } else if (args[0].equals("leak-correlation") || args[0].equals("leak-correlation-tight")) {
+        String[] packed = unpackScenarioArgs(args[0], args);
         JavaProfiler instance = JavaProfiler.getInstance();
-        LeakTagCorrelationScenario.run(instance, commands, Paths.get(scratchPath));
+        LeakTagCorrelationScenario.run(
+            instance, packed[0], Paths.get(packed[1]), args[0].equals("leak-correlation-tight"));
         System.out.flush();
         System.exit(0);
       } else if (args[0].equals("threadlocal-leak")) {
