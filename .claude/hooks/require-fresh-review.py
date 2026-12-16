@@ -126,6 +126,69 @@ def trusted_policy_commit(cwd):
     return None, hint
 
 
+def _strip_shell_noise(text):
+    """Blank, at their original positions, shell constructs that carry no gh argument:
+    an unquoted comment tail (`#` at a word boundary to end of line), an unquoted
+    redirection with its target (never code, whatever it expands to), and everything
+    after the first unquoted command operator (`;`, `&`, `|`, parentheses). Quoted
+    spans are untouched, so quoted values -- including ones starting with `#` or
+    shell punctuation -- survive shlex as data."""
+    out = list(text)
+    operators = ";&|()<>"
+    word_start = True
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        pair = text[i:i + 2]
+        if ch == "\\":
+            i += 2
+            word_start = False
+            continue
+        if ch in "'\"":
+            quote = ch
+            j = i + 1
+            while j < n and text[j] != quote:
+                if quote == '"' and text[j] == "\\":
+                    j += 1
+                j += 1
+            i = j + 1
+            word_start = False
+            continue
+        if ch == "$" and pair in ("$'", '$"'):
+            j = i + 2
+            while j < n and text[j] != "'":
+                if text[j] == "\\":
+                    j += 1
+                j += 1
+            i = j + 1
+            word_start = False
+            continue
+        m_redir = re.match(r"[0-9]*[<>]{1,2}&?[ \t]*", text[i:])
+        if m_redir and not m_redir.group(0).startswith("<<"):
+            j = i + m_redir.end()
+            while j < n and text[j] in " \t":
+                j += 1
+            m_target = re.match(r"[^\s;&|()<>]*", text[j:])
+            end = j + m_target.end()
+            out[i:end] = " " * (end - i)
+            i = end
+            word_start = True
+            continue
+        if ch == "#" and word_start:
+            end = text.find("\n", i)
+            end = n if end == -1 else end
+            out[i:end] = " " * (end - i)
+            i = end
+            word_start = True
+            continue
+        if ch in operators:
+            out[i:] = " " * (n - i)
+            break
+        word_start = ch in " \t"
+        i += 1
+    return "".join(out)
+
+
 def strip_quoted_literals(command):
     """Remove top-level comments and mask quoted data only in a plain gh PR call.
     Other commands may interpret a quoted argument as code (e.g. bash -c or eval).
@@ -143,6 +206,24 @@ def strip_quoted_literals(command):
             continue
         if ch == "`" or pair in ("$(", "${", "$[", '$"', "<<", "<(", ">(", "((", "[["):
             return command
+        m_redir = re.match(r"[0-9]*[<>]{1,2}&?[ \t]*", command[i:])
+        if m_redir and not m_redir.group(0).startswith("<<"):
+            # An unquoted redirection is never code: its operator and a plain target
+            # are data for the gates, so both tracks blank the whole construct. An
+            # empty target (`foo >` at end of line) is not recognizable: raw input.
+            j = i + m_redir.end()
+            while j < n and command[j] in " \t":
+                j += 1
+            m_target = re.match(r"[^\s;&|()<>`'\"]*", command[j:])
+            if not m_target.group(0):
+                return command
+            end = j + m_target.end()
+            blank = " " * (end - i)
+            out.append(blank)
+            masked.append(blank)
+            word_start = True
+            i = end
+            continue
         if ch == "\\":
             if len(pair) == 1:
                 return command
@@ -317,14 +398,13 @@ def shell_words(text):
 def first_command_args(tokens):
     """Keep arguments before a shell operator, redirection, newline or comment.
 
-    shlex loses quote provenance, so a word that looks like shell punctuation also
-    ends the command; an empty quoted argument is a value, not an operator.
+    Callers run _strip_shell_noise first, so unquoted comments and redirections are
+    already blank and a token that looks like shell punctuation can only be quoted
+    data: an empty quoted argument is a value, not an operator.
     """
     for i, t in enumerate(tokens):
-        if (t and set(t).issubset(SHELL_PUNCTUATION)) or t.startswith("#"):
-            # shlex splits `2>&1` into "2", ">&", "1": the fd number is not an argument.
-            fd = i > 0 and t[:1] in "<>" and tokens[i - 1].isdigit()
-            return tokens[:i - 1 if fd else i]
+        if t and set(t).issubset(SHELL_PUNCTUATION):
+            return tokens[:i]
     return tokens
 
 
@@ -457,7 +537,7 @@ def pr_text(rest, cwd):
     those). Only a simple command with literal values is judged; as in gh, the last flag
     wins, --body-file beats --body, and explicit values beat a fill flag. Labels come
     from every -l/--label value, comma-split as gh does."""
-    tokens = shell_words(rest)
+    tokens = shell_words(_strip_shell_noise(rest))
     if tokens is None:
         return None
     parsed = parse_flags(first_command_args(tokens))
@@ -494,13 +574,17 @@ def pr_text(rest, cwd):
     if title is None or body is None:
         return None
     labels = []
+    labels_known = True
     for v in values.get("--label", []):
         # A quote character survives only when gh's CSV decoder will transform the
-        # value; the comma split below would mispredict the resulting label set.
+        # value; the comma split below would mispredict the resulting label set. The
+        # title and body stay known, so the ticket check still runs; the conventions
+        # agreement defers to CI on an unknown label set.
         if '"' in v:
-            return None
+            labels_known = False
+            continue
         labels.extend(s for s in v.split(",") if s)
-    return title, body, labels
+    return title, body, labels if labels_known else None
 
 
 def ticket_reason(top, text, policy_ref):
@@ -697,7 +781,7 @@ def edit_reason(top, cwd, args_text, pre_text, policy_commit=None):
     the result); a PR gh cannot resolve blocks, because silently passing would let the
     edit land unjudged. An edit that certainly targets another repository is not this
     repo's policy."""
-    tokens = shell_words(args_text)
+    tokens = shell_words(_strip_shell_noise(args_text))
     if tokens is None:
         return None
     parsed = edit_flags(tokens)
@@ -920,7 +1004,8 @@ def main():
                         # is cross-repository and CI exempts it like a fork PR.
                         org = origin_repo(top)
                         is_fork = org is not None and org != PROTECTED_REPO.lower()
-                        if not any("$" in v or "`" in v for v in text[2]) and not is_fork:
+                        if text[2] is not None and \
+                                not any("$" in v or "`" in v for v in text[2]) and not is_fork:
                             reason = conventions_reason(top, text[1], text[2],
                                                         policy_commit=policy_commit)
                             if reason:

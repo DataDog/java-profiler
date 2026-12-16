@@ -106,32 +106,47 @@ def fence_delimiter(line, opener=""):
     return "" if marker[0] == "`" and "`" in info else marker
 
 
-def _neutralize_code_markers(line):
-    """Neutralize HTML comment markers inside inline code spans (same length, content
-    otherwise literal): a literal <!-- in backticks must not open a comment that
-    swallows the following sections, but everything else in a span (label mentions,
-    placeholder examples) must stay visible to the label and placeholder scans.
-    Per-line model: an unbalanced run stays as-is (its span would continue on the next
-    line, which this scanner cannot see)."""
-    out = list(line)
+def _scan_plain_line(line, in_comment):
+    """One left-to-right walk over a non-fence line. HTML comments take precedence:
+    inside a comment, backticks are data and the comment closes at the next -->.
+    Outside a comment, a backtick run opens an inline code span that closes at the
+    next maximal run of the same length (GFM); span content is copied verbatim and
+    never scanned, so a literal <!-- in backticks cannot open a comment that swallows
+    the following sections. An unclosed comment consumes the rest of the line and the
+    state carries to the next line; an unbalanced span stays literal (its span would
+    continue on the next line, which this per-line model cannot see)."""
+    out = []
     i, n = 0, len(line)
     while i < n:
-        if line[i] != "`":
-            i += 1
+        if in_comment:
+            end = line.find("-->", i)
+            if end == -1:
+                return "".join(out), True
+            i = end + 3
+            in_comment = False
             continue
-        run = i
-        while run < n and line[run] == "`":
-            run += 1
-        length = run - i
-        close = line.find("`" * length, run)
-        if close == -1:
-            i = run
+        if line.startswith("<!--", i):
+            end = line.find("-->", i + 4)
+            if end == -1:
+                break
+            i = end + 3
             continue
-        seg = line[run:close]
-        seg = seg.replace("<!--", "<!\x00\x00").replace("-->", "-\x00>")
-        out[run:close] = list(seg)
-        i = close + length
-    return "".join(out)
+        if line[i] == "`":
+            run = i
+            while run < n and line[run] == "`":
+                run += 1
+            length = run - i
+            closer = re.compile(r"(?<!`)`{%d}(?!`)" % length).search(line, run)
+            if closer:
+                out.append(line[i:closer.end()])
+                i = closer.end()
+            else:
+                out.append(line[i:])
+                i = n
+            continue
+        out.append(line[i])
+        i += 1
+    return "".join(out), in_comment
 
 
 def scan_fences_and_comments(text):
@@ -152,30 +167,20 @@ def scan_fences_and_comments(text):
             flags.append(True)
             continue
         if in_comment:
-            end = line.find("-->")
-            if end == -1:
+            # the comment opened on an earlier line; the walk consumes it and, when it
+            # closes mid-line, the remainder is still fence-checked below
+            line, in_comment = _scan_plain_line(line, in_comment)
+            if in_comment:
                 stripped.append("")
                 flags.append(False)
                 continue
-            line = line[end + 3:]
-            in_comment = False
         marker = fence_delimiter(line)
         if marker:
             in_fence, fence_char = True, marker
             stripped.append(line)
             flags.append(True)
             continue
-        line = _neutralize_code_markers(line)
-        while True:
-            start = line.find("<!--")
-            if start == -1:
-                break
-            end = line.find("-->", start + 4)
-            if end == -1:
-                line = line[:start] + ("\n" if line.endswith("\n") else "")
-                in_comment = True
-                break
-            line = line[:start] + line[end + 3:]
+        line, in_comment = _scan_plain_line(line, in_comment)
         stripped.append(line)
         flags.append(False)
     return stripped, flags
@@ -206,7 +211,15 @@ def parse_sections(lines):
 
 
 def has_content(lines):
-    return any(not EMPTY_LINE_NOISE.fullmatch(line) for line, _ in lines)
+    """Non-noise content outside fence delimiters: a section whose only body is an
+    empty code fence (or nothing) is unfilled, while fenced interior lines count."""
+    for line, is_fenced in lines:
+        if EMPTY_LINE_NOISE.fullmatch(line):
+            continue
+        if is_fenced and fence_delimiter(line.strip()):
+            continue
+        return True
+    return False
 
 
 def normalize_level(label_token, word_token):
@@ -254,18 +267,24 @@ def parse_human_review(lines):
             # cleanup below drops a parenthetical that merely echoes the label.
             remainder = rest[: m_label.start()] + rest[m_label.end() :]
         levels.append(level)
-        # A second label mention naming a different level states two different review
+        # A parenthetical echo naming a different level states two different review
         # levels ("Required (human_review:recommended)"); reject it instead of silently
-        # trusting the first mention the parser saw.
-        for m_echo in LABEL_ONLY.finditer(remainder):
-            echo_level = "mandatory" if m_echo.group(1).lower() == "mandatory" \
-                else "recommended"
-            if echo_level != level:
-                errors.append(
-                    "Human review assessment under Additional Notes states two different "
-                    "review levels (%s and %s)." % (level, echo_level)
-                )
-                break
+        # trusting the first mention the parser saw. A prose mention of another label
+        # ("escalated from human_review:recommended") is a reason, not an echo, so only
+        # parentheticals whose cleaned content is exactly a label mention count.
+        for m_paren in re.finditer(r"\(([^()]*)\)", remainder):
+            inner = re.sub(r"\blabel\b", " ", m_paren.group(1), flags=re.IGNORECASE)
+            inner = re.sub(r"[\s`]", "", inner)
+            m_echo = LABEL_ONLY.fullmatch(inner)
+            if m_echo:
+                echo_level = "mandatory" if m_echo.group(1).lower() == "mandatory" \
+                    else "recommended"
+                if echo_level != level:
+                    errors.append(
+                        "Human review assessment under Additional Notes states two different "
+                        "review levels (%s and %s)." % (level, echo_level)
+                    )
+                    break
         remainder = LABEL_ECHO.sub("", remainder)
 
         def _drop_empty_echo(m):

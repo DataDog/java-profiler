@@ -98,6 +98,9 @@ expect_grep "a contradictory label echo is rejected" "states two different revie
 expect "an agreeing label echo is accepted" 0 \
   "$(full '- **Human review:** Required (label `human_review:mandatory`) - changes signal handlers.')" \
   '["human_review:mandatory"]' alice
+expect "a prose mention of another label is a reason, not an echo" 0 \
+  "$(full '- **Human review:** Recommended. This was escalated from human_review:mandatory after the label swap.')" \
+  '["human_review:recommended"]' alice
 CODESPAN_MD='**What does this PR do?**:
 Uses `<!--` markers in the docs.
 
@@ -305,3 +308,60 @@ expect "empty PR_LABELS with not-needed body" 0 "$MD_BODY" '' alice
 
 echo "$TESTS tests, $FAILED failed"
 [ "$FAILED" -eq 0 ]
+
+# --- scanner edge cases (round-5) ---
+SPANRUN_MD='**What does this PR do?**:
+Text ``a``b`` more.
+
+**Motivation**:
+Because.
+
+**Additional Notes**:
+- **Human review:** Recommended (human_review:recommended). Docs only.
+
+**How to test the change?**:
+Tests pass.
+
+**For Datadog employees**:
+- [ ] If this PR touches code that signs or publishes.
+- [x] This PR doesn'\''t touch any of that.
+- [x] JIRA: PROF-7'
+expect "a span closing inside a longer backtick run is not an unclosed fence" 0 \
+  "$SPANRUN_MD" '["human_review:recommended"]' alice
+INTERLEAVE_MD='**What does this PR do?**:
+Note <!-- ``-->`` --> hidden.
+
+**Motivation**:
+Because.
+
+**Additional Notes**:
+- **Human review:** Recommended (human_review:recommended). Docs only.
+
+**How to test the change?**:
+Tests pass.
+
+**For Datadog employees**:
+- [ ] If this PR touches code that signs or publishes.
+- [x] This PR doesn'\''t touch any of that.
+- [x] JIRA: PROF-7'
+expect "a code span pairing across a comment closer is not treated as span content" 0 \
+  "$INTERLEAVE_MD" '["human_review:recommended"]' alice
+EMPTYFENCE_MD='**What does this PR do?**:
+```
+```
+
+**Motivation**:
+Because.
+
+**Additional Notes**:
+- **Human review:** Recommended (human_review:recommended). Docs only.
+
+**How to test the change?**:
+Tests pass.
+
+**For Datadog employees**:
+- [ ] If this PR touches code that signs or publishes.
+- [x] This PR doesn'\''t touch any of that.
+- [x] JIRA: PROF-7'
+expect_grep "a section containing only an empty code fence is unfilled" "empty PR template section" \
+  "$EMPTYFENCE_MD" '["human_review:recommended"]' alice
