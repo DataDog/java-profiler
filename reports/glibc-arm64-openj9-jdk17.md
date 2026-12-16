@@ -5,7 +5,7 @@ title: glibc-arm64-openj9-jdk17
 
 ## glibc-arm64-openj9-jdk17 - ✅ PASS
 
-**Date:** 2026-12-16 11:49:22 EST
+**Date:** 2026-12-16 12:15:57 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: glibc-arm64-openj9-jdk17
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 59 |
-| CPU Cores (end) | 64 |
+| CPU Cores (start) | 60 |
+| CPU Cores (end) | 50 |
 | Throttling | 0% |
 
 ### Test Results
@@ -38,36 +38,36 @@ title: glibc-arm64-openj9-jdk17
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 7 |
-| Sample Rate | 0.12/sec |
+| CPU Samples | 8 |
+| Sample Rate | 0.13/sec |
 | Health Score | 8% |
-| Threads | 5 |
+| Threads | 6 |
 | Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (2 unique values: 59-64 cores)</summary>
+<summary>CPU Timeline (3 unique values: 50-60 cores)</summary>
 
 ```
-1797439549 59
-1797439554 59
-1797439559 59
-1797439564 59
-1797439569 59
-1797439574 59
-1797439579 59
-1797439584 59
-1797439589 59
-1797439594 59
-1797439599 59
-1797439604 59
-1797439609 59
-1797439614 59
-1797439619 59
-1797439624 64
-1797439629 64
-1797439634 64
-1797439639 64
-1797439644 64
+1797435745 60
+1797435750 60
+1797435755 60
+1797435760 60
+1797435765 60
+1797435770 60
+1797435775 60
+1797435780 60
+1797435785 60
+1797435790 60
+1797435795 60
+1797435800 60
+1797435805 60
+1797435810 55
+1797435815 55
+1797435820 55
+1797435825 55
+1797435830 55
+1797435835 55
+1797435841 55
 ```
 </details>
 
