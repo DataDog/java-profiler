@@ -556,11 +556,16 @@ clear membership and eagerly reset all tracker slots. Context entry/exit drops
 unowned deferred tails: original context attributes are not retained with them.
 
 Timer backing capacity is accounted with allocation deltas and retracted on exit,
-not by replacing the shared `NM_WALLCLOCK` gauge. The tracker allocates its backing
-on first registry registration and keeps it until destruction. In-flight owner hooks can
+not by replacing the shared `NM_WALLCLOCK` gauge. The tracker stores its per-slot
+state in 256-slot chunks, indexed like the `ThreadFilter` chunks. Registry registration
+allocates the chunk of the registered slot under the registry lock. A chunk is
+release-published once and kept until destruction. Signal-handler and timer lookups
+acquire-load the chunk pointer; an unallocated chunk reads as no state. Full resets
+visit only allocated chunks. In-flight owner hooks can
 carry slot IDs across `stop()`, so the backing outlives the recording; it is charged
 to its own `NM_WALL_BLOCK_TRACKER` category because `NM_WALLCLOCK` reads 0 when idle.
-Allocation failure leaves suppression inactive; a later registration retries.
+Allocation failure leaves suppression inactive for that chunk; a later registration
+of a slot in it retries.
 
 `stop()` clears `_running`, wakes the thread with `pthread_kill(WAKEUP_SIGNAL)`
 (`SIGIO`, `os.h:23`), and joins it (`wallClock.cpp:330-339`).

@@ -291,6 +291,8 @@ private:
     void rollbackFailedIndex(Slot& slot);
     bool indexOrRollback(Slot& slot, SlotID slot_id, int tid);
     void refreshSlotForRecording(SlotID slot_id, Slot* slot, RecordingEpoch epoch);
+    // Allocates the tracker chunk holding slot_id; called under _registry_lock.
+    void ensureBlockStateLocked(SlotID slot_id);
     // False if the index could not be allocated; it then stays null.
     bool ensureTidIndexLocked();
     void unregisterThreadLocked(SlotID slot_id, int expected_tid = -1);

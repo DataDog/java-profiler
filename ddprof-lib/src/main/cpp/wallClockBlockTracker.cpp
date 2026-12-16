@@ -20,24 +20,30 @@
 #include <new>
 
 WallClockBlockTracker::~WallClockBlockTracker() {
-    SlotStorage* storage = _storage.exchange(nullptr, std::memory_order_acq_rel);
-    if (storage != nullptr) {
-        delete storage;
-        NativeMem::record(NM_WALL_BLOCK_TRACKER, -static_cast<long long>(sizeof(SlotStorage)));
+    for (auto& slot_chunk : _chunks) {
+        SlotChunk* chunk = slot_chunk.exchange(nullptr, std::memory_order_acq_rel);
+        if (chunk != nullptr) {
+            delete chunk;
+            NativeMem::record(NM_WALL_BLOCK_TRACKER, -static_cast<long long>(sizeof(SlotChunk)));
+        }
     }
 }
 
-bool WallClockBlockTracker::ensureAllocated() {
+bool WallClockBlockTracker::ensureAllocated(ThreadFilter::SlotID slot_id) {
     DEBUG_ASSERT_NOT_IN_SIGNAL();
-    if (_storage.load(std::memory_order_acquire) != nullptr) {
+    if (slot_id < 0 || slot_id >= ThreadFilter::kMaxThreads) {
+        return false;
+    }
+    std::atomic<SlotChunk*>& slot_chunk = _chunks[slot_id >> ThreadFilter::kChunkShift];
+    if (slot_chunk.load(std::memory_order_acquire) != nullptr) {
         return true;
     }
-    std::unique_ptr<SlotStorage> fresh;
+    std::unique_ptr<SlotChunk> fresh;
 #ifdef UNIT_TEST
     if (!_allocation_failure.load(std::memory_order_acquire))
 #endif
     {
-        fresh.reset(new (std::nothrow) SlotStorage());
+        fresh.reset(new (std::nothrow) SlotChunk());
     }
     if (fresh == nullptr) {
         return false;
@@ -47,11 +53,11 @@ bool WallClockBlockTracker::ensureAllocated() {
         _allocation_hook(_allocation_hook_arg);
     }
 #endif
-    SlotStorage* expected = nullptr;
-    if (_storage.compare_exchange_strong(expected, fresh.get(), std::memory_order_acq_rel,
-                                         std::memory_order_acquire)) {
+    SlotChunk* expected = nullptr;
+    if (slot_chunk.compare_exchange_strong(expected, fresh.get(), std::memory_order_acq_rel,
+                                           std::memory_order_acquire)) {
         fresh.release();
-        NativeMem::record(NM_WALL_BLOCK_TRACKER, static_cast<long long>(sizeof(SlotStorage)));
+        NativeMem::record(NM_WALL_BLOCK_TRACKER, static_cast<long long>(sizeof(SlotChunk)));
     }
     return true;
 }
@@ -100,19 +106,23 @@ void WallClockBlockTracker::resetAtContextBoundary(ThreadFilter::SlotID slot_id)
 }
 
 void WallClockBlockTracker::resetAll() {
-    SlotStorage* storage = _storage.load(std::memory_order_acquire);
-    if (storage != nullptr) {
-        for (auto& s : storage->slots) {
-            s.resetSlot(OSThreadState::UNKNOWN);
+    for (auto& slot_chunk : _chunks) {
+        SlotChunk* chunk = slot_chunk.load(std::memory_order_acquire);
+        if (chunk != nullptr) {
+            for (auto& s : chunk->slots) {
+                s.resetSlot(OSThreadState::UNKNOWN);
+            }
         }
     }
 }
 
 void WallClockBlockTracker::resetUnownedBlockedTails() {
-    SlotStorage* storage = _storage.load(std::memory_order_acquire);
-    if (storage != nullptr) {
-        for (auto& s : storage->slots) {
-            s.resetUnownedBlockedSampling();
+    for (auto& slot_chunk : _chunks) {
+        SlotChunk* chunk = slot_chunk.load(std::memory_order_acquire);
+        if (chunk != nullptr) {
+            for (auto& s : chunk->slots) {
+                s.resetUnownedBlockedSampling();
+            }
         }
     }
 }

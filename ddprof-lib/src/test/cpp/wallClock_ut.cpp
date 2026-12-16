@@ -76,7 +76,7 @@ private:
 class WallClockAccountingTest : public ::testing::Test {
 protected:
     void SetUp() override {
-        ASSERT_TRUE(tracker.ensureAllocated());
+        ASSERT_TRUE(tracker.ensureAllocated(0));
         tracker_bytes = NativeMem::live(NM_WALL_BLOCK_TRACKER);
         ASSERT_GT(tracker_bytes, 0);
         original = NativeMem::live(NM_WALLCLOCK);
