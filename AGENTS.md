@@ -315,9 +315,10 @@ it must be disclosed per the rule at the top of this file. These rules always ap
   changes only with the engineer's sign-off. Agents own execution; humans approve the
   intent, the criteria, the merge and any rollout.
 - **Evidence states.** Report each check as `passed`, `failed`, `blocked` or `inconclusive`.
-  Keep observations separate from interpretation. Missing evidence means unverified.
-  Evidence binds to the exact candidate; a changed candidate invalidates it unless the
-  result [carries forward](doc/WorkTracking.md#carry-forward).
+  Keep observations separate from interpretation. Missing evidence is not a pass.
+  Evidence binds to the exact candidate. On a changed candidate, an earlier result is
+  `inconclusive` until the check reruns, unless it
+  [carries forward](doc/WorkTracking.md#carry-forward).
 - **Done requires evidence.** Every acceptance criterion must have passing evidence,
   including any `production-check` criteria. [Work Tracking](doc/WorkTracking.md#production-verification-for-a-library)
   defines production verification by change kind. Merge alone is not Done.

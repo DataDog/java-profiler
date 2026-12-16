@@ -172,8 +172,9 @@ A check's own test code, fixtures, workload and harness flags are always on its
 checked path. Record each carry-over beside the evidence: the earlier commit,
 the diff range, the case and the reason. The engineer can veto a carry-over; the
 check then reruns. A carried-forward result is current for the new candidate. It
-is not `inconclusive` and does not stop the work. Review verdicts follow the
-`pre-pr-review` skill, not this rule.
+is not `inconclusive` and does not stop the work. An earlier result that does not
+carry forward is `inconclusive` for the new candidate until the check reruns.
+Review verdicts follow the `pre-pr-review` skill, not this rule.
 
 Once the required pre-deployment checks have passing results, the agent session
 that coordinated Build and Test launches a fresh verifier if supported. Pass the
