@@ -423,10 +423,10 @@ TEST_F(SignalFrameTest, OrdinaryNativePcsReadNoCode) {
 TEST_F(SignalFrameTest, TrustedRestorerOutsideVdsoRejectsAnInvalidFrame) {
     TrustedRestorerScope trusted(kernel_restorer + 1);
     alignas(16) SignalStack stack{};
-    savedContext(stack);
+    savedContext(stack)->uc_mcontext.pc += 2;  // not an instruction boundary
     SignalFrame result{};
     EXPECT_EQ(SignalFrame::Result::INVALID,
-              SignalFrame::decode(kernel_restorer + 1, reinterpret_cast<uintptr_t>(stack.data()) + 8,
+              SignalFrame::decode(kernel_restorer + 1, reinterpret_cast<uintptr_t>(stack.data()),
                                   reinterpret_cast<uintptr_t>(stack.data() + stack.size()), nullptr, result));
 }
 
