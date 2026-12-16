@@ -945,13 +945,15 @@ void ThreadFilter::init(const char* filter, bool track_unfiltered_wall) {
 }
 
 void ThreadFilter::ensureLiveOwnerContextsLocked() {
-    // Retained owners reuse slots through ensureOwnerSlot() without registering.
+    // Retained owners reuse slots through ensureOwnerSlot() without registering,
+    // so a block chunk whose allocation failed is retried here, not by later registrations.
     const SlotID assigned = std::min<SlotID>(_next_index.load(std::memory_order_acquire), kMaxThreads);
     bool failed = false;
     for (SlotID first = 0; first < assigned; first += kChunkSize) {
         const SlotID end = std::min<SlotID>(first + kChunkSize, assigned);
         for (SlotID id = first; id < end; ++id) {
             if (slotForId(id)->nativeTid() >= 0) {
+                ensureBlockStateLocked(first);
                 failed |= !_block_tracker->ensureUnownedContextAllocated(first);
                 break;
             }
