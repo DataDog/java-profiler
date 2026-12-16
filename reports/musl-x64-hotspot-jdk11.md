@@ -5,7 +5,7 @@ title: musl-x64-hotspot-jdk11
 
 ## musl-x64-hotspot-jdk11 - ✅ PASS
 
-**Date:** 2026-12-16 07:24:09 EST
+**Date:** 2026-12-16 07:28:04 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: musl-x64-hotspot-jdk11
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 126 |
-| Sample Rate | 2.10/sec |
-| Health Score | 131% |
-| Threads | 10 |
-| Allocations | 61 |
+| CPU Samples | 145 |
+| Sample Rate | 2.42/sec |
+| Health Score | 151% |
+| Threads | 12 |
+| Allocations | 54 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 23 |
-| Sample Rate | 0.38/sec |
-| Health Score | 24% |
-| Threads | 9 |
-| Allocations | 15 |
+| CPU Samples | 25 |
+| Sample Rate | 0.42/sec |
+| Health Score | 26% |
+| Threads | 11 |
+| Allocations | 6 |
 
 <details>
-<summary>CPU Timeline (2 unique values: 77-96 cores)</summary>
+<summary>CPU Timeline (1 unique values: 77-77 cores)</summary>
 
 ```
-1797423606 77
-1797423611 77
-1797423616 77
-1797423621 77
-1797423626 77
-1797423631 77
-1797423636 77
-1797423641 77
-1797423646 77
-1797423651 77
-1797423656 77
-1797423661 77
-1797423666 77
-1797423671 96
-1797423676 96
-1797423681 96
-1797423686 96
-1797423691 77
-1797423696 77
-1797423701 77
+1797423829 77
+1797423834 77
+1797423839 77
+1797423844 77
+1797423849 77
+1797423854 77
+1797423859 77
+1797423864 77
+1797423869 77
+1797423874 77
+1797423879 77
+1797423884 77
+1797423889 77
+1797423894 77
+1797423899 77
+1797423904 77
+1797423909 77
+1797423914 77
+1797423919 77
+1797423924 77
 ```
 </details>
 
