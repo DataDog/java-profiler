@@ -75,10 +75,10 @@ def _check_key(run):
     an older failed one of the same workflow. Runs whose workflow could not be resolved
     fall back to their own suite, so unresolved attempts stay distinct instead of one
     newer success erasing an older unrelated failure."""
-    wf = run.get("workflow")
-    if not wf:
-        wf = str((run.get("check_suite") or {}).get("id") or "")
-    return ((run.get("app") or {}).get("id"), run.get("name"), wf)
+    workflow = run.get("workflow_id")
+    suite = (run.get("check_suite") or {}).get("id")
+    identity = ("workflow", str(workflow)) if workflow else ("suite", str(suite or run.get("id") or ""))
+    return ((run.get("app") or {}).get("id"), run.get("name"), identity)
 
 
 def dedupe_checks(check_runs):
@@ -228,7 +228,7 @@ def decide(state, snap, trusted, now, verify_run=None):
     previous_heads (heads the session itself replaced) and comment_digests (last seen
     body digest per issue-comment id). trusted(user) answers the trust gate."""
     pr, head = snap["pr"], snap["pr"]["head"]
-    out = {"outcome": "continue", "actions": [], "events": [], "facts": {}, "untrusted": []}
+    out = {"outcome": "continue", "actions": [], "events": [], "facts": {}, "untrusted": [], "withheld": []}
     if pr["state"] != "open":
         out["outcome"], out["facts"]["reason"] = "stop", "PR merged" if pr.get("merged") else "PR closed"
         return out
@@ -238,12 +238,17 @@ def decide(state, snap, trusted, now, verify_run=None):
     surfaced = set(state["surfaced"])
     acked = set(state.get("acked_keys") or [])
     pending_keys = set(state.get("pending_keys") or [])
+    pending_comments = {key.split(":u", 1)[0] for key in pending_keys if key.startswith("comment:")}
     previous = set(state.get("previous_heads") or [])
     events = []
 
     def surface(ev):
         if ev["key"] not in surfaced:
             events.append(ev)
+
+    def withhold(key, comment):
+        out["withheld"].append(key)
+        out["untrusted"].append(_brief(comment))
 
     if head != state["expected_head"]:
         if head in previous:
@@ -294,7 +299,7 @@ def decide(state, snap, trusted, now, verify_run=None):
         if t["answered"] or is_own(t["root"], self_id):
             continue
         if not trusted(t["root"].get("user")):
-            out["untrusted"].append(_brief(t["root"]))
+            withhold("thread:%d" % tid, t["root"])
             continue
         open_threads += 1
         surface(_event("thread", "thread:%d" % tid, body=t["root"].get("body") or "", **_brief(t["root"])))
@@ -307,7 +312,7 @@ def decide(state, snap, trusted, now, verify_run=None):
                 surface(_event("review", "review:%d" % r["id"], state=r.get("state"), body=r.get("body") or "",
                                **_brief(r)))
             else:
-                out["untrusted"].append(_brief(r))
+                withhold("review:%d" % r["id"], r)
     digests = state.get("comment_digests") or {}
     rk = replied_keys(state)
     for c in snap["issue_comments"]:
@@ -320,27 +325,21 @@ def decide(state, snap, trusted, now, verify_run=None):
         # strings, and mixed int/str keys would break sort_keys on save.
         prev = digests.get(str(c["id"]))
         handled = "issue:%d" % c["id"] in rk or key in acked
+        updated_key = key + ":u" + digest[:8]
+        if handled and prev == digest and key not in pending_comments:
+            continue
+        if not trusted(c.get("user")):
+            withhold(key, c)
+            continue
         if prev is not None and prev != digest and handled:
-            # An edited report the worker already handled (the bot comments this repo
-            # PATCHes in place): surface the change for triage without promising a reply.
-            # Only a still-trusted author may deliver new content as a trusted event; a
-            # bot dropped from the allowlist must not ride its old comment's history.
-            if trusted(c.get("user")):
-                surface(_event("comment_updated", key + ":u" + digest[:8], body=c.get("body") or "", **_brief(c)))
-            else:
-                out["untrusted"].append(_brief(c))
-            continue
-        if handled and prev == digest:
-            continue
-        if trusted(c.get("user")):
+            # An edited report that was handled needs triage, not a second reply.
+            surface(_event("comment_updated", updated_key, body=c.get("body") or "", **_brief(c)))
+        elif not handled:
+            ev = _event("comment", key, body=c.get("body") or "", **_brief(c))
             if key in pending_keys and prev is not None and prev != digest:
-                # Edited before delivery: replace the queued event's body, don't queue a
-                # second one (the CLI overwrites the inbox entry under the same key).
-                events.append(_event("comment", key, body=c.get("body") or "", **_brief(c)))
+                events.append(ev)  # edit replaces the queued body under the same key
             else:
-                surface(_event("comment", key, body=c.get("body") or "", **_brief(c)))
-        else:
-            out["untrusted"].append(_brief(c))
+                surface(ev)
 
     ms = pr.get("mergeable_state")
     out["facts"]["open_threads"] = open_threads

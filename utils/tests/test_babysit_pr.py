@@ -306,16 +306,14 @@ class PolicyTest(unittest.TestCase):
     def test_check_suite_change_supersedes_an_older_failed_run(self):
         # A re-triggered workflow publishes a new check suite; its newer result must
         # replace the older suite's failure instead of keeping CI pending forever. The
-        # CLI resolves the workflow name for both runs, so the key is workflow-scoped.
-        old = dict(gha_run("build", "failure", run_id=5, started_at="2026-01-01T00:00:00Z"),
-                   workflow="CI Run")
-        new = dict(gha_run("build", "success", run_id=6, started_at="2026-01-02T00:00:00Z"),
-                   workflow="CI Run")
+        # CLI resolves the workflow ID for both runs, so the key is workflow-scoped.
+        old = dict(gha_run("build", "failure", run_id=5, started_at="2026-01-01T00:00:00Z"), workflow_id=100)
+        new = dict(gha_run("build", "success", run_id=6, started_at="2026-01-02T00:00:00Z"), workflow_id=100)
         d = P.ci_summary([old, new], snap()["statuses"])
         self.assertEqual(d["state"], "green")
         # An in-flight run in yet another suite still wins over every completed one.
         live = dict(gha_run("build", status="in_progress", run_id=7, started_at="2026-01-01T12:00:00Z"),
-                    workflow="CI Run")
+                    workflow_id=100)
         d = P.ci_summary([old, new, live], snap()["statuses"])
         self.assertEqual(d["state"], "pending")
 
@@ -534,16 +532,19 @@ class CliTest(unittest.TestCase):
 
     def test_worktree_command_creates_unique_worker_worktree(self):
         self.cli("start")
-        out = self.cli("worktree", "--dir", os.path.join(self.tmp, "wt1"))
+        out = self.cli("worktree", "--head", self.head, "--dir", os.path.join(self.tmp, "wt1"))
         self.assertEqual(out["result"], "created")
         self.assertEqual(out["head"], self.head)
         self.assertTrue(out["branch"].startswith("topic-babysit-"))
         self.assertEqual(self.git("rev-parse", "HEAD", cwd=out["dir"]), self.head)
         # A second launch gets a different branch, not a collision with the first.
-        out2 = self.cli("worktree", "--dir", os.path.join(self.tmp, "wt2"))
+        out2 = self.cli("worktree", "--head", self.head, "--dir", os.path.join(self.tmp, "wt2"))
         self.assertNotEqual(out2["branch"], out["branch"])
         # An existing non-empty directory is refused.
-        self.cli("worktree", "--dir", os.path.join(self.tmp, "wt1"), rc=1)
+        self.cli("worktree", "--head", self.head, "--dir", os.path.join(self.tmp, "wt1"), rc=1)
+        wrong = os.path.join(self.tmp, "wrong-head")
+        self.assertIn("head changed", self.cli("worktree", "--head", "a" * 40, "--dir", wrong, rc=1)["reason"])
+        self.assertFalse(os.path.exists(wrong))
         self.git("worktree", "remove", out["dir"], cwd=self.repo)
         self.git("worktree", "remove", out2["dir"], cwd=self.repo)
 
@@ -642,31 +643,62 @@ class CliTest(unittest.TestCase):
         self.git("remote", "set-url", "origin", "git@github.com:someone/other.git")
         self.git("remote", "set-url", "--push", "origin", "git@github.com:o/r.git")
         out = self.cli("start", rc=2)
-        self.assertIn("no remote's URL names the base repository o/r", out["reason"])
+        self.assertIn("no unique remote with one fetch URL names the base repository o/r", out["reason"])
+
+    def test_trusted_fetch_refuses_secondary_matching_url(self):
+        self.git("remote", "set-url", "--push", "origin", self.origin)
+        self.git("remote", "set-url", "origin", "git@github.com:someone/other.git")
+        self.git("config", "--add", "remote.origin.url", self.origin)
+        self.assertIn("no unique remote", self.cli("start", rc=2)["reason"])
+
+    def test_push_endpoint_refuses_rewrite_of_the_literal_push_url(self):
+        self.git("remote", "set-url", "--push", "origin", self.origin)
+        self.git("config", "url.git@github.com:someone/other.git.pushInsteadOf", self.origin)
+        self.assertIn("rewrite the resolved URL", self.cli("start", rc=2)["reason"])
 
     def test_perm_cache_keys_survive_the_json_round_trip(self):
         # perm_cache is keyed by the immutable account id; JSON turns dict keys into
         # strings, so the cache must be normalized at load and written as strings.
         self.cli("start")
-        self.edit_state(perm_cache={"7": "write"})
+        grant = {"login": "cara", "permission": "write", "until": time.time() + 60}
+        self.edit_state(perm_cache={"7": grant})
         self.routes({"GET repos/o/r/issues/1/comments":
                      [{"id": 30, "user": {"login": "cara", "type": "User", "id": 7}, "body": "hi"}]})
         out = self.cli("wait", "--immediate", "--max-wait", "0")
         self.assertEqual([e["key"] for e in out["events"]], ["comment:30"])
-        self.assertEqual(self.cli("status")["perm_cache"], {"7": "write"})
+        self.assertEqual(self.cli("status")["perm_cache"], {"7": grant})
 
     def test_non_operator_author_needs_the_permission_lookup(self):
         # The PR author is only shortcut-trusted when she is the operator; anyone else
         # must go through the collaborator permission endpoint like every other user.
-        self.cli("start")
         self.routes({"GET user": {"id": 99},
                      "GET repos/o/r/collaborators/alice/permission":
                      {"permission": "write", "user": {"id": AUTHOR_ID, "login": "alice"}},
                      "GET repos/o/r/issues/1/comments":
                      [{"id": 30, "user": AUTHOR, "body": "hi"}]})
+        self.cli("start")
+        self.assertEqual(self.cli("status")["self_id"], 99)
         out = self.cli("wait", "--immediate", "--max-wait", "0")
         self.assertEqual([e["key"] for e in out["events"]], ["comment:30"])
-        self.assertEqual(self.cli("status")["perm_cache"], {"1": "write"})
+        self.assertEqual(self.cli("status")["perm_cache"]["1"]["permission"], "write")
+
+    def test_revoked_permission_removes_an_undelivered_comment(self):
+        self.cli("start")
+        key = "GET repos/o/r/collaborators/bob/permission"
+        url = "GET repos/o/r/issues/1/comments"
+        comment = {"id": 30, "user": WRITER, "body": "finding"}
+        self.routes({key: {"permission": "write", "user": WRITER}, url: [comment]})
+        self.assertEqual(self.cli("wait", "--immediate")["events"][0]["key"], "comment:30")
+        grant = self.cli("status")["perm_cache"]["2"]
+        self.edit_state(perm_cache={"2": dict(grant, until=1)})
+        self.routes({url: [comment]})  # the permission endpoint now returns 404
+        for _ in range(2):
+            self.assertEqual(self.cli("wait", "--immediate", "--max-wait", "0")["outcome"], "continue")
+        st = self.cli("status")
+        self.assertNotIn("comment:30", st["inbox"])
+        self.assertIn("30", st["untrusted"])
+        self.assertIsNone(st["perm_cache"]["2"]["permission"])
+        self.assertEqual(len([call for call in self.calls() if call["key"] == key]), 2)
 
     def test_appended_commit_may_not_widen_the_file_set(self):
         # A signed commit appended to the handoff commit rides the handoff's lease only
@@ -951,9 +983,10 @@ class CliTest(unittest.TestCase):
         self.write(summary, "Rebase onto main.\n")
         self.cli("stage-handoff", "--kind", "rebase", "--summary-file", summary)
         candidate = self.git("rev-parse", "origin/main")
-        self.git("reset", "--hard", candidate)
-        self.write_marker()
-        self.interrupt_push(self.load_cli(), lambda *_: None)
+        # An older driver could save a base-only candidate. It still must not
+        # credit ancestry that was already in the original PR branch.
+        h = self.cli("status")["pending_handoff"]
+        self.edit_state(pending_handoff=dict(h, phase="pushing", candidate=candidate))
         self.git("checkout", "--detach", self.head)
         self.git("commit", "--allow-empty", "-qm", "Follow-up on the original branch tip")
         self.git("push", "-q", "origin", "HEAD:refs/heads/topic")
@@ -962,6 +995,17 @@ class CliTest(unittest.TestCase):
         self.routes({}, head=advanced, pr_state="closed")
         self.assertIn("landing cannot be confirmed", self.cli("push-and-reply", rc=1)["reason"])
         self.assertEqual(self.cli("status")["pushed"], [])
+
+    def test_rebase_guard_refuses_the_upstream_base_as_the_candidate(self):
+        self.cli("start")
+        summary = os.path.join(self.tmp, "sum")
+        self.write(summary, "Rebase onto main.\n")
+        self.cli("stage-handoff", "--kind", "rebase", "--summary-file", summary)
+        self.git("reset", "--hard", "origin/main")
+        self.write_marker()
+        self.assertIn("no replay to push", self.cli("push-and-reply", rc=1)["reason"])
+        self.assertEqual(self.git("ls-remote", "origin", "refs/heads/topic").split()[0], self.head)
+        self.assertEqual(self.cli("status")["pending_handoff"]["phase"], "staged")
 
     def test_rebase_guard_accepts_a_multi_commit_rebase(self):
         # A rebase of several commits has HEAD's parent inside the replayed series, not
@@ -1057,17 +1101,16 @@ class CliTest(unittest.TestCase):
         self.assertEqual([e["key"] for e in out["events"]], ["comment:30"])
 
     def test_check_dedup_keeps_distinct_workflows_apart(self):
-        # CI Run and Nightly Sanitized Run both publish a check named fuzz: one workflow's
-        # skipped result must not erase the other's failure; a re-triggered run of the
-        # SAME workflow still supersedes its own older failure.
+        # Two workflow files have identical display and job names. A re-trigger
+        # supersedes checks only from the same workflow ID.
         self.cli("start")
         head = self.head
         self.routes({
             "GET repos/o/r/commits/%s/check-runs" % head: {"check_runs": [
                 self.gha_run("fuzz", "failure", run_id=5),
                 dict(self.gha_run("fuzz", "skipped", run_id=6), started_at="2026-01-02T00:00:00Z")]},
-            "GET repos/o/r/actions/runs/5": {"name": "CI Run", "head_sha": head},
-            "GET repos/o/r/actions/runs/6": {"name": "Nightly Sanitized Run", "head_sha": head},
+            "GET repos/o/r/actions/runs/5": {"name": "CI Run", "workflow_id": 100, "head_sha": head},
+            "GET repos/o/r/actions/runs/6": {"name": "CI Run", "workflow_id": 101, "head_sha": head},
             "GET repos/o/r/collaborators/bob/permission":
             {"permission": "write", "user": {"id": 2, "login": "bob"}}})
         self.cli("wait", "--immediate", "--max-wait", "0")
@@ -1076,26 +1119,25 @@ class CliTest(unittest.TestCase):
         self.routes({"GET repos/o/r/commits/%s/check-runs" % head: {"check_runs": [
             self.gha_run("fuzz", "failure", run_id=5),
             dict(self.gha_run("fuzz", "success", run_id=7), started_at="2026-01-02T00:00:00Z")]},
-            "GET repos/o/r/actions/runs/5": {"name": "CI Run", "head_sha": head},
-            "GET repos/o/r/actions/runs/7": {"name": "CI Run", "head_sha": head},
+            "GET repos/o/r/actions/runs/5": {"name": "CI Run", "workflow_id": 100, "head_sha": head},
+            "GET repos/o/r/actions/runs/7": {"name": "Renamed CI Run", "workflow_id": 100, "head_sha": head},
             "GET repos/o/r/collaborators/bob/permission":
             {"permission": "write", "user": {"id": 2, "login": "bob"}}})
         self.cli("wait", "--immediate", "--max-wait", "0")
         # The same workflow re-triggered (a new run): the newer run supersedes its own
         # workflow's older failure.
         self.assertEqual(self.cli("status")["facts"]["ci"], "green")
-        self.assertEqual(self.cli("status")["wf_cache"],
-                         {"5": "CI Run", "6": "Nightly Sanitized Run", "7": "CI Run"})
+        self.assertEqual(self.cli("status")["workflow_ids"], {"5": 100, "6": 101, "7": 100})
 
     def test_permission_lookup_hits_the_cache_across_polls(self):
-        self.cli("start")
         self.routes({"GET user": {"id": 99},
                      "GET repos/o/r/collaborators/alice/permission":
                      {"permission": "write", "user": {"id": AUTHOR_ID, "login": "alice"}},
                      "GET repos/o/r/issues/1/comments":
                      [{"id": 30, "user": AUTHOR, "body": "hi"}]})
-        self.cli("wait", "--immediate", "--max-wait", "0")
-        self.cli("wait", "--max-wait", "0")
+        self.cli("start")
+        for _ in range(2):
+            self.assertEqual(self.cli("wait", "--immediate", "--max-wait", "0")["events"][0]["key"], "comment:30")
         calls = [c for c in self.calls() if "collaborators/alice/permission" in c["key"]]
         self.assertEqual(len(calls), 1)
 
@@ -1138,7 +1180,7 @@ class CliTest(unittest.TestCase):
         bad["details_url"] = "https://ci.example.com/job/7"
         good = dict(self.gha_run("fuzz", "success", run_id=6), started_at="2026-01-02T00:00:00Z")
         self.routes({"GET repos/o/r/commits/%s/check-runs" % head: {"check_runs": [bad, good]},
-                     "GET repos/o/r/actions/runs/6": {"name": "CI Run", "head_sha": head}})
+                     "GET repos/o/r/actions/runs/6": {"name": "CI Run", "workflow_id": 100, "head_sha": head}})
         self.cli("wait", "--immediate", "--max-wait", "0")
         self.assertEqual(self.cli("status")["facts"]["ci"], "red")
 
@@ -1217,13 +1259,15 @@ class CliTest(unittest.TestCase):
         self.write("untracked_source.java", "class X {}\n")
         self.assertIn("untracked, non-ignored", self.cli("apply-handoff", rc=1)["reason"])
         os.unlink(os.path.join(self.repo, "untracked_source.java"))
-        # A no-commit merge leaves a clean index and MERGE_HEAD; the handoff commit would
-        # otherwise complete that merge as the fix. Write the ref file directly: git
-        # refuses update-ref on the pseudoref.
-        with open(os.path.join(self.repo, ".git", "MERGE_HEAD"), "w") as f:
-            f.write(self.git("rev-parse", "origin/main") + "\n")
-        self.assertIn("sequencer", self.cli("apply-handoff", rc=1)["reason"])
-        os.unlink(os.path.join(self.repo, ".git", "MERGE_HEAD"))
+        # A clean tree alone does not prove the next commit belongs to the fix.
+        for name in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "sequencer", "rebase-merge", "rebase-apply"):
+            with self.subTest(marker=name):
+                path = os.path.join(self.repo, self.git("rev-parse", "--git-path", name))
+                with open(path, "w") as f:
+                    f.write(self.head + "\n")
+                self.assertIn("sequencer", self.cli("apply-handoff", rc=1)["reason"])
+                self.assertEqual(self.git("rev-parse", "HEAD"), self.head)
+                os.unlink(path)
         self.assertEqual(self.cli("apply-handoff")["result"], "committed")
 
     def test_apply_resumes_after_crash_between_apply_and_commit(self):
@@ -1471,6 +1515,23 @@ class CliTest(unittest.TestCase):
         self.assertEqual(sorted(e["check"] for e in out["events"]), ["j0", "j1", "j2"])
         keys = [c["key"] for c in self.calls()]
         self.assertEqual(keys.count("POST repos/o/r/actions/runs/77/rerun-failed-jobs"), 1)
+
+    def test_rerun_failure_does_not_consume_an_edited_comment(self):
+        self.cli("start")
+        comment_url = "GET repos/o/r/issues/1/comments"
+        original = {"id": 20, "user": AUTHOR, "body": "initial report"}
+        self.routes({comment_url: [original]})
+        self.cli("wait", "--immediate", "--max-wait", "0")
+        self.cli("ack", "comment:20")
+        edited = dict(original, body="edited report")
+        self.routes({comment_url: [edited], "GET repos/o/r/commits/%s/check-runs" % self.head:
+                     {"check_runs": [self.gha_run("fuzz", "failure", run_id=77)]},
+                     "GET repos/o/r/actions/runs/77": {"head_sha": self.head, "workflow_id": 100}})
+        with open(os.path.join(self.gh_dir, "fail.json"), "w") as f:
+            json.dump({"POST repos/o/r/actions/runs/77/rerun-failed-jobs": ["gh: HTTP 502", 1]}, f)
+        self.assertIn("HTTP 502", self.cli("wait", "--immediate", "--max-wait", "0", rc=2)["reason"])
+        out = self.cli("wait", "--immediate", "--max-wait", "0")
+        self.assertEqual([ev["body"] for ev in out["events"] if ev["kind"] == "comment_updated"], [edited["body"]])
 
     def test_already_running_rerun_is_retried_later(self):
         self.cli("start")
@@ -2014,6 +2075,35 @@ class CliTest(unittest.TestCase):
         self.assertIn("two-hour cap is reached", out["reason"])
         self.assertFalse([c for c in self.calls()[n:] if c["key"].startswith("POST ")])
 
+    def test_worker_deadline_is_rechecked_after_preparatory_reads(self):
+        self.cli("start")
+        mod = self.load_cli()
+        real_api = mod.gh_api
+        before = time.time()
+        deadline = self.cli("status")["deadline_at"]
+        path = os.path.join(self.tmp, "body")
+        self.write(path, "answer\n")
+        for args, read_path in ((["trigger-bits", "--reason", "all reviewed"], "repos/o/r/pulls/1"),
+                                (["reply", "--to", "20", "--kind", "issue", "--body-file", path],
+                                 "repos/o/r/issues/1/comments")):
+            with self.subTest(command=args[0]):
+                now = [before]
+
+                def api(path, method="GET", *a, **kw):
+                    result = real_api(path, method, *a, **kw)
+                    if method == "GET" and path.split("?")[0] == read_path:
+                        now[0] = deadline
+                    return result
+
+                n = len(self.calls())
+                with unittest.mock.patch.object(mod, "gh_api", api), \
+                        unittest.mock.patch.object(mod.time, "time", side_effect=lambda: now[0]), \
+                        contextlib.redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(mod.main([*args, "--pr", "1"]), 1)
+                self.assertIn("two-hour cap", json.loads(out.getvalue())["reason"])
+                self.assertEqual(now[0], deadline)
+                self.assertFalse([c for c in self.calls()[n:] if c["key"].startswith("POST ")])
+
     def test_push_stops_when_intent_save_reaches_the_exact_deadline(self):
         self.cli("start")
         self.stage_fix(self.worker())
@@ -2050,7 +2140,7 @@ class CliTest(unittest.TestCase):
         self.cli("stage-handoff", "--kind", "rebase", "--summary-file", os.path.join(self.tmp, "sum"))
         self.write_marker()
         mod = self.load_cli()
-        real_time, real_git, offset, fetched = mod.time, mod.git, [0], []
+        real_time, real_run, offset, fetched = mod.time, mod.run, [0], []
 
         class Clock:
             def __getattr__(self, name):
@@ -2059,13 +2149,13 @@ class CliTest(unittest.TestCase):
             def time(self):
                 return real_time.time() + offset[0]
 
-        def git(*args, **kw):
-            out = real_git(*args, **kw)
-            if args[0] == "fetch":  # the rebase guard's base fetch
-                fetched.append(args)
+        def run(cmd, *args, **kw):
+            out = real_run(cmd, *args, **kw)
+            if cmd[:2] == ["git", "fetch"]:
+                fetched.append(cmd)
                 offset[0] = 3 * 3600
             return out
-        mod.time, mod.git = Clock(), git
+        mod.time, mod.run = Clock(), run
         with contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(mod.main(["push-and-reply", "--pr", "1"]), 1)
         self.assertTrue(fetched)
