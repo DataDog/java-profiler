@@ -990,6 +990,7 @@ mkdir -p .github/scripts
 cp "$ROOT/.github/scripts/check_pr_ticket.py" "$ROOT/.github/scripts/check_pr_conventions.py" \
   .github/scripts/
 git add .github && git commit -qm "conventions gate" && git push -q origin main
+git update-ref refs/ddprof-policy/main refs/remotes/origin/main
 git checkout -q feature && git rebase -q main
 export DEFAULT_BRANCH=main
 marker write --tool t >/dev/null
