@@ -86,6 +86,15 @@ TEST(CodeCacheTest, CopyIsDeepAndDoesNotDoubleFree) {
     EXPECT_EQ(expected, src.memoryUsage());  // src's names still intact
 }  // src destroyed — no double free
 
+TEST(CodeCacheTest, VdsoFlagFollowsTheNameAndSurvivesCopy) {
+    CodeCache vdso("[vdso]");
+    CodeCache lib("[vdso]-like");
+    EXPECT_TRUE(vdso.isVdso());
+    EXPECT_FALSE(lib.isVdso());
+    EXPECT_TRUE(CodeCache(vdso).isVdso());
+    EXPECT_FALSE(CodeCache(lib).isVdso());
+}
+
 class CodeCacheArrayTest : public ::testing::Test {
 protected:
     CodeCacheArray arr;

@@ -178,6 +178,7 @@ private:
   void **_imports[NUM_IMPORTS][NUM_IMPORT_TYPES];
   bool _imports_patchable;
   bool _debug_symbols;
+  bool _vdso;
 
   FrameDesc *_dwarf_table;
   int _dwarf_table_length;
@@ -243,6 +244,9 @@ public:
   void dump();
 
   const char *name() const { return _name; }
+
+  // Set once from the name, so stack walks need no per-frame string compare.
+  bool isVdso() const { return _vdso; }
 
   const void *minAddress() const { return _min_address; }
 
