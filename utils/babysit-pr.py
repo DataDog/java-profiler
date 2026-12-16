@@ -1040,8 +1040,13 @@ def load_replies(path):
     return replies
 
 
-def stage_patch(st, top, scope):
-    """Collect the validated changes from a temporary index, never the worker's."""
+def stage_tree(st, top, scope):
+    """Collect the validated changes from a temporary index, never the worker's, and
+    return (files, tree). The handoff contract is the tree OID: apply-handoff commits
+    exactly this tree, so no patch bytes are captured or compared and no diff view
+    (renames, prefixes, quoting, CWD scoping) can disagree about what changed. Every
+    guard reads the one raw diff of the index against the base, which describes the
+    delta once, with modes."""
     with tempfile.TemporaryDirectory(dir=state_dir(), prefix=".idx-") as index_dir:
         env_index = dict(os.environ, GIT_INDEX_FILE=os.path.join(index_dir, "index"))
 
@@ -1052,59 +1057,55 @@ def stage_patch(st, top, scope):
                 raise Refused("git %s failed: %s" % (args[0], detail.strip()))
             return out
 
-        # Seed the index so ignored tracked files stay in the patch. Enumerate
+        # Seed the index so ignored tracked files stay in the handoff. Enumerate
         # ignored untracked sources separately: tests can compile them without Git.
         index_git("read-tree", st["expected_head"])
         ignored = index_git("ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", *SOURCE_DIRS)
         skipped = [p for p in ignored.split("\0") if p]
         if skipped:
-            raise Refused("source files ignored by Git are missing from the patch: " + ", ".join(skipped[:5]))
+            raise Refused("source files ignored by Git are missing from the handoff: " + ", ".join(skipped[:5]))
         index_git("add", "-A")
-        files = sorted(nul_paths(index_git("diff", "--cached", "--name-only", "--no-renames", "-z",
-                                           st["expected_head"], binary=True)))
+        # Raw -z records are ":<src mode> <dst mode> <src sha> <dst sha> <status>\0<path>\0".
+        # Modes and status come straight from Git, so mode flips, symlinks, gitlinks
+        # (embedded repository pointers) and type changes are visible without parsing
+        # prose like --summary, and the check is delta-scoped by construction.
+        raw = index_git("diff", "--cached", "--raw", "--no-renames", "-z",
+                        st["expected_head"], binary=True)
+        records = raw.split(b"\0")
+        files, bad_modes, typechanges = [], [], []
+        for meta, path in zip(records[0::2], records[1::2]):
+            if not meta:
+                continue
+            p = nul_paths(path + b"\0")[0]
+            files.append(p)
+            fields = meta.split()
+            src_mode, dst_mode, status = fields[0][1:], fields[1], fields[4]
+            if b"T" in status:
+                typechanges.append(p)
+            elif status == b"A" and dst_mode != b"100644":
+                # Only plain-file creations: an executable, symlink or gitlink entry
+                # cannot ride in as a new file, so a moved executable cannot dodge
+                # the guard as a rename pair (--no-renames keeps the delta split).
+                bad_modes.append(p)
+            elif status == b"M" and (dst_mode != src_mode
+                                     or dst_mode not in (b"100644", b"100755")):
+                # A content-only change to a tracked executable is fine; a mode flip
+                # or a retargeted symlink/gitlink is not.
+                bad_modes.append(p)
         if not files:
             raise Refused("no changes to hand off")
-        typechanges = [line.split("\t", 1)[1] for line in
-                       index_git("diff", "--cached", "--name-status", "--no-renames",
-                                 st["expected_head"]).splitlines() if line.startswith("T\t")]
         if typechanges:
-            raise Refused("staged changes replace file types: " + ", ".join(typechanges[:5]))
-        # --summary also reports plain additions and removals. Only regular-file
-        # creations are allowed: a fix handoff carries source, never mode flips,
-        # symlinks or gitlinks (embedded repository pointers). --no-renames keeps
-        # the delta identical to the file list above, so a renamed executable
-        # cannot dodge the creation check as a rename pair.
-        modes = [line for line in index_git("diff", "--cached", "--summary", "--no-renames",
-                                            st["expected_head"]).splitlines()
-                 if line.strip().startswith("mode change ")
-                 or (line.strip().startswith("create mode ")
-                     and not line.strip().startswith("create mode 100644 "))]
-        if modes:
+            raise Refused("staged changes replace file types: " + ", ".join(sorted(typechanges)[:5]))
+        if bad_modes:
             raise Refused("staged changes alter file modes or add non-regular files: "
-                          + "; ".join(modes[:3]))
-        # A tracked symlink or gitlink can change target with no mode flip, creation
-        # or type change; refuse non-regular entries the handoff actually touches.
-        nonregular = []
-        for entry in index_git("ls-files", "-s", "-z", binary=True).split(b"\0"):
-            if not entry:
-                continue
-            mode, _, rest = entry.partition(b" ")
-            p = nul_paths(rest.partition(b"\t")[2] + b"\0")[0]
-            if mode not in (b"100644", b"100755") and p in files:
-                nonregular.append(p)
-        if nonregular:
-            raise Refused("staged changes carry non-regular files: " + ", ".join(nonregular[:5]))
+                          + ", ".join(sorted(bad_modes)[:5]))
+        files = sorted(files)
         check_files(files, scope)
         skipped = [p for p in scope if p not in files and os.path.exists(os.path.join(top, p))
                    and git("ls-files", "--error-unmatch", p, check=False, cwd=top) is None]
         if skipped:
             raise Refused("declared files are not staged: " + ", ".join(skipped))
-        # The prefixes are pinned because diff.mnemonicPrefix renames them per
-        # comparison kind (c/i here, c/w on apply recovery) and git apply plus the
-        # commit verification must see the same bytes this capture produced.
-        return files, index_git("diff", "--cached", "--binary", "--full-index",
-                                "--src-prefix=a/", "--dst-prefix=b/",
-                                st["expected_head"], binary=True)
+        return files, index_git("write-tree").strip()
 
 
 def target_digest(st, kind, to):
@@ -1171,23 +1172,14 @@ def cmd_stage_handoff(a):
             if git("rev-parse", "HEAD") != st["expected_head"]:
                 raise Refused("worker HEAD is not the PR head %s; stage uncommitted edits "
                               "on top of it, never a commit" % st["expected_head"][:9])
-            files, data = stage_patch(st, top, a.scope)
+            files, tree = stage_tree(st, top, a.scope)
             with open(a.message_file) as f:
-                handoff.update(message=f.read(), files=files, scope=a.scope)
+                handoff.update(message=f.read(), files=files, scope=a.scope, tree=tree)
         validate_review_acks(st, handoff["acks"])
-        patch = None
         try:
-            if a.kind == "fix":
-                with tempfile.NamedTemporaryFile("wb", delete=False, dir=state_dir(),
-                                                 prefix="pr-%d-" % a.pr, suffix=".patch") as f:
-                    patch = f.name
-                    f.write(data)
-                handoff["patch"] = patch
             require_active(st)
             ack_keys(st, handoff["acks"])
         except (OSError, Refused):
-            if patch is not None:
-                os.unlink(patch)
             raise
         st["status"], st["pending_handoff"] = "waiting_parent", handoff
         st["heartbeat_at"] = 0  # the worker exits now; a later start must resume, not see it live
@@ -1248,18 +1240,21 @@ def cmd_apply_handoff(a):
                 h.pop("applying", None)
                 save(st)
             else:
-                # A crash between `git apply --index` and the commit leaves the patch in
-                # the index and worktree. Resume only when the tree is exactly the applied
-                # patch; anything else falls back to the dirty-tree refusal below.
-                # A timed-out diff proves nothing: it refuses like any other mismatch.
+                # A crash between `git read-tree --reset -u` and the commit leaves the
+                # handoff state in the index and worktree. Resume only when the whole
+                # tracked worktree, captured into a temporary index over the base,
+                # yields exactly the staged tree; an operator edit anywhere makes it
+                # differ and falls back to the dirty-tree refusal below. A timed-out
+                # or failed capture proves nothing.
                 try:
-                    rc, out, _ = run(["git", "diff", "--binary", "--full-index",
-                                      "--src-prefix=a/", "--dst-prefix=b/", "HEAD"],
-                                     GIT_TIMEOUT_S, binary=True, cwd=root)
-                except EnvError:
-                    rc, out = 1, None
-                with open(h["patch"], "rb") as f:
-                    resume = rc == 0 and out == f.read()
+                    with tempfile.TemporaryDirectory(dir=state_dir(), prefix=".res-") as rd:
+                        renv = dict(os.environ, GIT_INDEX_FILE=os.path.join(rd, "index"))
+                        run(["git", "read-tree", h["base_head"]], GIT_TIMEOUT_S, cwd=root, env=renv)
+                        run(["git", "add", "-A"], GIT_TIMEOUT_S, cwd=root, env=renv)
+                        tree = run(["git", "write-tree"], GIT_TIMEOUT_S, cwd=root, env=renv)[1].strip()
+                except (EnvError, ValueError):
+                    tree = None
+                resume = tree == h["tree"]
                 if not resume:
                     raise Refused("a previous apply left the checkout dirty with something other "
                                   "than this handoff; commit or stash those changes first")
@@ -1267,11 +1262,10 @@ def cmd_apply_handoff(a):
             raise Refused("session checkout has uncommitted changes; commit or stash them first")
         if head != h["base_head"]:
             # A crash after the commit but before the save leaves HEAD one signed, single-
-            # parent commit past the base with exactly the handoff's files: adopt it.
+            # parent commit past the base carrying exactly the handoff tree: adopt it.
             parents = git("rev-list", "--parents", "-n", "1", head).split()[1:]
-            if parents == [h["base_head"]] \
-                    and committed_files(h["base_head"], head, cwd=root) == sorted(h["files"]) and is_signed(head) \
-                    and same_patch(h["base_head"], head, h["patch"], cwd=root):
+            if parents == [h["base_head"]] and is_signed(head) \
+                    and git("rev-parse", "%s^{tree}" % head, cwd=root) == h["tree"]:
                 h["phase"], h["commit"] = "committed", head
                 h.pop("applying", None)
                 save(st)
@@ -1281,14 +1275,16 @@ def cmd_apply_handoff(a):
         if not resume:
             h["applying"] = True  # intent saved before the index changes: the retry path
             save(st)              # above recognizes the applied state after a crash
-            git("apply", "--index", "--check", h["patch"], cwd=root)
-            git("apply", "--index", h["patch"], cwd=root)
+        # The whole index becomes the staged tree; untracked files were refused
+        # above, so nothing unrelated is overwritten, and -u materializes both
+        # new content and removals in the worktree. Idempotent on the resume path:
+        # it rematerializes any file a mid-checkout crash skipped.
+        git("read-tree", "--reset", "-u", h["tree"], cwd=root)
         try:
             h["commit"] = commit_handoff(h, root)
         except (Refused, EnvError):
             # Restore the base tree so the next apply-handoff starts clean.
-            git("reset", "-q", "--soft", h["base_head"], cwd=root)
-            git("apply", "-R", "--index", h["patch"], cwd=root)
+            git("reset", "-q", "--hard", h["base_head"], cwd=root)
             h.pop("applying", None)
             save(st)
             raise
@@ -1313,21 +1309,6 @@ def committed_files(base, commit, cwd=None):
                                  commit], GIT_TIMEOUT_S, binary=True, cwd=cwd)[1]))
 
 
-def same_patch(base, commit, patch, cwd=None):
-    # Byte-level compare; a timed-out diff or a missing patch proves nothing and
-    # refuses the adoption. The prefixes are pinned because diff.mnemonicPrefix
-    # renames them per comparison kind (c/i, c/w, a/b) and the stored patch must
-    # match every diff that reproduces it.
-    try:
-        rc, out, _ = run(["git", "diff", "--binary", "--full-index",
-                          "--src-prefix=a/", "--dst-prefix=b/", base, commit],
-                         GIT_TIMEOUT_S, binary=True, cwd=cwd)
-        with open(patch, "rb") as f:
-            return rc == 0 and out == f.read()
-    except (EnvError, OSError):
-        return False
-
-
 def is_signed(commit):
     """True when the commit's signature verifies against a trusted key (%G? is G). A
     gpgsig header alone proves nothing; SSH signatures verify only against
@@ -1336,9 +1317,9 @@ def is_signed(commit):
 
 
 def commit_handoff(h, cwd=None):
-    """Commit the applied patch with the checkout's signing config; the new SHA. Refuses
-    (with HEAD possibly one commit past the base) on a file mismatch, a failed commit, or
-    an unsigned result; a timed-out commit raises EnvError."""
+    """Commit the staged handoff tree with the checkout's signing config; the new SHA.
+    Refuses (with HEAD possibly one commit past the base) on a file mismatch, a failed
+    commit, or an unsigned result; a timed-out commit raises EnvError."""
     files = sorted(nul_paths(run(["git", "diff", "--cached", "--name-only", "--no-renames", "-z",
                                   "HEAD"], GIT_TIMEOUT_S, binary=True, cwd=cwd)[1]))
     if files != sorted(h["files"]):
@@ -1356,11 +1337,10 @@ def commit_handoff(h, cwd=None):
     if not is_signed(commit):
         raise Refused("the commit is unsigned or its signature does not verify (set commit.gpgsign "
                       "and, for SSH keys, gpg.ssh.allowedSignersFile); never push unsigned commits")
-    # A pre-commit hook that formats and stages extra files, or apply.whitespace=fix
-    # rewriting bytes, would make the pushed tree differ from the patch the worker
-    # verified: the commit must carry exactly the handoff's change, byte for byte.
-    if committed_files(h["base_head"], commit, cwd=cwd) != sorted(h["files"]) or not same_patch(h["base_head"], commit, h["patch"], cwd=cwd):
-        raise Refused("the committed tree differs from the verified handoff patch; not pushed")
+    # A pre-commit hook that formats and stages extra files would change the tree the
+    # worker staged: the commit must carry exactly the handoff's tree, byte for byte.
+    if git("rev-parse", "%s^{tree}" % commit, cwd=cwd) != h["tree"]:
+        raise Refused("the committed tree differs from the staged handoff tree; not pushed")
     return commit
 
 

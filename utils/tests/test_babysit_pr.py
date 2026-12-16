@@ -1233,19 +1233,19 @@ class CliTest(unittest.TestCase):
         st = {"expected_head": tracked}
         os.chdir(wt)
         with self.assertRaises(mod.Refused) as cm:
-            mod.stage_patch(st, wt, [path, "ddprof-lib/src/main/cpp/link.cpp"])
+            mod.stage_tree(st, wt, [path, "ddprof-lib/src/main/cpp/link.cpp"])
         self.assertIn("non-regular files", str(cm.exception))
         # The untouched tracked symlink is outside the delta and does not block.
         os.unlink(os.path.join(wt, "ddprof-lib/src/main/cpp/link.cpp"))
         os.symlink("a.cpp", os.path.join(wt, "ddprof-lib/src/main/cpp/link.cpp"))
-        files, _ = mod.stage_patch(st, wt, [path])
+        files, tree = mod.stage_tree(st, wt, [path])
         self.assertEqual(files, [path])
-        # A moved executable cannot pass as a rename pair: the summary delta stays
-        # split, so the new path is an executable creation and is refused.
+        # A moved executable cannot pass as a rename pair: with --no-renames the new
+        # path is an executable creation and is refused.
         self.git("mv", "ddprof-lib/src/main/cpp/tool.sh", "ddprof-lib/src/main/cpp/tool2.sh", cwd=wt)
         with self.assertRaises(mod.Refused) as cm:
-            mod.stage_patch(st, wt, [path, "ddprof-lib/src/main/cpp/tool.sh",
-                                     "ddprof-lib/src/main/cpp/tool2.sh"])
+            mod.stage_tree(st, wt, [path, "ddprof-lib/src/main/cpp/tool.sh",
+                                    "ddprof-lib/src/main/cpp/tool2.sh"])
         self.assertIn("non-regular files", str(cm.exception))
         os.chdir(self.repo)
 
@@ -1286,7 +1286,7 @@ class CliTest(unittest.TestCase):
 
     def test_staging_seeds_the_index_from_the_head(self):
         # A file tracked in the head but matched by a local ignore rule must still stage:
-        # an empty temp index would make git add -A skip it and the patch would delete it.
+        # an empty temp index would make git add -A skip it and the handoff would delete it.
         self.cli("start")
         wt = self.worker()
         gdir = self.git("rev-parse", "--git-dir", cwd=wt)
@@ -1295,11 +1295,12 @@ class CliTest(unittest.TestCase):
         with open(excl, "a") as f:
             f.write("ddprof-lib/src/main/cpp/a.cpp\n")
         self.stage_fix(wt)
-        with open(self.cli("status")["pending_handoff"]["patch"]) as f:
-            self.assertIn("+int a = 2", f.read())
+        tree = self.cli("status")["pending_handoff"]["tree"]
+        self.assertEqual(self.git("diff", "--name-status", self.head, tree),
+                         "M\tddprof-lib/src/main/cpp/a.cpp")
 
     def test_apply_resumes_when_the_apply_never_ran(self):
-        # The applying intent saved before the patch landed must not wedge the run: a
+        # The applying intent saved before the tree landed must not wedge the run: a
         # clean tree means a fresh apply.
         self.cli("start")
         wt = self.worker()
@@ -1308,12 +1309,12 @@ class CliTest(unittest.TestCase):
         self.edit_state(pending_handoff=dict(h, applying=True))
         self.assertEqual(self.cli("apply-handoff")["result"], "committed")
 
-    def test_apply_refuses_a_dirty_tree_that_is_not_the_applied_patch(self):
+    def test_apply_refuses_a_dirty_tree_that_is_not_the_applied_handoff(self):
         self.cli("start")
         wt = self.worker()
         self.stage_fix(wt)
         h = self.cli("status")["pending_handoff"]
-        self.git("apply", "--index", h["patch"])
+        self.git("read-tree", "--reset", "-u", h["tree"])
         self.write("ddprof-lib/src/main/cpp/a.cpp", "int a = 3;\n")  # an operator edit
         self.edit_state(pending_handoff=dict(h, applying=True))
         out = self.cli("apply-handoff", rc=1)
@@ -1617,9 +1618,11 @@ class CliTest(unittest.TestCase):
         self.cli("start")
         wt = self.worker()
         self.stage_fix(wt)
-        # Simulate a crash right after `git apply --index`: intent flag set, patch in the
-        # index and worktree, no commit. The retry must resume, not refuse its own edit.
-        subprocess.run(["git", "apply", "--index", self.cli("status")["pending_handoff"]["patch"]],
+        # Simulate a crash right after the staged tree was applied: intent flag set,
+        # handoff tree in the index and worktree, no commit. The retry must resume,
+        # not refuse its own edit.
+        subprocess.run(["git", "read-tree", "--reset", "-u",
+                        self.cli("status")["pending_handoff"]["tree"]],
                        cwd=self.repo, check=True)
         self.edit_state(pending_handoff=dict(self.cli("status")["pending_handoff"], applying=True))
         out = self.cli("apply-handoff")
@@ -1746,8 +1749,8 @@ class CliTest(unittest.TestCase):
         self.cli("start")
         self.stage_fix(self.worker())
         with open(self.state_path()) as f:
-            patch = json.load(f)["pending_handoff"]["patch"]
-        self.git("apply", "--index", patch)
+            tree = json.load(f)["pending_handoff"]["tree"]
+        self.git("read-tree", "--reset", "-u", tree)
         self.git("commit", "-qm", "Fix a")
         out = self.cli("apply-handoff")
         self.assertEqual((out["result"], out["commit"]), ("adopted", self.git("rev-parse", "HEAD")))
@@ -1825,11 +1828,12 @@ class CliTest(unittest.TestCase):
         self.cli("apply-handoff")
         self.assertIn("not pushed", self.cli("stop", "--reason", "x", rc=1)["reason"])
 
-    def test_stop_reports_staged_patch(self):
+    def test_stop_reports_staged_handoff(self):
         self.cli("start")
         self.stage_fix(self.worker())
         out = self.cli("stop", "--reason", "x")
-        self.assertTrue(os.path.exists(out["summary"]["pending_handoff"]["patch"]))
+        self.assertEqual(self.git("cat-file", "-t",
+                                  out["summary"]["pending_handoff"]["tree"]), "tree")
 
     def test_failed_status_post_is_retried_by_wait(self):
         with open(os.path.join(self.gh_dir, "fail.json"), "w") as f:
@@ -1927,14 +1931,11 @@ class CliTest(unittest.TestCase):
         self.git("commit", "-qam", "other")
         self.assertIn("not the handoff base", self.cli("apply-handoff", rc=1)["reason"])
 
-    def test_adoption_refused_without_patch_file(self):
+    def test_adoption_refused_for_a_foreign_commit(self):
         self.cli("start")
         self.stage_fix(self.worker())
-        with open(self.state_path()) as f:
-            patch = json.load(f)["pending_handoff"]["patch"]
-        self.git("apply", "--index", patch)
-        self.git("commit", "-qm", "Fix a")
-        os.unlink(patch)
+        self.write("AGENTS.md", "operator edit\n")
+        self.git("commit", "-qam", "other")
         self.assertIn("not the handoff base", self.cli("apply-handoff", rc=1)["reason"])
 
     def test_issue_reply_is_idempotent(self):
@@ -2301,7 +2302,7 @@ class CliTest(unittest.TestCase):
         self.cli("wait", "--immediate", "--max-wait", "0")
         self.assertEqual(self.cli("status")["trusted_branch"], "main")
 
-    def test_handoff_patch_is_byte_exact_for_non_utf8_text(self):
+    def test_handoff_tree_is_byte_exact_for_non_utf8_text(self):
         self.cli("start")
         wt = self.worker()
         raw = b"int a = 2; // caf\xe9\n"  # Latin-1, not valid UTF-8
@@ -2309,42 +2310,39 @@ class CliTest(unittest.TestCase):
             f.write(raw)
         self.cli("stage-handoff", "--kind", "fix", *self.handoff_files(),
                  "--scope", "ddprof-lib/src/main/cpp/a.cpp", cwd=wt)
-        with open(self.cli("status")["pending_handoff"]["patch"], "rb") as f:
-            self.assertIn(b"+" + raw, f.read())
         commit = self.cli("apply-handoff")["commit"]
         blob = subprocess.run(["git", "show", commit + ":ddprof-lib/src/main/cpp/a.cpp"],
                               cwd=self.repo, capture_output=True, check=True).stdout
         self.assertEqual(blob, raw)
 
-    def test_raw_diffs_time_out_and_refuse(self):
+    def test_resume_write_tree_timeout_refuses(self):
         self.cli("start")
         self.stage_fix(self.worker())
-        patch = self.cli("status")["pending_handoff"]["patch"]
-        self.git("apply", "--index", patch)
+        self.git("read-tree", "--reset", "-u",
+                 self.cli("status")["pending_handoff"]["tree"])
         self.edit_state(pending_handoff=dict(self.cli("status")["pending_handoff"], applying=True))
         mod = self.load_cli()
         real, timeouts = mod.subprocess.run, []
 
         def run(cmd, *a, **kw):
-            if cmd[:4] == ["git", "diff", "--binary", "--full-index"]:
+            if cmd[:2] == ["git", "write-tree"]:
                 timeouts.append(kw.get("timeout"))
                 raise subprocess.TimeoutExpired(cmd, kw.get("timeout"))
             return real(cmd, *a, **kw)
+
         # mod.subprocess is the process-wide module: restore it before any assertion.
         mod.subprocess.run = run
         try:
-            # A timed-out comparison proves nothing: the adoption check refuses...
-            same = mod.same_patch(self.head, self.head, patch)
-            # ...and the crash-resume path falls back to the dirty-tree refusal.
+            # A timed-out write proves nothing: the crash-resume path falls back to
+            # the dirty-tree refusal.
             with contextlib.redirect_stdout(io.StringIO()) as out:
                 rc = mod.main(["apply-handoff", "--pr", "1"])
         finally:
             mod.subprocess.run = real
-        self.assertFalse(same)
         self.assertEqual(rc, 1)
         self.assertIn("dirty with something other than this handoff", json.loads(out.getvalue())["reason"])
-        self.assertEqual(len(timeouts), 2)
-        self.assertTrue(all(t == mod.GIT_TIMEOUT_S for t in timeouts))
+        self.assertEqual(len(timeouts), 1)
+        self.assertEqual(timeouts[0], mod.GIT_TIMEOUT_S)
 
     def test_is_signed_verifies_the_signature_not_the_header(self):
         mod = self.load_cli()
@@ -2467,7 +2465,7 @@ class CliTest(unittest.TestCase):
 
                 def run(cmd, *args, **kw):
                     result = real_run(cmd, *args, **kw)
-                    if boundary == "diff" and cmd[:2] == ["git", "diff"] and "--binary" in cmd:
+                    if boundary == "diff" and cmd[:2] == ["git", "diff"] and "--raw" in cmd:
                         now[0] = deadline
                     return result
 
