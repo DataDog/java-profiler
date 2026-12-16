@@ -99,14 +99,14 @@ Signal-side admission failures only set an atomic stripe bit and do not allocate
 
 | Constant | Value | Source |
 |----------|-------|--------|
-| `RECORDING_BUFFER_SIZE` | 65536 | `buffers.h:23` |
-| `RECORDING_BUFFER_LIMIT` (= `JFR_EVENT_FLUSH_THRESHOLD`) | 65536 − 4096 | `buffers.h:24`, `flightRecorder.h:44` |
-| `RECORDING_BUFFER_OVERFLOW` | 8192 bytes of slack past the buffer | `buffers.h:22` |
-| `MAX_STRING_LENGTH` | 8191; `putUtf8()` truncates to it | `buffers.h:25`, `171-176` |
+| `RECORDING_BUFFER_SIZE` | 65536 | `buffers.h` |
+| `RECORDING_BUFFER_LIMIT` (= `JFR_EVENT_FLUSH_THRESHOLD`) | 65536 − 4096 | `buffers.h`, `flightRecorder.h` |
+| `RECORDING_BUFFER_OVERFLOW` | 8192 bytes of slack past the buffer | `buffers.h` |
+| `MAX_STRING_LENGTH` | 8191; `putUtf8()` truncates to it without splitting a character | `buffers.h`, `Buffer::putUtf8()` |
 
 The overflow area exists so that a serializer overrunning the limit corrupts
-the recording rather than the neighbouring buffer (`buffers.h:15-22`,
-`192-214`).
+the recording rather than the neighbouring buffer (`RECORDING_BUFFER_OVERFLOW`
+and `RecordingBuffer` in `buffers.h`).
 
 `Recording::flushIfNeeded(buf, limit)` flushes when `offset() >= limit`, with
 `limit` defaulting to `JFR_EVENT_FLUSH_THRESHOLD` (`flightRecorder.cpp:1368-1372`).
@@ -125,7 +125,7 @@ events reserve room first by flushing against a reduced limit, for example
 
 Every event starts with a size prefix and its `JfrType` ID, followed by fields
 in the order the metadata declares them. Integers are LEB128
-(`putVar32`/`putVar64`, `buffers.h:127-157`); fixed-width values are big-endian.
+(`Buffer::putVar32()`/`putVar64()` in `buffers.h`); fixed-width values are big-endian.
 
 - **Sample events** (`recordExecutionSample()`, `recordAllocation()`, ...)
   reserve a 1-byte size with `skip(1)` and patch it with
@@ -136,7 +136,20 @@ in the order the metadata declares them. Integers are LEB128
   `profiler.Log`, debug unwind failures, the metadata and constant-pool events)
   reserve 5 bytes and patch them with the fixed-width form
   `putVar32(offset, v)`, which always writes 5 LEB128 bytes
-  (`buffers.h:182-189`, `flightRecorder.cpp:1582-1597`).
+  (`Buffer::putVar32(int, u32)` in `buffers.h`, `flightRecorder.cpp:1582-1597`).
+
+Every string is written by `putUtf8()` as JFR string encoding 3, a UTF-8 byte array.
+Strings from the JVM, JNI and JVMTI are modified UTF-8: U+0000 is `C0 80` and a
+supplementary character is a 6-byte surrogate pair. JFR readers decode standard UTF-8 and
+show these bytes as replacement characters. `putUtf8()` therefore converts every string
+with `toStandardUtf8()` (`standardUtf8.h`). Valid standard UTF-8 is copied unchanged. A
+lone surrogate becomes U+FFFD, and a malformed byte becomes `?`. A character cut off by the
+end of the input is dropped. A lone high surrogate at the end is also dropped, because it
+looks the same as a cut pair. The output is never longer than the input, so callers size
+their flushes from the input length.
+A string that is not all ASCII is decoded in one pass. Its length field is reserved at the
+varint width of the input length capped at `MAX_STRING_LENGTH`, and patched after decoding. When the output needs one varint
+byte less, it is moved back by one byte, so the length stays a minimal varint.
 
 `datadog.UnwindFailure` events are emitted only in `DEBUG` builds.
 `Recording::writeUnwindFailureEvent()` reserves `MAX_VAR32_LENGTH` (5) bytes
@@ -431,6 +444,39 @@ after a fill completes, and `writeMethods()` clears it after writing the row,
 so the next chunk resolves the row again against that chunk's symbol and
 package IDs (`writeMethodEntry()`). `writeMethods()` writes every marked row,
 plus `_unknown_method` if it was used.
+
+### Hidden classes and methods
+
+Both `java.lang.Class` and `jdk.types.Method` include a `boolean hidden` field
+that flags hidden and VM-anonymous classes (such as `$$Lambda` proxies,
+`LambdaForm` classes, and `Lookup.defineHiddenClass` classes). Frames stay in
+the raw JFR recording; downstream consumers filter them from these flags.
+HotSpot JDK 11–23 reads the status from VMStructs (`InstanceKlass::_misc_flags`
+on JDK 11–16 — JDK 15–16 also treat the `_misc_is_unsafe_anonymous` bit as
+hidden — and `Klass::_access_flags` on JDK 15–23); on the `jmethodID` path
+(`tryIsHiddenClass`), active `-Xcheck:jni` skips the injected-field `_klass`
+JNI read and falls back to `JVMSupport::isHiddenClassName()`, as do other
+HotSpot versions, OpenJ9, Zing, and non-frame class entries.
+
+`JVMSupport::isHiddenClassName()` accepts only the suffix forms the VMs
+actually emit: `.0x<hex>` (HotSpot 15+ hidden classes, and OpenJ9 17+),
+dot-separated names with a `/0x<hex>` tail (the `Klass::external_name()` form
+of JDK 11–16 VM-anonymous classes), `/<decimal>` (the
+`InstanceKlass::signature_name()` anonymous form of HotSpot pre-17 and JDK
+11–16), OpenJ9 pre-17 `/0x` with the ROM address width, and the
+`LambdaForm$MH`/`BMH`/`DMH` family. A slash-internal name with a `/0x<hex>`
+tail is a legal ordinary class name on HotSpot and is not hidden.
+
+Under `fjmethodid=lazy`, JDK 11–16 VM-anonymous classes are named exactly as
+JVMTI `GetClassSignature()` reports them (queried on the dump's pinned class
+mirrors), so their frames join the JVMTI-sourced class records; when JVMTI
+cannot provide the signature they fall back to appending `/0x<klass_addr>` to
+the raw `Klass::_name` so they stay distinct from ordinary classes sharing it
+(the same fallback is the partial mode's only option: VM-anonymous names carry
+no `+` tail on JDK 11–16, since `ClassFileParser::mangle_hidden_class_name`
+runs only for hidden classes).
+`Recording::_class_hidden` stores any authoritative VMStructs verdict that
+disagrees with the name fallback for the lifetime of the recording.
 
 ### Unresolved frames
 

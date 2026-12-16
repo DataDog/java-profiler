@@ -16,9 +16,9 @@ The `pr-writing` skill's style rules apply to every ticket text and comment.
 - **Shape.** Fit the layout to the size of the work, by judgment. A small change may
   keep its Intent, Design, acceptance criteria and evidence in one ticket with one PR.
   A large one may use a parent ticket for the problem and direction, with sub-tickets
-  that each carry their own Design, acceptance criteria and Build plan (or link them,
-  as the `work-planning` skill allows) and one or more PRs. Epics are for program-level work,
-  not for one change.
+  for parts that can be delivered and verified separately. Each sub-ticket records its
+  own work as described in [Where to record work](../../../doc/WorkTracking.md#where-to-record-work).
+  Epics are for program-level work, not for one change.
 - **Component.** `library-java` for java-profiler work; `openjdk` for upstream OpenJDK
   work.
 - **Assignee.** Always set it explicitly. Without one, Jira assigns the component
@@ -50,9 +50,17 @@ The `pr-writing` skill's style rules apply to every ticket text and comment.
   what produced it: the candidate commit and the configuration (build type, platform,
   harness and version); for a production check, the deployed revision, environment and
   observation window. Put the interpretation in its own paragraph, after the table.
+- **Independent acceptance-evidence check.** In the ticket comment, record the
+  verifier's name or session ID, the exact candidate commit, and the outcome.
 - **After the candidate changes,** re-run each check on the new candidate before you
   report it as passed. Until then, report the check as `inconclusive` for the new
   candidate, and name the earlier commit and its result.
+- **Recovery.** Record the results of recovery from a failed production check in a
+  comment labeled `Recovery`. They are evidence only for a criterion that tests
+  recovery, on the exact candidate. On the same-candidate path, a re-land of a
+  reverted change is the same candidate when it applies the same diff, with no conflict
+  resolution or added changes. Record the re-land commit. Any other re-land is a
+  replacement candidate. See [Deploy](../../../doc/WorkTracking.md#deploy--ship-and-verify-in-production).
 - **Links, not bare names.** Every commit, PR and branch is a link. A link to an
   unpushed commit does not resolve, so push first, or add the links after the push.
 - **No line numbers.** Refer to files and symbols; line numbers go stale.
@@ -65,7 +73,8 @@ The `pr-writing` skill's style rules apply to every ticket text and comment.
 | In Progress | From the start of Design through Build and Test |
 | In Review | Every planned PR is open and review is requested, after the pre-PR review gate |
 | Blocked | A dependency outside the assignee's control, such as another team or an external decision, stops all work |
-| Done | Every acceptance criterion has recorded evidence, including the `production-check` criteria |
+| Done | Every acceptance criterion has recorded passing evidence, including any `production-check` criteria |
+| Won't Fix | The team will not address the ticket, or the engineer withdrew the change after a failed production check; record why. For a withdrawn change, keep the ticket In Review and set or clear `fixVersion` as [Deploy](../../../doc/WorkTracking.md#deploy--ship-and-verify-in-production) step 3 describes |
 
 - Move the status in the same session as the event that causes it, and say so in the
   comment.
@@ -74,8 +83,17 @@ The `pr-writing` skill's style rules apply to every ticket text and comment.
 - Waiting for the engineer's sign-off on a design or a decision is not Blocked.
 - A blocked part, with other parts still moving, is recorded in a comment; the status
   does not change.
-- A parent ticket is In Progress while any of its child tickets is, and Done when all
-  of them are Done.
+- A parent ticket is In Progress while any of its child tickets is. It is Done when
+  every child is Done or Won't Fix and every criterion on the parent has passing
+  evidence. It also needs delivered work with passing evidence: a Done child, or a
+  parent criterion that verifies new work on the parent. Move the parent to Won't Fix
+  when every child is Won't Fix and no parent criterion verifies new work on the
+  parent. When the team no longer pursues the outcome, move each open child with no
+  merged change to Won't Fix with the reason. A child with a merged change completes
+  its production checks, or the engineer withdraws it as Deploy step 3 describes. Then
+  move the parent to Won't Fix.
 - A merged PR with production checks still pending stays In Review. Its comment lists
   the pending checks. Merging alone is never Done.
-- Before Done, post a closing comment that maps every criterion to its evidence.
+- When an artifact change merges, record the intended version as described in
+  [Release tracking](../../../doc/WorkTracking.md#release-tracking).
+- Before Done, post a closing comment that maps every criterion to its passing evidence.

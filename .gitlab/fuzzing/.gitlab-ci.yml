@@ -66,6 +66,7 @@ fuzz_infra:
     - >-
       curl -fsSL "https://releases.hashicorp.com/vault/1.21.1/vault_1.21.1_linux_amd64.zip"
       -o /tmp/vault.zip &&
+      echo "4088617653eba4ea341b6166130239fcbe42edc7839c7f7c6209d280948769c7  /tmp/vault.zip" | sha256sum -c - &&
       unzip -o /tmp/vault.zip -d /usr/local/bin vault &&
       rm /tmp/vault.zip
   script:

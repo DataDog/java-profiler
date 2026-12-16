@@ -54,9 +54,7 @@ public:
     const bool unclassified = shape == _tracker->_class_shape_cache.end();
     const bool confirmed_container =
         !unclassified &&
-        (shape->second == (u8)ReferenceChainTracker::AnchorClassShape::CONTAINER ||
-         shape->second ==
-             (u8)ReferenceChainTracker::AnchorClassShape::UNKNOWN_TRUNCATED);
+        shape->second == (u8)ReferenceChainTracker::AnchorClassShape::CONTAINER;
     if (unclassified) {
       if (_local_staging_budget == 0 || _local_pending_budget == 0 ||
           !_tracker->localHolderNeedsObservation(tag, class_tag)) {
@@ -268,8 +266,8 @@ struct ReferenceChainPassContext {
   u32 root_report_attempt_id = 0;
   u32 root_report_previous_attempt_id = 0;
   bool root_report_retrying_incomplete = false;
-  // The current incomplete retry sequence's first attempt id (0 outside root enumeration): the
-  // recognized-stamp window in rootReportCompleted() widens to the whole sequence.
+  // The current incomplete retry sequence's first attempt id (0 outside a retry sequence):
+  // the recognized-stamp window in rootReportCompleted() widens to the whole sequence.
   u32 root_report_retry_base_id = 0;
 
   // Set with `truncated` when the journal had no room; distinct from frontier_cap_hit. The rejected

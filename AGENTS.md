@@ -1,13 +1,3 @@
-<!-- cairn:knowledgebase begin (managed by cairn; do not edit manually) -->
-## Cairn knowledgebase (optional)
-
-If `.knowledgebase/memories/` exists, this repo carries distilled
-institutional memory from past cairn investigations (confirmed findings
-and refuted dead ends); if your harness also provides the cairn-memory
-skill, consult it before design, implementation, or review work here.
-If cairn is not available in your environment, skip this section —
-nothing else in this file depends on it.
-<!-- cairn:knowledgebase end -->
 
 **`.knowledgebase/` is written only by the cairn skills** (a hook blocks file-tool edits;
 `qualityChecks` checks the memory frontmatter). New memories travel with the change they
@@ -122,6 +112,10 @@ JAVA_TEST_HOME=/path/to/test/jdk ./.claude/commands/build-and-summarize :ddprof-
   `post-pr-comment.sh`, and a flaky cell+scenario is quarantined in
   `.gitlab/dd-trace-integration/quarantine.txt` with a PROF ticket and an expiry
   (see [doc/building/TestingGuide.md](doc/building/TestingGuide.md), Tier 3).
+- PR label opt-ins (`test:release`, `test:asan`, `test:tsan`, `test:fuzz`) run in the
+  separate `ci-opt-in.yml` workflow: a label event admits only its own job, and label
+  events never restart baseline `CI Run` (see
+  [doc/building/TestingGuide.md](doc/building/TestingGuide.md)).
 - Native-memory budget: the `memcheck:*` GitLab jobs fail a PR whose profiler memory
   exceeds `utils/memcheck/budget.txt`; fix the regression or raise the limit with the
   reason in the PR (see [doc/building/MemoryOverheadCheck.md](doc/building/MemoryOverheadCheck.md)).
@@ -136,8 +130,9 @@ JAVA_TEST_HOME=/path/to/test/jdk ./.claude/commands/build-and-summarize :ddprof-
 - Releases are automated: nightly certification marks a commit as
   release-ready (git notes), the Friday release train cuts a minor from the
   newest unreleased certified commit, and a dd-trace-java bump PR opens when
-  the Maven Central artifacts are live — see
-  [doc/building/ReleaseTrain.md](doc/building/ReleaseTrain.md).
+  the Maven Central artifacts are live. The GitLab tag pipeline notifies
+  `#java-profiler-lib` when GitHub records a new draft or an asset job failure
+  leaves a draft — see [doc/building/ReleaseTrain.md](doc/building/ReleaseTrain.md).
 - Code quality: `spotlessApply` before committing (CI fails on `spotlessCheck`),
   `qualityChecks` (source invariants, copyright headers, `CLAUDE.md` and the native-code
   stubs), `scanBuild` (Linux only), `:ddprof-stresstest:runStressTests`,
@@ -316,16 +311,15 @@ before starting tracked work** — it is the phase-by-phase process reference; s
 it must be disclosed per the rule at the top of this file. These rules always apply:
 
 - **Verification first.** No transition happens on claims: acceptance criteria before
-  code, tests and review before merge, production verification before closure. **Fix
-  the code, not the expectation**; a criterion changes only with the engineer's sign-off.
-  Agents own execution; humans approve the intent, the criteria, the merge and any
-  rollout.
-- **Evidence states.** Every check is reported as `passed` / `failed` / `blocked` /
-  `inconclusive` — never prose summaries; observed results are kept separate from
-  their interpretation; missing evidence means unverified. Evidence binds to the
-  exact candidate — a changed candidate invalidates it. "It merged" is not done:
-  closure requires the acceptance criteria demonstrably met and, for user-facing
-  changes, verified in production.
+  code, tests and review before merge. **Fix the code, not the expectation**; a criterion
+  changes only with the engineer's sign-off. Agents own execution; humans approve the
+  intent, the criteria, the merge and any rollout.
+- **Evidence states.** Report each check as `passed`, `failed`, `blocked` or `inconclusive`.
+  Keep observations separate from interpretation. Missing evidence means unverified.
+  Evidence binds to the exact candidate; a changed candidate invalidates it.
+- **Done requires evidence.** Every acceptance criterion must have passing evidence,
+  including any `production-check` criteria. [Work Tracking](doc/WorkTracking.md#production-verification-for-a-library)
+  defines production verification by change kind. Merge alone is not Done.
 - **Never weaken a gate.** The agent fixes failures — it never disables a required
   check, weakens an agreed expectation, or changes a tolerance to pass. Hooks,
   CI, and access control are authoritative even when a local hook does not fire;

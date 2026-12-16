@@ -577,7 +577,7 @@ TEST_F(ThreadRegistryTest, UnfilteredTrackingSeparatesRegistrationFromContextWin
 
 TEST_F(ThreadRegistryTest, LookupThreadEntryDoesNotRegisterUnknownTid) {
     constexpr int tid = 3210;
-    ThreadEntry entry{tid, nullptr, -1, 0, 0};
+    ThreadEntry entry{tid, -1, nullptr, 0, 0};
 
     EXPECT_FALSE(registry.lookupThreadEntry(entry, registry.recordingEpoch()));
     EXPECT_EQ(nullptr, entry.slot);
@@ -816,7 +816,7 @@ TEST_F(ThreadRegistryTest, ContextTransitionInvalidatesOwnedRunSuppression) {
     registry.remove(slot_id);
     EXPECT_FALSE(block_slot->activeBlockRemainedOutsideContextWindow(slot));
 
-    ThreadEntry entry{3333, slot, slot_id, slot->lifecycleGeneration(),
+    ThreadEntry entry{3333, slot_id, slot, slot->lifecycleGeneration(),
                       slot->recordingEpoch()};
     EXPECT_FALSE(tracker.isOwnedBlockSuppressionCandidate(&registry, entry));
 }
@@ -832,14 +832,14 @@ TEST_F(ThreadRegistryTest, UnfilteredSuppressionValidatesIdentityAndLifecycle) {
     WallClockBlockTracker::BlockState* block_slot = tracker.slotForId(slot_id);
     ASSERT_NE(nullptr, block_slot);
     block_slot->markBlockGenerationSampled(WallClockBlockTracker::tokenGeneration(token));
-    ThreadEntry entry{4444, slot, slot_id, slot->lifecycleGeneration(),
+    ThreadEntry entry{4444, slot_id, slot, slot->lifecycleGeneration(),
                       slot->recordingEpoch()};
     EXPECT_TRUE(tracker.isOwnedBlockSuppressionCandidate(&registry, entry));
 
-    ThreadEntry wrong_tid{4445, slot, slot_id, entry.lifecycle_generation,
+    ThreadEntry wrong_tid{4445, slot_id, slot, entry.lifecycle_generation,
                           entry.recording_epoch};
     EXPECT_FALSE(tracker.isOwnedBlockSuppressionCandidate(&registry, wrong_tid));
-    ThreadEntry stale_generation{4444, slot, slot_id, entry.lifecycle_generation + 1,
+    ThreadEntry stale_generation{4444, slot_id, slot, entry.lifecycle_generation + 1,
                                  entry.recording_epoch};
     EXPECT_FALSE(tracker.isOwnedBlockSuppressionCandidate(&registry, stale_generation));
 
@@ -860,7 +860,7 @@ TEST_F(ThreadRegistryTest, ContextFilteredSuppressionRemainsDisabled) {
     ASSERT_NE(0u, token);
     WallClockBlockTracker::BlockState* block_slot = tracker.slotForId(slot_id);
     ASSERT_NE(nullptr, block_slot);
-    ThreadEntry entry{5555, slot, slot_id, slot->lifecycleGeneration(),
+    ThreadEntry entry{5555, slot_id, slot, slot->lifecycleGeneration(),
                       slot->recordingEpoch()};
     EXPECT_FALSE(tracker.isOwnedBlockSuppressionCandidate(&registry, entry));
 }
@@ -875,7 +875,7 @@ TEST_F(ThreadRegistryTest, ConcurrentTidReuseInvalidatesSuppressionSnapshot) {
     ASSERT_NE(0u, token);
     tracker.slotForId(slot_id)->markBlockGenerationSampled(
         WallClockBlockTracker::tokenGeneration(token));
-    ThreadEntry stale{tid, slot, slot_id, slot->lifecycleGeneration(),
+    ThreadEntry stale{tid, slot_id, slot, slot->lifecycleGeneration(),
                       slot->recordingEpoch()};
 
     struct SnapshotPause {
@@ -1309,7 +1309,7 @@ TEST_F(ThreadRegistryTest, NewUnfilteredRecordingRetainsIdentityAndRefreshesPayl
     ASSERT_NE(0u, token);
     tracker.slotForId(slot_id)->markBlockGenerationSampled(
         WallClockBlockTracker::tokenGeneration(token));
-    ThreadEntry stale{tid, slot, slot_id, slot->lifecycleGeneration(),
+    ThreadEntry stale{tid, slot_id, slot, slot->lifecycleGeneration(),
                       slot->recordingEpoch()};
     ASSERT_TRUE(tracker.isOwnedBlockSuppressionCandidate(&registry, stale));
 
@@ -1733,7 +1733,7 @@ TEST_F(ThreadRegistryTest, LogicalWindowReentryInvalidatesOwnedRun) {
     ASSERT_GE(id, 0);
     auto* slot = registry.slotForId(id);
     auto* block = tracker.slotForId(id);
-    ThreadEntry entry{owner->tid(), slot, id, slot->lifecycleGeneration(), slot->recordingEpoch()};
+    ThreadEntry entry{owner->tid(), id, slot, slot->lifecycleGeneration(), slot->recordingEpoch()};
     ScopedRegistryToken old_run(tracker, tracker.enterBlockedRun(&registry, id, OSThreadState::SLEEPING));
     ASSERT_NE(0u, old_run.token());
     block->markBlockGenerationSampled(block->blockGeneration());
@@ -1814,7 +1814,7 @@ TEST_F(ThreadRegistryTest, OwnerReuseStartsOutsideWindow) {
     ASSERT_NE(0u, old_run.token());
     registry.onContextWindowEnter(*first);
     auto* old_slot = registry.slotForId(old_id);
-    ThreadEntry stale{first->tid(), old_slot, old_id,
+    ThreadEntry stale{first->tid(), old_id, old_slot,
                       old_slot->lifecycleGeneration(), old_slot->recordingEpoch()};
     registry.unregisterThread(old_id, first->tid());
     // Explicit release/reclaim observes the same storage between owners;
@@ -1863,7 +1863,7 @@ TEST_F(ThreadRegistryTest, NearWrapLogicalVersionDoesNotReviveOldToken) {
     ASSERT_GE(id, 0);
     auto* slot = registry.slotForId(id);
     auto* block = tracker.slotForId(id);
-    ThreadEntry entry{owner->tid(), slot, id, slot->lifecycleGeneration(), slot->recordingEpoch()};
+    ThreadEntry entry{owner->tid(), id, slot, slot->lifecycleGeneration(), slot->recordingEpoch()};
     ScopedRegistryToken old_run(tracker, tracker.enterBlockedRun(&registry, id, OSThreadState::SLEEPING));
     ASSERT_NE(0u, old_run.token());
     block->markBlockGenerationSampled(block->blockGeneration());
@@ -1920,7 +1920,7 @@ TEST_F(ThreadRegistryTest, RepeatedOutsideRemovePreservesOwnedRun) {
     int id = registry.ensureOwnerSlot(*owner);
     ASSERT_GE(id, 0);
     auto* slot = registry.slotForId(id);
-    ThreadEntry entry{owner->tid(), slot, id, slot->lifecycleGeneration(), slot->recordingEpoch()};
+    ThreadEntry entry{owner->tid(), id, slot, slot->lifecycleGeneration(), slot->recordingEpoch()};
     ScopedRegistryToken run(tracker, tracker.enterBlockedRun(&registry, id, OSThreadState::SLEEPING));
     ASSERT_NE(0u, run.token());
     tracker.slotForId(id)->markBlockGenerationSampled(tracker.slotForId(id)->blockGeneration());
