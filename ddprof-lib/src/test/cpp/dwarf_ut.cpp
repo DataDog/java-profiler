@@ -307,6 +307,18 @@ TEST(DwarfEhFrame, ZeroOffsetLinkRegisterExpressionUsesTheLinkRegister) {
     }
 }
 
+// Intermediate sums overflow int; the ASan configuration aborts on signed overflow.
+TEST(DwarfEhFrame, CieExpressionArithmeticWraps) {
+    const uint8_t pc = DW_REG_PC, breg = uint8_t(0x70 + pc);
+    int count;
+    // breg<PC> 8; const4s INT_MAX; plus; const4s INT_MAX; minus: overflows twice, ends at 8.
+    auto rows = parseInstructionRows(
+        {}, count,
+        {0x16, pc, 14, breg, 8, 0x0d, 0xff, 0xff, 0xff, 0x7f, 0x22, 0x0d, 0xff, 0xff, 0xff, 0x7f, 0x1c});
+    ASSERT_GE(count, 1) << "the CIE stays valid";
+    EXPECT_TRUE(isPcPlus8Row(rows.get()[0]));
+}
+
 TEST(DwarfEhFrame, PcExpressionFollowsRememberedStateAndSameValue) {
     const uint8_t pc = DW_REG_PC;
     std::vector<uint8_t> remembered = PC_PLUS_8;

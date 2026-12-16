@@ -687,10 +687,11 @@ int DwarfParser::parseExpression() {
       tos = getSLeb();
       break;
     case DW_OP_minus:
-      pc_off -= tos;
+      // Wrap instead of overflowing: expressions come from untrusted .eh_frame data.
+      pc_off = static_cast<int>(static_cast<u32>(pc_off) - static_cast<u32>(tos));
       break;
     case DW_OP_plus:
-      pc_off += tos;
+      pc_off = static_cast<int>(static_cast<u32>(pc_off) + static_cast<u32>(tos));
       break;
     default:
       Log::warn("Unknown DWARF opcode 0x%x in %s", op, _name);
