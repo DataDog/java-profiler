@@ -693,9 +693,11 @@ def poll_once(pr_number, run_id, budget_end=None):
                     # state refuses — the retry stays unconsumed for the next poll.
                     in_flight = []
                     for status in ("queued", "in_progress"):
+                        # The runs endpoint answers {total_count, workflow_runs}: select
+                        # the runs array, not .[] (which also yields the count).
                         in_flight += gh_api(
                             "repos/%s/actions/runs?head_sha=%s&status=%s&per_page=100"
-                            % (REPO, snap["pr"]["head"], status), jq=".[]") or []
+                            % (REPO, snap["pr"]["head"], status), jq=".workflow_runs[]") or []
                     ok = policy.rerun_safe(res, in_flight, pr_number, snap["pr"]["head"])
                 runs_seen[run_id] = ok
             return runs_seen[run_id]

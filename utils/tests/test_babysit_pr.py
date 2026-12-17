@@ -117,10 +117,53 @@ class PolicyTest(unittest.TestCase):
     def test_withdrawn_optin_label_stops_the_check_from_counting_red(self):
         runs = [gha_run("test-release / cell", "failure", run_id=5, job=1)]
         self.assertEqual(P.ci_summary(runs, [], ["test:asan"])["state"], "green")
-        self.assertEqual(P.ci_summary(runs, [], ["test:asan"])["stale_optin"], ["test-release / cell"])
+        self.assertEqual(P.ci_summary(runs, [], ["test:asan"])["stale_optin"],
+                         [{"name": "test-release / cell", "run_id": 5}])
         # An unreadable label list keeps the check red but flags the staleness unknown.
         f = P.ci_summary(runs, [], None)["failing"][0]
         self.assertEqual((f["stale"], P.ci_summary(runs, [], None)["state"]), (None, "red"))
+
+    def test_covered_by_optin_requires_the_same_actions_producer(self):
+        # Only the GitHub Actions app that the opt-in workflow publishes through can
+        # supersede a legacy matrix cell: a newer same-name result from another checks
+        # app — or the same app id under a foreign slug — must not mask the failure.
+        callee = "test-linux-glibc-amd64 (21, release, regular)"
+        legacy = gha_run("test-matrix / " + callee, "failure", run_id=5, job=1, started_at="2")
+
+        def newer(app):
+            r = gha_run("test-release / " + callee, "success", run_id=9, job=3, started_at="3")
+            r["app"] = app
+            return r
+        for app in ({"id": 999, "slug": "github-actions"}, {"id": 15368, "slug": "other-checks"}):
+            self.assertEqual(P.ci_summary([legacy, newer(app)], [], ["test:release"])["state"], "red")
+        self.assertEqual(P.ci_summary([legacy, newer({"id": 15368, "slug": "github-actions"})],
+                                      [], ["test:release"])["state"], "green")
+
+    def test_rerun_safe_refuses_an_ambiguous_pr_association(self):
+        # A run associated with several PRs has an ambiguous original event: this PR's
+        # labels cannot authorize its opt-in coverage.
+        head = "a" * 40
+        run = {"status": "completed", "conclusion": "failure", "head_sha": head,
+               "workflow_id": 100, "run_started_at": "2",
+               "pull_requests": [{"number": 1}, {"number": 2}]}
+        self.assertFalse(P.rerun_safe(run, [], 1, head))
+
+    def test_withdrawn_sibling_job_blocks_the_run_rerun(self):
+        # One opt-in run failed two callers and test:asan was withdrawn afterwards.
+        # The admitted Release failure stays red, but rerun-failed-jobs re-executes
+        # every failed job with the ORIGINAL event's label snapshot — the ASan job's
+        # gate would re-admit the withdrawn coverage — so the run is never retried.
+        pr = {"state": "open", "head": HEAD, "mergeable_state": "clean", "draft": False,
+              "author": "alice", "author_id": 1, "base_ref": "main", "labels": ["test:release"]}
+        runs = [gha_run("test-release / cell", "failure", run_id=77, job=1),
+                gha_run("test-asan / cell", "failure", run_id=77, job=2)]
+        d = P.decide(base_state(), snap(pr=pr, check_runs=runs), trusted, 0)
+        self.assertEqual((d["actions"], d["facts"]["ci"]), ([], "red"))
+        self.assertEqual(len(d["events"]), 1)
+        self.assertIn("test-release / cell", d["events"][0]["key"])
+        # An unreadable label list blocks the run's rerun the same way.
+        d = P.decide(base_state(), snap(pr=dict(pr, labels=None), check_runs=runs), trusted, 0)
+        self.assertEqual(d["actions"], [])
 
     def test_rerun_safe_gates(self):
         head = "a" * 40
@@ -602,6 +645,7 @@ class CliTest(unittest.TestCase):
         r = {"GET repos/o/r/pulls/1": pr, "GET user": {"id": SELF},
              "GET repos/o/r/pulls/1/comments": [], "GET repos/o/r/pulls/1/reviews": [],
              "GET repos/o/r/issues/1/comments": [],
+             # The runs list models GitHub's real {total_count, workflow_runs} envelope.
              "GET repos/o/r/actions/runs": [],
              # Reply targets the handoff replies cite: staging and posting digest them.
              "GET repos/o/r/pulls/comments/10": {"id": 10, "user": AUTHOR, "body": "finding"},

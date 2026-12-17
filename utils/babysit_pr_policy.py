@@ -79,6 +79,13 @@ def parse_trusted_bot_ids(source):
     return frozenset()
 
 
+def _gha_producer(run):
+    """True when a check run was published by the GitHub Actions app: the one producer
+    whose runs rerun-failed-jobs can re-execute, and the only one that may stand in
+    for (or mask) another Actions check."""
+    return (run.get("app") or {}).get("slug") == GHA_APP_SLUG
+
+
 def _check_key(run):
     """Attempts of one logical check share the producing Checks app, display name and
     workflow: the display name alone is not producer identity (two workflows can publish
@@ -140,15 +147,23 @@ def _covered_by_optin(name, run, deduped):
     cell = _cell_of(name)
     if cell is None:
         return False
+    if not _gha_producer(run):
+        return False
     config = CELL_SUFFIX.search(cell).group(2)
     newer = run.get("started_at") or ""
     for key, other in deduped.items():
-        if key[1] == "test-%s / %s" % (config, cell):
-            if other.get("status") != "completed":
-                return True
-            if other.get("conclusion") != "skipped" \
-                    and (other.get("started_at") or "") >= newer:
-                return True
+        if key[1] != "test-%s / %s" % (config, cell):
+            continue
+        # Producer identity: a same-named success from an unrelated checks app must
+        # not count as the legacy cell's replacement — only the Actions app that the
+        # opt-in workflow publishes through can supersede a legacy matrix cell.
+        if not _gha_producer(other) or key[0] != (run.get("app") or {}).get("id"):
+            continue
+        if other.get("status") != "completed":
+            return True
+        if other.get("conclusion") != "skipped" \
+                and (other.get("started_at") or "") >= newer:
+            return True
     return False
 
 
@@ -176,7 +191,7 @@ def ci_summary(check_runs, statuses, labels=None):
                            key=lambda kv: tuple(str(part) for part in kv[0])):
         if key[1] is not None:
             observed += 1
-        gha = (run.get("app") or {}).get("slug") == GHA_APP_SLUG
+        gha = _gha_producer(run)
         url = run.get("details_url") or ""
         m = GHA_RUN.search(url) if gha and "github.com" in url else None
         # The event key carries this identity: two producers can publish the same
@@ -204,8 +219,13 @@ def ci_summary(check_runs, statuses, labels=None):
                     continue
                 if lbl not in labels:
                     # Withdrawn by intent: the red check stays visible on GitHub for
-                    # humans, but it neither blocks green nor is ever retried.
-                    stale_optin.append(run.get("name"))
+                    # humans, but it neither blocks green nor is ever retried. Its run
+                    # id stays enumerable so a rerun of the same run is refused: a
+                    # rerun re-executes every failed job with the ORIGINAL event's
+                    # label snapshot (ci-opt-in jobs gate on
+                    # github.event.pull_request.labels), restoring withdrawn coverage.
+                    stale_optin.append({"name": run.get("name"),
+                                        "run_id": int(m.group(1)) if m else None})
                     continue
             failing.append({"name": run.get("name"), "kind": "gha" if gha else "other",
                             "ident": ident, "run_id": int(m.group(1)) if m else None,
@@ -245,8 +265,11 @@ def rerun_safe(run, in_flight, pr_number, head):
     if run.get("head_sha") != head:
         return False
     prs = run.get("pull_requests")
-    if not isinstance(prs, list) \
-            or not any(isinstance(p, dict) and p.get("number") == pr_number for p in prs):
+    # Exactly one association naming this PR: a run associated with several PRs has an
+    # ambiguous original event, and this PR's labels cannot authorize its opt-in
+    # coverage — an empty, multi-entry or unreadable list refuses.
+    if not isinstance(prs, list) or len(prs) != 1 \
+            or not isinstance(prs[0], dict) or prs[0].get("number") != pr_number:
         return False
     started = run.get("run_started_at") or run.get("created_at") or ""
     wf = run.get("workflow_id")
@@ -460,12 +483,21 @@ def decide(state, snap, trusted, now, verify_run=None):
     if pr.get("mergeable_state") == "dirty":
         surface(_event("conflict", "conflict:" + head, head=head))
     rerun = set()
+    # rerun-failed-jobs re-executes every failed job of the run, each gated on the
+    # ORIGINAL event's label snapshot — so one withdrawn-label sibling job of the
+    # same run forbids the rerun for the run's admitted failures too, and an
+    # unreadable label list forbids it the same way (stale is not False there).
+    blocked_runs = {f["run_id"] for f in ci["failing"]
+                    if f["kind"] == "gha" and f["run_id"] is not None
+                    and f.get("stale") is not False}
+    blocked_runs |= {s["run_id"] for s in ci["stale_optin"] if s["run_id"] is not None}
     for f in ci["failing"]:
         # `stale` False means the admitting label is proven current; None (unreadable
         # labels) reports red but must not rerun — a rerun re-evaluates the original
         # label event and could re-execute withdrawn coverage.
         if f["kind"] == "gha" and f["run_id"] is not None and f.get("stale") is False \
                 and f["run_id"] not in state["retried_runs"] \
+                and f["run_id"] not in blocked_runs \
                 and (verify_run is None or verify_run(f["run_id"])):
             # One rerun per workflow run, and only once the run is finished: GitHub refuses
             # rerun-failed-jobs while any job of the run is still in flight, and a rerun

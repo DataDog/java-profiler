@@ -46,13 +46,19 @@ if key not in routes:
     print(json.dumps({"id": 900000 + n}))
     sys.exit(0)
 resp = routes[key]
-if "actions/runs/" in key and method == "GET":
-    # Real GitHub run payloads always carry status/conclusion; default the ones a
-    # route omits so tests state only what they assert on. The watched PR is 1 in
-    # every test, so an omitted pull_requests list means ownership is satisfied.
-    resp.setdefault("status", "completed")
-    resp.setdefault("conclusion", "success")
-    resp.setdefault("pull_requests", [{"id": 1, "number": 1}])
+if "actions/runs" in key and method == "GET":
+    # Route payloads must match GitHub's documented response shapes — the suite can
+    # only verify what the fixture models, and a bare list where GitHub sends the
+    # {total_count, workflow_runs} envelope once hid an in-flight-run guard gap.
+    if key.endswith("/actions/runs"):
+        resp = {"total_count": len(resp), "workflow_runs": resp}
+    else:
+        # Real GitHub run payloads always carry status/conclusion; default the ones a
+        # route omits so tests state only what they assert on. The watched PR is 1 in
+        # every test, so an omitted pull_requests list means ownership is satisfied.
+        resp.setdefault("status", "completed")
+        resp.setdefault("conclusion", "success")
+        resp.setdefault("pull_requests", [{"id": 1, "number": 1}])
 if jq:
     items = resp.get(jq[1:-2]) if jq != ".[]" else resp
     for item in items:
