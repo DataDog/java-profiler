@@ -504,10 +504,12 @@ def evaluate_sha(sha, client, patterns):
     return ("success", "success", "sensitive-path owner review satisfied", None)
 
 
-def _selected_status(statuses):
-    """The newest recorded status of this gate's context from its own
-    creator, or None — other actors' statuses are never candidates for
-    suppression."""
+def _selected_status(statuses, context=None):
+    """The newest recorded status of ``context`` from its own creator, or
+    None — other actors' statuses are never candidates for suppression.
+    The companion gates share this selection with their own context."""
+    if context is None:
+        context = STATUS_CONTEXT
     latest = None
     for status in statuses:
         if not isinstance(status, dict):
@@ -518,7 +520,7 @@ def _selected_status(statuses):
             # it as malformed input, never as a candidate.
             continue
         creator = status.get("creator")
-        if (status.get("context") != STATUS_CONTEXT
+        if (status.get("context") != context
                 or not isinstance(creator, dict)
                 or creator.get("login") != gate.STATUS_CREATOR):
             continue
@@ -559,7 +561,7 @@ def publish(sha, client, status_token):
     except (gate.ApiError, gate.RateLimitError):
         recorded = None  # a failed read never suppresses a safety update
     if recorded is not None:
-        current = _selected_status(recorded)
+        current = _selected_status(recorded, STATUS_CONTEXT)
         if current is not None and _matches_status(current, payload):
             return 0 if state == "success" else 1
     try:
