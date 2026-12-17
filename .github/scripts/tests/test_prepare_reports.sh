@@ -48,5 +48,14 @@ write_xml "$CASE/ddprof-test/build/test-results/testDebug"
   || fail "a populated snapshot must still reach the artifact"
 pass "a populated snapshot is shipped as-is"
 
+# The isolated Netty JVM keeps its diagnostics under ddprof-test/build/netty-epoll.
+CASE="$TEMP_DIR/case-netty-epoll"
+mkdir -p "$CASE/build/logs" "$CASE/ddprof-test/build/netty-epoll/run-1/junit"
+echo diagnostics > "$CASE/ddprof-test/build/netty-epoll/run-1/child.log"
+( cd "$CASE" && "$SCRIPT" >/dev/null 2>&1 )
+[ -f "$CASE/test-reports/netty-epoll/run-1/child.log" ] \
+  || fail "isolated Netty JVM diagnostics must reach test-reports"
+pass "isolated Netty JVM diagnostics are shipped"
+
 echo
 echo "All $TESTS prepare-reports tests passed."
