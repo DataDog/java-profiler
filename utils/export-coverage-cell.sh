@@ -72,14 +72,16 @@ copy_fresh() {
         cp -r "$ROOT/$1" "$OUT/$2"
         return 0
     fi
-    # A failing find inside the process substitution below would read as "nothing fresh", so probe first.
-    find "$ROOT/$1" -type f -newer "$SINCE" -print -quit > /dev/null || die "could not list the files of $1 written since $SINCE"
-    local file rel
-    while IFS= read -r -d '' file; do
+    # The list goes through a variable so a failing find stops the export; inside a process
+    # substitution its status would be lost and incomplete data would be marked complete.
+    local files file rel
+    files=$(find "$ROOT/$1" -type f -newer "$SINCE") || die "could not list the files of $1 written since $SINCE"
+    [[ -n "$files" ]] || return 0
+    while IFS= read -r file; do
         rel="${file#"$ROOT/$1/"}"
         mkdir -p "$OUT/$2/$(dirname "$rel")"
         cp "$file" "$OUT/$2/$rel"
-    done < <(find "$ROOT/$1" -type f -newer "$SINCE" -print0)
+    done <<< "$files"
 }
 copy_fresh ddprof-lib/build/reports/coverage reports
 copy_fresh ddprof-test/build/jacoco jacoco

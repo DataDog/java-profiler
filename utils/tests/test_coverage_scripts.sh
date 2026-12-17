@@ -150,6 +150,10 @@ output=$(run_script "$REPO" --libc=glibc --jdk=21 --coverage-out="$out_dir")
 log=$(cat "$STUB_LOG")
 expect_contains "coverage task" "$log" "./gradlew -PCI -PenableCoverage :ddprof-lib:coverageReport --no-daemon"
 expect_not_contains "coverage skips no gtests" "$log" "-Pskip-gtest"
+expect_not_contains "coverage run does not use the Gradle build cache" "$log" "--build-cache"
+plain_out="$TEMP_DIR/plain-out"
+run_script "$REPO" --libc=glibc --jdk=21 >/dev/null
+expect_contains "a regular run keeps the Gradle build cache" "$(cat "$STUB_LOG")" "--no-daemon --parallel --no-watch-fs --build-cache"
 expect_contains "coverage out mount" "$log" "$out_dir:/coverage-out"
 expect_contains "coverage env" "$log" "SANITIZER=coverage"
 expect_contains "export reports" "$log" "cp -r ddprof-lib/build/reports/coverage /coverage-out/reports"
@@ -660,6 +664,22 @@ rel_out="$TEMP_DIR/exp-since-rel"
 (cd "$EXP" && ./utils/export-coverage-cell.sh --libc=glibc --arch=x64 --jdk=25 --out="$rel_out" --gradle-exit=0 --since=run-start >/dev/null 2>&1)
 [[ -f "$rel_out/reports/cpp/fresh.json" && -f "$rel_out/jacoco/testSlowCoverage.exec" && ! -e "$rel_out/reports/cpp/coverage.json" ]] \
   && pass || fail "a relative --since path did not select the fresh data"
+# A directory find cannot read stops the export: incomplete data must not get a cell.properties.
+mkdir -p "$EXP/ddprof-lib/build/reports/coverage/cpp/locked"
+echo x > "$EXP/ddprof-lib/build/reports/coverage/cpp/locked/hidden.json"
+chmod 000 "$EXP/ddprof-lib/build/reports/coverage/cpp/locked"
+if [[ -r "$EXP/ddprof-lib/build/reports/coverage/cpp/locked/hidden.json" ]]; then
+  : # running as a user that ignores permissions: the case cannot be built
+else
+  if out=$(export_cell --out="$TEMP_DIR/exp-locked" --gradle-exit=0 --since="$EXP/run-start"); then
+    fail "an unreadable report directory did not stop the export"
+  else
+    expect_contains "unreadable directory is reported" "$out" "could not list the files of ddprof-lib/build/reports/coverage"
+    [[ ! -e "$TEMP_DIR/exp-locked/cell.properties" ]] && pass || fail "an incomplete export got a cell.properties"
+  fi
+fi
+chmod 755 "$EXP/ddprof-lib/build/reports/coverage/cpp/locked"
+
 if out=$(export_cell --out="$TEMP_DIR/exp-since2" --gradle-exit=0 --since="$EXP/no-such-file"); then fail "a missing --since file was accepted"; else expect_contains "since must exist" "$out" "--since must name an existing file"; fi
 
 # The exported cell is what merge-coverage.sh reads.

@@ -1404,7 +1404,10 @@ fi
 if [[ -n "$TEST_MAX_HEAP" ]]; then
     GRADLE_CMD="$GRADLE_CMD -PtestMaxHeap=$TEST_MAX_HEAP"
 fi
-GRADLE_CMD="$GRADLE_CMD --no-daemon --parallel --build-cache --no-watch-fs"
+GRADLE_CMD="$GRADLE_CMD --no-daemon --parallel --no-watch-fs"
+# A cache hit would restore a coverage test task's .exec data without running the native library,
+# so the Java tests' .gcda counts would be missing from the C++ report.
+[[ -n "$COVERAGE_OUT" ]] || GRADLE_CMD="$GRADLE_CMD --build-cache"
 
 # Coverage mode: replace DIR's previous export with this run's reports, JaCoCo .exec files
 # and their classes, also after a Gradle failure (coverageReport writes both reports
