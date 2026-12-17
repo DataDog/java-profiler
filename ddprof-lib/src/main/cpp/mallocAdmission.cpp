@@ -79,7 +79,10 @@ const char* outcomeName(AdmissionOutcome outcome) {
 bool MallocAdmission::readImports(CodeCache* own, const void* current[5][NUM_IMPORT_TYPES]) {
     bool complete = true;
     for (int op = 0; op < 5; op++) {
-        if (own->importCount(OPERATION_IMPORTS[op]) > static_cast<size_t>(NUM_IMPORT_TYPES)) complete = false;
+        if (!own->importsComplete(OPERATION_IMPORTS[op]) ||
+            own->importCount(OPERATION_IMPORTS[op]) > static_cast<size_t>(NUM_IMPORT_TYPES)) {
+            complete = false;
+        }
         for (int type = 0; type < NUM_IMPORT_TYPES; type++) {
             // Read-only slot access: peekImport never makes the GOT writable
             // and never changes page protection. A missing slot stores NULL;
