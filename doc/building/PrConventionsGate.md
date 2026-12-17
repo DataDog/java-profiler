@@ -61,3 +61,9 @@ PRs through the `PR_IS_FORK` event flag.
 
 The measured-numbers, tone and structure rules of the `pr-writing` skill stay
 advisory. The gate checks the mechanical subset only.
+
+The hook's redirect guard recognizes the common shapes where a redirect target
+runs a command substitution; exotic shell spellings (wrapper redirects, quoted
+targets with embedded spaces, here-document bodies) are outside its reach. The
+CI workflow re-runs the same check on every push, so a shape the hook misses
+cannot reach a merged PR.
