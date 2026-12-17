@@ -59,6 +59,9 @@ public:
   }
   static SpinLock& lock(Profiler* p, int stripe) { return p->_locks[stripe]; }
   static u64 stripeWaitNs() { return Profiler::TASK_BLOCK_STRIPE_WAIT_NS; }
+  static void setAfterStripeWaitCounted(void (*hook)()) {
+    Profiler::RecordingStripe::afterWaitCountedForTest = hook;
+  }
   static FlightRecorder& recorder(Profiler* p) { return p->_jfr; }
   static bool exchangeTaskBlockEnabled(bool enabled) {
     return Profiler::instance()->_task_block_enabled.exchange(enabled, std::memory_order_acq_rel);
@@ -971,15 +974,15 @@ TEST_F(TaskBlockRealRecorderTest, ContendedStripesFailWithoutCapturingStack) {
   for (int index = 0; index < CONCURRENCY_LEVEL; ++index) {
     ProfilerTestAccessor::lock(profiler, index).lock();
   }
-  u64 start = TSC::ticks();
+  u64 start = OS::nanotime();
   EXPECT_FALSE(record());
-  u64 elapsed = TSC::ticks() - start;
+  u64 elapsed = OS::nanotime() - start;
   for (int index = 0; index < CONCURRENCY_LEVEL; ++index) {
     ProfilerTestAccessor::lock(profiler, index).unlock();
   }
-  EXPECT_GE(elapsed, TSC::frequency() * ProfilerTestAccessor::stripeWaitNs() / 1000000000ULL);
+  EXPECT_GE(elapsed, ProfilerTestAccessor::stripeWaitNs());
   // 50 ms: catches a unit error in the budget, with margin for sanitizer builds.
-  EXPECT_LT(elapsed, TSC::frequency() / 20);
+  EXPECT_LT(elapsed, 50ULL * 1000 * 1000);
   EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_STRIPE_WAITED));
   EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_RECORD_FAILED));
   EXPECT_EQ(0, Counters::getCounter(TASK_BLOCK_STACK_CAPTURE_FAILED));
@@ -998,36 +1001,16 @@ TEST_F(TaskBlockRealRecorderTest, ContendedStripeReleasedWithinBudgetIsRecorded)
   ProfilerTestAccessor::setOmit(profiler, true);
 
   // The candidates are the home stripe, then +1, then +1+2 (see RecordingStripe).
+  static SpinLock* released;
   int candidates[] = {stripe, (stripe + 1) % CONCURRENCY_LEVEL, (stripe + 3) % CONCURRENCY_LEVEL};
-  // A descheduled spinner can miss its 100us budget on a loaded machine; the
-  // spin is proven by one attempt in which it recorded, which never happens without it.
-  bool recorded_in_budget = false;
-  for (int attempt = 0; attempt < 50 && !recorded_in_budget; ++attempt) {
-    Counters::reset();
-    for (int index : candidates) ProfilerTestAccessor::lock(profiler, index).lock();
-    std::promise<bool> recorded;
-    std::future<bool> done = recorded.get_future();
-    std::thread recorder_thread([&] { recorded.set_value(record()); });
-    // The counter is bumped after the first full pass failed, before the spin starts.
-    // Atomic load: getCounter() is a plain read that TSan reports against the increment.
-    long long* waited = &Counters::getCounters()[Counters::address(TASK_BLOCK_STRIPE_WAITED)];
-    bool saw_wait = false;
-    auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    while (!(saw_wait = __atomic_load_n(waited, __ATOMIC_RELAXED) != 0) &&
-           done.wait_for(std::chrono::seconds(0)) != std::future_status::ready &&
-           std::chrono::steady_clock::now() < give_up) {
-      std::this_thread::yield();
-    }
-    // Busy-wait: sleep_for(20us) can oversleep past the 100us budget on macOS.
-    auto release_at = std::chrono::steady_clock::now() + std::chrono::microseconds(20);
-    while (saw_wait && std::chrono::steady_clock::now() < release_at) {}
-    ProfilerTestAccessor::lock(profiler, candidates[2]).unlock();
-    recorded_in_budget = done.get();
-    recorder_thread.join();
-    ProfilerTestAccessor::lock(profiler, candidates[0]).unlock();
-    ProfilerTestAccessor::lock(profiler, candidates[1]).unlock();
-    ASSERT_TRUE(saw_wait) << "the contended exit never reached the stripe wait";
-  }
+  for (int index : candidates) ProfilerTestAccessor::lock(profiler, index).lock();
+  released = &ProfilerTestAccessor::lock(profiler, candidates[2]);
+  // Runs on this thread right after the first pass failed: the retry then finds a free stripe.
+  ProfilerTestAccessor::setAfterStripeWaitCounted([] { released->unlock(); });
+  bool recorded_in_budget = record();
+  ProfilerTestAccessor::setAfterStripeWaitCounted(nullptr);
+  ProfilerTestAccessor::lock(profiler, candidates[0]).unlock();
+  ProfilerTestAccessor::lock(profiler, candidates[1]).unlock();
 
   EXPECT_TRUE(recorded_in_budget);
   EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_EMITTED));

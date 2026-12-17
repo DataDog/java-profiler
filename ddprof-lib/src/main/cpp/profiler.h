@@ -24,6 +24,7 @@
 #include "libraries.h"
 #include "log.h"
 #include "mutex.h"
+#include "os.h"
 #include "objectSampler.h"
 #include "samplerChoice.h"
 #include "spinLock.h"
@@ -284,20 +285,28 @@ private:
       _owned = tryCandidates(allow_fallback);
     }
 
+#ifdef UNIT_TEST
+    // Runs after the first pass failed and before the retries, so a test can free a stripe.
+    static inline void (*afterWaitCountedForTest)() = nullptr;
+#endif
+
     // TaskBlock exits on normal threads only: after every candidate fails,
     // counts TASK_BLOCK_STRIPE_WAITED once, then retries them with spinPause()
-    // for wait_ticks TSC ticks. The counter is bumped before the spin so a test
-    // can observe the waiter.
-    RecordingStripe(SpinLock* locks, u32 index, u64 wait_ticks)
+    // for wait_ns. The deadline uses OS::nanotime(): raw TSC can differ across
+    // CPUs, so a migrated waiter could spin far past its budget.
+    RecordingStripe(SpinLock* locks, u32 index, u64 wait_ns)
         : _locks(locks), _base(index), _index(index) {
       _owned = tryCandidates(true);
       if (_owned) return;
       Counters::increment(TASK_BLOCK_STRIPE_WAITED);
-      u64 deadline = TSC::ticks() + wait_ticks;
+#ifdef UNIT_TEST
+      if (afterWaitCountedForTest != nullptr) afterWaitCountedForTest();
+#endif
+      u64 deadline = OS::nanotime() + wait_ns;
       do {
         spinPause();
         _owned = tryCandidates(true);
-      } while (!_owned && TSC::ticks() < deadline);
+      } while (!_owned && OS::nanotime() < deadline);
     }
     ~RecordingStripe() { if (_owned) _locks[_index].unlock(); }
     RecordingStripe(const RecordingStripe&) = delete;
