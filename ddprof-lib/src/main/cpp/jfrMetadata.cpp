@@ -79,7 +79,8 @@ void JfrMetadata::initialize(
               << field("classLoader", T_CLASS_LOADER, "Class Loader", F_CPOOL)
               << field("name", T_SYMBOL, "Name", F_CPOOL)
               << field("package", T_PACKAGE, "Package", F_CPOOL)
-              << field("modifiers", T_INT, "Access Modifiers"))
+              << field("modifiers", T_INT, "Access Modifiers")
+              << field("hidden", T_BOOLEAN, "Hidden"))
 
           << (type("java.lang.Thread", T_THREAD, "Thread")
               << field("osName", T_STRING, "OS Thread Name")

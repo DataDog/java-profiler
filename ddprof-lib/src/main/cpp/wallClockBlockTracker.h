@@ -254,7 +254,14 @@ public:
         inline void publishActiveBlockRun(OSThreadState state) {
             active_block_state.store(state, std::memory_order_release);
         }
+#ifdef UNIT_TEST
+        // Observation only; this counter publishes no payload or layout changes.
+        inline static std::atomic<u64> reset_count_for_test{0};
+#endif
         inline void resetSlot() {
+#ifdef UNIT_TEST
+            reset_count_for_test.fetch_add(1, std::memory_order_relaxed);
+#endif
             active_block_state.store(OSThreadState::UNKNOWN, std::memory_order_release);
             resetSampledBlockGeneration();
             resetUnownedBlockedSampling();
@@ -304,9 +311,10 @@ public:
     static_assert(std::atomic<u64>::is_always_lock_free,
                   "BlockState u64 fields must be lock-free for signal-handler safety");
 
-    // Not signal-safe. Registry registration prepares backing under its mutex;
-    // failure leaves lookups inert and the next registration retries.
-    bool ensureAllocated();
+    // Not signal-safe. Allocates the 256-slot chunk holding slot_id; registry
+    // registration calls it under its mutex. Failure leaves that chunk's lookups
+    // inert and the next registration of a slot in it retries.
+    bool ensureAllocated(ThreadFilter::SlotID slot_id);
 
     // Normal-only mode and backing preparation. The registry mutex serializes
     // every cold allocator; published backing survives resets until destruction.
@@ -348,12 +356,12 @@ public:
     void collectUnownedEpochStarts(EpochStarts& epochs) const;
     void onUnpreservedTraceIds(const CallTraceIdSet& failed);
 
-    // Returns nullptr if slot_id is out of range or storage is not yet
-    // allocated (see ensureAllocated()).
+    // Returns nullptr for an invalid slot or before its chunk is allocated.
     inline BlockState* slotForId(ThreadFilter::SlotID slot_id) const {
         if (slot_id < 0 || slot_id >= ThreadFilter::kMaxThreads) return nullptr;
-        SlotStorage* storage = _storage.load(std::memory_order_acquire);
-        return storage != nullptr ? &storage->slots[slot_id] : nullptr;
+        SlotChunk* chunk = _chunks[slot_id >> ThreadFilter::kChunkShift].load(
+            std::memory_order_acquire);
+        return chunk != nullptr ? &chunk->slots[slot_id & ThreadFilter::kChunkMask] : nullptr;
     }
 
     static constexpr ThreadFilter::SlotID kInvalidSlotId = -1;
@@ -492,12 +500,25 @@ private:
     std::atomic<UnownedContextChunk*> _context_chunks[ThreadFilter::kMaxChunks]{};
     std::atomic<bool> _context_snapshots_needed{false};
 
-    struct SlotStorage {
-        std::array<BlockState, ThreadFilter::kMaxThreads> slots;
-        std::array<std::atomic<u64>, ThreadFilter::kMaxThreads / 64> roots{};
+    // Chunked like ThreadFilter::ChunkStorage, so slot_id indexes both alike.
+    // A chunk is published once by release CAS and freed only by the destructor.
+    // roots marks the chunk's slots holding a published unowned trace.
+    struct SlotChunk {
+        std::array<BlockState, ThreadFilter::kChunkSize> slots;
+        std::array<std::atomic<u64>, ThreadFilter::kChunkSize / 64> roots{};
     };
-    // Signal paths only load backing; only the destructor reclaims it.
-    std::atomic<SlotStorage*> _storage{nullptr};
+    static_assert(ThreadFilter::kChunkSize % 64 == 0, "Root words must cover whole chunks");
+    // Signal paths only load chunks; only the destructor reclaims them.
+    std::atomic<SlotChunk*> _chunks[ThreadFilter::kMaxChunks]{};
+    inline SlotChunk* chunkForId(ThreadFilter::SlotID slot_id) const {
+        if (slot_id < 0 || slot_id >= ThreadFilter::kMaxThreads) return nullptr;
+        return _chunks[slot_id >> ThreadFilter::kChunkShift].load(std::memory_order_acquire);
+    }
+    static u32 chunkOffset(ThreadFilter::SlotID slot_id) {
+        return static_cast<u32>(slot_id) & ThreadFilter::kChunkMask;
+    }
+    template <typename Visit>
+    void forEachRoot(Visit&& visit) const;
 
 #ifdef UNIT_TEST
     std::atomic<bool> _allocation_failure{false};

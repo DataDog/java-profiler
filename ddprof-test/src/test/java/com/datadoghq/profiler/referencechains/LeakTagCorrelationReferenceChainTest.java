@@ -132,9 +132,9 @@ public class LeakTagCorrelationReferenceChainTest extends AbstractProcessProfile
       // probabilistically. This scenario's leak cohort is only tens of 1MB chunks, so the
       // default makes the (klass, tid) population a per-run Bernoulli lottery - observed live
       // as the intermittent "tagLeakInstances ZERO" runs where zero chunks survived the filter
-      // (passing runs' stable "tagged=5" is exactly the ~10% tail of ~50 chunks). 1.0 makes the
-      // scenario's documented assumption ("every allocation is sampled, tracked, and taggable")
-      // actually true.
+      // (passing runs' stable "tagged=5" is exactly the ~10% tail of ~50 chunks). 1.0 removes that
+      // liveness subsampling step. The allocation sampler and tracking table can still miss
+      // individual chunks; the test needs a match for one tracked chunk.
       String startCommand =
           "start,memory=64:l:1.0,generations=true,"
               + "referencechains=true:hops=64:budget=200000:ttl=120000:framecap=2000000:"
@@ -156,7 +156,7 @@ public class LeakTagCorrelationReferenceChainTest extends AbstractProcessProfile
               : Collections.<String, String>emptyMap();
       LaunchResult result =
           launch(
-              "leak-correlation",
+              requireFrontierRotation ? "leak-correlation-tight" : "leak-correlation",
               jvmArgs,
               packedCommand,
               childEnv,
@@ -175,10 +175,11 @@ public class LeakTagCorrelationReferenceChainTest extends AbstractProcessProfile
                   resultLine.set(line);
                 }
                 if (line.startsWith("[TEST::INFO]")) {
-                  if (line.contains("collectLeakAccumulationCandidatesForRotation selected")
-                      && line.contains("state=FRONTIER")) {
-                    frontierRotationSeen.set(true);
-                  }
+                  boolean acknowledgeRotation =
+                      requireFrontierRotation
+                          && line.contains("collectLeakAccumulationCandidatesForRotation selected")
+                          && line.contains("state=FRONTIER")
+                          && frontierRotationSeen.compareAndSet(false, true);
                   if (line.contains("leak-tag intercepted:") // heapReferenceCallback interception
                       || line.contains(
                           "correlateAdmittedLeakTag frontier_tag=") // admitted correlation
@@ -193,6 +194,9 @@ public class LeakTagCorrelationReferenceChainTest extends AbstractProcessProfile
                     while (testLogTail.size() > 2000) {
                       testLogTail.removeFirst();
                     }
+                  }
+                  if (acknowledgeRotation) {
+                    return LineConsumerResult.STOP;
                   }
                 }
                 return LineConsumerResult.CONTINUE;

@@ -388,8 +388,18 @@ bool Lookup::fillJavaMethodInfo(MethodInfo *mi, jmethodID method,
         entry = true;
       }
 
+      bool hidden = false;
+      bool authoritative = false;
+      if (normalized_class_name_len > 0 && normalized_class_name[0] != '[') {
+        authoritative = JVMSupport::tryIsHiddenClass(jni, method_class, &hidden);
+        if (!authoritative) {
+          hidden = JVMSupport::isHiddenClassName(normalized_class_name,
+                                                 normalized_class_name_len);
+        }
+      }
+      mi->_hidden = hidden;
       fillJavaMethodNames(mi, normalized_class_name, normalized_class_name_len,
-                          method_name, method_sig);
+                          method_name, method_sig, hidden, authoritative);
     } else {
       Counters::increment(JMETHODID_SKIPPED);
       Counters::increment(skip_reason);
@@ -426,48 +436,80 @@ bool Lookup::fillJavaMethodInfo(MethodInfo *mi, jmethodID method,
   return false;
 }
 
+void Lookup::recordClassHidden(u32 class_id, const char *stored_name,
+                               size_t stored_name_len, bool hidden,
+                               bool authoritative) {
+  if (!authoritative) {
+    return;
+  }
+  recordClassHidden(class_id, hidden,
+                    JVMSupport::isHiddenClassName(stored_name, stored_name_len));
+}
+
+void Lookup::recordClassHidden(u32 class_id, bool hidden, bool name_hidden) {
+  if (_class_hidden == nullptr || class_id == 0) {
+    return;
+  }
+  if (hidden != name_hidden) {
+    _class_hidden->set(class_id, hidden);
+  } else {
+    // Last verdict wins: an id can be re-interned by a later class of the
+    // same name (unload + reload), and a stale disagreeing entry would pin
+    // the new class's Class.hidden to the old verdict for the recording.
+    _class_hidden->erase(class_id);
+  }
+}
+
+bool Lookup::isClassHidden(u32 class_id, const char *name) const {
+  if (_class_hidden != nullptr && !_class_hidden->empty()) {
+    bool override_value = false;
+    if (_class_hidden->find(class_id, &override_value)) {
+      return override_value;
+    }
+  }
+  return JVMSupport::isHiddenClassName(name, strlen(name));
+}
+
 void Lookup::fillJavaMethodNames(MethodInfo *mi, const char *class_name,
                                  size_t class_name_len, const char *method_name,
-                                 const char *method_sig) {
-  u32 class_name_id;
+                                 const char *method_sig, bool hidden,
+                                 bool authoritative) {
+  const char *stored_name = class_name;
+  size_t stored_name_len = class_name_len;
   u32 method_name_id;
   // maybe we should store the lookups below in initialisation-time
   // constants...
   if (has_prefix_n(class_name, class_name_len,
                    "jdk/internal/reflect/GeneratedConstructorAccessor")) {
-    class_name_id = _classes->lookupDuringDump(
-        "jdk/internal/reflect/GeneratedConstructorAccessor",
-        strlen("jdk/internal/reflect/GeneratedConstructorAccessor"),
-        Profiler::maxClassMapSize());
+    static constexpr char kName[] = "jdk/internal/reflect/GeneratedConstructorAccessor";
+    stored_name = kName;
+    stored_name_len = sizeof(kName) - 1;
     method_name_id =
         _symbols.lookup("Object "
                         "jdk.internal.reflect.GeneratedConstructorAccessor."
                         "newInstance(Object[])");
   } else if (has_prefix_n(class_name, class_name_len,
                           "sun/reflect/GeneratedConstructorAccessor")) {
-    class_name_id = _classes->lookupDuringDump(
-        "sun/reflect/GeneratedConstructorAccessor",
-        strlen("sun/reflect/GeneratedConstructorAccessor"),
-        Profiler::maxClassMapSize());
+    static constexpr char kName[] = "sun/reflect/GeneratedConstructorAccessor";
+    stored_name = kName;
+    stored_name_len = sizeof(kName) - 1;
     method_name_id = _symbols.lookup(
         "Object "
         "sun.reflect.GeneratedConstructorAccessor.newInstance(Object[])");
   } else if (has_prefix_n(class_name, class_name_len,
                           "jdk/internal/reflect/GeneratedMethodAccessor")) {
-    class_name_id = _classes->lookupDuringDump(
-        "jdk/internal/reflect/GeneratedMethodAccessor",
-        strlen("jdk/internal/reflect/GeneratedMethodAccessor"),
-        Profiler::maxClassMapSize());
+    static constexpr char kName[] = "jdk/internal/reflect/GeneratedMethodAccessor";
+    stored_name = kName;
+    stored_name_len = sizeof(kName) - 1;
     method_name_id =
         _symbols.lookup("Object "
                         "jdk.internal.reflect.GeneratedMethodAccessor."
                         "invoke(Object, Object[])");
   } else if (has_prefix_n(class_name, class_name_len,
                           "sun/reflect/GeneratedMethodAccessor")) {
-    class_name_id = _classes->lookupDuringDump(
-        "sun/reflect/GeneratedMethodAccessor",
-        strlen("sun/reflect/GeneratedMethodAccessor"),
-        Profiler::maxClassMapSize());
+    static constexpr char kName[] = "sun/reflect/GeneratedMethodAccessor";
+    stored_name = kName;
+    stored_name_len = sizeof(kName) - 1;
     method_name_id = _symbols.lookup(
         "Object sun.reflect.GeneratedMethodAccessor.invoke(Object, "
         "Object[])");
@@ -480,31 +522,26 @@ void Lookup::fillJavaMethodNames(MethodInfo *mi, const char *class_name,
     // we want to normalise to java/lang/invoke/LambdaForm$MH,
     // java/lang/invoke/LambdaForm$DMH, java/lang/invoke/LambdaForm$BMH,
     if (has_prefix_n(suffix, suffix_len, "MH")) {
-      class_name_id = _classes->lookupDuringDump(
-          "java/lang/invoke/LambdaForm$MH",
-          strlen("java/lang/invoke/LambdaForm$MH"),
-          Profiler::maxClassMapSize());
+      static constexpr char kName[] = "java/lang/invoke/LambdaForm$MH";
+      stored_name = kName;
+      stored_name_len = sizeof(kName) - 1;
     } else if (has_prefix_n(suffix, suffix_len, "BMH")) {
-      class_name_id = _classes->lookupDuringDump(
-          "java/lang/invoke/LambdaForm$BMH",
-          strlen("java/lang/invoke/LambdaForm$BMH"),
-          Profiler::maxClassMapSize());
+      static constexpr char kName[] = "java/lang/invoke/LambdaForm$BMH";
+      stored_name = kName;
+      stored_name_len = sizeof(kName) - 1;
     } else if (has_prefix_n(suffix, suffix_len, "DMH")) {
-      class_name_id = _classes->lookupDuringDump(
-          "java/lang/invoke/LambdaForm$DMH",
-          strlen("java/lang/invoke/LambdaForm$DMH"),
-          Profiler::maxClassMapSize());
-    } else {
-      // don't recognise the suffix, so don't normalise
-      class_name_id = _classes->lookupDuringDump(
-          class_name, class_name_len, Profiler::maxClassMapSize());
+      static constexpr char kName[] = "java/lang/invoke/LambdaForm$DMH";
+      stored_name = kName;
+      stored_name_len = sizeof(kName) - 1;
     }
     method_name_id = _symbols.lookup(method_name);
   } else {
-    class_name_id = _classes->lookupDuringDump(
-        class_name, class_name_len, Profiler::maxClassMapSize());
     method_name_id = _symbols.lookup(method_name);
   }
+
+  u32 class_name_id = _classes->lookupDuringDump(
+      stored_name, stored_name_len, Profiler::maxClassMapSize());
+  recordClassHidden(class_name_id, stored_name, stored_name_len, hidden, authoritative);
 
   mi->_class = class_name_id;
   mi->_name = method_name_id;
@@ -516,7 +553,10 @@ void Lookup::fillJavaMethodInfo(MethodInfo *mi, ResolvedMethod &resolved) {
   const char *method_name = resolved.methodName();
   const char *method_sig = resolved.methodSignature();
 
-  fillJavaMethodNames(mi, class_name, strlen(class_name), method_name, method_sig);
+  bool hidden = resolved.isHiddenClass();
+  mi->_hidden = hidden;
+  fillJavaMethodNames(mi, class_name, strlen(class_name), method_name, method_sig,
+                      hidden, resolved.hasAuthoritativeHiddenClass());
   mi->_type = FRAME_INTERPRETED;
   // Same entry-frame rules as the jmethodID path: Thread.run (or an override
   // in a Thread subclass), or public static void main(String[]).
@@ -544,7 +584,8 @@ void Lookup::fillJavaMethodInfo(MethodInfo *mi, ResolvedMethod &resolved) {
 }
 
 bool Lookup::resolveVTableReceiver(VMSymbol *sym, char *buf, size_t bufsize,
-                                    u32 *out_class_id) {
+                                    u32 *out_class_id, bool normalize_hidden,
+                                    bool *out_hidden) {
   if (sym == nullptr || !SafeAccess::isReadable(sym)) {
     return false;
   }
@@ -582,57 +623,112 @@ bool Lookup::resolveVTableReceiver(VMSymbol *sym, char *buf, size_t bufsize,
       return false;
     }
   }
-  // lookupDuringDump (not lookup) because this runs inside writeCpool, after
-  // rotate(): standby holds the pre-rotate snapshot that writeClasses() will
-  // serialize.  Plain lookup() would insert into the new active only, leaving
-  // the stack frame's class_id absent from this chunk's class pool.
-  // (Plain lookup() remains correct for non-dump callers — e.g. Profiler::
-  // lookupClass on JVM threads — where the next rotate() will propagate.)
-  u32 class_id = _classes->lookupDuringDump(buf, len, Profiler::maxClassMapSize());
+  // Normalize JDK 15+ hidden-class "+0x<hex>" to JVMTI's ".0x<hex>" before
+  // interning so receiver entries share the same class ID and hidden status as
+  // ordinary method frames. `normalize_hidden` is the caller's verdict: the
+  // authoritative hidden state, or unknown on JDK 24+ where the name shape is
+  // the only signal (see resolveVTableReceiverCached); ordinary and 15-23
+  // unknown receivers keep their raw names, since renaming an ordinary class
+  // would corrupt it and break its join with the JVMTI-sourced class record.
+  if (normalize_hidden && VM::hotspot_version() >= 15) {
+    JVMSupport::normalizeHiddenClassName(buf, len);
+  }
   // Apply synthetic-accessor/LambdaForm normalisation so that the many
   // distinct names HotSpot generates for these families (..Accessor1234,
   // LambdaForm$MH/0x...) collapse to one bucket each in the JFR class pool.
   // Folding the normalisation inside resolveVTableReceiver keeps the call
   // site in resolveMethod minimal and ensures the cache stores normalised
   // class ids (so MethodMap deduplication works for these families too).
+  const char *stored_name = buf;
+  size_t stored_name_len = len;
   if (has_prefix_n(buf, len,
                    "jdk/internal/reflect/GeneratedConstructorAccessor")) {
     static const char kName[] = "jdk/internal/reflect/GeneratedConstructorAccessor";
-    class_id = _classes->lookupDuringDump(kName, sizeof(kName) - 1, Profiler::maxClassMapSize());
+    stored_name = kName;
+    stored_name_len = sizeof(kName) - 1;
   } else if (has_prefix_n(buf, len, "sun/reflect/GeneratedConstructorAccessor")) {
     static const char kName[] = "sun/reflect/GeneratedConstructorAccessor";
-    class_id = _classes->lookupDuringDump(kName, sizeof(kName) - 1, Profiler::maxClassMapSize());
+    stored_name = kName;
+    stored_name_len = sizeof(kName) - 1;
   } else if (has_prefix_n(buf, len,
                           "jdk/internal/reflect/GeneratedMethodAccessor")) {
     static const char kName[] = "jdk/internal/reflect/GeneratedMethodAccessor";
-    class_id = _classes->lookupDuringDump(kName, sizeof(kName) - 1, Profiler::maxClassMapSize());
+    stored_name = kName;
+    stored_name_len = sizeof(kName) - 1;
   } else if (has_prefix_n(buf, len, "sun/reflect/GeneratedMethodAccessor")) {
     static const char kName[] = "sun/reflect/GeneratedMethodAccessor";
-    class_id = _classes->lookupDuringDump(kName, sizeof(kName) - 1, Profiler::maxClassMapSize());
+    stored_name = kName;
+    stored_name_len = sizeof(kName) - 1;
   } else if (has_prefix_n(buf, len, "java/lang/invoke/LambdaForm$")) {
     size_t prefix_len = strlen("java/lang/invoke/LambdaForm$");
     const char *suffix = buf + prefix_len;
     size_t suffix_len = len - prefix_len;
     if (suffix_len >= 2 && suffix[0] == 'M' && suffix[1] == 'H') {
       static const char kName[] = "java/lang/invoke/LambdaForm$MH";
-      class_id = _classes->lookupDuringDump(kName, sizeof(kName) - 1, Profiler::maxClassMapSize());
+      stored_name = kName;
+      stored_name_len = sizeof(kName) - 1;
     } else if (suffix_len >= 3 && suffix[0] == 'B' && suffix[1] == 'M' &&
                suffix[2] == 'H') {
       static const char kName[] = "java/lang/invoke/LambdaForm$BMH";
-      class_id = _classes->lookupDuringDump(kName, sizeof(kName) - 1, Profiler::maxClassMapSize());
+      stored_name = kName;
+      stored_name_len = sizeof(kName) - 1;
     } else if (suffix_len >= 3 && suffix[0] == 'D' && suffix[1] == 'M' &&
                suffix[2] == 'H') {
       static const char kName[] = "java/lang/invoke/LambdaForm$DMH";
-      class_id = _classes->lookupDuringDump(kName, sizeof(kName) - 1, Profiler::maxClassMapSize());
+      stored_name = kName;
+      stored_name_len = sizeof(kName) - 1;
     }
   }
-  *out_class_id = class_id;
+  // lookupDuringDump (not lookup) because this runs inside writeCpool, after
+  // rotate(): standby holds the pre-rotate snapshot that writeClasses() will
+  // serialize.  Plain lookup() would insert into the new active only, leaving
+  // the stack frame's class_id absent from this chunk's class pool.
+  // (Plain lookup() remains correct for non-dump callers — e.g. Profiler::
+  // lookupClass on JVM threads — where the next rotate() will propagate.)
+  *out_class_id = _classes->lookupDuringDump(stored_name, stored_name_len,
+                                             Profiler::maxClassMapSize());
+  *out_hidden = JVMSupport::isHiddenClassName(stored_name, stored_name_len);
   return true;
 }
 
-u32 Lookup::resolveVTableReceiverCached(void *sym) {
+Lookup::VTableReceiverEntry Lookup::resolveVTableReceiverCached(void *sym, jint bci) {
   auto cached = _vtable_receiver_cache.find(sym);
   if (cached != _vtable_receiver_cache.end()) {
+    if (bci == BCI_VTABLE_RECEIVER || !cached->second.resolved ||
+        cached->second.canonical_for_verdict == bci) {
+      // Unknown state, sentinel, or the class id already reflects this
+      // verdict's normalization: reuse the entry untouched.
+      return cached->second;
+    }
+    // A later sample of the same Symbol can carry a fresher verdict (flags
+    // readable where an earlier capture raced an unload). Re-resolve with
+    // the verdict's normalization: a confirmed-hidden verdict must join the
+    // ordinary method frames of the same class under the canonical ".0x"
+    // name, not the raw "+0x" one the unknown state interned. Method rows
+    // are never mutated here: the key includes the class id and the hidden
+    // bit, so an authoritative frame keys its own row, and a shared row
+    // (class dictionary full, or a Symbol address reused by another class)
+    // can never be re-attributed.
+    char canon_buf[4096];
+    VTableReceiverEntry refreshed = cached->second;
+    refreshed.verdict = bci;
+    if (resolveVTableReceiver((VMSymbol *)sym, canon_buf, sizeof(canon_buf),
+                              &refreshed.class_id,
+                              /*normalize_hidden=*/bci == BCI_VTABLE_RECEIVER_HIDDEN,
+                              &refreshed.hidden)) {
+      refreshed.canonical_for_verdict = bci;
+      recordClassHidden(refreshed.class_id, bci == BCI_VTABLE_RECEIVER_HIDDEN,
+                        refreshed.hidden);
+      cached->second = refreshed;
+    } else {
+      // Re-resolution failed (Symbol freed between samples): keep the old
+      // class id and its normalization so a later hit can retry, but record
+      // the verdict itself and its hidden bit against the stored class so
+      // later unknown frames use the freshest verdict available.
+      cached->second.verdict = bci;
+      recordClassHidden(cached->second.class_id, bci == BCI_VTABLE_RECEIVER_HIDDEN,
+                        cached->second.hidden);
+    }
     return cached->second;
   }
   // Stack buffer sized to fit virtually every real class name. HotSpot
@@ -640,17 +736,43 @@ u32 Lookup::resolveVTableReceiverCached(void *sym) {
   // (deeply nested LambdaForm signatures, large CGLIB proxies) and are
   // recorded as resolve failures via the sentinel below.
   char buf[4096];
-  u32 class_id = 0;
-  if (!resolveVTableReceiver((VMSymbol *)sym, buf, sizeof(buf), &class_id)) {
+  VTableReceiverEntry entry{0, false, false, BCI_VTABLE_RECEIVER, BCI_VTABLE_RECEIVER};
+  // Rename "+0x" to ".0x" for the authoritative HIDDEN state, and for the
+  // UNKNOWN state on JDK 24+ where the access flag is not exported and the
+  // name shape is the only signal (matching readMethod and the JVMTI class
+  // pass, so hidden receivers join their class records); a legal ordinary
+  // "+0x" name there is renamed too — the accepted trade-off. Ordinary and
+  // 15-23-unknown receivers keep their raw names.
+  if (!resolveVTableReceiver((VMSymbol *)sym, buf, sizeof(buf), &entry.class_id,
+                             /*normalize_hidden=*/bci == BCI_VTABLE_RECEIVER_HIDDEN ||
+                                 (bci == BCI_VTABLE_RECEIVER && VM::hotspot_version() >= 24),
+                             &entry.hidden)) {
     Counters::increment(VTABLE_RECEIVER_RESOLVE_FAILED);
     // Explicit sentinel so JFR renders an obvious "we couldn't read it"
     // marker instead of an empty class name (which is indistinguishable
     // from a parser/encoder error downstream).
     static const char kName[] = "<unresolved_vtable_receiver>";
-    class_id = _classes->lookupDuringDump(kName, sizeof(kName) - 1, Profiler::maxClassMapSize());
+    entry.class_id = _classes->lookupDuringDump(kName, sizeof(kName) - 1, Profiler::maxClassMapSize());
+    entry.hidden = false;
+  } else {
+    // Success marks the entry resolved even for the unknown verdict: the
+    // class id names a real class, so a later authoritative verdict on a
+    // cache hit must be able to record the override.
+    entry.resolved = true;
+    entry.canonical_for_verdict = bci;
+    if (bci != BCI_VTABLE_RECEIVER) {
+      entry.verdict = bci;
+      // The capture's verdict is authoritative for the class record too: an
+      // ordinary receiver named e.g. app/123 would otherwise leave
+      // writeClasses() to flag Class.hidden from the numeric-suffix heuristic
+      // while Method.hidden is false. The unknown state has no verdict and
+      // keeps the class pool's name heuristic.
+      recordClassHidden(entry.class_id, bci == BCI_VTABLE_RECEIVER_HIDDEN,
+                        entry.hidden);
+    }
   }
-  _vtable_receiver_cache[sym] = class_id;
-  return class_id;
+  _vtable_receiver_cache[sym] = entry;
+  return entry;
 }
 
 static const char *const UNKNOWN_METHOD_NAME = "unknown";
@@ -677,7 +799,7 @@ void Lookup::countUnresolvedFrame(const MethodInfo *mi) const {
 
 unsigned long Lookup::methodKey(const ASGCT_CallFrame &frame,
                                 jmethodID method_id, jint bci,
-                                u32 vtable_class_id) {
+                                u32 vtable_class_id, bool vtable_hidden) {
   // A null method_id never reaches here -- both callers divert it to
   // unknownMethod(), which is not a map entry and so has no key.
   assert(method_id != nullptr);
@@ -687,8 +809,12 @@ unsigned long Lookup::methodKey(const ASGCT_CallFrame &frame,
   if (bci == BCI_NATIVE_FRAME_REMOTE) {
     return MethodMap::makeKey(frame.packed_remote_frame);
   }
-  if (bci == BCI_VTABLE_RECEIVER) {
-    return MethodMap::makeVTableReceiverKey(vtable_class_id);
+  if (isVTableReceiverBci(bci)) {
+    // The hidden bit splits a hidden and an ordinary receiver that resolve to
+    // the same class entry (the unresolved sentinel, or a class id reached
+    // under both verdicts) into two rows, so Method.hidden never flips on
+    // whichever filled first.
+    return MethodMap::makeVTableReceiverKey(vtable_class_id, vtable_hidden);
   }
   [[maybe_unused]] FrameTypeId frame_type = FrameType::decode(bci);
   assert(frame_type == FRAME_INTERPRETED || frame_type == FRAME_JIT_COMPILED ||
@@ -731,15 +857,15 @@ MethodInfo *Lookup::resolveMethod(ASGCT_CallFrame &frame) {
   }
 
   // Fast path, deliberately unprotected. For anything but a
-  // BCI_VTABLE_RECEIVER frame, methodKey() reads no VM metadata (see its
+  // BCI_VTABLE_RECEIVER* frame, methodKey() reads no VM metadata (see its
   // comment) and an already-marked row needs no symbolication -- there is
   // nothing here that can fault, hence nothing to recover from. Worth
   // special-casing because it is the common case once a chunk is warm, and
-  // arming the protection below is not free: initCurrentThreadSignalSafe()
-  // blocks and unblocks signals and sigsetjmp(..., 1) reads the signal mask,
-  // three syscalls on a loop that runs once per frame per trace.
-  if (bci != BCI_VTABLE_RECEIVER) {
-    MethodMap::iterator it = _method_map->find(methodKey(frame, method_id, bci, 0));
+  // arming the protection below is not free: it reads the signal mask
+  // (sigsetjmp, or JmpCtxScope on macOS), a syscall on a loop that runs once
+  // per frame per trace.
+  if (!isVTableReceiverBci(bci)) {
+    MethodMap::iterator it = _method_map->find(methodKey(frame, method_id, bci, 0, false));
     if (it != _method_map->end() && it->second._mark) {
       return &it->second;
     }
@@ -802,15 +928,13 @@ MethodInfo *Lookup::fillMethod(ASGCT_CallFrame &frame, jmethodID method_id,
   ResolveMethodState state;
 
   sigjmp_buf crash_protection_ctx;
-  // savemask must be 1: the siglongjmp originates inside segvHandler, where
-  // the kernel has SIGSEGV blocked, so without restoring the saved mask the
-  // signal would stay blocked and the next fault on this thread would be
-  // fatal.
-  if (sigsetjmp(crash_protection_ctx, 1) != 0) {
+  // The savemask is CRASH_PROTECTION_SAVEMASK; restore() below reapplies the mask
+  // on macOS (see guards.h).
+  if (sigsetjmp(crash_protection_ctx, ::CRASH_PROTECTION_SAVEMASK) != 0) {
     // checkFault() absorbed a fault raised somewhere in fillMethod() and
     // jumped back here, bypassing the SIGNAL_HANDLER_GUARD() destructor in
-    // segvHandler()/busHandler(); compensate for it, then disarm before
-    // touching anything else.
+    // segvHandler()/busHandler(); compensate for it, then restore() the landing
+    // pad and mask before touching anything else.
     SIGNAL_HANDLER_UNWIND_AFTER_LONGJMP();
     jmp_scope.restore();
     Counters::increment(METHOD_RESOLVE_FAULT_RECOVERED);
@@ -836,16 +960,30 @@ MethodInfo *Lookup::fillMethod(ASGCT_CallFrame &frame, jmethodID method_id,
   // name (class unload + reload within a chunk) collapse to one MethodInfo
   // row.
   u32 vtable_class_id = 0;
-  if (bci == BCI_VTABLE_RECEIVER) {
-    vtable_class_id = resolveVTableReceiverCached((void *)method_id);
+  bool vtable_hidden = false;
+  VTableReceiverEntry entry{0, false, false, BCI_VTABLE_RECEIVER, BCI_VTABLE_RECEIVER};
+  if (isVTableReceiverBci(bci)) {
+    entry = resolveVTableReceiverCached((void *)method_id, bci);
+    vtable_class_id = entry.class_id;
+    // Tri-state: the authoritative verdicts come from the capture; the
+    // unknown state falls back to the name heuristic on the stored class
+    // name, the same verdict isClassHidden() would give that class entry --
+    // unless an authoritative verdict already superseded it for this Symbol
+    // earlier in the dump, in which case that verdict stands.
+    vtable_hidden = bci != BCI_VTABLE_RECEIVER
+        ? bci == BCI_VTABLE_RECEIVER_HIDDEN
+        : (entry.verdict != BCI_VTABLE_RECEIVER
+               ? entry.verdict == BCI_VTABLE_RECEIVER_HIDDEN
+               : entry.hidden);
   }
 
-  MethodInfo *mi = &(*_method_map)[methodKey(frame, method_id, bci, vtable_class_id)];
+  MethodInfo *mi = &(*_method_map)[methodKey(frame, method_id, bci, vtable_class_id, vtable_hidden)];
 
   if (!mi->_mark) {
     bool first_time = mi->_key == 0;
     bool filled = true;
     mi->_unloaded = false;
+    mi->_hidden = false;
     if (bci == BCI_ERROR) {
       fillNativeMethodInfo(mi, (const char *)method_id, nullptr, state);
     } else if (bci == BCI_NATIVE_FRAME) {
@@ -884,7 +1022,7 @@ MethodInfo *Lookup::fillMethod(ASGCT_CallFrame &frame, jmethodID method_id,
         TEST_LOG("WARNING: Library lookup failed for index %u", lib_index);
         fillNativeMethodInfo(mi, "unknown_library", nullptr, state);
       }
-    } else if (bci == BCI_VTABLE_RECEIVER) {
+    } else if (isVTableReceiverBci(bci)) {
       // HotSpot walkers store a raw VMSymbol* in method_id for this frame.
       // resolveVTableReceiverCached supplies the class id or the unresolved
       // fallback and counts VTABLE_RECEIVER_RESOLVE_FAILED on resolution failure.
@@ -893,6 +1031,7 @@ MethodInfo *Lookup::fillMethod(ASGCT_CallFrame &frame, jmethodID method_id,
       mi->_sig = _symbols.lookupSignature("()V");
       mi->_type = FRAME_NATIVE;
       mi->_is_entry = false;
+      mi->_hidden = vtable_hidden;
     } else {
       filled = fillJavaMethodInfo(mi, method_id, first_time, state);
     }
@@ -1937,7 +2076,7 @@ int Recording::writeCpool(Buffer *buf, int *count_offset_in_cpool) {
   // standby() captures the pre-rotation state which writeClasses extends.
   // One Lookup per dump: its raw frame cache holds this dump's answers (see
   // Lookup::_raw_method_cache), which the next dump's pinned classes can change.
-  Lookup lookup(this, &_method_map, Profiler::instance()->classMap());
+  Lookup lookup(this, &_method_map, Profiler::instance()->classMap(), &_class_hidden);
   // CONSTANT pools: always non-empty, always emitted -> 5 sections.
   // writeThreads always emits: it inserts _tid unconditionally before checking.
   writeFrameTypes(buf);
@@ -2052,11 +2191,9 @@ void Recording::writeThreads(Buffer *buf) {
     _thread_ids[i][old_index].clear();
   }
 
-  // A virtual thread recorded on several stripes is written once.
-  std::unordered_map<u64, const VirtualThreadName *> virtual_threads;
-  for (int i = 0; i < CONCURRENCY_LEVEL; ++i) {
-    for (auto &entry : _virtual_threads[i]) virtual_threads.emplace(entry.first, &entry.second);
-  }
+  // Each id lives in exactly one shard, so the shards hold no duplicates.
+  size_t virtual_thread_count = 0;
+  for (int i = 0; i < CONCURRENCY_LEVEL; ++i) virtual_thread_count += _virtual_threads[i].size();
 
   Profiler *profiler = Profiler::instance();
   ThreadInfo *t_info = &profiler->_thread_info;
@@ -2064,7 +2201,7 @@ void Recording::writeThreads(Buffer *buf) {
   char name_buf[32];
 
   buf->putVar64(T_THREAD);
-  buf->putVar64(threads.size() + virtual_threads.size());
+  buf->putVar64(threads.size() + virtual_thread_count);
   for (auto tid : threads) {
     const char *thread_name;
     jlong thread_id;
@@ -2094,17 +2231,24 @@ void Recording::writeThreads(Buffer *buf) {
     buf->putVar64(thread_id);
     flushIfNeeded(buf);
   }
-  for (auto &entry : virtual_threads) {
-    const VirtualThreadName &name = *entry.second;
-    flushIfNeeded(buf, RECORDING_BUFFER_LIMIT - static_cast<int>(name.length()) - 4 * 10);
-    buf->putVar64(virtualThreadKey(entry.first));
-    buf->put8(0);  // osName: null, as for an unnamed platform thread's javaName
-    buf->putVar64(0);  // osThreadId
-    buf->putUtf8(name.c_str(), name.length());
-    buf->putVar64(entry.first);
-    flushIfNeeded(buf);
+  for (int i = 0; i < CONCURRENCY_LEVEL; ++i) {
+    for (auto &entry : _virtual_threads[i]) {
+      const VirtualThreadName &name = entry.second;
+      flushIfNeeded(buf, RECORDING_BUFFER_LIMIT - static_cast<int>(name.length()) - 4 * 10);
+      buf->putVar64(virtualThreadKey(entry.first));
+      buf->put8(0);  // osName: null, as for an unnamed platform thread's javaName
+      buf->putVar64(0);  // osThreadId
+      buf->putUtf8(name.c_str(), name.length());
+      buf->putVar64(entry.first);
+      flushIfNeeded(buf);
+    }
+    // clear() keeps the bucket array; a burst would otherwise pin it for the whole recording.
+    if (_virtual_threads[i].bucket_count() > VIRTUAL_THREAD_KEPT_BUCKETS) {
+      VirtualThreadMap().swap(_virtual_threads[i]);
+    } else {
+      _virtual_threads[i].clear();
+    }
   }
-  for (int i = 0; i < CONCURRENCY_LEVEL; ++i) _virtual_threads[i].clear();
   _virtual_thread_count.store(0, std::memory_order_relaxed);
 }
 
@@ -2185,7 +2329,7 @@ static void writeMethodEntry(Buffer *buf, MethodInfo &mi) {
   buf->putVar64(mi._name);
   buf->putVar64(mi._sig);
   buf->putVar64(mi._modifiers);
-  buf->putVar64(mi.isHidden());
+  buf->put8(mi.isHidden());
 }
 
 int Recording::writeMethods(Buffer *buf, Lookup *lookup) {
@@ -2250,6 +2394,7 @@ int Recording::writeClasses(Buffer *buf, Lookup *lookup) {
     buf->putVar64(lookup->getSymbol(name));
     buf->putVar64(lookup->getPackage(name));
     buf->putVar64(0); // access flags
+    buf->put8(lookup->isClassHidden(it->first, name));
     flushIfNeeded(buf);
   }
   return 1;
@@ -3076,14 +3221,26 @@ bool Recording::addThread(int lock_index, int tid) {
     return false;
 }
 
-bool Recording::addVirtualThread(int lock_index, const VirtualThreadIdentity &identity) {
+int Recording::virtualThreadShard(u64 java_thread_id) {
+  // Fibonacci hashing: the top 4 bits of the product depend on every id bit.
+  static_assert(CONCURRENCY_LEVEL == 16, "the shard index takes the top 4 bits");
+  return static_cast<int>((java_thread_id * 0x9E3779B97F4A7C15ULL) >> 60);
+}
+
+bool Recording::addVirtualThread(const VirtualThreadIdentity &identity) {
   DEBUG_ASSERT_NOT_IN_SIGNAL();
   u64 id = identity.java_thread_id;
   if (id == 0 || id >= MAX_VIRTUAL_THREAD_ID) return false;
-  VirtualThreadMap &threads = _virtual_threads[lock_index];
+  int shard = virtualThreadShard(id);
+  // Blocking is legal: only TaskBlock recording on JNI/JVMTI threads calls this, never a
+  // signal handler or malloc hook, and the shard lock is a leaf lock.
+  ExclusiveLockGuard guard(&_virtual_thread_locks[shard]);
+  VirtualThreadMap &threads = _virtual_threads[shard];
   if (threads.find(id) != threads.end()) return true;
-  // Relaxed: the counter only bounds memory; writeThreads() resets it under the exclusive lock.
-  if (_virtual_thread_count.load(std::memory_order_relaxed) >= VIRTUAL_THREAD_POOL_CAPACITY) {
+  // Claim a slot first so concurrent shards never exceed the capacity. Relaxed: the counter
+  // guards no data; writeThreads() resets it under the exclusive _rec_lock.
+  if (_virtual_thread_count.fetch_add(1, std::memory_order_relaxed) >= VIRTUAL_THREAD_POOL_CAPACITY) {
+    _virtual_thread_count.fetch_sub(1, std::memory_order_relaxed);
     Counters::increment(TASK_BLOCK_VIRTUAL_THREAD_POOL_FULL);
     return false;
   }
@@ -3091,8 +3248,6 @@ bool Recording::addVirtualThread(int lock_index, const VirtualThreadIdentity &id
   size_t length = identity.name_length < max_length ? identity.name_length : max_length;
   threads.emplace(id, VirtualThreadName(identity.name != nullptr ? identity.name : "",
                                         identity.name != nullptr ? length : 0));
-  // Counted only once the entry exists.
-  _virtual_thread_count.fetch_add(1, std::memory_order_relaxed);
   return true;
 }
 
@@ -3288,7 +3443,7 @@ bool FlightRecorder::recordTaskBlock(int lock_index, int tid,
   const VirtualThreadIdentity *virtual_thread = event->_virtualThread;
   // Thread admission must precede bytes that reference this chunk's thread pool.
   bool admitted = virtual_thread != nullptr
-                      ? rec->addVirtualThread(lock_index, *virtual_thread)
+                      ? rec->addVirtualThread(*virtual_thread)
                       : rec->addThread(lock_index, tid);
   if (!admitted) {
     TASK_BLOCK_REJECTION(REJECT_EVENT_THREAD_ADMISSION, diagnostic, tid, rejection);
