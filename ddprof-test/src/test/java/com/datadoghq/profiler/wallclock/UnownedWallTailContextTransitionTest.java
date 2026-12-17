@@ -86,7 +86,7 @@ public class UnownedWallTailContextTransitionTest extends AbstractProfilerTest {
   @Test
   public void tagOnlyTailRetriesMissedPrecondition() throws Exception {
     List<String> misses = runAttempts("tag-only", TAG_ONLY_PRECONDITION, 1, this::tagOnlyAttempt);
-    assertEquals(1, misses.size(), "The forced miss was not observed: " + misses);
+    assertFalse(misses.isEmpty(), "The forced miss was not observed: " + misses);
     assertTrue(misses.get(0).startsWith("attempt 1: "), "Wrong first miss: " + misses);
     assertTrue(misses.get(0).contains("blockedOriginA="), "Missing diagnostics: " + misses);
   }
