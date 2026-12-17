@@ -331,15 +331,6 @@ mkdir -p "${PARENT_DIR}"
     # we cannot see; a stale one belongs to a crashed installer.
     lock_recently_touched
   }
-  holder_alive() {
-    record_live "$(pid_of)"
-  }
-  # Linux and macOS stat differ; both print device:inode. -L dereferences
-  # the /dev/fd/9 symlink to the open file's inode (plain stat reports the
-  # symlink itself). Empty when unavailable.
-  inode_of() {
-    stat -L -c '%d:%i' "$1" 2>/dev/null || stat -L -f '%d:%i' "$1" 2>/dev/null || true
-  }
   # Gate every record read on the path type. A FIFO or directory at the
   # lock path can never become a valid lock (and tail would block on a
   # FIFO): fail promptly. A symlink is retried — another installer may
@@ -443,8 +434,12 @@ lock_path_state || state=$?
         ownerless_since=""
       fi
     fi
-    trash="${lock_file}.stale.$$"
+    # A unique trash name per attempt: pid namespaces can share $$ while
+    # sharing a destination, and two reclaimers with the same pid number
+    # would otherwise overwrite each other's held record.
+    trash="$(mktemp "${lock_file}.stale.XXXXXXXX" 2>/dev/null)" || return 1
     if ! mv "${lock_file}" "${trash}" 2>/dev/null; then
+      rm -f -- "${trash}"
       return 1
     fi
     tpid="$(tail -n 1 "${trash}" 2>/dev/null || true)"
@@ -454,8 +449,8 @@ lock_path_state || state=$?
       # (last line == its pid) catches any residual swap. ln is an atomic
       # no-replace operation, so a third installer claiming the vacant name
       # keeps its record and ours is discarded with ours-yields semantics.
-      if ln -- "${trash}" "${lock_file}" 2>/dev/null; then
-        rm -f "${trash}"
+      if ! ln -- "${trash}" "${lock_file}" 2>/dev/null; then
+        rm -f -- "${trash}"
       fi
       return 1
     fi
@@ -476,7 +471,7 @@ lock_path_state || state=$?
           echo "ERROR: Timed out waiting for Zing install lock on ${DEST}" >&2
           exit 1
         fi
-        # Type check BEFORE any record read (holder_alive tails the file).
+        # Type check BEFORE any record read (record_live tails the file).
         state=0
 lock_path_state || state=$?
         case ${state} in
@@ -518,7 +513,7 @@ lock_path_state || state=$?
           continue
         fi
         # Cheap gate for no-flock holders, which the kernel lock cannot see.
-        # holder_alive tails the PATH; when fd 9 is open on a validated
+        # record_live tails the PATH; when fd 9 is open on a validated
         # descriptor, read the record through it instead so a concurrent
         # pathname replacement cannot leave the read blocked on a FIFO.
         if { exec 9<>"${lock_file}"; } 2>/dev/null && lock_fd_valid; then
@@ -547,12 +542,15 @@ lock_path_state || state=$?
             continue
           fi
           # Holder is dead or released. The kernel lock on the CURRENT
-          # inode is held: rewrite the record in place (no rename) so
-          # waiting flock holders keep their place on this inode, and a
+          # inode is held: append the record through the VALIDATED
+          # descriptor (no rename) so a pathname displaced between the
+          # validation and the write cannot retarget the write, and a
           # sticky-cache caller without rename permission still recovers a
-          # group-writable peer lock. The pathname truncate targets the
-          # locked inode, which lock_fd_valid re-verifies after the write.
-          if printf '%s\n' "${lock_owner_pid}" > "${lock_file}" 2>/dev/null && lock_fd_valid; then
+          # group-writable peer lock. Readers take the LAST line as the
+          # live field, so appending preserves the record protocol; the
+          # inode check after the write still catches a displaced path for
+          # the next loop iteration.
+          if printf '%s\n' "${lock_owner_pid}" >&9 2>/dev/null && lock_fd_valid; then
             lock_owned=1
             break
           fi
