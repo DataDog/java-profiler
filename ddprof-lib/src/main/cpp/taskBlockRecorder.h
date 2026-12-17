@@ -90,10 +90,12 @@ bool recordVirtualParkExit(int tid, jthread thread, const VirtualThreadIdentity&
 // Fills the identity of the parking virtual thread; false drops the park.
 typedef bool (*VirtualParkIdentitySource)(void* arg, VirtualThreadIdentity& identity);
 
-// Samples the park end first, then runs the identity source (a slow JNI copy), then records.
+// Runs the identity source (a slow JNI copy), then records. end_ticks is the caller's park end,
+// sampled before its own slow work (TLS initialization), so a stop()/start() during that work
+// or the copy still finds the park ended before the new recording began.
 bool recordVirtualParkExitFrom(int tid, jthread thread, VirtualParkIdentitySource source,
                                void* source_arg, u64 elapsed_nanos, u64 blocker,
-                               u64 unblocking_span_id);
+                               u64 unblocking_span_id, u64 end_ticks);
 
 // JVMTI event callbacks for the native monitor-contention/Object.wait task-block
 // producer. Registered directly into jvmtiEventCallbacks by vmEntry.cpp.

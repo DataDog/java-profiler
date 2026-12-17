@@ -294,10 +294,7 @@ bool recordVirtualParkExit(int tid, jthread thread, const VirtualThreadIdentity&
 
 bool recordVirtualParkExitFrom(int tid, jthread thread, VirtualParkIdentitySource source,
                                void* source_arg, u64 elapsed_nanos, u64 blocker,
-                               u64 unblocking_span_id) {
-  // Before the identity copy: a stop()/start() during it must find the park ended before the
-  // new recording began, not stamped with a later end that fits inside it.
-  const u64 end_ticks = TSC::ticks();
+                               u64 unblocking_span_id, u64 end_ticks) {
   VirtualThreadIdentity identity{0, nullptr, 0};
   if (!source(source_arg, identity)) return false;
   return recordVirtualParkExit(tid, thread, identity, elapsed_nanos, blocker, unblocking_span_id,

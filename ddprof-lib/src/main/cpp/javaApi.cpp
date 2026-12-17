@@ -694,6 +694,8 @@ extern "C" DLLEXPORT jboolean JNICALL
 Java_com_datadoghq_profiler_JavaProfiler_virtualParkExit0(
     JNIEnv *env, jclass unused, jthread thread, jlong javaThreadId, jstring name,
     jlong elapsedNanos, jlong blocker, jlong unblockingSpanId) {
+  // Sampled before TLS initialization, which a stop()/start() can outlast.
+  const u64 end_ticks = TSC::ticks();
   // The caller verified that thread is the current, virtual thread.
   ProfiledThread *current = ProfiledThread::initCurrentThreadSignalSafe();
   if (current == nullptr || !Profiler::instance()->taskBlockEnabled()) {
@@ -703,7 +705,7 @@ Java_com_datadoghq_profiler_JavaProfiler_virtualParkExit0(
   return recordVirtualParkExitFrom(current->tid(), thread, copyVirtualParkIdentity, &park,
                                    elapsedNanos > 0 ? static_cast<u64>(elapsedNanos) : 0,
                                    static_cast<u64>(blocker),
-                                   static_cast<u64>(unblockingSpanId))
+                                   static_cast<u64>(unblockingSpanId), end_ticks)
              ? JNI_TRUE
              : JNI_FALSE;
 }
