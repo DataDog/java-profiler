@@ -5,7 +5,7 @@ title: glibc-x64-openj9-jdk8
 
 ## glibc-x64-openj9-jdk8 - ✅ PASS
 
-**Date:** 2026-12-16 19:42:43 EST
+**Date:** 2026-12-16 19:47:27 EST
 
 ### Configuration
 | Setting | Value |
@@ -19,7 +19,7 @@ title: glibc-x64-openj9-jdk8
 | Metric | Value |
 |--------|-------|
 | CPU Cores (start) | 96 |
-| CPU Cores (end) | 96 |
+| CPU Cores (end) | 35 |
 | Throttling | 0% |
 
 ### Test Results
@@ -41,33 +41,33 @@ title: glibc-x64-openj9-jdk8
 | CPU Samples | 22 |
 | Sample Rate | 0.37/sec |
 | Health Score | 23% |
-| Threads | 6 |
+| Threads | 7 |
 | Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (1 unique values: 96-96 cores)</summary>
+<summary>CPU Timeline (3 unique values: 35-96 cores)</summary>
 
 ```
-1797467974 96
-1797467979 96
-1797467984 96
-1797467989 96
-1797467994 96
-1797467999 96
-1797468004 96
-1797468009 96
-1797468014 96
-1797468019 96
-1797468024 96
-1797468029 96
-1797468034 96
-1797468039 96
-1797468044 96
-1797468049 96
-1797468054 96
-1797468059 96
-1797468064 96
-1797468069 96
+1797468213 96
+1797468218 96
+1797468223 96
+1797468228 96
+1797468233 96
+1797468238 96
+1797468243 96
+1797468248 96
+1797468253 96
+1797468258 96
+1797468263 63
+1797468268 63
+1797468273 63
+1797468278 63
+1797468283 63
+1797468288 63
+1797468293 63
+1797468298 63
+1797468303 63
+1797468308 63
 ```
 </details>
 
