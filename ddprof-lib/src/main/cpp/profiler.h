@@ -97,10 +97,12 @@ class VM;
 
 enum State { NEW, IDLE, RUNNING, TERMINATED, ERROR };
 
-// Where a TaskBlock exit's stack starts. A calibrated exit also lists the methods that may sit
-// at depth - 1 (one per call-chain entry the probes saw); the stack must show one of them.
+// Where a TaskBlock exit's stack starts. A calibrated exit also lists the methods the probes saw
+// at depth - 1 (one per call-chain entry); the stack is trimmed only at one of them.
 struct StackStart {
   static const int kMaxAnchors = 4;
+  // How far an anchor may move from depth - 1 and still be trimmed at: OpenJ9 8/11 add one frame.
+  static const int kMaxDepthShift = 2;
   int depth;
   jmethodID anchors[kMaxAnchors];
   StackStart(int depth = 1) : depth(depth), anchors() {}
@@ -114,9 +116,10 @@ struct StackStart {
     return false;
   }
 
-  // Index of the innermost anchor frame that has a frame below it to keep, or -1.
-  int findAnchor(const ASGCT_CallFrame* frames, int count) const {
-    for (int i = 0; i < count - 1; i++) {
+  // Index in [from, to] of the innermost anchor frame that has a frame below it to keep, or -1.
+  int findAnchor(const ASGCT_CallFrame* frames, int count, int from, int to) const {
+    int last = to < count - 2 ? to : count - 2;
+    for (int i = from > 0 ? from : 0; i <= last; i++) {
       if (matches(frames[i].method_id)) return i;
     }
     return -1;

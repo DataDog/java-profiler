@@ -714,12 +714,15 @@ above it as the anchor; uncalibrated, the depth stays 1. A calibrated exit
 captures from the anchor's depth and drops the frames up to the innermost anchor
 frame. When the stack is shallower, it counts `task_block_exit_depth_fallback`;
 when the frame there is not an anchor, it counts `task_block_exit_depth_mismatch`.
-An anchor deeper in that capture still trims there; otherwise the capture retries
-once at depth 1 and trims only at an anchor found in it. So an exit whose chain
+An anchor up to `StackStart::kMaxDepthShift` (2) frames deeper in that capture
+still trims there; otherwise the capture retries once at depth 1 and trims only
+at an anchor within that distance of the calibrated depth. An exit whose chain
 gained or lost frames since calibration (OpenJ9 8 and 11 add a compiled
-MethodHandle thunk frame once the handle is warm) still starts at the caller, and
-an exit from another call chain keeps the profiler's frames: calibration never
-drops an event or the caller's frames.
+MethodHandle thunk frame once the handle is warm) thus still starts at the
+caller. An exit with no anchor near that depth (another call chain) keeps the
+profiler's frames and counts `task_block_exit_anchor_not_found`: an outer bridge
+frame further down the stack is not trimmed at, and calibration never drops an
+event.
 A kind holds up to four anchors (one per entry method the probes see); a fifth is
 dropped and counted in `task_block_exit_anchor_overflow`. A depth without an
 anchor is never used.

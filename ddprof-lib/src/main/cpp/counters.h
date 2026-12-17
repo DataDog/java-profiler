@@ -130,6 +130,7 @@
   X(TASK_BLOCK_EXIT_DEPTH_FALLBACK, "task_block_exit_depth_fallback")         \
   X(TASK_BLOCK_EXIT_DEPTH_MISMATCH, "task_block_exit_depth_mismatch")         \
   X(TASK_BLOCK_EXIT_ANCHOR_OVERFLOW, "task_block_exit_anchor_overflow")       \
+  X(TASK_BLOCK_EXIT_ANCHOR_NOT_FOUND, "task_block_exit_anchor_not_found")     \
   X(BLOCK_ENTER_SKIPPED_TRACE_CONTEXT, "block_enter_skipped_trace_context")   \
   X(UNWINDING_TIME_ASYNC, "unwinding_ticks_async")                             \
   X(UNWINDING_TIME_JVMTI, "unwinding_ticks_jvmti")                             \

@@ -365,6 +365,7 @@ TEST_F(AllocStackDiagnosticsTest, TaskBlockAnchorMatchDropsTheAnchorFrameInOneCa
     for (int i = 0; i < 6; i++) expected[i] = {reinterpret_cast<jmethodID>(0x1000 + i), 7 + i};
     Counters::set(TASK_BLOCK_EXIT_DEPTH_MISMATCH, 0);
     Counters::set(TASK_BLOCK_EXIT_DEPTH_FALLBACK, 0);
+    Counters::set(TASK_BLOCK_EXIT_ANCHOR_NOT_FOUND, 0);
 
     // Calibrated depth 3: the anchor is the frame at index 2.
     u64 id = recordTaskTrace(anchoredStart(3, expected[2].method));
@@ -381,6 +382,7 @@ TEST_F(AllocStackDiagnosticsTest, TaskBlockAnchorMismatchRetriesAtDepthOneAndIsC
     for (int i = 0; i < 6; i++) expected[i] = {reinterpret_cast<jmethodID>(0x1000 + i), 7 + i};
     Counters::set(TASK_BLOCK_EXIT_DEPTH_MISMATCH, 0);
     Counters::set(TASK_BLOCK_EXIT_DEPTH_FALLBACK, 0);
+    Counters::set(TASK_BLOCK_EXIT_ANCHOR_NOT_FOUND, 0);
 
     u64 id = recordTaskTrace(anchoredStart(3, reinterpret_cast<jmethodID>(0x9999)));
 
@@ -389,6 +391,7 @@ TEST_F(AllocStackDiagnosticsTest, TaskBlockAnchorMismatchRetriesAtDepthOneAndIsC
     assertTrace(id, 5, false, 1);
     EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_EXIT_DEPTH_MISMATCH));
     EXPECT_EQ(0, Counters::getCounter(TASK_BLOCK_EXIT_DEPTH_FALLBACK));
+    EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_EXIT_ANCHOR_NOT_FOUND));
 }
 
 TEST_F(AllocStackDiagnosticsTest, TaskBlockAnchoredCaptureAtTheLimitIsNotMarkedTruncated) {
@@ -415,14 +418,45 @@ TEST_F(AllocStackDiagnosticsTest, TaskBlockAnchorBeyondTheStackCountsAFallbackNo
     for (int i = 0; i < 3; i++) expected[i] = {reinterpret_cast<jmethodID>(0x1000 + i), 7 + i};
     Counters::set(TASK_BLOCK_EXIT_DEPTH_MISMATCH, 0);
     Counters::set(TASK_BLOCK_EXIT_DEPTH_FALLBACK, 0);
+    Counters::set(TASK_BLOCK_EXIT_ANCHOR_NOT_FOUND, 0);
 
     u64 id = recordTaskTrace(anchoredStart(10, expected[1].method));
 
-    // The retry at depth 1 still finds the anchor and starts below it.
+    // The anchor at index 1 is too far from the calibrated depth to be trusted.
     EXPECT_EQ(2, stack_calls);
-    assertTrace(id, 1, false, 2);
+    assertTrace(id, 2, false, 1);
     EXPECT_EQ(0, Counters::getCounter(TASK_BLOCK_EXIT_DEPTH_MISMATCH));
     EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_EXIT_DEPTH_FALLBACK));
+    EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_EXIT_ANCHOR_NOT_FOUND));
+}
+
+TEST_F(AllocStackDiagnosticsTest, TaskBlockAnchorJustBeyondAShallowerStackIsTrimmedAfterTheRetry) {
+    expected.resize(3);
+    for (int i = 0; i < 3; i++) expected[i] = {reinterpret_cast<jmethodID>(0x1000 + i), 7 + i};
+    Counters::set(TASK_BLOCK_EXIT_DEPTH_MISMATCH, 0);
+    Counters::set(TASK_BLOCK_EXIT_DEPTH_FALLBACK, 0);
+    Counters::set(TASK_BLOCK_EXIT_ANCHOR_NOT_FOUND, 0);
+
+    // Calibrated with the anchor at index 3; this chain lost two frames and ends above depth 3.
+    u64 id = recordTaskTrace(anchoredStart(4, expected[1].method));
+
+    EXPECT_EQ(2, stack_calls);
+    assertTrace(id, 1, false, 2);
+    EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_EXIT_DEPTH_FALLBACK));
+    EXPECT_EQ(0, Counters::getCounter(TASK_BLOCK_EXIT_ANCHOR_NOT_FOUND));
+}
+
+TEST_F(AllocStackDiagnosticsTest, TaskBlockAnchorFarBelowTheCalibratedDepthIsNotTrimmedAt) {
+    expected.resize(8);
+    for (int i = 0; i < 8; i++) expected[i] = {reinterpret_cast<jmethodID>(0x1000 + i), 7 + i};
+    Counters::set(TASK_BLOCK_EXIT_ANCHOR_NOT_FOUND, 0);
+
+    // An outer bridge frame 3 frames below the calibrated depth: the caller's frames stay.
+    u64 id = recordTaskTrace(anchoredStart(3, expected[5].method));
+
+    EXPECT_EQ(2, stack_calls);
+    assertTrace(id, 7, false, 1);
+    EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_EXIT_ANCHOR_NOT_FOUND));
 }
 
 TEST_F(AllocStackDiagnosticsTest, TaskBlockAnchorAboveTheCalibratedDepthIsTrimmedAfterTheRetry) {
@@ -430,6 +464,7 @@ TEST_F(AllocStackDiagnosticsTest, TaskBlockAnchorAboveTheCalibratedDepthIsTrimme
     for (int i = 0; i < 6; i++) expected[i] = {reinterpret_cast<jmethodID>(0x1000 + i), 7 + i};
     Counters::set(TASK_BLOCK_EXIT_DEPTH_MISMATCH, 0);
     Counters::set(TASK_BLOCK_EXIT_DEPTH_FALLBACK, 0);
+    Counters::set(TASK_BLOCK_EXIT_ANCHOR_NOT_FOUND, 0);
 
     // Calibrated with the anchor at index 3; this chain lost two frames and has it at index 1.
     u64 id = recordTaskTrace(anchoredStart(4, expected[1].method));
@@ -437,6 +472,7 @@ TEST_F(AllocStackDiagnosticsTest, TaskBlockAnchorAboveTheCalibratedDepthIsTrimme
     EXPECT_EQ(2, stack_calls);
     EXPECT_EQ(1, last_start);
     assertTrace(id, 4, false, 2);
+    EXPECT_EQ(0, Counters::getCounter(TASK_BLOCK_EXIT_ANCHOR_NOT_FOUND));
     EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_EXIT_DEPTH_MISMATCH));
     EXPECT_EQ(0, Counters::getCounter(TASK_BLOCK_EXIT_DEPTH_FALLBACK));
 }
@@ -446,6 +482,7 @@ TEST_F(AllocStackDiagnosticsTest, TaskBlockAnchorBelowTheCalibratedDepthIsTrimme
     for (int i = 0; i < 6; i++) expected[i] = {reinterpret_cast<jmethodID>(0x1000 + i), 7 + i};
     Counters::set(TASK_BLOCK_EXIT_DEPTH_MISMATCH, 0);
     Counters::set(TASK_BLOCK_EXIT_DEPTH_FALLBACK, 0);
+    Counters::set(TASK_BLOCK_EXIT_ANCHOR_NOT_FOUND, 0);
 
     // Calibrated with the anchor at index 2; this chain gained a frame and has it at index 3.
     u64 id = recordTaskTrace(anchoredStart(3, expected[3].method));
@@ -453,6 +490,7 @@ TEST_F(AllocStackDiagnosticsTest, TaskBlockAnchorBelowTheCalibratedDepthIsTrimme
     EXPECT_EQ(1, stack_calls);
     EXPECT_EQ(2, last_start);
     assertTrace(id, 2, false, 4);
+    EXPECT_EQ(0, Counters::getCounter(TASK_BLOCK_EXIT_ANCHOR_NOT_FOUND));
     EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_EXIT_DEPTH_MISMATCH));
     EXPECT_EQ(0, Counters::getCounter(TASK_BLOCK_EXIT_DEPTH_FALLBACK));
 }

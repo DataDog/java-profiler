@@ -1409,19 +1409,23 @@ Profiler::TaskBlockRecordResult Profiler::recordTaskBlock(
     int num_frames;
     int first_frame = 0;
     if (start.anchored()) {
-      // Calibrated: capture the anchor frame too, so one capture both proves the stack has the
-      // calibrated shape and yields the trace once the anchor is dropped.
+      // Calibrated: capture from the anchor's depth, so one capture both finds the anchor, also
+      // when the chain gained frames since calibration, and yields the trace once it is dropped.
+      const int shift = StackStart::kMaxDepthShift;
       num_frames = captureJVMTIFrames(thread, start.depth - 1, buffer, truncated, 1);
-      int anchor = start.findAnchor(buffer->_asgct_frames, num_frames);
+      int anchor = start.findAnchor(buffer->_asgct_frames, num_frames, 0, shift);
       if (anchor != 0) {
         Counters::increment(num_frames > 0 ? TASK_BLOCK_EXIT_DEPTH_MISMATCH
                                            : TASK_BLOCK_EXIT_DEPTH_FALLBACK);
       }
       if (anchor < 0) {
-        // The anchor may sit above the calibrated depth (a frame left the chain) or not be on
-        // the stack (another call chain): recapture from depth 1 and trim only at an anchor.
+        // The chain lost frames, or is another call chain: recapture from depth 1 and trim only
+        // at an anchor near the calibrated depth, not at an outer bridge frame further down.
         num_frames = captureJVMTIFrames(thread, 1, buffer, truncated);
-        anchor = start.findAnchor(buffer->_asgct_frames, num_frames);
+        int expected = start.depth - 2;
+        anchor = start.findAnchor(buffer->_asgct_frames, num_frames, expected - shift,
+                                  expected + shift);
+        if (anchor < 0) Counters::increment(TASK_BLOCK_EXIT_ANCHOR_NOT_FOUND);
       }
       // Dropping at least the anchor keeps the trace within _max_stack_depth.
       if (anchor >= 0) {

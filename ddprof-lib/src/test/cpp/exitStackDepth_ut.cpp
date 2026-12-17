@@ -163,14 +163,28 @@ static ASGCT_CallFrame frameOf(uintptr_t method) {
   return frame;
 }
 
-TEST_F(ExitStackDepthTest, FindAnchorReturnsTheInnermostAnchorFrame) {
+TEST_F(ExitStackDepthTest, FindAnchorReturnsTheInnermostAnchorFrameInTheWindow) {
   ASSERT_TRUE(setExitStartDepth(ExitStackKind::PARK, 6, reinterpret_cast<jmethodID>(0x10)));
   ASSERT_TRUE(setExitStartDepth(ExitStackKind::PARK, 6, reinterpret_cast<jmethodID>(0x20)));
   StackStart start = exitStackStart(ExitStackKind::PARK);
   ASGCT_CallFrame at_depth[] = {frameOf(0x10), frameOf(0x99)};
   ASGCT_CallFrame shifted[] = {frameOf(0x98), frameOf(0x20), frameOf(0x10), frameOf(0x99)};
-  EXPECT_EQ(0, start.findAnchor(at_depth, 2));
-  EXPECT_EQ(1, start.findAnchor(shifted, 4));
+  EXPECT_EQ(0, start.findAnchor(at_depth, 2, 0, 2));
+  EXPECT_EQ(1, start.findAnchor(shifted, 4, 0, 2));
+}
+
+TEST_F(ExitStackDepthTest, FindAnchorIgnoresAnchorsOutsideTheWindow) {
+  ASSERT_TRUE(setExitStartDepth(ExitStackKind::PARK, 6, reinterpret_cast<jmethodID>(0x10)));
+  StackStart start = exitStackStart(ExitStackKind::PARK);
+  // An outer bridge frame far below the calibrated depth must not be trimmed at.
+  ASGCT_CallFrame frames[] = {frameOf(0x98), frameOf(0x97), frameOf(0x96), frameOf(0x10),
+                              frameOf(0x99)};
+  EXPECT_EQ(-1, start.findAnchor(frames, 5, 0, 2));
+  EXPECT_EQ(3, start.findAnchor(frames, 5, 1, 3));
+  EXPECT_EQ(-1, start.findAnchor(frames, 5, 4, 6));
+  // A negative lower bound starts at the innermost frame.
+  ASGCT_CallFrame innermost[] = {frameOf(0x10), frameOf(0x99)};
+  EXPECT_EQ(0, start.findAnchor(innermost, 2, -3, 1));
 }
 
 TEST_F(ExitStackDepthTest, FindAnchorNeedsAFrameBelowTheAnchor) {
@@ -178,13 +192,13 @@ TEST_F(ExitStackDepthTest, FindAnchorNeedsAFrameBelowTheAnchor) {
   StackStart start = exitStackStart(ExitStackKind::PARK);
   ASGCT_CallFrame anchor_last[] = {frameOf(0x98), frameOf(0x10)};
   ASGCT_CallFrame absent[] = {frameOf(0x98), frameOf(0x99), frameOf(0x97)};
-  EXPECT_EQ(-1, start.findAnchor(anchor_last, 2));
-  EXPECT_EQ(-1, start.findAnchor(absent, 3));
-  EXPECT_EQ(-1, start.findAnchor(anchor_last, 0));
+  EXPECT_EQ(-1, start.findAnchor(anchor_last, 2, 0, 2));
+  EXPECT_EQ(-1, start.findAnchor(absent, 3, 0, 2));
+  EXPECT_EQ(-1, start.findAnchor(anchor_last, 0, 0, 2));
 }
 
 TEST_F(ExitStackDepthTest, UnanchoredStartFindsNoAnchor) {
   StackStart start(5);
   ASGCT_CallFrame frames[] = {frameOf(0), frameOf(0x10)};
-  EXPECT_EQ(-1, start.findAnchor(frames, 2));
+  EXPECT_EQ(-1, start.findAnchor(frames, 2, 0, 2));
 }

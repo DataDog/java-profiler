@@ -209,6 +209,10 @@ public class ExitStackDepthTest extends AbstractProfilerTest {
         paired, ProfilerOwnedBlockHooks.exitStartDepth(ProfilerOwnedBlockHooks.EXIT_KIND_PAIRED));
   }
 
+  /**
+   * The OpenJ9 8/11 regression: warm handles add a thunk frame after a cold calibration. Other JVMs
+   * keep the depth; the chain tests below cover the shifted-anchor paths on every JVM.
+   */
   @Test
   public void exitsCalibratedColdStartAtTheCallerAfterMethodHandleWarmup() {
     ddprofExitStackMarker(true);
