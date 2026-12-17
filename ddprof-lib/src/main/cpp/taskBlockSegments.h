@@ -16,6 +16,11 @@
 
 struct TaskBlockEvent;
 
+// Whether a thread's JVMTI state shows it still inside the blocking call that owner started for
+// state: the state expectedJvmtiState implies, or, for a Java-owned Object.wait, the monitor
+// reacquisition after notify, which JVMTI reports as BLOCKED_ON_MONITOR_ENTER.
+bool jvmtiStateShowsBlock(jint jvmti_state, OSThreadState state, BlockRunOwner owner);
+
 // Writes segments for OpenTaskBlockSegments::emit(); called with every stripe held.
 class TaskBlockSegmentSink {
  public:
@@ -86,7 +91,7 @@ class OpenTaskBlockSegments {
   void selectCandidates(ThreadFilter* registry, WallClockBlockTracker* tracker, u64 now_ticks,
                         size_t capture_limit);
   void captureStacks();
-  bool blockedInJvmti(const Candidate& candidate, OSThreadState state) const;
+  bool blockedInJvmti(const Candidate& candidate, OSThreadState state, BlockRunOwner owner) const;
 };
 
 #endif // _TASK_BLOCK_SEGMENTS_H

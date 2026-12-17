@@ -57,10 +57,11 @@ void OpenTaskBlockSegments::collectWithoutStacksForTest(ThreadFilter* registry,
 static bool reportableSegment(ThreadFilter* registry, WallClockBlockTracker* tracker,
                               ThreadFilter::SlotID slot, int tid,
                               const WallClockBlockTracker::OpenSegment& segment,
-                              OSThreadState& state) {
+                              OSThreadState& state, BlockRunOwner& owner) {
   ThreadFilter::Slot* identity = registry->activeSlotForId(slot, tid);
   WallClockBlockTracker::BlockState* block = tracker->slotForId(slot);
   state = block != nullptr ? block->activeBlockState() : OSThreadState::UNKNOWN;
+  owner = block != nullptr ? block->activeBlockOwner() : BlockRunOwner::NONE;
   return identity != nullptr && state != OSThreadState::UNKNOWN &&
          block->blockGeneration() == segment.generation() &&
          block->activeBlockRemainedOutsideContextWindow(identity);
@@ -74,7 +75,8 @@ void OpenTaskBlockSegments::selectCandidates(ThreadFilter* registry, WallClockBl
     ThreadFilter::Slot* identity = registry->slotForId(slot);
     int tid = identity != nullptr ? identity->nativeTid() : -1;
     OSThreadState state;
-    if (tid < 0 || !reportableSegment(registry, tracker, slot, tid, segment, state)) return;
+    BlockRunOwner owner;
+    if (tid < 0 || !reportableSegment(registry, tracker, slot, tid, segment, state, owner)) return;
     u64 last_capture = tracker->segmentAttempt(slot, segment.generation());
     _candidates.push_back({slot, tid, segment, std::max(last_capture, segment.start), -1});
   });
@@ -153,11 +155,19 @@ static jint expectedJvmtiState(OSThreadState state) {
   }
 }
 
-bool OpenTaskBlockSegments::blockedInJvmti(const Candidate& candidate, OSThreadState state) const {
+bool jvmtiStateShowsBlock(jint jvmti_state, OSThreadState state, BlockRunOwner owner) {
+  jint expected = expectedJvmtiState(state);
+  if (expected != 0 && (jvmti_state & expected) != 0) return true;
+  // A notified Object.wait stays on the stack while it reacquires the monitor, as BLOCKED.
+  return state == OSThreadState::OBJECT_WAIT && owner == BlockRunOwner::JAVA &&
+         (jvmti_state & JVMTI_THREAD_STATE_BLOCKED_ON_MONITOR_ENTER) != 0;
+}
+
+bool OpenTaskBlockSegments::blockedInJvmti(const Candidate& candidate, OSThreadState state,
+                                           BlockRunOwner owner) const {
   if (candidate.stack < 0) return false;
   const jvmtiStackInfo& info = _stacks[candidate.stack];
-  jint expected = expectedJvmtiState(state);
-  return info.frame_count > 0 && expected != 0 && (info.state & expected) != 0;
+  return info.frame_count > 0 && jvmtiStateShowsBlock(info.state, state, owner);
 }
 
 int OpenTaskBlockSegments::emit(TaskBlockSegmentSink* sink, ThreadFilter* registry,
@@ -170,9 +180,10 @@ int OpenTaskBlockSegments::emit(TaskBlockSegmentSink* sink, ThreadFilter* regist
       continue;
     }
     OSThreadState state;
+    BlockRunOwner owner;
     // Same rejections as the exit: a context crossing or a too-short segment.
-    if (!reportableSegment(registry, tracker, candidate.slot, candidate.tid, segment, state) ||
-        !blockedInJvmti(candidate, state) ||
+    if (!reportableSegment(registry, tracker, candidate.slot, candidate.tid, segment, state, owner) ||
+        !blockedInJvmti(candidate, state, owner) ||
         checkTaskBlockDuration(segment.start, dump_ticks) != TaskBlockDurationCheck::ELIGIBLE) {
       continue;
     }
