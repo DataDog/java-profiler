@@ -17,6 +17,7 @@
 
 #include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -484,6 +485,7 @@ protected:
     saved_owner = NativeSocketInterposer::setHookOwnerPidForTest(getpid());
     saved = true;
     ASSERT_TRUE(nativeTestResourcePath("socket-patch-transaction-lib", directory, sizeof(directory)));
+    ASSERT_TRUE(stageLibraries());
     anchor = openLibrary("libjava.so");
     ASSERT_NE(nullptr, anchor) << dlerror();
     network = openLibrary("libnet.so");
@@ -529,6 +531,9 @@ protected:
         == reinterpret_cast<void*>(NativeSocketInterposer::write_hook);
     return true;
   }
+
+  // Lets a test relocate `directory` before the fixture libraries are opened.
+  virtual bool stageLibraries() { return true; }
 
   void* openLibrary(const char* name) {
     char path[PATH_MAX];
@@ -628,6 +633,63 @@ protected:
 };
 
 NativeIoRollbackQualificationTest* NativeIoRollbackQualificationTest::current = nullptr;
+
+class NativeIoUnlinkedLibraryQualificationTest : public NativeIoRollbackQualificationTest {
+protected:
+  static constexpr const char* LIBRARIES[] = {"libjava.so", "libnet.so"};
+
+  bool stageLibraries() override {
+    snprintf(staged, sizeof(staged), "/tmp/ddprof-unlinked-XXXXXX");
+    if (mkdtemp(staged) == nullptr) return false;
+    for (const char* name : LIBRARIES) {
+      char source[PATH_MAX], target[PATH_MAX];
+      snprintf(source, sizeof(source), "%s/%s", directory, name);
+      snprintf(target, sizeof(target), "%s/%s", staged, name);
+      FILE* in = fopen(source, "rb");
+      FILE* out = fopen(target, "wb");
+      bool copied = in != nullptr && out != nullptr;
+      char chunk[4096];
+      size_t count;
+      while (copied && (count = fread(chunk, 1, sizeof(chunk), in)) > 0) {
+        copied = fwrite(chunk, 1, count, out) == count;
+      }
+      if (in != nullptr) fclose(in);
+      if (out != nullptr && fclose(out) != 0) copied = false;
+      if (!copied) return false;
+    }
+    snprintf(directory, sizeof(directory), "%s", staged);
+    return true;
+  }
+
+  void TearDown() override {
+    NativeIoRollbackQualificationTest::TearDown();
+    for (const char* name : LIBRARIES) {
+      char path[PATH_MAX];
+      snprintf(path, sizeof(path), "%s/%s", staged, name);
+      unlink(path);
+    }
+    rmdir(staged);
+  }
+
+  char staged[PATH_MAX] = {};
+};
+
+constexpr const char* NativeIoUnlinkedLibraryQualificationTest::LIBRARIES[];
+
+TEST_F(NativeIoUnlinkedLibraryQualificationTest, PatchesMappedJdkLibrariesWhoseFilesWereUnlinked) {
+  for (const char* name : LIBRARIES) {
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s/%s", staged, name);
+    ASSERT_EQ(0, unlink(path));
+    ASSERT_EQ(-1, access(path, F_OK));
+  }
+  NativeSocketInterposer::instance()->setActiveForTest(true);
+  NativeSocketSampler::setActiveForTest(false);
+  ASSERT_TRUE(LibraryPatcher::patch_socket_functions());
+  expectSlots(true);
+  EXPECT_EQ(2, LibraryPatcher::socket_patch_count_for_test());
+  EXPECT_EQ(1, LibraryPatcher::socket_library_count_for_test());
+}
 
 TEST_F(NativeIoRollbackQualificationTest, InitialAdmissionRollbackDisablesEitherOwnerAndAllowsReinstall) {
   for (int owners : {1, 2, 3}) {
