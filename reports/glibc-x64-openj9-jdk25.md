@@ -5,7 +5,7 @@ title: glibc-x64-openj9-jdk25
 
 ## glibc-x64-openj9-jdk25 - ✅ PASS
 
-**Date:** 2026-12-16 21:24:36 EST
+**Date:** 2026-12-16 21:25:27 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: glibc-x64-openj9-jdk25
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 75 |
-| CPU Cores (end) | 77 |
+| CPU Cores (start) | 40 |
+| CPU Cores (end) | 35 |
 | Throttling | 0% |
 
 ### Test Results
@@ -38,36 +38,36 @@ title: glibc-x64-openj9-jdk25
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 43 |
-| Sample Rate | 0.72/sec |
-| Health Score | 45% |
-| Threads | 5 |
+| CPU Samples | 44 |
+| Sample Rate | 0.73/sec |
+| Health Score | 46% |
+| Threads | 6 |
 | Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (2 unique values: 75-77 cores)</summary>
+<summary>CPU Timeline (3 unique values: 35-68 cores)</summary>
 
 ```
-1797473942 75
-1797473947 75
-1797473952 75
-1797473957 75
-1797473962 75
-1797473967 75
-1797473972 75
-1797473977 75
-1797473982 75
-1797473987 75
-1797473992 75
-1797473997 75
-1797474002 77
-1797474007 77
-1797474012 77
-1797474017 77
-1797474022 77
-1797474027 77
-1797474032 77
-1797474037 77
+1797474004 40
+1797474009 40
+1797474014 40
+1797474019 40
+1797474024 40
+1797474029 40
+1797474034 40
+1797474039 40
+1797474044 40
+1797474049 40
+1797474054 40
+1797474059 40
+1797474064 40
+1797474069 40
+1797474074 40
+1797474079 40
+1797474084 40
+1797474089 40
+1797474094 40
+1797474099 40
 ```
 </details>
 
