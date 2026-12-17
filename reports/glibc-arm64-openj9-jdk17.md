@@ -5,7 +5,7 @@ title: glibc-arm64-openj9-jdk17
 
 ## glibc-arm64-openj9-jdk17 - ✅ PASS
 
-**Date:** 2026-12-16 23:53:32 EST
+**Date:** 2026-12-17 00:03:16 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: glibc-arm64-openj9-jdk17
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 64 |
-| CPU Cores (end) | 47 |
+| CPU Cores (start) | 30 |
+| CPU Cores (end) | 30 |
 | Throttling | 0% |
 
 ### Test Results
@@ -38,36 +38,36 @@ title: glibc-arm64-openj9-jdk17
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 10 |
-| Sample Rate | 0.17/sec |
-| Health Score | 11% |
-| Threads | 7 |
+| CPU Samples | 9 |
+| Sample Rate | 0.15/sec |
+| Health Score | 9% |
+| Threads | 8 |
 | Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (2 unique values: 47-64 cores)</summary>
+<summary>CPU Timeline (1 unique values: 30-30 cores)</summary>
 
 ```
-1797483000 64
-1797483005 64
-1797483010 64
-1797483015 64
-1797483020 64
-1797483025 64
-1797483030 64
-1797483035 64
-1797483040 64
-1797483045 64
-1797483050 64
-1797483055 47
-1797483060 47
-1797483065 47
-1797483070 47
-1797483075 47
-1797483080 47
-1797483085 47
-1797483090 47
-1797483095 47
+1797483585 30
+1797483590 30
+1797483595 30
+1797483600 30
+1797483605 30
+1797483610 30
+1797483615 30
+1797483620 30
+1797483625 30
+1797483630 30
+1797483635 30
+1797483640 30
+1797483645 30
+1797483650 30
+1797483655 30
+1797483660 30
+1797483665 30
+1797483670 30
+1797483675 30
+1797483680 30
 ```
 </details>
 
