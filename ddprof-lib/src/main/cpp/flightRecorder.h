@@ -38,6 +38,7 @@
 #include "mutex.h"
 #include "objectSampler.h"
 #include "recordingOutput.h"
+#include "spinLock.h"
 #include "threadFilter.h"
 #include "threadIdTable.h"
 #include "vmEntry.h"
@@ -395,10 +396,15 @@ private:
   using VirtualThreadMap = std::unordered_map<
       u64, VirtualThreadName, std::hash<u64>, std::equal_to<u64>,
       CountingAllocator<std::pair<const u64, VirtualThreadName>, NM_JFR_BUFFERS>>;
-  // Java thread id -> name, per stripe like _thread_ids. Writers hold the stripe and a shared
-  // _rec_lock; writeThreads() drains under the exclusive _rec_lock, so no double buffer is needed.
+  // Java thread id -> name, sharded by virtualThreadShard(id) so an id has one entry per chunk.
+  // Writers hold the shard lock and a shared _rec_lock; writeThreads() drains under the
+  // exclusive _rec_lock, so no double buffer is needed.
   VirtualThreadMap _virtual_threads[CONCURRENCY_LEVEL];
+  SpinLock _virtual_thread_locks[CONCURRENCY_LEVEL];
   std::atomic<u32> _virtual_thread_count{0};
+  // writeThreads() frees a drained shard's bucket array above this size (8 KiB on 64-bit).
+  static constexpr size_t VIRTUAL_THREAD_KEPT_BUCKETS = 1024;
+  static int virtualThreadShard(u64 java_thread_id);
 
   int _fd;
   RecordingOutput _output;
@@ -669,15 +675,14 @@ public:
   // never equals an int tid, positive or sign-extended negative.
   static constexpr u64 VIRTUAL_THREAD_KEY_BASE = 1ULL << 32;
   static constexpr u64 MAX_VIRTUAL_THREAD_ID = 1ULL << 62;
-  // Bounds the per-chunk virtual-thread entries; concurrent stripes can overshoot by one each,
-  // and a cross-stripe duplicate counts twice.
+  // Exact bound on the distinct virtual threads admitted per chunk.
   static constexpr u32 VIRTUAL_THREAD_POOL_CAPACITY = 16384;
   static u64 virtualThreadKey(u64 java_thread_id) {
     return VIRTUAL_THREAD_KEY_BASE + java_thread_id;
   }
-  // Same locking contract as addThread(); not signal-safe (allocates the entry and its name).
+  // Caller holds a shared _rec_lock; not signal-safe (blocks on a shard lock and allocates).
   // False for an invalid id, or for a new id once the chunk holds VIRTUAL_THREAD_POOL_CAPACITY.
-  bool addVirtualThread(int lock_index, const VirtualThreadIdentity &identity);
+  bool addVirtualThread(const VirtualThreadIdentity &identity);
   // Normal thread, exclusive recording lock: preserve old event references before clearing capacity.
   bool recoverThreadTableCapacity();
 
