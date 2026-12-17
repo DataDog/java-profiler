@@ -1881,6 +1881,7 @@ TEST_F(LibraryPatcherSocketTransactionTest,
 // A different build reloaded at a cached DSO's path and base leaves the old CodeCache
 // describing slots that no longer hold the same imports; the pin check must refuse it.
 TEST_F(LibraryPatcherSocketTransactionTest, PatchSkipsPinnedImageWithDifferentFingerprint) {
+  if (OS::isMusl()) GTEST_SKIP() << "musl never unloads a DSO, so the pin check is bypassed";
   ASSERT_EXIT({
     initializeFixture();
     if (HasFatalFailure()) _exit(1);

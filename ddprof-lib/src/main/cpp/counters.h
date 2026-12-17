@@ -127,6 +127,7 @@
   X(TASK_BLOCK_VIRTUAL_THREAD_DETECTION_FAILED, "task_block_virtual_thread_detection_failed") \
   X(TASK_BLOCK_RECOVERED_ABANDONED, "task_block_recovered_abandoned")         \
   X(TASK_BLOCK_STATE_ALLOC_FAILED, "task_block_state_alloc_failed")           \
+  X(TASK_BLOCK_STRIPE_WAITED, "task_block_stripe_waited")                     \
   X(BLOCK_ENTER_SKIPPED_TRACE_CONTEXT, "block_enter_skipped_trace_context")   \
   X(UNWINDING_TIME_ASYNC, "unwinding_ticks_async")                             \
   X(UNWINDING_TIME_JVMTI, "unwinding_ticks_jvmti")                             \
