@@ -693,7 +693,7 @@ class VMStructs {
         return _has_class_loader_data;
     }
 
-    // What fjmethodid=lazy needs on top of the Method* walk: mapping a
+    // What lazy mode needs on top of the Method* walk: mapping a
     // java.lang.Class to its Klass* (KlassRegistry) and reading a Klass*'s
     // methods array (VMKlass::containsMethod).
     static bool hasKlassMethods() {

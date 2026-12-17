@@ -10,6 +10,9 @@
 #include "vmEntry.h"
 #include "profiler.h"
 #include "gtest_crash_handler.h"
+#include "counters.h"
+#include "stdoutCapture.h"
+#include <string>
 
 // Regression/contract tests for JVMSupport::initialize() and its callers.
 //
@@ -70,6 +73,8 @@ public:
     static constexpr LoadState PartialLoaded() { return JVMSupport::Partial_loaded; }
     static constexpr LoadState FullyLoaded()   { return JVMSupport::Fully_loaded; }
     static constexpr LoadState LazyLoaded()    { return JVMSupport::Lazy_loaded; }
+    static bool forceJmethodID() { return JVMSupport::forceJmethodID(); }
+    static void setForceJmethodID(bool v) { JVMSupport::_force_jmethodID = v; }
     static void resetMaxHeapBytes() { __atomic_store_n(&JVMSupport::_max_heap_bytes, (jlong)-1, __ATOMIC_RELEASE); }
     static void resolveMaxHeapBytes(JNIEnv* jni) { JVMSupport::resolveMaxHeapBytes(jni); }
 };
@@ -291,22 +296,24 @@ protected:
     void TearDown() override {
         VMTestAccessor::setHotspot(_orig_hotspot);
         JVMSupportTestAccessor::setLoadState(_orig_load_state);
+        JVMSupportTestAccessor::setForceJmethodID(true);
         ProfilerTestAccessor::setCStack(Profiler::instance(), _orig_cstack);
+    }
+
+    void initExecution(JMethodIDMode mode, CStack cstack) {
+        Arguments args;
+        args._jmethodid_mode = mode;
+        args._cstack = cstack;
+        ProfilerTestAccessor::setCStack(Profiler::instance(), cstack);
+        JVMSupport::initExecution(args, &mock_jvmti, reinterpret_cast<JNIEnv*>(&mock_jni));
     }
 };
 
 TEST_F(JVMSupportRestartTest, SecondStartWithPartialPreloadIsNotBlockedByStaleFullyLoaded) {
-    Arguments full_args;
-    full_args._force_jmethodID = true; // -> shouldPreloadJmethodIDs()==true -> Fully_loaded
-
-    JVMSupport::initExecution(full_args, &mock_jvmti, reinterpret_cast<JNIEnv*>(&mock_jni));
+    initExecution(JMETHODID_ALL, CSTACK_VM);
     EXPECT_EQ(JVMSupportTestAccessor::FullyLoaded(), JVMSupportTestAccessor::getLoadState());
 
-    Arguments partial_args;
-    partial_args._force_jmethodID = false;
-    partial_args._cstack = CSTACK_VM; // -> shouldPreloadJmethodIDs()==false -> Partial_loaded
-
-    JVMSupport::initExecution(partial_args, &mock_jvmti, reinterpret_cast<JNIEnv*>(&mock_jni));
+    initExecution(JMETHODID_PARTIAL, CSTACK_VM);
 
     // Regression: before the fix, a stale Fully_loaded state short-circuited initExecution()...
     // so the state stayed Fully_loaded instead of downgrading.
@@ -316,31 +323,32 @@ TEST_F(JVMSupportRestartTest, SecondStartWithPartialPreloadIsNotBlockedByStaleFu
 // fjmethodid=lazy needs VMStructs::hasKlassMethods(); without the Klass*/methods
 // structs (as in this binary, where no JVM populated VMStructs) it must fall
 // back to the partial preload mode, never enter Lazy_loaded with nothing to
-// resolve frames against.
+// resolve frames against, and keep storing raw Method* frames.
 TEST_F(JVMSupportRestartTest, LazyFallsBackToPartialWithoutKlassStructs) {
-    Arguments lazy_args;
-    lazy_args._force_jmethodID = false;
-    lazy_args._lazy_jmethodID = true;
-    lazy_args._cstack = CSTACK_VM;
+    StdoutCapture capture;
+    initExecution(JMETHODID_LAZY, CSTACK_VM);
+    std::string out = capture.finish();
 
-    JVMSupport::initExecution(lazy_args, &mock_jvmti, reinterpret_cast<JNIEnv*>(&mock_jni));
-
-    EXPECT_NE(JVMSupportTestAccessor::LazyLoaded(), JVMSupportTestAccessor::getLoadState());
     EXPECT_EQ(JVMSupportTestAccessor::PartialLoaded(), JVMSupportTestAccessor::getLoadState());
+    EXPECT_FALSE(JVMSupportTestAccessor::forceJmethodID());
+#ifdef DEBUG
+    EXPECT_NE(std::string::npos, out.find("fjmethodid=lazy fallback: this JVM does not expose")) << out;
+#endif
 }
 
 // Lazy mode, like partial mode, relies on walkVM's raw Method* frames; with a
 // cstack mode that goes through AsyncGetCallTrace it must preload everything.
+// An explicit fjmethodid=lazy warns and keeps its missing-jmethodID handling.
 TEST_F(JVMSupportRestartTest, LazyRequiresVmStackWalker) {
-    Arguments lazy_args;
-    lazy_args._force_jmethodID = false;
-    lazy_args._lazy_jmethodID = true;
-    lazy_args._cstack = CSTACK_NO;
-    ProfilerTestAccessor::setCStack(Profiler::instance(), CSTACK_NO);
-
-    JVMSupport::initExecution(lazy_args, &mock_jvmti, reinterpret_cast<JNIEnv*>(&mock_jni));
+    StdoutCapture capture;
+    initExecution(JMETHODID_LAZY, CSTACK_NO);
+    std::string out = capture.finish();
 
     EXPECT_EQ(JVMSupportTestAccessor::FullyLoaded(), JVMSupportTestAccessor::getLoadState());
+    EXPECT_FALSE(JVMSupportTestAccessor::forceJmethodID());
+#ifdef DEBUG
+    EXPECT_NE(std::string::npos, out.find("fjmethodid=lazy fallback: needs cstack=vm")) << out;
+#endif
 }
 
 // What counts is the stack walker mode Profiler::start() resolved, not the
@@ -349,17 +357,87 @@ TEST_F(JVMSupportRestartTest, LazyRequiresVmStackWalker) {
 // AsyncGetCallTrace, which needs every jmethodID preloaded.
 TEST_F(JVMSupportRestartTest, DefaultCstackResolvedToDwarfPreloadsEverything) {
     ProfilerTestAccessor::setCStack(Profiler::instance(), CSTACK_DWARF);
-    for (bool lazy : {true, false}) {
+    for (JMethodIDMode mode : {JMETHODID_DEFAULT, JMETHODID_PARTIAL, JMETHODID_LAZY}) {
         JVMSupportTestAccessor::setLoadState(JVMSupportTestAccessor::NoLoaded());
         Arguments args;
-        args._force_jmethodID = false;
-        args._lazy_jmethodID = lazy;
+        args._jmethodid_mode = mode;
         args._cstack = CSTACK_DEFAULT;
 
         JVMSupport::initExecution(args, &mock_jvmti, reinterpret_cast<JNIEnv*>(&mock_jni));
 
-        EXPECT_EQ(JVMSupportTestAccessor::FullyLoaded(), JVMSupportTestAccessor::getLoadState()) << lazy;
+        EXPECT_EQ(JVMSupportTestAccessor::FullyLoaded(), JVMSupportTestAccessor::getLoadState()) << mode;
     }
+}
+
+// The option unset, where lazy mode cannot run: full preload, with its
+// missing-jmethodID handling and no fallback warning.
+// The selected mode is published in the counter and the debug log.
+TEST_F(JVMSupportRestartTest, UnsetFallsBackToFullPreloadSilently) {
+    for (CStack cstack : {CSTACK_VM, CSTACK_NO, CSTACK_DWARF}) {
+        JVMSupportTestAccessor::setLoadState(JVMSupportTestAccessor::NoLoaded());
+        JVMSupportTestAccessor::setForceJmethodID(false);
+        Counters::set(JMETHODID_MODE, 0);
+        StdoutCapture capture;
+        initExecution(JMETHODID_DEFAULT, cstack);
+        std::string out = capture.finish();
+
+        EXPECT_EQ(JVMSupportTestAccessor::FullyLoaded(), JVMSupportTestAccessor::getLoadState()) << cstack;
+        EXPECT_TRUE(JVMSupportTestAccessor::forceJmethodID()) << cstack;
+#ifdef COUNTERS
+        EXPECT_EQ(2, Counters::getCounter(JMETHODID_MODE)) << cstack;
+#endif
+#ifdef DEBUG
+        EXPECT_EQ(std::string::npos, out.find("fallback")) << out;
+        EXPECT_NE(std::string::npos, out.find("jmethodID mode: full preload")) << out;
+#endif
+    }
+}
+
+// J9 and Zing preload every jmethodID: the option unset selects full preload
+// without a warning, and explicit fjmethodid=lazy warns that it needs HotSpot.
+TEST_F(JVMSupportRestartTest, NonHotspotPreloadsEverything) {
+    VMTestAccessor::setHotspot(false);
+    for (JMethodIDMode mode : {JMETHODID_DEFAULT, JMETHODID_LAZY}) {
+        JVMSupportTestAccessor::setLoadState(JVMSupportTestAccessor::NoLoaded());
+        JVMSupportTestAccessor::setForceJmethodID(mode != JMETHODID_DEFAULT);
+        Counters::set(JMETHODID_MODE, 0);
+        StdoutCapture capture;
+        initExecution(mode, CSTACK_VM);
+        std::string out = capture.finish();
+
+        EXPECT_EQ(JVMSupportTestAccessor::FullyLoaded(), JVMSupportTestAccessor::getLoadState()) << mode;
+        EXPECT_EQ(mode == JMETHODID_DEFAULT, JVMSupportTestAccessor::forceJmethodID()) << mode;
+#ifdef COUNTERS
+        EXPECT_EQ(2, Counters::getCounter(JMETHODID_MODE)) << mode;
+#endif
+#ifdef DEBUG
+        bool warned = out.find("fjmethodid=lazy fallback: only supported on HotSpot") != std::string::npos;
+        EXPECT_EQ(mode == JMETHODID_LAZY, warned) << out;
+        EXPECT_EQ(mode == JMETHODID_LAZY, out.find("fallback") != std::string::npos) << out;
+#endif
+    }
+}
+
+// Explicit modes keep their missing-jmethodID handling: only fjmethodid=true
+// stores the not-walkable sentinel. A restart in the same mode (the early
+// return in initExecution()) republishes the handling and the counter.
+TEST_F(JVMSupportRestartTest, ExplicitModesKeepMissingIdHandling) {
+    initExecution(JMETHODID_ALL, CSTACK_VM);
+    EXPECT_TRUE(JVMSupportTestAccessor::forceJmethodID());
+
+    initExecution(JMETHODID_PARTIAL, CSTACK_VM);
+    EXPECT_FALSE(JVMSupportTestAccessor::forceJmethodID());
+#ifdef COUNTERS
+    EXPECT_EQ(1, Counters::getCounter(JMETHODID_MODE));
+#endif
+
+    JVMSupportTestAccessor::setForceJmethodID(true);
+    Counters::set(JMETHODID_MODE, 0);
+    initExecution(JMETHODID_PARTIAL, CSTACK_VM);
+    EXPECT_FALSE(JVMSupportTestAccessor::forceJmethodID());
+#ifdef COUNTERS
+    EXPECT_EQ(1, Counters::getCounter(JMETHODID_MODE));
+#endif
 }
 
 // ---------------------------------------------------------------------------

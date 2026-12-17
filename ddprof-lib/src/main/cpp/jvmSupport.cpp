@@ -7,6 +7,7 @@
 
 #include "asyncSampleMutex.h"
 #include "common.h"
+#include "counters.h"
 #include "frames.h"
 #include "jniHelper.h"
 #include "log.h"
@@ -24,6 +25,7 @@
 
 
 volatile JVMSupport::JMethodIDLoadStats JVMSupport::jmethodID_load_state = JVMSupport::No_loaded;
+volatile bool JVMSupport::_force_jmethodID = true;
 Mutex JVMSupport::_initialization_lock;
 volatile jlong JVMSupport::_max_heap_bytes = -1;
 
@@ -74,6 +76,10 @@ void JVMSupport::setLoadState(JMethodIDLoadStats state) {
     __atomic_store(&jmethodID_load_state, &state, __ATOMIC_RELEASE);
 }
 
+bool JVMSupport::forceJmethodID() {
+    return __atomic_load_n(&_force_jmethodID, __ATOMIC_ACQUIRE);
+}
+
 jlong JVMSupport::maxHeapBytes() {
     return __atomic_load_n(&_max_heap_bytes, __ATOMIC_ACQUIRE);
 }
@@ -109,35 +115,80 @@ void JVMSupport::resolveMaxHeapBytes(JNIEnv* jni) {
     jni->DeleteLocalRef(runtime_class);
 }
 
+// Only an explicit fjmethodid=lazy warns when lazy mode cannot run. Log::warn
+// writes nothing to the console, so tests read the TEST_LOG line instead.
+static void warnLazyFallback(const char* reason) {
+    Log::warn("fjmethodid=lazy: %s", reason);
+    TEST_LOG("fjmethodid=lazy fallback: %s", reason);
+}
+
+const char* JVMSupport::loadStateName(JMethodIDLoadStats state) {
+    switch (state) {
+        case Partial_loaded: return "partial preload";
+        case Fully_loaded: return "full preload";
+        case Lazy_loaded: return "lazy";
+        default: return "none";
+    }
+}
+
+JVMSupport::JMethodIDLoadStats JVMSupport::selectLoadState(const Arguments& args, CStack cstack, JNIEnv* jni) {
+    JMethodIDMode mode = args._jmethodid_mode;
+    // Raw Method* frames come only from walkVM, so anything but the resolved
+    // stack walker mode CSTACK_VM -- including CSTACK_DEFAULT resolved to
+    // DWARF -- and every other JVM need every jmethodID preloaded.
+    if (!VM::isHotspot() || cstack != CSTACK_VM) {
+        if (mode == JMETHODID_LAZY) {
+            warnLazyFallback(VM::isHotspot() ? "needs cstack=vm; preloading all jmethodIDs"
+                                             : "only supported on HotSpot; preloading all jmethodIDs");
+        }
+        return Fully_loaded;
+    }
+    if (mode == JMETHODID_ALL) {
+        return Fully_loaded;
+    }
+    if (mode == JMETHODID_PARTIAL) {
+        return Partial_loaded;
+    }
+    // Explicit fjmethodid=lazy falls back to the partial mode; the default
+    // falls back to full preload, which needs no raw Method* frames.
+    JMethodIDLoadStats fallback = mode == JMETHODID_LAZY ? Partial_loaded : Fully_loaded;
+    if (!HotspotSupport::canResolveLazily()) {
+        if (mode == JMETHODID_LAZY) {
+            warnLazyFallback("this JVM does not expose the class and method structures it needs; "
+                             "preloading jmethodIDs as with fjmethodid=false");
+        }
+        return fallback;
+    }
+    const char* reason = nullptr;
+    if (HotspotSupport::initLazyResolution(jni, &reason)) {
+        return Lazy_loaded;
+    }
+    if (mode == JMETHODID_LAZY) {
+        warnLazyFallback(reason);
+    }
+    return fallback;
+}
+
 void JVMSupport::initExecution(Arguments& args, jvmtiEnv* jvmti, JNIEnv* jni) {
     // Before the early return below, so that a start after an unsuccessful resolution retries it.
     resolveMaxHeapBytes(jni);
 
     JMethodIDLoadStats current_state = getLoadState();
 
-    JMethodIDLoadStats state = Fully_loaded;
     // The stack walker mode as Profiler::start() resolved it from args.
-    CStack cstack = Profiler::instance()->cstackMode();
-    if (VM::isHotspot() && !HotspotSupport::shouldPreloadJmethodIDs(args, cstack)) {
-        if (!args._lazy_jmethodID) {
-            state = Partial_loaded;
-        } else if (!HotspotSupport::canResolveLazily()) {
-            Log::warn("fjmethodid=lazy: this JVM does not expose the class and method structures it needs; "
-                      "preloading jmethodIDs as with fjmethodid=false");
-            state = Partial_loaded;
-        } else if (HotspotSupport::initLazyResolution(jni)) {
-            state = Lazy_loaded;
-        } else {
-            // initLazyResolution() has logged why.
-            state = Partial_loaded;
-        }
-        if (state == Partial_loaded) {
-            HotspotSupport::initClassloaderInfo(jni);
-        }
-    } else if (args._lazy_jmethodID) {
-        Log::warn(VM::isHotspot() ? "fjmethodid=lazy needs cstack=vm; preloading all jmethodIDs"
-                                  : "fjmethodid=lazy is only supported on HotSpot; preloading all jmethodIDs");
+    JMethodIDLoadStats state = selectLoadState(args, Profiler::instance()->cstackMode(), jni);
+    if (state == Partial_loaded) {
+        HotspotSupport::initClassloaderInfo(jni);
     }
+    // An explicit fjmethodid keeps its own missing-jmethodID handling, also
+    // when it falls back; the default takes the one of the mode it selected.
+    bool force = args._jmethodid_mode == JMETHODID_DEFAULT ? state != Lazy_loaded
+                                                           : args._jmethodid_mode == JMETHODID_ALL;
+    __atomic_store_n(&_force_jmethodID, force, __ATOMIC_RELEASE);
+    // Counters are reset on every profiler start, so publish on every start.
+    Counters::set(JMETHODID_MODE, state);
+    Log::debug("jmethodID mode: %s", loadStateName(state));
+    TEST_LOG("jmethodID mode: %s", loadStateName(state));
 
     if (state == current_state) {
         return;

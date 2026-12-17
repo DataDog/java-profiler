@@ -43,7 +43,7 @@ enum FrameTypeId {
 //   bits 19–16   raw tag, bits 3–0 — only with RAW_POINTER_MASK, see below
 //   bits 15–0    BCI               — bytecode index (0–65534; never 65535, see BCI_MASK)
 //
-// A raw Method* frame sampled in fjmethodid=lazy mode also carries a
+// A raw Method* frame sampled in lazy mode also carries a
 // RAW_TAG_BITS-wide tag identifying the load of the class it was sampled from
 // (see HotspotSupport::TRACE_ID_TAG). Its low 10 bits sit in the otherwise
 // unused BCI bits above; its high 16 bits sit in the top 16 bits of the

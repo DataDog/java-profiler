@@ -141,6 +141,14 @@ enum AllocStack {
   ALLOCSTACK_VERIFY  // VM stack walker, cross-checked against GetStackTrace (diagnostics, tests)
 };
 
+// The fjmethodid option: how jmethodIDs for sampled frames are obtained.
+enum JMethodIDMode {
+  JMETHODID_DEFAULT,  // option unset or bare: lazy where HotSpot with cstack=vm supports it, full preload otherwise
+  JMETHODID_ALL,      // fjmethodid=true: preload every class's jmethodIDs
+  JMETHODID_PARTIAL,  // fjmethodid=false: preload only unloadable classes; raw Method* frames for the rest
+  JMETHODID_LAZY      // fjmethodid=lazy: preload none; resolve raw Method* frames from VM metadata at dump time
+};
+
 enum JfrOption {
   NO_SYSTEM_INFO = 0x1,
   NO_SYSTEM_PROPS = 0x2,
@@ -286,8 +294,7 @@ public:
   bool _jvmtistacks;           // Delegate CPU/wall stack walks to HotSpot JFR RequestStackTrace extension
   bool _nativesocket;
   long _nativesocket_interval;  // initial sampling period in nanoseconds; 0 = engine default
-  bool _force_jmethodID;       // Load all jmethodIDs, true by default
-  bool _lazy_jmethodID;        // fjmethodid=lazy: preload no jmethodIDs; resolve raw Method* frames from VM metadata at dump time
+  JMethodIDMode _jmethodid_mode;
 
   Arguments(bool persistent = false)
       : _buf(NULL),
@@ -340,8 +347,7 @@ public:
         _jvmtistacks(false),
         _nativesocket(false),
         _nativesocket_interval(0),
-        _force_jmethodID(true),
-        _lazy_jmethodID(false) {}
+        _jmethodid_mode(JMETHODID_DEFAULT) {}
 
   ~Arguments();
 

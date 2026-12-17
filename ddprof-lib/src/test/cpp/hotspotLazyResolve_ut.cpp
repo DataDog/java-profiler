@@ -19,6 +19,7 @@
 #include "../../main/cpp/vmEntry.h"
 #include "protectedWindowTestSupport.h"
 #include "safeAccessTestSupport.h"
+#include "stdoutCapture.h"
 
 #include <cinttypes>
 #include <cstdint>
@@ -70,6 +71,10 @@ public:
     static void setLoadState(LoadState s) { JVMSupport::setLoadState(s); }
     static constexpr LoadState LazyLoaded() { return JVMSupport::Lazy_loaded; }
     static constexpr LoadState PartialLoaded() { return JVMSupport::Partial_loaded; }
+    static constexpr LoadState FullyLoaded() { return JVMSupport::Fully_loaded; }
+    static constexpr LoadState NoLoaded() { return JVMSupport::No_loaded; }
+    static bool getForceJmethodID() { return JVMSupport::_force_jmethodID; }
+    static void setForceJmethodID(bool v) { JVMSupport::_force_jmethodID = v; }
 };
 
 class HotspotSupportTestAccessor {
@@ -100,8 +105,8 @@ public:
 
 class ProfilerTestAccessor {
 public:
-    static bool getForceJmethodID(Profiler* p) { return p->_force_jmethodID; }
-    static void setForceJmethodID(Profiler* p, bool v) { p->_force_jmethodID = v; }
+    static CStack getCStack(Profiler* p) { return p->_cstack; }
+    static void setCStack(Profiler* p, CStack c) { p->_cstack = c; }
 };
 
 // Points VMStructs at the fake layout below for the lifetime of a test, and
@@ -129,6 +134,8 @@ public:
     static void setKlassMirrorOffset(int off) { VMStructs::_klass_mirror_offset = off; }
     static bool getCheckJniCalls() { return VMStructs::_check_jni_calls; }
     static void setCheckJniCalls(bool v) { VMStructs::_check_jni_calls = v; }
+    static bool getHasMethodStructs() { return VMStructs::_has_method_structs; }
+    static void setHasMethodStructs(bool v) { VMStructs::_has_method_structs = v; }
 
 private:
     State _saved;
@@ -341,11 +348,14 @@ public:
         _jni_tbl.ExceptionClear = &exceptionClear;
         _jni_tbl.ExceptionOccurred = &exceptionOccurred;
         _jni_tbl.Throw = &throwException;
+        _jni_tbl.FindClass = &findClass;
+        _jni_tbl.PushLocalFrame = &pushLocalFrame;
         _jni_env.functions = &_jni_tbl;
         _jvmti_tbl.GetClassStatus = &getClassStatus;
         _jvmti_tbl.GetClassMethods = &getClassMethods;
         _jvmti_tbl.GetClassSignature = &getClassSignature;
         _jvmti_tbl.Deallocate = &deallocate;
+        _jvmti_tbl.GetLoadedClasses = &getLoadedClasses;
         _jvmti.functions = &_jvmti_tbl;
         _saved_jvmti = VMTestAccessor::getJvmti();
         VMTestAccessor::setJvmti(&_jvmti);
@@ -368,6 +378,7 @@ public:
 
     int new_local_ref_calls = 0;
     int get_class_methods_calls = 0;
+    int push_local_frame_calls = 0;  // each KlassTraceId::calibrate() probe makes one
     bool fail_weak_refs = false;  // NewWeakGlobalRef fails, as when out of memory
     bool exception_pending = false;  // set by a failed NewWeakGlobalRef, as JNI does
     int throws = 0;
@@ -455,6 +466,21 @@ private:
         return s_instance->wrapLocal(s_instance->resolve(ref));
     }
     static void JNICALL deleteLocalRef(JNIEnv*, jobject) {}
+    // Nothing is found, as for initClassloaderInfo() and resolveMaxHeapBytes()
+    // in initExecution(); they take their no-class paths.
+    static jclass JNICALL findClass(JNIEnv*, const char*) { return nullptr; }
+    // Fails, so every KlassTraceId::calibrate() probe fails before creating
+    // any class.
+    static jint JNICALL pushLocalFrame(JNIEnv*, jint) {
+        s_instance->push_local_frame_calls++;
+        return JNI_ERR;
+    }
+    // No loaded classes: initExecution()'s preload has nothing to do.
+    static jvmtiError JNICALL getLoadedClasses(jvmtiEnv*, jint* count, jclass** classes) {
+        *count = 0;
+        *classes = nullptr;
+        return JVMTI_ERROR_NONE;
+    }
     // A jmethodID preload (loadMethodIDsIfNeededImpl()); only the call is
     // recorded. Resolution never makes it: only a successful redefinition
     // preloads.
@@ -546,9 +572,9 @@ protected:
         _saved_state = JVMSupportTestAccessor::getLoadState();
         JVMSupportTestAccessor::setLoadState(JVMSupportTestAccessor::LazyLoaded());
         // fillJavaFrame() only stores raw Method* frames when jmethodIDs are
-        // not forced, which is how fjmethodid=lazy configures the profiler.
-        _saved_force = ProfilerTestAccessor::getForceJmethodID(Profiler::instance());
-        ProfilerTestAccessor::setForceJmethodID(Profiler::instance(), false);
+        // not forced, which is how initExecution() configures lazy mode.
+        _saved_force = JVMSupportTestAccessor::getForceJmethodID();
+        JVMSupportTestAccessor::setForceJmethodID(false);
         _saved_trace_id_offset = KlassTraceId::offset();
         KlassTraceId::setOffsetForTest((int)offsetof(FakeKlass, trace_id));
         // The redefinition hooks find the class through java.lang.Class.klass.
@@ -567,7 +593,7 @@ protected:
         HotspotSupportTestAccessor::registry().clear(_jvm.jni());
         ProfiledThread::release();
         KlassTraceId::setOffsetForTest(_saved_trace_id_offset);
-        ProfilerTestAccessor::setForceJmethodID(Profiler::instance(), _saved_force);
+        JVMSupportTestAccessor::setForceJmethodID(_saved_force);
         JVMSupportTestAccessor::setLoadState(_saved_state);
         VMStructsTestAccessor::setKlassField(_saved_klass_field);
         VMStructsTestAccessor::setKlassMirrorOffset(_saved_klass_mirror_offset);
@@ -1541,6 +1567,102 @@ TEST_F(HotspotLazyResolveTest, JfrTagBitsDoNotAffectTraceIdTags) {
     EXPECT_EQ(before.method, after.method);
     EXPECT_TRUE(resolvesToSpin(before));
 }
+
+// initExecution() with the VM structures lazy mode needs, as a real JVM with
+// cstack=vm has them.
+class HotspotLazySelectionTest : public HotspotLazyResolveTest {
+protected:
+    bool _saved_method_structs = false;
+    CStack _saved_cstack = CSTACK_DEFAULT;
+
+    void SetUp() override {
+        HotspotLazyResolveTest::SetUp();
+        _saved_method_structs = VMStructsTestAccessor::getHasMethodStructs();
+        VMStructsTestAccessor::setHasMethodStructs(true);
+        _saved_cstack = ProfilerTestAccessor::getCStack(Profiler::instance());
+        ProfilerTestAccessor::setCStack(Profiler::instance(), CSTACK_VM);
+        JVMSupportTestAccessor::setLoadState(JVMSupportTestAccessor::NoLoaded());
+        HotspotSupportTestAccessor::setLazyUsed(false);
+    }
+
+    void TearDown() override {
+        ProfilerTestAccessor::setCStack(Profiler::instance(), _saved_cstack);
+        VMStructsTestAccessor::setHasMethodStructs(_saved_method_structs);
+        HotspotLazyResolveTest::TearDown();
+    }
+};
+
+// The fjmethodid option unset where lazy mode can run selects it, and a frame
+// without a jmethodID is stored as a tagged raw Method*.
+TEST_F(HotspotLazySelectionTest, UnsetSelectsLazyMode) {
+    ASSERT_TRUE(HotspotSupport::canResolveLazily());
+    JVMSupportTestAccessor::setForceJmethodID(true);
+    Arguments args;
+    args._cstack = CSTACK_VM;
+    Counters::set(JMETHODID_MODE, 0);
+
+    JVMSupport::initExecution(args, _jvm.jvmti(), _jvm.jni());
+
+    EXPECT_EQ(JVMSupportTestAccessor::LazyLoaded(), JVMSupportTestAccessor::getLoadState());
+    EXPECT_FALSE(JVMSupportTestAccessor::getForceJmethodID());
+    ASGCT_CallFrame frame = sample();
+    EXPECT_NE(0u, FrameType::rawTag(frame.bci, frame.method) & HotspotSupportTestAccessor::traceIdTagBit());
+#ifdef COUNTERS
+    EXPECT_EQ(3, Counters::getCounter(JMETHODID_MODE));
+#endif
+}
+
+// Trace-ID calibration fails. Unset: full preload, no warning, and a frame
+// without a jmethodID stored as not walkable. Explicit fjmethodid=lazy keeps
+// its warning, its partial-preload fallback and its raw frames.
+class HotspotLazyCalibrationFailureTest : public HotspotLazySelectionTest,
+                                          public ::testing::WithParamInterface<bool> {
+protected:
+    void SetUp() override {
+        HotspotLazySelectionTest::SetUp();
+        KlassTraceId::setOffsetForTest(-1);
+    }
+
+    bool explicitLazy() const { return GetParam(); }
+};
+
+TEST_P(HotspotLazyCalibrationFailureTest, SelectsPreloadMode) {
+    ASSERT_TRUE(HotspotSupport::canResolveLazily());
+    Arguments args;
+    args._cstack = CSTACK_VM;
+    args._jmethodid_mode = explicitLazy() ? JMETHODID_LAZY : JMETHODID_DEFAULT;
+    Counters::set(JMETHODID_MODE, 0);
+
+    StdoutCapture capture;
+    JVMSupport::initExecution(args, _jvm.jvmti(), _jvm.jni());
+    std::string out = capture.finish();
+
+    EXPECT_GT(_jvm.push_local_frame_calls, 0) << "calibration did not probe";
+    EXPECT_EQ(-1, KlassTraceId::offset());
+    ASGCT_CallFrame frame{};
+    HotspotSupport::fillJavaFrame(frame, FRAME_JIT_COMPILED, 7, nullptr, _cls.vmMethod());
+    if (explicitLazy()) {
+        EXPECT_EQ(JVMSupportTestAccessor::PartialLoaded(), JVMSupportTestAccessor::getLoadState());
+        EXPECT_TRUE(FrameType::isRawPointer(frame.bci));
+        EXPECT_EQ(static_cast<const void*>(_cls.vmMethod()), frame.method);
+    } else {
+        EXPECT_EQ(JVMSupportTestAccessor::FullyLoaded(), JVMSupportTestAccessor::getLoadState());
+        EXPECT_FALSE(FrameType::isRawPointer(frame.bci));
+        EXPECT_EQ(JMETHODID_NOT_WALKABLE, frame.method_id);
+    }
+#ifdef COUNTERS
+    EXPECT_EQ(-1, Counters::getCounter(KLASS_TRACE_ID_OFFSET));
+    EXPECT_EQ(explicitLazy() ? 1 : 2, Counters::getCounter(JMETHODID_MODE));
+#endif
+#ifdef DEBUG
+    EXPECT_EQ(explicitLazy(), out.find("fjmethodid=lazy fallback: could not locate") != std::string::npos) << out;
+#endif
+}
+
+INSTANTIATE_TEST_SUITE_P(UnsetAndExplicitLazy, HotspotLazyCalibrationFailureTest, ::testing::Bool(),
+                         [](const ::testing::TestParamInfo<bool>& info) {
+                             return info.param ? "ExplicitLazy" : "Unset";
+                         });
 
 // Partial mode (fjmethodid=false) stores the plain Method*, untagged, and
 // never reads the holder's trace ID: a frame whose trace ID is unreadable is

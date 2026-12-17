@@ -43,7 +43,7 @@ inline void* loadKlassTraceIdWord(void* const* addr) {
  * which their IDs increase in creation order, mostly by one, no further
  * apart than consecutive creation allows.
  * Builds without JFR, or a layout where no single offset qualifies, leave the
- * offset unknown, and fjmethodid=lazy does not run.
+ * offset unknown, and lazy mode does not run.
  */
 class KlassTraceId {
   static int _offset;

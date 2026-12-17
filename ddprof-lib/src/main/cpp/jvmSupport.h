@@ -25,11 +25,13 @@ class HotspotSupport;
 class ResolvedMethod;
 
 class JVMSupport {
+    // The selected jmethodID mode. The values are what the jmethodid_mode
+    // counter reports, so they must not change.
     enum JMethodIDLoadStats {
-        No_loaded,          // Has not yet executed any profiling command, no jmethodIDs are loaded
-        Partial_loaded,     // Partially loaded, see HotspotSupport::shouldPreloadJmethodIDs()
-        Fully_loaded,       // All jmethodIDs are loaded
-        Lazy_loaded         // None preloaded (fjmethodid=lazy); only classes redefined meanwhile get them, from the redefinition hook
+        No_loaded = 0,      // Has not yet executed any profiling command, no jmethodIDs are loaded
+        Partial_loaded = 1, // Only classes that can be unloaded (fjmethodid=false, or a fallback of fjmethodid=lazy)
+        Fully_loaded = 2,   // All jmethodIDs are loaded
+        Lazy_loaded = 3     // None preloaded; only classes redefined meanwhile get them, from the redefinition hook
     };
 
     friend class HotspotSupport;
@@ -37,6 +39,10 @@ class JVMSupport {
 
     static Mutex _initialization_lock;
     static volatile JMethodIDLoadStats jmethodID_load_state;
+    // Whether a Java frame without a jmethodID is stored as not walkable
+    // instead of as a raw Method*. Written by initExecution() with release
+    // before any engine starts; read with acquire on the signal path.
+    static volatile bool _force_jmethodID;
 
     // Runtime.maxMemory() in bytes; -1 until resolveMaxHeapBytes() succeeds.
     // Written with release, read with acquire.
@@ -56,6 +62,12 @@ class JVMSupport {
 
     static JMethodIDLoadStats getLoadState();
     static void setLoadState(JMethodIDLoadStats state);
+    static bool forceJmethodID();
+    static const char* loadStateName(JMethodIDLoadStats state);
+
+    // The mode the fjmethodid option and the resolved stack walker `cstack`
+    // select. Initializes lazy resolution when it selects Lazy_loaded.
+    static JMethodIDLoadStats selectLoadState(const Arguments& args, CStack cstack, JNIEnv* jni);
 
     static bool isInitialized();
 public:
@@ -64,7 +76,8 @@ public:
     // result in disabling profiling.
     static bool initialize();
 
-    // Initializing JVM support
+    // Selects the jmethodID mode for a profiler start and preloads the
+    // jmethodIDs it needs. Publishes the mode in the jmethodid_mode counter.
     static void initExecution(Arguments& args, jvmtiEnv* jvmti, JNIEnv* jni);
 
     // Maximum heap size of the JVM, cached by initExecution(). Makes no JNI
@@ -87,7 +100,7 @@ public:
     static bool loadMethodIDsIfNeeded(jvmtiEnv *jvmti, JNIEnv *jni, jclass klass);
 
     // Called around every RedefineClasses/RetransformClasses for each class.
-    // fjmethodid=lazy must know before the methods are swapped; afterwards the
+    // Lazy mode must know before the methods are swapped; afterwards the
     // class's jmethodIDs are (re)loaded as each mode requires. `succeeded` is
     // whether the redefinition went through. `klass` is the caller's argument
     // and has not been validated by JVMTI yet.

@@ -182,15 +182,14 @@ jmethodID VMMethod::id() {
                     // Cache exists but this slot is out of range — likely
                     // post-invalidation after RedefineClasses/RetransformClasses
                     // shrank the cache. Return nullptr; fillJavaFrame decides
-                    // whether to use the raw Method* fallback (fjmethodid=false)
-                    // or the sentinel (fjmethodid=true).
+                    // whether to use the raw Method* fallback (partial or lazy
+                    // mode) or the sentinel (full preload).
                     return nullptr;
                 }
             } else {
-                // No jmethodID cache allocated for this klass. With fjmethodid=false
-                // this is a deliberate persistent state; with fjmethodid=true it is
-                // a transient gap during class loading. fillJavaFrame decides
-                // whether the raw Method* fallback is appropriate.
+                // No jmethodID cache for this klass: deliberate in the partial and
+                // lazy modes, a transient class-loading gap with full preload.
+                // fillJavaFrame decides whether the raw Method* fallback applies.
                 return nullptr;
             }
         }
