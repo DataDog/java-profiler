@@ -1066,7 +1066,6 @@ OSThreadState VMThread::osThreadState() {
 }
 
 template OSThreadState VMThread::osThreadState<SAFE_ACCESS>();
-template OSThreadState VMThread::osThreadState<DIRECT_ACCESS>();
 
 template <MemoryAccess access>
 JVMJavaThreadState VMThread::state() {

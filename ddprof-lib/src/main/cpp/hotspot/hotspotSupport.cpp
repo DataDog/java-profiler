@@ -1468,7 +1468,9 @@ int HotspotSupport::getJavaTraceAsync(void *ucontext, ASGCT_CallFrame *frames,
   }
   bool blocked_in_vm = (state == _thread_blocked || state == _thread_blocked_trans);
   // avoid unwinding during deoptimization
-  if (blocked_in_vm && vm_thread->osThreadState<DIRECT_ACCESS>() == OSThreadState::RUNNABLE) {
+  // SafeAccess: a thread in JavaThread::exit may have released its OSThread, and a fault
+  // would drop the sample instead of reading TERMINATED.
+  if (blocked_in_vm && vm_thread->osThreadState<SAFE_ACCESS>() == OSThreadState::RUNNABLE) {
     Counters::increment(AGCT_BLOCKED_IN_VM);
     return 0;
   }

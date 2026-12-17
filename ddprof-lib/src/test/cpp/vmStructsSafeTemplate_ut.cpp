@@ -31,6 +31,21 @@ public:
     static int32_t load32(const void* addr, int32_t fallback) { return VMStructs::load32<access>(addr, fallback); }
     template <MemoryAccess access>
     static uint16_t loadU16(const void* addr, uint16_t fallback) { return VMStructs::loadU16<access>(addr, fallback); }
+
+    // Points VMThread::osThreadState() at offset 0 of a fake thread and OSThread, restored on scope exit.
+    class ScopedOsThreadOffsets {
+        int _saved_thread = VMStructs::_thread_osthread_offset;
+        int _saved_state = VMStructs::_osthread_state_offset;
+    public:
+        ScopedOsThreadOffsets() {
+            VMStructs::_thread_osthread_offset = 0;
+            VMStructs::_osthread_state_offset = 0;
+        }
+        ~ScopedOsThreadOffsets() {
+            VMStructs::_thread_osthread_offset = _saved_thread;
+            VMStructs::_osthread_state_offset = _saved_state;
+        }
+    };
 };
 
 class VMStructsSafeTemplateTest : public ::testing::Test {
@@ -66,6 +81,20 @@ TEST_F(VMStructsSafeTemplateTest, SafeLoadsReturnTheFallbackOnAFault) {
     EXPECT_FALSE(vmReadableRange<SAFE_ACCESS>(guard(), sizeof(void*)));
     // A range that ends on the guard page is rejected too.
     EXPECT_FALSE(vmReadableRange<SAFE_ACCESS>(static_cast<char*>(guard()) - 4, sizeof(void*)));
+    EXPECT_FALSE(_pt->isProtected());
+}
+
+// The walkers rely on this to treat a thread that is exiting as TERMINATED, not to fault.
+TEST_F(VMStructsSafeTemplateTest, SafeOsThreadStateIsTerminatedWhenTheOsThreadIsUnreadable) {
+    VMStructsLoads::ScopedOsThreadOffsets offsets;
+    int readable_state = static_cast<int>(OSThreadState::RUNNABLE);
+    void* readable_os_thread = &readable_state;
+    VMThread* readable = reinterpret_cast<VMThread*>(&readable_os_thread);
+    EXPECT_EQ(OSThreadState::RUNNABLE, readable->osThreadState<SAFE_ACCESS>());
+
+    void* released_os_thread = guard();
+    VMThread* released = reinterpret_cast<VMThread*>(&released_os_thread);
+    EXPECT_EQ(OSThreadState::TERMINATED, released->osThreadState<SAFE_ACCESS>());
     EXPECT_FALSE(_pt->isProtected());
 }
 
