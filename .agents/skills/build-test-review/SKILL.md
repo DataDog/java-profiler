@@ -140,7 +140,8 @@ review or authorize a marker.
 
 **Before launching S1**, pin the canonical ticket worktree path, branch and full start
 SHA. Run the checkout commands below with `python3 -I /trusted/path/workflow_checkout.py`,
-using an independently trusted copy of this skill, not the target checkout's copy.
+using an independently trusted copy of this skill, not the target checkout's copy. Make the
+copy as in [regression-drive.md](regression-drive.md), with `pre-pr-review/` beside it.
 
 Run `worktree <absolute-worktree> <branch> <start-sha> <approved-startup-sha>`. Choose the
 approved startup SHA independently (for example, the trusted policy SHA or an engineer-approved

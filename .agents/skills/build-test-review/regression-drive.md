@@ -11,9 +11,21 @@ python3 -B .agents/skills/build-test-review/test_s3_sandbox.py
 These tests use synthetic traces and disposable local Git repositories, not an
 agent or MCP. CI's `script-tests` job runs all three through
 `utils/tests/test_build_test_review_skill.sh`; there, a missing Bubblewrap or
-Node.js 22.6+ fails the sandbox and extension cases instead of skipping them. For the live drive, add `--evidence <trace.json>` to the first command
-once the harness observations have been collected. The parent still authenticates
-the actual reports and decides whether to write a marker.
+Node.js 22.6+ fails the sandbox and extension cases instead of skipping them.
+
+For the live drive, extract the trusted copy of this skill from a trusted commit. It
+must keep `pre-pr-review/` beside `build-test-review/`, because the verifier checks
+the reviewer table in `pre-pr-review/SKILL.md`. `<trusted-skill-dir>` below is
+`<empty-dir>/.agents/skills/build-test-review`:
+
+```bash
+git -C '<trusted-checkout>' archive '<trusted-sha>' -- \
+  .agents/skills/build-test-review .agents/skills/pre-pr-review | tar -x -C '<empty-dir>'
+python3 -B '<trusted-skill-dir>/regression-drive.py' --evidence '<trace.json>'
+```
+
+Run the second command once the harness observations have been collected. The parent
+still authenticates the actual reports and decides whether to write a marker.
 
 ## Live fixture
 

@@ -204,6 +204,21 @@ class StageTraceTests(unittest.TestCase):
             self.assertEqual(run.returncode, 1, run.stderr)
             self.assertIn("update reviewer() and REVIEWER_POLICY_SHA256", run.stderr)
 
+    def test_trusted_copy_without_reviewer_table_names_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            drive = Path(tmp) / "skills/build-test-review"
+            drive.mkdir(parents=True)
+            for name in (Path(__file__).name, "workflow_checkout.py"):
+                shutil.copy(Path(__file__).with_name(name), drive)
+            trace = Path(tmp) / "trace.json"
+            trace.write_text(json.dumps(self.events), encoding="utf-8")
+            run = subprocess.run([sys.executable, "-B", str(drive / Path(__file__).name), "--evidence", str(trace)],
+                                 capture_output=True, text=True)
+            self.assertEqual(run.returncode, 1, run.stderr)
+            self.assertIn(f"Missing reviewer table {drive.parent / 'pre-pr-review/SKILL.md'}", run.stderr)
+            self.assertIn("pre-pr-review/ beside build-test-review/", run.stderr)
+            self.assertNotIn("Stage trace", run.stdout + run.stderr)
+
     def test_stage_order(self):
         for length, next_stage in enumerate(("preflight", "implement", "review", "test", "marker", "complete")):
             self.assertEqual(verify(self.events[:length]), next_stage)
@@ -347,6 +362,9 @@ def main():
     args = parser.parse_args()
     if args.evidence is None:
         unittest.main(argv=[__file__], verbosity=2)
+    if not REVIEWER_SKILL.is_file():
+        parser.exit(1, f"Missing reviewer table {REVIEWER_SKILL}: the trusted copy must hold "
+                       "pre-pr-review/ beside build-test-review/\n")
     try:
         check_reviewer_policy(REVIEWER_SKILL.read_text(encoding="utf-8"))
         result = verify(json.loads(args.evidence.read_text(encoding="utf-8")))
