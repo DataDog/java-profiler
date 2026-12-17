@@ -71,6 +71,14 @@ com.datadoghq.profiler.cpu.TlsPrimingTest.* | PROF-16281 | 2026-10-20 | 2027-01-
 # pass on an equivalent-code pipeline. Widen only with fresh evidence.
 com.datadoghq.profiler.wallclock.CollapsingSleepTest.testSleep | PROF-16583 | 2026-11-11 | 2027-02-09 | el7-8-release-amd64 | Weight assertion (totalWeight > 700) below the bar on a loaded runner; single failure, wall-clock paths untouched by the carrying PR
 
+# PROF-17045 -- statsEventsDescribeTheArenas asserts the arena-walk walkStatus
+# is "ok"; legitimate non-ok statuses are environment-dependent and the test
+# already assumes several away. Three single-occurrence flakes on JDK 8
+# (glibc-8-orcl-debug, glibc-8-orcl-release, then glibc-8 release), each
+# passing its harness retry; the fail-closed gate keeps the cell red until
+# quarantined. Widen beyond JDK 8 only with fresh evidence.
+com.datadoghq.profiler.nativemem.MallocArenaWarningTest.statsEventsDescribeTheArenas | PROF-17045 | 2026-12-10 | 2027-03-10 | glibc-8* | Arena-walk status asserted "ok" but the walk hit a legitimate non-ok status; single failure per cell, passed the harness retry, on three JDK-8 glibc cells
+
 # PROF-16632 was handled in the test itself: elfparser_ut's
 # invalidElfSmallMappingAfterUnmap skips at runtime under TSan because the
 # intentional dlclose-vs-parseLibraries race aborts the whole binary

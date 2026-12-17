@@ -68,19 +68,16 @@ static bool reportableSegment(ThreadFilter* registry, WallClockBlockTracker* tra
 
 void OpenTaskBlockSegments::selectCandidates(ThreadFilter* registry, WallClockBlockTracker* tracker,
                                              u64 now_ticks, size_t capture_limit) {
-  for (ThreadFilter::SlotID slot = 0; slot < ThreadFilter::kMaxThreads; ++slot) {
-    WallClockBlockTracker::OpenSegment segment;
-    if (!tracker->readOpenSegment(slot, segment) ||
-        checkTaskBlockDuration(segment.start, now_ticks) != TaskBlockDurationCheck::ELIGIBLE) {
-      continue;
-    }
+  tracker->forEachOpenSegment([&](ThreadFilter::SlotID slot,
+                                  const WallClockBlockTracker::OpenSegment& segment) {
+    if (checkTaskBlockDuration(segment.start, now_ticks) != TaskBlockDurationCheck::ELIGIBLE) return;
     ThreadFilter::Slot* identity = registry->slotForId(slot);
     int tid = identity != nullptr ? identity->nativeTid() : -1;
     OSThreadState state;
-    if (tid < 0 || !reportableSegment(registry, tracker, slot, tid, segment, state)) continue;
+    if (tid < 0 || !reportableSegment(registry, tracker, slot, tid, segment, state)) return;
     u64 last_capture = tracker->segmentAttempt(slot, segment.generation());
     _candidates.push_back({slot, tid, segment, std::max(last_capture, segment.start), -1});
-  }
+  });
   if (_candidates.size() > capture_limit) {
     // Least recently captured or entered first: a run that entered after another's capture
     // cannot overtake it, and a run that emit() rejects after capture (an idle abandoned
@@ -201,12 +198,10 @@ int OpenTaskBlockSegments::emit(TaskBlockSegmentSink* sink, ThreadFilter* regist
   }
   if (final_dump) {
     // Stop ends every open segment so no later exit reports pre-stop time.
-    for (ThreadFilter::SlotID slot = 0; slot < ThreadFilter::kMaxThreads; ++slot) {
-      WallClockBlockTracker::OpenSegment segment;
-      if (tracker->readOpenSegment(slot, segment)) {
-        tracker->advanceOpenSegment(slot, segment, dump_ticks, true);
-      }
-    }
+    tracker->forEachOpenSegment([&](ThreadFilter::SlotID slot,
+                                    const WallClockBlockTracker::OpenSegment& segment) {
+      tracker->advanceOpenSegment(slot, segment, dump_ticks, true);
+    });
   }
   return emitted;
 }
