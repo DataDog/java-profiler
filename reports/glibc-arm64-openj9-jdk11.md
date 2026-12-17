@@ -5,7 +5,7 @@ title: glibc-arm64-openj9-jdk11
 
 ## glibc-arm64-openj9-jdk11 - ✅ PASS
 
-**Date:** 2026-12-16 20:05:26 EST
+**Date:** 2026-12-16 20:14:08 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: glibc-arm64-openj9-jdk11
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 25 |
-| CPU Cores (end) | 25 |
+| CPU Cores (start) | 30 |
+| CPU Cores (end) | 30 |
 | Throttling | 0% |
 
 ### Test Results
@@ -41,33 +41,33 @@ title: glibc-arm64-openj9-jdk11
 | CPU Samples | 9 |
 | Sample Rate | 0.15/sec |
 | Health Score | 9% |
-| Threads | 6 |
+| Threads | 5 |
 | Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (1 unique values: 25-25 cores)</summary>
+<summary>CPU Timeline (1 unique values: 30-30 cores)</summary>
 
 ```
-1797469297 25
-1797469302 25
-1797469307 25
-1797469312 25
-1797469317 25
-1797469322 25
-1797469327 25
-1797469332 25
-1797469337 25
-1797469342 25
-1797469347 25
-1797469352 25
-1797469357 25
-1797469362 25
-1797469367 25
-1797469372 25
-1797469377 25
-1797469382 25
-1797469387 25
-1797469392 25
+1797469772 30
+1797469777 30
+1797469782 30
+1797469787 30
+1797469792 30
+1797469797 30
+1797469802 30
+1797469807 30
+1797469812 30
+1797469817 30
+1797469822 30
+1797469827 30
+1797469832 30
+1797469837 30
+1797469842 30
+1797469847 30
+1797469852 30
+1797469857 30
+1797469862 30
+1797469867 30
 ```
 </details>
 
