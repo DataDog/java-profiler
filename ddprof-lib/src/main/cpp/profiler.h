@@ -903,7 +903,7 @@ public:
   static void setTaskBlockActivityHookForTest(TaskBlockActivityHook hook);
   static void runTaskBlockActivityHookForTest(TaskBlockActivityStage stage);
 #endif
-  void collectOpenSegments(OpenTaskBlockSegments& open_segments);
+  void collectOpenSegments(OpenTaskBlockSegments& open_segments, bool final_dump);
   bool openSegmentsCollectable() const {
     return _open_segments_collectable.load(std::memory_order_acquire);
   }

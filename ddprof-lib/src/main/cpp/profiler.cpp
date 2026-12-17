@@ -2910,15 +2910,16 @@ Error Profiler::start(Arguments &args, bool reset) {
                   : Error("Neither CPU, wallclock nor allocation profiling could be started");
 }
 
-void Profiler::collectOpenSegments(OpenTaskBlockSegments& open_segments) {
+void Profiler::collectOpenSegments(OpenTaskBlockSegments& open_segments, bool final_dump) {
   if (!openSegmentsCollectable()) return;
 #ifdef UNIT_TEST
   if (stacklessOpenSegmentsForTest) {
-    open_segments.collectWithoutStacksForTest(&_thread_filter, &_block_tracker, TSC::ticks());
+    open_segments.collectWithoutStacksForTest(&_thread_filter, &_block_tracker, TSC::ticks(),
+                                              final_dump);
     return;
   }
 #endif
-  open_segments.collect(&_thread_filter, &_block_tracker);
+  open_segments.collect(&_thread_filter, &_block_tracker, final_dump);
 }
 
 Error Profiler::stop() {
@@ -2929,7 +2930,7 @@ Error Profiler::stop() {
   // Stop is a final dump: capture open intervals before TaskBlock is disabled. Gated on
   // _open_segments_collectable: a retried stop() runs with taskBlockEnabled() already off.
   OpenTaskBlockSegments open_segments(_max_stack_depth);
-  collectOpenSegments(open_segments);
+  collectOpenSegments(open_segments, true);
   setTaskBlockEnabled(false);
 
   // Order matters: disable engines first so the _enabled check inside signal
@@ -3297,7 +3298,7 @@ Error Profiler::dump(const char *path, const int length) {
     // Stacks of open TaskBlock intervals are captured before any stripe is held; gated like
     // stop(), since a failed stop() leaves the profiler running with TaskBlock off.
     OpenTaskBlockSegments open_segments(_max_stack_depth);
-    collectOpenSegments(open_segments);
+    collectOpenSegments(open_segments, false);
     // Normal-thread order: epoch mutex -> all recording stripes -> _rec_lock.
     // TaskBlock rotation drains paired writers before settlement and sealing.
     // The epoch mutex is taken after dictionary rotation, so the timer never waits on

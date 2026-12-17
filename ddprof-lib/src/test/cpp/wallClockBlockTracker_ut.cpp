@@ -3042,7 +3042,7 @@ TEST(WallClockEpochRootsTest, RootsInLaterChunksUseTheirGlobalSlot) {
     constexpr ThreadFilter::SlotID kHigh = 2 * ThreadFilter::kChunkSize + 7;
     constexpr u64 kLowTrace = 0x1001;
     constexpr u64 kHighTrace = 0x2002;
-    EXPECT_EQ(22592U, WallClockBlockTracker::storageSize());
+    EXPECT_EQ(26688U, WallClockBlockTracker::storageSize());
     WallClockBlockTracker tracker;
     tracker.setUnownedContextSnapshotsNeeded(true);
     for (ThreadFilter::SlotID id : {kLow, kHigh}) {

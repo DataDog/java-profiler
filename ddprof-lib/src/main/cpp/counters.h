@@ -120,6 +120,7 @@
   X(TASK_BLOCK_THRESHOLD_INVALID, "task_block_threshold_invalid")             \
   X(TASK_BLOCK_STACK_CAPTURE_FAILED, "task_block_stack_capture_failed")      \
   X(TASK_BLOCK_RECORD_FAILED, "task_block_record_failed")                     \
+  X(TASK_BLOCK_SEGMENTS_DEFERRED, "task_block_segments_deferred")             \
   X(TASK_BLOCK_DROPPED_ROTATION, "task_block_dropped_rotation")               \
   X(TASK_BLOCK_DROPPED_ADMISSION, "task_block_dropped_admission")             \
   X(TASK_BLOCK_SKIPPED_THREAD_MISMATCH, "task_block_skipped_thread_mismatch") \

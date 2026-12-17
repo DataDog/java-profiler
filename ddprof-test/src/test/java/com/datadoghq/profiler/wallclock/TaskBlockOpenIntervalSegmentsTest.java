@@ -169,6 +169,96 @@ public class TaskBlockOpenIntervalSegmentsTest extends AbstractProfilerTest {
     eventsFor(dump, name, 0);
   }
 
+  /**
+   * Span JNI writes do not change context-window membership, so neither a dump nor the exit sees a
+   * span activated inside a paired interval. Both report the whole interval as span-free segments
+   * (the exit contract of traceContextRejectionKeepsOpenInterval); the chain stays contiguous.
+   */
+  @Test
+  public void spanActivatedInsidePairedIntervalIsReportedLikeTheExit() throws Exception {
+    String name = "taskblock-segments-span-inside";
+    CountDownLatch began = new CountDownLatch(1);
+    CountDownLatch inSpan = new CountDownLatch(1);
+    AtomicBoolean recorded = new AtomicBoolean();
+    Thread worker =
+        worker(
+            name,
+            () -> {
+              long token = profiler.beginTaskBlock();
+              assertTrue(token != 0, "interval was not armed");
+              began.countDown();
+              sleepUntilInterrupted();
+              profiler.setTraceContext(0x1L, 0x2L, 0L, 0x1L, -1, null, -1, null);
+              inSpan.countDown();
+              sleepUntilInterrupted();
+              profiler.clearTraceContext();
+              recorded.set(profiler.endTaskBlock(token, BLOCKER, UNBLOCKING_SPAN_ID));
+            });
+    AtomicReference<Throwable> error = start(worker);
+    Path before;
+    Path during;
+    try {
+      before = dumpWhileSleeping(worker, began);
+      worker.interrupt();
+      during = dumpWhileSleeping(worker, inSpan);
+    } finally {
+      finishPhases(worker, error);
+    }
+    stopProfiler();
+
+    assertTrue(recorded.get(), "the exit reports the interval, as for any enclosed span");
+    List<JfrEvent> segments = new ArrayList<>();
+    segments.addAll(eventsFor(before, name, 1));
+    segments.addAll(eventsFor(during, name, 1));
+    segments.addAll(eventsIn(verifyEvents("datadog.TaskBlock", false), name, 1));
+    assertContiguous(segments);
+    for (JfrEvent segment : segments) {
+      assertEquals(0L, segment.getLong("spanId"), "a segment never carries a span");
+    }
+  }
+
+  /**
+   * A context-window transition (addThread inside the interval) is the observable boundary: dumps
+   * stop reporting the run and its exit rejects it, so no span-attributed time leaks into segments.
+   */
+  @Test
+  public void contextWindowEntryInsidePairedIntervalStopsDumpSegmentsAndExit() throws Exception {
+    String name = "taskblock-segments-window-inside";
+    CountDownLatch began = new CountDownLatch(1);
+    CountDownLatch inWindow = new CountDownLatch(1);
+    AtomicBoolean recorded = new AtomicBoolean(true);
+    Thread worker =
+        worker(
+            name,
+            () -> {
+              long token = profiler.beginTaskBlock();
+              assertTrue(token != 0, "interval was not armed");
+              began.countDown();
+              sleepUntilInterrupted();
+              profiler.addThread();
+              inWindow.countDown();
+              sleepUntilInterrupted();
+              profiler.removeThread();
+              recorded.set(profiler.endTaskBlock(token, BLOCKER, UNBLOCKING_SPAN_ID));
+            });
+    AtomicReference<Throwable> error = start(worker);
+    Path before;
+    Path during;
+    try {
+      before = dumpWhileSleeping(worker, began);
+      worker.interrupt();
+      during = dumpWhileSleeping(worker, inWindow);
+    } finally {
+      finishPhases(worker, error);
+    }
+    stopProfiler();
+
+    assertEquals(1, eventsFor(before, name, -1).size(), "the part before the window is reported");
+    eventsFor(during, name, 0);
+    assertFalse(recorded.get(), "the exit rejects a run that crossed a context window");
+    eventsIn(verifyEvents("datadog.TaskBlock", false), name, 0);
+  }
+
   @Test
   public void stopReportsOpenPartAndRestartDoesNotReReportIt() throws Exception {
     String name = "taskblock-segments-stop";
@@ -255,6 +345,43 @@ public class TaskBlockOpenIntervalSegmentsTest extends AbstractProfilerTest {
   @Override
   protected String getProfilerCommand() {
     return "wall=1ms,filter=,wallprecheck=true";
+  }
+
+  /**
+   * Dumps once the worker has passed {@code reached} and sleeps: a dump that catches it between
+   * sleeps sees no SLEEPING state and correctly reports no segment.
+   */
+  private Path dumpWhileSleeping(Thread worker, CountDownLatch reached) throws Exception {
+    assertTrue(reached.await(5, TimeUnit.SECONDS), worker.getName() + " did not reach its sleep");
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+    while (worker.getState() != Thread.State.TIMED_WAITING) {
+      assertTrue(System.nanoTime() < deadline, worker.getName() + " is not sleeping");
+      Thread.sleep(1L);
+    }
+    return dumpAfter(300L);
+  }
+
+  /**
+   * Interrupts the worker until it ends, which also ends every remaining phase after a failure,
+   * then joins it.
+   */
+  private static void finishPhases(Thread worker, AtomicReference<Throwable> error)
+      throws Exception {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    while (worker.isAlive() && System.nanoTime() < deadline) {
+      worker.interrupt();
+      worker.join(100L);
+    }
+    join(worker, error);
+  }
+
+  /** Sleeps until the test interrupts the worker to start its next phase. */
+  private static void sleepUntilInterrupted() {
+    try {
+      Thread.sleep(60_000L);
+    } catch (InterruptedException nextPhase) {
+      // The test interrupts the worker after each dump.
+    }
   }
 
   private Path dumpAfter(long millis) throws Exception {
