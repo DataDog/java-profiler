@@ -5,7 +5,7 @@ title: glibc-x64-hotspot-jdk21
 
 ## glibc-x64-hotspot-jdk21 - ✅ PASS
 
-**Date:** 2026-12-17 12:58:09 EST
+**Date:** 2026-12-17 17:11:46 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: glibc-x64-hotspot-jdk21
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 121 |
-| Sample Rate | 2.02/sec |
-| Health Score | 126% |
-| Threads | 10 |
+| CPU Samples | 110 |
+| Sample Rate | 1.83/sec |
+| Health Score | 114% |
+| Threads | 8 |
 | Allocations | 80 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 11 |
-| Sample Rate | 0.18/sec |
-| Health Score | 11% |
+| CPU Samples | 13 |
+| Sample Rate | 0.22/sec |
+| Health Score | 14% |
 | Threads | 5 |
-| Allocations | 11 |
+| Allocations | 12 |
 
 <details>
 <summary>CPU Timeline (2 unique values: 23-32 cores)</summary>
 
 ```
-1797529914 23
-1797529919 23
-1797529924 23
-1797529929 23
-1797529934 23
-1797529939 23
-1797529944 32
-1797529949 32
-1797529954 32
-1797529959 32
-1797529964 32
-1797529969 32
-1797529974 32
-1797529979 32
-1797529984 32
-1797529989 32
-1797529994 32
-1797529999 32
-1797530004 32
-1797530009 32
+1797545193 23
+1797545198 32
+1797545203 32
+1797545208 32
+1797545213 32
+1797545218 32
+1797545223 32
+1797545228 32
+1797545233 32
+1797545238 32
+1797545243 32
+1797545248 32
+1797545253 32
+1797545258 32
+1797545263 32
+1797545268 32
+1797545273 32
+1797545278 32
+1797545283 32
+1797545288 32
 ```
 </details>
 
