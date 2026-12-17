@@ -5,7 +5,7 @@ title: glibc-arm64-openj9-jdk25
 
 ## glibc-arm64-openj9-jdk25 - ✅ PASS
 
-**Date:** 2026-12-17 01:08:09 EST
+**Date:** 2026-12-17 01:10:54 EST
 
 ### Configuration
 | Setting | Value |
@@ -31,43 +31,43 @@ title: glibc-arm64-openj9-jdk25
 | CPU Samples | 247 |
 | Sample Rate | 4.12/sec |
 | Health Score | 258% |
-| Threads | 7 |
+| Threads | 8 |
 | Allocations | 0 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 81 |
-| Sample Rate | 1.35/sec |
-| Health Score | 84% |
-| Threads | 7 |
+| CPU Samples | 73 |
+| Sample Rate | 1.22/sec |
+| Health Score | 76% |
+| Threads | 5 |
 | Allocations | 0 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 30-30 cores)</summary>
 
 ```
-1797487419 30
-1797487424 30
-1797487429 30
-1797487434 30
-1797487439 30
-1797487444 30
-1797487449 30
-1797487454 30
-1797487459 30
-1797487464 30
-1797487469 30
-1797487474 30
-1797487479 30
-1797487484 30
-1797487489 30
-1797487494 30
-1797487499 30
-1797487504 30
-1797487509 30
-1797487514 30
+1797487636 30
+1797487641 30
+1797487646 30
+1797487651 30
+1797487656 30
+1797487661 30
+1797487666 30
+1797487671 30
+1797487676 30
+1797487681 30
+1797487686 30
+1797487691 30
+1797487696 30
+1797487701 30
+1797487706 30
+1797487711 30
+1797487717 30
+1797487722 30
+1797487727 30
+1797487732 30
 ```
 </details>
 
