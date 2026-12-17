@@ -66,6 +66,7 @@ DISCOVER_PATTERN = "test_bits_review_gate_*.py"
 FAMILY_MODULES = {
     "test_bits_review_gate_api.py",
     "test_bits_review_gate_codeowner.py",
+    "test_bits_review_gate_humanreview.py",
     "test_bits_review_gate_policy.py",
     "test_bits_review_gate_publish.py",
     "test_bits_review_gate_workflows.py",
@@ -259,13 +260,16 @@ class PublisherWorkflowTest(unittest.TestCase):
     def test_pull_request_target_types_exact_and_unfiltered(self):
         self.assertEqual(
             trigger_types(self.text, "pull_request_target"),
-            ["opened", "reopened", "synchronize", "edited", "closed"],
+            ["opened", "reopened", "synchronize", "edited", "closed",
+             "labeled", "unlabeled"],
         )
         # A branch filter would scope the event before the resolver can.
+        # labeled/unlabeled feed the human-review gate: the label, not the
+        # changed paths, switches that gate's requirement.
         self.assertEqual(
             sub_block(self.on, "pull_request_target").split(),
             ["types:", "[opened,", "reopened,", "synchronize,", "edited,",
-             "closed]"],
+             "closed,", "labeled,", "unlabeled]"],
         )
 
     def test_workflow_run_names_receiver_exactly(self):
@@ -446,7 +450,8 @@ class PublisherWorkflowTest(unittest.TestCase):
         # let the author read their own roster and self-approve.
         checkout_at = self.publish.find("uses: " + CHECKOUT_PIN)
         self.assertGreaterEqual(checkout_at, 0, self.publish)
-        for script in ("bits_review_gate.py", "codeowner_review_gate.py"):
+        for script in ("bits_review_gate.py", "codeowner_review_gate.py",
+                       "human_review_gate.py"):
             run_at = self.publish.find("python3 .github/scripts/" + script)
             self.assertGreaterEqual(run_at, 0, self.publish)
             self.assertLess(checkout_at, run_at,
@@ -460,7 +465,8 @@ class PublisherWorkflowTest(unittest.TestCase):
         self.assertEqual(
             run_blocks(self.publish),
             ['python3 .github/scripts/bits_review_gate.py publish --sha "$SHA"',
-             'python3 .github/scripts/codeowner_review_gate.py publish --sha "$SHA"'],
+             'python3 .github/scripts/codeowner_review_gate.py publish --sha "$SHA"',
+             'python3 .github/scripts/human_review_gate.py publish --sha "$SHA"'],
         )
         for line in (
             "SHA: ${{ matrix.sha }}",
