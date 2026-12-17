@@ -11,11 +11,19 @@ from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[3]
 FRAGMENT = '.gitlab/benchmarks/speedlab.yml'
+CHILD = '.gitlab/benchmarks/speedlab-child.yml'
 CONFIG = (ROOT / FRAGMENT).read_text()
+SHARED = (ROOT / CHILD).read_text()
 PARENT = (ROOT / '.gitlab-ci.yml').read_text()
 COMMON = (ROOT / '.gitlab/common.yml').read_text()
 PRODUCER = (ROOT / '.gitlab/build-deploy/.gitlab-ci.yml').read_text()
-BASE = '.speedlab-java-profiler-manual'
+TRIGGER = '.speedlab-java-profiler-trigger'
+BENCHMARK = '.speedlab-java-profiler-benchmark'
+SUITES = {
+    'petclinic-load': 'java-load-petclinic-ddprof',
+    'petclinic-startup': 'java-startup-petclinic-ddprof',
+    'dacapo-tomcat': 'java-dacapo-tomcat-tracing-ddprof',
+}
 VERSION = '1.52.0-feature-SNAPSHOT'
 RELEASE = f'ddprof-{VERSION}.jar'
 LIBS = Path('ddprof-lib/build/libs')
@@ -29,6 +37,27 @@ def block(text, key, indent=0):
         raise AssertionError(f'No {key} block')
     return '\n'.join(line.strip() for line in match[1].splitlines()
                      if line.strip() and not line.lstrip().startswith('#'))
+
+
+def job(text, name):
+    """Return only the top-level mapping of one job, so a key lookup cannot reach the next job."""
+    match = re.search(rf'^{re.escape(name)}:\n((?:[ #][^\n]*\n|\n)*)', text, re.M)
+    if not match:
+        raise AssertionError(f'No {name} job')
+    return match[1]
+
+
+def setting(text, name, key):
+    return block(job(text, name), key, 2)
+
+
+def local_includes(path):
+    """Yield path and every file its top-level include: pulls in with local:, recursively."""
+    text = (ROOT / path).read_text()
+    yield path, text
+    if re.search(r'^include:', text, re.M):
+        for included in re.findall(r'^- local: (\S+)$', block(text, 'include'), re.M):
+            yield from local_includes(included.lstrip('/'))
 
 
 def matches(expression, variables):
@@ -59,64 +88,97 @@ def outcome(rules, variables):
     raise AssertionError('A rule must match')
 
 
-class SpeedlabWiringTest(unittest.TestCase):
-    def test_job_contract(self):
-        self.assertIn('- benchmarks', block(PARENT, 'stages').splitlines())
-        for setting in ('extends: .speedlab-sdk-benchmark', 'stage: benchmarks',
-                        'interruptible: false', "CLEANUP: 'true'", 'GIT_STRATEGY: clone'):
-            self.assertIn(setting, block(CONFIG, BASE).splitlines())
-        base = CONFIG.split(f'{BASE}:\n', 1)[1]
-        self.assertEqual(block(base, 'needs', 2), '- job: build-artifact\nartifacts: true')
-        self.assertEqual(set(re.findall(r'^(speedlab-java-profiler-[\w-]+):$', CONFIG, re.M)), {
-            'speedlab-java-profiler-petclinic-load', 'speedlab-java-profiler-petclinic-startup',
-            'speedlab-java-profiler-dacapo-tomcat',
-        })
-        for job, suite in {
-            'petclinic-load': 'java-load-petclinic-ddprof',
-            'petclinic-startup': 'java-startup-petclinic-ddprof',
-            'dacapo-tomcat': 'java-dacapo-tomcat-tracing-ddprof',
-        }.items():
-            self.assertEqual(block(CONFIG, f'speedlab-java-profiler-{job}'),
-                             f"extends: {BASE}\nbefore_script:\n- export SPEEDLAB_SUITE='suites/java/{suite}.yaml'\n"
-                             f'- !reference [{BASE}, before_script]')
-        self.assertIn('python3 .gitlab/scripts/tests/test_speedlab.py', block(PARENT, 'shell-unit-tests'))
+def with_release_rules(rules):
+    release = setting(COMMON, '.skip-on-release', 'rules')
+    return rules.replace('- !reference [.skip-on-release, rules]', release)
 
-    def test_pins_and_activation(self):
-        project_include = block(CONFIG, 'include')
+
+class SpeedlabWiringTest(unittest.TestCase):
+    def test_trigger_contract(self):
+        self.assertIn('- benchmarks', block(PARENT, 'stages').splitlines())
+        trigger = job(CONFIG, TRIGGER)
+        for line in ('stage: benchmarks', 'interruptible: false'):
+            self.assertIn(line, [row.strip() for row in trigger.splitlines()])
+        self.assertEqual(block(trigger, 'needs', 2), '- job: build-artifact\nartifacts: false')
+        self.assertEqual(block(trigger, 'variables', 2), 'PARENT_PIPELINE_ID: $CI_PIPELINE_ID')
+        self.assertEqual(block(trigger, 'trigger', 2),
+                         'strategy: depend\nforward:\nyaml_variables: true\npipeline_variables: false')
+        self.assertEqual(set(re.findall(r'^(speedlab-java-profiler-[\w-]+):$', CONFIG, re.M)),
+                         {f'speedlab-java-profiler-{workload}' for workload in SUITES})
+        self.assertIn('python3 .gitlab/scripts/tests/test_speedlab.py', setting(PARENT, 'shell-unit-tests', 'script'))
+
+    def test_each_trigger_runs_its_suite(self):
+        # The suite is a literal in the child config the trigger names: no variable selects it.
+        for workload, suite in SUITES.items():
+            name = f'speedlab-java-profiler-{workload}'
+            path = f'.gitlab/benchmarks/speedlab-child-{workload}.yml'
+            with self.subTest(workload=workload):
+                self.assertEqual(job(CONFIG, name).strip(),
+                                 f'extends: {TRIGGER}\n  trigger:\n    include: {path}')
+                child = (ROOT / path).read_text()
+                self.assertEqual(block(child, 'include'), f'- local: {CHILD}')
+                self.assertEqual(re.findall(r'^([\w.-]+):$', child, re.M), ['include', name])
+                self.assertEqual(job(child, name).strip(),
+                                 f"extends: {BENCHMARK}\n  before_script:\n"
+                                 f"    - export SPEEDLAB_SUITE='suites/java/{suite}.yaml'\n"
+                                 f'    - !reference [{BENCHMARK}, before_script]')
+
+    def test_child_contract(self):
+        benchmark = job(SHARED, BENCHMARK)
+        for line in ('extends: .speedlab-sdk-benchmark', 'interruptible: false'):
+            self.assertIn(line, [row.strip() for row in benchmark.splitlines()])
+        self.assertEqual(block(benchmark, 'variables', 2), "CLEANUP: 'true'\nGIT_STRATEGY: clone")
+        # Replaces the template's manual and SPEEDLAB_RUN rules: the parent's trigger is the gate.
+        self.assertEqual(block(benchmark, 'rules', 2), '- when: on_success')
+        self.assertEqual(block(SHARED, 'workflow'), 'rules:\n- if: \'$CI_PIPELINE_SOURCE == "parent_pipeline"\'')
+        self.assertEqual(block(SHARED, 'stages'), '- speedlab-benchmarks')
+
+    def test_source_pipeline_wiring(self):
+        # The job downloads build-artifact from, and Speedlab records, the pipeline one variable names.
+        needs = block(job(SHARED, BENCHMARK), 'needs', 2)
+        variable = re.fullmatch(r'- pipeline: \$(\w+)\njob: build-artifact\nartifacts: true', needs)[1]
+        script = block(job(SHARED, BENCHMARK), 'before_script', 2).splitlines()
+        self.assertEqual(script[1], f'- export SPEEDLAB_SOURCE_PIPELINE_ID="${variable}"')
+        self.assertEqual(block(job(CONFIG, TRIGGER), 'variables', 2), f'{variable}: $CI_PIPELINE_ID')
+
+    def test_pins_and_parent_isolation(self):
         ref = re.fullmatch(r"- project: DataDog/apm-reliability/speedlab\nref: '([^']+)'\n"
-                           r'file: /\.gitlab/ci-speedlab-template\.yml', project_include)[1]
-        self.assertEqual(block(CONFIG.split(f'{BASE}:\n', 1)[1], 'before_script', 2),
-                         f"- export SPEEDLAB_REF='{ref}' SPEEDLAB_SDK=java-profiler SPEEDLAB_HOST_ENV_VARS=''\n"
-                         '- bash "$CI_PROJECT_DIR/.gitlab/benchmarks/check-speedlab-artifact.sh"\n'
-                         '- !reference [.speedlab-sdk-benchmark, before_script]')
+                           r'file: /\.gitlab/ci-speedlab-template\.yml', block(SHARED, 'include'))[1]
         self.assertRegex(ref, r'^[0-9a-f]{40}$')
-        self.assertIn(f'- local: {FRAGMENT}', block(PARENT, 'include').splitlines())
+        self.assertEqual(block(job(SHARED, BENCHMARK), 'before_script', 2).splitlines(), [
+            f"- export SPEEDLAB_REF='{ref}' SPEEDLAB_SDK=java-profiler SPEEDLAB_HOST_ENV_VARS=''",
+            '- export SPEEDLAB_SOURCE_PIPELINE_ID="$PARENT_PIPELINE_ID"',
+            '- bash "$CI_PROJECT_DIR/.gitlab/benchmarks/check-speedlab-artifact.sh"',
+            '- !reference [.speedlab-sdk-benchmark, before_script]',
+        ])
+        parent = dict(local_includes('.gitlab-ci.yml'))
+        self.assertIn(FRAGMENT, parent)
+        for path, text in parent.items():
+            with self.subTest(path=path):
+                self.assertNotIn('apm-reliability/speedlab', text)
+                self.assertNotRegex(text, r'(?m)^\s*- project:')
 
     def test_rule_matrix(self):
-        base = CONFIG.split(f'{BASE}:\n', 1)[1]
-        release = block(COMMON.split('.skip-on-release:\n', 1)[1], 'rules', 2)
-        rules = block(base, 'rules', 2).replace('- !reference [.skip-on-release, rules]', release)
-        producer = block(PRODUCER.split('build-artifact:\n', 1)[1], 'rules', 2)
-        producer = producer.replace('- !reference [.skip-on-release, rules]', release)
+        rules = with_release_rules(setting(CONFIG, TRIGGER, 'rules'))
+        # Scoped to build-artifact's own mapping: a missing rules: key fails here.
+        producer = with_release_rules(setting(PRODUCER, 'build-artifact', 'rules'))
         manual = {'when': 'manual', 'allow_failure': 'true'}
-        # The template's rules auto-run on SPEEDLAB_RUN; the fragment's overriding rules must stay manual with it set.
-        for extra in ({}, {'SPEEDLAB_RUN': 'true'}):
-            branch = dict(CI_COMMIT_BRANCH='feature', CI_PIPELINE_SOURCE='push') | extra
-            for source in ('push', 'web'):
-                env = branch | {'CI_PIPELINE_SOURCE': source}
-                with self.subTest(env=env):
-                    self.assertEqual(outcome(rules, env), manual)
-                    self.assertEqual(outcome(producer, env), {'when': 'on_success'})
-            for override in (
-                {'CI_COMMIT_BRANCH': 'release/1.52'}, {'CI_COMMIT_TAG': 'v_1.52.0'},
-                {'CI_COMMIT_BRANCH': 'mq-working-branch-main'}, {'CANCELLED': 'true'},
-                *({'CI_PIPELINE_SOURCE': source} for source in
-                  ('schedule', 'merge_request_event', 'pipeline', 'trigger', 'parent_pipeline', 'api')),
-                *({'CI_PIPELINE_SOURCE': 'web', variable: '1'} for variable in
-                  ('JDK_VERSION', 'DEBUG_LEVEL', 'HASH', 'DOWNSTREAM')),
-            ):
-                with self.subTest(override=override, extra=extra):
-                    self.assertEqual(outcome(rules, branch | override), {'when': 'never'})
+        branch = dict(CI_COMMIT_BRANCH='feature', CI_PIPELINE_SOURCE='push')
+        for source in ('push', 'web'):
+            env = branch | {'CI_PIPELINE_SOURCE': source}
+            with self.subTest(env=env):
+                self.assertEqual(outcome(rules, env), manual)
+                self.assertEqual(outcome(producer, env), {'when': 'on_success'})
+        for override in (
+            {'CI_COMMIT_BRANCH': 'release/1.52'}, {'CI_COMMIT_TAG': 'v_1.52.0'},
+            {'CI_COMMIT_BRANCH': 'mq-working-branch-main'},
+            *({'CI_PIPELINE_SOURCE': source} for source in
+              ('schedule', 'merge_request_event', 'pipeline', 'trigger', 'parent_pipeline', 'api')),
+            *({'CI_PIPELINE_SOURCE': 'web', variable: '1'} for variable in
+              ('JDK_VERSION', 'DEBUG_LEVEL', 'HASH', 'DOWNSTREAM')),
+        ):
+            with self.subTest(override=override):
+                self.assertEqual(outcome(rules, branch | override), {'when': 'never'})
 
 
 class ArtifactHandoffTest(unittest.TestCase):

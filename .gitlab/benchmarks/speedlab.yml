@@ -1,32 +1,18 @@
 # Copyright 2026, Datadog, Inc.
 
-include:
-  - project: DataDog/apm-reliability/speedlab
-    ref: 'bc51e4b58fb45e476516605644b970d13316364e'
-    file: /.gitlab/ci-speedlab-template.yml
-
-.speedlab-java-profiler-manual:
-  extends: .speedlab-sdk-benchmark
+# Manual triggers only: the Speedlab project include lives in the child configs, so
+# GitLab resolves it when a trigger is played, never when this pipeline is created.
+.speedlab-java-profiler-trigger:
   stage: benchmarks
   needs:
     - job: build-artifact
-      artifacts: true
+      artifacts: false
+  # Like the child job: auto-cancelling this would cancel the child, and a cancelled job
+  # can skip the after_script that destroys its host.
   interruptible: false
   variables:
-    SPEEDLAB_SDK: java-profiler
-    CLEANUP: 'true'
-    GIT_STRATEGY: clone
-  before_script:
-    # Play-time variables override YAML variables; exporting keeps the pin, the SDK
-    # and the (empty) list of extra host variables fixed. Each job exports its suite.
-    - export SPEEDLAB_REF='bc51e4b58fb45e476516605644b970d13316364e' SPEEDLAB_SDK=java-profiler SPEEDLAB_HOST_ENV_VARS=''
-    - bash "$CI_PROJECT_DIR/.gitlab/benchmarks/check-speedlab-artifact.sh"
-    - !reference [.speedlab-sdk-benchmark, before_script]
+    PARENT_PIPELINE_ID: $CI_PIPELINE_ID
   rules:
-    # CANCELLED from prepare:start's dotenv cannot reach rules; the preflight
-    # rejects the missing JAR a cancelled build-artifact leaves behind.
-    - if: '$CANCELLED == "true"'
-      when: never
     - !reference [.skip-on-release, rules]
     - if: '$JDK_VERSION != null || $DEBUG_LEVEL != null || $HASH != null || $DOWNSTREAM != null'
       when: never
@@ -38,21 +24,24 @@ include:
       when: manual
       allow_failure: true
     - when: never
+  trigger:
+    strategy: depend
+    # Parent pipeline variables, such as those of a web run, stay out of the child.
+    forward:
+      yaml_variables: true
+      pipeline_variables: false
 
 speedlab-java-profiler-petclinic-load:
-  extends: .speedlab-java-profiler-manual
-  before_script:
-    - export SPEEDLAB_SUITE='suites/java/java-load-petclinic-ddprof.yaml'
-    - !reference [.speedlab-java-profiler-manual, before_script]
+  extends: .speedlab-java-profiler-trigger
+  trigger:
+    include: .gitlab/benchmarks/speedlab-child-petclinic-load.yml
 
 speedlab-java-profiler-petclinic-startup:
-  extends: .speedlab-java-profiler-manual
-  before_script:
-    - export SPEEDLAB_SUITE='suites/java/java-startup-petclinic-ddprof.yaml'
-    - !reference [.speedlab-java-profiler-manual, before_script]
+  extends: .speedlab-java-profiler-trigger
+  trigger:
+    include: .gitlab/benchmarks/speedlab-child-petclinic-startup.yml
 
 speedlab-java-profiler-dacapo-tomcat:
-  extends: .speedlab-java-profiler-manual
-  before_script:
-    - export SPEEDLAB_SUITE='suites/java/java-dacapo-tomcat-tracing-ddprof.yaml'
-    - !reference [.speedlab-java-profiler-manual, before_script]
+  extends: .speedlab-java-profiler-trigger
+  trigger:
+    include: .gitlab/benchmarks/speedlab-child-dacapo-tomcat.yml
