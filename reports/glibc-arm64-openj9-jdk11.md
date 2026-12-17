@@ -5,7 +5,7 @@ title: glibc-arm64-openj9-jdk11
 
 ## glibc-arm64-openj9-jdk11 - ✅ PASS
 
-**Date:** 2026-12-17 10:26:35 EST
+**Date:** 2026-12-17 10:27:32 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,9 +28,9 @@ title: glibc-arm64-openj9-jdk11
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 26 |
-| Sample Rate | 0.43/sec |
-| Health Score | 27% |
+| CPU Samples | 27 |
+| Sample Rate | 0.45/sec |
+| Health Score | 28% |
 | Threads | 7 |
 | Allocations | 0 |
 
@@ -38,36 +38,36 @@ title: glibc-arm64-openj9-jdk11
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 7 |
-| Sample Rate | 0.12/sec |
-| Health Score | 8% |
+| CPU Samples | 11 |
+| Sample Rate | 0.18/sec |
+| Health Score | 11% |
 | Threads | 7 |
 | Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (2 unique values: 28-30 cores)</summary>
+<summary>CPU Timeline (1 unique values: 30-30 cores)</summary>
 
 ```
-1797520887 30
-1797520892 30
-1797520897 30
-1797520902 30
-1797520907 30
-1797520912 30
-1797520917 30
-1797520922 30
-1797520927 30
-1797520932 30
-1797520937 30
-1797520942 30
-1797520947 30
-1797520952 30
-1797520957 30
-1797520962 30
-1797520967 30
-1797520973 28
-1797520978 28
-1797520983 28
+1797520885 30
+1797520890 30
+1797520895 30
+1797520900 30
+1797520905 30
+1797520910 30
+1797520915 30
+1797520920 30
+1797520925 30
+1797520930 30
+1797520935 30
+1797520940 30
+1797520945 30
+1797520950 30
+1797520955 30
+1797520960 30
+1797520965 30
+1797520970 30
+1797520975 30
+1797520980 30
 ```
 </details>
 
