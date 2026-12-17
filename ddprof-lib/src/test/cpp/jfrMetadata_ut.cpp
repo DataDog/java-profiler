@@ -96,3 +96,76 @@ TEST(JfrMetadataResetTest, InitializeIsIdempotentWithoutReset) {
 
   JfrMetadata::reset();
 }
+
+static const Element* findClassElement(const Element* el, const std::string& name) {
+  const auto& strings = JfrMetadata::strings();
+  if (el == nullptr) {
+    return nullptr;
+  }
+  if (el->_name >= 0 && static_cast<size_t>(el->_name) < strings.size() &&
+      strings[el->_name] == "class") {
+    for (const auto& attr : el->_attributes) {
+      if (attr._key >= 0 && attr._value >= 0 &&
+          static_cast<size_t>(attr._key) < strings.size() &&
+          static_cast<size_t>(attr._value) < strings.size() &&
+          strings[attr._key] == "name" && strings[attr._value] == name) {
+        return el;
+      }
+    }
+  }
+  for (const Element* child : el->_children) {
+    if (const Element* found = findClassElement(child, name)) {
+      return found;
+    }
+  }
+  return nullptr;
+}
+
+static bool hasFieldWithType(const Element* class_el, const std::string& field_name,
+                             const std::string& type_id) {
+  const auto& strings = JfrMetadata::strings();
+  for (const Element* child : class_el->_children) {
+    if (child == nullptr || child->_name < 0 ||
+        static_cast<size_t>(child->_name) >= strings.size() ||
+        strings[child->_name] != "field") {
+      continue;
+    }
+    bool name_ok = false;
+    bool type_ok = false;
+    for (const auto& attr : child->_attributes) {
+      if (attr._key < 0 || attr._value < 0 ||
+          static_cast<size_t>(attr._key) >= strings.size() ||
+          static_cast<size_t>(attr._value) >= strings.size()) {
+        continue;
+      }
+      if (strings[attr._key] == "name" && strings[attr._value] == field_name) {
+        name_ok = true;
+      }
+      if (strings[attr._key] == "class" && strings[attr._value] == type_id) {
+        type_ok = true;
+      }
+    }
+    if (name_ok && type_ok) {
+      return true;
+    }
+  }
+  return false;
+}
+
+TEST(JfrMetadataResetTest, ClassAndMethodMetadataDeclareBooleanHiddenField) {
+  JfrMetadata::reset();
+  JfrMetadata::initialize({});
+
+  const std::string bool_type_id = std::to_string(static_cast<int>(T_BOOLEAN));
+  const Element* class_el = findClassElement(JfrMetadata::root(), "java.lang.Class");
+  ASSERT_NE(nullptr, class_el);
+  EXPECT_TRUE(hasFieldWithType(class_el, "hidden", bool_type_id))
+      << "java.lang.Class must declare a boolean hidden field";
+
+  const Element* method_el = findClassElement(JfrMetadata::root(), "jdk.types.Method");
+  ASSERT_NE(nullptr, method_el);
+  EXPECT_TRUE(hasFieldWithType(method_el, "hidden", bool_type_id))
+      << "jdk.types.Method must declare a boolean hidden field";
+
+  JfrMetadata::reset();
+}

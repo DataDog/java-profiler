@@ -41,7 +41,9 @@ public class UnownedWallTailContextTransitionTest extends AbstractProfilerTest {
   private static final String WORKER = "unowned-origin-context";
   private static final String[] FIELDS = {TAG_1, TAG_2, TAG_3};
   private static final String METHOD_SAMPLE = "datadog.MethodSample";
-  private static final int SPAN_TRANSITION_ATTEMPTS = 3;
+  private static final int ATTEMPTS = 3;
+  private static final String TAG_ONLY_PRECONDITION =
+      "Precondition never reached: the retained A tail was emitted into no dump";
   private static final String SPAN_PRECONDITION =
       "Precondition never reached: traced B entered with a pending A segment of weight >= 2";
   private static volatile long spinSink;
@@ -77,6 +79,42 @@ public class UnownedWallTailContextTransitionTest extends AbstractProfilerTest {
   /** Checks retained fields across dumps with a controlled same-epoch tail in debug builds. */
   @Test
   public void tagOnlyTailKeepsOriginalFieldsAcrossDumps() throws Exception {
+    List<String> misses = runAttempts("tag-only", TAG_ONLY_PRECONDITION, 0, this::tagOnlyAttempt);
+    System.out.println("Inconclusive tag-only tails: " + misses);
+  }
+
+  /** A tail that never reached the dumps is retried on a fresh worker and recording. */
+  @Test
+  public void tagOnlyTailRetriesMissedPrecondition() throws Exception {
+    List<String> misses = runAttempts("tag-only", TAG_ONLY_PRECONDITION, 1, this::tagOnlyAttempt);
+    assertEquals(1, misses.size(), "The forced miss was not observed: " + misses);
+    assertTrue(misses.get(0).startsWith("attempt 1: "), "Wrong first miss: " + misses);
+    assertTrue(misses.get(0).contains("blockedOriginA="), "Missing diagnostics: " + misses);
+  }
+
+  /** Attempts whose dumps never hold the A tail fail with every observation, not skip. */
+  @Test
+  public void tagOnlyTailFailsWhenPreconditionNeverHolds() {
+    AssertionError failure =
+        assertThrows(
+            AssertionError.class,
+            () -> runAttempts("tag-only", TAG_ONLY_PRECONDITION, ATTEMPTS, this::tagOnlyAttempt));
+    assertTrue(failure.getMessage().startsWith(TAG_ONLY_PRECONDITION), "Wrong: " + failure);
+    assertEquals(
+        ATTEMPTS,
+        failure.getMessage().split("attempt ", -1).length - 1,
+        "Every attempt must be reported: " + failure.getMessage());
+    assertEquals(
+        ATTEMPTS,
+        failure.getMessage().split("dump 0: worker=", -1).length - 1,
+        "Every attempt must carry diagnostics: " + failure.getMessage());
+  }
+
+  /**
+   * Returns null after every assertion passed, or the observation of a precondition miss: no
+   * correctly tagged A sample reached the dumps. A wrong-tag sample fails immediately.
+   */
+  private String tagOnlyAttempt(Path recording, boolean forceMiss) throws Exception {
     String prefix = Long.toHexString(System.nanoTime());
     String[] tagsA = {prefix + "-A1", prefix + "-A2", prefix + "-A3"};
     String[] tagsB = {prefix + "-B1", prefix + "-B2", prefix + "-B3"};
@@ -113,6 +151,8 @@ public class UnownedWallTailContextTransitionTest extends AbstractProfilerTest {
             },
             WORKER);
     Path[] snapshots = new Path[3];
+    StringBuilder dumps = new StringBuilder();
+    String miss = null;
     worker.start();
     try {
       assertTrue(ready.await(10, TimeUnit.SECONDS), "Worker did not register");
@@ -123,36 +163,42 @@ public class UnownedWallTailContextTransitionTest extends AbstractProfilerTest {
         snapshots[i] =
             Files.createTempFile(Paths.get("/tmp/recordings"), "unowned-context-dump-" + i, ".jfr");
         System.out.println("===> attribution recording: " + snapshots[i]);
-        dump(snapshots[i]);
-        blockedSamples +=
+        dumpRecording(recording, snapshots[i]);
+        Samples dumped =
             checkSamples(
-                    snapshots[i],
-                    false,
-                    (acc, sample) -> {
-                      if (isWorker(sample)) {
-                        assertResolved(sample);
-                        // Unfiltered startup samples can precede tag initialization and the
-                        // blocked origin.
-                        if (unfiltered()
-                            && !sample.getStackTraceString().contains("blockedOriginA")) {
-                          return;
-                        }
-                        assertTags(sample, tagsA);
-                        assertEquals(0L, sample.getLong(SPAN_ID, -1));
-                        assertEquals(0L, sample.getLong(LOCAL_ROOT_SPAN_ID, -1));
-                        acc.matched++;
-                      }
-                    })
-                .matched;
+                snapshots[i],
+                false,
+                (acc, sample) -> {
+                  if (isWorker(sample)) {
+                    acc.worker++;
+                    assertResolved(sample);
+                    // Unfiltered startup samples can precede tag initialization and the
+                    // blocked origin.
+                    if (unfiltered() && !sample.getStackTraceString().contains("blockedOriginA")) {
+                      return;
+                    }
+                    assertTags(sample, tagsA);
+                    assertEquals(0L, sample.getLong(SPAN_ID, -1));
+                    assertEquals(0L, sample.getLong(LOCAL_ROOT_SPAN_ID, -1));
+                    acc.matched++;
+                  }
+                });
+        dumps.append(" dump ").append(i).append(": worker=").append(dumped.worker);
+        dumps.append(", blockedOriginA=").append(dumped.matched).append(';');
+        blockedSamples += dumped.matched;
       }
-      assertTrue(blockedSamples > 0, "No original worker samples across retained dumps");
-      // The dumps closed epochs; wait for a weighted segment in the new one.
-      String readiness = controlledTail() ? null : awaitWorkerWeightedTailReady(workerFailure);
-      releaseA.countDown();
-      if (readiness != null) System.out.println(readiness);
-      assertTrue(readyB.await(10, TimeUnit.SECONDS), "Worker did not enter B");
-      assertNull(workerFailure.get(), "Worker failed during transition");
-      Thread.sleep(300);
+      // The forced miss discards the observed tail so the retry branch runs on real dumps.
+      if (forceMiss || blockedSamples == 0) {
+        miss = "no original worker samples across retained dumps;" + dumps;
+      } else {
+        // The dumps closed epochs; wait for a weighted segment in the new one.
+        String readiness = controlledTail() ? null : awaitWorkerWeightedTailReady(workerFailure);
+        releaseA.countDown();
+        if (readiness != null) System.out.println(readiness);
+        assertTrue(readyB.await(10, TimeUnit.SECONDS), "Worker did not enter B");
+        assertNull(workerFailure.get(), "Worker failed during transition");
+        Thread.sleep(300);
+      }
     } finally {
       releaseA.countDown();
       running.set(false);
@@ -165,12 +211,15 @@ public class UnownedWallTailContextTransitionTest extends AbstractProfilerTest {
     }
     assertFalse(worker.isAlive(), "Worker survived bounded cleanup");
     assertNull(workerFailure.get(), "Worker failed");
+    if (miss != null) {
+      return miss;
+    }
     assertTrue(transitionStart.get() > 0, "Transition marker was not published");
     System.out.println("Attribution transition start: " + transitionStart.get());
-    stopProfiler();
+    stopAttemptRecording(recording);
     Samples samples =
         checkSamples(
-            null,
+            recording,
             true,
             (acc, sample) -> {
               if (isWorker(sample)) {
@@ -191,6 +240,7 @@ public class UnownedWallTailContextTransitionTest extends AbstractProfilerTest {
     assertEquals(
         before.getOrDefault("wc_unowned_blocked_trace_preservation_failed", 0L),
         after.getOrDefault("wc_unowned_blocked_trace_preservation_failed", 0L));
+    return null;
   }
 
   /** Keeps an untraced origin through a real active span, dumps, and a later clear. */
@@ -212,11 +262,10 @@ public class UnownedWallTailContextTransitionTest extends AbstractProfilerTest {
   @Test
   public void knownSpanThenClearFailsWhenPreconditionNeverHolds() {
     Assumptions.assumeFalse(controlledTail(), "Debug tail driver has no flush window");
-    AssertionError failure =
-        assertThrows(AssertionError.class, () -> knownSpanThenClear(SPAN_TRANSITION_ATTEMPTS));
+    AssertionError failure = assertThrows(AssertionError.class, () -> knownSpanThenClear(ATTEMPTS));
     assertTrue(failure.getMessage().startsWith(SPAN_PRECONDITION), "Wrong failure: " + failure);
     assertEquals(
-        SPAN_TRANSITION_ATTEMPTS,
+        ATTEMPTS,
         failure.getMessage().split("attempt ", -1).length - 1,
         "Every attempt must be reported: " + failure.getMessage());
   }
@@ -227,23 +276,35 @@ public class UnownedWallTailContextTransitionTest extends AbstractProfilerTest {
    * forcedMisses attempts force that window.
    */
   private List<String> knownSpanThenClear(int forcedMisses) throws Exception {
+    return runAttempts(
+        "span-context", SPAN_PRECONDITION, forcedMisses, this::knownSpanThenClearAttempt);
+  }
+
+  /** One attempt of a retried test: returns null on success, or the missed precondition. */
+  private interface Attempt {
+    String run(Path recording, boolean forceMiss) throws Exception;
+  }
+
+  /** Runs attempts until one returns null; the first forcedMisses attempts force a miss. */
+  private List<String> runAttempts(
+      String name, String precondition, int forcedMisses, Attempt attemptBody) throws Exception {
     List<String> misses = new ArrayList<>();
-    for (int attempt = 0; attempt < SPAN_TRANSITION_ATTEMPTS; attempt++) {
+    for (int attempt = 0; attempt < ATTEMPTS; attempt++) {
       // The first attempt keeps the base recording; retries start their own after its stop.
       Path recording = null;
       if (attempt > 0) {
-        recording = Files.createTempFile("unowned-span-context-attempt-" + attempt, ".jfr");
+        recording = Files.createTempFile("unowned-" + name + "-attempt-" + attempt, ".jfr");
         System.out.println("===> attribution recording: " + recording);
         profiler.execute("start," + getProfilerCommand() + ",jfr,file=" + recording);
         attemptRecordingActive = true;
       }
       try {
-        String miss = knownSpanThenClearAttempt(recording, attempt < forcedMisses);
+        String miss = attemptBody.run(recording, attempt < forcedMisses);
         if (miss == null) {
           return misses;
         }
         misses.add("attempt " + (attempt + 1) + ": " + miss);
-        System.out.println("Inconclusive span transition, " + misses.get(misses.size() - 1));
+        System.out.println("Inconclusive attempt, " + misses.get(misses.size() - 1));
       } finally {
         stopAttemptRecording(recording);
         if (recording != null && !Boolean.getBoolean("ddprof_test.keep_jfrs")) {
@@ -251,7 +312,16 @@ public class UnownedWallTailContextTransitionTest extends AbstractProfilerTest {
         }
       }
     }
-    throw new AssertionError(SPAN_PRECONDITION + "; observed " + misses);
+    throw new AssertionError(precondition + "; observed " + misses);
+  }
+
+  /** The base dump() is a no-op once stopProfiler() ran, so retries dump their own recording. */
+  private void dumpRecording(Path recording, Path target) {
+    if (recording == null) {
+      dump(target);
+    } else {
+      profiler.dump(target);
+    }
   }
 
   /**
@@ -358,12 +428,7 @@ public class UnownedWallTailContextTransitionTest extends AbstractProfilerTest {
             Files.createTempFile(
                 Paths.get("/tmp/recordings"), "unowned-span-context-dump-" + i, ".jfr");
         System.out.println("===> attribution recording: " + snapshots[i]);
-        // The base dump() is a no-op once stopProfiler() ran, so retries dump their own recording.
-        if (recording == null) {
-          dump(snapshots[i]);
-        } else {
-          profiler.dump(snapshots[i]);
-        }
+        dumpRecording(recording, snapshots[i]);
         Samples samples =
             checkSamples(
                 snapshots[i],
@@ -590,6 +655,7 @@ public class UnownedWallTailContextTransitionTest extends AbstractProfilerTest {
   /** Small per-recording result, so no recording's MethodSample events are retained. */
   private static final class Samples {
     long count;
+    int worker;
     int matched;
     final Set<Long> timesB = new HashSet<>();
     final Set<Long> timesC = new HashSet<>();

@@ -13,9 +13,9 @@
 class ProfiledThread;
 
 class ThreadLocalDataPool {
-    // TLS priming candidates are the JVM internal threads that start
-    // before pthread_create interceptor is initialized, they are not
-    // many, 64 slots should be plenty.
+    // Linux: only JVM threads started before the pthread_create interceptor are primed.
+    // macOS has no interceptor: every live thread without a ProfiledThread shares these
+    // slots, so threads past 64 lose CPU samples; a slot is freed at thread exit.
     static constexpr uint16_t DEFAULT_CAPACITY = 64;
 private:
     static ThreadLocalDataPool* _pool;
