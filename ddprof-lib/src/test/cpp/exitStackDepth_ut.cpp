@@ -114,8 +114,7 @@ TEST_F(ExitStackDepthTest, ConcurrentProbesAtANewDepthKeepEveryAnchor) {
     for (int p = 0; p < kProbes; p++) {
       probes.emplace_back([&ready, p] {
         ready.fetch_add(1);
-        while (ready.load() < kProbes) {
-        }
+        while (ready.load() < kProbes) std::this_thread::yield();
         setExitStartDepth(ExitStackKind::PARK, 6, reinterpret_cast<jmethodID>((p + 1) * 0x10));
       });
     }

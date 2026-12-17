@@ -214,6 +214,7 @@ bool calibrateExitStartDepth(jvmtiEnv* jvmti, ExitStackKind kind) {
 }
 
 void resetExitStartDepthsForTest() {
+  MutexLocker calibrating(g_exit_calibration_mutex);
   for (int i = 0; i < kExitStackKinds; i++) {
     g_exit_start_depth[i].store(1, std::memory_order_release);
     for (int a = 0; a < StackStart::kMaxAnchors; a++) {
