@@ -5,7 +5,7 @@ title: glibc-x64-hotspot-jdk11
 
 ## glibc-x64-hotspot-jdk11 - ✅ PASS
 
-**Date:** 2026-12-16 21:20:03 EST
+**Date:** 2026-12-16 21:21:20 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: glibc-x64-hotspot-jdk11
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 119 |
-| Sample Rate | 1.98/sec |
-| Health Score | 124% |
-| Threads | 10 |
-| Allocations | 60 |
+| CPU Samples | 135 |
+| Sample Rate | 2.25/sec |
+| Health Score | 141% |
+| Threads | 9 |
+| Allocations | 62 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 18 |
-| Sample Rate | 0.30/sec |
-| Health Score | 19% |
-| Threads | 8 |
-| Allocations | 12 |
+| CPU Samples | 19 |
+| Sample Rate | 0.32/sec |
+| Health Score | 20% |
+| Threads | 7 |
+| Allocations | 2 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 96-96 cores)</summary>
 
 ```
-1797473770 96
-1797473775 96
-1797473780 96
-1797473785 96
-1797473790 96
-1797473795 96
-1797473800 96
-1797473805 96
-1797473810 96
-1797473815 96
-1797473820 96
-1797473825 96
-1797473830 96
-1797473835 96
-1797473840 96
-1797473845 96
-1797473850 96
-1797473855 96
-1797473860 96
-1797473865 96
+1797473847 96
+1797473852 96
+1797473857 96
+1797473862 96
+1797473867 96
+1797473872 96
+1797473877 96
+1797473882 96
+1797473887 96
+1797473892 96
+1797473897 96
+1797473902 96
+1797473907 96
+1797473912 96
+1797473917 96
+1797473922 96
+1797473927 96
+1797473932 96
+1797473937 96
+1797473942 96
 ```
 </details>
 
