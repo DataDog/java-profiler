@@ -2889,6 +2889,7 @@ Error Profiler::start(Arguments &args, bool reset) {
     setTaskBlockEnabled(
         (activated & EM_WALL) && args._wall_precheck && track_unfiltered_wall);
     if (taskBlockEnabled()) {
+      _open_segments_collectable.store(true, std::memory_order_release);
       Error native_io_error = NativeSocketInterposer::instance()->start();
       if (native_io_error) Log::warn("%s", native_io_error.message());
     }
@@ -2910,10 +2911,10 @@ Error Profiler::stop() {
   if (state() != RUNNING) {
     return Error("Profiler is not active");
   }
-  // Stop is a final dump: capture open intervals before TaskBlock is disabled. Not gated on
-  // taskBlockEnabled(): a retried stop() runs with it already off and the segments still open.
+  // Stop is a final dump: capture open intervals before TaskBlock is disabled. Gated on
+  // _open_segments_collectable: a retried stop() runs with taskBlockEnabled() already off.
   OpenTaskBlockSegments open_segments(_max_stack_depth);
-  open_segments.collect(&_thread_filter, &_block_tracker);
+  if (openSegmentsCollectable()) open_segments.collect(&_thread_filter, &_block_tracker);
   setTaskBlockEnabled(false);
 
   // Order matters: disable engines first so the _enabled check inside signal
@@ -3101,6 +3102,7 @@ Error Profiler::stop() {
     open_segments.emit(&sink, &_thread_filter, &_block_tracker, TSC::ticks(), true);
     return _jfr.stop();
   });
+  _open_segments_collectable.store(false, std::memory_order_release);
   // The final chunk is written: nothing reads the call traces or the
   // dictionaries until the next start(). Retained output keeps them: start() is
   // refused while it is owned, and the release would also drop uncommitted tails.
@@ -3270,10 +3272,10 @@ Error Profiler::dump(const char *path, const int length) {
     updateNativeLibMemStats();
 
     Error err = Error::OK;
-    // Stacks of open TaskBlock intervals are captured before any stripe is held; ungated like
+    // Stacks of open TaskBlock intervals are captured before any stripe is held; gated like
     // stop(), since a failed stop() leaves the profiler running with TaskBlock off.
     OpenTaskBlockSegments open_segments(_max_stack_depth);
-    open_segments.collect(&_thread_filter, &_block_tracker);
+    if (openSegmentsCollectable()) open_segments.collect(&_thread_filter, &_block_tracker);
     // Normal-thread order: epoch mutex -> all recording stripes -> _rec_lock.
     // TaskBlock rotation drains paired writers before settlement and sealing.
     // The epoch mutex is taken after dictionary rotation, so the timer never waits on

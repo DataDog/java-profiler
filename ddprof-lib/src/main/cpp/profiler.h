@@ -253,6 +253,9 @@ private:
   // onThreadStart()/onThreadEnd() on JVMTI thread-lifecycle callbacks.
   std::atomic<bool> _reference_chains_active{false};
   std::atomic<bool> _task_block_enabled{false};
+  // Set by start() with TaskBlock, cleared once stop() wrote the final segments. Unlike
+  // _task_block_enabled it survives a failed stop(), so a retry still reports open segments.
+  std::atomic<bool> _open_segments_collectable{false};
   std::atomic<bool> _task_block_monitor_events_enabled{false};
   static constexpr u64 TASK_BLOCK_CLOSED = 1ULL << 63;
   std::atomic<u64> _task_block_activity_state{0};
@@ -895,6 +898,9 @@ public:
   static void setTaskBlockActivityHookForTest(TaskBlockActivityHook hook);
   static void runTaskBlockActivityHookForTest(TaskBlockActivityStage stage);
 #endif
+  bool openSegmentsCollectable() const {
+    return _open_segments_collectable.load(std::memory_order_acquire);
+  }
   bool tryEnterTaskBlockActivity(TASK_BLOCK_DIAGNOSTIC_ONLY(const TaskBlockDiagnosticRecord* diagnostic = nullptr));
   void leaveTaskBlockActivity();
   bool omitStacktraces() const { return _omit_stacktraces; }
