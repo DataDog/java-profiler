@@ -133,6 +133,7 @@
   X(TASK_BLOCK_VIRTUAL_RATE_WEIGHT_LOST, "task_block_virtual_rate_weight_lost") \
   X(TASK_BLOCK_VIRTUAL_SKIPPED_BEFORE_RECORDING, "task_block_virtual_skipped_before_recording") \
   X(TASK_BLOCK_STATE_ALLOC_FAILED, "task_block_state_alloc_failed")           \
+  X(TASK_BLOCK_STRIPE_WAITED, "task_block_stripe_waited")                     \
   X(BLOCK_ENTER_SKIPPED_TRACE_CONTEXT, "block_enter_skipped_trace_context")   \
   X(UNWINDING_TIME_ASYNC, "unwinding_ticks_async")                             \
   X(UNWINDING_TIME_JVMTI, "unwinding_ticks_jvmti")                             \

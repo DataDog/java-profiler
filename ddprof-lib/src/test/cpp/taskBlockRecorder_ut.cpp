@@ -59,6 +59,10 @@ public:
     return previous;
   }
   static SpinLock& lock(Profiler* p, int stripe) { return p->_locks[stripe]; }
+  static u64 stripeWaitNs() { return Profiler::TASK_BLOCK_STRIPE_WAIT_NS; }
+  static void setAfterStripeWaitCounted(void (*hook)()) {
+    Profiler::RecordingStripe::afterWaitCountedForTest = hook;
+  }
   static FlightRecorder& recorder(Profiler* p) { return p->_jfr; }
   static bool exchangeTaskBlockEnabled(bool enabled) {
     return Profiler::instance()->_task_block_enabled.exchange(enabled, std::memory_order_acq_rel);
@@ -1006,12 +1010,71 @@ TEST_F(TaskBlockRealRecorderTest, ContendedStripesFailWithoutCapturingStack) {
   for (int index = 0; index < CONCURRENCY_LEVEL; ++index) {
     ProfilerTestAccessor::lock(profiler, index).lock();
   }
+  u64 start = OS::nanotime();
   EXPECT_FALSE(record());
+  u64 elapsed = OS::nanotime() - start;
   for (int index = 0; index < CONCURRENCY_LEVEL; ++index) {
     ProfilerTestAccessor::lock(profiler, index).unlock();
   }
+  EXPECT_GE(elapsed, ProfilerTestAccessor::stripeWaitNs());
+  // 50 ms: catches a unit error in the budget, with margin for sanitizer builds.
+  EXPECT_LT(elapsed, 50ULL * 1000 * 1000);
+  EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_STRIPE_WAITED));
   EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_RECORD_FAILED));
   EXPECT_EQ(0, Counters::getCounter(TASK_BLOCK_STACK_CAPTURE_FAILED));
+}
+
+TEST_F(TaskBlockRealRecorderTest, ContendedStripeReleasedWithinBudgetIsRecorded) {
+  auto output = std::unique_ptr<FILE, int (*)(FILE*)>(tmpfile(), fclose);
+  ASSERT_NE(nullptr, output);
+  auto recording = std::make_unique<Recording>(fileno(output.get()));
+  FlightRecorder& recorder = ProfilerTestAccessor::recorder(profiler);
+  struct RecordingRestorer {
+    FlightRecorder& recorder;
+    Recording* previous;
+    ~RecordingRestorer() { FlightRecorderTestAccessor::exchangeRecording(recorder, previous); }
+  } restore{recorder, FlightRecorderTestAccessor::exchangeRecording(recorder, recording.get())};
+  ProfilerTestAccessor::setOmit(profiler, true);
+
+  // The candidates are the home stripe, then +1, then +1+2 (see RecordingStripe).
+  static SpinLock* released;
+  int candidates[] = {stripe, (stripe + 1) % CONCURRENCY_LEVEL, (stripe + 3) % CONCURRENCY_LEVEL};
+  for (int index : candidates) ProfilerTestAccessor::lock(profiler, index).lock();
+  released = &ProfilerTestAccessor::lock(profiler, candidates[2]);
+  // Runs on this thread right after the first pass failed: the retry then finds a free stripe.
+  ProfilerTestAccessor::setAfterStripeWaitCounted([] { released->unlock(); });
+  bool recorded_in_budget = record();
+  ProfilerTestAccessor::setAfterStripeWaitCounted(nullptr);
+  ProfilerTestAccessor::lock(profiler, candidates[0]).unlock();
+  ProfilerTestAccessor::lock(profiler, candidates[1]).unlock();
+
+  EXPECT_TRUE(recorded_in_budget);
+  EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_EMITTED));
+  EXPECT_EQ(0, Counters::getCounter(TASK_BLOCK_RECORD_FAILED));
+  EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_STRIPE_WAITED));
+}
+
+TEST_F(TaskBlockRealRecorderTest, UncontendedRecordDoesNotCountStripeWait) {
+  ProfilerTestAccessor::setOmit(profiler, true);
+  EXPECT_FALSE(record()); // no recording installed: fails after taking a free stripe
+  EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_RECORD_FAILED));
+  EXPECT_EQ(0, Counters::getCounter(TASK_BLOCK_STRIPE_WAITED));
+}
+
+TEST_F(TaskBlockRealRecorderTest, ClosedRotationDropsWithoutWaitingForStripes) {
+  for (int index = 0; index < CONCURRENCY_LEVEL; ++index) {
+    ProfilerTestAccessor::lock(profiler, index).lock();
+  }
+  {
+    ProfilerTestAccessor::TaskBlockActivityStateScope closed(profiler, 0, true);
+    EXPECT_FALSE(record());
+  }
+  for (int index = 0; index < CONCURRENCY_LEVEL; ++index) {
+    ProfilerTestAccessor::lock(profiler, index).unlock();
+  }
+  EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_DROPPED_ROTATION));
+  EXPECT_EQ(0, Counters::getCounter(TASK_BLOCK_STRIPE_WAITED));
+  EXPECT_EQ(0, Counters::getCounter(TASK_BLOCK_RECORD_FAILED));
 }
 
 TEST_F(TaskBlockRealRecorderTest, InactiveRecorderReleasesStripeAndCountsExactlyOnce) {

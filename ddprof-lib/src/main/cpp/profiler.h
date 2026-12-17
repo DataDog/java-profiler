@@ -25,6 +25,7 @@
 #include "libraries.h"
 #include "log.h"
 #include "mutex.h"
+#include "os.h"
 #include "objectSampler.h"
 #include "samplerChoice.h"
 #include "spinLock.h"
@@ -32,6 +33,7 @@
 #include "threadFilter.h"
 #include "threadInfo.h"
 #include "trap.h"
+#include "tsc.h"
 #include "vmEntry.h"
 #include "wallClockBlockTracker.h"
 #include <atomic>
@@ -260,22 +262,55 @@ private:
   std::atomic<bool> _task_block_monitor_events_enabled{false};
   static constexpr u64 TASK_BLOCK_CLOSED = 1ULL << 63;
   std::atomic<u64> _task_block_activity_state{0};
+  // Contended TaskBlock exits run on normal threads and hold no stripe while
+  // waiting; the budget is far below beginTaskBlockRotation()'s 200ms timeout.
+  static constexpr u64 TASK_BLOCK_STRIPE_WAIT_NS = 100000;
 
   // The walkers' sigsetjmp scopes are inside recordSampleLocked(), so their
   // recovery returns through this owner rather than jumping past its destructor.
   class RecordingStripe {
     SpinLock* _locks;
+    u32 _base;
     u32 _index;
     bool _owned;
 
+    // Tries the home stripe, then two fallbacks.
+    bool tryCandidates(bool allow_fallback) {
+      _index = _base;
+      if (_locks[_index].tryLock()) return true;
+      return allow_fallback &&
+          (_locks[_index = (_index + 1) % CONCURRENCY_LEVEL].tryLock() ||
+           _locks[_index = (_index + 2) % CONCURRENCY_LEVEL].tryLock());
+    }
+
   public:
     RecordingStripe(SpinLock* locks, u32 index, bool allow_fallback = true)
-        : _locks(locks), _index(index) {
-      _owned = _locks[_index].tryLock();
-      if (!_owned && allow_fallback) {
-        _owned = _locks[_index = (_index + 1) % CONCURRENCY_LEVEL].tryLock() ||
-            _locks[_index = (_index + 2) % CONCURRENCY_LEVEL].tryLock();
-      }
+        : _locks(locks), _base(index), _index(index) {
+      _owned = tryCandidates(allow_fallback);
+    }
+
+#ifdef UNIT_TEST
+    // Runs after the first pass failed and before the retries, so a test can free a stripe.
+    static inline void (*afterWaitCountedForTest)() = nullptr;
+#endif
+
+    // TaskBlock exits on normal threads only: after every candidate fails,
+    // counts TASK_BLOCK_STRIPE_WAITED once, then retries them with spinPause()
+    // for wait_ns. The deadline uses OS::nanotime(): raw TSC can differ across
+    // CPUs, so a migrated waiter could spin far past its budget.
+    RecordingStripe(SpinLock* locks, u32 index, u64 wait_ns)
+        : _locks(locks), _base(index), _index(index) {
+      _owned = tryCandidates(true);
+      if (_owned) return;
+      Counters::increment(TASK_BLOCK_STRIPE_WAITED);
+#ifdef UNIT_TEST
+      if (afterWaitCountedForTest != nullptr) afterWaitCountedForTest();
+#endif
+      u64 deadline = OS::nanotime() + wait_ns;
+      do {
+        spinPause();
+        _owned = tryCandidates(true);
+      } while (!_owned && OS::nanotime() < deadline);
     }
     ~RecordingStripe() { if (_owned) _locks[_index].unlock(); }
     RecordingStripe(const RecordingStripe&) = delete;
