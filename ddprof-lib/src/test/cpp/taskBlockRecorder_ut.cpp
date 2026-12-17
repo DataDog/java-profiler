@@ -5,6 +5,7 @@
 
 #include <gtest/gtest.h>
 
+#include "context_api.h"
 #include "counters.h"
 #include "profiler.h"
 #include "taskBlockRecorder.h"
@@ -628,6 +629,41 @@ TEST_F(TaskBlockRecorderTest, RotationRejectsEndWithoutStrandingLifecycle) {
   EXPECT_FALSE(result.get());
   EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_DROPPED_ROTATION));
   diagnosticSince(diagnostic_cursor, TaskBlockStage::EXIT_ACTIVITY_REJECTED);
+}
+
+TEST_F(TaskBlockRecorderTest, SpanActivatedBeforeExitRejectsTheInterval) {
+  ProfiledThread* current = ProfiledThread::initCurrentThreadSignalSafe();
+  ASSERT_NE(nullptr, current);
+  ThreadFilter filter;
+  WallClockBlockTracker tracker;
+  filter.setBlockTracker(&tracker);
+  filter.init("", true);
+  ThreadFilter::SlotID slot_id = filter.registerThread(current->tid());
+  ASSERT_GE(slot_id, 0);
+  current->setFilterSlotId(slot_id);
+  ContextApi::initializeContextTLS(current);
+  ASSERT_TRUE(isEligibleDuration(1, TSC::ticks()));
+  ProfilerTestAccessor::exchangeTaskBlockEnabled(true);
+  u64 token = tracker.enterBlockedRun(
+      &filter, slot_id, OSThreadState::SLEEPING, BlockRunOwner::TASK_BLOCK);
+  ASSERT_NE(0ULL, token);
+  Context untraced{};
+  ASSERT_TRUE(current->taskBlockEnter(token, 1, untraced));
+
+  auto* record = current->getOtelContextRecord();
+  record->span_id[7] = 0x77;
+  __atomic_store_n(&record->valid, 1, __ATOMIC_RELEASE);
+  bool recorded = recordTaskBlockAtExit(current, &filter, &tracker, nullptr, 0, token, 0, 0);
+  __atomic_store_n(&record->valid, 0, __ATOMIC_RELEASE);
+  record->span_id[7] = 0;
+  ProfiledThread::release();
+
+  EXPECT_FALSE(recorded);
+  EXPECT_EQ(0, g_record_calls.load(std::memory_order_acquire));
+  EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_SKIPPED_TRACE_CONTEXT));
+  EXPECT_EQ(0, Counters::getCounter(TASK_BLOCK_EMITTED));
+  EXPECT_EQ(BlockRunOwner::NONE, tracker.slotForId(slot_id)->activeBlockOwner());
+  diagnosticSince(diagnostic_cursor, TaskBlockStage::REJECT_TRACE_CONTEXT);
 }
 
 TEST_F(TaskBlockRecorderTest, StaleCachedFilterSlotIsSelfHealedBeforeExit) {
@@ -1841,6 +1877,47 @@ TEST_F(VirtualParkExitTest, ExitBeforeTheRecordingStartAndHugeElapsedAreRejected
       << "the duration conversion must not wrap into an eligible start";
   EXPECT_EQ(2, Counters::getCounter(TASK_BLOCK_VIRTUAL_SKIPPED_BEFORE_RECORDING));
   EXPECT_EQ(0, g_virtual_record_calls.load());
+}
+
+namespace {
+// Models a stop()/start() landing during the identity copy, then outlasting the park.
+bool restartDuringIdentityCopy(void* arg, VirtualThreadIdentity& identity) {
+  Profiler::instance()->setTaskBlockStartTicksForTest(TSC::ticks());
+  std::this_thread::sleep_for(std::chrono::milliseconds(*static_cast<int*>(arg)));
+  identity = VirtualThreadIdentity{77, "vt-77", 5};
+  return true;
+}
+
+bool failingIdentitySource(void*, VirtualThreadIdentity&) { return false; }
+}  // namespace
+
+TEST_F(VirtualParkExitTest, ParkEndedBeforeARestartDuringTheIdentityCopyIsRejected) {
+  Profiler::instance()->setTaskBlockStartTicksForTest(TSC::ticks() - 10 * TSC::frequency());
+  int copy_millis = 20;  // longer than the 2 ms park, so a late end stamp would fit in the restart
+  EXPECT_FALSE(recordVirtualParkExitFrom(1, nullptr, restartDuringIdentityCopy, &copy_millis,
+                                         2 * 1000 * 1000, 0, 0));
+  EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_VIRTUAL_SKIPPED_BEFORE_RECORDING));
+  EXPECT_EQ(0, g_virtual_record_calls.load());
+}
+
+TEST_F(VirtualParkExitTest, UndisturbedParkIsRecordedAfterTheIdentityCopy) {
+  Profiler::instance()->setTaskBlockStartTicksForTest(TSC::ticks() - 10 * TSC::frequency());
+  struct Source {
+    static bool fill(void*, VirtualThreadIdentity& identity) {
+      identity = VirtualThreadIdentity{9, "vt-9", 4};
+      return true;
+    }
+  };
+  EXPECT_TRUE(recordVirtualParkExitFrom(5, nullptr, Source::fill, nullptr, tenMillisNanos(), 0, 0));
+  EXPECT_EQ(1, g_virtual_record_calls.load());
+  EXPECT_EQ(5, g_virtual_record_tid);
+}
+
+TEST_F(VirtualParkExitTest, FailedIdentityCopyDropsThePark) {
+  EXPECT_FALSE(recordVirtualParkExitFrom(1, nullptr, failingIdentitySource, nullptr,
+                                         tenMillisNanos(), 0, 0));
+  EXPECT_EQ(0, g_virtual_record_calls.load());
+  EXPECT_EQ(0, Counters::getCounter(TASK_BLOCK_VIRTUAL_SKIPPED_BEFORE_RECORDING));
 }
 
 TEST_F(VirtualParkExitTest, ShortParkIsCountedTooShort) {

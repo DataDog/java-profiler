@@ -4,6 +4,7 @@
  */
 
 #include "taskBlockRecorder.h"
+#include "context_api.h"
 
 #include "context_api.h"
 #include "jvmSupport.h"
@@ -239,6 +240,14 @@ bool finishTaskBlockAtExit(ProfiledThread* current,
     return false;
   }
 
+  // The entry context was untraced; a span activated since then would put traced time in the interval.
+  u64 exit_span_id = 0, exit_root_span_id = 0;
+  if (ContextApi::get(exit_span_id, exit_root_span_id) && exit_span_id != 0) {
+    TASK_BLOCK_DIAGNOSTIC(REJECT_TRACE_CONTEXT, diagnostic_ptr, exit_span_id);
+    Counters::increment(TASK_BLOCK_SKIPPED_TRACE_CONTEXT);
+    return false;
+  }
+
   TASK_BLOCK_DIAGNOSTIC(EXIT_ELIGIBLE, diagnostic_ptr, 0);
   return recordTaskBlockIfEligible(
       current->tid(), thread, start_depth, start_ticks, end_ticks, context,
@@ -269,7 +278,6 @@ bool recordVirtualParkExit(int tid, jthread thread, const VirtualThreadIdentity&
   // start tick between the check below and the write.
   TaskBlockActivity activity;
   if (!activity.active() || !profiler->taskBlockEnabled()) return false;
-  if (end_ticks == 0) end_ticks = TSC::ticks();
   u64 recording_start = profiler->taskBlockStartTicks();
   u64 elapsed_ticks = nanosToTicks(elapsed_nanos);
   if (end_ticks < recording_start || end_ticks - recording_start < elapsed_ticks) {
@@ -282,6 +290,18 @@ bool recordVirtualParkExit(int tid, jthread thread, const VirtualThreadIdentity&
   return recordTaskBlockIfEligible(tid, thread, 1, end_ticks - elapsed_ticks, end_ticks, context,
                                    blocker, unblocking_span_id, OSThreadState::CONDVAR_WAIT,
                                    true, &identity);
+}
+
+bool recordVirtualParkExitFrom(int tid, jthread thread, VirtualParkIdentitySource source,
+                               void* source_arg, u64 elapsed_nanos, u64 blocker,
+                               u64 unblocking_span_id) {
+  // Before the identity copy: a stop()/start() during it must find the park ended before the
+  // new recording began, not stamped with a later end that fits inside it.
+  const u64 end_ticks = TSC::ticks();
+  VirtualThreadIdentity identity{0, nullptr, 0};
+  if (!source(source_arg, identity)) return false;
+  return recordVirtualParkExit(tid, thread, identity, elapsed_nanos, blocker, unblocking_span_id,
+                               end_ticks);
 }
 
 #ifdef UNIT_TEST

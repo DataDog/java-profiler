@@ -708,7 +708,8 @@ The virtual-thread park hook `JavaProfiler.virtualParkExit()` reports a complete
 park of the current virtual thread after it remounts. The caller times the park with
 `System.nanoTime()`, so the interval survives unmount and carrier migration. The hook
 returns `false` without a native call on a platform thread or a JDK without virtual
-threads. `recordVirtualParkExit()` ends the interval at `TSC::ticks()` and subtracts
+threads. `recordVirtualParkExitFrom()` samples `TSC::ticks()` before the name copy, so a
+concurrent restart rejects the park, and `recordVirtualParkExit()` subtracts
 the converted duration; only the duration crosses clocks. Under `TaskBlockActivity`,
 it rejects an interval that starts before `start()` enabled TaskBlocks and counts
 `task_block_virtual_skipped_before_recording`. It then applies the trace-context and
