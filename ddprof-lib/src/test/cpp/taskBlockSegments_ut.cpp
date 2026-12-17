@@ -729,3 +729,32 @@ TEST(JvmtiStateShowsBlockTest, ThreadThatLeftTheBlockingCallIsRejected) {
   EXPECT_FALSE(jvmtiStateShowsBlock(JVMTI_THREAD_STATE_PARKED, OSThreadState::SLEEPING,
                                     BlockRunOwner::JAVA));
 }
+
+// Fake stack infos follow the block state, so a parked run passes the JVMTI check.
+TEST_F(TaskBlockSegmentsTest, StacklessParkedRunIsReported) {
+  const u64 start = 10 * kMs;
+  ASSERT_NE(0ULL, tracker.enterBlockedRun(&filter, slot, OSThreadState::CONDVAR_WAIT,
+                                          BlockRunOwner::TASK_BLOCK, start));
+  RecordingSink sink;
+  ASSERT_EQ(1, dump(sink, start + 5 * kMs));
+  EXPECT_EQ(OSThreadState::CONDVAR_WAIT, sink.segments[0].event._observedBlockingState);
+}
+
+// A notified Object.wait reacquiring its monitor shows BLOCKED_ON_MONITOR_ENTER; emit() keeps
+// the Java-owned run and rejects the same state for a JVMTI-owned one.
+TEST_F(TaskBlockSegmentsTest, EmitAcceptsMonitorReacquisitionOnlyForJavaOwnedObjectWait) {
+  const u64 start = 10 * kMs;
+  for (BlockRunOwner owner : {BlockRunOwner::JAVA, BlockRunOwner::JVMTI}) {
+    u64 token = tracker.enterBlockedRun(&filter, slot, OSThreadState::OBJECT_WAIT, owner, start);
+    ASSERT_NE(0ULL, token);
+    const u64 dump_ticks = start + 5 * kMs;
+    RecordingSink sink;
+    OpenTaskBlockSegments segments(64);
+    segments.collectWithoutStacksForTest(&filter, &tracker, dump_ticks);
+    ASSERT_TRUE(segments.setJvmtiStateForTest(kTid, JVMTI_THREAD_STATE_BLOCKED_ON_MONITOR_ENTER));
+    EXPECT_EQ(owner == BlockRunOwner::JAVA ? 1 : 0,
+              segments.emit(&sink, &filter, &tracker, dump_ticks, false))
+        << "owner " << static_cast<int>(owner);
+    exitRun(token);
+  }
+}

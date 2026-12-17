@@ -33,35 +33,52 @@ void OpenTaskBlockSegments::collect(ThreadFilter* registry, WallClockBlockTracke
   captureStacks();
 }
 
+static jint expectedJvmtiState(OSThreadState state);
+
 #ifdef UNIT_TEST
 void OpenTaskBlockSegments::collectWithoutStacksForTest(ThreadFilter* registry,
                                                         WallClockBlockTracker* tracker,
                                                         u64 now_ticks, bool final_dump, size_t cap,
                                                         const std::vector<int>& stack_rejected_tids) {
   selectCandidates(registry, tracker, now_ticks, captureLimit(final_dump, cap));
-  // Fake JVMTI infos through the production check: SLEEPING with a frame, or no frame.
+  // Fake JVMTI infos through the production check: the expected state with a frame, or no frame.
   _test_stack_infos.assign(_candidates.size(), jvmtiStackInfo{});
   for (size_t i = 0; i < _candidates.size(); i++) {
     bool rejected = std::find(stack_rejected_tids.begin(), stack_rejected_tids.end(),
                               _candidates[i].tid) != stack_rejected_tids.end();
-    _test_stack_infos[i].state = JVMTI_THREAD_STATE_SLEEPING;
+    WallClockBlockTracker::BlockState* block = tracker->slotForId(_candidates[i].slot);
+    _test_stack_infos[i].state =
+        expectedJvmtiState(block != nullptr ? block->activeBlockState() : OSThreadState::UNKNOWN);
     _test_stack_infos[i].frame_count = rejected ? 0 : 1;
     _candidates[i].stack = static_cast<int>(i);
   }
   _stacks = _test_stack_infos.data();
 }
+
+bool OpenTaskBlockSegments::setJvmtiStateForTest(int tid, jint jvmti_state) {
+  for (const Candidate& candidate : _candidates) {
+    if (candidate.tid == tid && candidate.stack >= 0) {
+      _test_stack_infos[candidate.stack].state = jvmti_state;
+      return true;
+    }
+  }
+  return false;
+}
 #endif
 
 // The emit() rejections that need no stack. Selection applies them too, so a segment that
 // emit() would skip without advancing cannot take a cap slot ahead of an eligible one.
+// Outputs the block state and, when owner is non-null, the run owner for the JVMTI check.
 static bool reportableSegment(ThreadFilter* registry, WallClockBlockTracker* tracker,
                               ThreadFilter::SlotID slot, int tid,
                               const WallClockBlockTracker::OpenSegment& segment,
-                              OSThreadState& state, BlockRunOwner& owner) {
+                              OSThreadState& state, BlockRunOwner* owner = nullptr) {
   ThreadFilter::Slot* identity = registry->activeSlotForId(slot, tid);
   WallClockBlockTracker::BlockState* block = tracker->slotForId(slot);
   state = block != nullptr ? block->activeBlockState() : OSThreadState::UNKNOWN;
-  owner = block != nullptr ? block->activeBlockOwner() : BlockRunOwner::NONE;
+  if (owner != nullptr) {
+    *owner = block != nullptr ? block->activeBlockOwner() : BlockRunOwner::NONE;
+  }
   return identity != nullptr && state != OSThreadState::UNKNOWN &&
          block->blockGeneration() == segment.generation() &&
          block->activeBlockRemainedOutsideContextWindow(identity);
@@ -75,8 +92,7 @@ void OpenTaskBlockSegments::selectCandidates(ThreadFilter* registry, WallClockBl
     ThreadFilter::Slot* identity = registry->slotForId(slot);
     int tid = identity != nullptr ? identity->nativeTid() : -1;
     OSThreadState state;
-    BlockRunOwner owner;
-    if (tid < 0 || !reportableSegment(registry, tracker, slot, tid, segment, state, owner)) return;
+    if (tid < 0 || !reportableSegment(registry, tracker, slot, tid, segment, state)) return;
     u64 last_capture = tracker->segmentAttempt(slot, segment.generation());
     _candidates.push_back({slot, tid, segment, std::max(last_capture, segment.start), -1});
   });
@@ -182,7 +198,8 @@ int OpenTaskBlockSegments::emit(TaskBlockSegmentSink* sink, ThreadFilter* regist
     OSThreadState state;
     BlockRunOwner owner;
     // Same rejections as the exit: a context crossing or a too-short segment.
-    if (!reportableSegment(registry, tracker, candidate.slot, candidate.tid, segment, state, owner) ||
+    if (!reportableSegment(registry, tracker, candidate.slot, candidate.tid, segment, state,
+                           &owner) ||
         !blockedInJvmti(candidate, state, owner) ||
         checkTaskBlockDuration(segment.start, dump_ticks) != TaskBlockDurationCheck::ELIGIBLE) {
       continue;
