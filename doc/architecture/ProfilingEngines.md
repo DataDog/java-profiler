@@ -733,6 +733,7 @@ the segment, so a long block contributes to every chunk it spans:
    the open parts up to the tick of that capture and closes every segment, so a later
    exit reports nothing. The cutoff keeps a thread that unblocked during teardown, after
    its exit callback was disabled, from being reported as blocked until the final emit.
+   Time from the capture to the final chunk is not reported, also for threads still blocked.
 
 The segment's `control` word packs the run generation, an ADVANCED bit and the
 index of the live entry in `start[2]`. Generation 0 means closed. Only the dump or
