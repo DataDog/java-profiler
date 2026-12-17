@@ -112,6 +112,9 @@ def evaluate_sha(sha, client):
     try:
         roster = cogate.load_roster(cogate.ROSTER_PATH)
     except gate.ApiError:
+        # roster stays None: every labeled PR below fails with
+        # "owner roster unreadable" — an unreadable roster can never
+        # satisfy the label's approval requirement.
         pass
     decisions = []
     approved_prs = []
