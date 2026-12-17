@@ -717,6 +717,8 @@ protected:
 
   void TearDown() override {
     NativeIoRollbackQualificationTest::TearDown();
+    // stageLibraries() never ran when SetUp failed first.
+    if (staged[0] == '\0') return;
     for (const char* name : LIBRARIES) {
       char path[PATH_MAX];
       snprintf(path, sizeof(path), "%s/%s", staged, name);
