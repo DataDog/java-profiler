@@ -129,6 +129,7 @@ JAVA_TEST_HOME=/path/to/test/jdk ./.claude/commands/build-and-summarize :ddprof-
   the Maven Central artifacts are live. The GitLab tag pipeline notifies
   `#java-profiler-lib` when GitHub records a new draft or an asset job failure
   leaves a draft — see [doc/building/ReleaseTrain.md](doc/building/ReleaseTrain.md).
+- Speedlab overhead benchmarks: manual child pipelines, see [doc/building/SpeedlabBenchmarks.md](doc/building/SpeedlabBenchmarks.md).
 - Code quality: `spotlessApply` before committing (CI fails on `spotlessCheck`),
   `qualityChecks` (source invariants, copyright headers, `CLAUDE.md` and the native-code
   stubs), `scanBuild` (Linux only), `:ddprof-stresstest:runStressTests`,
@@ -150,10 +151,6 @@ debug symbols via `buildDebug`, memory errors via ASan, suppressions in
 `gradle/sanitizers/*.supp`, and `sudo sysctl vm.mmap_rnd_bits=28` if ASan crashes occur.
 
 ## Build System Architecture
-
-The optional Speedlab parent benchmark jobs require `build-artifact` from the same
-pipeline. Keep the Speedlab template include and checkout at the same reviewed full
-SHA. See [Speedlab Benchmarks](doc/building/SpeedlabBenchmarks.md) for job rules and result checks.
 
 Custom Kotlin-based native build plugin (`build-logic/`) instead of Gradle's
 `cpp-library`/`cpp-application` plugins; it invokes `clang++`/`g++` directly. Build
