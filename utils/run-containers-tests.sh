@@ -1365,10 +1365,11 @@ if [[ "$JDK_VERSION" == *-zing && -z "$GTEST_TASK" ]]; then
     if ! $SHELL_MODE && $MOUNT_MODE; then
         EVIDENCE_BACKUP='for evidence_path in ddprof-test/build/test-results flake-evidence ci-outcome build/logs/attempt.log; do
     if [ -e "$evidence_path" ]; then
-        # --backup=numbered keeps the evidence of successive runs; -T prevents
-        # nesting when a same-named backup directory already exists.
-        evidence_backup="${evidence_path}.pre-zing"
-        if ! mv -T --backup=numbered -- "$evidence_path" "$evidence_backup"; then
+        # A unique backup name per invocation: two concurrent mounted runs
+        # against the same checkout must not displace the backup of the
+        # other run; -T prevents nesting when the unique name still exists.
+        evidence_backup="${evidence_path}.pre-zing.$$.${RANDOM}"
+        if ! mv -T -- "$evidence_path" "$evidence_backup"; then
             echo "Error: could not back up $evidence_path to $evidence_backup" >&2
             exit 1
         fi
