@@ -19,6 +19,8 @@
 #define _J9_J9WALLCLOCK_H
 
 #include "engine.h"
+#include "guards.h"
+#include "threadExitRegistry.h"
 #include <pthread.h>
 
 class J9WallClock : public Engine {
@@ -28,17 +30,25 @@ private:
 
   bool _sample_idle_threads;
   int _max_stack_depth;
-  volatile bool _running;
+  volatile bool _running = false;
   pthread_t _thread;
 
   static void *threadEntry(void *wall_clock) {
     ((J9WallClock *)wall_clock)->timerLoop();
+    // Block before the exit mark: a sampler must not fault on the marked
+    // identity (see Profiler::onThreadEnd).
+    blockProfilingForExit();
+    ThreadExitRegistry::markCurrent();
     return NULL;
   }
 
   void timerLoop();
 
 public:
+#ifdef UNIT_TEST
+  static bool _force_create_failure_for_test;
+  bool runningForTest() const { return _running; }
+#endif
   const char *units() { return "ns"; }
 
   const char *name() {
