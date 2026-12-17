@@ -634,6 +634,60 @@ protected:
 
 NativeIoRollbackQualificationTest* NativeIoRollbackQualificationTest::current = nullptr;
 
+TEST_F(NativeIoRollbackQualificationTest, InitialAdmissionRollbackDisablesEitherOwnerAndAllowsReinstall) {
+  for (int owners : {1, 2, 3}) {
+    SCOPED_TRACE(owners);
+    NativeSocketInterposer::instance()->setActiveForTest((owners & 1) != 0);
+    NativeSocketSampler::setActiveForTest((owners & 2) != 0);
+    failure_calls = 0;
+    partial_write_seen = false;
+    previous_failure = LibraryPatcher::exchangeSocketImportFailureForTest(failRead);
+    failure_installed = true;
+    bool installed = LibraryPatcher::patch_socket_functions();
+    LibraryPatcher::exchangeSocketImportFailureForTest(previous_failure);
+    failure_installed = false;
+    EXPECT_FALSE(installed);
+    EXPECT_EQ(1, failure_calls);
+    EXPECT_TRUE(partial_write_seen);
+    expectSlots(false);
+    expectPublishedForwarders();
+    EXPECT_EQ(0, LibraryPatcher::socket_patch_count_for_test());
+    EXPECT_EQ(0, LibraryPatcher::socket_library_count_for_test());
+    EXPECT_FALSE(LibraryPatcher::_socket_active.load(std::memory_order_acquire));
+    EXPECT_FALSE(NativeSocketInterposer::instance()->active());
+    EXPECT_FALSE(NativeSocketSampler::active());
+    char buffer = 0;
+    errno = 0;
+    EXPECT_EQ(-1, NativeSocketInterposer::read_hook(-1, &buffer, 1));
+    EXPECT_EQ(EBADF, errno);
+    errno = 0;
+    EXPECT_EQ(-1, NativeSocketSampler::read_hook(-1, &buffer, 1));
+    EXPECT_EQ(EBADF, errno);
+
+    NativeSocketInterposer::instance()->setActiveForTest((owners & 1) != 0);
+    NativeSocketSampler::setActiveForTest((owners & 2) != 0);
+    ASSERT_TRUE(LibraryPatcher::patch_socket_functions());
+    expectSlots(true);
+    expectPublishedForwarders();
+    EXPECT_TRUE(LibraryPatcher::_socket_active.load(std::memory_order_acquire));
+    EXPECT_EQ((owners & 1) != 0, NativeSocketInterposer::instance()->active());
+    EXPECT_EQ((owners & 2) != 0, NativeSocketSampler::active());
+    EXPECT_EQ(2, LibraryPatcher::socket_patch_count_for_test());
+    EXPECT_EQ(1, LibraryPatcher::socket_library_count_for_test());
+    // Reverse the inherited transaction test's two-owner stop order.
+    NativeSocketSampler::instance()->stop();
+    expectSlots((owners & 1) != 0);
+    EXPECT_EQ((owners & 1) != 0,
+              LibraryPatcher::_socket_active.load(std::memory_order_acquire));
+    NativeSocketInterposer::instance()->stop();
+    expectSlots(false);
+    EXPECT_EQ(0, LibraryPatcher::socket_patch_count_for_test());
+    EXPECT_EQ(0, LibraryPatcher::socket_library_count_for_test());
+  }
+}
+
+// Last in the file: the unlinked libraries stay in Libraries' cache under their staging path,
+// and a later libjava.so lookup in this process would resolve to them.
 class NativeIoUnlinkedLibraryQualificationTest : public NativeIoRollbackQualificationTest {
 protected:
   static constexpr const char* LIBRARIES[] = {"libjava.so", "libnet.so"};
@@ -689,58 +743,6 @@ TEST_F(NativeIoUnlinkedLibraryQualificationTest, PatchesMappedJdkLibrariesWhoseF
   expectSlots(true);
   EXPECT_EQ(2, LibraryPatcher::socket_patch_count_for_test());
   EXPECT_EQ(1, LibraryPatcher::socket_library_count_for_test());
-}
-
-TEST_F(NativeIoRollbackQualificationTest, InitialAdmissionRollbackDisablesEitherOwnerAndAllowsReinstall) {
-  for (int owners : {1, 2, 3}) {
-    SCOPED_TRACE(owners);
-    NativeSocketInterposer::instance()->setActiveForTest((owners & 1) != 0);
-    NativeSocketSampler::setActiveForTest((owners & 2) != 0);
-    failure_calls = 0;
-    partial_write_seen = false;
-    previous_failure = LibraryPatcher::exchangeSocketImportFailureForTest(failRead);
-    failure_installed = true;
-    bool installed = LibraryPatcher::patch_socket_functions();
-    LibraryPatcher::exchangeSocketImportFailureForTest(previous_failure);
-    failure_installed = false;
-    EXPECT_FALSE(installed);
-    EXPECT_EQ(1, failure_calls);
-    EXPECT_TRUE(partial_write_seen);
-    expectSlots(false);
-    expectPublishedForwarders();
-    EXPECT_EQ(0, LibraryPatcher::socket_patch_count_for_test());
-    EXPECT_EQ(0, LibraryPatcher::socket_library_count_for_test());
-    EXPECT_FALSE(LibraryPatcher::_socket_active.load(std::memory_order_acquire));
-    EXPECT_FALSE(NativeSocketInterposer::instance()->active());
-    EXPECT_FALSE(NativeSocketSampler::active());
-    char buffer = 0;
-    errno = 0;
-    EXPECT_EQ(-1, NativeSocketInterposer::read_hook(-1, &buffer, 1));
-    EXPECT_EQ(EBADF, errno);
-    errno = 0;
-    EXPECT_EQ(-1, NativeSocketSampler::read_hook(-1, &buffer, 1));
-    EXPECT_EQ(EBADF, errno);
-
-    NativeSocketInterposer::instance()->setActiveForTest((owners & 1) != 0);
-    NativeSocketSampler::setActiveForTest((owners & 2) != 0);
-    ASSERT_TRUE(LibraryPatcher::patch_socket_functions());
-    expectSlots(true);
-    expectPublishedForwarders();
-    EXPECT_TRUE(LibraryPatcher::_socket_active.load(std::memory_order_acquire));
-    EXPECT_EQ((owners & 1) != 0, NativeSocketInterposer::instance()->active());
-    EXPECT_EQ((owners & 2) != 0, NativeSocketSampler::active());
-    EXPECT_EQ(2, LibraryPatcher::socket_patch_count_for_test());
-    EXPECT_EQ(1, LibraryPatcher::socket_library_count_for_test());
-    // Reverse the inherited transaction test's two-owner stop order.
-    NativeSocketSampler::instance()->stop();
-    expectSlots((owners & 1) != 0);
-    EXPECT_EQ((owners & 1) != 0,
-              LibraryPatcher::_socket_active.load(std::memory_order_acquire));
-    NativeSocketInterposer::instance()->stop();
-    expectSlots(false);
-    EXPECT_EQ(0, LibraryPatcher::socket_patch_count_for_test());
-    EXPECT_EQ(0, LibraryPatcher::socket_library_count_for_test());
-  }
 }
 
 } // namespace

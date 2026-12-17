@@ -67,7 +67,9 @@ public class NativeIoErrnoTest extends AbstractProfilerTest {
             + " — see the CI runner image configuration");
   }
 
-  /** A soft limit of at most 65536 must skip the high-FD pass even when the hard limit is higher. */
+  /**
+   * A soft limit of at most 65536 must skip the high-FD pass even when the hard limit is higher.
+   */
   @Test
   public void lowSoftFdLimitRunsOnlyTheLowFdPass() {
     assertEquals(
