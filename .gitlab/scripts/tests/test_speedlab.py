@@ -212,6 +212,7 @@ class ArtifactHandoffTest(unittest.TestCase):
     def preflight(self, checkout, **overrides):
         env = {'PATH': os.defpath, 'CI_PROJECT_DIR': str(checkout),
                'CLEANUP': 'true', 'GIT_STRATEGY': 'clone'} | overrides
+        env = {key: value for key, value in env.items() if value is not None}
         return subprocess.run(['bash', ROOT / '.gitlab/benchmarks/check-speedlab-artifact.sh'],
                               cwd=self.work, env=env, text=True, capture_output=True)
 
@@ -233,17 +234,22 @@ class ArtifactHandoffTest(unittest.TestCase):
                     self.assertEqual(jar.read('com/datadoghq/profiler/JavaProfiler.class'), payload)
 
     def test_release_and_snapshot_versions(self):
-        for version in ('1.52.0', '1.52.0-SNAPSHOT'):
+        for version in ('1.52.0', '1.52.0-SNAPSHOT', '1.52.0-rc.1-SNAPSHOT', '1.52.0-a_b-c-SNAPSHOT'):
             with self.subTest(version=version):
                 result = self.preflight(self.fixture(version, b'candidate', version))
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertTrue(result.stdout.strip().endswith(str(LIBS / f'ddprof-{version}.jar')))
+        checkout = self.fixture('no-final-newline', b'candidate')
+        (checkout / 'version.txt').write_text(f'com.datadoghq:ddprof:{VERSION}')
+        result = self.preflight(checkout)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_missing_or_invalid_download(self):
         checkout = self.fixture('invalid', b'candidate')
         for value in ('', f'com.datadoghq:ddprof:{VERSION}\n' * 2,
                       f'com.datadoghq:other:{VERSION}\n', 'com.datadoghq:ddprof:1/../../wrong\n',
                       'com.datadoghq:ddprof:1.52\n', 'com.datadoghq:ddprof:1.52.0-feature\n',
+                      'com.datadoghq:ddprof:1x52.0\n', 'com.datadoghq:ddprof:1.52x0\n',
                       # compute-version.sh keeps '+' from a branch name; Speedlab rejects that version.
                       'com.datadoghq:ddprof:1.52.0-feature+x-SNAPSHOT\n'):
             with self.subTest(value=value):
@@ -275,6 +281,7 @@ class ArtifactHandoffTest(unittest.TestCase):
         checkout = self.fixture('settings', b'candidate')
         self.rejects(checkout, 'CLEANUP must be true', CLEANUP='false')
         self.rejects(checkout, 'GIT_STRATEGY must be clone', GIT_STRATEGY='none')
+        self.rejects(checkout, 'CI_PROJECT_DIR is required', CI_PROJECT_DIR=None)
 
 
 if __name__ == '__main__':
