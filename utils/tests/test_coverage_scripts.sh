@@ -686,13 +686,20 @@ expect_contains "C++ report uploaded without summary" "$COVERAGE_WF" "hashFiles(
 expect_not_contains "no run cancels another" "$COVERAGE_WF" "cancel-in-progress"
 expect_not_contains "no temporary pull_request trigger" "$COVERAGE_WF" "pull_request"
 expect_contains "release calls coverage informationally" "$RELEASE_WF" "informational: true"
-expect_contains "release coverage honors skip_tests" "$RELEASE_WF" "(inputs.skip_tests != true || inputs.dry_run == true)"
+expect_contains "release coverage honors skip_tests, dry run or not" "$RELEASE_WF" "if: \${{ inputs.release_type != 'retag' && inputs.skip_tests != true }}"
 notes_job=$(sed -n '/^  coverage-release-notes:/,/^  create-release:/p' "$WF_DIR/release-validated.yml")
 expect_contains "release notes job waits for the release and coverage" "$notes_job" "needs: [validate-inputs, create-release, coverage]"
-expect_contains "release notes only after a real release" "$notes_job" "needs.create-release.result == 'success' && needs.coverage.result == 'success' && inputs.dry_run != true"
+expect_contains "release notes only after a real release" "$notes_job" "needs.create-release.result == 'success' && inputs.dry_run != true && (inputs.release_type == 'retag' || needs.coverage.result == 'success')"
 expect_contains "release notes job is informational" "$notes_job" "continue-on-error: true"
-expect_contains "release notes skip a missing report" "$notes_job" "if: \${{ hashFiles('merged/summary.md') != '' }}"
+expect_contains "release notes skip a missing report" "$notes_job" "hashFiles('merged/summary.md') != ''"
 expect_contains "release notes use the script" "$notes_job" "./utils/post-coverage-release-notes.sh --tag=\"v_\${RELEASE_VERSION}\""
+expect_contains "a retag removes the stale coverage section" "$notes_job" "if: \${{ inputs.release_type == 'retag' }}"
+expect_contains "retag removal uses --remove" "$notes_job" '--tag="v_${RELEASE_VERSION}" --remove'
+expect_contains "notes verify the release commit" "$notes_job" '--commit="$RELEASE_COMMIT"'
+expect_contains "merge retry sees every attempt" "$COVERAGE_WF" "jobs?filter=all"
+expect_contains "no-export runs still list the missing cells" "$COVERAGE_WF" 'no cell exported'
+expect_contains "cell artifacts are replaceable on re-run" "$(cat "$SCRIPT_DIR/../../.github/actions/coverage_cell/action.yml")" "overwrite: true"
+expect_contains "merged artifact is replaceable on re-run" "$COVERAGE_WF" "overwrite: true"
 create_needs=$(grep -F 'needs: [validate-inputs, pre-release-tests, pre-release-slow-tests]' "$WF_DIR/release-validated.yml" || true)
 [[ -n "$create_needs" ]] && pass || fail "create-release needs list changed; update this test"
 expect_not_contains "create-release does not wait for coverage" "$create_needs" "coverage"
@@ -704,7 +711,7 @@ mkdir -p "$rn/merged" "$rn/bin"
 cat > "$rn/merged/summary.md" <<'SUMMARY'
 # Merged coverage
 
-- Commit: `abc123`
+- Commit: `0123456789abcdef0123456789abcdef01234567`
 
 | libc | arch | jdk |
 |---|---|---|
@@ -742,9 +749,10 @@ chmod +x "$rn/bin/gh"
 export RN_STATE="$rn/state"
 mkdir -p "$RN_STATE"
 printf '## What is Changed\n* a fix\n' > "$RN_STATE/body"
+RN_SHA=0123456789abcdef0123456789abcdef01234567
 run_notes() { PATH="$rn/bin:$PATH" "$NOTES" "$@" 2>&1; }
 
-out=$(run_notes --tag=v_1.2.3 --merged-dir="$rn/merged" --run-url=https://github.com/o/r/actions/runs/9 --poll=1 --timeout=2)
+out=$(run_notes --commit="$RN_SHA" --tag=v_1.2.3 --merged-dir="$rn/merged" --run-url=https://github.com/o/r/actions/runs/9 --poll=1 --timeout=2)
 body=$(cat "$RN_STATE/body")
 expect_contains "notes keep the generated body" "$body" "* a fix"
 expect_contains "notes get a coverage section" "$body" "## Test coverage"
@@ -754,7 +762,7 @@ expect_contains "summary totals are included" "$body" "lines: 87.0% (29711 out o
 expect_not_contains "summary title is dropped" "$body" "# Merged coverage"
 expect_contains "edit targets the tag" "$(cat "$RN_STATE/calls")" "release edit v_1.2.3 --notes-file"
 
-run_notes --tag=v_1.2.3 --merged-dir="$rn/merged" --poll=1 --timeout=2 >/dev/null
+run_notes --commit="$RN_SHA" --tag=v_1.2.3 --merged-dir="$rn/merged" --poll=1 --timeout=2 >/dev/null
 body=$(cat "$RN_STATE/body")
 [[ $(grep -c 'coverage-report:start' <<< "$body") -eq 1 && $(grep -c '^## Test coverage' <<< "$body") -eq 1 ]] \
   && pass || fail "a second run did not replace the coverage section"
@@ -762,19 +770,49 @@ expect_contains "a second run keeps the generated body" "$body" "* a fix"
 expect_not_contains "a second run drops the old run link" "$body" "workflow run"
 
 printf '' > "$RN_STATE/body"
-run_notes --tag=v_1.2.3 --merged-dir="$rn/merged" --poll=1 --timeout=2 >/dev/null
+run_notes --commit="$RN_SHA" --tag=v_1.2.3 --merged-dir="$rn/merged" --poll=1 --timeout=2 >/dev/null
 [[ "$(head -n 1 "$RN_STATE/body")" == "<!-- coverage-report:start -->" ]] && pass || fail "empty notes did not start with the section"
+
+# A report of another commit is refused, and so are a short or missing commit.
+printf '## What is Changed\n* a fix\n' > "$RN_STATE/body"; : > "$RN_STATE/calls"
+if out=$(run_notes --tag=v_1.2.3 --commit=ffffffffffffffffffffffffffffffffffffffff --merged-dir="$rn/merged" --poll=1 --timeout=1); then
+  fail "a report of another commit was accepted"
+else
+  expect_contains "report of another commit is refused" "$out" "not on ffffffffffffffffffffffffffffffffffffffff"
+  expect_not_contains "no edit for another commit" "$(cat "$RN_STATE/calls")" "release edit"
+fi
+if out=$(run_notes --tag=v_1.2.3 --commit=0123456 --merged-dir="$rn/merged"); then fail "a short commit was accepted"; else expect_contains "commit must be a full SHA" "$out" "--commit must be the full 40-character SHA"; fi
+if out=$(run_notes --tag=v_1.2.3 --merged-dir="$rn/merged"); then fail "a missing commit was accepted"; else expect_contains "commit is required" "$out" "--commit must be the full 40-character SHA"; fi
+
+# A start marker without an end marker (hand-edited notes) aborts instead of cutting the text after it.
+printf 'intro\n<!-- coverage-report:start -->\nhand-written text\n' > "$RN_STATE/body"; : > "$RN_STATE/calls"
+if out=$(run_notes --tag=v_1.2.3 --commit="$RN_SHA" --merged-dir="$rn/merged" --poll=1 --timeout=1); then
+  fail "notes with an unclosed marker were edited"
+else
+  expect_contains "unclosed marker is reported" "$out" "start marker without an end marker"
+  expect_not_contains "unclosed marker leaves the notes alone" "$(cat "$RN_STATE/calls")" "release edit"
+  expect_contains "unclosed marker keeps the text" "$(cat "$RN_STATE/body")" "hand-written text"
+fi
+
+# --remove cuts the section out and keeps the rest; it needs no report.
+printf '## What is Changed\n* a fix\n' > "$RN_STATE/body"
+run_notes --tag=v_1.2.3 --commit="$RN_SHA" --merged-dir="$rn/merged" --poll=1 --timeout=1 >/dev/null
+out=$(run_notes --tag=v_1.2.3 --remove --poll=1 --timeout=1)
+expect_contains "remove reports" "$out" "Coverage section removed from the notes of v_1.2.3"
+expect_not_contains "remove drops the section" "$(cat "$RN_STATE/body")" "Test coverage"
+expect_not_contains "remove drops the markers" "$(cat "$RN_STATE/body")" "coverage-report"
+expect_contains "remove keeps the generated body" "$(cat "$RN_STATE/body")" "* a fix"
 
 # The release appears after two polls: the script waits for it.
 mkdir -p "$rn/state2"
 printf 'notes\n' > "$rn/state2/body"
-out=$(RN_STATE="$rn/state2" RN_APPEAR=3 run_notes --tag=v_1.2.4 --merged-dir="$rn/merged" --poll=1 --timeout=10)
+out=$(RN_STATE="$rn/state2" RN_APPEAR=3 run_notes --commit="$RN_SHA" --tag=v_1.2.4 --merged-dir="$rn/merged" --poll=1 --timeout=10)
 expect_contains "waits for the release" "$out" "Coverage report added to the notes of v_1.2.4"
 [[ $(cat "$rn/state2/views") -ge 3 ]] && pass || fail "did not poll until the release existed"
 
 # No release within the timeout: fail, and do not edit anything.
 mkdir -p "$rn/state3"
-if out=$(RN_STATE="$rn/state3" run_notes --tag=v_1.2.5 --merged-dir="$rn/merged" --poll=1 --timeout=1); then
+if out=$(RN_STATE="$rn/state3" run_notes --commit="$RN_SHA" --tag=v_1.2.5 --merged-dir="$rn/merged" --poll=1 --timeout=1); then
   fail "a missing release was accepted"
 else
   expect_contains "times out on a missing release" "$out" "release v_1.2.5 did not exist after 1s"
@@ -782,12 +820,12 @@ else
 fi
 
 for bad in "1.2.3" "v_1.2" "v_1.2.3;x" "v_1.2.3 --draft" ""; do
-  if run_notes --tag="$bad" --merged-dir="$rn/merged" --poll=1 --timeout=1 >/dev/null; then fail "tag [$bad] was accepted"; else pass; fi
+  if run_notes --commit="$RN_SHA" --tag="$bad" --merged-dir="$rn/merged" --poll=1 --timeout=1 >/dev/null; then fail "tag [$bad] was accepted"; else pass; fi
 done
 mkdir -p "$rn/empty"
-if out=$(run_notes --tag=v_1.2.3 --merged-dir="$rn/empty"); then fail "dir without summary was accepted"; else expect_contains "needs summary.md" "$out" "must hold the summary.md"; fi
-if out=$(run_notes --tag=v_1.2.3 --merged-dir="$rn/merged" --run-url="javascript:x"); then fail "non-https run url was accepted"; else expect_contains "run url must be https" "$out" "must be an https URL"; fi
-if out=$(run_notes --tag=v_1.2.3 --merged-dir="$rn/merged" --poll=0); then fail "zero poll was accepted"; else expect_contains "poll must be positive" "$out" "--poll at least 1"; fi
+if out=$(run_notes --commit="$RN_SHA" --tag=v_1.2.3 --merged-dir="$rn/empty"); then fail "dir without summary was accepted"; else expect_contains "needs summary.md" "$out" "must hold the summary.md"; fi
+if out=$(run_notes --commit="$RN_SHA" --tag=v_1.2.3 --merged-dir="$rn/merged" --run-url="javascript:x"); then fail "non-https run url was accepted"; else expect_contains "run url must be https" "$out" "must be an https URL"; fi
+if out=$(run_notes --commit="$RN_SHA" --tag=v_1.2.3 --merged-dir="$rn/merged" --poll=0); then fail "zero poll was accepted"; else expect_contains "poll must be positive" "$out" "--poll at least 1"; fi
 
 echo "$TESTS tests, $FAILED failed"
 [[ $FAILED -eq 0 ]]

@@ -115,7 +115,7 @@ on, and the script rebuilds it when that base image changes.
 before the report, so that cell exports no C++ tracefile.
 
 ```bash
-./utils/run-containers-tests.sh --libc=musl --arch=aarch64 --jdk=21 --coverage-out=build/cov/musl-aarch64-21
+./utils/run-containers-tests.sh --libc=musl --arch=aarch64 --jdk=21 --test-max-heap=2g --coverage-out=build/cov/musl-aarch64-21
 ```
 
 ## Merging Platforms
@@ -162,7 +162,7 @@ what each cell left out. Musl aarch64 and a
 schedule are not wired up.
 
 `release-validated.yml` calls the same workflow on the release commit (`target_sha`) with
-`informational: true`, also on a dry run (a dry run creates no release, so it only produces the report). `create-release` does not depend on it, and the flag turns a failed
+`informational: true`, also on a dry run (a dry run creates no release, so it only produces the report); an explicit `skip_tests` skips coverage on a dry run too. `create-release` does not depend on it, and the flag turns a failed
 cell or merge into a success, so a coverage failure never blocks the release. The
 `cache-jdks` call job cannot take `continue-on-error`: if the JDK cache fails, the run
 concludes as failed. The run also stays open until coverage finishes (up to about 3.5 hours, the timeout of a cell plus the merge),
@@ -175,6 +175,6 @@ After a real release, the `coverage-release-notes` job of `release-validated.yml
 `utils/post-coverage-release-notes.sh` on the release's `coverage-merged` artifact. It adds a
 "Test coverage" section to the GitHub release notes, replacing its own section on a re-run. The
 job is informational (`continue-on-error`), so a failure never fails the release run, and it is
-skipped on dry runs, retags and emergency releases (`skip_tests`). It runs from the dispatched
+skipped on dry runs and emergency releases (`skip_tests`). After a retag it removes the section instead, because the draft keeps its notes while the release moves to another commit. It runs from the dispatched
 ref, so a patch branch that predates the script gets no section. The run keeps the report
 (artifacts expire after the repository's retention period); the notes keep its numbers.

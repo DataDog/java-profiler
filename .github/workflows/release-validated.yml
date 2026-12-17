@@ -287,12 +287,11 @@ jobs:
 
   # Informational: create-release does not need this job, and `informational` keeps a failed
   # cell from failing the run that release-train.yml monitors. A call job cannot take
-  # continue-on-error itself.
-  # It also runs on a dry run, which yields a coverage report without creating a release.
+  # continue-on-error itself. A dry run measures too, which yields a report without a release.
   coverage:
     needs: validate-inputs
-    # An emergency release (skip_tests) must not wait for coverage; a dry run still measures.
-    if: ${{ inputs.release_type != 'retag' && (inputs.skip_tests != true || inputs.dry_run == true) }}
+    # An explicit skip_tests, on a dry run as well as on an emergency release, must not wait for coverage.
+    if: ${{ inputs.release_type != 'retag' && inputs.skip_tests != true }}
     uses: ./.github/workflows/coverage.yml
     with:
       ref: ${{ needs.validate-inputs.outputs.target_sha }}
@@ -301,9 +300,11 @@ jobs:
 
   # Informational like the coverage job: continue-on-error keeps a failure here from failing the
   # run that release-train.yml monitors. It waits for the draft release that the tag push creates.
+  # A retag moves the release to another commit and the draft keeps its notes, so the section of
+  # the old commit is removed.
   coverage-release-notes:
     needs: [validate-inputs, create-release, coverage]
-    if: ${{ !cancelled() && needs.create-release.result == 'success' && needs.coverage.result == 'success' && inputs.dry_run != true }}
+    if: ${{ !cancelled() && needs.create-release.result == 'success' && inputs.dry_run != true && (inputs.release_type == 'retag' || needs.coverage.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     continue-on-error: true
@@ -312,7 +313,14 @@ jobs:
       actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Remove the coverage section after a retag
+        if: ${{ inputs.release_type == 'retag' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ needs.validate-inputs.outputs.release_version }}
+        run: ./utils/post-coverage-release-notes.sh --tag="v_${RELEASE_VERSION}" --remove
       - name: Download merged coverage
+        if: ${{ inputs.release_type != 'retag' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         # The merge job may have produced no report; the next step then does nothing.
         continue-on-error: true
@@ -320,13 +328,14 @@ jobs:
           name: coverage-merged
           path: merged
       - name: Add coverage to the release notes
-        if: ${{ hashFiles('merged/summary.md') != '' }}
+        if: ${{ inputs.release_type != 'retag' && hashFiles('merged/summary.md') != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ needs.validate-inputs.outputs.release_version }}
+          RELEASE_COMMIT: ${{ needs.validate-inputs.outputs.target_sha }}
         run: |
-          ./utils/post-coverage-release-notes.sh --tag="v_${RELEASE_VERSION}" --merged-dir=merged \
-            --run-url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          ./utils/post-coverage-release-notes.sh --tag="v_${RELEASE_VERSION}" --commit="$RELEASE_COMMIT" \
+            --merged-dir=merged --run-url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
 
   create-release:
     needs: [validate-inputs, pre-release-tests, pre-release-slow-tests]

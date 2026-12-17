@@ -241,8 +241,12 @@ Merges `--coverage-out` directories from several cells into one C++ report (gcov
 Appends a release's merged coverage report to its GitHub release notes as a "Test coverage" section: the totals and cells table of `summary.md`, with a link to the workflow run. It waits for the release (the tag push creates the draft), and a second run replaces its own section between two HTML-comment markers. `release-validated.yml` calls it; run it by hand with `gh` authenticated for a release.
 
 ```bash
-./utils/post-coverage-release-notes.sh --tag=v_1.2.3 --merged-dir=build/coverage-merged --run-url=https://github.com/DataDog/java-profiler/actions/runs/<id>
+./utils/post-coverage-release-notes.sh --tag=v_1.2.3 --commit=$(git rev-parse v_1.2.3^{commit}) \
+  --merged-dir=build/coverage-merged --run-url=https://github.com/DataDog/java-profiler/actions/runs/<id>
+./utils/post-coverage-release-notes.sh --tag=v_1.2.3 --remove   # only cut the section out
 ```
+
+`--commit` must be the commit the tag points to; the script refuses a report measured on another commit, and refuses to edit notes whose coverage start marker has no end marker.
 
 ### `check-signal-reachability.py`
 

@@ -53,5 +53,7 @@ runs:
       if: always() && hashFiles('coverage-cell/cell.properties') != ''
       with:
         name: coverage-cell-${{ inputs.libc }}-${{ inputs.arch }}-${{ inputs.jdk }}
+        # A re-run of the cell replaces the export of the earlier attempt.
+        overwrite: true
         path: coverage-cell
         if-no-files-found: error
