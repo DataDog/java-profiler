@@ -986,6 +986,43 @@ void ReferenceChainTracker::expandFrontier(jvmtiEnv *jvmti, JNIEnv *jni,
   *frontier_cap_hit = ctx.frontier_cap_hit;
 }
 
+// Order-independent identity of the first `len` classes of the sorted sweep order: a hash and
+// count over their NONZERO tags (an untagged class has no stable identity - see the member's own
+// comment for the fail-open trade).
+static void staticSweepPrefixIdentity(const std::vector<jlong> &tags,
+                                      const std::vector<jint> &order, jint len,
+                                      u64 *hash, jint *tagged) {
+  u64 h = 0;
+  jint n = 0;
+  for (jint i = 0; i < len; i++) {
+    jlong tag = tags[order[i]];
+    if (tag == 0) {
+      continue;
+    }
+    // splitmix64 finalizer: avalanches the sequential negative tags before the order-independent sum.
+    u64 x = static_cast<u64>(tag) + 0x9e3779b97f4a7c15ULL;
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+    h += x ^ (x >> 31);
+    n++;
+  }
+  *hash = h;
+  *tagged = n;
+}
+
+// The first failed attempt of a chunk pins its boundary class tag; a later attempt must not
+// replace it - a shifted replacement would match the completing retry and publish a lap whose
+// prefix moved behind the cursor. A moved boundary latches the lap shift; 0 means unknown.
+void ReferenceChainTracker::pinStaticFieldRetryBoundaryTag(jlong chunk_first_class_tag) {
+  if (!_static_field_sweep_cycle_truncated &&
+      _static_field_retry_chunk_first_class_tag == 0) {
+    _static_field_retry_chunk_first_class_tag = chunk_first_class_tag;
+  } else if (_static_field_retry_chunk_first_class_tag != 0 &&
+             chunk_first_class_tag != _static_field_retry_chunk_first_class_tag) {
+    _static_field_sweep_lap_boundary_shifted = true;
+  }
+}
+
 void ReferenceChainTracker::admitStaticFieldRoots(jvmtiEnv *jvmti, JNIEnv *jni,
                                                    int hop_cap, int budget,
                                                    int *edges_admitted,
@@ -1042,12 +1079,14 @@ void ReferenceChainTracker::admitStaticFieldRoots(jvmtiEnv *jvmti, JNIEnv *jni,
   // Stable chunk order: GetLoadedClasses() returns an arbitrary order per call, so an index cursor
   // over raw call order can MISS classes entirely within a lap (each chunk would cover a different
   // random subset).
+  // Hoisted: the retry-completion guard below reads the boundary class's tag from the same data
+  // the sort used - the classes array is deallocated before the truncation branches run.
+  std::vector<jlong> tags((size_t)class_count, 0);
+  std::vector<jint> order((size_t)class_count);
   {
-    std::vector<jlong> tags((size_t)class_count, 0);
     for (jint i = 0; i < class_count; i++) {
       jvmti->GetTag(classes[i], &tags[i]);
     }
-    std::vector<jint> order((size_t)class_count);
     for (jint i = 0; i < class_count; i++) {
       order[i] = i;
     }
@@ -1067,10 +1106,19 @@ void ReferenceChainTracker::admitStaticFieldRoots(jvmtiEnv *jvmti, JNIEnv *jni,
     // than reading out of range.
     _static_field_sweep_cursor = 0;
     _static_field_sweep_cycle_truncated = false;
+    _static_field_sweep_lap_boundary_shifted = false;
+    _static_field_sweep_expected_boundary_tag = 0;
+    clearStaticFieldSweepPrefix();
     _static_field_retry_chunk_start = -1;
     _static_field_retry_attempt_id = 0;
+    _static_field_retry_base_attempt_id = 0;
+    _static_field_retry_chunk_first_class_tag = 0;
   }
   jint chunk_start = _static_field_sweep_cursor;
+  // The chunk boundary's class tag, from the same data the sort used (classes is deallocated
+  // before the retry branches below run). 0 = the class is untagged (class-tag table at
+  // capacity) or GetTag failed - the guard then stays conservative.
+  const jlong chunk_first_class_tag = tags[order[chunk_start]];
   // A lap starting at class 0 re-traverses the whole loaded-class list, so when it completes it
   // will have served every resweep request recorded up to now - latch this lap's request
   // generation. Latched, not cleared: a lap whose first chunk truncates (or that is overtaken by
@@ -1083,6 +1131,41 @@ void ReferenceChainTracker::admitStaticFieldRoots(jvmtiEnv *jvmti, JNIEnv *jni,
   // consumed without its holder ever being re-indexed. The next fresh lap from class 0 serves it.
   if (chunk_start == 0 && _static_field_retry_attempt_id == 0) {
     _static_field_sweep_lap_request_gen = _durable_anchor_resweep_gen;
+  }
+  // Chunk-transition boundary check: the tag recorded at the previous chunk's advance names the
+  // class this chunk must start at. Class churn between the chunks moves it across the cursor,
+  // leaving its old neighbors behind the cursor unswept this lap - a shift the retry-completion
+  // guard below can never see (it compares only the two attempts of THIS chunk), so it is caught
+  // here. Lap start (0) has no previous chunk; a retry already had its boundary judged.
+  // An expectation of 0 (untagged boundary class at the advance, or GetTag failure) fails open -
+  // latching would force a fresh lap for nothing wherever the tag table is at capacity, the same
+  // trade the retry-completion guard's unset recorded tag makes.
+  if (chunk_start == 0) {
+    _static_field_sweep_expected_boundary_tag = 0;
+    clearStaticFieldSweepPrefix();
+  } else {
+    if (_static_field_retry_attempt_id == 0 &&
+        _static_field_sweep_expected_boundary_tag != 0 &&
+        chunk_first_class_tag != _static_field_sweep_expected_boundary_tag) {
+      _static_field_sweep_lap_boundary_shifted = true;
+      // Stale by definition now: the boundary class moved. The next advance records a fresh tag.
+      _static_field_sweep_expected_boundary_tag = 0;
+    }
+    // Prefix coverage check, on EVERY attempt (retries included): the boundary tags above only see
+    // the class at the cursor, so one class unloading from the swept prefix while another sorts
+    // into it leaves them untouched - yet the new class was never visited this lap and a lap
+    // published on that basis lets later passes skip the sweep. A changed prefix identity latches
+    // the shift; a fresh lap from class 0 repairs the coverage. No recorded identity (restart)
+    // fails open.
+    if (_static_field_sweep_prefix_len == chunk_start) {
+      u64 prefix_hash = 0;
+      jint prefix_tagged = 0;
+      staticSweepPrefixIdentity(tags, order, chunk_start, &prefix_hash, &prefix_tagged);
+      if (prefix_hash != _static_field_sweep_prefix_hash ||
+          prefix_tagged != _static_field_sweep_prefix_tagged) {
+        _static_field_sweep_lap_boundary_shifted = true;
+      }
+    }
   }
   jint chunk_end =
       std::min(chunk_start + STATIC_FIELD_SWEEP_CHUNK_CLASSES, class_count);
@@ -1173,6 +1256,8 @@ void ReferenceChainTracker::admitStaticFieldRoots(jvmtiEnv *jvmti, JNIEnv *jni,
   ctx.root_report_retrying_incomplete = retrying_static_chunk;
   ctx.root_report_previous_attempt_id =
       retrying_static_chunk ? _static_field_retry_attempt_id : 0;
+  ctx.root_report_retry_base_id =
+      retrying_static_chunk ? _static_field_retry_base_attempt_id : 0;
   ctx.root_report_attempt_id = nextRootReportAttemptId(true);
   // Per-class non-STATIC_FIELD admission cap (see ReferenceChainPassContext::_class_other_cap's own
   // comment).
@@ -1194,6 +1279,12 @@ void ReferenceChainTracker::admitStaticFieldRoots(jvmtiEnv *jvmti, JNIEnv *jni,
   scope.flush();
   jni->DeleteLocalRef(holder);
   if (follow_err != JVMTI_ERROR_NONE) {
+    if (!retrying_static_chunk) {
+      _static_field_retry_base_attempt_id = ctx.root_report_attempt_id;
+    }
+    // Without the pin a shift between the failed attempt and the retry is invisible: the
+    // transition check skips retries and the completion guard would compare against 0.
+    pinStaticFieldRetryBoundaryTag(chunk_first_class_tag);
     _static_field_retry_chunk_start = chunk_start;
     _static_field_retry_attempt_id = ctx.root_report_attempt_id;
     return;
@@ -1204,6 +1295,10 @@ void ReferenceChainTracker::admitStaticFieldRoots(jvmtiEnv *jvmti, JNIEnv *jni,
   *frontier_cap_hit = ctx.frontier_cap_hit;
 
   if (ctx.truncated) {
+    if (!retrying_static_chunk) {
+      _static_field_retry_base_attempt_id = ctx.root_report_attempt_id;
+    }
+    pinStaticFieldRetryBoundaryTag(chunk_first_class_tag);
     _static_field_sweep_cycle_truncated = true;
     _static_field_retry_chunk_start = chunk_start;
     _static_field_retry_attempt_id = ctx.root_report_attempt_id;
@@ -1211,15 +1306,54 @@ void ReferenceChainTracker::admitStaticFieldRoots(jvmtiEnv *jvmti, JNIEnv *jni,
     // point for the rest of this lap), redo the chunk on the next pass.
     _static_field_sweep_cursor = chunk_start;
   } else {
+    if (retrying_static_chunk) {
+      // Only this chunk can have set the lap flag (a truncation pins the cursor here until a retry
+      // completes). Publish only if the chunk still starts at the same class - an unload between
+      // the attempts shifts classes across the boundary; a fresh lap from 0 covers the skipped ones.
+      // A boundary shift observed earlier in this lap keeps the lap incomplete even when the tag
+      // matches again: the restored boundary can hide a class the shift moved out of the sweep.
+      if (chunk_first_class_tag != 0 &&
+          chunk_first_class_tag == _static_field_retry_chunk_first_class_tag &&
+          !_static_field_sweep_lap_boundary_shifted) {
+        _static_field_sweep_cycle_truncated = false;
+      } else if (_static_field_retry_chunk_first_class_tag != 0 &&
+                 chunk_first_class_tag != _static_field_retry_chunk_first_class_tag) {
+        _static_field_sweep_lap_boundary_shifted = true;
+      }
+    }
     _static_field_retry_chunk_start = -1;
     _static_field_retry_attempt_id = 0;
+    _static_field_retry_base_attempt_id = 0;
+    _static_field_retry_chunk_first_class_tag = 0;
     // Full advance: every class in the chunk was processed.
     _static_field_sweep_cursor = chunk_end;
+    // Record the class the next chunk must start at: its first attempt compares this tag against
+    // the boundary it actually sees to catch a class shifting across the cursor between the
+    // chunks (the transition check above). Kept until the chunk is decided - an attempt that
+    // returns early (holder allocation failure) must let the next attempt re-check the same
+    // boundary - and overwritten at the next advance.
+    _static_field_sweep_expected_boundary_tag =
+        chunk_end < class_count ? tags[order[chunk_end]] : 0;
+    // Snapshot the prefix this advance just covered; later attempts of the lap re-derive it from
+    // their own sorted class list (the prefix check above).
+    if (chunk_end < class_count) {
+      staticSweepPrefixIdentity(tags, order, chunk_end, &_static_field_sweep_prefix_hash,
+                                &_static_field_sweep_prefix_tagged);
+      _static_field_sweep_prefix_len = chunk_end;
+    } else {
+      clearStaticFieldSweepPrefix();
+    }
   }
   if (_static_field_sweep_cursor >= class_count) {
-    *cycle_complete = !_static_field_sweep_cycle_truncated;
+    // A latched boundary shift keeps the lap unpublished even when no chunk truncated: the shift
+    // itself is the missed coverage a fresh lap from class 0 must repair.
+    *cycle_complete = !_static_field_sweep_cycle_truncated &&
+                      !_static_field_sweep_lap_boundary_shifted;
     _static_field_sweep_cursor = 0;
     _static_field_sweep_cycle_truncated = false;
+    _static_field_sweep_lap_boundary_shifted = false;
+    _static_field_sweep_expected_boundary_tag = 0;
+    clearStaticFieldSweepPrefix();
   }
 }
 

@@ -23,10 +23,12 @@
 #include <new>
 
 WallClockBlockTracker::~WallClockBlockTracker() {
-    SlotStorage* storage = _storage.exchange(nullptr, std::memory_order_acq_rel);
-    if (storage != nullptr) {
-        delete storage;
-        NativeMem::record(NM_WALL_BLOCK_TRACKER, -static_cast<long long>(sizeof(SlotStorage)));
+    for (auto& slot_chunk : _chunks) {
+        SlotChunk* chunk = slot_chunk.exchange(nullptr, std::memory_order_acq_rel);
+        if (chunk != nullptr) {
+            delete chunk;
+            NativeMem::record(NM_WALL_BLOCK_TRACKER, -static_cast<long long>(sizeof(SlotChunk)));
+        }
     }
     for (auto& pointer : _context_chunks) {
         UnownedContextChunk* chunk = pointer.exchange(nullptr, std::memory_order_acq_rel);
@@ -37,17 +39,21 @@ WallClockBlockTracker::~WallClockBlockTracker() {
     }
 }
 
-bool WallClockBlockTracker::ensureAllocated() {
+bool WallClockBlockTracker::ensureAllocated(ThreadFilter::SlotID slot_id) {
     DEBUG_ASSERT_NOT_IN_SIGNAL();
-    if (_storage.load(std::memory_order_acquire) != nullptr) {
+    if (slot_id < 0 || slot_id >= ThreadFilter::kMaxThreads) {
+        return false;
+    }
+    std::atomic<SlotChunk*>& slot_chunk = _chunks[slot_id >> ThreadFilter::kChunkShift];
+    if (slot_chunk.load(std::memory_order_acquire) != nullptr) {
         return true;
     }
-    std::unique_ptr<SlotStorage> fresh;
+    std::unique_ptr<SlotChunk> fresh;
 #ifdef UNIT_TEST
     if (!_allocation_failure.load(std::memory_order_acquire))
 #endif
     {
-        fresh.reset(new (std::nothrow) SlotStorage());
+        fresh.reset(new (std::nothrow) SlotChunk());
     }
     if (fresh == nullptr) {
         return false;
@@ -57,11 +63,11 @@ bool WallClockBlockTracker::ensureAllocated() {
         _allocation_hook(_allocation_hook_arg);
     }
 #endif
-    SlotStorage* expected = nullptr;
-    if (_storage.compare_exchange_strong(expected, fresh.get(), std::memory_order_acq_rel,
-                                         std::memory_order_acquire)) {
+    SlotChunk* expected = nullptr;
+    if (slot_chunk.compare_exchange_strong(expected, fresh.get(), std::memory_order_acq_rel,
+                                           std::memory_order_acquire)) {
         fresh.release();
-        NativeMem::record(NM_WALL_BLOCK_TRACKER, static_cast<long long>(sizeof(SlotStorage)));
+        NativeMem::record(NM_WALL_BLOCK_TRACKER, static_cast<long long>(sizeof(SlotChunk)));
     }
     return true;
 }
@@ -246,14 +252,17 @@ void WallClockBlockTracker::resetSlotForReuse(ThreadFilter::SlotID slot_id) {
 }
 
 void WallClockBlockTracker::resetAll() {
-    SlotStorage* storage = _storage.load(std::memory_order_acquire);
-    if (storage == nullptr) {
-        return;
-    }
-    TASK_BLOCK_DIAGNOSTIC_ONLY(int slot_id = 0;)
-    for (auto& s : storage->slots) {
-        TASK_BLOCK_DIAGNOSTIC_ONLY(observeInvalidation(&s, slot_id++, TaskBlockStage::INVALIDATE_ALL);)
-        s.resetSlot();
+    for (int chunk_idx = 0; chunk_idx < ThreadFilter::kMaxChunks; ++chunk_idx) {
+        SlotChunk* chunk = _chunks[chunk_idx].load(std::memory_order_acquire);
+        if (chunk == nullptr) {
+            continue;
+        }
+        for (int offset = 0; offset < ThreadFilter::kChunkSize; ++offset) {
+            BlockState& s = chunk->slots[offset];
+            TASK_BLOCK_DIAGNOSTIC_ONLY(observeInvalidation(&s, (chunk_idx << ThreadFilter::kChunkShift) | offset,
+                                                           TaskBlockStage::INVALIDATE_ALL);)
+            s.resetSlot();
+        }
     }
 }
 
@@ -266,16 +275,18 @@ void WallClockBlockTracker::clearActiveBlockRun(ThreadFilter::SlotID slot_id) {
 }
 
 u64 WallClockBlockTracker::resetUnownedBlockedTails() {
-    SlotStorage* storage = _storage.load(std::memory_order_acquire);
-    if (storage == nullptr) {
-        return 0;
-    }
     u64 dropped = 0;
-    for (ThreadFilter::SlotID id = 0; id < ThreadFilter::kMaxThreads; ++id) {
-        dropped += storage->slots[id].unowned_blocked_pending_weight.load(std::memory_order_acquire);
-        storage->slots[id].resetUnownedBlockedSampling();
-        // Segments outlive a reset tail; their epochs belong to the released recording.
-        clearUnownedWeightSegments(id);
+    for (int chunk_idx = 0; chunk_idx < ThreadFilter::kMaxChunks; ++chunk_idx) {
+        SlotChunk* chunk = _chunks[chunk_idx].load(std::memory_order_acquire);
+        if (chunk == nullptr) {
+            continue;
+        }
+        for (int offset = 0; offset < ThreadFilter::kChunkSize; ++offset) {
+            dropped += chunk->slots[offset].unowned_blocked_pending_weight.load(std::memory_order_acquire);
+            chunk->slots[offset].resetUnownedBlockedSampling();
+            // Segments outlive a reset tail; their epochs belong to the released recording.
+            clearUnownedWeightSegments((chunk_idx << ThreadFilter::kChunkShift) | offset);
+        }
     }
     return dropped;
 }
@@ -356,7 +367,7 @@ bool WallClockBlockTracker::ownedBlockGeneration(ThreadFilter* registry,
 
 #ifdef UNIT_TEST
 size_t WallClockBlockTracker::storageSize() {
-    return sizeof(SlotStorage);
+    return sizeof(SlotChunk);
 }
 
 size_t WallClockBlockTracker::unownedContextChunkSizeForTest() {
@@ -563,13 +574,15 @@ void WallClockBlockTracker::clearUnownedWeightSegments(ThreadFilter::SlotID slot
 
 bool WallClockBlockTracker::publishUnownedTrace(ThreadFilter::SlotID slot_id, u64 trace_id,
                                                 OSThreadState state, const Context& context) {
-    SlotStorage* storage = _storage.load(std::memory_order_acquire);
+    // The root bit lives in the block chunk, so a root never names an unallocated chunk.
+    SlotChunk* chunk = chunkForId(slot_id);
     auto* cell = unownedContextCell(slot_id);
-    if (storage == nullptr || cell == nullptr || trace_id == 0 ||
+    if (chunk == nullptr || cell == nullptr || trace_id == 0 ||
         !_context_snapshots_needed.load(std::memory_order_acquire)) return false;
     UnownedContextPublication publication(cell->publication);
     if (!publication.owned()) return false;
-    if (storage->slots[slot_id].unowned_blocked_pending_weight.load(std::memory_order_acquire) == 0) {
+    const u32 offset = chunkOffset(slot_id);
+    if (chunk->slots[offset].unowned_blocked_pending_weight.load(std::memory_order_acquire) == 0) {
         clearUnownedWeightSegments(slot_id);
     }
 #ifdef UNIT_TEST
@@ -589,79 +602,81 @@ bool WallClockBlockTracker::publishUnownedTrace(ThreadFilter::SlotID slot_id, u6
         }
 #endif
     }
-    storage->slots[slot_id].recordUnownedBlockedSample(trace_id, state);
-    storage->roots[slot_id / 64].fetch_or(1ULL << (slot_id % 64), std::memory_order_release);
+    chunk->slots[offset].recordUnownedBlockedSample(trace_id, state);
+    chunk->roots[offset / 64].fetch_or(1ULL << (offset % 64), std::memory_order_release);
     return true;
 }
 
 #ifdef UNIT_TEST
 void WallClockBlockTracker::publishUnownedTrace(ThreadFilter::SlotID slot_id, u64 trace_id,
                                                 OSThreadState state) {
-    SlotStorage* storage = _storage.load(std::memory_order_acquire);
-    if (storage == nullptr || slot_id < 0 || slot_id >= ThreadFilter::kMaxThreads) return;
-    storage->slots[slot_id].recordUnownedBlockedSample(trace_id, state);
-    storage->roots[slot_id / 64].fetch_or(1ULL << (slot_id % 64), std::memory_order_release);
+    SlotChunk* chunk = chunkForId(slot_id);
+    if (chunk == nullptr) return;
+    const u32 offset = chunkOffset(slot_id);
+    chunk->slots[offset].recordUnownedBlockedSample(trace_id, state);
+    chunk->roots[offset / 64].fetch_or(1ULL << (offset % 64), std::memory_order_release);
 }
 #endif
 
-void WallClockBlockTracker::collectLiveTraceIds(CallTraceIdSet& live) {
-    SlotStorage* storage = _storage.load(std::memory_order_acquire);
-    if (storage == nullptr) return;
-    for (size_t word = 0; word < storage->roots.size(); ++word) {
-        u64 bits = storage->roots[word].load(std::memory_order_acquire);
-        while (bits != 0) {
-            const unsigned bit = __builtin_ctzll(bits);
-            const u64 mask = 1ULL << bit;
-            const u64 id = storage->slots[word * 64 + bit].unowned_blocked_call_trace_id.load(
-                std::memory_order_acquire);
-            if (id == 0) {
-                // Only this collector prunes. Lifecycle resets never clear a bit,
-                // and publication is excluded by the recording stripes.
-                storage->roots[word].fetch_and(~mask, std::memory_order_release);
-            } else if (id != CallTraceStorage::DROPPED_TRACE_ID) {
-                live.insert(id);
+// Visits each root of every allocated chunk as (chunk, root word, bit, global id). Chunks are
+// never unpublished, and callers exclude publication through the recording stripes,
+// so a set bit cannot appear in a chunk the walk already passed.
+template <typename Visit>
+void WallClockBlockTracker::forEachRoot(Visit&& visit) const {
+    for (int chunk_idx = 0; chunk_idx < ThreadFilter::kMaxChunks; ++chunk_idx) {
+        SlotChunk* chunk = _chunks[chunk_idx].load(std::memory_order_acquire);
+        if (chunk == nullptr) continue;
+        for (u32 word = 0; word < chunk->roots.size(); ++word) {
+            u64 bits = chunk->roots[word].load(std::memory_order_acquire);
+            while (bits != 0) {
+                const u32 bit = static_cast<u32>(__builtin_ctzll(bits));
+                visit(*chunk, word, bit,
+                      static_cast<ThreadFilter::SlotID>((chunk_idx << ThreadFilter::kChunkShift) |
+                                                        (word * 64 + bit)));
+                bits &= bits - 1;
             }
-            bits &= bits - 1;
         }
     }
+}
+
+void WallClockBlockTracker::collectLiveTraceIds(CallTraceIdSet& live) {
+    forEachRoot([&](SlotChunk& chunk, u32 word, u32 bit, ThreadFilter::SlotID) {
+        const u64 id = chunk.slots[word * 64 + bit].unowned_blocked_call_trace_id.load(
+            std::memory_order_acquire);
+        if (id == 0) {
+            // Only this collector prunes. Lifecycle resets never clear a bit,
+            // and publication is excluded by the recording stripes.
+            chunk.roots[word].fetch_and(~(1ULL << bit), std::memory_order_release);
+        } else if (id != CallTraceStorage::DROPPED_TRACE_ID) {
+            live.insert(id);
+        }
+    });
 }
 
 void WallClockBlockTracker::collectUnownedEpochStarts(EpochStarts& epochs) const {
     DEBUG_ASSERT_NOT_IN_SIGNAL();
-    SlotStorage* storage = _storage.load(std::memory_order_acquire);
-    if (storage == nullptr) return;
-    for (size_t word = 0; word < storage->roots.size(); ++word) {
-        u64 bits = storage->roots[word].load(std::memory_order_acquire);
-        while (bits != 0) {
-            const size_t slot_id = word * 64 + __builtin_ctzll(bits);
-            if (storage->slots[slot_id].unowned_blocked_call_trace_id.load(std::memory_order_acquire) != 0) {
-                WeightSegment segments[kMaxWeightSegments];
-                size_t count = copyUnownedWeightSegments(slot_id, segments);
-                for (size_t i = 0; i < count; ++i) epochs.push_back(segments[i].epoch_start);
-            }
-            bits &= bits - 1;
+    forEachRoot([&](SlotChunk& chunk, u32 word, u32 bit, ThreadFilter::SlotID slot_id) {
+        const u32 offset = word * 64 + bit;
+        if (chunk.slots[offset].unowned_blocked_call_trace_id.load(std::memory_order_acquire) != 0) {
+            WeightSegment segments[kMaxWeightSegments];
+            size_t count = copyUnownedWeightSegments(slot_id, segments);
+            for (size_t i = 0; i < count; ++i) epochs.push_back(segments[i].epoch_start);
         }
-    }
+    });
     std::sort(epochs.begin(), epochs.end());
     epochs.erase(std::unique(epochs.begin(), epochs.end()), epochs.end());
 }
 
 void WallClockBlockTracker::onUnpreservedTraceIds(const CallTraceIdSet& failed) {
-    SlotStorage* storage = _storage.load(std::memory_order_acquire);
-    if (storage == nullptr || failed.empty()) return;
-    for (size_t word = 0; word < storage->roots.size(); ++word) {
-        u64 bits = storage->roots[word].load(std::memory_order_acquire);
-        while (bits != 0) {
-            const unsigned bit = __builtin_ctzll(bits);
-            auto& cached = storage->slots[word * 64 + bit].unowned_blocked_call_trace_id;
-            u64 id = cached.load(std::memory_order_acquire);
-            if (id != 0 && id != CallTraceStorage::DROPPED_TRACE_ID && failed.count(id) != 0 &&
-                cached.compare_exchange_strong(id, CallTraceStorage::DROPPED_TRACE_ID,
-                                               std::memory_order_acq_rel,
-                                               std::memory_order_acquire)) {
-                Counters::increment(WC_UNOWNED_BLOCKED_TRACE_PRESERVATION_FAILED);
-            }
-            bits &= bits - 1;
+    if (failed.empty()) return;
+    forEachRoot([&](SlotChunk& chunk, u32 word, u32 bit, ThreadFilter::SlotID) {
+        auto& cached = chunk.slots[word * 64 + bit].unowned_blocked_call_trace_id;
+        u64 id = cached.load(std::memory_order_acquire);
+        if (id != 0 && id != CallTraceStorage::DROPPED_TRACE_ID && failed.count(id) != 0 &&
+            cached.compare_exchange_strong(id, CallTraceStorage::DROPPED_TRACE_ID,
+                                           std::memory_order_acq_rel,
+                                           std::memory_order_acquire)) {
+            Counters::increment(WC_UNOWNED_BLOCKED_TRACE_PRESERVATION_FAILED);
         }
-    }
+    });
 }

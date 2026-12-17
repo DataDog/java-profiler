@@ -1388,7 +1388,7 @@ TEST_F(TaskBlockRecorderTest, OrderedTrackerExitRejectionsDoNotConsumeRun) {
     int slot = registry.registerThread(19765);
     ASSERT_GE(slot, 0);
     WallClockBlockTracker tracker;
-    if (stage != TaskBlockStage::EXIT_NO_BLOCK_SLOT) ASSERT_TRUE(tracker.ensureAllocated());
+    if (stage != TaskBlockStage::EXIT_NO_BLOCK_SLOT) ASSERT_TRUE(tracker.ensureAllocated(slot));
     auto* block = tracker.slotForId(slot);
     if (block != nullptr) {
       block->setBlockGenerationForTest(9);
@@ -1422,7 +1422,7 @@ TEST_F(TaskBlockRecorderTest, TrackerEntryRefusalsHaveDistinctReceipts) {
     int slot = registry.registerThread(17432);
     ASSERT_GE(slot, 0);
     WallClockBlockTracker tracker;
-    if (stage != TaskBlockStage::ENTER_NO_BLOCK_SLOT) ASSERT_TRUE(tracker.ensureAllocated());
+    if (stage != TaskBlockStage::ENTER_NO_BLOCK_SLOT) ASSERT_TRUE(tracker.ensureAllocated(slot));
     if (stage == TaskBlockStage::ENTER_INSIDE_CONTEXT_WINDOW) {
       registry.slotForId(slot)->context_window_state.store(1, std::memory_order_release);
     }

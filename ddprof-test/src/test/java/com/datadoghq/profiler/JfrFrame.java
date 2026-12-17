@@ -85,4 +85,32 @@ public final class JfrFrame {
     String name = symbolString(((Map<String, Object>) type).get("name"));
     return name != null ? name.replace('/', '.') : null;
   }
+
+  /** {@code jdk.types.Method.hidden}, or {@code null} if absent from recording metadata. */
+  public Boolean isMethodHidden() {
+    Map<String, Object> method = method();
+    if (method == null) {
+      return null;
+    }
+    Object v = method.get("hidden");
+    return v instanceof Boolean ? (Boolean) v : null;
+  }
+
+  /**
+   * {@code java.lang.Class.hidden} for the method's declaring type, or {@code null} if absent from
+   * recording metadata.
+   */
+  @SuppressWarnings("unchecked")
+  public Boolean isClassHidden() {
+    Map<String, Object> method = method();
+    if (method == null) {
+      return null;
+    }
+    Object type = method.get("type");
+    if (!(type instanceof Map)) {
+      return null;
+    }
+    Object v = ((Map<String, Object>) type).get("hidden");
+    return v instanceof Boolean ? (Boolean) v : null;
+  }
 }
