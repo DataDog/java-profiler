@@ -5,7 +5,7 @@ title: glibc-x64-hotspot-jdk8
 
 ## glibc-x64-hotspot-jdk8 - ✅ PASS
 
-**Date:** 2026-12-17 00:54:43 EST
+**Date:** 2026-12-17 01:02:53 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,9 +28,9 @@ title: glibc-x64-hotspot-jdk8
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 151 |
-| Sample Rate | 2.52/sec |
-| Health Score | 158% |
+| CPU Samples | 141 |
+| Sample Rate | 2.35/sec |
+| Health Score | 147% |
 | Threads | 9 |
 | Allocations | 0 |
 
@@ -38,36 +38,36 @@ title: glibc-x64-hotspot-jdk8
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 133 |
-| Sample Rate | 2.22/sec |
-| Health Score | 139% |
-| Threads | 10 |
+| CPU Samples | 26 |
+| Sample Rate | 0.43/sec |
+| Health Score | 27% |
+| Threads | 6 |
 | Allocations | 0 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 96-96 cores)</summary>
 
 ```
-1797486635 96
-1797486640 96
-1797486645 96
-1797486650 96
-1797486655 96
-1797486660 96
-1797486665 96
-1797486670 96
-1797486675 96
-1797486680 96
-1797486685 96
-1797486690 96
-1797486695 96
-1797486700 96
-1797486705 96
-1797486710 96
-1797486715 96
-1797486720 96
-1797486725 96
-1797486730 96
+1797487111 96
+1797487116 96
+1797487121 96
+1797487126 96
+1797487131 96
+1797487136 96
+1797487141 96
+1797487146 96
+1797487151 96
+1797487156 96
+1797487161 96
+1797487166 96
+1797487171 96
+1797487176 96
+1797487181 96
+1797487186 96
+1797487191 96
+1797487196 96
+1797487201 96
+1797487206 96
 ```
 </details>
 

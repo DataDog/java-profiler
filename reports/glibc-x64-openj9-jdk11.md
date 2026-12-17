@@ -5,7 +5,7 @@ title: glibc-x64-openj9-jdk11
 
 ## glibc-x64-openj9-jdk11 - ✅ PASS
 
-**Date:** 2026-12-17 00:54:44 EST
+**Date:** 2026-12-17 01:02:53 EST
 
 ### Configuration
 | Setting | Value |
@@ -31,43 +31,43 @@ title: glibc-x64-openj9-jdk11
 | CPU Samples | 31 |
 | Sample Rate | 0.52/sec |
 | Health Score | 32% |
-| Threads | 6 |
+| Threads | 7 |
 | Allocations | 0 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 7 |
-| Sample Rate | 0.12/sec |
-| Health Score | 8% |
-| Threads | 7 |
+| CPU Samples | 5 |
+| Sample Rate | 0.08/sec |
+| Health Score | 5% |
+| Threads | 5 |
 | Allocations | 0 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 96-96 cores)</summary>
 
 ```
-1797486638 96
-1797486643 96
-1797486648 96
-1797486653 96
-1797486658 96
-1797486664 96
-1797486669 96
-1797486674 96
-1797486679 96
-1797486684 96
-1797486689 96
-1797486694 96
-1797486699 96
-1797486704 96
-1797486709 96
-1797486714 96
-1797486719 96
-1797486724 96
-1797486729 96
-1797486734 96
+1797487114 96
+1797487119 96
+1797487124 96
+1797487129 96
+1797487134 96
+1797487139 96
+1797487144 96
+1797487149 96
+1797487154 96
+1797487159 96
+1797487164 96
+1797487169 96
+1797487174 96
+1797487179 96
+1797487184 96
+1797487189 96
+1797487194 96
+1797487199 96
+1797487204 96
+1797487209 96
 ```
 </details>
 
