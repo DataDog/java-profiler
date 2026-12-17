@@ -48,10 +48,15 @@ public class JavaProfilerTaskBlockLightweightTest extends AbstractProfilerTest {
       profiler.removeThread();
     }
     JfrEvents all = verifyEvents("datadog.TaskBlock");
-    Long coordinatorId = Thread.currentThread().getId();
+    long coordinatorId = Thread.currentThread().getId();
     assertEquals(
         0L,
-        all.filter(event -> coordinatorId.equals(event.getThreadJavaId("eventThread"))).count(),
+        all.filter(
+                event -> {
+                  Long eventThreadId = event.getThreadJavaId("eventThread");
+                  return eventThreadId != null && eventThreadId.longValue() == coordinatorId;
+                })
+            .count(),
         "the context-registered coordinator's Object.wait must not emit a TaskBlock");
     // JVM-wide monitor TaskBlocks can share the recording; scope exact checks to the worker.
     JfrEvents events = all.filter(event -> WORKER.equals(event.getThreadName("eventThread")));

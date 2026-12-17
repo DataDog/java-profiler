@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <set>
 
 #include "arch.h"
 #include "threadState.h"
@@ -75,11 +76,14 @@ public:
         // link of the per-instance retired stack. Both are -1 unless the slot
         // is retired-pending.
         std::atomic<int>           retiring_tid{-1};
+        // Stored by retireThreadByTid() before it clears `tid`; read only for tid-less slots.
+        std::atomic<int>           claiming_tid{-1};
         std::atomic<int>           retire_next{-1};
         char padding[DEFAULT_CACHE_LINE_SIZE
                      - sizeof(std::atomic<u64>)
                      - sizeof(std::atomic<u64>)
                      - sizeof(std::atomic<u64>)
+                     - sizeof(std::atomic<int>)
                      - sizeof(std::atomic<int>)
                      - sizeof(std::atomic<int>)
                      - sizeof(std::atomic<int>)];
@@ -191,9 +195,16 @@ public:
     // _registry_active check and the in-lock recheck, and observe whether a
     // call reached the lock at all.
     using PostActiveCheckHook = void (*)(void*);
+    using AfterRetireClaimHook = void (*)(void*);
     void setPostActiveCheckHookForTest(PostActiveCheckHook hook, void* arg) {
         _post_active_check_hook = hook;
         _post_active_check_hook_arg = arg;
+    }
+    // Runs in retireThreadByTid() right after the tid claim, before the remaining
+    // retirement steps, so a test can observe the window a concurrent dump sees.
+    void setAfterRetireClaimHookForTest(AfterRetireClaimHook hook, void* arg) {
+        _after_retire_claim_hook = hook;
+        _after_retire_claim_hook_arg = arg;
     }
 #endif
 
@@ -245,6 +256,9 @@ public:
     // Failed writes retain both live and retired tail custody for a retry.
     // blocking=true waits for each exact stripe; the caller must hold none of them.
     bool flushUnownedTails(bool blocking = false);
+    // Adds the exited TIDs whose retained tail still awaits a successful write.
+    // Their thread metadata must outlive dump cleanup until that write lands.
+    void collectRetainedTailTids(std::set<int>& tids);
     void deactivateRecording();
     SlotID slotIdByTid(int tid) const { return lookupSlotIdByTid(tid); }
 
@@ -324,6 +338,8 @@ private:
     mutable std::atomic<unsigned> _tid_index_probes_for_test{0};
     PostActiveCheckHook _post_active_check_hook = nullptr;
     void* _post_active_check_hook_arg = nullptr;
+    AfterRetireClaimHook _after_retire_claim_hook = nullptr;
+    void* _after_retire_claim_hook_arg = nullptr;
     bool _tid_index_allocation_failure_for_test = false;
 #endif
 
