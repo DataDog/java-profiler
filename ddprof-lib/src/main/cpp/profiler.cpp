@@ -3153,6 +3153,8 @@ Error Profiler::dump(const char *path, const int length) {
       TEST_LOG("Profiler::dump _jfr.dump failed: %s", err.message());
     }
 
+    // A retired thread's retained tail is written later and still needs its name.
+    _thread_filter.collectRetainedTailTids(thread_ids);
     _thread_info.clearAll(thread_ids);
     _thread_info.reportCounters();
 

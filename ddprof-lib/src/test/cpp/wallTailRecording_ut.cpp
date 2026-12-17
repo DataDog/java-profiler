@@ -392,6 +392,21 @@ TEST_F(WallTailRecordingTest, RetiredTailRootSurvivesRotationsUntilSuccessfulFlu
   expectWrite(writes[0], request.sampling_epoch_start, 1);
 }
 
+TEST_F(WallTailRecordingTest, RetainedRetiredTailKeepsItsTidForThreadMetadata) {
+  captureWrites();
+  auto* registry = profiler->threadFilter();
+  rejected_epoch = request.sampling_epoch_start;
+  registry->retireThreadByTid(request.tid);
+  std::set<int> tids;
+  registry->collectRetainedTailTids(tids);
+  EXPECT_EQ(std::set<int>{request.tid}, tids);
+  rejected_epoch = 0;
+  EXPECT_TRUE(registry->flushUnownedTails());
+  tids.clear();
+  registry->collectRetainedTailTids(tids);
+  EXPECT_TRUE(tids.empty());
+}
+
 TEST_F(WallTailRecordingTest, StopRetainsTailUntilRetiringTidIsPublished) {
   captureWrites();
   auto* registry = profiler->threadFilter();

@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <set>
 
 #include "arch.h"
 #include "threadState.h"
@@ -243,6 +244,9 @@ public:
     // Failed writes retain both live and retired tail custody for a retry.
     // blocking=true waits for each exact stripe; the caller must hold none of them.
     bool flushUnownedTails(bool blocking = false);
+    // Adds the exited TIDs whose retained tail still awaits a successful write.
+    // Their thread metadata must outlive dump cleanup until that write lands.
+    void collectRetainedTailTids(std::set<int>& tids);
     void deactivateRecording();
     SlotID slotIdByTid(int tid) const { return lookupSlotIdByTid(tid); }
 

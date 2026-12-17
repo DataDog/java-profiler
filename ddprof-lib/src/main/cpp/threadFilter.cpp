@@ -1021,6 +1021,19 @@ bool ThreadFilter::flushUnownedTails(bool blocking) {
     return flushed;
 }
 
+void ThreadFilter::collectRetainedTailTids(std::set<int>& tids) {
+    DEBUG_ASSERT_NOT_IN_SIGNAL();
+    std::lock_guard<std::mutex> lock(_registry_lock);
+    if (_block_tracker == nullptr) return;
+    int count = std::min(_next_index.load(std::memory_order_acquire), kMaxThreads);
+    for (SlotID id = 0; id < count; ++id) {
+        Slot* slot = slotForId(id);
+        if (slot == nullptr) continue;
+        int tid = slot->retiring_tid.load(std::memory_order_acquire);
+        if (tid >= 0 && _block_tracker->hasPendingUnownedTail(id)) tids.insert(tid);
+    }
+}
+
 void ThreadFilter::deactivateRecording() {
     // Close producer admission before invalidating the recording epoch.
     // Identities remain owned until thread teardown, including stopped gaps.

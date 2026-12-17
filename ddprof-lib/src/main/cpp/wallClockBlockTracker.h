@@ -409,6 +409,7 @@ public:
     // Context boundaries clear missed instrumentation exits, not paired TASK_BLOCK runs.
     void clearActiveBlockRun(ThreadFilter::SlotID slot_id);
     bool hasActiveBlockRun(ThreadFilter::SlotID slot_id) const;
+    bool hasPendingUnownedTail(ThreadFilter::SlotID slot_id) const;
     // Drops every pending unowned tail (trace id, weight and epoch segments);
     // owned runs keep their state. Callers exclude signal handlers.
     // Returns the pending weight it discarded.
