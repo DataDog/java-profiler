@@ -30,6 +30,18 @@ public final class ExitStackTestBridge {
     parkExitHelper(blocker, unblockingSpanId);
   }
 
+  /**
+   * The same entry method reaches the profiler through one more frame when {@code longChain}, so
+   * its exits can be calibrated at one depth and taken at another.
+   */
+  public void parkExit(long blocker, long unblockingSpanId, boolean longChain) {
+    if (longChain) {
+      parkExitHelper(blocker, unblockingSpanId);
+    } else {
+      parkExitIntegration(blocker, unblockingSpanId);
+    }
+  }
+
   private void parkExitHelper(long blocker, long unblockingSpanId) {
     parkExitIntegration(blocker, unblockingSpanId);
   }

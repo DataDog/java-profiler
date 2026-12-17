@@ -16,6 +16,7 @@ import com.datadoghq.profiler.JfrEvent;
 import com.datadoghq.profiler.JfrEvents;
 import com.datadoghq.profiler.JfrFrame;
 import com.datadoghq.profiler.NativeBuildConfig;
+import com.datadoghq.profiler.Platform;
 import com.datadoghq.profiler.ProfilerOwnedBlockHooks;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -185,16 +186,16 @@ public class ExitStackDepthTest extends AbstractProfilerTest {
 
   @Test
   public void calibratedDepthIsStableAfterMethodHandleWarmup() {
+    // OpenJ9 before 17 runs MethodHandles on its own thunks: once a handle's thunk is compiled,
+    // its JIT frame sits between the bridge and the profiler, so the depth legitimately moves.
+    Assumptions.assumeFalse(
+        Platform.isJ9() && !Platform.isJavaVersionAtLeast(17), "J9 thunk frames shift the depth");
     ddprofExitStackMarker(true);
     ddprofExitStackMarker(false);
     int park = ProfilerOwnedBlockHooks.exitStartDepth(ProfilerOwnedBlockHooks.EXIT_KIND_PARK);
     int paired = ProfilerOwnedBlockHooks.exitStartDepth(ProfilerOwnedBlockHooks.EXIT_KIND_PAIRED);
 
-    // Enough calls to customize and JIT-compile the method-handle path.
-    for (int i = 0; i < 20_000; i++) {
-      bridge.parkExit(1L, 0L);
-      bridge.endTaskBlock(Long.MAX_VALUE, 0L, 0L);
-    }
+    warmUpBridge();
     ProfilerOwnedBlockHooks.resetExitStartDepths();
     ddprofExitStackMarker(true);
     ddprofExitStackMarker(false);
@@ -203,6 +204,61 @@ public class ExitStackDepthTest extends AbstractProfilerTest {
         park, ProfilerOwnedBlockHooks.exitStartDepth(ProfilerOwnedBlockHooks.EXIT_KIND_PARK));
     assertEquals(
         paired, ProfilerOwnedBlockHooks.exitStartDepth(ProfilerOwnedBlockHooks.EXIT_KIND_PAIRED));
+  }
+
+  @Test
+  public void exitsCalibratedColdStartAtTheCallerAfterMethodHandleWarmup() {
+    ddprofExitStackMarker(true);
+    ddprofExitStackMarker(false);
+
+    warmUpBridge();
+    onWorkerThread(
+        () -> {
+          assertTrue(ProfilerOwnedBlockHooks.parkEnter(profiler));
+          parkSite();
+          sleepSite();
+        });
+    stopProfiler();
+
+    JfrEvents events = verifyEvents("datadog.TaskBlock");
+    assertEquals("parkSite", topFrame(onlyEvent(events, PARK_BLOCKER)).methodName());
+    assertEquals("sleepSite", topFrame(onlyEvent(events, PAIRED_BLOCKER)).methodName());
+  }
+
+  @Test
+  public void exitThroughALongerChainThanCalibratedStartsAtTheCaller() {
+    ddprofExitStackMarker(ParkChain.SHORT);
+
+    onWorkerThread(
+        () -> {
+          assertTrue(ProfilerOwnedBlockHooks.parkEnter(profiler));
+          parkSite(ParkChain.LONG);
+        });
+    stopProfiler();
+
+    assertEquals("parkSite", topFrame(singleEvent(PARK_BLOCKER)).methodName());
+  }
+
+  @Test
+  public void exitThroughAShorterChainThanCalibratedStartsAtTheCaller() {
+    ddprofExitStackMarker(ParkChain.LONG);
+
+    onWorkerThread(
+        () -> {
+          assertTrue(ProfilerOwnedBlockHooks.parkEnter(profiler));
+          parkSite(ParkChain.SHORT);
+        });
+    stopProfiler();
+
+    assertEquals("parkSite", topFrame(singleEvent(PARK_BLOCKER)).methodName());
+  }
+
+  /** Enough calls to customize and JIT-compile the method-handle path. */
+  private void warmUpBridge() {
+    for (int i = 0; i < 20_000; i++) {
+      bridge.parkExit(1L, 0L);
+      bridge.endTaskBlock(Long.MAX_VALUE, 0L, 0L);
+    }
   }
 
   /** Ends the interval straight on the profiler, as an application would, from a deep stack. */
@@ -231,15 +287,36 @@ public class ExitStackDepthTest extends AbstractProfilerTest {
     }
   }
 
+  /** Park entry chains of {@link ExitStackTestBridge#parkExit(long, long, boolean)}. */
+  private enum ParkChain {
+    SHORT,
+    LONG
+  }
+
+  /** Calibrates the park exit through the bridge entry that can add a frame. */
+  private void ddprofExitStackMarker(ParkChain chain) {
+    bridge.parkExit(ProfilerOwnedBlockHooks.PARK_EXIT_PROBE_BLOCKER, 0L, chain == ParkChain.LONG);
+  }
+
   /** Stands for LockSupport.park*: the frame an exit TaskBlock stack must start at. */
   private void parkSite() {
+    parkPastThreshold();
+    bridge.parkExit(PARK_BLOCKER, UNBLOCKING_SPAN_ID);
+  }
+
+  /** Like {@link #parkSite()}, exiting through the given bridge chain. */
+  private void parkSite(ParkChain chain) {
+    parkPastThreshold();
+    bridge.parkExit(PARK_BLOCKER, UNBLOCKING_SPAN_ID, chain == ParkChain.LONG);
+  }
+
+  private static void parkPastThreshold() {
     // parkNanos may return early; the interval must still exceed the 1 ms TaskBlock threshold.
     long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(200);
     long remaining;
     while ((remaining = deadline - System.nanoTime()) > 0) {
       LockSupport.parkNanos(remaining);
     }
-    bridge.parkExit(PARK_BLOCKER, UNBLOCKING_SPAN_ID);
   }
 
   /** Stands for the application's Thread.sleep call site. */

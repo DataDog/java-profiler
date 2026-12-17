@@ -113,6 +113,14 @@ struct StackStart {
     }
     return false;
   }
+
+  // Index of the innermost anchor frame that has a frame below it to keep, or -1.
+  int findAnchor(const ASGCT_CallFrame* frames, int count) const {
+    for (int i = 0; i < count - 1; i++) {
+      if (matches(frames[i].method_id)) return i;
+    }
+    return -1;
+  }
 };
 
 struct WallSampleRequest {

@@ -711,12 +711,15 @@ instrumentation bridge can calibrate a deeper start once per JVM: it calls
 method named `ddprofExitStackMarker`. The native side stores that frame's index
 as the start depth of the kind (`ExitStackKind`) and the method of the frame just
 above it as the anchor; uncalibrated, the depth stays 1. A calibrated exit
-captures from the anchor's depth and drops the anchor frame when it matches the
-stored method. When the stack is shallower, the capture retries once at depth 1
-and counts `task_block_exit_depth_fallback`; when the frame there is not the
-anchor (an exit from another call chain), it counts
-`task_block_exit_depth_mismatch` and also retries at depth 1, so calibration
-never drops an event or the caller's frames.
+captures from the anchor's depth and drops the frames up to the innermost anchor
+frame. When the stack is shallower, it counts `task_block_exit_depth_fallback`;
+when the frame there is not an anchor, it counts `task_block_exit_depth_mismatch`.
+An anchor deeper in that capture still trims there; otherwise the capture retries
+once at depth 1 and trims only at an anchor found in it. So an exit whose chain
+gained or lost frames since calibration (OpenJ9 8 and 11 add a compiled
+MethodHandle thunk frame once the handle is warm) still starts at the caller, and
+an exit from another call chain keeps the profiler's frames: calibration never
+drops an event or the caller's frames.
 A kind holds up to four anchors (one per entry method the probes see); a fifth is
 dropped and counted in `task_block_exit_anchor_overflow`. A depth without an
 anchor is never used.

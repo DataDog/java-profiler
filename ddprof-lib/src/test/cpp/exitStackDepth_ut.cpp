@@ -156,3 +156,35 @@ TEST_F(ExitStackDepthTest, AnchorOverflowIsCountedOncePerDroppedAnchor) {
   ASSERT_TRUE(setExitStartDepth(ExitStackKind::PAIRED, 6, reinterpret_cast<jmethodID>(0x990)));
   EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_EXIT_ANCHOR_OVERFLOW));
 }
+
+static ASGCT_CallFrame frameOf(uintptr_t method) {
+  ASGCT_CallFrame frame{};
+  frame.method_id = reinterpret_cast<jmethodID>(method);
+  return frame;
+}
+
+TEST_F(ExitStackDepthTest, FindAnchorReturnsTheInnermostAnchorFrame) {
+  ASSERT_TRUE(setExitStartDepth(ExitStackKind::PARK, 6, reinterpret_cast<jmethodID>(0x10)));
+  ASSERT_TRUE(setExitStartDepth(ExitStackKind::PARK, 6, reinterpret_cast<jmethodID>(0x20)));
+  StackStart start = exitStackStart(ExitStackKind::PARK);
+  ASGCT_CallFrame at_depth[] = {frameOf(0x10), frameOf(0x99)};
+  ASGCT_CallFrame shifted[] = {frameOf(0x98), frameOf(0x20), frameOf(0x10), frameOf(0x99)};
+  EXPECT_EQ(0, start.findAnchor(at_depth, 2));
+  EXPECT_EQ(1, start.findAnchor(shifted, 4));
+}
+
+TEST_F(ExitStackDepthTest, FindAnchorNeedsAFrameBelowTheAnchor) {
+  ASSERT_TRUE(setExitStartDepth(ExitStackKind::PARK, 6, reinterpret_cast<jmethodID>(0x10)));
+  StackStart start = exitStackStart(ExitStackKind::PARK);
+  ASGCT_CallFrame anchor_last[] = {frameOf(0x98), frameOf(0x10)};
+  ASGCT_CallFrame absent[] = {frameOf(0x98), frameOf(0x99), frameOf(0x97)};
+  EXPECT_EQ(-1, start.findAnchor(anchor_last, 2));
+  EXPECT_EQ(-1, start.findAnchor(absent, 3));
+  EXPECT_EQ(-1, start.findAnchor(anchor_last, 0));
+}
+
+TEST_F(ExitStackDepthTest, UnanchoredStartFindsNoAnchor) {
+  StackStart start(5);
+  ASGCT_CallFrame frames[] = {frameOf(0), frameOf(0x10)};
+  EXPECT_EQ(-1, start.findAnchor(frames, 2));
+}
