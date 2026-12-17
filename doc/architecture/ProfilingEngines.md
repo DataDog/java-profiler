@@ -709,8 +709,9 @@ Stop/start invalidates open owners instead of attributing them to a new recordin
 #### Open-interval segments
 
 Each open owned run has a segment in the tracker (`SegmentState`, beside
-`BlockState` in the slot's chunk; dump and stop walk only allocated chunks). The segment starts at the producer's entry tick. A dump reports the
-elapsed part of the segment, so a long block contributes to every chunk it spans:
+`BlockState` in the slot's chunk; dump and stop walk only allocated chunks). The
+segment starts at the producer's entry tick. A dump reports the elapsed part of
+the segment, so a long block contributes to every chunk it spans:
 
 1. Before taking the stripes, `OpenTaskBlockSegments::collect()` selects segments
    of at least 1 ms on live registry slots. It captures their threads' stacks with
