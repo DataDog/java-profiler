@@ -88,6 +88,11 @@ def outcome(rules, variables):
     raise AssertionError('A rule must match')
 
 
+def artifact_patterns():
+    """Return the paths build-artifact archives, the only source of the preflight's inputs."""
+    return re.findall(r'^- (.+)$', block(job(PRODUCER, 'build-artifact'), 'artifacts', 2), re.M)
+
+
 def with_release_rules(rules):
     release = setting(COMMON, '.skip-on-release', 'rules')
     return rules.replace('- !reference [.skip-on-release, rules]', release)
@@ -199,9 +204,8 @@ class ArtifactHandoffTest(unittest.TestCase):
                 jar.writestr('META-INF/native-libs/linux-x64/libjavaProfiler.so', payload)
         # Model extraction into an empty runner checkout using the actual producer paths.
         archive = self.work / name / 'artifacts.zip'
-        artifact_paths = block(PRODUCER.split('build-artifact:\n', 1)[1], 'artifacts', 2)
         with ZipFile(archive, 'w') as bundle:
-            for pattern in re.findall(r'^- (.+)$', artifact_paths, re.M):
+            for pattern in artifact_patterns():
                 for file in producer.glob(pattern):
                     bundle.write(file, file.relative_to(producer))
         consumer = self.work / name / 'consumer'
@@ -232,6 +236,14 @@ class ArtifactHandoffTest(unittest.TestCase):
                 self.assertEqual(path, str(LIBS / RELEASE))
                 with ZipFile(checkout / path) as jar:
                     self.assertEqual(jar.read('com/datadoghq/profiler/JavaProfiler.class'), payload)
+
+    def test_no_tracked_file_at_artifact_paths(self):
+        # A tracked file there would reach the fresh clone even when build-artifact assembled nothing.
+        patterns = artifact_patterns()
+        self.assertIn('version.txt', patterns)
+        tracked = subprocess.run(['git', '-C', ROOT, 'ls-files', '--', *patterns],
+                                 text=True, capture_output=True, check=True).stdout
+        self.assertEqual(tracked, '')
 
     def test_release_and_snapshot_versions(self):
         for version in ('1.52.0', '1.52.0-SNAPSHOT', '1.52.0-rc.1-SNAPSHOT', '1.52.0-a_b-c-SNAPSHOT'):
