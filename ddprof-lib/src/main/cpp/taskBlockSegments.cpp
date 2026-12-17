@@ -29,7 +29,8 @@ OpenTaskBlockSegments::~OpenTaskBlockSegments() {
 void OpenTaskBlockSegments::collect(ThreadFilter* registry, WallClockBlockTracker* tracker,
                                     bool final_dump) {
   DEBUG_ASSERT_NOT_IN_SIGNAL();
-  selectCandidates(registry, tracker, TSC::ticks(), captureLimit(final_dump));
+  _collected_ticks = TSC::ticks();
+  selectCandidates(registry, tracker, _collected_ticks, captureLimit(final_dump));
   captureStacks();
 }
 
@@ -40,6 +41,7 @@ void OpenTaskBlockSegments::collectWithoutStacksForTest(ThreadFilter* registry,
                                                         WallClockBlockTracker* tracker,
                                                         u64 now_ticks, bool final_dump, size_t cap,
                                                         const std::vector<int>& stack_rejected_tids) {
+  _collected_ticks = now_ticks;
   selectCandidates(registry, tracker, now_ticks, captureLimit(final_dump, cap));
   // Fake JVMTI infos through the production check: the expected state with a frame, or no frame.
   _test_stack_infos.assign(_candidates.size(), jvmtiStackInfo{});
@@ -189,6 +191,11 @@ bool OpenTaskBlockSegments::blockedInJvmti(const Candidate& candidate, OSThreadS
 int OpenTaskBlockSegments::emit(TaskBlockSegmentSink* sink, ThreadFilter* registry,
                                 WallClockBlockTracker* tracker, u64 dump_ticks, bool final_dump) {
   int emitted = 0;
+  // Stop disables the monitor exit callbacks before it emits, so a thread that unblocked in
+  // between leaves its segment open. The state was observed no later than collect(): end there.
+  if (final_dump && _collected_ticks != 0 && _collected_ticks < dump_ticks) {
+    dump_ticks = _collected_ticks;
+  }
   for (const Candidate& candidate : _candidates) {
     WallClockBlockTracker::OpenSegment segment;
     if (!tracker->readOpenSegment(candidate.slot, segment) ||
