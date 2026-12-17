@@ -286,6 +286,12 @@ static void observeInvalidation(WallClockBlockTracker::BlockState* block, int sl
 }
 #endif
 
+bool WallClockBlockTracker::hasPendingUnownedTail(ThreadFilter::SlotID slot_id) const {
+    auto* block = slotForId(slot_id);
+    return block != nullptr &&
+        block->unowned_blocked_pending_weight.load(std::memory_order_acquire) != 0;
+}
+
 bool WallClockBlockTracker::retireSlot(ThreadFilter::SlotID slot_id, int tid) {
     auto* block = slotForId(slot_id);
     if (block == nullptr) return true;
