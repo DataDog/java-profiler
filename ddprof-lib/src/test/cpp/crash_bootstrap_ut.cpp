@@ -584,6 +584,26 @@ TEST(CrashBootstrapTest, JvmtiMarksBeforeTeardown) {
     }, ::testing::ExitedWithCode(0), "");
 }
 
+static void observeNameLookupBeforeMark() {
+    // The lookup is a SafeAccess read: it needs an unmarked identity, with
+    // profiling signals already blocked.
+    if (ThreadExitRegistry::contains(ThreadExitRegistry::currentId())) _exit(136);
+    sigset_t mask;
+    if (pthread_sigmask(SIG_BLOCK, nullptr, &mask) != 0 ||
+        !sigismember(&mask, SIGPROF) || !sigismember(&mask, SIGVTALRM)) _exit(137);
+    _exit(0);
+}
+
+TEST(CrashBootstrapTest, ThreadEndNameLookupRunsBeforeExitMark) {
+    EXPECT_EXIT({
+        alarm(5);
+        ProfiledThread::initCurrentThread();
+        Profiler::threadNameLookupForTest = observeNameLookupBeforeMark;
+        Profiler::instance()->onThreadEndForTest();
+        _exit(138);
+    }, ::testing::ExitedWithCode(0), "");
+}
+
 TEST(CrashBootstrapTest, EngineMarksBeforeTsdTeardown) {
     EXPECT_EXIT({
         alarm(5);
