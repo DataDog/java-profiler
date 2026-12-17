@@ -1128,6 +1128,30 @@ class SelectedStatusTest(unittest.TestCase):
         ]
         self.assertEqual(cogate._selected_status(statuses)["id"], 3)
 
+    def test_explicit_context_selects_only_that_context(self):
+        # A companion gate passes its own context. Dropping the filter is
+        # caught by the unknown-context assertion, inverting it by the
+        # first one: an inverted filter would return the codeowner status
+        # for the human-review context instead of its own.
+        statuses = [
+            self.status(3),
+            self.status(5, context="human-review-gate"),
+        ]
+        self.assertEqual(
+            cogate._selected_status(statuses, "human-review-gate")["id"], 5)
+        self.assertIsNone(
+            cogate._selected_status(statuses, "no-such-context"))
+
+    def test_default_context_is_the_codeowner_context(self):
+        # The fallback keeps the module's own callers unchanged: a call
+        # without an explicit context selects the codeowner context, not
+        # some other gate's status.
+        statuses = [
+            self.status(7, context="human-review-gate"),
+            self.status(3),
+        ]
+        self.assertEqual(cogate._selected_status(statuses)["id"], 3)
+
     def test_highest_id_wins_regardless_of_order(self):
         statuses = [self.status(9), self.status(12), self.status(4)]
         self.assertEqual(cogate._selected_status(statuses)["id"], 12)
