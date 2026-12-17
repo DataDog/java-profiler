@@ -37,6 +37,17 @@ function projectRoot(ctx: unknown): string {
   return process.cwd();
 }
 
+// The session directory: where the tools resolve relative paths (it may be a
+// subdirectory of the checkout top that projectRoot returns). The checkout top stays
+// the repository scope: the manifest and the instruction paths are relative to it.
+function sessionDir(ctx: unknown, root: string): string {
+  const c = ctx as Record<string, any> | undefined;
+  for (const candidate of [c?.location?.directory, c?.directory]) {
+    if (typeof candidate === "string" && candidate) return candidate;
+  }
+  return root;
+}
+
 // p with symlinks resolved, like git's root, so both sides of relative() agree. A
 // patch or write may name a file and directories that do not exist yet: those keep
 // their names below the deepest existing ancestor.
@@ -60,14 +71,15 @@ function patchPaths(patchText: string): string[] {
   return paths;
 }
 
-// The paths a file-tool call touches, resolved against the checkout root.
-function inputPaths(tool: string, input: Record<string, unknown>, root: string): string[] {
+// The paths a file-tool call touches, resolved against the session directory, where the
+// tools themselves resolve relative paths (the manifest lookup still uses the checkout root).
+function inputPaths(tool: string, input: Record<string, unknown>, dir: string): string[] {
   if (tool === "patch" || tool === "apply_patch") {
     const text = input?.patchText ?? input?.patch;
-    return typeof text === "string" ? patchPaths(text).map((p) => resolve(root, p)) : [];
+    return typeof text === "string" ? patchPaths(text).map((p) => resolve(dir, p)) : [];
   }
   const path = input?.filePath ?? input?.path;
-  return typeof path === "string" && path ? [resolve(root, path)] : [];
+  return typeof path === "string" && path ? [resolve(dir, path)] : [];
 }
 
 // The instructions for rel, a path relative to root, if it is below a directory
@@ -110,6 +122,7 @@ export default {
   // OpenCode V1 (1.19.x, Bits Code): server(ctx) returns the named hook handlers.
   async server(ctx: unknown) {
     const root = realize(projectRoot(ctx));
+    const session = sessionDir(ctx, root);
     const injected = new Set<string>();
     const arm = (sessionID: string) => {
       rememberSession(injected, sessionID);
@@ -125,7 +138,7 @@ export default {
         if (outRec?.error != null || outRec?.metadata?.error != null) return; // a failed call reads no file into the model
         const sessionID = typeof input?.sessionID === "string" ? input.sessionID : "";
         if (injected.has(sessionID)) return;
-        for (const path of inputPaths(tool, input?.args ?? {}, root)) {
+        for (const path of inputPaths(tool, input?.args ?? {}, session)) {
           const rel = relative(root, realize(path)).split(sep).join("/");
           const found = instructionsFor(root, rel);
           if (!found) continue;
@@ -158,6 +171,7 @@ export default {
     event: { subscribe(options: { signal?: AbortSignal }): AsyncIterable<unknown> };
   }) {
     const root = realize(projectRoot(ctx));
+    const session = sessionDir(ctx, root);
     const injected = new Set<string>();
     const controller = new AbortController();
     await ctx.tool.hook("execute.after", async (raw: unknown) => {
@@ -173,7 +187,7 @@ export default {
       if (event?.status === "error") return; // a failed call reads no file into the model
       const sessionID = typeof event?.sessionID === "string" ? event.sessionID : "";
       if (injected.has(sessionID)) return;
-      for (const path of inputPaths(tool, event?.input ?? {}, root)) {
+      for (const path of inputPaths(tool, event?.input ?? {}, session)) {
         const rel = relative(root, realize(path)).split(sep).join("/");
         const found = instructionsFor(root, rel);
         if (!found) continue;

@@ -29,6 +29,18 @@ function projectRoot(ctx: unknown): string {
   return process.cwd();
 }
 
+// The session directory: where the tools resolve relative paths, and the directory a
+// hook's payload cwd must name (it may be a subdirectory of, or outside, the checkout
+// top that projectRoot returns). The checkout top stays the repository scope: hook
+// lookup and CLAUDE_PROJECT_DIR.
+function sessionDir(ctx: unknown, root: string): string {
+  const c = ctx as Record<string, any> | undefined;
+  for (const candidate of [c?.location?.directory, c?.directory]) {
+    if (typeof candidate === "string" && candidate) return candidate;
+  }
+  return root;
+}
+
 // Every path a patch tool call names: the patchText headers (`*** Add/Update/Delete
 // File: <path>` and the `*** Move to: <path>` destination of the preceding Update).
 // Checking every header path covers a mutation, a deletion, and a move whose
@@ -61,13 +73,14 @@ export default {
   // OpenCode V1 (1.19.x, Bits Code): server(ctx) returns the named hook handlers.
   async server(ctx: unknown) {
     const root = projectRoot(ctx);
+    const cwd = sessionDir(ctx, root);
     const hook = join(root, ".claude", "hooks", "protect-knowledgebase.py");
     return {
       "tool.execute.before": async (input: { tool: string }, output: { args: Record<string, unknown> }) => {
         if (!GUARDED_TOOLS.has(input?.tool)) return;
         if (!existsSync(hook)) return; // a checkout from before the hook
         for (const path of inputPaths(input?.tool, output?.args ?? {})) {
-          const payload = JSON.stringify({ cwd: root, tool_input: { file_path: path } });
+          const payload = JSON.stringify({ cwd, tool_input: { file_path: path } });
           const res = spawnSync("python3", [hook], {
             input: payload,
             encoding: "utf8",
@@ -85,13 +98,14 @@ export default {
     tool: { hook(name: "execute.before", callback: (event: unknown) => Promise<void>): Promise<unknown> };
   }) {
     const root = projectRoot(ctx);
+    const cwd = sessionDir(ctx, root);
     const hook = join(root, ".claude", "hooks", "protect-knowledgebase.py");
     await ctx.tool.hook("execute.before", async (raw: unknown) => {
       const event = raw as { tool?: unknown; input?: Record<string, unknown> };
       if (!GUARDED_TOOLS.has(event?.tool)) return;
       if (!existsSync(hook)) return; // a checkout from before the hook
       for (const path of inputPaths(event?.tool, event?.input ?? {})) {
-        const payload = JSON.stringify({ cwd: root, tool_input: { file_path: path } });
+        const payload = JSON.stringify({ cwd, tool_input: { file_path: path } });
         const res = spawnSync("python3", [hook], {
           input: payload,
           encoding: "utf8",
