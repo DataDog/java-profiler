@@ -282,12 +282,13 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=all" --paginate --jq '.jobs[].name' > jobs.txt
           sed -nE 's/^(.* \/ )?coverage-linux-(glibc|musl)-(amd64|aarch64) \((.*)\)$/\2 \3 \4/p' jobs.txt \
             | sed 's/ amd64 / x64 /' | sort -u > expected.txt
-          [ -s expected.txt ] || { echo "::error::no matrix job found in this run's job list"; exit 1; }
           if [ "${#cells[@]}" -eq 0 ]; then
-            { echo "### Coverage: no cell exported"; echo; echo "Cells that never exported:"; sed 's/^/- /' expected.txt; } >> "$GITHUB_STEP_SUMMARY"
+            # Also reached when setup failed before the matrix expanded and no cell job exists to list.
+            { echo "### Coverage: no cell exported"; echo; if [ -s expected.txt ]; then echo "Cells that never exported:"; sed 's/^/- /' expected.txt; else echo "No matrix job started; check the JDK cache jobs."; fi; } >> "$GITHUB_STEP_SUMMARY"
             echo "::error::no cell with a cell.properties was downloaded"
             exit 1
           fi
+          [ -s expected.txt ] || { echo "::error::no matrix job found in this run's job list"; exit 1; }
           for cell in "${cells[@]}"; do
             echo "$(sed -n 's/^libc=//p' "$cell/cell.properties") $(sed -n 's/^arch=//p' "$cell/cell.properties") $(sed -n 's/^jdk=//p' "$cell/cell.properties")"
           done | sort -u > found.txt

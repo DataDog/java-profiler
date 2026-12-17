@@ -44,6 +44,8 @@ done
 [[ -n "$OUT" && -n "$LIBC" && -n "$ARCH" && -n "$JDK" ]] || die "--out, --libc, --arch and --jdk are required"
 [[ "$GRADLE_EXIT" =~ ^[0-9]+$ ]] || die "--gradle-exit must be a number"
 [[ -z "$SINCE" || -f "$SINCE" ]] || die "--since must name an existing file"
+# Relative to where the script was started, like the other paths the caller passes.
+[[ -z "$SINCE" || "$SINCE" == /* ]] || SINCE="$PWD/$SINCE"
 # One property per line: a newline in a value would split it.
 for value in "$OUT" "$LIBC" "$ARCH" "$JDK" "$TESTS" "$EXCLUDED"; do
     [[ "$value" != *$'\n'* ]] || die "arguments must not contain a newline"
@@ -70,11 +72,14 @@ copy_fresh() {
         cp -r "$ROOT/$1" "$OUT/$2"
         return 0
     fi
-    local file
+    # A failing find inside the process substitution below would read as "nothing fresh", so probe first.
+    find "$ROOT/$1" -type f -newer "$SINCE" -print -quit > /dev/null || die "could not list the files of $1 written since $SINCE"
+    local file rel
     while IFS= read -r -d '' file; do
-        mkdir -p "$OUT/$2/$(dirname "$file")"
-        cp "$ROOT/$1/$file" "$OUT/$2/$file"
-    done < <(cd "$ROOT/$1" && find . -type f -newer "$SINCE" -print0)
+        rel="${file#"$ROOT/$1/"}"
+        mkdir -p "$OUT/$2/$(dirname "$rel")"
+        cp "$file" "$OUT/$2/$rel"
+    done < <(find "$ROOT/$1" -type f -newer "$SINCE" -print0)
 }
 copy_fresh ddprof-lib/build/reports/coverage reports
 copy_fresh ddprof-test/build/jacoco jacoco

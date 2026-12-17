@@ -655,6 +655,11 @@ export_cell --out="$since_out" --gradle-exit=0 --since="$EXP/run-start" >/dev/nu
   && pass || fail "--since left out data written after the start marker"
 [[ ! -e "$since_out/reports/cpp/coverage.json" && ! -e "$since_out/jacoco/testCoverage.exec" ]] \
   && pass || fail "--since exported an old file next to a fresh one"
+# CI passes a path relative to the checkout: it must resolve from where the script was started.
+rel_out="$TEMP_DIR/exp-since-rel"
+(cd "$EXP" && ./utils/export-coverage-cell.sh --libc=glibc --arch=x64 --jdk=25 --out="$rel_out" --gradle-exit=0 --since=run-start >/dev/null 2>&1)
+[[ -f "$rel_out/reports/cpp/fresh.json" && -f "$rel_out/jacoco/testSlowCoverage.exec" && ! -e "$rel_out/reports/cpp/coverage.json" ]] \
+  && pass || fail "a relative --since path did not select the fresh data"
 if out=$(export_cell --out="$TEMP_DIR/exp-since2" --gradle-exit=0 --since="$EXP/no-such-file"); then fail "a missing --since file was accepted"; else expect_contains "since must exist" "$out" "--since must name an existing file"; fi
 
 # The exported cell is what merge-coverage.sh reads.
@@ -760,6 +765,7 @@ case "$1 $2" in
       (( n + 1 >= RN_APPEAR )) || exit 1
     fi
     [[ -f "$RN_STATE/body" ]] ;;
+  api\ repos/*) echo "${RN_TAG_SHA:-0123456789abcdef0123456789abcdef01234567}" ;;
   "release edit")
     while [[ $# -gt 0 ]]; do [[ "$1" == --notes-file ]] && cp "$2" "$RN_STATE/body"; shift; done ;;
 esac
@@ -808,9 +814,27 @@ printf 'intro\n<!-- coverage-report:start -->\nhand-written text\n' > "$RN_STATE
 if out=$(run_notes --tag=v_1.2.3 --commit="$RN_SHA" --merged-dir="$rn/merged" --poll=1 --timeout=1); then
   fail "notes with an unclosed marker were edited"
 else
-  expect_contains "unclosed marker is reported" "$out" "start marker without an end marker"
+  expect_contains "unclosed marker is reported" "$out" "without a matching end marker"
   expect_not_contains "unclosed marker leaves the notes alone" "$(cat "$RN_STATE/calls")" "release edit"
   expect_contains "unclosed marker keeps the text" "$(cat "$RN_STATE/body")" "hand-written text"
+fi
+
+# The tag moved (a retag) since the run measured the report: refuse, and edit nothing.
+printf '## What is Changed\n* a fix\n' > "$RN_STATE/body"; : > "$RN_STATE/calls"
+if out=$(RN_TAG_SHA=fedcba9876543210fedcba9876543210fedcba98 run_notes --tag=v_1.2.3 --commit="$RN_SHA" --merged-dir="$rn/merged" --poll=1 --timeout=1); then
+  fail "a report for a moved tag was accepted"
+else
+  expect_contains "moved tag is reported" "$out" "points to fedcba9876543210fedcba9876543210fedcba98 now"
+  expect_not_contains "moved tag is not edited" "$(cat "$RN_STATE/calls")" "release edit"
+fi
+
+# A second start marker inside an open block would let the first end marker hide the text between.
+printf 'intro\n<!-- coverage-report:start -->\nlost?\n<!-- coverage-report:start -->\nnew\n<!-- coverage-report:end -->\n' > "$RN_STATE/body"; : > "$RN_STATE/calls"
+if out=$(run_notes --tag=v_1.2.3 --remove --poll=1 --timeout=1); then
+  fail "notes with a nested start marker were edited"
+else
+  expect_contains "nested start marker is reported" "$out" "without a matching end marker"
+  expect_not_contains "nested start marker leaves the notes alone" "$(cat "$RN_STATE/calls")" "release edit"
 fi
 
 # --remove cuts the section out and keeps the rest; it needs no report.

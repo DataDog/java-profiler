@@ -8,7 +8,7 @@
 #        ./utils/post-coverage-release-notes.sh --tag=v_X.Y.Z --remove [--timeout=SECONDS] [--poll=SECONDS]
 #   --tag=v_X.Y.Z      the release tag whose notes are edited
 #   --commit=SHA       the full SHA the tag points to; the report is refused unless it was
-#                      measured on that commit (git rev-parse v_X.Y.Z^{commit})
+#                      measured on that commit, and unless the tag still points to it
 #   --merged-dir=DIR   a directory written by utils/merge-coverage.sh (needs summary.md)
 #   --remove           only cut the coverage section out of the notes, e.g. when a retag moved
 #                      the release to another commit
@@ -73,6 +73,13 @@ until gh release view "$TAG" >/dev/null 2>&1; do
     waited=$((waited + POLL))
 done
 
+# The tag may have moved since the run that built the report (a retag): publish only for the commit
+# the tag points to now. The commits API resolves a tag name through annotated tags to the commit.
+if ! $REMOVE; then
+    tag_commit=$(gh api "repos/{owner}/{repo}/commits/$TAG" --jq .sha) || die "could not resolve $TAG to a commit"
+    [[ "$tag_commit" == "$COMMIT" ]] || die "$TAG points to $tag_commit now, not to $COMMIT; the report does not belong to it"
+fi
+
 # The summary's own title is dropped; its sections become subsections of the notes.
 if ! $REMOVE; then
     {
@@ -93,9 +100,9 @@ fi
 # An earlier section (a re-run) is cut out first, so the notes carry exactly one.
 # An opening marker without a closing one (edited by hand) would cut everything after it: refuse.
 gh release view "$TAG" --json body --jq .body > "$WORK/current.md"
-awk -v s="$START_MARKER" -v e="$END_MARKER" '$0 == s { skip = 1 } !skip { print } $0 == e { skip = 0 } END { if (skip) exit 3 }' \
+awk -v s="$START_MARKER" -v e="$END_MARKER" '$0 == s { if (skip) exit 3; skip = 1 } !skip { print } $0 == e { skip = 0 } END { if (skip) exit 3 }' \
     "$WORK/current.md" > "$WORK/body.md" \
-    || die "the notes of $TAG have a coverage start marker without an end marker; fix them by hand"
+    || die "the notes of $TAG have a coverage start marker without a matching end marker; fix them by hand"
 # Command substitution drops trailing newlines, so repeated runs do not grow the gap.
 body=$(cat "$WORK/body.md")
 {

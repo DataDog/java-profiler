@@ -246,7 +246,7 @@ Appends a release's merged coverage report to its GitHub release notes as a "Tes
 ./utils/post-coverage-release-notes.sh --tag=v_1.2.3 --remove   # only cut the section out
 ```
 
-`--commit` must be the commit the tag points to; the script refuses a report measured on another commit, and refuses to edit notes whose coverage start marker has no end marker.
+`--commit` must be the commit the tag points to; the script refuses a report measured on another commit or a tag that has moved since, and refuses to edit notes with an unmatched coverage marker.
 
 ### `check-signal-reachability.py`
 
