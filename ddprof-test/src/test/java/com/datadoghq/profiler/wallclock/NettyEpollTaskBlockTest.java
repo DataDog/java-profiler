@@ -343,11 +343,12 @@ public class NettyEpollTaskBlockTest extends AbstractProfilerTest {
               5_000);
           try (Socket peer = server.accept()) {
             peer.setSoTimeout(5_000);
-            DataInputStream input = new DataInputStream(peer.getInputStream());
-            byte[] data = new byte[4_096];
-            for (int i = 0; i < 1_024; i++) {
-              client.getOutputStream().write(data);
-              input.readFully(data);
+            try (DataInputStream input = new DataInputStream(peer.getInputStream())) {
+              byte[] data = new byte[4_096];
+              for (int i = 0; i < 1_024; i++) {
+                client.getOutputStream().write(data);
+                input.readFully(data);
+              }
             }
           }
         }

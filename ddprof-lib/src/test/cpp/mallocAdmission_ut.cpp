@@ -129,6 +129,19 @@ TEST_F(AdmissionsTest, ReadImportsReportsSlotsBeyondTheInspectedOnes) {
     EXPECT_EQ(current[0][SECONDARY], nullptr);
 }
 
+TEST_F(AdmissionsTest, ReadImportsRejectsAnImportWhoseGrowthFailed) {
+    static const char* names[5] = {"malloc", "calloc", "realloc", "posix_memalign", "aligned_alloc"};
+    const void* current[5][NUM_IMPORT_TYPES];
+    CodeCache lib = makeCache(names, 0);
+    lib.failImportGrowthForTest(true);
+    lib.addImport(&_cells[4][PRIMARY], "aligned_alloc");
+    lib.failImportGrowthForTest(false);
+    lib.addImport(&_cells[0][PRIMARY], "malloc");
+    ASSERT_FALSE(lib.importsComplete(im_aligned_alloc));
+    ASSERT_LE(lib.importCount(im_aligned_alloc), static_cast<size_t>(NUM_IMPORT_TYPES));
+    EXPECT_FALSE(MallocAdmission::readImports(&lib, current));
+}
+
 TEST_F(AdmissionsTest, ForeignTargetsAdmitWithPerTargetVerdicts) {
     static const char* names[5] = {"malloc", "calloc", "realloc", "posix_memalign", "aligned_alloc"};
     CodeCache lib = makeCache(names, 2);

@@ -30,6 +30,8 @@ fi
 cp -r flake-evidence test-reports/flake-evidence || true
 cp build/logs/gdb-watchdog.log test-reports/ || true
 cp -r /tmp/recordings test-reports/recordings || true
+# Isolated Netty JVM logs, child JUnit XML and hs_err files.
+cp -r ddprof-test/build/netty-epoll test-reports/netty-epoll || true
 find ddprof-lib/build -name 'libjavaProfiler.*' -exec cp {} test-reports/ \; || true
 
 cp -r ddprof-test/build/reports/unwinding-summary.md unwinding-reports/ || true
