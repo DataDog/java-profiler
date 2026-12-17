@@ -58,8 +58,15 @@ downstream/JDK pipelines.
    pipeline. Compare the recorded profiler SHA-256 to the archived JAR. Check that
    both conditions used the same tracer and produced the expected workload metric.
 4. Confirm profiler activity during the measured interval. For startup, verify
-   activity before readiness; a patched image alone is not evidence. Confirm
-   the ephemeral host was terminated, including after a failed run.
+   activity before readiness; a patched image alone is not evidence. Check the job
+   log for errors from `bp-infra cleanup`. The template ignores its exit status, so a
+   failed cleanup does not fail the job, and a clean log does not prove the host is gone.
+5. Do not cancel a running benchmark job. If a host was launched and the log shows no
+   error-free `bp-infra cleanup`, for example after a timeout, a cancellation, a lost
+   runner or a cleanup error, report it to the Speedlab team. Include the child
+   pipeline and job IDs, the suite and the start time. Speedlab's scheduled cleanup
+   currently limits a leftover host to 8 hours; only Speedlab's AWS account can
+   terminate it sooner.
 
 Speedlab accepts only versions of the form `X.Y.Z`, `X.Y.Z-SNAPSHOT` or
 `X.Y.Z-<suffix>-SNAPSHOT`, where the suffix uses letters, digits, `.`, `_` and `-`.
