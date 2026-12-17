@@ -353,6 +353,15 @@ Core diff analysis and report generation for contribution candidate detection.
 
 ## Review
 
+The OpenCode adapters (`.opencode/plugins/*.ts`, V1 and V2) share their directory
+semantics, hook payload shape and spawn policy in `.opencode/lib/hook-adapter.ts`:
+`repoRoot` (checkout top: hook lookup, `CLAUDE_PROJECT_DIR`, spawn cwd),
+`sessionDir` (where tools resolve relative paths), and the per-call effective
+`workdir`, with shell calls judged in both the session directory and the workdir
+so a model-chosen `workdir` or an in-command `cd` cannot switch a policy off.
+Behavior is pinned by the payload-level contract matrix in
+`utils/tests/test_opencode_plugins.sh`.
+
 ### `review-marker.py`
 
 Records that the agentic pre-PR review covered a branch, and checks it. Used by the `pre-pr-review` skill, `.githooks/pre-push` and the `require-fresh-review` hook, which runs in Claude Code (`.claude/hooks/`) and, through the thin adapter `.pi/extensions/require-fresh-review.ts`, in Pi. Pi loads project extensions only after project trust is granted.
