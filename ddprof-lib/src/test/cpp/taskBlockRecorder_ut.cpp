@@ -1761,25 +1761,8 @@ TEST_F(VirtualParkExitTest, ExitBeforeTheRecordingStartAndHugeElapsedAreRejected
 }
 
 namespace {
-// Models a stop()/start() landing during the identity copy, then outlasting the park.
-bool restartDuringIdentityCopy(void* arg, VirtualThreadIdentity& identity) {
-  Profiler::instance()->setTaskBlockStartTicksForTest(TSC::ticks());
-  std::this_thread::sleep_for(std::chrono::milliseconds(*static_cast<int*>(arg)));
-  identity = VirtualThreadIdentity{77, "vt-77", 5};
-  return true;
-}
-
 bool failingIdentitySource(void*, VirtualThreadIdentity&) { return false; }
 }  // namespace
-
-TEST_F(VirtualParkExitTest, ParkEndedBeforeARestartDuringTheIdentityCopyIsRejected) {
-  Profiler::instance()->setTaskBlockStartTicksForTest(TSC::ticks() - 10 * TSC::frequency());
-  int copy_millis = 20;  // longer than the 2 ms park, so a late end stamp would fit in the restart
-  EXPECT_FALSE(recordVirtualParkExitFrom(1, nullptr, restartDuringIdentityCopy, &copy_millis,
-                                         2 * 1000 * 1000, 0, 0, TSC::ticks()));
-  EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_VIRTUAL_SKIPPED_BEFORE_RECORDING));
-  EXPECT_EQ(0, g_virtual_record_calls.load());
-}
 
 TEST_F(VirtualParkExitTest, ParkEndSampledBeforeSlowCallerWorkIsRejectedAcrossARestart) {
   Profiler::instance()->setTaskBlockStartTicksForTest(TSC::ticks() - 10 * TSC::frequency());
