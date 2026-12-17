@@ -5,7 +5,7 @@ title: musl-arm64-hotspot-jdk21
 
 ## musl-arm64-hotspot-jdk21 - ✅ PASS
 
-**Date:** 2026-12-17 06:15:47 EST
+**Date:** 2026-12-17 06:57:42 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: musl-arm64-hotspot-jdk21
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 74 |
-| Sample Rate | 1.23/sec |
-| Health Score | 77% |
-| Threads | 8 |
-| Allocations | 80 |
+| CPU Samples | 81 |
+| Sample Rate | 1.35/sec |
+| Health Score | 84% |
+| Threads | 10 |
+| Allocations | 55 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 17 |
-| Sample Rate | 0.28/sec |
-| Health Score | 18% |
+| CPU Samples | 15 |
+| Sample Rate | 0.25/sec |
+| Health Score | 16% |
 | Threads | 6 |
-| Allocations | 13 |
+| Allocations | 19 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 44-44 cores)</summary>
 
 ```
-1797505881 44
-1797505886 44
-1797505891 44
-1797505896 44
-1797505901 44
-1797505906 44
-1797505911 44
-1797505916 44
-1797505921 44
-1797505926 44
-1797505931 44
-1797505936 44
-1797505941 44
-1797505946 44
-1797505951 44
-1797505956 44
-1797505961 44
-1797505966 44
-1797505971 44
-1797505976 44
+1797508357 44
+1797508362 44
+1797508367 44
+1797508373 44
+1797508378 44
+1797508383 44
+1797508388 44
+1797508393 44
+1797508398 44
+1797508403 44
+1797508408 44
+1797508413 44
+1797508418 44
+1797508423 44
+1797508428 44
+1797508433 44
+1797508438 44
+1797508443 44
+1797508448 44
+1797508453 44
 ```
 </details>
 
