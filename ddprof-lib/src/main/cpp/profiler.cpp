@@ -135,6 +135,7 @@ void Profiler::onThreadStart(jvmtiEnv *jvmti, JNIEnv *jni, jthread thread) {
 
 #ifdef UNIT_TEST
 void (*Profiler::threadEndMarkedForTest)() = nullptr;
+void (*Profiler::threadNameLookupForTest)() = nullptr;
 void (*Profiler::crashHandlerAdmittedForTest)() = nullptr;
 #endif
 
@@ -144,19 +145,30 @@ void Profiler::onThreadEnd(jvmtiEnv *jvmti, JNIEnv *jni, jthread thread) {
   // recovery, so a walk must never fault once the thread is marked. The
   // pre-block window keeps only the pre-registry handler-bootstrap exposure.
   blockProfilingForExit();
+  // Thread teardown: no point to initialize TLS if not yet initialized
+  ProfiledThread *current = ProfiledThread::current();
+  int tid = current != nullptr ? current->tid() : JVMThread::nativeThreadId(jni, thread);
+  // The name lookup reads HotSpot structures through SafeAccess, so it
+  // finishes before the mark disables fault recovery.
+#ifdef UNIT_TEST
+  if (threadNameLookupForTest != nullptr) threadNameLookupForTest();
+#endif
+  if (tid >= 0 && thread != nullptr) {
+    updateThreadName(jvmti, jni, thread, false);
+  }
   ThreadExitRegistry::markCurrent();
 #ifdef UNIT_TEST
   if (threadEndMarkedForTest != nullptr) threadEndMarkedForTest();
 #endif
-  // Thread teardown: no point to initialize TLS if not yet initialized
-  ProfiledThread *current = ProfiledThread::current();
-  int tid = -1;
-  
+  if (tid < 0) {
+    // No ProfiledThread AND can't get tid from JVMTI - nothing we can do
+    return;
+  }
+
   if (current != nullptr) {
     // ProfiledThread is alive - do full cleanup and use efficient tid access
     int slot_id = current->filterSlotId();
-    tid = current->tid();
-    
+
     if (slot_id >= 0) {
       _thread_filter.unregisterThread(slot_id, tid);
       current->setFilterSlotId(-1);
@@ -164,7 +176,6 @@ void Profiler::onThreadEnd(jvmtiEnv *jvmti, JNIEnv *jni, jthread thread) {
       _thread_filter.unregisterThreadByTid(tid);
     }
 
-    updateThreadName(jvmti, jni, thread, false);
     if (_reference_chains_active) {
       // Queue this thread's global ref for deferred deletion so a dead
       // thread's ref doesn't pin the Thread object or anchor a reused tid
@@ -181,14 +192,7 @@ void Profiler::onThreadEnd(jvmtiEnv *jvmti, JNIEnv *jni, jthread thread) {
     return;
   }
 
-  // ProfiledThread already cleaned up - try to get tid from JVMTI as fallback
-  tid = JVMThread::nativeThreadId(jni, thread);
-  if (tid < 0) {
-    // No ProfiledThread AND can't get tid from JVMTI - nothing we can do
-    return;
-  }
-
-  updateThreadName(jvmti, jni, thread, false);
+  // ProfiledThread already cleaned up: tid came from JVMTI.
   _thread_filter.unregisterThreadByTid(tid);
   if (_reference_chains_active) {
     ReferenceChainTracker::instance()->unregisterThreadObject(jni, tid);
@@ -993,7 +997,7 @@ void Profiler::flushUnownedTailsAtStop() {
   bool flushed = _thread_filter.flushUnownedTails(true);
   // Reuse full tables without losing old event references; bound retries against concurrent refills.
   constexpr int max_capacity_retries = 1 + ThreadFilter::kMaxThreads / ThreadIdTable::capacity();
-  // A retiring owner publishes retiring_tid right after unpublishing its tid; give it time.
+  // A retiring owner may still be between its tid claim and queuing; give it time.
   constexpr int max_backoffs = 3;
   constexpr u64 backoff_ns = 1000000;
   int backoffs = 0;
@@ -3236,7 +3240,11 @@ Error Profiler::dump(const char *path, const int length) {
       TEST_LOG("Profiler::dump _jfr.dump failed: %s", err.message());
     }
 
-    if (!err) _thread_info.clearAll(thread_ids);
+    if (!err) {
+      // A retired thread's retained tail is written later and still needs its name.
+      _thread_filter.collectRetainedTailTids(thread_ids);
+      _thread_info.clearAll(thread_ids);
+    }
     _thread_info.reportCounters();
 
     // reset unwinding counters
