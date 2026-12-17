@@ -33,9 +33,10 @@ if [ -x "${SCRIPT_DIR}/../common/lookup-pr.sh" ]; then
 fi
 
 # Non-chaos: 2 configs x 2 variants x 3 allocators x 2 architectures = 24
-# Chaos:     2 configs x 3 allocators x 2 architectures = 12
-# Total = 36
-EXPECTED_CONFIGS=36
+# Chaos:     2 configs x 3 allocators x 2 JDKs x 2 architectures = 24,
+#            plus the jmethodID preload cell = 25
+# Total = 49
+EXPECTED_CONFIGS=49
 
 # Parse reliability results
 python3 <<EOF

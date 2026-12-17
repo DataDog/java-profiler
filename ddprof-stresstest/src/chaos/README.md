@@ -2,9 +2,10 @@
 
 Long-running antagonist workload driving the reliability CI cell. Runs as a
 black-box application under a `dd-java-agent.jar` patched with the locally
-built `ddprof.jar` (see `utils/patch-dd-java-agent.sh`). The only failure
+built `ddprof.jar` (see `utils/patch-dd-java-agent.sh`). The main failure
 signal is a JVM crash — non-zero exit code plus `hs_err_pid*.log` captured by
-the runner script.
+the runner script. With `CHAOS_JMETHODID` set, a run also fails when the
+profiler selected another jmethodID mode (`utils/chaos-jmethodid-mode.sh`).
 
 ## Antagonist roster
 

@@ -70,6 +70,10 @@ reliability-aarch64:
   variables:
     # Default; a pipeline-schedule variable named RUNTIME overrides this.
     RUNTIME: "3600"
+    # Default chaos cells must run the profiler's default lazy jmethodID mode;
+    # the preload cell overrides this (see utils/chaos-jmethodid-mode.sh).
+    CHAOS_JMETHODID: "lazy"
+    CHAOS_KEY_SUFFIX: ""
   needs:
     - get-versions
     - job: chaos:build
@@ -90,11 +94,11 @@ reliability-aarch64:
     - echo "runtime=${RUNTIME}, config=${CONFIG}, allocator=${ALLOCATOR}, arch=${ARCH}, jdk=${CHAOS_JDK}"
     - CHAOS_JDK="${CHAOS_JDK}" .gitlab/reliability/chaos_check.sh "$RUNTIME" "$CONFIG" "$ALLOCATOR" 2>err.log 1>out.log
     - REASON=$(cat err.log | grep "FAIL:" | cut -f2 -d':') || true
-    - if [ -n "${REASON}" ]; then echo "REASON_${CONFIG}_${ALLOCATOR}_${ARCH}_${CHAOS_JDK//[.-]/_}Xchaos=${REASON}" | tr '+' '_' >> build.env; exit 1; fi
+    - if [ -n "${REASON}" ]; then echo "REASON_${CONFIG}_${ALLOCATOR}_${ARCH}_${CHAOS_JDK//[.-]/_}${CHAOS_KEY_SUFFIX}Xchaos=${REASON}" | tr '+' '_' >> build.env; exit 1; fi
   after_script:
     - |
       if [[ "$CI_JOB_STATUS" == "failed" ]]; then
-        grep -q "$(printf 'REASON_%s_%s_%s_%sXchaos=' "${CONFIG}" "${ALLOCATOR}" "${ARCH}" "${CHAOS_JDK//[.-]/_}" | tr '+' '_')" build.env 2>/dev/null || echo "REASON_${CONFIG}_${ALLOCATOR}_${ARCH}_${CHAOS_JDK//[.-]/_}Xchaos=Unknown failure, perhaps timeout" | tr '+' '_' >> build.env
+        grep -q "$(printf 'REASON_%s_%s_%s_%s%sXchaos=' "${CONFIG}" "${ALLOCATOR}" "${ARCH}" "${CHAOS_JDK//[.-]/_}" "${CHAOS_KEY_SUFFIX}" | tr '+' '_')" build.env 2>/dev/null || echo "REASON_${CONFIG}_${ALLOCATOR}_${ARCH}_${CHAOS_JDK//[.-]/_}${CHAOS_KEY_SUFFIX}Xchaos=Unknown failure, perhaps timeout" | tr '+' '_' >> build.env
       fi
   artifacts:
     name: "chaos-results-${ARCH}"
@@ -121,6 +125,21 @@ reliability-chaos-aarch64:
   variables:
     ARCH: aarch64
 
+# One cell on the tracer's recovery switch: full jmethodID preload.
+reliability-chaos-preload-amd64:
+  extends: .reliability_chaos_job
+  tags: [ "arch:amd64" ]
+  image: $BENCHMARK_IMAGE_AMD64
+  parallel:
+    matrix:
+      - CONFIG: ["profiler+tracer"]
+        ALLOCATOR: ["gmalloc"]
+        CHAOS_JDK: ["21.0.3-tem"]
+  variables:
+    ARCH: amd64
+    CHAOS_JMETHODID: "preload"
+    CHAOS_KEY_SUFFIX: "_preload"
+
 notify-slack:
   stage: notify
   rules:
@@ -135,6 +154,7 @@ notify-slack:
     - reliability-aarch64
     - reliability-chaos-amd64
     - reliability-chaos-aarch64
+    - reliability-chaos-preload-amd64
   script:
     - .gitlab/reliability/notify_channel.sh "${CURRENT_VERSION}"
 
@@ -156,6 +176,8 @@ publish-reliability-gh-pages:
     - job: reliability-chaos-amd64
       artifacts: true
     - job: reliability-chaos-aarch64
+      artifacts: true
+    - job: reliability-chaos-preload-amd64
       artifacts: true
   # Serialize with the other gh-pages publishers: each force-pushes the branch.
   resource_group: gh-pages-publish

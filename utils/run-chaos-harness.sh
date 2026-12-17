@@ -22,6 +22,9 @@
 #   CHAOS_WORK_DIR    scratch dir for the patched agent, downloaded jars, and
 #                     hs_err.log (default: <repo>/.chaos-harness).
 #   CHAOS_REFRESH_AGENT=1  force re-download of dd-java-agent.jar even if cached.
+#   CHAOS_JMETHODID   lazy | preload: after a run that did not crash, check the
+#                     selected jmethodID mode; preload also sets the tracer's
+#                     jmethodid_optim.enabled=false. Unset: no check.
 
 set +e
 
@@ -133,6 +136,23 @@ if [ ! -f "${PATCHED_AGENT}" ]; then
   echo "FAIL:dd-java-agent patching reported success but output jar is missing" >&2
   exit 1
 fi
+
+# The mode check reads the profiler's counters from the agent's debug dumps.
+JMETHODID_FLAGS=""
+DUMP_DIR="${WORK_DIR}/profiles"
+case "${CHAOS_JMETHODID:-}" in
+  "") ;;
+  lazy)
+    JMETHODID_FLAGS="-Ddd.profiling.debug.dump_path=${DUMP_DIR}"
+    ;;
+  preload)
+    JMETHODID_FLAGS="-Ddd.profiling.debug.dump_path=${DUMP_DIR} -Ddd.profiling.experimental.ddprof.jmethodid_optim.enabled=false"
+    ;;
+  *)
+    echo "FAIL:Unknown CHAOS_JMETHODID: ${CHAOS_JMETHODID} (valid: lazy, preload)" >&2
+    exit 1
+    ;;
+esac
 
 case $CONFIG in
   profiler)
@@ -256,8 +276,9 @@ rm -f "${HS_ERR}"
 # stale chunks before we start and again on exit, and log disk usage so a
 # future disk-full crash is diagnosable from the job log directly.
 DDPROF_ROOT="/tmp/ddprof_root"
-rm -rf "${DDPROF_ROOT}"
-trap 'rm -rf "${DDPROF_ROOT}"' EXIT
+rm -rf "${DDPROF_ROOT}" "${DUMP_DIR}"
+PRUNER_PID=""
+trap 'rm -rf "${DDPROF_ROOT}"; [ -n "${PRUNER_PID}" ] && kill "${PRUNER_PID}" 2>/dev/null' EXIT
 echo "disk usage ($(dirname "${DDPROF_ROOT}")): $(df -h "$(dirname "${DDPROF_ROOT}")" | awk 'NR==2{print $3" used / "$2" total ("$5" full)"}')"
 
 # -XX:+ExitOnOutOfMemoryError: without it, a heap OOME is "recoverable" and
@@ -266,11 +287,22 @@ echo "disk usage ($(dirname "${DDPROF_ROOT}")): $(df -h "$(dirname "${DDPROF_ROO
 # that cascade into a java.lang.instrument allocation-failure assertion and
 # then a SIGSEGV with no hs_err.log at all — exit immediately on the first
 # OOME instead, so a failure is a single, diagnosable event.
+# The agent dumps one recording per upload period for the whole run; the mode
+# check needs only the newest, so keep the newest few.
+if [ -n "${JMETHODID_FLAGS}" ]; then
+  mkdir -p "${DUMP_DIR}"
+  while sleep 30; do
+    ls -1t "${DUMP_DIR}"/*.jfr 2>/dev/null | tail -n +4 | xargs -r rm -f
+  done &
+  PRUNER_PID=$!
+fi
+
 CHAOS_START=$(date +%s)
 timeout "$((RUNTIME + 300))" \
 java -javaagent:"${PATCHED_AGENT}" \
      --add-opens java.base/java.lang=ALL-UNNAMED \
      ${ENABLEMENT} \
+     ${JMETHODID_FLAGS} \
      -Ddd.profiling.upload.period=10 \
      -Ddd.profiling.start-force-first=true \
      -Ddd.profiling.ddprof.liveheap.enabled=true \
@@ -291,6 +323,17 @@ java -javaagent:"${PATCHED_AGENT}" \
 RC=$?
 CHAOS_ELAPSED=$(( $(date +%s) - CHAOS_START ))
 echo "RC=$RC (elapsed ${CHAOS_ELAPSED}s of ${RUNTIME}s requested)"
+if [ -n "${PRUNER_PID}" ]; then
+  kill "${PRUNER_PID}" 2>/dev/null
+  wait "${PRUNER_PID}" 2>/dev/null
+  PRUNER_PID=""
+fi
+
+# Runs the jmethodID mode check when CHAOS_JMETHODID asks for one; its FAIL:
+# line on stderr is what the CI jobs report.
+check_jmethodid_mode() {
+  [ -z "${CHAOS_JMETHODID:-}" ] || "${ROOT}/utils/chaos-jmethodid-mode.sh" "${DUMP_DIR}" "${CHAOS_JMETHODID}"
+}
 
 # Exit code 3 is HotSpot's own -XX:+ExitOnOutOfMemoryError termination — a
 # clean exit, not a crash. Antagonists deliberately stress allocation, so
@@ -301,6 +344,7 @@ echo "RC=$RC (elapsed ${CHAOS_ELAPSED}s of ${RUNTIME}s requested)"
 # fifth finally exhausted it at ~80% of the run).
 if [ $RC -eq 3 ] && [ "${CHAOS_ELAPSED}" -ge "$((RUNTIME / 2))" ]; then
   echo "Chaos run hit the heap ceiling at ${CHAOS_ELAPSED}s/${RUNTIME}s — treating as a tolerated outcome, not a failure"
+  check_jmethodid_mode || exit 1
   exit 0
 fi
 
@@ -320,4 +364,5 @@ if [ $RC -ne 0 ]; then
   exit 1
 fi
 
+check_jmethodid_mode || exit 1
 echo "Chaos run completed cleanly"
