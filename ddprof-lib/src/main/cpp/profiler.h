@@ -94,6 +94,7 @@ union CallTraceBuffer {
 class FrameName;
 class StackContext;
 class VM;
+class OpenTaskBlockSegments;
 
 enum State { NEW, IDLE, RUNNING, TERMINATED, ERROR };
 
@@ -582,6 +583,10 @@ public:
   // Runs before each stop-time tail flush backoff sleep.
   void (*stopTailBackoffHookForTest)(void*) = nullptr;
   void* stopTailBackoffHookArgForTest = nullptr;
+  // Makes the next n stop() calls fail as if signal handlers did not drain.
+  int stopDrainFailuresForTest = 0;
+  // Gtests have no JVM: collects open segments without stacks.
+  bool stacklessOpenSegmentsForTest = false;
   u32 exchangeNumContextAttributesForTest(u32 count);
 #endif
 #if defined(DEBUG) || defined(UNIT_TEST)
@@ -898,6 +903,7 @@ public:
   static void setTaskBlockActivityHookForTest(TaskBlockActivityHook hook);
   static void runTaskBlockActivityHookForTest(TaskBlockActivityStage stage);
 #endif
+  void collectOpenSegments(OpenTaskBlockSegments& open_segments);
   bool openSegmentsCollectable() const {
     return _open_segments_collectable.load(std::memory_order_acquire);
   }

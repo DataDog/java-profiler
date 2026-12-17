@@ -2906,6 +2906,17 @@ Error Profiler::start(Arguments &args, bool reset) {
                   : Error("Neither CPU, wallclock nor allocation profiling could be started");
 }
 
+void Profiler::collectOpenSegments(OpenTaskBlockSegments& open_segments) {
+  if (!openSegmentsCollectable()) return;
+#ifdef UNIT_TEST
+  if (stacklessOpenSegmentsForTest) {
+    open_segments.collectWithoutStacksForTest(&_thread_filter, &_block_tracker, TSC::ticks());
+    return;
+  }
+#endif
+  open_segments.collect(&_thread_filter, &_block_tracker);
+}
+
 Error Profiler::stop() {
   MutexLocker ml(_state_lock);
   if (state() != RUNNING) {
@@ -2914,7 +2925,7 @@ Error Profiler::stop() {
   // Stop is a final dump: capture open intervals before TaskBlock is disabled. Gated on
   // _open_segments_collectable: a retried stop() runs with taskBlockEnabled() already off.
   OpenTaskBlockSegments open_segments(_max_stack_depth);
-  if (openSegmentsCollectable()) open_segments.collect(&_thread_filter, &_block_tracker);
+  collectOpenSegments(open_segments);
   setTaskBlockEnabled(false);
 
   // Order matters: disable engines first so the _enabled check inside signal
@@ -2924,7 +2935,14 @@ Error Profiler::stop() {
   // (engine stops, JFR teardown) without risking use-after-free.
   disableEngines();
 
-  if (!SignalInflight::drain()) {
+  bool drained = SignalInflight::drain();
+#ifdef UNIT_TEST
+  if (stopDrainFailuresForTest > 0) {
+    --stopDrainFailuresForTest;
+    drained = false;
+  }
+#endif
+  if (!drained) {
     // Signal handlers stuck past the timeout. Leave state == RUNNING so the
     // caller cannot start() against half-torn-down JFR and so engine stops
     // (notably BaseWallClock::stop()'s pthread_join) are not double-invoked.
@@ -3275,7 +3293,7 @@ Error Profiler::dump(const char *path, const int length) {
     // Stacks of open TaskBlock intervals are captured before any stripe is held; gated like
     // stop(), since a failed stop() leaves the profiler running with TaskBlock off.
     OpenTaskBlockSegments open_segments(_max_stack_depth);
-    if (openSegmentsCollectable()) open_segments.collect(&_thread_filter, &_block_tracker);
+    collectOpenSegments(open_segments);
     // Normal-thread order: epoch mutex -> all recording stripes -> _rec_lock.
     // TaskBlock rotation drains paired writers before settlement and sealing.
     // The epoch mutex is taken after dictionary rotation, so the timer never waits on
