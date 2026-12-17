@@ -661,6 +661,35 @@ Java_com_datadoghq_profiler_JavaProfiler_parkExit0(
                         static_cast<u64>(unblockingSpanId));
 }
 
+namespace {
+constexpr jsize VIRTUAL_THREAD_NAME_CHARS = 128;
+
+struct VirtualParkName {
+  JNIEnv *env;
+  jstring name;
+  jlong java_thread_id;
+  jchar units[VIRTUAL_THREAD_NAME_CHARS];
+  char buf[3 * VIRTUAL_THREAD_NAME_CHARS];
+};
+
+// GetStringRegion copies without allocating. JFR strings are standard UTF-8, unlike
+// GetStringUTFRegion's modified UTF-8, so the name is encoded here (at most 3 bytes/unit).
+bool copyVirtualParkIdentity(void *arg, VirtualThreadIdentity &identity) {
+  VirtualParkName *park = static_cast<VirtualParkName *>(arg);
+  size_t name_length = 0;
+  if (park->name != nullptr) {
+    jsize total = park->env->GetStringLength(park->name);
+    jsize chars = total < VIRTUAL_THREAD_NAME_CHARS ? total : VIRTUAL_THREAD_NAME_CHARS;
+    park->env->GetStringRegion(park->name, 0, chars, park->units);
+    // A pending exception forbids the JVMTI stack capture.
+    if (park->env->ExceptionCheck()) return false;
+    name_length = utf16ToUtf8(park->units, utf16TruncatedLength(park->units, chars, total), park->buf);
+  }
+  identity = VirtualThreadIdentity{static_cast<u64>(park->java_thread_id), park->buf, name_length};
+  return true;
+}
+}  // namespace
+
 extern "C" DLLEXPORT jboolean JNICALL
 Java_com_datadoghq_profiler_JavaProfiler_virtualParkExit0(
     JNIEnv *env, jclass unused, jthread thread, jlong javaThreadId, jstring name,
@@ -670,28 +699,11 @@ Java_com_datadoghq_profiler_JavaProfiler_virtualParkExit0(
   if (current == nullptr || !Profiler::instance()->taskBlockEnabled()) {
     return JNI_FALSE;
   }
-  // Sampled before the name copy: a stop()/start() during it must find the park ended before the
-  // new recording began, not stamped with a later end that fits inside it.
-  const u64 end_ticks = TSC::ticks();
-  // GetStringRegion copies into this frame without allocating. JFR strings are standard UTF-8,
-  // unlike GetStringUTFRegion's modified UTF-8, so the name is encoded here (at most 3 bytes/unit).
-  constexpr jsize VIRTUAL_THREAD_NAME_CHARS = 128;
-  jchar units[VIRTUAL_THREAD_NAME_CHARS];
-  char name_buf[3 * VIRTUAL_THREAD_NAME_CHARS];
-  size_t name_length = 0;
-  if (name != nullptr) {
-    jsize total = env->GetStringLength(name);
-    jsize chars = total < VIRTUAL_THREAD_NAME_CHARS ? total : VIRTUAL_THREAD_NAME_CHARS;
-    env->GetStringRegion(name, 0, chars, units);
-    // A pending exception forbids the JVMTI stack capture.
-    if (env->ExceptionCheck()) return JNI_FALSE;
-    name_length = utf16ToUtf8(units, utf16TruncatedLength(units, chars, total), name_buf);
-  }
-  VirtualThreadIdentity identity{static_cast<u64>(javaThreadId), name_buf, name_length};
-  return recordVirtualParkExit(current->tid(), thread, identity,
-                               elapsedNanos > 0 ? static_cast<u64>(elapsedNanos) : 0,
-                               static_cast<u64>(blocker),
-                               static_cast<u64>(unblockingSpanId), end_ticks)
+  VirtualParkName park{env, name, javaThreadId, {}, {}};
+  return recordVirtualParkExitFrom(current->tid(), thread, copyVirtualParkIdentity, &park,
+                                   elapsedNanos > 0 ? static_cast<u64>(elapsedNanos) : 0,
+                                   static_cast<u64>(blocker),
+                                   static_cast<u64>(unblockingSpanId))
              ? JNI_TRUE
              : JNI_FALSE;
 }

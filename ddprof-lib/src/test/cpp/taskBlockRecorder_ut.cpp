@@ -1724,16 +1724,45 @@ TEST_F(VirtualParkExitTest, ExitBeforeTheRecordingStartAndHugeElapsedAreRejected
   EXPECT_EQ(0, g_virtual_record_calls.load());
 }
 
-TEST_F(VirtualParkExitTest, ParkEndedBeforeARestartIsRejectedEvenIfTheNewRecordingIsLonger) {
-  u64 end = RECORDING_START + TSC::frequency();  // sampled before the restart below
-  u64 restart = end + TSC::frequency();
-  Profiler::instance()->setTaskBlockStartTicksForTest(restart);
-  EXPECT_FALSE(recordVirtualParkExit(1, nullptr, identity, tenMillisNanos(), 0, 0, end));
+namespace {
+// Models a stop()/start() landing during the identity copy, then outlasting the park.
+bool restartDuringIdentityCopy(void* arg, VirtualThreadIdentity& identity) {
+  Profiler::instance()->setTaskBlockStartTicksForTest(TSC::ticks());
+  std::this_thread::sleep_for(std::chrono::milliseconds(*static_cast<int*>(arg)));
+  identity = VirtualThreadIdentity{77, "vt-77", 5};
+  return true;
+}
+
+bool failingIdentitySource(void*, VirtualThreadIdentity&) { return false; }
+}  // namespace
+
+TEST_F(VirtualParkExitTest, ParkEndedBeforeARestartDuringTheIdentityCopyIsRejected) {
+  Profiler::instance()->setTaskBlockStartTicksForTest(TSC::ticks() - 10 * TSC::frequency());
+  int copy_millis = 20;  // longer than the 2 ms park, so a late end stamp would fit in the restart
+  EXPECT_FALSE(recordVirtualParkExitFrom(1, nullptr, restartDuringIdentityCopy, &copy_millis,
+                                         2 * 1000 * 1000, 0, 0));
   EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_VIRTUAL_SKIPPED_BEFORE_RECORDING));
   EXPECT_EQ(0, g_virtual_record_calls.load());
-  // A late end stamp, after the new recording ran longer than the park, would have fit inside it.
-  EXPECT_TRUE(recordVirtualParkExit(1, nullptr, identity, tenMillisNanos(), 0, 0,
-                                    restart + TSC::frequency()));
+}
+
+TEST_F(VirtualParkExitTest, UndisturbedParkIsRecordedAfterTheIdentityCopy) {
+  Profiler::instance()->setTaskBlockStartTicksForTest(TSC::ticks() - 10 * TSC::frequency());
+  struct Source {
+    static bool fill(void*, VirtualThreadIdentity& identity) {
+      identity = VirtualThreadIdentity{9, "vt-9", 4};
+      return true;
+    }
+  };
+  EXPECT_TRUE(recordVirtualParkExitFrom(5, nullptr, Source::fill, nullptr, tenMillisNanos(), 0, 0));
+  EXPECT_EQ(1, g_virtual_record_calls.load());
+  EXPECT_EQ(5, g_virtual_record_tid);
+}
+
+TEST_F(VirtualParkExitTest, FailedIdentityCopyDropsThePark) {
+  EXPECT_FALSE(recordVirtualParkExitFrom(1, nullptr, failingIdentitySource, nullptr,
+                                         tenMillisNanos(), 0, 0));
+  EXPECT_EQ(0, g_virtual_record_calls.load());
+  EXPECT_EQ(0, Counters::getCounter(TASK_BLOCK_VIRTUAL_SKIPPED_BEFORE_RECORDING));
 }
 
 TEST_F(VirtualParkExitTest, ShortParkIsCountedTooShort) {

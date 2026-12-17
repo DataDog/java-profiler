@@ -76,13 +76,20 @@ bool finishTaskBlockAtExit(ProfiledThread* current,
                            const Context& context, u64 blocker,
                            u64 unblocking_span_id, u64 end_ticks = 0);
 
-// Records a park of the current, remounted virtual thread. elapsed_nanos comes from the
-// caller's System.nanoTime() pair; the interval ends at end_ticks, which the caller samples before
-// any slow work so a stop()/start() during it leaves the park before the new recording's start
-// and rejected. Leaves carrier state alone.
+// Records a park of the current, remounted virtual thread. elapsed_nanos comes from the caller's
+// System.nanoTime() pair. end_ticks is sampled by the caller before any slow work, so a concurrent
+// stop()/start() rejects the park. Leaves carrier state alone.
 bool recordVirtualParkExit(int tid, jthread thread, const VirtualThreadIdentity& identity,
                            u64 elapsed_nanos, u64 blocker, u64 unblocking_span_id,
                            u64 end_ticks);
+
+// Fills the identity of the parking virtual thread; false drops the park.
+typedef bool (*VirtualParkIdentitySource)(void* arg, VirtualThreadIdentity& identity);
+
+// Samples the park end first, then runs the identity source (a slow JNI copy), then records.
+bool recordVirtualParkExitFrom(int tid, jthread thread, VirtualParkIdentitySource source,
+                               void* source_arg, u64 elapsed_nanos, u64 blocker,
+                               u64 unblocking_span_id);
 
 // JVMTI event callbacks for the native monitor-contention/Object.wait task-block
 // producer. Registered directly into jvmtiEventCallbacks by vmEntry.cpp.
