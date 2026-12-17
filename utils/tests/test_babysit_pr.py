@@ -117,8 +117,7 @@ class PolicyTest(unittest.TestCase):
     def test_withdrawn_optin_label_stops_the_check_from_counting_red(self):
         runs = [gha_run("test-release / cell", "failure", run_id=5, job=1)]
         self.assertEqual(P.ci_summary(runs, [], ["test:asan"])["state"], "green")
-        self.assertEqual(P.ci_summary(runs, [], ["test:asan"])["stale_optin"],
-                         [{"name": "test-release / cell", "run_id": 5}])
+        self.assertEqual(P.ci_summary(runs, [], ["test:asan"])["stale_optin"], ["test-release / cell"])
         # An unreadable label list keeps the check red but flags the staleness unknown.
         f = P.ci_summary(runs, [], None)["failing"][0]
         self.assertEqual((f["stale"], P.ci_summary(runs, [], None)["state"]), (None, "red"))
@@ -148,22 +147,19 @@ class PolicyTest(unittest.TestCase):
                "pull_requests": [{"number": 1}, {"number": 2}]}
         self.assertFalse(P.rerun_safe(run, [], 1, head))
 
-    def test_withdrawn_sibling_job_blocks_the_run_rerun(self):
-        # One opt-in run failed two callers and test:asan was withdrawn afterwards.
-        # The admitted Release failure stays red, but rerun-failed-jobs re-executes
-        # every failed job with the ORIGINAL event's label snapshot — the ASan job's
-        # gate would re-admit the withdrawn coverage — so the run is never retried.
-        pr = {"state": "open", "head": HEAD, "mergeable_state": "clean", "draft": False,
-              "author": "alice", "author_id": 1, "base_ref": "main", "labels": ["test:release"]}
-        runs = [gha_run("test-release / cell", "failure", run_id=77, job=1),
-                gha_run("test-asan / cell", "failure", run_id=77, job=2)]
-        d = P.decide(base_state(), snap(pr=pr, check_runs=runs), trusted, 0)
-        self.assertEqual((d["actions"], d["facts"]["ci"]), ([], "red"))
-        self.assertEqual(len(d["events"]), 1)
-        self.assertIn("test-release / cell", d["events"][0]["key"])
-        # An unreadable label list blocks the run's rerun the same way.
-        d = P.decide(base_state(), snap(pr=dict(pr, labels=None), check_runs=runs), trusted, 0)
-        self.assertEqual(d["actions"], [])
+    def test_rerun_authorization_checks_each_failed_job(self):
+        # rerun-failed-jobs re-executes the run's complete failed-job set, each job
+        # gated on the ORIGINAL event's label snapshot: one withdrawn-label job
+        # refuses the run's rerun; unreadable labels refuse the same way. `fuzz` is
+        # itself label-gated (a plain job whose caller name is the key); `build` is
+        # baseline coverage no label gates.
+        self.assertTrue(P.rerun_authorized(["build", "test-release / cell"], ["test:release"]))
+        self.assertFalse(P.rerun_authorized(["test-release / cell", "test-asan / cell"],
+                                            ["test:release"]))
+        self.assertFalse(P.rerun_authorized(["fuzz"], ["test:release"]))
+        self.assertFalse(P.rerun_authorized(["test-asan / cell"], None))
+        self.assertTrue(P.rerun_authorized([], ["test:release"]))
+        self.assertTrue(P.rerun_authorized([], None))
 
     def test_rerun_safe_gates(self):
         head = "a" * 40
@@ -2295,6 +2291,8 @@ class CliTest(unittest.TestCase):
         self.routes({"GET repos/o/r/commits/%s/check-runs" % self.head: {"check_runs": runs},
                      "GET repos/o/r/actions/runs/77":
                      {"head_sha": self.head, "workflow_id": 100, "run_started_at": "2026-01-01T00:00:00Z"},
+                     "GET repos/o/r/actions/runs/77/jobs":
+                     [{"id": 1, "name": "j", "conclusion": "failure"}],
                      "GET repos/o/r/actions/runs":
                      [{"workflow_id": 100, "status": "in_progress",
                        "run_started_at": "2026-01-02T00:00:00Z"}]})
@@ -2306,6 +2304,8 @@ class CliTest(unittest.TestCase):
         self.routes({"GET repos/o/r/commits/%s/check-runs" % self.head: {"check_runs": runs},
                      "GET repos/o/r/actions/runs/77":
                      {"head_sha": self.head, "workflow_id": 100, "run_started_at": "2026-01-01T00:00:00Z"},
+                     "GET repos/o/r/actions/runs/77/jobs":
+                     [{"id": 1, "name": "j", "conclusion": "failure"}],
                      "GET repos/o/r/actions/runs": []})
         self.cli("wait", "--immediate", "--max-wait", "0")
         self.assertEqual(self.cli("status")["retried_runs"], [77])
@@ -2323,11 +2323,40 @@ class CliTest(unittest.TestCase):
                           if c["key"] == "POST repos/o/r/actions/runs/77/rerun-failed-jobs"])
         self.assertIn("ci_red", [e["kind"] for e in out["events"]])
 
+    def test_rerun_authorization_reads_the_run_job_list(self):
+        # A newer same-SHA success supersedes the older ASan failure in the verdict
+        # rollup, but the rerun of run 77 would still re-execute its failed ASan job
+        # with the ORIGINAL event's label snapshot — so authorization reads the run's
+        # complete job list, not the rollup.
+        self.cli("start")
+        runs = [self.gha_run("test-release / cell", "failure", run_id=77, job=1),
+                self.gha_run("test-asan / cell", "failure", run_id=77, job=2),
+                dict(self.gha_run("test-asan / cell", "success", run_id=78, job=3),
+                     started_at="2026-01-02T00:00:00Z")]
+        base = {"GET repos/o/r/commits/%s/check-runs" % self.head: {"check_runs": runs},
+                "GET repos/o/r/actions/runs/77": {"head_sha": self.head, "workflow_id": 100},
+                "GET repos/o/r/actions/runs/78": {"head_sha": self.head, "workflow_id": 100},
+                "GET repos/o/r/actions/runs/77/jobs":
+                [{"id": 1, "name": "test-release / cell", "conclusion": "failure"},
+                 {"id": 2, "name": "test-asan / cell", "conclusion": "failure"}]}
+        self.routes(base, labels=["test:release"])
+        self.cli("wait", "--immediate", "--max-wait", "0")
+        self.assertFalse([c for c in self.calls()
+                          if c["key"] == "POST repos/o/r/actions/runs/77/rerun-failed-jobs"])
+        # With the label admitted, the same state reruns the run.
+        self.routes(base)
+        self.cli("wait", "--immediate", "--max-wait", "0")
+        self.assertEqual(self.cli("status")["retried_runs"], [77])
+
     def test_rerun_once_per_run_and_recorded_on_failure(self):
         self.cli("start")
         runs = [self.gha_run("j%d" % i, "failure", run_id=77, job=i) for i in range(3)]
         self.routes({"GET repos/o/r/commits/%s/check-runs" % self.head: {"check_runs": runs},
-                     "GET repos/o/r/actions/runs/77": {"head_sha": self.head}})
+                     "GET repos/o/r/actions/runs/77": {"head_sha": self.head},
+                     "GET repos/o/r/actions/runs/77/jobs":
+                     [{"id": 1, "name": "j0", "conclusion": "failure"},
+                      {"id": 2, "name": "j1", "conclusion": "failure"},
+                      {"id": 3, "name": "j2", "conclusion": "failure"}]})
         with open(os.path.join(self.gh_dir, "fail.json"), "w") as f:
             json.dump({"POST repos/o/r/actions/runs/77/rerun-failed-jobs": ["gh: HTTP 502", 1]}, f)
         self.assertEqual(self.cli("wait", "--immediate", "--max-wait", "0", rc=2)["result"], "error")
@@ -2347,7 +2376,9 @@ class CliTest(unittest.TestCase):
         edited = dict(original, body="edited report")
         self.routes({comment_url: [edited], "GET repos/o/r/commits/%s/check-runs" % self.head:
                      {"check_runs": [self.gha_run("fuzz", "failure", run_id=77)]},
-                     "GET repos/o/r/actions/runs/77": {"head_sha": self.head, "workflow_id": 100}})
+                     "GET repos/o/r/actions/runs/77": {"head_sha": self.head, "workflow_id": 100},
+                     "GET repos/o/r/actions/runs/77/jobs":
+                     [{"id": 1, "name": "fuzz", "conclusion": "failure"}]})
         with open(os.path.join(self.gh_dir, "fail.json"), "w") as f:
             json.dump({"POST repos/o/r/actions/runs/77/rerun-failed-jobs": ["gh: HTTP 502", 1]}, f)
         self.assertIn("HTTP 502", self.cli("wait", "--immediate", "--max-wait", "0", rc=2)["reason"])
@@ -2394,7 +2425,9 @@ class CliTest(unittest.TestCase):
         self.cli("start")
         runs = [self.gha_run("j", "failure", run_id=77)]
         self.routes({"GET repos/o/r/commits/%s/check-runs" % self.head: {"check_runs": runs},
-                     "GET repos/o/r/actions/runs/77": {"head_sha": self.head}})
+                     "GET repos/o/r/actions/runs/77": {"head_sha": self.head},
+                     "GET repos/o/r/actions/runs/77/jobs":
+                     [{"id": 1, "name": "j", "conclusion": "failure"}]})
         with open(os.path.join(self.gh_dir, "fail.json"), "w") as f:
             json.dump({"POST repos/o/r/actions/runs/77/rerun-failed-jobs":
                        ["gh: This workflow is already running (HTTP 403)", 1]}, f)
@@ -2565,7 +2598,9 @@ class CliTest(unittest.TestCase):
         self.cli("start")
         runs = [self.gha_run("j", "failure", run_id=77)]
         self.routes({"GET repos/o/r/commits/%s/check-runs" % self.head: {"check_runs": runs},
-                     "GET repos/o/r/actions/runs/77": {"head_sha": self.head}})
+                     "GET repos/o/r/actions/runs/77": {"head_sha": self.head},
+                     "GET repos/o/r/actions/runs/77/jobs":
+                     [{"id": 1, "name": "j", "conclusion": "failure"}]})
         mod = self.load_cli()
         real = mod.gh_api
 

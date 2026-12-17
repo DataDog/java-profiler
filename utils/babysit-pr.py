@@ -699,6 +699,22 @@ def poll_once(pr_number, run_id, budget_end=None):
                             "repos/%s/actions/runs?head_sha=%s&status=%s&per_page=100"
                             % (REPO, snap["pr"]["head"], status), jq=".workflow_runs[]") or []
                     ok = policy.rerun_safe(res, in_flight, pr_number, snap["pr"]["head"])
+                if ok:
+                    # The write re-executes the run's complete failed-job set, each job
+                    # gated on the original event's label snapshot; authorization reads
+                    # that set from its own source, not the verdict rollup (whose dedupe
+                    # drops superseded failures the rerun would still execute). A missing
+                    # or malformed job list refuses — the retry stays unconsumed.
+                    page = gh_api("repos/%s/actions/runs/%d/jobs?per_page=100" % (REPO, run_id),
+                                  ok404=True)
+                    jobs = page.get("jobs") if isinstance(page, dict) else None
+                    if isinstance(jobs, list) and all(isinstance(j, dict) and isinstance(j.get("name"), str)
+                                                      for j in jobs):
+                        ok = policy.rerun_authorized(
+                            [j["name"] for j in jobs if j.get("conclusion") == "failure"],
+                            snap["pr"].get("labels"))
+                    else:
+                        ok = False
                 runs_seen[run_id] = ok
             return runs_seen[run_id]
 

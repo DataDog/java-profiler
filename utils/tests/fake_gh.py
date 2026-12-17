@@ -52,6 +52,8 @@ if "actions/runs" in key and method == "GET":
     # {total_count, workflow_runs} envelope once hid an in-flight-run guard gap.
     if key.endswith("/actions/runs"):
         resp = {"total_count": len(resp), "workflow_runs": resp}
+    elif key.endswith("/jobs"):
+        resp = {"total_count": len(resp), "jobs": resp}
     else:
         # Real GitHub run payloads always carry status/conclusion; default the ones a
         # route omits so tests state only what they assert on. The watched PR is 1 in

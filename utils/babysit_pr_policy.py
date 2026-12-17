@@ -176,9 +176,10 @@ def ci_summary(check_runs, statuses, labels=None):
     red and is never retried; an unreadable label list leaves the staleness unknown:
     the check counts as red for reporting, but its rerun is refused (failing entry's
     `stale` is None). A failing legacy test-matrix check covered by a same-cell opt-in
-    run is not red either. A failing entry carries name, kind (gha|gitlab|other),
-    run_id (gha only, and only from the GitHub Actions app) and url; running_runs holds
-    the GHA run ids with a check still in flight. No observed non-Bits check and no
+    run is not red either; it is reporting-only — the rerun gate reads the run's job
+    list (rerun_authorized), not this rollup. A failing entry carries name, kind
+    (gha|gitlab|other), run_id (gha only, and only from the GitHub Actions app) and url;
+    running_runs holds the GHA run ids with a check still in flight. No observed non-Bits check and no
     non-Bits status is pending, not green: an unregistered provider must not read as
     all-passing."""
     failing, pending, cancelled, running_runs = [], [], [], set()
@@ -219,13 +220,9 @@ def ci_summary(check_runs, statuses, labels=None):
                     continue
                 if lbl not in labels:
                     # Withdrawn by intent: the red check stays visible on GitHub for
-                    # humans, but it neither blocks green nor is ever retried. Its run
-                    # id stays enumerable so a rerun of the same run is refused: a
-                    # rerun re-executes every failed job with the ORIGINAL event's
-                    # label snapshot (ci-opt-in jobs gate on
-                    # github.event.pull_request.labels), restoring withdrawn coverage.
-                    stale_optin.append({"name": run.get("name"),
-                                        "run_id": int(m.group(1)) if m else None})
+                    # humans, but it neither blocks green nor is ever retried (the
+                    # rerun gate reads the run's job list, not this rollup).
+                    stale_optin.append(run.get("name"))
                     continue
             failing.append({"name": run.get("name"), "kind": "gha" if gha else "other",
                             "ident": ident, "run_id": int(m.group(1)) if m else None,
@@ -278,6 +275,21 @@ def rerun_safe(run, in_flight, pr_number, head):
             continue
         if r.get("workflow_id") == wf \
                 and (r.get("run_started_at") or r.get("created_at") or "") > started:
+            return False
+    return True
+
+
+def rerun_authorized(failed_jobs, labels):
+    """True when rerun-failed-jobs would execute only coverage the PR still asks for.
+    Each failed job re-gates its `if` on the ORIGINAL event's label snapshot (ci-opt-in
+    gates on github.event.pull_request.labels), so a job whose admitting CI Opt-In label
+    the PR no longer carries would restore withdrawn coverage — its name refuses the
+    rerun. An unreadable label list refuses. Baseline jobs (no opt-in label) are always
+    covered. The job list is the run's complete failed-job set; a missing or malformed
+    one refuses at the caller."""
+    for name in failed_jobs:
+        lbl = optin_label(name or "")
+        if lbl is not None and (labels is None or lbl not in labels):
             return False
     return True
 
@@ -483,21 +495,14 @@ def decide(state, snap, trusted, now, verify_run=None):
     if pr.get("mergeable_state") == "dirty":
         surface(_event("conflict", "conflict:" + head, head=head))
     rerun = set()
-    # rerun-failed-jobs re-executes every failed job of the run, each gated on the
-    # ORIGINAL event's label snapshot — so one withdrawn-label sibling job of the
-    # same run forbids the rerun for the run's admitted failures too, and an
-    # unreadable label list forbids it the same way (stale is not False there).
-    blocked_runs = {f["run_id"] for f in ci["failing"]
-                    if f["kind"] == "gha" and f["run_id"] is not None
-                    and f.get("stale") is not False}
-    blocked_runs |= {s["run_id"] for s in ci["stale_optin"] if s["run_id"] is not None}
     for f in ci["failing"]:
         # `stale` False means the admitting label is proven current; None (unreadable
         # labels) reports red but must not rerun — a rerun re-evaluates the original
-        # label event and could re-execute withdrawn coverage.
+        # label event and could re-execute withdrawn coverage. The rollup only
+        # nominates candidates: verify_run authorizes the rerun against the run's
+        # complete job list, the write's own blast radius.
         if f["kind"] == "gha" and f["run_id"] is not None and f.get("stale") is False \
                 and f["run_id"] not in state["retried_runs"] \
-                and f["run_id"] not in blocked_runs \
                 and (verify_run is None or verify_run(f["run_id"])):
             # One rerun per workflow run, and only once the run is finished: GitHub refuses
             # rerun-failed-jobs while any job of the run is still in flight, and a rerun
