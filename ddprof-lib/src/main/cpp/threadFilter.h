@@ -196,6 +196,12 @@ public:
         _post_active_check_hook = hook;
         _post_active_check_hook_arg = arg;
     }
+    // Runs in retireThreadByTid() right after the tid claim, before the remaining
+    // retirement steps, so a test can observe the window a concurrent dump sees.
+    void setAfterRetireClaimHookForTest(PostActiveCheckHook hook, void* arg) {
+        _after_retire_claim_hook = hook;
+        _after_retire_claim_hook_arg = arg;
+    }
 #endif
 
     // Returns nullptr if slot_id is invalid or its chunk has not been allocated.
@@ -326,6 +332,8 @@ private:
     mutable std::atomic<unsigned> _tid_index_probes_for_test{0};
     PostActiveCheckHook _post_active_check_hook = nullptr;
     void* _post_active_check_hook_arg = nullptr;
+    PostActiveCheckHook _after_retire_claim_hook = nullptr;
+    void* _after_retire_claim_hook_arg = nullptr;
     bool _tid_index_allocation_failure_for_test = false;
 #endif
 

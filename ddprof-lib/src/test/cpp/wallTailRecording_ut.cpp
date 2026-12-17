@@ -407,6 +407,25 @@ TEST_F(WallTailRecordingTest, RetainedRetiredTailKeepsItsTidForThreadMetadata) {
   EXPECT_TRUE(tids.empty());
 }
 
+TEST_F(WallTailRecordingTest, RetiringTidIsVisibleToDumpRightAfterTheTidClaim) {
+  captureWrites();
+  auto* registry = profiler->threadFilter();
+  rejected_epoch = request.sampling_epoch_start;
+  struct Probe {
+    ThreadFilter* registry;
+    std::set<int> tids;
+  } probe{registry, {}};
+  registry->setAfterRetireClaimHookForTest([](void* arg) {
+    auto* p = static_cast<Probe*>(arg);
+    p->registry->collectRetainedTailTids(p->tids);
+  }, &probe);
+  registry->retireThreadByTid(request.tid);
+  registry->setAfterRetireClaimHookForTest(nullptr, nullptr);
+  EXPECT_EQ(std::set<int>{request.tid}, probe.tids);
+  rejected_epoch = 0;
+  EXPECT_TRUE(registry->flushUnownedTails());
+}
+
 TEST_F(WallTailRecordingTest, StopRetainsTailUntilRetiringTidIsPublished) {
   captureWrites();
   auto* registry = profiler->threadFilter();

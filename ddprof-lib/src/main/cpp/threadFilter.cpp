@@ -728,12 +728,17 @@ void ThreadFilter::retireThreadByTid(int tid) {
     // Claim the ownership. The slot becomes invisible immediately:
     // lookups, add(), collect(), activeSlotForId() and the wall-clock
     // suppression check all compare nativeTid().
+    // Published before the claim so no reader sees the slot unowned without its tid. A
+    // lost claim leaves the value behind; readers use it only for a slot whose tid is -1.
+    slot->retiring_tid.store(tid, std::memory_order_release);
     int expected = tid;
     if (!slot->tid.compare_exchange_strong(expected, -1, std::memory_order_acq_rel,
                                            std::memory_order_acquire)) {
         return;  // already retired/unregistered/reassigned
     }
-    slot->retiring_tid.store(tid, std::memory_order_release);
+#ifdef UNIT_TEST
+    if (_after_retire_claim_hook != nullptr) _after_retire_claim_hook(_after_retire_claim_hook_arg);
+#endif
     slot->recording_epoch.store(0, std::memory_order_release);
     slot->context_window_state.store(0, std::memory_order_release);
     if (_block_tracker != nullptr) {

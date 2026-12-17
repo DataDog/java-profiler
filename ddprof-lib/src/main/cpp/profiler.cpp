@@ -993,7 +993,7 @@ void Profiler::flushUnownedTailsAtStop() {
   bool flushed = _thread_filter.flushUnownedTails(true);
   // Reuse full tables without losing old event references; bound retries against concurrent refills.
   constexpr int max_capacity_retries = 1 + ThreadFilter::kMaxThreads / ThreadIdTable::capacity();
-  // A retiring owner publishes retiring_tid right after unpublishing its tid; give it time.
+  // A retiring owner may still be between its tid claim and queuing; give it time.
   constexpr int max_backoffs = 3;
   constexpr u64 backoff_ns = 1000000;
   int backoffs = 0;
