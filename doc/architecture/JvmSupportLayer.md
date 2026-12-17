@@ -332,6 +332,13 @@ Caveats:
 - **Lazy mode depends on `KlassTraceId`.** If calibration finds no offset
   (for example, a build without JFR), `initLazyResolution()` fails, and
   `initExecution()` falls back to `Partial_loaded` (`jvmSupport.cpp:86-91`).
+- **Checked JNI needs a verified mirror read.** `VMKlass::fromJavaClass_or_null()`
+  reads the class mirror from the JNI handle without a JNI call. Under
+  `-Xcheck:jni`, it reads only after `VM::ready()` has checked raw reads of the
+  `java.lang.Object` and `java.lang.String` mirrors against their class names.
+  If that check fails, calibration fails and lazy mode falls back as above.
+  The check needs the live phase. With `-agentpath`, classes prepared before
+  `VMInit` get no mirror read, so JDK 8 skips their class-loader-data patch.
 - **VMStructs accessors state their protection.** An accessor that reads VM
   memory that can fault takes `template <MemoryAccess access>`, with no default.
   `<SAFE_ACCESS>` reads through `SafeAccess` and returns a fallback on a fault.

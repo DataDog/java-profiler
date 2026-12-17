@@ -380,9 +380,9 @@ the raw JFR recording; downstream consumers filter them from these flags.
 HotSpot JDK 11–23 reads the status from VMStructs (`InstanceKlass::_misc_flags`
 on JDK 11–16 — JDK 15–16 also treat the `_misc_is_unsafe_anonymous` bit as
 hidden — and `Klass::_access_flags` on JDK 15–23); on the `jmethodID` path
-(`tryIsHiddenClass`), active `-Xcheck:jni` skips the injected-field `_klass`
-JNI read and falls back to `JVMSupport::isHiddenClassName()`, as do other
-HotSpot versions, OpenJ9, Zing, and non-frame class entries.
+(`tryIsHiddenClass`), a `-Xcheck:jni` run whose startup mirror check failed
+falls back to `JVMSupport::isHiddenClassName()`, as do other HotSpot versions,
+OpenJ9, Zing, and non-frame class entries.
 
 `JVMSupport::isHiddenClassName()` accepts only the suffix forms the VMs
 actually emit: `.0x<hex>` (HotSpot 15+ hidden classes, and OpenJ9 17+),

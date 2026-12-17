@@ -255,9 +255,10 @@
    * anonymous classes could not be allocated: their anonymous lazy frames   \
    * fall back to the /0x<addr> name suffix. */                               \
   X(LAZY_DUMP_MIRRORS_UNAVAILABLE, "lazy_dump_mirrors_unavailable")           \
-  /* fromJavaClass_or_null() skipped a live reference (checked JNI, missing   \
-   * VMStructs) or failed to recover its Klass*: separate counters so a real  \
-   * failed read is not drowned out by per-method gated skips. */             \
+  /* fromJavaClass_or_null() skipped a live reference (unverified checked    \
+   * JNI, missing VMStructs) or failed to recover its Klass*: separate        \
+   * counters so a real failed read is not drowned out by per-method gated    \
+   * skips. */                                                                 \
   X(VM_MIRROR_READ_SKIPPED, "vm_mirror_read_skipped")                          \
   X(VM_MIRROR_READ_NULL, "vm_mirror_read_null")                               \
   /* Raw Method* frame occurrences answered from Lookup's per-dump cache    \
