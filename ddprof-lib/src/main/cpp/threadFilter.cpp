@@ -728,11 +728,17 @@ void ThreadFilter::retireThreadByTid(int tid) {
     // Claim the ownership. The slot becomes invisible immediately:
     // lookups, add(), collect(), activeSlotForId() and the wall-clock
     // suppression check all compare nativeTid().
+    slot->claiming_tid.store(tid, std::memory_order_release);
     int expected = tid;
     if (!slot->tid.compare_exchange_strong(expected, -1, std::memory_order_acq_rel,
                                            std::memory_order_acquire)) {
         return;  // already retired/unregistered/reassigned
     }
+#ifdef UNIT_TEST
+    if (_after_retire_claim_hook != nullptr) {
+        _after_retire_claim_hook(_after_retire_claim_hook_arg);
+    }
+#endif
     slot->retiring_tid.store(tid, std::memory_order_release);
     slot->recording_epoch.store(0, std::memory_order_release);
     slot->context_window_state.store(0, std::memory_order_release);
@@ -1019,6 +1025,24 @@ bool ThreadFilter::flushUnownedTails(bool blocking) {
     }
     drainRetiredLocked();
     return flushed;
+}
+
+void ThreadFilter::collectRetainedTailTids(std::set<int>& tids) {
+    DEBUG_ASSERT_NOT_IN_SIGNAL();
+    std::lock_guard<std::mutex> lock(_registry_lock);
+    if (_block_tracker == nullptr) return;
+    int count = std::min(_next_index.load(std::memory_order_acquire), kMaxThreads);
+    for (SlotID id = 0; id < count; ++id) {
+        Slot* slot = slotForId(id);
+        if (slot == nullptr) continue;
+        if (!_block_tracker->hasPendingUnownedTail(id)) continue;
+        int tid = slot->retiring_tid.load(std::memory_order_acquire);
+        // retireThreadByTid() clears the native tid before it publishes retiring_tid; it stored
+        // claiming_tid before the claim, so that names the tid in the gap. Locked unregistration
+        // completes both steps under the lock this scan holds.
+        if (tid < 0 && slot->nativeTid() < 0) tid = slot->claiming_tid.load(std::memory_order_acquire);
+        if (tid >= 0) tids.insert(tid);
+    }
 }
 
 void ThreadFilter::deactivateRecording() {

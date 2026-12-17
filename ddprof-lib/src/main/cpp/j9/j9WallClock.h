@@ -30,7 +30,7 @@ private:
 
   bool _sample_idle_threads;
   int _max_stack_depth;
-  volatile bool _running;
+  volatile bool _running = false;
   pthread_t _thread;
 
   static void *threadEntry(void *wall_clock) {
@@ -45,6 +45,10 @@ private:
   void timerLoop();
 
 public:
+#ifdef UNIT_TEST
+  static bool _force_create_failure_for_test;
+  bool runningForTest() const { return _running; }
+#endif
   const char *units() { return "ns"; }
 
   const char *name() {
