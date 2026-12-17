@@ -258,7 +258,11 @@ jobs:
              [ "${{ steps.cache-jdk-fixed.outputs.cache-hit }}" = "true" ]; then
             echo "::warning::JDK cache entry and its repair are both unusable for ${{ matrix.java_variant }}; a cache eviction is required before this entry can be repaired in place" >> $GITHUB_STEP_SUMMARY
             echo "::error::JDK cache entry and its repair are both unusable for ${{ matrix.java_variant }}; a cache eviction is required"
-            if [ "${{ inputs.tolerate_zing_cache_failure }}" != "true" ]; then
+            # The tolerance is Zing-only by contract: non-Zing variants
+            # have no local-install fallback, so continuing here would
+            # hand downstream cells the same unusable entry to rediscover.
+            if [ "${{ inputs.tolerate_zing_cache_failure }}" != "true" ] ||
+               [[ "${{ matrix.java_variant }}" != *-zing ]]; then
               exit 1
             fi
           fi
@@ -398,7 +402,11 @@ jobs:
              [ "${{ steps.cache-jdk-fixed.outputs.cache-hit }}" = "true" ]; then
             echo "::warning::JDK cache entry and its repair are both unusable for ${{ matrix.java_variant }}; a cache eviction is required before this entry can be repaired in place" >> $GITHUB_STEP_SUMMARY
             echo "::error::JDK cache entry and its repair are both unusable for ${{ matrix.java_variant }}; a cache eviction is required"
-            if [ "${{ inputs.tolerate_zing_cache_failure }}" != "true" ]; then
+            # The tolerance is Zing-only by contract: non-Zing variants
+            # have no local-install fallback, so continuing here would
+            # hand downstream cells the same unusable entry to rediscover.
+            if [ "${{ inputs.tolerate_zing_cache_failure }}" != "true" ] ||
+               [[ "${{ matrix.java_variant }}" != *-zing ]]; then
               exit 1
             fi
           fi
@@ -522,7 +530,11 @@ jobs:
              [ "${{ steps.cache-jdk-fixed.outputs.cache-hit }}" = "true" ]; then
             echo "::warning::JDK cache entry and its repair are both unusable for ${{ matrix.java_variant }}; a cache eviction is required before this entry can be repaired in place" >> $GITHUB_STEP_SUMMARY
             echo "::error::JDK cache entry and its repair are both unusable for ${{ matrix.java_variant }}; a cache eviction is required"
-            if [ "${{ inputs.tolerate_zing_cache_failure }}" != "true" ]; then
+            # The tolerance is Zing-only by contract: non-Zing variants
+            # have no local-install fallback, so continuing here would
+            # hand downstream cells the same unusable entry to rediscover.
+            if [ "${{ inputs.tolerate_zing_cache_failure }}" != "true" ] ||
+               [[ "${{ matrix.java_variant }}" != *-zing ]]; then
               exit 1
             fi
           fi
@@ -660,7 +672,11 @@ jobs:
              [ "${{ steps.cache-jdk-fixed.outputs.cache-hit }}" = "true" ]; then
             echo "::warning::JDK cache entry and its repair are both unusable for ${{ matrix.java_variant }}; a cache eviction is required before this entry can be repaired in place" >> $GITHUB_STEP_SUMMARY
             echo "::error::JDK cache entry and its repair are both unusable for ${{ matrix.java_variant }}; a cache eviction is required"
-            if [ "${{ inputs.tolerate_zing_cache_failure }}" != "true" ]; then
+            # The tolerance is Zing-only by contract: non-Zing variants
+            # have no local-install fallback, so continuing here would
+            # hand downstream cells the same unusable entry to rediscover.
+            if [ "${{ inputs.tolerate_zing_cache_failure }}" != "true" ] ||
+               [[ "${{ matrix.java_variant }}" != *-zing ]]; then
               exit 1
             fi
           fi
