@@ -98,7 +98,7 @@ Profiler::start()
 
 - The wall engine is enabled before its thread starts because
   `timerLoopCommon()` checks `_enabled` once on entry and returns if it is
-  false (`wallClock.h:50`, the EM_WALL branch of `Profiler::start()`).
+  false (the EM_WALL branch of `Profiler::start()`).
 - The CPU engine is enabled last (`Profiler::enableCpuEngine()`). CPU handlers check
   `_enabled` on every signal, so nothing is lost by enabling late. It is not
   enabled when its own `start()` failed, even if another mode activated, so fds
@@ -521,11 +521,11 @@ to ASGCT with a warning.
 
 ### `BaseWallClock` timer loop
 
-`BaseWallClock::start()` (`wallClock.cpp:308`) sets `_interval` (default
+`BaseWallClock::start()` (`wallClock.cpp`) sets `_interval` (default
 `DEFAULT_WALL_INTERVAL`, 50 ms) and `_reservoir_size` (default
 `DEFAULT_WALL_THREADS_PER_TICK`, 16; see `arguments.h:29-31`). It then calls
 the subclass `initialize()`, which installs the `SIGVTALRM` handler, and
-creates the timer thread. `timerLoopCommon()` (`wallClock.h:49`) runs:
+creates the timer thread. `timerLoopCommon()` runs:
 
 ```
 loop while _running:
@@ -537,13 +537,15 @@ loop while _running:
   for each: sampleThreads(t)    OS::sendSignalWithCookie(tid, SIGVTALRM,
                                 SignalCookie::wallclock())
   update WallClockEpochEvent; emit it on a pool or outcome change, or every >= 1 s
-  advance monotonic opportunity deadline by the dithered interval
-  OS::sleep(remaining time)             overdue deadline -> now + interval
+  period = normal(interval, interval/10), clamped to [1, 2*interval-1] ns
+  deadline = nextWallClockTick(deadline, period, now); sleep until deadline
 ```
 
-The dithered interval is clamped to `[1, 2*interval-1]` ns. Timer work
-and wake lateness shorten the next wait; missed opportunities never cause catch-up
-bursts. Optional fixed-size phase diagnostics are emitted after join; see
+The loop sleeps until an absolute deadline (`WallClockTimer`), so per-tick work
+and wake lateness shorten the next wait instead of lengthening the period. A tick
+less than one period late fires at once and keeps the schedule; a tick one full
+period late waits one period from now, so at most one extra tick fires at once
+and missed opportunities are never replayed in a catch-up burst. Optional fixed-size phase diagnostics are emitted after join; see
 [SamplerPerfCounters](../reference/SamplerPerfCounters.md#wall-timer-cadence-and-phase-diagnostics).
 
 Both context-filtered and unfiltered prechecks run **after** uniform reservoir
@@ -606,11 +608,19 @@ clear membership and eagerly reset all tracker slots. Same-recording context tra
 original fields; see [TLSContext](TLSContext.md#retained-unowned-wall-context).
 
 Timer backing capacity is accounted with allocation deltas and retracted on exit,
-not by replacing the shared `NM_WALLCLOCK` gauge. The tracker's slots and context sidecars
-are allocated lazily and kept until tracker destruction. In-flight owner hooks can carry
-slot IDs across `stop()`, so this backing outlives the recording; it is charged to its own
-`NM_WALL_BLOCK_TRACKER` category because `NM_WALLCLOCK` reads 0 when idle.
-Block-slot allocation failure leaves suppression inactive; a later registration retries.
+not by replacing the shared `NM_WALLCLOCK` gauge. The tracker stores its per-slot
+state and context sidecars in 256-slot chunks, indexed like the `ThreadFilter` chunks.
+Registry registration allocates the registered slot's block chunk, and its context chunk
+while unowned context retention is enabled, under the registry lock. A chunk is
+release-published once and kept until tracker destruction. Signal-handler and timer
+lookups acquire-load the chunk pointer; an unallocated chunk reads as no state.
+Full resets and root walks visit only allocated chunks; each block chunk holds the root
+bits of its own slots, so a root never names an unallocated chunk. In-flight owner hooks
+can carry slot IDs across `stop()`, so this backing outlives the recording; it is charged
+to its own `NM_WALL_BLOCK_TRACKER` category because `NM_WALLCLOCK` reads 0 when idle.
+Block-chunk allocation failure leaves suppression inactive for that chunk; a later
+registration of a slot in it, or a context-filtered start while it holds a live owner,
+retries.
 Context boundaries skip clean owned-run writes and retain unowned context and epoch segments
 in both filtered and unfiltered stackful ASGCT recordings. Paired TaskBlock runs survive
 context crossings so their exits can reject context-ineligible durations.
@@ -639,21 +649,21 @@ owned TaskBlock duration.
 
 | Platform | Sender | Origin check |
 |----------|--------|--------------|
-| Linux | `rt_tgsigqueueinfo` with `SI_QUEUE` and the cookie in `sival_ptr` (`os_linux.cpp:411`) | Accept only `SI_QUEUE` with the wallclock cookie (`wallClock.cpp:211`) |
+| Linux | `rt_tgsigqueueinfo` with `SI_QUEUE` and the cookie in `sival_ptr` (`OS::sendSignalWithCookie`, `os_linux.cpp`) | Accept only `SI_QUEUE` with the wallclock cookie (`wallClock.cpp`) |
 | macOS | Raw per-thread signal syscall; no cookie (`os_macos.cpp:304-329`) | `shouldProcessSignal()` always returns true (`os_macos.cpp:339`) |
 
 ### Handler
 
-`WallClockASGCT::sharedSignalHandler()` (`wallClock.cpp:205`) follows the
+`WallClockASGCT::sharedSignalHandler()` follows the
 common skeleton and then:
 
 - Applies the optional `wallprecheck` once-per-run suppression for threads
   with no active trace context (`prepareWallPrecheck()`,
-  `wallClock.cpp:94`). This can suppress a sample, or weight an "unowned
+  `wallClock.cpp`). This can suppress a sample, or weight an "unowned
   blocked" sample.
 - With `_collapsing`, reuses a cached call-trace ID keyed on PC, SP, and span
   context, which skips the unwind and increments `SKIPPED_WALLCLOCK_UNWINDS`
-  (`wallClock.cpp:266-281`).
+  (`wallClock.cpp`).
 - Sets the thread state from `getOSThreadState()`. When that state is
   `UNKNOWN`, it uses `inSyscall(ucontext)` to choose between `SYSCALL` and
   `RUNNABLE`.
@@ -699,7 +709,7 @@ Stop/start invalidates open owners instead of attributing them to a new recordin
 #### Open-interval segments
 
 Each open owned run has a segment in the tracker (`SegmentState`, beside
-`BlockState`). The segment starts at the producer's entry tick. A dump reports the
+`BlockState` in the slot's chunk; dump and stop walk only allocated chunks). The segment starts at the producer's entry tick. A dump reports the
 elapsed part of the segment, so a long block contributes to every chunk it spans:
 
 1. Before taking the stripes, `OpenTaskBlockSegments::collect()` selects segments
@@ -802,7 +812,9 @@ engine produces it; `ObjectSampler` always records `BCI_ALLOC`.
      keeps that memory resident in those threads' arenas. `allocstack=jvmti`
      forces `GetStackTrace`; `allocstack=verify` cross-checks every VM walk
      against it (`alloc_stack_verified` counts comparisons, including mismatches;
-     `alloc_stack_mismatch` counts differing comparisons). When JVMTI fills the
+     `alloc_stack_mismatch` counts differing comparisons;
+     `alloc_stack_verified_deopt` counts comparisons of walks that found a
+     deoptimized frame's saved pc). When JVMTI fills the
      verification window, only that prefix is compared.
      Verification reserves up to 1024 JVMTI frames per stripe beyond its captured
      frames; other modes reserve no verification space. Changing modes resizes

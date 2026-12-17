@@ -398,3 +398,44 @@ TEST_F(TaskBlockSegmentsTest, DumpRacingExitReportsEveryTickExactlyOnce) {
   EXPECT_EQ(all.size(), next) << "a segment belongs to no run";
   EXPECT_GT(dumped.size(), 0u) << "the race was never exercised";
 }
+
+// Offset 7 of chunks 0 and 2 alias each other: a walk that dropped the chunk index
+// would report the chunk-2 segment with slot 7's thread, or close only one of them.
+TEST_F(TaskBlockSegmentsTest, SegmentsInLaterChunksKeepTheirGlobalSlotAndSkipUnallocatedChunks) {
+  constexpr ThreadFilter::SlotID kLow = 7;
+  constexpr ThreadFilter::SlotID kUnallocated = ThreadFilter::kChunkSize + 7;
+  constexpr ThreadFilter::SlotID kHigh = 2 * ThreadFilter::kChunkSize + 7;
+  constexpr ThreadFilter::SlotID kHighShort = kHigh + 1;
+  for (ThreadFilter::SlotID expected = slot + 1; expected <= kHighShort; ++expected) {
+    // Chunk 1 keeps its registry slots but gets no block chunk.
+    tracker.setAllocationFailureForTest(expected >> ThreadFilter::kChunkShift == 1);
+    ASSERT_EQ(expected, filter.registerThread(kTid + expected));
+  }
+  tracker.setAllocationFailureForTest(false);
+  ASSERT_EQ(nullptr, tracker.slotForId(kUnallocated));
+  ASSERT_NE(nullptr, tracker.slotForId(kHigh));
+
+  const u64 start = 10 * kMs;
+  auto enterAt = [&](ThreadFilter::SlotID id, u64 start_ticks) {
+    return tracker.enterBlockedRun(&filter, id, OSThreadState::SLEEPING, BlockRunOwner::TASK_BLOCK,
+                                   start_ticks);
+  };
+  ASSERT_NE(0ULL, enterAt(kLow, start));
+  ASSERT_NE(0ULL, enterAt(kHigh, start + kMs));
+  ASSERT_NE(0ULL, enterAt(kHighShort, start + 3 * kMs + kMs / 2));
+  EXPECT_EQ(0ULL, enterAt(kUnallocated, start)) << "no segment without a block chunk";
+  WallClockBlockTracker::OpenSegment segment;
+  EXPECT_FALSE(tracker.readOpenSegment(kUnallocated, segment));
+
+  RecordingSink sink;
+  ASSERT_EQ(2, dump(sink, start + 4 * kMs, true));
+  std::sort(sink.segments.begin(), sink.segments.end(),
+            [](const RecordedSegment& a, const RecordedSegment& b) { return a.tid < b.tid; });
+  EXPECT_EQ(kTid + kLow, sink.segments[0].tid);
+  EXPECT_EQ(start, sink.segments[0].event._start);
+  EXPECT_EQ(kTid + kHigh, sink.segments[1].tid);
+  EXPECT_EQ(start + kMs, sink.segments[1].event._start);
+  for (ThreadFilter::SlotID id : {kLow, kHigh, kHighShort}) {
+    EXPECT_FALSE(tracker.readOpenSegment(id, segment)) << "stop closes slot " << id;
+  }
+}

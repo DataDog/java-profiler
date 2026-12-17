@@ -64,7 +64,6 @@ protected:
 TEST_F(CallTraceStorageTest, ClearingCollectorCannotEraseZeroWeightWallRoot) {
     ProfiledThread::initCurrentThreadSignalSafe();
     WallClockBlockTracker tracker;
-    ASSERT_TRUE(tracker.ensureAllocated());
     ASGCT_CallFrame frame;
     frame.bci = 39;
     frame.method_id = (jmethodID)0x7745;
@@ -73,6 +72,7 @@ TEST_F(CallTraceStorageTest, ClearingCollectorCannotEraseZeroWeightWallRoot) {
     ASSERT_NE(CallTraceStorage::DROPPED_TRACE_ID, id);
     // Cover a bitmap word beyond the low word as well as the real callback.
     const ThreadFilter::SlotID slot = 65;
+    ASSERT_TRUE(tracker.ensureAllocated(slot));
     tracker.publishUnownedTrace(slot, id, OSThreadState::SLEEPING);
     ASSERT_EQ(0U, tracker.slotForId(slot)->unowned_blocked_pending_weight.load());
     storage->registerLivenessChecker(

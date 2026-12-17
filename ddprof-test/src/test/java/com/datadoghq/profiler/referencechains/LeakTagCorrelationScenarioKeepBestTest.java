@@ -6,6 +6,7 @@
 package com.datadoghq.profiler.referencechains;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -56,6 +57,44 @@ public class LeakTagCorrelationScenarioKeepBestTest {
       best = LeakTagCorrelationScenario.keepBest(best, s);
     }
     return best;
+  }
+
+  @Test
+  void recognizesOnlyByteArraysRetainedByTheFixtureField() {
+    String fixture = LeakTagCorrelationScenario.class.getName();
+    String[] edges = {"element", "elementData", "LEAK_SINK", "static_field"};
+    assertTrue(LeakTagCorrelationScenario.isFixtureChain("byte[]", fixture, edges));
+    assertFalse(LeakTagCorrelationScenario.isFixtureChain("int[]", fixture, edges));
+    assertFalse(LeakTagCorrelationScenario.isFixtureChain("byte[]", "java.util.HexFormat", edges));
+    assertFalse(LeakTagCorrelationScenario.isFixtureChain("byte[]", fixture, null));
+    assertFalse(LeakTagCorrelationScenario.isFixtureChain("byte[]", fixture, new String[0]));
+    assertFalse(
+        LeakTagCorrelationScenario.isFixtureChain(
+            "byte[]", fixture, new String[] {"LEAK_SINK", "elementData", "static_field"}));
+    assertFalse(
+        LeakTagCorrelationScenario.isFixtureChain(
+            "byte[]", fixture, new String[] {"LEAK_SINK", "jni_global"}));
+  }
+
+  @Test
+  void unresolvedFieldCanExposeUnpairedTagButCannotProveCorrelation() {
+    String[] fallback = {"element", "elementData", "static_field", "static_field"};
+    boolean fixture =
+        LeakTagCorrelationScenario.isFixtureChain(
+            "byte[]", LeakTagCorrelationScenario.class.getName(), fallback);
+    assertEquals(2, LeakTagCorrelationScenario.payloadQuality(fixture, true, 0));
+    assertEquals(0, LeakTagCorrelationScenario.payloadQuality(fixture, true, 1));
+    assertEquals(0, LeakTagCorrelationScenario.payloadQuality(fixture, false, 0));
+    assertEquals(3, LeakTagCorrelationScenario.payloadQuality(true, true, 1));
+  }
+
+  @Test
+  void waitForCorrelationOnlyWhileTheResultCanImprove() {
+    assertTrue(LeakTagCorrelationScenario.needsCorrelation(null));
+    assertTrue(LeakTagCorrelationScenario.needsCorrelation(scan(2, 5)));
+    assertFalse(LeakTagCorrelationScenario.needsCorrelation(scan(3, 5)));
+    assertFalse(LeakTagCorrelationScenario.needsCorrelation(scan(1, 5, "T:a")));
+    assertFalse(LeakTagCorrelationScenario.needsCorrelation(scan(1, 5, "N:x")));
   }
 
   @Test

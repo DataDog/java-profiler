@@ -40,17 +40,14 @@ void OpenTaskBlockSegments::collectWithoutStacksForTest(ThreadFilter* registry,
 
 void OpenTaskBlockSegments::selectCandidates(ThreadFilter* registry, WallClockBlockTracker* tracker,
                                              u64 now_ticks) {
-  for (ThreadFilter::SlotID slot = 0; slot < ThreadFilter::kMaxThreads; ++slot) {
-    WallClockBlockTracker::OpenSegment segment;
-    if (!tracker->readOpenSegment(slot, segment) ||
-        checkTaskBlockDuration(segment.start, now_ticks) != TaskBlockDurationCheck::ELIGIBLE) {
-      continue;
-    }
+  tracker->forEachOpenSegment([&](ThreadFilter::SlotID slot,
+                                  const WallClockBlockTracker::OpenSegment& segment) {
+    if (checkTaskBlockDuration(segment.start, now_ticks) != TaskBlockDurationCheck::ELIGIBLE) return;
     ThreadFilter::Slot* identity = registry->slotForId(slot);
     int tid = identity != nullptr ? identity->nativeTid() : -1;
-    if (tid < 0 || registry->activeSlotForId(slot, tid) == nullptr) continue;
+    if (tid < 0 || registry->activeSlotForId(slot, tid) == nullptr) return;
     _candidates.push_back({slot, tid, segment, -1});
-  }
+  });
 }
 
 void OpenTaskBlockSegments::captureStacks() {
@@ -162,12 +159,10 @@ int OpenTaskBlockSegments::emit(TaskBlockSegmentSink* sink, ThreadFilter* regist
   }
   if (final_dump) {
     // Stop ends every open segment so no later exit reports pre-stop time.
-    for (ThreadFilter::SlotID slot = 0; slot < ThreadFilter::kMaxThreads; ++slot) {
-      WallClockBlockTracker::OpenSegment segment;
-      if (tracker->readOpenSegment(slot, segment)) {
-        tracker->advanceOpenSegment(slot, segment, dump_ticks, true);
-      }
-    }
+    tracker->forEachOpenSegment([&](ThreadFilter::SlotID slot,
+                                    const WallClockBlockTracker::OpenSegment& segment) {
+      tracker->advanceOpenSegment(slot, segment, dump_ticks, true);
+    });
   }
   return emitted;
 }
