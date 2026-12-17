@@ -590,7 +590,7 @@ TEST_F(TaskBlockRecorderTest, SpanActivatedBeforeExitRejectsTheInterval) {
   ASSERT_GE(slot_id, 0);
   current->setFilterSlotId(slot_id);
   ContextApi::initializeContextTLS(current);
-  ASSERT_TRUE(exceedsMinTaskBlockDuration(1, TSC::ticks()));
+  ASSERT_TRUE(isEligibleDuration(1, TSC::ticks()));
   ProfilerTestAccessor::exchangeTaskBlockEnabled(true);
   u64 token = tracker.enterBlockedRun(
       &filter, slot_id, OSThreadState::SLEEPING, BlockRunOwner::TASK_BLOCK);
