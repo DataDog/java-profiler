@@ -81,6 +81,7 @@ public class ExitStackDepthTest extends AbstractProfilerTest {
 
   @Test
   public void uncalibratedExitsKeepProfilerFrames() {
+    requireCalibrationReset();
     assertEquals(1, ProfilerOwnedBlockHooks.exitStartDepth(ProfilerOwnedBlockHooks.EXIT_KIND_PARK));
     assertEquals(
         1, ProfilerOwnedBlockHooks.exitStartDepth(ProfilerOwnedBlockHooks.EXIT_KIND_PAIRED));
@@ -168,6 +169,7 @@ public class ExitStackDepthTest extends AbstractProfilerTest {
 
   @Test
   public void kindsAreCalibratedIndependently() {
+    requireCalibrationReset();
     ddprofExitStackMarker(true);
     assertTrue(ProfilerOwnedBlockHooks.exitStartDepth(ProfilerOwnedBlockHooks.EXIT_KIND_PARK) > 1);
     assertEquals(
@@ -176,6 +178,7 @@ public class ExitStackDepthTest extends AbstractProfilerTest {
 
   @Test
   public void probeWithoutMarkerFrameLeavesDepthUncalibrated() {
+    requireCalibrationReset();
     bridge.parkExit(ProfilerOwnedBlockHooks.PARK_EXIT_PROBE_BLOCKER, 0L);
     assertFalse(bridge.endTaskBlock(ProfilerOwnedBlockHooks.PAIRED_EXIT_PROBE_TOKEN, 0L, 0L));
 
@@ -358,6 +361,12 @@ public class ExitStackDepthTest extends AbstractProfilerTest {
     if (failure[0] != null) {
       throw new AssertionError(failure[0]);
     }
+  }
+
+  /** A release build keeps the calibration earlier tests stored: its reset hook is a no-op. */
+  private static void requireCalibrationReset() {
+    Assumptions.assumeTrue(
+        NativeBuildConfig.isDebugInstrumented(), "resetting the calibration requires DEBUG");
   }
 
   private static void requireDebugCounters() {
