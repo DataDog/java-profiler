@@ -5,7 +5,7 @@ title: glibc-x64-hotspot-jdk8
 
 ## glibc-x64-hotspot-jdk8 - ✅ PASS
 
-**Date:** 2026-12-17 01:30:48 EST
+**Date:** 2026-12-17 01:54:36 EST
 
 ### Configuration
 | Setting | Value |
@@ -19,7 +19,7 @@ title: glibc-x64-hotspot-jdk8
 | Metric | Value |
 |--------|-------|
 | CPU Cores (start) | 77 |
-| CPU Cores (end) | 68 |
+| CPU Cores (end) | 77 |
 | Throttling | 0% |
 
 ### Test Results
@@ -28,46 +28,46 @@ title: glibc-x64-hotspot-jdk8
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 143 |
-| Sample Rate | 2.38/sec |
-| Health Score | 149% |
-| Threads | 10 |
+| CPU Samples | 144 |
+| Sample Rate | 2.40/sec |
+| Health Score | 150% |
+| Threads | 11 |
 | Allocations | 0 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 36 |
-| Sample Rate | 0.60/sec |
-| Health Score | 37% |
-| Threads | 7 |
+| CPU Samples | 121 |
+| Sample Rate | 2.02/sec |
+| Health Score | 126% |
+| Threads | 10 |
 | Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (2 unique values: 68-77 cores)</summary>
+<summary>CPU Timeline (1 unique values: 77-77 cores)</summary>
 
 ```
-1797488795 77
-1797488800 77
-1797488805 77
-1797488810 77
-1797488815 77
-1797488820 77
-1797488825 77
-1797488830 77
-1797488835 77
-1797488840 77
-1797488845 77
-1797488850 77
-1797488855 77
-1797488860 77
-1797488865 77
-1797488870 77
-1797488875 77
-1797488880 77
-1797488885 77
-1797488890 77
+1797490250 77
+1797490255 77
+1797490260 77
+1797490265 77
+1797490270 77
+1797490275 77
+1797490280 77
+1797490285 77
+1797490290 77
+1797490295 77
+1797490300 77
+1797490305 77
+1797490310 77
+1797490315 77
+1797490320 77
+1797490325 77
+1797490330 77
+1797490335 77
+1797490340 77
+1797490345 77
 ```
 </details>
 
