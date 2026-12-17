@@ -5,7 +5,7 @@ title: glibc-x64-openj9-jdk25
 
 ## glibc-x64-openj9-jdk25 - ✅ PASS
 
-**Date:** 2026-12-16 21:23:31 EST
+**Date:** 2026-12-16 21:24:36 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: glibc-x64-openj9-jdk25
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 77 |
-| CPU Cores (end) | 75 |
+| CPU Cores (start) | 75 |
+| CPU Cores (end) | 77 |
 | Throttling | 0% |
 
 ### Test Results
@@ -28,9 +28,9 @@ title: glibc-x64-openj9-jdk25
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 246 |
-| Sample Rate | 4.10/sec |
-| Health Score | 256% |
+| CPU Samples | 233 |
+| Sample Rate | 3.88/sec |
+| Health Score | 242% |
 | Threads | 7 |
 | Allocations | 0 |
 
@@ -38,36 +38,36 @@ title: glibc-x64-openj9-jdk25
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 45 |
-| Sample Rate | 0.75/sec |
-| Health Score | 47% |
-| Threads | 6 |
+| CPU Samples | 43 |
+| Sample Rate | 0.72/sec |
+| Health Score | 45% |
+| Threads | 5 |
 | Allocations | 0 |
 
 <details>
 <summary>CPU Timeline (2 unique values: 75-77 cores)</summary>
 
 ```
-1797473828 77
-1797473833 75
-1797473838 75
-1797473843 75
-1797473848 75
-1797473853 75
-1797473858 75
-1797473863 75
-1797473868 75
-1797473873 75
-1797473878 75
-1797473883 75
-1797473888 75
-1797473893 75
-1797473898 75
-1797473903 75
-1797473908 75
-1797473913 75
-1797473918 75
-1797473923 75
+1797473942 75
+1797473947 75
+1797473952 75
+1797473957 75
+1797473962 75
+1797473967 75
+1797473972 75
+1797473977 75
+1797473982 75
+1797473987 75
+1797473992 75
+1797473997 75
+1797474002 77
+1797474007 77
+1797474012 77
+1797474017 77
+1797474022 77
+1797474027 77
+1797474032 77
+1797474037 77
 ```
 </details>
 
