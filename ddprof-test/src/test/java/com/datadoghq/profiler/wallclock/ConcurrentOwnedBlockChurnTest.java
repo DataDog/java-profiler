@@ -31,11 +31,10 @@ import org.junitpioneer.jupiter.RetryingTest;
  * suppression limits repeated samples and increments its debug counter.
  */
 public class ConcurrentOwnedBlockChurnTest extends AbstractProfilerTest {
-  private static final int OSTHREAD_STATE_SLEEPING = 7;
   private static final long BLOCK_MILLIS = 250;
   private static final int WORKERS_PER_ROUND = 24;
   private static final int ROUNDS = 8;
-  private static final String SUPPRESSED_RUN_COUNTER = "wc_signals_suppressed_sampled_run";
+  private static final String SUPPRESSED_OWNED_BLOCK_COUNTER = "wc_signals_suppressed_owned_block";
 
   private static final String WORKER_NAME_PREFIX = "owned-block-churn-";
 
@@ -159,7 +158,8 @@ public class ConcurrentOwnedBlockChurnTest extends AbstractProfilerTest {
 
   /** Holds one owned interval; only stacks containing this method count as coverage. */
   private void runOwnedBlock() throws InterruptedException {
-    long token = ProfilerOwnedBlockHooks.blockEnter(profiler, OSTHREAD_STATE_SLEEPING);
+    long token =
+        ProfilerOwnedBlockHooks.blockEnter(profiler, TaskBlockAssertions.OSTHREAD_STATE_SLEEPING);
     assertNotEquals(
         0L, token, "Worker failed to arm its block: " + Thread.currentThread().getName());
     armedRuns.incrementAndGet();
@@ -190,6 +190,6 @@ public class ConcurrentOwnedBlockChurnTest extends AbstractProfilerTest {
   }
 
   private long suppressedSignals() {
-    return profiler.getDebugCounters().getOrDefault(SUPPRESSED_RUN_COUNTER, -1L);
+    return profiler.getDebugCounters().getOrDefault(SUPPRESSED_OWNED_BLOCK_COUNTER, -1L);
   }
 }

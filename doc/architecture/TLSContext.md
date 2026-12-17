@@ -181,6 +181,32 @@ Owner allocations and pool backing remain charged by their actual
 initialization can allocate and active cold registration can lock; this is not
 a JavaCritical-safety guarantee.
 
+## Paired TaskBlock Intervals
+
+`JavaProfiler.beginTaskBlock()` stores one pending token, start tick and captured
+context in the calling native owner's `ProfiledThread`. A token belongs to that
+thread; callers must pass it to `endTaskBlock()` in a `finally` block.
+
+Begin checks recording activity, unfiltered wall tracking, caller identity,
+[platform-thread classification](JvmSupportLayer.md#platform-thread-classification),
+owner-slot binding and active span context before it attempts recovery.
+
+These early rejections return zero without discarding the pending interval.
+A later failure to arm a replacement can also return zero, after recovery has
+already discarded the old interval. Zero alone does not imply preservation.
+
+A begin that reaches `recoverAbandonedTaskBlock()` discards any pending interval
+without an event, whether nested or abandoned. Recovery clears its TLS token and
+closes the tracker run only if the token matches the current slot and generation.
+
+Recovery increments `task_block_recovered_abandoned` when a pending token exists.
+A later end with the discarded token returns false. Repeated begins under an
+active span defer recovery because a nested live interval is indistinguishable.
+
+`JavaProfilerTaskBlockApiTest` covers replacement, abandoned-token rejection and
+active-span preservation. Native `taskBlockRecorder_ut.cpp` tests protect newer
+runs and foreign slots from stale-token recovery.
+
 ## Retained Unowned Wall Context
 
 ASGCT wall precheck captures one normalized `Context` after the known-span and
@@ -190,8 +216,8 @@ zero; an all-zero captured value is distinct from an unavailable retained value.
 
 The block tracker has lazy chunks of 256 coherent cells. Each 128-byte cell contains
 seven atomic payload words, a publication word and four pending-weight segments. Cold normal-owner
-registration allocates backing only for ASGCT wall precheck with a nonempty filter
-and real stacks. Warm lookup and signal handlers do not repair missing backing.
+registration allocates backing for stackful ASGCT wall precheck in filtered and
+unfiltered recordings. Warm lookup and signal handlers do not repair missing backing.
 Each chunk contributes 32,768 bytes to `NM_WALLCLOCK`; up to 8 chunks cover 2,048 slots,
 excluding pointer metadata and allocator overhead. Backing survives recording
 resets and is released with the tracker.
@@ -202,6 +228,8 @@ Readers use bounded atomic probes; zero, odd or changing sequences are rejected.
 Sequence values never wrap or reset during owner reuse or recording transitions.
 The terminal even value remains readable but cannot publish another origin.
 Root invalidation prevents a retained cell from being treated as a new binding.
+Ordinary native-slot reuse preserves block generations so closed predecessor tokens
+cannot alias a new run. Only saturated generations restart after native-owner teardown.
 
 Suppression requires matching current/retained fields and a revalidated native
 identity and recording epoch. Missing backing, unstable publication or terminal

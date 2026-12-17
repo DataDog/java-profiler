@@ -59,6 +59,11 @@ class JVMSupport {
 
     static bool isInitialized();
 public:
+    // Java-owned profiler state is carrier-local and may only be used by platform threads.
+    // IsVirtualThread was added to the JNI function table in JDK 19.
+    // Non-HotSpot VMs reporting JNI >= 19 always get false (fail closed).
+    static bool isPlatformThread(JNIEnv* jni, jthread thread);
+
     // Initialize JVM support - check JVM related resources are available.
     // Return false if any critical resource is not available, which should
     // result in disabling profiling.
