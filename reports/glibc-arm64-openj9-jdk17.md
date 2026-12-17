@@ -5,7 +5,7 @@ title: glibc-arm64-openj9-jdk17
 
 ## glibc-arm64-openj9-jdk17 - ✅ PASS
 
-**Date:** 2026-12-16 20:19:26 EST
+**Date:** 2026-12-16 20:25:19 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: glibc-arm64-openj9-jdk17
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 64 |
-| CPU Cores (end) | 59 |
+| CPU Cores (start) | 30 |
+| CPU Cores (end) | 30 |
 | Throttling | 0% |
 
 ### Test Results
@@ -28,9 +28,9 @@ title: glibc-arm64-openj9-jdk17
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 22 |
-| Sample Rate | 0.37/sec |
-| Health Score | 23% |
+| CPU Samples | 23 |
+| Sample Rate | 0.38/sec |
+| Health Score | 24% |
 | Threads | 6 |
 | Allocations | 0 |
 
@@ -38,36 +38,36 @@ title: glibc-arm64-openj9-jdk17
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 9 |
-| Sample Rate | 0.15/sec |
-| Health Score | 9% |
-| Threads | 7 |
+| CPU Samples | 8 |
+| Sample Rate | 0.13/sec |
+| Health Score | 8% |
+| Threads | 6 |
 | Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (2 unique values: 59-64 cores)</summary>
+<summary>CPU Timeline (1 unique values: 30-30 cores)</summary>
 
 ```
-1797470183 64
-1797470188 64
-1797470193 64
-1797470198 64
-1797470203 64
-1797470208 59
-1797470213 59
-1797470218 59
-1797470223 59
-1797470228 59
-1797470233 59
-1797470238 59
-1797470243 59
-1797470248 59
-1797470253 59
-1797470258 59
-1797470263 59
-1797470268 59
-1797470273 59
-1797470278 59
+1797470496 30
+1797470501 30
+1797470506 30
+1797470511 30
+1797470516 30
+1797470521 30
+1797470526 30
+1797470531 30
+1797470536 30
+1797470541 30
+1797470546 30
+1797470551 30
+1797470556 30
+1797470561 30
+1797470566 30
+1797470571 30
+1797470576 30
+1797470581 30
+1797470586 30
+1797470591 30
 ```
 </details>
 
