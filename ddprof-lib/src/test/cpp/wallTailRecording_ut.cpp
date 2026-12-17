@@ -407,7 +407,7 @@ TEST_F(WallTailRecordingTest, RetainedRetiredTailKeepsItsTidForThreadMetadata) {
   EXPECT_TRUE(tids.empty());
 }
 
-TEST_F(WallTailRecordingTest, RetiringTidIsVisibleToDumpRightAfterTheTidClaim) {
+TEST_F(WallTailRecordingTest, ClaimedTidIsVisibleToDumpBeforeRetiringTidIsPublished) {
   captureWrites();
   auto* registry = profiler->threadFilter();
   rejected_epoch = request.sampling_epoch_start;
@@ -426,25 +426,14 @@ TEST_F(WallTailRecordingTest, RetiringTidIsVisibleToDumpRightAfterTheTidClaim) {
   EXPECT_TRUE(registry->flushUnownedTails());
 }
 
-TEST_F(WallTailRecordingTest, LostRetirementClaimLeavesRetiringTidUntouched) {
+TEST_F(WallTailRecordingTest, StaleClaimedTidOfLiveSlotIsNotCollected) {
   auto* registry = profiler->threadFilter();
   auto* slot = registry->slotForId(request.slot_id);
-  constexpr int other_tid = 4321;
-  EXPECT_FALSE(registry->claimSlotForRetirement(slot, other_tid));
-  EXPECT_EQ(-1, slot->retiring_tid.load());
-  EXPECT_EQ(request.tid, slot->nativeTid());
-
-  slot->retiring_tid.store(other_tid);
-  EXPECT_FALSE(registry->claimSlotForRetirement(slot, request.tid));
-  EXPECT_EQ(other_tid, slot->retiring_tid.load());
-  EXPECT_EQ(request.tid, slot->nativeTid());
-  slot->retiring_tid.store(-1);
-
-  EXPECT_TRUE(registry->claimSlotForRetirement(slot, request.tid));
-  EXPECT_EQ(request.tid, slot->retiring_tid.load());
-  EXPECT_EQ(-1, slot->nativeTid());
-  EXPECT_FALSE(registry->claimSlotForRetirement(slot, request.tid));
-  EXPECT_EQ(request.tid, slot->retiring_tid.load());
+  ASSERT_TRUE(profiler->blockTracker()->hasPendingUnownedTail(request.slot_id));
+  slot->claiming_tid.store(999);
+  std::set<int> tids;
+  registry->collectRetainedTailTids(tids);
+  EXPECT_TRUE(tids.empty());
 }
 
 TEST_F(WallTailRecordingTest, StopRetainsTailUntilRetiringTidIsPublished) {

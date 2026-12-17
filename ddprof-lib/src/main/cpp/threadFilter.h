@@ -76,11 +76,14 @@ public:
         // link of the per-instance retired stack. Both are -1 unless the slot
         // is retired-pending.
         std::atomic<int>           retiring_tid{-1};
+        // Stored by retireThreadByTid() before it clears `tid`; read only for tid-less slots.
+        std::atomic<int>           claiming_tid{-1};
         std::atomic<int>           retire_next{-1};
         char padding[DEFAULT_CACHE_LINE_SIZE
                      - sizeof(std::atomic<u64>)
                      - sizeof(std::atomic<u64>)
                      - sizeof(std::atomic<u64>)
+                     - sizeof(std::atomic<int>)
                      - sizeof(std::atomic<int>)
                      - sizeof(std::atomic<int>)
                      - sizeof(std::atomic<int>)];
@@ -238,9 +241,6 @@ public:
     // Tail writes may flush JFR output; failed writes defer reclamation.
     // Unknown/already-retired tids are inert; drains finish locked bookkeeping.
     void retireThreadByTid(int tid);
-    // Publishes `tid` as the slot's retiring tid, then clears the slot's native tid. True only
-    // when this call took the slot from its live owner `tid`.
-    bool claimSlotForRetirement(Slot* slot, int tid);
     Slot* lookupByTid(int tid, SlotID* out_slot_id = nullptr) const;
     Slot* lookupByTid(int tid, RecordingEpoch epoch, SlotID* out_slot_id = nullptr) const;
     // Timer-only metadata lookup inspects at most 256 buckets; exhaustion counts
