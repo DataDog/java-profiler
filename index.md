@@ -5,13 +5,13 @@ title: Java Profiler Build - Test Dashboard
 
 # Java Profiler Build - Test Dashboard
 
-> **Last Updated:** 2026-12-17 13:09 UTC
+> **Last Updated:** 2026-12-17 14:35 UTC
 
 ## Quick Status
 
 | Test Type | Latest | Status | Branch | PR |
 |-----------|--------|--------|--------|-----|
-| [Integration](integration/) | [#162197052](https://gitlab.ddbuild.io/DataDog/java-profiler/-/pipelines/162197052) | ✅ | main | - |
+| [Integration](integration/) | [#162231634](https://gitlab.ddbuild.io/DataDog/java-profiler/-/pipelines/162231634) | ⚠️ | main | - |
 | [Benchmarks](benchmarks/) | - | - | - | - |
 | [Reliability](reliability/) | - | - | - | - |
 
@@ -36,11 +36,11 @@ Tests multiple allocator configurations (gmalloc, tcmalloc, jemalloc).
 
 | Date | Type | Pipeline | Branch | PR | Status |
 |------|------|----------|--------|-----|--------|
+| 2026-12-17 | Integration | [#162231634](https://gitlab.ddbuild.io/DataDog/java-profiler/-/pipelines/162231634) | main | - | ⚠️ |
 | 2026-12-17 | Integration | [#162197052](https://gitlab.ddbuild.io/DataDog/java-profiler/-/pipelines/162197052) | main | - | ✅ |
 | 2026-12-17 | Integration | [#162191223](https://gitlab.ddbuild.io/DataDog/java-profiler/-/pipelines/162191223) | main | - | ✅ |
 | 2026-12-17 | Integration | [#162186038](https://gitlab.ddbuild.io/DataDog/java-profiler/-/pipelines/162186038) | main | - | ✅ |
 | 2026-12-17 | Integration | [#162184543](https://gitlab.ddbuild.io/DataDog/java-profiler/-/pipelines/162184543) | main | - | ⚠️ |
-| 2026-12-17 | Integration | [#162182920](https://gitlab.ddbuild.io/DataDog/java-profiler/-/pipelines/162182920) | main | - | ✅ |
 
 ---
 
