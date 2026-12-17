@@ -214,6 +214,28 @@ TEST_F(TaskBlockSegmentsTest, FinalDumpReportsAndClosesEveryOpenSegment) {
   EXPECT_FALSE(exitRun(token).segment_claimed) << "stop already reported the open part";
 }
 
+TEST_F(TaskBlockSegmentsTest, FinalDumpEndsAtTheCollectionTickNotTheLaterEmitTick) {
+  const u64 start = 10 * kMs;
+  u64 token = enter(start);
+  OpenTaskBlockSegments segments(64);
+  segments.collectWithoutStacksForTest(&filter, &tracker, start + 2 * kMs);
+  RecordingSink sink;
+  ASSERT_EQ(1, segments.emit(&sink, &filter, &tracker, start + 500 * kMs, true));
+  EXPECT_EQ(start + 2 * kMs, sink.segments[0].event._end)
+      << "time after the capture is not known to be blocked";
+  EXPECT_FALSE(exitRun(token).segment_claimed);
+}
+
+TEST_F(TaskBlockSegmentsTest, NonFinalDumpEndsAtTheEmitTick) {
+  const u64 start = 10 * kMs;
+  enter(start);
+  OpenTaskBlockSegments segments(64);
+  segments.collectWithoutStacksForTest(&filter, &tracker, start + 2 * kMs);
+  RecordingSink sink;
+  ASSERT_EQ(1, segments.emit(&sink, &filter, &tracker, start + 5 * kMs, false));
+  EXPECT_EQ(start + 5 * kMs, sink.segments[0].event._end);
+}
+
 TEST_F(TaskBlockSegmentsTest, FinalDumpClosesShortSegmentWithoutReportingIt) {
   const u64 start = 10 * kMs;
   u64 token = enter(start);

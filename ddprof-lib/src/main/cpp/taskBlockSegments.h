@@ -47,7 +47,8 @@ class OpenTaskBlockSegments {
 
   // Step 2, with every recording stripe held: reports [start, dump_ticks) for
   // each candidate whose segment is unchanged and still eligible, then
-  // advances it. final_dump (stop) also closes every other open segment.
+  // advances it. final_dump (stop) reports up to collect()'s tick when that is earlier than
+  // dump_ticks, and also closes every other open segment.
   int emit(TaskBlockSegmentSink* sink, ThreadFilter* registry, WallClockBlockTracker* tracker,
            u64 dump_ticks, bool final_dump);
 
@@ -69,6 +70,7 @@ class OpenTaskBlockSegments {
   std::vector<Candidate> _candidates;
   jvmtiStackInfo* _stacks = nullptr;
   bool _stackless = false;
+  u64 _collected_ticks = 0;
 
   void selectCandidates(ThreadFilter* registry, WallClockBlockTracker* tracker, u64 now_ticks);
   void captureStacks();

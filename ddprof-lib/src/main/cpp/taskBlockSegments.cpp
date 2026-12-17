@@ -25,7 +25,8 @@ OpenTaskBlockSegments::~OpenTaskBlockSegments() {
 
 void OpenTaskBlockSegments::collect(ThreadFilter* registry, WallClockBlockTracker* tracker) {
   DEBUG_ASSERT_NOT_IN_SIGNAL();
-  selectCandidates(registry, tracker, TSC::ticks());
+  _collected_ticks = TSC::ticks();
+  selectCandidates(registry, tracker, _collected_ticks);
   captureStacks();
 }
 
@@ -34,6 +35,7 @@ void OpenTaskBlockSegments::collectWithoutStacksForTest(ThreadFilter* registry,
                                                         WallClockBlockTracker* tracker,
                                                         u64 now_ticks) {
   _stackless = true;
+  _collected_ticks = now_ticks;
   selectCandidates(registry, tracker, now_ticks);
 }
 #endif
@@ -128,6 +130,11 @@ bool OpenTaskBlockSegments::blockedInJvmti(const Candidate& candidate, OSThreadS
 int OpenTaskBlockSegments::emit(TaskBlockSegmentSink* sink, ThreadFilter* registry,
                                 WallClockBlockTracker* tracker, u64 dump_ticks, bool final_dump) {
   int emitted = 0;
+  // Stop disables the monitor exit callbacks before it emits, so a thread that unblocked in
+  // between leaves its segment open. The state was observed no later than collect(): end there.
+  if (final_dump && _collected_ticks != 0 && _collected_ticks < dump_ticks) {
+    dump_ticks = _collected_ticks;
+  }
   for (const Candidate& candidate : _candidates) {
     WallClockBlockTracker::OpenSegment segment;
     if (!tracker->readOpenSegment(candidate.slot, segment) ||

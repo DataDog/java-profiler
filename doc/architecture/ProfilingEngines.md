@@ -730,7 +730,9 @@ the segment, so a long block contributes to every chunk it spans:
    attributes. The entry admits no span. Their stack is the blocked thread's from
    frame 0, while the exit's stack starts at its hook's caller.
 4. Stop captures the stacks before disabling TaskBlock. Its final chunk reports
-   the open parts and closes every segment, so a later exit reports nothing.
+   the open parts up to the tick of that capture and closes every segment, so a later
+   exit reports nothing. The cutoff keeps a thread that unblocked during teardown, after
+   its exit callback was disabled, from being reported as blocked until the final emit.
 
 The segment's `control` word packs the run generation, an ADVANCED bit and the
 index of the live entry in `start[2]`. Generation 0 means closed. Only the dump or
