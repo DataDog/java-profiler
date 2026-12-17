@@ -168,3 +168,13 @@ cell or merge into a success, so a coverage failure never blocks the release. Th
 concludes as failed. The run also stays open until coverage finishes (up to about 3.5 hours, the timeout of a cell plus the merge),
 which delays the release train's completion report. The `coverage-merged` artifact of the
 run holds the release's coverage.
+
+### Release notes
+
+After a real release, the `coverage-release-notes` job of `release-validated.yml` runs
+`utils/post-coverage-release-notes.sh` on the release's `coverage-merged` artifact. It adds a
+"Test coverage" section to the GitHub release notes, replacing its own section on a re-run. The
+job is informational (`continue-on-error`), so a failure never fails the release run, and it is
+skipped on dry runs, retags and emergency releases (`skip_tests`). It runs from the dispatched
+ref, so a patch branch that predates the script gets no section. The run keeps the report
+(artifacts expire after the repository's retention period); the notes keep its numbers.

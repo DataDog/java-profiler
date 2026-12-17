@@ -687,9 +687,107 @@ expect_not_contains "no run cancels another" "$COVERAGE_WF" "cancel-in-progress"
 expect_not_contains "no temporary pull_request trigger" "$COVERAGE_WF" "pull_request"
 expect_contains "release calls coverage informationally" "$RELEASE_WF" "informational: true"
 expect_contains "release coverage honors skip_tests" "$RELEASE_WF" "(inputs.skip_tests != true || inputs.dry_run == true)"
+notes_job=$(sed -n '/^  coverage-release-notes:/,/^  create-release:/p' "$WF_DIR/release-validated.yml")
+expect_contains "release notes job waits for the release and coverage" "$notes_job" "needs: [validate-inputs, create-release, coverage]"
+expect_contains "release notes only after a real release" "$notes_job" "needs.create-release.result == 'success' && needs.coverage.result == 'success' && inputs.dry_run != true"
+expect_contains "release notes job is informational" "$notes_job" "continue-on-error: true"
+expect_contains "release notes skip a missing report" "$notes_job" "if: \${{ hashFiles('merged/summary.md') != '' }}"
+expect_contains "release notes use the script" "$notes_job" "./utils/post-coverage-release-notes.sh --tag=\"v_\${RELEASE_VERSION}\""
 create_needs=$(grep -F 'needs: [validate-inputs, pre-release-tests, pre-release-slow-tests]' "$WF_DIR/release-validated.yml" || true)
 [[ -n "$create_needs" ]] && pass || fail "create-release needs list changed; update this test"
 expect_not_contains "create-release does not wait for coverage" "$create_needs" "coverage"
+
+# ---- post-coverage-release-notes.sh ----
+NOTES="$UTILS_DIR/post-coverage-release-notes.sh"
+rn="$TEMP_DIR/relnotes"
+mkdir -p "$rn/merged" "$rn/bin"
+cat > "$rn/merged/summary.md" <<'SUMMARY'
+# Merged coverage
+
+- Commit: `abc123`
+
+| libc | arch | jdk |
+|---|---|---|
+| glibc | x64 | 25 |
+
+## C++ (debug build)
+
+```text
+lines: 87.0% (29711 out of 34160)
+```
+
+## Java
+
+```text
+line: 78.0% (400 out of 513)
+```
+SUMMARY
+# gh stub: the release exists once $RN_STATE/body does (or after $RN_APPEAR view calls).
+cat > "$rn/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$RN_STATE/calls"
+case "$1 $2" in
+  "release view")
+    if [[ "$*" == *--json* ]]; then cat "$RN_STATE/body"; exit 0; fi
+    if [[ -n "${RN_APPEAR:-}" ]]; then
+      n=$(cat "$RN_STATE/views" 2>/dev/null || echo 0); echo $((n + 1)) > "$RN_STATE/views"
+      (( n + 1 >= RN_APPEAR )) || exit 1
+    fi
+    [[ -f "$RN_STATE/body" ]] ;;
+  "release edit")
+    while [[ $# -gt 0 ]]; do [[ "$1" == --notes-file ]] && cp "$2" "$RN_STATE/body"; shift; done ;;
+esac
+STUB
+chmod +x "$rn/bin/gh"
+export RN_STATE="$rn/state"
+mkdir -p "$RN_STATE"
+printf '## What is Changed\n* a fix\n' > "$RN_STATE/body"
+run_notes() { PATH="$rn/bin:$PATH" "$NOTES" "$@" 2>&1; }
+
+out=$(run_notes --tag=v_1.2.3 --merged-dir="$rn/merged" --run-url=https://github.com/o/r/actions/runs/9 --poll=1 --timeout=2)
+body=$(cat "$RN_STATE/body")
+expect_contains "notes keep the generated body" "$body" "* a fix"
+expect_contains "notes get a coverage section" "$body" "## Test coverage"
+expect_contains "notes link the run" "$body" "([workflow run](https://github.com/o/r/actions/runs/9))"
+expect_contains "summary sections become subsections" "$body" "### C++ (debug build)"
+expect_contains "summary totals are included" "$body" "lines: 87.0% (29711 out of 34160)"
+expect_not_contains "summary title is dropped" "$body" "# Merged coverage"
+expect_contains "edit targets the tag" "$(cat "$RN_STATE/calls")" "release edit v_1.2.3 --notes-file"
+
+run_notes --tag=v_1.2.3 --merged-dir="$rn/merged" --poll=1 --timeout=2 >/dev/null
+body=$(cat "$RN_STATE/body")
+[[ $(grep -c 'coverage-report:start' <<< "$body") -eq 1 && $(grep -c '^## Test coverage' <<< "$body") -eq 1 ]] \
+  && pass || fail "a second run did not replace the coverage section"
+expect_contains "a second run keeps the generated body" "$body" "* a fix"
+expect_not_contains "a second run drops the old run link" "$body" "workflow run"
+
+printf '' > "$RN_STATE/body"
+run_notes --tag=v_1.2.3 --merged-dir="$rn/merged" --poll=1 --timeout=2 >/dev/null
+[[ "$(head -n 1 "$RN_STATE/body")" == "<!-- coverage-report:start -->" ]] && pass || fail "empty notes did not start with the section"
+
+# The release appears after two polls: the script waits for it.
+mkdir -p "$rn/state2"
+printf 'notes\n' > "$rn/state2/body"
+out=$(RN_STATE="$rn/state2" RN_APPEAR=3 run_notes --tag=v_1.2.4 --merged-dir="$rn/merged" --poll=1 --timeout=10)
+expect_contains "waits for the release" "$out" "Coverage report added to the notes of v_1.2.4"
+[[ $(cat "$rn/state2/views") -ge 3 ]] && pass || fail "did not poll until the release existed"
+
+# No release within the timeout: fail, and do not edit anything.
+mkdir -p "$rn/state3"
+if out=$(RN_STATE="$rn/state3" run_notes --tag=v_1.2.5 --merged-dir="$rn/merged" --poll=1 --timeout=1); then
+  fail "a missing release was accepted"
+else
+  expect_contains "times out on a missing release" "$out" "release v_1.2.5 did not exist after 1s"
+  expect_not_contains "no edit without a release" "$(cat "$rn/state3/calls")" "release edit"
+fi
+
+for bad in "1.2.3" "v_1.2" "v_1.2.3;x" "v_1.2.3 --draft" ""; do
+  if run_notes --tag="$bad" --merged-dir="$rn/merged" --poll=1 --timeout=1 >/dev/null; then fail "tag [$bad] was accepted"; else pass; fi
+done
+mkdir -p "$rn/empty"
+if out=$(run_notes --tag=v_1.2.3 --merged-dir="$rn/empty"); then fail "dir without summary was accepted"; else expect_contains "needs summary.md" "$out" "must hold the summary.md"; fi
+if out=$(run_notes --tag=v_1.2.3 --merged-dir="$rn/merged" --run-url="javascript:x"); then fail "non-https run url was accepted"; else expect_contains "run url must be https" "$out" "must be an https URL"; fi
+if out=$(run_notes --tag=v_1.2.3 --merged-dir="$rn/merged" --poll=0); then fail "zero poll was accepted"; else expect_contains "poll must be positive" "$out" "--poll at least 1"; fi
 
 echo "$TESTS tests, $FAILED failed"
 [[ $FAILED -eq 0 ]]

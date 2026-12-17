@@ -299,6 +299,35 @@ jobs:
       informational: true
       artifact_suffix: pre-release-coverage
 
+  # Informational like the coverage job: continue-on-error keeps a failure here from failing the
+  # run that release-train.yml monitors. It waits for the draft release that the tag push creates.
+  coverage-release-notes:
+    needs: [validate-inputs, create-release, coverage]
+    if: ${{ !cancelled() && needs.create-release.result == 'success' && needs.coverage.result == 'success' && inputs.dry_run != true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    continue-on-error: true
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Download merged coverage
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        # The merge job may have produced no report; the next step then does nothing.
+        continue-on-error: true
+        with:
+          name: coverage-merged
+          path: merged
+      - name: Add coverage to the release notes
+        if: ${{ hashFiles('merged/summary.md') != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ needs.validate-inputs.outputs.release_version }}
+        run: |
+          ./utils/post-coverage-release-notes.sh --tag="v_${RELEASE_VERSION}" --merged-dir=merged \
+            --run-url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+
   create-release:
     needs: [validate-inputs, pre-release-tests, pre-release-slow-tests]
     if: always() && needs.validate-inputs.result == 'success' && (needs.pre-release-tests.result == 'success' || needs.pre-release-tests.result == 'skipped') && (needs.pre-release-slow-tests.result == 'success' || needs.pre-release-slow-tests.result == 'skipped')

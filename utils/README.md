@@ -236,6 +236,14 @@ Merges `--coverage-out` directories from several cells into one C++ report (gcov
 ./utils/merge-coverage.sh --source-root=. --out=build/coverage-merged cells/glibc-x64-21 cells/musl-aarch64-17
 ```
 
+### `post-coverage-release-notes.sh`
+
+Appends a release's merged coverage report to its GitHub release notes as a "Test coverage" section: the totals and cells table of `summary.md`, with a link to the workflow run. It waits for the release (the tag push creates the draft), and a second run replaces its own section between two HTML-comment markers. `release-validated.yml` calls it; run it by hand with `gh` authenticated for a release.
+
+```bash
+./utils/post-coverage-release-notes.sh --tag=v_1.2.3 --merged-dir=build/coverage-merged --run-url=https://github.com/DataDog/java-profiler/actions/runs/<id>
+```
+
 ### `check-signal-reachability.py`
 
 Static async-signal-safety check. Builds a call graph from the relocations of the debug object files (`objdump -dr`) and reports every function reachable from a signal handler or malloc hook that calls an unsafe symbol (heap allocation, locks, stdio, dynamic-loader calls, dynamic TLS, logging). The entry points, unsafe symbols and known findings are data lists at the top of the script. ELF objects only (Linux x64/aarch64); needs GNU `objdump` and `c++filt`.
