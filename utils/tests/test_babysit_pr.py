@@ -84,6 +84,70 @@ class PolicyTest(unittest.TestCase):
         self.assertEqual(list(P.dedupe_checks(runs).values())[0]["status"], "queued")
         self.assertEqual(P.ci_summary(runs, [])["state"], "pending")
 
+    def test_skipped_check_never_masks_an_older_failure(self):
+        # An unrelated-label event republishes the opt-in check as skipped; the newer
+        # skipped result must not replace the older completed failure.
+        runs = [gha_run("test-release / cell", "failure", run_id=5, job=1, started_at="1"),
+                gha_run("test-release / cell", "skipped", run_id=6, job=2, started_at="2")]
+        self.assertEqual(P.ci_summary(runs, [], ["test:release"])["state"], "red")
+
+    def test_skipped_stands_when_it_is_the_sole_result(self):
+        runs = [gha_run("t", "skipped", run_id=5, job=1)]
+        self.assertEqual(P.ci_summary(runs, [])["state"], "green")
+
+    def test_legacy_matrix_failure_is_covered_by_a_pending_same_cell_optin(self):
+        callee = "test-linux-glibc-amd64 (21, release, regular)"
+        runs = [gha_run("test-matrix / " + callee, "failure", run_id=5, job=1, started_at="2"),
+                gha_run("test-release / " + callee, run_id=9, job=3, status="in_progress")]
+        self.assertEqual(P.ci_summary(runs, [], ["test:release"])["state"], "pending")
+
+    def test_legacy_matrix_failure_survives_an_older_optin_result(self):
+        # The opt-in's completed success is OLDER than the legacy failure: the legacy
+        # retry would not repeat coverage already in flight, so the failure stands.
+        callee = "test-linux-glibc-amd64 (21, release, regular)"
+        runs = [gha_run("test-matrix / " + callee, "failure", run_id=5, job=1, started_at="2"),
+                gha_run("test-release / " + callee, "success", run_id=9, job=3, started_at="1")]
+        self.assertEqual(P.ci_summary(runs, [], ["test:release"])["state"], "red")
+
+    def test_setup_check_without_a_cell_suffix_never_transfers(self):
+        runs = [gha_run("test-matrix / cache-jdks", "failure", run_id=5, job=1, started_at="1"),
+                gha_run("test-release / cache-jdks", "success", run_id=9, job=3, started_at="2")]
+        self.assertEqual(P.ci_summary(runs, [], ["test:release"])["state"], "red")
+
+    def test_withdrawn_optin_label_stops_the_check_from_counting_red(self):
+        runs = [gha_run("test-release / cell", "failure", run_id=5, job=1)]
+        self.assertEqual(P.ci_summary(runs, [], ["test:asan"])["state"], "green")
+        self.assertEqual(P.ci_summary(runs, [], ["test:asan"])["stale_optin"], ["test-release / cell"])
+        # An unreadable label list keeps the check red but flags the staleness unknown.
+        f = P.ci_summary(runs, [], None)["failing"][0]
+        self.assertEqual((f["stale"], P.ci_summary(runs, [], None)["state"]), (None, "red"))
+
+    def test_rerun_safe_gates(self):
+        head = "a" * 40
+        run = {"status": "completed", "conclusion": "failure", "head_sha": head,
+               "workflow_id": 100, "run_started_at": "2", "pull_requests": [{"number": 1}]}
+        self.assertTrue(P.rerun_safe(run, [], 1, head))
+        # A newer in-flight run of the same workflow holds the concurrency groups.
+        newer = {"workflow_id": 100, "run_started_at": "3", "status": "in_progress"}
+        self.assertFalse(P.rerun_safe(run, [newer], 1, head))
+        # An OLDER in-flight run of the same workflow is itself superseded: no conflict.
+        older = {"workflow_id": 100, "run_started_at": "1", "status": "queued"}
+        self.assertTrue(P.rerun_safe(run, [older], 1, head))
+        # Another workflow's in-flight run holds a different group.
+        other = {"workflow_id": 200, "run_started_at": "3", "status": "in_progress"}
+        self.assertTrue(P.rerun_safe(run, [other], 1, head))
+        # Ownership: the run must name the watched PR; an empty list refuses.
+        self.assertFalse(P.rerun_safe(dict(run, pull_requests=[]), [], 1, head))
+        self.assertFalse(P.rerun_safe(dict(run, pull_requests=[{"number": 2}]), [], 1, head))
+        self.assertFalse(P.rerun_safe(dict(run, pull_requests=None), [], 1, head))
+        # Wrong head, cancelled, and unfinished runs refuse.
+        self.assertFalse(P.rerun_safe(dict(run, head_sha="b" * 40), [], 1, head))
+        self.assertFalse(P.rerun_safe(dict(run, conclusion="cancelled"), [], 1, head))
+        self.assertFalse(P.rerun_safe(dict(run, status="in_progress"), [], 1, head))
+        # An unresolvable workflow on either side refuses (fail safe).
+        self.assertFalse(P.rerun_safe(dict(run, workflow_id=None),
+                                      [{"workflow_id": None, "run_started_at": "3"}], 1, head))
+
     def test_dedupe_keeps_same_named_producers_independent(self):
         # Two different apps publishing the same display name: the newer success of one
         # must not discard the other app's completed failure.
@@ -522,18 +586,23 @@ class CliTest(unittest.TestCase):
     def git(self, *args, cwd=None, stdin=None):
         return sh("git", *args, cwd=cwd or self.repo, input=stdin).stdout.strip()
 
-    def routes(self, extra, head=None, pr_state="open", base_ref="main", base_sha=None):
+    def routes(self, extra, head=None, pr_state="open", base_ref="main", base_sha=None, labels=None):
         if base_sha is None:
             base_sha = sh("git", "rev-parse", "--verify", "refs/heads/" + base_ref,
                           cwd=self.origin, check=False).stdout.strip()
+        if labels is None:
+            # All opt-ins admitted: label-gating tests pass labels=[] explicitly.
+            labels = sorted(P.OPTIN_LABELS.values())
         pr = {"state": pr_state, "merged": False, "head": {"sha": head or self.head, "ref": "topic",
               "repo": {"full_name": "o/r"}},
               "base": {"ref": base_ref, "sha": base_sha,
                        "repo": {"full_name": "o/r", "default_branch": "main"}},
-              "user": {"login": "alice", "id": AUTHOR_ID}, "mergeable_state": "clean", "draft": False}
+              "user": {"login": "alice", "id": AUTHOR_ID}, "mergeable_state": "clean", "draft": False,
+              "labels": [{"name": l} for l in labels]}
         r = {"GET repos/o/r/pulls/1": pr, "GET user": {"id": SELF},
              "GET repos/o/r/pulls/1/comments": [], "GET repos/o/r/pulls/1/reviews": [],
              "GET repos/o/r/issues/1/comments": [],
+             "GET repos/o/r/actions/runs": [],
              # Reply targets the handoff replies cite: staging and posting digest them.
              "GET repos/o/r/pulls/comments/10": {"id": 10, "user": AUTHOR, "body": "finding"},
              "GET repos/o/r/issues/comments/10": {"id": 10, "user": AUTHOR, "body": "finding"},
@@ -2143,6 +2212,72 @@ class CliTest(unittest.TestCase):
             json.dump({"GET repos/o/r/collaborators/bob/permission": ["gh: id 404 rate limited (HTTP 403)", 3]}, f)
         self.routes({"GET repos/o/r/pulls/1/comments": [{"id": 10, "user": WRITER, "body": "bug"}]})
         self.assertEqual(self.cli("wait", "--immediate", "--max-wait", "0", rc=2)["result"], "error")
+
+    def test_withdrawn_optin_failure_is_not_red_and_never_rerun(self):
+        # The PR no longer carries test:fuzz: the failing opt-in check is stale by
+        # intent — not red, never retried, and it does not keep the run from green.
+        self.cli("start")
+        self.routes({"GET repos/o/r/commits/%s/check-runs" % self.head:
+                     {"check_runs": [self.gha_run("fuzz", "failure", run_id=77)]},
+                     "GET repos/o/r/actions/runs/77": {"head_sha": self.head}}, labels=[])
+        out = self.cli("wait", "--immediate", "--max-wait", "0")
+        self.assertEqual(self.cli("status")["facts"]["ci"], "green")
+        self.assertFalse([c for c in self.calls()
+                          if c["key"] == "POST repos/o/r/actions/runs/77/rerun-failed-jobs"])
+        self.assertNotIn("ci_red", [e["kind"] for e in out.get("events", [])])
+
+    def test_unreadable_labels_keep_the_optin_failure_red_but_unrerunnable(self):
+        self.cli("start")
+        runs = [self.gha_run("test-release / cell", "failure", run_id=77)]
+        self.routes({"GET repos/o/r/commits/%s/check-runs" % self.head: {"check_runs": runs},
+                     "GET repos/o/r/actions/runs/77": {"head_sha": self.head}})
+        # Labels unreadable: the snapshot pr carries no labels key.
+        with open(os.path.join(self.gh_dir, "routes.json")) as f:
+            routes = json.load(f)
+        routes["GET repos/o/r/pulls/1"].pop("labels")
+        with open(os.path.join(self.gh_dir, "routes.json"), "w") as f:
+            json.dump(routes, f)
+        out = self.cli("wait", "--immediate", "--max-wait", "0")
+        self.assertEqual(self.cli("status")["facts"]["ci"], "red")
+        self.assertIn("ci_red", [e["kind"] for e in out["events"]])
+        self.assertFalse([c for c in self.calls()
+                          if c["key"] == "POST repos/o/r/actions/runs/77/rerun-failed-jobs"])
+
+    def test_rerun_refused_while_a_newer_run_of_the_same_workflow_is_in_flight(self):
+        # rerun-failed-jobs re-enters the failed run's concurrency groups; a newer
+        # in-flight run of the same workflow holds them and the rerun would cancel it.
+        self.cli("start")
+        runs = [self.gha_run("j", "failure", run_id=77)]
+        self.routes({"GET repos/o/r/commits/%s/check-runs" % self.head: {"check_runs": runs},
+                     "GET repos/o/r/actions/runs/77":
+                     {"head_sha": self.head, "workflow_id": 100, "run_started_at": "2026-01-01T00:00:00Z"},
+                     "GET repos/o/r/actions/runs":
+                     [{"workflow_id": 100, "status": "in_progress",
+                       "run_started_at": "2026-01-02T00:00:00Z"}]})
+        self.cli("wait", "--immediate", "--max-wait", "0")
+        self.assertFalse([c for c in self.calls()
+                          if c["key"] == "POST repos/o/r/actions/runs/77/rerun-failed-jobs"])
+        self.assertEqual(self.cli("status")["retried_runs"], [])
+        # The in-flight run finished; the next poll reruns the failed one.
+        self.routes({"GET repos/o/r/commits/%s/check-runs" % self.head: {"check_runs": runs},
+                     "GET repos/o/r/actions/runs/77":
+                     {"head_sha": self.head, "workflow_id": 100, "run_started_at": "2026-01-01T00:00:00Z"},
+                     "GET repos/o/r/actions/runs": []})
+        self.cli("wait", "--immediate", "--max-wait", "0")
+        self.assertEqual(self.cli("status")["retried_runs"], [77])
+
+    def test_rerun_refused_when_the_run_does_not_name_this_pr(self):
+        # The check list is commit-scoped: a run of another PR on the same head SHA
+        # must not be rerun with this PR's labels authorizing it.
+        self.cli("start")
+        runs = [self.gha_run("j", "failure", run_id=77)]
+        self.routes({"GET repos/o/r/commits/%s/check-runs" % self.head: {"check_runs": runs},
+                     "GET repos/o/r/actions/runs/77":
+                     {"head_sha": self.head, "pull_requests": []}})
+        out = self.cli("wait", "--immediate", "--max-wait", "0")
+        self.assertFalse([c for c in self.calls()
+                          if c["key"] == "POST repos/o/r/actions/runs/77/rerun-failed-jobs"])
+        self.assertIn("ci_red", [e["kind"] for e in out["events"]])
 
     def test_rerun_once_per_run_and_recorded_on_failure(self):
         self.cli("start")

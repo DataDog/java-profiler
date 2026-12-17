@@ -31,6 +31,16 @@ GHA_RUN = re.compile(r"/actions/runs/(\d+)(?:/|$)")
 # the producing Checks app is GitHub Actions itself.
 GHA_APP_SLUG = "github-actions"
 
+# CI Opt-In callers (ci-opt-in.yml) admit their coverage only while the PR carries the
+# admitting label. A rerun re-evaluates the original label event, so a rerun of a run
+# whose label is gone would re-execute withdrawn coverage and can cancel a newer run.
+OPTIN_LABELS = {"test-release": "test:release", "test-asan": "test:asan",
+                "test-tsan": "test:tsan", "fuzz": "test:fuzz"}
+# A test cell's callee suffix in a check name: test-linux-glibc-amd64 (17, release,
+# regular) — the middle field names the configuration, so the same callee string is
+# the same cell across callers.
+CELL_SUFFIX = re.compile(r" \((\d+), ([^,()]+), (regular|slow)\)$")
+
 POLL_S = 600
 IDLE_POLL_S = 1200
 # Polls without any new fact before the interval backs off to IDLE_POLL_S.
@@ -84,35 +94,85 @@ def _check_key(run):
     return ((run.get("app") or {}).get("id"), run.get("name"), identity)
 
 
+def _run_rank(run):
+    """Higher rank wins in dedupe_checks. In-flight over completed: a pending rerun
+    must never let a stale result drive a verdict. Among completed runs, a `skipped`
+    result never replaces a non-skipped one: an unrelated-label event republishes an
+    opt-in check as skipped and would otherwise mask the older failure — a skipped
+    result stands only when it is the sole completed result for the name. Newer
+    started_at wins within a class; ties keep the earlier entry."""
+    completed = run.get("status") == "completed"
+    return (not completed,
+            0 if (completed and run.get("conclusion") == "skipped") else 1,
+            run.get("started_at") or "")
+
+
 def dedupe_checks(check_runs):
-    """{key: run} keeping, per logical check, an in-flight run over every completed one (a
-    pending rerun must never let a stale result drive a verdict), then the newest
-    started_at among the remaining candidates; on a tie the earlier entry stays."""
+    """{key: run} keeping, per logical check, the highest-ranked attempt by _run_rank."""
     best = {}
     for run in check_runs:
         key = _check_key(run)
         cur = best.get(key)
-        if cur is None:
-            best[key] = run
-            continue
-        rank = (run.get("status") != "completed", run.get("started_at") or "")
-        if rank > (cur.get("status") != "completed", cur.get("started_at") or ""):
+        if cur is None or _run_rank(run) > _run_rank(cur):
             best[key] = run
     return best
 
 
-def ci_summary(check_runs, statuses):
-    """{"state": green|red|pending, "failing", "pending", "cancelled", "running_runs"} over
-    deduped check runs and commit-status contexts, excluding the Bits context (reported
-    separately). A failing entry carries name, kind (gha|gitlab|other), run_id (gha only,
-    and only from the GitHub Actions app) and url; running_runs holds the GHA run ids
-    with a check still in flight. No observed non-Bits check and no non-Bits status is
-    pending, not green: an unregistered provider must not read as all-passing."""
+def optin_label(name):
+    """The CI Opt-In label a check name belongs to, or None: reusable-workflow calls
+    name their checks `<caller> / <callee>`, a plain job names itself (fuzz)."""
+    return OPTIN_LABELS.get(name.split(" / ", 1)[0])
+
+
+def _cell_of(name):
+    """The callee string of a `test-matrix / <callee>` check (the baseline matrix),
+    when the callee carries a cell suffix; None otherwise. Setup checks (cache-jdks,
+    filter-musl-configs) carry no suffix and never transfer."""
+    callee = name.split(" / ", 1)[1] if name.startswith("test-matrix / ") else None
+    return callee if callee and CELL_SUFFIX.search(callee) else None
+
+
+def _covered_by_optin(name, run, deduped):
+    """True when a failing legacy `test-matrix / <callee>` check is covered by an
+    opt-in caller's check of the same cell that is pending, or newer, completed and
+    not skipped: the opt-in's pending state or result stands, and retrying the legacy
+    run would repeat coverage already in flight."""
+    cell = _cell_of(name)
+    if cell is None:
+        return False
+    config = CELL_SUFFIX.search(cell).group(2)
+    newer = run.get("started_at") or ""
+    for key, other in deduped.items():
+        if key[1] == "test-%s / %s" % (config, cell):
+            if other.get("status") != "completed":
+                return True
+            if other.get("conclusion") != "skipped" \
+                    and (other.get("started_at") or "") >= newer:
+                return True
+    return False
+
+
+def ci_summary(check_runs, statuses, labels=None):
+    """{"state": green|red|pending, "failing", "pending", "cancelled", "stale_optin",
+    "running_runs"} over deduped check runs and commit-status contexts, excluding the
+    Bits context (reported separately). labels is the PR's current label names, or None
+    when unreadable. A failing CI Opt-In check whose admitting label the PR no longer
+    carries is stale by intent — the coverage was withdrawn — so it stops counting as
+    red and is never retried; an unreadable label list leaves the staleness unknown:
+    the check counts as red for reporting, but its rerun is refused (failing entry's
+    `stale` is None). A failing legacy test-matrix check covered by a same-cell opt-in
+    run is not red either. A failing entry carries name, kind (gha|gitlab|other),
+    run_id (gha only, and only from the GitHub Actions app) and url; running_runs holds
+    the GHA run ids with a check still in flight. No observed non-Bits check and no
+    non-Bits status is pending, not green: an unregistered provider must not read as
+    all-passing."""
     failing, pending, cancelled, running_runs = [], [], [], set()
+    stale_optin = []
     observed = 0
+    deduped = dedupe_checks(check_runs)
     # Key tuples can mix None with ints (a run without an app); sort on their string
     # form, the order is only for deterministic output.
-    for key, run in sorted(dedupe_checks(check_runs).items(),
+    for key, run in sorted(deduped.items(),
                            key=lambda kv: tuple(str(part) for part in kv[0])):
         if key[1] is not None:
             observed += 1
@@ -132,8 +192,24 @@ def ci_summary(check_runs, statuses):
             pending.append(run.get("name"))
             cancelled.append(run.get("name"))
         elif run.get("conclusion") not in ("success", "neutral", "skipped"):
+            if _covered_by_optin(run.get("name") or "", run, deduped):
+                continue
+            lbl = optin_label(run.get("name") or "")
+            if lbl is not None:
+                if labels is None:
+                    # Staleness unknown: red for reporting, but the rerun gate refuses.
+                    failing.append({"name": run.get("name"), "kind": "gha" if gha else "other",
+                                    "ident": ident, "run_id": int(m.group(1)) if m else None,
+                                    "url": url, "stale": None})
+                    continue
+                if lbl not in labels:
+                    # Withdrawn by intent: the red check stays visible on GitHub for
+                    # humans, but it neither blocks green nor is ever retried.
+                    stale_optin.append(run.get("name"))
+                    continue
             failing.append({"name": run.get("name"), "kind": "gha" if gha else "other",
-                            "ident": ident, "run_id": int(m.group(1)) if m else None, "url": url})
+                            "ident": ident, "run_id": int(m.group(1)) if m else None,
+                            "url": url, "stale": False})
     latest = {}
     for st in sorted(statuses, key=lambda x: x.get("updated_at") or "", reverse=True):
         latest.setdefault(st.get("context"), st)  # newest update per context; stable on ties
@@ -151,7 +227,36 @@ def ci_summary(check_runs, statuses):
         pending.append("ci-not-yet-reported")
     state = "red" if failing else "pending" if pending else "green"
     return {"state": state, "failing": failing, "pending": pending, "cancelled": cancelled,
-            "running_runs": running_runs}
+            "stale_optin": stale_optin, "running_runs": running_runs}
+
+
+def rerun_safe(run, in_flight, pr_number, head):
+    """True when `rerun-failed-jobs` on `run` cannot cancel a live run and stays inside
+    the run's own coverage. The run must be completed, not cancelled (its concurrency
+    group superseded it), of exactly the watched head, and its `pull_requests` must
+    name this PR — the check list is commit-scoped, so a run of another PR can surface
+    on the same head SHA; an empty, ambiguous or unreadable list leaves ownership
+    unknown and refuses too. A newer not-yet-completed run of the same workflow on
+    this head holds the concurrency groups the rerun would re-enter, and rerunning
+    would cancel it; an unresolvable workflow on either side refuses the same way.
+    `in_flight` is the queued and in_progress runs of the watched head."""
+    if not run or run.get("status") != "completed" or run.get("conclusion") == "cancelled":
+        return False
+    if run.get("head_sha") != head:
+        return False
+    prs = run.get("pull_requests")
+    if not isinstance(prs, list) \
+            or not any(isinstance(p, dict) and p.get("number") == pr_number for p in prs):
+        return False
+    started = run.get("run_started_at") or run.get("created_at") or ""
+    wf = run.get("workflow_id")
+    for r in in_flight or []:
+        if not isinstance(r, dict):
+            continue
+        if r.get("workflow_id") == wf \
+                and (r.get("run_started_at") or r.get("created_at") or "") > started:
+            return False
+    return True
 
 
 def bits_state(statuses):
@@ -349,14 +454,18 @@ def decide(state, snap, trusted, now, verify_run=None):
         return out  # blocking: the session decides before any head-specific work runs
     # Facts only for the expected head: a lagging or moved head's CI and Bits state
     # must not be recorded as the watched head's.
-    ci = ci_summary(snap["check_runs"], snap["statuses"])
+    ci = ci_summary(snap["check_runs"], snap["statuses"], snap["pr"].get("labels"))
     bits = bits_state(snap["statuses"])
     out["facts"].update(ci=ci["state"], bits=bits, head=head)
     if pr.get("mergeable_state") == "dirty":
         surface(_event("conflict", "conflict:" + head, head=head))
     rerun = set()
     for f in ci["failing"]:
-        if f["kind"] == "gha" and f["run_id"] is not None and f["run_id"] not in state["retried_runs"] \
+        # `stale` False means the admitting label is proven current; None (unreadable
+        # labels) reports red but must not rerun — a rerun re-evaluates the original
+        # label event and could re-execute withdrawn coverage.
+        if f["kind"] == "gha" and f["run_id"] is not None and f.get("stale") is False \
+                and f["run_id"] not in state["retried_runs"] \
                 and (verify_run is None or verify_run(f["run_id"])):
             # One rerun per workflow run, and only once the run is finished: GitHub refuses
             # rerun-failed-jobs while any job of the run is still in flight, and a rerun

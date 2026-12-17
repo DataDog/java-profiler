@@ -531,7 +531,11 @@ def snapshot(pr_number):
         "pr": {"state": pr["state"], "merged": pr.get("merged"), "head": head,
                "mergeable_state": pr.get("mergeable_state"), "draft": pr.get("draft"),
                "author": pr["user"]["login"], "author_id": pr["user"]["id"],
-               "base_ref": (pr.get("base") or {}).get("ref")},
+               "base_ref": (pr.get("base") or {}).get("ref"),
+               # A missing labels key is an unreadable list (None), not an empty one:
+               # staleness of opt-in checks stays unknown and their reruns refuse.
+               "labels": sorted(l["name"] for l in pr["labels"])
+                         if isinstance(pr.get("labels"), list) else None},
         "check_runs": gh_api(base + "commits/%s/check-runs?per_page=100" % head,
                              jq=".check_runs[]", paginate=True),
         "statuses": gh_api(base + "commits/%s/status?per_page=100" % head,
@@ -679,8 +683,21 @@ def poll_once(pr_number, run_id, budget_end=None):
             # rerunning it would cancel the live run.
             if run_id not in runs_seen:
                 res = gh_api("repos/%s/actions/runs/%d" % (REPO, run_id), ok404=True)
-                runs_seen[run_id] = bool(res) and res.get("head_sha") == snap["pr"]["head"] \
+                ok = bool(res) and res.get("head_sha") == snap["pr"]["head"] \
                     and res.get("status") == "completed" and res.get("conclusion") != "cancelled"
+                if ok:
+                    # rerun-failed-jobs re-enters the failed run's concurrency groups:
+                    # a newer queued or in-flight run of the same workflow on this head
+                    # holds them, and the rerun would cancel it. In-flight runs are read
+                    # per status (the runs endpoint takes one status per call); unknown
+                    # state refuses — the retry stays unconsumed for the next poll.
+                    in_flight = []
+                    for status in ("queued", "in_progress"):
+                        in_flight += gh_api(
+                            "repos/%s/actions/runs?head_sha=%s&status=%s&per_page=100"
+                            % (REPO, snap["pr"]["head"], status), jq=".[]") or []
+                    ok = policy.rerun_safe(res, in_flight, pr_number, snap["pr"]["head"])
+                runs_seen[run_id] = ok
             return runs_seen[run_id]
 
         # Workflow IDs, not names or suites, identify separate workflow files.

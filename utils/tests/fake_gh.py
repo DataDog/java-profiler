@@ -48,9 +48,11 @@ if key not in routes:
 resp = routes[key]
 if "actions/runs/" in key and method == "GET":
     # Real GitHub run payloads always carry status/conclusion; default the ones a
-    # route omits so tests state only what they assert on.
+    # route omits so tests state only what they assert on. The watched PR is 1 in
+    # every test, so an omitted pull_requests list means ownership is satisfied.
     resp.setdefault("status", "completed")
     resp.setdefault("conclusion", "success")
+    resp.setdefault("pull_requests", [{"id": 1, "number": 1}])
 if jq:
     items = resp.get(jq[1:-2]) if jq != ".[]" else resp
     for item in items:
