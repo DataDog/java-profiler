@@ -100,12 +100,11 @@ static int collect_imports(struct dl_phdr_info *info, size_t size, void *data) {
  * synthesized and no production originals/active flags are overridden.
  * Returns -2 when only the low-FD pass ran and passed.
  */
-JNIEXPORT jint JNICALL
-Java_com_datadoghq_profiler_nativesocket_NativeIoErrnoTest_exerciseImports(JNIEnv *env, jclass cls) {
+static jint exercise_imports(void) {
     struct rlimit limit;
     if (getrlimit(RLIMIT_NOFILE, &limit) != 0) return 28;
-    /* F_DUPFD to 65536 needs a higher limit; the low-FD pass runs regardless. */
-    int passes = limit.rlim_max > 65536u ? 2 : 1;
+    /* F_DUPFD to 65536 fails with EINVAL unless the soft limit exceeds it; the low-FD pass runs regardless. */
+    int passes = limit.rlim_cur > 65536u ? 2 : 1;
     struct imports imports = {{NULL, NULL, NULL, NULL}};
     dl_iterate_phdr(collect_imports, &imports);
     for (int op = 0; op < 4; op++) if (imports.functions[op] == NULL) return 10 + op;
@@ -162,6 +161,22 @@ Java_com_datadoghq_profiler_nativesocket_NativeIoErrnoTest_exerciseImports(JNIEn
     close(saved_stdout);
     clearerr(stdout);
     return failure == 0 && passes == 1 ? -2 : failure;
+}
+
+/* A positive softLimit lowers RLIMIT_NOFILE's soft limit for the call, so the soft-versus-hard
+ * choice of the high-FD pass is observable whatever the runner's limits are. */
+JNIEXPORT jint JNICALL
+Java_com_datadoghq_profiler_nativesocket_NativeIoErrnoTest_exerciseImports(JNIEnv *env, jclass cls, jlong softLimit) {
+    struct rlimit original;
+    if (getrlimit(RLIMIT_NOFILE, &original) != 0) return 28;
+    if (softLimit > 0) {
+        struct rlimit lowered = original;
+        lowered.rlim_cur = (rlim_t)softLimit;
+        if (lowered.rlim_cur > original.rlim_max || setrlimit(RLIMIT_NOFILE, &lowered) != 0) return 29;
+    }
+    jint result = exercise_imports();
+    if (softLimit > 0 && setrlimit(RLIMIT_NOFILE, &original) != 0) return 29;
+    return result;
 }
 static void pinned_read_failure(JNIEnv *env, const char *message) {
     jclass error = (*env)->FindClass(env, "java/lang/IllegalStateException");
@@ -247,7 +262,7 @@ Java_com_datadoghq_profiler_wallclock_NativeSocketTaskBlockTest_closePinnedSocke
 
 #else
 JNIEXPORT jint JNICALL
-Java_com_datadoghq_profiler_nativesocket_NativeIoErrnoTest_exerciseImports(JNIEnv *env, jclass cls) {
+Java_com_datadoghq_profiler_nativesocket_NativeIoErrnoTest_exerciseImports(JNIEnv *env, jclass cls, jlong softLimit) {
     return -1;
 }
 #endif

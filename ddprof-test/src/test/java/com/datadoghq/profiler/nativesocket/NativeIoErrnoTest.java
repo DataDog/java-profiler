@@ -21,6 +21,7 @@ import org.junit.jupiter.api.Test;
 /** Qualifies errno across all four real installed imports and actual sampled JFR recording. */
 public class NativeIoErrnoTest extends AbstractProfilerTest {
   private static final int HIGH_FD_PASS_SKIPPED = -2;
+  private static final long LOW_SOFT_FD_LIMIT = 1024;
 
   @Override
   protected boolean isPlatformSupported() {
@@ -48,7 +49,7 @@ public class NativeIoErrnoTest extends AbstractProfilerTest {
    */
   @Test
   public void preservesErrnoDuringPreOriginalLoggingAndSampledRecording() throws Exception {
-    int result = exerciseImports();
+    int result = exerciseImports(0);
     if (result != HIGH_FD_PASS_SKIPPED) {
       assertEquals(0, result, "native import/errno qualification failure code");
     }
@@ -62,13 +63,23 @@ public class NativeIoErrnoTest extends AbstractProfilerTest {
         "Each actual sampled hook must record, observed: " + operations);
     assumeTrue(
         result != HIGH_FD_PASS_SKIPPED,
-        "high-FD pass requires RLIMIT_NOFILE > 65536; runner hard limit is at most 65536"
+        "high-FD pass requires a soft RLIMIT_NOFILE > 65536; runner soft limit is at most 65536"
             + " — see the CI runner image configuration");
   }
 
+  /** A soft limit of at most 65536 must skip the high-FD pass even when the hard limit is higher. */
+  @Test
+  public void lowSoftFdLimitRunsOnlyTheLowFdPass() {
+    assertEquals(
+        HIGH_FD_PASS_SKIPPED,
+        exerciseImports(LOW_SOFT_FD_LIMIT),
+        "low-FD pass alone must succeed under a low soft limit");
+  }
+
   /**
-   * Returns -2 when the hard FD limit is at most 65536 and only the passing low-FD pass ran; other
-   * nonzero codes fail qualification.
+   * Returns -2 when the soft FD limit is at most 65536 and only the passing low-FD pass ran; other
+   * nonzero codes fail qualification. A positive {@code softLimit} lowers the soft limit for the
+   * call and restores it afterwards.
    */
-  private static native int exerciseImports();
+  private static native int exerciseImports(long softLimit);
 }
