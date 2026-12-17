@@ -128,6 +128,9 @@
   X(TASK_BLOCK_RECOVERED_ABANDONED, "task_block_recovered_abandoned")         \
   X(TASK_BLOCK_VIRTUAL_THREAD_POOL_FULL, "task_block_virtual_thread_pool_full") \
   X(TASK_BLOCK_VIRTUAL_EMITTED, "task_block_virtual_emitted")                 \
+  X(TASK_BLOCK_VIRTUAL_RATE_SAMPLED_OUT, "task_block_virtual_rate_sampled_out") \
+  X(TASK_BLOCK_VIRTUAL_RATE_FAILED, "task_block_virtual_rate_failed")           \
+  X(TASK_BLOCK_VIRTUAL_RATE_WEIGHT_LOST, "task_block_virtual_rate_weight_lost") \
   X(TASK_BLOCK_VIRTUAL_SKIPPED_BEFORE_RECORDING, "task_block_virtual_skipped_before_recording") \
   X(TASK_BLOCK_STATE_ALLOC_FAILED, "task_block_state_alloc_failed")           \
   X(BLOCK_ENTER_SKIPPED_TRACE_CONTEXT, "block_enter_skipped_trace_context")   \
