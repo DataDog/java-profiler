@@ -5,7 +5,7 @@ title: glibc-arm64-openj9-jdk8
 
 ## glibc-arm64-openj9-jdk8 - ✅ PASS
 
-**Date:** 2026-12-17 04:37:58 EST
+**Date:** 2026-12-17 04:39:07 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: glibc-arm64-openj9-jdk8
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 17 |
-| Sample Rate | 0.28/sec |
-| Health Score | 18% |
-| Threads | 5 |
+| CPU Samples | 24 |
+| Sample Rate | 0.40/sec |
+| Health Score | 25% |
+| Threads | 8 |
 | Allocations | 0 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 14 |
-| Sample Rate | 0.23/sec |
-| Health Score | 14% |
-| Threads | 6 |
+| CPU Samples | 28 |
+| Sample Rate | 0.47/sec |
+| Health Score | 29% |
+| Threads | 7 |
 | Allocations | 0 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 48-48 cores)</summary>
 
 ```
-1797499996 48
-1797500001 48
-1797500006 48
-1797500011 48
-1797500016 48
-1797500021 48
-1797500026 48
-1797500031 48
-1797500036 48
-1797500041 48
-1797500046 48
-1797500051 48
-1797500056 48
-1797500061 48
-1797500066 48
-1797500071 48
-1797500076 48
-1797500081 48
-1797500086 48
-1797500091 48
+1797500019 48
+1797500024 48
+1797500029 48
+1797500034 48
+1797500039 48
+1797500044 48
+1797500049 48
+1797500054 48
+1797500059 48
+1797500064 48
+1797500069 48
+1797500074 48
+1797500079 48
+1797500084 48
+1797500090 48
+1797500095 48
+1797500100 48
+1797500105 48
+1797500110 48
+1797500115 48
 ```
 </details>
 
