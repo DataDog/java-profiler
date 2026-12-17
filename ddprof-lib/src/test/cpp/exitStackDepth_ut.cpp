@@ -5,6 +5,10 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
+#include <thread>
+#include <vector>
+
 #include "counters.h"
 #include "taskBlockRecorder.h"
 
@@ -98,6 +102,31 @@ TEST_F(ExitStackDepthTest, AnchorsAtTheSameDepthAccumulateWithoutDuplicates) {
   EXPECT_EQ(a, start.anchors[0]);
   EXPECT_EQ(b, start.anchors[1]);
   EXPECT_EQ(nullptr, start.anchors[2]);
+}
+
+TEST_F(ExitStackDepthTest, ConcurrentProbesAtANewDepthKeepEveryAnchor) {
+  constexpr int kProbes = StackStart::kMaxAnchors;
+  constexpr int kRounds = 3000;
+  for (int round = 0; round < kRounds; round++) {
+    resetExitStartDepthsForTest();
+    std::atomic<int> ready{0};
+    std::vector<std::thread> probes;
+    for (int p = 0; p < kProbes; p++) {
+      probes.emplace_back([&ready, p] {
+        ready.fetch_add(1);
+        while (ready.load() < kProbes) {
+        }
+        setExitStartDepth(ExitStackKind::PARK, 6, reinterpret_cast<jmethodID>((p + 1) * 0x10));
+      });
+    }
+    for (std::thread& probe : probes) probe.join();
+    StackStart start = exitStackStart(ExitStackKind::PARK);
+    ASSERT_EQ(6, start.depth) << "round " << round;
+    for (int p = 0; p < kProbes; p++) {
+      ASSERT_TRUE(start.matches(reinterpret_cast<jmethodID>((p + 1) * 0x10)))
+          << "anchor " << p << " lost in round " << round;
+    }
+  }
 }
 
 TEST_F(ExitStackDepthTest, ANewDepthDropsTheAnchorsOfTheOldOne) {

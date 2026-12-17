@@ -8,6 +8,7 @@
 
 #include "context_api.h"
 #include "jvmSupport.h"
+#include "mutex.h"
 #include "threadLocalData.inline.h"
 #include "tsc.h"
 
@@ -163,8 +164,13 @@ int exitMarkerDepth(const char* const* method_names, int count) {
   return -1;
 }
 
+// Probes run on application threads; the lock keeps a concurrent same-depth probe from
+// clearing an anchor the other one just stored. Readers stay lock-free.
+static Mutex g_exit_calibration_mutex;
+
 bool setExitStartDepth(ExitStackKind kind, int depth, jmethodID anchor) {
   if (depth < 2) return false;
+  MutexLocker calibrating(g_exit_calibration_mutex);
   int i = static_cast<int>(kind);
   std::atomic<jmethodID>* anchors = g_exit_anchors[i];
   bool new_depth = depth != g_exit_start_depth[i].load(std::memory_order_relaxed);
