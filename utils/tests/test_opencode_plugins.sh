@@ -155,12 +155,13 @@ git init -q --bare "$TEMP_DIR/origin.git"
 mkdir -p "$REPO" && cd "$REPO"
 git init -q -b main
 git config user.email t@example.com && git config user.name t
-mkdir -p utils .claude/hooks .agents .opencode/plugins \
+mkdir -p utils .claude/hooks .agents .opencode/plugins .opencode/lib \
   ddprof-lib/src/main/cpp ddprof-lib/src/main/java ddprof-lib/src/test/fuzz .knowledgebase/memories
 cp "$ROOT"/utils/gradle-command-policy.py "$ROOT"/utils/knowledgebase-write-policy.py \
    "$ROOT"/utils/review-marker.py utils/
 cp "$ROOT"/.claude/hooks/*.py .claude/hooks/
 cp "$ROOT"/.opencode/plugins/*.ts .opencode/plugins/
+cp "$ROOT"/.opencode/lib/*.ts .opencode/lib/
 cp "$ROOT"/.agents/native-agents.json .agents/
 echo NATIVE-RULES-TOKEN > ddprof-lib/src/main/cpp/AGENTS.md
 echo memory > .knowledgebase/memories/x.md
@@ -620,6 +621,121 @@ for mode in v1 v2; do
   if [ "$rc" -eq 0 ] && [ "$last" = "CWD=$REPO_REAL" ]; then pass; else fail "babysit hook spawn cwd is the checkout top [$mode]: '$last' (exit $rc), want CWD=$REPO_REAL"; fi
 done
 restore_hook babysit-pr.py
+
+# --- Contract matrix: the resolved hook payload for every directory semantic ---
+# A record-only stub appends one JSON line per hook invocation and allows the call
+# (exit 0), so judgedDirs cases record BOTH spawn payloads. Each case asserts the
+# full observed invocation list in order: a mutation in any resolution branch of
+# .opencode/lib/hook-adapter.ts (repoRoot, sessionDir, effectiveWorkdir,
+# judgedDirs, the payload/env wiring) breaks at least one row by construction.
+OBSERVED="$TEMP_DIR/observed.jsonl"
+matrix_stub() { # <hook file name>
+  cp ".claude/hooks/$1" "$TEMP_DIR/$1.bak"
+  cat > ".claude/hooks/$1" <<'PYEOF'
+import json, os, sys
+d = json.load(sys.stdin)
+with open(os.environ["OBSERVED"], "a") as f:
+    f.write(json.dumps({"cwd": d.get("cwd"), "file": (d.get("tool_input") or {}).get("file_path"), "scope": os.environ.get("CLAUDE_PROJECT_DIR")}) + "\n")
+sys.exit(0)
+PYEOF
+}
+matrix_restore() { mv "$TEMP_DIR/$1.bak" ".claude/hooks/$1"; }
+# expect_observed <name> <fragment>... — one fragment per expected invocation, in order.
+expect_observed() {
+  local name=$1; shift
+  local n=0 line
+  if [ "$(wc -l < "$OBSERVED")" -ne "$#" ]; then
+    fail "$name: expected $# hook call(s), saw $(wc -l < "$OBSERVED") ($(tr '\n' '|' < "$OBSERVED"))"
+    return
+  fi
+  while IFS= read -r line; do
+    n=$((n + 1))
+    case "$line" in
+      *"$1"*) pass ;;
+      *) fail "$name: invocation $n '$line' does not match '$1'" ;;
+    esac
+    shift
+  done < "$OBSERVED"
+}
+matrix_run() { # <mode> <plugin> <scenario> [OC_SESSION]
+  local mode=$1 plugin=$2 scenario=$3 session=${4:-}
+  : > "$OBSERVED"
+  if [ -n "$session" ]; then
+    OBSERVED="$OBSERVED" OC_SESSION="$session" oc "$mode" "$plugin" "$scenario"
+  else
+    OBSERVED="$OBSERVED" oc "$mode" "$plugin" "$scenario"
+  fi
+}
+for mode in v1 v2; do
+  shell_tool=$([ "$mode" = v1 ] && echo bash || echo shell)
+
+  # A relative workdir resolves against the session directory (a subdirectory of
+  # the checkout): both judged directories name where the tools would run.
+  matrix_stub require-gradle-wrapper.py
+  matrix_run "$mode" require-gradle-wrapper.ts \
+    "[{\"op\":\"before\",\"tool\":\"$shell_tool\",\"input\":{\"command\":\"./gradlew build\",\"workdir\":\"../src/main/java\"}}]" \
+    "$REPO/ddprof-lib"
+  expect_observed "wrapper relative workdir judged in both [$mode]" \
+    "{\"cwd\": \"$REPO/ddprof-lib\", \"file\": null, \"scope\": \"$REPO\"}" \
+    "{\"cwd\": \"$REPO/src/main/java\", \"file\": null, \"scope\": \"$REPO\"}"
+  matrix_restore require-gradle-wrapper.py
+
+  # A workdir outside any checkout must not switch the policy off: the call is
+  # still judged in the session directory too.
+  matrix_stub require-gradle-wrapper.py
+  matrix_run "$mode" require-gradle-wrapper.ts \
+    "[{\"op\":\"before\",\"tool\":\"$shell_tool\",\"input\":{\"command\":\"./gradlew build\",\"workdir\":\"$OUTSIDE\"}}]" \
+    "$REPO/ddprof-lib"
+  expect_observed "wrapper outside workdir judged in both [$mode]" \
+    "{\"cwd\": \"$REPO/ddprof-lib\", \"file\": null, \"scope\": \"$REPO\"}" \
+    "{\"cwd\": \"$OUTSIDE\", \"file\": null, \"scope\": \"$REPO\"}"
+  matrix_restore require-gradle-wrapper.py
+
+  # No workdir: a single spawn at the session directory. Falsy workdir: the same.
+  matrix_stub require-fresh-review.py
+  matrix_run "$mode" require-fresh-review.ts \
+    "[{\"op\":\"before\",\"tool\":\"$shell_tool\",\"input\":{\"command\":\"gh pr create --fill\"}}]" \
+    "$REPO/ddprof-lib"
+  expect_observed "fresh-review no workdir judges session only [$mode]" \
+    "{\"cwd\": \"$REPO/ddprof-lib\", \"file\": null, \"scope\": \"$REPO\"}"
+  matrix_run "$mode" require-fresh-review.ts \
+    "[{\"op\":\"before\",\"tool\":\"$shell_tool\",\"input\":{\"command\":\"gh pr create --fill\",\"workdir\":\"\"}}]" \
+    "$REPO/ddprof-lib"
+  expect_observed "fresh-review falsy workdir judges session only [$mode]" \
+    "{\"cwd\": \"$REPO/ddprof-lib\", \"file\": null, \"scope\": \"$REPO\"}"
+  matrix_restore require-fresh-review.py
+
+  # A workdir in another worktree: the call is judged there AND in the session
+  # directory, so a command that cds back cannot escape the session's marker.
+  matrix_stub require-fresh-review.py
+  matrix_run "$mode" require-fresh-review.ts \
+    "[{\"op\":\"before\",\"tool\":\"$shell_tool\",\"input\":{\"command\":\"gh pr create --fill\",\"workdir\":\"$OUTSIDE\"}}]" \
+    "$REPO/ddprof-lib"
+  expect_observed "fresh-review outside workdir judged in both [$mode]" \
+    "{\"cwd\": \"$REPO/ddprof-lib\", \"file\": null, \"scope\": \"$REPO\"}" \
+    "{\"cwd\": \"$OUTSIDE\", \"file\": null, \"scope\": \"$REPO\"}"
+  matrix_restore require-fresh-review.py
+
+  # File-tool paths stay raw in the payload and the payload cwd names the session
+  # directory, where the tools resolve them: a session in a subdirectory resolves
+  # ../.knowledgebase against the checkout, not the checkout top.
+  matrix_stub protect-knowledgebase.py
+  matrix_run "$mode" protect-knowledgebase.ts \
+    "[{\"op\":\"before\",\"tool\":\"edit\",\"input\":{\"filePath\":\"../.knowledgebase/memories/y.md\"}}]" \
+    "$REPO/ddprof-lib"
+  expect_observed "knowledgebase path resolves from session dir [$mode]" \
+    "{\"cwd\": \"$REPO/ddprof-lib\", \"file\": \"../.knowledgebase/memories/y.md\", \"scope\": \"$REPO\"}"
+  matrix_restore protect-knowledgebase.py
+
+  # The babysit trigger payload cwd is the call's effective working directory.
+  matrix_stub babysit-pr.py
+  matrix_run "$mode" babysit-pr.ts \
+    "[{\"op\":\"after\",\"tool\":\"$shell_tool\",\"input\":{\"command\":\"gh pr create --fill\",\"workdir\":\"../src/main/java\"},\"sessionID\":\"s\",\"callID\":\"c\",\"result\":{\"output\":\"$PR_URL_LINE\"}}]" \
+    "$REPO/ddprof-lib"
+  expect_observed "babysit trigger cwd is the effective workdir [$mode]" \
+    "{\"cwd\": \"$REPO/src/main/java\", \"file\": null, \"scope\": \"$REPO\"}"
+  matrix_restore babysit-pr.py
+done
 
 echo "$TESTS tests, $FAILED failed"
 [ "$FAILED" -eq 0 ]

@@ -3,9 +3,11 @@
 // and V2 (setup) alike: appends the native instructions to the first read, edit,
 // write or patch result that reaches the model for a path below a directory listed
 // in .agents/native-agents.json. Once per sessionID, and again after a compaction
-// drops them.
+// drops them. Directory semantics, payload shape and result plumbing live in
+// .opencode/lib/hook-adapter.ts.
 import { readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { appendToResult, repoRoot, sessionDir, toolPaths } from "../lib/hook-adapter.ts";
 
 // OpenCode V2 runs one plugin instance per open directory across every session
 // (subagents included): entries must be bounded so a long-lived host cannot grow
@@ -15,38 +17,6 @@ const MAX_TRACKED_SESSIONS = 256;
 // The file tools whose result reaches the model: the shell-free read paths plus the
 // batch editors (multiedit edits files like edit).
 const INJECTING_TOOLS = new Set(["read", "edit", "multiedit", "write", "patch", "apply_patch"]);
-
-// projectRoot and the V1/V2 handler bodies are copied across all five .opencode/plugins/*.ts
-// adapters (and adapted again in .pi/extensions/*.ts); change every copy together.
-// V1 passes { directory, worktree, ... } where directory is the session directory
-// (possibly a subdirectory) and worktree the checkout top; V2 passes
-// { location: { directory, project: { directory } } }. Prefer the checkout top,
-// because the manifest and the instruction paths are relative to it.
-function projectRoot(ctx: unknown): string {
-  const c = ctx as Record<string, any> | undefined;
-  const candidates = [
-    c?.location?.project?.directory,
-    typeof c?.project === "string" ? c.project : c?.project?.directory,
-    c?.worktree,
-    c?.location?.directory,
-    c?.directory,
-  ];
-  for (const candidate of candidates) {
-    if (typeof candidate === "string" && candidate) return candidate;
-  }
-  return process.cwd();
-}
-
-// The session directory: where the tools resolve relative paths (it may be a
-// subdirectory of the checkout top that projectRoot returns). The checkout top stays
-// the repository scope: the manifest and the instruction paths are relative to it.
-function sessionDir(ctx: unknown, root: string): string {
-  const c = ctx as Record<string, any> | undefined;
-  for (const candidate of [c?.location?.directory, c?.directory]) {
-    if (typeof candidate === "string" && candidate) return candidate;
-  }
-  return root;
-}
 
 // p with symlinks resolved, like git's root, so both sides of relative() agree. A
 // patch or write may name a file and directories that do not exist yet: those keep
@@ -58,28 +28,6 @@ function realize(p: string): string {
     const parent = dirname(p);
     return parent === p ? p : join(realize(parent), basename(p));
   }
-}
-
-// Every path a patch tool call names: the patchText headers (`*** Add/Update/Delete
-// File: <path>` and the `*** Move to: <path>` destination of the preceding Update).
-function patchPaths(patchText: string): string[] {
-  const paths: string[] = [];
-  for (const line of patchText.split("\n")) {
-    const m = /^\s*\*\*\* (?:Add File|Update File|Delete File|Move to):\s*(\S.*?)\s*$/.exec(line);
-    if (m) paths.push(m[1]);
-  }
-  return paths;
-}
-
-// The paths a file-tool call touches, resolved against the session directory, where the
-// tools themselves resolve relative paths (the manifest lookup still uses the checkout root).
-function inputPaths(tool: string, input: Record<string, unknown>, dir: string): string[] {
-  if (tool === "patch" || tool === "apply_patch") {
-    const text = input?.patchText ?? input?.patch;
-    return typeof text === "string" ? patchPaths(text).map((p) => resolve(dir, p)) : [];
-  }
-  const path = input?.filePath ?? input?.path;
-  return typeof path === "string" && path ? [resolve(dir, path)] : [];
 }
 
 // The instructions for rel, a path relative to root, if it is below a directory
@@ -102,51 +50,41 @@ function rememberSession(set: Set<string>, sessionID: string): void {
   while (set.size > MAX_TRACKED_SESSIONS) set.delete(set.values().next().value!);
 }
 
-// Appends note to a tool result the model reads: a string `output` in place, or an
-// array `content` of parts by pushing a text part. Returns true when the shape was
-// one of the two known ones and the note landed.
-function appendNote(target: Record<string, any>, note: string): boolean {
-  if (typeof target?.output === "string") {
-    target.output += note;
+// Injects the native instructions into target when the call touches a covered
+// path; returns true when it injected (and armed) for the session.
+function inject(root: string, session: string, tool: string, input: Record<string, unknown>, target: Record<string, any>, sessionID: string, armed: Set<string>): boolean {
+  for (const raw of toolPaths(tool, input)) {
+    // Tool paths resolve against the session directory, where the tools themselves
+    // resolve relative paths (the manifest lookup still uses the checkout root).
+    const rel = relative(root, realize(resolve(session, raw))).split(sep).join("/");
+    const found = instructionsFor(root, rel);
+    if (!found) continue;
+    const note = `\n\nInstructions from ${found.path}, which apply to the file above:\n\n${found.text}`;
+    if (!appendToResult(target, note)) return false;
+    rememberSession(armed, sessionID);
     return true;
   }
-  if (Array.isArray(target?.content)) {
-    target.content.push({ type: "text", text: note });
-    return true;
-  }
-  return false; // an unknown result shape: leave the result alone
+  return false;
 }
 
 export default {
   id: "native-agents",
   // OpenCode V1 (1.19.x, Bits Code): server(ctx) returns the named hook handlers.
   async server(ctx: unknown) {
-    const root = realize(projectRoot(ctx));
+    const root = realize(repoRoot(ctx));
     const session = sessionDir(ctx, root);
     const injected = new Set<string>();
-    const arm = (sessionID: string) => {
-      rememberSession(injected, sessionID);
-    };
     return {
       "tool.execute.after": (
         input: { tool: string; sessionID?: string; args?: Record<string, unknown> },
         output: Record<string, any>,
       ) => {
-        const tool = input?.tool;
-        if (!INJECTING_TOOLS.has(tool)) return;
+        if (!INJECTING_TOOLS.has(input?.tool)) return;
         const outRec = output as { error?: unknown; metadata?: { error?: unknown } } | undefined;
         if (outRec?.error != null || outRec?.metadata?.error != null) return; // a failed call reads no file into the model
         const sessionID = typeof input?.sessionID === "string" ? input.sessionID : "";
         if (injected.has(sessionID)) return;
-        for (const path of inputPaths(tool, input?.args ?? {}, session)) {
-          const rel = relative(root, realize(path)).split(sep).join("/");
-          const found = instructionsFor(root, rel);
-          if (!found) continue;
-          const note = `\n\nInstructions from ${found.path}, which apply to the file above:\n\n${found.text}`;
-          if (!appendNote(output, note)) return;
-          arm(sessionID);
-          return;
-        }
+        inject(root, session, input.tool, input?.args ?? {}, output, sessionID, injected);
       },
       // V1 event hook receives the payload as its first argument, shaped
       // { event: { type, properties } }. Compaction re-arms the injection; a
@@ -170,7 +108,7 @@ export default {
     };
     event: { subscribe(options: { signal?: AbortSignal }): AsyncIterable<unknown> };
   }) {
-    const root = realize(projectRoot(ctx));
+    const root = realize(repoRoot(ctx));
     const session = sessionDir(ctx, root);
     const injected = new Set<string>();
     const controller = new AbortController();
@@ -182,20 +120,11 @@ export default {
         result?: Record<string, any>;
         status?: unknown;
       };
-      const tool = event?.tool;
-      if (!INJECTING_TOOLS.has(tool)) return;
+      if (!INJECTING_TOOLS.has(event?.tool)) return;
       if (event?.status === "error") return; // a failed call reads no file into the model
       const sessionID = typeof event?.sessionID === "string" ? event.sessionID : "";
       if (injected.has(sessionID)) return;
-      for (const path of inputPaths(tool, event?.input ?? {}, session)) {
-        const rel = relative(root, realize(path)).split(sep).join("/");
-        const found = instructionsFor(root, rel);
-        if (!found) continue;
-        const note = `\n\nInstructions from ${found.path}, which apply to the file above:\n\n${found.text}`;
-        if (!appendNote(event?.result ?? {}, note)) return;
-        rememberSession(injected, sessionID);
-        return;
-      }
+      inject(root, session, String(event?.tool ?? ""), event?.input ?? {}, event?.result ?? {}, sessionID, injected);
     });
     // Subscribe without a types filter and filter here: every runtime accepts the
     // bare { signal } form. Compaction re-arms the injection; a deleted session
