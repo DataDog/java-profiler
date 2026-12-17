@@ -686,13 +686,14 @@ TEST_F(NativeIoRollbackQualificationTest, InitialAdmissionRollbackDisablesEither
   }
 }
 
-// Last in the file: the unlinked libraries stay in Libraries' cache under their staging path,
-// and a later libjava.so lookup in this process would resolve to them.
+// Libraries' cache keeps closed libraries under their old path, and findLibraryByName("libjava.so")
+// returns the first match: clear it before staging and after, so tests cannot see each other's.
 class NativeIoUnlinkedLibraryQualificationTest : public NativeIoRollbackQualificationTest {
 protected:
   static constexpr const char* LIBRARIES[] = {"libjava.so", "libnet.so"};
 
   bool stageLibraries() override {
+    Libraries::instance()->freeNativeLibsForTest();
     snprintf(staged, sizeof(staged), "/tmp/ddprof-unlinked-XXXXXX");
     if (mkdtemp(staged) == nullptr) return false;
     for (const char* name : LIBRARIES) {
@@ -717,6 +718,7 @@ protected:
 
   void TearDown() override {
     NativeIoRollbackQualificationTest::TearDown();
+    Libraries::instance()->freeNativeLibsForTest();
     // stageLibraries() never ran when SetUp failed first.
     if (staged[0] == '\0') return;
     for (const char* name : LIBRARIES) {
