@@ -20,11 +20,15 @@
 #include "profiler.h"
 #include "samplerPerf.h"
 #include "threadState.h"
+#include <errno.h>
 #include <stdlib.h>
 
 volatile bool J9WallClock::_enabled = false;
 
 long J9WallClock::_interval;
+#ifdef UNIT_TEST
+bool J9WallClock::_force_create_failure_for_test = false;
+#endif
 
 Error J9WallClock::start(Arguments &args) {
   if (_running) {
@@ -44,7 +48,16 @@ Error J9WallClock::start(Arguments &args) {
 
   _running = true;
 
-  if (pthread_create(&_thread, NULL, threadEntry, this) != 0) {
+  int rc;
+#ifdef UNIT_TEST
+  rc = _force_create_failure_for_test ? EAGAIN : pthread_create(&_thread, NULL, threadEntry, this);
+#else
+  rc = pthread_create(&_thread, NULL, threadEntry, this);
+#endif
+  if (rc != 0) {
+    // Profiler::start() skips stop() for an engine that did not activate, so a
+    // stale flag would make the next start() return OK without a sampler thread.
+    _running = false;
     return Error("Unable to create timer thread");
   }
 
