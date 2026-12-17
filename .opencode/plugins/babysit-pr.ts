@@ -9,7 +9,7 @@
 // authoritative.
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 // projectRoot and the V1/V2 handler bodies are copied across all five .opencode/plugins/*.ts
 // adapters (and adapted again in .pi/extensions/*.ts); change every copy together.
@@ -30,6 +30,25 @@ function projectRoot(ctx: unknown): string {
     if (typeof candidate === "string" && candidate) return candidate;
   }
   return process.cwd();
+}
+
+// The session directory: where the tools resolve relative paths, and the directory a
+// hook's payload cwd must name (it may be a subdirectory of, or outside, the checkout
+// top that projectRoot returns). The checkout top stays the repository scope: hook
+// lookup and CLAUDE_PROJECT_DIR.
+function sessionDir(ctx: unknown, root: string): string {
+  const c = ctx as Record<string, any> | undefined;
+  for (const candidate of [c?.location?.directory, c?.directory]) {
+    if (typeof candidate === "string" && candidate) return candidate;
+  }
+  return root;
+}
+
+// The effective working directory of a shell call: its workdir (relative to the session
+// directory) when it names one, else the session directory. A workdir may lie in another
+// linked worktree, so the hooks must judge git state there, not in the plugin root.
+function shellDir(session: string, workdir: unknown): string {
+  return typeof workdir === "string" && workdir ? resolve(session, workdir) : session;
 }
 
 // The tool OpenCode uses for shell commands: "bash" in V1, "shell" in V2.
@@ -64,6 +83,7 @@ export default {
   // tool.execute.after carries the args, so the command needs no before-hook.
   async server(ctx: unknown) {
     const root = projectRoot(ctx);
+    const session = sessionDir(ctx, root);
     const hook = join(root, ".claude", "hooks", "babysit-pr.py");
     return {
       "tool.execute.after": async (
@@ -79,7 +99,7 @@ export default {
         if (!command || !prefilter(command)) return;
         if (!existsSync(hook)) return; // a checkout from before the trigger
         const payload = JSON.stringify({
-          cwd: root,
+          cwd: shellDir(session, input?.args?.workdir),
           tool_input: { command },
           tool_response: { stdout: resultText(output) },
         });
@@ -94,8 +114,8 @@ export default {
   },
   // OpenCode V2 (2.4.3+): setup(ctx) registers tool hooks. The execute.after event
   // may not carry the tool input on every runtime, so the before hook remembers the
-  // command per call and the after hook falls back to it. Entries are bounded and
-  // consumed by the matching after hook.
+  // command and its working directory per call and the after hook falls back to them.
+  // Entries are bounded and consumed by the matching after hook.
   async setup(ctx: {
     tool: {
       hook(
@@ -105,18 +125,19 @@ export default {
     };
   }) {
     const root = projectRoot(ctx);
+    const session = sessionDir(ctx, root);
     const hook = join(root, ".claude", "hooks", "babysit-pr.py");
     const MAX_TRACKED_CALLS = 256;
-    const commands = new Map<string, string>();
+    const commands = new Map<string, { command: string; cwd: string }>();
     const keyOf = (sessionID: unknown, callID: unknown): string => `${String(sessionID ?? "")}\n${String(callID ?? "")}`;
     await ctx.tool.hook("execute.before", async (raw: unknown) => {
-      const event = raw as { tool?: unknown; sessionID?: unknown; callID?: unknown; input?: { command?: unknown } };
+      const event = raw as { tool?: unknown; sessionID?: unknown; callID?: unknown; input?: { command?: unknown; workdir?: unknown } };
       if (!isShellTool(event?.tool)) return;
       const command = String(event?.input?.command ?? "");
       if (!command || !prefilter(command)) return;
       const key = keyOf(event?.sessionID, event?.callID);
       commands.delete(key);
-      commands.set(key, command);
+      commands.set(key, { command, cwd: shellDir(session, event?.input?.workdir) });
       while (commands.size > MAX_TRACKED_CALLS) commands.delete(commands.keys().next().value!);
     });
     await ctx.tool.hook("execute.after", async (raw: unknown) => {
@@ -124,7 +145,7 @@ export default {
         tool?: unknown;
         sessionID?: unknown;
         callID?: unknown;
-        input?: { command?: unknown };
+        input?: { command?: unknown; workdir?: unknown };
         result?: Record<string, any>;
         status?: unknown;
       };
@@ -136,14 +157,19 @@ export default {
         return;
       }
       const key = keyOf(event?.sessionID, event?.callID);
+      const remembered = commands.get(key);
       const command = typeof event?.input?.command === "string" && event.input.command
         ? event.input.command
-        : commands.get(key) ?? "";
+        : remembered?.command ?? "";
+      // The after event's own workdir wins; else the one the before hook saw; else the session.
+      const cwd = typeof event?.input?.workdir === "string" && event.input.workdir
+        ? shellDir(session, event.input.workdir)
+        : remembered?.cwd ?? session;
       commands.delete(key);
       if (!command || !prefilter(command)) return;
       if (!existsSync(hook)) return; // a checkout from before the trigger
       const payload = JSON.stringify({
-        cwd: root,
+        cwd,
         tool_input: { command },
         tool_response: { stdout: resultText(event?.result) },
       });
@@ -167,12 +193,12 @@ export default {
 // purpose: the hook decides on git state that must not move under the call, and the
 // 60s timeout bounds the wait. A spawn failure or timeout yields a status that is
 // not 2, so the trigger is skipped (fail open).
-function spawnSyncWithStderr(hook: string, cwd: string, payload: string): { status: number | null; stderr: string } {
+function spawnSyncWithStderr(hook: string, root: string, payload: string): { status: number | null; stderr: string } {
   const res = spawnSync("python3", [hook], {
     input: payload,
     encoding: "utf8",
-    cwd,
-    env: { ...process.env, CLAUDE_PROJECT_DIR: cwd },
+    cwd: root,
+    env: { ...process.env, CLAUDE_PROJECT_DIR: root },
     timeout: 60_000,
   });
   return { status: res.status, stderr: res.stderr };

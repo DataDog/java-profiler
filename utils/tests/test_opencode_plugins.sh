@@ -34,6 +34,9 @@ cat > "$TEMP_DIR/driver.mjs" <<'EOF'
 // per-step outcomes.
 //
 // usage: node --experimental-strip-types --no-warnings driver.mjs <v1|v2> <plugin.ts> <scenario.json>
+// Environment: OC_ROOT is the checkout top (V1 worktree, V2 project directory); OC_SESSION
+// is the session directory (V1 directory, V2 location.directory), default OC_ROOT. Shell
+// inputs may carry "workdir".
 // Scenario ops:
 //   {"op":"before","tool":"bash","input":{"command":"..."},"sessionID":"s","callID":"c"}
 //   {"op":"after","tool":"read","input":{...},"result":{...},"sessionID":"s","callID":"c","status":"completed"}
@@ -54,7 +57,8 @@ const results = [];
 
 if (mode === "v1") {
   const root = process.env.OC_ROOT;
-  const handlers = await mod.default.server({ directory: root, project: root, worktree: root, client: { version: "1.19.6" } });
+  const session = process.env.OC_SESSION || root;
+  const handlers = await mod.default.server({ directory: session, project: root, worktree: root, client: { version: "1.19.6" } });
   for (const step of scenario) {
     if (step.op === "before") {
       try {
@@ -84,8 +88,9 @@ if (mode === "v1") {
   let wake = null;
   const controller = new AbortController();
   const root = process.env.OC_ROOT;
+  const session = process.env.OC_SESSION || root;
   const ctx = {
-    location: { directory: root, project: { directory: root } },
+    location: { directory: session, project: { directory: root } },
     tool: { hook: async (name, cb) => { hooks[name] = cb; return { dispose() {} }; } },
     event: {
       subscribe: (opts) => (async function* () {
@@ -176,7 +181,7 @@ PR_URL_LINE="https://github.com/datadog/java-profiler/pull/123"
 oc() {
   local mode=$1 plugin=$2 scenario=$3; shift 3
   printf '%s' "$scenario" > "$TEMP_DIR/scenario.json"
-  OC_ROOT="$REPO" node --experimental-strip-types --no-warnings "$TEMP_DIR/driver.mjs" \
+  OC_ROOT="$REPO" OC_SESSION="${OC_SESSION:-$REPO}" node --experimental-strip-types --no-warnings "$TEMP_DIR/driver.mjs" \
     "$mode" "$REPO/.opencode/plugins/$plugin" "$TEMP_DIR/scenario.json" 2>"$TEMP_DIR/ocerr"
 }
 
@@ -226,6 +231,31 @@ done
 expect_step "v2 shell tool is guarded" v2 require-gradle-wrapper.ts \
   '[{"op":"before","tool":"shell","input":{"command":"./gradlew build"}}]' \
   0 message "build-and-summarize"
+# The payload cwd comes from the session directory and the shell call's workdir, which the
+# model chooses: the call is judged in both and blocked if either blocks, so a workdir
+# outside the checkout (or a `cd` in the command) cannot switch the policy off.
+OUTSIDE="$TEMP_DIR/outside"
+mkdir -p "$OUTSIDE"
+for mode in v1 v2; do
+  shell_tool=$([ "$mode" = v1 ] && echo bash || echo shell)
+  expect_step "gradlew is still blocked for a workdir inside the checkout" "$mode" require-gradle-wrapper.ts \
+    "[{\"op\":\"before\",\"tool\":\"$shell_tool\",\"input\":{\"command\":\"./gradlew build\",\"workdir\":\"ddprof-lib\"}}]" \
+    0 message "build-and-summarize"
+  expect_step "gradlew is still blocked for a workdir outside the checkout" "$mode" require-gradle-wrapper.ts \
+    "[{\"op\":\"before\",\"tool\":\"$shell_tool\",\"input\":{\"command\":\"./gradlew build\",\"workdir\":\"$OUTSIDE\"}}]" \
+    0 message "build-and-summarize"
+  expect_step "a cd into the checkout from an outside workdir is still blocked" "$mode" require-gradle-wrapper.ts \
+    "[{\"op\":\"before\",\"tool\":\"$shell_tool\",\"input\":{\"command\":\"cd && ./gradlew build\",\"workdir\":\"/tmp\"}}]" \
+    0 message "build-and-summarize"
+  # A session in a subdirectory resolves a relative workdir from there.
+  OC_SESSION="$REPO/ddprof-lib" expect_step "gradlew is blocked from a subdirectory session with a relative workdir" "$mode" require-gradle-wrapper.ts \
+    "[{\"op\":\"before\",\"tool\":\"$shell_tool\",\"input\":{\"command\":\"./gradlew build\",\"workdir\":\"..\"}}]" \
+    0 message "build-and-summarize"
+  # The session directory, not the plugin root, is the payload cwd of a call without workdir.
+  OC_SESSION="$OUTSIDE" expect_step "a session outside the checkout is not this repository's policy" "$mode" require-gradle-wrapper.ts \
+    "[{\"op\":\"before\",\"tool\":\"$shell_tool\",\"input\":{\"command\":\"./gradlew build\"}}]" \
+    0 outcome allow
+done
 
 # --- require-fresh-review: V1 bash and V2 shell ---
 STALE="pre-pr-review"
@@ -245,6 +275,24 @@ git commit -q --allow-empty -m mark
 python3 utils/review-marker.py write --tool test >/dev/null
 expect_step "passes with a fresh marker" v1 require-fresh-review.ts \
   '[{"op":"before","tool":"bash","input":{"command":"gh pr create --fill"}}]' 0 outcome allow
+# A shell workdir in another linked worktree gates THAT checkout's branch: the reviewed
+# plugin-root branch must not authorize the PR creation for an unreviewed target branch.
+OTHER_WT="$TEMP_DIR/other-wt"
+git worktree add -q -b unreviewed "$OTHER_WT" feature
+git -C "$OTHER_WT" commit -q --allow-empty -m unreviewed-change
+for mode in v1 v2; do
+  shell_tool=$([ "$mode" = v1 ] && echo bash || echo shell)
+  expect_step "blocks pr create for an unreviewed workdir worktree" "$mode" require-fresh-review.ts \
+    "[{\"op\":\"before\",\"tool\":\"$shell_tool\",\"input\":{\"command\":\"gh pr create --fill\",\"workdir\":\"$OTHER_WT\"}}]" \
+    0 message "$STALE"
+  expect_step "passes pr create for the reviewed checkout named by workdir" "$mode" require-fresh-review.ts \
+    "[{\"op\":\"before\",\"tool\":\"$shell_tool\",\"input\":{\"command\":\"gh pr create --fill\",\"workdir\":\"$REPO\"}}]" \
+    0 outcome allow
+  # A relative workdir resolves against the session directory.
+  OC_SESSION="$TEMP_DIR" expect_step "a relative workdir resolves from the session directory" "$mode" require-fresh-review.ts \
+    "[{\"op\":\"before\",\"tool\":\"$shell_tool\",\"input\":{\"command\":\"gh pr create --fill\",\"workdir\":\"other-wt\"}}]" \
+    0 message "$STALE"
+done
 
 # --- protect-knowledgebase: edit, write, patch ---
 for mode in v1 v2; do
@@ -258,6 +306,15 @@ for mode in v1 v2; do
     '[{"op":"before","tool":"edit","input":{"filePath":"a.txt"}}]' 0 outcome allow
   expect_step "ignores an unguarded tool" "$mode" protect-knowledgebase.ts \
     "[{\"op\":\"before\",\"tool\":\"read\",\"input\":{\"filePath\":\"$KB\"}}]" 0 outcome allow
+done
+# A session started in a subdirectory resolves relative tool paths from there.
+for mode in v1 v2; do
+  OC_SESSION="$REPO/ddprof-lib" expect_step "blocks a ../ path into .knowledgebase from a subdirectory session" "$mode" protect-knowledgebase.ts \
+    '[{"op":"before","tool":"edit","input":{"filePath":"../.knowledgebase/memories/x.md"}}]' 0 message "knowledgebase"
+  OC_SESSION="$REPO/ddprof-lib" expect_step "blocks a ../ patch header into .knowledgebase from a subdirectory session" "$mode" protect-knowledgebase.ts \
+    '[{"op":"before","tool":"apply_patch","input":{"patchText":"*** Add File: ../.knowledgebase/memories/y.md\n@@"}}]' 0 message "knowledgebase"
+  OC_SESSION="$REPO/ddprof-lib" expect_step "allows a ../ path outside .knowledgebase from a subdirectory session" "$mode" protect-knowledgebase.ts \
+    '[{"op":"before","tool":"edit","input":{"filePath":"../a.txt"}}]' 0 outcome allow
 done
 for header in Add Update Delete; do
   expect_step "blocks patch *** $header File:" v1 protect-knowledgebase.ts \
@@ -283,6 +340,15 @@ read_covered() { printf '{"op":"after","tool":"read","input":{"filePath":"%s"},"
 expect_step "v1 first read carries the instructions" v1 native-agents.ts \
   "[{\"op\":\"after\",\"tool\":\"read\",\"input\":{\"filePath\":\"$CPP_FILE\"},\"result\":{\"output\":\"ORIGINAL\"}}]" \
   0 text "Instructions from $NATIVE_INSTRUCTIONS"
+# A subdirectory session names covered files relative to itself.
+for mode in v1 v2; do
+  OC_SESSION="$REPO/ddprof-lib" expect_step "a subdirectory-relative covered path injects" "$mode" native-agents.ts \
+    '[{"op":"after","tool":"read","input":{"filePath":"src/main/cpp/profiler.cpp"},"result":{"output":"ORIGINAL"}}]' \
+    0 text "NATIVE-RULES-TOKEN"
+  OC_SESSION="$REPO/ddprof-lib" expect_step "a subdirectory-relative path outside the covered dirs is untouched" "$mode" native-agents.ts \
+    '[{"op":"after","tool":"read","input":{"filePath":"src/main/java/A.java"},"result":{"output":"ORIGINAL"}}]' \
+    0 text ORIGINAL
+done
 expect_step "v1 instructions carry the file token" v1 native-agents.ts \
   "[{\"op\":\"after\",\"tool\":\"read\",\"input\":{\"filePath\":\"$CPP_FILE\"},\"result\":{\"output\":\"ORIGINAL\"}}]" \
   0 text "NATIVE-RULES-TOKEN"
@@ -386,6 +452,34 @@ expect_step "v2 array content result gets the trigger" v2 babysit-pr.ts \
 expect_step "v2 trigger keeps the original text part" v2 babysit-pr.ts \
   "[$(after_trigger shell "{\"content\":[{\"type\":\"text\",\"text\":\"$PR_URL_LINE\"}]}")]" \
   0 text "$PR_URL_LINE"
+# The workdir is the payload cwd: a checkout subdirectory still triggers, a directory
+# outside any checkout does not; V2 reuses the workdir the before hook saw.
+for mode in v1 v2; do
+  shell_tool=$([ "$mode" = v1 ] && echo bash || echo shell)
+  expect_step "a workdir inside the checkout still triggers [$mode]" "$mode" babysit-pr.ts \
+    "[{\"op\":\"after\",\"tool\":\"$shell_tool\",\"input\":{\"command\":\"gh pr create --fill\",\"workdir\":\"ddprof-lib\"},\"sessionID\":\"s\",\"callID\":\"c\",\"result\":{\"output\":\"$PR_URL_LINE\"}}]" \
+    0 text "Babysit-pr trigger: pull request #123"
+  expect_step "a workdir outside any checkout does not trigger [$mode]" "$mode" babysit-pr.ts \
+    "[{\"op\":\"after\",\"tool\":\"$shell_tool\",\"input\":{\"command\":\"gh pr create --fill\",\"workdir\":\"$OUTSIDE\"},\"sessionID\":\"s\",\"callID\":\"c\",\"result\":{\"output\":\"$PR_URL_LINE\"}}]" \
+    0 text "$PR_URL_LINE"
+done
+# A session in a subdirectory resolves a relative workdir from there; the trigger still fires.
+# (Resolved against the checkout top instead, ".." would leave the checkout.)
+for mode in v1 v2; do
+  shell_tool=$([ "$mode" = v1 ] && echo bash || echo shell)
+  OC_SESSION="$REPO/ddprof-lib" expect_step "a relative workdir resolves from the session directory [$mode]" "$mode" babysit-pr.ts \
+    "[{\"op\":\"after\",\"tool\":\"$shell_tool\",\"input\":{\"command\":\"gh pr create --fill\",\"workdir\":\"..\"},\"sessionID\":\"s\",\"callID\":\"c\",\"result\":{\"output\":\"$PR_URL_LINE\"}}]" \
+    0 text "Babysit-pr trigger: pull request #123"
+done
+# An empty or non-string workdir on the V2 after event counts as absent: the before hook's stays.
+for bad_workdir in '""' '7'; do
+  expect_step "v2 ignores a $bad_workdir after-event workdir and keeps the remembered one" v2 babysit-pr.ts \
+    "[{\"op\":\"before\",\"tool\":\"shell\",\"input\":{\"command\":\"gh pr create --fill\",\"workdir\":\"$OUTSIDE\"},\"sessionID\":\"s\",\"callID\":\"c\"},{\"op\":\"after\",\"tool\":\"shell\",\"input\":{\"command\":\"gh pr create --fill\",\"workdir\":$bad_workdir},\"sessionID\":\"s\",\"callID\":\"c\",\"result\":{\"output\":\"$PR_URL_LINE\"}}]" \
+    1 text "$PR_URL_LINE"
+done
+expect_step "v2 reuses the workdir the before hook saw" v2 babysit-pr.ts \
+  "[{\"op\":\"before\",\"tool\":\"shell\",\"input\":{\"command\":\"gh pr create --fill\",\"workdir\":\"$OUTSIDE\"},\"sessionID\":\"s\",\"callID\":\"c\"},{\"op\":\"after\",\"tool\":\"shell\",\"sessionID\":\"s\",\"callID\":\"c\",\"result\":{\"output\":\"$PR_URL_LINE\"}}]" \
+  1 text "$PR_URL_LINE"
 expect_step "a foreign-repo URL does not trigger" v1 babysit-pr.ts \
   "[$(after_trigger bash '{"output":"https://github.com/datadog/speedlab/pull/5"}')]" \
   0 text "https://github.com/datadog/speedlab/pull/5"
@@ -487,6 +581,45 @@ if [ "$rc" -eq 0 ] && printf '%s' "$dup" | grep -qF 'https://github.com/datadog/
 else
   fail "v1 duplicate-create output does not trigger: '$dup' (exit $rc)"
 fi
+
+# --- Hook environment and spawn directory, observed through stub hooks ---
+# A stub hook reports what it was started with and exits 2, so the adapter hands the
+# report back as the block reason / appended text.
+REPO_REAL=$(cd "$REPO" && pwd -P)
+stub_hook() { # <hook file name> <python statement printing to stderr>
+  cp ".claude/hooks/$1" "$TEMP_DIR/$1.bak"
+  printf 'import os, sys\n%s\nsys.exit(2)\n' "$2" > ".claude/hooks/$1"
+}
+restore_hook() { mv "$TEMP_DIR/$1.bak" ".claude/hooks/$1"; }
+# CLAUDE_PROJECT_DIR is the checkout top, never the payload cwd: the payload cwd is outside
+# the checkout while the repository scope must stay the plugin's root.
+for mode in v1 v2; do
+  shell_tool=$([ "$mode" = v1 ] && echo bash || echo shell)
+  stub_hook require-fresh-review.py 'print("PROJECT=" + os.environ["CLAUDE_PROJECT_DIR"], file=sys.stderr)'
+  got=$(oc "$mode" require-fresh-review.ts \
+    "[{\"op\":\"before\",\"tool\":\"$shell_tool\",\"input\":{\"command\":\"gh pr create --fill\",\"workdir\":\"$OUTSIDE\"}}]") || true
+  if [ "$(ocjson "$got" 0 message)" = "PROJECT=$REPO" ]; then pass; else fail "fresh-review CLAUDE_PROJECT_DIR is exactly the checkout top [$mode]: $got"; fi
+  restore_hook require-fresh-review.py
+  stub_hook require-gradle-wrapper.py 'print("PROJECT=" + os.environ["CLAUDE_PROJECT_DIR"], file=sys.stderr)'
+  got=$(OC_SESSION="$OUTSIDE" oc "$mode" require-gradle-wrapper.ts \
+    "[{\"op\":\"before\",\"tool\":\"$shell_tool\",\"input\":{\"command\":\"./gradlew build\"}}]") || true
+  if [ "$(ocjson "$got" 0 message)" = "PROJECT=$REPO" ]; then pass; else fail "wrapper CLAUDE_PROJECT_DIR is exactly the checkout top [$mode]: $got"; fi
+  restore_hook require-gradle-wrapper.py
+done
+# babysit-pr spawns its hook in the checkout top: not the session directory and not the
+# plugin process cwd (the driver runs from another directory to tell them apart).
+stub_hook babysit-pr.py 'print("CWD=" + os.getcwd(), file=sys.stderr)'
+for mode in v1 v2; do
+  shell_tool=$([ "$mode" = v1 ] && echo bash || echo shell)
+  printf '%s' "[{\"op\":\"after\",\"tool\":\"$shell_tool\",\"input\":{\"command\":\"gh pr create --fill\"},\"sessionID\":\"s\",\"callID\":\"c\",\"result\":{\"output\":\"$PR_URL_LINE\"}}]" \
+    > "$TEMP_DIR/scenario.json"
+  rc=0
+  got=$(cd "$TEMP_DIR" && OC_ROOT="$REPO" OC_SESSION="$REPO/ddprof-lib" node --experimental-strip-types --no-warnings \
+    "$TEMP_DIR/driver.mjs" "$mode" "$REPO/.opencode/plugins/babysit-pr.ts" "$TEMP_DIR/scenario.json") || rc=$?
+  last=$(ocjson "$got" 0 text | tail -n 1)
+  if [ "$rc" -eq 0 ] && [ "$last" = "CWD=$REPO_REAL" ]; then pass; else fail "babysit hook spawn cwd is the checkout top [$mode]: '$last' (exit $rc), want CWD=$REPO_REAL"; fi
+done
+restore_hook babysit-pr.py
 
 echo "$TESTS tests, $FAILED failed"
 [ "$FAILED" -eq 0 ]
