@@ -5,7 +5,7 @@ title: glibc-arm64-openj9-jdk25
 
 ## glibc-arm64-openj9-jdk25 - ✅ PASS
 
-**Date:** 2026-12-17 01:17:21 EST
+**Date:** 2026-12-17 01:18:19 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: glibc-arm64-openj9-jdk25
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 248 |
-| Sample Rate | 4.13/sec |
-| Health Score | 258% |
-| Threads | 10 |
+| CPU Samples | 243 |
+| Sample Rate | 4.05/sec |
+| Health Score | 253% |
+| Threads | 6 |
 | Allocations | 0 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 76 |
-| Sample Rate | 1.27/sec |
-| Health Score | 79% |
-| Threads | 6 |
+| CPU Samples | 62 |
+| Sample Rate | 1.03/sec |
+| Health Score | 64% |
+| Threads | 5 |
 | Allocations | 0 |
 
 <details>
 <summary>CPU Timeline (2 unique values: 18-30 cores)</summary>
 
 ```
-1797488015 18
-1797488020 18
-1797488025 18
-1797488030 18
-1797488035 18
-1797488040 18
-1797488045 18
-1797488050 18
-1797488055 18
-1797488060 18
-1797488065 18
-1797488070 18
-1797488075 18
-1797488080 18
-1797488085 18
-1797488090 18
-1797488095 18
-1797488100 18
-1797488105 18
-1797488110 18
+1797487991 18
+1797487996 18
+1797488001 18
+1797488006 18
+1797488011 18
+1797488016 18
+1797488021 18
+1797488026 18
+1797488031 18
+1797488036 18
+1797488041 18
+1797488046 18
+1797488051 18
+1797488056 18
+1797488061 18
+1797488066 18
+1797488071 18
+1797488076 30
+1797488081 30
+1797488086 30
 ```
 </details>
 
