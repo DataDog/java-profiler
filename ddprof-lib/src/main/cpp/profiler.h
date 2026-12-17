@@ -971,6 +971,7 @@ public:
   // Observe admission/disarm and ThreadEnd before any JVM-dependent teardown.
   static void (*crashHandlerAdmittedForTest)();
   static void (*threadEndMarkedForTest)();
+  static void (*threadNameLookupForTest)();
   void onThreadEndForTest() { onThreadEnd(nullptr, nullptr, nullptr); }
   int resetRecordingStateForTest() { return resetRecordingState(); }
 

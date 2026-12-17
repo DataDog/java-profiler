@@ -1878,6 +1878,32 @@ TEST_F(LibraryPatcherSocketTransactionTest,
   }, ::testing::ExitedWithCode(0), "");
 }
 
+// A different build reloaded at a cached DSO's path and base leaves the old CodeCache
+// describing slots that no longer hold the same imports; the pin check must refuse it.
+TEST_F(LibraryPatcherSocketTransactionTest, PatchSkipsPinnedImageWithDifferentFingerprint) {
+  ASSERT_EXIT({
+    initializeFixture();
+    if (HasFatalFailure()) _exit(1);
+    ScopedNativeSocketInterposerActive interposer_active(true);
+    ScopedNativeSocketSamplerActive sampler_active(true);
+    ScopedHookOwnerPid owner(getpid());
+    ASSERT_NE(0u, libraries[0]->imageFingerprint());
+    const u64 fingerprint = libraries[0]->imageFingerprint();
+    libraries[0]->setImageFingerprint(fingerprint ^ 1);
+    LibraryPatcher::patch_socket_functions();
+    EXPECT_EQ(0, LibraryPatcher::socket_patch_count_for_test());
+    EXPECT_EQ(0, LibraryPatcher::socket_library_count_for_test());
+    expectImports(false, 1);
+
+    libraries[0]->setImageFingerprint(fingerprint);
+    ASSERT_TRUE(LibraryPatcher::patch_socket_functions());
+    EXPECT_EQ(2, LibraryPatcher::socket_patch_count_for_test());
+    expectImports(true, 1);
+    TearDown();
+    _exit(HasFailure() ? 1 : 0);
+  }, ::testing::ExitedWithCode(0), "");
+}
+
 TEST_F(LibraryPatcherSocketTransactionTest,
        PreSnapshotRefreshFailureCannotDisableSuccessfulOwnerStart) {
   for (bool start_sampler : {false, true}) {
