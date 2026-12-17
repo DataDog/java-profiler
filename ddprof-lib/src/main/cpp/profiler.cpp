@@ -811,13 +811,14 @@ int Profiler::captureJVMTIFrames(jthread thread, int start_depth,
 // allocstack=verify: checks a VM-walked allocation stack against JVMTI
 // GetStackTrace on the same thread, frame by frame (method and bci), counting
 // ALLOC_STACK_VERIFIED / ALLOC_STACK_MISMATCH. Diagnostics and tests only:
-// GetStackTrace allocates, which is what the VM walker avoids.
-void Profiler::verifyAllocStack(const ASGCT_CallFrame* frames, int num_frames, jthread thread,
+// GetStackTrace allocates, which is what the VM walker avoids. Returns false
+// when GetStackTrace fails and nothing was compared.
+bool Profiler::verifyAllocStack(const ASGCT_CallFrame* frames, int num_frames, jthread thread,
                              int max_depth, jvmtiFrameInfo* expected) {
   jint depth = CallTraceBuffer::verificationDepth(max_depth);
   jint expected_count = 0;
   if (VM::jvmti()->GetStackTrace(thread, 0, depth, expected, &expected_count) != JVMTI_ERROR_NONE) {
-    return;
+    return false;
   }
   int walked = num_frames;
   int compared = walked < expected_count ? walked : expected_count;
@@ -837,6 +838,7 @@ void Profiler::verifyAllocStack(const ASGCT_CallFrame* frames, int num_frames, j
     Counters::increment(ALLOC_STACK_MISMATCH);
     TEST_LOG("allocstack mismatch: vm frames=%d jvmti frames=%d first difference at %d", walked, expected_count, first_diff);
   }
+  return true;
 }
 
 u64 Profiler::recordJVMTISample(u64 counter, int tid, jthread thread, jint event_type, Event *event,
@@ -892,12 +894,13 @@ u64 Profiler::recordJVMTISample(u64 counter, int tid, jthread thread, jint event
     // malloc'd chunks: on the allocating application threads, across all
     // their glibc arenas.
     int walked = 0;
+    bool deopt_recovered = false;
     if (_alloc_stack != ALLOCSTACK_JVMTI) {
       if (jniIsVirtualThread(VM::jni(), thread, VM::java_version())) {
         Counters::increment(ALLOC_STACK_VIRTUAL_THREAD);
       } else {
         StackWalkRequest request = {event_type, lock_index, nullptr,
-                                    frames, _max_stack_depth, nullptr, &truncated};
+                                    frames, _max_stack_depth, nullptr, &truncated, &deopt_recovered};
         walked = JVMSupport::walkCurrentJavaStack(request);
         if (walked == 0) {
           Counters::increment(ALLOC_STACK_VM_FALLBACK);
@@ -913,8 +916,9 @@ u64 Profiler::recordJVMTISample(u64 counter, int tid, jthread thread, jint event
         // A late callback must not verify against a stripe without scratch space.
         jvmtiFrameInfo* expected = buf->verificationFrames(
             _max_stack_depth, _calltrace_buffer_capacity[lock_index]);
-        if (expected != nullptr) {
-          verifyAllocStack(frames, num_frames, thread, _max_stack_depth, expected);
+        if (expected != nullptr &&
+            verifyAllocStack(frames, num_frames, thread, _max_stack_depth, expected) && deopt_recovered) {
+          Counters::increment(ALLOC_STACK_VERIFIED_DEOPT);
         }
       }
     } else {
@@ -988,9 +992,9 @@ bool Profiler::flushWallTail(ThreadFilter::SlotID slot_id, int tid, bool blockin
 }
 
 void Profiler::flushUnownedTailsAtStop() {
-  // The wall timer closes epochs (exclusive _rec_lock) only under this mutex, and _state_lock
-  // excludes dump(), so _rec_lock stays shareable. Signal writers are drained and the stop
-  // thread holds no stripe, so waiting for one only waits out a normal-thread writer.
+  // The timer closes and prunes epochs only under this mutex, so the origin epoch of a tail
+  // being flushed cannot change under it. The stop thread holds no stripe and signal writers
+  // are drained, so waiting here only waits out a normal-thread writer.
   auto epoch_lock = BaseWallClock::samplingEpochLock();
   bool flushed = _thread_filter.flushUnownedTails(true);
   // Reuse full tables without losing old event references; bound retries against concurrent refills.
@@ -1227,7 +1231,7 @@ bool Profiler::recordSampleLocked(u32 lock_index, void* ucontext, u64 counter, i
 
     int max_remaining = _max_stack_depth - num_frames;
     if (max_remaining > 0) {
-      StackWalkRequest request = {event_type, lock_index, ucontext, frames + num_frames, max_remaining, &java_ctx, &truncated};
+      StackWalkRequest request = {event_type, lock_index, ucontext, frames + num_frames, max_remaining, &java_ctx, &truncated, nullptr};
       num_frames += JVMSupport::walkJavaStack(request);
     }
   
