@@ -140,7 +140,7 @@ public class TaskBlockContendedHoldBenchmark {
           long now = System.nanoTime();
           long released = releaseStamp;
           if (released != 0) {
-            boolean eligible = (blockedMask & bit) != 0 && now - tried >= EMISSION_NANOS;
+            boolean eligible = (blockedMask & bit) != 0 && released - tried >= EMISSION_NANOS;
             if (measuring) {
               if (eligible) {
                 handoffNanos.addAndGet(now - released);
