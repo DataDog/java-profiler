@@ -156,10 +156,12 @@ public class ExitStackDepthTest extends AbstractProfilerTest {
     requireDebugCounters();
     ddprofExitStackMarker(false);
     long mismatches = mismatchCount();
+    long notFound = anchorNotFoundCount();
 
     // Deeper than the calibrated depth, so the frame there is not the calibrated anchor.
     onWorkerThread(() -> directSleepSite(40));
     assertEquals(mismatches + 1, mismatchCount());
+    assertEquals(notFound + 1, anchorNotFoundCount());
     stopProfiler();
 
     List<JfrFrame> frames = event(singleEvent(PAIRED_BLOCKER));
@@ -380,6 +382,10 @@ public class ExitStackDepthTest extends AbstractProfilerTest {
 
   private long fallbackCount() {
     return profiler.getDebugCounters().getOrDefault("task_block_exit_depth_fallback", 0L);
+  }
+
+  private long anchorNotFoundCount() {
+    return profiler.getDebugCounters().getOrDefault("task_block_exit_anchor_not_found", 0L);
   }
 
   private long mismatchCount() {

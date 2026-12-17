@@ -1423,8 +1423,7 @@ Profiler::TaskBlockRecordResult Profiler::recordTaskBlock(
         // at an anchor near the calibrated depth, not at an outer bridge frame further down.
         num_frames = captureJVMTIFrames(thread, 1, buffer, truncated);
         int expected = start.depth - 2;
-        anchor = start.findAnchor(buffer->_asgct_frames, num_frames, expected - shift,
-                                  expected + shift);
+        anchor = start.findAnchor(buffer->_asgct_frames, num_frames, expected - shift, expected);
         if (anchor < 0) Counters::increment(TASK_BLOCK_EXIT_ANCHOR_NOT_FOUND);
       }
       // Dropping at least the anchor keeps the trace within _max_stack_depth.

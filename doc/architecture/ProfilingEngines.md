@@ -721,8 +721,8 @@ gained or lost frames since calibration (OpenJ9 8 and 11 add a compiled
 MethodHandle thunk frame once the handle is warm) thus still starts at the
 caller. An exit with no anchor near that depth (another call chain) keeps the
 profiler's frames and counts `task_block_exit_anchor_not_found`: an outer bridge
-frame further down the stack is not trimmed at, and calibration never drops an
-event.
+frame more than two frames from the calibrated depth is not trimmed at, and
+calibration never drops an event.
 A kind holds up to four anchors (one per entry method the probes see); a fifth is
 dropped and counted in `task_block_exit_anchor_overflow`. A depth without an
 anchor is never used.

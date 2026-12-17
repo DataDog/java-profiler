@@ -446,6 +446,19 @@ TEST_F(AllocStackDiagnosticsTest, TaskBlockAnchorJustBeyondAShallowerStackIsTrim
     EXPECT_EQ(0, Counters::getCounter(TASK_BLOCK_EXIT_ANCHOR_NOT_FOUND));
 }
 
+TEST_F(AllocStackDiagnosticsTest, TaskBlockAnchorAtTheMaximumShiftIsTrimmedInOneCapture) {
+    expected.resize(8);
+    for (int i = 0; i < 8; i++) expected[i] = {reinterpret_cast<jmethodID>(0x1000 + i), 7 + i};
+    Counters::set(TASK_BLOCK_EXIT_ANCHOR_NOT_FOUND, 0);
+
+    // kMaxDepthShift frames below the calibrated depth: the last one still trimmed at.
+    u64 id = recordTaskTrace(anchoredStart(3, expected[2 + StackStart::kMaxDepthShift].method));
+
+    EXPECT_EQ(1, stack_calls);
+    assertTrace(id, 3, false, 5);
+    EXPECT_EQ(0, Counters::getCounter(TASK_BLOCK_EXIT_ANCHOR_NOT_FOUND));
+}
+
 TEST_F(AllocStackDiagnosticsTest, TaskBlockAnchorFarBelowTheCalibratedDepthIsNotTrimmedAt) {
     expected.resize(8);
     for (int i = 0; i < 8; i++) expected[i] = {reinterpret_cast<jmethodID>(0x1000 + i), 7 + i};

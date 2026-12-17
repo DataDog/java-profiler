@@ -101,7 +101,8 @@ enum State { NEW, IDLE, RUNNING, TERMINATED, ERROR };
 // at depth - 1 (one per call-chain entry); the stack is trimmed only at one of them.
 struct StackStart {
   static const int kMaxAnchors = 4;
-  // How far an anchor may move from depth - 1 and still be trimmed at: OpenJ9 8/11 add one frame.
+  // How far an anchor may move from depth - 1 and still be trimmed at. OpenJ9 8/11 add one
+  // MethodHandle thunk frame; the second frame is margin for a chain that differs by one more.
   static const int kMaxDepthShift = 2;
   int depth;
   jmethodID anchors[kMaxAnchors];
