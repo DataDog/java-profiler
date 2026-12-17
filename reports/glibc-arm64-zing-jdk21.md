@@ -5,7 +5,7 @@ title: glibc-arm64-zing-jdk21
 
 ## glibc-arm64-zing-jdk21 - ✅ PASS
 
-**Date:** 2026-12-16 15:20:18 EST
+**Date:** 2026-12-17 12:08:34 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: glibc-arm64-zing-jdk21
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 134 |
-| Sample Rate | 2.23/sec |
-| Health Score | 139% |
+| CPU Samples | 129 |
+| Sample Rate | 2.15/sec |
+| Health Score | 134% |
 | Threads | 8 |
-| Allocations | 62 |
+| Allocations | 54 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 22 |
-| Sample Rate | 0.37/sec |
-| Health Score | 23% |
+| CPU Samples | 45 |
+| Sample Rate | 0.75/sec |
+| Health Score | 47% |
 | Threads | 6 |
-| Allocations | 14 |
+| Allocations | 21 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 64-64 cores)</summary>
 
 ```
-1797452151 64
-1797452156 64
-1797452161 64
-1797452166 64
-1797452171 64
-1797452176 64
-1797452181 64
-1797452186 64
-1797452191 64
-1797452196 64
-1797452201 64
-1797452206 64
-1797452211 64
-1797452216 64
-1797452221 64
-1797452226 64
-1797452231 64
-1797452236 64
-1797452241 64
-1797452246 64
+1797527021 64
+1797527026 64
+1797527031 64
+1797527036 64
+1797527041 64
+1797527046 64
+1797527051 64
+1797527056 64
+1797527061 64
+1797527066 64
+1797527071 64
+1797527076 64
+1797527081 64
+1797527086 64
+1797527091 64
+1797527096 64
+1797527101 64
+1797527106 64
+1797527111 64
+1797527116 64
 ```
 </details>
 
