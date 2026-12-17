@@ -671,7 +671,7 @@ TEST_F(TaskBlockSegmentsTest, AttemptStampsInLaterChunksKeepTheirGlobalSlot) {
   tracker.setAllocationFailureForTest(false);
   ASSERT_EQ(nullptr, tracker.slotForId(kUnallocated));
   tracker.stampSegmentAttempt(kUnallocated, 1, 5 * kMs);
-  EXPECT_EQ(0u, tracker.segmentAttempt(kUnallocated, 1)) << "no stamp without a block chunk";
+  EXPECT_EQ(0u, tracker.segmentAttempt(kUnallocated, 1)) << "an unallocated chunk reads as never captured";
 
   const u64 start = 10 * kMs;
   for (ThreadFilter::SlotID id : {kLow, kHigh}) {
