@@ -192,13 +192,14 @@ public:
     // _registry_active check and the in-lock recheck, and observe whether a
     // call reached the lock at all.
     using PostActiveCheckHook = void (*)(void*);
+    using AfterRetireClaimHook = void (*)(void*);
     void setPostActiveCheckHookForTest(PostActiveCheckHook hook, void* arg) {
         _post_active_check_hook = hook;
         _post_active_check_hook_arg = arg;
     }
     // Runs in retireThreadByTid() right after the tid claim, before the remaining
     // retirement steps, so a test can observe the window a concurrent dump sees.
-    void setAfterRetireClaimHookForTest(PostActiveCheckHook hook, void* arg) {
+    void setAfterRetireClaimHookForTest(AfterRetireClaimHook hook, void* arg) {
         _after_retire_claim_hook = hook;
         _after_retire_claim_hook_arg = arg;
     }
@@ -237,6 +238,9 @@ public:
     // Tail writes may flush JFR output; failed writes defer reclamation.
     // Unknown/already-retired tids are inert; drains finish locked bookkeeping.
     void retireThreadByTid(int tid);
+    // Publishes `tid` as the slot's retiring tid, then clears the slot's native tid. True only
+    // when this call took the slot from its live owner `tid`.
+    bool claimSlotForRetirement(Slot* slot, int tid);
     Slot* lookupByTid(int tid, SlotID* out_slot_id = nullptr) const;
     Slot* lookupByTid(int tid, RecordingEpoch epoch, SlotID* out_slot_id = nullptr) const;
     // Timer-only metadata lookup inspects at most 256 buckets; exhaustion counts
@@ -332,7 +336,7 @@ private:
     mutable std::atomic<unsigned> _tid_index_probes_for_test{0};
     PostActiveCheckHook _post_active_check_hook = nullptr;
     void* _post_active_check_hook_arg = nullptr;
-    PostActiveCheckHook _after_retire_claim_hook = nullptr;
+    AfterRetireClaimHook _after_retire_claim_hook = nullptr;
     void* _after_retire_claim_hook_arg = nullptr;
     bool _tid_index_allocation_failure_for_test = false;
 #endif

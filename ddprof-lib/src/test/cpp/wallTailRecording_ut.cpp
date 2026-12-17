@@ -426,6 +426,27 @@ TEST_F(WallTailRecordingTest, RetiringTidIsVisibleToDumpRightAfterTheTidClaim) {
   EXPECT_TRUE(registry->flushUnownedTails());
 }
 
+TEST_F(WallTailRecordingTest, LostRetirementClaimLeavesRetiringTidUntouched) {
+  auto* registry = profiler->threadFilter();
+  auto* slot = registry->slotForId(request.slot_id);
+  constexpr int other_tid = 4321;
+  EXPECT_FALSE(registry->claimSlotForRetirement(slot, other_tid));
+  EXPECT_EQ(-1, slot->retiring_tid.load());
+  EXPECT_EQ(request.tid, slot->nativeTid());
+
+  slot->retiring_tid.store(other_tid);
+  EXPECT_FALSE(registry->claimSlotForRetirement(slot, request.tid));
+  EXPECT_EQ(other_tid, slot->retiring_tid.load());
+  EXPECT_EQ(request.tid, slot->nativeTid());
+  slot->retiring_tid.store(-1);
+
+  EXPECT_TRUE(registry->claimSlotForRetirement(slot, request.tid));
+  EXPECT_EQ(request.tid, slot->retiring_tid.load());
+  EXPECT_EQ(-1, slot->nativeTid());
+  EXPECT_FALSE(registry->claimSlotForRetirement(slot, request.tid));
+  EXPECT_EQ(request.tid, slot->retiring_tid.load());
+}
+
 TEST_F(WallTailRecordingTest, StopRetainsTailUntilRetiringTidIsPublished) {
   captureWrites();
   auto* registry = profiler->threadFilter();
