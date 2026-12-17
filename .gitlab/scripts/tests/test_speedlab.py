@@ -181,7 +181,9 @@ class ArtifactHandoffTest(unittest.TestCase):
         checkout = self.fixture('invalid', b'candidate')
         for value in ('', f'com.datadoghq:ddprof:{VERSION}\n' * 2,
                       f'com.datadoghq:other:{VERSION}\n', 'com.datadoghq:ddprof:1/../../wrong\n',
-                      'com.datadoghq:ddprof:1.52\n', 'com.datadoghq:ddprof:1.52.0-feature\n'):
+                      'com.datadoghq:ddprof:1.52\n', 'com.datadoghq:ddprof:1.52.0-feature\n',
+                      # compute-version.sh keeps '+' from a branch name; Speedlab rejects that version.
+                      'com.datadoghq:ddprof:1.52.0-feature+x-SNAPSHOT\n'):
             with self.subTest(value=value):
                 (checkout / 'version.txt').write_text(value)
                 self.rejects(checkout, 'Expected one com.datadoghq:ddprof:<version> coordinate')

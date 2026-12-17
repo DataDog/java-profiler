@@ -12,11 +12,18 @@ fail() {
 cd "${CI_PROJECT_DIR:?CI_PROJECT_DIR is required}"
 
 # A cancelled build can succeed without a JAR. Check before Speedlab's checkout and SSM setup;
-# Speedlab still validates the JAR and creates the content-addressed manifest; the version
-# pattern matches VERSION in Speedlab's scripts/ddprof-candidate.py.
+# Speedlab still validates the JAR and creates the content-addressed manifest. Speedlab's
+# scripts/ddprof-candidate.py rejects versions outside this pattern, such as a branch with '+'.
 [[ -f version.txt && ! -L version.txt ]] || fail 'Missing build-artifact version.txt.'
-mapfile -t coordinates < version.txt
-if [[ ${#coordinates[@]} != 1 || ! ${coordinates[0]} =~ ^com\.datadoghq:ddprof:([0-9]+\.[0-9]+\.[0-9]+((-[A-Za-z0-9._-]+)?-SNAPSHOT)?)$ ]]; then
+# Bash 3.2 (macOS) has no mapfile; count lines so a second coordinate is rejected.
+lines=0
+coordinate=
+while IFS= read -r line || [[ -n $line ]]; do
+    lines=$((lines + 1))
+    coordinate=$line
+done < version.txt
+pattern='^com\.datadoghq:ddprof:([0-9]+\.[0-9]+\.[0-9]+((-[A-Za-z0-9._-]+)?-SNAPSHOT)?)$'
+if [[ $lines != 1 || ! $coordinate =~ $pattern ]]; then
     fail 'Expected one com.datadoghq:ddprof:<version> coordinate in build-artifact version.txt.'
 fi
 jar="ddprof-lib/build/libs/ddprof-${BASH_REMATCH[1]}.jar"
