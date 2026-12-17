@@ -640,6 +640,23 @@ export_cell --out="$exp_out" --gradle-exit=0 >/dev/null
   && pass || fail "re-export kept stale data or invented classes"
 expect_contains "re-export properties" "$(cat "$exp_out/cell.properties")" $'tests=\nexcluded_tests=\ncommit='
 
+# --since: data older than the run's start marker is left out, newer data is exported.
+since_out="$TEMP_DIR/exp-since"
+touch -t 201001010000 "$EXP/run-start"
+touch -t 200001010000 "$EXP/ddprof-lib/build/reports/coverage/cpp/coverage.json" "$EXP/ddprof-test/build/jacoco/testCoverage.exec"
+export_cell --out="$since_out" --gradle-exit=1 --since="$EXP/run-start" >/dev/null
+[[ ! -e "$since_out/reports" && ! -e "$since_out/jacoco" ]] \
+  && pass || fail "--since exported reports or JaCoCo data from before the run"
+[[ -f "$since_out/cell.properties" ]] && pass || fail "--since export has no cell.properties"
+echo '{"fresh":1}' > "$EXP/ddprof-lib/build/reports/coverage/cpp/fresh.json"
+echo fresh > "$EXP/ddprof-test/build/jacoco/testSlowCoverage.exec"
+export_cell --out="$since_out" --gradle-exit=0 --since="$EXP/run-start" >/dev/null
+[[ -f "$since_out/reports/cpp/fresh.json" && -f "$since_out/jacoco/testSlowCoverage.exec" ]] \
+  && pass || fail "--since left out data written after the start marker"
+[[ ! -e "$since_out/reports/cpp/coverage.json" && ! -e "$since_out/jacoco/testCoverage.exec" ]] \
+  && pass || fail "--since exported an old file next to a fresh one"
+if out=$(export_cell --out="$TEMP_DIR/exp-since2" --gradle-exit=0 --since="$EXP/no-such-file"); then fail "a missing --since file was accepted"; else expect_contains "since must exist" "$out" "--since must name an existing file"; fi
+
 # The exported cell is what merge-coverage.sh reads.
 mkdir -p "$EXP/ddprof-lib/build/classes/java/main"
 touch "$EXP/ddprof-lib/build/classes/java/main/A.class"
@@ -698,6 +715,8 @@ expect_contains "retag removal uses --remove" "$notes_job" '--tag="v_${RELEASE_V
 expect_contains "notes verify the release commit" "$notes_job" '--commit="$RELEASE_COMMIT"'
 expect_contains "merge retry sees every attempt" "$COVERAGE_WF" "jobs?filter=all"
 expect_contains "no-export runs still list the missing cells" "$COVERAGE_WF" 'no cell exported'
+expect_contains "cell exports only data written by its run" "$(cat "$SCRIPT_DIR/../../.github/actions/coverage_cell/action.yml")" "--since=coverage-run-start"
+expect_contains "cell marks the start of its run" "$(cat "$SCRIPT_DIR/../../.github/actions/coverage_cell/action.yml")" "touch coverage-run-start"
 expect_contains "cell artifacts are replaceable on re-run" "$(cat "$SCRIPT_DIR/../../.github/actions/coverage_cell/action.yml")" "overwrite: true"
 expect_contains "merged artifact is replaceable on re-run" "$COVERAGE_WF" "overwrite: true"
 create_needs=$(grep -F 'needs: [validate-inputs, pre-release-tests, pre-release-slow-tests]' "$WF_DIR/release-validated.yml" || true)

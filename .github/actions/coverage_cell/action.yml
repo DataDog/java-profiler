@@ -38,6 +38,8 @@ runs:
         # The export must run after a failed Gradle too: the reports of the tests that ran
         # are still worth merging, and the step result stays Gradle's.
         rc=0
+        # Only data written after this file is exported.
+        touch coverage-run-start
         extra=()
         [ -z "$EXCLUDE_TESTS" ] || extra+=(-PcoverageExcludeTests="$EXCLUDE_TESTS")
         # No --build-cache: a FROM-CACHE coverage test task restores .exec data but never runs the
@@ -45,7 +47,7 @@ runs:
         ./gradlew -PCI -PenableCoverage -PtestMaxHeap="$MAX_HEAP" "${extra[@]}" :ddprof-lib:coverageReport \
           --no-daemon --parallel --no-watch-fs || rc=$?
         ./utils/export-coverage-cell.sh --out=coverage-cell --libc="$LIBC" --arch="$ARCH" \
-          --jdk="$JDK" --excluded="$EXCLUDE_TESTS" --gradle-exit="$rc" || { [ "$rc" -ne 0 ] || rc=70; }
+          --jdk="$JDK" --excluded="$EXCLUDE_TESTS" --since=coverage-run-start --gradle-exit="$rc" || { [ "$rc" -ne 0 ] || rc=70; }
         exit "$rc"
     - name: Upload cell
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -6,10 +6,13 @@
 # utils/merge-coverage.sh accepts.
 #
 # Usage: ./utils/export-coverage-cell.sh --out=DIR --libc=glibc|musl --arch=ARCH --jdk=JDK \
-#                                        --gradle-exit=N [--tests=PATTERN] [--excluded=PATTERNS]
+#                                        --gradle-exit=N [--tests=PATTERN] [--excluded=PATTERNS] [--since=FILE]
 #   --out=DIR         empty, or an earlier export (it holds .coverage-cell), which is replaced;
 #                     any other non-empty directory is refused
 #   --excluded=LIST   -PcoverageExcludeTests value of the run; recorded in cell.properties
+#   --since=FILE      a file touched just before the Gradle run: only reports and JaCoCo data
+#                     written after it are exported, so a run that failed before writing them
+#                     in a reused checkout does not export an earlier run's data
 #   --gradle-exit=N   exit code of the Gradle run; recorded so the merge can leave out a
 #                     cell whose Gradle was killed by a signal (128 or more)
 # Reports, JaCoCo data and classes that the run did not produce are skipped; the cell
@@ -18,7 +21,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-OUT="" LIBC="" ARCH="" JDK="" GRADLE_EXIT="" TESTS="" EXCLUDED=""
+OUT="" LIBC="" ARCH="" JDK="" GRADLE_EXIT="" TESTS="" EXCLUDED="" SINCE=""
 
 die() {
     echo "Error: $*" >&2
@@ -34,11 +37,13 @@ for arg in "$@"; do
         --gradle-exit=*) GRADLE_EXIT="${arg#*=}" ;;
         --tests=*) TESTS="${arg#*=}" ;;
         --excluded=*) EXCLUDED="${arg#*=}" ;;
+        --since=*) SINCE="${arg#*=}" ;;
         *) die "unknown argument: $arg" ;;
     esac
 done
 [[ -n "$OUT" && -n "$LIBC" && -n "$ARCH" && -n "$JDK" ]] || die "--out, --libc, --arch and --jdk are required"
 [[ "$GRADLE_EXIT" =~ ^[0-9]+$ ]] || die "--gradle-exit must be a number"
+[[ -z "$SINCE" || -f "$SINCE" ]] || die "--since must name an existing file"
 # One property per line: a newline in a value would split it.
 for value in "$OUT" "$LIBC" "$ARCH" "$JDK" "$TESTS" "$EXCLUDED"; do
     [[ "$value" != *$'\n'* ]] || die "arguments must not contain a newline"
@@ -58,8 +63,22 @@ rm -rf "$OUT/cell.properties" "$OUT/.cell.properties.tmp" "$OUT/reports" "$OUT/j
 copy_if_present() {
     [[ ! -d "$ROOT/$1" ]] || cp -r "$ROOT/$1" "$OUT/$2"
 }
-copy_if_present ddprof-lib/build/reports/coverage reports
-copy_if_present ddprof-test/build/jacoco jacoco
+# With --since, only files the run wrote are copied (an unwritten directory yields nothing).
+copy_fresh() {
+    [[ -d "$ROOT/$1" ]] || return 0
+    if [[ -z "$SINCE" ]]; then
+        cp -r "$ROOT/$1" "$OUT/$2"
+        return 0
+    fi
+    local file
+    while IFS= read -r -d '' file; do
+        mkdir -p "$OUT/$2/$(dirname "$file")"
+        cp "$ROOT/$1/$file" "$OUT/$2/$file"
+    done < <(cd "$ROOT/$1" && find . -type f -newer "$SINCE" -print0)
+}
+copy_fresh ddprof-lib/build/reports/coverage reports
+copy_fresh ddprof-test/build/jacoco jacoco
+# Compiled classes are valid when Gradle skipped the compile as up to date, so they have no age test.
 copy_if_present ddprof-lib/build/classes/java/main classes
 
 COMMIT="$(git -C "$ROOT" rev-parse HEAD)"

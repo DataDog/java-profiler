@@ -226,7 +226,7 @@ Clone mode (the default) builds the committed HEAD of the checkout that contains
 
 ### `export-coverage-cell.sh`
 
-Copies the reports, JaCoCo data and classes of a native `:ddprof-lib:coverageReport -PenableCoverage` run into a directory that `merge-coverage.sh` reads, and writes its `cell.properties` last (`--libc`, `--arch`, `--jdk`, `--gradle-exit`, optional `--tests`). It replaces an earlier export in `--out`, skips outputs the run did not produce, and takes the commit from `HEAD`. The `coverage` GitHub workflow calls it; `run-containers-tests.sh --coverage-out` does the same export inside the container.
+Copies the reports, JaCoCo data and classes of a native `:ddprof-lib:coverageReport -PenableCoverage` run into a directory that `merge-coverage.sh` reads, and writes its `cell.properties` last (`--libc`, `--arch`, `--jdk`, `--gradle-exit`, optional `--tests`). It replaces an earlier export in `--out`, skips outputs the run did not produce, and takes the commit from `HEAD`. With `--since=FILE` (a file touched just before the Gradle run) it exports only reports and JaCoCo data written after that file, so a run that failed early in a reused checkout does not export an earlier run's data; the CI cell action uses it. The `coverage` GitHub workflow calls it; `run-containers-tests.sh --coverage-out` does the same export inside the container.
 
 ### `merge-coverage.sh`
 
