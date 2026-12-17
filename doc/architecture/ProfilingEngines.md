@@ -98,7 +98,7 @@ Profiler::start()
 
 - The wall engine is enabled before its thread starts because
   `timerLoopCommon()` checks `_enabled` once on entry and returns if it is
-  false (`wallClock.h:50`, the EM_WALL branch of `Profiler::start()`).
+  false (the EM_WALL branch of `Profiler::start()`).
 - The CPU engine is enabled last (`Profiler::enableCpuEngine()`). CPU handlers check
   `_enabled` on every signal, so nothing is lost by enabling late. It is not
   enabled when its own `start()` failed, even if another mode activated, so fds
@@ -134,9 +134,13 @@ Profiler::start()
    which only `unregisterThread()` closes; the wall engines and `ITimer` have
    no `unregisterThread()`. Only a CPU engine's `start()` replaces its table:
    `CTimer` under `ThreadTablesFreeze`, `PerfEvents` without it (PROF-16359).
-4. Then, in order: `_alloc_engine->stop()`, reference-chain teardown,
-   `malloc_tracer.stop()`, the socket sampler, `_wall_engine->stop()`,
-   `_cpu_engine->stop()`.
+4. Then, in order: allocation, reference-chain teardown, native malloc, the
+   socket sampler, wall-clock and CPU teardown. Engine stops use `_activated_mask`,
+   not the requested mask: a mixed-success start must not stop an engine that failed.
+
+Stop deactivates the thread-registry recording projection after engine teardown.
+`rollBackStart()` also deactivates it on each post-JFR start failure, including a
+CPU registration-drain failure; its existing signal-drain preconditions still apply.
 
 `Profiler::check()` runs the same selection and calls each engine's `check()`
 without starting anything. It runs only while the profiler is `IDLE`
@@ -507,25 +511,32 @@ to ASGCT with a warning.
 
 ### `BaseWallClock` timer loop
 
-`BaseWallClock::start()` (`wallClock.cpp:308`) sets `_interval` (default
+`BaseWallClock::start()` (`wallClock.cpp`) sets `_interval` (default
 `DEFAULT_WALL_INTERVAL`, 50 ms) and `_reservoir_size` (default
 `DEFAULT_WALL_THREADS_PER_TICK`, 16; see `arguments.h:29-31`). It then calls
 the subclass `initialize()`, which installs the `SIGVTALRM` handler, and
-creates the timer thread. `timerLoopCommon()` (`wallClock.h:49`) runs:
+creates the timer thread. `timerLoopCommon()` runs:
 
 ```
 loop while _running:
   collectThreads(threads)       ThreadFilter::collect() if the filter is on,
                                 else OS::listThreads() minus self and the
                                 Libraries refresher thread
-  NativeMem::record(NM_WALLCLOCK, change_in_capacity * sizeof(entry))
-  sample = ReservoirSampler(threads)     at most _reservoir_size threads
+  account vector-capacity changes in NM_WALLCLOCK
+  sample = ReservoirSampler(threads)   at most _reservoir_size threads
   for each: sampleThreads(t)    OS::sendSignalWithCookie(tid, SIGVTALRM,
                                 SignalCookie::wallclock())
-  update WallClockEpochEvent; emit it on change or every >= 1 s
+  update WallClockEpochEvent; emit it on a pool or outcome change, or every >= 1 s
   period = normal(interval, interval/10), clamped to [1, 2*interval-1] ns
   deadline = nextWallClockTick(deadline, period, now); sleep until deadline
 ```
+
+The loop sleeps until an absolute deadline (`WallClockTimer`), so per-tick work
+and wake lateness shorten the next wait instead of lengthening the period. A tick
+less than one period late fires at once and keeps the schedule; a tick one full
+period late waits one period from now, so at most one extra tick fires at once
+and missed opportunities are never replayed in a catch-up burst. Optional fixed-size phase diagnostics are emitted after join; see
+[SamplerPerfCounters](../reference/SamplerPerfCounters.md#wall-timer-cadence-and-phase-diagnostics).
 
 Both context-filtered and unfiltered prechecks run **after** uniform reservoir
 selection, so timer suppression and registry lookups visit at most the reservoir
@@ -533,7 +544,33 @@ size. Suppressed selections consume capacity and count in `numSuccessfulSamples`
 just like signals suppressed by the handler; failed sends do not count. This keeps
 `samplePoolSize / numSuccessfulSamples` upscaling consistent with selection
 probability. `samplePoolSize` includes all collected candidates, and
-`numSuppressedSampledRun` reports suppression separately. There is no backfill.
+`numSuppressedSampledRun` reports suppression separately. It is the total for
+all passes of the epoch. A suppression never closes an epoch. There is no backfill.
+Retained blocked units keep each epoch window's start tick and serialize at that
+tick. This requires consumers to scale by the sample timestamp's epoch, not flush
+time. Mixed-window tails serialize separately; same-window periodic weights can
+compact. Closed epoch metadata follows pending segments across dumps; see
+[JfrIntegration](JfrIntegration.md#event-encoding).
+
+Deferred publication and periodic matching read the epoch under their acquired
+recording stripe. Contention records normally. A weight-1 observation keeps its
+serialization timestamp; only a roll-up uses the matching pending window start.
+
+The normal timer holds an epoch mutex during each pass, not during sleep.
+After rotating the dictionaries, dump takes that mutex, then all stripes, and settles
+the open window before sealing.
+Timer exit settles the final window. Signals never access this mutex or timer state.
+
+A changed population closes the preceding window before dispatch. Changed send
+results close it with its prior statistics before installing the new counts.
+The new counts open the next window. They do not close it in the same pass.
+With unchanged population, failures discovered later in a pass can leave
+pass-straddling units coalesced under the prior success ratio. For example,
+16/16 to 16/14 gives the straddling units about 12.5% attribution error. The writer
+cannot split those already-coalesced units retroactively. Stable-window compaction
+is retained; epochs are not emitted unconditionally on every timer pass.
+`wc_unowned_blocked_tail_recorded` counts successful deferred-segment writes,
+not ordinary periodic samples or failed writes.
 
 The timer's TID metadata lookup inspects at most 256 hash buckets per candidate,
 including tombstones. Exhaustion increments `wc_precheck_registry_probe_exhausted`
@@ -553,55 +590,54 @@ Registry identity survives recording restarts until thread teardown. A new
 unfiltered epoch invalidates suppression state, which the owner resets lazily
 on its next hook; an open logical context survives that refresh, and matching
 context exits still work while stopped or stale. Context-filtered starts instead
-clear membership and eagerly reset all tracker slots. Context entry/exit drops
-unowned deferred tails: original context attributes are not retained with them.
+clear membership and eagerly reset all tracker slots. Same-recording context transitions retain unowned deferred tails with their
+original fields; see [TLSContext](TLSContext.md#retained-unowned-wall-context).
 
 Timer backing capacity is accounted with allocation deltas and retracted on exit,
 not by replacing the shared `NM_WALLCLOCK` gauge. The tracker stores its per-slot
-state in 256-slot chunks, indexed like the `ThreadFilter` chunks. Registry registration
-allocates the chunk of the registered slot under the registry lock. A chunk is
-release-published once and kept until destruction. Signal-handler and timer lookups
-acquire-load the chunk pointer; an unallocated chunk reads as no state. Full resets
-visit only allocated chunks. In-flight owner hooks can
-carry slot IDs across `stop()`, so the backing outlives the recording; it is charged
+state and context sidecars in 256-slot chunks, indexed like the `ThreadFilter` chunks.
+Registry registration allocates the registered slot's block chunk, and its context chunk
+while unowned context retention is enabled, under the registry lock. A chunk is
+release-published once and kept until tracker destruction. Signal-handler and timer
+lookups acquire-load the chunk pointer; an unallocated chunk reads as no state.
+Full resets and root walks visit only allocated chunks; each block chunk holds the root
+bits of its own slots, so a root never names an unallocated chunk. In-flight owner hooks
+can carry slot IDs across `stop()`, so this backing outlives the recording; it is charged
 to its own `NM_WALL_BLOCK_TRACKER` category because `NM_WALLCLOCK` reads 0 when idle.
-Allocation failure leaves suppression inactive for that chunk; a later registration
-of a slot in it retries.
-
-The loop sleeps until an absolute deadline, so per-tick work and `nanosleep`
-overshoot do not lengthen the average period. A tick less than one period late
-fires at once and keeps the schedule. A tick one full period late waits one
-period from now.
+Block-chunk allocation failure leaves suppression inactive for that chunk; a later
+registration of a slot in it, or a context-filtered start while it holds a live owner,
+retries.
+Context boundaries skip clean owned-run writes and retain unowned context and epoch segments.
 
 `stop()` clears `_running`, wakes the thread with `pthread_kill(WAKEUP_SIGNAL)`
-(`SIGIO`, `os.h:23`), and joins it (`wallClock.cpp:330-339`).
+(`SIGIO`, `os.h`), and joins only a timer thread that was successfully created.
 
 ### Signal delivery per platform
 
 | Platform | Sender | Origin check |
 |----------|--------|--------------|
-| Linux | `rt_tgsigqueueinfo` with `SI_QUEUE` and the cookie in `sival_ptr` (`os_linux.cpp:411`) | Accept only `SI_QUEUE` with the wallclock cookie (`wallClock.cpp:211`) |
+| Linux | `rt_tgsigqueueinfo` with `SI_QUEUE` and the cookie in `sival_ptr` (`OS::sendSignalWithCookie`, `os_linux.cpp`) | Accept only `SI_QUEUE` with the wallclock cookie (`wallClock.cpp`) |
 | macOS | Raw per-thread signal syscall; no cookie (`os_macos.cpp:304-329`) | `shouldProcessSignal()` always returns true (`os_macos.cpp:339`) |
 
 ### Handler
 
-`WallClockASGCT::sharedSignalHandler()` (`wallClock.cpp:205`) follows the
+`WallClockASGCT::sharedSignalHandler()` follows the
 common skeleton and then:
 
 - Applies the optional `wallprecheck` once-per-run suppression for threads
   with no active trace context (`prepareWallPrecheck()`,
-  `wallClock.cpp:94`). This can suppress a sample, or weight an "unowned
+  `wallClock.cpp`). This can suppress a sample, or weight an "unowned
   blocked" sample.
 - With `_collapsing`, reuses a cached call-trace ID keyed on PC, SP, and span
   context, which skips the unwind and increments `SKIPPED_WALLCLOCK_UNWINDS`
-  (`wallClock.cpp:266-281`).
+  (`wallClock.cpp`).
 - Sets the thread state from `getOSThreadState()`. When that state is
   `UNKNOWN`, it uses `inSyscall(ucontext)` to choose between `SYSCALL` and
   `RUNNABLE`.
 - Calls `recordSample(..., BCI_WALL, ...)`.
 
 `WallClockJvmti` is identical except that it calls `recordSampleDelegated()`
-with `ucontext = nullptr` and has no collapsing (`wallClock.cpp:448-493`).
+with `ucontext = nullptr` and has no collapsing (`wallClock.cpp`).
 
 ### `J9WallClock` (`j9/j9WallClock.cpp`)
 
@@ -833,9 +869,10 @@ The engines above feed it: `PerfEvents` reports its tid-indexed event table
 (up to `pid_max × sizeof(PerfEvent)` bytes, two cache lines per slot; address
 space) and the per-thread ring pages (resident) as `NM_PERF`, `CTimer` reports
 its tid-indexed timer table (up to `pid_max × 4` bytes, `pid_max × sizeof(int)`;
-address space) as `NM_CTIMER`, `timerLoopCommon()` reports `NM_WALLCLOCK`,
-`WallClockBlockTracker` reports `NM_WALL_BLOCK_TRACKER`, and `LivenessTracker`
-reports `NM_LIVENESS`.
+address space) as `NM_CTIMER`, `timerLoopCommon()` accounts its candidate-vector capacity under `NM_WALLCLOCK`,
+`WallClockBlockTracker` reports its lazy slots and retained-context chunks as
+`NM_WALL_BLOCK_TRACKER`, and `LivenessTracker` reports `NM_LIVENESS`; see
+[ProfilerMemoryRequirements](../reference/ProfilerMemoryRequirements.md#9-native-owners-and-retained-context-storage).
 
 Unlike the other categories, the two tid-indexed tables are allocated address
 space, not resident memory: each is `calloc`ed at `pid_max` slots, but only the
