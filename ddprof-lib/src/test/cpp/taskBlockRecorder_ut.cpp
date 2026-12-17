@@ -1724,6 +1724,18 @@ TEST_F(VirtualParkExitTest, ExitBeforeTheRecordingStartAndHugeElapsedAreRejected
   EXPECT_EQ(0, g_virtual_record_calls.load());
 }
 
+TEST_F(VirtualParkExitTest, ParkEndedBeforeARestartIsRejectedEvenIfTheNewRecordingIsLonger) {
+  u64 end = RECORDING_START + TSC::frequency();  // sampled before the restart below
+  u64 restart = end + TSC::frequency();
+  Profiler::instance()->setTaskBlockStartTicksForTest(restart);
+  EXPECT_FALSE(recordVirtualParkExit(1, nullptr, identity, tenMillisNanos(), 0, 0, end));
+  EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_VIRTUAL_SKIPPED_BEFORE_RECORDING));
+  EXPECT_EQ(0, g_virtual_record_calls.load());
+  // A late end stamp, after the new recording ran longer than the park, would have fit inside it.
+  EXPECT_TRUE(recordVirtualParkExit(1, nullptr, identity, tenMillisNanos(), 0, 0,
+                                    restart + TSC::frequency()));
+}
+
 TEST_F(VirtualParkExitTest, ShortParkIsCountedTooShort) {
   u64 end = RECORDING_START + TSC::frequency();
   EXPECT_FALSE(recordVirtualParkExit(1, nullptr, identity, 500 * 1000, 0, 0, end));

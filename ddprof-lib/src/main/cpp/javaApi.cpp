@@ -670,6 +670,9 @@ Java_com_datadoghq_profiler_JavaProfiler_virtualParkExit0(
   if (current == nullptr || !Profiler::instance()->taskBlockEnabled()) {
     return JNI_FALSE;
   }
+  // Sampled before the name copy: a stop()/start() during it must find the park ended before the
+  // new recording began, not stamped with a later end that fits inside it.
+  const u64 end_ticks = TSC::ticks();
   // GetStringRegion copies into this frame without allocating. JFR strings are standard UTF-8,
   // unlike GetStringUTFRegion's modified UTF-8, so the name is encoded here (at most 3 bytes/unit).
   constexpr jsize VIRTUAL_THREAD_NAME_CHARS = 128;
@@ -688,7 +691,7 @@ Java_com_datadoghq_profiler_JavaProfiler_virtualParkExit0(
   return recordVirtualParkExit(current->tid(), thread, identity,
                                elapsedNanos > 0 ? static_cast<u64>(elapsedNanos) : 0,
                                static_cast<u64>(blocker),
-                               static_cast<u64>(unblockingSpanId))
+                               static_cast<u64>(unblockingSpanId), end_ticks)
              ? JNI_TRUE
              : JNI_FALSE;
 }

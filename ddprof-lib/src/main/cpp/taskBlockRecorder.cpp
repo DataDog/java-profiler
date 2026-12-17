@@ -263,7 +263,6 @@ bool recordVirtualParkExit(int tid, jthread thread, const VirtualThreadIdentity&
   // start tick between the check below and the write.
   TaskBlockActivity activity;
   if (!activity.active() || !profiler->taskBlockEnabled()) return false;
-  if (end_ticks == 0) end_ticks = TSC::ticks();
   u64 recording_start = profiler->taskBlockStartTicks();
   u64 elapsed_ticks = nanosToTicks(elapsed_nanos);
   if (end_ticks < recording_start || end_ticks - recording_start < elapsed_ticks) {
