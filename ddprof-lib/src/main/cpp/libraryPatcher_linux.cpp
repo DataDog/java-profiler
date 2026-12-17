@@ -1213,7 +1213,7 @@ static bool socket_imports_writable(CodeCache* lib) {
 
 // The loader walk owns the headers and pathname until the callback returns.
 static bool mappingMatches(const CodeCache* lib, char* loader_name = nullptr) {
-  if (lib->imageBase() == nullptr) return false;
+  if (lib->imageBase() == nullptr || lib->imageFingerprint() == 0) return false;
   struct Query {
     const CodeCache* lib;
     char* loader_name;
@@ -1221,10 +1221,19 @@ static bool mappingMatches(const CodeCache* lib, char* loader_name = nullptr) {
   return dl_iterate_phdr([](struct dl_phdr_info* info, size_t, void* data) {
     Query* query = static_cast<Query*>(data);
     const CodeCache* lib = query->lib;
-    if (loadedObjectBase(info) != reinterpret_cast<uintptr_t>(lib->imageBase())) return 0;
+    uintptr_t min_vaddr = UINTPTR_MAX;
+    for (int i = 0; i < info->dlpi_phnum; i++) {
+      if (info->dlpi_phdr[i].p_type == PT_LOAD) {
+        min_vaddr = std::min(min_vaddr, static_cast<uintptr_t>(info->dlpi_phdr[i].p_vaddr));
+      }
+    }
+    if (min_vaddr == UINTPTR_MAX ||
+        ((info->dlpi_addr + min_vaddr) & ~OS::page_mask) !=
+            reinterpret_cast<uintptr_t>(lib->imageBase())) return 0;
     // A loader alias may no longer exist; base plus layout identifies the slots.
-    // A cache without a fingerprint falls back to the backing file id.
-    if (!LoadedObjectIdentity(info).matches(lib)) return 2;
+    u64 fingerprint = Symbols::imageFingerprint(info->dlpi_phdr, info->dlpi_phnum,
+                                                 info->dlpi_addr);
+    if (fingerprint != lib->imageFingerprint()) return 2;
     if (query->loader_name != nullptr && info->dlpi_name != nullptr) {
       size_t length = strlen(info->dlpi_name);
       if (length < PATH_MAX) memcpy(query->loader_name, info->dlpi_name, length + 1);

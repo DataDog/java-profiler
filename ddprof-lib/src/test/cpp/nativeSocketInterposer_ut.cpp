@@ -1904,32 +1904,6 @@ TEST_F(LibraryPatcherSocketTransactionTest, PatchSkipsPinnedImageWithDifferentFi
   }, ::testing::ExitedWithCode(0), "");
 }
 
-// A cache without a fingerprint is identified by its backing file id.
-TEST_F(LibraryPatcherSocketTransactionTest, PatchUsesFileIdForCacheWithoutFingerprint) {
-  ASSERT_EXIT({
-    initializeFixture();
-    if (HasFatalFailure()) _exit(1);
-    ScopedNativeSocketInterposerActive interposer_active(true);
-    ScopedNativeSocketSamplerActive sampler_active(true);
-    ScopedHookOwnerPid owner(getpid());
-    const u64 file_id = libraries[0]->fileId();
-    ASSERT_NE(0u, file_id);
-    libraries[0]->setImageFingerprint(0);
-    libraries[0]->setFileId(file_id ^ 1);
-    LibraryPatcher::patch_socket_functions();
-    EXPECT_EQ(0, LibraryPatcher::socket_patch_count_for_test());
-    EXPECT_EQ(0, LibraryPatcher::socket_library_count_for_test());
-    expectImports(false, 1);
-
-    libraries[0]->setFileId(file_id);
-    ASSERT_TRUE(LibraryPatcher::patch_socket_functions());
-    EXPECT_EQ(2, LibraryPatcher::socket_patch_count_for_test());
-    expectImports(true, 1);
-    TearDown();
-    _exit(HasFailure() ? 1 : 0);
-  }, ::testing::ExitedWithCode(0), "");
-}
-
 TEST_F(LibraryPatcherSocketTransactionTest,
        PreSnapshotRefreshFailureCannotDisableSuccessfulOwnerStart) {
   for (bool start_sampler : {false, true}) {
