@@ -494,8 +494,9 @@ class BodyReadRetryTest(unittest.TestCase):
                 raise OSError("connection reset during body read")
 
         transport = testlib.FakeTransport([AlwaysFailingRead(200, [])] * 3)
-        with self.assertRaises(gate.ApiError):
+        with self.assertRaises(gate.ApiError) as raised:
             make_client(transport).read_statuses(SHA)
+        self.assertIsNone(raised.exception.http_status)
         self.assertEqual(len(transport.calls), 3)
 
     def test_non_retryable_4xx_body_read_failure_gets_exactly_one_attempt(self):
@@ -507,8 +508,9 @@ class BodyReadRetryTest(unittest.TestCase):
                 raise OSError("connection reset during body read")
 
         transport = testlib.FakeTransport([FailingRead(404)])
-        with self.assertRaises(gate.ApiError):
+        with self.assertRaises(gate.ApiError) as raised:
             make_client(transport).list_open_main_prs()
+        self.assertEqual(raised.exception.http_status, 404)
         self.assertEqual(len(transport.calls), 1)
 
     def test_retryable_5xx_body_read_failure_keeps_retrying(self):
@@ -520,8 +522,9 @@ class BodyReadRetryTest(unittest.TestCase):
                 raise OSError("connection reset during body read")
 
         transport = testlib.FakeTransport([FailingRead(503)] * 3)
-        with self.assertRaises(gate.ApiError):
+        with self.assertRaises(gate.ApiError) as raised:
             make_client(transport).list_open_main_prs()
+        self.assertEqual(raised.exception.http_status, 503)
         self.assertEqual(len(transport.calls), 3)
 
     def test_status_exactly_500_body_read_failure_still_retries(self):
