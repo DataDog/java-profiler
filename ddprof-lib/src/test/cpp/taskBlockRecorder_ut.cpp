@@ -1776,7 +1776,25 @@ TEST_F(VirtualParkExitTest, ParkEndedBeforeARestartDuringTheIdentityCopyIsReject
   Profiler::instance()->setTaskBlockStartTicksForTest(TSC::ticks() - 10 * TSC::frequency());
   int copy_millis = 20;  // longer than the 2 ms park, so a late end stamp would fit in the restart
   EXPECT_FALSE(recordVirtualParkExitFrom(1, nullptr, restartDuringIdentityCopy, &copy_millis,
-                                         2 * 1000 * 1000, 0, 0));
+                                         2 * 1000 * 1000, 0, 0, TSC::ticks()));
+  EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_VIRTUAL_SKIPPED_BEFORE_RECORDING));
+  EXPECT_EQ(0, g_virtual_record_calls.load());
+}
+
+TEST_F(VirtualParkExitTest, ParkEndSampledBeforeSlowCallerWorkIsRejectedAcrossARestart) {
+  Profiler::instance()->setTaskBlockStartTicksForTest(TSC::ticks() - 10 * TSC::frequency());
+  struct Source {
+    static bool fill(void*, VirtualThreadIdentity& identity) {
+      identity = VirtualThreadIdentity{9, "vt-9", 4};
+      return true;
+    }
+  };
+  const u64 end_ticks = TSC::ticks();
+  // A restart during the caller's TLS initialization, which then outlasts the 2 ms park.
+  Profiler::instance()->setTaskBlockStartTicksForTest(TSC::ticks());
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  EXPECT_FALSE(recordVirtualParkExitFrom(1, nullptr, Source::fill, nullptr, 2 * 1000 * 1000, 0, 0,
+                                         end_ticks));
   EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_VIRTUAL_SKIPPED_BEFORE_RECORDING));
   EXPECT_EQ(0, g_virtual_record_calls.load());
 }
@@ -1789,14 +1807,15 @@ TEST_F(VirtualParkExitTest, UndisturbedParkIsRecordedAfterTheIdentityCopy) {
       return true;
     }
   };
-  EXPECT_TRUE(recordVirtualParkExitFrom(5, nullptr, Source::fill, nullptr, tenMillisNanos(), 0, 0));
+  EXPECT_TRUE(recordVirtualParkExitFrom(5, nullptr, Source::fill, nullptr, tenMillisNanos(), 0, 0,
+                                        TSC::ticks()));
   EXPECT_EQ(1, g_virtual_record_calls.load());
   EXPECT_EQ(5, g_virtual_record_tid);
 }
 
 TEST_F(VirtualParkExitTest, FailedIdentityCopyDropsThePark) {
   EXPECT_FALSE(recordVirtualParkExitFrom(1, nullptr, failingIdentitySource, nullptr,
-                                         tenMillisNanos(), 0, 0));
+                                         tenMillisNanos(), 0, 0, TSC::ticks()));
   EXPECT_EQ(0, g_virtual_record_calls.load());
   EXPECT_EQ(0, Counters::getCounter(TASK_BLOCK_VIRTUAL_SKIPPED_BEFORE_RECORDING));
 }
