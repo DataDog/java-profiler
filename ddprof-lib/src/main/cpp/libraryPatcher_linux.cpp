@@ -136,6 +136,55 @@ LibraryPatcher::LiveLibraryWalk::LiveLibraryWalk(LiveLibraryCollector collect, v
   _live_count = 0;
 }
 
+// Image base of a loaded object as CodeCache::imageBase() records it: the
+// lowest PT_LOAD start, rounded down to a page. 0 when the object has none.
+static uintptr_t loadedObjectBase(const struct dl_phdr_info* info) {
+  uintptr_t min_vaddr = UINTPTR_MAX;
+  for (int i = 0; i < info->dlpi_phnum; i++) {
+    if (info->dlpi_phdr[i].p_type == PT_LOAD && info->dlpi_phdr[i].p_vaddr < min_vaddr) {
+      min_vaddr = info->dlpi_phdr[i].p_vaddr;
+    }
+  }
+  if (min_vaddr == UINTPTR_MAX) return 0;
+  return (info->dlpi_addr + min_vaddr) & ~OS::page_mask;
+}
+
+// Decides whether a CodeCache describes the loaded object reported by
+// dl_iterate_phdr(). The fingerprint decides whenever the cache has one: the
+// backing file does not identify the image, since a file can be replaced by a
+// different build that reuses the freed inode (and is then not parsed, because
+// its inode has been seen), and a relative or symlinked name may now resolve to
+// another file. Both values are computed lazily, at most once per object.
+class LoadedObjectIdentity {
+  const struct dl_phdr_info* _info;
+  u64 _fingerprint = 0;
+  u64 _file_id = 0;
+  bool _file_id_known = false;
+
+public:
+  explicit LoadedObjectIdentity(const struct dl_phdr_info* info) : _info(info) {}
+
+  bool matches(const CodeCache* lib) {
+    // glibc names the main executable "". It is never unloaded, so nothing else
+    // can occupy its image base.
+    if (_info->dlpi_name == nullptr || _info->dlpi_name[0] == '\0') return true;
+    if (lib->imageFingerprint() != 0) {
+      if (_fingerprint == 0) {
+        _fingerprint = Symbols::imageFingerprint(_info->dlpi_phdr, _info->dlpi_phnum, _info->dlpi_addr);
+      }
+      return lib->imageFingerprint() == _fingerprint;
+    }
+    if (!_file_id_known) {
+      struct stat st;
+      if (stat(_info->dlpi_name, &st) == 0) {
+        _file_id = CodeCache::makeFileId(major(st.st_dev) << 8 | minor(st.st_dev), st.st_ino);
+      }
+      _file_id_known = true;
+    }
+    return _file_id != 0 && lib->fileId() == _file_id;
+  }
+};
+
 // Visits the candidates that are the object being reported: the same image
 // base and the same image fingerprint, or the same backing file for a cache
 // without a fingerprint. The identity check rejects a stale CodeCache whose
@@ -155,50 +204,18 @@ int LibraryPatcher::visit_loaded_object(struct dl_phdr_info* info, size_t size, 
   }
   if (_live_count == 0) return 1;  // nothing to visit, end the walk
 
-  uintptr_t min_vaddr = UINTPTR_MAX;
-  for (int i = 0; i < info->dlpi_phnum; i++) {
-    if (info->dlpi_phdr[i].p_type == PT_LOAD && info->dlpi_phdr[i].p_vaddr < min_vaddr) {
-      min_vaddr = info->dlpi_phdr[i].p_vaddr;
-    }
-  }
-  if (min_vaddr == UINTPTR_MAX) return 0;
-  uintptr_t base = (info->dlpi_addr + min_vaddr) & ~OS::page_mask;
+  uintptr_t base = loadedObjectBase(info);
+  if (base == 0) return 0;
 
   LibraryRef* end = _live_refs + _live_count;
   LibraryRef* ref = std::lower_bound(_live_refs, end, base,
                                      [](const LibraryRef& r, uintptr_t b) { return r._base < b; });
   if (ref == end || ref->_base != base) return 0;
 
-  // glibc names the main executable "". It is never unloaded, so nothing else
-  // can occupy its image base.
-  bool main_executable = info->dlpi_name == nullptr || info->dlpi_name[0] == '\0';
-  // The fingerprint decides whenever the cache has one. The backing file does
-  // not identify the image: a file can be replaced by a different build that
-  // reuses the freed inode (and is then not parsed, because its inode has been
-  // seen), and a relative or symlinked name may now resolve to another file.
-  // Both are computed lazily, at most once per object.
-  u64 fingerprint = 0;
-  u64 file_id = 0;
-  bool file_id_known = false;
+  LoadedObjectIdentity identity(info);
   LiveLibraryVisitor visit = state->visit;
   for (; ref != end && ref->_base == base; ref++) {
-    bool same_image = main_executable;
-    if (!same_image && ref->_lib->imageFingerprint() != 0) {
-      if (fingerprint == 0) {
-        fingerprint = Symbols::imageFingerprint(info->dlpi_phdr, info->dlpi_phnum, info->dlpi_addr);
-      }
-      same_image = ref->_lib->imageFingerprint() == fingerprint;
-    } else if (!same_image) {
-      if (!file_id_known) {
-        struct stat st;
-        if (stat(info->dlpi_name, &st) == 0) {
-          file_id = CodeCache::makeFileId(major(st.st_dev) << 8 | minor(st.st_dev), st.st_ino);
-        }
-        file_id_known = true;
-      }
-      same_image = file_id != 0 && ref->_lib->fileId() == file_id;
-    }
-    if (same_image) {
+    if (identity.matches(ref->_lib)) {
       // The library may be a reload at the same address that is still
       // represented by this CodeCache (a reload is not re-parsed, its inode
       // has been seen), so its writability state cannot be trusted.
@@ -1093,6 +1110,28 @@ static bool mappingMatches(const CodeCache* lib) {
          info.dli_fbase == lib->imageBase();
 }
 
+struct PinnedImageProbe {
+  const CodeCache* lib;
+  bool matches;
+};
+
+static int probePinnedImage(struct dl_phdr_info* info, size_t, void* data) {
+  PinnedImageProbe* probe = static_cast<PinnedImageProbe*>(data);
+  if (loadedObjectBase(info) != reinterpret_cast<uintptr_t>(probe->lib->imageBase())) return 0;
+  probe->matches = LoadedObjectIdentity(info).matches(probe->lib);
+  return 1;
+}
+
+// The pin keeps the object mapped, so its identity is stable while the cached
+// slots are used. A different build reloaded at the same path and base must not
+// be patched through the old build's slot addresses. musl never unloads.
+static bool pinnedImageMatchesCache(const CodeCache* lib) {
+  if (OS::isMusl()) return true;
+  PinnedImageProbe probe = {lib, false};
+  dl_iterate_phdr(probePinnedImage, &probe);
+  return probe.matches;
+}
+
 #ifdef UNIT_TEST
 static std::atomic<LibraryPatcher::SocketPatchObserverForTest> socket_patch_observer{nullptr};
 
@@ -1283,6 +1322,9 @@ bool LibraryPatcher::patch_socket_functions(bool require_active,
                 lib->name());
       return disable_and_unpatch();
     }
+    if (!pinnedImageMatchesCache(lib)) {
+      continue;
+    }
     candidates.emplace_back(lib, std::move(protection), patch_count, target);
   }
 
@@ -1425,7 +1467,7 @@ int LibraryPatcher::patch_socket_import_for_test(CodeCache* lib, ImportId import
   (void)name;
   UnloadProtection protection(lib);
   if (retain_library &&
-      (!mappingMatches(lib) || !protection.isValid())) {
+      (!mappingMatches(lib) || !protection.isValid() || !pinnedImageMatchesCache(lib))) {
     return -1;
   }
   ExclusiveLockGuard locker(&_lock);
