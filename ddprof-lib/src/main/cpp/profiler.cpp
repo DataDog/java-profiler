@@ -1384,7 +1384,7 @@ Profiler::TaskBlockRecordResult Profiler::recordTaskBlock(
   }
 #endif
   CriticalSection cs;
-  RecordingStripe stripe(_locks, getLockIndex(tid));
+  RecordingStripe stripe(_locks, getLockIndex(tid), TASK_BLOCK_STRIPE_WAIT_NS);
   if (!stripe.owned()) {
     TASK_BLOCK_REJECTION(REJECT_STRIPE_BUSY, diagnostic, 0, rejection);
     return TaskBlockRecordResult::RECORD_FAILED;
