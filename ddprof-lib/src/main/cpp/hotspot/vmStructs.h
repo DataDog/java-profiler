@@ -135,6 +135,7 @@ T* cast_or_null(const void* ptr) {
     f(VMConstMethod,          MATCH_SYMBOLS("ConstMethod"))       \
     f(VMFlag,                 MATCH_SYMBOLS("JVMFlag", "Flag"))   \
     f(VMJavaFrameAnchor,      MATCH_SYMBOLS("JavaFrameAnchor"))   \
+    f(VMJavaThread,           MATCH_SYMBOLS("JavaThread"))        \
     f(VMKlass,                MATCH_SYMBOLS("Klass"))             \
     f(VMMethod,               MATCH_SYMBOLS("Method"))            \
     f(VMNMethod,              MATCH_SYMBOLS("nmethod"))           \
@@ -152,11 +153,12 @@ T* cast_or_null(const void* ptr) {
 // gHotSpotVMStructs / gHotSpotVMTypes in JDK 27 (JDK-8378985):
 //   - JavaThread::_cont_entry            -> _cont_entry_offset
 //   - StubRoutines::_cont_returnBarrier  -> _cont_return_barrier_addr
-//   - ContinuationEntry::_return_pc      -> _cont_entry_return_pc_addr
+//   - ContinuationEntry::_return_pc      -> _cont_entry_return_pc_field
 //   - ContinuationEntry::_parent         -> _cont_entry_parent_offset
-// On JDK <27 these stay at their default (-1 / nullptr).  The two stub
-// *addresses* (_cont_return_barrier, _cont_entry_return_pc) are separately
-// resolved via Itanium-mangled symbol lookup in resolveOffsets() so the
+// On JDK <27 these stay at their default (-1 / nullptr).  The stub
+// *addresses* (_cont_return_barrier, _cont_entry_return_pc, _cont_thaw) are
+// also resolved via Itanium-mangled symbol lookup in publishContEntryReturnPc()
+// and publishContStubs() so the
 // cont_returnBarrier / cont_entry_return_pc frame-boundary checks still work
 // on JDK 21-26; the _offset fields have no such fallback.  All entries are
 // intentionally excluded from verify_offsets() so a missing entry causes
@@ -169,8 +171,28 @@ T* cast_or_null(const void* ptr) {
         field_with_version(_cont_return_barrier_addr, address, 27, MAX_VERSION, MATCH_SYMBOLS("_cont_returnBarrier")) \
     type_end()                                                                     \
     type_begin(VMContinuationEntry, MATCH_SYMBOLS("ContinuationEntry"))           \
-        field_with_version(_cont_entry_return_pc_addr, address, 27, MAX_VERSION, MATCH_SYMBOLS("_return_pc")) \
+        field_with_version(_cont_entry_return_pc_field, address, 27, MAX_VERSION, MATCH_SYMBOLS("_return_pc")) \
         field_with_version(_cont_entry_parent_offset,  offset,  27, MAX_VERSION, MATCH_SYMBOLS("_parent"))    \
+    type_end()
+
+// Fields a supported build may not export, so they stay out of verify_offsets(). Callers treat -1
+// as unknown: continuation recovery assumes possible OSR and unknown stack arguments, and
+// VMNMethod::scopePc() decodes deoptimized frames from the handler pc, losing their inlined frames.
+#define DECLARE_OPTIONAL_TYPE_FIELD_DO(type_begin, field, field_with_version, type_end) \
+    type_begin(VMNMethod, MATCH_SYMBOLS("CompiledMethod", "nmethod"))                \
+        field_with_version(_nmethod_entry_bci_offset, offset, 21, MAX_VERSION, MATCH_SYMBOLS("_entry_bci")) \
+        field(_nmethod_orig_pc_offset, offset, MATCH_SYMBOLS("_orig_pc_offset"))                                    \
+        field_with_version(_nmethod_deopt_handler_address, offset, 9, 22, MATCH_SYMBOLS("_deopt_handler_begin"))    \
+        field_with_version(_nmethod_deopt_mh_handler_address, offset, 9, 22,                                        \
+                           MATCH_SYMBOLS("_deopt_mh_handler_begin"))                                                \
+        field_with_version(_nmethod_deopt_handler_offset, offset, 23, MAX_VERSION,                                  \
+                           MATCH_SYMBOLS("_deoptimize_offset", "_deopt_handler_offset",                             \
+                                         "_deopt_handler_entry_offset"))                                            \
+        field_with_version(_nmethod_deopt_mh_handler_offset, offset, 23, 25,                                        \
+                           MATCH_SYMBOLS("_deopt_mh_handler_offset"))                                               \
+    type_end()                                                                     \
+    type_begin(VMConstMethod, MATCH_SYMBOLS("ConstMethod"))                        \
+        field_with_version(_constmethod_stack_arg_slots_offset, offset, 21, MAX_VERSION, MATCH_SYMBOLS("_num_stack_arg_slots")) \
     type_end()
 
 /**
@@ -230,6 +252,9 @@ typedef void* address;
         field(_class_loader_data_offset, offset, MATCH_SYMBOLS("_class_loader_data"))                               \
         field(_methods_offset, offset, MATCH_SYMBOLS("_methods"))                                                   \
         field(_jmethod_ids_offset, offset, MATCH_SYMBOLS("_methods_jmethod_ids"))                                   \
+    type_end()                                                                                                      \
+    type_begin(VMInstanceKlass, MATCH_SYMBOLS("InstanceKlass"))                                                     \
+        field_with_version(_instance_klass_misc_flags_offset, offset, 11, 16, MATCH_SYMBOLS("_misc_flags"))         \
     type_end()                                                                                                      \
     type_begin(VMClassLoaderData, MATCH_SYMBOLS("ClassLoaderData"))                                                 \
         field(_class_loader_data_next_offset, offset, MATCH_SYMBOLS("_next"))                                       \
@@ -337,7 +362,9 @@ typedef void* address;
 #define DECLARE_INT_CONSTANTS_DO(constant, constant_with_version)                 \
     constant(frame, entry_frame_call_wrapper_offset)                             \
     constant_with_version(ConstMethod, _has_linenumber_table, 8, 20)             \
-    constant_with_version(ConstMethodFlags, _misc_has_linenumber_table, 21, MAX_VERSION)
+    constant_with_version(ConstMethodFlags, _misc_has_linenumber_table, 21, MAX_VERSION) \
+    constant_with_version(InstanceKlass, _misc_is_anonymous, 11, 11)             \
+    constant_with_version(InstanceKlass, _misc_is_unsafe_anonymous, 12, 16)
 
 #define DECLARE_LONG_CONSTANTS_DO(constant, constant_with_version)  \
     constant_with_version(markWord, klass_shift, 24, MAX_VERSION)   \
@@ -411,6 +438,9 @@ class VMStructs {
     static bool _has_native_thread_id;
     static bool _can_dereference_jmethod_id;
     static bool _compact_object_headers;
+    // HotSpot's CheckJNICalls flag: gates the mirror-read skip and marks
+    // complete-frame PCs unknown for the continuation-entry decoders.
+    static bool _check_jni_calls;
     // What an inflated compact mark holds, derived from the UseObjectMonitorTable flag.
     enum class InflatedMark { Unknown, MonitorPointer, Header };
     enum class BoolFlag { Absent, NotBool, False, True };
@@ -445,7 +475,10 @@ class VMStructs {
     static unsigned char _unsigned5_base;
     static const void* _call_stub_return;
     static const void* _cont_return_barrier;
+    static const void* _cont_thaw;
+    static int _cont_entry_thread_offset;
     static const void* _cont_entry_return_pc;
+    static address _cont_entry_return_pc_addr;
     static VMNMethod*  _enter_special_nm;
     static const void* _interpreter_start;
     static VMNMethod* _interpreter_nm;
@@ -472,6 +505,7 @@ class VMStructs {
 
     DECLARE_TYPE_FIELD_DO(DO_NOTHING, DECLARE_TYPE_FIELD, DECLARE_TYPE_FIELD_WITH_VERSION, DO_NOTHING)
     DECLARE_V27_TYPE_FIELD_DO(DO_NOTHING, DECLARE_TYPE_FIELD, DECLARE_TYPE_FIELD_WITH_VERSION, DO_NOTHING)
+    DECLARE_OPTIONAL_TYPE_FIELD_DO(DO_NOTHING, DECLARE_TYPE_FIELD, DECLARE_TYPE_FIELD_WITH_VERSION, DO_NOTHING)
 #undef DECLARE_TYPE_FIELD
 #undef DECLARE_TYPE_FIELD_WITH_VERSION
 #undef DO_NOTHING
@@ -491,6 +525,9 @@ class VMStructs {
 
     static jfieldID _eetop;
     static jfieldID _klass;
+    // java_lang_Class::_klass_offset: where the mirror stores its Klass*.
+    // fromJavaClass_or_null reads the mirror field directly through it.
+    static int _klass_mirror_offset;
     static intptr_t _env_offset;
     static void* _java_thread_vtbl[6];
 
@@ -521,6 +558,9 @@ class VMStructs {
 #endif
 
     static void resolveOffsets();
+    static void publishContEntryReturnPc();
+    static void publishContStubs();
+    static void initContEntryThreadOffset();
     static void patchSafeFetch();
     static void initJvmFunctions();
     static void initTLS(void* vm_thread);
@@ -562,6 +602,12 @@ class VMStructs {
         return _has_class_names;
     }
 
+    // With CheckJNICalls, enterSpecial's x64 cleanup on JDK 24 and 25 pushes RAX and calls
+    // into the VM, moving SP at PCs the continuation-entry decoders cannot place.
+    static bool checkJniCalls() {
+        return _check_jni_calls;
+    }
+
     static bool hasMethodStructs() {
         return _has_method_structs;
     }
@@ -594,18 +640,39 @@ class VMStructs {
     }
 
     static bool isContReturnBarrier(const void* pc) {
-        return _cont_return_barrier != nullptr && pc == _cont_return_barrier;
+        const void* barrier = __atomic_load_n(&_cont_return_barrier, __ATOMIC_ACQUIRE);
+        return barrier != nullptr && pc == barrier;
+    }
+
+    // Start of StubRoutines::cont_thaw, the stub enterSpecial calls to remount a continuation.
+    static bool isContThaw(const void* pc) {
+        const void* thaw = __atomic_load_n(&_cont_thaw, __ATOMIC_ACQUIRE);
+        return thaw != nullptr && pc == thaw;
+    }
+
+    // Re-reads the JVM's static: the enterSpecial wrapper can be generated after init.
+    static const void* contEntryReturnPc() {
+        // Acquire loads pair with publishContEntryReturnPc()'s release stores: VM::ready
+        // can run it again while an existing profiler instance is active.
+        const void** addr = (const void**)__atomic_load_n(&_cont_entry_return_pc_addr, __ATOMIC_ACQUIRE);
+        return addr != nullptr ? __atomic_load_n(addr, __ATOMIC_ACQUIRE)
+                : __atomic_load_n(&_cont_entry_return_pc, __ATOMIC_ACQUIRE);
     }
 
     // True when the bottom VT frame's return PC is cont_entry_return_pc, meaning all
     // VT frames are thawed (CPU-bound VT that never yielded).
     // Available on JDK 21+ via vmStructs or symbol fallback.
     static bool isContEntryReturnPc(const void* pc) {
-        return _cont_entry_return_pc != nullptr && pc == _cont_entry_return_pc;
+        const void* return_pc = contEntryReturnPc();
+        return return_pc != nullptr && pc == return_pc;
     }
 
-    static VMNMethod* enterSpecialNMethod() {
-        return _enter_special_nm;
+    static VMNMethod* enterSpecialNMethod();
+
+    // Inferred from a recognized return-barrier prefix, independently of the
+    // JDK 27 exported fields. Does not enable anchor or nested-entry handling.
+    static int contEntryThreadOffset() {
+        return __atomic_load_n(&_cont_entry_thread_offset, __ATOMIC_ACQUIRE);
     }
 
     // Datadog-specific extensions
@@ -742,12 +809,37 @@ DECLARE(VMClassLoaderData)
 DECLARE_END
 
 DECLARE(VMKlass)    
-    static VMKlass* fromJavaClass(JNIEnv* env, jclass cls) {
-        if (sizeof(VMKlass*) == 8) {
-            return VMKlass::cast((const void*)(intptr_t)env->GetLongField(cls, _klass));
-        } else {
-            return VMKlass::cast((const void*)(intptr_t)env->GetIntField(cls, _klass));
+    // Reads the mirror's Klass* without JNI: a jobject on HotSpot is a handle
+    // whose slot holds the oop, and the mirror stores its Klass* at
+    // java_lang_Class::_klass_offset. Keeps the fabricated jfieldID (_klass)
+    // away from -Xcheck:jni and from the JVMTI field-access-watch probe, which
+    // asserts a real field descriptor (fastdebug abort). Returns nullptr when
+    // VMStructs, the mirror, or the read makes the lookup unsafe; gated skips
+    // and failed reads are counted separately (VM_MIRROR_READ_SKIPPED /
+    // VM_MIRROR_READ_NULL).
+    static VMKlass* fromJavaClass_or_null(jclass cls) {
+        if (!VM::isHotspot() || _klass == nullptr || _check_jni_calls || cls == nullptr ||
+            _klass_mirror_offset < 0 || type_size() == 0) {
+            if (cls != nullptr) {
+                Counters::increment(VM_MIRROR_READ_SKIPPED);
+            }
+            return nullptr;
         }
+        const void* mirror = SafeAccess::load(reinterpret_cast<void**>(cls));
+        if (mirror == nullptr) {
+            Counters::increment(VM_MIRROR_READ_NULL);
+            return nullptr;
+        }
+        const void* raw = sizeof(VMKlass*) == 8
+            ? reinterpret_cast<const void*>(SafeAccess::load(
+                  reinterpret_cast<void**>(reinterpret_cast<uintptr_t>(mirror) + _klass_mirror_offset)))
+            : reinterpret_cast<const void*>(static_cast<uintptr_t>(SafeAccess::load32(
+                  reinterpret_cast<int32_t*>(reinterpret_cast<uintptr_t>(mirror) + _klass_mirror_offset))));
+        VMKlass* klass = VMKlass::cast_or_null(raw);
+        if (klass == nullptr) {
+            Counters::increment(VM_MIRROR_READ_NULL);
+        }
+        return klass;
     }
 
     static VMKlass* fromHandle(uintptr_t handle) {
@@ -815,10 +907,26 @@ DECLARE(VMKlass)
     }
 
     // Klass::_access_flags (an AccessFlags, i.e. one jint) into `*flags`, or
-    // false if the VM does not export it.
+    // false if the VM does not export it or the address is unreadable.
     bool accessFlags(uint32_t* flags) {
         if (_klass_access_flags_offset < 0) return false;
-        *flags = *(const uint32_t*)at(_klass_access_flags_offset);
+        return SafeAccess::safeCopy(flags, at(_klass_access_flags_offset), sizeof(*flags));
+    }
+
+    // InstanceKlass::_misc_flags anonymous bit (JDK 11 _misc_is_anonymous,
+    // JDK 12-16 _misc_is_unsafe_anonymous). Caller must pass an InstanceKlass.
+    bool isAnonymous(bool* out) {
+        int mask = _InstanceKlass__misc_is_anonymous != -1
+            ? _InstanceKlass__misc_is_anonymous
+            : _InstanceKlass__misc_is_unsafe_anonymous;
+        if (_instance_klass_misc_flags_offset < 0 || mask == -1) {
+            return false;
+        }
+        uint16_t misc = 0;
+        if (!SafeAccess::safeCopy(&misc, at(_instance_klass_misc_flags_offset), sizeof(misc))) {
+            return false;
+        }
+        *out = (misc & static_cast<uint16_t>(mask)) != 0;
         return true;
     }
 
@@ -1072,6 +1180,15 @@ DECLARE(VMConstantPool)
 DECLARE_END
 
 DECLARE(VMConstMethod)
+    // ConstMethod::_num_stack_arg_slots is read from JDK 21, when the JVM exports it.
+    static bool hasStackArgSlots() { return _constmethod_stack_arg_slots_offset >= 0; }
+
+    // ConstMethod stores 4-byte VMReg slots; compiled frames round to whole machine words.
+    int stackArgWords() const {
+        if (!hasStackArgSlots()) return -1;
+        unsigned short slots = *(const unsigned short*)at(_constmethod_stack_arg_slots_offset);
+        return (slots + 1) / 2;
+    }
     inline VMConstantPool* constants_or_null() const;
     inline VMSymbol* name() const;
     inline VMSymbol* signature() const;
@@ -1109,6 +1226,9 @@ DECLARE(VMMethod)
     }
 
     inline VMConstMethod* constMethod_or_null() const;
+    // Reads the _constMethod slot with SafeAccess: this Method* must be non-null but may be
+    // bogus. nullptr if the slot holds no plausible pointer; the ConstMethod is not checked.
+    inline VMConstMethod* readableConstMethod() const;
     inline VMNMethod* code();
 
     static bool check_jmethodID(jmethodID id);
@@ -1124,6 +1244,28 @@ static inline bool startsWith(const char* s, const char (&pattern)[N]) {
 }
 
 DECLARE(VMNMethod)
+    // True unless the nmethod is known to be a standard entry: a missing entry BCI
+    // offset counts as possible OSR, so callers skip argument-based recovery.
+    bool mayBeOsr() const {
+        if (_nmethod_entry_bci_offset < 0) return true;
+        return *(const int*)at(_nmethod_entry_bci_offset) != -1;
+    }
+
+    // ContinuationEntry::bottom_sender_sp() subtracts stack arguments and aligns down
+    // to 16 bytes. enterSpecial's frame size includes its saved FP and return PC.
+    uintptr_t continuationEntryFP(uintptr_t sp, int stack_args) {
+        int frame_size = frameSize();
+        // A reference occupies one of the JVM's 255 parameter slots but a full
+        // machine word on the stack; allow that limit plus alignment padding.
+        if (frame_size < 4 || frame_size > 256 || (frame_size & 1) != 0 ||
+                stack_args < 0 || stack_args > 256 || (sp & 15) != 0) {
+            return 0;
+        }
+        uintptr_t words = ((stack_args + 1) & ~1) + frame_size - 2;
+        if (sp > UINTPTR_MAX - words * sizeof(uintptr_t)) return 0;
+        return sp + words * sizeof(uintptr_t);
+    }
+
     int size() {
         assert(_blob_size_offset >= 0);
         return *(int*) at(_blob_size_offset);
@@ -1248,6 +1390,36 @@ DECLARE(VMNMethod)
     }
 
     int findScopeOffset(const void* pc);
+
+    // True if pc is a deopt handler entry that frame::deoptimize() writes over
+    // the return address of a frame of this nmethod still on a stack.
+    bool isDeoptPc(const void* pc) {
+        // JDK 8 and 23+ use offsets from the nmethod header. JDK 8's MH handler is not mapped on
+        // any architecture: aarch64 JDK 8 keeps the unextended sp of an MH call site in fp, not sp.
+        if (_nmethod_deopt_handler_offset >= 0) {
+            return pc == at(*reinterpret_cast<const int*>(at(_nmethod_deopt_handler_offset))) ||
+                   (_nmethod_deopt_mh_handler_offset >= 0 &&
+                    pc == at(*reinterpret_cast<const int*>(at(_nmethod_deopt_mh_handler_offset))));
+        }
+        return (_nmethod_deopt_handler_address >= 0 &&
+                pc == *reinterpret_cast<const void* const*>(at(_nmethod_deopt_handler_address))) ||
+               (_nmethod_deopt_mh_handler_address >= 0 &&
+                pc == *reinterpret_cast<const void* const*>(at(_nmethod_deopt_mh_handler_address)));
+    }
+
+    // The pc to decode the scopes of a frame of this nmethod at pc. sp must be the frame's unextended
+    // sp, the base of HotSpot's orig_pc_addr(). A deopt handler pc has no PcDesc: decode from the saved
+    // original pc, unless it is outside this nmethod (null included) or in its prologue.
+    const void* scopePc(const void* pc, uintptr_t sp) {
+        if (_nmethod_orig_pc_offset < 0 || !isDeoptPc(pc)) {
+            return pc;
+        }
+        // Read without synchronization: a deoptimization racing this walk can leave the slot stale.
+        // SafeAccess and the bounds checks keep the read safe; at worst one sample shows wrong frames.
+        const void* original_pc = SafeAccess::load(
+            reinterpret_cast<void**>(sp + *reinterpret_cast<const int*>(at(_nmethod_orig_pc_offset))));
+        return contains(original_pc) && isFrameCompleteAt(original_pc) ? original_pc : pc;
+    }
 DECLARE_END
 
 class CodeHeap : VMStructs {

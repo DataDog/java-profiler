@@ -115,6 +115,7 @@ bool FrontierTable::insert(jlong tag, jlong parent_tag, u32 referrer_klass,
       _table[idx].root_report_attempt = 0;
       _table[idx].root_report_kind_mask = 0;
       _table[idx].root_report_sweep_attempt = 0;
+      _table[idx].root_report_sweep_actions = 0;
       _table[idx].anchor_rotation_flags = 0;
       _table[idx].class_tag = class_tag;
       _table[idx].leak_tag = 0;
@@ -224,7 +225,8 @@ void FrontierTable::updateRootKind(jlong tag, u8 root_kind) {
 
 void FrontierTable::markRootReportObserved(jlong tag, u8 root_kind,
                                            u32 attempt_id,
-                                           bool static_sweep) {
+                                           bool static_sweep,
+                                           u8 sweep_actions) {
   u8 kind_bit = root_kind == JVMTI_HEAP_REFERENCE_STATIC_FIELD
                     ? FrontierRootReport::STATIC_FIELD_MASK
                     : root_kind == JVMTI_HEAP_REFERENCE_JNI_GLOBAL
@@ -237,32 +239,26 @@ void FrontierTable::markRootReportObserved(jlong tag, u8 root_kind,
   }
   int idx = (int)(tag - 1);
   if (static_sweep) {
-    // +1 with 0 reserved for never-stamped; two ids 65,535 apart share a bucket (bounded,
-    // one missed staging), but a fresh entry never false-matches an unstamped slot.
-    const u16 sweep_seq = (u16)((attempt_id & 0xFFFF) % 65535U + 1U);
+    if (sweep_actions == 0) {
+      return;
+    }
     {
       SharedLockGuard guard(&_table_lock);
-      if (idx >= _table_size) {
-        return;
-      }
-      const bool chain_attached = _table[idx].parent_tag != 0;
-      if (chain_attached
-              ? (u32)_table[idx].referrer_class_tag == attempt_id
-              : _table[idx].root_report_sweep_attempt == sweep_seq) {
+      if (idx >= _table_size ||
+          (_table[idx].root_report_sweep_attempt == attempt_id &&
+           (_table[idx].root_report_sweep_actions & sweep_actions) ==
+               sweep_actions)) {
         return;
       }
     }
     ExclusiveLockGuard guard(&_table_lock);
     if (idx < _table_size) {
-      // The sweep stamp never touches root_report_attempt: a root-attached write there
-      // would displace the enumeration stamp and restage the weaker JNI-global report on
-      // every retry (the starvation the stamp machinery prevents). Chain-attached
-      // entries keep the referrer_class_tag stamp - reconstructChain never reads that
-      // field on a parented entry.
-      if (_table[idx].parent_tag != 0) {
-        _table[idx].referrer_class_tag = (jlong)attempt_id;
+      // Never touches root_report_attempt so sweep stamps cannot displace enumeration stamps.
+      if (_table[idx].root_report_sweep_attempt == attempt_id) {
+        _table[idx].root_report_sweep_actions |= sweep_actions;
       } else {
-        _table[idx].root_report_sweep_attempt = sweep_seq;
+        _table[idx].root_report_sweep_attempt = attempt_id;
+        _table[idx].root_report_sweep_actions = sweep_actions;
       }
     }
     return;
@@ -292,9 +288,13 @@ bool FrontierTable::rootReportCompleted(jlong tag, u8 root_kind,
                                         bool retrying_incomplete,
                                         bool *weaker_root_noop,
                                         bool static_sweep,
-                                        u32 retry_base_id) {
+                                        u32 retry_base_id,
+                                        u8 *observed_sweep_actions) {
   if (weaker_root_noop != nullptr) {
     *weaker_root_noop = false;
+  }
+  if (observed_sweep_actions != nullptr) {
+    *observed_sweep_actions = 0;
   }
   if (tag <= 0 || tag - 1 >= (jlong)INT_MAX) {
     return false;
@@ -349,23 +349,27 @@ bool FrontierTable::rootReportCompleted(jlong tag, u8 root_kind,
     return false;
   }
   if (static_sweep && root_kind == JVMTI_HEAP_REFERENCE_STATIC_FIELD) {
-    // Chain-attached entries keep the referrer_class_tag stamp; root-attached entries keep
-    // the parallel u16 field (see markRootReportObserved). Low-16 comparisons match the stored
-    // truncation.
-    if (entry.parent_tag != 0) {
-      u32 stamped = (u32)entry.referrer_class_tag;
-      return anchor_indexed ||
-             (attempt_id != 0 && stamped == attempt_id) ||
-             (retrying_incomplete && previous_attempt_id != 0 &&
-              stamped == previous_attempt_id);
+    // Full 32-bit sweep attempt id prevents stale stamps from earlier laps aliasing into a later
+    // retry sequence window [retry_base_id, attempt_id].
+    const u32 stamped = entry.root_report_sweep_attempt;
+    const bool sweep_sequence_seen =
+        retrying_incomplete && retry_base_id != 0 && attempt_id != 0 &&
+        (retry_base_id & FrontierRootReport::STATIC_SWEEP_ATTEMPT_BIT) != 0 &&
+        (attempt_id & FrontierRootReport::STATIC_SWEEP_ATTEMPT_BIT) != 0 &&
+        retry_base_id <= attempt_id &&
+        stamped >= retry_base_id && stamped <= attempt_id;
+    const bool stamp_in_window =
+        (attempt_id != 0 && stamped == attempt_id) ||
+        (retrying_incomplete && previous_attempt_id != 0 &&
+         stamped == previous_attempt_id) ||
+        sweep_sequence_seen;
+    if (observed_sweep_actions != nullptr) {
+      *observed_sweep_actions =
+          anchor_indexed ? FrontierRootReport::SWEEP_ALL_ACTIONS
+                         : (stamp_in_window ? entry.root_report_sweep_actions
+                                            : 0);
     }
-    u16 stamped = entry.root_report_sweep_attempt;
-    u16 now_seq = (u16)((attempt_id & 0xFFFF) % 65535U + 1U);
-    u16 prev_seq = (u16)((previous_attempt_id & 0xFFFF) % 65535U + 1U);
-    return anchor_indexed ||
-           (attempt_id != 0 && stamped == now_seq) ||
-           (retrying_incomplete && previous_attempt_id != 0 &&
-            stamped == prev_seq);
+    return anchor_indexed || stamp_in_window;
   }
   u8 kind_bit = root_kind == JVMTI_HEAP_REFERENCE_STATIC_FIELD
                     ? FrontierRootReport::STATIC_FIELD_MASK
@@ -489,6 +493,12 @@ bool FrontierTable::improveChain(jlong tag, jlong parent_tag,
   ExclusiveLockGuard guard(&_table_lock);
   bool improved = false;
   if (idx < _table_size && depth > _table[idx].depth) {
+    // Reparenting changes the static-sweep action (root-attached REENLIST_ELIGIBLE ->
+    // chain-attached AT_RISK); clear the sweep stamp so a retry can stage AT_RISK.
+    if (parent_tag != 0) {
+      _table[idx].root_report_sweep_attempt = 0;
+      _table[idx].root_report_sweep_actions = 0;
+    }
     _table[idx].parent_tag = parent_tag;
     _table[idx].referrer_klass = referrer_klass;
     _table[idx].depth = depth;

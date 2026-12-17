@@ -100,9 +100,45 @@ private:
   int _static_field_sweep_cursor;
   int _static_field_retry_chunk_start = -1;
   u32 _static_field_retry_attempt_id = 0;
+  u32 _static_field_retry_base_attempt_id = 0;
+  // First class tag of the chunk pinned for retry, compared at retry completion to detect a
+  // loaded-class set change that shifted classes across the chunk boundary (0 = unknown).
+  jlong _static_field_retry_chunk_first_class_tag = 0;
+  // First class tag the NEXT sweep chunk is expected to start at, recorded when the cursor
+  // advances past a completing chunk; that chunk's first attempt compares it against the
+  // boundary it actually sees, catching class churn that moved the boundary class across the
+  // cursor between the chunks - invisible to the retry-completion guard (0 = no expectation:
+  // lap start, or the boundary class was untagged).
+  jlong _static_field_sweep_expected_boundary_tag = 0;
+  // Identity of the swept prefix [0, _static_field_sweep_prefix_len) of the lap, recorded when the
+  // cursor advances past a completing chunk and re-derived from the freshly sorted class list at
+  // every later attempt of the lap: an order-independent hash and count of the prefix's tagged
+  // classes. The boundary-tag proxies above only see the class AT the cursor, so a class unloading
+  // from the swept prefix while a newly loaded one sorts into it - boundary and class count both
+  // unchanged - is visible only here. Untagged classes are not part of the identity (fail-open,
+  // like the boundary tags). -1 length = nothing recorded (lap start, or a restart dropped it).
+  u64 _static_field_sweep_prefix_hash = 0;
+  jint _static_field_sweep_prefix_tagged = 0;
+  jint _static_field_sweep_prefix_len = -1;
 
   // Set when any chunk within the current lap (the cursor's walk from 0 back to 0) truncates.
   bool _static_field_sweep_cycle_truncated;
+
+  // Set for the rest of the lap once a chunk boundary is observed to have moved (at a
+  // re-truncation, a completing retry, or a chunk's first attempt against the expected boundary
+  // recorded at the previous chunk's advance): class churn can restore the recorded tag, so only
+  // a fresh lap from class 0 may publish this lap's completion.
+  bool _static_field_sweep_lap_boundary_shifted;
+
+  void clearStaticFieldSweepPrefix() {
+    _static_field_sweep_prefix_hash = 0;
+    _static_field_sweep_prefix_tagged = 0;
+    _static_field_sweep_prefix_len = -1;
+  }
+
+  // Pins the retried chunk's boundary class tag on its first failed attempt; a moved boundary on
+  // a later attempt latches the lap shift instead (see the definition).
+  void pinStaticFieldRetryBoundaryTag(jlong chunk_first_class_tag);
 
   // Per-call cap on how many classes admitStaticFieldRoots() includes in one FollowReferences call
   // - see that method's own comment.
@@ -618,24 +654,24 @@ private:
   size_t _pending_local_evictable_count = 0;
 
   // Shape of a class as an anchor candidate: does the class implement java/util/Collection or
-  // java/util/Map (directly or via superclasses/interfaces)? UNKNOWN_TRUNCATED preserves a bounded
-  // hierarchy walk that ended before all distinct classes could be examined.
+  // java/util/Map (directly or via superclasses/interfaces)? JNI IsAssignableFrom answers
+  // conclusively from the JVM's precomputed transitive supertype metadata, so every classified
+  // value is exact.
   enum class AnchorClassShape : u8 {
     UNKNOWN = 0,
     CONTAINER = 1,
-    NON_CONTAINER = 2,
-    UNKNOWN_TRUNCATED = 3
+    NON_CONTAINER = 2
   };
 
   // class tag -> AnchorClassShape, process-lifetime (class tags are never reused - the shared
   // class-tag allocator is deliberately not reset by restartSearch()).
   std::unordered_map<jlong, u8> _class_shape_cache;
 
-  // java/util/Collection and java/util/Map class tags, resolved once lazily by
-  // resolveContainerInterfaceTags() (0 = not yet resolved; a resolved value is NEGATIVE - class
-  // tags are a negative namespace, see classTagAllocator.h's header comment).
-  jlong _collection_iface_class_tag = 0;
-  jlong _map_iface_class_tag = 0;
+  // java/util/Collection and java/util/Map class objects, resolved once lazily by
+  // resolveContainerInterfaces() and held as JNI global refs for the tracker's lifetime (the
+  // same bootstrap interfaces as _cached_object_class; they never unload).
+  jclass _collection_iface_class = nullptr;
+  jclass _map_iface_class = nullptr;
 
   // Fair-rotation cursors (index POSITIONS, not tags) for the two cursor-fair tiers of
   // collectStaticFieldAnchorsForRotation(): _anchor_container_cursor for container-shaped anchors,
@@ -953,6 +989,7 @@ private:
         _last_static_field_class_count(-1),
         _static_field_sweep_cursor(0),
         _static_field_sweep_cycle_truncated(false),
+        _static_field_sweep_lap_boundary_shifted(false),
         _gc_start_epoch(0),
         _gc_finish_epoch(0), _next_tag(1),
         _hop_cap(0), _budget(0), _first_pass_budget(0), _ttl_ms(0), _pause_target_ms(0),
@@ -1320,14 +1357,15 @@ private:
   // Local-share entries are never evicted here. Returns the number evicted.
   size_t evictOldestDurableAnchors();
 
-  // Classifies whether `klass` implements java/util/Collection or java/util/Map. The bounded walk
-  // returns UNKNOWN_TRUNCATED rather than treating unvisited hierarchy nodes as a completed miss.
-  AnchorClassShape classImplementsContainerOrMap(jvmtiEnv *jvmti, JNIEnv *jni,
-                                                 jclass klass);
+  // Classifies whether `klass` implements java/util/Collection or java/util/Map with two JNI
+  // IsAssignableFrom calls against the resolved interface global refs; the JVM answers
+  // conclusively, so the caller must have resolved the interfaces first
+  // (resolveContainerInterfaces()).
+  AnchorClassShape classImplementsContainerOrMap(JNIEnv *jni, jclass klass);
 
-  // Resolve _collection_iface_class_tag/_map_iface_class_tag once; returns false if the interfaces
-  // cannot be resolved yet (leaves them at -1 so the next call retries).
-  bool resolveContainerInterfaceTags(jvmtiEnv *jvmti, JNIEnv *jni);
+  // Resolve _collection_iface_class/_map_iface_class once; returns false if the interfaces
+  // cannot be resolved yet (leaves the missing one at nullptr so the next call retries).
+  bool resolveContainerInterfaces(JNIEnv *jni);
 
   // Reconcile up to ANCHOR_SHAPE_RECONCILE_BUDGET unknown anchor classes per pass.
   // One GetObjectsWithTags call resolves their class objects before classification.

@@ -179,7 +179,7 @@ TEST_F(WallClockBlockTrackerTest, NewRecordingRefreshesBlockStateLazily) {
     markCurrentGenerationSampled(slot_id);
 
     ThreadFilter::Slot* identity = registry.slotForId(slot_id);
-    ThreadEntry stale{5001, identity, slot_id, identity->lifecycleGeneration(),
+    ThreadEntry stale{5001, slot_id, identity, identity->lifecycleGeneration(),
                       identity->recordingEpoch()};
     ASSERT_TRUE(tracker->isOwnedBlockSuppressionCandidate(&registry, stale));
 
@@ -394,7 +394,7 @@ TEST(WallClockBlockTrackerNativeMemTest, StorageIsAllocatedLazilyAndAccounted) {
         ThreadFilter::SlotID other = local_filter.registerThread(1235);
         ASSERT_GE(other, 0);
         local_filter.unregisterThread(other, 1235);
-        EXPECT_TRUE(local_tracker.ensureAllocated());
+        EXPECT_TRUE(local_tracker.ensureAllocated(other));
         EXPECT_EQ(before + storage_bytes, NativeMem::live(NM_WALL_BLOCK_TRACKER));
         EXPECT_EQ(block_slot, local_tracker.slotForId(slot_id));
     }
@@ -422,11 +422,11 @@ TEST(WallClockBlockTrackerNativeMemTest, ConcurrentBackingPublicationAccountsOnl
         WallClockBlockTracker::BlockState* first = nullptr;
         WallClockBlockTracker::BlockState* second = nullptr;
         std::thread a([&] {
-            EXPECT_TRUE(local_tracker.ensureAllocated());
+            EXPECT_TRUE(local_tracker.ensureAllocated(0));
             first = local_tracker.slotForId(0);
         });
         std::thread b([&] {
-            EXPECT_TRUE(local_tracker.ensureAllocated());
+            EXPECT_TRUE(local_tracker.ensureAllocated(0));
             second = local_tracker.slotForId(0);
         });
         a.join();
@@ -449,7 +449,7 @@ TEST_F(WallClockBlockTrackerTest, AllocationFailureKeepsRegistrationAndSuppressi
     EXPECT_EQ(nullptr, tracker->slotForId(slot_id));
     EXPECT_EQ(0u, tracker->enterBlockedRun(filter.get(), slot_id, OSThreadState::SLEEPING));
     auto* identity = filter->slotForId(slot_id);
-    ThreadEntry entry{9002, identity, slot_id, identity->lifecycleGeneration(),
+    ThreadEntry entry{9002, slot_id, identity, identity->lifecycleGeneration(),
                       identity->recordingEpoch()};
     EXPECT_FALSE(tracker->isOwnedBlockSuppressionCandidate(filter.get(), entry));
     EXPECT_FALSE(tracker->exitBlockedRun(slot_id, 1));
@@ -472,6 +472,161 @@ TEST_F(WallClockBlockTrackerTest, AllocationFailureKeepsRegistrationAndSuppressi
               NativeMem::live(NM_WALL_BLOCK_TRACKER));
     filter.reset();
     tracker.reset();
+    EXPECT_EQ(before, NativeMem::live(NM_WALL_BLOCK_TRACKER));
+}
+
+namespace {
+// Leaves a flushable tail on the tracker slot: a recorded stack plus pending weight.
+void buildUnownedBlockedTail(WallClockBlockTracker::BlockState* slot) {
+    ASSERT_NE(nullptr, slot);
+    ASSERT_TRUE(slot->shouldRecordUnownedBlockedSample());
+    slot->consumeUnownedBlockedWeight();
+    slot->recordUnownedBlockedSample(42, OSThreadState::SLEEPING);
+    ASSERT_FALSE(slot->shouldRecordUnownedBlockedSample());
+}
+
+// One chunk's block states plus its root words, padded to a cache line.
+const long long kTrackerChunkBytes = static_cast<long long>(WallClockBlockTracker::storageSize());
+
+// Registers fresh tids until the registry hands out slot `last`; slots are sequential.
+void registerThroughSlot(ThreadFilter* filter, int first_tid, ThreadFilter::SlotID last) {
+    for (ThreadFilter::SlotID expected = 0; expected <= last; ++expected) {
+        ASSERT_EQ(expected, filter->registerThread(first_tid + expected));
+    }
+}
+} // namespace
+
+TEST_F(WallClockBlockTrackerTest, RegistrationAllocatesOnlyTheChunkOfItsSlot) {
+    const long long before = NativeMem::live(NM_WALL_BLOCK_TRACKER);
+    constexpr ThreadFilter::SlotID kLastInFirstChunk = ThreadFilter::kChunkSize - 1;
+    constexpr ThreadFilter::SlotID kFirstInSecondChunk = ThreadFilter::kChunkSize;
+    ASSERT_NO_FATAL_FAILURE(registerThroughSlot(filter.get(), 20000, 3));
+    EXPECT_EQ(before + kTrackerChunkBytes, NativeMem::live(NM_WALL_BLOCK_TRACKER));
+    auto* first = tracker->slotForId(0);
+    ASSERT_NE(nullptr, first);
+    EXPECT_EQ(first + kLastInFirstChunk, tracker->slotForId(kLastInFirstChunk));
+
+    // The neighbouring chunk is unallocated: every lookup path stays inert.
+    EXPECT_EQ(nullptr, tracker->slotForId(kFirstInSecondChunk));
+    EXPECT_EQ(nullptr, tracker->slotForId(ThreadFilter::kMaxThreads - 1));
+    EXPECT_FALSE(tracker->exitBlockedRun(kFirstInSecondChunk, 1));
+    tracker->resetSlot(kFirstInSecondChunk);
+    tracker->clearActiveBlockRun(kFirstInSecondChunk);
+    EXPECT_EQ(before + kTrackerChunkBytes, NativeMem::live(NM_WALL_BLOCK_TRACKER));
+
+    filter->unregisterThread(2);
+    ASSERT_EQ(2, filter->registerThread(29999));
+    EXPECT_EQ(before + kTrackerChunkBytes, NativeMem::live(NM_WALL_BLOCK_TRACKER));
+
+    for (ThreadFilter::SlotID id = 4; id <= kFirstInSecondChunk; ++id) {
+        ASSERT_EQ(id, filter->registerThread(20000 + id));
+    }
+    EXPECT_EQ(before + 2 * kTrackerChunkBytes, NativeMem::live(NM_WALL_BLOCK_TRACKER));
+    auto* second = tracker->slotForId(kFirstInSecondChunk);
+    ASSERT_NE(nullptr, second);
+    EXPECT_EQ(0u, reinterpret_cast<uintptr_t>(second) % DEFAULT_CACHE_LINE_SIZE);
+    EXPECT_EQ(first, tracker->slotForId(0));
+    EXPECT_NE(0u, tracker->enterBlockedRun(filter.get(), kFirstInSecondChunk,
+                                           OSThreadState::SLEEPING));
+    EXPECT_EQ(nullptr, tracker->slotForId(2 * ThreadFilter::kChunkSize));
+}
+
+TEST_F(WallClockBlockTrackerTest, LaterChunkAllocationFailureKeepsEarlierChunkAndRetries) {
+    const long long before = NativeMem::live(NM_WALL_BLOCK_TRACKER);
+    constexpr ThreadFilter::SlotID kFirstInSecondChunk = ThreadFilter::kChunkSize;
+    ASSERT_NO_FATAL_FAILURE(registerThroughSlot(filter.get(), 30000, kFirstInSecondChunk - 1));
+    auto* first = tracker->slotForId(0);
+    ASSERT_NE(nullptr, first);
+
+    tracker->setAllocationFailureForTest(true);
+    const int tid = 30000 + kFirstInSecondChunk;
+    ASSERT_EQ(kFirstInSecondChunk, filter->registerThread(tid));
+    EXPECT_EQ(nullptr, tracker->slotForId(kFirstInSecondChunk));
+    EXPECT_EQ(0u, tracker->enterBlockedRun(filter.get(), kFirstInSecondChunk,
+                                           OSThreadState::SLEEPING));
+    EXPECT_EQ(first, tracker->slotForId(0));
+    EXPECT_NE(0u, tracker->enterBlockedRun(filter.get(), 0, OSThreadState::SLEEPING));
+    EXPECT_EQ(before + kTrackerChunkBytes, NativeMem::live(NM_WALL_BLOCK_TRACKER));
+
+    tracker->setAllocationFailureForTest(false);
+    ASSERT_EQ(kFirstInSecondChunk, filter->registerThread(tid));
+    ASSERT_NE(nullptr, tracker->slotForId(kFirstInSecondChunk));
+    EXPECT_NE(0u, tracker->enterBlockedRun(filter.get(), kFirstInSecondChunk,
+                                           OSThreadState::SLEEPING));
+    EXPECT_EQ(before + 2 * kTrackerChunkBytes, NativeMem::live(NM_WALL_BLOCK_TRACKER));
+}
+
+TEST_F(WallClockBlockTrackerTest, ReusedSlotRetriesItsFailedChunk) {
+    const long long before = NativeMem::live(NM_WALL_BLOCK_TRACKER);
+    constexpr ThreadFilter::SlotID kFirstInSecondChunk = ThreadFilter::kChunkSize;
+    ASSERT_NO_FATAL_FAILURE(registerThroughSlot(filter.get(), 40000, kFirstInSecondChunk - 1));
+    tracker->setAllocationFailureForTest(true);
+    ASSERT_EQ(kFirstInSecondChunk, filter->registerThread(40000 + kFirstInSecondChunk));
+    ASSERT_EQ(nullptr, tracker->slotForId(kFirstInSecondChunk));
+    filter->unregisterThread(kFirstInSecondChunk);
+
+    tracker->setAllocationFailureForTest(false);
+    ASSERT_EQ(kFirstInSecondChunk, filter->registerThread(49999));
+    EXPECT_NE(nullptr, tracker->slotForId(kFirstInSecondChunk));
+    EXPECT_EQ(before + 2 * kTrackerChunkBytes, NativeMem::live(NM_WALL_BLOCK_TRACKER));
+}
+
+TEST(WallClockBlockTrackerChunkTest, EnsureAllocatedRejectsOutOfRangeSlots) {
+    const long long before = NativeMem::live(NM_WALL_BLOCK_TRACKER);
+    WallClockBlockTracker local_tracker;
+    EXPECT_FALSE(local_tracker.ensureAllocated(-1));
+    EXPECT_FALSE(local_tracker.ensureAllocated(ThreadFilter::kMaxThreads));
+    EXPECT_EQ(before, NativeMem::live(NM_WALL_BLOCK_TRACKER));
+    EXPECT_TRUE(local_tracker.ensureAllocated(ThreadFilter::kMaxThreads - 1));
+    EXPECT_NE(nullptr, local_tracker.slotForId(ThreadFilter::kMaxThreads - 1));
+    EXPECT_EQ(nullptr, local_tracker.slotForId(0));
+    EXPECT_EQ(before + kTrackerChunkBytes, NativeMem::live(NM_WALL_BLOCK_TRACKER));
+}
+
+TEST(WallClockBlockTrackerChunkTest, FullResetsVisitOnlyAllocatedChunks) {
+    using Block = WallClockBlockTracker::BlockState;
+    const long long before = NativeMem::live(NM_WALL_BLOCK_TRACKER);
+    {
+        WallClockBlockTracker local_tracker;
+        constexpr ThreadFilter::SlotID kSparse = 2 * ThreadFilter::kChunkSize + 7;
+        ASSERT_TRUE(local_tracker.ensureAllocated(0));
+        ASSERT_TRUE(local_tracker.ensureAllocated(kSparse));
+        ASSERT_EQ(nullptr, local_tracker.slotForId(ThreadFilter::kChunkSize));
+        EXPECT_EQ(before + 2 * kTrackerChunkBytes, NativeMem::live(NM_WALL_BLOCK_TRACKER));
+
+        Block* blocks[] = {local_tracker.slotForId(0), local_tracker.slotForId(kSparse)};
+        for (Block* block : blocks) {
+            ASSERT_NE(nullptr, block);
+            block->active_block_owner.store(static_cast<int>(BlockRunOwner::JAVA));
+            block->markBlockGenerationSampled(1);
+        }
+        const u64 resets = Block::reset_count_for_test.load();
+        local_tracker.resetAll();
+        EXPECT_EQ(resets + 2 * ThreadFilter::kChunkSize, Block::reset_count_for_test.load());
+        for (Block* block : blocks) {
+            EXPECT_EQ(BlockRunOwner::NONE, block->activeBlockOwner());
+            EXPECT_EQ(0U, block->sampledBlockGeneration());
+        }
+
+        for (Block* block : blocks) {
+            ASSERT_NO_FATAL_FAILURE(buildUnownedBlockedTail(block));
+        }
+        u64 pending = 0;
+        for (Block* block : blocks) {
+            const u64 weight = block->unowned_blocked_pending_weight.load();
+            ASSERT_NE(0U, weight);
+            pending += weight;
+        }
+        // Both chunks' pending weight is reported as dropped.
+        EXPECT_EQ(pending, local_tracker.resetUnownedBlockedTails());
+        for (Block* block : blocks) {
+            u64 trace_id = 0, weight = 0;
+            OSThreadState state = OSThreadState::UNKNOWN;
+            EXPECT_FALSE(block->flushUnownedBlockedTail(trace_id, weight, state));
+        }
+        EXPECT_EQ(nullptr, local_tracker.slotForId(ThreadFilter::kChunkSize));
+        EXPECT_EQ(before + 2 * kTrackerChunkBytes, NativeMem::live(NM_WALL_BLOCK_TRACKER));
+    }
     EXPECT_EQ(before, NativeMem::live(NM_WALL_BLOCK_TRACKER));
 }
 
@@ -873,6 +1028,23 @@ TEST_F(WallClockBlockTrackerTest, FilteredRestartSkipsChunksWithoutLiveOwners) {
               NativeMem::live(NM_WALL_BLOCK_TRACKER));
 }
 
+TEST_F(WallClockBlockTrackerTest, FilteredRestartRetriesBlockChunksOfRetainedSlots) {
+    tracker->setAllocationFailureForTest(true);
+    for (int i = 0; i <= ThreadFilter::kChunkSize; ++i) {
+        ASSERT_EQ(i, filter->registerThread(21000 + i));
+    }
+    tracker->setAllocationFailureForTest(false);
+    // Only chunk 1 keeps a live owner; chunk 0 must stay unallocated.
+    for (int i = 0; i < ThreadFilter::kChunkSize; ++i) {
+        filter->unregisterThread(i, 21000 + i);
+    }
+    const int retained = ThreadFilter::kChunkSize;
+    ASSERT_EQ(nullptr, tracker->slotForId(retained));
+    filter->init("0");
+    EXPECT_NE(nullptr, tracker->slotForId(retained));
+    EXPECT_EQ(nullptr, tracker->slotForId(0));
+}
+
 TEST_F(WallClockBlockTrackerTest, FilteredRestartCountsContextAllocationFailure) {
     const int id = filter->registerThread(7755);
     ASSERT_GE(id, 0);
@@ -916,7 +1088,7 @@ TEST_F(UnownedContextSidecarTest, ContextChunksAccountOnceAcrossBoundaries) {
     {
         WallClockBlockTracker local;
         local.setUnownedContextSnapshotsNeeded(true);
-        ASSERT_TRUE(local.ensureAllocated());
+        ASSERT_TRUE(local.ensureAllocated(0));
         EXPECT_EQ(before + storage_bytes, NativeMem::live(NM_WALL_BLOCK_TRACKER));
         for (int first = 0; first < ThreadFilter::kMaxThreads; first += ThreadFilter::kChunkSize) {
             SCOPED_TRACE(first);
@@ -2215,7 +2387,7 @@ TEST_F(WallClockBlockTrackerTest, SameIdentityExitAndReentryInvalidatesFinalVali
     auto* block = tracker->slotForId(slot_id);
     block->markBlockGenerationSampled(block->blockGeneration());
     auto* identity = filter->slotForId(slot_id);
-    ThreadEntry entry{8001, identity, slot_id, identity->lifecycleGeneration(),
+    ThreadEntry entry{8001, slot_id, identity, identity->lifecycleGeneration(),
                       identity->recordingEpoch()};
     ASSERT_TRUE(tracker->isOwnedBlockSuppressionCandidate(filter.get(), entry));
     struct Reentry {
@@ -2543,7 +2715,7 @@ TEST_F(WallClockBlockTrackerTest, OwnedBlockSuppressesOnlyAfterSuccessfulWallSam
     u64 token = tracker->enterBlockedRun(filter.get(), slot_id, OSThreadState::SLEEPING);
     ASSERT_NE(0ULL, token);
 
-    ThreadEntry entry{1234, slot, slot_id, slot->lifecycleGeneration(),
+    ThreadEntry entry{1234, slot_id, slot, slot->lifecycleGeneration(),
                       slot->recordingEpoch()};
     u64 generation = 0;
     bool already_sampled = true;
@@ -2556,10 +2728,10 @@ TEST_F(WallClockBlockTrackerTest, OwnedBlockSuppressesOnlyAfterSuccessfulWallSam
     EXPECT_TRUE(tracker->isOwnedBlockSuppressionCandidate(filter.get(), entry));
     EXPECT_FALSE(tracker->isOwnedBlockSuppressionCandidate(
         filter.get(),
-        {1235, slot, slot_id, slot->lifecycleGeneration(), slot->recordingEpoch()}));
+        {1235, slot_id, slot, slot->lifecycleGeneration(), slot->recordingEpoch()}));
     EXPECT_FALSE(tracker->isOwnedBlockSuppressionCandidate(
         filter.get(),
-        {1234, slot, slot_id, slot->lifecycleGeneration() + 1, slot->recordingEpoch()}));
+        {1234, slot_id, slot, slot->lifecycleGeneration() + 1, slot->recordingEpoch()}));
 
     ASSERT_TRUE(tracker->exitBlockedRun(
         slot_id, WallClockBlockTracker::tokenGeneration(token)));
@@ -2604,7 +2776,7 @@ TEST_F(WallClockBlockTrackerTest, StaleSampleCompletionCannotSuppressNewBlockGen
     u64 second_generation = WallClockBlockTracker::tokenGeneration(second_token);
     ASSERT_GT(second_generation, first_generation);
 
-    ThreadEntry entry{1234, slot, slot_id, slot->lifecycleGeneration(),
+    ThreadEntry entry{1234, slot_id, slot, slot->lifecycleGeneration(),
                       slot->recordingEpoch()};
     block_slot->markBlockGenerationSampled(first_generation);
     EXPECT_FALSE(tracker->isOwnedBlockSuppressionCandidate(filter.get(), entry));
@@ -2630,7 +2802,7 @@ TEST_F(WallClockBlockTrackerTest, ContextScopeNeverSuppressesOwnedBlock) {
     ASSERT_NE(0ULL, tracker->enterBlockedRun(
         filter.get(), slot_id, OSThreadState::CONDVAR_WAIT));
 
-    ThreadEntry entry{1234, slot, slot_id, slot->lifecycleGeneration(),
+    ThreadEntry entry{1234, slot_id, slot, slot->lifecycleGeneration(),
                       slot->recordingEpoch()};
     block_slot->markBlockGenerationSampled(block_slot->blockGeneration());
     EXPECT_FALSE(tracker->isOwnedBlockSuppressionCandidate(filter.get(), entry));
@@ -2646,7 +2818,7 @@ TEST_F(WallClockBlockTrackerTest, ContextEpochDisablesOwnedBlockSuppression) {
     ASSERT_NE(nullptr, slot);
     ASSERT_NE(0ULL, tracker->enterBlockedRun(
         filter.get(), slot_id, OSThreadState::CONDVAR_WAIT));
-    ThreadEntry entry{1234, slot, slot_id, slot->lifecycleGeneration(),
+    ThreadEntry entry{1234, slot_id, slot, slot->lifecycleGeneration(),
                       slot->recordingEpoch()};
     block_slot->markBlockGenerationSampled(block_slot->blockGeneration());
     ASSERT_TRUE(tracker->isOwnedBlockSuppressionCandidate(filter.get(), entry));
@@ -2862,6 +3034,67 @@ TEST(WallClockEpochRootsTest, EmptyBackingDoesNotInventEpochs) {
     EXPECT_TRUE(epochs.empty());
 }
 
+// kLow and kHigh share a chunk offset, so a walk that dropped the chunk index
+// would read kLow's state for kHigh's root.
+TEST(WallClockEpochRootsTest, RootsInLaterChunksUseTheirGlobalSlot) {
+    constexpr ThreadFilter::SlotID kLow = 7;
+    constexpr ThreadFilter::SlotID kUnallocated = ThreadFilter::kChunkSize + 7;
+    constexpr ThreadFilter::SlotID kHigh = 2 * ThreadFilter::kChunkSize + 7;
+    constexpr u64 kLowTrace = 0x1001;
+    constexpr u64 kHighTrace = 0x2002;
+    EXPECT_EQ(16448U, WallClockBlockTracker::storageSize());
+    WallClockBlockTracker tracker;
+    tracker.setUnownedContextSnapshotsNeeded(true);
+    for (ThreadFilter::SlotID id : {kLow, kHigh}) {
+        ASSERT_TRUE(tracker.ensureAllocated(id));
+        ASSERT_TRUE(tracker.ensureUnownedContextAllocated(id));
+    }
+    // A block chunk left unallocated holds neither a trace nor a root, even with a context chunk.
+    ASSERT_TRUE(tracker.ensureUnownedContextAllocated(kUnallocated));
+    EXPECT_FALSE(tracker.publishUnownedTrace(kUnallocated, 0x3003, OSThreadState::SLEEPING, Context{}));
+    tracker.publishUnownedTrace(kUnallocated, 0x3003, OSThreadState::SLEEPING);
+    EXPECT_EQ(nullptr, tracker.slotForId(kUnallocated));
+
+    tracker.publishUnownedTrace(kLow, kLowTrace, OSThreadState::SLEEPING);
+    ASSERT_TRUE(tracker.publishUnownedTrace(kHigh, kHighTrace, OSThreadState::SLEEPING, Context{}));
+    ASSERT_TRUE(tracker.deferUnownedWeight(kLow, 0x1000));
+    ASSERT_TRUE(tracker.deferUnownedWeight(kHigh, 0x2000));
+    WallClockBlockTracker::EpochStarts epochs;
+    tracker.collectUnownedEpochStarts(epochs);
+    EXPECT_EQ((WallClockBlockTracker::EpochStarts{0x1000, 0x2000}), epochs);
+
+    CallTraceIdSet live;
+    tracker.collectLiveTraceIds(live);
+    EXPECT_EQ(2U, live.size());
+    EXPECT_EQ(1U, live.count(kLowTrace));
+    EXPECT_EQ(1U, live.count(kHighTrace));
+
+    // Pruning kHigh's root must clear chunk 2's bit only.
+    auto& high_trace = tracker.slotForId(kHigh)->unowned_blocked_call_trace_id;
+    high_trace.store(0, std::memory_order_release);
+    live.clear();
+    tracker.collectLiveTraceIds(live);
+    high_trace.store(kHighTrace, std::memory_order_release);
+    live.clear();
+    tracker.collectLiveTraceIds(live);
+    EXPECT_EQ(1U, live.size());
+    EXPECT_EQ(1U, live.count(kLowTrace));
+
+    const long long failures = Counters::getCounter(WC_UNOWNED_BLOCKED_TRACE_PRESERVATION_FAILED);
+    CallTraceIdSet failed;
+    failed.insert(kLowTrace);
+    tracker.onUnpreservedTraceIds(failed);
+    EXPECT_EQ(CallTraceStorage::DROPPED_TRACE_ID,
+              tracker.slotForId(kLow)->unowned_blocked_call_trace_id.load());
+    EXPECT_EQ(failures + 1, Counters::getCounter(WC_UNOWNED_BLOCKED_TRACE_PRESERVATION_FAILED));
+
+    tracker.resetUnownedBlockedTails();
+    WallClockBlockTracker::WeightSegment segments[WallClockBlockTracker::kMaxWeightSegments];
+    EXPECT_EQ(0U, tracker.copyUnownedWeightSegments(kHigh, segments));
+    EXPECT_EQ(0U, tracker.copyUnownedWeightSegments(kLow, segments));
+    EXPECT_EQ(0U, tracker.slotForId(kHigh)->unowned_blocked_call_trace_id.load());
+}
+
 TEST_F(WallClockSampleTransactionTest, StaleIdentityCannotDeferWeight) {
     auto* retained = block();
     const u64 pending = retained->unowned_blocked_pending_weight.load();
@@ -2875,19 +3108,10 @@ TEST_F(WallClockSampleTransactionTest, StaleIdentityCannotDeferWeight) {
 }
 
 namespace {
-// Leaves a flushable tail on the tracker slot: a recorded stack plus pending weight.
-void buildUnownedBlockedTail(WallClockBlockTracker::BlockState* slot) {
-    ASSERT_NE(nullptr, slot);
-    ASSERT_TRUE(slot->shouldRecordUnownedBlockedSample());
-    slot->consumeUnownedBlockedWeight();
-    slot->recordUnownedBlockedSample(42, OSThreadState::SLEEPING);
-    ASSERT_FALSE(slot->shouldRecordUnownedBlockedSample());
-}
 
 // Slots span more than one registry chunk, so the reset must cover every slot.
 void expectResetDropsTails(ThreadFilter* filter, WallClockBlockTracker* tracker,
                            bool disable_first) {
-    ASSERT_TRUE(tracker->ensureAllocated());
     std::vector<ThreadFilter::SlotID> ids;
     for (int i = 0; i < ThreadFilter::kChunkSize + 2; i++) {
         ThreadFilter::SlotID id = filter->registerThread(5000 + i);
