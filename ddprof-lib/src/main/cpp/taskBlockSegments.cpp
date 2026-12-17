@@ -109,12 +109,20 @@ static jint expectedJvmtiState(OSThreadState state) {
   }
 }
 
-bool OpenTaskBlockSegments::blockedInJvmti(const Candidate& candidate, OSThreadState state) const {
+bool jvmtiStateShowsBlock(jint jvmti_state, OSThreadState state, BlockRunOwner owner) {
+  jint expected = expectedJvmtiState(state);
+  if (expected != 0 && (jvmti_state & expected) != 0) return true;
+  // A notified Object.wait stays on the stack while it reacquires the monitor, as BLOCKED.
+  return state == OSThreadState::OBJECT_WAIT && owner == BlockRunOwner::JAVA &&
+         (jvmti_state & JVMTI_THREAD_STATE_BLOCKED_ON_MONITOR_ENTER) != 0;
+}
+
+bool OpenTaskBlockSegments::blockedInJvmti(const Candidate& candidate, OSThreadState state,
+                                           BlockRunOwner owner) const {
   if (_stackless) return true;
   if (candidate.stack < 0) return false;
   const jvmtiStackInfo& info = _stacks[candidate.stack];
-  jint expected = expectedJvmtiState(state);
-  return info.frame_count > 0 && expected != 0 && (info.state & expected) != 0;
+  return info.frame_count > 0 && jvmtiStateShowsBlock(info.state, state, owner);
 }
 
 int OpenTaskBlockSegments::emit(TaskBlockSegmentSink* sink, ThreadFilter* registry,
@@ -129,9 +137,10 @@ int OpenTaskBlockSegments::emit(TaskBlockSegmentSink* sink, ThreadFilter* regist
     ThreadFilter::Slot* identity = registry->activeSlotForId(candidate.slot, candidate.tid);
     WallClockBlockTracker::BlockState* block = tracker->slotForId(candidate.slot);
     OSThreadState state = block != nullptr ? block->activeBlockState() : OSThreadState::UNKNOWN;
+    BlockRunOwner owner = block != nullptr ? block->activeBlockOwner() : BlockRunOwner::NONE;
     // Same rejections as the exit: a context crossing or a too-short segment.
     if (identity == nullptr || state == OSThreadState::UNKNOWN ||
-        !blockedInJvmti(candidate, state) ||
+        !blockedInJvmti(candidate, state, owner) ||
         block->blockGeneration() != segment.generation() ||
         !block->activeBlockRemainedOutsideContextWindow(identity) ||
         checkTaskBlockDuration(segment.start, dump_ticks) != TaskBlockDurationCheck::ELIGIBLE) {

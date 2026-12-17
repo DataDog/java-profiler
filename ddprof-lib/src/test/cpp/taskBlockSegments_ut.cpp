@@ -439,3 +439,33 @@ TEST_F(TaskBlockSegmentsTest, SegmentsInLaterChunksKeepTheirGlobalSlotAndSkipUna
     EXPECT_FALSE(tracker.readOpenSegment(id, segment)) << "stop closes slot " << id;
   }
 }
+
+TEST(JvmtiStateShowsBlockTest, StateMatchingTheOwnedBlockIsAccepted) {
+  EXPECT_TRUE(jvmtiStateShowsBlock(JVMTI_THREAD_STATE_SLEEPING, OSThreadState::SLEEPING,
+                                   BlockRunOwner::JAVA));
+  EXPECT_TRUE(jvmtiStateShowsBlock(JVMTI_THREAD_STATE_IN_OBJECT_WAIT, OSThreadState::OBJECT_WAIT,
+                                   BlockRunOwner::JAVA));
+  EXPECT_TRUE(jvmtiStateShowsBlock(JVMTI_THREAD_STATE_PARKED, OSThreadState::CONDVAR_WAIT,
+                                   BlockRunOwner::TASK_BLOCK));
+}
+
+TEST(JvmtiStateShowsBlockTest, JavaObjectWaitReacquiringTheMonitorIsStillBlocked) {
+  // A notified waiter sits in Object.wait as BLOCKED_ON_MONITOR_ENTER until it owns the monitor.
+  EXPECT_TRUE(jvmtiStateShowsBlock(JVMTI_THREAD_STATE_BLOCKED_ON_MONITOR_ENTER,
+                                   OSThreadState::OBJECT_WAIT, BlockRunOwner::JAVA));
+}
+
+TEST(JvmtiStateShowsBlockTest, MonitorEntryIsAcceptedOnlyForJavaOwnedObjectWait) {
+  const jint blocked = JVMTI_THREAD_STATE_BLOCKED_ON_MONITOR_ENTER;
+  EXPECT_FALSE(jvmtiStateShowsBlock(blocked, OSThreadState::OBJECT_WAIT, BlockRunOwner::JVMTI));
+  EXPECT_FALSE(jvmtiStateShowsBlock(blocked, OSThreadState::OBJECT_WAIT, BlockRunOwner::NATIVE));
+  EXPECT_FALSE(jvmtiStateShowsBlock(blocked, OSThreadState::SLEEPING, BlockRunOwner::JAVA));
+  EXPECT_FALSE(jvmtiStateShowsBlock(blocked, OSThreadState::CONDVAR_WAIT, BlockRunOwner::JAVA));
+}
+
+TEST(JvmtiStateShowsBlockTest, ThreadThatLeftTheBlockingCallIsRejected) {
+  EXPECT_FALSE(jvmtiStateShowsBlock(JVMTI_THREAD_STATE_RUNNABLE, OSThreadState::OBJECT_WAIT,
+                                    BlockRunOwner::JAVA));
+  EXPECT_FALSE(jvmtiStateShowsBlock(JVMTI_THREAD_STATE_PARKED, OSThreadState::SLEEPING,
+                                    BlockRunOwner::JAVA));
+}

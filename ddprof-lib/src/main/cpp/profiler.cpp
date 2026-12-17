@@ -2910,9 +2910,10 @@ Error Profiler::stop() {
   if (state() != RUNNING) {
     return Error("Profiler is not active");
   }
-  // Stop is a final dump: capture open intervals before TaskBlock is disabled.
+  // Stop is a final dump: capture open intervals before TaskBlock is disabled. Not gated on
+  // taskBlockEnabled(): a retried stop() runs with it already off and the segments still open.
   OpenTaskBlockSegments open_segments(_max_stack_depth);
-  if (taskBlockEnabled()) open_segments.collect(&_thread_filter, &_block_tracker);
+  open_segments.collect(&_thread_filter, &_block_tracker);
   setTaskBlockEnabled(false);
 
   // Order matters: disable engines first so the _enabled check inside signal
@@ -3269,9 +3270,10 @@ Error Profiler::dump(const char *path, const int length) {
     updateNativeLibMemStats();
 
     Error err = Error::OK;
-    // Stacks of open TaskBlock intervals are captured before any stripe is held.
+    // Stacks of open TaskBlock intervals are captured before any stripe is held; ungated like
+    // stop(), since a failed stop() leaves the profiler running with TaskBlock off.
     OpenTaskBlockSegments open_segments(_max_stack_depth);
-    if (taskBlockEnabled()) open_segments.collect(&_thread_filter, &_block_tracker);
+    open_segments.collect(&_thread_filter, &_block_tracker);
     // Normal-thread order: epoch mutex -> all recording stripes -> _rec_lock.
     // TaskBlock rotation drains paired writers before settlement and sealing.
     // The epoch mutex is taken after dictionary rotation, so the timer never waits on
