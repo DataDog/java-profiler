@@ -5,7 +5,7 @@ title: glibc-arm64-openj9-jdk8
 
 ## glibc-arm64-openj9-jdk8 - ✅ PASS
 
-**Date:** 2026-12-16 23:05:55 EST
+**Date:** 2026-12-16 23:12:55 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: glibc-arm64-openj9-jdk8
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 41 |
-| CPU Cores (end) | 28 |
+| CPU Cores (start) | 30 |
+| CPU Cores (end) | 30 |
 | Throttling | 0% |
 
 ### Test Results
@@ -38,36 +38,36 @@ title: glibc-arm64-openj9-jdk8
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 23 |
-| Sample Rate | 0.38/sec |
-| Health Score | 24% |
-| Threads | 8 |
+| CPU Samples | 10 |
+| Sample Rate | 0.17/sec |
+| Health Score | 11% |
+| Threads | 6 |
 | Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (3 unique values: 28-46 cores)</summary>
+<summary>CPU Timeline (1 unique values: 30-30 cores)</summary>
 
 ```
-1797480089 41
-1797480094 41
-1797480099 41
-1797480104 41
-1797480109 41
-1797480114 41
-1797480119 41
-1797480124 41
-1797480129 41
-1797480134 41
-1797480139 41
-1797480144 41
-1797480149 41
-1797480154 41
-1797480159 41
-1797480164 41
-1797480169 41
-1797480174 46
-1797480179 46
-1797480184 28
+1797480549 30
+1797480554 30
+1797480559 30
+1797480564 30
+1797480569 30
+1797480574 30
+1797480579 30
+1797480584 30
+1797480589 30
+1797480594 30
+1797480599 30
+1797480604 30
+1797480609 30
+1797480614 30
+1797480619 30
+1797480624 30
+1797480629 30
+1797480634 30
+1797480639 30
+1797480644 30
 ```
 </details>
 
