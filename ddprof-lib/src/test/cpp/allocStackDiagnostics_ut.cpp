@@ -418,9 +418,53 @@ TEST_F(AllocStackDiagnosticsTest, TaskBlockAnchorBeyondTheStackCountsAFallbackNo
 
     u64 id = recordTaskTrace(anchoredStart(10, expected[1].method));
 
-    assertTrace(id, 2, false, 1);
+    // The retry at depth 1 still finds the anchor and starts below it.
+    EXPECT_EQ(2, stack_calls);
+    assertTrace(id, 1, false, 2);
     EXPECT_EQ(0, Counters::getCounter(TASK_BLOCK_EXIT_DEPTH_MISMATCH));
     EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_EXIT_DEPTH_FALLBACK));
+}
+
+TEST_F(AllocStackDiagnosticsTest, TaskBlockAnchorAboveTheCalibratedDepthIsTrimmedAfterTheRetry) {
+    expected.resize(6);
+    for (int i = 0; i < 6; i++) expected[i] = {reinterpret_cast<jmethodID>(0x1000 + i), 7 + i};
+    Counters::set(TASK_BLOCK_EXIT_DEPTH_MISMATCH, 0);
+    Counters::set(TASK_BLOCK_EXIT_DEPTH_FALLBACK, 0);
+
+    // Calibrated with the anchor at index 3; this chain lost two frames and has it at index 1.
+    u64 id = recordTaskTrace(anchoredStart(4, expected[1].method));
+
+    EXPECT_EQ(2, stack_calls);
+    EXPECT_EQ(1, last_start);
+    assertTrace(id, 4, false, 2);
+    EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_EXIT_DEPTH_MISMATCH));
+    EXPECT_EQ(0, Counters::getCounter(TASK_BLOCK_EXIT_DEPTH_FALLBACK));
+}
+
+TEST_F(AllocStackDiagnosticsTest, TaskBlockAnchorBelowTheCalibratedDepthIsTrimmedInOneCapture) {
+    expected.resize(6);
+    for (int i = 0; i < 6; i++) expected[i] = {reinterpret_cast<jmethodID>(0x1000 + i), 7 + i};
+    Counters::set(TASK_BLOCK_EXIT_DEPTH_MISMATCH, 0);
+    Counters::set(TASK_BLOCK_EXIT_DEPTH_FALLBACK, 0);
+
+    // Calibrated with the anchor at index 2; this chain gained a frame and has it at index 3.
+    u64 id = recordTaskTrace(anchoredStart(3, expected[3].method));
+
+    EXPECT_EQ(1, stack_calls);
+    EXPECT_EQ(2, last_start);
+    assertTrace(id, 2, false, 4);
+    EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_EXIT_DEPTH_MISMATCH));
+    EXPECT_EQ(0, Counters::getCounter(TASK_BLOCK_EXIT_DEPTH_FALLBACK));
+}
+
+TEST_F(AllocStackDiagnosticsTest, TaskBlockAnchorBelowTheCalibratedDepthKeepsTruncation) {
+    // Limit 8, anchor at index 3: the depth-2 capture stops at 9 frames, so frames are lost.
+    expected.resize(14);
+    for (int i = 0; i < 14; i++) expected[i] = {reinterpret_cast<jmethodID>(0x1000 + i), 7 + i};
+
+    u64 id = recordTaskTrace(anchoredStart(3, expected[3].method));
+
+    assertTrace(id, 7, true, 4);
 }
 
 TEST_F(AllocStackDiagnosticsTest, TaskBlockAnchorAsTheOnlyFrameIsAMismatch) {
