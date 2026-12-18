@@ -65,7 +65,7 @@ dependency-free leak-demo app; not published).
 
 **Supported JVMs:** HotSpot, J9, Zing — see [doc/architecture/JvmSupportLayer.md](doc/architecture/JvmSupportLayer.md).
 **Platforms:** Linux x64/arm64 (primary), macOS arm64/x64; musl libc handled automatically.
-Linux OpenJ9 requires glibc; see the [runtime matrix](doc/building/TestingGuide.md#tier-3--dd-trace-integration-tests-gitlab-every-push).
+Linux OpenJ9 and Zing require glibc; see the [runtime matrix](doc/building/TestingGuide.md#tier-3--dd-trace-integration-tests-gitlab-every-push).
 
 ## Operating Rules for Agent Sessions
 
@@ -133,6 +133,7 @@ JAVA_TEST_HOME=/path/to/test/jdk ./.claude/commands/build-and-summarize :ddprof-
   the Maven Central artifacts are live. The GitLab tag pipeline notifies
   `#java-profiler-lib` when GitHub records a new draft or an asset job failure
   leaves a draft — see [doc/building/ReleaseTrain.md](doc/building/ReleaseTrain.md).
+- Speedlab overhead benchmarks: manual child pipelines, see [doc/building/SpeedlabBenchmarks.md](doc/building/SpeedlabBenchmarks.md).
 - Code quality: `spotlessApply` before committing (CI fails on `spotlessCheck`),
   `qualityChecks` (source invariants, copyright headers, `CLAUDE.md` and the native-code
   stubs), `scanBuild` (Linux only), `:ddprof-stresstest:runStressTests`,
@@ -145,8 +146,9 @@ JAVA_TEST_HOME=/path/to/test/jdk ./.claude/commands/build-and-summarize :ddprof-
   [doc/building/TestingGuide.md](doc/building/TestingGuide.md).
 
 GitLab dd-trace integration selects and verifies the labeled JVM and JDK major;
-OpenJ9 uses Semeru on glibc. Musl/OpenJ9 cells are not scheduled and are reported
-as not applicable because upstream publishes no musl runtime.
+OpenJ9 uses Semeru and Zing uses Azul Prime 26.01 on glibc. Musl/OpenJ9 and
+musl/Zing cells are not scheduled and are reported as not applicable because
+upstream publishes no musl runtimes.
 See [TestingGuide](doc/building/TestingGuide.md#tier-3--dd-trace-integration-tests-gitlab-every-push).
 
 Full task reference: [doc/building/GradleTasks.md](doc/building/GradleTasks.md). Native issues:
@@ -315,8 +317,11 @@ it must be disclosed per the rule at the top of this file. These rules always ap
   changes only with the engineer's sign-off. Agents own execution; humans approve the
   intent, the criteria, the merge and any rollout.
 - **Evidence states.** Report each check as `passed`, `failed`, `blocked` or `inconclusive`.
-  Keep observations separate from interpretation. Missing evidence means unverified.
-  Evidence binds to the exact candidate; a changed candidate invalidates it.
+  Keep observations separate from interpretation. Missing evidence is `blocked` or
+  `inconclusive`, never a pass. Evidence binds to the exact candidate. On a changed
+  candidate, an earlier result other than `blocked` is stale until the check reruns,
+  unless it [carries forward](doc/WorkTracking.md#carry-forward). A stale result is
+  reported as `inconclusive` and does not stop the work.
 - **Done requires evidence.** Every acceptance criterion must have passing evidence,
   including any `production-check` criteria. [Work Tracking](doc/WorkTracking.md#production-verification-for-a-library)
   defines production verification by change kind. Merge alone is not Done.

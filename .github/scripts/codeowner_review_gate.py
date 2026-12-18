@@ -316,30 +316,31 @@ def _repo_url(client):
 
 
 def evaluate_sha(sha, client, patterns):
-    """The decision for one head SHA: ``(kind, state, description,
-    target_url)``.
+    """The decision for one head SHA: ``(reason, state, description,
+    target_url)``. The reason is a fixed label safe to log; the description
+    can include API error text and is not logged.
 
     Every open ``main`` PR whose head is ``sha`` must pass. The decision
     is fail-closed: an unreadable CODEOWNERS, a failed read or a
     malformed record publishes ``failure`` — a transient API outage must
-    never yield a pass. ``kind`` is ``"empty"`` when no open PR sits at
+    never yield a pass. ``reason`` is ``"empty"`` when no open PR sits at
     ``sha`` (or one moved away mid-read): the caller writes nothing, so a
     closed or advanced head cannot inherit a stale success.
     """
     try:
         open_prs = client.list_open_main_prs()
     except (gate.ApiError, gate.RateLimitError):
-        return ("failure", "failure", "cannot evaluate: pulls read failed", None)
+        return ("pulls-read-failed", "failure", "cannot evaluate: pulls read failed", None)
     members = []
     for pr in open_prs:
         if not isinstance(pr, dict):
-            return ("failure", "failure", "cannot evaluate: malformed PR record", None)
+            return ("malformed-pr", "failure", "cannot evaluate: malformed PR record", None)
         head = pr.get("head")
         # A record with a missing or malformed head SHA cannot be scoped to
         # this SHA: skipping it would leave its sensitive change unchecked,
         # so it fails the whole snapshot.
         if not isinstance(head, dict) or not isinstance(head.get("sha"), str):
-            return ("failure", "failure", "cannot evaluate: malformed PR record", None)
+            return ("malformed-pr", "failure", "cannot evaluate: malformed PR record", None)
         if head.get("sha") != sha:
             continue
         members.append(pr)
@@ -361,12 +362,12 @@ def evaluate_sha(sha, client, patterns):
                 or not isinstance(user.get("login"), str):
             # Without a usable author identity the self-approval exclusion
             # cannot hold, so the record is malformed, not merely odd.
-            return ("failure", "failure", "cannot evaluate: malformed PR record", None)
+            return ("malformed-pr", "failure", "cannot evaluate: malformed PR record", None)
         author_login = user.get("login")
         base = pr.get("base")
         base_ref = base.get("ref") if isinstance(base, dict) else None
         if not isinstance(base_ref, str):
-            return ("failure", "failure",
+            return ("malformed-pr", "failure",
                     "cannot evaluate: malformed PR record", None)
         head_repo = (pr.get("head") or {}).get("repo")
         same_repo = (isinstance(head_repo, dict)
@@ -376,7 +377,7 @@ def evaluate_sha(sha, client, patterns):
             # pinned SHA, and the live files read is racy: the author can
             # swap a sensitive head for a benign one for the duration of the
             # read. Fail closed instead of trusting a racy file list.
-            decisions.append((number, "failure",
+            decisions.append((number, "fork-pull-request",
                               "cannot evaluate: fork pull request"))
             continue
         # Same-repo heads are read through the three-dot compare with the
@@ -386,10 +387,10 @@ def evaluate_sha(sha, client, patterns):
         try:
             files = client.compare_files(base_ref, sha)
         except FileCapExceeded as error:
-            decisions.append((number, "failure", "cannot evaluate: %s" % (error,)))
+            decisions.append((number, "compare-file-cap", "cannot evaluate: %s" % (error,)))
             continue
         except (gate.ApiError, gate.RateLimitError):
-            decisions.append((number, "failure",
+            decisions.append((number, "files-read-failed",
                               "cannot evaluate: PR %d files read failed" % (number,)))
             continue
         filenames = []
@@ -414,7 +415,7 @@ def evaluate_sha(sha, client, patterns):
             if renamed:
                 filenames.append(renamed)
         if malformed_files:
-            decisions.append((number, "failure",
+            decisions.append((number, "files-read-failed",
                               "cannot evaluate: PR %d files read failed" % (number,)))
             continue
         sensitive = [name for name in filenames if is_sensitive(name, patterns)]
@@ -425,16 +426,16 @@ def evaluate_sha(sha, client, patterns):
             records = _validated_reviews(
                 client.fetch_reviews(number), number)
         except gate.RateLimitError:
-            decisions.append((number, "failure",
+            decisions.append((number, "reviews-read-failed",
                               "cannot evaluate: PR %d reviews read failed" % (number,)))
             continue
         except gate.ApiError as error:
-            decisions.append((number, "failure", "cannot evaluate: %s" % (error,)))
+            decisions.append((number, "reviews-read-failed", "cannot evaluate: %s" % (error,)))
             continue
         # The roster is loaded once for the whole evaluation; a failed load
         # must fail the sensitive PR, not crash the loop.
         if roster is None:
-            decisions.append((number, "failure",
+            decisions.append((number, "owner-roster-load-failed",
                               "cannot evaluate: owner roster unreadable"))
             continue
         if owner_approval(records, author_login, roster, sha):
@@ -443,14 +444,14 @@ def evaluate_sha(sha, client, patterns):
             approved_author[number] = author_login
         else:
             decisions.append((
-                number, "failure",
+                number, "owner-approval-required",
                 "sensitive paths changed: approval from %s (listed in "
                 ".github/scripts/owner_roster.txt) required" % (OWNER_TEAM,),
             ))
     failures = [decision for decision in decisions if decision[1] != "pass"]
     if failures:
-        number, _, description = failures[0]
-        return ("failure", "failure", description,
+        number, reason, description = failures[0]
+        return (reason, "failure", description,
                 "%s/pull/%d" % (_repo_url(client), number))
     # Revalidate every contributing PR after the reads: a head that moved on
     # or a PR that closed between the listing and here must not leave a
@@ -462,7 +463,7 @@ def evaluate_sha(sha, client, patterns):
         try:
             fresh = client.get_pr(pr["number"])
         except (gate.ApiError, gate.RateLimitError):
-            return ("failure", "failure",
+            return ("pr-revalidation-failed", "failure",
                     "cannot evaluate: PR %d revalidation failed" % (pr["number"],),
                     "%s/pull/%d" % (_repo_url(client), pr["number"]))
         # A malformed record is a failed read, not a settled one: treating
@@ -474,7 +475,7 @@ def evaluate_sha(sha, client, patterns):
                 or not isinstance(fresh_head, dict)
                 or not isinstance(fresh_head.get("sha"), str)
                 or not gate._SHA_RE.fullmatch(fresh_head["sha"])):
-            return ("failure", "failure",
+            return ("pr-revalidation-failed", "failure",
                     "cannot evaluate: PR %d revalidation failed" % (pr["number"],),
                     "%s/pull/%d" % (_repo_url(client), pr["number"]))
         if fresh["state"] != "open" or fresh_head["sha"] != sha:
@@ -488,20 +489,20 @@ def evaluate_sha(sha, client, patterns):
             fresh_records = _validated_reviews(
                 client.fetch_reviews(number), number)
         except gate.RateLimitError:
-            return ("failure", "failure",
+            return ("review-revalidation-failed", "failure",
                     "cannot evaluate: PR %d revalidation failed" % (number,),
                     "%s/pull/%d" % (_repo_url(client), number))
         except gate.ApiError as error:
-            return ("failure", "failure", "cannot evaluate: %s" % (error,),
+            return ("review-revalidation-failed", "failure", "cannot evaluate: %s" % (error,),
                     "%s/pull/%d" % (_repo_url(client), number))
         if not owner_approval(fresh_records, approved_author[number],
                               roster, sha):
-            return ("failure", "failure",
+            return ("owner-approval-required", "failure",
                     "sensitive paths changed: approval from %s (listed in "
                     ".github/scripts/owner_roster.txt) required"
                     % (OWNER_TEAM,),
                     "%s/pull/%d" % (_repo_url(client), number))
-    return ("success", "success", "sensitive-path owner review satisfied", None)
+    return ("satisfied", "success", "sensitive-path owner review satisfied", None)
 
 
 def _selected_status(statuses):
@@ -542,11 +543,11 @@ def publish(sha, client, status_token):
     try:
         patterns = load_sensitive_patterns(CODEOWNERS_PATH)
     except gate.ApiError as error:
-        kind, state, description, target_url = (
-            "decision", "failure", "cannot evaluate: %s" % (error,), None)
+        reason, state, description, target_url = (
+            "codeowners-load-failed", "failure", "cannot evaluate: %s" % (error,), None)
     else:
-        kind, state, description, target_url = evaluate_sha(sha, client, patterns)
-    if kind == "empty":
+        reason, state, description, target_url = evaluate_sha(sha, client, patterns)
+    if reason == "empty":
         return 0
     # GitHub caps status descriptions at 140 characters; an oversized one is
     # rejected with 422 and would leave a stale status in place.
@@ -558,15 +559,26 @@ def publish(sha, client, status_token):
         recorded = client.read_statuses(sha)
     except (gate.ApiError, gate.RateLimitError):
         recorded = None  # a failed read never suppresses a safety update
-    if recorded is not None:
-        current = _selected_status(recorded)
-        if current is not None and _matches_status(current, payload):
-            return 0 if state == "success" else 1
-    try:
-        client.create_status(sha, payload, status_token)
-    except (gate.ApiError, gate.RateLimitError):
+    current = _selected_status(recorded) if recorded is not None else None
+    publication = "unchanged"
+    if current is None or not _matches_status(current, payload):
+        try:
+            client.create_status(sha, payload, status_token)
+        except gate.ApiError as error:
+            if isinstance(error, gate.RateLimitError):
+                detail = "rate limited"
+            elif error.http_status is not None:
+                detail = f"HTTP {error.http_status}"
+            else:
+                detail = "API error"
+            print(f"{STATUS_CONTEXT} {sha}: status write failed ({detail}); "
+                  f"decision: {reason}", file=sys.stderr)
+            return 1
+        publication = "published"
+    if state != "success":
+        print(f"{STATUS_CONTEXT} {sha}: {reason}; status {publication}", file=sys.stderr)
         return 1
-    return 0 if state == "success" else 1
+    return 0
 
 
 def main(argv=None):

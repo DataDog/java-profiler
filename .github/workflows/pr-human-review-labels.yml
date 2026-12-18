@@ -1,0 +1,70 @@
+name: PR human review labels
+
+# Enforce the human_review:* label contract (doc/WorkTracking.md): at most one
+# assessment label, no unknown human_review:* labels, only human_review:recommended
+# may be paired with human_review:waived, and any active waiver must have been
+# applied by a human User actor. Fetches live PR labels and waiver events via the
+# API so re-runs and subsequent commits validate current state rather than a stale
+# event snapshot. Separate from ci.yml so unlabeled events and label-contract
+# validation run independently of the build matrix (ci.yml also subscribes to
+# labeled for test:* matrix selection).
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, labeled, unlabeled]
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+
+jobs:
+  check-human-review-labels:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Run the validator from refs/heads/main so a PR cannot soften the script it is
+      # checked against. Residual: GitHub loads this workflow definition from the PR
+      # merge ref; edits to .github/workflows/ require owner approval via CODEOWNERS.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - name: Check whether main carries the validator
+        id: main-validator
+        run: |
+          if [ -f .github/scripts/check_human_review_labels.py ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      # Initial bootstrap only: skipped on every run once main carries the script.
+      - name: Check out validator from PR head (bootstrap before main carries it)
+        if: ${{ steps.main-validator.outputs.exists != 'true' && github.event.pull_request.number != 0 }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/pull/${{ github.event.pull_request.number }}/head
+          path: pr-head
+          persist-credentials: false
+          sparse-checkout: .github/scripts/check_human_review_labels.py
+      - name: Validate live human_review:* labels
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          script=.github/scripts/check_human_review_labels.py
+          if [ ! -f "$script" ]; then
+            script=pr-head/.github/scripts/check_human_review_labels.py
+          fi
+          # gh api forbids combining --slurp with --jq; pipe paginated pages to jq.
+          PR_LABELS=$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/labels?per_page=100" \
+            --paginate --slurp | jq -c '[.[][] | .name]')
+          export PR_LABELS
+          HAS_WAIVED=$(printf '%s' "$PR_LABELS" | jq -r 'any(.[]; ascii_downcase == "human_review:waived")')
+          if [ "$HAS_WAIVED" = "true" ]; then
+            PR_WAIVER_EVENTS=$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/events?per_page=100" \
+              --paginate --slurp | jq -c '[.[][] | select(.event == "labeled" and ((.label.name // "") | ascii_downcase) == "human_review:waived") | {actor: (.actor.login // ""), actor_type: (.actor.type // "")}]')
+            export PR_WAIVER_EVENTS
+          fi
+          python3 "$script"

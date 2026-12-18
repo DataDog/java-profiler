@@ -138,8 +138,7 @@ create_key:
     paths:
       - pubkeys
 
-# Unit tests for shared helpers in .gitlab/scripts/includes.sh (e.g. the
-# snapshot-staleness check deploy.sh relies on to poll Sonatype).
+# Offline unit tests for CI scripts and job wiring.
 shell-unit-tests:
   stage: prepare
   needs: []
@@ -149,6 +148,7 @@ shell-unit-tests:
     - bash .gitlab/scripts/tests/test_fuzz_vault_checksum.sh
     - bash .gitlab/scripts/tests/test_generate_index.sh
     - python3 .gitlab/build-deploy/tests/test_watch_release.py
+    - python3 .gitlab/scripts/tests/test_speedlab.py
     - bash ddprof-lib/src/test/resources/native-libs/ddprof-admission/test_makefile_libc_gate.sh
     - bash .gitlab/scripts/tests/test_run_gtest_quarantine.sh
     - bash .gitlab/jdk-integration/tests/select_test_jdk_test.sh
@@ -157,6 +157,8 @@ shell-unit-tests:
     - bash .gitlab/dd-trace-integration/tests/validate_quarantine_test.sh
     - bash .gitlab/dd-trace-integration/tests/newest_jfr_test.sh
     - bash .gitlab/dd-trace-integration/tests/validate_conformance_probe_test.sh
+    - bash utils/tests/test_install_zing.sh
+    - bash utils/tests/test_zing_ci_wiring.sh
 
 # Shared version detection used by the reliability pipelines
 get-versions:
@@ -268,3 +270,4 @@ include:
   - local: .gitlab/sanitizer-tests/.gitlab-ci.yml
   - local: .gitlab/fuzzing/.gitlab-ci.yml
   - local: .gitlab/memcheck/.gitlab-ci.yml
+  - local: .gitlab/benchmarks/speedlab.yml

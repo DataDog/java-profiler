@@ -84,3 +84,11 @@ com.datadoghq.profiler.nativemem.MallocArenaWarningTest.statsEventsDescribeTheAr
 # intentional dlclose-vs-parseLibraries race aborts the whole binary
 # (halt_on_error) before any XML is written, which quarantine cannot express.
 # See the GTEST_SKIP in ddprof-lib/src/test/cpp/elfparser_ut.cpp.
+
+# PROF-17119 -- On Zing, JVMThread::nativeThreadId() resolves through the
+# ThreadStart-recorded java-tid -> native-tid map only for threads created
+# after the profiler start; threads alive before the start never received a
+# ThreadStart callback and still resolve -1, dropping QueueTime events whose
+# submitting thread predates the start and leaving javaThreadId=0 for them.
+com.datadoghq.profiler.queue.QueueTimeTest.* | PROF-17119 | 2026-12-09 | 2027-03-09 | *-zing-* | On Zing, queue-time attribution still fails when the submitting thread predates the profiler start (no ThreadStart was observed for it, so it resolves no native tid)
+com.datadoghq.profiler.wallclock.WallClockThreadFilterTest.* | PROF-17119 | 2026-12-09 | 2027-03-09 | *-zing-* | On Zing, threads predating the profiler start resolve no native tid, so updateJavaThreadNames() cannot register their javaThreadId and the filter sees javaThreadId=0 for them

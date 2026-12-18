@@ -11,7 +11,7 @@ set -euo pipefail
 # Expected environment variables:
 # - LIBC_VARIANT: glibc or musl
 # - ARCH: x64 or arm64
-# - JVM_TYPE: hotspot or openj9
+# - JVM_TYPE: hotspot, openj9, or zing
 # - JAVA_VERSION: 8, 11, 17, 21, 25
 #
 # Optional:
@@ -216,9 +216,14 @@ EOF
   log_info "Diagnostics summary generated"
 }
 
-# Create results directory
+# Create results directory. Clear this invocation's fixed-name validation-log
+# copies HERE, before any setup step can fail: a rerun in a reused checkout
+# must never leave the previous run's logs available to the PR gate or the
+# history generator as a completed, quarantined cell.
 RESULTS_DIR="${PROJECT_ROOT}/integration-test-results/${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}"
 mkdir -p "${RESULTS_DIR}"
+rm -f "${RESULTS_DIR}/profiler-only-${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}.log" \
+      "${RESULTS_DIR}/tracer-profiler-${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}.log"
 
 log_info "Results directory: ${RESULTS_DIR}"
 log_info "Java version:"
@@ -252,11 +257,31 @@ log_info "jbang version: $(jbang version 2>&1 | head -1 || true)"
 # ========================================
 # Artifact Collection on Exit
 # ========================================
+# Initialized before the EXIT trap registers: a run that exits before a
+# scenario starts must not rm -rf a caller-owned directory inherited from
+# the environment.
+SCENARIO1_JFR_DIR=""
+SCENARIO2_JFR_DIR=""
 function collect_artifacts() {
   log_info "Collecting artifacts..."
 
-  # Copy JFR recordings from dump directories
-  find /tmp -type d -name 'jfr-*' -exec sh -c 'cp "$0"/*.jfr "${1}/" 2>/dev/null || true' {} "${RESULTS_DIR}" \; 2>/dev/null || true
+  # Copy JFR recordings from THIS invocation's dump directories only: the
+  # shared /tmp may hold previous runs' recordings that must not be
+  # published as this run's evidence. Remove them after collection.
+  for dump_dir in "${SCENARIO1_JFR_DIR:-}" "${SCENARIO2_JFR_DIR:-}"; do
+    [ -n "$dump_dir" ] && [ -d "$dump_dir" ] || continue
+    if (
+      shopt -s nullglob
+      recordings=("$dump_dir"/*.jfr)
+      [ "${#recordings[@]}" -eq 0 ] || cp -- "${recordings[@]}" "${RESULTS_DIR}/"
+    ); then
+      rm -rf -- "$dump_dir"
+    else
+      # An unavailable or full results directory must not destroy the only
+      # recording; leave the dump in place and say where it is.
+      log_warn "Could not copy JFR recordings. Preserved at ${dump_dir}"
+    fi
+  done
 
   # Copy agent logs
   find /tmp -maxdepth 1 -name '*-agent.log' -exec cp {} "${RESULTS_DIR}/" \; 2>/dev/null || true
@@ -273,8 +298,15 @@ function collect_artifacts() {
   find . -maxdepth 1 -name 'javacore*.txt' -exec cp {} "${RESULTS_DIR}/" \; 2>/dev/null || true
   find . -maxdepth 1 -name 'Snap*.trc' -exec cp {} "${RESULTS_DIR}/" \; 2>/dev/null || true
 
-  # Copy validation reports
-  find /tmp/jfr-validation -name '*.log' -exec cp {} "${RESULTS_DIR}/" \; 2>/dev/null || true
+  # Copy validation reports — only this invocation's logs: the shared
+  # directory may hold other runs' (or other cells') logs that must not
+  # reach this run's results or its quarantine decision.
+  for f in "${VALIDATION_LOG_PROFILER:-}" "${VALIDATION_LOG_TRACER:-}"; do
+    [ -n "$f" ] && [ -f "$f" ] && cp "$f" "${RESULTS_DIR}/" 2>/dev/null || true
+  done
+  # The mktemp validation logs are 0600 and the rollup user is not the
+  # cell's user: nothing under the results dir may stay owner-only.
+  chmod -R a+rX "${RESULTS_DIR}" 2>/dev/null || true
 
   # Copy any test output logs
   find /tmp -maxdepth 1 -name 'test-*.log' -exec cp {} "${RESULTS_DIR}/" \; 2>/dev/null || true
@@ -318,6 +350,9 @@ case "${JVM_TYPE}" in
     ;;
   openj9)
     JVM_MULT=0.5  # OpenJ9 typically produces fewer samples
+    ;;
+  zing)
+    JVM_MULT=1.0
     ;;
   *)
     log_warn "Unknown JVM type: ${JVM_TYPE}, using default multiplier"
@@ -399,7 +434,7 @@ echo "  Scenario 1: Profiler-Only"
 echo "========================================"
 echo ""
 
-SCENARIO1_JFR_DIR="/tmp/jfr-profiler-only-${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}"
+SCENARIO1_JFR_DIR="$(mktemp -d "/tmp/jfr-profiler-only-${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}-XXXXXX")"
 SCENARIO1_LOG="/tmp/profiler-only-agent.log"
 
 mkdir -p "${SCENARIO1_JFR_DIR}"
@@ -472,8 +507,11 @@ if [ "${JFR_SIZE}" -lt 1024 ]; then
 fi
 
 # Run JFR validation with conformance checking
-VALIDATION_LOG="/tmp/jfr-validation/profiler-only-${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}.log"
+# mktemp guarantees a path no previous invocation (even with a reused PID)
+# can have left content at.
 mkdir -p /tmp/jfr-validation
+VALIDATION_LOG="$(mktemp "/tmp/jfr-validation/profiler-only-${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}-XXXXXX.log")"
+VALIDATION_LOG_PROFILER="${VALIDATION_LOG}"
 
 log_info "Running conformance-based JFR validation..."
 
@@ -520,6 +558,10 @@ fi
 CONFIG_NAME="${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}"
 if [ -f "${VALIDATION_LOG}" ]; then
   cp "${VALIDATION_LOG}" "${RESULTS_DIR}/profiler-only-${CONFIG_NAME}.log"
+  # mktemp creates the source 0600 and cp preserves it; the PR-comment rollup
+  # runs as a different user (fsGroup grants nothing without group bits) and
+  # could never read the uploaded log.
+  chmod 0644 "${RESULTS_DIR}/profiler-only-${CONFIG_NAME}.log"
   log_info "Copied validation log to ${RESULTS_DIR}/profiler-only-${CONFIG_NAME}.log"
 fi
 
@@ -532,7 +574,7 @@ echo "  Scenario 2: Tracer+Profiler"
 echo "========================================"
 echo ""
 
-SCENARIO2_JFR_DIR="/tmp/jfr-tracer-profiler-${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}"
+SCENARIO2_JFR_DIR="$(mktemp -d "/tmp/jfr-tracer-profiler-${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}-XXXXXX")"
 SCENARIO2_LOG="/tmp/tracer-profiler-agent.log"
 
 mkdir -p "${SCENARIO2_JFR_DIR}"
@@ -586,8 +628,9 @@ if [ "${JFR_SIZE}" -lt 1024 ]; then
 fi
 
 # Run JFR validation with conformance checking
-VALIDATION_LOG="/tmp/jfr-validation/tracer-profiler-${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}.log"
 mkdir -p /tmp/jfr-validation
+VALIDATION_LOG="$(mktemp "/tmp/jfr-validation/tracer-profiler-${LIBC_VARIANT}-${ARCH}-${JVM_TYPE}-jdk${JAVA_VERSION}-XXXXXX.log")"
+VALIDATION_LOG_TRACER="${VALIDATION_LOG}"
 
 log_info "Running conformance-based JFR validation..."
 
@@ -632,6 +675,7 @@ fi
 # Copy validation log to results directory for artifact collection
 if [ -f "${VALIDATION_LOG}" ]; then
   cp "${VALIDATION_LOG}" "${RESULTS_DIR}/tracer-profiler-${CONFIG_NAME}.log"
+  chmod 0644 "${RESULTS_DIR}/tracer-profiler-${CONFIG_NAME}.log"
   log_info "Copied validation log to ${RESULTS_DIR}/tracer-profiler-${CONFIG_NAME}.log"
 fi
 
@@ -676,6 +720,40 @@ log_info "Results saved to: ${RESULTS_DIR}"
 echo ""
 
 if [ "${VALIDATION_FAILURES}" -gt 0 ]; then
+  # Quarantine-aware exit: certification on main requires raw job success, so
+  # the job itself must suspend gating for failures the quarantine list covers.
+  # Only SIGNED entries (with a failure signature present in the validation
+  # log) excuse a failure here; a legacy unsigned entry would excuse any
+  # regression and weaken certification. Anything uncovered still exits 1.
+  # shellcheck disable=SC1091  # sourced from the same directory at runtime
+  # SCRIPT_DIR was resolved to an absolute path at startup; re-resolving the
+  # invocation path here breaks when the caller used a relative path and the
+  # script changed into the repository root meanwhile.
+  quarantine_dir="${SCRIPT_DIR}"
+  . "${quarantine_dir}/quarantine-lib.sh"
+  # Certification reads this job's status alone, so the list must pass the
+  # same validation the CI gate applies before any entry excuses a failure.
+  quarantine_list="$(quarantine_default_list)"
+  QUARANTINE_LIST="${quarantine_list}" "${quarantine_dir}/validate-quarantine.sh" || exit 1
+  quarantine_load "${quarantine_list}"
+  excused=0
+  # The signature match must use THIS invocation's logs: the results
+  # directory carries fixed filenames that an overlapping run can overwrite
+  # between our copy and this check.
+  if [ "${SCENARIO1_FAILED}" -ne 0 ] && \
+     quarantine_index=$(quarantine_find "${CONFIG_NAME}" "profiler-only" "${VALIDATION_LOG_PROFILER}") && \
+     [ "${QUARANTINE_HAS_SIGNATURE[${quarantine_index}]}" -eq 1 ]; then
+    excused=$((excused + 1))
+  fi
+  if [ "${SCENARIO2_FAILED}" -ne 0 ] && \
+     quarantine_index=$(quarantine_find "${CONFIG_NAME}" "tracer-profiler" "${VALIDATION_LOG_TRACER}") && \
+     [ "${QUARANTINE_HAS_SIGNATURE[${quarantine_index}]}" -eq 1 ]; then
+    excused=$((excused + 1))
+  fi
+  if [ "${excused}" -eq "${VALIDATION_FAILURES}" ]; then
+    log_warn "${VALIDATION_FAILURES} validation(s) FAILED but all are quarantined; not gating this cell (see .gitlab/dd-trace-integration/quarantine.txt)"
+    exit 0
+  fi
   exit 1
 fi
 exit 0

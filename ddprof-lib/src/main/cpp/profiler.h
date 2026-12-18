@@ -183,6 +183,12 @@ private:
   // re-allocates a dictionary releaseRecordingMemory() released.
   SpinLock _intern_lock;
   std::atomic<bool> _intern_open{false};
+  // False from start() entry until the post-enable reconciliation of the
+  // retained java-tid map completes: queue-event origin attribution resolves
+  // through that map, and a stale mapping (a thread that died while thread
+  // notifications were disabled) could otherwise attribute to a recycled
+  // native tid. Checked by recordQueueEnd0 alongside internOpen().
+  std::atomic<bool> _thread_map_reconciled{true};
   ThreadFilter _thread_filter;
   CallTraceStorage _call_trace_storage;
   FlightRecorder _jfr;
@@ -363,6 +369,15 @@ private:
   }
 
 public:
+  // The java tid → native tid map recorded at ThreadStart; the only
+  // jthread → OS tid source on JVMs whose VMStructs discovery fails
+  // (Zing). Static so jvmThread.cpp's nativeThreadId can consult it.
+  static int nativeThreadForJavaId(u64 java_thread_id);
+
+  // Drops the java→native tid mappings of java threads that are not in
+  // the live enumeration (see ThreadInfo::reapDeadJavaToNative).
+  void reapJavaToNativeAgainstLiveThreads();
+
   // Closes both thread-registration gates (see _engines_ready) and waits for
   // the hook calls already past them. Construct it only around an actual
   // table replacement (CTimer::sizeTimerTable()) or a CPU engine change
@@ -478,6 +493,9 @@ public:
   SpinLock *internLock() { return &_intern_lock; }
   bool internOpen() const {
     return _intern_open.load(std::memory_order_acquire);
+  }
+  bool threadMapReconciled() const {
+    return _thread_map_reconciled.load(std::memory_order_acquire);
   }
 
   u64 total_samples() { return _total_samples; }
