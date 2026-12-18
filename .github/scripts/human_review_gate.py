@@ -71,6 +71,33 @@ def _gated_base(base_ref):
     return base_ref == "main" or base_ref.startswith(_RELEASE_PREFIX)
 
 
+def _scoped_members(open_prs, sha):
+    """The PRs of one open-PR listing that this gate evaluates for ``sha``
+    — head ``sha``, base inside the gate's scope — or None when a record
+    is malformed.
+
+    A record with a missing or malformed head SHA or base cannot be scoped
+    to this SHA: skipping it would leave a labeled PR unchecked, so it
+    fails the whole snapshot.
+    """
+    members = []
+    for pr in open_prs:
+        if not isinstance(pr, dict):
+            return None
+        head = pr.get("head")
+        if not isinstance(head, dict) or not isinstance(head.get("sha"), str):
+            return None
+        if head.get("sha") != sha:
+            continue
+        base = pr.get("base")
+        base_ref = base.get("ref") if isinstance(base, dict) else None
+        if not isinstance(base_ref, str):
+            return None
+        if _gated_base(base_ref):
+            members.append(pr)
+    return members
+
+
 def evaluate_sha(sha, client):
     """The decision for one head SHA: ``(kind, state, description,
     target_url)``.
@@ -87,24 +114,9 @@ def evaluate_sha(sha, client):
         open_prs = client.list_open_prs()
     except (gate.ApiError, gate.RateLimitError):
         return ("failure", "failure", "cannot evaluate: pulls read failed", None)
-    members = []
-    for pr in open_prs:
-        if not isinstance(pr, dict):
-            return ("failure", "failure", "cannot evaluate: malformed PR record", None)
-        head = pr.get("head")
-        # A record with a missing or malformed head SHA cannot be scoped to
-        # this SHA: skipping it would leave a labeled PR unchecked, so it
-        # fails the whole snapshot.
-        if not isinstance(head, dict) or not isinstance(head.get("sha"), str):
-            return ("failure", "failure", "cannot evaluate: malformed PR record", None)
-        if head.get("sha") != sha:
-            continue
-        base = pr.get("base")
-        base_ref = base.get("ref") if isinstance(base, dict) else None
-        if not isinstance(base_ref, str):
-            return ("failure", "failure", "cannot evaluate: malformed PR record", None)
-        if _gated_base(base_ref):
-            members.append(pr)
+    members = _scoped_members(open_prs, sha)
+    if members is None:
+        return ("failure", "failure", "cannot evaluate: malformed PR record", None)
     # The roster is immutable for this evaluation (the publish job reads a
     # pinned checkout), so it is loaded once for every PR: a load failure
     # fails each labeled PR and leaves unlabeled decisions untouched.
@@ -221,6 +233,21 @@ def evaluate_sha(sha, client):
                     "%s: approval from %s (listed in .github/scripts/"
                     "owner_roster.txt) required" % (LABEL, cogate.OWNER_TEAM),
                     _pull_url(client, number))
+    # The per-member refreshes above cannot see a PR that joined the scope
+    # after the first listing (a labeled release-based PR retargeted to
+    # main while sharing this head SHA). Re-list the complete scoped set
+    # and require it to equal the evaluated one before any success.
+    try:
+        relisted = _scoped_members(client.list_open_prs(), sha)
+    except (gate.ApiError, gate.RateLimitError):
+        return ("failure", "failure",
+                "cannot evaluate: pulls revalidation failed", None)
+    if relisted is None:
+        return ("failure", "failure", "cannot evaluate: malformed PR record", None)
+    if sorted(map(str, (pr.get("number") for pr in relisted))) != sorted(
+            str(pr["number"]) for pr in members):
+        return ("failure", "failure",
+                "cannot evaluate: PR set changed during evaluation", None)
     return ("success", "success", "mandatory human review satisfied", None)
 
 
