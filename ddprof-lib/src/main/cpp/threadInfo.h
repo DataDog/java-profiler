@@ -29,8 +29,9 @@ private:
   // on that thread at its ThreadStart callback. Zing's VMStructs discovery
   // cannot map a jthread to its OS thread id (no matching JavaThread
   // _osthread field), so the dump-time name refresh resolves the native
-  // tid through this map instead. Survives clearAll(live): its whole
-  // purpose is to re-populate entries that clearAll(live) erased.
+  // tid through this map instead. Survives clearAll(live) and clearAll():
+  // a reset start does not restart the JVM, and entries erased by
+  // clearAll(live) are re-populated through this map.
   using JavaToNativeMap =
       std::map<u64, int, std::less<u64>,
                CountingAllocator<std::pair<const u64, int>, NM_THREAD_INFO>>;

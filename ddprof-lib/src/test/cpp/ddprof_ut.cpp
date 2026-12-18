@@ -151,7 +151,9 @@ static DdprofGlobalSetup ddprof_global_setup;
         // The java-to-native tid map is the only jthread → OS tid source on
         // JVMs whose VMStructs discovery fails (Zing): it must survive
         // clearAll(live) so a later dump can re-populate names+ids erased
-        // by an earlier dump, and must be dropped by clearAll() at stop.
+        // by an earlier dump, and must survive a full clearAll() too — a
+        // reset start restarts the recording, not the JVM, so every thread
+        // that registered at its own ThreadStart is still alive.
         ThreadInfo info;
         info.set(100, "main", 11);
         info.registerJavaToNative(11, 100);
@@ -170,9 +172,12 @@ static DdprofGlobalSetup ddprof_global_setup;
         ASSERT_EQ(100, info.nativeThreadForJavaId(11));
         ASSERT_EQ(200, info.nativeThreadForJavaId(22));
 
-        // Full clear (stop) drops the mapping too.
+        // Full clear (reset start) keeps the mapping: the threads outlive
+        // the recording reset. Dead threads' entries are reaped at resume
+        // by reapJavaToNativeAgainstLiveThreads.
         info.clearAll();
-        ASSERT_EQ(-1, info.nativeThreadForJavaId(22));
+        ASSERT_EQ(100, info.nativeThreadForJavaId(11));
+        ASSERT_EQ(200, info.nativeThreadForJavaId(22));
     }
 
     TEST(ThreadInfoTest, testJavaToNativeMappingRebind) {

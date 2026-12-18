@@ -97,7 +97,11 @@ void ThreadInfo::clearAll() {
   }
   _thread_names.clear();
   _thread_ids.clear();
-  _java_to_native.clear();
+  // The java tid -> native tid map survives: a reset start restarts the
+  // recording, not the JVM, so every thread that registered at its own
+  // ThreadStart is still alive and its mapping stays valid. Stale entries
+  // for threads that died while stopped are reaped at resume by
+  // reapJavaToNativeAgainstLiveThreads, and ThreadEnd removes its own.
 }
 
 void ThreadInfo::clearAll(std::set<int> &live_thread_ids) {
