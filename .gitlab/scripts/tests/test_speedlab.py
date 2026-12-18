@@ -65,7 +65,10 @@ def local_includes(path):
 def matches(expression, variables):
     # Reject unsupported expressions rather than predicting GitLab behavior from them.
     for term in expression.split(' || '):
-        name, operator, operand = re.fullmatch(r'\$(\w+)(?: (==|!=|=~) (.+))?', term).groups()
+        match = re.fullmatch(r'\$(\w+)(?: (==|!=|=~) (.+))?', term)
+        if not match:
+            raise AssertionError(f'Unsupported rules expression term: {term!r}')
+        name, operator, operand = match.groups()
         value = variables.get(name)
         if operator == '=~':
             if value is not None and re.search(operand[1:-1], value):

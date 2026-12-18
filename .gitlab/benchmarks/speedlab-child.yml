@@ -1,7 +1,7 @@
 # Copyright 2026, Datadog, Inc.
 
-# Shared by the speedlab-child-<workload>.yml child configs. Bump the include ref and
-# SPEEDLAB_REF together.
+# Shared by the speedlab-child-<workload>.yml child configs. The include ref and SPEEDLAB_REF
+# pin the same reviewed Speedlab commit SHA; bump them together.
 include:
   - project: DataDog/apm-reliability/speedlab
     ref: 'aeddb35d4d865f0fe6db1cb757e0c5f0372592ae'
