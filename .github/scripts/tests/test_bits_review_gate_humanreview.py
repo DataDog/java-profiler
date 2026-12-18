@@ -8,8 +8,8 @@ author, latest review APPROVED, bound to the evaluated head; a
 non-roster approval, a self-approval and a superseded approval do not
 count), the gated bases (main and release/**, an unlisted base is not a
 member), the per-SHA decision (no PR, head moved, PR closed, label
-changed during evaluation, withdrawn approval during revalidation, all
-fail closed), the unreadable-roster split (labeled PR fails, unlabeled
+changed during evaluation, withdrawn approval during revalidation, a PR
+retargeted into or out of the scoped set mid-evaluation, all fail closed), the unreadable-roster split (labeled PR fails, unlabeled
 passes) and status publishing (exact context, suppression of an
 identical write, failed write exit code).
 """
@@ -92,6 +92,7 @@ class LabelSwitchTest(unittest.TestCase):
         transport = testlib.FakeTransport([
             FakeResponse(200, [pr(101)]),
             FakeResponse(200, pr(101)),
+            FakeResponse(200, [pr(101)]),
         ])
         self.assertEqual(hrgate.evaluate_sha(SHA, make_client(transport))[1],
                          "success")
@@ -141,6 +142,7 @@ class ApprovalContractTest(unittest.TestCase):
             FakeResponse(200, reviews_page(
                 fresh_review_nodes
                 if fresh_review_nodes is not None else review_nodes)),
+            FakeResponse(200, [pr(101, labels=("human_review:mandatory",))]),
         ])
 
     def test_roster_approval_on_the_head_passes(self):
@@ -209,6 +211,8 @@ class GatedBaseTest(unittest.TestCase):
                                  labels=("human_review:mandatory",))),
             FakeResponse(200, reviews_page(
                 [review("owner-a", "APPROVED", "2026-01-01T00:00:00Z")])),
+            FakeResponse(200, [pr(101, base_ref="release/0.77._",
+                                  labels=("human_review:mandatory",))]),
         ])
         self.assertEqual(self.evaluate(transport)[1], "success")
 
@@ -292,10 +296,56 @@ class EvaluateShaFailClosedTest(unittest.TestCase):
         transport = testlib.FakeTransport([
             FakeResponse(200, [pr(101)]),
             FakeResponse(200, pr(101)),
+            FakeResponse(200, [pr(101)]),
         ])
         with unittest.mock.patch.object(
                 cogate, "ROSTER_PATH", "no-such-roster-file"):
             self.assertEqual(self.evaluate(transport)[1], "success")
+
+    def test_labeled_pr_retargeted_into_scope_fails_closed(self):
+        # An unlabeled main PR shares the SHA with a labeled feature-base
+        # PR; the latter is retargeted to main after the first listing. The
+        # per-member refresh never sees it, so only the re-listing of the
+        # complete scoped set can keep the status from passing unreviewed.
+        labeled = ("human_review:mandatory",)
+        transport = testlib.FakeTransport([
+            FakeResponse(200, [pr(101),
+                               pr(102, base_ref="feature/x", labels=labeled)]),
+            FakeResponse(200, pr(101)),
+            FakeResponse(200, [pr(101), pr(102, labels=labeled)]),
+        ])
+        kind, state, description, _ = self.evaluate(transport)
+        self.assertEqual(state, "failure")
+        self.assertIn("PR set changed", description)
+
+    def test_member_leaving_scope_during_evaluation_fails_closed(self):
+        transport = testlib.FakeTransport([
+            FakeResponse(200, [pr(101), pr(102)]),
+            FakeResponse(200, pr(101)),
+            FakeResponse(200, pr(102)),
+            FakeResponse(200, [pr(101), pr(102, base_ref="feature/x")]),
+        ])
+        kind, state, description, _ = self.evaluate(transport)
+        self.assertEqual(state, "failure")
+        self.assertIn("PR set changed", description)
+
+    def test_relisting_failure_fails_closed(self):
+        transport = testlib.FakeTransport(
+            [FakeResponse(200, [pr(101)]), FakeResponse(200, pr(101))]
+            + [FakeResponse(500, []) for _ in range(gate.MAX_ATTEMPTS)])
+        kind, state, description, _ = self.evaluate(transport)
+        self.assertEqual(state, "failure")
+        self.assertIn("pulls revalidation failed", description)
+
+    def test_malformed_relisted_record_fails_closed(self):
+        transport = testlib.FakeTransport([
+            FakeResponse(200, [pr(101)]),
+            FakeResponse(200, pr(101)),
+            FakeResponse(200, [pr(101), "not-a-record"]),
+        ])
+        kind, state, description, _ = self.evaluate(transport)
+        self.assertEqual(state, "failure")
+        self.assertIn("malformed PR record", description)
 
     def test_pulls_read_failure_fails_closed(self):
         transport = testlib.FakeTransport(
@@ -343,6 +393,7 @@ class PublishTest(unittest.TestCase):
             FakeResponse(200, reviews_page(review_nodes)),
             FakeResponse(200, pr(101, labels=("human_review:mandatory",))),
             FakeResponse(200, reviews_page(review_nodes)),
+            FakeResponse(200, [pr(101, labels=("human_review:mandatory",))]),
             FakeResponse(200, []),  # read_statuses before the write
             FakeResponse(201, {}),  # the status POST itself
         ])
@@ -371,7 +422,7 @@ class PublishTest(unittest.TestCase):
         transport = self.approved_transport()
         # Replace the empty read_statuses body with the status the flow is
         # about to write: identical, so the POST is suppressed.
-        transport._responses[4] = FakeResponse(200, [{
+        transport._responses[5] = FakeResponse(200, [{
             "id": 3, "state": "success",
             "context": hrgate.STATUS_CONTEXT,
             "description": "mandatory human review satisfied",
