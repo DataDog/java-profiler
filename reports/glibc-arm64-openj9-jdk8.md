@@ -5,7 +5,7 @@ title: glibc-arm64-openj9-jdk8
 
 ## glibc-arm64-openj9-jdk8 - ✅ PASS
 
-**Date:** 2026-12-18 16:54:54 EST
+**Date:** 2026-12-18 18:14:01 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,9 +28,9 @@ title: glibc-arm64-openj9-jdk8
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 28 |
-| Sample Rate | 0.47/sec |
-| Health Score | 29% |
+| CPU Samples | 27 |
+| Sample Rate | 0.45/sec |
+| Health Score | 28% |
 | Threads | 7 |
 | Allocations | 0 |
 
@@ -38,36 +38,36 @@ title: glibc-arm64-openj9-jdk8
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 4 |
-| Sample Rate | 0.07/sec |
-| Health Score | 4% |
-| Threads | 4 |
+| CPU Samples | 8 |
+| Sample Rate | 0.13/sec |
+| Health Score | 8% |
+| Threads | 5 |
 | Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (1 unique values: 30-30 cores)</summary>
+<summary>CPU Timeline (3 unique values: 25-30 cores)</summary>
 
 ```
-1797630436 30
-1797630441 30
-1797630446 30
-1797630451 30
-1797630456 30
-1797630461 30
-1797630466 30
-1797630471 30
-1797630476 30
-1797630481 30
-1797630486 30
-1797630491 30
-1797630496 30
-1797630501 30
-1797630506 30
-1797630511 30
-1797630516 30
-1797630521 30
-1797630526 30
-1797630531 30
+1797635181 30
+1797635186 30
+1797635191 30
+1797635196 30
+1797635201 30
+1797635206 30
+1797635211 28
+1797635216 28
+1797635221 28
+1797635226 28
+1797635231 28
+1797635236 28
+1797635241 28
+1797635246 28
+1797635251 25
+1797635256 25
+1797635261 25
+1797635266 25
+1797635271 25
+1797635276 25
 ```
 </details>
 
