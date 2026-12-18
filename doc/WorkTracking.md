@@ -75,14 +75,60 @@ that applies and record any size change during Design.
 **Critical areas.** The engineer steers decisions and identifies required human
 reviews for changes in these areas:
 
-- The profiler's public APIs and behavior that consumers such as dd-trace-java
-  rely on.
-- Security controls, such as repository access, release permissions, and
-  credential handling.
-- Correctness- or performance-critical code.
-- JFR event changes that can break or mislead existing readers, such as
-  removing a field or changing its type or units.
-- New code or runtime dependencies.
+- **Public API and consumer contracts:** public Java or JNI APIs and behavior
+  that consumers such as `dd-trace-java` rely on.
+- **Security, trust boundaries, and release controls:** repository access,
+  merge or review gate policies, `.github/CODEOWNERS` sensitive paths (enforced
+  by `codeowner-review/head`), hook trust boundaries, release publishing or
+  signing, and credential or secret handling.
+- **Signal-reachable and unsafe native internals:** signal-handler paths,
+  `SafeAccess` crash-protection windows, GOT or library patching, lock-free or
+  atomic concurrency, and allocator or JVMTI hook lifecycle (see the Critical
+  Invariants in `ddprof-lib/src/main/cpp/AGENTS.md`).
+- **JFR wire schema:** event or constant-pool changes that alter fields, types,
+  units, or wire encoding read by downstream parsers.
+- **New runtime or build dependencies.**
+
+### Human review tiers
+
+Critical areas — including `.github/CODEOWNERS` sensitive paths enforced by
+`codeowner-review/head` — are a mandatory floor and always take precedence.
+Outside critical areas, classify every PR at the **lowest** tier that matches
+its risk. Do not escalate merely because a change is AI-assisted, native, or
+touches CI or tests.
+
+| Tier | Label | Meaning | Applies when |
+| --- | --- | --- | --- |
+| Peer mandatory | `human_review:mandatory` | Teammate review is required before merge. | Touches a critical area above (including sensitive `.github/CODEOWNERS` paths), or introduces a hard-to-reverse architectural change. |
+| Peer recommended | `human_review:recommended` | Teammate review is helpful, not a hard blocker. | Non-trivial design trade-offs or accepted user-visible costs, cross-repo coupling, material `AGENTS.md` or team-process changes, or non-gate CI/build changes (such as multi-cell test matrices). |
+| Author self-review | `human_review:author` | No teammate needed; the author walks the diff line-by-line before merge. Static assessment label. | Non-trivial self-contained changes outside critical areas: routine bug fixes, refactors, test or benchmark logic with timing or assertion subtleties, or developer scripts with non-obvious edge cases. |
+| None | *(no label)* | CI and pre-PR agentic review suffice. | Mechanical or low-risk changes outside critical areas: quarantine toggles, version or pin bumps, lint or formatting fixes, comment or doc edits, minor rule tweaks, straightforward hermetic tests outside `.github/CODEOWNERS` sensitive paths. |
+
+The three assessment labels are mutually exclusive.
+
+**Waiving recommended review.** When the author walks a `human_review:recommended`
+diff line-by-line and considers that pass sufficient to merge without a teammate,
+the author may add `human_review:waived` alongside `human_review:recommended`
+(never replacing it) and leave a brief PR comment naming the reviewed head SHA.
+If material commits are pushed after waiving, re-review (updating the comment)
+or remove `human_review:waived`. Only humans may set `human_review:waived`;
+agents never add or remove it. Only `human_review:recommended` may be waived.
+
+**Enforcement.** `.github/workflows/pr-human-review-labels.yml`
+(`check-human-review-labels`) fetches the PR's live labels and waiver event
+history on each `pull_request` run. It fails on mutually exclusive or unknown
+`human_review:*` labels, on `human_review:waived` paired with
+`human_review:mandatory` / `human_review:author` / no assessment label, and on
+any active `human_review:waived` whose latest application did not come from a
+human `User` actor. The workflow publishes a PR-head check (compatible with
+PR-status rulesets and queues that evaluate PR checks; it does not handle
+GitHub's native `merge_group` event, so do not register it in GitHub's native
+merge queue without adding `merge_group` support). It blocks merges once
+registered as a required check in the repository ruleset or PR-based merge
+queue. Outside `.github/CODEOWNERS` sensitive paths (`codeowner-review/head`),
+teammate approval on `human_review:mandatory` PRs, waiver freshness across
+pushes, and the no-waiver rule for non-bot user-token agents are team and agent
+policy — not verified by `check-human-review-labels`.
 
 Write acceptance criteria before implementation. State what must change and what
 must stay true, using representative inputs or workloads, expected results and

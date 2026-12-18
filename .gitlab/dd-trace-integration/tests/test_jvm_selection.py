@@ -47,6 +47,21 @@ SEMERU_SHA256 = {
 }
 
 
+ZING_VERSIONS = {17: "17.0.17.0.101", 21: "21.0.9.0.101"}
+ZING_URLS = {
+    (17, "x64"): "https://cdn.azul.com/zing/releases/tgz/zing26.01.0.0-11-jdk17.0.17.0.101-linux_x64.tar.gz",
+    (17, "arm64"): "https://cdn.azul.com/zing/releases/tgz/zing26.01.0.0-11-jdk17.0.17.0.101-linux_aarch64.tar.gz",
+    (21, "x64"): "https://cdn.azul.com/zing/releases/tgz/zing26.01.0.0-11-jdk21.0.9.0.101-linux_x64.tar.gz",
+    (21, "arm64"): "https://cdn.azul.com/zing/releases/tgz/zing26.01.0.0-11-jdk21.0.9.0.101-linux_aarch64.tar.gz",
+}
+ZING_SHA256 = {
+    (17, "x64"): "e34d1949c1d2144152b2f4cd3c47ee63de2f0c4a050d12ac2ee6083d4ccaf018",
+    (17, "arm64"): "fa030a57d535342817965cead8ba2d117770c1c817823fb49c351a6eaee00fbf",
+    (21, "x64"): "b0d835077d4b5cf2c3951280cb68e2d7bff1de7ddf637d7f6ff57a277b1d2bf7",
+    (21, "arm64"): "0fc556dce8449e350173376e8151c48d46c717e7e31328ddfbea6df812c97867",
+}
+
+
 def integration_script():
     config = (SCRIPTS / ".gitlab-ci.yml").read_text()
     base = config.split(".integration_test_base:\n", 1)[1].split("\n  artifacts:", 1)[0]
@@ -126,6 +141,8 @@ class JvmSelectionTest(unittest.TestCase):
             ARCH="x64",
             LIBC_VARIANT="glibc",
             INSTALL_ROOT=str(self.path / "installed"),
+            JAVA_INSTALL_ROOT=str(self.path / "installed"),
+            ZING_HOST_OS="Linux",
             TMPDIR=str(self.tmp),
         )
 
@@ -175,6 +192,31 @@ class JvmSelectionTest(unittest.TestCase):
                     self.assertIn(f"Using JAVA_HOME: {self.path}/installed/openj9-{major}", result.stdout)
                     self.assertIn("Verified integration JVM:", result.stdout)
                     self.assertIn("java.vm.name=Eclipse OpenJ9 VM", result.stdout)
+
+    def test_all_glibc_zing_cells_download_zing_and_are_verified(self):
+        for arch in ("x64", "arm64"):
+            for major, version in ZING_VERSIONS.items():
+                with self.subTest(arch=arch, major=major):
+                    self.calls.write_text("")
+                    result = self.run_cell(
+                        JVM_TYPE="zing",
+                        ARCH=arch,
+                        JAVA_VERSION=str(major),
+                        FIXTURE_VM_NAME="Zing 64-Bit Tiered VM",
+                        FIXTURE_JAVA_VERSION=version,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stdout)
+                    calls = self.calls.read_text()
+                    self.assertEqual(self.curl_urls(), [ZING_URLS[major, arch]])
+                    self.assertEqual(self.checked_digests(), [ZING_SHA256[major, arch]])
+                    self.assertNotIn("openjdk-", calls)
+                    self.assertIn(f"Using JAVA_HOME: {self.path}/installed/zing-{major}", result.stdout)
+                    self.assertIn("Verified integration JVM: JVM_TYPE=zing", result.stdout)
+
+    def test_direct_musl_zing_provisioning_fails_closed_without_downloading(self):
+        result = self.run_cell(JVM_TYPE="zing", LIBC_VARIANT="musl", JAVA_VERSION="21")
+        self.assert_failed(result, "Zing requires glibc")
+        self.assertEqual(self.curl_urls(), [])
 
     def test_hotspot_cells_keep_apt_selection_and_are_verified(self):
         for major in VERSIONS:
@@ -356,11 +398,22 @@ class JvmSelectionTest(unittest.TestCase):
         for expected, actual in (("openj9", "OpenJDK 64-Bit Server VM"),
                                  ("openj9", "Java HotSpot(TM) 64-Bit Server VM"),
                                  ("hotspot", "Eclipse OpenJ9 VM"),
-                                 ("openj9", ""), ("hotspot", "unknown")):
+                                 ("hotspot", "Zing 64-Bit Tiered VM"),
+                                 ("zing", "OpenJDK 64-Bit Server VM"),
+                                 ("zing", "Eclipse OpenJ9 VM"),
+                                 ("openj9", ""), ("hotspot", "unknown"), ("zing", "")):
             with self.subTest(expected=expected, actual=actual):
                 result = self.run_bash("bash .gitlab/dd-trace-integration/verify-jvm.sh",
                                        JVM_TYPE=expected, FIXTURE_VM_NAME=actual)
                 self.assert_failed(result, "JVM identity mismatch")
+
+    def test_identity_accepts_zing_vm_name(self):
+        result = self.run_bash("bash .gitlab/dd-trace-integration/verify-jvm.sh",
+                               JVM_TYPE="zing", JAVA_VERSION="21",
+                               FIXTURE_VM_NAME="Zing 64-Bit Tiered VM",
+                               FIXTURE_JAVA_VERSION="21.0.9.0.101")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("Verified integration JVM: JVM_TYPE=zing", result.stdout)
 
     def test_identity_accepts_hotspot_vendor_name(self):
         result = self.run_bash("bash .gitlab/dd-trace-integration/verify-jvm.sh",
@@ -398,6 +451,7 @@ class JvmSelectionTest(unittest.TestCase):
     def test_openj9_musl_cells_are_omitted_from_ci_matrices(self):
         config = (SCRIPTS / ".gitlab-ci.yml").read_text()
         expected_versions = sorted(VERSIONS)
+        expected_zing_versions = sorted(ZING_VERSIONS)
         omitted = 0
         scheduled = 0
         for arch in ("x64", "arm64"):
@@ -416,25 +470,31 @@ class JvmSelectionTest(unittest.TestCase):
                     for vm, versions in matrix_entries
                 }
                 self.assertEqual(len(declared), len(matrix_entries), f"Duplicate JVM_TYPE in {arch}-{libc}")
-                expected_vms = ["hotspot", "openj9"] if libc == "glibc" else ["hotspot"]
+                expected_vms = ["hotspot", "openj9", "zing"] if libc == "glibc" else ["hotspot"]
                 self.assertEqual(sorted(declared), sorted(expected_vms))
                 for vm in expected_vms:
-                    self.assertEqual(declared[vm], expected_versions)
-                for vm in ("hotspot", "openj9"):
+                    want = expected_zing_versions if vm == "zing" else expected_versions
+                    self.assertEqual(declared[vm], want)
+                for vm in ("hotspot", "openj9", "zing"):
                     for major in expected_versions:
                         with self.subTest(arch=arch, libc=libc, vm=vm, major=major):
                             in_matrix = major in declared.get(vm, [])
-                            self.assertEqual(in_matrix, not (vm == "openj9" and libc == "musl"))
+                            expected_in_matrix = (
+                                (vm == "hotspot")
+                                or (vm == "openj9" and libc == "glibc")
+                                or (vm == "zing" and libc == "glibc" and major in expected_zing_versions)
+                            )
+                            self.assertEqual(in_matrix, expected_in_matrix)
                             platform = f"{libc}-{arch}-{vm}"
                             lib = subprocess.run(
-                                ["bash", "-c", '. "$1"; quarantine_platform_not_applicable "$2"', "_",
-                                 str(SCRIPTS / "quarantine-lib.sh"), platform])
+                                ["bash", "-c", '. "$1"; quarantine_cell_not_applicable "$2" "$3"', "_",
+                                 str(SCRIPTS / "quarantine-lib.sh"), platform, str(major)])
                             self.assertEqual(lib.returncode == 0, not in_matrix,
-                                             f"quarantine-lib.sh disagrees with the CI matrix for {platform}")
+                                             f"quarantine-lib.sh disagrees with the CI matrix for {platform}-jdk{major}")
                             omitted += not in_matrix
                             scheduled += in_matrix
-        self.assertEqual(omitted, 10)
-        self.assertEqual(scheduled, 30)
+        self.assertEqual(omitted, 26)
+        self.assertEqual(scheduled, 34)
 
     def test_integration_base_keeps_pipeline_exclusions_without_cell_filtering(self):
         config = (SCRIPTS / ".gitlab-ci.yml").read_text()
