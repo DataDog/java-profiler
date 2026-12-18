@@ -5,7 +5,7 @@ title: glibc-x64-openj9-jdk21
 
 ## glibc-x64-openj9-jdk21 - ✅ PASS
 
-**Date:** 2026-12-18 12:39:41 EST
+**Date:** 2026-12-18 12:42:12 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: glibc-x64-openj9-jdk21
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 93 |
-| CPU Cores (end) | 93 |
+| CPU Cores (start) | 67 |
+| CPU Cores (end) | 67 |
 | Throttling | 0% |
 
 ### Test Results
@@ -41,33 +41,33 @@ title: glibc-x64-openj9-jdk21
 | CPU Samples | 6 |
 | Sample Rate | 0.10/sec |
 | Health Score | 6% |
-| Threads | 5 |
+| Threads | 6 |
 | Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (3 unique values: 90-93 cores)</summary>
+<summary>CPU Timeline (1 unique values: 67-67 cores)</summary>
 
 ```
-1797615344 93
-1797615349 93
-1797615354 93
-1797615359 93
-1797615364 93
-1797615369 93
-1797615374 91
-1797615379 91
-1797615384 91
-1797615389 91
-1797615394 91
-1797615399 91
-1797615404 90
-1797615409 90
-1797615414 90
-1797615419 90
-1797615424 90
-1797615429 90
-1797615434 90
-1797615439 93
+1797615417 67
+1797615422 67
+1797615427 67
+1797615432 67
+1797615437 67
+1797615442 67
+1797615447 67
+1797615452 67
+1797615457 67
+1797615462 67
+1797615467 67
+1797615472 67
+1797615477 67
+1797615482 67
+1797615487 67
+1797615492 67
+1797615497 67
+1797615502 67
+1797615507 67
+1797615512 67
 ```
 </details>
 
