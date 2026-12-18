@@ -22,6 +22,11 @@ if ! [[ "${CI_COMMIT_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then
   exit 1
 fi
 
+# One temp tree for the whole run; the EXIT trap cleans it (including the
+# publisher's token header file) on every path a signal handler can reach.
+policy_dir=$(mktemp -d)
+trap 'rm -rf "$policy_dir"' EXIT
+
 # Post the candidate's certification status under the dedicated pool. The
 # token goes to curl through a header file, not the command line: argv is
 # readable from the process list by anything sharing the runner.
@@ -37,7 +42,7 @@ publish_status() {
     echo "::error::The certification publisher token mint returned nothing" >&2
     return 1
   fi
-  header_file=$(mktemp)
+  header_file="${policy_dir}/auth-header"
   printf 'Authorization: Bearer %s\n' "${token}" > "${header_file}"
   # No jq dependency: the only variable value is the pipeline URL, and it only
   # needs the JSON string escapes for backslash and quote.
@@ -52,17 +57,15 @@ publish_status() {
       "${state}" "${PUBLISHER_CONTEXT}")
   fi
   status_url="https://api.github.com/repos/${GITHUB_REPO}/statuses/${CI_COMMIT_SHA}"
-  if ! curl -sS -f -X POST \
+  if ! curl -sS -f --max-time 30 -X POST \
       -H "@${header_file}" \
       -H "Accept: application/vnd.github+json" \
       -H "X-GitHub-Api-Version: 2022-11-28" \
       -H "User-Agent: java-profiler-certification" \
       -d "${payload}" "${status_url}" > /dev/null; then
-    rm -f "${header_file}"
     echo "::error::Cannot publish the ${PUBLISHER_CONTEXT} status" >&2
     return 1
   fi
-  rm -f "${header_file}"
 }
 
 # Every failure past the SHA guard posts a failure status for the candidate:
@@ -86,8 +89,6 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Both gate scripts accept a list path. Ignore inherited paths and working-tree
 # contents: validate and aggregate with the same bytes from the candidate commit.
 unset QUARANTINE_LIST
-policy_dir=$(mktemp -d)
-trap 'rm -rf "$policy_dir"' EXIT
 export QUARANTINE_LIST="$policy_dir/quarantine.txt"
 if ! git --no-replace-objects -C "$HERE" cat-file blob "$CI_COMMIT_SHA:.gitlab/dd-trace-integration/quarantine.txt" > "$QUARANTINE_LIST"; then
   fail 'Cannot read the quarantine list from the candidate commit'

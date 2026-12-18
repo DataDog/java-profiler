@@ -130,6 +130,8 @@ class MainIntegrationGateTest(unittest.TestCase):
                        "--pool-name java-profiler-certify-main"):
             self.assertIn(needle, mint[0])
         posts = self.posts.read_text().strip().splitlines()
+        # The argv line is the only non-HEADER line: exactly one status post.
+        self.assertEqual([line for line in posts if not line.startswith("HEADER ")], [posts[0]])
         self.assertIn("-X POST", posts[0])
         self.assertIn("https://api.github.com/repos/DataDog/java-profiler/statuses/" + self.sha,
                       posts[0])
