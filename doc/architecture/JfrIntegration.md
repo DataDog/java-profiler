@@ -35,6 +35,7 @@ Profiler
      └─ Recording* _rec           one open file descriptor (_fd)
          ├─ RecordingBuffer _buf[CONCURRENCY_LEVEL]     event buffers, one per lock stripe
          ├─ ThreadIdTable _thread_ids[CONCURRENCY_LEVEL][2]  threads seen, per stripe
+         ├─ VirtualThreadMap _virtual_threads[CONCURRENCY_LEVEL]  virtual threads seen, sharded by id
          ├─ Buffer _cpu_monitor_buf
          └─ MethodMap _method_map  method constant pool, kept across chunks
 ```
@@ -418,7 +419,7 @@ the pool count is not known up front. A 1-byte placeholder is written and
 | `jdk.types.ThreadState` | `writeThreadStates()` | fixed list of 11 | yes |
 | `datadog.types.ExecutionMode` | `writeExecutionModes()` | fixed list of 6 | yes |
 | `profiler.types.LogLevel` | `writeLogLevels()` | fixed list | yes |
-| `java.lang.Thread` | `writeThreads()` | `_thread_ids` + stop-time archived IDs + `ThreadInfo` | yes (contains the recording thread) |
+| `java.lang.Thread` | `writeThreads()` | `_thread_ids` + stop-time archived IDs + `ThreadInfo`, then `_virtual_threads` | yes (contains the recording thread) |
 | `jdk.types.StackTrace` | `writeStackTraces()` | `CallTraceStorage` | no |
 | `jdk.types.Method` | `writeMethods()` | `MethodMap` rows marked this chunk | no |
 | `java.lang.Class` | `writeClasses()` | `Profiler::classMap()->standby()` | no |
@@ -454,6 +455,28 @@ Each pool has its own deduplication:
   `writeThreads()` flips `_active_index`, collects and clears the previous set,
   and names each thread from `ThreadInfo`, or `[tid=N]` if unknown
   (`flightRecorder.cpp:1873-1923`).
+- **Virtual threads:** a TaskBlock event that carries a `VirtualThreadIdentity`
+  references a separate key space. `addVirtualThread()` stores the Java thread
+  id and name in one shard, `_virtual_threads[virtualThreadShard(id)]`. The
+  shard depends only on the id, not on the carrier's recording stripe. It does
+  not add the carrier tid.
+  The key is `virtualThreadKey(id)`, which is `2^32 + id` for an id in
+  `[1, 2^62)`. No key can equal an `int` tid, even a negative tid that is
+  sign-extended to 64 bits. The entry has a null `osName`, `osThreadId` 0, the
+  Java name as `javaName` and the id as `javaThreadId`. The type has no
+  `virtual` field, so `osThreadId` 0 identifies a virtual thread. Platform
+  entries keep their encoding.
+  Each id has at most one entry per chunk. `writeThreads()` writes the
+  entries after the platform entries, and then clears the maps. A map whose
+  bucket array grew past `VIRTUAL_THREAD_KEPT_BUCKETS` (1024) is replaced by an
+  empty map, so a burst does not pin memory. Writers hold the shard's
+  `SpinLock` and the shared `_rec_lock`. `writeThreads()` runs under the
+  exclusive `_rec_lock`, so the maps need no double buffer.
+  A chunk admits exactly `VIRTUAL_THREAD_POOL_CAPACITY` (16384) distinct ids.
+  An id that the chunk already holds is always admitted. Past the limit, a new
+  id is rejected before any event bytes and `task_block_virtual_thread_pool_full`
+  is incremented. The shard lock blocks and the maps allocate (charged to
+  `NM_JFR_BUFFERS`), so this path is not signal-safe.
 
 ### Method pool
 

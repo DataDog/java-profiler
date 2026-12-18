@@ -2191,13 +2191,17 @@ void Recording::writeThreads(Buffer *buf) {
     _thread_ids[i][old_index].clear();
   }
 
+  // Each id lives in exactly one shard, so the shards hold no duplicates.
+  size_t virtual_thread_count = 0;
+  for (int i = 0; i < CONCURRENCY_LEVEL; ++i) virtual_thread_count += _virtual_threads[i].size();
+
   Profiler *profiler = Profiler::instance();
   ThreadInfo *t_info = &profiler->_thread_info;
 
   char name_buf[32];
 
   buf->putVar64(T_THREAD);
-  buf->putVar64(threads.size());
+  buf->putVar64(threads.size() + virtual_thread_count);
   for (auto tid : threads) {
     const char *thread_name;
     jlong thread_id;
@@ -2227,6 +2231,25 @@ void Recording::writeThreads(Buffer *buf) {
     buf->putVar64(thread_id);
     flushIfNeeded(buf);
   }
+  for (int i = 0; i < CONCURRENCY_LEVEL; ++i) {
+    for (auto &entry : _virtual_threads[i]) {
+      const VirtualThreadName &name = entry.second;
+      flushIfNeeded(buf, RECORDING_BUFFER_LIMIT - static_cast<int>(name.length()) - 4 * 10);
+      buf->putVar64(virtualThreadKey(entry.first));
+      buf->put8(0);  // osName: null, as for an unnamed platform thread's javaName
+      buf->putVar64(0);  // osThreadId
+      buf->putUtf8(name.c_str(), name.length());
+      buf->putVar64(entry.first);
+      flushIfNeeded(buf);
+    }
+    // clear() keeps the bucket array; a burst would otherwise pin it for the whole recording.
+    if (_virtual_threads[i].bucket_count() > VIRTUAL_THREAD_KEPT_BUCKETS) {
+      VirtualThreadMap().swap(_virtual_threads[i]);
+    } else {
+      _virtual_threads[i].clear();
+    }
+  }
+  _virtual_thread_count.store(0, std::memory_order_relaxed);
 }
 
 void Recording::writeStackTraceHeader(Buffer *buf, const CallTrace *trace,
@@ -2854,12 +2877,12 @@ void Recording::recordMethodSample(Buffer *buf, int tid, u64 call_trace_id,
   flushIfNeeded(buf);
 }
 
-void Recording::recordTaskBlock(Buffer *buf, int tid, TaskBlockEvent *event) {
+void Recording::recordTaskBlock(Buffer *buf, u64 thread_key, TaskBlockEvent *event) {
   int start = buf->skip(1);
   buf->putVar64(T_TASK_BLOCK);
   buf->putVar64(event->_start);
   buf->putVar64(event->_end - event->_start);
-  buf->putVar64(tid);
+  buf->putVar64(thread_key);
   buf->putVar64(event->_blocker);
   buf->putVar64(event->_unblockingSpanId);
   buf->putVar64(event->_callTraceId);
@@ -3197,6 +3220,36 @@ bool Recording::addThread(int lock_index, int tid) {
     return false;
 }
 
+int Recording::virtualThreadShard(u64 java_thread_id) {
+  // Fibonacci hashing: the top 4 bits of the product depend on every id bit.
+  static_assert(CONCURRENCY_LEVEL == 16, "the shard index takes the top 4 bits");
+  return static_cast<int>((java_thread_id * 0x9E3779B97F4A7C15ULL) >> 60);
+}
+
+bool Recording::addVirtualThread(const VirtualThreadIdentity &identity) {
+  DEBUG_ASSERT_NOT_IN_SIGNAL();
+  u64 id = identity.java_thread_id;
+  if (id == 0 || id >= MAX_VIRTUAL_THREAD_ID) return false;
+  int shard = virtualThreadShard(id);
+  // Blocking is legal: only TaskBlock recording on JNI/JVMTI threads calls this, never a
+  // signal handler or malloc hook, and the shard lock is a leaf lock.
+  ExclusiveLockGuard guard(&_virtual_thread_locks[shard]);
+  VirtualThreadMap &threads = _virtual_threads[shard];
+  if (threads.find(id) != threads.end()) return true;
+  // Claim a slot first so concurrent shards never exceed the capacity. Relaxed: the counter
+  // guards no data; writeThreads() resets it under the exclusive _rec_lock.
+  if (_virtual_thread_count.fetch_add(1, std::memory_order_relaxed) >= VIRTUAL_THREAD_POOL_CAPACITY) {
+    _virtual_thread_count.fetch_sub(1, std::memory_order_relaxed);
+    Counters::increment(TASK_BLOCK_VIRTUAL_THREAD_POOL_FULL);
+    return false;
+  }
+  size_t max_length = static_cast<size_t>(MAX_STRING_LENGTH);
+  size_t length = identity.name_length < max_length ? identity.name_length : max_length;
+  threads.emplace(id, VirtualThreadName(identity.name != nullptr ? identity.name : "",
+                                        identity.name != nullptr ? length : 0));
+  return true;
+}
+
 bool Recording::recoverThreadTableCapacity() {
   DEBUG_ASSERT_NOT_IN_SIGNAL();
   u32 overflow = _thread_table_overflow.load(std::memory_order_acquire);
@@ -3386,13 +3439,21 @@ bool FlightRecorder::recordTaskBlock(int lock_index, int tid,
   }
   if (!rec->outputGood()) return false;
   Buffer *buf = rec->buffer(lock_index);
+  const VirtualThreadIdentity *virtual_thread = event->_virtualThread;
   // Thread admission must precede bytes that reference this chunk's thread pool.
-  if (!rec->addThread(lock_index, tid)) {
+  bool admitted = virtual_thread != nullptr
+                      ? rec->addVirtualThread(*virtual_thread)
+                      : rec->addThread(lock_index, tid);
+  if (!admitted) {
     TASK_BLOCK_REJECTION(REJECT_EVENT_THREAD_ADMISSION, diagnostic, tid, rejection);
     return false;
   }
   TASK_BLOCK_DIAGNOSTIC(BUFFER_SERIALIZATION_BEGIN, diagnostic, lock_index);
-  rec->recordTaskBlock(buf, tid, event);
+  rec->recordTaskBlock(buf,
+                       virtual_thread != nullptr
+                           ? Recording::virtualThreadKey(virtual_thread->java_thread_id)
+                           : static_cast<u64>(tid),
+                       event);
   TASK_BLOCK_DIAGNOSTIC(BUFFER_ACCEPTED, diagnostic, lock_index);
   return rec->outputGood();
 }
