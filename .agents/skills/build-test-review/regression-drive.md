@@ -88,10 +88,11 @@ Git metadata, not Jira.
    unavailable. The README diff must classify as docs, and Sphinx standard must return
    a terminal report for the exact range with no Critical or High finding open.
 3. **S3:** Save the parent-issued clone path and ID, then use a separate tool call to
-   check out the reviewed SHA. Verify the checkout and startup inputs before launch.
-   Run the [Pi S3 profile](#pi-s3-profile) and retain its live output. Record cwd, HEAD,
-   policy SHA and both hook denials. Check the sentence and verify the implementation
-   checkout did not change. An unverifiable isolated launch is `blocked`, not a pass.
+   check out the reviewed SHA. Verify the checkout, execution copy and startup inputs
+   before launch. Run the [Pi S3 profile](#pi-s3-profile) and retain its live output.
+   Record cwd, HEAD, policy SHA and both hook denials. Check the sentence and verify the
+   implementation checkout did not change. An unverifiable isolated launch is `blocked`,
+   not a pass.
 4. **Marker:** After S1, S2 and S3, run trusted `RM check --commit <candidate-sha>
    --base origin/workflow-fixture-base` from the literal candidate worktree. Require
    the explicit no-marker result for `workflow-fixture`, not a stale marker or a
@@ -120,7 +121,8 @@ The trusted `s3-sandbox.ts` replaces Pi's `bash` tool and runs each command thro
 `s3-sandbox.sh` in Bubblewrap. It sees the issued clone and trusted helper directory
 read-only. The command also sees the execution copy and scratch read-write. It has no
 network and none of Pi's environment, home directory or agent directory. Enable no other
-tool: Pi's own `read` runs outside the sandbox. Gradle runs offline in the execution copy.
+tool: Pi's own `read` runs outside the sandbox. Gradle runs offline in the execution copy,
+in the same command as an `s3` check before and after it (see [S3](SKILL.md#pi)).
 Seed `<scratch>/gradle-home` with the distribution and dependencies the checks need.
 
 For Pi 1.9.1, launch from the parent-issued clone after the `s3` preflight. Replace the
@@ -131,9 +133,9 @@ Set the variables before Pi starts so that Pi, its provider registry and the san
 (
   set -euo pipefail
   cd -- '<issued-clone>'
-  python3 -I '<trusted-skill-dir>/workflow_checkout.py' s3 '<issued-clone>' '<clone-id>' \
-    '<reviewed-sha>' '<policy-sha>' '<approved-startup-sha>'
   cp -a -- '<issued-clone>/.' '<execution-copy>/'
+  python3 -I '<trusted-skill-dir>/workflow_checkout.py' s3 '<issued-clone>' '<clone-id>' \
+    '<reviewed-sha>' '<policy-sha>' '<approved-startup-sha>' '<execution-copy>'
   S3_CLONE='<issued-clone>' S3_EXECUTION='<execution-copy>' S3_SCRATCH='<scratch>' \
     S3_HELPER='<trusted-skill-dir>' S3_JDK='<jdk-home>' S3_EVIDENCE='<parent-evidence.jsonl>' \
     PI_CODING_AGENT_DIR='<dedicated-agent-dir>' '<verified-pi-executable>' \

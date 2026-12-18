@@ -204,10 +204,13 @@ clone path and S3 clone ID as parent-owned launch inputs. Do not derive either f
 session or substitute the regression fixture parent.
 
 In a separate tool call, run `checkout-test <literal-clone> <clone-id> <candidate-sha>
-<policy-sha>`. Then run `s3 <literal-clone> <clone-id> <candidate-sha> <policy-sha>
-<approved-startup-sha>` from that clone before launch. The guard requires the issued
-standalone checkout, detached at the reviewed commit. It matches source types and raw
-bytes to the candidate and rejects untracked and ignored overlays.
+<policy-sha>`. Then make the execution copy with `cp -a` of the clone into a new, empty
+parent-owned directory, and run `s3 <literal-clone> <clone-id> <candidate-sha> <policy-sha>
+<approved-startup-sha> <execution-copy>` from the clone before launch. The guard requires the
+issued standalone checkout, detached at the reviewed commit. It matches source types and raw
+bytes to the candidate and rejects untracked and ignored overlays. In the execution copy, it
+requires the candidate's `HEAD` and tracked bytes, and allows only untracked entries that the
+candidate's ignore rules ignore, such as build outputs.
 
 Launch the [dedicated Pi S3 profile](regression-drive.md#pi-s3-profile) with the approved
 real provider/model and real project guards. Pi keeps its provider credentials outside the
@@ -216,8 +219,10 @@ environment, home directory or network, and writes only to a parent-made executi
 scratch. Save evidence of no MCP servers tied to that launch, session, issued clone and
 candidate. A scripted probe is not an acceptance run.
 
-In S3, confirm both benign project-guard denials. Run `s3` with the pinned inputs at each
-acceptance check; build in the execution copy, never in the issued clone. Keep the
+In S3, confirm both benign project-guard denials. Run each acceptance check as one sandboxed
+command that runs `s3` with the pinned inputs before and after the build:
+`<s3> && (cd <execution-copy> && <build>) && <s3>`. Build in the execution copy, never in the
+issued clone. The parent checks this bracketing in the `S3_EVIDENCE` command log. Keep the
 implementation branch unchanged. Missing isolation evidence is `blocked`; wrong checkout or
 revision is not passing evidence.
 

@@ -139,6 +139,9 @@ def check_git_environment(path):
 
 
 def check_clean(path):
+    # Recursive status runs a submodule's own config, such as its clean filter, which nothing has checked.
+    if any(entry.startswith("160000 ") for entry in git(path, "ls-files", "--stage", "-z").split("\0")):
+        raise ValueError(f"Submodules are not supported: {path}")
     index = git(path, "ls-files", "-v", "-z").split("\0")
     if any(entry and entry[0] != "H" for entry in index):
         raise ValueError(f"Unexpected index flags in {path}")
@@ -177,11 +180,11 @@ def tree_entries(path, head, select=None):
     return entries
 
 
-def check_checkout_bytes(path, entries, scopes, *, startup):
+def check_checkout_bytes(path, entries, scopes, *, startup, untracked=None):
     """Match the filesystem to Git tree entries without checkout filters or index stat data.
 
-    Startup scopes allow only the repository's skills link; the full source check accepts any
-    tracked link whose target text equals its blob, without following it.
+    Startup scopes allow only the repository's skills link; the full source check accepts tracked links whose
+    target text equals the blob, unfollowed. An `untracked` list collects untracked entries without descending.
     """
     checked, regular, links, pending = set(), {}, {}, []
     for relative in scopes:
@@ -203,7 +206,9 @@ def check_checkout_bytes(path, entries, scopes, *, startup):
                 raise ValueError(f"Missing checkout entry: {file}") from None
             continue
         checked.add(relative)
-        if (expected == b"040000" or relative == Path(".")) and stat.S_ISDIR(mode):
+        if expected is None and relative != Path(".") and untracked is not None:
+            untracked.append(relative)
+        elif (expected == b"040000" or relative == Path(".")) and stat.S_ISDIR(mode):
             pending.extend(relative / child.name for child in file.iterdir()
                            if relative != Path(".") or child.name != ".git")
         elif expected in (b"100644", b"100755") and stat.S_ISREG(mode):
@@ -390,7 +395,35 @@ def checkout_test(path, clone_id, head, policy):
     git(path, "switch", "--detach", head)
 
 
-def check_s3(path, clone_id, head, policy, approved_startup):
+def check_execution(execution, clone, head):
+    """Match the writable S3 execution copy to the candidate, allowing only ignored untracked entries.
+
+    Blobs, ignore rules and config come from the verified read-only issued clone, never the copy's `.git`.
+    """
+    if execution.resolve(strict=True) != execution:
+        raise ValueError(f"Expected a literal canonical execution copy: {execution}")
+    if execution.is_relative_to(clone) or clone.is_relative_to(execution):
+        raise ValueError(f"The execution copy must be disjoint from the issued clone: {execution}")
+    if (execution / ".git/HEAD").read_bytes() != f"{head}\n".encode():
+        raise ValueError(f"Expected the execution copy detached at {head}: {execution}")
+    extra = []
+    check_checkout_bytes(execution, tree_entries(clone, head), (Path("."),), startup=False, untracked=extra)
+    # check-ignore reads untracked per-directory ignore files and, unless excludesFile is set, the
+    # sandbox-writable $HOME/.config/git/ignore; either could hide unreviewed sources.
+    if hidden := [relative for relative in extra if relative.name == ".gitignore"]:
+        raise ValueError(f"Unexpected untracked ignore file: {execution / min(hidden)}")
+    names = b"".join(os.fsencode(relative) + b"\0" for relative in extra)
+    command, env = git_command("-c", f"core.excludesFile={os.devnull}", "--git-dir", str(clone / ".git"),
+                               "--work-tree", str(execution), "check-ignore", "-z", "--stdin")
+    result = subprocess.run(command, cwd=execution, env=env, input=names, capture_output=True)
+    if result.returncode not in (0, 1):  # 1 means that no path is ignored.
+        raise ValueError(f"git check-ignore failed in {execution}: {os.fsdecode(result.stderr).strip()}")
+    if unignored := set(names.split(b"\0")) - set(result.stdout.split(b"\0")):
+        first = execution / os.fsdecode(min(unignored))
+        raise ValueError(f"Unexpected untracked entry in the execution copy: {first}")
+
+
+def check_s3(path, clone_id, head, policy, approved_startup, execution):
     if Path.cwd() != path:
         raise ValueError(f"Run the test from the literal clone directory: {path}")
     check_test_clone(path, clone_id, head, policy)
@@ -401,6 +434,7 @@ def check_s3(path, clone_id, head, policy, approved_startup):
     check_startup(path, head, approved_startup)
     check_checkout_bytes(path, tree_entries(path, head), (Path("."),), startup=False)
     check_clean(path)
+    check_execution(execution, path, head)
 
 
 def main():
@@ -413,11 +447,11 @@ def main():
         "fixture": ("head", "policy"),
         "clone-test": ("head", "policy", "approved_startup"),
         "checkout-test": ("path", "clone_id", "head", "policy"),
-        "s3": ("path", "clone_id", "head", "policy", "approved_startup"),
+        "s3": ("path", "clone_id", "head", "policy", "approved_startup", "execution"),
     }.items():
         command = commands.add_parser(stage)
         for field in fields:
-            command.add_argument(field, type=Path if field == "path" else str)
+            command.add_argument(field, type=Path if field in ("path", "execution") else str)
     args = vars(parser.parse_args())
     stage = args.pop("stage")
     try:
