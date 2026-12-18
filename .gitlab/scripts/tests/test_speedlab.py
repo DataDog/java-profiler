@@ -198,10 +198,10 @@ class ArtifactHandoffTest(unittest.TestCase):
         producer = self.work / name / 'producer'
         (producer / LIBS).mkdir(parents=True)
         (producer / 'version.txt').write_text(f'com.datadoghq:ddprof:{version}\n')
-        # The real archive holds only the release JAR; these near-misses sort before or around it,
-        # so a glob or first-match selector would pick one.
+        # build-artifact's ddprof-*.jar glob can also collect these near-misses; they sort before or
+        # around the release JAR, so a glob or first-match selector would pick one.
         decoys = [(f'ddprof-{version}.jar', b'decoy'), (f'ddprof-lib-{version}-debug.jar', b'decoy'),
-                  (f'ddprof-lib-{OTHER_VERSION}.jar', b'decoy')]
+                  (f'ddprof-lib-{version}-sources.jar', b'decoy'), (f'ddprof-lib-{OTHER_VERSION}.jar', b'decoy')]
         for filename, payload in [*decoys, (RELEASE_NAME.format(version), content)]:
             with ZipFile(producer / LIBS / filename, 'w') as jar:
                 jar.writestr('com/datadoghq/profiler/JavaProfiler.class', payload)
