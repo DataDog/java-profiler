@@ -379,6 +379,114 @@ private:
                 "batch descriptor capacity must track the batch upper bound");
   ReferenceChainBatchSet _batch_set;
 
+  // Root-enumeration pause-cap ladder: the first attempt is capped at INIT; every cap-truncated
+  // attempt doubles the cap; past MAX the cap disables entirely (the pre-cap behavior) so a
+  // root-heavy process still completes enumeration. A fixed cap alone would livelock: a truncated
+  // attempt re-walks the JVM's whole root prefix on the next attempt (the report stamps skip only
+  // our callback work, not the JVM's root collection), so a cap tighter than the time to reach
+  // fresh roots would truncate at the same point forever. Escalation bounds the common case's
+  // pause while guaranteeing eventual completion; the interval gate (which already scales with
+  // the measured attempt duration) remains the other protection.
+  static constexpr u64 ROOT_ENUM_PAUSE_CAP_INIT_NS = 250ULL * 1000000ULL;
+  static constexpr u64 ROOT_ENUM_PAUSE_CAP_MAX_NS = 4ULL * 1000000000ULL;
+
+  // Amortized heap-callback deadline checks (heapReferenceCallback()'s pass deadline and
+  // heapRootCallback()'s root-enumeration cap): both callbacks count invocations and only pay an
+  // OS::nanotime() + EMA update every _deadline_check_interval calls. The interval self-calibrates
+  // so one interval's worth of callbacks costs ~DEADLINE_OVERSHOOT_TARGET_NS past a deadline
+  // before the abort is seen: interval = target / EMA(per-callback cost). The EMA mixes the JVM's
+  // per-edge engine cost with our callback cost by construction - both extend the STW window per
+  // callback. BFS-thread-only, like every other pacing field.
+  static constexpr u64 DEADLINE_OVERSHOOT_TARGET_NS = 1000000ULL; // 1ms
+  static constexpr u32 DEADLINE_CHECK_INTERVAL_INIT = 4096;
+  static constexpr u32 DEADLINE_CHECK_INTERVAL_MIN = 64;
+  static constexpr u32 DEADLINE_CHECK_INTERVAL_MAX = 65536;
+  u32 _deadline_check_interval = DEADLINE_CHECK_INTERVAL_INIT;
+  u64 _callback_cost_ema_ns = 0;
+  // nanotime mark for the EMA's elapsed/calls quotient; re-armed (set to the walk's start time)
+  // at each JVMTI walk call site so the non-callback bookkeeping between walks never pollutes
+  // the per-callback estimate.
+  u64 _deadline_check_mark_ns = 0;
+
+  // EMA + interval update for the amortized deadline checks above; called from inside the STW
+  // window, so it must stay allocation-free and branch-light. `calls` is the check interval the
+  // callback just used (the counter is exact: it fires when it reaches the interval).
+  void noteDeadlineCheck(u64 now_ns, u32 calls) {
+    if (_deadline_check_mark_ns != 0 && now_ns > _deadline_check_mark_ns && calls > 0) {
+      u64 per_cb = (now_ns - _deadline_check_mark_ns) / calls;
+      _callback_cost_ema_ns =
+          _callback_cost_ema_ns != 0
+              ? _callback_cost_ema_ns - _callback_cost_ema_ns / 4 + per_cb / 4
+              : per_cb;
+      u64 interval =
+          DEADLINE_OVERSHOOT_TARGET_NS / std::max(_callback_cost_ema_ns, 1ULL);
+      _deadline_check_interval = (u32)std::min(
+          (u64)DEADLINE_CHECK_INTERVAL_MAX,
+          std::max((u64)DEADLINE_CHECK_INTERVAL_MIN, interval));
+    }
+    _deadline_check_mark_ns = now_ns;
+  }
+
+  // Per-JVMTI-walk-op safepoint-duration accounting: for each class of heap-walk call, how many
+  // calls, their total wall time, and the longest single call. The per-pass safepoint_ns sums
+  // these, and _pause_pid / _safepoint_pain_budget consume that sum - the max/total split here is
+  // what turns "the pass took long" into "which op class, and was it one long op or many".
+  // BFS-thread-only.
+  enum VmOpKind {
+    VM_OP_ROOT_ENUM,    // IterateOverReachableObjects (root/stack-ref enumeration)
+    VM_OP_EXPAND,       // FollowReferences batches (ordinary + rotation expansion)
+    VM_OP_STATIC_SWEEP, // FollowReferences chunks (static-field sweep)
+    VM_OP_DESCEND,      // FollowReferences descend walks (anchors + candidate threads)
+    VM_OP_KIND_COUNT
+  };
+  struct VmOpStat {
+    u64 count;
+    u64 total_ns;
+    u64 max_ns;
+  };
+  // Search-cumulative: zeroed only by restartSearch()/resetSearchStateForTest().
+  VmOpStat _vm_op_stats[VM_OP_KIND_COUNT] = {};
+  // Per-pass view: runPass() zeroes it right before its walk and logs it right after, so the
+  // level-1 vm_ops line reports that walk alone (a cumulative max cannot be split per pass).
+  VmOpStat _pass_vm_op_stats[VM_OP_KIND_COUNT] = {};
+
+  static void accumulateVmOp(VmOpStat &stat, u64 elapsed_ns) {
+    stat.count++;
+    stat.total_ns += elapsed_ns;
+    if (elapsed_ns > stat.max_ns) {
+      stat.max_ns = elapsed_ns;
+    }
+  }
+  void recordVmOp(VmOpKind kind, u64 elapsed_ns) {
+    accumulateVmOp(_vm_op_stats[kind], elapsed_ns);
+    accumulateVmOp(_pass_vm_op_stats[kind], elapsed_ns);
+  }
+
+  // Root-enumeration pause-cap ladder maintenance, called with the attempt's outcome right after
+  // IterateOverReachableObjects() returns (see ROOT_ENUM_PAUSE_CAP_* above). A cap-truncated
+  // attempt at the ladder top disables capping.
+  void onRootEnumCapTruncated() {
+    if (_root_enum_pause_cap_ns == 0 ||
+        _root_enum_pause_cap_ns >= ROOT_ENUM_PAUSE_CAP_MAX_NS) {
+      _root_enum_pause_cap_ns = 0;
+    } else {
+      _root_enum_pause_cap_ns *= 2;
+    }
+  }
+  // A completed attempt keeps the rung it completed at (disabled included): resetting to INIT
+  // would make a process whose enumeration outlives MAX re-pay every truncated rung each cycle.
+  // It steps down one rung only when it finished within half of that lower rung, so the next
+  // attempt at the lower rung would still complete with headroom; restartSearch() reseeds INIT.
+  void onRootEnumCompleted(u64 elapsed_ns) {
+    u64 lower = _root_enum_pause_cap_ns == 0
+                    ? ROOT_ENUM_PAUSE_CAP_MAX_NS
+                    : std::max(_root_enum_pause_cap_ns / 2, ROOT_ENUM_PAUSE_CAP_INIT_NS);
+    bool can_step_down =
+        _root_enum_pause_cap_ns == 0 || lower < _root_enum_pause_cap_ns;
+    if (can_step_down && elapsed_ns < lower / 2) {
+      _root_enum_pause_cap_ns = lower;
+    }
+  }
 
   // Search lifecycle state. _search_started marks a search's first pass, which always enumerates
   // roots; later passes enumerate only once the interval elapses (see runPass()).
@@ -1231,6 +1339,15 @@ private:
   // Wall-clock deadline for the pass currently in flight (OS::nanotime() ticks; 0 = no deadline).
   u64 _pass_deadline_ns = 0;
 
+  // Root-enumeration pause cap, armed as an absolute deadline for the duration of one
+  // IterateOverReachableObjects() call; heapRootCallback()/stackRefCallback() abort (truncated)
+  // when it passes. 0 outside root enumeration and when the cap ladder has disabled itself
+  // (see ROOT_ENUM_PAUSE_CAP_* above).
+  u64 _root_enum_deadline_ns = 0;
+
+  // Current root-enumeration pause cap, ns (0 = disabled). Starts at ROOT_ENUM_PAUSE_CAP_INIT_NS;
+  // escalated by onRootEnumCapTruncated(), kept or stepped down by onRootEnumCompleted().
+  u64 _root_enum_pause_cap_ns = ROOT_ENUM_PAUSE_CAP_INIT_NS;
 
   // Last time root/stack-ref enumeration actually ran (OS::nanotime() ticks; 0 before the search's
   // first pass).

@@ -2927,3 +2927,261 @@ TEST_F(ReferenceChainsBfsTest, ProfilerStopFailedJoinSkipsTeardownAndRetrySuccee
     T8Acc::clearJoinResultForTest();
 }
 #endif
+
+// The root-enumeration pause cap: a cap that is already past when the first root callback checks
+// it must truncate the walk before any admission, escalate the ladder, and let the next
+// (escalated) attempt complete - which keeps the escalation (one rung down at most), never a
+// reset to INIT. Also asserts the per-op stats recorded around the two walk phases the passes
+// exercise.
+TEST_F(ReferenceChainsBfsTest, RootEnumPauseCapTruncatesThenEscalates) {
+    Arguments args;
+    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=1000"));
+    ReferenceChainTracker *tracker = ReferenceChainTracker::instance();
+    ASSERT_FALSE(tracker->start(args));
+
+    int n[3] = {addNode(), addNode(), addNode()};
+    for (int i = 0; i < 3; i++) {
+        script.push_back({JVMTI_HEAP_REFERENCE_JNI_GLOBAL, -1, n[i], -1});
+    }
+    t8AllowRootEnumeration();
+
+    // Pin the check interval to 1 so the armed cap is consulted on the very first root callback,
+    // and cap the pause at 1ns: the deadline is already past when that check runs. The op stats
+    // are cumulative on the process-wide singleton, so the assertions read deltas around each
+    // pass.
+    T8Acc::setDeadlineCheckIntervalForTest(1);
+    T8Acc::setRootEnumPauseCapForTest(1);
+    int root_op = T8Acc::vmOpKindRootEnumForTest();
+    int expand_op = T8Acc::vmOpKindExpandForTest();
+    u64 root_before = T8Acc::vmOpCountForTest(root_op);
+    u64 expand_before = T8Acc::vmOpCountForTest(expand_op);
+    bool truncated = false;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_TRUE(truncated);
+    // The cap ladder escalated once (1ns doubled); no root reached admission.
+    EXPECT_EQ(2u, T8Acc::rootEnumPauseCapForTest());
+    EXPECT_EQ(0, tags_ever_assigned[n[0]]);
+    EXPECT_EQ(0, tags_ever_assigned[n[2]]);
+    EXPECT_EQ(1u, T8Acc::vmOpCountForTest(root_op) - root_before);
+    EXPECT_GT(T8Acc::vmOpTotalNsForTest(root_op), 0u);
+    EXPECT_EQ(expand_before, T8Acc::vmOpCountForTest(expand_op))
+        << "a cap-truncated root enum must end the pass before the expansion phases";
+
+    // Retry with an escalated cap no callback can outlive: the enumeration completes far inside
+    // it, so the ladder steps down exactly one rung - it must not forget the escalation.
+    t8AllowRootEnumeration();
+    const u64 escalated_cap = 4 * T8Acc::rootEnumPauseCapInitForTest();
+    T8Acc::setRootEnumPauseCapForTest(escalated_cap);
+    root_before = T8Acc::vmOpCountForTest(root_op);
+    expand_before = T8Acc::vmOpCountForTest(expand_op);
+    truncated = false;
+    ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+    EXPECT_FALSE(truncated);
+    EXPECT_EQ(escalated_cap / 2, T8Acc::rootEnumPauseCapForTest());
+    EXPECT_GT(tags_ever_assigned[n[2]], 0);
+    // The completed pass walked both phases: the root enumeration again, and expansion over the
+    // admitted roots.
+    EXPECT_EQ(1u, T8Acc::vmOpCountForTest(root_op) - root_before);
+    u64 expand_count = T8Acc::vmOpCountForTest(expand_op) - expand_before;
+    u64 expand_total = T8Acc::vmOpTotalNsForTest(expand_op);
+    u64 expand_max = T8Acc::vmOpMaxNsForTest(expand_op);
+    EXPECT_GE(expand_count, 1u);
+    EXPECT_GT(expand_total, 0u);
+    EXPECT_GT(expand_max, 0u) << "recordVmOp() must track the longest call";
+    EXPECT_LE(expand_max, expand_total);
+    EXPECT_GT(T8Acc::vmOpMaxNsForTest(root_op), 0u);
+    EXPECT_LE(T8Acc::vmOpMaxNsForTest(root_op), T8Acc::vmOpTotalNsForTest(root_op));
+    // The per-pass view logged by runPass() covers this pass's walk only.
+    EXPECT_EQ(1u, T8Acc::passVmOpCountForTest(root_op));
+    EXPECT_EQ(expand_count, T8Acc::passVmOpCountForTest(expand_op));
+
+    tracker->stop();
+    T8Acc::setDeadlineCheckIntervalForTest(T8Acc::deadlineCheckIntervalInitForTest());
+}
+
+// The cap ladder itself: doubling rungs, disable at the top (a cap that still truncates at MAX
+// stops capping instead of looping), idempotence while disabled, and what a completed attempt
+// keeps (see RootEnumCapCompletionKeepsEscalatedRung).
+TEST_F(ReferenceChainsBfsTest, RootEnumCapLadderEscalatesToDisable) {
+    T8Acc::setRootEnumPauseCapForTest(T8Acc::rootEnumPauseCapInitForTest());
+    T8Acc::escalateRootEnumCapForTest();
+    EXPECT_EQ(T8Acc::rootEnumPauseCapInitForTest() * 2,
+              T8Acc::rootEnumPauseCapForTest());
+
+    T8Acc::setRootEnumPauseCapForTest(T8Acc::rootEnumPauseCapMaxForTest());
+    T8Acc::escalateRootEnumCapForTest();
+    EXPECT_EQ(0u, T8Acc::rootEnumPauseCapForTest())
+        << "a MAX rung that still truncates must disable capping, not loop";
+    T8Acc::escalateRootEnumCapForTest();
+    EXPECT_EQ(0u, T8Acc::rootEnumPauseCapForTest()) << "stays disabled";
+
+    // A completion that only the disabled cap allowed keeps capping disabled.
+    T8Acc::completeRootEnumCapForTest(T8Acc::rootEnumPauseCapMaxForTest() + 1);
+    EXPECT_EQ(0u, T8Acc::rootEnumPauseCapForTest());
+}
+
+// A completed attempt must not reset the ladder to INIT: a process whose enumeration outlives
+// MAX would otherwise re-pay every truncated rung (INIT..MAX) on each cycle. Completion keeps
+// the rung it completed at, and steps down one rung only when the lower rung would still have
+// completed it with 2x headroom.
+TEST_F(ReferenceChainsBfsTest, RootEnumCapCompletionKeepsEscalatedRung) {
+    const u64 init = T8Acc::rootEnumPauseCapInitForTest();
+    const u64 max_cap = T8Acc::rootEnumPauseCapMaxForTest();
+
+    // A >MAX enumeration: one ladder climb to disabled, then every later cycle completes
+    // uncapped - no further truncation.
+    T8Acc::setRootEnumPauseCapForTest(init);
+    int truncations = 0;
+    while (T8Acc::rootEnumPauseCapForTest() != 0) {
+        T8Acc::escalateRootEnumCapForTest();
+        ASSERT_LT(++truncations, 64);
+    }
+    for (int cycle = 0; cycle < 3; cycle++) {
+        T8Acc::completeRootEnumCapForTest(max_cap + max_cap / 4);
+        EXPECT_EQ(0u, T8Acc::rootEnumPauseCapForTest())
+            << "cycle " << cycle << " re-armed a cap the enumeration cannot meet";
+    }
+
+    // Completed at an escalated rung without 2x headroom under the lower rung: the rung stays.
+    T8Acc::setRootEnumPauseCapForTest(init * 8);
+    T8Acc::completeRootEnumCapForTest(init * 3);
+    EXPECT_EQ(init * 8, T8Acc::rootEnumPauseCapForTest());
+    T8Acc::completeRootEnumCapForTest(init * 2);
+    EXPECT_EQ(init * 8, T8Acc::rootEnumPauseCapForTest()) << "half the lower rung is not < it";
+
+    // A fast completion steps down exactly one rung, never straight to INIT.
+    T8Acc::completeRootEnumCapForTest(init * 2 - 1);
+    EXPECT_EQ(init * 4, T8Acc::rootEnumPauseCapForTest());
+    T8Acc::completeRootEnumCapForTest(0);
+    EXPECT_EQ(init * 2, T8Acc::rootEnumPauseCapForTest());
+    T8Acc::completeRootEnumCapForTest(0);
+    EXPECT_EQ(init, T8Acc::rootEnumPauseCapForTest());
+    T8Acc::completeRootEnumCapForTest(0);
+    EXPECT_EQ(init, T8Acc::rootEnumPauseCapForTest()) << "INIT is the floor";
+
+    // The disabled cap re-arms at MAX only when MAX would complete with 2x headroom.
+    T8Acc::setRootEnumPauseCapForTest(0);
+    T8Acc::completeRootEnumCapForTest(max_cap / 2);
+    EXPECT_EQ(0u, T8Acc::rootEnumPauseCapForTest());
+    T8Acc::completeRootEnumCapForTest(max_cap / 2 - 1);
+    EXPECT_EQ(max_cap, T8Acc::rootEnumPauseCapForTest());
+
+    T8Acc::setRootEnumPauseCapForTest(init);
+}
+
+// recordVmOp() accounting, driven with synthetic durations: count, total and max per kind, in
+// both the search-cumulative stats and the per-pass view. vmOpDumpForTest() must reset every
+// field, or the perf harness's next phase inherits a stale count and max.
+TEST_F(ReferenceChainsBfsTest, RecordVmOpTracksCountTotalAndMax) {
+    const int kind = T8Acc::vmOpKindExpandForTest();
+    u64 dumped[8] = {0};
+    ASSERT_LE(T8Acc::vmOpKindCountForTest(), 8);
+    T8Acc::recordVmOpForTest(kind, 5);
+    T8Acc::vmOpDumpForTest(dumped);
+    EXPECT_EQ(0u, T8Acc::vmOpCountForTest(kind));
+    EXPECT_EQ(0u, T8Acc::vmOpTotalNsForTest(kind));
+    EXPECT_EQ(0u, T8Acc::vmOpMaxNsForTest(kind));
+
+    const u64 pass_count = T8Acc::passVmOpCountForTest(kind);
+    const u64 pass_total = T8Acc::passVmOpTotalNsForTest(kind);
+    T8Acc::recordVmOpForTest(kind, 100);
+    T8Acc::recordVmOpForTest(kind, 300);
+    T8Acc::recordVmOpForTest(kind, 200);
+    EXPECT_EQ(3u, T8Acc::vmOpCountForTest(kind));
+    EXPECT_EQ(600u, T8Acc::vmOpTotalNsForTest(kind));
+    EXPECT_EQ(300u, T8Acc::vmOpMaxNsForTest(kind)) << "max is the longest call, not the last";
+    EXPECT_EQ(pass_count + 3, T8Acc::passVmOpCountForTest(kind));
+    EXPECT_EQ(pass_total + 600, T8Acc::passVmOpTotalNsForTest(kind));
+    EXPECT_GE(T8Acc::passVmOpMaxNsForTest(kind), 300u);
+
+    T8Acc::vmOpDumpForTest(dumped);
+    EXPECT_EQ(600u, dumped[kind]);
+    EXPECT_EQ(0u, T8Acc::vmOpCountForTest(kind));
+    EXPECT_EQ(0u, T8Acc::vmOpTotalNsForTest(kind));
+    EXPECT_EQ(0u, T8Acc::vmOpMaxNsForTest(kind));
+}
+
+// restartSearch() starts the new search with zeroed op stats on every kind and field, and with a
+// fresh pause-cap ladder (a new search re-measures from INIT).
+TEST_F(ReferenceChainsBfsTest, RestartSearchZeroesVmOpStatsAndReseedsCap) {
+    Arguments args;
+    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=1000"));
+    ReferenceChainTracker *tracker = ReferenceChainTracker::instance();
+    ReferenceChainsTestAccessor::TrackerStopGuard stop_guard;
+    ASSERT_FALSE(tracker->start(args));
+
+    const int kinds = T8Acc::vmOpKindCountForTest();
+    for (int k = 0; k < kinds; k++) {
+        T8Acc::recordVmOpForTest(k, 1000 + (u64)k);
+        T8Acc::recordVmOpForTest(k, 50);
+        ASSERT_GE(T8Acc::vmOpCountForTest(k), 2u);
+        ASSERT_GT(T8Acc::vmOpMaxNsForTest(k), 0u);
+    }
+    T8Acc::setRootEnumPauseCapForTest(0);
+
+    ReferenceChainsTestAccessor::restartSearchForTest();
+    for (int k = 0; k < kinds; k++) {
+        EXPECT_EQ(0u, T8Acc::vmOpCountForTest(k)) << "kind " << k;
+        EXPECT_EQ(0u, T8Acc::vmOpTotalNsForTest(k)) << "kind " << k;
+        EXPECT_EQ(0u, T8Acc::vmOpMaxNsForTest(k)) << "kind " << k;
+    }
+    EXPECT_EQ(T8Acc::rootEnumPauseCapInitForTest(), T8Acc::rootEnumPauseCapForTest());
+}
+
+// The amortized deadline check's calibration contract: the interval is recomputed from the
+// per-callback cost EMA so one interval of callbacks costs about the overshoot target, clamped
+// to [MIN, MAX]; the mark advances to the check time so the next quotient starts from there.
+TEST_F(ReferenceChainsBfsTest, DeadlineCheckIntervalCalibratesToCallbackCost) {
+    // The singleton's EMA may carry state from an earlier test; derive every expectation from the
+    // pre-call value so the assertions hold regardless of execution order.
+    u64 ema0 = T8Acc::callbackCostEmaForTest();
+    // Slow callbacks (100 calls over 1ms): the interval must shrink to ~target/per-callback.
+    T8Acc::setDeadlineCheckMarkForTest(1000000);
+    T8Acc::noteDeadlineCheckForTest(2000000, 100);
+    u64 want_ema = ema0 == 0 ? 10000u : ema0 - ema0 / 4 + 10000u / 4;
+    EXPECT_EQ(want_ema, T8Acc::callbackCostEmaForTest());
+    u64 want_interval = T8Acc::deadlineOvershootTargetNsForTest() /
+                        std::max<u64>(want_ema, 1);
+    want_interval =
+        std::min<u64>(T8Acc::deadlineCheckIntervalMaxForTest(),
+                      std::max<u64>(T8Acc::deadlineCheckIntervalMinForTest(),
+                                    want_interval));
+    EXPECT_EQ((u32)want_interval, T8Acc::deadlineCheckIntervalForTest());
+    EXPECT_EQ(2000000u, T8Acc::deadlineCheckMarkForTest());
+
+    // A vanishing per-callback cost must not drive the interval past MAX, and an extreme cost
+    // must not push it below MIN: the clamp bounds hold on every update.
+    T8Acc::noteDeadlineCheckForTest(2000001, T8Acc::deadlineCheckIntervalForTest());
+    EXPECT_LE(T8Acc::deadlineCheckIntervalForTest(),
+              T8Acc::deadlineCheckIntervalMaxForTest());
+    EXPECT_GE(T8Acc::deadlineCheckIntervalForTest(),
+              T8Acc::deadlineCheckIntervalMinForTest());
+    EXPECT_EQ(2000001u, T8Acc::deadlineCheckMarkForTest());
+}
+
+// The reference callback's own deadline: a pass deadline already past must abort the walk on the
+// first checked callback (truncating, so the batch stays queued) rather than admit further edges.
+TEST_F(ReferenceChainsBfsTest, ReferenceCallbackAbortsOnPastPassDeadline) {
+    Arguments args;
+    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=1000"));
+    ReferenceChainTracker *tracker = ReferenceChainTracker::instance();
+    ASSERT_FALSE(tracker->start(args));
+
+    ReferenceChainAnchorObservationScope scope(tracker);
+    ReferenceChainPassContext ctx(scope);
+    ctx.tracker = tracker;
+    ctx.frontier = tracker->frontierTable();
+    ctx.truncated = false;
+
+    T8Acc::setDeadlineCheckIntervalForTest(1);
+    T8Acc::setPassDeadlineForTest(OS::nanotime() - 1);
+    jlong tag = 7;
+    jint control = T8Acc::reportHeapReferenceForTest(
+        JVMTI_HEAP_REFERENCE_FIELD, /*class_tag=*/0, &tag,
+        /*referrer_tag=*/nullptr, &ctx);
+    EXPECT_EQ((jint)JVMTI_VISIT_ABORT, control);
+    EXPECT_TRUE(ctx.truncated);
+
+    tracker->stop();
+    T8Acc::setDeadlineCheckIntervalForTest(T8Acc::deadlineCheckIntervalInitForTest());
+}

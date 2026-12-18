@@ -335,10 +335,16 @@ struct ReferenceChainPassContext {
 
   // Amortizes tracker->_pass_deadline_ns's OS::nanotime() check (heapReference
   // Callback()/heapRootCallback() run once per visited edge/root - checking wall-clock on literally
-  // every call would add real overhead on a large heap) - checked only every 4096th call, local to
-  // this ctx so each of runPassManualWalk()'s several sub-calls (root enum, static-field sweep,
-  // expandFrontier(), rotation) starts its own count.
+  // every call would add real overhead on a large heap) - checked only every
+  // _deadline_check_interval calls (self-calibrating, see its comment), local to this ctx so each
+  // of runPassManualWalk()'s several sub-calls (root enum, static-field sweep, expandFrontier(),
+  // rotation) starts its own count.
   int deadline_check_counter = 0;
+
+  // Set by heapRootCallback() when the armed _root_enum_deadline_ns passed: distinguishes the
+  // pause-cap truncation from budget exhaustion in runPassManualWalk()'s truncation handling,
+  // which escalates the cap ladder only for this cause.
+  bool root_enum_deadline_hit = false;
 
   // True while expandFrontier() is walking a batch drawn from _priority_expand (a
   // rotation-selected, already-EXPANDED parent) rather than the ordinary _pending_expand backlog -
