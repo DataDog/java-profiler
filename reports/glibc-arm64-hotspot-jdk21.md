@@ -5,7 +5,7 @@ title: glibc-arm64-hotspot-jdk21
 
 ## glibc-arm64-hotspot-jdk21 - ✅ PASS
 
-**Date:** 2026-12-18 16:44:33 EST
+**Date:** 2026-12-18 16:54:54 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: glibc-arm64-hotspot-jdk21
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 64 |
-| CPU Cores (end) | 64 |
+| CPU Cores (start) | 59 |
+| CPU Cores (end) | 59 |
 | Throttling | 0% |
 
 ### Test Results
@@ -28,46 +28,46 @@ title: glibc-arm64-hotspot-jdk21
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 73 |
-| Sample Rate | 1.22/sec |
-| Health Score | 76% |
+| CPU Samples | 79 |
+| Sample Rate | 1.32/sec |
+| Health Score | 82% |
 | Threads | 9 |
-| Allocations | 78 |
+| Allocations | 69 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 17 |
-| Sample Rate | 0.28/sec |
-| Health Score | 18% |
+| CPU Samples | 13 |
+| Sample Rate | 0.22/sec |
+| Health Score | 14% |
 | Threads | 8 |
-| Allocations | 12 |
+| Allocations | 22 |
 
 <details>
-<summary>CPU Timeline (1 unique values: 64-64 cores)</summary>
+<summary>CPU Timeline (1 unique values: 59-59 cores)</summary>
 
 ```
-1797630050 64
-1797630055 64
-1797630060 64
-1797630065 64
-1797630070 64
-1797630075 64
-1797630080 64
-1797630085 64
-1797630090 64
-1797630095 64
-1797630100 64
-1797630105 64
-1797630110 64
-1797630115 64
-1797630120 64
-1797630125 64
-1797630130 64
-1797630135 64
-1797630140 64
-1797630145 64
+1797630427 59
+1797630432 59
+1797630437 59
+1797630442 59
+1797630447 59
+1797630452 59
+1797630457 59
+1797630462 59
+1797630467 59
+1797630472 59
+1797630477 59
+1797630482 59
+1797630487 59
+1797630492 59
+1797630497 59
+1797630502 59
+1797630507 59
+1797630512 59
+1797630517 59
+1797630522 59
 ```
 </details>
 
