@@ -5,7 +5,7 @@ title: glibc-x64-openj9-jdk25
 
 ## glibc-x64-openj9-jdk25 - ✅ PASS
 
-**Date:** 2026-12-17 21:48:33 EST
+**Date:** 2026-12-17 21:49:24 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,9 +28,9 @@ title: glibc-x64-openj9-jdk25
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 249 |
-| Sample Rate | 4.15/sec |
-| Health Score | 259% |
+| CPU Samples | 251 |
+| Sample Rate | 4.18/sec |
+| Health Score | 261% |
 | Threads | 8 |
 | Allocations | 0 |
 
@@ -38,36 +38,36 @@ title: glibc-x64-openj9-jdk25
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 40 |
-| Sample Rate | 0.67/sec |
-| Health Score | 42% |
-| Threads | 5 |
+| CPU Samples | 44 |
+| Sample Rate | 0.73/sec |
+| Health Score | 46% |
+| Threads | 6 |
 | Allocations | 0 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 68-68 cores)</summary>
 
 ```
-1797561906 68
-1797561911 68
-1797561916 68
-1797561921 68
-1797561926 68
-1797561931 68
-1797561936 68
-1797561941 68
-1797561946 68
-1797561951 68
-1797561956 68
-1797561961 68
-1797561966 68
-1797561971 68
-1797561976 68
-1797561982 68
-1797561987 68
-1797561992 68
-1797561997 68
-1797562002 68
+1797561918 68
+1797561923 68
+1797561928 68
+1797561933 68
+1797561938 68
+1797561943 68
+1797561948 68
+1797561953 68
+1797561958 68
+1797561963 68
+1797561968 68
+1797561973 68
+1797561978 68
+1797561983 68
+1797561988 68
+1797561993 68
+1797561998 68
+1797562003 68
+1797562008 68
+1797562013 68
 ```
 </details>
 

@@ -5,7 +5,7 @@ title: musl-arm64-hotspot-jdk25
 
 ## musl-arm64-hotspot-jdk25 - ✅ PASS
 
-**Date:** 2026-12-17 21:48:34 EST
+**Date:** 2026-12-17 21:49:25 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: musl-arm64-hotspot-jdk25
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 73 |
-| Sample Rate | 1.22/sec |
-| Health Score | 76% |
+| CPU Samples | 75 |
+| Sample Rate | 1.25/sec |
+| Health Score | 78% |
 | Threads | 9 |
-| Allocations | 72 |
+| Allocations | 60 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 17 |
-| Sample Rate | 0.28/sec |
-| Health Score | 18% |
+| CPU Samples | 14 |
+| Sample Rate | 0.23/sec |
+| Health Score | 14% |
 | Threads | 7 |
-| Allocations | 13 |
+| Allocations | 14 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 30-30 cores)</summary>
 
 ```
-1797561876 30
-1797561881 30
-1797561886 30
-1797561891 30
-1797561896 30
-1797561901 30
-1797561906 30
-1797561911 30
-1797561916 30
-1797561921 30
-1797561926 30
-1797561931 30
-1797561936 30
-1797561941 30
-1797561946 30
-1797561951 30
-1797561956 30
-1797561961 30
-1797561966 30
-1797561971 30
+1797561922 30
+1797561927 30
+1797561932 30
+1797561937 30
+1797561942 30
+1797561947 30
+1797561952 30
+1797561957 30
+1797561962 30
+1797561967 30
+1797561972 30
+1797561977 30
+1797561982 30
+1797561987 30
+1797561992 30
+1797561997 30
+1797562002 30
+1797562007 30
+1797562012 30
+1797562017 30
 ```
 </details>
 
