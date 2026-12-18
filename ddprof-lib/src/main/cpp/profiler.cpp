@@ -1992,6 +1992,12 @@ Error Profiler::start(Arguments &args, bool reset) {
     _thread_info.clearAll();
   }
 
+  // Gate queue-event origin attribution until the post-enable
+  // reconciliation completes: a thread that dies between now and
+  // switchThreadEvents(JVMTI_ENABLE) posts no ThreadEnd and can leave a
+  // stale mapping a concurrent recordQueueEnd0() would resolve to a
+  // recycled native tid.
+  _thread_map_reconciled.store(false, std::memory_order_release);
   // Reconcile the retained java-tid map BEFORE any writer is exposed: the
   // map survives the reset above, and a thread that died since the last
   // reap can leave a mapping whose native tid a concurrent
@@ -2297,8 +2303,10 @@ Error Profiler::start(Arguments &args, bool reset) {
   if (activated) {
     switchThreadEvents(JVMTI_ENABLE);
     // Threads that terminated while the profiler was stopped post no
-    // ThreadEnd callback; resume must reap their stale mappings.
+    // ThreadEnd callback; resume must reap their stale mappings. Only after
+    // this does queue-event origin attribution see a reconciled map.
     reapJavaToNativeAgainstLiveThreads();
+    _thread_map_reconciled.store(true, std::memory_order_release);
 
     if (_reference_chains_active) {
       // Pre-existing threads must be registered from the profiler lifecycle

@@ -183,6 +183,12 @@ private:
   // re-allocates a dictionary releaseRecordingMemory() released.
   SpinLock _intern_lock;
   std::atomic<bool> _intern_open{false};
+  // False from start() entry until the post-enable reconciliation of the
+  // retained java-tid map completes: queue-event origin attribution resolves
+  // through that map, and a stale mapping (a thread that died while thread
+  // notifications were disabled) could otherwise attribute to a recycled
+  // native tid. Checked by recordQueueEnd0 alongside internOpen().
+  std::atomic<bool> _thread_map_reconciled{true};
   ThreadFilter _thread_filter;
   CallTraceStorage _call_trace_storage;
   FlightRecorder _jfr;
@@ -487,6 +493,9 @@ public:
   SpinLock *internLock() { return &_intern_lock; }
   bool internOpen() const {
     return _intern_open.load(std::memory_order_acquire);
+  }
+  bool threadMapReconciled() const {
+    return _thread_map_reconciled.load(std::memory_order_acquire);
   }
 
   u64 total_samples() { return _total_samples; }
