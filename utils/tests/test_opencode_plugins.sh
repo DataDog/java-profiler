@@ -120,10 +120,11 @@ if (mode === "v1") {
         tool: step.tool, sessionID: SESSION(step.sessionID), callID: CALL(step.callID),
         input: step.input ?? {}, result, status: step.status ?? "completed",
       });
-      const text = typeof result.output === "string" ? result.output
-        : Array.isArray(result.content)
-          ? result.content.filter((p) => p?.type === "text").map((p) => p.text).join("\n")
-          : "";
+      // V2 delivers `content` to the model and keeps `output` as the machine value, so
+      // the model-facing text prefers `content` when a result carries both.
+      const text = Array.isArray(result.content)
+        ? result.content.filter((p) => p?.type === "text").map((p) => p.text).join("\n")
+        : typeof result.output === "string" ? result.output : "";
       results.push({ op: "after", outcome: "ok", text });
     } else if (step.op === "event") {
       queue.push({ type: step.name, data: { sessionID: SESSION(step.sessionID) } });
@@ -362,6 +363,18 @@ expect_step "v2 array content carries the instructions" v2 native-agents.ts \
 expect_step "v2 injection keeps the original text part" v2 native-agents.ts \
   '[{"op":"after","tool":"read","input":{"filePath":"'"$CPP_FILE"'"},"result":{"content":[{"type":"text","text":"ORIGINAL"}]}}]' \
   0 text "ORIGINAL"
+# A V2 result carrying both shapes gets the note in the model-facing content, and the
+# delivery counts: a later read must not re-inject.
+BOTH_RESULT='{"output":"MACHINE","content":[{"type":"text","text":"ORIGINAL"}]}'
+expect_step "v2 content+output result carries the instructions in content" v2 native-agents.ts \
+  '[{"op":"after","tool":"read","input":{"filePath":"'"$CPP_FILE"'"},"result":'"$BOTH_RESULT"'}]' \
+  0 text "NATIVE-RULES-TOKEN"
+expect_step "v2 content+output injection keeps the original text part" v2 native-agents.ts \
+  '[{"op":"after","tool":"read","input":{"filePath":"'"$CPP_FILE"'"},"result":'"$BOTH_RESULT"'}]' \
+  0 text "ORIGINAL"
+expect_step "v2 content+output delivery is not re-injected on a later read" v2 native-agents.ts \
+  '[{"op":"after","tool":"read","input":{"filePath":"'"$CPP_FILE"'"},"result":'"$BOTH_RESULT"',"sessionID":"s","callID":"c1"},{"op":"after","tool":"read","input":{"filePath":"'"$CPP_FILE"'"},"result":'"$BOTH_RESULT"',"sessionID":"s","callID":"c2"}]' \
+  1 text ORIGINAL
 expect_step "a second read does not re-inject" v1 native-agents.ts \
   "[$(read_covered),{\"op\":\"after\",\"tool\":\"read\",\"input\":{\"filePath\":\"$CPP_FILE\"},\"result\":{\"output\":\"ORIGINAL\"},\"sessionID\":\"s\",\"callID\":\"c2\"}]" \
   1 text ORIGINAL

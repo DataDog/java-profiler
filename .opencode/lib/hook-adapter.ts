@@ -125,16 +125,18 @@ export function toolPaths(tool: string, input: Record<string, unknown>): string[
   return typeof path === "string" && path ? [path] : [];
 }
 
-// Appends note to a tool result the model reads: a string `output` in place, or
-// an array `content` of parts by pushing a text part. Returns true when the shape
-// was one of the two known ones and the note landed.
+// Appends note to a tool result the model reads: an array `content` of parts by
+// pushing a text part, else a string `output` in place. V2 delivers `content` to
+// the model and keeps `output` as the machine value, so `content` wins when a
+// result carries both. Returns true when the shape was one of the two known ones
+// and the note landed.
 export function appendToResult(target: Record<string, any>, note: string): boolean {
-  if (typeof target?.output === "string") {
-    target.output += note;
-    return true;
-  }
   if (Array.isArray(target?.content)) {
     target.content.push({ type: "text", text: note });
+    return true;
+  }
+  if (typeof target?.output === "string") {
+    target.output += note;
     return true;
   }
   return false; // an unknown result shape: leave the result alone

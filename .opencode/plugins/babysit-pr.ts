@@ -131,8 +131,8 @@ export default {
       };
       const outcome = runHook(hook, root, payload);
       if (!outcome.blocked || !outcome.reason) return;
-      // Append the hook's instruction to the result the model reads: a string
-      // `output` in place, or an array `content` of parts by pushing a text part.
+      // Append the hook's instruction to the result the model reads: an array
+      // `content` of parts by pushing a text part, else a string `output` in place.
       if (event?.result) appendToResult(event.result, "\n" + outcome.reason);
     });
   },
