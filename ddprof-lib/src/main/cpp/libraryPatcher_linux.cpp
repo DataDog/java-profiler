@@ -20,6 +20,7 @@
 #include <iterator>
 #include <assert.h>
 #include <dlfcn.h>
+#include <errno.h>
 #include <link.h>
 #include <mutex>
 #include <new>
@@ -311,11 +312,49 @@ static void* socket_hook_for_target(
                                                 : hook.hook;
 }
 
+// realpath() fails for a still-mapped library whose file was unlinked or renamed
+// (the name may carry " (deleted)"). Resolve its directory instead, keeping symlink
+// resolution; use the lexical absolute path when the directory is gone too.
+static bool resolve_library_path(const char* name, char* resolved) {
+  static const char DELETED_SUFFIX[] = " (deleted)";
+  char stripped[PATH_MAX];
+  size_t length = strlen(name);
+  size_t suffix = sizeof(DELETED_SUFFIX) - 1;
+  if (length >= suffix && strcmp(name + length - suffix, DELETED_SUFFIX) == 0) {
+    length -= suffix;
+  }
+  if (length == 0 || length >= sizeof(stripped)) {
+    return false;
+  }
+  memcpy(stripped, name, length);
+  stripped[length] = '\0';
+  if (realpath(stripped, resolved) != nullptr) {
+    return true;
+  }
+  char* separator = strrchr(stripped, '/');
+  if (errno != ENOENT || stripped[0] != '/' || separator == nullptr) {
+    return false;
+  }
+  const char* base = separator + 1;
+  if (separator == stripped) {
+    return false;
+  }
+  *separator = '\0';
+  char directory[PATH_MAX];
+  if (realpath(stripped, directory) == nullptr) {
+    *separator = '/';
+    memcpy(resolved, stripped, length + 1);
+    return true;
+  }
+  int written = snprintf(resolved, PATH_MAX, "%s/%s", directory, base);
+  return written > 0 && written < PATH_MAX;
+}
+
 static bool resolve_jdk_library_directory(char* directory) {
   CodeCache* java_library = Libraries::instance()->findLibraryByName("libjava.so");
   if (java_library != nullptr && java_library->name() != nullptr &&
       strcmp(library_basename(java_library->name()), "libjava.so") == 0 &&
-      realpath(java_library->name(), directory) != nullptr) {
+      resolve_library_path(java_library->name(), directory)) {
     char* separator = strrchr(directory, '/');
     if (separator != nullptr) {
       *separator = '\0';
@@ -329,7 +368,7 @@ static bool resolve_jdk_library_directory(char* directory) {
   CodeCache* jvm_library = Libraries::instance()->findLibraryByName("libjvm.so");
   if (jvm_library == nullptr || jvm_library->name() == nullptr ||
       strcmp(library_basename(jvm_library->name()), "libjvm.so") != 0 ||
-      realpath(jvm_library->name(), directory) == nullptr) {
+      !resolve_library_path(jvm_library->name(), directory)) {
     return false;
   }
   char* separator = strrchr(directory, '/');
@@ -1394,9 +1433,8 @@ bool LibraryPatcher::patch_socket_functions(bool require_active,
         lib, library_basename(lib->name()), false);
     if (target == SOCKET_PATCH_NONE) {
       char path[PATH_MAX];
-      char* resolved_path = realpath(lib->name(), path);
-      if (resolved_path == nullptr) continue;
-      target = socket_patch_target(lib, resolved_path, jdk_library_directory);
+      if (!resolve_library_path(lib->name(), path)) continue;
+      target = socket_patch_target(lib, path, jdk_library_directory);
       if (target == SOCKET_PATCH_NONE) continue;
     }
     // Failures local to one Netty image skip that image; JDK images stay fail-closed.
