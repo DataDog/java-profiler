@@ -5,7 +5,7 @@ title: glibc-arm64-hotspot-jdk17
 
 ## glibc-arm64-hotspot-jdk17 - ✅ PASS
 
-**Date:** 2026-12-18 16:10:59 EST
+**Date:** 2026-12-18 16:44:33 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: glibc-arm64-hotspot-jdk17
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 96 |
-| Sample Rate | 1.60/sec |
-| Health Score | 100% |
-| Threads | 11 |
-| Allocations | 76 |
+| CPU Samples | 82 |
+| Sample Rate | 1.37/sec |
+| Health Score | 86% |
+| Threads | 9 |
+| Allocations | 68 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 19 |
-| Sample Rate | 0.32/sec |
-| Health Score | 20% |
-| Threads | 9 |
-| Allocations | 22 |
+| CPU Samples | 20 |
+| Sample Rate | 0.33/sec |
+| Health Score | 21% |
+| Threads | 7 |
+| Allocations | 18 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 64-64 cores)</summary>
 
 ```
-1797627923 64
-1797627928 64
-1797627933 64
-1797627938 64
-1797627943 64
-1797627948 64
-1797627953 64
-1797627958 64
-1797627963 64
-1797627968 64
-1797627973 64
-1797627978 64
-1797627983 64
-1797627988 64
-1797627994 64
-1797627999 64
-1797628004 64
-1797628009 64
-1797628014 64
-1797628019 64
+1797630030 64
+1797630035 64
+1797630040 64
+1797630045 64
+1797630050 64
+1797630055 64
+1797630060 64
+1797630065 64
+1797630070 64
+1797630075 64
+1797630080 64
+1797630085 64
+1797630090 64
+1797630095 64
+1797630100 64
+1797630105 64
+1797630110 64
+1797630115 64
+1797630120 64
+1797630125 64
 ```
 </details>
 
