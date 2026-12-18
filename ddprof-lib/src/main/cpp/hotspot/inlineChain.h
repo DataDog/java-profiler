@@ -10,6 +10,7 @@
 // own PcDesc and the next one by address may belong to another inlined method, so only the
 // outer methods shared with the PcDesc below are reported. Scope is ScopeDesc or a test fake.
 
+// MaxInlineLevel (15) plus the root; a longer chain is reported untrimmed.
 constexpr int kMaxLeafChain = 16;
 
 struct InlineFrame {
