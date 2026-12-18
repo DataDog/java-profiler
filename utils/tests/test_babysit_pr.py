@@ -2348,6 +2348,32 @@ class CliTest(unittest.TestCase):
         self.cli("wait", "--immediate", "--max-wait", "0")
         self.assertEqual(self.cli("status")["retried_runs"], [77])
 
+    def test_rerun_authorization_reads_every_job_page(self):
+        # A baseline failure on page one nominates the run; the withdrawn-label job
+        # hides on page two with a non-`failure` conclusion — both escape an
+        # unpaginated failure-only read, and rerun-failed-jobs would restore
+        # coverage the PR withdrew.
+        self.cli("start")
+        runs = [self.gha_run("j2", "failure", run_id=77, job=1),
+                self.gha_run("test-asan / cell", "failure", run_id=77, job=2)]
+        jobs = [[{"id": 1, "name": "j2", "conclusion": "failure"}],
+                [{"id": 2, "name": "test-asan / cell", "conclusion": "timed_out"}]]
+        base = {"GET repos/o/r/commits/%s/check-runs" % self.head: {"check_runs": runs},
+                "GET repos/o/r/actions/runs/77": {"head_sha": self.head, "workflow_id": 100},
+                "GET repos/o/r/actions/runs/77/jobs": jobs}
+        self.routes(base, labels=[])
+        self.cli("wait", "--immediate", "--max-wait", "0")
+        self.assertFalse([c for c in self.calls()
+                          if c["key"] == "POST repos/o/r/actions/runs/77/rerun-failed-jobs"])
+        # The reads ask gh for every page and extract the jobs array.
+        job_calls = [c for c in self.calls() if c["key"] == "GET repos/o/r/actions/runs/77/jobs"]
+        self.assertTrue(job_calls)
+        self.assertTrue(all(c["paginate"] and c["jq"] == ".jobs[]" for c in job_calls))
+        # With the label admitted, the same state reruns the run.
+        self.routes(base)
+        self.cli("wait", "--immediate", "--max-wait", "0")
+        self.assertEqual(self.cli("status")["retried_runs"], [77])
+
     def test_rerun_once_per_run_and_recorded_on_failure(self):
         self.cli("start")
         runs = [self.gha_run("j%d" % i, "failure", run_id=77, job=i) for i in range(3)]

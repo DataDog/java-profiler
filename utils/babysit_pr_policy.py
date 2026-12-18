@@ -279,15 +279,17 @@ def rerun_safe(run, in_flight, pr_number, head):
     return True
 
 
-def rerun_authorized(failed_jobs, labels):
+def rerun_authorized(rerunnable_jobs, labels):
     """True when rerun-failed-jobs would execute only coverage the PR still asks for.
-    Each failed job re-gates its `if` on the ORIGINAL event's label snapshot (ci-opt-in
-    gates on github.event.pull_request.labels), so a job whose admitting CI Opt-In label
-    the PR no longer carries would restore withdrawn coverage — its name refuses the
-    rerun. An unreadable label list refuses. Baseline jobs (no opt-in label) are always
-    covered. The job list is the run's complete failed-job set; a missing or malformed
-    one refuses at the caller."""
-    for name in failed_jobs:
+    Each rerunnable job re-gates its `if` on the ORIGINAL event's label snapshot
+    (ci-opt-in gates on github.event.pull_request.labels), so a job whose admitting
+    CI Opt-In label the PR no longer carries would restore withdrawn coverage — its
+    name refuses the rerun. An unreadable label list refuses. Baseline jobs (no
+    opt-in label) are always covered. The job set is the run's complete rerunnable
+    set (any conclusion but success/skipped — the caller widens past `failure` because
+    a timed-out or cancelled job re-executes too), read from every page of
+    /actions/runs/<id>/jobs; a missing or malformed one refuses at the caller."""
+    for name in rerunnable_jobs:
         lbl = optin_label(name or "")
         if lbl is not None and (labels is None or lbl not in labels):
             return False

@@ -15,10 +15,11 @@ assert args[0] == "api", args
 method = args[args.index("-X") + 1]
 path = [a for a in args[1:] if a.startswith("repos/") or a == "user"][0].split("?")[0]
 jq = args[args.index("--jq") + 1] if "--jq" in args else None
+paginate = "--paginate" in args
 body = json.loads(sys.stdin.read()) if "--input" in args else None
 key = "%s %s" % (method, path)
 with open(os.path.join(d, "calls.jsonl"), "a") as f:
-    f.write(json.dumps({"key": key, "body": body}) + "\n")
+    f.write(json.dumps({"key": key, "body": body, "paginate": paginate, "jq": jq}) + "\n")
 
 
 def load(name, default):
@@ -46,6 +47,12 @@ if key not in routes:
     print(json.dumps({"id": 900000 + n}))
     sys.exit(0)
 resp = routes[key]
+# A list of lists models GitHub's pagination: under --paginate the pages deliver
+# every item, modeling what real `gh --paginate` returns after following the Link
+# header. The flags themselves stay observable in calls.jsonl, pinning that the
+# driver actually asked gh for every page.
+if paginate and isinstance(resp, list) and all(isinstance(p, list) for p in resp):
+    resp = [item for page in resp for item in page]
 if "actions/runs" in key and method == "GET":
     # Route payloads must match GitHub's documented response shapes — the suite can
     # only verify what the fixture models, and a bare list where GitHub sends the
