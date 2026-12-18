@@ -6,6 +6,7 @@
 package com.datadoghq.profiler.jmethodid;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.datadoghq.profiler.AbstractProfilerTest;
@@ -122,14 +123,17 @@ public class DefaultJmethodIdModeTest extends AbstractProfilerTest {
   @Test
   public void explicitValuesKeepTheirMode() throws Exception {
     stopProfiler();
-    boolean lazyRuns = Platform.hasJfr();
-    assertMode("true", FULL_PRELOAD);
-    assertMode("false", PARTIAL_PRELOAD);
+    assertMode("true", FULL_PRELOAD, FULL_PRELOAD);
+    assertMode("false", PARTIAL_PRELOAD, PARTIAL_PRELOAD);
     // Explicit lazy falls back to the partial mode where calibration cannot run.
-    assertMode("lazy", lazyRuns ? LAZY : PARTIAL_PRELOAD);
+    assertMode("lazy", LAZY, PARTIAL_PRELOAD);
   }
 
-  private void assertMode(String value, long expected) throws Exception {
+  /**
+   * Asserts the mode for {@code fjmethodid=value}: {@code calibrated} if klass_trace_id_offset is
+   * set, else {@code uncalibrated}. Oracle JDK 8 calibrates although hasJfr() is false.
+   */
+  private void assertMode(String value, long calibrated, long uncalibrated) throws Exception {
     Path recording = Files.createTempFile("default-jmethodid-explicit-", ".jfr");
     try {
       profiler.execute(
@@ -137,14 +141,21 @@ public class DefaultJmethodIdModeTest extends AbstractProfilerTest {
               + value
               + ",jfr,file="
               + recording.toAbsolutePath());
-      Long mode;
+      Map<String, Long> counters;
       try {
-        mode = profiler.getDebugCounters().get("jmethodid_mode");
+        counters = profiler.getDebugCounters();
       } finally {
         profiler.stop();
       }
+      Long mode = counters.get("jmethodid_mode");
       Assumptions.assumeTrue(mode != null, "build without debug counters");
-      assertEquals(expected, mode, "jmethodid_mode for fjmethodid=" + value);
+      Long offset = counters.get("klass_trace_id_offset");
+      assertNotNull(offset, "klass_trace_id_offset counter missing");
+      if (calibrated != uncalibrated && Platform.hasJfr()) {
+        assertTrue(offset > 0, "klass_trace_id_offset not calibrated on a JVM with JFR");
+      }
+      assertEquals(
+          offset > 0 ? calibrated : uncalibrated, mode, "jmethodid_mode for fjmethodid=" + value);
     } finally {
       Files.deleteIfExists(recording);
     }
