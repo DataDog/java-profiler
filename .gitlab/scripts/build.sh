@@ -56,10 +56,14 @@ function onexit {
 trap onexit EXIT
 
 set -x
-./gradlew -Pddprof_version="$(get_version)" -Pskip-cpp-tests :ddprof-lib:assembleReleaseJar --no-build-cache --stacktrace --info --no-watch-fs --no-daemon
+./gradlew -Pddprof_version="$(get_version)" -Pskip-cpp-tests -PproductionBuild :ddprof-lib:assembleReleaseJar --no-build-cache --stacktrace --info --no-watch-fs --no-daemon
 
 mkdir -p "${REPO_ROOT}/libs"
 cp -r "${REPO_ROOT}/ddprof-lib/build/native/release/META-INF/native-libs/"* "${REPO_ROOT}/libs/"
+
+# Self-check: fail this job, not only the later deploy job, unless every library
+# it ships carries DDPROF_BUILD_KIND=production. Same check as deploy's packaging gate.
+./gradlew -Pddprof_version="$(get_version)" -Pskip-native -Pwith-libs="${REPO_ROOT}/libs" :ddprof-lib:verifyExternalLibsBuildKind --no-build-cache --stacktrace --no-watch-fs --no-daemon
 
 # Assert what the artifact requires from the host that will load it. musl
 # targets carry no glibc symbol versions, so the check does not apply to them.

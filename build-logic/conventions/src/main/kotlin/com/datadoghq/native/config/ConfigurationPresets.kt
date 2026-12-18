@@ -8,6 +8,7 @@ package com.datadoghq.native.config
 import com.datadoghq.native.model.Architecture
 import com.datadoghq.native.model.BuildConfiguration
 import com.datadoghq.native.model.Platform
+import com.datadoghq.native.util.BuildKind
 import com.datadoghq.native.util.PlatformUtils
 import java.io.File
 
@@ -32,14 +33,9 @@ object ConfigurationPresets {
             return // Don't override explicitly defined configurations
         }
 
-        val currentPlatform = PlatformUtils.currentPlatform
-        val currentArch = PlatformUtils.currentArchitecture
-        val version = extension.version.get()
-        val rootDir = project.rootDir
-        val compiler = PlatformUtils.findCompiler(project)
-
-        project.logger.lifecycle("Setting up standard build configurations for $currentPlatform-$currentArch")
-        project.logger.lifecycle("Using compiler: $compiler")
+        // Opt-in production build: adds -D__PRODUCTION_BUILD__ to release only, which
+        // buildKind.cpp records as DDPROF_BUILD_KIND=production.
+        val productionBuild = project.hasProperty(BuildKind.PRODUCTION_PROPERTY)
 
         // Opt-in compile-time fault injection. When -PenableFaultInjection is
         // passed we append -D__FAULT_INJECTION__ to the standard release/debug
@@ -47,7 +43,7 @@ object ConfigurationPresets {
         // produce a fault-injected libjavaProfiler.so. It is intentionally NOT
         // applied to asan/tsan/fuzzer: those configs install their own SIGSEGV
         // interception, which conflicts with the deliberately-faulting loads.
-        val faultInjection = project.hasProperty("enableFaultInjection")
+        val faultInjection = project.hasProperty(BuildKind.FAULT_INJECTION_PROPERTY)
 
         // Opt-in compile-time per-sampler performance counters. When
         // -PenableSamplerPerf is passed we append -D__SAMPLER_PERF__ to the
@@ -57,7 +53,19 @@ object ConfigurationPresets {
         // injection it is not applied to asan/tsan/fuzzer, but for a different
         // reason: those configs instrument every memory access, so the measured
         // per-sample times say more about the sanitizer than about the sampler.
-        val samplerPerf = project.hasProperty("enableSamplerPerf")
+        val samplerPerf = project.hasProperty(BuildKind.SAMPLER_PERF_PROPERTY)
+
+        // Before compiler detection, so the conflict is reported even on a host without one.
+        BuildKind.checkFlags(productionBuild, faultInjection, samplerPerf)
+
+        val currentPlatform = PlatformUtils.currentPlatform
+        val currentArch = PlatformUtils.currentArchitecture
+        val version = extension.version.get()
+        val rootDir = project.rootDir
+        val compiler = PlatformUtils.findCompiler(project)
+
+        project.logger.lifecycle("Setting up standard build configurations for $currentPlatform-$currentArch")
+        project.logger.lifecycle("Using compiler: $compiler")
 
         // Opt-in gcov/llvm-cov instrumented build. Inactive by default -- only
         // registered as an active configuration (and thus only gets its
@@ -71,13 +79,14 @@ object ConfigurationPresets {
         extension.buildConfigurations.apply {
             register("release") {
                 configureRelease(this, currentPlatform, currentArch, version)
-                if (faultInjection) compilerArgs.add("-D__FAULT_INJECTION__")
-                if (samplerPerf) compilerArgs.add("-D__SAMPLER_PERF__")
+                if (productionBuild) compilerArgs.add(BuildKind.PRODUCTION_DEFINE)
+                if (faultInjection) compilerArgs.add(BuildKind.FAULT_INJECTION_DEFINE)
+                if (samplerPerf) compilerArgs.add(BuildKind.SAMPLER_PERF_DEFINE)
             }
             register("debug") {
                 configureDebug(this, currentPlatform, currentArch, version)
-                if (faultInjection) compilerArgs.add("-D__FAULT_INJECTION__")
-                if (samplerPerf) compilerArgs.add("-D__SAMPLER_PERF__")
+                if (faultInjection) compilerArgs.add(BuildKind.FAULT_INJECTION_DEFINE)
+                if (samplerPerf) compilerArgs.add(BuildKind.SAMPLER_PERF_DEFINE)
             }
             register("asan") {
                 configureAsan(this, currentPlatform, currentArch, version, rootDir, compiler)

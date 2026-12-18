@@ -38,7 +38,8 @@
 # EXTERNAL DEPENDENCIES
 # =============================================================================
 
-# Path to pre-built native libraries (skips native compilation if set)
+# Path to pre-built native libraries (skips native compilation if set).
+# Each .so/.dylib in it must carry DDPROF_BUILD_KIND=production, or packaging fails.
 # with-libs=/path/to/external/libs
 
 # =============================================================================

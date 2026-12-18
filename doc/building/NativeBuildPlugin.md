@@ -89,6 +89,9 @@ After project evaluation, the plugin:
 5. **Generates Tasks**: For each active configuration, creates:
    - `compile{Config}` - Compiles C++ sources
    - `link{Config}` - Links shared library
+   - `verifyReleaseBuildKind` - Release only. Fails unless the stripped library carries exactly
+     one `DDPROF_BUILD_KIND=` marker and it matches the defines of the configuration
+     (`BuildKind.expectedKind`)
    - `assemble{Config}` - Aggregates the above
 
 6. **Creates Aggregation Tasks**: `assembleAll` depends on all individual assemble tasks
@@ -297,6 +300,9 @@ compile{Config}
        │
        ▼
   link{Config}   (release: also extracts debug info and strips, in the same task)
+       │
+       ▼
+verifyReleaseBuildKind   (release only)
        │
        ▼
 assemble{Config}

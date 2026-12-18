@@ -15,6 +15,7 @@
  */
 
 import com.datadoghq.native.model.Platform
+import com.datadoghq.native.util.BuildKind
 import com.datadoghq.native.util.PlatformUtils
 import org.gradle.api.publish.maven.tasks.AbstractPublishToMaven
 import org.gradle.api.tasks.VerificationTask
@@ -117,15 +118,10 @@ tasks.test {
   useJUnitPlatform()
 }
 
-// Copy external libs task
-val copyExternalLibs by tasks.registering(Copy::class) {
-  if (project.hasProperty("with-libs")) {
-    from(project.property("with-libs") as String) {
-      include("**/*.so", "**/*.dylib", "**/*.debug", "**/*.dSYM/**")
-    }
-    into("$projectDir/build/classes/java/main/META-INF/native-libs")
-  }
-}
+// Leaves META-INF/native-libs in the main classes directory holding exactly the -Pwith-libs
+// libraries, each proven a production build, or nothing without -Pwith-libs. Every jar packages
+// them next to its own libraryTargetBase output. .gitlab/scripts/build.sh runs the same gate.
+val copyExternalLibs = BuildKind.registerExternalLibsCopy(project, "$projectDir/build/classes/java/main/META-INF/native-libs")
 
 // Create JAR tasks for each build configuration using nativeBuild extension utilities
 // Uses afterEvaluate to discover configurations dynamically from NativeBuildExtension.
@@ -152,6 +148,10 @@ afterEvaluate {
       val linkTaskName = "link$capitalizedName"
       if (tasks.names.contains(linkTaskName)) {
         dependsOn(linkTaskName)
+      }
+      val verifyTaskName = "verify${capitalizedName}BuildKind"
+      if (tasks.names.contains(verifyTaskName)) {
+        dependsOn(verifyTaskName)
       }
     }
 
@@ -180,6 +180,8 @@ afterEvaluate {
       archiveClassifier.set(if (name == "release") "" else name)
       archiveVersion.set(componentVersion)
     }
+    // Scans what the jar packages; under -Pskip-native that includes whatever an earlier build left in libraryTargetBase.
+    BuildKind.registerJarGate(project, assembleJarTask, nativeBuild.buildConfigurations.getByName(name))
 
     // Create consumable configuration for inter-project dependencies
     // This allows other projects to depend on specific build configurations
@@ -661,6 +663,9 @@ tasks.withType<Sign>().configureEach {
     isGitlabCI || (System.getenv("GPG_PRIVATE_KEY") != null && System.getenv("GPG_PASSWORD") != null)
   }
 }
+
+// Publishing requires -PproductionBuild (see BuildKind.checkPublish).
+BuildKind.registerPublishGate(project)
 
 // Publication assertions
 gradle.taskGraph.whenReady {
