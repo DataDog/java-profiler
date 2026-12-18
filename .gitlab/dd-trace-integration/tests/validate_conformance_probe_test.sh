@@ -15,6 +15,7 @@ set -eo pipefail
 
 HERE=$( cd -- "$( dirname -- "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )
 SCRIPT="${HERE}/../../../test-validation/validate-jfr-conformance.sh"
+JFRS="${HERE}/../../../test-validation/validate-jfr.jfrs"
 
 FAILED=0
 WORK=$(mktemp -d)
@@ -213,6 +214,45 @@ PATH="${WORK}/bin-env:${PATH}" JAVA_HOME="/opt/java/openj9-25" \
     --arch=x64 --libc=glibc --jvm-type=openj9 \
     --output="${WORK}/validation-out.log" > "${WORK}/stdout.log" 2>&1 \
   || fail "JAVA_HOME leaked to jbang during conformance validation"
+
+# The jfrs validator prints decimal event counts ("83.0 events"); the
+# diagnostics rate parsers must consume the full number or a rerun's summary
+# reads only the trailing digit and reports 0.00/sec / 0% (POOR) while the
+# verdict itself passes. Pin the regex on both parser lines.
+[ "$(grep -cF -- "grep -oE '[0-9]+([.][0-9]+)? events'" "${SCRIPT}")" = 2 ] \
+  || fail "both ExecutionSample count parsers must accept decimal counts (e.g. 83.0 events)"
+# The sustained-sampling (recency) gate: the wrapper must forward the
+# caller's cutoff and the constant aliveness floor to the validator, and the
+# validator's gate must key on a positive cutoff (0 = legacy off) with
+# startTime filters on both event-type branches.
+# shellcheck disable=SC2016
+grep -qF 'MIN_RECENT_SAMPLES=2' "${SCRIPT}" \
+  || fail "the recency floor must stay the constant aliveness floor (2)"
+# shellcheck disable=SC2016
+grep -qF '\"${RECENCY_CUTOFF}\" \"${MIN_RECENT_SAMPLES}\"' "${SCRIPT}" \
+  || fail "the jbang invocation must forward the recency cutoff and floor"
+# shellcheck disable=SC2016
+grep -qF 'if ${recency_cutoff} > 0' "${JFRS}" \
+  || fail "the validator must gate the recency check on a positive cutoff"
+# shellcheck disable=SC2016
+[ "$(grep -cF 'startTime > ${recency_cutoff}' "${JFRS}")" = 2 ] \
+  || fail "both event-type branches must filter samples on the recency cutoff"
+[ "$(grep -cF 'set recent_exec = 0' "${JFRS}")" = 2 ] \
+  || fail "both recency branches must guard their query on the type's HAS flag"
+pass "the recency gate is wired through the wrapper into the validator"
+
+pass "both count parsers accept decimal event counts"
+
+# The PR-comment report reads the same decimal counts from the same logs;
+# its sample, alloc and thread parsers (two scenarios each) need the
+# same full-number regex or the published report shows 0 samples/threads.
+REPORT_SCRIPT="${HERE}/../generate-report.sh"
+[ "$(grep -cF -- "grep -oE '[0-9]+([.][0-9]+)? events'" "${REPORT_SCRIPT}")" = 4 ] \
+  || fail "the report's four event-count parsers must accept decimal counts"
+[ "$(grep -cF -- "grep -oE '[0-9]+([.][0-9]+)? threads'" "${REPORT_SCRIPT}")" = 2 ] \
+  || fail "the report's two thread-count parsers must accept decimal counts"
+pass "all report count parsers accept decimal counts"
+
 pass "conformance validation unsets JAVA_HOME before invoking jbang"
 
 [ "${FAILED}" -eq 0 ] || exit 1

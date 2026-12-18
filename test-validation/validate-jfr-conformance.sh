@@ -12,6 +12,13 @@
 #   --ddprof-enabled=<true|false>     Whether dd.profiling.ddprof.enabled (default: auto-detect)
 #   --tracer-enabled=<true|false>     Whether dd.trace.enabled (default: false)
 #   --test-duration=<seconds>         Test duration in seconds (default: 60)
+#   --sample-budget=<seconds>         Seconds of guaranteed union coverage the
+#                                     sample floor scales on (default: the test
+#                                     duration — a full-length recording)
+#   --recency-cutoff=<epoch-nanos>     Sustained-sampling gate anchor: the tail
+#                                     of the run (end minus the caller's grace)
+#                                     must still hold ExecutionSamples. 0 or
+#                                     unset disables the gate (legacy callers).
 #   --arch=<x64|arm64>                Architecture (default: x64)
 #   --libc=<glibc|musl>               libc variant (default: glibc)
 #   --jvm-type=<hotspot|openj9>       JVM type (default: hotspot)
@@ -32,6 +39,8 @@ JFR_FILE=""
 DDPROF_ENABLED="auto"
 TRACER_ENABLED="false"
 TEST_DURATION="60"
+SAMPLE_BUDGET=""
+RECENCY_CUTOFF="0"
 ARCH="x64"
 LIBC="glibc"
 JVM_TYPE="hotspot"
@@ -68,6 +77,14 @@ while [[ $# -gt 0 ]]; do
       ;;
     --test-duration=*)
       TEST_DURATION="${1#*=}"
+      shift
+      ;;
+    --sample-budget=*)
+      SAMPLE_BUDGET="${1#*=}"
+      shift
+      ;;
+    --recency-cutoff=*)
+      RECENCY_CUTOFF="${1#*=}"
       shift
       ;;
     --arch=*)
@@ -182,8 +199,21 @@ BASE_EXEC_RATE=2
 BASE_ALLOC_RATE=10
 BASE_THREAD_COUNT=3
 
+# The recency gate is an aliveness check, not a health check: the duration-
+# scaled aggregate floor owns health. A small constant keeps it immune to the
+# budgeted shutdown-window loss that thins the tail unpredictably, while any
+# healthy run clears it by orders of magnitude — the weakest cells observed
+# still deliver whole windows of samples inside a two-period grace span.
+MIN_RECENT_SAMPLES=2
+
 # Calculate minimum thresholds based on test duration and multiplier
-MIN_EXECUTION_SAMPLES=$(awk "BEGIN {val = ${BASE_EXEC_RATE} * ${TEST_DURATION} * ${THRESHOLD_MULTIPLIER}; print (val < 2) ? 2 : int(val)}")
+# The floor scales on the sample budget — the union's guaranteed coverage —
+# not the configured test duration: a floor scaled on the full duration
+# would demand more samples than a union at the window floor can hold.
+if [ -z "${SAMPLE_BUDGET}" ]; then
+  SAMPLE_BUDGET="${TEST_DURATION}"
+fi
+MIN_EXECUTION_SAMPLES=$(awk "BEGIN {val = ${BASE_EXEC_RATE} * ${SAMPLE_BUDGET} * ${THRESHOLD_MULTIPLIER}; print (val < 2) ? 2 : int(val)}")
 # Allocation sampling is unreliable - just sanity check that at least 1 event exists
 MIN_ALLOCATION_SAMPLES=1
 
@@ -196,7 +226,7 @@ fi
 
 log_info ""
 log_info "Calculated thresholds (single source of truth):"
-log_info "  ExecutionSample: >=${MIN_EXECUTION_SAMPLES} (${BASE_EXEC_RATE}/sec × ${TEST_DURATION}s × ${THRESHOLD_MULTIPLIER})"
+log_info "  ExecutionSample: >=${MIN_EXECUTION_SAMPLES} (${BASE_EXEC_RATE}/sec × ${SAMPLE_BUDGET}s × ${THRESHOLD_MULTIPLIER})"
 log_info "  AllocationSample: >=${MIN_ALLOCATION_SAMPLES} (sanity check only)"
 log_info "  Thread count: >=${MIN_THREAD_COUNT}"
 
@@ -392,7 +422,7 @@ if [ -f /tmp/skip-jfr-validation ]; then
 fi
 
 # Pass calculated thresholds directly (single source of truth - no duplicate logic in jfrs)
-VALIDATION_CMD="jbang --java 25 ${JBANG_REPOS_OPT} \"${SCRIPT_DIR}/jfr-shell.java\" script \"${VALIDATION_SCRIPT}\" \"${JFR_FILE}\" \"${PROFILE}\" \"${MIN_EXECUTION_SAMPLES}\" \"${MIN_ALLOCATION_SAMPLES}\" \"${MIN_THREAD_COUNT}\" \"${EXPECTED_CPU_EVENT}\" \"${EXPECTED_ALLOC_EVENT}\" \"${CHECK_ENDPOINT}\" \"${UNEXPECTED_JDK_EXEC}\" \"${UNEXPECTED_JDK_ALLOC}\" \"${UNEXPECTED_DD_EXEC}\" \"${UNEXPECTED_DD_ALLOC}\" \"${UNEXPECTED_ENDPOINT}\" \"${HAS_JDK_EXEC}\" \"${HAS_DD_EXEC}\" \"${HAS_JDK_ALLOC}\" \"${HAS_DD_ALLOC}\" \"${HAS_JDK_THREAD_ALLOC}\" \"${HAS_DD_ENDPOINT}\""
+VALIDATION_CMD="jbang --java 25 ${JBANG_REPOS_OPT} \"${SCRIPT_DIR}/jfr-shell.java\" script \"${VALIDATION_SCRIPT}\" \"${JFR_FILE}\" \"${PROFILE}\" \"${MIN_EXECUTION_SAMPLES}\" \"${MIN_ALLOCATION_SAMPLES}\" \"${MIN_THREAD_COUNT}\" \"${EXPECTED_CPU_EVENT}\" \"${EXPECTED_ALLOC_EVENT}\" \"${CHECK_ENDPOINT}\" \"${UNEXPECTED_JDK_EXEC}\" \"${UNEXPECTED_JDK_ALLOC}\" \"${UNEXPECTED_DD_EXEC}\" \"${UNEXPECTED_DD_ALLOC}\" \"${UNEXPECTED_ENDPOINT}\" \"${HAS_JDK_EXEC}\" \"${HAS_DD_EXEC}\" \"${HAS_JDK_ALLOC}\" \"${HAS_DD_ALLOC}\" \"${HAS_JDK_THREAD_ALLOC}\" \"${HAS_DD_ENDPOINT}\" \"${RECENCY_CUTOFF}\" \"${MIN_RECENT_SAMPLES}\""
 
 if [ -n "${OUTPUT_FILE}" ]; then
   # Set up trap to write failure marker if script is killed/crashes
@@ -507,9 +537,9 @@ if [ "${HAVE_DIAGNOSTICS}" = "true" ]; then
   # Calculate actual sample rate from validation output
   # Read from OUTPUT_FILE if set, otherwise use VALIDATION_OUTPUT variable
   if [ -n "${OUTPUT_FILE}" ] && [ -f "${OUTPUT_FILE}" ]; then
-    ACTUAL_SAMPLES=$(grep "ExecutionSample:" "${OUTPUT_FILE}" | grep -oE '[0-9]+ events' | awk '{print $1}')
+    ACTUAL_SAMPLES=$(grep "ExecutionSample:" "${OUTPUT_FILE}" | grep -oE '[0-9]+([.][0-9]+)? events' | awk '{print $1}')
   else
-    ACTUAL_SAMPLES=$(echo "${VALIDATION_OUTPUT}" | grep "ExecutionSample:" | grep -oE '[0-9]+ events' | awk '{print $1}')
+    ACTUAL_SAMPLES=$(echo "${VALIDATION_OUTPUT}" | grep "ExecutionSample:" | grep -oE '[0-9]+([.][0-9]+)? events' | awk '{print $1}')
   fi
   if [ -n "${ACTUAL_SAMPLES}" ]; then
     ACTUAL_RATE=$(awk "BEGIN {printf \"%.2f\", ${ACTUAL_SAMPLES} / ${TEST_DURATION}}")
@@ -528,7 +558,7 @@ if [ "${HAVE_DIAGNOSTICS}" = "true" ]; then
       CLASSIFICATION="POOR"
     fi
 
-    log_info "  Sample rate: ${ACTUAL_RATE}/sec (expected: ${EXPECTED_ADJUSTED}/sec)"
+    log_info "  Sample rate: ${ACTUAL_RATE}/sec over the ${TEST_DURATION}s run (expected: ${EXPECTED_ADJUSTED}/sec)"
     log_info "  Health score: ${HEALTH_SCORE}% (${CLASSIFICATION})"
   fi
 fi
