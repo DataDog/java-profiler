@@ -59,7 +59,7 @@ export default {
           tool_input: { command },
           tool_response: { stdout: resultText(output) },
         };
-        const outcome = runHook(hook, root, payload.cwd, payload);
+        const outcome = runHook(hook, root, payload);
         if (!outcome.blocked) return;
         // The hook's exit 2 feeds its stderr to the model; append it in place, as
         // Claude Code's PostToolUse does.
@@ -129,7 +129,7 @@ export default {
         tool_input: { command },
         tool_response: { stdout: resultText(event?.result) },
       };
-      const outcome = runHook(hook, root, payload.cwd, payload);
+      const outcome = runHook(hook, root, payload);
       if (!outcome.blocked || !outcome.reason) return;
       // Append the hook's instruction to the result the model reads: a string
       // `output` in place, or an array `content` of parts by pushing a text part.

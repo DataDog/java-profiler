@@ -75,14 +75,14 @@ export interface HookOutcome {
   reason: string;
 }
 
-// Runs one .claude/hooks script with the payload on stdin. cwd names the
-// directory the hook's git commands run in (the payload cwd); repoRoot is the
-// repository scope the hook gets as CLAUDE_PROJECT_DIR and the hook process's
-// spawn cwd. Synchronous on purpose: the hook decides on git state that must not
-// move under the call, and the timeout bounds the wait. Exit 2 blocks the call
-// with the hook's stderr as the reason; any other outcome (including a spawn
-// failure or timeout) allows it, as in Claude Code and Pi.
-export function runHook(hook: string, repoRoot: string, cwd: string, payload: object): HookOutcome {
+// Runs one .claude/hooks script with the payload on stdin. The payload's `cwd`
+// names the directory the hook's git commands run in; repoRoot is the repository
+// scope the hook gets as CLAUDE_PROJECT_DIR and the hook process's spawn cwd.
+// Synchronous on purpose: the hook decides on git state that must not move under
+// the call, and the timeout bounds the wait. Exit 2 blocks the call with the
+// hook's stderr as the reason; any other outcome (including a spawn failure or
+// timeout) allows it, as in Claude Code and Pi.
+export function runHook(hook: string, repoRoot: string, payload: object): HookOutcome {
   const res = spawnSync("python3", [hook], {
     input: JSON.stringify(payload),
     encoding: "utf8",

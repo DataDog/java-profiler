@@ -15,7 +15,7 @@ function judge(root: string, session: string, command: string, workdir: unknown)
   // command can `cd`, so a workdir outside the checkout must not switch the gate
   // off (the session directory's own marker still counts).
   for (const cwd of judgedDirs(session, workdir)) {
-    block(runHook(hook, root, cwd, { cwd, tool_input: { command } }));
+    block(runHook(hook, root, { cwd, tool_input: { command } }));
   }
 }
 
