@@ -79,7 +79,9 @@ copy_fresh() {
     find "$ROOT/$1" -type f -newer "$SINCE" -print0 > "$list" || { rm -f "$list"; die "could not list the files of $1 written since $SINCE"; }
     while IFS= read -r -d '' file; do
         rel="${file#"$ROOT/$1/"}"
-        mkdir -p "$OUT/$2/$(dirname "$rel")"
+        # ${rel%/*} instead of dirname: command substitution would strip a trailing newline.
+        mkdir -p "$OUT/$2"
+        [[ "$rel" != */* ]] || mkdir -p "$OUT/$2/${rel%/*}"
         cp "$file" "$OUT/$2/$rel"
     done < "$list"
     rm -f "$list"

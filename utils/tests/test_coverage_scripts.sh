@@ -669,6 +669,12 @@ echo '{"nl":1}' > "$EXP/ddprof-lib/build/reports/coverage/cpp/$nl_name"
 export_cell --out="$TEMP_DIR/exp-newline" --gradle-exit=0 --since="$EXP/run-start" >/dev/null 2>&1
 [[ -f "$TEMP_DIR/exp-newline/reports/cpp/$nl_name" ]] && pass || fail "a fresh file with a newline in its name was not exported"
 rm -f "$EXP/ddprof-lib/build/reports/coverage/cpp/$nl_name"
+nl_dir=$'dir\n'
+mkdir -p "$EXP/ddprof-lib/build/reports/coverage/cpp/$nl_dir"
+echo '{"nl":2}' > "$EXP/ddprof-lib/build/reports/coverage/cpp/$nl_dir/in.json"
+export_cell --out="$TEMP_DIR/exp-newline-dir" --gradle-exit=0 --since="$EXP/run-start" >/dev/null 2>&1
+[[ -f "$TEMP_DIR/exp-newline-dir/reports/cpp/$nl_dir/in.json" ]] && pass || fail "a fresh file under a directory with a trailing newline was not exported"
+rm -r "$EXP/ddprof-lib/build/reports/coverage/cpp/$nl_dir"
 [[ -z "$(ls -A "$TEMP_DIR/exp-newline" | grep fresh-list)" ]] && pass || fail "the scan list was left in the export"
 # A directory find cannot read stops the export: incomplete data must not get a cell.properties.
 mkdir -p "$EXP/ddprof-lib/build/reports/coverage/cpp/locked"
