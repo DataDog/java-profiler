@@ -318,7 +318,14 @@ endif
 if "${has_thread_names}" == "false"
   set unique_threads = 0
   echo "  Unique threads sampled: 0"
-  echo "  ERROR: Insufficient thread diversity (eventThread/javaName matches nothing in the recording)"
+  # Name the key that is actually missing: the signature-matched quarantine
+  # entries key on this message, and a generic one would also excuse the
+  # other event type's failure.
+  if "${exec_event_type}" == "jdk"
+    echo "  ERROR: Insufficient thread diversity (sampledThread/javaName matches nothing in the recording)"
+  else
+    echo "  ERROR: Insufficient thread diversity (eventThread/javaName matches nothing in the recording)"
+  endif
   set validation_failed = "true"
 else
   # Use the event type we detected in step 1

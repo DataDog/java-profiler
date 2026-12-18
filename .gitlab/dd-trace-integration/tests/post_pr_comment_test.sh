@@ -523,22 +523,34 @@ run_script "${WORK}/sig-missing-log" "${Q_SIG_PRESENT}"
 assert_exit "a signature quarantine does not excuse a missing log" 1
 
 # A log with the known failure AND an independent failure keeps gating: the
-# signature only excuses its own failure marker.
+# signature only excuses its own failure marker. The log ends with the valid
+# completion marker so the rejection comes from the independent-ERROR guard,
+# not the completion-marker check.
 build_matrix "${WORK}/sig-mixed"
 echo "ERROR: 3 ExecutionSample events missing stack traces" > "${WORK}/sig-mixed/glibc-x64-openj9-jdk25/profiler-only-glibc-x64-openj9-jdk25.log"
 echo "ERROR: Insufficient thread diversity" >> "${WORK}/sig-mixed/glibc-x64-openj9-jdk25/profiler-only-glibc-x64-openj9-jdk25.log"
-echo "VALIDATION_FAILED: One or more checks did not pass" >> "${WORK}/sig-mixed/glibc-x64-openj9-jdk25/profiler-only-glibc-x64-openj9-jdk25.log"
+echo "VALIDATION_FAILED: Validation checks did not pass" >> "${WORK}/sig-mixed/glibc-x64-openj9-jdk25/profiler-only-glibc-x64-openj9-jdk25.log"
 run_script "${WORK}/sig-mixed" "${Q_SIG_PRESENT}"
 assert_exit "a signature quarantine does not excuse a mixed-failure log" 1
 assert_body_lacks "the mixed failure is not rendered as quarantined" ":shield:"
 
-# A signed failure in a truncated log — no completion marker, as when the
-# validation subprocess is killed mid-run — keeps gating.
+# A signed failure in a truncated log — no completion or abort marker, as
+# when the validation subprocess is killed mid-run — keeps gating.
 build_matrix "${WORK}/sig-truncated"
 echo "ERROR: Insufficient thread diversity (eventThread/javaName matches nothing in the recording)" > "${WORK}/sig-truncated/glibc-x64-openj9-jdk25/profiler-only-glibc-x64-openj9-jdk25.log"
-echo "VALIDATION_FAILED: One or more checks did not pass" >> "${WORK}/sig-truncated/glibc-x64-openj9-jdk25/profiler-only-glibc-x64-openj9-jdk25.log"
 run_script "${WORK}/sig-truncated" "${Q_SIG_PRESENT}"
 assert_exit "a signature quarantine does not excuse a truncated log" 1
 assert_body_lacks "the truncated failure is not rendered as quarantined" ":shield:"
+
+# A signed failure in an aborted log — the abort marker says the checks
+# after the failure never ran — keeps gating even with a completion marker
+# present and no independent error.
+build_matrix "${WORK}/sig-aborted"
+echo "ERROR: Insufficient thread diversity (eventThread/javaName matches nothing in the recording)" > "${WORK}/sig-aborted/glibc-x64-openj9-jdk25/profiler-only-glibc-x64-openj9-jdk25.log"
+echo "VALIDATION_FAILED: Script terminated unexpectedly" >> "${WORK}/sig-aborted/glibc-x64-openj9-jdk25/profiler-only-glibc-x64-openj9-jdk25.log"
+echo "VALIDATION_FAILED: Validation checks did not pass" >> "${WORK}/sig-aborted/glibc-x64-openj9-jdk25/profiler-only-glibc-x64-openj9-jdk25.log"
+run_script "${WORK}/sig-aborted" "${Q_SIG_PRESENT}"
+assert_exit "a signature quarantine does not excuse an aborted log" 1
+assert_body_lacks "the aborted failure is not rendered as quarantined" ":shield:"
 
 exit "${FAILED}"
