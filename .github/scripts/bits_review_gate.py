@@ -98,7 +98,11 @@ _REVIEWS_QUERY = """query($owner: String!, $name: String!, $number: Int!, $after
 
 
 class ApiError(Exception):
-    """The fail-closed signal every failed or malformed API read raises."""
+    """A failed API operation, with the HTTP status if the server rejected it."""
+
+    def __init__(self, message, *, http_status=None):
+        super().__init__(message)
+        self.http_status = http_status
 
 
 class RateLimitError(ApiError):
@@ -364,8 +368,10 @@ class GitHubClient:
                     _close_quietly(response)
             except urllib.error.HTTPError as error:
                 _close_quietly(error)
-                if error.code < 500 and not _is_rate_limited(error.code, error.headers):
-                    raise ApiError("HTTP %s for %s" % (error.code, url)) from error
+                status = error.code
+                if status < 500 and not _is_rate_limited(status, error.headers):
+                    raise ApiError("HTTP %s for %s" % (status, url),
+                                   http_status=status) from error
                 failure = error
                 if _is_rate_limited(error.code, error.headers):
                     rate_limited_last = True
@@ -377,7 +383,8 @@ class GitHubClient:
                     # The status was already read as a non-retryable
                     # non-2xx; retrying a failed body read of it would
                     # break the one-attempt contract.
-                    raise ApiError("HTTP %s for %s" % (status, url)) from error
+                    raise ApiError("HTTP %s for %s" % (status, url),
+                                   http_status=status) from error
                 failure = error
                 if status is not None and _is_rate_limited(status, headers):
                     rate_limited_last = True
@@ -385,7 +392,8 @@ class GitHubClient:
             else:
                 if 200 <= status < 300:
                     return body, headers.get("Link")
-                failure = ApiError("HTTP %s for %s" % (status, url))
+                failure = ApiError("HTTP %s for %s" % (status, url),
+                                   http_status=status)
                 if status < 500 and not _is_rate_limited(status, headers):
                     break
                 if _is_rate_limited(status, headers):
@@ -405,7 +413,9 @@ class GitHubClient:
                                  % (url, MAX_ATTEMPTS)) from failure
         if isinstance(failure, ApiError):
             raise failure
-        raise ApiError("transport failure for %s" % (url,)) from failure
+        http_status = status if status is not None and not 200 <= status < 300 else None
+        raise ApiError("transport failure for %s" % (url,),
+                       http_status=http_status) from failure
 
     def _fetch_json_pages(self, url):
         """Every page of a REST list endpoint, following the Link header's
