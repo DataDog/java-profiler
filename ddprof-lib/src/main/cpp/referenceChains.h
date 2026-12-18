@@ -378,6 +378,7 @@ private:
                 "batch descriptor capacity must track the batch upper bound");
   ReferenceChainBatchSet _batch_set;
 
+
   // Search lifecycle state. _search_started marks a search's first pass, which always enumerates
   // roots; later passes enumerate only once the interval elapses (see runPass()).
   bool _search_started;
@@ -446,18 +447,130 @@ private:
   // above.
   volatile u64 _search_start_ns;
 
+  // Contiguous-array FIFO replacing std::deque for the expand lanes and the fresh queue: the
+  // deque's chunked nodes allocated on every growth burst of the frontier-admission and
+  // fresh-lane hot paths (measured: ~130 chunk+map allocations per root-enumeration pass).
+  // Both queues drain to empty between passes, so each buffer grows once to its deepest queue
+  // and then reuses the allocation. Live elements are ALWAYS the contiguous range
+  // [_buf.data() + _head, ... + _size); a push that would run off the array's edge relocates
+  // the live range (rare after the first drain resets the head) or grows it. Not a wrapped
+  // ring: contiguity is what lets batch reads copy straight out of the array.
+  template <typename T> class RingFifo {
+   public:
+    void push_back(const T &value) {
+      if (_head + _size == _buf.size()) {
+        if (_head > 0) {
+          compactToFront();
+        } else {
+          _buf.resize(_buf.empty() ? INITIAL_CAP : _buf.size() * 2);
+        }
+      }
+      _buf[_head + _size++] = value;
+    }
+    void push_front(const T &value) {
+      if (_head == 0) {
+        if (_size == _buf.size()) {
+          growToEnd();
+        } else {
+          // Slide the live range to the array's end so this and further push_front bursts have
+          // headroom before the next relocation.
+          _head = _buf.size() - _size;
+          memmove(_buf.data() + _head, _buf.data(), _size * sizeof(T));
+        }
+      }
+      _buf[--_head] = value;
+      _size++;
+    }
+    T &front() { return _buf[_head]; }
+    const T &front() const { return _buf[_head]; }
+    void pop_front() {
+      _head++;
+      if (--_size == 0) {
+        _head = 0;
+      }
+    }
+    void clear() {
+      _head = 0;
+      _size = 0;
+    }
+    size_t size() const { return _size; }
+    bool empty() const { return _size == 0; }
+    T *begin() { return _buf.data() + _head; }
+    T *end() { return begin() + _size; }
+    const T *begin() const { return _buf.data() + _head; }
+    const T *end() const { return begin() + _size; }
+    T &at(size_t idx) { return _buf[_head + idx]; }
+    // Erases the element at queue position idx by shifting the tail down one slot.
+    void eraseAt(size_t idx) {
+      T *slot = _buf.data() + _head + idx;
+      memmove(slot, slot + 1, (--_size - idx) * sizeof(T));
+    }
+    // Keeps elements for which pred returns false (std::remove_if semantics); pred may collect
+    // the erased elements but must not push into this queue. Returns the erased count.
+    template <typename Pred> size_t removeIf(Pred pred) {
+      size_t erased = 0;
+      size_t out = 0;
+      for (size_t i = 0; i < _size; i++) {
+        if (pred(_buf[_head + i])) {
+          erased++;
+          continue;
+        }
+        if (out != i) {
+          _buf[_head + out] = _buf[_head + i];
+        }
+        out++;
+      }
+      _size = out;
+      if (_size == 0) {
+        _head = 0;
+      }
+      return erased;
+    }
+    void swap(RingFifo &other) {
+      _buf.swap(other._buf);
+      std::swap(_head, other._head);
+      std::swap(_size, other._size);
+    }
+
+   private:
+    static constexpr size_t INITIAL_CAP = 1024;
+    void compactToFront() {
+      memmove(_buf.data(), _buf.data() + _head, _size * sizeof(T));
+      _head = 0;
+    }
+    // Grows to double capacity (INITIAL_CAP for a never-allocated buffer, which a first-ever
+    // push_front reaches) and places the live range at the array's END: a following push_front
+    // burst then has headroom before the next relocation.
+    void growToEnd() {
+      std::vector<T> next(_buf.empty() ? INITIAL_CAP : _buf.size() * 2);
+      size_t new_head = next.size() - _size;
+      if (_size > 0) {
+        memcpy(next.data() + new_head, _buf.data() + _head, _size * sizeof(T));
+      }
+      _buf.swap(next);
+      _head = new_head;
+    }
+    std::vector<T> _buf;
+    size_t _head = 0;
+    size_t _size = 0;
+  };
+
   // Tags currently in FrontierEntryState::FRONTIER (admitted but not yet expanded), in admission
   // order.
-  std::deque<jlong> _pending_expand;
+  RingFifo<jlong> _pending_expand;
 
   // Fast-lane counterpart to _pending_expand above: entries admitted while re-walking a
   // rotation-selected (already-EXPANDED) parent go here instead, and expandFrontier() drains this
   // queue ahead of the ordinary one.
-  std::deque<jlong> _priority_expand;
+  RingFifo<jlong> _priority_expand;
 
   // Which lane the NEXT expandFrontier() batch comes from when both lanes are non-empty (the
   // alternation toggle).
   bool _expand_lane_prefer_priority = true;
+
+  // GetObjectsWithTags batch scratch reused across expandFrontier()'s batches (assign() keeps
+  // the capacity; the former per-batch constructor allocated on every drain iteration).
+  std::vector<jlong> _gotw_batch_scratch;
 
   // Upper bound on _priority_expand above. 1024 holds a few passes' worth of rotation selection
   // (budgets sum to ~272/pass) so a truncating rotation phase still has work waiting next pass.
@@ -546,6 +659,38 @@ private:
   // onto the same chain-attached holder push it once) - a second instance of PriorityExpandSet,
   // whose fixed 2048 slot table keeps the cap at PRIORITY_EXPAND_CAP (1024).
   PriorityExpandSet _static_anchor_fifo_set;
+
+  // Third instance of the fixed probe set: fresh-pick dedup for the fair tiers in
+  // collectStaticFieldAnchorsForRotation(), reused across passes (cleared at each entry; the
+  // fresh queue it mirrors is capped at STATIC_ANCHOR_FRESH_CAP, half the 2048-slot table).
+  PriorityExpandSet _fresh_kept_rotation_set;
+
+  // Rotation-tier pick: index position plus tag, collected per tier by
+  // collectStaticFieldAnchorsForRotation()'s scan.
+  struct TierPick {
+    size_t pos;
+    jlong tag;
+  };
+
+  // Per-call scratch reused across collectStaticFieldAnchorsForRotation() calls (the function
+  // runs serialized on the BFS thread; every vector is cleared at entry and keeps its
+  // capacity): the four tier-pick lists, the spent-tag accumulations, and the dead-holder
+  // list. The former function-local vectors reallocated on every pass.
+  std::vector<TierPick> _leak_picks_scratch;
+  std::vector<TierPick> _fresh_picks_scratch;
+  std::vector<TierPick> _container_picks_scratch;
+  std::vector<TierPick> _other_picks_scratch;
+  std::vector<jlong> _fresh_spent_scratch;
+  std::vector<jlong> _leak_spent_scratch;
+  std::vector<jlong> _dead_tags_scratch;
+  // Eviction scratch: the evicted-tag list, sorted for eraseAnchorEntriesSorted(); and the
+  // delegation scratch of the set-based eraseAnchorEntries().
+  std::vector<jlong> _evict_scratch;
+  std::vector<jlong> _erase_scratch;
+  // Spent-queue membership for the same function: selected + leak-spent tags, sorted and
+  // binary-searched. The former function-local unordered_set allocated a node per entry every
+  // pass; a fixed probe table is unsafe here because the leak-suffix spill is unbounded.
+  std::vector<jlong> _served_scratch;
   static constexpr size_t STATIC_ANCHOR_FIFO_CAP = PRIORITY_EXPAND_CAP;
 
   // Per-class admission counts backing the per-klass cap on at-risk anchor pushes.
@@ -574,20 +719,33 @@ private:
   // upgrades it in place (a stored 0 would leave the reparented holder outside the
   // container-shape fallback forever). Positions are rebuilt by eraseAnchorEntries()'s
   // stable compaction, which already walks the full index.
-  struct StaticAnchorIndexEntry {
-    jlong class_tag;
-    size_t pos;
+  // Tag-indexed sidecar view of the anchor index (replaces the former unordered_map class-tag
+  // view): tags are minted sequentially by nextTag() and the tag space resets to 1 at every
+  // restartSearch()/stop() reset, so a slot is validated by its epoch stamp - bumping the epoch
+  // at the resets invalidates all stale slots without touching the vector, and no node is
+  // allocated on the admission path. Slots for never-admitted tags stay invalid (epoch 0). An
+  // anchor-admitted tag is always a frontier tag, so the vector's span is bounded by the
+  // frontier table's per-search tag span. All access is serialized on the BFS thread (the
+  // enumeration callback and the replay run there); restartSearch() takes _engine_lock on the
+  // same thread. Every mutation of _static_anchor_index updates this sidecar in the same step.
+  struct StaticAnchorSidecarEntry {
+    jlong class_tag; // 0 = admission-time unresolved, upgraded in place by later reports
+    u32 pos;         // index into _static_anchor_index/_static_anchor_own_class_tags
+    u32 epoch;
   };
-  std::unordered_map<jlong, StaticAnchorIndexEntry> _static_anchor_index_class_tags;
+  std::vector<StaticAnchorSidecarEntry> _static_anchor_sidecar;
+  u32 _static_anchor_sidecar_epoch = 1;
+  // Live count of indexed tags, kept equal to _static_anchor_index.size() by the paired
+  // mutations - except transiently inside indexAnchorForRotation(), where the count includes
+  // the incoming tag before its push_back (the offset the former tag set's insert-before-evict
+  // provided; evictOldestDurableAnchors() counts through this field for exactly that reason).
+  size_t _static_anchor_indexed_count = 0;
   // How many indexed entries still carry the admission-time class tag 0. The callback's
   // 0-to-resolved refresh gate consults this count first, so a fully resolved index costs the
   // per-report gate nothing (the enumeration callback is safepoint-bound).
   size_t _indexed_zero_class_tag_count = 0;
 
-  // Dedup companion for _static_anchor_index (O(1) membership).
-  std::unordered_set<jlong> _static_anchor_index_tags;
-
-  // Subset of _static_anchor_index_tags that were indexed as stack/JNI-local holders (not as
+  // Subset of the anchor index that were indexed as stack/JNI-local holders (not as
   // durable roots). Its size is the local share of the index, capped at LOCAL_ANCHOR_INDEX_CAP so
   // per-pass anchor selection stays O(durable anchors + cap) no matter how many locals the
   // application holds. A tag later indexed as a durable root leaves this map (uncapped share).
@@ -606,6 +764,11 @@ private:
   // Eviction removes enough oldest entries to drop the share to cap - DURABLE_ANCHOR_EVICT_BATCH,
   // so one O(index) compaction is amortized over ~DURABLE_ANCHOR_EVICT_BATCH admissions.
   static constexpr size_t DURABLE_ANCHOR_EVICT_BATCH = 1024;
+  // Sidecar slots restartSearch() may carry into the next search: the tag-indexed sidecar spans
+  // the largest anchor tag (up to the frontier's tag span), so a larger vector is released at
+  // the restart - which empties the index - instead of pinning that span for the recording.
+  static constexpr size_t STATIC_ANCHOR_SIDECAR_RETAIN_SLOTS =
+      LOCAL_ANCHOR_INDEX_CAP + DURABLE_ANCHOR_INDEX_CAP;
   // Resweep requests as a generation counter: every eviction batch bumps
   // _durable_anchor_resweep_gen, and a sweep lap serves exactly the generations requested before
   // the lap started - a fresh lap (cursor 0) latches _static_field_sweep_lap_request_gen, and its
@@ -641,7 +804,103 @@ private:
     jlong class_tag;
   };
   std::vector<PendingLocalAnchor> _pending_local_anchors;
-  std::unordered_set<jlong> _pending_local_anchor_tags;
+  // Membership index over _pending_local_anchors (push-side dedupe). Unlike PriorityExpandSet
+  // this one erases single entries (the pending buffer's in-place eviction), so it carries
+  // tombstones: a probe stops at an empty slot, and a fresh insert reuses the first tombstone
+  // it passes. 2 * PENDING_LOCAL_ANCHOR_CAP slots keep live entries at half load at the
+  // buffer's cap, so probes stay short. Fixed table like PriorityExpandSet - no per-insert
+  // allocation (the former unordered_set allocated a node per parked holder).
+  class PendingLocalAnchorTags {
+   private:
+    static constexpr size_t SLOT_SHIFT = 11; // 2048 == 2 * PENDING_LOCAL_ANCHOR_CAP slots
+    static constexpr size_t SLOT_COUNT = 1ULL << SLOT_SHIFT;
+    static constexpr size_t SLOT_MASK = SLOT_COUNT - 1;
+    static constexpr u8 EMPTY = 0, USED = 1, TOMBSTONE = 2;
+
+    jlong _keys[SLOT_COUNT];
+    u8 _state[SLOT_COUNT]; // EMPTY/USED/TOMBSTONE
+    size_t _used_count = 0;
+
+    static u64 mix(jlong tag) {
+      // Same Fibonacci hashing as PriorityExpandSet: spreads near-sequential integer tags
+      // evenly across the table's power-of-two slot space.
+      return (u64)tag * 0x9E3779B97F4A7C15ULL;
+    }
+
+   public:
+    PendingLocalAnchorTags() {
+      clear();
+    }
+
+    bool contains(jlong tag) const {
+      u64 i = mix(tag) >> (64 - SLOT_SHIFT);
+      while (true) {
+        if (_state[i] == EMPTY) {
+          return false;
+        }
+        if (_state[i] == USED && _keys[i] == tag) {
+          return true;
+        }
+        i = (i + 1) & SLOT_MASK;
+        if (i == (u64)(mix(tag) >> (64 - SLOT_SHIFT))) {
+          return false; // full wrap: no EMPTY slot left (live entries + tombstones)
+        }
+      }
+    }
+
+    // Idempotent: returns true only when the tag was newly added. Returns false when already
+    // present or when every slot holds a live entry. Erase leaves tombstones, so churn can fill
+    // every non-live slot with one while live entries stay at half load: a full wrap without an
+    // EMPTY slot still proves absence and reuses the first tombstone it passed.
+    bool insert(jlong tag) {
+      u64 start = mix(tag) >> (64 - SLOT_SHIFT);
+      u64 i = start;
+      long tombstone = -1;
+      while (_state[i] != EMPTY) {
+        if (_state[i] == USED && _keys[i] == tag) {
+          return false;
+        }
+        if (_state[i] == TOMBSTONE && tombstone < 0) {
+          tombstone = (long)i;
+        }
+        i = (i + 1) & SLOT_MASK;
+        if (i == start) {
+          if (tombstone < 0) {
+            return false; // every slot holds a live entry
+          }
+          break;
+        }
+      }
+      u64 slot = tombstone >= 0 ? (u64)tombstone : i;
+      _state[slot] = USED;
+      _keys[slot] = tag;
+      _used_count++;
+      return true;
+    }
+
+    void erase(jlong tag) {
+      u64 start = mix(tag) >> (64 - SLOT_SHIFT);
+      u64 i = start;
+      while (_state[i] != EMPTY) {
+        if (_state[i] == USED && _keys[i] == tag) {
+          _state[i] = TOMBSTONE;
+          _used_count--;
+          return;
+        }
+        i = (i + 1) & SLOT_MASK;
+        if (i == start) {
+          return;
+        }
+      }
+    }
+
+    void clear() {
+      memset(_state, EMPTY, sizeof(_state));
+      _used_count = 0;
+    }
+
+    bool empty() const { return _used_count == 0; }
+  } _pending_local_anchor_tags;
   static constexpr size_t PENDING_LOCAL_ANCHOR_CAP = 1024;
   // noteLocalRootHolder() eviction cursor (forward-only): every _pending_local_anchors slot below it
   // holds a confirmed container. Reset together with the buffer.
@@ -682,8 +941,10 @@ private:
     jlong own_class_tag;
   };
   // FIFO of anchors awaiting their first rotation turn; durable eviction keeps those turns alive.
-  // The class tag is the callback-time snapshot used to select each queued turn.
-  std::deque<FreshAnchor> _static_anchor_fresh_queue;
+  // The class tag is the callback-time snapshot used to select each queued turn. The scratch
+  // twin serves the fresh-lane filter's rebuild (the former function-local deque swap).
+  RingFifo<FreshAnchor> _static_anchor_fresh_queue;
+  RingFifo<FreshAnchor> _static_anchor_fresh_queue_scratch;
 
   // Overflow drops newest turns, which remain eligible for the fair index tiers.
   // A served turn stays served after reindexing, preventing repeated fresh-lane priority.
@@ -943,6 +1204,7 @@ private:
 
   // Wall-clock deadline for the pass currently in flight (OS::nanotime() ticks; 0 = no deadline).
   u64 _pass_deadline_ns = 0;
+
 
   // Last time root/stack-ref enumeration actually ran (OS::nanotime() ticks; 0 before the search's
   // first pass).
@@ -1273,8 +1535,37 @@ private:
       int max_count, std::vector<FreshAnchor> *fresh_picked = nullptr);
   bool isSelectableAnchor(const FrontierEntry &entry, jlong own_class_tag) const;
   // Callback and replay are serialized on the BFS thread, so callback-time reads see prior flushes.
-  bool isAnchorIndexed(jlong tag) const {
-    return _static_anchor_index_tags.count(tag) > 0;
+  bool isAnchorIndexed(jlong tag) const { return anchorSidecarValid(tag); }
+  // Sidecar membership and access. tag >= 1 always holds for minted tags; a tag beyond the
+  // sidecar's span was never anchor-admitted in this tag generation.
+  bool anchorSidecarValid(jlong tag) const {
+    return tag >= 1 && (size_t)tag <= _static_anchor_sidecar.size() &&
+           _static_anchor_sidecar[(size_t)tag - 1].epoch == _static_anchor_sidecar_epoch;
+  }
+  StaticAnchorSidecarEntry *anchorSidecarGet(jlong tag) {
+    return anchorSidecarValid(tag) ? &_static_anchor_sidecar[(size_t)tag - 1] : nullptr;
+  }
+  const StaticAnchorSidecarEntry *anchorSidecarGet(jlong tag) const {
+    return anchorSidecarValid(tag) ? &_static_anchor_sidecar[(size_t)tag - 1] : nullptr;
+  }
+  // Assigns the slot for tag (growing the sidecar; holes between admitted tags stay epoch-0).
+  void anchorSidecarAssign(jlong tag, jlong class_tag, size_t pos) {
+    if ((size_t)tag > _static_anchor_sidecar.size()) {
+      // Overshoot geometrically: the holes stay epoch-0 invalid, and the halved realloc count
+      // is worth the transient slack (16B per slot, bounded by 2x the tag span).
+      size_t doubled = _static_anchor_sidecar.size() * 2;
+      _static_anchor_sidecar.resize(doubled > (size_t)tag ? doubled : (size_t)tag);
+    }
+    _static_anchor_sidecar[(size_t)tag - 1] = StaticAnchorSidecarEntry{
+        class_tag, (u32)pos, _static_anchor_sidecar_epoch};
+    _static_anchor_indexed_count++;
+  }
+  void anchorSidecarErase(jlong tag) {
+    if (!anchorSidecarValid(tag)) {
+      return;
+    }
+    _static_anchor_sidecar[(size_t)tag - 1].epoch = 0;
+    _static_anchor_indexed_count--;
   }
   // True when an indexed anchor still carries the admission-time class tag 0 and this report
   // carries its resolved tag: the stamp dedup suppresses the repeated sighting, so the caller
@@ -1284,9 +1575,9 @@ private:
     if (class_tag == 0 || _indexed_zero_class_tag_count == 0) {
       return false;
     }
-    auto known = _static_anchor_index_class_tags.find(tag);
-    return known != _static_anchor_index_class_tags.end() &&
-           known->second.class_tag == 0;
+    const StaticAnchorSidecarEntry *known =
+        anchorSidecarValid(tag) ? &_static_anchor_sidecar[(size_t)tag - 1] : nullptr;
+    return known != nullptr && known->class_tag == 0;
   }
   // True when the tag sits in the capped local share (a subset of the durable index).
   bool isLocalShareIndexed(jlong tag) const {
@@ -1344,6 +1635,11 @@ private:
   void removeMissingAnchors(const std::vector<jlong> &missing);
   // Stable compaction preserves index order and parallel class-tag alignment.
   // Durable eviction keeps pending turns; removal paths clear them.
+  // Sorted-tag variant: same compaction, membership via binary search. The set version
+  // delegates through one reused scratch; the eviction path feeds its own sorted vector
+  // directly (zero allocations per eviction).
+  void eraseAnchorEntriesSorted(const std::vector<jlong> &removed,
+                                bool preserve_pending_turns);
   void eraseAnchorEntries(const std::unordered_set<jlong> &removed,
                           bool preserve_pending_turns = false);
   // FIFO-evicts the oldest durable entries down to cap - DURABLE_ANCHOR_EVICT_BATCH.

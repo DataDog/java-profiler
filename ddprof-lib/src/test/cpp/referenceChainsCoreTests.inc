@@ -5,6 +5,7 @@
 
 #include <dirent.h>
 #include <fcntl.h>
+#include <memory>
 #include <string>
 #include <sys/stat.h>
 
@@ -812,6 +813,92 @@ TEST(FrontierTableTest, ReconstructChainWalksDeepChainToRoot) {
     ASSERT_EQ((size_t)HOPS, chain.size());
     EXPECT_EQ((u32)(100 + HOPS), chain.front());
     EXPECT_EQ(101u, chain.back());
+}
+
+// A first-ever push_front on a never-allocated queue (or a freshly swapped-in scratch) takes the
+// grow-to-end path; it must allocate a real buffer instead of doubling zero and writing at
+// index -1.
+TEST(RingFifoTest, PushFrontOnFreshQueueAllocates) {
+    ReferenceChainsTestAccessor::JlongRingFifo q;
+    q.push_front(7);
+    ASSERT_EQ(1u, q.size());
+    EXPECT_EQ(7, q.front());
+    q.push_front(6);
+    q.push_back(8);
+    std::vector<jlong> got(q.begin(), q.end());
+    EXPECT_EQ((std::vector<jlong>{6, 7, 8}), got);
+
+    // A swap hands q a never-allocated buffer: the same first-push path again.
+    ReferenceChainsTestAccessor::JlongRingFifo scratch;
+    q.swap(scratch);
+    ASSERT_TRUE(q.empty());
+    q.push_front(1);
+    ASSERT_EQ(1u, q.size());
+    EXPECT_EQ(1, q.front());
+    EXPECT_EQ(3u, scratch.size());
+}
+
+// A push_front burst from empty well past the first allocation keeps LIFO order across growth.
+TEST(RingFifoTest, PushFrontBurstFromEmptyKeepsOrderAcrossGrowth) {
+    ReferenceChainsTestAccessor::JlongRingFifo q;
+    constexpr jlong kCount = 5000;
+    for (jlong v = 1; v <= kCount; v++) {
+        q.push_front(v);
+    }
+    ASSERT_EQ((size_t)kCount, q.size());
+    for (jlong want = kCount; want >= 1; want--) {
+        ASSERT_EQ(want, q.front());
+        q.pop_front();
+    }
+    EXPECT_TRUE(q.empty());
+}
+
+// Erase leaves tombstones; once no EMPTY slot remains, insert's probe wraps the whole table. A
+// passed tombstone is a free slot, so the insert must reuse it rather than report "full".
+TEST(PendingLocalAnchorTagsTest, FullWrapInsertReusesTombstone) {
+    std::unique_ptr<ReferenceChainsTestAccessor::PendingLocalAnchorTags> tags(
+        new ReferenceChainsTestAccessor::PendingLocalAnchorTags());
+    jlong next = 1;
+    size_t slots = 0;
+    while (tags->insert(next)) {
+        next++;
+        slots++;
+        ASSERT_LT(slots, (size_t)1 << 20) << "insert never reported a full table";
+    }
+    ASSERT_GT(slots, 0u);
+    EXPECT_FALSE(tags->insert(next)) << "every slot is live: insert must report full";
+
+    tags->erase(1);
+    EXPECT_FALSE(tags->contains(1));
+    EXPECT_TRUE(tags->insert(next)) << "the erased slot's tombstone must be reused";
+    EXPECT_TRUE(tags->contains(next));
+    EXPECT_FALSE(tags->insert(next)) << "insert stays idempotent";
+    EXPECT_FALSE(tags->insert(next + 1)) << "the tombstone was consumed: table full again";
+}
+
+// Production shape: live entries never exceed the pending cap (half load), but evict-and-admit
+// churn turns EMPTY slots into tombstones until probes wrap. Every admission must still land.
+TEST(PendingLocalAnchorTagsTest, ChurnAtHalfLoadNeverRejectsInsert) {
+    std::unique_ptr<ReferenceChainsTestAccessor::PendingLocalAnchorTags> tags(
+        new ReferenceChainsTestAccessor::PendingLocalAnchorTags());
+    const size_t cap = ReferenceChainsTestAccessor::kPendingLocalAnchorCap;
+    std::deque<jlong> live;
+    jlong next = 1;
+    for (size_t i = 0; i < cap; i++) {
+        ASSERT_TRUE(tags->insert(next));
+        live.push_back(next++);
+    }
+    for (int round = 0; round < 60000; round++) {
+        jlong victim = live.front();
+        live.pop_front();
+        tags->erase(victim);
+        ASSERT_FALSE(tags->contains(victim)) << "round " << round;
+        ASSERT_TRUE(tags->insert(next)) << "churn insert rejected at round " << round;
+        live.push_back(next++);
+    }
+    for (jlong tag : live) {
+        EXPECT_TRUE(tags->contains(tag));
+    }
 }
 
 // Heap-walk engine (ReferenceChainTracker::runPass()/
