@@ -4,7 +4,7 @@
 # pin the same reviewed Speedlab commit SHA; bump them together.
 include:
   - project: DataDog/apm-reliability/speedlab
-    ref: 'aeddb35d4d865f0fe6db1cb757e0c5f0372592ae'
+    ref: '1c66ed1cad32bc852b794aec0d471d0e12deec41'
     file: /.gitlab/ci-speedlab-template.yml
 
 # Only a parent's trigger job creates this pipeline.
@@ -29,7 +29,7 @@ stages:
   before_script:
     # Forwarded and project variables override YAML variables, so export the pin, the SDK,
     # the source pipeline and no extra host variables. Each job exports its suite.
-    - export SPEEDLAB_REF='aeddb35d4d865f0fe6db1cb757e0c5f0372592ae' SPEEDLAB_SDK=java-profiler SPEEDLAB_HOST_ENV_VARS=''
+    - export SPEEDLAB_REF='1c66ed1cad32bc852b794aec0d471d0e12deec41' SPEEDLAB_SDK=java-profiler SPEEDLAB_HOST_ENV_VARS=''
     - export SPEEDLAB_SOURCE_PIPELINE_ID="$PARENT_PIPELINE_ID"
     - bash "$CI_PROJECT_DIR/.gitlab/benchmarks/check-speedlab-artifact.sh"
     - !reference [.speedlab-sdk-benchmark, before_script]
