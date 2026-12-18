@@ -46,8 +46,10 @@ python3 -I .agents/skills/build-test-review/workflow_checkout.py fixture '<sourc
 ```
 
 Save the printed paths and use them literally. The clone has no remote. The local
-`origin/workflow-fixture-base` points to the candidate **skill baseline**;
-`refs/ddprof-policy/main` instead holds the original **trusted policy** SHA. If the trusted
+`origin/workflow-fixture-base` and `origin/main` point to the candidate **skill baseline**
+(`origin/main` is the default base of `check-copyright.py` and other repository tools, so
+`qualityChecks` runs in the fixture); `refs/ddprof-policy/main` instead holds the original
+**trusted policy** SHA, which the project hooks prefer over `origin/main`. If the trusted
 ref or its required policy files are unavailable, report `blocked`; do not make the
 candidate the policy baseline.
 

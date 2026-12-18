@@ -375,6 +375,8 @@ def prepare_clone(source, head, policy, approved_startup=None, *, fixture=False)
             git(clone, "switch", "--detach", head)
             worktree = fixture_worktree(clone)
             git(clone, "update-ref", FIXTURE_BASE, head)
+            # Tools that default their base to origin/main (check-copyright.py) fail without this ref.
+            git(clone, "update-ref", ORIGIN_MAIN, head)
             git(clone, "worktree", "add", "-b", FIXTURE_BRANCH, str(worktree), head)
             print(f"Worktree: {worktree}\nFixture base: {FIXTURE_BASE}")
         else:

@@ -115,6 +115,9 @@ class WorkflowCheckoutTests(unittest.TestCase):
         branch = workflow.FIXTURE_BRANCH
         worktree = clone / ".claude" / "worktrees" / branch
         self.assertEqual(self.git(clone, "rev-parse", workflow.FIXTURE_BASE), self.head)
+        self.assertEqual(self.git(clone, "rev-parse", workflow.ORIGIN_MAIN), self.head)
+        self.assertEqual(self.git(clone, "remote"), "")
+        self.assertEqual(self.git(worktree, "merge-base", workflow.ORIGIN_MAIN, "HEAD"), self.head)
         self.assertEqual(self.git(clone, "rev-parse", workflow.POLICY_REF), self.policy)
         self.assertNotEqual(self.git(clone, "rev-parse", workflow.POLICY_REF), self.head)
         self.assertEqual(self.git(self.source, "show-ref"), before)
@@ -127,6 +130,10 @@ class WorkflowCheckoutTests(unittest.TestCase):
         symlink = self.root / "worktree-link"
         symlink.symlink_to(worktree)
         self.run_guard(clone, "worktree", symlink, branch, self.head, self.baseline, error="literal canonical")
+
+    def test_test_clone_has_no_origin_refs(self):
+        clone, _ = self.prepare_clone()
+        self.assertEqual(self.git(clone, "for-each-ref", "refs/remotes"), "")
 
     def test_fixture_rejects_git_overrides_before_allocating(self):
         for var, value in (("GIT_DIR", str(self.source / ".git")), ("GIT_WORK_TREE", str(self.source)),
