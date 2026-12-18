@@ -5,7 +5,7 @@ title: glibc-x64-hotspot-jdk11
 
 ## glibc-x64-hotspot-jdk11 - ✅ PASS
 
-**Date:** 2026-12-17 21:49:24 EST
+**Date:** 2026-12-17 21:50:19 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,7 +18,7 @@ title: glibc-x64-hotspot-jdk11
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 77 |
+| CPU Cores (start) | 58 |
 | CPU Cores (end) | 77 |
 | Throttling | 0% |
 
@@ -31,8 +31,8 @@ title: glibc-x64-hotspot-jdk11
 | CPU Samples | 124 |
 | Sample Rate | 2.07/sec |
 | Health Score | 129% |
-| Threads | 11 |
-| Allocations | 57 |
+| Threads | 10 |
+| Allocations | 55 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
@@ -42,32 +42,32 @@ title: glibc-x64-hotspot-jdk11
 | Sample Rate | 0.25/sec |
 | Health Score | 16% |
 | Threads | 7 |
-| Allocations | 11 |
+| Allocations | 6 |
 
 <details>
-<summary>CPU Timeline (1 unique values: 77-77 cores)</summary>
+<summary>CPU Timeline (2 unique values: 58-77 cores)</summary>
 
 ```
-1797561914 77
-1797561919 77
-1797561924 77
-1797561929 77
-1797561934 77
-1797561939 77
-1797561944 77
-1797561949 77
-1797561954 77
-1797561959 77
-1797561964 77
-1797561969 77
-1797561974 77
-1797561979 77
-1797561984 77
-1797561989 77
-1797561994 77
-1797561999 77
-1797562004 77
-1797562009 77
+1797561960 58
+1797561965 58
+1797561970 58
+1797561975 58
+1797561980 58
+1797561985 58
+1797561990 58
+1797561995 58
+1797562000 58
+1797562005 58
+1797562010 77
+1797562015 77
+1797562020 77
+1797562025 77
+1797562030 77
+1797562035 77
+1797562040 77
+1797562045 77
+1797562050 77
+1797562055 77
 ```
 </details>
 

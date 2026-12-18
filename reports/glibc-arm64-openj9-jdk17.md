@@ -5,7 +5,7 @@ title: glibc-arm64-openj9-jdk17
 
 ## glibc-arm64-openj9-jdk17 - ✅ PASS
 
-**Date:** 2026-12-17 21:49:23 EST
+**Date:** 2026-12-17 21:50:19 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,9 +28,9 @@ title: glibc-arm64-openj9-jdk17
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 28 |
-| Sample Rate | 0.47/sec |
-| Health Score | 29% |
+| CPU Samples | 29 |
+| Sample Rate | 0.48/sec |
+| Health Score | 30% |
 | Threads | 9 |
 | Allocations | 0 |
 
@@ -38,36 +38,36 @@ title: glibc-arm64-openj9-jdk17
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 9 |
-| Sample Rate | 0.15/sec |
-| Health Score | 9% |
-| Threads | 7 |
+| CPU Samples | 11 |
+| Sample Rate | 0.18/sec |
+| Health Score | 11% |
+| Threads | 9 |
 | Allocations | 0 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 30-30 cores)</summary>
 
 ```
-1797561955 30
-1797561960 30
-1797561965 30
-1797561970 30
-1797561975 30
-1797561980 30
-1797561985 30
-1797561990 30
-1797561995 30
-1797562000 30
-1797562005 30
-1797562010 30
-1797562015 30
-1797562020 30
-1797562025 30
+1797562016 30
+1797562021 30
+1797562026 30
 1797562031 30
 1797562036 30
 1797562041 30
 1797562046 30
 1797562051 30
+1797562056 30
+1797562061 30
+1797562066 30
+1797562071 30
+1797562076 30
+1797562081 30
+1797562086 30
+1797562091 30
+1797562096 30
+1797562101 30
+1797562106 30
+1797562111 30
 ```
 </details>
 

@@ -5,7 +5,7 @@ title: glibc-x64-openj9-jdk11
 
 ## glibc-x64-openj9-jdk11 - ✅ PASS
 
-**Date:** 2026-12-17 21:49:24 EST
+**Date:** 2026-12-17 21:50:20 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: glibc-x64-openj9-jdk11
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 96 |
-| CPU Cores (end) | 96 |
+| CPU Cores (start) | 77 |
+| CPU Cores (end) | 77 |
 | Throttling | 0% |
 
 ### Test Results
@@ -31,7 +31,7 @@ title: glibc-x64-openj9-jdk11
 | CPU Samples | 30 |
 | Sample Rate | 0.50/sec |
 | Health Score | 31% |
-| Threads | 8 |
+| Threads | 6 |
 | Allocations | 0 |
 
 #### Scenario 2: Tracer+Profiler ✅
@@ -45,29 +45,29 @@ title: glibc-x64-openj9-jdk11
 | Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (1 unique values: 96-96 cores)</summary>
+<summary>CPU Timeline (1 unique values: 77-77 cores)</summary>
 
 ```
-1797561929 96
-1797561934 96
-1797561939 96
-1797561944 96
-1797561949 96
-1797561954 96
-1797561959 96
-1797561964 96
-1797561969 96
-1797561974 96
-1797561979 96
-1797561984 96
-1797561989 96
-1797561994 96
-1797561999 96
-1797562004 96
-1797562009 96
-1797562014 96
-1797562019 96
-1797562024 96
+1797561979 77
+1797561984 77
+1797561989 77
+1797561994 77
+1797561999 77
+1797562004 77
+1797562009 77
+1797562014 77
+1797562019 77
+1797562024 77
+1797562029 77
+1797562034 77
+1797562039 77
+1797562044 77
+1797562049 77
+1797562054 77
+1797562059 77
+1797562064 77
+1797562069 77
+1797562074 77
 ```
 </details>
 
