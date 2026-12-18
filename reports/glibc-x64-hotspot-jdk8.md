@@ -5,7 +5,7 @@ title: glibc-x64-hotspot-jdk8
 
 ## glibc-x64-hotspot-jdk8 - ✅ PASS
 
-**Date:** 2026-12-17 21:39:50 EST
+**Date:** 2026-12-17 21:45:11 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: glibc-x64-hotspot-jdk8
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 161 |
-| Sample Rate | 2.68/sec |
-| Health Score | 168% |
-| Threads | 10 |
+| CPU Samples | 139 |
+| Sample Rate | 2.32/sec |
+| Health Score | 145% |
+| Threads | 9 |
 | Allocations | 0 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 78 |
-| Sample Rate | 1.30/sec |
-| Health Score | 81% |
-| Threads | 16 |
+| CPU Samples | 72 |
+| Sample Rate | 1.20/sec |
+| Health Score | 75% |
+| Threads | 9 |
 | Allocations | 0 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 77-77 cores)</summary>
 
 ```
-1797561384 77
-1797561389 77
-1797561394 77
-1797561399 77
-1797561404 77
-1797561409 77
-1797561414 77
-1797561419 77
-1797561424 77
-1797561429 77
-1797561434 77
-1797561439 77
-1797561444 77
-1797561449 77
-1797561454 77
-1797561459 77
-1797561464 77
-1797561469 77
-1797561474 77
-1797561479 77
+1797561667 77
+1797561672 77
+1797561677 77
+1797561682 77
+1797561687 77
+1797561692 77
+1797561698 77
+1797561703 77
+1797561708 77
+1797561713 77
+1797561718 77
+1797561723 77
+1797561728 77
+1797561733 77
+1797561738 77
+1797561743 77
+1797561748 77
+1797561753 77
+1797561758 77
+1797561763 77
 ```
 </details>
 
