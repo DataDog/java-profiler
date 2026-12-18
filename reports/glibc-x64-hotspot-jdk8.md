@@ -5,7 +5,7 @@ title: glibc-x64-hotspot-jdk8
 
 ## glibc-x64-hotspot-jdk8 - ✅ PASS
 
-**Date:** 2026-12-18 06:47:01 EST
+**Date:** 2026-12-18 06:53:41 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: glibc-x64-hotspot-jdk8
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 143 |
-| Sample Rate | 2.38/sec |
-| Health Score | 149% |
-| Threads | 8 |
+| CPU Samples | 141 |
+| Sample Rate | 2.35/sec |
+| Health Score | 147% |
+| Threads | 10 |
 | Allocations | 0 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 81 |
-| Sample Rate | 1.35/sec |
-| Health Score | 84% |
-| Threads | 8 |
+| CPU Samples | 46 |
+| Sample Rate | 0.77/sec |
+| Health Score | 48% |
+| Threads | 6 |
 | Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (2 unique values: 23-32 cores)</summary>
+<summary>CPU Timeline (1 unique values: 23-23 cores)</summary>
 
 ```
-1797594209 23
-1797594214 23
-1797594219 23
-1797594224 23
-1797594229 23
-1797594234 32
-1797594239 32
-1797594244 32
-1797594249 32
-1797594254 32
-1797594259 32
-1797594264 23
-1797594269 23
-1797594274 23
-1797594279 23
-1797594284 23
-1797594289 23
-1797594294 23
-1797594299 23
-1797594304 23
+1797594577 23
+1797594582 23
+1797594587 23
+1797594592 23
+1797594597 23
+1797594602 23
+1797594607 23
+1797594612 23
+1797594617 23
+1797594622 23
+1797594627 23
+1797594632 23
+1797594637 23
+1797594642 23
+1797594647 23
+1797594652 23
+1797594657 23
+1797594662 23
+1797594667 23
+1797594672 23
 ```
 </details>
 
