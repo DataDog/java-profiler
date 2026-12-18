@@ -26,6 +26,6 @@ pattern='^com\.datadoghq:ddprof:([0-9]+\.[0-9]+\.[0-9]+((-[A-Za-z0-9._-]+)?-SNAP
 if [[ $lines != 1 || ! $coordinate =~ $pattern ]]; then
     fail 'Expected one com.datadoghq:ddprof:<version> coordinate in build-artifact version.txt.'
 fi
-jar="ddprof-lib/build/libs/ddprof-${BASH_REMATCH[1]}.jar"
+jar="ddprof-lib/build/libs/ddprof-lib-${BASH_REMATCH[1]}.jar"
 [[ -f $jar && -s $jar && ! -L $jar ]] || fail "Missing or empty build-artifact JAR: $jar"
 printf 'Speedlab: found same-pipeline artifact %s\n' "$jar"

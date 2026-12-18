@@ -49,7 +49,7 @@ downstream/JDK pipelines.
 1. Use an authorized pipeline with a successful `build-artifact` job. Play one
    trigger at a time with no variable overrides. Unplayed triggers do not allocate
    hosts or block ordinary CI. A played trigger's failure does not block the pipeline.
-2. Find `version.txt` and the exact unclassified `ddprof-<version>.jar` in that
+2. Find `version.txt` and the exact `ddprof-lib/build/libs/ddprof-lib-<version>.jar` in that
    pipeline's `build-artifact` archive. Speedlab rejects missing or invalid
    inputs instead of trying classifiers, Maven snapshots, or bundled ddprof.
    If the archive has expired, use a new successful build of the intended commit.

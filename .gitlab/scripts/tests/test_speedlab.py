@@ -25,7 +25,9 @@ SUITES = {
     'dacapo-tomcat': 'java-dacapo-tomcat-tracing-ddprof',
 }
 VERSION = '1.52.0-feature-SNAPSHOT'
-RELEASE = f'ddprof-{VERSION}.jar'
+RELEASE = f'ddprof-lib-{VERSION}.jar'
+OTHER_VERSION = '1.52.0-other-SNAPSHOT'
+RELEASE_NAME = 'ddprof-lib-{}.jar'
 LIBS = Path('ddprof-lib/build/libs')
 
 
@@ -196,9 +198,11 @@ class ArtifactHandoffTest(unittest.TestCase):
         producer = self.work / name / 'producer'
         (producer / LIBS).mkdir(parents=True)
         (producer / 'version.txt').write_text(f'com.datadoghq:ddprof:{version}\n')
-        # Classifier JARs sort before the release JAR, so a first-glob-match selector would pick one.
-        decoys = [(f'ddprof-{version}-{classifier}.jar', b'decoy') for classifier in ('debug', 'sources')]
-        for filename, payload in [*decoys, (f'ddprof-{version}.jar', content)]:
+        # The real archive holds only the release JAR; these near-misses sort before or around it,
+        # so a glob or first-match selector would pick one.
+        decoys = [(f'ddprof-{version}.jar', b'decoy'), (f'ddprof-lib-{version}-debug.jar', b'decoy'),
+                  (f'ddprof-lib-{OTHER_VERSION}.jar', b'decoy')]
+        for filename, payload in [*decoys, (RELEASE_NAME.format(version), content)]:
             with ZipFile(producer / LIBS / filename, 'w') as jar:
                 jar.writestr('com/datadoghq/profiler/JavaProfiler.class', payload)
                 jar.writestr('META-INF/native-libs/linux-x64/libjavaProfiler.so', payload)
@@ -250,7 +254,7 @@ class ArtifactHandoffTest(unittest.TestCase):
             with self.subTest(version=version):
                 result = self.preflight(self.fixture(version, b'candidate', version))
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertTrue(result.stdout.strip().endswith(str(LIBS / f'ddprof-{version}.jar')))
+                self.assertTrue(result.stdout.strip().endswith(str(LIBS / RELEASE_NAME.format(version))))
         checkout = self.fixture('no-final-newline', b'candidate')
         (checkout / 'version.txt').write_text(f'com.datadoghq:ddprof:{VERSION}')
         result = self.preflight(checkout)
@@ -267,14 +271,14 @@ class ArtifactHandoffTest(unittest.TestCase):
             with self.subTest(value=value):
                 (checkout / 'version.txt').write_text(value)
                 self.rejects(checkout, 'Expected one com.datadoghq:ddprof:<version> coordinate')
-        checkout = self.fixture('only-classifier', b'candidate')
+        checkout = self.fixture('only-decoys', b'candidate')
         jar = checkout / LIBS / RELEASE
         jar.unlink()
         self.rejects(checkout, f'Missing or empty build-artifact JAR: {LIBS / RELEASE}')
         jar.touch()
         self.rejects(checkout, 'Missing or empty build-artifact JAR')
         jar.unlink()
-        jar.symlink_to(f'ddprof-{VERSION}-debug.jar')
+        jar.symlink_to(f'ddprof-{VERSION}.jar')
         self.rejects(checkout, 'Missing or empty build-artifact JAR')
         jar.unlink()
         jar.mkdir()
