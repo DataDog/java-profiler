@@ -187,32 +187,37 @@ ReferenceChainTracker::collectStaticFieldAnchorsForRotation(
   if (_anchor_other_cursor >= idx_size) {
     _anchor_other_cursor = 0;
   }
-  struct TierPick {
-    size_t pos;
-    jlong tag;
-  };
   const size_t max_picks = std::min(
       std::max(idx_size, fresh_queue_len), static_cast<size_t>(max_count));
   const size_t fair_pick_limit = std::min(idx_size, max_picks * 2);
-  std::vector<TierPick> leak_picks;
-  std::vector<TierPick> fresh_picks;
-  std::vector<TierPick> container_picks;
-  std::vector<TierPick> other_picks;
+  std::vector<TierPick> &leak_picks = _leak_picks_scratch;
+  std::vector<TierPick> &fresh_picks = _fresh_picks_scratch;
+  std::vector<TierPick> &container_picks = _container_picks_scratch;
+  std::vector<TierPick> &other_picks = _other_picks_scratch;
+  leak_picks.clear();
+  fresh_picks.clear();
+  container_picks.clear();
+  other_picks.clear();
   // Fresh-pick membership for the fair tiers' dedup: a set, not a vector - the fair tiers probe
-  // it once per scanned pick on the per-pass hot path.
-  std::unordered_set<jlong> fresh_kept_tags;
-  std::vector<jlong> fresh_spent_tags;
+  // it once per scanned pick on the per-pass hot path. Member fixed-slot probe table reused
+  // across passes (cleared at entry): the former function-local unordered_set allocated a node
+  // per kept pick plus bucket growth on every pass.
+  PriorityExpandSet &fresh_kept_tags = _fresh_kept_rotation_set;
+  fresh_kept_tags.clear();
+  std::vector<jlong> &fresh_spent_tags = _fresh_spent_scratch;
+  fresh_spent_tags.clear();
   selected.reserve(max_picks);
   leak_picks.reserve(max_picks);
   fresh_picks.reserve(std::min(fresh_queue_len, max_picks));
   container_picks.reserve(fair_pick_limit);
   other_picks.reserve(fair_pick_limit);
-  fresh_kept_tags.reserve(std::min(fresh_queue_len, max_picks));
   fresh_spent_tags.reserve(fresh_queue_len + max_picks);
-  std::unordered_set<jlong> leak_spent_tags;
+  std::vector<jlong> &leak_spent_tags = _leak_spent_scratch;
+  leak_spent_tags.clear();
   // Reserve before the lock like the other scratch vectors: the common pass reclaims nothing,
   // and an unreserved push_back would pay its first growth inside the shared-lock lambda.
-  std::vector<jlong> dead_tags;
+  std::vector<jlong> &dead_tags = _dead_tags_scratch;
+  dead_tags.clear();
   dead_tags.reserve(16);
   bool container_before_cursor = false;
   bool other_before_cursor = false;
@@ -246,7 +251,7 @@ ReferenceChainTracker::collectStaticFieldAnchorsForRotation(
           // Spend the first look here - the leak tier's own cap is the only wait, and once the
           // head drains the anchor is still leak-tagged and still selectable by this scan.
           fresh_spent_tags.push_back(tag);
-          leak_spent_tags.insert(tag);
+          leak_spent_tags.push_back(tag);
         }
       } else {
         bool is_container = false;
@@ -281,11 +286,12 @@ ReferenceChainTracker::collectStaticFieldAnchorsForRotation(
       // budget the queue keeps its entries' turns across passes (FIFO order, nothing jumps the
       // queue). An entry no longer in the durable index has no fair-tier fallback, so its turn
       // stays queued for the pass the leak tier ebbs instead of being spent here.
-      std::deque<FreshAnchor> pending;
+      RingFifo<FreshAnchor> &pending = _static_anchor_fresh_queue_scratch;
+      pending.clear();
       while (!_static_anchor_fresh_queue.empty()) {
         FreshAnchor anchor = _static_anchor_fresh_queue.front();
         _static_anchor_fresh_queue.pop_front();
-        if (_static_anchor_index_tags.count(anchor.tag) != 0) {
+        if (anchorSidecarValid(anchor.tag)) {
           fresh_spent_tags.push_back(anchor.tag);
         } else {
           pending.push_back(anchor);
@@ -299,10 +305,8 @@ ReferenceChainTracker::collectStaticFieldAnchorsForRotation(
       // A queued entry carries the enqueue-time class tag; the index's stored tag is the
       // authority - a 0-to-resolved upgrade between enqueue and pop must not make the fresh
       // lane reject an eligible container and spend its only queued turn.
-      auto known = _static_anchor_index_class_tags.find(anchor.tag);
-      jlong shape_tag = known != _static_anchor_index_class_tags.end()
-                            ? known->second.class_tag
-                            : anchor.own_class_tag;
+      const StaticAnchorSidecarEntry *known = anchorSidecarGet(anchor.tag);
+      jlong shape_tag = known != nullptr ? known->class_tag : anchor.own_class_tag;
       FrontierEntry entry{};
       if (!frontier->lookupLocked(anchor.tag, &entry) ||
           !isSelectableAnchor(entry, shape_tag) ||
@@ -317,7 +321,7 @@ ReferenceChainTracker::collectStaticFieldAnchorsForRotation(
       auto shape_it = _class_shape_cache.find(shape_tag);
       bool keep = shape_it == _class_shape_cache.end() ||
                   shape_it->second == (u8)AnchorClassShape::CONTAINER;
-      if (!keep && known != _static_anchor_index_class_tags.end()) {
+      if (!keep && known != nullptr) {
         // Classified non-container and still indexed: the other tier's scan can select it,
         // so the fresh lane spends the turn here.
         fresh_spent_tags.push_back(anchor.tag);
@@ -351,7 +355,7 @@ ReferenceChainTracker::collectStaticFieldAnchorsForRotation(
     size_t consumed_pos = 0;
     for (size_t k = 0; k < picks.size() && took < want; k++) {
       const TierPick &p = picks[k];
-      if (fresh_kept_tags.count(p.tag) != 0) {
+      if (fresh_kept_tags.contains(p.tag) != 0) {
         continue;
       }
       selected.push_back(p.tag);
@@ -391,17 +395,21 @@ ReferenceChainTracker::collectStaticFieldAnchorsForRotation(
     // leaving them queued would re-serve them next pass) and the cap-skipped leak suffix (spent
     // in the scan above). A fair-tier pick can still hold a queue entry; it goes to fresh_picked
     // with the fresh-lane picks so the caller's unwalked requeue restores its queued turn.
-    std::unordered_set<jlong> served(selected.begin(), selected.end());
-    served.insert(leak_spent_tags.begin(), leak_spent_tags.end());
-    for (auto it = _static_anchor_fresh_queue.begin();
-         it != _static_anchor_fresh_queue.end();) {
-      if (served.count(it->tag) != 0) {
+    std::vector<jlong> &served = _served_scratch;
+    served.clear();
+    served.insert(served.end(), selected.begin(), selected.end());
+    served.insert(served.end(), leak_spent_tags.begin(), leak_spent_tags.end());
+    std::sort(served.begin(), served.end());
+    served.erase(std::unique(served.begin(), served.end()), served.end());
+    for (size_t qi = 0; qi < _static_anchor_fresh_queue.size();) {
+      if (std::binary_search(served.begin(), served.end(),
+                             _static_anchor_fresh_queue.at(qi).tag)) {
         if (fresh_picked != nullptr) {
-          fresh_picked->push_back(*it);
+          fresh_picked->push_back(_static_anchor_fresh_queue.at(qi));
         }
-        it = _static_anchor_fresh_queue.erase(it);
+        _static_anchor_fresh_queue.eraseAt(qi);
       } else {
-        ++it;
+        ++qi;
       }
     }
   }
@@ -452,10 +460,9 @@ void ReferenceChainTracker::addToStaticAnchorIndex(jlong tag,
   }
   // A local holder later attached by a durable root now belongs to the capped durable share;
   // release its slot in the local cap (it stays indexed - the dedup below is a no-op for it).
-  // INVARIANT (_local_anchor_tags ⊆ _static_anchor_index_tags): erasing here keeps the subset
-  // relation evictOldestDurableAnchors()'s durable-share subtraction relies on - the tag stays
-  // in _static_anchor_index_tags, so a local-share tag is always an indexed tag, never the
-  // reverse.
+  // INVARIANT (_local_anchor_tags ⊆ the anchor index): erasing here keeps the subset relation
+  // evictOldestDurableAnchors()'s durable-share subtraction relies on - the tag stays indexed
+  // (valid sidecar slot), so a local-share tag is always an indexed tag, never the reverse.
   _local_anchor_tags.erase(tag);
   // The upgrade grows the durable share without a new index push (the dedup in
   // indexAnchorForRotation() returns early), so the durable cap is checked here too. The just
@@ -493,8 +500,7 @@ bool ReferenceChainTracker::localHolderNeedsObservation(
       shape->second != (u8)AnchorClassShape::CONTAINER) {
     return false;
   }
-  if (_static_anchor_index_tags.count(tag) > 0 ||
-      _pending_local_anchor_tags.count(tag) > 0) {
+  if (anchorSidecarValid(tag) || _pending_local_anchor_tags.contains(tag)) {
     return false;
   }
   if (shape == _class_shape_cache.end()) {
@@ -514,16 +520,16 @@ void ReferenceChainTracker::noteLocalRootHolder(jlong tag,
       shape->second != (u8)AnchorClassShape::CONTAINER) {
     return; // classified non-container: never indexed
   }
-  if (_static_anchor_index_tags.count(tag) > 0) {
+  if (anchorSidecarValid(tag)) {
     return; // already indexed (durable root or earlier local report)
   }
   bool confirmed_container = false;
   if (shape != _class_shape_cache.end()) {
     if (_local_anchor_tags.size() < LOCAL_ANCHOR_INDEX_CAP) {
-      // INVARIANT (_local_anchor_tags ⊆ _static_anchor_index_tags): every local-share insert is
-      // immediately followed by indexAnchorForRotation(), which inserts the same tag into
-      // _static_anchor_index_tags (dedup no-op if already indexed) - the subset relation
-      // evictOldestDurableAnchors()'s durable-share subtraction relies on.
+      // INVARIANT (_local_anchor_tags ⊆ the anchor index): every local-share insert is
+      // immediately followed by indexAnchorForRotation(), which indexes the same tag (dedup
+      // no-op if already indexed) - the subset relation evictOldestDurableAnchors()'s
+      // durable-share subtraction relies on.
       _local_anchor_tags.emplace(tag, own_class_tag);
       indexAnchorForRotation(tag, own_class_tag);
       return;
@@ -533,7 +539,7 @@ void ReferenceChainTracker::noteLocalRootHolder(jlong tag,
     confirmed_container = true;
   }
   if (_pending_local_anchors.size() >= PENDING_LOCAL_ANCHOR_CAP) {
-    if (!confirmed_container || _pending_local_anchor_tags.count(tag) > 0) {
+    if (!confirmed_container || _pending_local_anchor_tags.contains(tag)) {
       return; // re-reported by the next root enumeration
     }
     // A confirmed container is walkable as soon as a local slot frees, so it outranks an entry not
@@ -558,7 +564,7 @@ void ReferenceChainTracker::noteLocalRootHolder(jlong tag,
     _pending_local_anchor_tags.insert(tag);
     return;
   }
-  if (!_pending_local_anchor_tags.insert(tag).second) {
+  if (!_pending_local_anchor_tags.insert(tag)) {
     return;
   }
   if (shape == _class_shape_cache.end()) {
@@ -573,7 +579,7 @@ void ReferenceChainTracker::resolvePendingLocalAnchors() {
   }
   bool compacted = false;
   for (const PendingLocalAnchor &pending : _pending_local_anchors) {
-    if (_static_anchor_index_tags.count(pending.tag) > 0) {
+    if (anchorSidecarValid(pending.tag)) {
       continue;
     }
     auto shape = _class_shape_cache.find(pending.class_tag);
@@ -600,9 +606,9 @@ void ReferenceChainTracker::resolvePendingLocalAnchors() {
       continue; // still full (live containers, or compaction backed off): the cap holds
     }
     _local_anchor_tags.emplace(pending.tag, pending.class_tag);
-    // INVARIANT (_local_anchor_tags ⊆ _static_anchor_index_tags): same contract as
-    // noteLocalRootHolder()'s insert - indexAnchorForRotation() below adds the tag to
-    // _static_anchor_index_tags in the same step.
+    // INVARIANT (_local_anchor_tags ⊆ the anchor index): same contract as
+    // noteLocalRootHolder()'s insert - indexAnchorForRotation() below indexes the tag in the
+    // same step.
     indexAnchorForRotation(pending.tag, pending.class_tag);
   }
   // Keep capacity: the buffer refills on every root enumeration.
@@ -641,7 +647,7 @@ size_t ReferenceChainTracker::compactLocalAnchors() {
 size_t ReferenceChainTracker::evictOldestDurableAnchors() {
   // The local share is capped and self-compacting; only entries outside it count against the
   // durable cap.
-  size_t durable = _static_anchor_index_tags.size() - _local_anchor_tags.size();
+  size_t durable = _static_anchor_indexed_count - _local_anchor_tags.size();
   if (durable <= DURABLE_ANCHOR_INDEX_CAP) {
     return 0;
   }
@@ -651,8 +657,12 @@ size_t ReferenceChainTracker::evictOldestDurableAnchors() {
   size_t to_evict =
       durable - DURABLE_ANCHOR_INDEX_CAP + DURABLE_ANCHOR_EVICT_BATCH;
   // FIFO by index position (appends are at the back). Local-share entries keep their slots -
-  // their cap and compaction live in noteLocalRootHolder()/compactLocalAnchors().
-  std::unordered_set<jlong> evicted;
+  // their cap and compaction live in noteLocalRootHolder()/compactLocalAnchors(). Collected in
+  // a reused member vector, sorted for eraseAnchorEntriesSorted()'s binary searches - the
+  // former unordered_set allocated a node per evicted anchor (up to the batch size per
+  // eviction in churn-heavy workloads).
+  std::vector<jlong> &evicted = _evict_scratch;
+  evicted.clear();
   evicted.reserve(to_evict);
   for (size_t i = 0;
        i < _static_anchor_index.size() && evicted.size() < to_evict;
@@ -661,9 +671,10 @@ size_t ReferenceChainTracker::evictOldestDurableAnchors() {
     if (_local_anchor_tags.count(tag) > 0) {
       continue;
     }
-    evicted.insert(tag);
+    evicted.push_back(tag);
   }
-  eraseAnchorEntries(evicted, /*preserve_pending_turns=*/true);
+  std::sort(evicted.begin(), evicted.end());
+  eraseAnchorEntriesSorted(evicted, /*preserve_pending_turns=*/true);
   // Record a resweep request unconditionally (see _durable_anchor_resweep_gen): a holder
   // displaced while admissions keep the population above the cap must be re-swept even when
   // evictions stop. No cursor restart here: with churn above the cap an eviction fires every
@@ -690,12 +701,26 @@ void ReferenceChainTracker::eraseAnchorEntries(
   if (removed.empty()) {
     return;
   }
+  // Set callers (local compaction, missing-anchor pruning) delegate through one sorted scratch;
+  // the eviction path calls eraseAnchorEntriesSorted() directly with its own vector.
+  std::vector<jlong> &sorted = _erase_scratch;
+  sorted.clear();
+  sorted.insert(sorted.end(), removed.begin(), removed.end());
+  std::sort(sorted.begin(), sorted.end());
+  eraseAnchorEntriesSorted(sorted, preserve_pending_turns);
+}
+
+void ReferenceChainTracker::eraseAnchorEntriesSorted(
+    const std::vector<jlong> &removed, bool preserve_pending_turns) {
+  if (removed.empty()) {
+    return;
+  }
   // Stable compaction preserves index order and the parallel class-tag alignment.
   // Durable eviction preserves pending first-look turns outside the capped index.
   size_t out = 0;
   for (size_t i = 0; i < _static_anchor_index.size(); i++) {
     jlong tag = _static_anchor_index[i];
-    if (removed.count(tag) > 0) {
+    if (std::binary_search(removed.begin(), removed.end(), tag)) {
       continue;
     }
     _static_anchor_index[out] = tag;
@@ -715,53 +740,45 @@ void ReferenceChainTracker::eraseAnchorEntries(
     // followed by another eviction would leave the preserved turn carrying the admission-time 0
     // and spend it on the unresolvable shape fallback.
     for (FreshAnchor &anchor : _static_anchor_fresh_queue) {
-      if (anchor.own_class_tag != 0 || removed.count(anchor.tag) == 0) {
+      if (anchor.own_class_tag != 0 ||
+          !std::binary_search(removed.begin(), removed.end(), anchor.tag)) {
         continue;
       }
-      auto known = _static_anchor_index_class_tags.find(anchor.tag);
-      if (known != _static_anchor_index_class_tags.end() &&
-          known->second.class_tag != 0) {
-        anchor.own_class_tag = known->second.class_tag;
+      const StaticAnchorSidecarEntry *known = anchorSidecarGet(anchor.tag);
+      if (known != nullptr && known->class_tag != 0) {
+        anchor.own_class_tag = known->class_tag;
       }
     }
   }
   for (jlong tag : removed) {
-    _static_anchor_index_tags.erase(tag);
-    auto known = _static_anchor_index_class_tags.find(tag);
-    if (known != _static_anchor_index_class_tags.end() &&
-        known->second.class_tag == 0) {
+    const StaticAnchorSidecarEntry *known = anchorSidecarGet(tag);
+    if (known != nullptr && known->class_tag == 0) {
       _indexed_zero_class_tag_count--;
     }
-    _static_anchor_index_class_tags.erase(tag);
+    anchorSidecarErase(tag);
     _local_anchor_tags.erase(tag);
   }
-  // The stable compaction shifted every survivor's position; the tag-keyed view must track it
+  // The stable compaction shifted every survivor's position; the sidecar slots must track it
   // or the class-tag upgrade would write into the wrong slot.
   for (size_t i = 0; i < _static_anchor_index.size(); i++) {
-    auto entry = _static_anchor_index_class_tags.find(_static_anchor_index[i]);
-    if (entry == _static_anchor_index_class_tags.end()) {
-      // The set and the map are maintained together (every push updates both, every erase
-      // clears both); a missing entry means a divergence, which must not turn into an
-      // end()-dereference here.
+    // Every survivor has a valid slot (the index and the sidecar are updated in the same
+    // step); a missing slot means a divergence, which must not write into an unrelated slot.
+    if (!anchorSidecarValid(_static_anchor_index[i])) {
       continue;
     }
-    entry->second.pos = i;
+    _static_anchor_sidecar[(size_t)_static_anchor_index[i] - 1].pos = (u32)i;
   }
   if (!preserve_pending_turns) {
     std::vector<jlong> pending_removed;
     pending_removed.reserve(
         std::min(_static_anchor_fresh_queue.size(), removed.size()));
-    _static_anchor_fresh_queue.erase(
-        std::remove_if(_static_anchor_fresh_queue.begin(),
-                       _static_anchor_fresh_queue.end(),
-                       [&](const FreshAnchor &anchor) {
-                         if (removed.count(anchor.tag) == 0) {
-                           return false;
-                         }
-                         pending_removed.push_back(anchor.tag);
-                         return true;
-                       }),
-        _static_anchor_fresh_queue.end());
+    _static_anchor_fresh_queue.removeIf([&](const FreshAnchor &anchor) {
+      if (!std::binary_search(removed.begin(), removed.end(), anchor.tag)) {
+        return false;
+      }
+      pending_removed.push_back(anchor.tag);
+      return true;
+    });
     _frontier->clearAnchorRotationPending(pending_removed.data(),
                                          pending_removed.size());
   }
@@ -785,11 +802,11 @@ void ReferenceChainTracker::indexAnchorForRotation(jlong tag,
   // with a resolved class tag upgrades a stored 0 (a root first reported before its class was
   // tagged), or the container-shape fallback stays unavailable for this holder after
   // reparenting takes away the root-attached eligibility.
-  auto known = _static_anchor_index_class_tags.find(tag);
-  if (known != _static_anchor_index_class_tags.end()) {
-    if (own_class_tag != 0 && known->second.class_tag == 0) {
-      known->second.class_tag = own_class_tag;
-      _static_anchor_own_class_tags[known->second.pos] = own_class_tag;
+  StaticAnchorSidecarEntry *known = anchorSidecarGet(tag);
+  if (known != nullptr) {
+    if (own_class_tag != 0 && known->class_tag == 0) {
+      known->class_tag = own_class_tag;
+      _static_anchor_own_class_tags[known->pos] = own_class_tag;
       _indexed_zero_class_tag_count--;
       // Keep the tag's pending fresh turn in sync: durable eviction preserves the queued turn
       // outside the capped index but discards the index's class-tag metadata, so a queue entry
@@ -803,21 +820,21 @@ void ReferenceChainTracker::indexAnchorForRotation(jlong tag,
     }
     return;
   }
-  if (!_static_anchor_index_tags.insert(tag).second) {
-    // In the set but not in the class-tag map: unreachable when both are maintained together
-    // (every push updates both, every erase clears both) - treat as already indexed.
-    return;
-  }
-  // Checked after the insert so the count includes the incoming tag; the batch evicts only the
-  // oldest positions, never the tag being admitted here.
-  evictOldestDurableAnchors();
-  _static_anchor_index_class_tags.emplace(
-      tag, StaticAnchorIndexEntry{own_class_tag, _static_anchor_index.size()});
+  // The incoming tag is counted before the eviction check so the durable count includes it -
+  // the count must offset the caller's _local_anchor_tags.emplace(tag) (noteLocalRootHolder()
+  // and resolvePendingLocalAnchors() insert the local share before this call), or
+  // evictOldestDurableAnchors()'s subtraction underflows. The tag is not in the FIFO vector
+  // yet, so eviction never picks it; push_back below corrects the stored position.
+  anchorSidecarAssign(tag, own_class_tag, _static_anchor_index.size());
   if (own_class_tag == 0) {
     _indexed_zero_class_tag_count++;
   }
+  evictOldestDurableAnchors();
   _static_anchor_index.push_back(tag);
   _static_anchor_own_class_tags.push_back(own_class_tag);
+  // Eviction compaction shifts survivor positions; the tag was not in the vector while that
+  // ran, so its stored position needs the final one.
+  _static_anchor_sidecar[(size_t)tag - 1].pos = (u32)(_static_anchor_index.size() - 1);
   if (_frontier != nullptr) {
     if (_static_anchor_fresh_queue.size() < STATIC_ANCHOR_FRESH_CAP &&
         _frontier->tryMarkAnchorRotationPending(tag)) {

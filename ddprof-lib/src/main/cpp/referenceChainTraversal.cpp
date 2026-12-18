@@ -398,9 +398,6 @@ void ReferenceChainTracker::runPassManualWalk(jvmtiEnv *jvmti, JNIEnv *jni,
       *frontier_cap_hit = ctx.frontier_cap_hit;
       return;
     }
-    // Completed attempt (no error, no truncation): the root picture is now consistent, so the
-    // ladder may treat the frontier as the only pending work. The retry sequence's widened stamp
-    // window expires with it.
     _root_enum_incomplete = false;
     _last_root_enum_attempt_id = 0;
     _root_enum_retry_base_attempt_id = 0;
@@ -776,7 +773,7 @@ void ReferenceChainTracker::expandFrontier(jvmtiEnv *jvmti, JNIEnv *jni,
       from_priority = _expand_lane_prefer_priority;
       _expand_lane_prefer_priority = !_expand_lane_prefer_priority;
     }
-    std::deque<jlong> &source =
+    RingFifo<jlong> &source =
         from_priority ? _priority_expand : _pending_expand;
     ctx.admit_priority = from_priority;
     if (source.empty()) {
@@ -790,8 +787,8 @@ void ReferenceChainTracker::expandFrontier(jvmtiEnv *jvmti, JNIEnv *jni,
         source.size(),
         std::min((size_t)std::max(std::min(budget, _budget), 1),
                  gotw_batch_size));
-    std::vector<jlong> candidate_tags(source.begin(),
-                                       source.begin() + batch_size);
+    std::vector<jlong> &candidate_tags = _gotw_batch_scratch;
+    candidate_tags.assign(source.begin(), source.begin() + batch_size);
 
     // Resolve this batch's live boundary objects. GetObjectsWithTags iterates the whole tag map,
     // but does so under a no-safepoint mutex on this (Java) thread - it is NOT a stop-the-world VM
