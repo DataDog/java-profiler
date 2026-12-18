@@ -15,6 +15,10 @@ description: Rules for java-profiler documentation under doc/ (naming, index, st
   declarative sentences, one idea per sentence. Leave the style of other text alone.
 - **Current state only.** Documentation never carries transient or historical notes.
   It never claims what is not true of the code.
+- **CI gates and triggers.** When documenting a CI check or merge gate, state its
+  actual workflow triggers (for example, `pull_request` versus `merge_group`) and
+  whether it is registered as a required check in branch rulesets. Never describe an
+  unregistered or PR-only workflow as an active merge-queue blocker.
 - **Numbers.** Verify each number you add or change against its source: the code, a
   reproducible measurement, or a named observation. Fix numbers your change makes stale.
 - **Remove finished work.** Preserved historical sections of landed design or handover

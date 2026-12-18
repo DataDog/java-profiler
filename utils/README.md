@@ -182,7 +182,7 @@ Runs tests in containers across various OS/libc/JDK combinations, mirroring the 
 ```bash
 ./utils/run-containers-tests.sh [options]
   --libc=glibc|musl|all[,..]      (default: glibc)
-  --jdk=8|11|17|21|25|8-j9|...|regular|j9|graal|all[,..]
+  --jdk=8|11|17|21|25|8-j9|...|17-zing|21-zing|regular|j9|graal|zing|all[,..]
                                     (default: 21)
   --arch=x64|aarch64|all[,..]     (default: auto-detect)
   --config=debug|release|asan|tsan|all[,..] (default: debug)
@@ -212,8 +212,24 @@ Examples:
 # Run all supported musl cells without an interactive prompt
 ./utils/run-containers-tests.sh --matrix --libc=musl --run
 
-# Run all OpenJ9 cells
+# Run all OpenJ9 or Zing cells
 ./utils/run-containers-tests.sh --matrix --jdk=j9 --run
+./utils/run-containers-tests.sh --matrix --jdk=zing --run
+```
+
+### `install-zing.sh`
+
+Downloads and caches a pinned Azul Prime (Zing) 17 or 21 tarball from Azul's public CDN with SHA-256 verification and bounded retries. Use it on bare Linux glibc hosts and workspaces where SDKMAN! cannot install Zing; `run-containers-tests.sh`, `run-chaos-harness.sh`, and GitLab CI scripts share its pins.
+
+```bash
+# Install Zing 21 into the user cache, export JAVA_TEST_HOME, and run a
+# focused suite: the full testDebug suite still carries the known PROF-17119
+# Zing failures until that fix lands (CI quarantines them).
+zing_env="$(./utils/install-zing.sh --version=21 --env)" && eval "$zing_env" && \
+  ./.claude/commands/build-and-summarize :ddprof-test:testDebug -Ptests='ContendedCallTraceStorageTest'
+
+# Query the pinned URL or SHA-256 without downloading (works on macOS)
+./utils/install-zing.sh --print-url --version=17 --arch=aarch64
 ```
 
 Single-value commands run one container test configuration immediately. When any dimension expands to multiple cells, the script prints a compact status table first; interactive terminals ask for confirmation, while non-interactive runs require `--run` to execute. Matrix execution prints the status table again after all cells finish and writes summaries to `build/reports/container-matrix/summary.md` and `build/reports/container-matrix/summary.json`. Matrix gtest runs require a short `--gtest-task` name so the task follows each cell's configuration. Cells not run because of `--fail-fast` are reported as cancelled separately from unsupported cells that are skipped.

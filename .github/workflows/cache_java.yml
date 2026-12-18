@@ -21,6 +21,15 @@ on:
         required: false
         type: string
         default: ""
+      # Callers that run downstream Zing test cells set this: a failed Zing
+      # download must not skip them (the cells retry on a cache miss and fail
+      # there). Standalone refreshes leave it false so a missing entry fails
+      # the refresh instead of reporting success.
+      tolerate_zing_cache_failure:
+        description: "Do not fail the cache job when a Zing download fails"
+        required: false
+        type: boolean
+        default: false
 
 env:
   JDKS_DIR: jdks
@@ -44,15 +53,11 @@ env:
 
   JAVA_8_IBM_URL: "https://public.dhe.ibm.com/ibmdl/export/pub/systems/cloud/runtimes/java/8.0.8.75/linux/x86_64/ibm-java-jre-8.0-8.75-linux-x86_64.tgz"
 
-  # FIXME: Azul pulled public CDN access to Zing/Prime downloads - all URLs return 404
-  # JAVA_8_ZING_URL         : "https://cdn.azul.com/zing-zvm/ZVM23.05.0.0/zing23.05.0.0-2-jdk8.0.372-linux_x64.tar.gz"
-  # JAVA_8_ZING_AARCH64_URL : "https://cdn.azul.com/zing-zvm/ZVM24.10.0.0/zing24.10.0.0-4-jdk8.0.431-linux_aarch64.tar.gz"
-  # JAVA_11_ZING_URL        : "https://cdn.azul.com/zing-zvm/ZVM23.05.0.0/zing23.05.0.0-2-jdk11.0.19-linux_x64.tar.gz"
-  # JAVA_11_ZING_AARCH64_URL: "https://cdn.azul.com/zing-zvm/ZVM24.10.0.0/zing24.10.0.0-4-jdk11.0.24.0.101-linux_aarch64.tar.gz"
-  # JAVA_17_ZING_URL        : "https://cdn.azul.com/zing-zvm/ZVM23.05.0.0/zing23.05.0.0-2-jdk17.0.7-linux_x64.tar.gz"
-  # JAVA_17_ZING_AARCH64_URL: "https://cdn.azul.com/zing-zvm/ZVM24.10.0.0/zing24.10.0.0-4-jdk17.0.12.0.101-linux_aarch64.tar.gz"
-  # JAVA_21_ZING_URL        : "https://cdn.azul.com/zing-zvm/ZVM23.10.0.0/zing23.10.0.0-3-jdk21.0.1-linux_x64.tar.gz"
-  # JAVA_21_ZING_AARCH64_URL: "https://cdn.azul.com/zing-zvm/ZVM24.10.0.0/zing24.10.0.0-4-jdk21.0.4.0.101-linux_aarch64.tar.gz"
+  # Keep in sync with utils/install-zing.sh (Azul Prime / Zing 26.01.0.0-11 public CDN).
+  JAVA_17_ZING_URL        : "https://cdn.azul.com/zing/releases/tgz/zing26.01.0.0-11-jdk17.0.17.0.101-linux_x64.tar.gz"
+  JAVA_17_ZING_AARCH64_URL: "https://cdn.azul.com/zing/releases/tgz/zing26.01.0.0-11-jdk17.0.17.0.101-linux_aarch64.tar.gz"
+  JAVA_21_ZING_URL        : "https://cdn.azul.com/zing/releases/tgz/zing26.01.0.0-11-jdk21.0.9.0.101-linux_x64.tar.gz"
+  JAVA_21_ZING_AARCH64_URL: "https://cdn.azul.com/zing/releases/tgz/zing26.01.0.0-11-jdk21.0.9.0.101-linux_aarch64.tar.gz"
 
   JAVA_8_MUSL_URL : "https://download.bell-sw.com/java/8u462+11/bellsoft-jdk8u462+11-linux-x64-musl-lite.tar.gz"
   JAVA_8_MUSL_AARCH64_URL: "https://download.bell-sw.com/java/8u462+11/bellsoft-jdk8u462+11-linux-aarch64-musl-lite.tar.gz"
@@ -153,11 +158,16 @@ jobs:
     needs: setup-sdkman-amd64
     runs-on: ubuntu-latest
     strategy:
-      fail-fast: true
+      # A Zing download failure must not cancel the unrelated JDK refreshes
+      # in this matrix; the failure still shows on the failed Zing job.
+      fail-fast: false
       matrix:
-        # java_variant: [ "8", "8-orcl", "8-zing", "8-j9", "8-ibm", "11", "11-zing", "11-j9", "17", "17-zing", "17-j9", "17-graal", "21", "21-j9", "21-zing", "21-graal", "25", "25-graal" ]
-        # FIXME: Zing disabled - Azul pulled public CDN access
-        java_variant: [ "8", "8-orcl", "8-j9", "8-ibm", "11", "11-j9", "17", "17-j9", "17-graal", "21", "21-j9", "21-graal", "25", "25-graal" ]
+        java_variant: [ "8", "8-orcl", "8-j9", "8-ibm", "11", "11-j9", "17", "17-j9", "17-zing", "17-graal", "21", "21-j9", "21-zing", "21-graal", "25", "25-graal" ]
+    # A failed Zing download must not fail the shared cache job for callers
+    # that run dependent Linux test cells (workflow_call): those cells retry
+    # on a cache miss in their own job and fail there. A standalone scheduled
+    # or dispatched refresh has no downstream retry, so its failure must show.
+    continue-on-error: ${{ (matrix.java_variant == '17-zing' || matrix.java_variant == '21-zing') && inputs.tolerate_zing_cache_failure }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -168,30 +178,108 @@ jobs:
         with:
           path: |
             ${{ env.JDKS_DIR }}/jdk${{ matrix.java_variant }}
-          key: jdk${{matrix.java_variant }}-amd64--${{ hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}
+          key: jdk${{matrix.java_variant }}-amd64--${{ contains(matrix.java_variant, 'zing') && hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh', 'utils/install-zing.sh') || hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}
           enableCrossOsArchive: true
       - name: Is JDK cached?
         id: check-cache
         run: |
-          if [ -d "jdks" ]; then
+          # A restore can create jdks/ but leave the requested JDK absent or
+          # incomplete: only a usable JDK counts as a hit, and a partial
+          # restore is dropped so it cannot block the installer as unmanaged
+          # non-empty content.
+          JDK_DIR="jdks/jdk${{ matrix.java_variant }}"
+          cache_hit=false
+          if [ -d "${JDK_DIR}" ] && [ -x "${JDK_DIR}/bin/java" ]; then
+            cache_hit=true
+          fi
+          # A Zing entry without the pinned marker is unusable downstream:
+          # setup_cached_java rejects it and every test job re-downloads.
+          # Surface it here so the refresh reinstalls (or fails) instead of
+          # reporting success over an invalid entry. Musl matrices carry no
+          # Zing variants, so this only runs in the glibc producers.
+          if [ "${cache_hit}" = "true" ] && [[ "${{ matrix.java_variant }}" == *-zing ]]; then
+            ZING_VARIANT="${{ matrix.java_variant }}"
+            EXPECTED_SHA=$(./utils/install-zing.sh --print-sha256 \
+              --version="${ZING_VARIANT%-zing}" --arch="amd64")
+            if [ "$(cat "${JDK_DIR}/.zing-sha256" 2>/dev/null || true)" != "${EXPECTED_SHA}" ]; then
+              cache_hit=false
+            fi
+          fi
+          if [ "${cache_hit}" = "true" ]; then
             echo "cache-hit=true" >> $GITHUB_OUTPUT
           else
+            rm -rf -- "${JDK_DIR}"
             echo "cache-hit=false" >> $GITHUB_OUTPUT
+            # An invalid EXACT-key entry cannot be overwritten in place: the
+            # repair must be published under a rotated key that test jobs'
+            # restore-keys prefix still matches.
+            if [ "${{ steps.cache-jdk.outputs.cache-hit }}" = "true" ]; then
+              echo "key_suffix=-fixed" >> $GITHUB_OUTPUT
+            fi
+          fi
+      - name: Try restore repaired JDK cache ${{ matrix.java_variant }}
+        if: steps.check-cache.outputs.key_suffix != ''
+        id: cache-jdk-fixed
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ env.JDKS_DIR }}/jdk${{ matrix.java_variant }}
+          # Exact -fixed key only: a prefix fallback could restore a
+          # different pin's entry over the requested one.
+          key: jdk${{matrix.java_variant }}-amd64--${{ contains(matrix.java_variant, 'zing') && hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh', 'utils/install-zing.sh') || hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}${{ steps.check-cache.outputs.key_suffix }}
+          enableCrossOsArchive: true
+      - name: Is the restored JDK usable?
+        id: check-cache-final
+        run: |
+          # The verdict the install/save steps act on: a published
+          # repair (-fixed key) or a repaired install counts as a hit.
+          JDK_DIR="jdks/jdk${{ matrix.java_variant }}"
+          cache_hit=false
+          if [ -d "${JDK_DIR}" ] && [ -x "${JDK_DIR}/bin/java" ]; then
+            cache_hit=true
+          fi
+          if [ "${cache_hit}" = "true" ] && [[ "${{ matrix.java_variant }}" == *-zing ]]; then
+            ZING_VARIANT="${{ matrix.java_variant }}"
+            EXPECTED_SHA=$(./utils/install-zing.sh --print-sha256 \
+              --version="${ZING_VARIANT%-zing}" --arch="amd64")
+            if [ "$(cat "${JDK_DIR}/.zing-sha256" 2>/dev/null || true)" != "${EXPECTED_SHA}" ]; then
+              cache_hit=false
+            fi
+          fi
+          echo "cache-hit=${cache_hit}" >> $GITHUB_OUTPUT
+          # A repair entry that EXISTS (exact -fixed restore) but fails its
+          # own validation cannot be replaced in place: the reinstall below
+          # saves under an occupied key, so the entry keeps shadowing repairs
+          # until a cache eviction removes it. A standalone refresh has no
+          # downstream retry, so it must fail; a workflow_call run tolerates
+          # it (downstream cells retry there). An ABSENT repair cache is
+          # fine: the install below creates it.
+          if [ "${cache_hit}" = "false" ] && [ -n "${{ steps.check-cache.outputs.key_suffix }}" ] &&
+             [ "${{ steps.cache-jdk-fixed.outputs.cache-hit }}" = "true" ]; then
+            echo "::warning::JDK cache entry and its repair are both unusable for ${{ matrix.java_variant }}; a cache eviction is required before this entry can be repaired in place" >> $GITHUB_STEP_SUMMARY
+            echo "::error::JDK cache entry and its repair are both unusable for ${{ matrix.java_variant }}; a cache eviction is required"
+            # The tolerance is Zing-only by contract: non-Zing variants
+            # have no local-install fallback, so continuing here would
+            # hand downstream cells the same unusable entry to rediscover.
+            if [ "${{ inputs.tolerate_zing_cache_failure }}" != "true" ] ||
+               [[ "${{ matrix.java_variant }}" != *-zing ]]; then
+              exit 1
+            fi
           fi
       - name: Setup OS
-        if: steps.check-cache.outputs.cache-hit != 'true'
+        if: steps.check-cache-final.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update -y
           sudo apt-get install -y curl zip unzip
       - name: Download SDKMAN! from Artifact
-        if: steps.check-cache.outputs.cache-hit != 'true'
+        if: steps.check-cache-final.outputs.cache-hit != 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: sdkman-installation-amd64${{ inputs.artifact_suffix && '-' || '' }}${{ inputs.artifact_suffix }}
           path: sdkman
 
       - name: Install JDK ${{ matrix.java_variant }}
-        if: steps.check-cache.outputs.cache-hit != 'true'
+        if: steps.check-cache-final.outputs.cache-hit != 'true'
         run: |
           mv $GITHUB_WORKSPACE/sdkman ~/.sdkman
           mkdir -p ~/.sdkman/ext # Create ext directory; it is empty and not uploaded
@@ -202,12 +290,12 @@ jobs:
           prepareJdk ${{ matrix.java_variant }} amd64
 
       - name: Save JDK ${{ matrix.java_variant }} cache
-        if: steps.check-cache.outputs.cache-hit != 'true'
+        if: steps.check-cache-final.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ${{ env.JDKS_DIR }}/jdk${{ matrix.java_variant }}
-          key: jdk${{matrix.java_variant }}-amd64--${{ hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}
+          key: jdk${{matrix.java_variant }}-amd64--${{ contains(matrix.java_variant, 'zing') && hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh', 'utils/install-zing.sh') || hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}${{ steps.check-cache.outputs.key_suffix }}
           enableCrossOsArchive: true
 
   cache-amd64-musl:
@@ -239,14 +327,92 @@ jobs:
       - name: Is JDK cached?
         id: check-cache
         run: |
-          if [ -d "jdks" ]; then
+          # A restore can create jdks/ but leave the requested JDK absent or
+          # incomplete: only a usable JDK counts as a hit, and a partial
+          # restore is dropped so it cannot block the installer as unmanaged
+          # non-empty content.
+          JDK_DIR="jdks/jdk${{ matrix.java_variant }}"
+          cache_hit=false
+          if [ -d "${JDK_DIR}" ] && [ -x "${JDK_DIR}/bin/java" ]; then
+            cache_hit=true
+          fi
+          # A Zing entry without the pinned marker is unusable downstream:
+          # setup_cached_java rejects it and every test job re-downloads.
+          # Surface it here so the refresh reinstalls (or fails) instead of
+          # reporting success over an invalid entry. Musl matrices carry no
+          # Zing variants, so this only runs in the glibc producers.
+          if [ "${cache_hit}" = "true" ] && [[ "${{ matrix.java_variant }}" == *-zing ]]; then
+            ZING_VARIANT="${{ matrix.java_variant }}"
+            EXPECTED_SHA=$(./utils/install-zing.sh --print-sha256 \
+              --version="${ZING_VARIANT%-zing}" --arch="amd64")
+            if [ "$(cat "${JDK_DIR}/.zing-sha256" 2>/dev/null || true)" != "${EXPECTED_SHA}" ]; then
+              cache_hit=false
+            fi
+          fi
+          if [ "${cache_hit}" = "true" ]; then
             echo "cache-hit=true" >> $GITHUB_OUTPUT
           else
+            rm -rf -- "${JDK_DIR}"
             echo "cache-hit=false" >> $GITHUB_OUTPUT
+            # An invalid EXACT-key entry cannot be overwritten in place: the
+            # repair must be published under a rotated key that test jobs'
+            # restore-keys prefix still matches.
+            if [ "${{ steps.cache-jdk.outputs.cache-hit }}" = "true" ]; then
+              echo "key_suffix=-fixed" >> $GITHUB_OUTPUT
+            fi
+          fi
+      - name: Try restore repaired JDK cache ${{ matrix.java_variant }}
+        if: steps.check-cache.outputs.key_suffix != ''
+        id: cache-jdk-fixed
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ env.JDKS_DIR }}/jdk${{ matrix.java_variant }}
+          # Exact -fixed key only: a prefix fallback could restore a
+          # different pin's entry over the requested one.
+          key: jdk${{matrix.java_variant }}-amd64-musl--${{ hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}${{ steps.check-cache.outputs.key_suffix }}
+          enableCrossOsArchive: true
+      - name: Is the restored JDK usable?
+        id: check-cache-final
+        run: |
+          # The verdict the install/save steps act on: a published
+          # repair (-fixed key) or a repaired install counts as a hit.
+          JDK_DIR="jdks/jdk${{ matrix.java_variant }}"
+          cache_hit=false
+          if [ -d "${JDK_DIR}" ] && [ -x "${JDK_DIR}/bin/java" ]; then
+            cache_hit=true
+          fi
+          if [ "${cache_hit}" = "true" ] && [[ "${{ matrix.java_variant }}" == *-zing ]]; then
+            ZING_VARIANT="${{ matrix.java_variant }}"
+            EXPECTED_SHA=$(./utils/install-zing.sh --print-sha256 \
+              --version="${ZING_VARIANT%-zing}" --arch="amd64")
+            if [ "$(cat "${JDK_DIR}/.zing-sha256" 2>/dev/null || true)" != "${EXPECTED_SHA}" ]; then
+              cache_hit=false
+            fi
+          fi
+          echo "cache-hit=${cache_hit}" >> $GITHUB_OUTPUT
+          # A repair entry that EXISTS (exact -fixed restore) but fails its
+          # own validation cannot be replaced in place: the reinstall below
+          # saves under an occupied key, so the entry keeps shadowing repairs
+          # until a cache eviction removes it. A standalone refresh has no
+          # downstream retry, so it must fail; a workflow_call run tolerates
+          # it (downstream cells retry there). An ABSENT repair cache is
+          # fine: the install below creates it.
+          if [ "${cache_hit}" = "false" ] && [ -n "${{ steps.check-cache.outputs.key_suffix }}" ] &&
+             [ "${{ steps.cache-jdk-fixed.outputs.cache-hit }}" = "true" ]; then
+            echo "::warning::JDK cache entry and its repair are both unusable for ${{ matrix.java_variant }}; a cache eviction is required before this entry can be repaired in place" >> $GITHUB_STEP_SUMMARY
+            echo "::error::JDK cache entry and its repair are both unusable for ${{ matrix.java_variant }}; a cache eviction is required"
+            # The tolerance is Zing-only by contract: non-Zing variants
+            # have no local-install fallback, so continuing here would
+            # hand downstream cells the same unusable entry to rediscover.
+            if [ "${{ inputs.tolerate_zing_cache_failure }}" != "true" ] ||
+               [[ "${{ matrix.java_variant }}" != *-zing ]]; then
+              exit 1
+            fi
           fi
 
       - name: Install JDK ${{ matrix.java_variant }}
-        if: steps.check-cache.outputs.cache-hit != 'true'
+        if: steps.check-cache-final.outputs.cache-hit != 'true'
         shell: bash
         run: |
           source .github/scripts/java_setup.sh
@@ -254,12 +420,12 @@ jobs:
           prepareJdk ${{ matrix.java_variant }} amd64-musl
 
       - name: Save JDK ${{ matrix.java_variant }} cache
-        if: steps.check-cache.outputs.cache-hit != 'true'
+        if: steps.check-cache-final.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ${{ env.JDKS_DIR }}/jdk${{ matrix.java_variant }}
-          key: jdk${{matrix.java_variant }}-amd64-musl--${{ hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}
+          key: jdk${{matrix.java_variant }}-amd64-musl--${{ hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}${{ steps.check-cache.outputs.key_suffix }}
           enableCrossOsArchive: true
 
   cache-aarch64:
@@ -268,11 +434,12 @@ jobs:
       group: ARM LINUX SHARED
       labels: arm-4core-linux
     strategy:
-      fail-fast: true
+      # See cache-amd64: unrelated JDK refreshes must finish when Zing fails.
+      fail-fast: false
       matrix:
-        # java_variant: [ "8", "8-zing", "8-j9", "11", "11-zing", "11-j9", "17", "17-zing", "17-j9", "17-graal", "21", "21-j9", "21-zing", "21-graal", "25", "25-graal" ]
-        # FIXME: Zing disabled - Azul pulled public CDN access
-        java_variant: [ "8", "8-j9", "11", "11-j9", "17", "17-j9", "17-graal", "21", "21-j9", "21-graal", "25", "25-graal" ]
+        java_variant: [ "8", "8-j9", "11", "11-j9", "17", "17-j9", "17-zing", "17-graal", "21", "21-j9", "21-zing", "21-graal", "25", "25-graal" ]
+    # See the comment on cache-amd64's continue-on-error.
+    continue-on-error: ${{ (matrix.java_variant == '17-zing' || matrix.java_variant == '21-zing') && inputs.tolerate_zing_cache_failure }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -283,29 +450,107 @@ jobs:
         with:
           path: |
             ${{ env.JDKS_DIR }}/jdk${{ matrix.java_variant }}
-          key: jdk${{matrix.java_variant }}-aarch64--${{ hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}
+          key: jdk${{matrix.java_variant }}-aarch64--${{ contains(matrix.java_variant, 'zing') && hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh', 'utils/install-zing.sh') || hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}
           enableCrossOsArchive: true
       - name: Is JDK cached?
         id: check-cache
         run: |
-          if [ -d "jdks" ]; then
+          # A restore can create jdks/ but leave the requested JDK absent or
+          # incomplete: only a usable JDK counts as a hit, and a partial
+          # restore is dropped so it cannot block the installer as unmanaged
+          # non-empty content.
+          JDK_DIR="jdks/jdk${{ matrix.java_variant }}"
+          cache_hit=false
+          if [ -d "${JDK_DIR}" ] && [ -x "${JDK_DIR}/bin/java" ]; then
+            cache_hit=true
+          fi
+          # A Zing entry without the pinned marker is unusable downstream:
+          # setup_cached_java rejects it and every test job re-downloads.
+          # Surface it here so the refresh reinstalls (or fails) instead of
+          # reporting success over an invalid entry. Musl matrices carry no
+          # Zing variants, so this only runs in the glibc producers.
+          if [ "${cache_hit}" = "true" ] && [[ "${{ matrix.java_variant }}" == *-zing ]]; then
+            ZING_VARIANT="${{ matrix.java_variant }}"
+            EXPECTED_SHA=$(./utils/install-zing.sh --print-sha256 \
+              --version="${ZING_VARIANT%-zing}" --arch="aarch64")
+            if [ "$(cat "${JDK_DIR}/.zing-sha256" 2>/dev/null || true)" != "${EXPECTED_SHA}" ]; then
+              cache_hit=false
+            fi
+          fi
+          if [ "${cache_hit}" = "true" ]; then
             echo "cache-hit=true" >> $GITHUB_OUTPUT
           else
+            rm -rf -- "${JDK_DIR}"
             echo "cache-hit=false" >> $GITHUB_OUTPUT
+            # An invalid EXACT-key entry cannot be overwritten in place: the
+            # repair must be published under a rotated key that test jobs'
+            # restore-keys prefix still matches.
+            if [ "${{ steps.cache-jdk.outputs.cache-hit }}" = "true" ]; then
+              echo "key_suffix=-fixed" >> $GITHUB_OUTPUT
+            fi
+          fi
+      - name: Try restore repaired JDK cache ${{ matrix.java_variant }}
+        if: steps.check-cache.outputs.key_suffix != ''
+        id: cache-jdk-fixed
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ env.JDKS_DIR }}/jdk${{ matrix.java_variant }}
+          # Exact -fixed key only: a prefix fallback could restore a
+          # different pin's entry over the requested one.
+          key: jdk${{matrix.java_variant }}-aarch64--${{ contains(matrix.java_variant, 'zing') && hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh', 'utils/install-zing.sh') || hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}${{ steps.check-cache.outputs.key_suffix }}
+          enableCrossOsArchive: true
+      - name: Is the restored JDK usable?
+        id: check-cache-final
+        run: |
+          # The verdict the install/save steps act on: a published
+          # repair (-fixed key) or a repaired install counts as a hit.
+          JDK_DIR="jdks/jdk${{ matrix.java_variant }}"
+          cache_hit=false
+          if [ -d "${JDK_DIR}" ] && [ -x "${JDK_DIR}/bin/java" ]; then
+            cache_hit=true
+          fi
+          if [ "${cache_hit}" = "true" ] && [[ "${{ matrix.java_variant }}" == *-zing ]]; then
+            ZING_VARIANT="${{ matrix.java_variant }}"
+            EXPECTED_SHA=$(./utils/install-zing.sh --print-sha256 \
+              --version="${ZING_VARIANT%-zing}" --arch="aarch64")
+            if [ "$(cat "${JDK_DIR}/.zing-sha256" 2>/dev/null || true)" != "${EXPECTED_SHA}" ]; then
+              cache_hit=false
+            fi
+          fi
+          echo "cache-hit=${cache_hit}" >> $GITHUB_OUTPUT
+          # A repair entry that EXISTS (exact -fixed restore) but fails its
+          # own validation cannot be replaced in place: the reinstall below
+          # saves under an occupied key, so the entry keeps shadowing repairs
+          # until a cache eviction removes it. A standalone refresh has no
+          # downstream retry, so it must fail; a workflow_call run tolerates
+          # it (downstream cells retry there). An ABSENT repair cache is
+          # fine: the install below creates it.
+          if [ "${cache_hit}" = "false" ] && [ -n "${{ steps.check-cache.outputs.key_suffix }}" ] &&
+             [ "${{ steps.cache-jdk-fixed.outputs.cache-hit }}" = "true" ]; then
+            echo "::warning::JDK cache entry and its repair are both unusable for ${{ matrix.java_variant }}; a cache eviction is required before this entry can be repaired in place" >> $GITHUB_STEP_SUMMARY
+            echo "::error::JDK cache entry and its repair are both unusable for ${{ matrix.java_variant }}; a cache eviction is required"
+            # The tolerance is Zing-only by contract: non-Zing variants
+            # have no local-install fallback, so continuing here would
+            # hand downstream cells the same unusable entry to rediscover.
+            if [ "${{ inputs.tolerate_zing_cache_failure }}" != "true" ] ||
+               [[ "${{ matrix.java_variant }}" != *-zing ]]; then
+              exit 1
+            fi
           fi
       - name: Setup OS
-        if: steps.check-cache.outputs.cache-hit != 'true'
+        if: steps.check-cache-final.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update -y
           sudo apt-get install -y curl zip unzip
       - name: Download SDKMAN! from Artifact
-        if: steps.check-cache.outputs.cache-hit != 'true'
+        if: steps.check-cache-final.outputs.cache-hit != 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: sdkman-installation-aarch64${{ inputs.artifact_suffix && '-' || '' }}${{ inputs.artifact_suffix }}
           path: sdkman
       - name: Install JDK ${{ matrix.java_variant }}
-        if: steps.check-cache.outputs.cache-hit != 'true'
+        if: steps.check-cache-final.outputs.cache-hit != 'true'
         run: |
           mv $GITHUB_WORKSPACE/sdkman ~/.sdkman
           mkdir -p ~/.sdkman/ext # Create ext directory; it is empty and not uploaded
@@ -316,12 +561,12 @@ jobs:
           prepareJdk ${{ matrix.java_variant }} aarch64
 
       - name: Save JDK ${{ matrix.java_variant }} cache
-        if: steps.check-cache.outputs.cache-hit != 'true'
+        if: steps.check-cache-final.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ${{ env.JDKS_DIR }}/jdk${{ matrix.java_variant }}
-          key: jdk${{matrix.java_variant }}-aarch64--${{ hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}
+          key: jdk${{matrix.java_variant }}-aarch64--${{ contains(matrix.java_variant, 'zing') && hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh', 'utils/install-zing.sh') || hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}${{ steps.check-cache.outputs.key_suffix }}
           enableCrossOsArchive: true
 
   cache-aarch64-musl:
@@ -352,14 +597,92 @@ jobs:
       - name: Is JDK cached?
         id: check-cache
         run: |
-          if [ -d "jdks" ]; then
+          # A restore can create jdks/ but leave the requested JDK absent or
+          # incomplete: only a usable JDK counts as a hit, and a partial
+          # restore is dropped so it cannot block the installer as unmanaged
+          # non-empty content.
+          JDK_DIR="jdks/jdk${{ matrix.java_variant }}"
+          cache_hit=false
+          if [ -d "${JDK_DIR}" ] && [ -x "${JDK_DIR}/bin/java" ]; then
+            cache_hit=true
+          fi
+          # A Zing entry without the pinned marker is unusable downstream:
+          # setup_cached_java rejects it and every test job re-downloads.
+          # Surface it here so the refresh reinstalls (or fails) instead of
+          # reporting success over an invalid entry. Musl matrices carry no
+          # Zing variants, so this only runs in the glibc producers.
+          if [ "${cache_hit}" = "true" ] && [[ "${{ matrix.java_variant }}" == *-zing ]]; then
+            ZING_VARIANT="${{ matrix.java_variant }}"
+            EXPECTED_SHA=$(./utils/install-zing.sh --print-sha256 \
+              --version="${ZING_VARIANT%-zing}" --arch="aarch64")
+            if [ "$(cat "${JDK_DIR}/.zing-sha256" 2>/dev/null || true)" != "${EXPECTED_SHA}" ]; then
+              cache_hit=false
+            fi
+          fi
+          if [ "${cache_hit}" = "true" ]; then
             echo "cache-hit=true" >> $GITHUB_OUTPUT
           else
+            rm -rf -- "${JDK_DIR}"
             echo "cache-hit=false" >> $GITHUB_OUTPUT
+            # An invalid EXACT-key entry cannot be overwritten in place: the
+            # repair must be published under a rotated key that test jobs'
+            # restore-keys prefix still matches.
+            if [ "${{ steps.cache-jdk.outputs.cache-hit }}" = "true" ]; then
+              echo "key_suffix=-fixed" >> $GITHUB_OUTPUT
+            fi
+          fi
+      - name: Try restore repaired JDK cache ${{ matrix.java_variant }}
+        if: steps.check-cache.outputs.key_suffix != ''
+        id: cache-jdk-fixed
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ env.JDKS_DIR }}/jdk${{ matrix.java_variant }}
+          # Exact -fixed key only: a prefix fallback could restore a
+          # different pin's entry over the requested one.
+          key: jdk${{matrix.java_variant }}-aarch64-musl--${{ hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}${{ steps.check-cache.outputs.key_suffix }}
+          enableCrossOsArchive: true
+      - name: Is the restored JDK usable?
+        id: check-cache-final
+        run: |
+          # The verdict the install/save steps act on: a published
+          # repair (-fixed key) or a repaired install counts as a hit.
+          JDK_DIR="jdks/jdk${{ matrix.java_variant }}"
+          cache_hit=false
+          if [ -d "${JDK_DIR}" ] && [ -x "${JDK_DIR}/bin/java" ]; then
+            cache_hit=true
+          fi
+          if [ "${cache_hit}" = "true" ] && [[ "${{ matrix.java_variant }}" == *-zing ]]; then
+            ZING_VARIANT="${{ matrix.java_variant }}"
+            EXPECTED_SHA=$(./utils/install-zing.sh --print-sha256 \
+              --version="${ZING_VARIANT%-zing}" --arch="aarch64")
+            if [ "$(cat "${JDK_DIR}/.zing-sha256" 2>/dev/null || true)" != "${EXPECTED_SHA}" ]; then
+              cache_hit=false
+            fi
+          fi
+          echo "cache-hit=${cache_hit}" >> $GITHUB_OUTPUT
+          # A repair entry that EXISTS (exact -fixed restore) but fails its
+          # own validation cannot be replaced in place: the reinstall below
+          # saves under an occupied key, so the entry keeps shadowing repairs
+          # until a cache eviction removes it. A standalone refresh has no
+          # downstream retry, so it must fail; a workflow_call run tolerates
+          # it (downstream cells retry there). An ABSENT repair cache is
+          # fine: the install below creates it.
+          if [ "${cache_hit}" = "false" ] && [ -n "${{ steps.check-cache.outputs.key_suffix }}" ] &&
+             [ "${{ steps.cache-jdk-fixed.outputs.cache-hit }}" = "true" ]; then
+            echo "::warning::JDK cache entry and its repair are both unusable for ${{ matrix.java_variant }}; a cache eviction is required before this entry can be repaired in place" >> $GITHUB_STEP_SUMMARY
+            echo "::error::JDK cache entry and its repair are both unusable for ${{ matrix.java_variant }}; a cache eviction is required"
+            # The tolerance is Zing-only by contract: non-Zing variants
+            # have no local-install fallback, so continuing here would
+            # hand downstream cells the same unusable entry to rediscover.
+            if [ "${{ inputs.tolerate_zing_cache_failure }}" != "true" ] ||
+               [[ "${{ matrix.java_variant }}" != *-zing ]]; then
+              exit 1
+            fi
           fi
 
       - name: Install JDK ${{ matrix.java_variant }}
-        if: steps.check-cache.outputs.cache-hit != 'true'
+        if: steps.check-cache-final.outputs.cache-hit != 'true'
         shell: bash
         run: |
           source .github/scripts/java_setup.sh
@@ -367,10 +690,10 @@ jobs:
           prepareJdk ${{ matrix.java_variant }} aarch64-musl
 
       - name: Save JDK ${{ matrix.java_variant }} cache
-        if: steps.check-cache.outputs.cache-hit != 'true'
+        if: steps.check-cache-final.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ${{ env.JDKS_DIR }}/jdk${{ matrix.java_variant }}
-          key: jdk${{matrix.java_variant }}-aarch64-musl--${{ hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}
+          key: jdk${{matrix.java_variant }}-aarch64-musl--${{ hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}${{ steps.check-cache.outputs.key_suffix }}
           enableCrossOsArchive: true

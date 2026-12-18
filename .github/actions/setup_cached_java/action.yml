@@ -31,6 +31,11 @@ runs:
         with:
           path: |
             jdks/${{ steps.infer_build_jdk.outputs.build_jdk }}
+          # glibc build JDK (jdk21): its producer hashes the installer; the
+          # musl build JDK (jdk21-librca) producer does not.
+          # The build JDK producer (plain jdk21) never hashes the installer,
+          # so this restore key must not either — a Zing-scoped hash would
+          # miss the exact key and a prefix could restore an older build JDK.
           key: ${{ steps.infer_build_jdk.outputs.build_jdk }}-${{ inputs.arch }}--${{ hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}
           restore-keys: |
             ${{ steps.infer_build_jdk.outputs.build_jdk }}-${{ inputs.arch }}--
@@ -41,23 +46,120 @@ runs:
         with:
           path: |
             jdks/jdk${{ inputs.version }}
-          key: jdk${{ inputs.version }}-${{ inputs.arch }}--${{ hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}
+          # The installer hash only for glibc inputs: the glibc cache
+          # producers (cache_java.yml glibc jobs) hash it for every JDK, the
+          # musl producers do not — a mismatched hash would make every exact
+          # match impossible and fall back to a prefix of a different pin.
+          key: jdk${{ inputs.version }}-${{ inputs.arch }}--${{ (contains(inputs.arch, '-musl') || !contains(inputs.version, '-zing')) && hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') || hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh', 'utils/install-zing.sh') }}
           restore-keys: |
             jdk${{ inputs.version }}-${{ inputs.arch }}--
           enableCrossOsArchive: true
+      # A cache producer may have published a repaired entry under the
+      # rotated -fixed key (GitHub cannot overwrite an existing cache entry).
+      # Restore it over whatever the plain key delivered so the repaired
+      # content wins; when no repair exists this is a no-op. Skipped when the
+      # build JDK IS the test JDK — the restore below covers that path.
+      # A broken restore must not be promoted: only a primary JDK that
+      # failed its own check is replaced by a repair entry. A healthy
+      # primary is left untouched, so a stale unusable -fixed entry can
+      # never overwrite working Java.
+      - name: Check restored JDKs
+        id: primary_check
+        shell: bash
+        run: |
+          build_ok=false
+          test_ok=false
+          [ -x "jdks/${{ steps.infer_build_jdk.outputs.build_jdk }}/bin/java" ] && build_ok=true
+          TEST_JDK_DIR="jdks/jdk${{ inputs.version }}"
+          if [ -x "${TEST_JDK_DIR}/bin/java" ]; then
+            test_ok=true
+            # A Zing primary without the pinned marker is unusable downstream:
+            # treat it as broken so the repair restore gets its chance.
+            if [[ "${{ inputs.version }}" == *-zing ]]; then
+              ZING_VERSION="${{ inputs.version }}"
+              EXPECTED_SHA=$(./utils/install-zing.sh --print-sha256 \
+                --version="${ZING_VERSION%-zing}" --arch="${{ inputs.arch }}")
+              if [ "$(cat "${TEST_JDK_DIR}/.zing-sha256" 2>/dev/null || true)" != "${EXPECTED_SHA}" ]; then
+                test_ok=false
+              fi
+            fi
+          fi
+          echo "build_ok=${build_ok}" >> $GITHUB_OUTPUT
+          echo "test_ok=${test_ok}" >> $GITHUB_OUTPUT
+      - name: Clear broken build JDK
+        if: ${{ steps.primary_check.outputs.build_ok != 'true' && inputs.version != '21' && inputs.version != '21-librca' }}
+        shell: bash
+        run: rm -rf "jdks/${{ steps.infer_build_jdk.outputs.build_jdk }}"
+      - name: Prefer repaired build JDK cache [${{ inputs.arch }}]
+        if: ${{ steps.primary_check.outputs.build_ok != 'true' && inputs.version != '21' && inputs.version != '21-librca' }}
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: |
+            jdks/${{ steps.infer_build_jdk.outputs.build_jdk }}
+          key: ${{ steps.infer_build_jdk.outputs.build_jdk }}-${{ inputs.arch }}--${{ hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') }}-fixed
+          enableCrossOsArchive: true
+      - name: Clear broken test JDK
+        if: ${{ steps.primary_check.outputs.test_ok != 'true' }}
+        shell: bash
+        run: rm -rf "jdks/jdk${{ inputs.version }}"
+      - name: Prefer repaired JDK cache ${{ inputs.version }} [${{ inputs.arch }}]
+        if: ${{ steps.primary_check.outputs.test_ok != 'true' }}
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: |
+            jdks/jdk${{ inputs.version }}
+          # Exact -fixed key only: a prefix fallback could overwrite a valid
+          # exact restore with a different pin's entry.
+          key: jdk${{ inputs.version }}-${{ inputs.arch }}--${{ (contains(inputs.arch, '-musl') || !contains(inputs.version, '-zing')) && hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh') || hashFiles('.github/workflows/cache_java.yml', '.github/scripts/java_setup.sh', 'utils/install-zing.sh') }}-fixed
+          enableCrossOsArchive: true
+      # After any repair restore: a JDK that is still broken must fail the
+      # job loudly instead of being exported as JAVA_HOME/JAVA_TEST_HOME.
+      - name: Validate restored JDKs
+        shell: bash
+        run: |
+          ok=true
+          [ -x "jdks/${{ steps.infer_build_jdk.outputs.build_jdk }}/bin/java" ] || { echo "::error::Restored build JDK cache entry is unusable; refresh the JDK cache"; ok=false; }
+          if ! [[ "${{ inputs.version }}" == *-zing ]]; then
+            [ -x "jdks/jdk${{ inputs.version }}/bin/java" ] || { echo "::error::Restored JDK cache entry for ${{ inputs.version }} is unusable; refresh the JDK cache"; ok=false; }
+          fi
+          [ "$ok" = "true" ] || exit 1
+      - name: Validate Zing JDK
+        if: endsWith(inputs.version, '-zing')
+        shell: bash
+        run: |
+          # Runs on exact hits too: a restore can leave a directory with a
+          # stale marker or no bin/java, and that must never be exported as
+          # JAVA_TEST_HOME. The installer repairs every such state.
+          ZING_VERSION="${{ inputs.version }}"
+          ZING_DEST="jdks/jdk${ZING_VERSION}"
+          EXPECTED_SHA=$(./utils/install-zing.sh --print-sha256 \
+            --version="${ZING_VERSION%-zing}" --arch="${{ inputs.arch }}")
+          if [ "$(cat "${ZING_DEST}/.zing-sha256" 2>/dev/null || true)" != "${EXPECTED_SHA}" ] ||
+             [ ! -x "${ZING_DEST}/bin/java" ]; then
+            # A prefix restore can leave an unmarked directory; the installer
+            # refuses to replace unmanaged content, so drop the incomplete
+            # restore first — a managed install keeps its marker file.
+            if [ -d "${ZING_DEST}" ] && [ ! -f "${ZING_DEST}/.zing-sha256" ]; then
+              rm -rf "${ZING_DEST}"
+            fi
+            ./utils/install-zing.sh --version="${ZING_VERSION%-zing}" \
+              --arch="${{ inputs.arch }}" --libc=glibc \
+              --dest="${ZING_DEST}"
+          fi
       - name: JDK cache miss
         if: steps.cache_jdk.outputs.cache-hit != 'true' || steps.cache_build_jdk.outputs.cache-hit != 'true'
         shell: bash
         run: |
           # well, the cache-hit is not alway set to 'true', even when cache is hit (but it is not freshly recreated, whatever that means)
-          if [ ! -d "jdks/jdk${{ inputs.version }}" ]; then
+          # Zing versions are handled by the Validate Zing JDK step above.
+          if [[ "${{ inputs.version }}" != *-zing ]] && [ ! -d "jdks/jdk${{ inputs.version }}" ]; then
             OWNER=${{ github.repository_owner }}
             REPO=${{ github.event.repository.name }}
             BRANCH=${{ github.ref_name }}
             WORKFLOW="cache_java.yml"
-    
+
             URL="https://github.com/$OWNER/$REPO/actions/workflows/$WORKFLOW"
-              
+
             echo "### ⚠️ JDK Cache Miss Detected" >> $GITHUB_STEP_SUMMARY
             echo "🛠️ [Click here and select ${BRANCH} branch to manually refresh the cache](<$URL>)" >> $GITHUB_STEP_SUMMARY
             exit 1
