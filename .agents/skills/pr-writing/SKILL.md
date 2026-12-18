@@ -13,8 +13,9 @@ applies to descriptions only.
 
 Take counts, sizes, test totals and timings from a command's output, a saved log or a
 CI result for the current candidate, never from memory, and name that source. Naming
-the source is not a tool-run narrative. When the candidate changes, update the numbers
-or say they are from an earlier commit.
+the source is not a tool-run narrative. When the candidate changes, update the numbers,
+say they are from an earlier commit, or name their
+[carry-over](../../../doc/WorkTracking.md#carry-forward).
 
 ## PR descriptions and comments
 

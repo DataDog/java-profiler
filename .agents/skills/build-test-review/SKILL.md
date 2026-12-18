@@ -97,11 +97,14 @@ for the build. The `ticket-writing` skill applies to every ticket edit and comme
       and its round limit takes precedence over this loop.
    4. Run S3 only after a review round that left no Critical or High finding open. A
       failed check goes to a new S1 run like a finding, its fix goes to S2, and then S3
-      runs again.
+      runs again for each check whose result does not carry forward.
 
-   Evidence binds to a commit. After each new commit, every earlier S3 result is
-   `inconclusive` for the new candidate until S3 runs on it. After each step, update
-   the checklist on the ticket.
+   Evidence binds to a commit. After each new commit, the orchestrator decides for
+   each earlier S3 result whether it
+   [carries forward](../../../doc/WorkTracking.md#carry-forward), and records each
+   carry-over on the ticket. Every other earlier S3 result, except a `blocked` one, is
+   stale under that rule until S3 runs on it. After each step, update the checklist on
+   the ticket.
 
 5. **Stops.** Stop and ask the engineer when:
    - a finding or a test result needs a change to the accepted Design or acceptance
@@ -109,8 +112,8 @@ for the build. The `ticket-writing` skill applies to every ticket edit and comme
      `work-planning` says, then continue;
    - a sub-session reports a required check as `blocked`, or as `inconclusive` after
      running it on the current candidate. A result that is only stale under step 4
-     does not count. Do not close until each required check has passed, or the
-     engineer accepts the gap;
+     does not count, and a carried-forward result is current. Do not close until each
+     required check has passed, or the engineer accepts the gap;
    - the round limit of the `pre-pr-review` Findings step is reached;
    - the next run is likely to exceed the `pre-pr-review`
      [Cost](../pre-pr-review/SKILL.md#review-cost) budget;
