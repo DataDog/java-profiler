@@ -151,7 +151,6 @@ log=$(cat "$STUB_LOG")
 expect_contains "coverage task" "$log" "./gradlew -PCI -PenableCoverage :ddprof-lib:coverageReport --no-daemon"
 expect_not_contains "coverage skips no gtests" "$log" "-Pskip-gtest"
 expect_not_contains "coverage run does not use the Gradle build cache" "$log" "--build-cache"
-plain_out="$TEMP_DIR/plain-out"
 run_script "$REPO" --libc=glibc --jdk=21 >/dev/null
 expect_contains "a regular run keeps the Gradle build cache" "$(cat "$STUB_LOG")" "--no-daemon --parallel --no-watch-fs --build-cache"
 expect_contains "coverage out mount" "$log" "$out_dir:/coverage-out"
@@ -669,7 +668,7 @@ mkdir -p "$EXP/ddprof-lib/build/reports/coverage/cpp/locked"
 echo x > "$EXP/ddprof-lib/build/reports/coverage/cpp/locked/hidden.json"
 chmod 000 "$EXP/ddprof-lib/build/reports/coverage/cpp/locked"
 if [[ -r "$EXP/ddprof-lib/build/reports/coverage/cpp/locked/hidden.json" ]]; then
-  : # running as a user that ignores permissions: the case cannot be built
+  echo "SKIP: unreadable-directory export case (permissions are ignored for this user)"
 else
   if out=$(export_cell --out="$TEMP_DIR/exp-locked" --gradle-exit=0 --since="$EXP/run-start"); then
     fail "an unreadable report directory did not stop the export"
@@ -679,6 +678,7 @@ else
   fi
 fi
 chmod 755 "$EXP/ddprof-lib/build/reports/coverage/cpp/locked"
+rm -r "$EXP/ddprof-lib/build/reports/coverage/cpp/locked"
 
 if out=$(export_cell --out="$TEMP_DIR/exp-since2" --gradle-exit=0 --since="$EXP/no-such-file"); then fail "a missing --since file was accepted"; else expect_contains "since must exist" "$out" "--since must name an existing file"; fi
 
