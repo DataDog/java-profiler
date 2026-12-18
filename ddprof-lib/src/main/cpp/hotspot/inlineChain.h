@@ -10,7 +10,7 @@
 // own PcDesc and the next one by address may belong to another inlined method, so only the
 // outer methods shared with the PcDesc below are reported. Scope is ScopeDesc or a test fake.
 
-constexpr int kMaxLeafChain = 32;
+constexpr int kMaxLeafChain = 16;
 
 struct InlineFrame {
     void* method;

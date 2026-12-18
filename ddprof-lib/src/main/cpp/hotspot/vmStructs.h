@@ -1345,7 +1345,7 @@ static inline bool startsWith(const char* s, const char (&pattern)[N]) {
 
 // The scope offsets around a pc in an nmethod's PcDesc table.
 struct ScopeLookup {
-    int offset;      // PcDesc at pc, else the next one by address; -1 if none
+    int offset;      // PcDesc at pc, else the next one by address; -1 or 0 if none
     int before;      // PcDesc below pc when none is at it; -1 if none
     bool inexact;    // no PcDesc at pc: offset is the next one by address
 };
