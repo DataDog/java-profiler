@@ -1992,6 +1992,15 @@ Error Profiler::start(Arguments &args, bool reset) {
     _thread_info.clearAll();
   }
 
+  // Reconcile the retained java-tid map BEFORE any writer is exposed: the
+  // map survives the reset above, and a thread that died since the last
+  // reap can leave a mapping whose native tid a concurrent
+  // recordQueueEnd0() would resolve to the recycled replacement. Runs on
+  // the Java caller thread, before _jfr.start() reopens the recording; the
+  // later reap after thread events are enabled catches deaths inside the
+  // enable window.
+  reapJavaToNativeAgainstLiveThreads();
+
   // Storage stop() or the reset above released. After Counters::reset(), so
   // the storage counters count exactly this allocation.
   if (!acquireRecordingMemory()) {
