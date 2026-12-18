@@ -315,13 +315,15 @@ def _repo_url(client):
     return "https://github.com/" + client.repo
 
 
-def _scoped_members(open_prs, sha):
-    """The PRs of one open-``main``-PR listing whose head is ``sha``, or
-    None when a record is malformed.
+def scoped_members(open_prs, sha, base_matches=None):
+    """The PRs of one open-PR listing this gate evaluates for ``sha`` —
+    head ``sha``, and, when ``base_matches`` is given, a base passing the
+    predicate — or None when a record is malformed.
 
-    A record with a missing or malformed head SHA cannot be scoped to this
-    SHA: skipping it would leave its sensitive change unchecked, so it
-    fails the whole snapshot.
+    A record with a missing or malformed head SHA or base cannot be scoped
+    to this SHA: skipping it would leave its change unchecked, so it fails
+    the whole snapshot. The companion gates share this filter so their
+    fail-closed record validation cannot drift apart.
     """
     members = []
     for pr in open_prs:
@@ -332,8 +334,24 @@ def _scoped_members(open_prs, sha):
             return None
         if head.get("sha") != sha:
             continue
+        base = pr.get("base")
+        base_ref = base.get("ref") if isinstance(base, dict) else None
+        if not isinstance(base_ref, str):
+            return None
+        if base_matches is not None and not base_matches(base_ref):
+            continue
         members.append(pr)
     return members
+
+
+def member_set_changed(relisted, members):
+    """True when the re-listed scoped set no longer carries exactly the
+    evaluated members. A PR that joined or left the scope after the first
+    listing makes the decision inputs stale: the caller must fail closed
+    instead of publishing success."""
+    evaluated = sorted(str(pr.get("number")) for pr in members)
+    fresh = sorted(str(pr.get("number")) for pr in relisted)
+    return fresh != evaluated
 
 
 def evaluate_sha(sha, client, patterns):
@@ -351,7 +369,7 @@ def evaluate_sha(sha, client, patterns):
         open_prs = client.list_open_main_prs()
     except (gate.ApiError, gate.RateLimitError):
         return ("failure", "failure", "cannot evaluate: pulls read failed", None)
-    members = _scoped_members(open_prs, sha)
+    members = scoped_members(open_prs, sha)
     if members is None:
         return ("failure", "failure", "cannot evaluate: malformed PR record", None)
     # The roster is immutable for this evaluation (the publish job reads a
@@ -517,14 +535,13 @@ def evaluate_sha(sha, client, patterns):
     # retargeted to main while sharing this head SHA). Re-list the complete
     # scoped set and require it to equal the evaluated one before success.
     try:
-        relisted = _scoped_members(client.list_open_main_prs(), sha)
+        relisted = scoped_members(client.list_open_main_prs(), sha)
     except (gate.ApiError, gate.RateLimitError):
         return ("failure", "failure",
                 "cannot evaluate: pulls revalidation failed", None)
     if relisted is None:
         return ("failure", "failure", "cannot evaluate: malformed PR record", None)
-    if sorted(map(str, (pr.get("number") for pr in relisted))) != sorted(
-            str(pr["number"]) for pr in members):
+    if member_set_changed(relisted, members):
         return ("failure", "failure",
                 "cannot evaluate: PR set changed during evaluation", None)
     return ("success", "success", "sensitive-path owner review satisfied", None)

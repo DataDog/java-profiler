@@ -473,6 +473,22 @@ class EvaluateShaTest(unittest.TestCase):
         self.assertEqual(state, "failure")
         self.assertIn("malformed PR record", description)
 
+    def test_malformed_relisted_head_fails_closed(self):
+        # A relisted record without a usable head SHA cannot be scoped to
+        # the evaluated commit: skipping it would leave its sensitive
+        # change unchecked, so the whole re-list fails.
+        record = pr(101)
+        record["head"] = {}
+        transport = testlib.FakeTransport([
+            FakeResponse(200, [pr(101)]),
+            FakeResponse(200, compare_page("doc/README.md")),
+            FakeResponse(200, pr(101)),
+            FakeResponse(200, [record]),
+        ])
+        kind, state, description, _ = self.evaluate(transport)
+        self.assertEqual(state, "failure")
+        self.assertIn("malformed PR record", description)
+
     def test_fork_head_fails_closed(self):
         transport = testlib.FakeTransport([
             FakeResponse(200, [pr(101, fork=True)]),
