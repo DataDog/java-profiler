@@ -452,6 +452,310 @@ TEST_F(ReferenceChainsBfsTest, RetrySequenceWindowRecognizesEverySequenceAttempt
     tracker->stop();
 }
 
+// Static-sweep retries widen their recognized-stamp window to the whole retry sequence using full
+// 32-bit attempt ids, so stale stamps from an earlier lap never alias into a later retry window.
+TEST_F(ReferenceChainsBfsTest, StaticSweepRetrySequenceWindowRecognizesEverySequenceAttempt) {
+    Arguments args;
+    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=1000"));
+    ReferenceChainTracker *tracker = ReferenceChainTracker::instance();
+    ASSERT_FALSE(tracker->start(args));
+    FrontierTable *frontier = tracker->frontierTable();
+
+    constexpr u32 kBit = FrontierRootReport::STATIC_SWEEP_ATTEMPT_BIT;
+
+    // Root-attached entry: stamped in attempt 10, still suppressed in attempt 12 (2 retries later).
+    const jlong root_tag = 21111;
+    insertAnchorEntry(frontier, root_tag, 0, JVMTI_HEAP_REFERENCE_STATIC_FIELD);
+    frontier->markRootReportObserved(
+        root_tag, JVMTI_HEAP_REFERENCE_STATIC_FIELD, kBit | 10U,
+        /*static_sweep=*/true);
+    EXPECT_TRUE(frontier->rootReportCompleted(
+        root_tag, JVMTI_HEAP_REFERENCE_STATIC_FIELD, false, kBit | 12U,
+        kBit | 11U, true, nullptr, /*static_sweep=*/true,
+        /*retry_base_id=*/kBit | 10U));
+    EXPECT_FALSE(frontier->rootReportCompleted(
+        root_tag, JVMTI_HEAP_REFERENCE_STATIC_FIELD, false, kBit | 12U,
+        kBit | 11U, true, nullptr, /*static_sweep=*/true, /*retry_base_id=*/0));
+    EXPECT_FALSE(frontier->rootReportCompleted(
+        root_tag, JVMTI_HEAP_REFERENCE_STATIC_FIELD, false, kBit | 12U,
+        kBit | 11U, false, nullptr, /*static_sweep=*/true,
+        /*retry_base_id=*/kBit | 10U));
+
+    // Stale stamp from an earlier lap whose low 16 bits fall inside a later retry window
+    // (10 mod 65,535 inside 65,544..65,547 -> 9..12): must NOT suppress, and an evicted holder
+    // carrying that stale stamp must be re-enlisted through heapReferenceCallback + flush.
+    EXPECT_FALSE(frontier->rootReportCompleted(
+        root_tag, JVMTI_HEAP_REFERENCE_STATIC_FIELD, false, kBit | 65547U,
+        kBit | 65546U, true, nullptr, /*static_sweep=*/true,
+        /*retry_base_id=*/kBit | 65544U))
+        << "a stale stamp from an earlier lap must not alias into a later retry window";
+    ASSERT_FALSE(AnchorAcc::anchorIndexContainsForTest(root_tag));
+    {
+        AnchorScopedPass retry(tracker, frontier);
+        retry.ctx.static_field_seed = true;
+        retry.ctx.root_report_retry_base_id = kBit | 65544U;
+        retry.ctx.root_report_previous_attempt_id = kBit | 65546U;
+        retry.ctx.root_report_attempt_id = kBit | 65547U;
+        retry.ctx.root_report_retrying_incomplete = true;
+        jlong reported = root_tag;
+        EXPECT_EQ(JVMTI_VISIT_OBJECTS, retry.staticEdge(&reported));
+        EXPECT_EQ(1u, AnchorAcc::journalCountForTest())
+            << "evicted holder with a stale matching 16-bit bucket must stage re-enlistment";
+        retry.scope.flush();
+    }
+    EXPECT_TRUE(AnchorAcc::anchorIndexContainsForTest(root_tag))
+        << "evicted holder with a stale earlier-lap stamp must be re-enlisted";
+
+    // Chain-attached entry: same 32-bit sequence window.
+    const jlong chain_tag = 21120;
+    insertAnchorEntry(frontier, chain_tag, root_tag,
+                      JVMTI_HEAP_REFERENCE_STACK_LOCAL);
+    frontier->markRootReportObserved(
+        chain_tag, JVMTI_HEAP_REFERENCE_STATIC_FIELD, kBit | 20U,
+        /*static_sweep=*/true);
+    EXPECT_TRUE(frontier->rootReportCompleted(
+        chain_tag, JVMTI_HEAP_REFERENCE_STATIC_FIELD, false, kBit | 22U,
+        kBit | 21U, true, nullptr, /*static_sweep=*/true,
+        /*retry_base_id=*/kBit | 20U));
+    EXPECT_FALSE(frontier->rootReportCompleted(
+        chain_tag, JVMTI_HEAP_REFERENCE_STATIC_FIELD, false, kBit | 22U,
+        kBit | 21U, true, nullptr, /*static_sweep=*/true, /*retry_base_id=*/0));
+    EXPECT_FALSE(frontier->rootReportCompleted(
+        chain_tag, JVMTI_HEAP_REFERENCE_STATIC_FIELD, false, kBit | 22U,
+        kBit | 21U, false, nullptr, /*static_sweep=*/true,
+        /*retry_base_id=*/kBit | 20U));
+    EXPECT_FALSE(frontier->rootReportCompleted(
+        chain_tag, JVMTI_HEAP_REFERENCE_STATIC_FIELD, false, kBit | 65557U,
+        kBit | 65556U, true, nullptr, /*static_sweep=*/true,
+        /*retry_base_id=*/kBit | 65554U));
+
+    // Reparenting a root-attached entry to chain-attached via improveChain() clears the
+    // static-sweep stamp so an in-flight retry stages AT_RISK instead of suppressing it.
+    const jlong reparent_parent = 21130;
+    const jlong reparent_holder = 21131;
+    insertAnchorEntry(frontier, reparent_parent, 0,
+                      JVMTI_HEAP_REFERENCE_STATIC_FIELD);
+    insertAnchorEntry(frontier, reparent_holder, 0,
+                      JVMTI_HEAP_REFERENCE_STATIC_FIELD);
+    frontier->markRootReportObserved(
+        reparent_holder, JVMTI_HEAP_REFERENCE_STATIC_FIELD, kBit | 30U,
+        /*static_sweep=*/true);
+    ASSERT_TRUE(frontier->rootReportCompleted(
+        reparent_holder, JVMTI_HEAP_REFERENCE_STATIC_FIELD, false, kBit | 31U,
+        kBit | 30U, true, nullptr, /*static_sweep=*/true,
+        /*retry_base_id=*/kBit | 30U));
+    ASSERT_TRUE(frontier->improveChain(
+        reparent_holder, reparent_parent, 0, 1, 0, -1,
+        JVMTI_HEAP_REFERENCE_FIELD, 0));
+    EXPECT_FALSE(frontier->rootReportCompleted(
+        reparent_holder, JVMTI_HEAP_REFERENCE_STATIC_FIELD, false, kBit | 31U,
+        kBit | 30U, true, nullptr, /*static_sweep=*/true,
+        /*retry_base_id=*/kBit | 30U))
+        << "improveChain() reparenting must clear the prior root-attached sweep stamp";
+    {
+        AnchorScopedPass retry(tracker, frontier);
+        retry.ctx.static_field_seed = true;
+        retry.ctx.root_report_retry_base_id = kBit | 30U;
+        retry.ctx.root_report_previous_attempt_id = kBit | 30U;
+        retry.ctx.root_report_attempt_id = kBit | 31U;
+        retry.ctx.root_report_retrying_incomplete = true;
+        jlong reported = reparent_holder;
+        EXPECT_EQ(JVMTI_VISIT_OBJECTS, retry.staticEdge(&reported));
+        EXPECT_EQ(1u, AnchorAcc::journalCountForTest())
+            << "reparented holder must stage AT_RISK on the retry instead of being suppressed";
+    }
+
+    // A chain-attached holder unclassified on attempt 1 stages only AT_RISK; after reconciliation
+    // marks its class as a container and attempt 2 overflows before visiting it, attempt 3 stages
+    // REENLIST_ELIGIBLE (not AT_RISK), and attempt 4 suppresses both actions.
+    {
+        std::vector<AnchorAcc::AtRiskAnchor> prior;
+        AnchorAcc::drainStaticAnchorFifoForTest(16, prior);
+    }
+    const jlong late_container = 21140;
+    const jlong late_container_class = -21140;
+    insertAnchorEntry(frontier, late_container, reparent_parent,
+                      JVMTI_HEAP_REFERENCE_STACK_LOCAL, late_container_class);
+    {
+        AnchorScopedPass attempt1(tracker, frontier);
+        attempt1.ctx.static_field_seed = true;
+        attempt1.ctx.root_report_attempt_id = kBit | 40U;
+        jlong reported = late_container;
+        EXPECT_EQ(JVMTI_VISIT_OBJECTS,
+                  AnchorAcc::reportStaticFieldEdgeForTest(
+                      -555, &reported, &attempt1.ctx, late_container_class));
+        EXPECT_EQ(1u, AnchorAcc::journalCountForTest());
+        attempt1.scope.flush();
+    }
+    EXPECT_FALSE(AnchorAcc::anchorIndexContainsForTest(late_container))
+        << "unclassified chain-attached holder must not be indexed on attempt 1";
+    {
+        std::vector<AnchorAcc::AtRiskAnchor> drained;
+        ASSERT_EQ(1, AnchorAcc::drainStaticAnchorFifoForTest(16, drained));
+        EXPECT_EQ(late_container, drained[0].tag);
+    }
+    // Reconciliation classifies the holder's class as a container; attempt 2 overflows before
+    // revisiting it, so attempt 3 enters with the attempt-1 AT_RISK-only stamp still in window.
+    AnchorAcc::primeClassShapeForTest(late_container_class, /*container=*/true);
+    {
+        AnchorScopedPass attempt3(tracker, frontier);
+        attempt3.ctx.static_field_seed = true;
+        attempt3.ctx.root_report_retry_base_id = kBit | 40U;
+        attempt3.ctx.root_report_previous_attempt_id = kBit | 41U;
+        attempt3.ctx.root_report_attempt_id = kBit | 42U;
+        attempt3.ctx.root_report_retrying_incomplete = true;
+        jlong reported = late_container;
+        EXPECT_EQ(JVMTI_VISIT_OBJECTS,
+                  AnchorAcc::reportStaticFieldEdgeForTest(
+                      -555, &reported, &attempt3.ctx, late_container_class));
+        EXPECT_EQ(1u, AnchorAcc::journalCountForTest())
+            << "newly eligible holder must stage REENLIST_ELIGIBLE on retry";
+        attempt3.scope.flush();
+    }
+    EXPECT_TRUE(AnchorAcc::anchorIndexContainsForTest(late_container))
+        << "reclassified holder must enter persistent anchor rotation on retry";
+    {
+        std::vector<AnchorAcc::AtRiskAnchor> drained;
+        EXPECT_EQ(0, AnchorAcc::drainStaticAnchorFifoForTest(16, drained))
+            << "attempt 3 must not restage AT_RISK that attempt 1 already observed";
+    }
+    // Once both AT_RISK and REENLIST_ELIGIBLE have been observed in the sequence, attempt 4
+    // suppresses both actions.
+    {
+        AnchorScopedPass attempt4(tracker, frontier);
+        attempt4.ctx.static_field_seed = true;
+        attempt4.ctx.root_report_retry_base_id = kBit | 40U;
+        attempt4.ctx.root_report_previous_attempt_id = kBit | 42U;
+        attempt4.ctx.root_report_attempt_id = kBit | 43U;
+        attempt4.ctx.root_report_retrying_incomplete = true;
+        jlong reported = late_container;
+        EXPECT_EQ(JVMTI_VISIT_OBJECTS,
+                  AnchorAcc::reportStaticFieldEdgeForTest(
+                      -555, &reported, &attempt4.ctx, late_container_class));
+        EXPECT_EQ(0u, AnchorAcc::journalCountForTest())
+            << "attempt 4 must suppress once both AT_RISK and REENLIST_ELIGIBLE were observed";
+    }
+
+    // Symmetric case: a chain-attached container whose AT_RISK per-class quota is full on attempt 1
+    // stages only REENLIST_ELIGIBLE; once FIFO capacity reopens, a retry stages AT_RISK without
+    // re-enlisting the evicted holder, and a further retry suppresses both.
+    const jlong late_at_risk = 21141;
+    const jlong late_at_risk_class = -21141;
+    AnchorAcc::primeClassShapeForTest(late_at_risk_class, /*container=*/true);
+    insertAnchorEntry(frontier, late_at_risk, reparent_parent,
+                      JVMTI_HEAP_REFERENCE_STACK_LOCAL, late_at_risk_class);
+    for (u32 i = 0; i < AnchorAcc::kAtRiskPerKlassCap; i++) {
+        AnchorAcc::pushStaticAnchorFifoForTest(21150 + (jlong)i, 0);
+    }
+    {
+        AnchorScopedPass attempt1(tracker, frontier);
+        attempt1.ctx.static_field_seed = true;
+        attempt1.ctx.root_report_attempt_id = kBit | 50U;
+        jlong reported = late_at_risk;
+        EXPECT_EQ(JVMTI_VISIT_OBJECTS,
+                  AnchorAcc::reportStaticFieldEdgeForTest(
+                      -555, &reported, &attempt1.ctx, late_at_risk_class));
+        EXPECT_EQ(1u, AnchorAcc::journalCountForTest());
+        attempt1.scope.flush();
+    }
+    EXPECT_TRUE(AnchorAcc::anchorIndexContainsForTest(late_at_risk));
+    {
+        std::vector<AnchorAcc::AtRiskAnchor> drained;
+        ASSERT_EQ((int)AnchorAcc::kAtRiskPerKlassCap,
+                  AnchorAcc::drainStaticAnchorFifoForTest(
+                      (int)AnchorAcc::kAtRiskPerKlassCap + 1, drained));
+        for (const auto &entry : drained) {
+            EXPECT_NE(late_at_risk, entry.tag)
+                << "attempt 1 must not queue AT_RISK while per-class quota is full";
+        }
+    }
+    AnchorAcc::evictStaticAnchorIndexEntryForTest(late_at_risk);
+    ASSERT_FALSE(AnchorAcc::anchorIndexContainsForTest(late_at_risk));
+    {
+        AnchorScopedPass attempt3(tracker, frontier);
+        attempt3.ctx.static_field_seed = true;
+        attempt3.ctx.root_report_retry_base_id = kBit | 50U;
+        attempt3.ctx.root_report_previous_attempt_id = kBit | 51U;
+        attempt3.ctx.root_report_attempt_id = kBit | 52U;
+        attempt3.ctx.root_report_retrying_incomplete = true;
+        jlong reported = late_at_risk;
+        EXPECT_EQ(JVMTI_VISIT_OBJECTS,
+                  AnchorAcc::reportStaticFieldEdgeForTest(
+                      -555, &reported, &attempt3.ctx, late_at_risk_class));
+        EXPECT_EQ(1u, AnchorAcc::journalCountForTest())
+            << "retry must stage AT_RISK once FIFO quota reopens";
+        attempt3.scope.flush();
+    }
+    EXPECT_FALSE(AnchorAcc::anchorIndexContainsForTest(late_at_risk))
+        << "retry must not restage REENLIST_ELIGIBLE that attempt 1 already observed";
+    {
+        std::vector<AnchorAcc::AtRiskAnchor> drained;
+        ASSERT_EQ(1, AnchorAcc::drainStaticAnchorFifoForTest(16, drained));
+        EXPECT_EQ(late_at_risk, drained[0].tag);
+    }
+    {
+        AnchorScopedPass attempt4(tracker, frontier);
+        attempt4.ctx.static_field_seed = true;
+        attempt4.ctx.root_report_retry_base_id = kBit | 50U;
+        attempt4.ctx.root_report_previous_attempt_id = kBit | 52U;
+        attempt4.ctx.root_report_attempt_id = kBit | 53U;
+        attempt4.ctx.root_report_retrying_incomplete = true;
+        jlong reported = late_at_risk;
+        EXPECT_EQ(JVMTI_VISIT_OBJECTS,
+                  AnchorAcc::reportStaticFieldEdgeForTest(
+                      -555, &reported, &attempt4.ctx, late_at_risk_class));
+        EXPECT_EQ(0u, AnchorAcc::journalCountForTest())
+            << "attempt 4 must suppress once both REENLIST_ELIGIBLE and AT_RISK were observed";
+    }
+
+    // Indexed with class_tag 0 on attempt 1, retry 2 aborts before reaching it, retry 3 sees
+    // the resolved class_tag: sequence-window suppression must still allow the 0 -> resolved
+    // class-tag refresh, while deduplicating a second sighting in the same retry attempt.
+    const jlong refresh_holder = 21160;
+    const jlong resolved_class_tag = -55160;
+    insertAnchorEntry(frontier, refresh_holder, 0,
+                      JVMTI_HEAP_REFERENCE_STATIC_FIELD);
+    {
+        AnchorScopedPass attempt1(tracker, frontier);
+        attempt1.ctx.static_field_seed = true;
+        attempt1.ctx.root_report_retry_base_id = kBit | 60U;
+        attempt1.ctx.root_report_attempt_id = kBit | 60U;
+        jlong reported = refresh_holder;
+        EXPECT_EQ(JVMTI_VISIT_OBJECTS,
+                  AnchorAcc::reportStaticFieldEdgeForTest(
+                      -556, &reported, &attempt1.ctx, /*class_tag=*/0));
+        ASSERT_EQ(1u, AnchorAcc::journalCountForTest());
+        attempt1.scope.flush();
+    }
+    ASSERT_TRUE(AnchorAcc::anchorIndexContainsForTest(refresh_holder));
+    ASSERT_EQ(0, AnchorAcc::indexedAnchorClassTagForTest(refresh_holder));
+    {
+        AnchorScopedPass retry3(tracker, frontier);
+        retry3.ctx.static_field_seed = true;
+        retry3.ctx.root_report_retry_base_id = kBit | 60U;
+        retry3.ctx.root_report_previous_attempt_id = kBit | 61U;
+        retry3.ctx.root_report_attempt_id = kBit | 62U;
+        retry3.ctx.root_report_retrying_incomplete = true;
+        jlong reported = refresh_holder;
+        EXPECT_EQ(JVMTI_VISIT_OBJECTS,
+                  AnchorAcc::reportStaticFieldEdgeForTest(
+                      -556, &reported, &retry3.ctx, resolved_class_tag));
+        EXPECT_EQ(1u, AnchorAcc::journalCountForTest())
+            << "retry with resolved class_tag must escape sweep-stamp suppression to refresh";
+        EXPECT_EQ(JVMTI_VISIT_OBJECTS,
+                  AnchorAcc::reportStaticFieldEdgeForTest(
+                      -556, &reported, &retry3.ctx, resolved_class_tag));
+        EXPECT_EQ(1u, AnchorAcc::journalCountForTest())
+            << "second sighting in the same retry attempt must be deduplicated";
+        retry3.scope.flush();
+    }
+    EXPECT_EQ(resolved_class_tag,
+              AnchorAcc::indexedAnchorClassTagForTest(refresh_holder))
+        << "flush must have upgraded the indexed class_tag from 0 to resolved";
+
+    tracker->stop();
+}
+
 TEST_F(ReferenceChainsBfsTest, DurableRootReportProgressStampBoundaries) {
     Arguments args;
     ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=1000"));
@@ -652,7 +956,7 @@ TEST_F(ReferenceChainsBfsTest, SweepStampDoesNotDisplaceEnumerationStamp) {
     }
 
     // A root-attached entry with no enumeration stamp keeps its sweep suppression through
-    // the parallel sweep field (chain-attached entries use referrer_class_tag instead).
+    // the parallel 32-bit sweep field.
     const jlong free_tag = 21022;
     insertAnchorEntry(frontier, free_tag, 0, JVMTI_HEAP_REFERENCE_STATIC_FIELD);
     frontier->markRootReportObserved(

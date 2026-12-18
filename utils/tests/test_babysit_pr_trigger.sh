@@ -7,6 +7,8 @@
 set -u
 FAILED=0
 export PYTHONDONTWRITEBYTECODE=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+# Clear suppression env vars inherited from CI or Bits Code so baseline trigger cases run.
+unset SANDBOX_IDENTITY CI DDPROF_NO_BABYSIT
 
 TEMP_DIR=$(mktemp -d)
 trap 'rm -rf "$TEMP_DIR"' EXIT
@@ -167,6 +169,25 @@ run_hook "gh pr create --draft" "https://github.com/datadog/java-profiler/pull/1
   "$TEMP_DIR/plain" "$TEMP_DIR/repo"
 if [ $? -eq 0 ]; then pass; else fail "non-git payload cwd should exit 0 (got: $OUT_ERR)"; fi
 
+# 17. Headless / Bits Code / CI suppression: SANDBOX_IDENTITY, truthy CI, and
+#     truthy DDPROF_NO_BABYSIT suppress the trigger; empty/falsey values do not.
+for var in "SANDBOX_IDENTITY=sandbox-tok" "CI=true" "CI=1" "CI=TRUE" "DDPROF_NO_BABYSIT=1" "DDPROF_NO_BABYSIT=true"; do
+  (export "$var"; run_hook "gh pr create --draft -F pr-body.md" "https://github.com/datadog/java-profiler/pull/1234"; rc=$?; [ "$rc" -eq 0 ] && [ -z "$OUT_ERR" ])
+  if [ $? -eq 0 ]; then
+    pass
+  else
+    fail "$var should suppress trigger silently"
+  fi
+done
+for var in "SANDBOX_IDENTITY=" "CI=false" "CI=0" "DDPROF_NO_BABYSIT=0" "DDPROF_NO_BABYSIT=false"; do
+  (export "$var"; run_hook "gh pr create --draft -F pr-body.md" "https://github.com/datadog/java-profiler/pull/1234"; rc=$?; [ "$rc" -eq 2 ] && grep -q "babysit-pr" <<<"$OUT_ERR")
+  if [ $? -eq 0 ]; then
+    pass
+  else
+    fail "$var must not suppress trigger"
+  fi
+done
+
 # --- .pi/extensions/babysit-pr.ts (driven through a stub Pi API) ---
 if node --experimental-strip-types --no-warnings -e "" >/dev/null 2>&1; then
   cat > "$TEMP_DIR/pi-driver.mjs" <<'EOF'
@@ -211,6 +232,10 @@ EOF
   expect "pi adapter never triggers on a failed creation command" 0 "" \
     bash "gh pr create --draft -F pr-body.md" \
     $'a pull request for branch "proud-pearly-dolphin" already exists:\nhttps://github.com/DataDog/java-profiler/pull/1001' "$TEMP_DIR/repo" "error"
+  SANDBOX_IDENTITY=sandbox-tok expect "pi adapter stays silent in Bits Code sandbox" 0 "" \
+    bash "gh pr create --draft -F pr-body.md" "https://github.com/datadog/java-profiler/pull/1234"
+  CI=true expect "pi adapter stays silent in CI" 0 "" \
+    bash "gh pr create --draft -F pr-body.md" "https://github.com/datadog/java-profiler/pull/1234"
 else
   echo "SKIP: pi adapter tests (node with --experimental-strip-types not found)"
 fi

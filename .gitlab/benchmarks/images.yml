@@ -1,3 +1,5 @@
+# Only the images and steps/mem_watch.sh remain in this directory. They are the
+# shared runner for the reliability jobs and the Renaissance workload they run.
 stages:
   - images
 

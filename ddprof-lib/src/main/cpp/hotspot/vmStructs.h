@@ -13,6 +13,7 @@
 #include <stdint.h>
 #include <type_traits>
 #include "codeCache.h"
+#include "common.h"
 #include "counters.h"
 #include "faultInjection.h"
 #include "jvmThread.h"
@@ -48,11 +49,43 @@ template <typename T>
 inline T* cast_to(const void* ptr);
 
 
-template <typename T>
+// Under the sanitizers these DIRECT_ACCESS helpers stay out of line and uninstrumented:
+// they may read a freed C-heap VM object or a misaligned field, which must fault or
+// load, not report.
+#ifdef ASAN_ENABLED
+#define VM_PLAIN_LOAD NOINLINE NOSANITIZE_UNTRUSTED_LOAD
+#else
+#define VM_PLAIN_LOAD
+#endif
+
+// Range check behind the `MemoryAccess` template parameter of the accessors below.
+// SAFE_ACCESS probes with SafeAccess. DIRECT_ACCESS, for callers inside a sigsetjmp
+// window, reads one byte per page: an unreadable page faults into the window.
+template <MemoryAccess access>
+VM_PLAIN_LOAD inline bool vmReadableRange(const void* ptr, size_t size) {
+    if (access == SAFE_ACCESS) {
+        return SafeAccess::isReadableRange(ptr, size);
+    }
+    assert(crashProtectionActive());
+    assert(size > 0);
+    uintptr_t start = reinterpret_cast<uintptr_t>(ptr);
+    if (start > UINTPTR_MAX - (size - 1)) {
+        return false;
+    }
+    uintptr_t first_page = align_down(start, OS::page_size);
+    (void)*reinterpret_cast<const volatile char*>(start);
+    // Walks down from the last page, so the page arithmetic cannot wrap.
+    for (uintptr_t page = align_down(start + size - 1, OS::page_size); page > first_page; page -= OS::page_size) {
+        (void)*reinterpret_cast<const volatile char*>(page);
+    }
+    return true;
+}
+
+template <typename T, MemoryAccess access>
 T* cast_or_null(const void* ptr) {
     assert(VM::isHotspot()); // This should only be used in HotSpot-specific code
     assert(T::type_size() > 0); // Ensure type size has been initialized
-    if(ptr == nullptr || SafeAccess::isReadableRange(ptr, T::type_size())) {
+    if(ptr == nullptr || vmReadableRange<access>(ptr, T::type_size())) {
         return reinterpret_cast<T*>(const_cast<void*>(ptr));
     } else {
         return nullptr;
@@ -78,17 +111,20 @@ T* cast_or_null(const void* ptr) {
  *  - cast()            It performs memory readability check before casts a void* pointer to this type.
  *                      It ensures the memory range [ptr, ptr + type_size()) is readable.
  *  - load_then_cast()  It loads a pointer from specified location, then does above cast.
+ * cast_or_null() and load_then_cast() take a `MemoryAccess`: see vmReadableRange().
  */
 #define DECLARE(name) \
     class name : VMStructs { \
       public: \
         static uint64_t type_size() { return TYPE_SIZE_NAME(name); } \
         static name * cast(const void* ptr) { return cast_to<name>(ptr); } \
-        static name * cast_or_null(const void* ptr) { return ::cast_or_null<name>(ptr); } \
+        template <MemoryAccess access> \
+        static name * cast_or_null(const void* ptr) { return ::cast_or_null<name, access>(ptr); } \
         static name * cast_raw(const void* ptr) { return (name *)ptr; } \
+        template <MemoryAccess access> \
         static name * load_then_cast(const void* ptr) {     \
             if (ptr == nullptr) return nullptr;             \
-            return cast_or_null(*(const void**)ptr); }
+            return cast_or_null<access>(loadPtr<access>(ptr, nullptr)); }
 
 #define DECLARE_END  };
 
@@ -135,6 +171,7 @@ T* cast_or_null(const void* ptr) {
     f(VMConstMethod,          MATCH_SYMBOLS("ConstMethod"))       \
     f(VMFlag,                 MATCH_SYMBOLS("JVMFlag", "Flag"))   \
     f(VMJavaFrameAnchor,      MATCH_SYMBOLS("JavaFrameAnchor"))   \
+    f(VMJavaThread,           MATCH_SYMBOLS("JavaThread"))        \
     f(VMKlass,                MATCH_SYMBOLS("Klass"))             \
     f(VMMethod,               MATCH_SYMBOLS("Method"))            \
     f(VMNMethod,              MATCH_SYMBOLS("nmethod"))           \
@@ -152,11 +189,12 @@ T* cast_or_null(const void* ptr) {
 // gHotSpotVMStructs / gHotSpotVMTypes in JDK 27 (JDK-8378985):
 //   - JavaThread::_cont_entry            -> _cont_entry_offset
 //   - StubRoutines::_cont_returnBarrier  -> _cont_return_barrier_addr
-//   - ContinuationEntry::_return_pc      -> _cont_entry_return_pc_addr
+//   - ContinuationEntry::_return_pc      -> _cont_entry_return_pc_field
 //   - ContinuationEntry::_parent         -> _cont_entry_parent_offset
-// On JDK <27 these stay at their default (-1 / nullptr).  The two stub
-// *addresses* (_cont_return_barrier, _cont_entry_return_pc) are separately
-// resolved via Itanium-mangled symbol lookup in resolveOffsets() so the
+// On JDK <27 these stay at their default (-1 / nullptr).  The stub
+// *addresses* (_cont_return_barrier, _cont_entry_return_pc, _cont_thaw) are
+// also resolved via Itanium-mangled symbol lookup in publishContEntryReturnPc()
+// and publishContStubs() so the
 // cont_returnBarrier / cont_entry_return_pc frame-boundary checks still work
 // on JDK 21-26; the _offset fields have no such fallback.  All entries are
 // intentionally excluded from verify_offsets() so a missing entry causes
@@ -169,8 +207,28 @@ T* cast_or_null(const void* ptr) {
         field_with_version(_cont_return_barrier_addr, address, 27, MAX_VERSION, MATCH_SYMBOLS("_cont_returnBarrier")) \
     type_end()                                                                     \
     type_begin(VMContinuationEntry, MATCH_SYMBOLS("ContinuationEntry"))           \
-        field_with_version(_cont_entry_return_pc_addr, address, 27, MAX_VERSION, MATCH_SYMBOLS("_return_pc")) \
+        field_with_version(_cont_entry_return_pc_field, address, 27, MAX_VERSION, MATCH_SYMBOLS("_return_pc")) \
         field_with_version(_cont_entry_parent_offset,  offset,  27, MAX_VERSION, MATCH_SYMBOLS("_parent"))    \
+    type_end()
+
+// Fields a supported build may not export, so they stay out of verify_offsets(). Callers treat -1
+// as unknown: continuation recovery assumes possible OSR and unknown stack arguments, and
+// VMNMethod::scopePc() decodes deoptimized frames from the handler pc, losing their inlined frames.
+#define DECLARE_OPTIONAL_TYPE_FIELD_DO(type_begin, field, field_with_version, type_end) \
+    type_begin(VMNMethod, MATCH_SYMBOLS("CompiledMethod", "nmethod"))                \
+        field_with_version(_nmethod_entry_bci_offset, offset, 21, MAX_VERSION, MATCH_SYMBOLS("_entry_bci")) \
+        field(_nmethod_orig_pc_offset, offset, MATCH_SYMBOLS("_orig_pc_offset"))                                    \
+        field_with_version(_nmethod_deopt_handler_address, offset, 9, 22, MATCH_SYMBOLS("_deopt_handler_begin"))    \
+        field_with_version(_nmethod_deopt_mh_handler_address, offset, 9, 22,                                        \
+                           MATCH_SYMBOLS("_deopt_mh_handler_begin"))                                                \
+        field_with_version(_nmethod_deopt_handler_offset, offset, 23, MAX_VERSION,                                  \
+                           MATCH_SYMBOLS("_deoptimize_offset", "_deopt_handler_offset",                             \
+                                         "_deopt_handler_entry_offset"))                                            \
+        field_with_version(_nmethod_deopt_mh_handler_offset, offset, 23, 25,                                        \
+                           MATCH_SYMBOLS("_deopt_mh_handler_offset"))                                               \
+    type_end()                                                                     \
+    type_begin(VMConstMethod, MATCH_SYMBOLS("ConstMethod"))                        \
+        field_with_version(_constmethod_stack_arg_slots_offset, offset, 21, MAX_VERSION, MATCH_SYMBOLS("_num_stack_arg_slots")) \
     type_end()
 
 /**
@@ -230,6 +288,9 @@ typedef void* address;
         field(_class_loader_data_offset, offset, MATCH_SYMBOLS("_class_loader_data"))                               \
         field(_methods_offset, offset, MATCH_SYMBOLS("_methods"))                                                   \
         field(_jmethod_ids_offset, offset, MATCH_SYMBOLS("_methods_jmethod_ids"))                                   \
+    type_end()                                                                                                      \
+    type_begin(VMInstanceKlass, MATCH_SYMBOLS("InstanceKlass"))                                                     \
+        field_with_version(_instance_klass_misc_flags_offset, offset, 11, 16, MATCH_SYMBOLS("_misc_flags"))         \
     type_end()                                                                                                      \
     type_begin(VMClassLoaderData, MATCH_SYMBOLS("ClassLoaderData"))                                                 \
         field(_class_loader_data_next_offset, offset, MATCH_SYMBOLS("_next"))                                       \
@@ -337,7 +398,9 @@ typedef void* address;
 #define DECLARE_INT_CONSTANTS_DO(constant, constant_with_version)                 \
     constant(frame, entry_frame_call_wrapper_offset)                             \
     constant_with_version(ConstMethod, _has_linenumber_table, 8, 20)             \
-    constant_with_version(ConstMethodFlags, _misc_has_linenumber_table, 21, MAX_VERSION)
+    constant_with_version(ConstMethodFlags, _misc_has_linenumber_table, 21, MAX_VERSION) \
+    constant_with_version(InstanceKlass, _misc_is_anonymous, 11, 11)             \
+    constant_with_version(InstanceKlass, _misc_is_unsafe_anonymous, 12, 16)
 
 #define DECLARE_LONG_CONSTANTS_DO(constant, constant_with_version)  \
     constant_with_version(markWord, klass_shift, 24, MAX_VERSION)   \
@@ -411,6 +474,9 @@ class VMStructs {
     static bool _has_native_thread_id;
     static bool _can_dereference_jmethod_id;
     static bool _compact_object_headers;
+    // HotSpot's CheckJNICalls flag: gates the mirror-read skip and marks
+    // complete-frame PCs unknown for the continuation-entry decoders.
+    static bool _check_jni_calls;
     // What an inflated compact mark holds, derived from the UseObjectMonitorTable flag.
     enum class InflatedMark { Unknown, MonitorPointer, Header };
     enum class BoolFlag { Absent, NotBool, False, True };
@@ -445,7 +511,10 @@ class VMStructs {
     static unsigned char _unsigned5_base;
     static const void* _call_stub_return;
     static const void* _cont_return_barrier;
+    static const void* _cont_thaw;
+    static int _cont_entry_thread_offset;
     static const void* _cont_entry_return_pc;
+    static address _cont_entry_return_pc_addr;
     static VMNMethod*  _enter_special_nm;
     static const void* _interpreter_start;
     static VMNMethod* _interpreter_nm;
@@ -472,6 +541,7 @@ class VMStructs {
 
     DECLARE_TYPE_FIELD_DO(DO_NOTHING, DECLARE_TYPE_FIELD, DECLARE_TYPE_FIELD_WITH_VERSION, DO_NOTHING)
     DECLARE_V27_TYPE_FIELD_DO(DO_NOTHING, DECLARE_TYPE_FIELD, DECLARE_TYPE_FIELD_WITH_VERSION, DO_NOTHING)
+    DECLARE_OPTIONAL_TYPE_FIELD_DO(DO_NOTHING, DECLARE_TYPE_FIELD, DECLARE_TYPE_FIELD_WITH_VERSION, DO_NOTHING)
 #undef DECLARE_TYPE_FIELD
 #undef DECLARE_TYPE_FIELD_WITH_VERSION
 #undef DO_NOTHING
@@ -491,6 +561,9 @@ class VMStructs {
 
     static jfieldID _eetop;
     static jfieldID _klass;
+    // java_lang_Class::_klass_offset: where the mirror stores its Klass*.
+    // fromJavaClass_or_null reads the mirror field directly through it.
+    static int _klass_mirror_offset;
     static intptr_t _env_offset;
     static void* _java_thread_vtbl[6];
 
@@ -521,6 +594,9 @@ class VMStructs {
 #endif
 
     static void resolveOffsets();
+    static void publishContEntryReturnPc();
+    static void publishContStubs();
+    static void initContEntryThreadOffset();
     static void patchSafeFetch();
     static void initJvmFunctions();
     static void initTLS(void* vm_thread);
@@ -535,8 +611,41 @@ class VMStructs {
     inline const char* at(int offset);
     inline const char* at(int offset) const;
 
-    template <typename T, bool safe = false>
+    template <typename T, MemoryAccess access>
     T load_at_offset(int offset) const;
+
+    // Loads behind the `MemoryAccess` template parameter of the accessors: SAFE_ACCESS
+    // goes through SafeAccess and returns `fallback` on a fault; DIRECT_ACCESS is
+    // a plain load, legal only inside a sigsetjmp window (asserted).
+    template <MemoryAccess access>
+    VM_PLAIN_LOAD static void* loadPtr(const void* addr, void* fallback) {
+        if (access == SAFE_ACCESS) {
+            return SafeAccess::loadPtr((void**)addr, fallback);
+        }
+        assert(crashProtectionActive());
+        return *(void* const*)addr;
+    }
+
+    template <MemoryAccess access>
+    VM_PLAIN_LOAD static int32_t load32(const void* addr, int32_t fallback) {
+        if (access == SAFE_ACCESS) {
+            return SafeAccess::load32((int32_t*)addr, fallback);
+        }
+        assert(crashProtectionActive());
+        return *(const int32_t*)addr;
+    }
+
+    // A u16 field such as ConstMethod::_method_idnum is only 2-byte aligned, so the
+    // plain load reads exactly 16 bits; SafeAccess has no 16-bit fetch (little-endian).
+    template <MemoryAccess access>
+    VM_PLAIN_LOAD static uint16_t loadU16(const void* addr, uint16_t fallback) {
+        if (access == SAFE_ACCESS) {
+            int32_t* word = reinterpret_cast<int32_t*>(const_cast<void*>(addr));
+            return static_cast<uint16_t>(SafeAccess::load32(word, fallback));
+        }
+        assert(crashProtectionActive());
+        return *reinterpret_cast<const uint16_t*>(addr);
+    }
 
     static bool goodPtr(const void* ptr) {
         return (uintptr_t)ptr >= 0x1000 && ((uintptr_t)ptr & (sizeof(uintptr_t) - 1)) == 0;
@@ -560,6 +669,12 @@ class VMStructs {
 
     static bool hasClassNames() {
         return _has_class_names;
+    }
+
+    // With CheckJNICalls, enterSpecial's x64 cleanup on JDK 24 and 25 pushes RAX and calls
+    // into the VM, moving SP at PCs the continuation-entry decoders cannot place.
+    static bool checkJniCalls() {
+        return _check_jni_calls;
     }
 
     static bool hasMethodStructs() {
@@ -594,18 +709,39 @@ class VMStructs {
     }
 
     static bool isContReturnBarrier(const void* pc) {
-        return _cont_return_barrier != nullptr && pc == _cont_return_barrier;
+        const void* barrier = __atomic_load_n(&_cont_return_barrier, __ATOMIC_ACQUIRE);
+        return barrier != nullptr && pc == barrier;
+    }
+
+    // Start of StubRoutines::cont_thaw, the stub enterSpecial calls to remount a continuation.
+    static bool isContThaw(const void* pc) {
+        const void* thaw = __atomic_load_n(&_cont_thaw, __ATOMIC_ACQUIRE);
+        return thaw != nullptr && pc == thaw;
+    }
+
+    // Re-reads the JVM's static: the enterSpecial wrapper can be generated after init.
+    static const void* contEntryReturnPc() {
+        // Acquire loads pair with publishContEntryReturnPc()'s release stores: VM::ready
+        // can run it again while an existing profiler instance is active.
+        const void** addr = (const void**)__atomic_load_n(&_cont_entry_return_pc_addr, __ATOMIC_ACQUIRE);
+        return addr != nullptr ? __atomic_load_n(addr, __ATOMIC_ACQUIRE)
+                : __atomic_load_n(&_cont_entry_return_pc, __ATOMIC_ACQUIRE);
     }
 
     // True when the bottom VT frame's return PC is cont_entry_return_pc, meaning all
     // VT frames are thawed (CPU-bound VT that never yielded).
     // Available on JDK 21+ via vmStructs or symbol fallback.
     static bool isContEntryReturnPc(const void* pc) {
-        return _cont_entry_return_pc != nullptr && pc == _cont_entry_return_pc;
+        const void* return_pc = contEntryReturnPc();
+        return return_pc != nullptr && pc == return_pc;
     }
 
-    static VMNMethod* enterSpecialNMethod() {
-        return _enter_special_nm;
+    static VMNMethod* enterSpecialNMethod();
+
+    // Inferred from a recognized return-barrier prefix, independently of the
+    // JDK 27 exported fields. Does not enable anchor or nested-entry handling.
+    static int contEntryThreadOffset() {
+        return __atomic_load_n(&_cont_entry_thread_offset, __ATOMIC_ACQUIRE);
     }
 
     // Datadog-specific extensions
@@ -742,12 +878,37 @@ DECLARE(VMClassLoaderData)
 DECLARE_END
 
 DECLARE(VMKlass)    
-    static VMKlass* fromJavaClass(JNIEnv* env, jclass cls) {
-        if (sizeof(VMKlass*) == 8) {
-            return VMKlass::cast((const void*)(intptr_t)env->GetLongField(cls, _klass));
-        } else {
-            return VMKlass::cast((const void*)(intptr_t)env->GetIntField(cls, _klass));
+    // Reads the mirror's Klass* without JNI: a jobject on HotSpot is a handle
+    // whose slot holds the oop, and the mirror stores its Klass* at
+    // java_lang_Class::_klass_offset. Keeps the fabricated jfieldID (_klass)
+    // away from -Xcheck:jni and from the JVMTI field-access-watch probe, which
+    // asserts a real field descriptor (fastdebug abort). Returns nullptr when
+    // VMStructs, the mirror, or the read makes the lookup unsafe; gated skips
+    // and failed reads are counted separately (VM_MIRROR_READ_SKIPPED /
+    // VM_MIRROR_READ_NULL).
+    static VMKlass* fromJavaClass_or_null(jclass cls) {
+        if (!VM::isHotspot() || _klass == nullptr || _check_jni_calls || cls == nullptr ||
+            _klass_mirror_offset < 0 || type_size() == 0) {
+            if (cls != nullptr) {
+                Counters::increment(VM_MIRROR_READ_SKIPPED);
+            }
+            return nullptr;
         }
+        const void* mirror = SafeAccess::load(reinterpret_cast<void**>(cls));
+        if (mirror == nullptr) {
+            Counters::increment(VM_MIRROR_READ_NULL);
+            return nullptr;
+        }
+        const void* raw = sizeof(VMKlass*) == 8
+            ? reinterpret_cast<const void*>(SafeAccess::load(
+                  reinterpret_cast<void**>(reinterpret_cast<uintptr_t>(mirror) + _klass_mirror_offset)))
+            : reinterpret_cast<const void*>(static_cast<uintptr_t>(SafeAccess::load32(
+                  reinterpret_cast<int32_t*>(reinterpret_cast<uintptr_t>(mirror) + _klass_mirror_offset))));
+        VMKlass* klass = VMKlass::cast_or_null<SAFE_ACCESS>(raw);
+        if (klass == nullptr) {
+            Counters::increment(VM_MIRROR_READ_NULL);
+        }
+        return klass;
     }
 
     static VMKlass* fromHandle(uintptr_t handle) {
@@ -796,35 +957,54 @@ DECLARE(VMKlass)
             if (narrow_klass == 0) {
                 return nullptr;
             }
-            return VMKlass::cast_or_null(_narrow_klass_base + (narrow_klass << _narrow_klass_shift));
+            return VMKlass::cast_or_null<SAFE_ACCESS>(_narrow_klass_base + (narrow_klass << _narrow_klass_shift));
         } else {
-            return VMKlass::cast_or_null(SafeAccess::load(reinterpret_cast<void**>(oop + _oop_klass_offset)));
+            return VMKlass::cast_or_null<SAFE_ACCESS>(SafeAccess::load(reinterpret_cast<void**>(oop + _oop_klass_offset)));
         }
     }
 
+    template <MemoryAccess access>
     VMSymbol* name() {
         assert(_klass_name_offset >= 0);
-        return VMSymbol::load_then_cast(at(_klass_name_offset));
+        return VMSymbol::load_then_cast<access>(at(_klass_name_offset));
     }
 
     // Super class, or nullptr for java.lang.Object and interfaces, or when the
     // VM does not export Klass::_super.
+    template <MemoryAccess access>
     VMKlass* super_or_null() {
         if (_klass_super_offset < 0) return nullptr;
-        return VMKlass::load_then_cast(at(_klass_super_offset));
+        return VMKlass::load_then_cast<access>(at(_klass_super_offset));
     }
 
     // Klass::_access_flags (an AccessFlags, i.e. one jint) into `*flags`, or
-    // false if the VM does not export it.
+    // false if the VM does not export it or the address is unreadable.
     bool accessFlags(uint32_t* flags) {
         if (_klass_access_flags_offset < 0) return false;
-        *flags = *(const uint32_t*)at(_klass_access_flags_offset);
+        return SafeAccess::safeCopy(flags, at(_klass_access_flags_offset), sizeof(*flags));
+    }
+
+    // InstanceKlass::_misc_flags anonymous bit (JDK 11 _misc_is_anonymous,
+    // JDK 12-16 _misc_is_unsafe_anonymous). Caller must pass an InstanceKlass.
+    bool isAnonymous(bool* out) {
+        int mask = _InstanceKlass__misc_is_anonymous != -1
+            ? _InstanceKlass__misc_is_anonymous
+            : _InstanceKlass__misc_is_unsafe_anonymous;
+        if (_instance_klass_misc_flags_offset < 0 || mask == -1) {
+            return false;
+        }
+        uint16_t misc = 0;
+        if (!SafeAccess::safeCopy(&misc, at(_instance_klass_misc_flags_offset), sizeof(misc))) {
+            return false;
+        }
+        *out = (misc & static_cast<uint16_t>(mask)) != 0;
         return true;
     }
 
+    template <MemoryAccess access>
     VMClassLoaderData* classLoaderData() {
         assert(_class_loader_data_offset >= 0);
-        return VMClassLoaderData::load_then_cast(at(_class_loader_data_offset));
+        return VMClassLoaderData::load_then_cast<access>(at(_class_loader_data_offset));
     }
 
     int methodCount() {
@@ -852,25 +1032,26 @@ DECLARE(VMKlass)
     // Keeping the class alive does not keep this array alive: a redefinition
     // swaps in a new array at a safepoint and frees the old one at a later
     // one, and a caller in native state does not hold up either. So every
-    // load goes through SafeAccess, and a fault reads as "not a member".
+    // load may fault: with SAFE_ACCESS a fault reads as "not a member".
     static const int MAX_METHODS_SCANNED = 256;
 
+    template <MemoryAccess access>
     bool containsMethod(const void* method, int idnum_hint, bool* not_scanned = nullptr) {
         assert(_methods_offset >= 0);
-        const char* methods = (const char*) SafeAccess::loadPtr((void**) at(_methods_offset), nullptr);
+        const char* methods = (const char*) loadPtr<access>(at(_methods_offset), nullptr);
         if (methods == NULL) {
             return false;
         }
         // Array<Method*>::_length is an int; a method count beyond u2 is not a
         // valid class file, so a larger value means the array is gone.
-        int len = SafeAccess::load32((int32_t*) methods, -1);
+        int len = load32<access>(methods, -1);
         if (len < 0 || len > 0xffff) {
             return false;
         }
         // HotSpot's Array<T> (oops/array.hpp) is `int _length; T _data[1];`,
         // so for pointer elements the data starts at the pointer size.
         void** data = (void**)(methods + sizeof(void*));
-        if (idnum_hint >= 0 && idnum_hint < len && SafeAccess::loadPtr(&data[idnum_hint], nullptr) == method) {
+        if (idnum_hint >= 0 && idnum_hint < len && loadPtr<access>(&data[idnum_hint], nullptr) == method) {
             return true;
         }
         if (len > MAX_METHODS_SCANNED) {
@@ -880,7 +1061,7 @@ DECLARE(VMKlass)
             return false;
         }
         for (int i = 0; i < len; i++) {
-            if (SafeAccess::loadPtr(&data[i], nullptr) == method) {
+            if (loadPtr<access>(&data[i], nullptr) == method) {
                 return true;
             }
         }
@@ -893,10 +1074,11 @@ DECLARE(VMJavaFrameAnchor)
     enum { MAX_CALL_WRAPPER_DISTANCE = 512 };
 
   public:
+    template <MemoryAccess access>
     NOADDRSANITIZE static VMJavaFrameAnchor* fromEntryFrame(uintptr_t fp) {
         assert(_frame_entry_frame_call_wrapper_offset != -1);
         assert(_call_wrapper_anchor_offset >= 0);
-        const char* call_wrapper = (const char*) SafeAccess::loadPtr((void**)(fp + _frame_entry_frame_call_wrapper_offset), nullptr);
+        const char* call_wrapper = (const char*) loadPtr<access>((void*)(fp + _frame_entry_frame_call_wrapper_offset), nullptr);
         if (!goodPtr(call_wrapper) || (uintptr_t)call_wrapper - fp > MAX_CALL_WRAPPER_DISTANCE) {
             return NULL;
         }
@@ -918,10 +1100,10 @@ DECLARE(VMJavaFrameAnchor)
         return *(void**) at(_anchor_pc_offset);
     }
 
-    template <bool SafeStore = true>
+    template <MemoryAccess access>
     bool setLastJavaPC(const void* pc) {
         assert(_anchor_pc_offset >= 0);
-        if (SafeStore) {
+        if (access == SAFE_ACCESS) {
             return SafeAccess::storePtr((void**)at(_anchor_pc_offset), (void*)pc);
         } else {
            *(const void**) at(_anchor_pc_offset) = pc;
@@ -958,9 +1140,10 @@ DECLARE(VMContinuationEntry)
     // Returns the enclosing ContinuationEntry when continuations are nested
     // (e.g. a Continuation.run() call inside a virtual thread).  Returns
     // nullptr when there is no enclosing entry or the field is unavailable.
+    template <MemoryAccess access>
     VMContinuationEntry* parent() const {
         if (_cont_entry_parent_offset < 0) return nullptr;
-        void* ptr = SafeAccess::loadPtr((void**) const_cast<VMContinuationEntry*>(this)->at(_cont_entry_parent_offset), nullptr);
+        void* ptr = loadPtr<access>(at(_cont_entry_parent_offset), nullptr);
         return ptr != nullptr ? VMContinuationEntry::cast(ptr) : nullptr;
     }
 DECLARE_END
@@ -987,21 +1170,26 @@ DECLARE(VMThread)
 
     static inline VMThread* current();
     static inline VMThread* fromJavaThread(JNIEnv* env, jthread thread);
+    template <MemoryAccess access>
     static bool isJavaThread(VMThread* thread);
     static ExecutionMode getExecutionMode();
     static OSThreadState getOSThreadState();
 
+    template <MemoryAccess access>
     int osThreadId();
     JNIEnv* jni();
 
+    template <MemoryAccess access>
     OSThreadState osThreadState();
 
+    template <MemoryAccess access>
     JVMJavaThreadState state();
 
+    template <MemoryAccess access>
     bool inDeopt() {
-        if (!isJavaThread(this)) return false;
+        if (!isJavaThread<access>(this)) return false;
         assert(_thread_vframe_offset >= 0);
-        return SafeAccess::loadPtr((void**) at(_thread_vframe_offset), nullptr) != NULL;
+        return loadPtr<access>(at(_thread_vframe_offset), nullptr) != NULL;
     }
 
     // Check if the thread object memory is readable up to the largest used
@@ -1009,6 +1197,9 @@ DECLARE(VMThread)
     // can hit a thread whose memory is only partially mapped — the vtable
     // at offset 0 may be readable while fields deeper in the object are not.
     // On non-HotSpot JVMs (J9, Zing) offsets stay at -1; skip the check.
+    // Always a SafeAccess probe, also inside a sigsetjmp window: it gates
+    // VM::jni(), whose GetEnv() reads the thread inside libjvm, where a fault
+    // is not recovered.
     bool isThreadAccessible() {
         int max_offset = -1;
         if (_thread_exception_offset > max_offset) max_offset = _thread_exception_offset;
@@ -1028,8 +1219,9 @@ DECLARE(VMThread)
         return *(void**) at(_thread_exception_offset);
     }
 
+    template <MemoryAccess access>
     NOADDRSANITIZE VMJavaFrameAnchor* anchor() {
-        if (!isJavaThread(this)) return NULL;
+        if (!isJavaThread<access>(this)) return NULL;
         assert(_thread_anchor_offset >= 0);
         return VMJavaFrameAnchor::cast(at(_thread_anchor_offset));
     }
@@ -1039,9 +1231,10 @@ DECLARE(VMThread)
     // only populated on JDK 27+ (from gHotSpotVMStructs, JDK-8378985); there
     // is no symbol fallback, so this returns false on JDK <27.
     // Does NOT require ContinuationEntry type_size().
+    template <MemoryAccess access>
     bool isCarryingVirtualThread() const {
         if (_cont_entry_offset < 0) return false;
-        return SafeAccess::loadPtr((void**) const_cast<VMThread*>(this)->at(_cont_entry_offset), nullptr) != nullptr;
+        return loadPtr<access>(at(_cont_entry_offset), nullptr) != nullptr;
     }
 
     // Returns the innermost active ContinuationEntry for this thread, or nullptr
@@ -1050,30 +1243,48 @@ DECLARE(VMThread)
     // gHotSpotVMTypes so type_size() == 0).
     // Used by stackWalker to locate the enterSpecial frame when crossing the
     // virtual-thread continuation boundary.
+    template <MemoryAccess access>
     VMContinuationEntry* contEntry() {
         if (_cont_entry_offset < 0 || VMContinuationEntry::type_size() == 0) return nullptr;
-        void* ptr = SafeAccess::loadPtr((void**) at(_cont_entry_offset), nullptr);
+        void* ptr = loadPtr<access>(at(_cont_entry_offset), nullptr);
         return ptr != nullptr ? VMContinuationEntry::cast(ptr) : nullptr;
     }
 
+    template <MemoryAccess access>
     inline VMMethod* compiledMethod();
 private:
     static inline int nativeThreadId(JNIEnv* jni, jthread thread);
     inline void** vtable();
+    template <MemoryAccess access>
     inline bool hasJavaThreadVtable();
 
 DECLARE_END
 
 DECLARE(VMConstantPool)
+    template <MemoryAccess access>
     inline VMKlass* holder_or_null() const;
+    template <MemoryAccess access>
     inline VMSymbol* symbolAt(int index) const;
  private:
     inline intptr_t* base() const;
 DECLARE_END
 
 DECLARE(VMConstMethod)
+    // ConstMethod::_num_stack_arg_slots is read from JDK 21, when the JVM exports it.
+    static bool hasStackArgSlots() { return _constmethod_stack_arg_slots_offset >= 0; }
+
+    // ConstMethod stores 4-byte VMReg slots; compiled frames round to whole machine words.
+    int stackArgWords() const {
+        if (!hasStackArgSlots()) return -1;
+        unsigned short slots = *(const unsigned short*)at(_constmethod_stack_arg_slots_offset);
+        return (slots + 1) / 2;
+    }
+
+    template <MemoryAccess access>
     inline VMConstantPool* constants_or_null() const;
+    template <MemoryAccess access>
     inline VMSymbol* name() const;
+    template <MemoryAccess access>
     inline VMSymbol* signature() const;
     inline u16 idnum() const;
     inline u16 codeSize() const;
@@ -1090,17 +1301,20 @@ private:
 DECLARE(VMMethod)   
     private:
     static bool check_jmethodID_J9(jmethodID id);
+    template <MemoryAccess access>
     static bool check_jmethodID_hotspot(jmethodID id);
 
   public:
+    template <MemoryAccess access>
     inline jmethodID id();
 
     // Performs extra validation when VMMethod comes from incomplete frame
+    template <MemoryAccess access>
     inline jmethodID validatedId();
 
-    // The holder Klass* (constMethod -> constants -> pool holder), read with
-    // SafeAccess so it is usable from a signal handler; nullptr if any link
-    // is unreadable.
+    // The holder Klass* (constMethod -> constants -> pool holder); nullptr if
+    // a link is implausible, or with SAFE_ACCESS, unreadable.
+    template <MemoryAccess access>
     inline const void* holderOrNull() const;
 
     const char* bytecode() {
@@ -1108,9 +1322,15 @@ DECLARE(VMMethod)
         return *(const char**) at(_method_constmethod_offset) + VMConstMethod::type_size();
     }
 
+    template <MemoryAccess access>
     inline VMConstMethod* constMethod_or_null() const;
+    // Reads the _constMethod slot: this Method* must be non-null but may be bogus. nullptr
+    // if the slot holds no plausible pointer; the ConstMethod is not checked.
+    template <MemoryAccess access>
+    inline VMConstMethod* readableConstMethod() const;
     inline VMNMethod* code();
 
+    template <MemoryAccess access>
     static bool check_jmethodID(jmethodID id);
 DECLARE_END
 
@@ -1124,6 +1344,28 @@ static inline bool startsWith(const char* s, const char (&pattern)[N]) {
 }
 
 DECLARE(VMNMethod)
+    // True unless the nmethod is known to be a standard entry: a missing entry BCI
+    // offset counts as possible OSR, so callers skip argument-based recovery.
+    bool mayBeOsr() const {
+        if (_nmethod_entry_bci_offset < 0) return true;
+        return *(const int*)at(_nmethod_entry_bci_offset) != -1;
+    }
+
+    // ContinuationEntry::bottom_sender_sp() subtracts stack arguments and aligns down
+    // to 16 bytes. enterSpecial's frame size includes its saved FP and return PC.
+    uintptr_t continuationEntryFP(uintptr_t sp, int stack_args) {
+        int frame_size = frameSize();
+        // A reference occupies one of the JVM's 255 parameter slots but a full
+        // machine word on the stack; allow that limit plus alignment padding.
+        if (frame_size < 4 || frame_size > 256 || (frame_size & 1) != 0 ||
+                stack_args < 0 || stack_args > 256 || (sp & 15) != 0) {
+            return 0;
+        }
+        uintptr_t words = ((stack_args + 1) & ~1) + frame_size - 2;
+        if (sp > UINTPTR_MAX - words * sizeof(uintptr_t)) return 0;
+        return sp + words * sizeof(uintptr_t);
+    }
+
     int size() {
         assert(_blob_size_offset >= 0);
         return *(int*) at(_blob_size_offset);
@@ -1215,9 +1457,10 @@ DECLARE(VMNMethod)
         return n != NULL && startsWith(n, "vtable chunks");
     }
 
+    template <MemoryAccess access>
     VMMethod* method() {
         assert(_nmethod_method_offset >= 0);
-        return VMMethod::load_then_cast((const void*)at(_nmethod_method_offset));
+        return VMMethod::load_then_cast<access>((const void*)at(_nmethod_method_offset));
     }
 
     char state() {
@@ -1248,6 +1491,36 @@ DECLARE(VMNMethod)
     }
 
     int findScopeOffset(const void* pc);
+
+    // True if pc is a deopt handler entry that frame::deoptimize() writes over
+    // the return address of a frame of this nmethod still on a stack.
+    bool isDeoptPc(const void* pc) {
+        // JDK 8 and 23+ use offsets from the nmethod header. JDK 8's MH handler is not mapped on
+        // any architecture: aarch64 JDK 8 keeps the unextended sp of an MH call site in fp, not sp.
+        if (_nmethod_deopt_handler_offset >= 0) {
+            return pc == at(*reinterpret_cast<const int*>(at(_nmethod_deopt_handler_offset))) ||
+                   (_nmethod_deopt_mh_handler_offset >= 0 &&
+                    pc == at(*reinterpret_cast<const int*>(at(_nmethod_deopt_mh_handler_offset))));
+        }
+        return (_nmethod_deopt_handler_address >= 0 &&
+                pc == *reinterpret_cast<const void* const*>(at(_nmethod_deopt_handler_address))) ||
+               (_nmethod_deopt_mh_handler_address >= 0 &&
+                pc == *reinterpret_cast<const void* const*>(at(_nmethod_deopt_mh_handler_address)));
+    }
+
+    // The pc to decode the scopes of a frame of this nmethod at pc. sp must be the frame's unextended
+    // sp, the base of HotSpot's orig_pc_addr(). A deopt handler pc has no PcDesc: decode from the saved
+    // original pc, unless it is outside this nmethod (null included) or in its prologue.
+    const void* scopePc(const void* pc, uintptr_t sp) {
+        if (_nmethod_orig_pc_offset < 0 || !isDeoptPc(pc)) {
+            return pc;
+        }
+        // Read without synchronization: a deoptimization racing this walk can leave the slot stale.
+        // SafeAccess and the bounds checks keep the read safe; at worst one sample shows wrong frames.
+        const void* original_pc = SafeAccess::load(
+            reinterpret_cast<void**>(sp + *reinterpret_cast<const int*>(at(_nmethod_orig_pc_offset))));
+        return contains(original_pc) && isFrameCompleteAt(original_pc) ? original_pc : pc;
+    }
 DECLARE_END
 
 class CodeHeap : VMStructs {
@@ -1258,6 +1531,7 @@ class CodeHeap : VMStructs {
                pc <  *(const void**)(heap + _code_heap_memory_offset + _vs_high_offset);
     }
 
+    template <MemoryAccess access>
     static VMNMethod* findNMethod(char* heap, const void* pc);
 
   public:
@@ -1280,13 +1554,14 @@ class CodeHeap : VMStructs {
 
     static void setInterpreterStart(const void* start) {
         _interpreter_start = start;
-        _interpreter_nm = findNMethod(start);
+        _interpreter_nm = findNMethod<SAFE_ACCESS>(start);
     }
 
+    template <MemoryAccess access>
     static VMNMethod* findNMethod(const void* pc) {
-        if (contains(_code_heap[0], pc)) return findNMethod(_code_heap[0], pc);
-        if (contains(_code_heap[1], pc)) return findNMethod(_code_heap[1], pc);
-        if (contains(_code_heap[2], pc)) return findNMethod(_code_heap[2], pc);
+        if (contains(_code_heap[0], pc)) return findNMethod<access>(_code_heap[0], pc);
+        if (contains(_code_heap[1], pc)) return findNMethod<access>(_code_heap[1], pc);
+        if (contains(_code_heap[2], pc)) return findNMethod<access>(_code_heap[2], pc);
         return NULL;
     }
 };

@@ -142,6 +142,21 @@ void Profiler::onThreadEnd(jvmtiEnv *jvmti, JNIEnv *jni, jthread thread) {
     }
 
     updateThreadName(jvmti, jni, thread, false);
+    // Reclaim the java→native tid mapping recorded at this thread's
+    // ThreadStart: the thread is terminating, so no later dump can refresh
+    // it — leaving the entry would grow the map with every terminated
+    // thread. Must run AFTER updateThreadName above, whose set() would
+    // otherwise re-add the mapping. Only erased when it still points at
+    // this thread's tid: a rebound java tid belongs to the live successor.
+    if (thread != nullptr && JVMThread::hasJavaThreadId()) {
+      jlong java_thread_id = JVMThread::javaThreadId(jni, thread);
+      if (java_thread_id != 0) {
+        _thread_info.removeJavaToNative(java_thread_id, tid);
+      }
+      if (jni->ExceptionCheck()) {
+        jni->ExceptionClear();
+      }
+    }
     if (_reference_chains_active) {
       // Queue this thread's global ref for deferred deletion so a dead
       // thread's ref doesn't pin the Thread object or anchor a reused tid
@@ -589,7 +604,7 @@ Profiler::NativeFrameResolution Profiler::resolveNativeFrameForWalkVM(uintptr_t 
     // Get symbol name and check mark
     const char *method_name = nullptr;
     lib->binarySearch(lookup_pc, &method_name);
-    char mark = (method_name != nullptr) ? NativeFunc::read_mark(method_name) : 0;
+    char mark = (method_name != nullptr) ? NativeFunc::read_mark<DIRECT_ACCESS>(method_name) : 0;
 
     if (mark != 0) {
       return NativeFrameResolution(nullptr, BCI_NATIVE_FRAME, mark);  // Marked - caller dispatches on mark
@@ -609,7 +624,7 @@ Profiler::NativeFrameResolution Profiler::resolveNativeFrameForWalkVM(uintptr_t 
     lib->binarySearch(lookup_pc, &method_name);
   }
   if (method_name != nullptr) {
-    char mark = NativeFunc::read_mark(method_name);
+    char mark = NativeFunc::read_mark<DIRECT_ACCESS>(method_name);
     if (mark != 0) {
       return NativeFrameResolution(nullptr, BCI_NATIVE_FRAME, mark);
     }
@@ -660,7 +675,7 @@ int Profiler::convertNativeTrace(int native_frames, const void **callchain,
         // binarySearch() returns symbol name, then we check mark (O(1))
         const char *method_name = nullptr;
         lib->binarySearch((void*)pc, &method_name);
-        char mark = (method_name != nullptr) ? NativeFunc::read_mark(method_name) : 0;
+        char mark = (method_name != nullptr) ? NativeFunc::read_mark<SAFE_ACCESS>(method_name) : 0;
 
         if (mark != 0) {
           if (skip_hook_prefix && mark == MARK_JAVA_PROFILER) {
@@ -695,7 +710,7 @@ int Profiler::convertNativeTrace(int native_frames, const void **callchain,
     // Fallback: Traditional symbol resolution
     const char *method_name = findNativeMethod((void*)pc);
     if (method_name != nullptr) {
-      char mark = NativeFunc::read_mark(method_name);
+      char mark = NativeFunc::read_mark<SAFE_ACCESS>(method_name);
       if (mark != 0) {
         if (skip_hook_prefix && mark == MARK_JAVA_PROFILER) {
           depth = 0;
@@ -736,13 +751,14 @@ int Profiler::convertNativeTrace(int native_frames, const void **callchain,
 // allocstack=verify: checks a VM-walked allocation stack against JVMTI
 // GetStackTrace on the same thread, frame by frame (method and bci), counting
 // ALLOC_STACK_VERIFIED / ALLOC_STACK_MISMATCH. Diagnostics and tests only:
-// GetStackTrace allocates, which is what the VM walker avoids.
-void Profiler::verifyAllocStack(const ASGCT_CallFrame* frames, int num_frames, jthread thread,
+// GetStackTrace allocates, which is what the VM walker avoids. Returns false
+// when GetStackTrace fails and nothing was compared.
+bool Profiler::verifyAllocStack(const ASGCT_CallFrame* frames, int num_frames, jthread thread,
                              int max_depth, jvmtiFrameInfo* expected) {
   jint depth = CallTraceBuffer::verificationDepth(max_depth);
   jint expected_count = 0;
   if (VM::jvmti()->GetStackTrace(thread, 0, depth, expected, &expected_count) != JVMTI_ERROR_NONE) {
-    return;
+    return false;
   }
   int walked = num_frames;
   int compared = walked < expected_count ? walked : expected_count;
@@ -762,6 +778,7 @@ void Profiler::verifyAllocStack(const ASGCT_CallFrame* frames, int num_frames, j
     Counters::increment(ALLOC_STACK_MISMATCH);
     TEST_LOG("allocstack mismatch: vm frames=%d jvmti frames=%d first difference at %d", walked, expected_count, first_diff);
   }
+  return true;
 }
 
 u64 Profiler::recordJVMTISample(u64 counter, int tid, jthread thread, jint event_type, Event *event,
@@ -818,12 +835,13 @@ u64 Profiler::recordJVMTISample(u64 counter, int tid, jthread thread, jint event
     // malloc'd chunks: on the allocating application threads, across all
     // their glibc arenas.
     int walked = 0;
+    bool deopt_recovered = false;
     if (_alloc_stack != ALLOCSTACK_JVMTI) {
       if (jniIsVirtualThread(VM::jni(), thread, VM::java_version())) {
         Counters::increment(ALLOC_STACK_VIRTUAL_THREAD);
       } else {
         StackWalkRequest request = {event_type, lock_index, nullptr,
-                                    frames, _max_stack_depth, nullptr, &truncated};
+                                    frames, _max_stack_depth, nullptr, &truncated, &deopt_recovered};
         walked = JVMSupport::walkCurrentJavaStack(request);
         if (walked == 0) {
           Counters::increment(ALLOC_STACK_VM_FALLBACK);
@@ -839,8 +857,9 @@ u64 Profiler::recordJVMTISample(u64 counter, int tid, jthread thread, jint event
         // A late callback must not verify against a stripe without scratch space.
         jvmtiFrameInfo* expected = buf->verificationFrames(
             _max_stack_depth, _calltrace_buffer_capacity[lock_index]);
-        if (expected != nullptr) {
-          verifyAllocStack(frames, num_frames, thread, _max_stack_depth, expected);
+        if (expected != nullptr &&
+            verifyAllocStack(frames, num_frames, thread, _max_stack_depth, expected) && deopt_recovered) {
+          Counters::increment(ALLOC_STACK_VERIFIED_DEOPT);
         }
       }
     } else if (VM::jvmti()->GetStackTrace(thread, 0, _max_stack_depth + (_max_stack_depth < INT_MAX),
@@ -869,7 +888,7 @@ u64 Profiler::recordJVMTISample(u64 counter, int tid, jthread thread, jint event
       if (VM::isHotspot() && VM::hotspot_version() >= 21 &&
           num_frames < _max_stack_depth) {
         VMThread* carrier = VMThread::current();
-        if (carrier != nullptr && carrier->isCarryingVirtualThread()) {
+        if (carrier != nullptr && carrier->isCarryingVirtualThread<SAFE_ACCESS>()) {
           frames[num_frames].bci = BCI_NATIVE_FRAME;
           frames[num_frames].method_id = (jmethodID) "JVM Continuation";
           LP64_ONLY(frames[num_frames].padding = 0;)
@@ -969,7 +988,7 @@ bool Profiler::recordSample(void *ucontext, u64 counter, int tid,
 
     int max_remaining = _max_stack_depth - num_frames;
     if (max_remaining > 0) {
-      StackWalkRequest request = {event_type, lock_index, ucontext, frames + num_frames, max_remaining, &java_ctx, &truncated};
+      StackWalkRequest request = {event_type, lock_index, ucontext, frames + num_frames, max_remaining, &java_ctx, &truncated, nullptr};
       num_frames += JVMSupport::walkJavaStack(request);
     }
   
@@ -1533,6 +1552,8 @@ void Profiler::updateThreadName(jvmtiEnv *jvmti, JNIEnv *jni, jthread thread,
     native_thread_id = ProfiledThread::currentTid();
     assert(native_thread_id != -1);
   } else {
+    // On Zing the VMStructs mapping fails and nativeThreadId resolves
+    // through the ThreadStart java-tid map internally.
     native_thread_id = JVMThread::nativeThreadId(jni, thread);
     if (jni->ExceptionCheck()) {
       jni->ExceptionClear();
@@ -1543,11 +1564,59 @@ void Profiler::updateThreadName(jvmtiEnv *jvmti, JNIEnv *jni, jthread thread,
     jvmti->GetThreadInfo(thread, &thread_info) == 0) {
     jlong java_thread_id = JVMThread::javaThreadId(jni, thread);
     _thread_info.set(native_thread_id, thread_info.name, java_thread_id);
+    if (self && java_thread_id != 0) {
+      // Registration happens ONLY here, on the thread itself at
+      // ThreadStart: the tid is observed firsthand, and dump-time refresh
+      // must not re-register — a refresh racing ThreadEnd reclamation
+      // would resurrect a dead thread's mapping.
+      _thread_info.registerJavaToNative(java_thread_id, native_thread_id);
+    }
     jvmti->Deallocate((unsigned char *)thread_info.name);
   }
 }
 
+int Profiler::nativeThreadForJavaId(u64 java_thread_id) {
+  return instance()->_thread_info.nativeThreadForJavaId(java_thread_id);
+}
+
+void Profiler::reapJavaToNativeAgainstLiveThreads() {
+  // Reconcile the java→native tid map against the LIVE java thread
+  // enumeration: threads that terminated while the profiler was stopped
+  // post no ThreadEnd callback, and a native-TID liveness probe alone
+  // cannot detect their death once the TID was recycled by an unrelated
+  // thread. Enumerated here, not in signal context; GetAllThreads failure
+  // just skips the reap for this round.
+  // Snapshot BEFORE the enumeration: a ThreadStart that registers during
+  // the loop must not be pruned by a snapshot that predates it.
+  std::set<u64> prune_candidates = _thread_info.javaToNativeKeys();
+  jvmtiEnv *jvmti = VM::jvmti();
+  jint thread_count;
+  jthread *thread_objects;
+  if (jvmti->GetAllThreads(&thread_count, &thread_objects) != 0) {
+    return;
+  }
+  JNIEnv *jni = VM::jni();
+  std::set<u64> live_java_ids;
+  for (int i = 0; i < thread_count; i++) {
+    if (thread_objects[i] == nullptr) {
+      continue;
+    }
+    if (JVMThread::hasJavaThreadId()) {
+      jlong java_thread_id = JVMThread::javaThreadId(jni, thread_objects[i]);
+      if (java_thread_id != 0) {
+        live_java_ids.insert(static_cast<u64>(java_thread_id));
+      }
+    }
+    jni->DeleteLocalRef(thread_objects[i]);
+  }
+  jvmti->Deallocate((unsigned char *)thread_objects);
+  _thread_info.reapDeadJavaToNative(live_java_ids, prune_candidates);
+}
+
 void Profiler::updateJavaThreadNames() {
+  // Threads that terminated while the profiler was stopped post no
+  // ThreadEnd callback: reap their mappings before the refresh re-reads.
+  reapJavaToNativeAgainstLiveThreads();
   jvmtiEnv *jvmti = VM::jvmti();
   jint thread_count;
   jthread *thread_objects;
@@ -1927,6 +1996,21 @@ Error Profiler::start(Arguments &args, bool reset) {
     _thread_info.clearAll();
   }
 
+  // Gate queue-event origin attribution until the post-enable
+  // reconciliation completes: a thread that dies between now and
+  // switchThreadEvents(JVMTI_ENABLE) posts no ThreadEnd and can leave a
+  // stale mapping a concurrent recordQueueEnd0() would resolve to a
+  // recycled native tid.
+  _thread_map_reconciled.store(false, std::memory_order_release);
+  // Reconcile the retained java-tid map BEFORE any writer is exposed: the
+  // map survives the reset above, and a thread that died since the last
+  // reap can leave a mapping whose native tid a concurrent
+  // recordQueueEnd0() would resolve to the recycled replacement. Runs on
+  // the Java caller thread, before _jfr.start() reopens the recording; the
+  // later reap after thread events are enabled catches deaths inside the
+  // enable window.
+  reapJavaToNativeAgainstLiveThreads();
+
   // Storage stop() or the reset above released. After Counters::reset(), so
   // the storage counters count exactly this allocation.
   if (!acquireRecordingMemory()) {
@@ -2222,6 +2306,11 @@ Error Profiler::start(Arguments &args, bool reset) {
 
   if (activated) {
     switchThreadEvents(JVMTI_ENABLE);
+    // Threads that terminated while the profiler was stopped post no
+    // ThreadEnd callback; resume must reap their stale mappings. Only after
+    // this does queue-event origin attribution see a reconciled map.
+    reapJavaToNativeAgainstLiveThreads();
+    _thread_map_reconciled.store(true, std::memory_order_release);
 
     if (_reference_chains_active) {
       // Pre-existing threads must be registered from the profiler lifecycle

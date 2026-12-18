@@ -28,7 +28,7 @@ jint MethodInfo::getLineNumber(jint bci) {
 }
 
 bool MethodInfo::isHidden() {
-    return JVMSupport::isHidden(_modifiers);
+    return _hidden;
 }
 
 #endif // _FLIGHTRECORDER_INLINE_H

@@ -72,7 +72,7 @@ case "$TEST_TYPE" in
     ;;
   benchmarks)
     TITLE="Benchmark Test History"
-    DESCRIPTION="Performance regression testing using Renaissance benchmark suite."
+    DESCRIPTION="Historical Renaissance results. No new runs are published here."
     ;;
   reliability)
     TITLE="Reliability Test History"
@@ -85,6 +85,12 @@ case "$TEST_TYPE" in
     DESCRIPTION=""
     ;;
 esac
+
+# The benchmarks archive is retired, so "no runs yet" would wrongly suggest pending runs.
+NO_RUNS_TEXT="*No test runs recorded yet.*"
+if [ "${TEST_TYPE}" = "benchmarks" ]; then
+  NO_RUNS_TEXT="*This archive holds no stored runs.*"
+fi
 
 # Generate the index page
 {
@@ -111,7 +117,7 @@ if [ -f "$history_file" ] && [ -s "$history_file" ]; then
   runs=$(jq -c '.runs[]' "$history_file" 2>/dev/null || echo "")
 
   if [ -z "$runs" ]; then
-    echo "*No test runs recorded yet.*"
+    echo "$NO_RUNS_TEXT"
   else
     echo "$runs" | while IFS= read -r run; do
       timestamp=$(echo "$run" | jq -r '.timestamp // ""')
@@ -161,12 +167,14 @@ EOF_RUN
           total_jobs=$(echo "$summary" | jq -r '.total_jobs // "N/A"')
           passed_jobs=$(echo "$summary" | jq -r '.passed_jobs // "N/A"')
           failed_jobs=$(echo "$summary" | jq -r '.failed_jobs // "N/A"')
+          quarantined_jobs=$(echo "$summary" | jq -r '.quarantined_jobs // "N/A"')
 
           echo "| Metric | Value |"
           echo "|--------|-------|"
           echo "| Jobs | $total_jobs |"
           echo "| Passed | $passed_jobs |"
           echo "| Failed | $failed_jobs |"
+          echo "| Quarantined (non-gating) | $quarantined_jobs |"
 
           # Failed configs
           failed_configs=$(echo "$summary" | jq -r '.failed_configs // [] | join(", ")')
@@ -228,7 +236,7 @@ EOF_RUN
     done
   fi
 else
-  echo "*No test runs recorded yet.*"
+  echo "$NO_RUNS_TEXT"
 fi
 
 cat <<'EOF_FOOTER'

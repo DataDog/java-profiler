@@ -10,11 +10,13 @@
 #include <stdarg.h>
 #include "common.h"
 #include "hotspot/vmStructs.inline.h"
+#include "hotspot/hotspotStackFrame.h"
 #include "vmEntry.h"
 #include "jniHelper.h"
 #include "jvmHeap.h"
 #include "jvmThread.h"
 #include "safeAccess.h"
+#include "signalSafety.h"
 #include "spinLock.h"
 #include "threadLocalData.inline.h"
 #include "threadState.h"
@@ -28,6 +30,9 @@ bool VMStructs::_has_class_loader_data = false;
 bool VMStructs::_has_native_thread_id = false;
 bool VMStructs::_can_dereference_jmethod_id = false;
 bool VMStructs::_compact_object_headers = false;
+// Pre-resolve default follows the continuation-entry decoder (checked JNI
+// marks complete-frame PCs unknown); resolveOffsets() applies the actual flag.
+bool VMStructs::_check_jni_calls = false;
 VMStructs::InflatedMark VMStructs::_inflated_mark = VMStructs::InflatedMark::Unknown;
 
 char* VMStructs::_code_heap[3] = {};
@@ -39,7 +44,10 @@ int VMStructs::_interpreter_frame_bcp_offset = 0;
 unsigned char VMStructs::_unsigned5_base = 0;
 const void* VMStructs::_call_stub_return = nullptr;
 const void* VMStructs::_cont_return_barrier   = nullptr;
+const void* VMStructs::_cont_thaw = nullptr;
+int VMStructs::_cont_entry_thread_offset = -1;
 const void* VMStructs::_cont_entry_return_pc  = nullptr;
+address VMStructs::_cont_entry_return_pc_addr = nullptr;
 VMNMethod*  VMStructs::_enter_special_nm       = nullptr;
 const void* VMStructs::_interpreter_start = nullptr;
 VMNMethod* VMStructs::_interpreter_nm = nullptr;
@@ -70,6 +78,7 @@ DECLARE_V27_TYPES_DO(INIT_TYPE_SIZE)
 
 DECLARE_TYPE_FIELD_DO(DO_NOTHING, INIT_FIELD, INIT_FIELD_WITH_VERSION, DO_NOTHING)
 DECLARE_V27_TYPE_FIELD_DO(DO_NOTHING, INIT_FIELD, INIT_FIELD_WITH_VERSION, DO_NOTHING)
+DECLARE_OPTIONAL_TYPE_FIELD_DO(DO_NOTHING, INIT_FIELD, INIT_FIELD_WITH_VERSION, DO_NOTHING)
 
 #undef INIT_FIELD
 #undef INIT_FIELD_WITH_VERSION
@@ -90,6 +99,7 @@ DECLARE_LONG_CONSTANTS_DO(INIT_LONG_CONSTANT, INIT_LONG_CONSTANT)
 
 jfieldID VMStructs::_eetop = NULL;
 jfieldID VMStructs::_klass = NULL;
+int VMStructs::_klass_mirror_offset = -1;
 intptr_t VMStructs::_env_offset = -1;
 void* VMStructs::_java_thread_vtbl[6];
 
@@ -184,6 +194,7 @@ void VMStructs::init_offsets_and_addresses() {
 #define END_TYPE() }
         DECLARE_TYPE_FIELD_DO(MATCH_TYPE_NAMES, READ_FIELD_VALUE, READ_FIELD_VALUE_WITH_VERSION, END_TYPE)
         DECLARE_V27_TYPE_FIELD_DO(MATCH_TYPE_NAMES, READ_FIELD_VALUE, READ_FIELD_VALUE_WITH_VERSION, END_TYPE)
+        DECLARE_OPTIONAL_TYPE_FIELD_DO(MATCH_TYPE_NAMES, READ_FIELD_VALUE, READ_FIELD_VALUE_WITH_VERSION, END_TYPE)
 #undef MATCH_TYPE_NAMES
 #undef READ_FIELD_VALUE
 #undef READ_FIELD_VALUE_WITH_VERSION
@@ -292,7 +303,7 @@ void VMStructs::verify_offsets() {
 // Verify offsets and addresses
 // Note: DECLARE_V27_TYPE_FIELD_DO is intentionally excluded here.
 // Continuation-related fields (_cont_entry_offset, _cont_return_barrier_addr,
-// _cont_entry_return_pc_addr, _cont_entry_parent_offset) are absent from
+// _cont_entry_return_pc_field, _cont_entry_parent_offset) are absent from
 // gHotSpotVMStructs in all JDK 21-26 builds: ContinuationEntry was not
 // exported in the vmStructs table until JDK 27 (JDK-8378985). walkVM degrades
 // gracefully when they are missing.
@@ -343,11 +354,42 @@ void VMStructs::initOffsets() {
 #endif
 }
 
+// VM::ready reruns the table reader, which stores plainly into the staging field; signal
+// handlers read only the address published here, so the rerun only republishes it.
+void VMStructs::publishContEntryReturnPc() {
+    address addr = _cont_entry_return_pc_field;
+    if (addr == nullptr && VM::hotspot_version() >= 21) {
+        addr = const_cast<void*>(_libjvm->findSymbol("_ZN17ContinuationEntry10_return_pcE"));
+    }
+    if (addr != nullptr) {
+        __atomic_store_n(&_cont_entry_return_pc, *static_cast<const void**>(addr), __ATOMIC_RELEASE);
+        __atomic_store_n(&_cont_entry_return_pc_addr, addr, __ATOMIC_RELEASE);
+    }
+}
+
+// Signal handlers acquire-load both stub starts, which a VM::ready rerun republishes.
+// Symbol names use Itanium C++ ABI mangling (GCC/Clang), the HotSpot build toolchain.
+void VMStructs::publishContStubs() {
+    const void* barrier = _cont_return_barrier_addr != nullptr ? *static_cast<const void**>(_cont_return_barrier_addr) : nullptr;
+    if (barrier == nullptr && VM::hotspot_version() >= 21) {
+        const void* const* sym = static_cast<const void* const*>(_libjvm->findSymbol("_ZN12StubRoutines19_cont_returnBarrierE"));
+        if (sym != nullptr) barrier = *sym;
+    }
+    if (barrier != nullptr) __atomic_store_n(&_cont_return_barrier, barrier, __ATOMIC_RELEASE);
+    // Resolved by symbol only; without it the walker unwinds cont_thaw generically,
+    // which on x64 works only before the stub pops its return PC.
+    if (VM::hotspot_version() >= 21) {
+        const void* const* sym = static_cast<const void* const*>(_libjvm->findSymbol("_ZN12StubRoutines10_cont_thawE"));
+        if (sym != nullptr && *sym != nullptr) __atomic_store_n(&_cont_thaw, *sym, __ATOMIC_RELEASE);
+    }
+}
+
 void VMStructs::resolveOffsets() {
     assert(VM::isHotspot() && "Should not reach here");
 
     if (_klass_offset_addr != NULL) {
-        _klass = (jfieldID)(uintptr_t)(*(int*)_klass_offset_addr << 2 | 2);
+        _klass_mirror_offset = *(int*)_klass_offset_addr;
+        _klass = (jfieldID)(uintptr_t)(_klass_mirror_offset << 2 | 2);
     }
 
     VMFlag* ccp = VMFlag::find("UseCompressedClassPointers");
@@ -360,6 +402,8 @@ void VMStructs::resolveOffsets() {
     if (coh != NULL && coh->get()) {
         _compact_object_headers = true;
     }
+
+    _check_jni_calls = readBoolFlag("CheckJNICalls") == BoolFlag::True;
 
     // fromOop reads this only with compact headers.
     _inflated_mark = inflatedMarkFor(readBoolFlag("UseObjectMonitorTable"), VM::hotspot_version());
@@ -408,25 +452,8 @@ void VMStructs::resolveOffsets() {
     if (_call_stub_return_addr != NULL) {
         _call_stub_return = *(const void**)_call_stub_return_addr;
     }
-    if (_cont_return_barrier_addr != NULL) {
-        _cont_return_barrier = *(const void**)_cont_return_barrier_addr;
-    }
-    if (_cont_entry_return_pc_addr != NULL) {
-        _cont_entry_return_pc = *(const void**)_cont_entry_return_pc_addr;
-    }
-    // Fallback for JDK 21-26: StubRoutines::_cont_returnBarrier and
-    // ContinuationEntry::_return_pc are absent from gHotSpotVMStructs before
-    // JDK 27 (added via JDK-8378985).  Resolve them via C++ symbol lookup.
-    // Symbol names use Itanium C++ ABI mangling (GCC/Clang), which matches
-    // the HotSpot build toolchain on all supported platforms.
-    if (_cont_return_barrier == nullptr && VM::hotspot_version() >= 21) {
-        const void** sym = (const void**)_libjvm->findSymbol("_ZN12StubRoutines19_cont_returnBarrierE");
-        if (sym != nullptr) _cont_return_barrier = *sym;
-    }
-    if (_cont_entry_return_pc == nullptr && VM::hotspot_version() >= 21) {
-        const void** sym = (const void**)_libjvm->findSymbol("_ZN17ContinuationEntry10_return_pcE");
-        if (sym != nullptr) _cont_entry_return_pc = *sym;
-    }
+    publishContEntryReturnPc();
+    publishContStubs();
 
     // Since JDK 23, _metadata_offset is relative to _data_offset. See metadata()
     if (_nmethod_immutable_offset < 0) {
@@ -474,16 +501,31 @@ void VMStructs::resolveOffsets() {
         memset(_code_heap, 0, sizeof(_code_heap));
     }
     if (_interpreter_nm == NULL && _interpreter_start != NULL) {
-        _interpreter_nm = CodeHeap::findNMethod(_interpreter_start);
+        _interpreter_nm = CodeHeap::findNMethod<SAFE_ACCESS>(_interpreter_start);
     }
-    if (_enter_special_nm == NULL && _cont_entry_return_pc != NULL) {
-        // On JDK 27+, enterSpecial is a proper nmethod; findNMethod succeeds.
-        // On JDK 21-26, it is a RuntimeBlob; findNMethod returns NULL and
-        // _enter_special_nm stays NULL.  The cont_entry_return_pc boundary is
-        // then detected via isContEntryReturnPc() in the walk loop rather than
-        // nmethod identity.
-        _enter_special_nm = CodeHeap::findNMethod(_cont_entry_return_pc);
+    if (__atomic_load_n(&_enter_special_nm, __ATOMIC_ACQUIRE) == NULL && _cont_entry_return_pc != NULL) {
+        __atomic_store_n(&_enter_special_nm, CodeHeap::findNMethod<SAFE_ACCESS>(_cont_entry_return_pc), __ATOMIC_RELEASE);
     }
+    initContEntryThreadOffset();
+}
+
+void VMStructs::initContEntryThreadOffset() {
+    DEBUG_ASSERT_NOT_IN_SIGNAL();
+    int offset = -1;
+    unsigned char code[8];
+    uintptr_t barrier = (uintptr_t)_cont_return_barrier;
+    uint64_t thread_size = TYPE_SIZE_NAME(VMJavaThread);
+    if (VM::hotspot_version() >= 21 && barrier != 0 && CodeHeap::contains((const void*)barrier) &&
+        (uintptr_t)_code_heap_high - barrier >= sizeof(code) &&
+        SafeAccess::safeCopy(code, (const void*)barrier, sizeof(code))) {
+        int decoded = HotspotStackFrame::continuationEntryThreadOffset(code, sizeof(code));
+        if (decoded >= 0 && (decoded & (sizeof(uintptr_t) - 1)) == 0 &&
+            thread_size >= sizeof(uintptr_t) && (uint64_t)decoded <= thread_size - sizeof(uintptr_t)) {
+            offset = decoded;
+        }
+    }
+    // VM::ready can run again while an existing profiler instance is active.
+    __atomic_store_n(&_cont_entry_thread_offset, offset, __ATOMIC_RELEASE);
 }
 
 void VMStructs::initJvmFunctions() {
@@ -649,6 +691,7 @@ void* VMThread::initialize(jthread thread) {
     return vm_thread;
 }
 
+template <MemoryAccess access>
 bool VMThread::isJavaThread(VMThread* vm_thread) {
     // Not a JVM thread - native thread, e.g. thread launched by JNI code
     if (vm_thread == nullptr) {
@@ -671,7 +714,7 @@ bool VMThread::isJavaThread(VMThread* vm_thread) {
     // jvmti ThreadStart does not callback to JVM internal threads, e.g. Compiler threads, which are also JavaThreads,
     // let's check the vtable pointer to make sure it is a Java thread. 
     // A Java thread should have the same vtable as the one we got from a known Java thread during initialization
-    bool is_java_thread = vm_thread->hasJavaThreadVtable();
+    bool is_java_thread = vm_thread->hasJavaThreadVtable<access>();
     // Cache the thread type for future quick check
     if (prof_thread != nullptr) {
         prof_thread->setJavaThread(is_java_thread);
@@ -681,6 +724,9 @@ bool VMThread::isJavaThread(VMThread* vm_thread) {
     }
     return is_java_thread;
 }
+
+template bool VMThread::isJavaThread<SAFE_ACCESS>(VMThread* vm_thread);
+template bool VMThread::isJavaThread<DIRECT_ACCESS>(VMThread* vm_thread);
 
 static ExecutionMode convertJvmExecutionState(JVMJavaThreadState state) {
   switch (state) {
@@ -711,8 +757,8 @@ ExecutionMode VMThread::getExecutionMode() {
     return ExecutionMode::NATIVE;
   }
 
-  if (isJavaThread(vm_thread)) {
-    JVMJavaThreadState thread_state = vm_thread->state();
+  if (isJavaThread<SAFE_ACCESS>(vm_thread)) {
+    JVMJavaThreadState thread_state = vm_thread->state<SAFE_ACCESS>();
     return convertJvmExecutionState(thread_state);
   } else {
     return ExecutionMode::JVM;
@@ -725,25 +771,29 @@ OSThreadState VMThread::getOSThreadState() {
     return OSThreadState::UNKNOWN;
   }
   // All hotspot JVM threads have osThread fields
-  return vm_thread->osThreadState();
+  return vm_thread->osThreadState<SAFE_ACCESS>();
 }
 
+template <MemoryAccess access>
 int VMThread::osThreadId() {
-    const char* osthread = (const char*) SafeAccess::load((void**) at(_thread_osthread_offset));
+    const char* osthread = (const char*) loadPtr<access>(at(_thread_osthread_offset), nullptr);
     if (osthread != NULL) {
         // Java thread may be in the middle of termination, and its osthread structure just released
-        return SafeAccess::load32((int32_t*)(osthread + _osthread_id_offset), -1);
+        return load32<access>(osthread + _osthread_id_offset, -1);
     }
     return -1;
 }
+
+template int VMThread::osThreadId<SAFE_ACCESS>();
 
 JNIEnv* VMThread::jni() {
     if (_env_offset < 0) {
         return VM::jni();  // fallback for non-HotSpot JVM
     }
-    return isJavaThread(this) ? (JNIEnv*) at(_env_offset) : NULL;
+    return isJavaThread<SAFE_ACCESS>(this) ? (JNIEnv*) at(_env_offset) : NULL;
 }
 
+template <MemoryAccess access>
 VMNMethod* CodeHeap::findNMethod(char* heap, const void* pc) {
     unsigned char* heap_start = *(unsigned char**)(heap + _code_heap_memory_offset + _vs_low_offset);
     unsigned char* segmap = *(unsigned char**)(heap + _code_heap_segmap_offset + _vs_low_offset);
@@ -765,11 +815,14 @@ VMNMethod* CodeHeap::findNMethod(char* heap, const void* pc) {
     // signal-handler context (walkVM) where nmethods can be freed concurrently
     // during class unloading. Unlike other VMStructs casts that go through
     // cast_to<T> with readability validation, align<> provides none.
-    if (!SafeAccess::isReadableRange(nm, VMNMethod::type_size())) {
+    if (!vmReadableRange<access>(nm, VMNMethod::type_size())) {
         return NULL;
     }
     return nm;
 }
+
+template VMNMethod* CodeHeap::findNMethod<SAFE_ACCESS>(char* heap, const void* pc);
+template VMNMethod* CodeHeap::findNMethod<DIRECT_ACCESS>(char* heap, const void* pc);
 
 int VMNMethod::findScopeOffset(const void* pc) {
     intptr_t pc_offset = (const char*)pc - code();
@@ -911,6 +964,7 @@ int VMFlag::type() {
  * validate that all data structures required to reconstruct the method metadata
  * from a jmethodID are still readable at this point.
  */
+template <MemoryAccess access>
 bool VMMethod::check_jmethodID(jmethodID id) {
     if (id == NULL) {
         return false;
@@ -918,9 +972,10 @@ bool VMMethod::check_jmethodID(jmethodID id) {
     if (VM::isOpenJ9()) {
         return check_jmethodID_J9(id);
     }
-    return check_jmethodID_hotspot(id);
+    return check_jmethodID_hotspot<access>(id);
 }
 
+template <MemoryAccess access>
 bool VMMethod::check_jmethodID_hotspot(jmethodID id) {
     if (VM::hotspot_version() > 25) {
         // In https://bugs.openjdk.org/browse/JDK-8268406 the jmethodids are completely reworked
@@ -928,7 +983,7 @@ bool VMMethod::check_jmethodID_hotspot(jmethodID id) {
         // not do any extra checks here
         return true;
     }
-    const char *method_ptr = (const char *)SafeAccess::load((void **)id);
+    const char *method_ptr = (const char *)loadPtr<access>(id, nullptr);
     // check for NULL ptr and 'empty' ptr (JNIMethodBlock::_free_method)
     if (method_ptr == NULL || (size_t)method_ptr == 55) {
         return false;
@@ -948,22 +1003,22 @@ bool VMMethod::check_jmethodID_hotspot(jmethodID id) {
     const char *cl_data = NULL;
 
     if (VMStructs::method_constmethod_offset() >= 0) {
-        const_method = (const char *)SafeAccess::load(
-            (void **)(method_ptr + VMStructs::method_constmethod_offset()));
+        const_method = (const char *)loadPtr<access>(
+            method_ptr + VMStructs::method_constmethod_offset(), nullptr);
         if (const_method == NULL) {
             return false;
         }
     }
     if (VMStructs::constmethod_constants_offset() >= 0) {
-        cpool = (const char *)SafeAccess::load(
-            (void **)(const_method + VMStructs::constmethod_constants_offset()));
+        cpool = (const char *)loadPtr<access>(
+            const_method + VMStructs::constmethod_constants_offset(), nullptr);
         if (cpool == NULL) {
             return false;
         }
     }
     if (VMStructs::pool_holder_offset() >= 0) {
         cpool_holder =
-            (const char *)SafeAccess::load((void **)(cpool + VMStructs::pool_holder_offset()));
+            (const char *)loadPtr<access>(cpool + VMStructs::pool_holder_offset(), nullptr);
         if (cpool_holder == NULL) {
             return false;
         }
@@ -971,12 +1026,12 @@ bool VMMethod::check_jmethodID_hotspot(jmethodID id) {
     if (VMStructs::class_loader_data_offset() >= 0) {
         // Verify the Klass at cpool_holder is readable over the full range we're about to access,
         // catching freed/reclaimed Klass memory between check_jmethodID and the JVMTI calls (PROF-14003).
-        if (!SafeAccess::isReadableRange(cpool_holder,
+        if (!vmReadableRange<access>(cpool_holder,
                                          (size_t)VMStructs::class_loader_data_offset() + sizeof(void*))) {
             return false;
         }
-        cl_data = (const char *)SafeAccess::load(
-            (void **)(cpool_holder + VMStructs::class_loader_data_offset()));
+        cl_data = (const char *)loadPtr<access>(
+            cpool_holder + VMStructs::class_loader_data_offset(), nullptr);
         if (cl_data == NULL) {
             return false;
         }
@@ -984,18 +1039,22 @@ bool VMMethod::check_jmethodID_hotspot(jmethodID id) {
     return true;
 }
 
+// Only Lookup::fillJavaMethodInfo() calls it.
+template bool VMMethod::check_jmethodID<SAFE_ACCESS>(jmethodID id);
+
 bool VMMethod::check_jmethodID_J9(jmethodID id) {
     // the J9 jmethodid check is not working properly, so we just check for NULL
     return id != NULL && *((void **)id) != NULL;
 }
 
+template <MemoryAccess access>
 OSThreadState VMThread::osThreadState() {
     if (VMStructs::thread_osthread_offset() >= 0 && VMStructs::osthread_state_offset() >= 0) {
-        const char *osthread = (const char*) SafeAccess::load((void**) at(VMStructs::thread_osthread_offset()));
+        const char *osthread = (const char*) loadPtr<access>(at(VMStructs::thread_osthread_offset()), nullptr);
         if (osthread != nullptr) {
             // If the location is not accessible, the thread must have been terminated
-            int value = SafeAccess::safeFetch32((int*)(osthread + VMStructs::osthread_state_offset()),
-                                              static_cast<int>(OSThreadState::TERMINATED));
+            int value = load32<access>(osthread + VMStructs::osthread_state_offset(),
+                                     static_cast<int>(OSThreadState::TERMINATED));
             // Checking for bad data
             if (value > static_cast<int>(OSThreadState::SYSCALL)) {
                 return OSThreadState::TERMINATED;
@@ -1006,14 +1065,17 @@ OSThreadState VMThread::osThreadState() {
     return OSThreadState::UNKNOWN;
 }
 
+template OSThreadState VMThread::osThreadState<SAFE_ACCESS>();
+
+template <MemoryAccess access>
 JVMJavaThreadState VMThread::state() {
-    assert(isJavaThread(this) && "Must be a Java thread");
+    assert(isJavaThread<access>(this) && "Must be a Java thread");
     int state = 0;
     int offset = VMStructs::thread_state_offset();
     if (offset >= 0) {
         int* state_addr = (int*)at(offset);
         if (state_addr != nullptr) {
-            state = SafeAccess::safeFetch32(state_addr, 0);
+            state = load32<access>(state_addr, 0);
             // Checking for bad data
             if (state >= _thread_max_state || state < 0) {
                 state = 0;
@@ -1022,6 +1084,9 @@ JVMJavaThreadState VMThread::state() {
     }
     return static_cast<JVMJavaThreadState>(state);
 }
+
+template JVMJavaThreadState VMThread::state<SAFE_ACCESS>();
+template JVMJavaThreadState VMThread::state<DIRECT_ACCESS>();
 
 bool HeapUsage::is_jmx_attempted = false;
 bool HeapUsage::is_jmx_supported = false; // default to not-supported

@@ -35,6 +35,7 @@
 #include "stackWalker.inline.h"
 #include "threadLocalData.inline.h"
 #include "vmEntry.h"
+#include "protectedWindowTestSupport.h"
 
 // Friend of VM: walkVM asserts VM::isHotspot(), which only a JVM attach sets.
 class VMTestAccessor {
@@ -113,9 +114,21 @@ class WalkVmAttributionTest : public ::testing::Test {
   protected:
     static void SetUpTestSuite() { ensureSyntheticLibsRegistered(); }
 
+    void SetUp() override {
+        ProfiledThread::initCurrentThread();
+        ASSERT_NE(nullptr, ProfiledThread::current());
+    }
+
+    void TearDown() override { ProfiledThread::release(); }
+
+    // Inside a window, as walkVM() calls it.
     static Profiler::NativeFrameResolution resolve(const char* pc, bool pc_is_ra) {
-        return Profiler::instance()->resolveNativeFrameForWalkVM(
-            (uintptr_t)pc, pc_is_ra, /*lock_index=*/0);
+        Profiler::NativeFrameResolution resolution(static_cast<const char*>(nullptr), 0);
+        EXPECT_TRUE(runInProtectedWindow(ProfiledThread::current(), [&] {
+            resolution = Profiler::instance()->resolveNativeFrameForWalkVM(
+                (uintptr_t)pc, pc_is_ra, /*lock_index=*/0);
+        }));
+        return resolution;
     }
 };
 

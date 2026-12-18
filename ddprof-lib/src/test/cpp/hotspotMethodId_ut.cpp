@@ -8,13 +8,12 @@
 #include "../../main/cpp/counters.h"
 #include "../../main/cpp/flightRecorder.h"
 #include "../../main/cpp/hotspot/hotspotSupport.h"
-#include "../../main/cpp/hotspot/vmStructs.h"
+#include "../../main/cpp/hotspot/vmStructs.inline.h"
 #include "../../main/cpp/os.h"
 #include "../../main/cpp/profiler.h"
 #include "../../main/cpp/threadLocalData.inline.h"
 #include "../../main/cpp/vmEntry.h"
 
-#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <new>
@@ -329,7 +328,7 @@ TEST(HotspotMethodIdTest, IdReturnsNullptrForUnprimedCache) {
     md.klass.ids = nullptr; // deliberately unprimed
 
     VMMethod* vm_method = reinterpret_cast<VMMethod*>(&md.method);
-    EXPECT_EQ(vm_method->id(), nullptr);
+    EXPECT_EQ(vm_method->id<SAFE_ACCESS>(), nullptr);
 }
 
 TEST(HotspotMethodIdTest, IdReturnsNullptrForShrunkCache) {
@@ -342,7 +341,7 @@ TEST(HotspotMethodIdTest, IdReturnsNullptrForShrunkCache) {
     VMMethod* vm_method = reinterpret_cast<VMMethod*>(&md.method);
     // id() returns nullptr (not the sentinel) so that fillJavaFrame can decide
     // based on fjmethodid whether to use the raw Method* fallback.
-    EXPECT_EQ(vm_method->id(), nullptr);
+    EXPECT_EQ(vm_method->id<SAFE_ACCESS>(), nullptr);
 }
 
 TEST(HotspotMethodIdTest, IdReturnsNullForEmptySlot) {
@@ -355,7 +354,7 @@ TEST(HotspotMethodIdTest, IdReturnsNullForEmptySlot) {
     // the JMETHODID_NOT_WALKABLE default only fires on a fault.
 
     VMMethod* vm_method = reinterpret_cast<VMMethod*>(&md.method);
-    EXPECT_EQ(vm_method->id(), nullptr);
+    EXPECT_EQ(vm_method->id<SAFE_ACCESS>(), nullptr);
 }
 
 TEST(HotspotMethodIdTest, IdReturnsValidIdForPopulatedSlot) {
@@ -368,7 +367,7 @@ TEST(HotspotMethodIdTest, IdReturnsValidIdForPopulatedSlot) {
     md.id_cache.slots[1] = expected; // ids[num+1] = ids[2]
 
     VMMethod* vm_method = reinterpret_cast<VMMethod*>(&md.method);
-    EXPECT_EQ(vm_method->id(), expected);
+    EXPECT_EQ(vm_method->id<SAFE_ACCESS>(), expected);
 }
 
 #ifdef __linux__
@@ -377,32 +376,18 @@ TEST(HotspotMethodIdTest, IdReturnsValidIdForPopulatedSlot) {
 // HotspotSupport::resolve() crash protection
 //
 // resolve() turns a raw Method* captured at sample time into its class name,
-// method name, signature and line number table on the JFR dump thread. GC or class unloading can free that metadata in between, so
-// every dereference in the walk (constMethod -> constants -> name/signature ->
-// holder -> klass->name, then Symbol length/body) can fault. resolve() installs
-// a sigsetjmp landing pad via JmpCtxScope so Profiler::checkFault() recovers and
-// resolve() reports the method as unresolved (false) instead of taking the JVM
-// down mid-dump.
+// method name, signature and line number table on the JFR dump thread. GC or
+// class unloading can free that metadata in between, so every dereference in the
+// walk can fault. resolve() installs a sigsetjmp landing pad via JmpCtxScope so
+// Profiler::checkFault() recovers and resolve() reports the method as unresolved
+// (false) instead of taking the JVM down mid-dump.
 //
-// checkFault() gates recovery on the faulting pc lying inside the profiler
-// library's address range. setupSignalHandlers() never runs in this gtest binary
-// (the library sources are linked straight into the executable), so the range
-// stays (0, 0) and checkFault takes its "not initialized" fallback, recovering
-// unconditionally without ever evaluating the comparison. SetUp() therefore
-// installs a fabricated range via the UNIT_TEST-only
-// Profiler::setAddressRangeForTest(), anchored on two exported symbols from
-// hotspotSupport.cpp so it brackets that translation unit's whole text --
-// including the file-static helpers, whose addresses a test cannot take. This
-// covers the acceptance half of the gate only; the rejection half is already
-// tested for real by
+// checkFault() recovers a fault only if its pc lies inside the profiler library's
+// address range. This gtest binary never runs setupSignalHandlers(), so SetUp()
+// installs the executable's whole text via Profiler::setAddressRangeForTest(): a
+// narrower range can miss a linker-placed accessor instantiation, the fault is
+// refused and the faulting load re-executes forever. Rejection is covered by
 // StackWalkerCrashRecoveryTest.CheckFaultRejectsFaultOutsideProfilerRange.
-//
-// In a DEBUG build these tests additionally pin the crashProtectionActive()
-// interaction (vmStructs.h:33-45): VMStructs::at() asserts
-// `crashProtectionActive() || SafeAccess::isReadable(ptr)`, which without an
-// installed jmp ctx raises SIGABRT -- uncatchable by crash protection -- so
-// DEBUG builds used to die here where release survived. Passing in both
-// gtestDebug_ and gtestRelease_ is the evidence that the two now converge.
 // ---------------------------------------------------------------------------
 
 namespace {
@@ -520,12 +505,13 @@ constexpr int RESOLVE_KLASS_SUPER_OFFSET = offsetof(ResolveFakes::Klass, super_k
 
 } // namespace
 
+// Linker-provided bounds of the executable's text; the library sources are linked
+// straight into this binary.
+extern "C" char __executable_start;
+extern "C" char etext;
+
 class HotspotResolveCrashProtectionTest : public ::testing::Test {
 protected:
-    // Generous enough to bracket hotspotSupport.cpp's compiled text in any build
-    // config, while staying far below the distance to unrelated libraries.
-    static constexpr uintptr_t kRangeMargin = 512 * 1024;
-
     void SetUp() override {
         ProfiledThread::initCurrentThread();
         _pt = ProfiledThread::current();
@@ -540,11 +526,8 @@ protected:
         ASSERT_NE(MAP_FAILED, _region);
         ASSERT_EQ(0, mprotect((char*)_region + kPageSize(), kPageSize(), PROT_NONE));
 
-        // Two exported symbols from hotspotSupport.cpp, far apart in that TU.
-        uintptr_t a = (uintptr_t)&HotspotSupport::resolve;
-        uintptr_t b = (uintptr_t)&HotspotSupport::walkJavaStack;
-        _range_lo = std::min(a, b) - kRangeMargin;
-        _range_hi = std::max(a, b) + kRangeMargin;
+        _range_lo = reinterpret_cast<uintptr_t>(&__executable_start);
+        _range_hi = reinterpret_cast<uintptr_t>(&etext);
         Profiler::setAddressRangeForTest(_range_lo, _range_hi);
     }
 

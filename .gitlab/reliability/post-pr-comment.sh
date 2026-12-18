@@ -2,6 +2,9 @@
 # Post aggregated reliability + chaos test results as a single PR comment.
 #
 # Reads REASON_* variables written to build.env by the reliability/chaos jobs
+# (delivered both as dotenv variables and, via chaos:summary, as a merged
+# build.env file artifact that is sourced here so the per-job dotenv variable
+# limit cannot drop failure reasons).
 # and emits a ✅/❌ matrix with failure <details> blocks.
 #
 # Required env:
@@ -14,8 +17,26 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # ── Collect failures from REASON_* env vars ────────────────────────────────────
+
+# The chaos:summary rollup artifact: source it so the scans below see reasons
+# even when the merged dotenv hit GitLab's per-job variable limit. A missing
+# artifact means the chaos reasons are unknown, which must not render as an
+# all-green run.
 rel_fail=0; rel_failures=""
 chaos_fail=0; chaos_failures=""
+
+# The chaos:summary rollup artifact: source it so the scans below see reasons
+# even when the merged dotenv hit GitLab's per-job variable limit. A missing
+# artifact means the chaos reasons are unknown, which must not render as an
+# all-green run.
+if [ -f "build.env" ]; then
+  while IFS= read -r _reason_line || [ -n "${_reason_line}" ]; do
+    case "${_reason_line}" in *=*) export "${_reason_line%%=*}"="${_reason_line#*=}" ;; esac
+  done < build.env
+else
+  chaos_fail=1
+  chaos_failures=$'\n⚠️ Chaos results are incomplete: the chaos:summary artifact is missing.'
+fi
 
 for key in $(compgen -v | grep -E '^REASON_.*X(jit|memory)$' | sort); do
   reason="${!key}"
