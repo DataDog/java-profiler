@@ -110,6 +110,10 @@ reliability-aarch64:
       - hs_err.log
       - err.log
       - out.log
+      - native-memory.log
+      # HotSpot writes these to the JVM's working directory, the project dir.
+      - hs_*_pid*.jfr
+      - replay_pid*.log
     reports:
       dotenv: build.env
     expire_in: 1 day

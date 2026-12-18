@@ -13,5 +13,7 @@ ROOT="$( cd "${HERE}/../.." >/dev/null 2>&1 && pwd )"
 export CHAOS_JDK_DIR="${CHAOS_JDK_DIR:-/opt/jdk-${CHAOS_JDK}}"
 export CHAOS_WORK_DIR="${CHAOS_WORK_DIR:-/var/lib/datadog}"
 export CHAOS_ERROR_FILE="${ROOT}/hs_err.log"
+# Matches the `native-memory.log` entry in the pipeline's `artifacts:` block.
+export CHAOS_NATIVE_MEMORY_LOG="${ROOT}/native-memory.log"
 
 exec "${ROOT}/utils/run-chaos-harness.sh" "$@"
