@@ -17,8 +17,8 @@ runs at 04:00 UTC on the `main` HEAD. Its suite:
   gate `release-validated.yml` runs before a manual release
 - the fuzz job (same as the nightly sanitized run)
 - the `certify-dd-trace-integration` verdict from the candidate's main-push
-  GitLab pipeline, mirrored to GitHub; it reuses the integration artifacts
-  and does not re-run the test matrix
+  GitLab pipeline, published to GitHub by the job itself; it reuses the
+  integration artifacts and does not re-run the test matrix
 
 When the suite passes, the certification job attests `certified-commit.txt`:
 the full commit SHA followed by one newline. It then indexes the commit under
@@ -92,9 +92,13 @@ Certification uses the built-in `GITHUB_TOKEN` with `statuses: read` and
 in GitHub.
 
 The integration gate requires the newest
-`dd-gitlab/certify-dd-trace-integration` status to be `success` for the exact
-candidate SHA. It verifies the publisher's bot account and Datadog-owned
-bridge app through GitHub's API on each snapshot.
+`certify-main/dd-trace-integration` status to be `success` for the exact
+candidate SHA. The GitLab job publishes that status itself under the
+dedicated `java-profiler-certify-main` dd-octo-sts pool: the job declares
+the `certify-main` GitLab environment and mints the pool token in-job, so
+only a main-push certification run can satisfy the context. On each snapshot
+the waiter binds the status creator to that one app (its pinned slug and id,
+Datadog-owned) through GitHub's API; the shared bridge apps cannot certify.
 
 GitLab creates this job for pushes of `main`, outside custom JDK pipelines.
 The job uses `when: always` and replaces the default green cancellation
@@ -103,6 +107,11 @@ hook with fail-closed checks in `certify-main.sh`.
 That script rejects cancelled or non-main execution and a missing or wrong
 prepared-agent SHA. Both quarantine validation and aggregation use the policy blob
 from the candidate commit, not an inherited path or a working-tree copy.
+Every failure after the candidate SHA is validated posts a `failure` status
+for that SHA (cancellation, missing evidence, quarantine validation), so the
+waiter fails fast on an explicit verdict instead of polling until its timeout;
+a status the waiter never sees still blocks certification through that
+timeout.
 
 The aggregator enforces the [integration quarantine policy](TestingGuide.md#tier-3--dd-trace-integration-tests-gitlab-every-push).
 Approved quarantined validation failures do not block certification.

@@ -14,10 +14,12 @@ import urllib.request
 
 API_URL = "https://api.github.com"
 DATADOG_ORG_ID = 365230
-REQUIRED_CONTEXTS = ("dd-gitlab/certify-dd-trace-integration",)
-BRIDGE_BOT = re.compile(
-    r"(gitsync-ddbuild-stable[0-9]*|dd-ghss-(?:ciux|ciexecution)-[0-9]+)\[bot\]"
-)
+REQUIRED_CONTEXTS = ("certify-main/dd-trace-integration",)
+# The dedicated publisher pool's single app; its bot login is the slug plus
+# the [bot] suffix. /statuses carries no app id, so the bot account is bound
+# to the app and to the creator record through /apps and /users instead.
+PUBLISHER_SLUG = "java-profiler-certify-main-6e1bb3"
+PUBLISHER_APP_ID = 6269143
 WAIT_SECONDS = 6 * 60 * 60
 POLL_SECONDS = 180
 MAX_PAGES = 100
@@ -120,30 +122,30 @@ class GitHub:
         raise GateError("GitHub status history exceeds the pagination limit")
 
     def verify_publisher(self, status):
-        """Match a rotating bridge bot to its current account and Datadog-owned app."""
+        """Bind the status creator to the pinned dedicated certification app."""
         creator = status.get("creator")
         if not isinstance(creator, dict):
             raise GateError("Integration status has no publisher")
-        login = creator.get("login")
+        login = PUBLISHER_SLUG + "[bot]"
         bot_id = creator.get("id")
-        match = BRIDGE_BOT.fullmatch(login) if isinstance(login, str) else None
-        if (creator.get("type") != "Bot" or match is None
+        if (creator.get("login") != login
+                or creator.get("type") != "Bot"
                 or type(bot_id) is not int or bot_id <= 0):
             raise GateError("Integration status has an untrusted publisher")
         identity = (login, bot_id)
         if identity in self.trusted_bots:
             return
-        slug = match.group(1)
-        app = self.get("/apps/" + slug)
+        app = self.get("/apps/" + PUBLISHER_SLUG)
         bot = self.get("/users/" + urllib.parse.quote(login, safe=""))
-        if (not isinstance(app, dict) or app.get("slug") != slug
+        if (not isinstance(app, dict) or app.get("slug") != PUBLISHER_SLUG
+                or app.get("id") != PUBLISHER_APP_ID
                 or not isinstance(app.get("owner"), dict)
                 or app["owner"].get("id") != DATADOG_ORG_ID
                 or app["owner"].get("type") != "Organization"
                 or not isinstance(bot, dict) or type(bot.get("id")) is not int
                 or bot.get("id") != bot_id
                 or bot.get("login") != login or bot.get("type") != "Bot"):
-            raise GateError("Integration publisher is not a Datadog bridge app")
+            raise GateError("Integration publisher is not the certification app")
         self.trusted_bots.add(identity)
 
 
