@@ -704,6 +704,29 @@ The exit captures the workload stack synchronously and writes blocker,
 unblocking span, entry context, duration and observed state. `OBJECT_WAIT`
 serializes as `WAITING`; monitor contention serializes as `CONTENDED`.
 
+Park and paired-API exits start their stack below the native frame. An
+instrumentation bridge can calibrate a deeper start once per JVM: it calls
+`JavaProfiler.parkExit` with `PARK_EXIT_PROBE_BLOCKER`, and `endTaskBlock` with
+`PAIRED_EXIT_PROBE_TOKEN`, through the call chain of its real exits ending in a
+method named `ddprofExitStackMarker`. The native side stores that frame's index
+as the start depth of the kind (`ExitStackKind`) and the method of the frame just
+above it as the anchor; uncalibrated, the depth stays 1. A calibrated exit
+captures from the anchor's depth and drops the frames up to the innermost anchor
+frame. When the stack is shallower, it counts `task_block_exit_depth_fallback`;
+when the frame there is not an anchor, it counts `task_block_exit_depth_mismatch`.
+An anchor up to `StackStart::kMaxDepthShift` (2) frames deeper in that capture
+still trims there; otherwise the capture retries once at depth 1 and trims only
+at an anchor within that distance of the calibrated depth. An exit whose chain
+gained or lost frames since calibration (OpenJ9 8 and 11 add a compiled
+MethodHandle thunk frame once the handle is warm) thus still starts at the
+caller. An exit with no anchor near that depth (another call chain) keeps the
+profiler's frames and counts `task_block_exit_anchor_not_found`: an outer bridge
+frame more than two frames from the calibrated depth is not trimmed at, and
+calibration never drops an event.
+A kind holds up to four anchors (one per entry method the probes see); a fifth is
+dropped and counted in `task_block_exit_anchor_overflow`. A depth without an
+anchor is never used.
+
 If the thread's recording stripe and its two fallback stripes are all held, the
 exit retries them with `spinPause()` for 100 microseconds before dropping the
 event as `task_block_record_failed`. It holds no stripe while waiting, so lock

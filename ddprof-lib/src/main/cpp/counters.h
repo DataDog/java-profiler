@@ -127,6 +127,10 @@
   X(TASK_BLOCK_VIRTUAL_THREAD_DETECTION_FAILED, "task_block_virtual_thread_detection_failed") \
   X(TASK_BLOCK_RECOVERED_ABANDONED, "task_block_recovered_abandoned")         \
   X(TASK_BLOCK_STATE_ALLOC_FAILED, "task_block_state_alloc_failed")           \
+  X(TASK_BLOCK_EXIT_DEPTH_FALLBACK, "task_block_exit_depth_fallback")         \
+  X(TASK_BLOCK_EXIT_DEPTH_MISMATCH, "task_block_exit_depth_mismatch")         \
+  X(TASK_BLOCK_EXIT_ANCHOR_OVERFLOW, "task_block_exit_anchor_overflow")       \
+  X(TASK_BLOCK_EXIT_ANCHOR_NOT_FOUND, "task_block_exit_anchor_not_found")     \
   X(TASK_BLOCK_STRIPE_WAITED, "task_block_stripe_waited")                     \
   X(BLOCK_ENTER_SKIPPED_TRACE_CONTEXT, "block_enter_skipped_trace_context")   \
   X(UNWINDING_TIME_ASYNC, "unwinding_ticks_async")                             \

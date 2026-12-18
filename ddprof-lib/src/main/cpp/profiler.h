@@ -99,6 +99,36 @@ class VM;
 
 enum State { NEW, IDLE, RUNNING, TERMINATED, ERROR };
 
+// Where a TaskBlock exit's stack starts. A calibrated exit also lists the methods the probes saw
+// at depth - 1 (one per call-chain entry); the stack is trimmed only at one of them.
+struct StackStart {
+  static const int kMaxAnchors = 4;
+  // How far an anchor may move from depth - 1 and still be trimmed at. OpenJ9 8/11 add one
+  // MethodHandle thunk frame; the second frame is margin for a chain that differs by one more.
+  static const int kMaxDepthShift = 2;
+  int depth;
+  jmethodID anchors[kMaxAnchors];
+  StackStart(int depth = 1) : depth(depth), anchors() {}
+
+  bool anchored() const { return anchors[0] != nullptr; }
+
+  bool matches(jmethodID method) const {
+    for (int i = 0; i < kMaxAnchors && anchors[i] != nullptr; i++) {
+      if (anchors[i] == method) return true;
+    }
+    return false;
+  }
+
+  // Index in [from, to] of the innermost anchor frame that has a frame below it to keep, or -1.
+  int findAnchor(const ASGCT_CallFrame* frames, int count, int from, int to) const {
+    int last = to < count - 2 ? to : count - 2;
+    for (int i = from > 0 ? from : 0; i <= last; i++) {
+      if (matches(frames[i].method_id)) return i;
+    }
+    return -1;
+  }
+};
+
 struct WallSampleRequest {
   ThreadFilter::SlotID slot_id = -1;
   int tid = -1;
@@ -880,8 +910,9 @@ public:
   // Caller holds its stripe lock and supplies CallTraceBuffer::capacity() space,
   // including the one-extra-frame truncation probe. Converts to ASGCT format and
   // marks detected continuation roots; returns 0 on error/empty capture.
+  // extra_frames raises the limit for leading frames the caller drops afterwards.
   int captureJVMTIFrames(jthread thread, int start_depth, CallTraceBuffer* buffer,
-                         bool& truncated);
+                         bool& truncated, int extra_frames = 0);
   // recording_session: recordingSession() read before the caller resolved
   // anything recording-scoped in event (a class id); a moved one drops the sample.
   u64 recordJVMTISample(u64 weight, int tid, jthread thread, jint event_type, Event *event,
@@ -906,7 +937,7 @@ public:
     RECORD_FAILED,
   };
   TaskBlockRecordResult recordTaskBlock(int tid, jthread thread,
-                                        int start_depth,
+                                        StackStart start,
                                         TaskBlockEvent *event
                                         TASK_BLOCK_DIAGNOSTIC_ONLY(, const TaskBlockDiagnosticRecord* diagnostic = nullptr,
                                                                    TaskBlockStage* rejection = nullptr));
