@@ -315,13 +315,15 @@ def _repo_url(client):
     return "https://github.com/" + client.repo
 
 
-def _scoped_members(open_prs, sha):
-    """The PRs of one open-``main``-PR listing whose head is ``sha``, or
-    None when a record is malformed.
+def scoped_members(open_prs, sha, base_matches=None):
+    """The PRs of one open-PR listing this gate evaluates for ``sha`` —
+    head ``sha``, and, when ``base_matches`` is given, a base passing the
+    predicate — or None when a record is malformed.
 
-    A record with a missing or malformed head SHA cannot be scoped to this
-    SHA: skipping it would leave its sensitive change unchecked, so it
-    fails the whole snapshot.
+    A record with a missing or malformed head SHA or base cannot be scoped
+    to this SHA: skipping it would leave its change unchecked, so it fails
+    the whole snapshot. The companion gates share this filter so their
+    fail-closed record validation cannot drift apart.
     """
     members = []
     for pr in open_prs:
@@ -332,8 +334,24 @@ def _scoped_members(open_prs, sha):
             return None
         if head.get("sha") != sha:
             continue
+        base = pr.get("base")
+        base_ref = base.get("ref") if isinstance(base, dict) else None
+        if not isinstance(base_ref, str):
+            return None
+        if base_matches is not None and not base_matches(base_ref):
+            continue
         members.append(pr)
     return members
+
+
+def member_set_changed(relisted, members):
+    """True when the re-listed scoped set no longer carries exactly the
+    evaluated members. A PR that joined or left the scope after the first
+    listing makes the decision inputs stale: the caller must fail closed
+    instead of publishing success."""
+    evaluated = sorted(str(pr.get("number")) for pr in members)
+    fresh = sorted(str(pr.get("number")) for pr in relisted)
+    return fresh != evaluated
 
 
 def evaluate_sha(sha, client, patterns):

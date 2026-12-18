@@ -347,6 +347,21 @@ class EvaluateShaFailClosedTest(unittest.TestCase):
         self.assertEqual(state, "failure")
         self.assertIn("malformed PR record", description)
 
+    def test_malformed_relisted_base_fails_closed(self):
+        # A relisted record without a usable base ref cannot be scoped:
+        # skipping it would let a labeled PR escape the re-list check, so
+        # the whole re-list fails.
+        record = pr(101)
+        record["base"] = {"no": "ref"}
+        transport = testlib.FakeTransport([
+            FakeResponse(200, [pr(101)]),
+            FakeResponse(200, pr(101)),
+            FakeResponse(200, [record]),
+        ])
+        kind, state, description, _ = self.evaluate(transport)
+        self.assertEqual(state, "failure")
+        self.assertIn("malformed PR record", description)
+
     def test_pulls_read_failure_fails_closed(self):
         transport = testlib.FakeTransport(
             [FakeResponse(500, []) for _ in range(gate.MAX_ATTEMPTS)])
