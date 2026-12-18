@@ -113,9 +113,15 @@ QUARANTINED_ENTRIES=""
 # real newlines - never escape sequences - so the free-text reason cannot be
 # mangled by any later expansion; the comment body appends the block verbatim.
 scenario_status() {
-  local config="$1" scenario="$2" status="$3"
+  local config="$1" scenario="$2" status="$3" log="$4"
   local q
-  if [ "${status}" = "fail" ] && q=$(quarantine_find "${config}" "${scenario}"); then
+  if [ "${status}" = "fail" ] &&
+     q=$(quarantine_find "${config}" "${scenario}" "${log}") &&
+     { [ "${QUARANTINE_HAS_SIGNATURE[${q}]}" -eq 0 ] ||
+       QUARANTINE_LIST="${QUARANTINE_LIST}" "${HERE}/validate-quarantine.sh" >/dev/null; }; then
+    # A signed match excuses only when the WHOLE list still passes the CI
+    # validation — the runner rejects invalid entries outright, so a signed
+    # entry beyond its review window must keep the failure gating here too.
     QUAR_CFG_ENTRIES+="- \`${config}/${scenario}\` — ${QUARANTINE_TICKETS[${q}]}, review_by ${QUARANTINE_REVIEW_BY[${q}]}, ${QUARANTINE_REASONS[${q}]}"$'\n'
     SCENARIO_STATUS_OUT="quarantined"
   else
@@ -127,7 +133,7 @@ for config_dir in "${RESULTS_DIR}"/*; do
   [ -d "${config_dir}" ] || continue
   config_name=$(basename "${config_dir}")
   # Stale artifacts must not turn a not-scheduled combination into test coverage.
-  if quarantine_platform_not_applicable "${config_name%-jdk*}"; then
+  if quarantine_cell_not_applicable "${config_name%-jdk*}" "${config_name##*-jdk}"; then
     continue
   fi
 
@@ -156,9 +162,9 @@ for config_dir in "${RESULTS_DIR}"/*; do
   fi
 
   QUAR_CFG_ENTRIES=""
-  scenario_status "${config_name}" "profiler-only" "${s1_status}"
+  scenario_status "${config_name}" "profiler-only" "${s1_status}" "${s1_log}"
   s1_status="${SCENARIO_STATUS_OUT}"
-  scenario_status "${config_name}" "tracer-profiler" "${s2_status}"
+  scenario_status "${config_name}" "tracer-profiler" "${s2_status}" "${s2_log}"
   s2_status="${SCENARIO_STATUS_OUT}"
 
   # Cell status, in order: a plain failure gates even next to a quarantined
@@ -206,7 +212,7 @@ INCOMPLETE_CONFIGS=""
 for platform in "${PLATFORMS[@]}"; do
   for jdk in "${JDKS[@]}"; do
     config="${platform}-jdk${jdk}"
-    if quarantine_platform_not_applicable "${platform}"; then
+    if quarantine_cell_not_applicable "${platform}" "${jdk}"; then
       result_set "${config}" "not-applicable"
       TOTAL_NOT_APPLICABLE=$((TOTAL_NOT_APPLICABLE + 1))
       continue

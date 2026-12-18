@@ -20,6 +20,53 @@ void ThreadInfo::set(int tid, const char *name, u64 java_thread_id) {
   _thread_ids[tid] = java_thread_id;
 }
 
+void ThreadInfo::registerJavaToNative(u64 java_thread_id, int native_tid) {
+  MutexLocker ml(_ti_lock);
+  if (java_thread_id != 0) {
+    _java_to_native[java_thread_id] = native_tid;
+  }
+}
+
+int ThreadInfo::nativeThreadForJavaId(u64 java_thread_id) {
+  MutexLocker ml(_ti_lock);
+  auto it = _java_to_native.find(java_thread_id);
+  return it != _java_to_native.end() ? it->second : -1;
+}
+
+std::set<u64> ThreadInfo::javaToNativeKeys() {
+  MutexLocker ml(_ti_lock);
+  std::set<u64> keys;
+  for (const auto &entry : _java_to_native) {
+    keys.insert(entry.first);
+  }
+  return keys;
+}
+
+void ThreadInfo::reapDeadJavaToNative(const std::set<u64> &live_java_ids,
+                                      const std::set<u64> &prune_candidates) {
+  // The map key IS the java identity (java.lang.Thread.tid, unique per
+  // JVM thread): a pre-existing mapping whose java thread is not in the
+  // live enumeration is gone for good, whether or not its native TID was
+  // recycled by an unrelated thread. Only pre-snapshot candidates are
+  // pruned: a thread that registered while the enumeration ran has no
+  // snapshot to lose.
+  MutexLocker ml(_ti_lock);
+  for (const u64 java_thread_id : prune_candidates) {
+    if (live_java_ids.find(java_thread_id) == live_java_ids.end()) {
+      _java_to_native.erase(java_thread_id);
+    }
+  }
+}
+
+void ThreadInfo::removeJavaToNative(u64 java_thread_id, int native_tid) {
+  MutexLocker ml(_ti_lock);
+  auto it = _java_to_native.find(java_thread_id);
+  // A rebound java tid belongs to the live replacement thread — leave it.
+  if (it != _java_to_native.end() && it->second == native_tid) {
+    _java_to_native.erase(it);
+  }
+}
+
 std::pair<std::shared_ptr<std::string>, u64> ThreadInfo::get(int threadId) {
   MutexLocker ml(_ti_lock);
   auto it = _thread_names.find(threadId);
@@ -50,6 +97,11 @@ void ThreadInfo::clearAll() {
   }
   _thread_names.clear();
   _thread_ids.clear();
+  // The java tid -> native tid map survives: a reset start restarts the
+  // recording, not the JVM, so every thread that registered at its own
+  // ThreadStart is still alive and its mapping stays valid. Stale entries
+  // for threads that died while stopped are reaped at resume by
+  // reapJavaToNativeAgainstLiveThreads, and ThreadEnd removes its own.
 }
 
 void ThreadInfo::clearAll(std::set<int> &live_thread_ids) {

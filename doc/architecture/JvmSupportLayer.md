@@ -161,7 +161,19 @@ thread in a `ThreadLocal`. It also keeps the `java.lang.Thread.tid` field ID.
   `perfEvents_linux.cpp:177` compares this key with its own.
 - `nativeThreadId(jni, thread)` (`jvmThread.cpp:32-34`) calls
   `J9Support::GetOSThreadID` on J9. On all other VMs it calls
-  `VMThread::nativeThreadId`.
+  `VMThread::nativeThreadId` first; when that returns -1 — on Zing, whose
+  VMStructs discovery finds no JavaThread `_osthread` field — it falls back
+  to `Profiler::nativeThreadForJavaId(javaThreadId)`, which resolves the
+  native tid from the java-tid → native-tid map that each thread's own
+  `ThreadStart` callback populated (`ThreadInfo::registerJavaToNative`,
+  `_java_to_native`). Threads that were already alive when the profiler
+  started never received a `ThreadStart` callback and resolve -1 on Zing:
+  their samples carry no `javaName`, and queue-time attribution and the
+  `javaApi` origin tid skip them. The map outlives `clearAll(live)` and
+  `clearAll()` (a reset start does not restart the JVM); entries of threads
+  that died while the profiler was stopped are reaped at resume by
+  `Profiler::reapJavaToNativeAgainstLiveThreads()`, reconciling on the java
+  identity so a recycled native tid cannot resurrect a mapping.
 - `javaThreadId()` reads `Thread.tid`. `hasJavaThreadId()` reports whether that
   field was found.
 
@@ -470,9 +482,9 @@ Caveat: `JVMThread::nativeThreadId()` sends Zing to
 `VMThread::nativeThreadId()`. That function returns -1 unless
 `_has_native_thread_id` is set (`hotspot/vmStructs.inline.h:77-83`). The flag is
 set only in `VMThread::initialize()` (`hotspot/vmStructs.cpp:667`), and Zing
-never calls that function. This is from reading the code and has not been
-checked on a Zing JVM. Zing is also currently disabled in the CI JDK matrix
-(`.github/workflows/test_workflow.yml:54-56`).
+never calls that function. CI covers Zing 17 and 21 on Linux glibc amd64 and
+aarch64 (`.github/workflows/test_workflow.yml`, `.gitlab/dd-trace-integration/.gitlab-ci.yml`,
+and `.gitlab/build-deploy/.gitlab-ci.yml`).
 
 ## Known boundary exceptions
 
