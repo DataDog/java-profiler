@@ -181,6 +181,20 @@ public:
     int local_refs_deleted_ = 0;
     int deallocate_calls_ = 0;
     int gotw_calls_ = 0;
+    double gotw_cpu_ns_ = 0.0; // thread-cpu spent inside mock_GetObjectsWithTags, for the perf harness's cpu attribution
+
+    // The perf harness reads the accumulator through the class because active_fixture is private
+    // to the fixture machinery; returns the value and resets it for the next measured interval.
+    static double mockGotwCpuNsAndReset() {
+        // Scenarios driven by the liveness mock (e.g. candidate selection) have no fixture
+        // active - they contribute no GOTW cpu.
+        if (active_fixture == nullptr) {
+            return 0.0;
+        }
+        double v = active_fixture->gotw_cpu_ns_;
+        active_fixture->gotw_cpu_ns_ = 0.0;
+        return v;
+    }
     int follow_references_calls_ = 0;
 
     // When set, marks mock-internal work as "not a production allocation":
@@ -647,6 +661,7 @@ public:
             jobject **object_result_ptr, jlong **tag_result_ptr) {
         MockAllocPause alloc_pause;
         active_fixture->gotw_calls_++;
+        double t0 = (double)OS::nanotime();
         if (active_fixture->fail_get_objects_with_tags) {
             // Deliberately leave *count_ptr/*object_result_ptr/*tag_result_ptr untouched - a real
             // failed JVMTI call makes no promise about them, and releaseSearchTags() must not read
@@ -710,6 +725,7 @@ public:
             (*object_result_ptr)[i] = objs[i];
             (*tag_result_ptr)[i] = found[i];
         }
+        active_fixture->gotw_cpu_ns_ += (double)OS::nanotime() - t0;
         return JVMTI_ERROR_NONE;
     }
 

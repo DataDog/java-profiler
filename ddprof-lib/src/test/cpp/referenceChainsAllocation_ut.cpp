@@ -16,109 +16,25 @@
 #include "referenceChainsTestAccessors.h"
 #include "referenceChainsMockHeap.h"
 #include "referenceChainsBatchTestSupport.h"
+#include "referenceChainsAllocCounting.h"
 
-// Counts operator new calls made by the constructing thread while an
-// AllocCounter scope is open; the hook pauses mock bookkeeping so mock
-// internals never pollute the count. Allocations of other threads never count.
-static std::atomic<bool> g_counting{false};
-// Identity is published once (first AllocCounter) and never rewritten: an
-// interceptor on any thread reads it only after acquiring g_counting == true,
-// which is stored after the single write - no repeated-write race exists.
-static pthread_t g_counting_thread;
-static std::atomic<bool> g_thread_published{false};
-// Relaxed: only the counting thread increments and reads the counter (the
-// identity check excludes every other thread), and all of that is same-thread.
-static std::atomic<long> g_allocs{0};
-// Each thread pauses only its own mock bookkeeping; other threads' mocks
-// must not suppress allocations counted on the gtest thread.
-static thread_local int g_pause_depth = 0;
+using rc_alloc_counting::accountingHook;
+using rc_alloc_counting::shouldCount;
+using rc_alloc_counting::plainAlloc;
+using rc_alloc_counting::alignedAlloc;
+using rc_alloc_counting::g_pause_depth;
+using rc_alloc_counting::g_allocs;
 
-static void accountingHook(bool pause) {
-    g_pause_depth += pause ? 1 : -1;
-}
-
-static bool shouldCount() {
-    if (!g_counting.load(std::memory_order_acquire)) return false;
-    if (!pthread_equal(pthread_self(), g_counting_thread)) return false;
-    return g_pause_depth == 0;
-}
-
-static void *plainAlloc(std::size_t size, bool nothrow) {
-    if (shouldCount()) g_allocs.fetch_add(1, std::memory_order_relaxed);
-    void *ptr = malloc(size ? size : 1);
-    if (ptr == nullptr && !nothrow) throw std::bad_alloc();
-    return ptr;
-}
-
-static void *alignedAlloc(std::size_t size, std::size_t alignment, bool nothrow) {
-    if (shouldCount()) g_allocs.fetch_add(1, std::memory_order_relaxed);
-    void *ptr = nullptr;
-    if (posix_memalign(&ptr, alignment, size ? size : 1) != 0) ptr = nullptr;
-    if (ptr == nullptr && !nothrow) throw std::bad_alloc();
-    return ptr;
-}
-
-// TSan's runtime (libclang_rt.tsan_cxx, linked --whole-archive) defines strong
-// operator new/delete symbols; interposing here fails the TSan link. Without
-// the interposition the counting is inert, so SetUp() skips the fixture under TSan.
-#ifndef TSAN_ENABLED
-void *operator new(std::size_t size) { return plainAlloc(size, false); }
-void *operator new[](std::size_t size) { return plainAlloc(size, false); }
-void *operator new(std::size_t size, const std::nothrow_t &) noexcept {
-    return plainAlloc(size, true);
-}
-void *operator new[](std::size_t size, const std::nothrow_t &) noexcept {
-    return plainAlloc(size, true);
-}
-void *operator new(std::size_t size, std::align_val_t alignment) {
-    return alignedAlloc(size, static_cast<std::size_t>(alignment), false);
-}
-void *operator new[](std::size_t size, std::align_val_t alignment) {
-    return alignedAlloc(size, static_cast<std::size_t>(alignment), false);
-}
-void *operator new(std::size_t size, std::align_val_t alignment,
-                   const std::nothrow_t &) noexcept {
-    return alignedAlloc(size, static_cast<std::size_t>(alignment), true);
-}
-void *operator new[](std::size_t size, std::align_val_t alignment,
-                     const std::nothrow_t &) noexcept {
-    return alignedAlloc(size, static_cast<std::size_t>(alignment), true);
-}
-
-// Every new variant above allocates through malloc/posix_memalign, so every
-// delete variant frees with free(); freeing itself never counts.
-void operator delete(void *ptr) noexcept { free(ptr); }
-void operator delete[](void *ptr) noexcept { free(ptr); }
-void operator delete(void *ptr, std::size_t) noexcept { free(ptr); }
-void operator delete[](void *ptr, std::size_t) noexcept { free(ptr); }
-void operator delete(void *ptr, std::align_val_t) noexcept { free(ptr); }
-void operator delete[](void *ptr, std::align_val_t) noexcept { free(ptr); }
-void operator delete(void *ptr, std::size_t, std::align_val_t) noexcept { free(ptr); }
-void operator delete[](void *ptr, std::size_t, std::align_val_t) noexcept { free(ptr); }
-void operator delete(void *ptr, const std::nothrow_t &) noexcept { free(ptr); }
-void operator delete[](void *ptr, const std::nothrow_t &) noexcept { free(ptr); }
-void operator delete(void *ptr, std::align_val_t, const std::nothrow_t &) noexcept { free(ptr); }
-void operator delete[](void *ptr, std::align_val_t, const std::nothrow_t &) noexcept { free(ptr); }
-#endif  // !TSAN_ENABLED
+// The operator new/delete interpositions come from the shared header
+// (referenceChainsAllocCounting.h) so each gtest binary interposes from one
+// of its own TUs.
 
 // RAII owner of one counting interval: construction zeroes the count and
 // publishes counting, destruction closes it. All callers are serial scopes on
 // the gtest thread - it is not a general concurrent/multi-owner utility.
-struct AllocCounter {
-    AllocCounter() {
-        if (!g_thread_published.exchange(true, std::memory_order_acq_rel)) {
-            g_counting_thread = pthread_self();
-        }
-        g_allocs.store(0, std::memory_order_relaxed);
-        g_counting.store(true, std::memory_order_release);
-    }
-    ~AllocCounter() { g_counting.store(false, std::memory_order_release); }
-    AllocCounter(const AllocCounter &) = delete;
-    AllocCounter &operator=(const AllocCounter &) = delete;
-    AllocCounter(AllocCounter &&) = delete;
-    AllocCounter &operator=(AllocCounter &&) = delete;
-    long count() const { return g_allocs.load(std::memory_order_relaxed); }
-};
+// The full snapshot/byte/histogram surface lives in the shared header; this
+// suite only counts.
+using AllocCounter = rc_alloc_counting::CountingScope;
 
 class ReferenceChainsAllocationTest : public ::testing::Test,
                                       public ReferenceChainsMockHeap {
