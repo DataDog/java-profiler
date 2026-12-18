@@ -5,7 +5,7 @@ title: glibc-arm64-openj9-jdk8
 
 ## glibc-arm64-openj9-jdk8 - ✅ PASS
 
-**Date:** 2026-12-18 10:24:29 EST
+**Date:** 2026-12-18 10:41:04 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,7 +18,7 @@ title: glibc-arm64-openj9-jdk8
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 64 |
+| CPU Cores (start) | 40 |
 | CPU Cores (end) | 52 |
 | Throttling | 0% |
 
@@ -38,36 +38,36 @@ title: glibc-arm64-openj9-jdk8
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 18 |
-| Sample Rate | 0.30/sec |
-| Health Score | 19% |
-| Threads | 6 |
+| CPU Samples | 9 |
+| Sample Rate | 0.15/sec |
+| Health Score | 9% |
+| Threads | 5 |
 | Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (2 unique values: 52-64 cores)</summary>
+<summary>CPU Timeline (2 unique values: 40-52 cores)</summary>
 
 ```
-1797607229 64
-1797607234 64
-1797607239 64
-1797607244 64
-1797607249 64
-1797607254 64
-1797607259 64
-1797607264 64
-1797607269 52
-1797607274 52
-1797607279 52
-1797607284 52
-1797607289 52
-1797607294 52
-1797607299 52
-1797607304 52
-1797607309 52
-1797607314 52
-1797607319 52
-1797607324 52
+1797608153 40
+1797608158 52
+1797608163 52
+1797608168 52
+1797608173 52
+1797608178 52
+1797608183 52
+1797608188 52
+1797608193 52
+1797608198 52
+1797608203 52
+1797608208 52
+1797608213 52
+1797608218 52
+1797608223 52
+1797608228 52
+1797608233 52
+1797608238 52
+1797608243 52
+1797608248 52
 ```
 </details>
 

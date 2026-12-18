@@ -3,9 +3,9 @@ layout: default
 title: glibc-x64-hotspot-jdk8
 ---
 
-## glibc-x64-hotspot-jdk8 - ✅ PASS
+## glibc-x64-hotspot-jdk8 - ❌ FAIL
 
-**Date:** 2026-12-18 10:24:29 EST
+**Date:** 2026-12-18 10:41:05 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: glibc-x64-hotspot-jdk8
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 149 |
-| Sample Rate | 2.48/sec |
-| Health Score | 155% |
+| CPU Samples | 143 |
+| Sample Rate | 2.38/sec |
+| Health Score | 149% |
 | Threads | 10 |
 | Allocations | 0 |
 
-#### Scenario 2: Tracer+Profiler ✅
+#### Scenario 2: Tracer+Profiler ❌
 | Metric | Value |
 |--------|-------|
-| Status | PASS |
-| CPU Samples | 89 |
-| Sample Rate | 1.48/sec |
-| Health Score | 92% |
-| Threads | 8 |
+| Status | FAIL |
+| CPU Samples | 3 |
+| Sample Rate | 0.05/sec |
+| Health Score | 3% |
+| Threads | 2 |
 | Allocations | 0 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 23-23 cores)</summary>
 
 ```
-1797607204 23
-1797607209 23
-1797607214 23
-1797607219 23
-1797607224 23
-1797607229 23
-1797607234 23
-1797607239 23
-1797607244 23
-1797607249 23
-1797607254 23
-1797607259 23
-1797607264 23
-1797607269 23
-1797607274 23
-1797607279 23
-1797607284 23
-1797607289 23
-1797607294 23
-1797607299 23
+1797608137 23
+1797608142 23
+1797608147 23
+1797608152 23
+1797608157 23
+1797608162 23
+1797608167 23
+1797608172 23
+1797608177 23
+1797608182 23
+1797608187 23
+1797608192 23
+1797608197 23
+1797608202 23
+1797608207 23
+1797608212 23
+1797608217 23
+1797608222 23
+1797608227 23
+1797608232 23
 ```
 </details>
 
