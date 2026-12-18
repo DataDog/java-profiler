@@ -1,0 +1,10 @@
+# Copyright 2026, Datadog, Inc.
+
+include:
+  - local: .gitlab/benchmarks/speedlab-child.yml
+
+speedlab-java-profiler-petclinic-startup:
+  extends: .speedlab-java-profiler-benchmark
+  before_script:
+    - export SPEEDLAB_SUITE='suites/java/java-startup-petclinic-ddprof.yaml'
+    - !reference [.speedlab-java-profiler-benchmark, before_script]

@@ -1,0 +1,47 @@
+# Copyright 2026, Datadog, Inc.
+
+# Manual triggers only: the Speedlab project include lives in the child configs, so
+# GitLab resolves it when a trigger is played, never when this pipeline is created.
+.speedlab-java-profiler-trigger:
+  stage: benchmarks
+  needs:
+    - job: build-artifact
+      artifacts: false
+  # Like the child job: auto-cancelling this would cancel the child, and a cancelled job
+  # can skip the after_script that destroys its host.
+  interruptible: false
+  variables:
+    PARENT_PIPELINE_ID: $CI_PIPELINE_ID
+  rules:
+    - !reference [.skip-on-release, rules]
+    - if: '$JDK_VERSION != null || $DEBUG_LEVEL != null || $HASH != null || $DOWNSTREAM != null'
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "schedule" || $CI_PIPELINE_SOURCE == "merge_request_event"'
+      when: never
+    - if: '$CI_COMMIT_BRANCH =~ /^mq-working-branch-/ || $CI_COMMIT_TAG'
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "push" || $CI_PIPELINE_SOURCE == "web"'
+      when: manual
+      allow_failure: true
+    - when: never
+  trigger:
+    strategy: depend
+    # Parent pipeline variables, such as those of a web run, stay out of the child.
+    forward:
+      yaml_variables: true
+      pipeline_variables: false
+
+speedlab-java-profiler-petclinic-load:
+  extends: .speedlab-java-profiler-trigger
+  trigger:
+    include: .gitlab/benchmarks/speedlab-child-petclinic-load.yml
+
+speedlab-java-profiler-petclinic-startup:
+  extends: .speedlab-java-profiler-trigger
+  trigger:
+    include: .gitlab/benchmarks/speedlab-child-petclinic-startup.yml
+
+speedlab-java-profiler-dacapo-tomcat:
+  extends: .speedlab-java-profiler-trigger
+  trigger:
+    include: .gitlab/benchmarks/speedlab-child-dacapo-tomcat.yml

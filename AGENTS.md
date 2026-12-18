@@ -133,6 +133,7 @@ JAVA_TEST_HOME=/path/to/test/jdk ./.claude/commands/build-and-summarize :ddprof-
   the Maven Central artifacts are live. The GitLab tag pipeline notifies
   `#java-profiler-lib` when GitHub records a new draft or an asset job failure
   leaves a draft — see [doc/building/ReleaseTrain.md](doc/building/ReleaseTrain.md).
+- Speedlab overhead benchmarks: manual child pipelines, see [doc/building/SpeedlabBenchmarks.md](doc/building/SpeedlabBenchmarks.md).
 - Code quality: `spotlessApply` before committing (CI fails on `spotlessCheck`),
   `qualityChecks` (source invariants, copyright headers, `CLAUDE.md` and the native-code
   stubs), `scanBuild` (Linux only), `:ddprof-stresstest:runStressTests`,
