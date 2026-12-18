@@ -288,7 +288,8 @@ echo "disk usage ($(dirname "${DDPROF_ROOT}")): $(df -h "$(dirname "${DDPROF_ROO
 # then a SIGSEGV with no hs_err.log at all — exit immediately on the first
 # OOME instead, so a failure is a single, diagnosable event.
 # The agent dumps one recording per upload period for the whole run; the mode
-# check needs only the newest, so keep the newest few.
+# check needs the newest complete one, so keep the newest few: the newest can
+# be cut short by an exit mid-write.
 if [ -n "${JMETHODID_FLAGS}" ]; then
   mkdir -p "${DUMP_DIR}"
   while sleep 30; do

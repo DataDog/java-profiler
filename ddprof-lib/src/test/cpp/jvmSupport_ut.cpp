@@ -74,6 +74,7 @@ public:
     static constexpr LoadState FullyLoaded()   { return JVMSupport::Fully_loaded; }
     static constexpr LoadState LazyLoaded()    { return JVMSupport::Lazy_loaded; }
     static bool forceJmethodID() { return JVMSupport::forceJmethodID(); }
+    static const char* loadStateName(LoadState s) { return JVMSupport::loadStateName(s); }
     static void setForceJmethodID(bool v) { JVMSupport::_force_jmethodID = v; }
     static void resetMaxHeapBytes() { __atomic_store_n(&JVMSupport::_max_heap_bytes, (jlong)-1, __ATOMIC_RELEASE); }
     static void resolveMaxHeapBytes(JNIEnv* jni) { JVMSupport::resolveMaxHeapBytes(jni); }
@@ -367,6 +368,14 @@ TEST_F(JVMSupportRestartTest, DefaultCstackResolvedToDwarfPreloadsEverything) {
 
         EXPECT_EQ(JVMSupportTestAccessor::FullyLoaded(), JVMSupportTestAccessor::getLoadState()) << mode;
     }
+}
+
+// The labels of the "jmethodID mode:" debug log line, one per mode.
+TEST(JVMSupportLoadStateName, NamesEveryMode) {
+    EXPECT_STREQ("none", JVMSupportTestAccessor::loadStateName(JVMSupportTestAccessor::NoLoaded()));
+    EXPECT_STREQ("partial preload", JVMSupportTestAccessor::loadStateName(JVMSupportTestAccessor::PartialLoaded()));
+    EXPECT_STREQ("full preload", JVMSupportTestAccessor::loadStateName(JVMSupportTestAccessor::FullyLoaded()));
+    EXPECT_STREQ("lazy", JVMSupportTestAccessor::loadStateName(JVMSupportTestAccessor::LazyLoaded()));
 }
 
 // The option unset, where lazy mode cannot run: full preload, with its

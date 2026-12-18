@@ -107,7 +107,7 @@ expect "missing mode counter fails" 1 "FAIL:no jmethodid_mode counter" "$TEMP_DI
 
 # The newest recording decides, whatever the directory order.
 recording "$TEMP_DIR/newest" z-old.jfr 3 216 600
-recording "$TEMP_DIR/newest" a-new.jfr 2 0
+recording "$TEMP_DIR/newest" a-new.jfr 2 0 60
 recording "$TEMP_DIR/newest" not-a-recording.txt 3 216
 expect "newest recording decides" 0 "" "$TEMP_DIR/newest" preload
 expect "older recordings are ignored" 1 "got jmethodid_mode=2" "$TEMP_DIR/newest" lazy
@@ -119,13 +119,44 @@ mkdir -p "$TEMP_DIR/chunks"
 expect "last chunk decides" 0 "" "$TEMP_DIR/chunks" lazy
 
 # A file that is not a complete sequence of chunks.
-mkdir -p "$TEMP_DIR/bad-magic" "$TEMP_DIR/truncated" "$TEMP_DIR/short-tail"
-{ counters 3 216; printf 'XLR\000\000\002\000\000\000\000\000\000\000\000\000\040'; } >"$TEMP_DIR/bad-magic/a.jfr"
+mkdir -p "$TEMP_DIR/bad-magic" "$TEMP_DIR/header-only" "$TEMP_DIR/truncated" "$TEMP_DIR/short-tail" \
+  "$TEMP_DIR/empty-file"
+# A complete chunk but for its first byte.
+{ counters 3 216; printf X; chunk "x" | tail -c +2; } >"$TEMP_DIR/bad-magic/a.jfr"
 expect "bad chunk magic fails" 1 "is not a sequence of complete JFR chunks (at byte" "$TEMP_DIR/bad-magic" lazy
+{ counters 3 216; chunk ""; } >"$TEMP_DIR/header-only/a.jfr"
+expect "header-only chunk fails" 1 "is not a sequence of complete JFR chunks (at byte" "$TEMP_DIR/header-only" lazy
+: >"$TEMP_DIR/empty-file/a.jfr"
+expect "empty recording fails" 1 "FAIL:$TEMP_DIR/empty-file/a.jfr is empty" "$TEMP_DIR/empty-file" lazy
 counters 3 216 | head -c 100 >"$TEMP_DIR/truncated/a.jfr"
 expect "truncated chunk fails" 1 "is not a sequence of complete JFR chunks (at byte 0)" "$TEMP_DIR/truncated" lazy
 { counters 3 216; printf 'FLR'; } >"$TEMP_DIR/short-tail/a.jfr"
 expect "short trailing header fails" 1 "is not a sequence of complete JFR chunks" "$TEMP_DIR/short-tail" lazy
+
+# The agent writes each dump in place: after an exit mid-write the newest file
+# can be empty or cut short, also at a chunk boundary, so an older one decides.
+# fallback <name> <newest-file-content-command...>
+fallback() {
+  local name=$1 dir="$TEMP_DIR/fallback-$TESTS"
+  shift
+  recording "$dir" old.jfr 3 216 120
+  recording "$dir" older.jfr 2 0 600
+  "$@" >"$dir/new.jfr"
+  expect "$name" 0 "" "$dir" lazy
+  grep -qF "skipping " "$TEMP_DIR/out" || fail "$name: no skip line: $(cat "$TEMP_DIR/out")"
+}
+truncated_new() { counters 2 0 | head -c 100; }
+boundary_new() { chunk "jdk.ThreadStart { }"; }
+fallback "truncated newest recording falls back" truncated_new
+fallback "empty newest recording falls back" true
+fallback "newest recording cut at a chunk boundary falls back" boundary_new
+# Every recording incomplete: the newest one's reason.
+mkdir -p "$TEMP_DIR/all-bad"
+counters 3 216 | head -c 100 >"$TEMP_DIR/all-bad/new.jfr"
+: >"$TEMP_DIR/all-bad/old.jfr"
+touch -d "@$(($(date +%s) - 600))" "$TEMP_DIR/all-bad/old.jfr"
+expect "no complete recording fails" 1 "FAIL:$TEMP_DIR/all-bad/new.jfr is not a sequence of complete JFR chunks (at byte 0)" \
+  "$TEMP_DIR/all-bad" lazy
 
 mkdir -p "$TEMP_DIR/empty"
 expect "no recording fails" 1 "FAIL:no profiler recording in" "$TEMP_DIR/empty" lazy
