@@ -107,6 +107,11 @@ hook with fail-closed checks in `certify-main.sh`.
 That script rejects cancelled or non-main execution and a missing or wrong
 prepared-agent SHA. Both quarantine validation and aggregation use the policy blob
 from the candidate commit, not an inherited path or a working-tree copy.
+Every failure after the candidate SHA is validated posts a `failure` status
+for that SHA (cancellation, missing evidence, quarantine validation), so the
+waiter fails fast on an explicit verdict instead of polling until its timeout;
+a status the waiter never sees still blocks certification through that
+timeout.
 
 The aggregator enforces the [integration quarantine policy](TestingGuide.md#tier-3--dd-trace-integration-tests-gitlab-every-push).
 Approved quarantined validation failures do not block certification.

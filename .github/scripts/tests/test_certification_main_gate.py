@@ -62,12 +62,17 @@ class MainIntegrationGateTest(unittest.TestCase):
         stub.write_text('#!/bin/sh\nprintf "%s\\n" "$0 $*" >> "$MINT_MARKER"\n'
                         'if [ -n "${MINT_EXIT:-}" ] && [ "$MINT_EXIT" != "0" ]; then\n'
                         '  echo "mint failed" >&2\n  exit "$MINT_EXIT"\nfi\n'
-                        'echo "ghs_test_token_value"\n')
+                        'echo "${MINT_TOKEN:-ghs_test_token_value}"\n')
         stub.chmod(0o700)
         stub = binary / "curl"
         stub.write_text('#!/bin/sh\nprintf "%s\\n" "$0 $*" >> "$CURL_MARKER"\n'
                         'if [ -n "${STATUS_EXIT:-}" ] && [ "$STATUS_EXIT" != "0" ]; then\n'
                         '  exit "$STATUS_EXIT"\nfi\n'
+                        'prev=\nfor a in "$@"; do\n'
+                        '  if [ "$prev" = "-H" ] && [ "${a#@}" != "$a" ]; then\n'
+                        '    sed "s/^/HEADER /" "${a#@}" >> "$CURL_MARKER"\n'
+                        '  fi\n'
+                        '  prev="$a"\ndone\n'
                         'echo "{\"id\":1}"\n')
         stub.chmod(0o700)
         self.env = dict(os.environ, PATH=str(binary) + os.pathsep + os.defpath,
@@ -111,7 +116,8 @@ class MainIntegrationGateTest(unittest.TestCase):
         self.assertFalse(self.network.exists(), "Certification ran a non-publisher network binary")
         return result
 
-    def assert_publisher(self, state, *, minted=True):
+    def assert_publisher(self, state, *, minted=True, token="ghs_test_token_value",
+                         target_url=None):
         """The verdict must be posted under the pinned pool, context and SHA."""
         if not minted:
             self.assertFalse(self.mint.exists())
@@ -124,13 +130,18 @@ class MainIntegrationGateTest(unittest.TestCase):
                        "--pool-name java-profiler-certify-main"):
             self.assertIn(needle, mint[0])
         posts = self.posts.read_text().strip().splitlines()
-        self.assertEqual(len(posts), 1)
         self.assertIn("-X POST", posts[0])
         self.assertIn("https://api.github.com/repos/DataDog/java-profiler/statuses/" + self.sha,
                       posts[0])
+        # The bearer token must reach curl through the header file, never argv;
+        # the stub snapshots the header file into the marker (HEADER lines).
+        headers = [line.removeprefix("HEADER ") for line in posts[1:] if line.startswith("HEADER ")]
+        self.assertEqual(headers, ["Authorization: Bearer " + token])
+        self.assertNotIn(token, posts[0])
         payload = json.loads(posts[0].split(" -d ", 1)[1].rsplit(" ", 1)[0])
         self.assertEqual(payload["state"], state)
         self.assertEqual(payload["context"], "certify-main/dd-trace-integration")
+        self.assertEqual(payload.get("target_url"), target_url)
 
     def assert_no_publisher(self):
         self.assertFalse(self.mint.exists())
@@ -184,7 +195,7 @@ class MainIntegrationGateTest(unittest.TestCase):
     def test_cancelled_main_must_fail_instead_of_returning_noop_success(self):
         self.assert_blocked("Cancelled integration", CANCELLED="true")
         self.assertFalse(self.body.exists())
-        self.assert_no_publisher()
+        self.assert_publisher("failure")
 
     def test_non_cancelled_marker_does_not_skip_execution(self):
         result = self.run_gate(CANCELLED="false")
@@ -207,7 +218,7 @@ class MainIntegrationGateTest(unittest.TestCase):
                 self.prepared.write_text(artifact)
                 self.assert_blocked("Prepared agent evidence is missing")
         self.assertFalse(self.body.exists())
-        self.assert_no_publisher()
+        self.assert_publisher("failure")
 
     def test_incomplete_matrix_blocks_the_producer_and_reports_failure(self):
         config = "musl-arm64-hotspot-jdk25"
@@ -246,14 +257,38 @@ class MainIntegrationGateTest(unittest.TestCase):
         self.write_quarantine("glibc-x64-openj9-jdk25", expired=True)
         self.assert_blocked("review was due")
         self.assertFalse(self.body.exists())
-        self.assert_no_publisher()
+        self.assert_publisher("failure")
 
     def test_malformed_quarantine_cannot_be_bypassed_by_passing_results(self):
         self.quarantine.write_text("not a valid quarantine entry\n")
         self.commit_policy()
         self.assert_blocked("problem(s)")
         self.assertFalse(self.body.exists())
-        self.assert_no_publisher()
+        self.assert_publisher("failure")
+
+    def test_whitespace_padded_token_is_trimmed_into_the_header(self):
+        result = self.run_gate(MINT_TOKEN="  ghs_test_token_value \n")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assert_publisher("success", token="ghs_test_token_value")
+
+    def test_whitespace_only_mint_output_blocks_the_producer(self):
+        result = self.run_gate(MINT_TOKEN="   ")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("mint returned nothing", result.stdout)
+        self.assertFalse(self.posts.exists())
+
+    def test_pipeline_url_is_carried_as_the_status_target(self):
+        url = "https://gitlab.ddbuild.io/DataDog/java-profiler/-/pipelines/1234"
+        result = self.run_gate(CI_PIPELINE_URL=url)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assert_publisher("success", target_url=url)
+
+    def test_cancelled_candidate_reports_failure_even_when_the_mint_fails(self):
+        result = self.run_gate(CANCELLED="true", MINT_EXIT="1")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("Cancelled integration", result.stdout)
+        self.assertIn("Could not publish the failure status", result.stdout)
+        self.assertFalse(self.posts.exists())
 
     def test_publisher_mint_failure_blocks_a_green_producer(self):
         result = self.run_gate(MINT_EXIT="1")
@@ -271,7 +306,7 @@ class MainIntegrationGateTest(unittest.TestCase):
         self.commit_policy()
         self.assert_blocked("Cannot read the quarantine list from the candidate commit")
         self.assertFalse(self.body.exists())
-        self.assert_no_publisher()
+        self.assert_publisher("failure")
 
 
 if __name__ == "__main__":
