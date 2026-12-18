@@ -9,10 +9,11 @@ mechanically:
      code fence and, when either security-review checklist line is present, at least one
      option ticked.
   2. Additional Notes declares an explicit Human review assessment (required/mandatory,
-     recommended, or not needed/not required/none) with a reason.
+     recommended, author, or not needed/not required/none) with a reason.
   3. The PR's human_review:* labels agree with that assessment:
        required/mandatory -> human_review:mandatory
        recommended        -> human_review:recommended
+       author             -> human_review:author
        not needed/none    -> neither human_review:* label
 
 Bot accounts (`PR_IS_BOT=true`, login ending in `[bot]`, or `app/<slug>` from `gh`)
@@ -72,26 +73,38 @@ HUMAN_REVIEW_HEADER = re.compile(
     re.IGNORECASE,
 )
 LEVEL_RE = re.compile(
-    r"^(?:`?(human_review:(?:mandatory|recommended))\b`?|"
-    r"(required|mandatory|recommended|not\s+needed|not\s+required|none)\b)(.*)$",
+    r"^(?:`?(human_review:(?:mandatory|recommended|author))\b`?|"
+    r"(required|mandatory|recommended|author|not\s+needed|not\s+required|none)\b)(.*)$",
     re.IGNORECASE,
 )
 # Parenthetical label echo, e.g. "(`human_review:recommended`)", does not count as a reason.
 LABEL_ECHO = re.compile(
-    r"\(\s*`?human_review:(?:mandatory|recommended)`?\s*\)", re.IGNORECASE
+    r"\(\s*`?human_review:(?:mandatory|recommended|author)`?\s*\)", re.IGNORECASE
 )
 # An explicit human_review:<level> label mention anywhere in the assessment line also
 # states the level (e.g. "a human reviewer must review this PR (label
 # `human_review:mandatory\`)").
-LABEL_ONLY = re.compile(r"human_review:(mandatory|recommended)\b", re.IGNORECASE)
+LABEL_ONLY = re.compile(r"human_review:(mandatory|recommended|author)\b", re.IGNORECASE)
 REASON_CONTENT = re.compile(r"[A-Za-z0-9]")
 
-HUMAN_REVIEW_LABELS = frozenset({"human_review:mandatory", "human_review:recommended"})
+HUMAN_REVIEW_LABELS = frozenset({
+    "human_review:mandatory", "human_review:recommended", "human_review:author",
+})
+# human_review:waived is human-only and its event contract is owned by
+# check_human_review_labels.py; this check neither rejects nor requires it.
+HUMAN_ONLY_LABELS = frozenset({"human_review:waived"})
 EXPECTED_LABELS = {
     "mandatory": frozenset({"human_review:mandatory"}),
     "recommended": frozenset({"human_review:recommended"}),
+    "author": frozenset({"human_review:author"}),
     "none": frozenset(),
 }
+
+
+def _label_level(token):
+    """human_review:<level> token text -> 'mandatory' | 'recommended' | 'author'."""
+    name = token.lower().rsplit(":", 1)[-1]
+    return name if name in ("mandatory", "recommended", "author") else "recommended"
 
 
 def fence_delimiter(line, opener=""):
@@ -228,12 +241,12 @@ def has_content(lines):
 
 def normalize_level(label_token, word_token):
     if label_token:
-        return "mandatory" if label_token.lower().endswith(":mandatory") else "recommended"
+        return _label_level(label_token)
     word = re.sub(r"\s+", " ", word_token.lower())
     if word in ("required", "mandatory"):
         return "mandatory"
-    if word == "recommended":
-        return "recommended"
+    if word in ("recommended", "author"):
+        return word
     return "none"
 
 
@@ -262,10 +275,10 @@ def parse_human_review(lines):
             if not m_label:
                 errors.append(
                     "Human review assessment under Additional Notes must specify "
-                    "required/mandatory, recommended, or not needed (got: %r)." % raw.strip()
+                    "required/mandatory, recommended, author, or not needed (got: %r)." % raw.strip()
                 )
                 continue
-            level = "mandatory" if m_label.group(1).lower() == "mandatory" else "recommended"
+            level = _label_level(m_label.group(1))
             # The reason may surround the label mention ("...because it changes signal
             # handlers (label human_review:mandatory).") — keep both sides; the shared
             # cleanup below drops a parenthetical that merely echoes the label.
@@ -281,8 +294,7 @@ def parse_human_review(lines):
             inner = re.sub(r"[\s`]", "", inner)
             m_echo = LABEL_ONLY.fullmatch(inner)
             if m_echo:
-                echo_level = "mandatory" if m_echo.group(1).lower() == "mandatory" \
-                    else "recommended"
+                echo_level = _label_level(m_echo.group(1))
                 if echo_level != level:
                     errors.append(
                         "Human review assessment under Additional Notes states two different "
@@ -325,7 +337,7 @@ def parse_human_review(lines):
     if not levels and not errors:
         errors.append(
             "missing Human review assessment under Additional Notes "
-            "(add e.g. '- **Human review:** required|recommended|not needed — <reason>')."
+            "(add e.g. '- **Human review:** required|recommended|author|not needed — <reason>')."
         )
         return None, errors
     unique = set(levels)
@@ -389,7 +401,7 @@ def validate(body, labels):
         violations.extend(hr_errors)
 
     hr_labels = {lbl for lbl in labels if lbl.startswith("human_review:")}
-    unknown = sorted(hr_labels - HUMAN_REVIEW_LABELS)
+    unknown = sorted(hr_labels - HUMAN_REVIEW_LABELS - HUMAN_ONLY_LABELS)
     if unknown:
         violations.append(
             "unknown human_review label(s): %s (valid: %s)."
@@ -398,7 +410,8 @@ def validate(body, labels):
     known_hr = hr_labels & HUMAN_REVIEW_LABELS
     if len(known_hr) > 1:
         violations.append(
-            "conflicting labels: both human_review:mandatory and human_review:recommended are set."
+            "conflicting human_review assessment labels: %s are set."
+            % (", ".join(sorted(known_hr))),
         )
     elif level is not None:
         expected = EXPECTED_LABELS[level]
