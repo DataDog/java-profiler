@@ -17,6 +17,7 @@
 
 #include <assert.h>
 
+#include "jniHelper.h"
 #include "arch.h"
 #include "context.h"
 #include "context_api.h"
@@ -658,6 +659,55 @@ Java_com_datadoghq_profiler_JavaProfiler_parkExit0(
                         1, park_block_token, start_ticks, context,
                         static_cast<u64>(blocker),
                         static_cast<u64>(unblockingSpanId));
+}
+
+namespace {
+constexpr jsize VIRTUAL_THREAD_NAME_CHARS = 128;
+
+struct VirtualParkName {
+  JNIEnv *env;
+  jstring name;
+  jlong java_thread_id;
+  jchar units[VIRTUAL_THREAD_NAME_CHARS];
+  char buf[3 * VIRTUAL_THREAD_NAME_CHARS];
+};
+
+// GetStringRegion copies without allocating. JFR strings are standard UTF-8, unlike
+// GetStringUTFRegion's modified UTF-8, so the name is encoded here (at most 3 bytes/unit).
+bool copyVirtualParkIdentity(void *arg, VirtualThreadIdentity &identity) {
+  VirtualParkName *park = static_cast<VirtualParkName *>(arg);
+  size_t name_length = 0;
+  if (park->name != nullptr) {
+    jsize total = park->env->GetStringLength(park->name);
+    jsize chars = total < VIRTUAL_THREAD_NAME_CHARS ? total : VIRTUAL_THREAD_NAME_CHARS;
+    park->env->GetStringRegion(park->name, 0, chars, park->units);
+    // A pending exception forbids the JVMTI stack capture.
+    if (park->env->ExceptionCheck()) return false;
+    name_length = utf16ToUtf8(park->units, utf16TruncatedLength(park->units, chars, total), park->buf);
+  }
+  identity = VirtualThreadIdentity{static_cast<u64>(park->java_thread_id), park->buf, name_length};
+  return true;
+}
+}  // namespace
+
+extern "C" DLLEXPORT jboolean JNICALL
+Java_com_datadoghq_profiler_JavaProfiler_virtualParkExit0(
+    JNIEnv *env, jclass unused, jthread thread, jlong javaThreadId, jstring name,
+    jlong elapsedNanos, jlong blocker, jlong unblockingSpanId) {
+  // Sampled before TLS initialization, which a stop()/start() can outlast.
+  const u64 end_ticks = TSC::ticks();
+  // The caller verified that thread is the current, virtual thread.
+  ProfiledThread *current = ProfiledThread::initCurrentThreadSignalSafe();
+  if (current == nullptr || !Profiler::instance()->taskBlockEnabled()) {
+    return JNI_FALSE;
+  }
+  VirtualParkName park{env, name, javaThreadId, {}, {}};
+  return recordVirtualParkExitFrom(current->tid(), thread, copyVirtualParkIdentity, &park,
+                                   elapsedNanos > 0 ? static_cast<u64>(elapsedNanos) : 0,
+                                   static_cast<u64>(blocker),
+                                   static_cast<u64>(unblockingSpanId), end_ticks)
+             ? JNI_TRUE
+             : JNI_FALSE;
 }
 
 static bool decodeJavaBlockState(jint state, OSThreadState &decoded) {

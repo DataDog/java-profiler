@@ -1726,3 +1726,298 @@ TEST_F(TaskBlockRecorderTest, StoppedRegistryFallbackReceiptSurvivesRestart) {
   EXPECT_NE(fresh.words[TaskBlockDiagnosticRecord::LIFECYCLE], replacement.words[TaskBlockDiagnosticRecord::LIFECYCLE]);
   EXPECT_EQ(fresh.words[TaskBlockDiagnosticRecord::TID], replacement.words[TaskBlockDiagnosticRecord::TID]);
 }
+
+namespace {
+std::atomic<int> g_virtual_record_calls{0};
+int g_virtual_record_tid = 0;
+int g_virtual_record_depth = 0;
+TaskBlockEvent g_virtual_record_event{};
+
+Profiler::TaskBlockRecordResult recordVirtualTaskBlockForTest(
+    int tid, jthread thread, int start_depth, TaskBlockEvent* event) {
+  g_virtual_record_calls.fetch_add(1, std::memory_order_relaxed);
+  g_virtual_record_tid = tid;
+  g_virtual_record_depth = start_depth;
+  g_virtual_record_event = *event;
+  return g_record_result.load(std::memory_order_acquire);
+}
+
+class VirtualParkExitTest : public TaskBlockRecorderTest {
+protected:
+  VirtualThreadIdentity identity{77, "vt-77", 5};
+  u64 previous_start_ticks = 0;
+  static constexpr u64 RECORDING_START = 1000000000ULL;
+
+  void SetUp() override {
+    TaskBlockRecorderTest::SetUp();
+    previous_start_ticks = Profiler::instance()->taskBlockStartTicks();
+    Profiler::instance()->setTaskBlockStartTicksForTest(RECORDING_START);
+    ProfilerTestAccessor::exchangeTaskBlockEnabled(true);
+    Profiler::instance()->virtualParkLimiter().configure(TaskBlockRateLimiter::DEFAULT_BUDGET, 0);
+    g_virtual_record_calls.store(0, std::memory_order_relaxed);
+    g_virtual_record_event = TaskBlockEvent{};
+    Profiler::setTaskBlockRecordOverrideForTest(recordVirtualTaskBlockForTest);
+  }
+
+  void TearDown() override {
+    Profiler::instance()->setTaskBlockStartTicksForTest(previous_start_ticks);
+    TaskBlockRecorderTest::TearDown();
+  }
+
+  // Elapsed nanoseconds of exactly `ticks` at the current TSC frequency, rounded up.
+  static u64 nanosFor(u64 ticks) {
+    return static_cast<u64>((static_cast<unsigned __int128>(ticks) * NANOTIME_FREQ +
+                             TSC::frequency() - 1) / TSC::frequency());
+  }
+
+  static u64 tenMillisNanos() { return 10 * 1000 * 1000; }
+};
+} // namespace
+
+TEST_F(VirtualParkExitTest, EligibleParkIsRecordedUnderTheVirtualIdentity) {
+  u64 end = RECORDING_START + TSC::frequency();  // one second into the recording
+  EXPECT_TRUE(recordVirtualParkExit(4321, nullptr, identity, tenMillisNanos(), 0x11, 0x22, end));
+
+  ASSERT_EQ(1, g_virtual_record_calls.load());
+  EXPECT_EQ(4321, g_virtual_record_tid) << "the carrier tid selects the stripe";
+  EXPECT_EQ(1, g_virtual_record_depth) << "the native hook frame is skipped";
+  EXPECT_EQ(end, g_virtual_record_event._end);
+  u64 expected_ticks = tenMillisNanos() * TSC::frequency() / NANOTIME_FREQ;
+  EXPECT_EQ(end - expected_ticks, g_virtual_record_event._start);
+  EXPECT_EQ(0x11u, g_virtual_record_event._blocker);
+  EXPECT_EQ(0x22u, g_virtual_record_event._unblockingSpanId);
+  EXPECT_EQ(OSThreadState::CONDVAR_WAIT, g_virtual_record_event._observedBlockingState);
+  EXPECT_EQ(&identity, g_virtual_record_event._virtualThread);
+  EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_EMITTED));
+  EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_VIRTUAL_EMITTED));
+}
+
+TEST_F(VirtualParkExitTest, UnderBudgetEventsCarryWeightOne) {
+  Profiler::instance()->virtualParkLimiter().configure(10, 0);
+  u64 end = RECORDING_START + TSC::frequency();
+  EXPECT_TRUE(recordVirtualParkExit(1, nullptr, identity, tenMillisNanos(), 0, 0, end));
+  EXPECT_EQ(1u, g_virtual_record_event._weight);
+  EXPECT_EQ(0, Counters::getCounter(TASK_BLOCK_VIRTUAL_RATE_SAMPLED_OUT));
+}
+
+TEST_F(VirtualParkExitTest, OverBudgetEventsAreSampledWithWeightAndCounted) {
+  Profiler::instance()->virtualParkLimiter().configure(4, 0);
+  u64 end = RECORDING_START + TSC::frequency();
+  u64 weight_sum = 0;
+  int emitted = 0;
+  for (int i = 0; i < 12; i++) {
+    if (recordVirtualParkExit(1, nullptr, identity, tenMillisNanos(), 0, 0, end)) {
+      emitted++;
+      weight_sum += g_virtual_record_event._weight;
+    }
+  }
+  // Events 1..4 weigh 1, 5..8 weigh 2 (6 and 8), 9..12 weigh 4 (12 only).
+  EXPECT_EQ(4 + 2 + 1, emitted);
+  EXPECT_EQ(12u, weight_sum) << "weights must add up to the eligible count";
+  EXPECT_EQ(emitted, g_virtual_record_calls.load()) << "sampled-out events must not capture a stack";
+  EXPECT_EQ(12 - emitted, Counters::getCounter(TASK_BLOCK_VIRTUAL_RATE_SAMPLED_OUT));
+  EXPECT_EQ(emitted, Counters::getCounter(TASK_BLOCK_VIRTUAL_EMITTED));
+}
+
+TEST_F(VirtualParkExitTest, FailedRecordCountsTheWeightItStoodFor) {
+  Profiler::instance()->virtualParkLimiter().configure(2, 0);
+  g_record_result.store(Profiler::TaskBlockRecordResult::RECORD_FAILED);
+  u64 end = RECORDING_START + TSC::frequency();
+  // Events 1 and 2 are admitted at weight 1; events 3 and 4 form one block, one admitted at 2.
+  for (int i = 0; i < 4; i++) {
+    EXPECT_FALSE(recordVirtualParkExit(1, nullptr, identity, tenMillisNanos(), 0, 0, end));
+  }
+  EXPECT_EQ(3, g_virtual_record_calls.load());
+  EXPECT_EQ(3, Counters::getCounter(TASK_BLOCK_VIRTUAL_RATE_FAILED));
+  EXPECT_EQ(4, Counters::getCounter(TASK_BLOCK_VIRTUAL_RATE_WEIGHT_LOST));
+  EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_VIRTUAL_RATE_SAMPLED_OUT));
+  EXPECT_EQ(0, Counters::getCounter(TASK_BLOCK_VIRTUAL_EMITTED));
+}
+
+TEST_F(VirtualParkExitTest, SuccessfulRecordLosesNoWeight) {
+  Profiler::instance()->virtualParkLimiter().configure(1, 0);
+  u64 end = RECORDING_START + TSC::frequency();
+  EXPECT_TRUE(recordVirtualParkExit(1, nullptr, identity, tenMillisNanos(), 0, 0, end));
+  EXPECT_EQ(0, Counters::getCounter(TASK_BLOCK_VIRTUAL_RATE_FAILED));
+  EXPECT_EQ(0, Counters::getCounter(TASK_BLOCK_VIRTUAL_RATE_WEIGHT_LOST));
+}
+
+// Platform TaskBlocks must bypass the virtual-thread limiter even when it is exhausted.
+TEST_F(VirtualParkExitTest, PlatformTaskBlocksAreNeverSampled) {
+  Profiler::instance()->virtualParkLimiter().configure(1, 0);
+  u64 end = RECORDING_START + TSC::frequency();
+  EXPECT_TRUE(recordVirtualParkExit(1, nullptr, identity, tenMillisNanos(), 0, 0, end));
+  for (int i = 0; i < 8; i++) recordVirtualParkExit(1, nullptr, identity, tenMillisNanos(), 0, 0, end);
+  long sampled_out = Counters::getCounter(TASK_BLOCK_VIRTUAL_RATE_SAMPLED_OUT);
+  long virtual_emitted = Counters::getCounter(TASK_BLOCK_VIRTUAL_EMITTED);
+  ASSERT_GT(sampled_out, 0) << "the limiter must have been exhausted";
+  int calls = g_virtual_record_calls.load();
+  u64 ticks = TSC::frequency() / 100;
+  for (int i = 0; i < 8; i++) {
+    EXPECT_TRUE(recordTaskBlockIfEligible(1, nullptr, 1, end - ticks, end, Context{}, 0, 0,
+                                          OSThreadState::SLEEPING, true));
+    EXPECT_EQ(1u, g_virtual_record_event._weight);
+    EXPECT_EQ(nullptr, g_virtual_record_event._virtualThread);
+  }
+  EXPECT_EQ(calls + 8, g_virtual_record_calls.load());
+  EXPECT_EQ(sampled_out, Counters::getCounter(TASK_BLOCK_VIRTUAL_RATE_SAMPLED_OUT));
+  EXPECT_EQ(virtual_emitted, Counters::getCounter(TASK_BLOCK_VIRTUAL_EMITTED));
+  // A failed platform record is not a lost virtual weight.
+  g_record_result.store(Profiler::TaskBlockRecordResult::RECORD_FAILED);
+  for (int i = 0; i < 4; i++) {
+    EXPECT_FALSE(recordTaskBlockIfEligible(1, nullptr, 1, end - ticks, end, Context{}, 0, 0,
+                                           OSThreadState::SLEEPING, true));
+  }
+  EXPECT_EQ(0, Counters::getCounter(TASK_BLOCK_VIRTUAL_RATE_FAILED));
+  EXPECT_EQ(0, Counters::getCounter(TASK_BLOCK_VIRTUAL_RATE_WEIGHT_LOST));
+}
+
+TEST_F(VirtualParkExitTest, SamplingIgnoresTheParkDuration) {
+  Profiler::instance()->virtualParkLimiter().configure(2, 0);
+  u64 end = RECORDING_START + TSC::frequency();
+  // Alternating long and short eligible parks: the 1-in-N picks must not favor either.
+  int long_emitted = 0, short_emitted = 0;
+  for (int i = 0; i < 64; i++) {
+    bool is_long = (i % 2) == 0;
+    u64 nanos = is_long ? 500ull * 1000 * 1000 : tenMillisNanos();
+    if (recordVirtualParkExit(1, nullptr, identity, nanos, 0, 0, end)) {
+      (is_long ? long_emitted : short_emitted)++;
+    }
+  }
+  // Counter-based selection keeps picking the same parity; what matters is that the decision
+  // is a function of arrival order: replaying with swapped durations yields the same indices.
+  int swapped_long = 0, swapped_short = 0;
+  Profiler::instance()->virtualParkLimiter().configure(2, 0);
+  for (int i = 0; i < 64; i++) {
+    bool is_long = (i % 2) != 0;
+    u64 nanos = is_long ? 500ull * 1000 * 1000 : tenMillisNanos();
+    if (recordVirtualParkExit(1, nullptr, identity, nanos, 0, 0, end)) {
+      (is_long ? swapped_long : swapped_short)++;
+    }
+  }
+  EXPECT_EQ(long_emitted, swapped_short);
+  EXPECT_EQ(short_emitted, swapped_long);
+}
+
+TEST_F(VirtualParkExitTest, IneligibleParksDoNotConsumeTheBudget) {
+  Profiler::instance()->virtualParkLimiter().configure(1, 0);
+  u64 end = RECORDING_START + TSC::frequency();
+  for (int i = 0; i < 5; i++) {
+    EXPECT_FALSE(recordVirtualParkExit(1, nullptr, identity, 500 * 1000, 0, 0, end));
+  }
+  EXPECT_TRUE(recordVirtualParkExit(1, nullptr, identity, tenMillisNanos(), 0, 0, end))
+      << "too-short parks are filtered before the limiter";
+  EXPECT_EQ(0, Counters::getCounter(TASK_BLOCK_VIRTUAL_RATE_SAMPLED_OUT));
+}
+
+TEST_F(VirtualParkExitTest, FailedRecordIsNotCountedAsVirtualEmission) {
+  g_record_result.store(Profiler::TaskBlockRecordResult::RECORD_FAILED);
+  u64 end = RECORDING_START + TSC::frequency();
+  EXPECT_FALSE(recordVirtualParkExit(1, nullptr, identity, tenMillisNanos(), 0, 0, end));
+  EXPECT_EQ(1, g_virtual_record_calls.load());
+  EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_RECORD_FAILED));
+  EXPECT_EQ(0, Counters::getCounter(TASK_BLOCK_VIRTUAL_EMITTED));
+}
+
+TEST_F(VirtualParkExitTest, IntervalMayStartExactlyAtTheRecordingStart) {
+  u64 ticks = TSC::frequency() / 100;  // 10 ms
+  u64 nanos = nanosFor(ticks);
+  u64 converted = nanos * TSC::frequency() / NANOTIME_FREQ;
+  ASSERT_GE(converted, ticks);
+  u64 end = RECORDING_START + converted;
+  EXPECT_TRUE(recordVirtualParkExit(1, nullptr, identity, nanos, 0, 0, end));
+  EXPECT_EQ(RECORDING_START, g_virtual_record_event._start);
+  EXPECT_FALSE(recordVirtualParkExit(1, nullptr, identity, nanos, 0, 0, end - 1))
+      << "one tick earlier the interval starts in the previous recording";
+  EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_VIRTUAL_SKIPPED_BEFORE_RECORDING));
+  EXPECT_EQ(1, g_virtual_record_calls.load());
+}
+
+TEST_F(VirtualParkExitTest, ExitBeforeTheRecordingStartAndHugeElapsedAreRejected) {
+  EXPECT_FALSE(recordVirtualParkExit(1, nullptr, identity, 0, 0, 0, RECORDING_START - 1));
+  EXPECT_FALSE(recordVirtualParkExit(1, nullptr, identity, ~0ULL, 0, 0,
+                                     RECORDING_START + TSC::frequency()))
+      << "the duration conversion must not wrap into an eligible start";
+  EXPECT_EQ(2, Counters::getCounter(TASK_BLOCK_VIRTUAL_SKIPPED_BEFORE_RECORDING));
+  EXPECT_EQ(0, g_virtual_record_calls.load());
+}
+
+namespace {
+bool failingIdentitySource(void*, VirtualThreadIdentity&) { return false; }
+}  // namespace
+
+TEST_F(VirtualParkExitTest, ParkEndSampledBeforeSlowCallerWorkIsRejectedAcrossARestart) {
+  Profiler::instance()->setTaskBlockStartTicksForTest(TSC::ticks() - 10 * TSC::frequency());
+  struct Source {
+    static bool fill(void*, VirtualThreadIdentity& identity) {
+      identity = VirtualThreadIdentity{9, "vt-9", 4};
+      return true;
+    }
+  };
+  const u64 end_ticks = TSC::ticks();
+  // A restart during the caller's TLS initialization, which then outlasts the 2 ms park.
+  Profiler::instance()->setTaskBlockStartTicksForTest(TSC::ticks());
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  EXPECT_FALSE(recordVirtualParkExitFrom(1, nullptr, Source::fill, nullptr, 2 * 1000 * 1000, 0, 0,
+                                         end_ticks));
+  EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_VIRTUAL_SKIPPED_BEFORE_RECORDING));
+  EXPECT_EQ(0, g_virtual_record_calls.load());
+}
+
+TEST_F(VirtualParkExitTest, UndisturbedParkIsRecordedAfterTheIdentityCopy) {
+  Profiler::instance()->setTaskBlockStartTicksForTest(TSC::ticks() - 10 * TSC::frequency());
+  struct Source {
+    static bool fill(void*, VirtualThreadIdentity& identity) {
+      identity = VirtualThreadIdentity{9, "vt-9", 4};
+      return true;
+    }
+  };
+  EXPECT_TRUE(recordVirtualParkExitFrom(5, nullptr, Source::fill, nullptr, tenMillisNanos(), 0, 0,
+                                        TSC::ticks()));
+  EXPECT_EQ(1, g_virtual_record_calls.load());
+  EXPECT_EQ(5, g_virtual_record_tid);
+}
+
+TEST_F(VirtualParkExitTest, FailedIdentityCopyDropsThePark) {
+  EXPECT_FALSE(recordVirtualParkExitFrom(1, nullptr, failingIdentitySource, nullptr,
+                                         tenMillisNanos(), 0, 0, TSC::ticks()));
+  EXPECT_EQ(0, g_virtual_record_calls.load());
+  EXPECT_EQ(0, Counters::getCounter(TASK_BLOCK_VIRTUAL_SKIPPED_BEFORE_RECORDING));
+}
+
+TEST_F(VirtualParkExitTest, ShortParkIsCountedTooShort) {
+  u64 end = RECORDING_START + TSC::frequency();
+  EXPECT_FALSE(recordVirtualParkExit(1, nullptr, identity, 500 * 1000, 0, 0, end));
+  EXPECT_FALSE(recordVirtualParkExit(1, nullptr, identity, 0, 0, 0, end));
+  EXPECT_EQ(2, Counters::getCounter(TASK_BLOCK_SKIPPED_TOO_SHORT));
+  EXPECT_EQ(0, Counters::getCounter(TASK_BLOCK_VIRTUAL_SKIPPED_BEFORE_RECORDING));
+  EXPECT_EQ(0, g_virtual_record_calls.load());
+}
+
+TEST_F(VirtualParkExitTest, DisabledOrClosedRecordingRecordsNothing) {
+  u64 end = RECORDING_START + TSC::frequency();
+  ProfilerTestAccessor::exchangeTaskBlockEnabled(false);
+  EXPECT_FALSE(recordVirtualParkExit(1, nullptr, identity, tenMillisNanos(), 0, 0, end));
+  EXPECT_EQ(0, Counters::getCounter(TASK_BLOCK_VIRTUAL_SKIPPED_BEFORE_RECORDING));
+  ProfilerTestAccessor::exchangeTaskBlockEnabled(true);
+  {
+    ProfilerTestAccessor::TaskBlockActivityStateScope closed(Profiler::instance(), 0, true);
+    EXPECT_FALSE(recordVirtualParkExit(1, nullptr, identity, tenMillisNanos(), 0, 0, end));
+  }
+  EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_DROPPED_ROTATION));
+  EXPECT_EQ(0, g_virtual_record_calls.load());
+}
+
+namespace {
+u64 fiveGigahertz() { return 5ULL * NANOTIME_FREQ; }
+} // namespace
+
+TEST_F(VirtualParkExitTest, ConversionAboveOneGigahertzSaturatesInsteadOfWrapping) {
+  setTaskBlockFrequencySourceForTest(fiveGigahertz);
+  initializeTaskBlockDurationThreshold();
+  // 2^63 ns at 5 GHz is 2.5 * 2^64 ticks; a wrapped product would land inside the recording.
+  u64 elapsed = 1ULL << 63;
+  EXPECT_FALSE(recordVirtualParkExit(1, nullptr, identity, elapsed, 0, 0, ~0ULL));
+  EXPECT_EQ(1, Counters::getCounter(TASK_BLOCK_VIRTUAL_SKIPPED_BEFORE_RECORDING));
+  EXPECT_EQ(0, g_virtual_record_calls.load());
+}

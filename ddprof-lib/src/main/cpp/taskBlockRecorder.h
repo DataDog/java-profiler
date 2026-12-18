@@ -62,6 +62,10 @@ u64 enterOwnedBlockRun(ProfiledThread* current, ThreadFilter::SlotID slot_id,
                        OSThreadState state, BlockRunOwner owner = BlockRunOwner::JAVA
                        TASK_BLOCK_DIAGNOSTIC_ONLY(, TaskBlockDiagnosticRecord* diagnostic = nullptr));
 
+// Weight to record a virtual-thread TaskBlock ending at end_ticks with, or 0 to sample it
+// out. Counts the sampled-out events in TASK_BLOCK_VIRTUAL_RATE_SAMPLED_OUT.
+u32 admitVirtualParkTaskBlock(u64 end_ticks);
+
 bool recordTaskBlockAtExit(ProfiledThread* current, ThreadFilter* thread_filter,
                            WallClockBlockTracker* tracker, jthread thread,
                            int start_depth, u64 block_token, u64 blocker,
@@ -75,6 +79,23 @@ bool finishTaskBlockAtExit(ProfiledThread* current,
                            int start_depth, u64 block_token, u64 start_ticks,
                            const Context& context, u64 blocker,
                            u64 unblocking_span_id, u64 end_ticks = 0);
+
+// Records a park of the current, remounted virtual thread. elapsed_nanos comes from the caller's
+// System.nanoTime() pair. end_ticks is sampled by the caller before any slow work, so a concurrent
+// stop()/start() rejects the park. Leaves carrier state alone.
+bool recordVirtualParkExit(int tid, jthread thread, const VirtualThreadIdentity& identity,
+                           u64 elapsed_nanos, u64 blocker, u64 unblocking_span_id,
+                           u64 end_ticks);
+
+// Fills the identity of the parking virtual thread; false drops the park.
+typedef bool (*VirtualParkIdentitySource)(void* arg, VirtualThreadIdentity& identity);
+
+// Runs the identity source (a slow JNI copy), then records. end_ticks is the caller's park end,
+// sampled before its own slow work (TLS initialization), so a stop()/start() during that work
+// or the copy still finds the park ended before the new recording began.
+bool recordVirtualParkExitFrom(int tid, jthread thread, VirtualParkIdentitySource source,
+                               void* source_arg, u64 elapsed_nanos, u64 blocker,
+                               u64 unblocking_span_id, u64 end_ticks);
 
 // JVMTI event callbacks for the native monitor-contention/Object.wait task-block
 // producer. Registered directly into jvmtiEventCallbacks by vmEntry.cpp.
@@ -150,7 +171,8 @@ static inline bool taskBlockPassesBasicEligibility(u64 start_ticks, u64 end_tick
 static inline bool recordTaskBlockIfEligible(
     int tid, jthread thread, int start_depth, u64 start_ticks, u64 end_ticks,
     const Context& ctx, u64 blocker, u64 unblocking_span_id,
-    OSThreadState observed_state, bool activity_already_held = false
+    OSThreadState observed_state, bool activity_already_held = false,
+    const VirtualThreadIdentity* virtual_thread = nullptr
     TASK_BLOCK_DIAGNOSTIC_ONLY(, const TaskBlockDiagnosticRecord* diagnostic = nullptr)) {
 #if defined(DEBUG) || defined(UNIT_TEST)
   TaskBlockDiagnosticRecord interval = diagnostic == nullptr ? TaskBlockDiagnosticRecord{} : *diagnostic;
@@ -167,13 +189,22 @@ static inline bool recordTaskBlockIfEligible(
       !taskBlockPassesBasicEligibility(start_ticks, end_ticks, ctx TASK_BLOCK_DIAGNOSTIC_ONLY(, diagnostic))) {
     return false;
   }
+  // After the eligibility checks, so only eligible events count toward the budget, and before
+  // the stack capture, which is the cost being bounded. Independent of the duration.
+  u32 weight = 1;
+  if (virtual_thread != nullptr) {
+    weight = admitVirtualParkTaskBlock(end_ticks);
+    if (weight == 0) return false;
+  }
   TaskBlockEvent event{};
+  event._weight = weight;
   event._start = start_ticks;
   event._end = end_ticks;
   event._blocker = blocker;
   event._unblockingSpanId = unblocking_span_id;
   event._ctx = ctx;
   event._observedBlockingState = observed_state;
+  event._virtualThread = virtual_thread;
 #if defined(DEBUG) || defined(UNIT_TEST)
   TaskBlockStage rejection = TaskBlockStage::COUNT;
 #endif
@@ -182,6 +213,7 @@ static inline bool recordTaskBlockIfEligible(
   if (result == Profiler::TaskBlockRecordResult::RECORDED) {
     TASK_BLOCK_DIAGNOSTIC(TERMINAL_BUFFER_ACCEPTED, diagnostic, 0);
     Counters::increment(TASK_BLOCK_EMITTED);
+    if (virtual_thread != nullptr) Counters::increment(TASK_BLOCK_VIRTUAL_EMITTED);
     return true;
   }
 #if defined(DEBUG) || defined(UNIT_TEST)
@@ -191,6 +223,11 @@ static inline bool recordTaskBlockIfEligible(
     TASK_BLOCK_DIAGNOSTIC(TERMINAL_RECORD_FAILED, diagnostic, static_cast<u64>(rejection));
   }
 #endif
+  if (virtual_thread != nullptr) {
+    // The admitted event stood for `weight` eligible ones; account for all of them.
+    Counters::increment(TASK_BLOCK_VIRTUAL_RATE_FAILED);
+    Counters::increment(TASK_BLOCK_VIRTUAL_RATE_WEIGHT_LOST, weight);
+  }
   Counters::increment(
       result == Profiler::TaskBlockRecordResult::STACK_CAPTURE_FAILED
           ? TASK_BLOCK_STACK_CAPTURE_FAILED
