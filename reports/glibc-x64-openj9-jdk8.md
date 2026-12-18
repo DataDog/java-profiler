@@ -3,9 +3,9 @@ layout: default
 title: glibc-x64-openj9-jdk8
 ---
 
-## glibc-x64-openj9-jdk8 - ✅ PASS
+## glibc-x64-openj9-jdk8 - ❌ FAIL
 
-**Date:** 2026-12-18 09:36:45 EST
+**Date:** 2026-12-18 09:37:43 EST
 
 ### Configuration
 | Setting | Value |
@@ -19,7 +19,7 @@ title: glibc-x64-openj9-jdk8
 | Metric | Value |
 |--------|-------|
 | CPU Cores (start) | 32 |
-| CPU Cores (end) | 30 |
+| CPU Cores (end) | 32 |
 | Throttling | 0% |
 
 ### Test Results
@@ -34,40 +34,40 @@ title: glibc-x64-openj9-jdk8
 | Threads | 8 |
 | Allocations | 0 |
 
-#### Scenario 2: Tracer+Profiler ✅
+#### Scenario 2: Tracer+Profiler ❌
 | Metric | Value |
 |--------|-------|
-| Status | PASS |
-| CPU Samples | 8 |
-| Sample Rate | 0.13/sec |
-| Health Score | 8% |
-| Threads | 6 |
+| Status | FAIL |
+| CPU Samples | 2 |
+| Sample Rate | 0.03/sec |
+| Health Score | 2% |
+| Threads | 2 |
 | Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (2 unique values: 30-32 cores)</summary>
+<summary>CPU Timeline (1 unique values: 32-32 cores)</summary>
 
 ```
-1797604363 32
-1797604368 32
-1797604373 32
-1797604378 30
-1797604383 30
-1797604388 30
-1797604393 30
-1797604398 30
-1797604403 30
-1797604408 30
-1797604413 30
-1797604418 30
-1797604423 30
-1797604428 30
-1797604433 30
-1797604438 30
-1797604443 30
-1797604448 30
-1797604453 30
-1797604458 30
+1797604332 32
+1797604337 32
+1797604342 32
+1797604347 32
+1797604352 32
+1797604357 32
+1797604362 32
+1797604367 32
+1797604372 32
+1797604377 32
+1797604382 32
+1797604387 32
+1797604392 32
+1797604397 32
+1797604402 32
+1797604407 32
+1797604412 32
+1797604417 32
+1797604422 32
+1797604427 32
 ```
 </details>
 
