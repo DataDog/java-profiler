@@ -17,6 +17,8 @@
 #include "../../main/cpp/profiler.h"
 #include "../../main/cpp/threadLocalData.inline.h"
 #include "../../main/cpp/vmEntry.h"
+#include "protectedWindowTestSupport.h"
+#include "safeAccessTestSupport.h"
 
 #include <cinttypes>
 #include <cstdint>
@@ -606,10 +608,17 @@ protected:
         registerClass(_new_mirror);
     }
 
-    // What walkVM stores for a frame of a class without a jmethodID yet.
+    // What walkVM stores for a frame of a class without a jmethodID yet,
+    // inside a window like walkVM's.
+    static void fillInWindow(ASGCT_CallFrame& frame, FrameTypeId type, int bci, const VMMethod* method) {
+        ASSERT_TRUE(runInProtectedWindow(ProfiledThread::current(), [&] {
+            HotspotSupport::fillJavaFrame(frame, type, bci, nullptr, method);
+        }));
+    }
+
     ASGCT_CallFrame sample() {
         ASGCT_CallFrame frame{};
-        HotspotSupport::fillJavaFrame(frame, FRAME_JIT_COMPILED, 7, nullptr, _cls.vmMethod());
+        fillInWindow(frame, FRAME_JIT_COMPILED, 7, _cls.vmMethod());
         EXPECT_TRUE(FrameType::isRawPointer(frame.bci));
         return frame;
     }
@@ -765,7 +774,7 @@ TEST_F(HotspotLazyResolveTest, Jdk11AnonymousKlassDetectedViaMiscFlags) {
     }
     {
         ASGCT_CallFrame frame{};
-        HotspotSupport::fillJavaFrame(frame, FRAME_JIT_COMPILED, 7, nullptr, second_cls.vmMethod());
+        fillInWindow(frame, FRAME_JIT_COMPILED, 7, second_cls.vmMethod());
         ASSERT_TRUE(FrameType::isRawPointer(frame.bci));
         ResolvedMethod result;
         ASSERT_TRUE(HotspotSupport::resolve(frame.method, frame.bci, result));
@@ -1131,7 +1140,7 @@ TEST_F(HotspotLazyResolveTest, Jdk11AnonymousAndOrdinaryClassesWithSameRawNameSt
     beginDump();
 
     ASGCT_CallFrame anon_frame{};
-    HotspotSupport::fillJavaFrame(anon_frame, FRAME_JIT_COMPILED, 7, nullptr, anon_cls.vmMethod());
+    fillInWindow(anon_frame, FRAME_JIT_COMPILED, 7, anon_cls.vmMethod());
     ASSERT_TRUE(FrameType::isRawPointer(anon_frame.bci));
     ASGCT_CallFrame ordinary_frame = sample();
 
@@ -1545,6 +1554,25 @@ TEST_F(HotspotLazyResolveTest, PartialModeFramesAreStoredUntagged) {
     EXPECT_EQ(static_cast<const void*>(_cls.vmMethod()), HotspotSupport::rawFrameMethod(frame.bci, frame.method));
 }
 
+// The walker counts the slot before fillJavaFrame() writes it, so a fault in the
+// lazy tag's plain loads must leave an unknown-method frame there, not garbage.
+TEST_F(HotspotLazyResolveTest, FaultWhileTaggingLeavesTheSlotUnknown) {
+    // No range: checkFault() then recovers every pc, the gtest binary's included.
+    Profiler::resetAddressRangeForTest();
+    // Installed first: GuardedPage::ok() probes the guard page through SafeAccess.
+    ProfilerFaultHandlersScope handlers;
+    GuardedPage page;
+    ASSERT_TRUE(page.ok()) << "guard page unavailable";
+    const VMMethod* unreadable = reinterpret_cast<const VMMethod*>(page.guardStart());
+    ASGCT_CallFrame frame{};
+    bool completed = runInProtectedWindow(ProfiledThread::current(), [&] {
+        HotspotSupport::fillJavaFrame(frame, FRAME_JIT_COMPILED, 7, nullptr, unreadable);
+    });
+    ASSERT_FALSE(completed) << "reading the unreadable Method* must fault into the window";
+    EXPECT_FALSE(FrameType::isRawPointer(frame.bci));
+    EXPECT_EQ(JMETHODID_NOT_WALKABLE, frame.method_id);
+}
+
 // Partial mode (no JVMTI mirror available) names JDK 11-16 VM anonymous
 // classes with the /0x<addr> suffix, and leaves every ordinary class name
 // untouched: the anonymous verdict must come from the misc-flags bit, not
@@ -1636,7 +1664,7 @@ TEST_F(HotspotLazyResolveTest, RawFrameAboveTaggableAddressesIsStoredUnknown) {
         JVMSupportTestAccessor::setLoadState(lazy ? JVMSupportTestAccessor::LazyLoaded()
                                                   : JVMSupportTestAccessor::PartialLoaded());
         ASGCT_CallFrame frame{};
-        HotspotSupport::fillJavaFrame(frame, FRAME_JIT_COMPILED, 7, nullptr, high);
+        fillInWindow(frame, FRAME_JIT_COMPILED, 7, high);
         EXPECT_FALSE(FrameType::isRawPointer(frame.bci)) << "lazy=" << lazy;
         EXPECT_EQ(JMETHODID_NOT_WALKABLE, frame.method_id) << "lazy=" << lazy;
     }
@@ -1924,7 +1952,7 @@ TEST_F(HotspotLazyResolveTest, LookupResolvesEachRawMethodOncePerDump) {
     registerClass(_old_mirror);
     ASGCT_CallFrame a = sample();
     ASGCT_CallFrame b{};
-    HotspotSupport::fillJavaFrame(b, FRAME_INTERPRETED, 42, nullptr, _cls.vmMethod());
+    fillInWindow(b, FRAME_INTERPRETED, 42, _cls.vmMethod());
     ASSERT_TRUE(FrameType::isRawPointer(b.bci));
     ASSERT_NE(a.bci, b.bci);
 

@@ -1,4 +1,5 @@
 #!/bin/bash
+# Copyright 2026, Datadog, Inc.
 set -euo pipefail
 
 # --- Colors & helpers --------------------------------------------------------
@@ -176,7 +177,9 @@ if [ "$PR_STATE" != "MERGED" ]; then
 fi
 
 PR_TITLE=$(echo "$PR_DATA" | jq -r '.title')
-PR_LABELS=$(echo "$PR_DATA" | jq -r '[.labels[].name] | join(",")')
+# Drop per-PR human_review:* assessments/waivers and retired AI labels so each
+# backport PR receives its own assessment.
+PR_LABELS=$(echo "$PR_DATA" | jq -r '[.labels[].name | select((ascii_downcase | (startswith("human_review:") or . == "ai" or . == "ai: author signed-off")) | not)] | join(",")')
 PR_COMMITS=$(echo "$PR_DATA" | jq -r '.commits[].oid')
 PR_MERGE_COMMIT=$(echo "$PR_DATA" | jq -r '.mergeCommit.oid // empty')
 

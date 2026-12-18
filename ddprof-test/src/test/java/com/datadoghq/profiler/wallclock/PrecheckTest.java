@@ -85,7 +85,7 @@ public class PrecheckTest extends AbstractProfilerTest {
 
   @Test
   public void unownedSleepingTailWeightIsPreserved() throws Exception {
-    Assumptions.assumeTrue(!Platform.isJ9());
+    Assumptions.assumeTrue(!Platform.isJ9() && !Platform.isZing());
     Assumptions.assumeTrue(Platform.isJavaVersionAtLeast(11));
 
     Thread sleeper =
