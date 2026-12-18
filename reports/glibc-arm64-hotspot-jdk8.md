@@ -5,7 +5,7 @@ title: glibc-arm64-hotspot-jdk8
 
 ## glibc-arm64-hotspot-jdk8 - ✅ PASS
 
-**Date:** 2026-12-17 20:05:36 EST
+**Date:** 2026-12-17 21:39:49 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: glibc-arm64-hotspot-jdk8
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 106 |
-| Sample Rate | 1.77/sec |
-| Health Score | 111% |
-| Threads | 9 |
+| CPU Samples | 93 |
+| Sample Rate | 1.55/sec |
+| Health Score | 97% |
+| Threads | 10 |
 | Allocations | 0 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 29 |
-| Sample Rate | 0.48/sec |
-| Health Score | 30% |
-| Threads | 8 |
+| CPU Samples | 11 |
+| Sample Rate | 0.18/sec |
+| Health Score | 11% |
+| Threads | 5 |
 | Allocations | 0 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 64-64 cores)</summary>
 
 ```
-1797555640 64
-1797555645 64
-1797555650 64
-1797555655 64
-1797555660 64
-1797555665 64
-1797555670 64
-1797555675 64
-1797555680 64
-1797555685 64
-1797555690 64
-1797555695 64
-1797555700 64
-1797555705 64
-1797555711 64
-1797555716 64
-1797555721 64
-1797555726 64
-1797555731 64
-1797555736 64
+1797561396 64
+1797561401 64
+1797561406 64
+1797561411 64
+1797561416 64
+1797561421 64
+1797561426 64
+1797561431 64
+1797561436 64
+1797561441 64
+1797561446 64
+1797561451 64
+1797561456 64
+1797561461 64
+1797561466 64
+1797561471 64
+1797561476 64
+1797561481 64
+1797561486 64
+1797561491 64
 ```
 </details>
 

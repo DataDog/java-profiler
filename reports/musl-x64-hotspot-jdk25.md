@@ -5,7 +5,7 @@ title: musl-x64-hotspot-jdk25
 
 ## musl-x64-hotspot-jdk25 - ✅ PASS
 
-**Date:** 2026-12-17 20:05:38 EST
+**Date:** 2026-12-17 21:39:52 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: musl-x64-hotspot-jdk25
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 77 |
-| Sample Rate | 1.28/sec |
-| Health Score | 80% |
-| Threads | 12 |
-| Allocations | 55 |
+| CPU Samples | 61 |
+| Sample Rate | 1.02/sec |
+| Health Score | 64% |
+| Threads | 8 |
+| Allocations | 41 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 9 |
-| Sample Rate | 0.15/sec |
-| Health Score | 9% |
+| CPU Samples | 10 |
+| Sample Rate | 0.17/sec |
+| Health Score | 11% |
 | Threads | 6 |
-| Allocations | 8 |
+| Allocations | 10 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 96-96 cores)</summary>
 
 ```
-1797555678 96
-1797555683 96
-1797555688 96
-1797555693 96
-1797555698 96
-1797555703 96
-1797555708 96
-1797555713 96
-1797555718 96
-1797555723 96
-1797555728 96
-1797555733 96
-1797555738 96
-1797555743 96
-1797555748 96
-1797555753 96
-1797555758 96
-1797555763 96
-1797555768 96
-1797555773 96
+1797561353 96
+1797561358 96
+1797561363 96
+1797561368 96
+1797561373 96
+1797561378 96
+1797561383 96
+1797561388 96
+1797561393 96
+1797561398 96
+1797561403 96
+1797561408 96
+1797561413 96
+1797561418 96
+1797561423 96
+1797561428 96
+1797561433 96
+1797561438 96
+1797561443 96
+1797561448 96
 ```
 </details>
 
