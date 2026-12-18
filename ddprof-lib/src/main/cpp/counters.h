@@ -274,6 +274,9 @@
   X(KLASS_REGISTRY_ENTRIES, "klass_registry_entries")                         \
   X(KLASS_REGISTRY_PURGED, "klass_registry_purged")                           \
   X(WALKVM_RAW_FRAME_UNTAGGABLE, "walkvm_raw_frame_untaggable")               \
+  /* Leaf compiled frames whose inline chain was cut to the methods shared by  \
+   * the PcDescs around the interrupted pc (see inlineChain.h). */            \
+  X(WALKVM_LEAF_INLINE_TRIMMED, "walkvm_leaf_inline_trimmed")                 \
   /* Gauge, set at each fjmethodid=lazy start: the Klass::_trace_id offset  \
    * raw frames are tagged with, or -1 if it was not found (lazy mode then    \
    * falls back to fjmethodid=false). 0 if lazy mode was never requested. */  \
