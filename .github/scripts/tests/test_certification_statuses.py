@@ -27,8 +27,14 @@ import wait_for_integration as gate  # noqa: E402
 
 REPO = "DataDog/java-profiler"
 SHA = "7a8f24862288f68679caf69ff5a53bfe34ce74b6"
-CONTEXTS = ("dd-gitlab/certify-dd-trace-integration",)
+CONTEXTS = ("certify-main/dd-trace-integration",)
+APP_SLUG = "java-profiler-certify-main-6e1bb3"
+APP_ID = 6269143
+APP_BOT_ID = 741002511
 BOTS = {
+    APP_SLUG: APP_BOT_ID,
+    # The shared bridge families must be rejected: the dedicated app is the
+    # only trusted publisher, so a bridge status can never certify a SHA.
     "gitsync-ddbuild-stable": 29282730,
     "gitsync-ddbuild-stable1": 65570472,
     "gitsync-ddbuild-stable9": 107991031,
@@ -37,7 +43,7 @@ BOTS = {
 }
 
 
-def status(context, state="success", slug="gitsync-ddbuild-stable1", **changes):
+def status(context, state="success", slug=APP_SLUG, **changes):
     record = {
         "context": context,
         "state": state,
@@ -99,7 +105,8 @@ class CertificationStatusTest(unittest.TestCase):
         elif path.startswith("/apps/"):
             slug = path.removeprefix("/apps/")
             self.assertIn(slug, BOTS)
-            response = {"slug": slug, "owner": {"id": 365230, "type": "Organization"}}
+            response = {"slug": slug, "id": APP_ID if slug == APP_SLUG else 1,
+                        "owner": {"id": 365230, "type": "Organization"}}
         elif path.startswith("/users/"):
             login = urllib.parse.unquote(path.removeprefix("/users/"))
             slug = login.removesuffix("[bot]")
@@ -134,8 +141,8 @@ class CertificationStatusTest(unittest.TestCase):
         for context in CONTEXTS:
             self.assertIn(context + ": success", text)
         self.assertEqual(self.sleeps, [])
-        self.assertEqual(self.requests.count("/apps/gitsync-ddbuild-stable1"), 1)
-        self.assertEqual(self.requests.count("/users/gitsync-ddbuild-stable1%5Bbot%5D"), 1)
+        self.assertEqual(self.requests.count("/apps/" + APP_SLUG), 1)
+        self.assertEqual(self.requests.count("/users/" + APP_SLUG + "%5Bbot%5D"), 1)
 
     def test_each_required_context_is_mandatory_even_with_overall_green(self):
         for missing in CONTEXTS:
@@ -154,7 +161,7 @@ class CertificationStatusTest(unittest.TestCase):
         self.wait()
         self.assertEqual(self.sleeps, [180, 180])
         self.assertEqual(self.requests.count(page_path()), 3)
-        self.assertEqual(self.requests.count("/apps/gitsync-ddbuild-stable1"), 2)
+        self.assertEqual(self.requests.count("/apps/" + APP_SLUG), 2)
 
     def test_failure_and_error_in_each_context_block_without_waiting(self):
         for context in CONTEXTS:
@@ -167,18 +174,18 @@ class CertificationStatusTest(unittest.TestCase):
 
     def test_noop_branch_successes_cannot_certify_without_main_execution(self):
         legacy = ("dd-gitlab/prepare-patched-agent", "dd-gitlab/validate-dd-trace-quarantine",
-                  "dd-gitlab/post-pr-comment")
+                  "dd-gitlab/post-pr-comment", "dd-gitlab/certify-dd-trace-integration")
         self.api.deadline = self.now + 1
         self.queue(page_path(), [status(context) for context in legacy])
         with self.assertRaisesRegex(gate.GateError, "Timed out"):
             self.wait()
-        self.assertIn("dd-gitlab/certify-dd-trace-integration: missing", self.output.getvalue())
+        self.assertIn(gate.REQUIRED_CONTEXTS[0] + ": missing", self.output.getvalue())
 
     def test_newer_noop_successes_cannot_override_main_gate_failure(self):
         legacy = ("dd-gitlab/prepare-patched-agent", "dd-gitlab/validate-dd-trace-quarantine",
                   "dd-gitlab/post-pr-comment")
         records = ([status(context) for context in legacy]
-                   + [status("dd-gitlab/certify-dd-trace-integration", "failure")])
+                   + [status(CONTEXTS[0], "failure")])
         self.assert_rejected(records, "verdict failed")
 
     def test_raw_failed_cells_do_not_override_quarantine_aware_verdict(self):
@@ -200,32 +207,36 @@ class CertificationStatusTest(unittest.TestCase):
         self.assert_rejected([untrusted] + green(), "untrusted publisher")
         self.assertIn(CONTEXTS[0] + ": unverified", self.output.getvalue())
 
-    def test_rotating_bridge_app_families_are_verified_individually(self):
+    def test_the_dedicated_app_is_the_only_trusted_publisher(self):
         for slug in BOTS:
-            with self.subTest(slug=slug):
+            if slug == APP_SLUG:
+                continue
+            with self.subTest(bridge_slug=slug):
+                self.api.trusted_bots.clear()
                 self.queue(page_path(), [status(context, slug=slug) for context in CONTEXTS])
-                self.wait()
-                self.assertIn("/apps/" + slug, self.requests)
-                self.assertIn("/users/" + slug + "%5Bbot%5D", self.requests)
+                with self.assertRaisesRegex(gate.GateError, "untrusted publisher"):
+                    self.wait()
+                self.assertNotIn("/apps/", self.requests)
 
-    def test_unnumbered_pending_bridge_status_waits_for_verified_success(self):
-        slug = "gitsync-ddbuild-stable"
-        self.queue(page_path(), [status(context, "pending", slug=slug) for context in CONTEXTS],
-                   [status(context, slug=slug) for context in CONTEXTS])
+    def test_unverified_pending_status_waits_for_a_verified_success(self):
+        self.queue(page_path(), [status(context, "pending") for context in CONTEXTS],
+                   [status(context) for context in CONTEXTS])
         self.wait()
         self.assertEqual(self.sleeps, [180])
-        self.assertEqual(self.requests.count("/apps/gitsync-ddbuild-stable"), 2)
-        self.assertEqual(self.requests.count("/users/gitsync-ddbuild-stable%5Bbot%5D"), 2)
+        self.assertEqual(self.requests.count("/apps/" + APP_SLUG), 2)
+        self.assertEqual(self.requests.count("/users/" + APP_SLUG + "%5Bbot%5D"), 2)
 
     def test_invalid_publisher_shapes_and_families_are_rejected(self):
         for creator in (None, [], {}, {"login": 1},
                         {"login": "unrelated[bot]", "id": 1, "type": "Bot"},
-                        {"login": "gitsync-ddbuild-stable-other[bot]", "id": 1, "type": "Bot"},
-                        {"login": "gitsync-ddbuild-stablex[bot]", "id": 1, "type": "Bot"},
-                        {"login": "gitsync-ddbuild-stable1[bot]evil", "id": 1, "type": "Bot"},
-                        {"login": "gitsync-ddbuild-stable1[bot]", "id": True, "type": "Bot"},
-                        {"login": "gitsync-ddbuild-stable1[bot]", "id": 0, "type": "Bot"},
-                        {"login": "gitsync-ddbuild-stable1[bot]", "id": 1, "type": "User"}):
+                        {"login": APP_SLUG + "-other[bot]", "id": 1, "type": "Bot"},
+                        {"login": APP_SLUG + "x[bot]", "id": 1, "type": "Bot"},
+                        {"login": APP_SLUG + "[bot]evil", "id": 1, "type": "Bot"},
+                        {"login": APP_SLUG + "[bot]", "id": True, "type": "Bot"},
+                        {"login": APP_SLUG + "[bot]", "id": 0, "type": "Bot"},
+                        {"login": APP_SLUG + "[bot]", "id": 1, "type": "User"},
+                        {"login": "gitsync-ddbuild-stable1[bot]", "id": BOTS["gitsync-ddbuild-stable1"], "type": "Bot"},
+                        {"login": "dd-ghss-ciux-19[bot]", "id": BOTS["dd-ghss-ciux-19"], "type": "Bot"}):
             with self.subTest(creator=creator):
                 self.assert_rejected([status(CONTEXTS[0], creator=creator)] + green(),
                                      "publisher")
@@ -236,47 +247,49 @@ class CertificationStatusTest(unittest.TestCase):
         impersonated = green()
         impersonated[0]["creator"]["id"] = 1
         self.queue(page_path(), pending, impersonated)
-        with self.assertRaisesRegex(gate.GateError, "not a Datadog bridge app"):
+        with self.assertRaisesRegex(gate.GateError, "not the certification app"):
             self.wait()
-        self.assertEqual(self.requests.count("/apps/gitsync-ddbuild-stable1"), 2)
+        self.assertEqual(self.requests.count("/apps/" + APP_SLUG), 2)
         self.assertEqual(self.sleeps, [180])
 
     def test_publisher_ownership_is_rechecked_between_snapshots(self):
         pending = green()
         pending[-1]["state"] = "pending"
         self.queue(page_path(), pending, green())
-        self.queue("/apps/gitsync-ddbuild-stable1",
-                   {"slug": "gitsync-ddbuild-stable1", "owner": {"id": 365230, "type": "Organization"}},
-                   {"slug": "gitsync-ddbuild-stable1", "owner": {"id": 42, "type": "Organization"}})
-        with self.assertRaisesRegex(gate.GateError, "not a Datadog bridge app"):
+        self.queue("/apps/" + APP_SLUG,
+                   {"slug": APP_SLUG, "id": APP_ID, "owner": {"id": 365230, "type": "Organization"}},
+                   {"slug": APP_SLUG, "id": APP_ID, "owner": {"id": 42, "type": "Organization"}})
+        with self.assertRaisesRegex(gate.GateError, "not the certification app"):
             self.wait()
-        self.assertEqual(self.requests.count("/apps/gitsync-ddbuild-stable1"), 2)
+        self.assertEqual(self.requests.count("/apps/" + APP_SLUG), 2)
 
-    def test_app_metadata_must_identify_a_datadog_owned_bridge(self):
-        for app in ([], {}, {"slug": "other"},
-                    {"slug": "gitsync-ddbuild-stable1", "owner": []},
-                    {"slug": "gitsync-ddbuild-stable1", "owner": {"id": 1, "type": "Organization"}},
-                    {"slug": "gitsync-ddbuild-stable1", "owner": {"id": 365230, "type": "User"}}):
+    def test_app_metadata_must_identify_the_pinned_datadog_owned_app(self):
+        for app in ([], {}, {"slug": "other", "id": APP_ID},
+                    {"id": APP_ID + 1},
+                    {"slug": APP_SLUG, "id": APP_ID + 1, "owner": {"id": 365230, "type": "Organization"}},
+                    {"slug": APP_SLUG, "id": APP_ID, "owner": []},
+                    {"slug": APP_SLUG, "id": APP_ID, "owner": {"id": 1, "type": "Organization"}},
+                    {"slug": APP_SLUG, "id": APP_ID, "owner": {"id": 365230, "type": "User"}}):
             with self.subTest(app=app):
                 self.api.trusted_bots.clear()
-                self.queue("/apps/gitsync-ddbuild-stable1", app)
-                self.assert_rejected(green(), "not a Datadog bridge app")
+                self.queue("/apps/" + APP_SLUG, app)
+                self.assert_rejected(green(), "not the certification app")
 
     def test_current_bot_account_must_match_all_identity_fields(self):
-        original = {"login": "gitsync-ddbuild-stable1[bot]", "id": 65570472, "type": "Bot"}
+        original = {"login": APP_SLUG + "[bot]", "id": APP_BOT_ID, "type": "Bot"}
         for bot in ([], {}, dict(original, login="other[bot]"),
                     dict(original, id=42), dict(original, type="User")):
             with self.subTest(bot=bot):
                 self.api.trusted_bots.clear()
-                self.queue("/users/gitsync-ddbuild-stable1%5Bbot%5D", bot)
-                self.assert_rejected(green(), "not a Datadog bridge app")
+                self.queue("/users/" + APP_SLUG + "%5Bbot%5D", bot)
+                self.assert_rejected(green(), "not the certification app")
 
     def test_boolean_account_id_cannot_match_numeric_creator_id(self):
-        self.queue("/users/gitsync-ddbuild-stable1%5Bbot%5D",
-                   {"login": "gitsync-ddbuild-stable1[bot]", "id": True, "type": "Bot"})
+        self.queue("/users/" + APP_SLUG + "%5Bbot%5D",
+                   {"login": APP_SLUG + "[bot]", "id": True, "type": "Bot"})
         record = status(CONTEXTS[0], creator={
-            "login": "gitsync-ddbuild-stable1[bot]", "id": 1, "type": "Bot"})
-        self.assert_rejected([record] + green(), "not a Datadog bridge app")
+            "login": APP_SLUG + "[bot]", "id": 1, "type": "Bot"})
+        self.assert_rejected([record] + green(), "not the certification app")
 
     def test_status_url_must_bind_exact_sha_repository_and_api(self):
         for url in (None, "https://evil.example/statuses/" + SHA,
@@ -452,8 +465,8 @@ class CertificationStatusTest(unittest.TestCase):
 
     def test_transient_identity_read_failure_retries_complete_snapshot(self):
         self.queue(page_path(), green(), green())
-        self.queue("/apps/gitsync-ddbuild-stable1", urllib.error.URLError("offline"),
-                   {"slug": "gitsync-ddbuild-stable1", "owner": {"id": 365230, "type": "Organization"}})
+        self.queue("/apps/" + APP_SLUG, urllib.error.URLError("offline"),
+                   {"slug": APP_SLUG, "id": APP_ID, "owner": {"id": 365230, "type": "Organization"}})
         self.wait()
         self.assertEqual(self.requests.count(page_path()), 2)
         self.assertEqual(self.sleeps, [180])
@@ -492,9 +505,9 @@ class CertificationStatusTest(unittest.TestCase):
     def test_final_identity_read_cannot_certify_after_deadline(self):
         def slow_bot():
             self.now = self.api.deadline
-            return {"login": "gitsync-ddbuild-stable1[bot]", "id": 65570472, "type": "Bot"}
+            return {"login": APP_SLUG + "[bot]", "id": APP_BOT_ID, "type": "Bot"}
         self.queue(page_path(), green())
-        self.queue("/users/gitsync-ddbuild-stable1%5Bbot%5D", slow_bot)
+        self.queue("/users/" + APP_SLUG + "%5Bbot%5D", slow_bot)
         with self.assertRaisesRegex(gate.GateError, "Timed out"):
             self.wait()
         self.assertEqual(self.sleeps, [])

@@ -400,7 +400,14 @@ certify-dd-trace-integration:
   extends: .retry-config
   stage: integration-test
   tags: [ "arch:amd64" ]
-  image: ${PREPARE_IMAGE}
+  # The publisher token must be minted in this job (dd-octo-sts CLI), and the
+  # image must carry that CLI plus git, curl and jq.
+  image: registry.ddbuild.io/images/dd-octo-sts-ci-base:2025.06-1
+  environment:
+    name: certify-main
+  id_tokens:
+    DDOCTOSTS_ID_TOKEN:
+      aud: dd-octo-sts
   # The default CANCELLED guard exits successfully without executing a job.
   # Certification must run its own fail-closed checks, even after a dependency fails.
   before_script: []

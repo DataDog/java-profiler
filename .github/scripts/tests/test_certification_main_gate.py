@@ -2,6 +2,7 @@
 """Exercise the main-only producer with real quarantine validation and aggregation."""
 
 import datetime
+import json
 import os
 from pathlib import Path
 import shutil
@@ -47,16 +48,34 @@ class MainIntegrationGateTest(unittest.TestCase):
         self.quarantine.write_text("")
         self.body = self.work / "body.md"
         self.network = self.work / "network-attempt"
+        self.mint = self.work / "mint-attempt"
+        self.posts = self.work / "status-posts"
         binary = self.work / "bin"
         binary.mkdir()
-        for command in ("curl", "wget", "gh", "dd-octo-sts"):
+        for command in ("wget", "gh"):
             stub = binary / command
             stub.write_text('#!/bin/sh\nprintf "%s\\n" "$0 $*" >> "$NETWORK_ATTEMPT_MARKER"\nexit 97\n')
             stub.chmod(0o700)
+        # The publisher mint and the status post are the only sanctioned network
+        # operations; the negative exits let the tests drive their failure paths.
+        stub = binary / "dd-octo-sts"
+        stub.write_text('#!/bin/sh\nprintf "%s\\n" "$0 $*" >> "$MINT_MARKER"\n'
+                        'if [ -n "${MINT_EXIT:-}" ] && [ "$MINT_EXIT" != "0" ]; then\n'
+                        '  echo "mint failed" >&2\n  exit "$MINT_EXIT"\nfi\n'
+                        'echo "ghs_test_token_value"\n')
+        stub.chmod(0o700)
+        stub = binary / "curl"
+        stub.write_text('#!/bin/sh\nprintf "%s\\n" "$0 $*" >> "$CURL_MARKER"\n'
+                        'if [ -n "${STATUS_EXIT:-}" ] && [ "$STATUS_EXIT" != "0" ]; then\n'
+                        '  exit "$STATUS_EXIT"\nfi\n'
+                        'echo "{\"id\":1}"\n')
+        stub.chmod(0o700)
         self.env = dict(os.environ, PATH=str(binary) + os.pathsep + os.defpath,
                         CI_PIPELINE_SOURCE="push", CI_COMMIT_BRANCH="main",
                         CANCELLED="", QUARANTINE_LIST=str(self.work / "attacker-quarantine-list"),
                         COMMENT_BODY_FILE=str(self.body), NETWORK_ATTEMPT_MARKER=str(self.network),
+                        MINT_MARKER=str(self.mint), CURL_MARKER=str(self.posts),
+                        MINT_EXIT="", STATUS_EXIT="",
                         DDPROF_COMMIT_BRANCH="incorrect-inherited-branch", DDPROF_COMMIT_SHA="f" * 40)
         for token in ("GITHUB_TOKEN", "GH_TOKEN", "DDOCTOSTS_ID_TOKEN"):
             self.env.pop(token, None)
@@ -82,11 +101,40 @@ class MainIntegrationGateTest(unittest.TestCase):
                 env.pop(key, None)
             else:
                 env[key] = value
+        for marker in (self.network, self.mint, self.posts):
+            marker.unlink(missing_ok=True)
         result = subprocess.run(["bash", str(self.gate / "certify-main.sh")], cwd=self.work, env=env,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 text=True, timeout=30)
-        self.assertFalse(self.network.exists(), "Certification attempted a network operation")
+        # Beyond the sanctioned publisher mint and status post, no network
+        # binary may ever run; a mint or post failure must fail the job.
+        self.assertFalse(self.network.exists(), "Certification ran a non-publisher network binary")
         return result
+
+    def assert_publisher(self, state, *, minted=True):
+        """The verdict must be posted under the pinned pool, context and SHA."""
+        if not minted:
+            self.assertFalse(self.mint.exists())
+            self.assertFalse(self.posts.exists())
+            return
+        self.assertTrue(self.mint.exists(), "Certification did not mint a publisher token")
+        mint = self.mint.read_text().strip().splitlines()
+        self.assertEqual(len(mint), 1)
+        for needle in ("--scope DataDog/java-profiler", "--policy java-profiler-certify-main",
+                       "--pool-name java-profiler-certify-main"):
+            self.assertIn(needle, mint[0])
+        posts = self.posts.read_text().strip().splitlines()
+        self.assertEqual(len(posts), 1)
+        self.assertIn("-X POST", posts[0])
+        self.assertIn("https://api.github.com/repos/DataDog/java-profiler/statuses/" + self.sha,
+                      posts[0])
+        payload = json.loads(posts[0].split(" -d ", 1)[1].rsplit(" ", 1)[0])
+        self.assertEqual(payload["state"], state)
+        self.assertEqual(payload["context"], "certify-main/dd-trace-integration")
+
+    def assert_no_publisher(self):
+        self.assertFalse(self.mint.exists())
+        self.assertFalse(self.posts.exists())
 
     def assert_blocked(self, message, **changes):
         result = self.run_gate(**changes)
@@ -108,9 +156,10 @@ class MainIntegrationGateTest(unittest.TestCase):
             f"{config}/profiler-only | PROF-16810 | {added} | {review} | confirmed flake\n")
         self.commit_policy()
 
-    def test_main_push_with_real_complete_results_succeeds_without_posting(self):
+    def test_main_push_with_real_complete_results_publishes_success(self):
         result = self.run_gate()
         self.assertEqual(result.returncode, 0, result.stdout)
+        self.assert_publisher("success")
         self.assertIn("All 30 integration tests passed", self.body.read_text())
         self.assertIn("10 not applicable", self.body.read_text())
         self.assertIn("`" + self.sha[:8] + "`", self.body.read_text())
@@ -123,20 +172,24 @@ class MainIntegrationGateTest(unittest.TestCase):
             with self.subTest(branch=branch):
                 self.assert_blocked("requires a main push pipeline", CI_COMMIT_BRANCH=branch)
         self.assertFalse(self.body.exists())
+        self.assert_no_publisher()
 
     def test_non_push_sources_cannot_attest(self):
         for source in ("schedule", "web", "trigger", "pipeline", "merge_request_event", "", None):
             with self.subTest(source=source):
                 self.assert_blocked("requires a main push pipeline", CI_PIPELINE_SOURCE=source)
         self.assertFalse(self.body.exists())
+        self.assert_no_publisher()
 
     def test_cancelled_main_must_fail_instead_of_returning_noop_success(self):
         self.assert_blocked("Cancelled integration", CANCELLED="true")
         self.assertFalse(self.body.exists())
+        self.assert_no_publisher()
 
     def test_non_cancelled_marker_does_not_skip_execution(self):
         result = self.run_gate(CANCELLED="false")
         self.assertEqual(result.returncode, 0, result.stdout)
+        self.assert_publisher("success")
         self.assertTrue(self.body.exists())
 
     def test_candidate_sha_is_required_and_must_be_complete(self):
@@ -144,6 +197,7 @@ class MainIntegrationGateTest(unittest.TestCase):
             with self.subTest(candidate=candidate):
                 self.assert_blocked("requires a full candidate SHA", CI_COMMIT_SHA=candidate)
         self.assertFalse(self.body.exists())
+        self.assert_no_publisher()
 
     def test_missing_or_mismatched_preparation_cannot_attest(self):
         self.prepared.unlink()
@@ -153,27 +207,32 @@ class MainIntegrationGateTest(unittest.TestCase):
                 self.prepared.write_text(artifact)
                 self.assert_blocked("Prepared agent evidence is missing")
         self.assertFalse(self.body.exists())
+        self.assert_no_publisher()
 
-    def test_incomplete_matrix_blocks_the_producer(self):
+    def test_incomplete_matrix_blocks_the_producer_and_reports_failure(self):
         config = "musl-arm64-hotspot-jdk25"
         (self.results / config / f"tracer-profiler-{config}.log").unlink()
         result = self.assert_blocked("configuration(s) produced no result")
         self.assertIn(config, result.stdout)
+        self.assert_publisher("failure")
 
     def test_empty_results_cannot_attest(self):
         shutil.rmtree(self.results)
         self.assert_blocked("configuration(s) produced no result")
+        self.assert_publisher("failure")
 
     def test_unquarantined_validation_failure_blocks_the_producer(self):
         config = self.fail_scenario()
         self.assert_blocked("integration test(s) failed")
         self.assertIn(config, self.body.read_text())
+        self.assert_publisher("failure")
 
     def test_valid_quarantined_failure_preserves_existing_policy(self):
         config = self.fail_scenario()
         self.write_quarantine(config)
         result = self.run_gate()
         self.assertEqual(result.returncode, 0, result.stdout)
+        self.assert_publisher("success")
         self.assertIn("Quarantined failures", self.body.read_text())
         self.assertIn(config, self.body.read_text())
 
@@ -187,18 +246,32 @@ class MainIntegrationGateTest(unittest.TestCase):
         self.write_quarantine("glibc-x64-openj9-jdk25", expired=True)
         self.assert_blocked("review was due")
         self.assertFalse(self.body.exists())
+        self.assert_no_publisher()
 
     def test_malformed_quarantine_cannot_be_bypassed_by_passing_results(self):
         self.quarantine.write_text("not a valid quarantine entry\n")
         self.commit_policy()
         self.assert_blocked("problem(s)")
         self.assertFalse(self.body.exists())
+        self.assert_no_publisher()
+
+    def test_publisher_mint_failure_blocks_a_green_producer(self):
+        result = self.run_gate(MINT_EXIT="1")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("Cannot mint the certification publisher token", result.stdout)
+        self.assertFalse(self.posts.exists())
+
+    def test_status_post_failure_blocks_a_green_producer(self):
+        result = self.run_gate(STATUS_EXIT="1")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("Cannot publish the certify-main/dd-trace-integration status", result.stdout)
 
     def test_missing_quarantine_file_cannot_attest(self):
         self.quarantine.unlink()
         self.commit_policy()
         self.assert_blocked("Cannot read the quarantine list from the candidate commit")
         self.assertFalse(self.body.exists())
+        self.assert_no_publisher()
 
 
 if __name__ == "__main__":

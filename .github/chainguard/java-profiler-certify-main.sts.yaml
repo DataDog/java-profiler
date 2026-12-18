@@ -1,0 +1,25 @@
+# Policy for: java-profiler main-integration certification publisher
+# Used by: the certify-dd-trace-integration job of main-push pipelines only.
+# The job publishes the certification commit status through the dedicated
+# java-profiler-certify-main pool; the waiter accepts no other publisher.
+# Repo-level policy: scoped to this repository only; no `repositories:`
+# field (that is org-level-policy syntax).
+issuer: https://gitlab.ddbuild.io
+
+# Pinned to main exactly: certification only runs on main-push pipelines, and
+# dd-octo-sts compiles every pattern anchored (full-value match, so
+# `ref:main-x` and friends are rejected).
+subject_pattern: "project_path:DataDog/java-profiler:ref_type:branch:ref:main"
+
+# pipeline_source excludes merge-request and schedule pipelines; retries of a
+# push pipeline keep the same source. environment admits only the job that
+# declares certify-main — the pool's allow list (dd-source) pins the same
+# claims, and that layer is checked first. The pool also has no
+# ci_config_ref_uri pin: add one here only after a live claim dump confirms
+# the exact literal, or minting fails closed.
+claim_pattern:
+  pipeline_source: push
+  environment: certify-main
+
+permissions:
+  statuses: write

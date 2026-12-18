@@ -94,6 +94,49 @@ class CertificationWorkflowTest(unittest.TestCase):
         self.assertIn("python3 -m unittest discover -s .github/scripts/tests "
                       "-p 'test_certification_*.py'", job(ci, "release-automation-tests"))
 
+    def test_certification_publisher_uses_the_dedicated_pool(self):
+        """Trust policy, producer and waiter must pin one publisher identity."""
+        policy = (ROOT / ".github/chainguard/java-profiler-certify-main.sts.yaml").read_text()
+        self.assertIn("issuer: https://gitlab.ddbuild.io", policy)
+        self.assertIn(
+            'subject_pattern: "project_path:DataDog/java-profiler:ref_type:branch:ref:main"',
+            policy)
+        self.assertIn("  pipeline_source: push", policy)
+        self.assertIn("  environment: certify-main", policy)
+        self.assertIn("permissions:\n  statuses: write", policy)
+        # ref_protected must not return: the mirror's protection state is not
+        # an authorization fact (SECENG ID tokens reference).
+        self.assertNotIn("ref_protected", policy)
+
+        producer = (ROOT / ".gitlab/dd-trace-integration/certify-main.sh").read_text()
+        self.assertIn('PUBLISHER_POLICY="java-profiler-certify-main"', producer)
+        self.assertIn('PUBLISHER_POOL="java-profiler-certify-main"', producer)
+        self.assertIn('--pool-name "${PUBLISHER_POOL}"', producer)
+        waiter = (ROOT / ".github/scripts/wait_for_integration.py").read_text()
+
+        def value(text, name, quoted=True):
+            delim = '\"' if quoted else ''
+            match = re.search(r'^' + name + r' = ' + delim + r'([^"\n]+)' + delim + r'$',
+                              text, re.MULTILINE) or \
+                re.search(r'^' + name + r'="([^"]+)"$', text, re.MULTILINE)
+            self.assertIsNotNone(match, name + " is not a single literal string")
+            return match.group(1)
+
+        # The producer's status context and the waiter's required context must
+        # stay one string: a drift only ends in the waiter's silent timeout.
+        self.assertEqual(value(producer, "PUBLISHER_CONTEXT"),
+                         re.search(r'REQUIRED_CONTEXTS = \("([^"]+)"', waiter).group(1))
+
+    def test_certify_job_declares_the_publisher_environment_and_token(self):
+        text = (ROOT / ".gitlab/dd-trace-integration/.gitlab-ci.yml").read_text()
+        block = job(text, "certify-dd-trace-integration", indent="")
+        self.assertIn("  environment:\n    name: certify-main", block)
+        self.assertIn("  id_tokens:\n    DDOCTOSTS_ID_TOKEN:\n      aud: dd-octo-sts", block)
+        # The publisher mint needs the dd-octo-sts CLI; PREPARE_IMAGE is not
+        # guaranteed to carry it.
+        self.assertIn("image: registry.ddbuild.io/images/dd-octo-sts-ci-base:", block)
+        self.assertNotIn("image: ${PREPARE_IMAGE}", block)
+
 
 if __name__ == "__main__":
     unittest.main()
