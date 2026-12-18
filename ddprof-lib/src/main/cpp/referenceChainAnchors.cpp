@@ -155,10 +155,13 @@ jvmtiError ReferenceChainTracker::descendFromAnchor(
   jvmtiHeapCallbacks callbacks;
   memset(&callbacks, 0, sizeof(callbacks));
   callbacks.heap_reference_callback = heapReferenceCallback;
-  u64 follow_start_ns = OS::nanotime();
+  _deadline_check_mark_ns = OS::nanotime();
+  u64 follow_start_ns = _deadline_check_mark_ns;
   jvmtiError follow_err =
       jvmti->FollowReferences(0, nullptr, anchor, &callbacks, &ctx);
-  *safepoint_ns += OS::nanotime() - follow_start_ns;
+  u64 follow_elapsed_ns = OS::nanotime() - follow_start_ns;
+  *safepoint_ns += follow_elapsed_ns;
+  recordVmOp(VM_OP_DESCEND, follow_elapsed_ns);
   *edges_admitted += ctx.edges_admitted;
   *truncated = *truncated || ctx.truncated;
   *frontier_cap_hit = *frontier_cap_hit || ctx.frontier_cap_hit;

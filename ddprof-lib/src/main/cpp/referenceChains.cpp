@@ -1213,6 +1213,12 @@ void ReferenceChainTracker::restartSearch() {
   _leak_tags_assigned = 0;
   _leak_tags_resolved = 0;
   _root_enum_incomplete = false;
+  // Fresh pause-cap ladder and op stats for the new search; the mark must not survive either -
+  // a stale one would poison the first deadline check's per-callback estimate.
+  _root_enum_deadline_ns = 0;
+  _root_enum_pause_cap_ns = ROOT_ENUM_PAUSE_CAP_INIT_NS;
+  _deadline_check_mark_ns = 0;
+  memset(_vm_op_stats, 0, sizeof(_vm_op_stats));
   _last_root_enum_attempt_id = 0;
   _root_enum_retry_base_attempt_id = 0;
   _root_report_attempt_sequence = 0;
@@ -1364,6 +1370,11 @@ void ReferenceChainTracker::resetSearchStateForTest(jvmtiEnv *jvmti,
   _last_root_enum_ns = 0;
   _last_root_enum_safepoint_ms = 0;
   _root_enum_incomplete = false;
+  // Same fresh-ladder/mark/stats contract as resetForRestart() above.
+  _root_enum_deadline_ns = 0;
+  _root_enum_pause_cap_ns = ROOT_ENUM_PAUSE_CAP_INIT_NS;
+  _deadline_check_mark_ns = 0;
+  memset(_vm_op_stats, 0, sizeof(_vm_op_stats));
   _last_root_enum_attempt_id = 0;
   _root_enum_retry_base_attempt_id = 0;
   _root_report_attempt_sequence = 0;

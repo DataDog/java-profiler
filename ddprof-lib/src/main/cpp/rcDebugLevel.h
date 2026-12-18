@@ -1,3 +1,8 @@
+/*
+ * Copyright 2026, Datadog, Inc.
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 #ifndef _RC_DEBUG_LEVEL_H
 #define _RC_DEBUG_LEVEL_H
 
@@ -22,9 +27,10 @@
 //   file: /tmp/ddprof_root/refchains_debug_level   (single digit 0/1/2;
 //         remove the file to fall back to the env value)
 //
-// All machinery is DEBUG-build-only: in non-debug builds TEST_LOG is
-// already a no-op (common.h) and TEST_LOG_SUMMARY matches it, so this
-// header costs nothing.
+// TEST_LOG and TEST_LOG_SUMMARY are DEBUG-build-only: in non-debug builds
+// TEST_LOG is already a no-op (common.h) and TEST_LOG_SUMMARY matches it.
+// RC_DIAG_LOG (below) is the exception: a release-build diagnostic compiled
+// into all builds, printing only when the runtime level above is >= 1.
 
 #include "common.h"
 
@@ -61,5 +67,16 @@ int readRcDebugLevelFile(const char *path); // pure: -1 missing/invalid
 #define TEST_LOG_SUMMARY(fmt, ...) // No-op in non-debug mode
 
 #endif // DEBUG
+
+// Release-available diagnostic (all builds, after the DEBUG-only macro block): prints only when
+// the runtime level gate is explicitly enabled (env var or knob file above) - dead output in
+// default pods.
+#define RC_DIAG_LOG(fmt, ...)                                                               \
+  do {                                                                                      \
+    if (rcDebugLevel() >= 1) {                                                              \
+      fprintf(stdout, "[RC::DIAG] " fmt "\n", ##__VA_ARGS__);                               \
+      fflush(stdout);                                                                       \
+    }                                                                                       \
+  } while (0)
 
 #endif // _RC_DEBUG_LEVEL_H
