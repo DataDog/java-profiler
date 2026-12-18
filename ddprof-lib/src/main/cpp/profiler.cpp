@@ -44,6 +44,7 @@
 #include "stackWalker.inline.h"
 #include "symbols.h"
 #include "taskBlockRecorder.h"
+#include "taskBlockSegments.h"
 #include "threadLocalData.inline.h"
 #include "tsc.h"
 #include "utils.h"
@@ -1436,6 +1437,41 @@ Profiler::TaskBlockRecordResult Profiler::recordTaskBlock(
   return recorded ? TaskBlockRecordResult::RECORDED
                   : TaskBlockRecordResult::RECORD_FAILED;
 }
+
+bool Profiler::storeTaskBlockSegmentTrace(int tid, const jvmtiFrameInfo* frames, int num_frames,
+                                          u64& call_trace_id) {
+  call_trace_id = 0;
+  // Lightweight recordings encode an absent stack as trace id 0, as recordTaskBlock() does.
+  if (_omit_stacktraces) return true;
+  CallTraceBuffer* buffer = _calltrace_buffer[getLockIndex(tid)];
+  if (frames == nullptr || num_frames <= 0 || buffer == nullptr || _max_stack_depth <= 0) {
+    return false;
+  }
+  // The capture probed one extra frame, as captureJVMTIFrames() does.
+  bool truncated = num_frames > _max_stack_depth;
+  if (truncated) num_frames = _max_stack_depth;
+  copyJvmtiFrames(buffer->_asgct_frames, frames, num_frames);
+  call_trace_id = _call_trace_storage.put(num_frames, buffer->_asgct_frames, truncated, 1);
+  return call_trace_id != 0;
+}
+
+bool Profiler::recordTaskBlockSegment(int tid, TaskBlockEvent* event) {
+  return _jfr.recordTaskBlock(getLockIndex(tid), tid, event);
+}
+
+namespace {
+class ProfilerSegmentSink : public TaskBlockSegmentSink {
+  Profiler* _profiler;
+ public:
+  explicit ProfilerSegmentSink(Profiler* profiler) : _profiler(profiler) {}
+  bool storeTrace(int tid, const jvmtiFrameInfo* frames, int num_frames, u64& id) override {
+    return _profiler->storeTaskBlockSegmentTrace(tid, frames, num_frames, id);
+  }
+  bool record(int tid, TaskBlockEvent* event) override {
+    return _profiler->recordTaskBlockSegment(tid, event);
+  }
+};
+}  // namespace
 
 bool Profiler::tryEnterTaskBlockActivity(TASK_BLOCK_DIAGNOSTIC_ONLY(const TaskBlockDiagnosticRecord* diagnostic)) {
   u64 state = _task_block_activity_state.load(std::memory_order_acquire);
@@ -2857,6 +2893,7 @@ Error Profiler::start(Arguments &args, bool reset) {
     setTaskBlockEnabled(
         (activated & EM_WALL) && args._wall_precheck && track_unfiltered_wall);
     if (taskBlockEnabled()) {
+      _open_segments_collectable.store(true, std::memory_order_release);
       Error native_io_error = NativeSocketInterposer::instance()->start();
       if (native_io_error) Log::warn("%s", native_io_error.message());
     }
@@ -2873,11 +2910,27 @@ Error Profiler::start(Arguments &args, bool reset) {
                   : Error("Neither CPU, wallclock nor allocation profiling could be started");
 }
 
+void Profiler::collectOpenSegments(OpenTaskBlockSegments& open_segments, bool final_dump) {
+  if (!openSegmentsCollectable()) return;
+#ifdef UNIT_TEST
+  if (stacklessOpenSegmentsForTest) {
+    open_segments.collectWithoutStacksForTest(&_thread_filter, &_block_tracker, TSC::ticks(),
+                                              final_dump);
+    return;
+  }
+#endif
+  open_segments.collect(&_thread_filter, &_block_tracker, final_dump);
+}
+
 Error Profiler::stop() {
   MutexLocker ml(_state_lock);
   if (state() != RUNNING) {
     return Error("Profiler is not active");
   }
+  // Stop is a final dump: capture open intervals before TaskBlock is disabled. Gated on
+  // _open_segments_collectable: a retried stop() runs with taskBlockEnabled() already off.
+  OpenTaskBlockSegments open_segments(_max_stack_depth);
+  collectOpenSegments(open_segments, true);
   setTaskBlockEnabled(false);
 
   // Order matters: disable engines first so the _enabled check inside signal
@@ -2887,7 +2940,14 @@ Error Profiler::stop() {
   // (engine stops, JFR teardown) without risking use-after-free.
   disableEngines();
 
-  if (!SignalInflight::drain()) {
+  bool drained = SignalInflight::drain();
+#ifdef UNIT_TEST
+  if (stopDrainFailuresForTest > 0) {
+    --stopDrainFailuresForTest;
+    drained = false;
+  }
+#endif
+  if (!drained) {
     // Signal handlers stuck past the timeout. Leave state == RUNNING so the
     // caller cannot start() against half-torn-down JFR and so engine stops
     // (notably BaseWallClock::stop()'s pthread_join) are not double-invoked.
@@ -3060,7 +3120,12 @@ Error Profiler::stop() {
   // correct counts in the recording
   _thread_info.reportCounters();
 
-  Error output_error = rotateDictsAndRun([&]{ return _jfr.stop(); });
+  Error output_error = rotateDictsAndRun([&]{
+    ProfilerSegmentSink sink(this);
+    open_segments.emit(&sink, &_thread_filter, &_block_tracker, TSC::ticks(), true);
+    return _jfr.stop();
+  });
+  _open_segments_collectable.store(false, std::memory_order_release);
   // The final chunk is written: nothing reads the call traces or the
   // dictionaries until the next start(). Retained output keeps them: start() is
   // refused while it is owned, and the release would also drop uncommitted tails.
@@ -3230,12 +3295,18 @@ Error Profiler::dump(const char *path, const int length) {
     updateNativeLibMemStats();
 
     Error err = Error::OK;
+    // Stacks of open TaskBlock intervals are captured before any stripe is held; gated like
+    // stop(), since a failed stop() leaves the profiler running with TaskBlock off.
+    OpenTaskBlockSegments open_segments(_max_stack_depth);
+    collectOpenSegments(open_segments, false);
     // Normal-thread order: epoch mutex -> all recording stripes -> _rec_lock.
     // TaskBlock rotation drains paired writers before settlement and sealing.
     // The epoch mutex is taken after dictionary rotation, so the timer never waits on
     // a RefCountGuard drain, and is held through settlement and sealing.
     if (beginTaskBlockRotation()) {
       err = rotateDictsAndRun([&]{
+        ProfilerSegmentSink sink(this);
+        open_segments.emit(&sink, &_thread_filter, &_block_tracker, TSC::ticks(), false);
         BaseWallClock::settleSamplingEpoch();
         Error delivered = _jfr.dump(path, length);
         __atomic_add_fetch(&_epoch, 1, __ATOMIC_SEQ_CST);

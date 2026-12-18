@@ -675,8 +675,9 @@ This engine has no collapsing or cached-stack replay; unowned samples keep unit 
 
 ### TaskBlock producer contract
 
-`wallprecheck=true` with unfiltered wall tracking enables completed-at-exit
-`datadog.TaskBlock` events. Java park hooks own park intervals. Java generic
+`wallprecheck=true` with unfiltered wall tracking enables `datadog.TaskBlock`
+events, written at exit and, for still-open intervals, at dumps (non-final dumps capture
+at most 64, in rotation; stop captures all). Java park hooks own park intervals. Java generic
 hooks own `SLEEPING` and `OBJECT_WAIT`; the public paired API owns `SLEEPING`.
 Linux native I/O hooks own physical platform/carrier `IO_WAIT` intervals; see
 [NativeIoHooks](NativeIoHooks.md). Native owners suppress wall signals immediately
@@ -713,9 +714,69 @@ it then recorded. The wait runs inside the exit's `CriticalSection`, so CPU and
 wall-clock samples that hit the waiting thread are dropped for its duration.
 Signal-handler recording paths still try once and drop.
 
-A live dump does not emit a prefix for an open interval. A later eligible exit
-writes one completed event, so its start may precede an earlier dump. Stop/start
-invalidates open owners instead of attributing them to a new recording.
+Stop/start invalidates open owners instead of attributing them to a new recording.
+
+#### Open-interval segments
+
+Each open owned run has a segment in the tracker (`SegmentState`, beside
+`BlockState` in the slot's chunk; dump and stop walk only allocated chunks). The
+segment starts at the producer's entry tick. A dump reports the elapsed part of
+the segment, so a long block contributes to every chunk it spans:
+
+1. Before taking the stripes, `OpenTaskBlockSegments::collect()` selects segments
+   of at least 1 ms on live registry slots. It captures their threads' stacks with
+   one `GetThreadListStackTraces` call. The jthreads come from `GetAllThreads`,
+   matched by native tid.
+   A non-final dump captures at most 64 candidates (an unmeasured default; a thread list
+   stops the VM once on HotSpot 17, 21 and 25, J9 and Zing unverified). It orders them by
+   the later of their last capture and their segment start, oldest first, so a run that
+   enters after a capture cannot overtake the captured run. The dump stamps each captured
+   run with its ticks and run generation, so a new run reads as never captured. Others keep
+   their segment, and `task_block_segments_deferred` adds each dump's deferrals. Stop
+   captures all.
+2. Under the stripes, `emit()` writes `[start, dump_ticks)` for each candidate
+   whose segment is unchanged. The segment must also pass the exit's context-window
+   check. JVMTI must report the state that matches the block state: SLEEPING,
+   PARKED, IN_OBJECT_WAIT, BLOCKED_ON_MONITOR_ENTER or IN_NATIVE. An abandoned
+   paired interval whose thread idles elsewhere is therefore not reported.
+   The segment then restarts at `dump_ticks`. A segment under 1 ms is carried to the
+   next dump.
+3. The exit reports `[segment start, end)` with `continued=false`, the blocker and
+   `unblockingSpanId`. The last segment can be under 1 ms; the 1 ms check applies to
+   the whole interval. Dump segments carry no blocker, unblocking span or context
+   attributes. The entry admits no span. Their stack is the blocked thread's from
+   frame 0, while the exit's stack starts at its hook's caller.
+4. Stop captures the stacks before disabling TaskBlock. Its final chunk reports
+   the open parts up to the tick of that capture and closes every segment, so a later
+   exit reports nothing. The cutoff keeps a thread that unblocked during teardown, after
+   its exit callback was disabled, from being reported as blocked until the final emit.
+   Time from the capture to the final chunk is not reported, also for threads still blocked.
+
+The segment's `control` word packs the run generation, an ADVANCED bit and the
+index of the live entry in `start[2]`. Generation 0 means closed. Only the dump or
+stop thread advances segments; `_state_lock` serializes those threads. The advancer
+writes the next start into the other `start[]` entry and then CASes `control`. A
+run ends when its exit or another end path does a `fetch_and` on `control`, which
+keeps only the index. The dump CAS and the exit `fetch_and` act on one word, so
+each tick goes to exactly one side. The advancer never writes the entry that an
+exit or a new run reads. Entry closes `control` before it writes `start[]`, so a
+dump that read a stale run fails its CAS. Generations restart only after a
+saturated slot's owner exits, so the CAS has no practical ABA. Signal handlers never
+read segments.
+
+Dumps observe the same boundary as the exit: a context-window transition, not a span.
+Span JNI writes change no membership state, and only the owner thread writes its own
+context, so a span activated inside a paired interval is invisible to both. Park, monitor
+and native owners run no user code during the interval, so this arises only when a
+caller wraps more than the blocking call. The dump segments and the exit then report the
+whole interval span-free; `addThread()` inside the interval stops both.
+
+Each tick is reported at most once. An exit that claims its segment and is then
+dropped, for example during a dump or stop rotation, loses its remainder as before.
+A `continued` chain can therefore lack its closing segment.
+A deferred part is reported only if its run stays eligible until a later capture or its
+exit. If the thread enters a context window or leaves the blocking call first, that part
+is lost, although a dump without the cap would have reported it.
 
 HotSpot sends `MonitorWaited` before monitor reacquisition completes. A native
 wait event ends at that callback and excludes the subsequent reacquisition time.

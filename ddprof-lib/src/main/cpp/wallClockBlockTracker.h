@@ -57,6 +57,11 @@ enum class BlockRunOwner : int {
 struct BlockRunSnapshot {
     OSThreadState active_state{OSThreadState::UNKNOWN};
     bool context_eligible{false};
+    // The exit's claim on the open segment: segment_start is where the part no
+    // dump reported begins; segment_advanced is set once a dump reported a part.
+    bool segment_claimed{false};
+    bool segment_advanced{false};
+    u64 segment_start{0};
 };
 
 class WallClockBlockTracker {
@@ -386,15 +391,53 @@ public:
         return generation != 0;
     }
 
+    // start_ticks opens the run's first segment; 0 samples TSC::ticks().
     u64 enterBlockedRun(ThreadFilter* registry, ThreadFilter::SlotID slot_id,
-                        OSThreadState state, BlockRunOwner owner = BlockRunOwner::JAVA
+                        OSThreadState state, BlockRunOwner owner = BlockRunOwner::JAVA,
+                        u64 start_ticks = 0
                         TASK_BLOCK_DIAGNOSTIC_ONLY(, TaskBlockDiagnosticRecord* admitted_origin = nullptr));
     bool exitBlockedRun(ThreadFilter::SlotID slot_id, u64 generation);
     // Same generation check as exitBlockedRun(slot_id, generation), but
-    // captures the run's state and context eligibility before clearing it.
+    // captures the run's state, context eligibility and segment claim before clearing it.
     bool snapshotAndExitBlockedRun(ThreadFilter* registry, ThreadFilter::SlotID slot_id,
                                    u64 generation, BlockRunSnapshot* snapshot
                                    TASK_BLOCK_DIAGNOSTIC_ONLY(, const TaskBlockDiagnosticRecord* origin = nullptr));
+
+    // Open-segment protocol; see ProfilingEngines.md#open-interval-segments.
+    // control packs generation << 2 | ADVANCED | start index; generation 0 means closed.
+    struct OpenSegment {
+        u64 control = 0;
+        u64 start = 0;
+        u64 generation() const { return control >> kSegmentGenerationShift; }
+    };
+    // Any thread. False when the slot has no open segment.
+    bool readOpenSegment(ThreadFilter::SlotID slot_id, OpenSegment& segment) const;
+    // Any thread. Visits (global slot id, segment) for each open segment in allocated chunks.
+    template <typename Visit>
+    void forEachOpenSegment(Visit&& visit) const {
+        for (int chunk_idx = 0; chunk_idx < ThreadFilter::kMaxChunks; ++chunk_idx) {
+            SlotChunk* chunk = _chunks[chunk_idx].load(std::memory_order_acquire);
+            if (chunk == nullptr) continue;
+            for (int offset = 0; offset < ThreadFilter::kChunkSize; ++offset) {
+                OpenSegment segment;
+                if (readSegment(chunk->segments[offset], segment)) {
+                    visit(static_cast<ThreadFilter::SlotID>((chunk_idx << ThreadFilter::kChunkShift) | offset),
+                          segment);
+                }
+            }
+        }
+    }
+    // Single advancer: callers hold Profiler::_state_lock. On true the caller owns
+    // [segment.start, end_ticks); the run restarts there, or close_run ends it.
+    bool advanceOpenSegment(ThreadFilter::SlotID slot_id, const OpenSegment& segment,
+                            u64 end_ticks, bool close_run);
+
+    // Dump rotation stamps, read and written only by the dump or stop thread under
+    // Profiler::_state_lock, so they need no atomics. A stamp carries the run generation it
+    // was written for, so a later run on the slot reads as never captured (0).
+    u64 segmentAttempt(ThreadFilter::SlotID slot_id, u64 generation) const;
+    void stampSegmentAttempt(ThreadFilter::SlotID slot_id, u64 generation, u64 dump_ticks);
+
     using TailFlush = std::function<bool(ThreadFilter::SlotID, int, bool)>;
     // Wired once before registry use. Only the drained stop path passes blocking=true;
     // elsewhere lock contention must retain the tail, not wait.
@@ -474,6 +517,27 @@ public:
 private:
     TailFlush _tail_flush;
 
+    static constexpr u64 kSegmentIndexBit = 1;
+    static constexpr u64 kSegmentAdvancedBit = 2;
+    static constexpr int kSegmentGenerationShift = 2;
+    static_assert((kMaxBlockRunGeneration << kSegmentGenerationShift) >> kSegmentGenerationShift ==
+                  kMaxBlockRunGeneration, "segment control must hold every block-run generation");
+    // A dump writes only the start[] entry that control does not select, so the
+    // exit's exchange and the dump's CAS on control decide alone who owns a tick.
+    struct SegmentState {
+        std::atomic<u64> control{0};
+        std::atomic<u64> start[2]{};
+        // Dump-thread only: the run generation and dump ticks of the last capture.
+        u64 attempt_generation = 0;
+        u64 attempt_ticks = 0;
+    };
+    SegmentState* segmentForId(ThreadFilter::SlotID slot_id) const;
+    static bool readSegment(const SegmentState& state, OpenSegment& out);
+    void openSegment(ThreadFilter::SlotID slot_id, u64 generation, u64 start_ticks);
+    // Closes the open segment, if any; fills snapshot's claim when it was generation's.
+    void closeSegment(ThreadFilter::SlotID slot_id, u64 generation = 0,
+                      BlockRunSnapshot* snapshot = nullptr);
+
     bool ownedBlockGeneration(ThreadFilter* registry, const ThreadEntry& entry,
                               u64& generation, bool& already_sampled) const;
 
@@ -507,6 +571,7 @@ private:
     struct SlotChunk {
         std::array<BlockState, ThreadFilter::kChunkSize> slots;
         std::array<std::atomic<u64>, ThreadFilter::kChunkSize / 64> roots{};
+        std::array<SegmentState, ThreadFilter::kChunkSize> segments{};
     };
     static_assert(ThreadFilter::kChunkSize % 64 == 0, "Root words must cover whole chunks");
     // Signal paths only load chunks; only the destructor reclaims them.

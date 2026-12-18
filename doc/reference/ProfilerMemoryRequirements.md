@@ -288,7 +288,7 @@ Retained unowned wall contexts use separate lazy tracker backing:
 
 | Backing | Accounted bytes | Lifetime |
 |---------|-----------------|----------|
-| Block chunks (`SlotChunk`) | `B × 16,448` (`256 × 64` block states plus `4 × 8` root words, padded to a 64-byte line), with `0 ≤ B ≤ 8`: at most 131,584 | Cold registration of a slot in the chunk to tracker destruction |
+| Block chunks (`SlotChunk`) | `B × 26,688` (`256 × 64` block states, `4 × 8` root words and `256 × 40` open-interval segments with dump-attempt stamps, padded to a 64-byte line), with `0 ≤ B ≤ 8`: at most 213,504 | Cold registration of a slot in the chunk to tracker destruction |
 | Context chunks | `C × 256 × 128 = C × 32,768`, with `0 ≤ C ≤ 8` | Cold registration, or a context-filtered start for chunks with live owners, in the enabled retention mode to tracker destruction |
 
 These allocations are charged to `NM_WALL_BLOCK_TRACKER`. Recording resets retain backing;
@@ -297,7 +297,7 @@ at tracker destruction. The sixteen chunk pointers, mode flag and
 ABI padding belong to the tracker object, not the chunk payload. Unit-test hooks
 are not production metadata.
 
-The maximum combined backing payload is 393,472 bytes. This excludes tracker and
+The maximum combined backing payload is 475,648 bytes. This excludes tracker and
 owner objects, allocator overhead, other profiler structures and RSS effects;
 it is not a whole-profiler memory limit or an accepted resource budget.
 `NativeMem::record()` tracks logical live bytes, not allocator overhead.
@@ -365,7 +365,7 @@ Recording buffers                  1.1 MB (fixed)
 ThreadIdTable arrays               32 KB (fixed)
 MethodMap                          100 KB - 1 MB
 Native owners/context              sizeof-based, including reserved pool owners
-Retained wall-context backing      0-262,144 bytes, plus lazy SlotStorage
+Retained wall-context backing      0-262,144 bytes, plus lazy block chunks
 Native I/O FD-type caches          1088 KiB per owner once used, max 2176 KiB (never freed)
 ─────────────────────────────────────────────────────
 ```
@@ -383,7 +383,7 @@ Recording buffers                  1.1 MB (fixed)
 ThreadIdTable arrays               32 KB (fixed)
 MethodMap                          1-10 MB
 Native owners/context              sizeof-based, including reserved pool owners
-Retained wall-context backing      0-262,144 bytes, plus lazy SlotStorage
+Retained wall-context backing      0-262,144 bytes, plus lazy block chunks
 Native I/O FD-type caches          1088 KiB per owner once used, max 2176 KiB (never freed)
 ─────────────────────────────────────────────────────
 ```

@@ -21,6 +21,7 @@
 #include "flightRecorder.h"
 #include "profiler.h"
 #include "recordingWriteFailureFixture.h"
+#include "taskBlockRecorder.h"
 #include "tsc.h"
 #include "wallClockCounters.h"
 #include "wallClock.h"
@@ -49,6 +50,10 @@ public:
     Profiler::instance()->_thread_info.set(tid, name, 0);
   }
   static FlightRecorder& jfr() { return Profiler::instance()->_jfr; }
+  static bool& omitStacktraces() { return Profiler::instance()->_omit_stacktraces; }
+  static bool exchangeOpenSegmentsCollectable(bool value) {
+    return Profiler::instance()->_open_segments_collectable.exchange(value);
+  }
   template <typename F, typename L>
   static Error rotateAndRun(F op, L outer) { return Profiler::instance()->rotateDictsAndRun(op, outer); }
   template <typename F>
@@ -1147,3 +1152,51 @@ TEST_F(WallEpochContinuationFailureTest, FailedSourceRestartStillCertifiesDelive
 TEST_F(WallEpochContinuationFailureTest, FailedNextChunkHeaderStillCertifiesDeliveredChunk) {
   checkDeliveredDespiteContinuationFailure(Recording::ContinuationStage::AFTER_RESTART);
 }
+
+// A stop() whose drain fails leaves the profiler running with TaskBlock already off; the retry
+// must still report the open segments the failed attempt never emitted.
+class OpenSegmentsRetriedStopTest : public WallTailStopTest {};
+
+TEST_P(OpenSegmentsRetriedStopTest, RetriedStopEmitsOpenSegments) {
+  constexpr u64 kMs = 1000000;
+  setTaskBlockFrequencySourceForTest(+[]() -> u64 { return 1000000000ULL; });
+  resetTaskBlockDurationThresholdForTest();
+  const bool omit_before = ProfilerTestAccessor::omitStacktraces();
+  // Without a JVM there are no frames; omitting stacks lets the segment record with trace id 0.
+  ProfilerTestAccessor::omitStacktraces() = true;
+  profiler->stacklessOpenSegmentsForTest = true;
+  const bool enabled_before = profiler->setTaskBlockEnabledForTest(true);
+  const bool collectable_before = ProfilerTestAccessor::exchangeOpenSegmentsCollectable(true);
+  const long long emitted_before = Counters::getCounter(TASK_BLOCK_EMITTED);
+  ASSERT_NE(0ULL, profiler->blockTracker()->enterBlockedRun(
+                      profiler->threadFilter(), slot, OSThreadState::SLEEPING,
+                      BlockRunOwner::TASK_BLOCK, TSC::ticks() - 5 * kMs));
+
+  bool first_attempt_failed = false;
+  bool running_after_failure = false;
+  long long emitted_after_failure = -1;
+  Error error = stopWithPendingTail([&] {
+    profiler->stopDrainFailuresForTest = 1;
+    first_attempt_failed = static_cast<bool>(profiler->stop());
+    running_after_failure = profiler->isRunning();
+    emitted_after_failure = Counters::getCounter(TASK_BLOCK_EMITTED);
+  });
+  const long long emitted_after_retry = Counters::getCounter(TASK_BLOCK_EMITTED);
+  const bool collectable_after_retry = ProfilerTestAccessor::exchangeOpenSegmentsCollectable(collectable_before);
+  profiler->stopDrainFailuresForTest = 0;
+  profiler->stacklessOpenSegmentsForTest = false;
+  profiler->setTaskBlockEnabledForTest(enabled_before);
+  ProfilerTestAccessor::omitStacktraces() = omit_before;
+  setTaskBlockFrequencySourceForTest(nullptr);
+  initializeTaskBlockDurationThreshold();
+
+  EXPECT_TRUE(first_attempt_failed) << "the injected drain failure must fail the first stop()";
+  EXPECT_TRUE(running_after_failure) << "a failed stop() leaves the profiler running";
+  EXPECT_EQ(emitted_before, emitted_after_failure) << "the failed attempt reaches no emit";
+  ASSERT_FALSE(error) << error.message();
+  EXPECT_EQ(emitted_before + 1, emitted_after_retry)
+      << "the retried stop() must emit the still-open segment";
+  EXPECT_FALSE(collectable_after_retry) << "stop() clears the flag once segments are written";
+}
+
+INSTANTIATE_TEST_SUITE_P(Retry, OpenSegmentsRetriedStopTest, ::testing::Values(false));

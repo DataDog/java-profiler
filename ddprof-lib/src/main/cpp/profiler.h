@@ -96,6 +96,7 @@ union CallTraceBuffer {
 class FrameName;
 class StackContext;
 class VM;
+class OpenTaskBlockSegments;
 
 enum State { NEW, IDLE, RUNNING, TERMINATED, ERROR };
 
@@ -255,6 +256,9 @@ private:
   // onThreadStart()/onThreadEnd() on JVMTI thread-lifecycle callbacks.
   std::atomic<bool> _reference_chains_active{false};
   std::atomic<bool> _task_block_enabled{false};
+  // Set by start() with TaskBlock, cleared once stop() wrote the final segments. Unlike
+  // _task_block_enabled it survives a failed stop(), so a retry still reports open segments.
+  std::atomic<bool> _open_segments_collectable{false};
   std::atomic<bool> _task_block_monitor_events_enabled{false};
   static constexpr u64 TASK_BLOCK_CLOSED = 1ULL << 63;
   std::atomic<u64> _task_block_activity_state{0};
@@ -614,6 +618,10 @@ public:
   // Runs before each stop-time tail flush backoff sleep.
   void (*stopTailBackoffHookForTest)(void*) = nullptr;
   void* stopTailBackoffHookArgForTest = nullptr;
+  // Makes the next n stop() calls fail as if signal handlers did not drain.
+  int stopDrainFailuresForTest = 0;
+  // Gtests have no JVM: collects open segments without stacks.
+  bool stacklessOpenSegmentsForTest = false;
   u32 exchangeNumContextAttributesForTest(u32 count);
 #endif
 #if defined(DEBUG) || defined(UNIT_TEST)
@@ -910,6 +918,11 @@ public:
                                         TaskBlockEvent *event
                                         TASK_BLOCK_DIAGNOSTIC_ONLY(, const TaskBlockDiagnosticRecord* diagnostic = nullptr,
                                                                    TaskBlockStage* rejection = nullptr));
+  // Dump/stop thread with every recording stripe held: stores the frames of an
+  // open-interval segment captured before the stripes, then records it.
+  bool storeTaskBlockSegmentTrace(int tid, const jvmtiFrameInfo* frames, int num_frames,
+                                  u64& call_trace_id);
+  bool recordTaskBlockSegment(int tid, TaskBlockEvent* event);
 #ifdef UNIT_TEST
   using TaskBlockRecordOverride = TaskBlockRecordResult (*)(
       int tid, jthread thread, int start_depth, TaskBlockEvent *event);
@@ -925,6 +938,10 @@ public:
   static void setTaskBlockActivityHookForTest(TaskBlockActivityHook hook);
   static void runTaskBlockActivityHookForTest(TaskBlockActivityStage stage);
 #endif
+  void collectOpenSegments(OpenTaskBlockSegments& open_segments, bool final_dump);
+  bool openSegmentsCollectable() const {
+    return _open_segments_collectable.load(std::memory_order_acquire);
+  }
   bool tryEnterTaskBlockActivity(TASK_BLOCK_DIAGNOSTIC_ONLY(const TaskBlockDiagnosticRecord* diagnostic = nullptr));
   void leaveTaskBlockActivity();
   bool omitStacktraces() const { return _omit_stacktraces; }
