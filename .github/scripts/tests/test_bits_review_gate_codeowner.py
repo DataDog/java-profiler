@@ -420,8 +420,74 @@ class EvaluateShaTest(unittest.TestCase):
             FakeResponse(200, [pr(101)]),
             FakeResponse(200, compare_page("doc/README.md")),
             FakeResponse(200, pr(101)),
+            FakeResponse(200, [pr(101)]),
         ])
         self.assertEqual(self.evaluate(transport)[1], "success")
+
+    def test_pr_retargeted_into_scope_fails_closed(self):
+        # The first listing (server-side base=main) misses a sensitive PR
+        # that shares the SHA and is retargeted to main afterwards. The
+        # per-member refresh never sees it, so only re-listing the complete
+        # scoped set can keep the status from passing unreviewed.
+        transport = testlib.FakeTransport([
+            FakeResponse(200, [pr(101)]),
+            FakeResponse(200, compare_page("doc/README.md")),
+            FakeResponse(200, pr(101)),
+            FakeResponse(200, [pr(101), pr(102)]),
+        ])
+        kind, state, description, _ = self.evaluate(transport)
+        self.assertEqual(state, "failure")
+        self.assertIn("PR set changed", description)
+
+    def test_member_leaving_scope_during_evaluation_fails_closed(self):
+        transport = testlib.FakeTransport([
+            FakeResponse(200, [pr(101), pr(102)]),
+            FakeResponse(200, compare_page("doc/README.md")),
+            FakeResponse(200, compare_page("doc/README.md")),
+            FakeResponse(200, pr(101)),
+            FakeResponse(200, pr(102)),
+            FakeResponse(200, [pr(101)]),
+        ])
+        kind, state, description, _ = self.evaluate(transport)
+        self.assertEqual(state, "failure")
+        self.assertIn("PR set changed", description)
+
+    def test_relisting_failure_fails_closed(self):
+        transport = testlib.FakeTransport([
+            FakeResponse(200, [pr(101)]),
+            FakeResponse(200, compare_page("doc/README.md")),
+            FakeResponse(200, pr(101)),
+        ] + [FakeResponse(500, []) for _ in range(gate.MAX_ATTEMPTS)])
+        kind, state, description, _ = self.evaluate(transport)
+        self.assertEqual(state, "failure")
+        self.assertIn("pulls revalidation failed", description)
+
+    def test_malformed_relisted_record_fails_closed(self):
+        transport = testlib.FakeTransport([
+            FakeResponse(200, [pr(101)]),
+            FakeResponse(200, compare_page("doc/README.md")),
+            FakeResponse(200, pr(101)),
+            FakeResponse(200, [pr(101), "not-a-record"]),
+        ])
+        kind, state, description, _ = self.evaluate(transport)
+        self.assertEqual(state, "failure")
+        self.assertIn("malformed PR record", description)
+
+    def test_malformed_relisted_head_fails_closed(self):
+        # A relisted record without a usable head SHA cannot be scoped to
+        # the evaluated commit: skipping it would leave its sensitive
+        # change unchecked, so the whole re-list fails.
+        record = pr(101)
+        record["head"] = {}
+        transport = testlib.FakeTransport([
+            FakeResponse(200, [pr(101)]),
+            FakeResponse(200, compare_page("doc/README.md")),
+            FakeResponse(200, pr(101)),
+            FakeResponse(200, [record]),
+        ])
+        kind, state, description, _ = self.evaluate(transport)
+        self.assertEqual(state, "failure")
+        self.assertIn("malformed PR record", description)
 
     def test_fork_head_fails_closed(self):
         transport = testlib.FakeTransport([
@@ -472,6 +538,7 @@ class EvaluateShaTest(unittest.TestCase):
             FakeResponse(200, pr(101)),
             FakeResponse(200, reviews_page(
                 [review("owner-a", "APPROVED", "2026-01-01T00:00:00Z")])),
+            FakeResponse(200, [pr(101)]),
         ])
         self.assertEqual(self.evaluate(transport)[1], "success")
 
@@ -561,6 +628,7 @@ class EvaluateShaTest(unittest.TestCase):
             FakeResponse(200, reviews_page([
                 review("owner-a", "APPROVED", "2026-01-01T00:00:00Z", 1),
                 node])),
+            FakeResponse(200, [pr(101)]),
         ])
         self.assertEqual(self.evaluate(transport)[1], "success")
 
@@ -828,6 +896,9 @@ class PublishTest(unittest.TestCase):
             # The approval is re-read in the revalidation window.
             responses.append(FakeResponse(200, reviews_page(
                 [review("owner-a", "APPROVED", "2026-01-01T00:00:00Z")])))
+        if not sensitive or approval:
+            # A passing flow re-lists the scoped PR set before success.
+            responses.append(FakeResponse(200, [pr(101)]))
         responses.append(FakeResponse(200, []))
         responses.append(FakeResponse(200, []))
         return responses
@@ -1050,6 +1121,30 @@ class SelectedStatusTest(unittest.TestCase):
         statuses = [
             self.status(1, creator="someone-else"),
             self.status(2, context="other-context"),
+            self.status(3),
+        ]
+        self.assertEqual(cogate._selected_status(statuses)["id"], 3)
+
+    def test_explicit_context_selects_only_that_context(self):
+        # A companion gate passes its own context. Dropping the filter is
+        # caught by the unknown-context assertion, inverting it by the
+        # first one: an inverted filter would return the codeowner status
+        # for the human-review context instead of its own.
+        statuses = [
+            self.status(3),
+            self.status(5, context="human-review-gate"),
+        ]
+        self.assertEqual(
+            cogate._selected_status(statuses, "human-review-gate")["id"], 5)
+        self.assertIsNone(
+            cogate._selected_status(statuses, "no-such-context"))
+
+    def test_default_context_is_the_codeowner_context(self):
+        # The fallback keeps the module's own callers unchanged: a call
+        # without an explicit context selects the codeowner context, not
+        # some other gate's status.
+        statuses = [
+            self.status(7, context="human-review-gate"),
             self.status(3),
         ]
         self.assertEqual(cogate._selected_status(statuses)["id"], 3)

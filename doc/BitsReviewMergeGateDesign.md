@@ -323,6 +323,36 @@ must exercise knowingly. The compare endpoint caps its file list and offers no
 pagination, so a pull request with 300 or more changed files also fails closed
 and can only merge through the bypass; this is an accepted cost. The context
 is not a required check until activation.
+
+The same publish job publishes the `human-review-gate` status from
+`.github/scripts/human_review_gate.py`. A pull request carrying the
+`human_review:mandatory` label requires an approving review from a roster
+login other than the PR author, bound to the evaluated head — the same
+approval contract the codeowner-review evaluator enforces for sensitive
+paths, applied to the whole pull request regardless of the changed paths.
+A pull request without the label passes without a review. Branch rulesets
+cannot condition on labels, so a ruleset requires this status for every
+pull request based on `main` and the status decides from the label. The
+`labeled` and `unlabeled` `pull_request_target` types trigger the pipeline
+so a label change republishes without waiting for the sweep.
+
+An approval satisfies the requirement only when all of these hold: the
+approver is listed in `owner_roster.txt`, the approver is not the PR
+author, the approval is bound to the evaluated head commit, and no later
+changes-requested or dismissed review from the same login supersedes it
+(a comment never does). Every unmet condition fails
+the status closed, so a maintainer missing from the roster sees an
+"approval required" failure, never a silent bypass. A label added or
+removed mid-read fails the evaluation and the next run republishes; a
+PR whose head has no published status yet cannot merge until the sweep
+or the next PR event reports one.
+Both companion evaluators re-list the complete scoped PR set (open `main`
+PRs for the codeowner status; open `main` and `release/**` PRs for the
+human-review status) after their per-PR revalidation and fail the
+evaluation when it differs from the evaluated set. A PR that retargets
+into the scope while sharing the head SHA therefore cannot ride a success
+decided without it; the next run republishes. This narrows the window but
+is not an atomic PR-admission guarantee.
 The repository policy file `.github/chainguard/self.bits-review-gate.publish-status.sts.yaml`
 carries exactly these claims:
 

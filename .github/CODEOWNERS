@@ -8,6 +8,9 @@
 
 # Sensitive paths carry a stricter contract: the required `codeowner-review/head`
 # status fails unless a member of the owning team approves the pull request head.
+# The same roster (`.github/scripts/owner_roster.txt`) also decides the
+# `human-review-gate` status required for every pull request labeled
+# `human_review:mandatory`.
 
 # This file must own itself: an unreviewed edit here could un-own the sensitive paths.
 /.github/CODEOWNERS @DataDog/profiling-java

@@ -330,7 +330,11 @@ it must be disclosed per the rule at the top of this file. These rules always ap
   (`.github/workflows/pr-ticket.yml`) fails the PR otherwise; bot PRs are exempt.
 
 The `bits-review-gate` workflow publishes the `bits-review/head` commit status
-for PR heads targeting `main`; see [doc/BitsReviewMergeGateDesign.md](doc/BitsReviewMergeGateDesign.md)
+for PR heads targeting `main`, plus two companion statuses from the same trusted
+publish job: `codeowner-review/head` (sensitive paths need an approval from a login
+in the checked-in `.github/scripts/owner_roster.txt`) and `human-review-gate` (a PR
+labeled `human_review:mandatory` needs the same roster approval; unlabeled PRs pass).
+Both depend on the owner roster; see [doc/BitsReviewMergeGateDesign.md](doc/BitsReviewMergeGateDesign.md)
 for the design and its current activation status.
 
 Isolation, parallel sessions and the rest of the tracking contract are in

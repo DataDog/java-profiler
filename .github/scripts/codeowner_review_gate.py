@@ -315,6 +315,45 @@ def _repo_url(client):
     return "https://github.com/" + client.repo
 
 
+def scoped_members(open_prs, sha, base_matches=None):
+    """The PRs of one open-PR listing this gate evaluates for ``sha`` —
+    head ``sha``, and, when ``base_matches`` is given, a base passing the
+    predicate — or None when a record is malformed.
+
+    A record with a missing or malformed head SHA or base cannot be scoped
+    to this SHA: skipping it would leave its change unchecked, so it fails
+    the whole snapshot. The companion gates share this filter so their
+    fail-closed record validation cannot drift apart.
+    """
+    members = []
+    for pr in open_prs:
+        if not isinstance(pr, dict):
+            return None
+        head = pr.get("head")
+        if not isinstance(head, dict) or not isinstance(head.get("sha"), str):
+            return None
+        if head.get("sha") != sha:
+            continue
+        base = pr.get("base")
+        base_ref = base.get("ref") if isinstance(base, dict) else None
+        if not isinstance(base_ref, str):
+            return None
+        if base_matches is not None and not base_matches(base_ref):
+            continue
+        members.append(pr)
+    return members
+
+
+def member_set_changed(relisted, members):
+    """True when the re-listed scoped set no longer carries exactly the
+    evaluated members. A PR that joined or left the scope after the first
+    listing makes the decision inputs stale: the caller must fail closed
+    instead of publishing success."""
+    evaluated = sorted(str(pr.get("number")) for pr in members)
+    fresh = sorted(str(pr.get("number")) for pr in relisted)
+    return fresh != evaluated
+
+
 def evaluate_sha(sha, client, patterns):
     """The decision for one head SHA: ``(kind, state, description,
     target_url)``.
@@ -330,19 +369,9 @@ def evaluate_sha(sha, client, patterns):
         open_prs = client.list_open_main_prs()
     except (gate.ApiError, gate.RateLimitError):
         return ("failure", "failure", "cannot evaluate: pulls read failed", None)
-    members = []
-    for pr in open_prs:
-        if not isinstance(pr, dict):
-            return ("failure", "failure", "cannot evaluate: malformed PR record", None)
-        head = pr.get("head")
-        # A record with a missing or malformed head SHA cannot be scoped to
-        # this SHA: skipping it would leave its sensitive change unchecked,
-        # so it fails the whole snapshot.
-        if not isinstance(head, dict) or not isinstance(head.get("sha"), str):
-            return ("failure", "failure", "cannot evaluate: malformed PR record", None)
-        if head.get("sha") != sha:
-            continue
-        members.append(pr)
+    members = scoped_members(open_prs, sha)
+    if members is None:
+        return ("failure", "failure", "cannot evaluate: malformed PR record", None)
     # The roster is immutable for this evaluation (the publish job reads a
     # pinned checkout), so it is loaded once for every PR: a load failure
     # fails each sensitive PR and leaves non-sensitive decisions untouched.
@@ -501,13 +530,29 @@ def evaluate_sha(sha, client, patterns):
                     ".github/scripts/owner_roster.txt) required"
                     % (OWNER_TEAM,),
                     "%s/pull/%d" % (_repo_url(client), number))
+    # The per-member refreshes above cannot see a PR that joined the scope
+    # after the first listing (a release-based PR with sensitive paths
+    # retargeted to main while sharing this head SHA). Re-list the complete
+    # scoped set and require it to equal the evaluated one before success.
+    try:
+        relisted = scoped_members(client.list_open_main_prs(), sha)
+    except (gate.ApiError, gate.RateLimitError):
+        return ("failure", "failure",
+                "cannot evaluate: pulls revalidation failed", None)
+    if relisted is None:
+        return ("failure", "failure", "cannot evaluate: malformed PR record", None)
+    if member_set_changed(relisted, members):
+        return ("failure", "failure",
+                "cannot evaluate: PR set changed during evaluation", None)
     return ("success", "success", "sensitive-path owner review satisfied", None)
 
 
-def _selected_status(statuses):
-    """The newest recorded status of this gate's context from its own
-    creator, or None — other actors' statuses are never candidates for
-    suppression."""
+def _selected_status(statuses, context=None):
+    """The newest recorded status of ``context`` from its own creator, or
+    None — other actors' statuses are never candidates for suppression.
+    The companion gates share this selection with their own context."""
+    if context is None:
+        context = STATUS_CONTEXT
     latest = None
     for status in statuses:
         if not isinstance(status, dict):
@@ -518,7 +563,7 @@ def _selected_status(statuses):
             # it as malformed input, never as a candidate.
             continue
         creator = status.get("creator")
-        if (status.get("context") != STATUS_CONTEXT
+        if (status.get("context") != context
                 or not isinstance(creator, dict)
                 or creator.get("login") != gate.STATUS_CREATOR):
             continue
@@ -559,7 +604,7 @@ def publish(sha, client, status_token):
     except (gate.ApiError, gate.RateLimitError):
         recorded = None  # a failed read never suppresses a safety update
     if recorded is not None:
-        current = _selected_status(recorded)
+        current = _selected_status(recorded, STATUS_CONTEXT)
         if current is not None and _matches_status(current, payload):
             return 0 if state == "success" else 1
     try:

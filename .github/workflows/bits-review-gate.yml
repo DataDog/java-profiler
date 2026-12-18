@@ -2,7 +2,7 @@ name: Bits review gate
 
 on:
   pull_request_target:
-    types: [opened, reopened, synchronize, edited, closed]
+    types: [opened, reopened, synchronize, edited, closed, labeled, unlabeled]
   workflow_run:
     workflows: ["Bits review event"]
     types: [completed]
@@ -102,3 +102,14 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           STATUS_TOKEN: ${{ steps.octo-sts.outputs.token }}
         run: python3 .github/scripts/codeowner_review_gate.py publish --sha "$SHA"
+
+      - name: Publish the human-review-gate status for the resolved head
+        # The same guard as the codeowner step: a failed checkout or token
+        # mint cannot publish anything, so the step is skipped in those
+        # cases instead of failing noisily.
+        if: always() && steps.checkout.outcome == 'success' && steps.octo-sts.outcome == 'success'
+        env:
+          SHA: ${{ matrix.sha }}
+          GITHUB_TOKEN: ${{ github.token }}
+          STATUS_TOKEN: ${{ steps.octo-sts.outputs.token }}
+        run: python3 .github/scripts/human_review_gate.py publish --sha "$SHA"
