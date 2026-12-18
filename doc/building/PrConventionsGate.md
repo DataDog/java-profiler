@@ -64,6 +64,6 @@ advisory. The gate checks the mechanical subset only.
 
 The hook's redirect guard recognizes the common shapes where a redirect target
 runs a command substitution; exotic shell spellings (wrapper redirects, quoted
-targets with embedded spaces, here-document bodies) are outside its reach. The
-CI workflow re-runs the same check on every push, so a shape the hook misses
-cannot reach a merged PR.
+targets with embedded spaces, here-document bodies) are outside its reach.
+The guard is a local safeguard only — CI has no counterpart, since CI judges
+the PR state, not the commands a local session runs.
