@@ -72,16 +72,17 @@ copy_fresh() {
         cp -r "$ROOT/$1" "$OUT/$2"
         return 0
     fi
-    # The list goes through a variable so a failing find stops the export; inside a process
-    # substitution its status would be lost and incomplete data would be marked complete.
-    local files file rel
-    files=$(find "$ROOT/$1" -type f -newer "$SINCE") || die "could not list the files of $1 written since $SINCE"
-    [[ -n "$files" ]] || return 0
-    while IFS= read -r file; do
+    # The NUL-separated list goes through a file so a failing find stops the export; inside a
+    # process substitution its status would be lost and incomplete data would be marked complete.
+    local list file rel
+    list=$(mktemp "$OUT/.fresh-list.XXXXXX")
+    find "$ROOT/$1" -type f -newer "$SINCE" -print0 > "$list" || { rm -f "$list"; die "could not list the files of $1 written since $SINCE"; }
+    while IFS= read -r -d '' file; do
         rel="${file#"$ROOT/$1/"}"
         mkdir -p "$OUT/$2/$(dirname "$rel")"
         cp "$file" "$OUT/$2/$rel"
-    done <<< "$files"
+    done < "$list"
+    rm -f "$list"
 }
 copy_fresh ddprof-lib/build/reports/coverage reports
 copy_fresh ddprof-test/build/jacoco jacoco

@@ -663,6 +663,13 @@ rel_out="$TEMP_DIR/exp-since-rel"
 (cd "$EXP" && ./utils/export-coverage-cell.sh --libc=glibc --arch=x64 --jdk=25 --out="$rel_out" --gradle-exit=0 --since=run-start >/dev/null 2>&1)
 [[ -f "$rel_out/reports/cpp/fresh.json" && -f "$rel_out/jacoco/testSlowCoverage.exec" && ! -e "$rel_out/reports/cpp/coverage.json" ]] \
   && pass || fail "a relative --since path did not select the fresh data"
+# A fresh file whose name contains a newline is copied whole.
+nl_name=$'new\nline.json'
+echo '{"nl":1}' > "$EXP/ddprof-lib/build/reports/coverage/cpp/$nl_name"
+export_cell --out="$TEMP_DIR/exp-newline" --gradle-exit=0 --since="$EXP/run-start" >/dev/null 2>&1
+[[ -f "$TEMP_DIR/exp-newline/reports/cpp/$nl_name" ]] && pass || fail "a fresh file with a newline in its name was not exported"
+rm -f "$EXP/ddprof-lib/build/reports/coverage/cpp/$nl_name"
+[[ -z "$(ls -A "$TEMP_DIR/exp-newline" | grep fresh-list)" ]] && pass || fail "the scan list was left in the export"
 # A directory find cannot read stops the export: incomplete data must not get a cell.properties.
 mkdir -p "$EXP/ddprof-lib/build/reports/coverage/cpp/locked"
 echo x > "$EXP/ddprof-lib/build/reports/coverage/cpp/locked/hidden.json"
