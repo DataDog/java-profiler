@@ -1183,7 +1183,7 @@ off_t Recording::finishChunk(bool end_recording, bool do_cleanup) {
   // call.  Classes already unloaded before finishChunk() was entered are not
   // present in the list and receive no protection here.
   jvmtiError err = jvmti->GetLoadedClasses(&count, &classes);
-  // fjmethodid=lazy resolves raw frames only of these classes: they stay
+  // Lazy mode resolves raw frames only of these classes: they stay
   // pinned until the local references are deleted below. Always called, so a
   // failed GetLoadedClasses() leaves no list at all rather than a stale one,
   // and ended on every exit from this function.

@@ -109,7 +109,7 @@ If either step fails, profiling is disabled.
 | Function | HotSpot | J9 / Zing |
 |---|---|---|
 | `initialize()` | shared (`JVMThread` + `ProfiledThread` TLS) | shared |
-| `initExecution(args, jvmti, jni)` | selects `Fully_loaded`, `Partial_loaded`, or `Lazy_loaded` via `HotspotSupport::shouldPreloadJmethodIDs` / `canResolveLazily` / `initLazyResolution` (`jvmSupport.cpp:79-94`) | always `Fully_loaded`. `fjmethodid=lazy` only logs a warning (`jvmSupport.cpp:95-97`) |
+| `initExecution(args, jvmti, jni)` | `selectLoadState()` picks `Fully_loaded`, `Partial_loaded`, or `Lazy_loaded` from `fjmethodid` and the resolved `cstack`, through `HotspotSupport::canResolveLazily` / `initLazyResolution`. Unset `fjmethodid` selects lazy mode with `cstack=vm`, or full preload without a warning where lazy mode cannot run. Sets the missing-jmethodID policy (`forceJmethodID()`) and the `jmethodid_mode` counter | always `Fully_loaded`. `fjmethodid=lazy` only logs a warning |
 | `walkJavaStack(request)` | `HotspotSupport::walkJavaStack` | ASGCT through `asyncGetCallTrace()`. Debug builds assert that the event is CPU, wall, native malloc, or native socket (`jvmSupport.cpp:112-117`) |
 | `walkCurrentJavaStack(request)` | anchor-seeded `walkVM`; returns 0 for failed or unsafe allocation stacks | returns 0 for JVMTI retry |
 | `canUnwind(frame, pc)` (inline) | `HotspotStackFrame::unwindAtomicStub` | `false` |
@@ -174,13 +174,13 @@ walker, with raw `Method*` frames, and with lazy jmethodID resolution.
 
 | File | Role |
 |---|---|
-| `hotspotSupport.{h,cpp}` | `HotspotSupport`: `walkJavaStack`/`walkVM`, ASGCT with fault recovery (`withUcontextFaultRecovery`), jmethodID preload policy, `fjmethodid=lazy` (`registerClass`, `resolve`, redefinition tracking, dump-time class pinning). `JVMSupport` is a friend (`hotspotSupport.h:131`), and the walker internals are private |
+| `hotspotSupport.{h,cpp}` | `HotspotSupport`: `walkJavaStack`/`walkVM`, ASGCT with fault recovery (`withUcontextFaultRecovery`), jmethodID preload policy, lazy mode (`registerClass`, `resolve`, redefinition tracking, dump-time class pinning). `JVMSupport` is a friend (`hotspotSupport.h:131`), and the walker internals are private |
 | `contEntryTable.{h,cpp}` | `ContEntryTable`: the per-PC `enterSpecial` layout, decoded once per JVM by the first walker that reaches the wrapper |
 | `hotspotStackFrame.h`, `hotspotStackFrame_{x64,aarch64}.cpp` | `HotspotStackFrame`: unwinds through compiled frames, stubs, prologues, epilogues and sampled continuation-entry phases, and saves and restores the `JavaFrameAnchor` on fault recovery |
 | `vmStructs.{h,inline.h,cpp}` | Reads `gHotSpotVMStructs` offsets, and defines `VMThread`, `VMMethod`, `VMFlag`, `CodeHeap`, and related types |
 | `jitCodeCache.{h,cpp}` | JIT and runtime-stub address ranges from `CompiledMethodLoad`/`DynamicCodeGenerated`, used by `isJitCode` and `runtimeStubsMemoryUsage` |
 | `stubUnwindInfo.{h,cpp}` | Per-PC unwind phases for HotSpot runtime stubs (aarch64 only). They are computed in the `DynamicCodeGenerated` callback, and the walker reads them without locks |
-| `klassRegistry.{h,cpp}` | Redefinition marks keyed by `Klass*` for `fjmethodid=lazy` (`HotspotSupport::_klass_registry`, `hotspotSupport.h:161`) |
+| `klassRegistry.{h,cpp}` | Redefinition marks keyed by `Klass*` for lazy mode (`HotspotSupport::_klass_registry`, `hotspotSupport.h:161`) |
 | `klassTraceId.{h,cpp}` | Finds `Klass::_trace_id` by probing, so a stale raw frame can be told apart from a class that reused the same `Klass*` |
 
 The walker does not run the `enterSpecial` decoders below on each sample.

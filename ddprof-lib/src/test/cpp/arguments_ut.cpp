@@ -280,35 +280,58 @@ TEST_F(ArgumentsTest, BooleanOptionRejectsTypoSharingFirstLetterWithValidValue) 
     }
 }
 
-// fjmethodid takes true/false/lazy; lazy implies no preloading, and a later
-// true/false in the same string must clear the lazy flag again.
-TEST_F(ArgumentsTest, FjmethodidAcceptsLazy) {
+// fjmethodid: unset and bare select the default mode, true/false/lazy their
+// own, and the last value in the string wins.
+TEST_F(ArgumentsTest, FjmethodidSelectsMode) {
     {
         Arguments args;
-        EXPECT_TRUE(args._force_jmethodID);
-        EXPECT_FALSE(args._lazy_jmethodID);
+        EXPECT_EQ(JMETHODID_DEFAULT, args._jmethodid_mode);
+        EXPECT_FALSE(args.parse("cpu=10ms"));
+        EXPECT_EQ(JMETHODID_DEFAULT, args._jmethodid_mode);
+    }
+    {
+        Arguments args;
+        EXPECT_FALSE(args.parse("fjmethodid"));
+        EXPECT_EQ(JMETHODID_DEFAULT, args._jmethodid_mode);
+    }
+    {
+        Arguments args;
+        EXPECT_FALSE(args.parse("fjmethodid=true"));
+        EXPECT_EQ(JMETHODID_ALL, args._jmethodid_mode);
+    }
+    {
+        Arguments args;
+        EXPECT_FALSE(args.parse("fjmethodid=false"));
+        EXPECT_EQ(JMETHODID_PARTIAL, args._jmethodid_mode);
     }
     {
         Arguments args;
         EXPECT_FALSE(args.parse("fjmethodid=lazy"));
-        EXPECT_FALSE(args._force_jmethodID);
-        EXPECT_TRUE(args._lazy_jmethodID);
+        EXPECT_EQ(JMETHODID_LAZY, args._jmethodid_mode);
     }
     {
         Arguments args;
         EXPECT_FALSE(args.parse("fjmethodid=lazy,fjmethodid=false"));
-        EXPECT_FALSE(args._force_jmethodID);
-        EXPECT_FALSE(args._lazy_jmethodID);
+        EXPECT_EQ(JMETHODID_PARTIAL, args._jmethodid_mode);
     }
     {
         Arguments args;
         EXPECT_FALSE(args.parse("fjmethodid=lazy,fjmethodid=true"));
-        EXPECT_TRUE(args._force_jmethodID);
-        EXPECT_FALSE(args._lazy_jmethodID);
+        EXPECT_EQ(JMETHODID_ALL, args._jmethodid_mode);
+    }
+    {
+        // A bare fjmethodid after an explicit value keeps that value.
+        Arguments args;
+        EXPECT_FALSE(args.parse("fjmethodid=false,fjmethodid"));
+        EXPECT_EQ(JMETHODID_PARTIAL, args._jmethodid_mode);
     }
     {
         Arguments args;
         EXPECT_TRUE(args.parse("fjmethodid=lazyx"));
+    }
+    {
+        Arguments args;
+        EXPECT_TRUE(args.parse("fjmethodid="));
     }
 }
 

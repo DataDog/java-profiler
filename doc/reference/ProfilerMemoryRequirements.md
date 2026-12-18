@@ -30,9 +30,14 @@ table part of the `perf` gauge count reserved, mostly untouched tid-indexed tabl
 
 | Setting | Preloaded |
 |---------|-----------|
-| `fjmethodid=true` (default), or any non-HotSpot JVM, or `cstack` other than `vm` | All classes |
+| `fjmethodid` unset (default) with `cstack=vm` on HotSpot | None, as with `lazy`. Where lazy mode cannot run (missing VM structures, no JFR trace ID, `-Xcheck:jni`), all classes, without a warning |
+| `fjmethodid=true`, or any non-HotSpot JVM, or `cstack` other than `vm` | All classes |
 | `fjmethodid=false` with `cstack=vm` on HotSpot | Only classes that can be unloaded (not from the system class loader, or hidden/lambda classes); the others are reported as raw `Method*` frames |
-| `fjmethodid=lazy` with `cstack=vm` on HotSpot | None; frames are resolved from `Method*` at dump time (falls back to `false` if the needed VM structures are missing) |
+| `fjmethodid=lazy` with `cstack=vm` on HotSpot | None; frames are resolved from `Method*` at dump time (falls back to `false` if lazy mode cannot run) |
+
+The `jmethodid_mode` counter reports the selected mode: 1 partial preload, 2 full
+preload, 3 lazy. dd-trace-java sets `fjmethodid=true` when
+`profiling.experimental.ddprof.jmethodid_optim.enabled` is `false`.
 
 **Memory cost (full preload):**
 ```
@@ -341,8 +346,9 @@ TOTAL (including jmethodID):       1+ GB (dominated by jmethodID)
 
 **Key observations:**
 - For normal applications: Total overhead is roughly 28-210 MB
-- For high class churn: jmethodID dominates memory usage (1+ GB) unless
-  `fjmethodid=lazy` (or `false`) with `cstack=vm` avoids most of the preloading
+- For high class churn: jmethodID dominates memory usage (1+ GB) unless lazy mode
+  (the default with `cstack=vm` on HotSpot) or `fjmethodid=false` avoids most of the
+  preloading
 - Most non-jmethodID memory converges after warmup
 - MethodMap is bounded by age-based cleanup (enabled by default)
 
@@ -377,8 +383,8 @@ TOTAL (including jmethodID):       1+ GB (dominated by jmethodID)
 If NMT Internal category grows beyond acceptable limits:
 1. Diagnose class explosion (see diagnosis section below)
 2. Fix application-level class leak or caching issue
-3. On HotSpot, try fjmethodid=lazy (or fjmethodid=false) with cstack=vm,
-   which skips most or all jmethodID preloading
+3. On HotSpot, use cstack=vm without fjmethodid (lazy mode) or with
+   fjmethodid=false, which skips most or all jmethodID preloading
 4. If unfixable: Disable profiler in production
    - Profile only in staging with shorter runs
    - Use alternative observability (JFR events, metrics, tracing)
@@ -414,7 +420,7 @@ Requirements).
 **Workaround:**
 - AGCT (`cstack` other than `vm`) and non-HotSpot JVMs always need preloaded jmethodIDs
 - On HotSpot with `cstack=vm`, `fjmethodid=false` preloads only classes that can be
-  unloaded, and `fjmethodid=lazy` preloads none
+  unloaded, and lazy mode (the default, or `fjmethodid=lazy`) preloads none
 
 ## When to Use the Profiler
 
@@ -667,12 +673,12 @@ jcmd <pid> GC.class_histogram | head -1
 Paths are relative to `ddprof-lib/src/main/cpp/`.
 
 **1. jmethodID preallocation:**
-- `jvmSupport.cpp` - `JVMSupport::initExecution()` picks the preload mode;
+- `jvmSupport.cpp` - `JVMSupport::selectLoadState()` picks the preload mode;
   `loadAllMethodIDsIfNeeded()` / `loadMethodIDsIfNeeded()` run at start and from the
   ClassPrepare callback; `loadMethodIDsImpl()` calls `GetClassMethods()`
-- `hotspot/hotspotSupport.{h,cpp}` - `shouldPreloadJmethodIDs()`,
-  `loadMethodIDsIfNeededImpl()` (partial mode), lazy resolution
-- `arguments.cpp` - `fjmethodid=true|false|lazy` parsing
+- `hotspot/hotspotSupport.{h,cpp}` - `loadMethodIDsIfNeededImpl()` (partial mode),
+  lazy resolution
+- `arguments.cpp` - `fjmethodid=true|false|lazy` parsing; unset selects `JMETHODID_DEFAULT`
 
 **2. Line number table management:**
 - `flightRecorder.h` / `flightRecorder.cpp` - `SharedLineNumberTable` and its destructor

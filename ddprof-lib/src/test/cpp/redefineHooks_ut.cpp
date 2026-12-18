@@ -123,8 +123,8 @@ protected:
     VMTestAccessor::RetransformFn _saved_retransform = nullptr;
     JVMSupportTestAccessor::LoadState _saved_state{};
 
-    // The parameter: run the hooks in fjmethodid=lazy (true) or the default
-    // full preload mode (false). Both must forward invalid calls untouched.
+    // The parameter: run the hooks in lazy mode (true) or full preload
+    // (false). Both must forward invalid calls untouched.
     static bool lazy() { return GetParam(); }
 
     void SetUp() override {

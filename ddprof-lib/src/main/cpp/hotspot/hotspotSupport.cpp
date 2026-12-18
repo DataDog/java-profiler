@@ -226,8 +226,8 @@ void HotspotSupport::fillJavaFrame(ASGCT_CallFrame& frame, FrameTypeId type, int
         fillFrame(frame, type, bci, method_id);
     } else if (method_id != nullptr) {
         fillFrame(frame, type, bci, method_id);
-    } else if (!Profiler::instance()->forceJmethodID()) {
-        // fjmethodid=false: the user opted into the raw Method* path. nullptr
+    } else if (!JVMSupport::forceJmethodID()) {
+        // Partial or lazy mode: the raw Method* path is selected. nullptr
         // means no jmethodID is available — either the klass was deliberately
         // not primed (ids == NULL) or the cache was shrunk by a redefine
         // (num >= len). In both cases the raw Method* is the designed
@@ -251,14 +251,14 @@ void HotspotSupport::fillJavaFrame(ASGCT_CallFrame& frame, FrameTypeId type, int
             if (lazyFrameTag(method, &tag)) {
                 fillFrameRawTagged(frame, type, bci, method, tag);
             } else {
-                // fjmethodid=lazy, but the holder is null or the trace ID offset unknown.
+                // Lazy mode, but the holder is null or the trace ID offset unknown.
                 // Without a tag the frame could be mistaken for one of a later class
                 // at the same address, so keep it structurally but resolve it as unknown.
                 Counters::increment(WALKVM_RAW_FRAME_UNTAGGABLE);
             }
         }
     } else {
-        // fjmethodid=true: all jmethodIDs should be preloaded, so nullptr is
+        // Full preload: all jmethodIDs should be preloaded, so nullptr is
         // unexpected — a transient invalidation window or a missed preload.
         // Use the sentinel rather than deferring a raw Method* dereference to
         // the dump thread, where the metadata may have been reclaimed.
@@ -1930,7 +1930,7 @@ bool HotspotSupport::canResolveLazily() {
     return VMStructs::hasKlassMethods();
 }
 
-bool HotspotSupport::initLazyResolution(JNIEnv* jni) {
+bool HotspotSupport::initLazyResolution(JNIEnv* jni, const char** reason) {
     bool calibrated = KlassTraceId::calibrate(jni);
     // Counters are reset on every profiler start, and a calibration found
     // once is kept, so republish its result here.
@@ -1938,8 +1938,8 @@ bool HotspotSupport::initLazyResolution(JNIEnv* jni) {
     _klass_registry.publishCounters();
     TEST_LOG("Raw frame tags: %s", calibrated ? "klass trace id" : "unavailable, lazy mode off");
     if (!calibrated) {
-        Log::warn("fjmethodid=lazy: could not locate the JFR class trace ID (a JVM without JFR?); "
-                  "preloading jmethodIDs as with fjmethodid=false");
+        *reason = "could not locate the JFR class trace ID (a JVM without JFR?); "
+                  "preloading jmethodIDs as with fjmethodid=false";
         return false;
     }
     // From here on every redefinition call that starts is tracked; the calls
@@ -1947,8 +1947,8 @@ bool HotspotSupport::initLazyResolution(JNIEnv* jni) {
     // end.
     __atomic_store_n(&_lazy_used, true, __ATOMIC_SEQ_CST);
     if (!awaitUntrackedRedefinitions(MAX_UNTRACKED_REDEFINITION_WAIT_NS)) {
-        Log::warn("fjmethodid=lazy: class redefinitions that started before lazy mode are still running; "
-                  "preloading jmethodIDs as with fjmethodid=false for this session");
+        *reason = "class redefinitions that started before lazy mode are still running; "
+                  "preloading jmethodIDs as with fjmethodid=false for this session";
         return false;
     }
     return true;
@@ -2569,7 +2569,7 @@ bool HotspotSupport::readMethod(const void* method, ResolvedMethod* result,
   return true;
 }
 
-// fjmethodid=lazy counterpart of readMethod(), under the same protection.
+// Lazy-mode counterpart of readMethod(), under the same protection.
 // Reads only what resolveLazily() needs to decide whether the Method* is
 // still live: its holder Klass* and its idnum. Both come out of metadata that
 // may have been freed and reused, so they are lookup keys, not facts --

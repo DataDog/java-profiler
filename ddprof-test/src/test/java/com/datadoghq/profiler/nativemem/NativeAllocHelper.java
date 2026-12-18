@@ -4,12 +4,14 @@
  */
 package com.datadoghq.profiler.nativemem;
 
-final class NativeAllocHelper {
+/** Native allocations from {@code libddproftest}, for tests of the native memory engine. */
+public final class NativeAllocHelper {
   static {
     System.loadLibrary("ddproftest");
   }
 
-  static native void nativeMalloc(long size, int count);
+  /** Calls {@code malloc(size)} and {@code free()} {@code count} times. */
+  public static native void nativeMalloc(long size, int count);
 
   private NativeAllocHelper() {}
 }

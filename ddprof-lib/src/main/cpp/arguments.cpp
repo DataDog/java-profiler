@@ -308,14 +308,11 @@ Error Arguments::parse(const char *args) {
       CASE("fjmethodid")
       if (value != nullptr) {
         if (strcmp(value, "false") == 0) {
-          _force_jmethodID = false;
-          _lazy_jmethodID = false;
+          _jmethodid_mode = JMETHODID_PARTIAL;
         } else if (strcmp(value, "true") == 0) {
-          _force_jmethodID = true;
-          _lazy_jmethodID = false;
+          _jmethodid_mode = JMETHODID_ALL;
         } else if (strcmp(value, "lazy") == 0) {
-          _force_jmethodID = false;
-          _lazy_jmethodID = true;
+          _jmethodid_mode = JMETHODID_LAZY;
         } else {
           msg = "Invalid jmethodID creation value";
         }

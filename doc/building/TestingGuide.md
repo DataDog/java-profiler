@@ -294,6 +294,12 @@ under test and runs the `ddprof-stresstest` chaos harness (`src/chaos`) under
 continuous antagonist load. Matrix: `profiler` / `profiler+tracer` × `gmalloc` /
 `jemalloc` / `tcmalloc` × `CHAOS_JDK` (`21.0.3-tem`, `25.0.3-tem`).
 
+A chaos run that does not crash also fails if the profiler selected another
+jmethodID mode (`CHAOS_JMETHODID`, `utils/chaos-jmethodid-mode.sh`). The matrix
+cells expect lazy mode. The `reliability-chaos-preload-amd64` cell sets the tracer's
+`profiling.experimental.ddprof.jmethodid_optim.enabled=false` and expects full
+preload.
+
 Antagonists are implemented in `ddprof-stresstest/src/chaos/java/com/datadoghq/profiler/chaos/`
 and selected by name in `Main.create()`. The default set is defined in
 `utils/run-chaos-harness.sh` (`DEFAULT_ANTAGONISTS`); `trace-context` is only included

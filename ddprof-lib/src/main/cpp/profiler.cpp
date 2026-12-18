@@ -750,8 +750,8 @@ bool Profiler::verifyAllocStack(const ASGCT_CallFrame* frames, int num_frames, j
   int first_diff = (walked == expected_count || compared == depth) ? -1 : compared;
   for (int i = 0; i < compared; i++) {
     int expected_bci = expected[i].location < 0 ? 0 : (int)expected[i].location;
-    // With fjmethodid=false the walker may record a raw Method* instead of a
-    // jmethodID; such a frame is compared by bci only.
+    // In the partial and lazy modes the walker may record a raw Method*
+    // instead of a jmethodID; such a frame is compared by bci only.
     bool same_method = FrameType::isRawPointer(frames[i].bci) || frames[i].method_id == expected[i].method;
     if (!same_method || FrameType::bci(frames[i].bci) != expected_bci) {
       first_diff = i;
@@ -2044,7 +2044,6 @@ Error Profiler::start(Arguments &args, bool reset) {
   // Before _jfr.start(): Recording::writeSettings() records the result.
   reportJ9SamplerRisks(cpu_choice, wall_choice);
   _cstack = args._cstack;
-  _force_jmethodID = args._force_jmethodID;
   if (_cstack == CSTACK_DEFAULT) {
     if (VMStructs::hasStackStructs() && OS::isLinux()) {
       _cstack = CSTACK_VM;

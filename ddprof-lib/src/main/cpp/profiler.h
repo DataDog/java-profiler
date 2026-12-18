@@ -225,7 +225,6 @@ private:
   StackWalkFeatures _features;
   int _safe_mode;
   CStack _cstack;
-  bool _force_jmethodID;
 
   volatile jvmtiEventMode _thread_events_state;
   // enablePersistentJvmtiEvents() steps that succeeded, one bit per event.
@@ -406,7 +405,6 @@ public:
         _start_time(0), _stop_time(0), _epoch(0), _session(0), _timer_id(NULL),
         _total_samples(0), _sample_seq(0), _failures(),
         _max_stack_depth(0), _calltrace_buffer_capacity(), _features(), _safe_mode(0), _cstack(CSTACK_NO),
-        _force_jmethodID(true),
         _thread_events_state(JVMTI_DISABLE),
         _libs(Libraries::instance()),
         _num_context_attributes(0), _omit_stacktraces(false), _alloc_stack(ALLOCSTACK_JVMTI),
@@ -458,10 +456,6 @@ public:
 
   inline CStack cstackMode() const {
     return _cstack;
-  }
-
-  inline bool forceJmethodID() const {
-    return _force_jmethodID;
   }
 
   inline const StackWalkFeatures& stackWalkFeatures() const {

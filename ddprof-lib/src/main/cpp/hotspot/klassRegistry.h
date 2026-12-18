@@ -14,7 +14,7 @@
 #include <stdint.h>
 
 /**
- * Redefinition marks for fjmethodid=lazy, keyed by Klass*: which classes are
+ * Redefinition marks for lazy mode, keyed by Klass*: which classes are
  * being, or have been, redefined.
  *
  * A redefined class stays alive, but its old methods array and old Method*s

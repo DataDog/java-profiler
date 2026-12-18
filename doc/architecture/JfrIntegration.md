@@ -393,7 +393,7 @@ of JDK 11–16 VM-anonymous classes), `/<decimal>` (the
 `LambdaForm$MH`/`BMH`/`DMH` family. A slash-internal name with a `/0x<hex>`
 tail is a legal ordinary class name on HotSpot and is not hidden.
 
-Under `fjmethodid=lazy`, JDK 11–16 VM-anonymous classes are named exactly as
+In lazy mode, JDK 11–16 VM-anonymous classes are named exactly as
 JVMTI `GetClassSignature()` reports them (queried on the dump's pinned class
 mirrors), so their frames join the JVMTI-sourced class records; when JVMTI
 cannot provide the signature they fall back to appending `/0x<klass_addr>` to

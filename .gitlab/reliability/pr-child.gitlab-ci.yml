@@ -81,6 +81,10 @@ reliability-aarch64:
   timeout: 6h
   variables:
     RUNTIME: "120"
+    # Default chaos cells must run the profiler's default lazy jmethodID mode;
+    # the preload cell overrides this (see utils/chaos-jmethodid-mode.sh).
+    CHAOS_JMETHODID: "lazy"
+    CHAOS_KEY_SUFFIX: ""
   needs:
     - job: get-versions
       artifacts: true
@@ -96,11 +100,11 @@ reliability-aarch64:
     - echo "runtime=${RUNTIME}, config=${CONFIG}, allocator=${ALLOCATOR}, arch=${ARCH}, jdk=${CHAOS_JDK}"
     - CHAOS_JDK="${CHAOS_JDK}" .gitlab/reliability/chaos_check.sh "$RUNTIME" "$CONFIG" "$ALLOCATOR" 2>err.log 1>out.log
     - REASON=$(grep -m1 'FAIL:' err.log | cut -f2- -d':' | tr -d '\n') || true
-    - if [ -n "${REASON}" ]; then _key=$(printf 'REASON_%s_%s_%s_%sXchaos' "${CONFIG}" "${ALLOCATOR}" "${ARCH}" "${CHAOS_JDK//[.-]/_}" | tr '+' '_'); echo "${_key}=${REASON}" >> build.env; exit 1; fi
+    - if [ -n "${REASON}" ]; then _key=$(printf 'REASON_%s_%s_%s_%s%sXchaos' "${CONFIG}" "${ALLOCATOR}" "${ARCH}" "${CHAOS_JDK//[.-]/_}" "${CHAOS_KEY_SUFFIX}" | tr '+' '_'); echo "${_key}=${REASON}" >> build.env; exit 1; fi
   after_script:
     - |
       if [[ "$CI_JOB_STATUS" == "failed" ]]; then
-        _key=$(printf 'REASON_%s_%s_%s_%sXchaos' "${CONFIG}" "${ALLOCATOR}" "${ARCH}" "${CHAOS_JDK//[.-]/_}" | tr '+' '_')
+        _key=$(printf 'REASON_%s_%s_%s_%s%sXchaos' "${CONFIG}" "${ALLOCATOR}" "${ARCH}" "${CHAOS_JDK//[.-]/_}" "${CHAOS_KEY_SUFFIX}" | tr '+' '_')
         grep -q "${_key}=" build.env 2>/dev/null || echo "${_key}=Unknown failure, perhaps timeout" >> build.env
       fi
   artifacts:
@@ -128,6 +132,21 @@ reliability-chaos-aarch64:
   variables:
     ARCH: aarch64
 
+# One cell on the tracer's recovery switch: full jmethodID preload.
+reliability-chaos-preload-amd64:
+  extends: .reliability_chaos_pr_job
+  tags: ["arch:amd64"]
+  image: $BENCHMARK_IMAGE_AMD64
+  parallel:
+    matrix:
+      - CONFIG: ["profiler+tracer"]
+        ALLOCATOR: ["gmalloc"]
+        CHAOS_JDK: ["21.0.3-tem"]
+  variables:
+    ARCH: amd64
+    CHAOS_JMETHODID: "preload"
+    CHAOS_KEY_SUFFIX: "_preload"
+
 # ── PR comment ───────────────────────────────────────────────────────────────
 
 post-reliability-pr-comment:
@@ -146,6 +165,8 @@ post-reliability-pr-comment:
     - job: reliability-chaos-amd64
       artifacts: true
     - job: reliability-chaos-aarch64
+      artifacts: true
+    - job: reliability-chaos-preload-amd64
       artifacts: true
   rules:
     - when: always

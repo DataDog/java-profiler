@@ -64,7 +64,8 @@ public class JvmtiEventTimingTest extends AbstractProcessProfilerTest {
           launch(
               "profiler",
               Collections.emptyList(),
-              "start,cpu=10ms,jfr,file=" + jfr.toAbsolutePath(),
+              // Lazy mode, the default with cstack=vm, preloads nothing; pin full preload.
+              "start,cpu=10ms,fjmethodid=true,jfr,file=" + jfr.toAbsolutePath(),
               l -> {
                 int n = lineNo.incrementAndGet();
                 if (l.contains(CLASS_PREPARE_ENABLED)) {
@@ -78,7 +79,7 @@ public class JvmtiEventTimingTest extends AbstractProcessProfilerTest {
 
       assertTrue(result.inTime, "forked JVM did not exit in time");
       assertNotEquals(-1, enabledAt.get(), "CLASS_PREPARE was never enabled");
-      // Without lazy jmethodID resolution (the default) the first start() always preloads.
+      // With fjmethodid=true the first start() always preloads.
       assertNotEquals(-1, preloadedAt.get(), "first start() did not preload jmethodIDs");
       assertTrue(
           enabledAt.get() < preloadedAt.get(),

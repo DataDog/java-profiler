@@ -18,12 +18,12 @@ import org.junitpioneer.jupiter.RetryingTest;
  * Verifies that cstack=vm recordings correctly resolve {@code <clinit>} frames instead of reporting
  * them as "unknown".
  *
- * <p>With {@code cstack=vm,fjmethodid=false}, jmethodID preloading is disabled for all classes
- * ({@code _force_jmethodID=false} makes {@code shouldPreloadJmethodIDs()} return false). walkVM
- * stores method frames as raw VMMethod* pointers when no jmethodID has been allocated. At dump
- * time, HotspotSupport::resolve() reads the method's names from VM metadata. A lookup through JNI
- * GetMethodID / GetStaticMethodID could not find {@code <clinit>}, since JNI hides class
- * initializers from callers; this test makes sure the frame is not serialised as "unknown".
+ * <p>With {@code cstack=vm,fjmethodid=false}, jmethodID preloading is disabled for classes of the
+ * system class loader, which includes the test classes. walkVM stores method frames as raw
+ * VMMethod* pointers when no jmethodID has been allocated. At dump time, HotspotSupport::resolve()
+ * reads the method's names from VM metadata. A lookup through JNI GetMethodID / GetStaticMethodID
+ * could not find {@code <clinit>}, since JNI hides class initializers from callers; this test makes
+ * sure the frame is not serialised as "unknown".
  */
 public class ClinitResolutionTest extends AbstractProfilerTest {
 
@@ -54,10 +54,9 @@ public class ClinitResolutionTest extends AbstractProfilerTest {
   @Override
   protected String getProfilerCommand() {
     // cstack=vm routes all Java-frame collection through HotspotSupport::walkVM.
-    // fjmethodid=false disables the _force_jmethodID default so that shouldPreloadJmethodIDs()
-    // returns false, preventing ClassPrepare from allocating jmethodID slots before <clinit>
-    // runs.  Without fjmethodid=false the preload still happens (force_jmethodID=true by
-    // default) and the raw-frame path in HotspotSupport::resolve() is never exercised.
+    // fjmethodid=false selects the partial mode, so ClassPrepare allocates no jmethodID slots
+    // for the test classes before <clinit> runs, and the partial-mode raw-frame path in
+    // HotspotSupport::resolve() is exercised. The default would select lazy mode instead.
     return "cpu=1ms,cstack=vm,fjmethodid=false";
   }
 

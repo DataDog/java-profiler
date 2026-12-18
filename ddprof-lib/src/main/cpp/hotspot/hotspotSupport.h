@@ -193,7 +193,7 @@ private:
 
     static bool loadMethodIDsIfNeededImpl(jvmtiEnv *jvmti, JNIEnv *jni, jclass klass, bool load_all);
 
-    // fjmethodid=lazy: redefinition marks of the classes redefined while lazy
+    // Lazy mode: redefinition marks of the classes redefined while lazy
     // mode was in use (see klassRegistry.h). Only redefined classes are in it.
     static KlassRegistry _klass_registry;
 
@@ -216,7 +216,7 @@ private:
     // any profiler session. klass_registry_add_failed counts these.
     static bool _redefinitions_untracked;
 
-    // fjmethodid=lazy: the classes GetLoadedClasses() returned at the start
+    // Lazy mode: the classes GetLoadedClasses() returned at the start
     // of the current dump. The dump holds a local reference to each of them,
     // so none can be unloaded until it ends. nullptr outside a dump.
     static const jclass* _dump_jclasses;
@@ -235,7 +235,7 @@ private:
     static bool isDumpClass(const void* klass, jclass* out_mirror = nullptr);
     static void buildDumpClasses();
 
-    // Raw frame tags (frame.h). fjmethodid=lazy frames set the top tag bit
+    // Raw frame tags (frame.h). Lazy-mode frames set the top tag bit
     // and keep the low 25 bits of the holder's JFR trace ID (KlassTraceId) in
     // the rest, unique per load of a class. Partial-mode (fjmethodid=false)
     // frames carry no tag: their method field is the plain Method*, whose top
@@ -249,7 +249,7 @@ private:
     // inside a sigsetjmp window, which an unreadable holder faults into.
     static bool lazyFrameTag(const VMMethod* method, uint32_t* tag);
 
-    // fjmethodid=lazy: does nothing instead of allocating `klass`'s
+    // Lazy mode: does nothing instead of allocating `klass`'s
     // jmethodIDs; each dump pins the classes it resolves frames of
     // (beginDump()). Called wherever the other modes preload.
     static bool registerClass(jvmtiEnv *jvmti, JNIEnv *jni, jclass klass);
@@ -275,7 +275,7 @@ private:
     // primitive, i.e. one with a Klass* that has methods.
     static bool isInstanceClass(jvmtiEnv *jvmti, jclass klass);
 
-    // fjmethodid=lazy half of resolve(): refuses the frame unless `holder` is
+    // Lazy-mode half of resolve(): refuses the frame unless `holder` is
     // one of the classes the current dump pins and is not marked redefined,
     // refuses it if its trace ID does not match `trace_id_bits` (the frame
     // came from another load of a class whose memory this one reuses), checks
@@ -412,30 +412,21 @@ public:
         return JitCodeCache::runtimeStubsMemoryUsage();
     }
 
-    // If should load all jmethodIDs. Raw Method* frames only come from walkVM,
-    // so anything but the resolved stack walker mode `cstack` == CSTACK_VM --
-    // including CSTACK_DEFAULT, which resolves to DWARF where the VM walker is
-    // unavailable -- needs every jmethodID preloaded.
-    static inline bool shouldPreloadJmethodIDs(const Arguments& args, CStack cstack) {
-        return args._force_jmethodID || cstack != CSTACK_VM;
-    }
-
     // The Method* a raw frame stands for: untagged for a lazy-mode frame,
     // as stored for a partial-mode one.
     static inline const void* rawFrameMethod(int bci, const void* method) {
         return (FrameType::rawTag(bci, method) & TRACE_ID_TAG) != 0 ? FrameType::untagPointer(method) : method;
     }
 
-    // fjmethodid=lazy needs the Klass*/methods-array structs on top of the
-    // ones the raw Method* walk already uses; without them, the caller falls
-    // back to the partial preload mode.
+    // Lazy mode needs the Klass*/methods-array structs on top of the ones
+    // the raw Method* walk already uses; without them, the caller selects a
+    // preload mode.
     static bool canResolveLazily();
 
-    // fjmethodid=lazy setup that needs JNI: locates Klass::_trace_id
-    // (KlassTraceId::calibrate). Returns false if it cannot be found; lazy
-    // mode then does not run, since nothing else can tell a stale raw frame
-    // from one of a class that took over its memory.
-    static bool initLazyResolution(JNIEnv* jni);
+    // Lazy mode setup that needs JNI: locates Klass::_trace_id, without which
+    // a stale raw frame looks like one of a class that took over its memory.
+    // Returns false, with `reason` set, if lazy mode cannot run.
+    static bool initLazyResolution(JNIEnv* jni, const char** reason);
 
     // Resolves a raw-pointer frame at dump time into its class name, method
     // name, signature and line number table, read from VM metadata. Takes the
@@ -451,12 +442,9 @@ public:
     // false when the status cannot be decided; callers keep the name fallback.
     static bool tryIsHiddenClass(JNIEnv* jni, jclass cls, bool* out);
 
-    // Store a Java frame captured from HotSpot metadata. A null jmethodID
-    // triggers the raw Method* fallback only when fjmethodid=false; with
-    // fjmethodid=true the sentinel is used instead to avoid deferring a
-    // raw Method* dereference to the dump thread. The rejected-ID sentinel
-    // is always stored as an ordinary frame, resolved to the shared unknown
-    // method at dump time. Only inside a sigsetjmp window: see lazyFrameTag().
+    // Store a Java frame captured from HotSpot metadata. A null jmethodID is stored as a raw
+    // Method* only if JVMSupport::forceJmethodID() is false; else, like a rejected ID, as the
+    // sentinel, resolved to unknown at dump. Only inside a sigsetjmp window: see lazyFrameTag().
     static void fillJavaFrame(ASGCT_CallFrame& frame, FrameTypeId type, int bci,
                               jmethodID method_id, const VMMethod* method);
 };

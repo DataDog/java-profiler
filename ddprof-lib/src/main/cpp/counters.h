@@ -208,7 +208,7 @@
    * resolves via its malloc fallback and does not land here. The frame        \
    * serializes as "unknown". */                                               \
   X(METHOD_RESOLVE_SYMBOL_UNREADABLE, "method_resolve_symbol_unreadable")     \
-  /* fjmethodid=lazy resolution outcomes. UNLOADED: the frame's class is not \
+  /* Lazy mode resolution outcomes. UNLOADED: the frame's class is not \
    * among the classes the dump pins (unloaded since the sample, or the      \
    * holder read from a freed Method* is garbage). NOT_CURRENT: the class  \
    * is alive but the Method* is not among its current methods (freed or    \
@@ -274,10 +274,13 @@
   X(KLASS_REGISTRY_ENTRIES, "klass_registry_entries")                         \
   X(KLASS_REGISTRY_PURGED, "klass_registry_purged")                           \
   X(WALKVM_RAW_FRAME_UNTAGGABLE, "walkvm_raw_frame_untaggable")               \
-  /* Gauge, set at each fjmethodid=lazy start: the Klass::_trace_id offset  \
-   * raw frames are tagged with, or -1 if it was not found (lazy mode then    \
-   * falls back to fjmethodid=false). 0 if lazy mode was never requested. */  \
+  /* Gauge, set at each start that tries lazy mode: the Klass::_trace_id     \
+   * offset raw frames are tagged with, or -1 if it was not found (lazy mode  \
+   * then does not run). 0 if lazy mode was not tried. */                     \
   X(KLASS_TRACE_ID_OFFSET, "klass_trace_id_offset")                           \
+  /* Gauge, set at each start: the selected jmethodID mode. 1 partial         \
+   * preload, 2 full preload, 3 lazy (JVMSupport::JMethodIDLoadStats). */     \
+  X(JMETHODID_MODE, "jmethodid_mode")                                         \
   /* Strict subset of SAMPLES_DROPPED_THREAD_LOCAL, not an independent count: \
    * ThreadLocalDataPool::claim() increments this on capacity exhaustion, and \
    * every acquireCurrent() caller that gets nullptr back -- for this or any  \

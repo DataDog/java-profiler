@@ -79,6 +79,11 @@ import java.util.regex.Pattern;
  *       system property (default 0), each with a hundred class definitions in between, then starts
  *       the profiler, prints the {@code klass_trace_id_offset} counter and stops it; see {@code
  *       LazyTraceIdCalibrationTest}
+ *   <li>jmethodid-mode "&lt;start command&gt;|||&lt;dump path&gt;" - starts the profiler, spins in
+ *       {@code com.datadoghq.profiler.generated.JmethodIdModeProbe} (defined by its own class
+ *       loader), dumps to the given path mid-run, prints the {@code jmethodid_mode} and {@code
+ *       klass_trace_id_offset} counters and stops the profiler; see {@code
+ *       CheckJniDefaultJmethodIdTest}
  *   <li>line-numbers &lt;';'-delimited profiler command lists, required&gt; - for each command list
  *       in turn, starts the profiler, runs the same JDK-heavy workload, prints the {@code
  *       method_resolve_lazy_resolved} counter and stops the profiler; see {@code
@@ -478,6 +483,23 @@ public class ExternalLauncher {
                 + " arrays="
                 + arrayClass.getName());
         instance.stop();
+      } else if (args[0].equals("jmethodid-mode")) {
+        String[] packed = unpackScenarioArgs("jmethodid-mode", args);
+        JavaProfiler instance = JavaProfiler.getInstance();
+        instance.execute(packed[0]);
+        Class<?> probe = SpinClasses.define("com/datadoghq/profiler/generated/JmethodIdModeProbe");
+        Method spin = probe.getMethod("spin", long.class);
+        spin.invoke(null, 1_000_000_000L);
+        instance.dump(Paths.get(packed[1]));
+        spin.invoke(null, 500_000_000L);
+        Map<String, Long> counters = instance.getDebugCounters();
+        System.out.println(
+            "[jmethodid-mode] jmethodid_mode="
+                + counters.get("jmethodid_mode")
+                + " klass_trace_id_offset="
+                + counters.get("klass_trace_id_offset"));
+        instance.stop();
+        System.out.println("[jmethodid-mode] stopped");
       } else if (args[0].equals("line-numbers")) {
         if (args.length < 2 || args[1].isEmpty()) {
           throw new IllegalArgumentException("line-numbers requires profiler command lists");
