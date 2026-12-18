@@ -346,6 +346,13 @@ the status closed, so a maintainer missing from the roster sees an
 removed mid-read fails the evaluation and the next run republishes; a
 PR whose head has no published status yet cannot merge until the sweep
 or the next PR event reports one.
+Both companion evaluators re-list the complete scoped PR set (open `main`
+PRs for the codeowner status; open `main` and `release/**` PRs for the
+human-review status) after their per-PR revalidation and fail the
+evaluation when it differs from the evaluated set. A PR that retargets
+into the scope while sharing the head SHA therefore cannot ride a success
+decided without it; the next run republishes. This narrows the window but
+is not an atomic PR-admission guarantee.
 The repository policy file `.github/chainguard/self.bits-review-gate.publish-status.sts.yaml`
 carries exactly these claims:
 
