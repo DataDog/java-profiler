@@ -141,7 +141,9 @@ trap onexit EXIT
 
 # "el7", not "glibc" for the OL7 HotSpot jobs: that runtime differs from
 # GitHub Actions' glibc matrix, so it gets its own cell token (quarantine.py's
-# KNOWN_LIBCS). Zing functional jobs run on Debian glibc and use "glibc".
+# KNOWN_LIBCS). Zing functional jobs run on Debian glibc and use "deb-glibc"
+# (set with the Zing install above), matching quarantine.py and the CI wiring
+# tests.
 CELL="${CELL_LIBC}-${CELL_JDK}-$(printf '%s' "${TEST_CONFIG}" | tr '[:upper:]' '[:lower:]')-${CELL_ARCH}"
 
 # Default to no retry: a flaky-vs-broken retry means a full second suite run,

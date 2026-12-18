@@ -204,7 +204,7 @@ Both installers make up to five download attempts within a shared 300-second dea
 They retry a curl failure, HTTP 408, 429 or 5xx, and a body that is not a gzip tar archive.
 A transfer that stays under 100 KiB/s for 30 seconds is aborted and retried.
 Any other HTTP status, or the spent deadline, fails the cell.
-Each archive must match its pinned SHA-256; a mismatch fails the cell without a retry.
+Each archive must match its pinned SHA-256. The OpenJ9 installer fails the cell on a mismatch without a retry; the Zing installer treats it like a download failure and retries within the same deadline (asserted by `test_install_zing.sh`).
 Direct musl provisioning for OpenJ9 or Zing fails closed, as do failed downloads and invalid JDK archives.
 
 `verify-jvm.sh` checks `java.vm.name` and the JDK major (`25` or `25.*`; `1.8.*` for JDK 8) before prerequisites and tests.
