@@ -369,6 +369,15 @@ TEST_F(ReferenceChainsPerfWalkTest, RootEnumWide) {
     ASSERT_TRUE(ok);
     Snapshot d = delta.finish("root_enum_wide", "pass", (double)kRoots);
     delta.printSites("root_enum_wide");
+    {
+        u64 ops[8] = {0};
+        ReferenceChainsTestAccessor::vmOpDumpForTest(ops);
+        std::printf("VMOPS {\"root_enum_ns\":%llu,\"expand_ns\":%llu,"
+                    "\"static_sweep_ns\":%llu,\"descend_ns\":%llu}\n",
+                    (unsigned long long)ops[0], (unsigned long long)ops[1],
+                    (unsigned long long)ops[2], (unsigned long long)ops[3]);
+        std::fflush(stdout);
+    }
     EXPECT_GT(d.allocs, 0) << "root enumeration measured zero allocations";
     tracker->stop();
 }

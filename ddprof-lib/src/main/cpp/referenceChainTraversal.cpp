@@ -67,6 +67,19 @@ jvmtiIterationControl JNICALL ReferenceChainTracker::heapRootCallback(
     return JVMTI_ITERATION_ABORT;
   }
 
+  if (ctx->tracker->_root_enum_deadline_ns != 0 &&
+      ++ctx->deadline_check_counter >= ctx->tracker->_deadline_check_interval) {
+    u64 now_ns = OS::nanotime();
+    ctx->deadline_check_counter = 0;
+    u32 calls = ctx->tracker->_deadline_check_interval;
+    ctx->tracker->noteDeadlineCheck(now_ns, calls);
+    if (now_ns >= ctx->tracker->_root_enum_deadline_ns) {
+      ctx->truncated = true;
+      ctx->root_enum_deadline_hit = true;
+      return JVMTI_ITERATION_ABORT;
+    }
+  }
+
   u32 referrer_klass = ctx->tracker->classTags()->resolve(class_tag);
   u8 translated_root_kind = translateHeapRootKind(root_kind);
   // Reserve before a frontier/tag transition that may publish an anchor effect; known local
@@ -332,6 +345,12 @@ void ReferenceChainTracker::runPassManualWalk(jvmtiEnv *jvmti, JNIEnv *jni,
     ctx.truncated = false;
     ctx.frontier_cap_hit = false;
 
+    // Arm the per-callback EMA mark and the root-enumeration pause cap (see
+    // ROOT_ENUM_PAUSE_CAP_INIT_NS's comment); disarmed unconditionally right after the call.
+    _deadline_check_mark_ns = OS::nanotime();
+    _root_enum_deadline_ns = _root_enum_pause_cap_ns != 0
+                                 ? _deadline_check_mark_ns + _root_enum_pause_cap_ns
+                                 : 0;
     u64 root_enum_start_ns = OS::nanotime();
     jvmtiError root_err;
 #ifdef DEBUG
@@ -345,6 +364,8 @@ void ReferenceChainTracker::runPassManualWalk(jvmtiEnv *jvmti, JNIEnv *jni,
         heapRootCallback, stackRefCallback, /*object_ref_callback=*/nullptr,
         &ctx);
     u64 root_enum_safepoint_ns = OS::nanotime() - root_enum_start_ns;
+    _root_enum_deadline_ns = 0;
+    recordVmOp(VM_OP_ROOT_ENUM, root_enum_safepoint_ns);
     *safepoint_ns += root_enum_safepoint_ns;
     if (root_scope.observeReturn()) {
       // A full (or non-owned) journal stops the walk without frontier_cap_hit: the rejected root
@@ -385,6 +406,11 @@ void ReferenceChainTracker::runPassManualWalk(jvmtiEnv *jvmti, JNIEnv *jni,
         _root_enum_retry_base_attempt_id = ctx.root_report_attempt_id;
       }
       _last_root_enum_attempt_id = ctx.root_report_attempt_id;
+      if (ctx.root_enum_deadline_hit) {
+        // Cap truncation, not budget exhaustion: escalate the ladder so the next attempt may run
+        // longer (see ROOT_ENUM_PAUSE_CAP_INIT_NS's comment for why a fixed cap would livelock).
+        onRootEnumCapTruncated();
+      }
       // A truncated attempt ends this pass - an incomplete enumeration leaves the frontier's root
       // picture inconsistent with the expansion phases below, so the next pass expands on the
       // roots already admitted. Retry timing is shouldRunRootEnum()'s (ROOT_ENUM_MIN_INTERVAL_NS).
@@ -398,6 +424,7 @@ void ReferenceChainTracker::runPassManualWalk(jvmtiEnv *jvmti, JNIEnv *jni,
       *frontier_cap_hit = ctx.frontier_cap_hit;
       return;
     }
+    onRootEnumCompleted(root_enum_safepoint_ns);
     // Completed attempt (no error, no truncation): the root picture is now consistent, so the
     // ladder may treat the frontier as the only pending work. The retry sequence's widened stamp
     // window expires with it.
@@ -776,7 +803,7 @@ void ReferenceChainTracker::expandFrontier(jvmtiEnv *jvmti, JNIEnv *jni,
       from_priority = _expand_lane_prefer_priority;
       _expand_lane_prefer_priority = !_expand_lane_prefer_priority;
     }
-    std::deque<jlong> &source =
+    RingFifo<jlong> &source =
         from_priority ? _priority_expand : _pending_expand;
     ctx.admit_priority = from_priority;
     if (source.empty()) {
@@ -790,8 +817,8 @@ void ReferenceChainTracker::expandFrontier(jvmtiEnv *jvmti, JNIEnv *jni,
         source.size(),
         std::min((size_t)std::max(std::min(budget, _budget), 1),
                  gotw_batch_size));
-    std::vector<jlong> candidate_tags(source.begin(),
-                                       source.begin() + batch_size);
+    std::vector<jlong> &candidate_tags = _gotw_batch_scratch;
+    candidate_tags.assign(source.begin(), source.begin() + batch_size);
 
     // Resolve this batch's live boundary objects. GetObjectsWithTags iterates the whole tag map,
     // but does so under a no-safepoint mutex on this (Java) thread - it is NOT a stop-the-world VM
@@ -890,10 +917,13 @@ void ReferenceChainTracker::expandFrontier(jvmtiEnv *jvmti, JNIEnv *jni,
           // A single FollowReferences over the holder array expands this whole BFS level in one
           // stop-the-world HeapWalkOperation (instead of one per frontier entry).
           ctx._last_visited_batch_tag = 0; // reset rolling cursor; the reset above cleared completion
-          u64 follow_start_ns = OS::nanotime();
+          _deadline_check_mark_ns = OS::nanotime();
+          u64 follow_start_ns = _deadline_check_mark_ns;
           jvmtiError follow_err =
               jvmti->FollowReferences(0, nullptr, holder, &callbacks, &ctx);
-          *safepoint_ns += OS::nanotime() - follow_start_ns;
+          u64 follow_elapsed_ns = OS::nanotime() - follow_start_ns;
+          *safepoint_ns += follow_elapsed_ns;
+          recordVmOp(VM_OP_EXPAND, follow_elapsed_ns);
           if (scope.observeReturn()) {
             // Journal overflow: the rejected edge's referrer is not in completed_batch_tags, so
             // the truncated-batch handling below keeps it queued.
@@ -1266,10 +1296,13 @@ void ReferenceChainTracker::admitStaticFieldRoots(jvmtiEnv *jvmti, JNIEnv *jni,
   jvmtiHeapCallbacks callbacks;
   memset(&callbacks, 0, sizeof(callbacks));
   callbacks.heap_reference_callback = heapReferenceCallback;
-  u64 follow_start_ns = OS::nanotime();
+  _deadline_check_mark_ns = OS::nanotime();
+  u64 follow_start_ns = _deadline_check_mark_ns;
   jvmtiError follow_err =
       jvmti->FollowReferences(0, nullptr, holder, &callbacks, &ctx);
-  *safepoint_ns += OS::nanotime() - follow_start_ns;
+  u64 follow_elapsed_ns = OS::nanotime() - follow_start_ns;
+  *safepoint_ns += follow_elapsed_ns;
+  recordVmOp(VM_OP_STATIC_SWEEP, follow_elapsed_ns);
   if (scope.observeReturn()) {
     // Overflow takes the truncation path below: chunk_start is kept, the lap is marked truncated
     // (no cycle completion) and frontier_cap_hit stays false.
@@ -1486,11 +1519,32 @@ bool ReferenceChainTracker::runPass(jvmtiEnv *jvmti, JNIEnv *jni,
 
   int frontier_size_before_pass = _frontier != nullptr ? _frontier->size() : 0;
 
+  memset(_pass_vm_op_stats, 0, sizeof(_pass_vm_op_stats));
   u64 call_start_ns = OS::nanotime();
   runPassManualWalk(jvmti, jni, run_root_enum, _first_pass_budget,
                      _effective_budget, &edges_admitted, &truncated,
                      &frontier_cap_hit, &safepoint_ns);
   pass_wall_ns = OS::nanotime() - call_start_ns;
+  // Level-1 diagnostics: per-op-class wall totals of this pass's walk (count/total/max us, from
+  // the per-pass view zeroed above) - the correlation point for an external -Xlog:safepoint
+  // capture, which only sees whole pauses.
+  if (rcDebugLevel() >= 1) {
+    const VmOpStat &re = _pass_vm_op_stats[VM_OP_ROOT_ENUM];
+    const VmOpStat &ex = _pass_vm_op_stats[VM_OP_EXPAND];
+    const VmOpStat &ss = _pass_vm_op_stats[VM_OP_STATIC_SWEEP];
+    const VmOpStat &de = _pass_vm_op_stats[VM_OP_DESCEND];
+    RC_DIAG_LOG("ReferenceChainTracker::runPass vm_ops us "
+                     "root_enum={%d,%llu,%llu} expand={%d,%llu,%llu} "
+                     "static_sweep={%d,%llu,%llu} descend={%d,%llu,%llu}",
+                     (int)re.count, (unsigned long long)(re.total_ns / 1000),
+                     (unsigned long long)(re.max_ns / 1000), (int)ex.count,
+                     (unsigned long long)(ex.total_ns / 1000),
+                     (unsigned long long)(ex.max_ns / 1000), (int)ss.count,
+                     (unsigned long long)(ss.total_ns / 1000),
+                     (unsigned long long)(ss.max_ns / 1000), (int)de.count,
+                     (unsigned long long)(de.total_ns / 1000),
+                     (unsigned long long)(de.max_ns / 1000));
+  }
   // Pass durations use OS::nanotime() (a monotonic clock), not TSC::ticks(): raw TSC is not
   // guaranteed to be synchronized across cores, and a backward step between two reads would wrap
   // these unsigned deltas into a bogus multi-week pain debt. Each read brackets a whole JVMTI heap

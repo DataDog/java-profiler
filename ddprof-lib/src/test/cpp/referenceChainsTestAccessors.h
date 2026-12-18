@@ -1576,6 +1576,138 @@ public:
         ReferenceChainTracker::instance()->_gotw_batch_size = v;
     }
 
+    // Root-enumeration pause-cap ladder seams: force the cap (deterministic end-to-end cap
+    // truncation in runPass()), read it back (ladder assertions), and arm/disarm the absolute
+    // deadline the root callbacks check.
+    static void setRootEnumPauseCapForTest(u64 ns) {
+        ReferenceChainTracker::instance()->_root_enum_pause_cap_ns = ns;
+    }
+
+    static u64 rootEnumPauseCapForTest() {
+        return ReferenceChainTracker::instance()->_root_enum_pause_cap_ns;
+    }
+
+    static void escalateRootEnumCapForTest() {
+        ReferenceChainTracker::instance()->onRootEnumCapTruncated();
+    }
+
+    static void completeRootEnumCapForTest(u64 elapsed_ns) {
+        ReferenceChainTracker::instance()->onRootEnumCompleted(elapsed_ns);
+    }
+
+    static void setRootEnumDeadlineForTest(u64 ns) {
+        ReferenceChainTracker::instance()->_root_enum_deadline_ns = ns;
+    }
+
+    static void setPassDeadlineForTest(u64 ns) {
+        ReferenceChainTracker::instance()->_pass_deadline_ns = ns;
+    }
+
+    // The ladder constants and the overshoot target (private statics) - the interval test asserts
+    // the calibration contract against them.
+    static u64 rootEnumPauseCapInitForTest() {
+        return ReferenceChainTracker::ROOT_ENUM_PAUSE_CAP_INIT_NS;
+    }
+
+    static u64 rootEnumPauseCapMaxForTest() {
+        return ReferenceChainTracker::ROOT_ENUM_PAUSE_CAP_MAX_NS;
+    }
+
+    static u64 deadlineOvershootTargetNsForTest() {
+        return ReferenceChainTracker::DEADLINE_OVERSHOOT_TARGET_NS;
+    }
+
+    static u32 deadlineCheckIntervalMinForTest() {
+        return ReferenceChainTracker::DEADLINE_CHECK_INTERVAL_MIN;
+    }
+
+    static u32 deadlineCheckIntervalMaxForTest() {
+        return ReferenceChainTracker::DEADLINE_CHECK_INTERVAL_MAX;
+    }
+
+    static u32 deadlineCheckIntervalInitForTest() {
+        return ReferenceChainTracker::DEADLINE_CHECK_INTERVAL_INIT;
+    }
+
+    // Amortized deadline-check seams: drive the EMA/interval update with synthetic times (the
+    // formula is deterministic), read back the calibrated interval, or pin it.
+    static void noteDeadlineCheckForTest(u64 now_ns, u32 calls) {
+        ReferenceChainTracker::instance()->noteDeadlineCheck(now_ns, calls);
+    }
+
+    static u32 deadlineCheckIntervalForTest() {
+        return ReferenceChainTracker::instance()->_deadline_check_interval;
+    }
+
+    static void setDeadlineCheckIntervalForTest(u32 v) {
+        ReferenceChainTracker::instance()->_deadline_check_interval = v;
+    }
+
+    static u64 callbackCostEmaForTest() {
+        return ReferenceChainTracker::instance()->_callback_cost_ema_ns;
+    }
+
+    static void setDeadlineCheckMarkForTest(u64 ns) {
+        ReferenceChainTracker::instance()->_deadline_check_mark_ns = ns;
+    }
+
+    static u64 deadlineCheckMarkForTest() {
+        return ReferenceChainTracker::instance()->_deadline_check_mark_ns;
+    }
+
+    // Per-op safepoint-duration accounting peeks. The VmOpKind enum is private, so the tests get
+    // the kind ids through these peeks rather than naming the enum.
+    static int vmOpKindRootEnumForTest() {
+        return ReferenceChainTracker::VM_OP_ROOT_ENUM;
+    }
+
+    static int vmOpKindExpandForTest() {
+        return ReferenceChainTracker::VM_OP_EXPAND;
+    }
+
+    static u64 vmOpCountForTest(int kind) {
+        return ReferenceChainTracker::instance()->_vm_op_stats[kind].count;
+    }
+
+    static u64 vmOpTotalNsForTest(int kind) {
+        return ReferenceChainTracker::instance()->_vm_op_stats[kind].total_ns;
+    }
+
+    static u64 vmOpMaxNsForTest(int kind) {
+        return ReferenceChainTracker::instance()->_vm_op_stats[kind].max_ns;
+    }
+
+    static int vmOpKindCountForTest() {
+        return ReferenceChainTracker::VM_OP_KIND_COUNT;
+    }
+
+    // Feeds a synthetic duration through the production accounting path.
+    static void recordVmOpForTest(int kind, u64 elapsed_ns) {
+        ReferenceChainTracker::instance()->recordVmOp(
+            static_cast<ReferenceChainTracker::VmOpKind>(kind), elapsed_ns);
+    }
+
+    // Per-pass view runPass() logs (zeroed at each pass's walk start).
+    static u64 passVmOpCountForTest(int kind) {
+        return ReferenceChainTracker::instance()->_pass_vm_op_stats[kind].count;
+    }
+
+    static u64 passVmOpTotalNsForTest(int kind) {
+        return ReferenceChainTracker::instance()->_pass_vm_op_stats[kind].total_ns;
+    }
+
+    static u64 passVmOpMaxNsForTest(int kind) {
+        return ReferenceChainTracker::instance()->_pass_vm_op_stats[kind].max_ns;
+    }
+
+    // Totals for the perf harness's per-phase cpu attribution; resets the whole stat (count,
+    // total and max) after reading, so the next phase starts from zero on every field.
+    static void vmOpDumpForTest(u64 out[/*VM_OP_KIND_COUNT*/]) {
+        for (int k = 0; k < ReferenceChainTracker::VM_OP_KIND_COUNT; k++) {
+            out[k] = ReferenceChainTracker::instance()->_vm_op_stats[k].total_ns;
+            ReferenceChainTracker::instance()->_vm_op_stats[k] = ReferenceChainTracker::VmOpStat{};
+        }
+    }
 
     // Read-only peeks at the batch-control constants (private statics - friendship applies inside
     // this class's methods, not in test bodies).
