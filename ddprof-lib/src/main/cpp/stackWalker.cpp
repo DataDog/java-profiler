@@ -104,13 +104,13 @@ int StackWalker::walkFP(void* ucontext, const void** callchain, int max_depth, S
         // Unconditionally a return address here: the frame-pointer walk has no
         // DWARF row, so it cannot see a signal-frame CIE the way walkDwarf can.
         walk_pc.setReturnAddress(
-            stripPointer(SafeAccess::load(INJECT_FAULT_ADDRESS_LIKELY((void**)fp + FRAME_PC_SLOT))));
+            stripPointer(loadStackSlot(INJECT_FAULT_ADDRESS_LIKELY((void**)fp + FRAME_PC_SLOT))));
         if (inDeadZone(walk_pc.raw())) {
             break;
         }
 
         sp = fp + (FRAME_PC_SLOT + 1) * sizeof(void*);
-        fp = (uintptr_t)SafeAccess::load(INJECT_FAULT_ADDRESS_LIKELY((void**)fp));
+        fp = (uintptr_t)loadStackSlot(INJECT_FAULT_ADDRESS_LIKELY((void**)fp));
     }
 
     if (truncated && depth > max_depth) {

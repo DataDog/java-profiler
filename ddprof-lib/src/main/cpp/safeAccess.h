@@ -20,6 +20,7 @@
 
 #include "arch.h"
 #include "codeCache.h"
+#include "memoryAccess.h"
 #include "os.h"
 #include <cassert>
 #include <stdint.h>
@@ -36,6 +37,9 @@ extern "C" int64_t safestore64_impl(int64_t* adr, int64_t value);
 #endif
 #define NOADDRSANITIZE __attribute__((no_sanitize("address")))
 #define NOSANALIGSANITIZE __attribute__((no_sanitize("alignment")))
+// Plain loads of untrusted memory: a sanitizer report from a signal handler unwinds
+// through libgcc, which can fault where no landing pad recovers it.
+#define NOSANITIZE_UNTRUSTED_LOAD __attribute__((no_sanitize("address", "alignment", "null")))
 
 class SafeAccess {
 public:

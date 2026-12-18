@@ -124,7 +124,6 @@
    * identity the signal handler could fetch). */                             \
   X(VTABLE_RECEIVER_ANON_DROPPED, "vtable_receiver_anon_dropped")              \
   X(THREAD_ENTRY_MARK_DETECTIONS, "thread_entry_mark_detections")              \
-  X(WALKVM_THREAD_INACCESSIBLE, "walkvm_thread_inaccessible")                  \
   X(WALKVM_ANCHOR_NULL, "walkvm_anchor_null")                                  \
   X(WALKVM_CACHED_NOT_JAVA, "walkvm_cached_not_java")                          \
   X(WALKVM_NO_VMTHREAD, "walkvm_no_vmthread")                                  \
@@ -226,8 +225,9 @@
   X(METHOD_RESOLVE_LAZY_RESOLVED, "method_resolve_lazy_resolved")             \
   /* STALE: the class now at the frame's holder address is a different load \
    * (its trace ID differs); serializes as "unknown".                        \
-   * UNTAGGABLE: a Method* using address bits the raw-frame tag needs, or   \
-   * an unreadable holder trace ID; the frame is stored as not walkable. */  \
+   * UNTAGGABLE: a Method* using address bits the raw-frame tag needs, a    \
+   * null holder or an unknown trace ID offset; the frame is stored as not   \
+   * walkable. An unreadable holder faults into the walk's landing pad. */   \
   X(METHOD_RESOLVE_LAZY_STALE, "method_resolve_lazy_stale")                   \
   /* REDEFINED: raw frame of a class that has been redefined (its Method*s   \
    * may have been freed and reused); serializes as "unknown". */            \

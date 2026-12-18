@@ -73,9 +73,9 @@ TEST_F(NativeFuncTest, InitialMarkIsZero) {
     char* name = createAndTrack("unmarked_function", 1);
     ASSERT_NE(name, nullptr);
 
-    EXPECT_FALSE(NativeFunc::is_marked(name))
+    EXPECT_FALSE(NativeFunc::is_marked<SAFE_ACCESS>(name))
         << "Newly created NativeFunc should not be marked (is_marked returns false)";
-    EXPECT_EQ(NativeFunc::read_mark(name), 0)
+    EXPECT_EQ(NativeFunc::read_mark<SAFE_ACCESS>(name), 0)
         << "Newly created NativeFunc should have mark value of 0";
 }
 
@@ -87,9 +87,9 @@ TEST_F(NativeFuncTest, SetAndReadMark) {
     NativeFunc::set_mark(name, 5);
 
     // Verify mark was set
-    EXPECT_TRUE(NativeFunc::is_marked(name))
+    EXPECT_TRUE(NativeFunc::is_marked<SAFE_ACCESS>(name))
         << "After set_mark(5), is_marked() should return true";
-    EXPECT_EQ(NativeFunc::read_mark(name), 5)
+    EXPECT_EQ(NativeFunc::read_mark<SAFE_ACCESS>(name), 5)
         << "After set_mark(5), read_mark() should return 5";
 }
 
@@ -102,9 +102,9 @@ TEST_F(NativeFuncTest, SetMultipleDifferentMarks) {
     NativeFunc::set_mark(name2, MARK_INTERPRETER);
     NativeFunc::set_mark(name3, MARK_THREAD_ENTRY);
 
-    EXPECT_EQ(NativeFunc::read_mark(name1), MARK_VM_RUNTIME);
-    EXPECT_EQ(NativeFunc::read_mark(name2), MARK_INTERPRETER);
-    EXPECT_EQ(NativeFunc::read_mark(name3), MARK_THREAD_ENTRY);
+    EXPECT_EQ(NativeFunc::read_mark<SAFE_ACCESS>(name1), MARK_VM_RUNTIME);
+    EXPECT_EQ(NativeFunc::read_mark<SAFE_ACCESS>(name2), MARK_INTERPRETER);
+    EXPECT_EQ(NativeFunc::read_mark<SAFE_ACCESS>(name3), MARK_THREAD_ENTRY);
 }
 
 TEST_F(NativeFuncTest, OverwriteMark) {
@@ -113,11 +113,11 @@ TEST_F(NativeFuncTest, OverwriteMark) {
 
     // Set initial mark
     NativeFunc::set_mark(name, MARK_INTERPRETER);
-    EXPECT_EQ(NativeFunc::read_mark(name), MARK_INTERPRETER);
+    EXPECT_EQ(NativeFunc::read_mark<SAFE_ACCESS>(name), MARK_INTERPRETER);
 
     // Overwrite with different mark
     NativeFunc::set_mark(name, MARK_THREAD_ENTRY);
-    EXPECT_EQ(NativeFunc::read_mark(name), MARK_THREAD_ENTRY)
+    EXPECT_EQ(NativeFunc::read_mark<SAFE_ACCESS>(name), MARK_THREAD_ENTRY)
         << "Marks should be overwritable";
 }
 
@@ -133,9 +133,9 @@ TEST_F(NativeFuncTest, MarkOnNonNativeFuncPointerReturnsSafe) {
     alignas(64) char buf[64] = "not_a_nativefunc";
     const char* unaligned = buf + 1;
 
-    EXPECT_FALSE(NativeFunc::is_marked(unaligned))
+    EXPECT_FALSE(NativeFunc::is_marked<SAFE_ACCESS>(unaligned))
         << "is_marked() on non-NativeFunc string should return false (safe default)";
-    EXPECT_EQ(NativeFunc::read_mark(unaligned), 0)
+    EXPECT_EQ(NativeFunc::read_mark<SAFE_ACCESS>(unaligned), 0)
         << "read_mark() on non-NativeFunc string should return 0 (safe default)";
     EXPECT_EQ(NativeFunc::libIndex(unaligned), -1)
         << "libIndex() on non-NativeFunc string should return -1 (safe default)";
@@ -146,9 +146,9 @@ TEST_F(NativeFuncTest, NullPointerReturnsSafe) {
     // The from() method computes (NativeFunc*)(nullptr - sizeof(NativeFunc))
     // which is a large negative address that should fail alignment check
 
-    EXPECT_FALSE(NativeFunc::is_marked(nullptr))
+    EXPECT_FALSE(NativeFunc::is_marked<SAFE_ACCESS>(nullptr))
         << "is_marked(nullptr) should return false (safe default)";
-    EXPECT_EQ(NativeFunc::read_mark(nullptr), 0)
+    EXPECT_EQ(NativeFunc::read_mark<SAFE_ACCESS>(nullptr), 0)
         << "read_mark(nullptr) should return 0 (safe default)";
     EXPECT_EQ(NativeFunc::libIndex(nullptr), -1)
         << "libIndex(nullptr) should return -1 (safe default)";
@@ -170,7 +170,7 @@ TEST_F(NativeFuncTest, MarkingDisabledDetection) {
     NativeFunc::set_mark(name, MARK_THREAD_ENTRY);
 
     // Read it back - if alignment check is broken, this returns 0
-    char mark = NativeFunc::read_mark(name);
+    char mark = NativeFunc::read_mark<SAFE_ACCESS>(name);
 
     ASSERT_EQ(mark, MARK_THREAD_ENTRY)
         << "CRITICAL FAILURE: Marking appears to be disabled!\n"
@@ -178,7 +178,7 @@ TEST_F(NativeFuncTest, MarkingDisabledDetection) {
         << "\n"
         << "This likely means:\n"
         << "  1. is_aligned() has a bug (inverted logic? wrong mask?)\n"
-        << "  2. NativeFunc::read_mark() alignment check is failing\n"
+        << "  2. NativeFunc::read_mark<SAFE_ACCESS>() alignment check is failing\n"
         << "  3. NativeFunc::set_mark() alignment check is failing\n"
         << "\n"
         << "Impact: ALL stack unwinding optimizations are broken:\n"
@@ -205,7 +205,7 @@ TEST_F(NativeFuncTest, AllMarkTypesWork) {
         ASSERT_NE(name, nullptr);
 
         NativeFunc::set_mark(name, mark_value);
-        EXPECT_EQ(NativeFunc::read_mark(name), mark_value)
+        EXPECT_EQ(NativeFunc::read_mark<SAFE_ACCESS>(name), mark_value)
             << "Mark value " << (int)mark_value << " should be readable after setting";
     }
 }
@@ -226,9 +226,9 @@ TEST_F(NativeFuncTest, MultipleAllocationsIndependent) {
     NativeFunc::set_mark(name3, 3);
 
     // Verify independence
-    EXPECT_EQ(NativeFunc::read_mark(name1), 1);
-    EXPECT_EQ(NativeFunc::read_mark(name2), 2);
-    EXPECT_EQ(NativeFunc::read_mark(name3), 3);
+    EXPECT_EQ(NativeFunc::read_mark<SAFE_ACCESS>(name1), 1);
+    EXPECT_EQ(NativeFunc::read_mark<SAFE_ACCESS>(name2), 2);
+    EXPECT_EQ(NativeFunc::read_mark<SAFE_ACCESS>(name3), 3);
 
     EXPECT_EQ(NativeFunc::libIndex(name1), 10);
     EXPECT_EQ(NativeFunc::libIndex(name2), 20);

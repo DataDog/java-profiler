@@ -23,6 +23,7 @@
 #include "libraries.h"
 #include "stackFrame.h"
 #include "threadLocalData.inline.h"
+#include "protectedWindowTestSupport.h"
 #include "safeAccessTestSupport.h"
 #include <memory>
 
@@ -853,6 +854,11 @@ protected:
                          ? "break_cont_entry_fp" : "break_cont_carrier_sp",
                          (const char*)frames[0].method_id);
             EXPECT_TRUE(truncated);
+        } else if (test_case == EntryCase::CompiledUnreadableConstMethod) {
+            // Method::id() reads the ConstMethod with a plain load; the fault ends the walk.
+            ASSERT_EQ(BCI_ERROR, frames[0].bci);
+            EXPECT_STREQ("break_not_walkable", (const char*)frames[0].method_id);
+            EXPECT_TRUE(truncated);
         } else if (test_case == EntryCase::CompiledNonPointerFp || unwalkable_carrier) {
             EXPECT_EQ(FrameType::encode(FRAME_JIT_COMPILED, 0), frames[0].bci);
             EXPECT_EQ(JMETHODID_NOT_WALKABLE, frames[0].method_id);
@@ -1560,8 +1566,8 @@ TEST_F(ContinuationWalkTest, CompiledCarrierSkipsTheStackArgumentProbeWithoutSlo
     assertCarrierFromEntry(EntryPhase::Complete, EntryCase::CompiledNoStackArgSlots);
 }
 
-TEST_F(ContinuationWalkTest, CompiledCarrierWithUnreadableConstMethodKeepsAnUnwalkableFrame) {
-    ScopedSafeAccessHandler safe_access("CompiledCarrierWithUnreadableConstMethodKeepsAnUnwalkableFrame");
+TEST_F(ContinuationWalkTest, CompiledCarrierWithUnreadableConstMethodEndsTheWalk) {
+    ProfilerFaultHandlersScope handlers;
     assertCarrierFromEntry(EntryPhase::Complete, EntryCase::CompiledUnreadableConstMethod);
 }
 

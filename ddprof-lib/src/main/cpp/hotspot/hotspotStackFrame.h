@@ -55,7 +55,7 @@ public:
                 StackFrame::RegisterSnapshot::restore();
                 if (_anchor != nullptr) {
                     // Safe store, cannot fault
-                    bool ret = _anchor->setLastJavaPC<true /*safe store*/>(_anchor_pc);
+                    bool ret = _anchor->setLastJavaPC<SAFE_ACCESS>(_anchor_pc);
                     assert(ret && "Failed to restore lastJavaPC");
                     if (!ret) {
                         Counters::increment(ANCHOR_RESTORE_FAILED);
