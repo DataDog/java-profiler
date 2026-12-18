@@ -14,7 +14,7 @@ function judge(root: string, session: string, command: string, workdir: unknown)
   const hook = join(root, ".claude", "hooks", "require-gradle-wrapper.py");
   if (!existsSync(hook)) return; // a checkout from before the hook
   for (const cwd of judgedDirs(session, workdir)) {
-    block(runHook(hook, root, cwd, { cwd, tool_input: { command } }));
+    block(runHook(hook, root, { cwd, tool_input: { command } }));
   }
 }
 

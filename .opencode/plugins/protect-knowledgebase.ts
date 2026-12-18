@@ -20,7 +20,7 @@ function judge(root: string, session: string, tool: string, input: Record<string
     // there, so a call started in a subdirectory still resolves ../.knowledgebase
     // against the checkout it actually runs in. The hook blocks the whole call,
     // not the single offending path.
-    block(runHook(hook, root, session, { cwd: session, tool_input: { file_path: path } }));
+    block(runHook(hook, root, { cwd: session, tool_input: { file_path: path } }));
   }
 }
 
