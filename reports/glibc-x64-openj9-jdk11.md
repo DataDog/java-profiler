@@ -5,7 +5,7 @@ title: glibc-x64-openj9-jdk11
 
 ## glibc-x64-openj9-jdk11 - ✅ PASS
 
-**Date:** 2026-12-19 05:52:10 EST
+**Date:** 2026-12-19 07:46:48 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: glibc-x64-openj9-jdk11
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 30 |
-| CPU Cores (end) | 39 |
+| CPU Cores (start) | 13 |
+| CPU Cores (end) | 13 |
 | Throttling | 0% |
 
 ### Test Results
@@ -38,36 +38,36 @@ title: glibc-x64-openj9-jdk11
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 8 |
-| Sample Rate | 0.13/sec |
-| Health Score | 8% |
+| CPU Samples | 10 |
+| Sample Rate | 0.17/sec |
+| Health Score | 11% |
 | Threads | 6 |
 | Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (2 unique values: 30-39 cores)</summary>
+<summary>CPU Timeline (1 unique values: 13-13 cores)</summary>
 
 ```
-1797677297 30
-1797677302 30
-1797677307 30
-1797677312 30
-1797677317 30
-1797677322 30
-1797677327 30
-1797677332 39
-1797677337 39
-1797677342 39
-1797677347 39
-1797677352 39
-1797677357 39
-1797677362 39
-1797677367 39
-1797677372 39
-1797677377 39
-1797677382 39
-1797677387 39
-1797677392 39
+1797684155 13
+1797684160 13
+1797684165 13
+1797684170 13
+1797684175 13
+1797684180 13
+1797684185 13
+1797684190 13
+1797684195 13
+1797684200 13
+1797684205 13
+1797684210 13
+1797684215 13
+1797684220 13
+1797684225 13
+1797684230 13
+1797684235 13
+1797684240 13
+1797684245 13
+1797684250 13
 ```
 </details>
 
