@@ -48,7 +48,11 @@ check() {
 cat > "$BIN/podman" <<'EOF'
 #!/usr/bin/env bash
 case "$1" in
-  image) echo "image=$2" >> "$FAKE_STATE"; exit 0 ;;
+  image)
+    echo "image=$2" >> "$FAKE_STATE"
+    # The base image ID and the JDK image's base-id label are the same value, so the cached JDK image is reused.
+    [[ " $* " == *" --format "* ]] && echo fake-base-id
+    exit 0 ;;
   run) shift ;;
   *) echo "fake runtime: unexpected command $1" >> "$FAKE_STATE"; exit 99 ;;
 esac
