@@ -8,12 +8,16 @@
 #define _MALLOCTRACER_H
 
 #include <stdint.h>
+#include "arch.h"
 #include "arguments.h"
 #include "codeCache.h"
 #include "engine.h"
 #include "event.h"
 #include "mutex.h"
 #include "pidController.h"
+#include "spinLock.h"
+
+class ProfiledThread;
 
 // Tracks a patched GOT slot for malloc hooks, enabling safe restoration.
 struct MallocPatchEntry {
@@ -82,21 +86,35 @@ class MallocHooker {
 };
 
 class MallocTracer : public Engine {
-  private:
-    static volatile u64 _interval;
-    static volatile u64 _bytes_until_sample;
+  friend class MallocTracerTestAccessor;
 
+  private:
+    // Read-mostly group: written only by start()/updateConfiguration(), read by
+    // every intercepted allocation. alignas on the two hottest fields starts each
+    // group on its own cache line; GlobalGroupsDoNotShareCacheLines pins the layout.
+    alignas(DEFAULT_CACHE_LINE_SIZE) static volatile u64 _interval;
     static u64 _configured_interval;
-    static volatile u64 _sample_count;
+    // Session id of the running recording: 0 until the first start(), bumped
+    // by every start(). Per-thread countdowns carry a copy and re-seed on a
+    // mismatch, and sampled-path bookkeeping is dropped on a mismatch.
+    static volatile u64 _epoch;
+    static volatile bool _running;
+
+    // Sampled-path write group: touched only when an allocation is sampled,
+    // and by start() under _pid_lock.
+    alignas(DEFAULT_CACHE_LINE_SIZE) static volatile u64 _sample_count;
     static volatile u64 _last_config_update_ts;
+    static SpinLock _pid_lock;
+    static PidController _pid;
+
     static const int CONFIG_UPDATE_CHECK_PERIOD_SECS = 1;
     static const int TARGET_SAMPLES_PER_WINDOW = 100;
 
-    static volatile bool _running;
-    static PidController _pid;
-
-    static u64 nextPoissonInterval();
-    static bool shouldSample(size_t size);
+    // Draws an exponentially distributed countdown (mean interval) from the
+    // thread's PRNG stream: floor(raw) + 1, capped before the u64 narrowing.
+    static u64 poissonCountdown(u64& rng, u64 interval);
+    static bool shouldSample(ProfiledThread* prof_thread, size_t size, u64 epoch, u64& sampled_interval);
+    static double computeWeight(size_t size, u64 sampled_interval);
     static void updateConfiguration(u64 events, double time_coefficient);
 
   public:
@@ -115,7 +133,7 @@ class MallocTracer : public Engine {
         MallocHooker::installHooks();
     }
 
-    static void recordMalloc(void* address, size_t size, int tid, u32 session);
+    static void recordMalloc(void* address, size_t size, int tid, u32 session, u64 epoch, u64 sampled_interval);
 
     // Entry point for the malloc hooks (mallocTracer.cpp): gates on the
     // sampling decision before touching thread-local state.
@@ -140,6 +158,35 @@ class MallocHookerTestAccessor {
     static void seedOrigPosixMemalign(void* fn);
     static void seedOrigAlignedAlloc(void* fn);
     static void setInitialized(bool value);
+};
+
+// Exposes the sampler internals to the sampling gtests (mallocTracerSampling_ut.cpp).
+class MallocTracerTestAccessor {
+  public:
+    static u64 interval() { return __atomic_load_n(&MallocTracer::_interval, __ATOMIC_ACQUIRE); }
+    static void setInterval(u64 v) { __atomic_store_n(&MallocTracer::_interval, v, __ATOMIC_RELEASE); }
+    static u64 epoch() { return __atomic_load_n(&MallocTracer::_epoch, __ATOMIC_ACQUIRE); }
+    static void setEpoch(u64 v) { __atomic_store_n(&MallocTracer::_epoch, v, __ATOMIC_RELEASE); }
+    static void bumpEpoch() { __atomic_add_fetch(&MallocTracer::_epoch, 1, __ATOMIC_RELEASE); }
+    static void setRunning(bool v) { __atomic_store_n(&MallocTracer::_running, v, __ATOMIC_RELEASE); }
+    static u64 sampleCount() { return __atomic_load_n(&MallocTracer::_sample_count, __ATOMIC_ACQUIRE); }
+    static void setSampleCount(u64 v) { __atomic_store_n(&MallocTracer::_sample_count, v, __ATOMIC_RELEASE); }
+    static u64 lastConfigUpdateTs() { return __atomic_load_n(&MallocTracer::_last_config_update_ts, __ATOMIC_ACQUIRE); }
+    static void setLastConfigUpdateTs(u64 v) { __atomic_store_n(&MallocTracer::_last_config_update_ts, v, __ATOMIC_RELEASE); }
+    static uintptr_t intervalAddr() { return reinterpret_cast<uintptr_t>(&MallocTracer::_interval); }
+    static uintptr_t runningAddr() { return reinterpret_cast<uintptr_t>(&MallocTracer::_running); }
+    static uintptr_t sampleCountAddr() { return reinterpret_cast<uintptr_t>(&MallocTracer::_sample_count); }
+    static uintptr_t lastConfigUpdateTsAddr() { return reinterpret_cast<uintptr_t>(&MallocTracer::_last_config_update_ts); }
+    static bool shouldSample(ProfiledThread* prof_thread, size_t size, u64 epoch, u64& sampled_interval) {
+      return MallocTracer::shouldSample(prof_thread, size, epoch, sampled_interval);
+    }
+    static double computeWeight(size_t size, u64 sampled_interval) {
+      return MallocTracer::computeWeight(size, sampled_interval);
+    }
+    static void recordMalloc(void* address, size_t size, int tid, u32 session, u64 epoch, u64 sampled_interval) {
+      MallocTracer::recordMalloc(address, size, tid, session, epoch, sampled_interval);
+    }
+    static u64 poissonCountdown(u64& rng, u64 interval) { return MallocTracer::poissonCountdown(rng, interval); }
 };
 #endif
 

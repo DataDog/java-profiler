@@ -89,9 +89,11 @@ The GOT-patching state lives in `MallocHooker` (`_patched_libs`, `_initialized`,
 on macOS. The platform implementations of `patchLibraries()` and `unpatchLibraries()`
 are in `mallocTracer_linux.cpp` and `mallocTracer_macos.cpp`; the sampling state lives
 in `MallocTracer`. For every profiler start that requests `nativemem`,
-`MallocTracer::start()` resets the per-session interval, Poisson counter, sample count,
-PID controller and timestamp, then calls `MallocHooker::initialize()` before publishing
-`_running` or patching other libraries.
+`MallocTracer::start()` calls `MallocHooker::initialize()` first, so a rejected start
+leaves the sampler state of the previous session untouched. On admission it takes the
+`_pid_lock` spin lock, resets the per-session interval, sample count, PID controller
+and timestamp, bumps the session epoch `_epoch`, publishes `_running` and patches
+other libraries.
 
 On the fresh path (`_initialized == false`), initialization:
 
@@ -105,18 +107,18 @@ On the fresh path (`_initialized == false`), initialization:
    values remain absent. The candidate forwarding values are the PRIMARY slot values.
 4. If the required malloc candidate is NULL, caches `_initialized = true` and returns
    the existing resolution error. This path returns before saving pointers, probing
-   nested allocators, marking hooks, seeding the PRNG, or running admission.
+   nested allocators, marking hooks, or running admission.
 5. Runs admission over the current slot values and candidate forwarding values before
    changing `_orig_*`. It compares stripped addresses but never modifies stored
    callable pointers, deduplicates a fixed set of at most 15 targets, and combines
    per-target results as `DDPROF` > `INDETERMINATE` > `NOT_RECOGNIZED`.
 6. On `DDPROF` or `INDETERMINATE`, returns the corresponding startup error without
-   committing `_orig_*`, probing, marking hooks, seeding the PRNG, setting `_running`,
+   committing `_orig_*`, probing, marking hooks, setting `_running`,
    or calling `MallocHooker::patchLibraries()`. A fresh rejection leaves
    `_initialized` false; the next request rechecks the current slots and candidates.
 7. On admission, commits `_orig_*` from the captured candidate values, then runs
    `detectNestedMalloc()`, marks the five hook functions with `MARK_JAVA_PROFILER`,
-   seeds the shared xoroshiro128+ PRNG from `TSC::ticks()`, and sets `_initialized`.
+   and sets `_initialized`.
 
 `detectNestedMalloc()` probes the saved `calloc` target only when both it and the saved
 `malloc` target are non-NULL and its owner library has a valid `UnloadProtection` handle.
@@ -249,58 +251,103 @@ hooks newly loaded libraries without restarting the profiler.
 
 ## Sampling
 
-Allocation recording uses Poisson-interval sampling via `MallocTracer::shouldSample()`:
+Allocation recording uses per-thread Poisson-interval sampling via
+`MallocTracer::shouldSample()`:
 
 ```cpp
-// mallocTracer.cpp — lock-free CAS loop with Poisson jitter
-bool MallocTracer::shouldSample(size_t size) {
-    if (__atomic_load_n(&_interval, __ATOMIC_ACQUIRE) <= 1) return true;  // nativemem=0 or 1
-    while (true) {
-        u64 prev = __atomic_load_n(&_bytes_until_sample, __ATOMIC_RELAXED);
-        if (size < prev) {
-            if (__atomic_compare_exchange_n(&_bytes_until_sample, &prev, prev - size,
-                                            false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
-                return false;
-        } else {
-            u64 next = nextPoissonInterval();
-            if (__atomic_compare_exchange_n(&_bytes_until_sample, &prev, next,
-                                            false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
-                return true;
-        }
+// mallocTracer.cpp — per-thread countdown; the unsampled path writes nothing shared
+bool MallocTracer::shouldSample(ProfiledThread* prof_thread, size_t size,
+                                u64 epoch, u64& sampled_interval) {
+    u64 interval = __atomic_load_n(&_interval, __ATOMIC_ACQUIRE);
+    if (interval <= 1) {
+        sampled_interval = interval;
+        return true;
     }
+    if (prof_thread->_malloc_epoch != epoch || prof_thread->_malloc_generating_interval != interval) {
+        if (prof_thread->_malloc_epoch != epoch) {
+            prof_thread->_malloc_rng = xorshift::seed(
+                (u64)(uintptr_t)prof_thread ^ ((u64)(u32)prof_thread->tid() << 32) ^ TSC::ticks(), epoch);
+            prof_thread->_malloc_epoch = epoch;
+        }
+        prof_thread->_malloc_bytes_until_sample = poissonCountdown(prof_thread->_malloc_rng, interval);
+        prof_thread->_malloc_generating_interval = interval;
+    }
+    u64 countdown = prof_thread->_malloc_bytes_until_sample;
+    sampled_interval = interval;
+    if (size < countdown) {
+        prof_thread->_malloc_bytes_until_sample = countdown - size;
+        return false;
+    }
+    prof_thread->_malloc_bytes_until_sample = poissonCountdown(prof_thread->_malloc_rng, interval);
+    return true;
 }
 ```
 
-`_bytes_until_sample` is a shared counter decremented by each allocation's size. When
-exhausted, a new exponentially distributed interval is drawn by `nextPoissonInterval()`
-as `-interval * ln(u)`, where `u` is a uniform value from a process-wide xoroshiro128+
-generator (seeded once via splitmix64 from `TSC::ticks()`; its state is shared and
-updated with relaxed atomics because `thread_local` cannot be used on the malloc path).
-The jitter avoids synchronization artifacts. Multiple threads compete via CAS, so no
-mutex is needed.
+Each thread runs an independent Poisson process over the bytes it allocates, with mean
+`_interval` (the HotSpot `ThreadHeapSampler` model). The countdown state lives in
+`ProfiledThread` (countdown, RNG, session epoch, and generating interval); only
+the owning thread touches these fields, and only under the `CriticalSection` taken in
+`maybeRecord()`, so no atomics are needed and the unsampled path writes nothing
+process-global. Because exponential inter-arrival distances are memoryless and
+allocations are independent across threads, an unfinished countdown at thread exit and
+a fresh draw at thread start add no bias.
 
-Each sampled event carries `weight = 1 / (1 - exp(-size / interval))`, or 1.0 when the
-interval is ≤ 1.
+On the first touch in a session — a fresh thread, a reused `ThreadLocalDataPool` slot,
+or a profiler restart — the thread seeds its `xorshift64` stream from the instance
+address, the tid and the TSC, and draws an initial countdown. `_epoch` starts at 0 and
+is bumped by every successful `start()`, so a live session always has `_epoch >= 1` and
+0 is the clean sentinel; an epoch mismatch re-seeds the stream and invalidates the
+countdown.
+
+When the thread observes a different sampling interval, it redraws the countdown
+before testing the allocation. The decision and the sample weight use the same
+interval snapshot. An interval change does not reseed the RNG.
+
+The countdown is drawn as `floor(raw) + 1` from `-interval * ln(u)`, with a saturation
+cap before the narrowing cast, so `size < countdown` is the exact complement of
+`P(X < size) = 1 - exp(-size / interval)` even for 1-byte allocations. When an
+allocation exhausts the countdown, the thread redraws and the allocation is sampled.
+
+Each sampled event carries
+`weight = 1 / (1 - exp(-size / sampled_interval))`, or 1.0 when the size is 0 or the
+sampled interval is ≤ 1. The weight is computed in `double`: at sparse intervals
+`1.0f - expf()` underflows to 0 and would silently report weight 1.0.
 
 A PID controller (`updateConfiguration()`) adjusts `_interval` toward
 `TARGET_SAMPLES_PER_WINDOW` (100) samples per `CONFIG_UPDATE_CHECK_PERIOD_SECS` (1 s).
-The update is evaluated every 100th sample, and only when more than one period has
-passed since the last update. The interval is clamped to
-`[configured nativemem interval, 2^40]`, so it never drops below what the user asked for.
+The update runs at most once per period: a sampled thread that finds the period elapsed
+takes `_pid_lock` with `tryLock()` — it never blocks in a malloc hook — re-checks the
+session epoch and the elapsed time under the lock, exchanges `_sample_count` to 0,
+stores the timestamp and calls `updateConfiguration()`. A callback whose epoch no
+longer matches (a stop or restart since the sample was taken) drops its bookkeeping
+instead. The interval is clamped to
+`[configured nativemem interval, 2^40]`, so it never drops below what the user asked
+for.
+
+`MallocTracer`'s globals form two groups: the read-mostly group (`_running`, `_interval`,
+`_epoch`, `_configured_interval`) is read by every intercepted allocation, and the
+sampled-path write group (`_sample_count`, `_last_config_update_ts`, `_pid_lock`,
+`_pid`) is touched only when an allocation is sampled. `alignas(DEFAULT_CACHE_LINE_SIZE)`
+on `_interval` and `_sample_count` starts each group on its own cache line, so the
+unsampled path does not false-share with the rate-control bookkeeping; the
+`GlobalGroupsDoNotShareCacheLines` gtest pins the layout.
 
 ### Entry gate (`maybeRecord`)
 
 ```cpp
 void MallocTracer::maybeRecord(void* ret, size_t size) {
+    const u32 session = Profiler::instance()->recordingSession();
     if (running() && ret && size) {
+        const u64 epoch = __atomic_load_n(&_epoch, __ATOMIC_ACQUIRE);
         ProfiledThread* prof_thread = ProfiledThread::acquireCurrent();
         if (prof_thread == nullptr) {
             Counters::increment(SAMPLES_DROPPED_THREAD_LOCAL);
             return;
         }
         CriticalSection cs(prof_thread);
-        if (cs.entered() && shouldSample(size)) {
-            recordMalloc(ret, size, prof_thread->tid());
+        u64 sampled_interval = 0;
+        if (cs.entered() && shouldSample(prof_thread, size, epoch, sampled_interval)) {
+            recordMalloc(ret, size, prof_thread->tid(), session, epoch, sampled_interval);
         }
     }
 }
@@ -449,7 +496,8 @@ writeCurrentContext(buf);
 | GOT patching and restoring across threads | Linux: `LibraryPatcher::_lock`, held by the `LiveLibraryWalk` that patches or restores; macOS: `MallocHooker::_patch_lock` (Mutex) |
 | Library unload during patching or restoring | Linux: the walk visits only libraries the loader keeps mapped, after an identity check; macOS: an `UnloadProtection` handle per library |
 | Refresher re-hooking after `stop()` | Refresher stopped before `malloc_tracer.stop()`; `running()` re-checked under the walk's lock |
-| Allocation byte counter | Lock-free CAS loop in `shouldSample` |
+| Allocation byte countdown | Per-thread state in `ProfiledThread`; redraw on an epoch or interval mismatch under `CriticalSection` |
+| PID rate control | `_pid_lock` SpinLock: `tryLock()` in the malloc hook (never blocks), `lock()` in `start()`; the session `_epoch` is re-checked under the lock |
 | Reentrant allocations from the profiler | `CriticalSection` in `maybeRecord` — nested calls do not record |
 | Recording / JFR buffer writes | Per-lock-index try-lock with 3 attempts in `Profiler::recordSample`; samples dropped on contention |
 | Hook enable / disable | `_running`, stored with release and read with acquire (`running()`) before every recording call |
