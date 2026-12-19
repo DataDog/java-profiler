@@ -56,9 +56,13 @@ for the build. The `ticket-writing` skill applies to every ticket edit and comme
    and by its absolute path, and the base, then has three parts, in run order: S1
    Implement, S2 Review and S3 Test. Each part lists its checks as checkboxes and
    ends with a "Done:" line that names its output. Each part is self-contained: a
-   fresh session can do it from the ticket alone.
+   fresh session can do it from the ticket alone; Pi S1 also receives the pinned checkout
+   identity from its parent.
 
-3. **Sub-sessions.** In Claude Code, run each sub-session as a fresh subagent: the
+3. **Sub-sessions.** Before S1, apply the [reviewer table](../pre-pr-review/SKILL.md#reviewer-table)
+   to the planned scope and verify that an approved reviewer is available where it
+   will run. If not, stop before implementation and arrange a fresh-review handoff.
+   In Claude Code, run each sub-session as a fresh subagent: the
    `Agent` tool with `general-purpose`, never `fork`, which inherits this conversation.
    The prompt names only the ticket, the part, the worktree and, for a fix round, the
    triaged findings or the failed checks, quoted, and any `blocked` check that the
@@ -131,17 +135,127 @@ for the build. The `ticket-writing` skill applies to every ticket edit and comme
 
 ## Pi
 
-In Pi, a `cd` does not persist between commands. After step 1, stop and ask the
-engineer to start Pi in the worktree with project trust, giving the command
-`cd <absolute path> && pi -a`, then to continue there with step 2. When the Build
-plan has several PRs, do the same for each later PR: create its worktree as step 1
-says, then ask the engineer to restart Pi in it with that command before that PR's
-work starts.
+Before S1, verify native delegation, an approved reviewer, and a supported S3 launch
+with no MCP servers and project guards enabled. Repeat preflight for each PR worktree.
+If a prerequisite is missing or unverified, stop before implementation and name it.
+Arrange an approved manual handoff or report `blocked`. A handoff does not waive
+review or authorize a marker.
 
-In Pi, do not call a subagent tool for any purpose, also when an extension such as
-`pi-subagents` provides one. Say so, then run S1, S2 and S3 one after another in
-this session, with the same loop and stops. Pi has no review tool, so S2 follows
-`pre-pr-review` step 3 for a missing reviewer.
+**Before launching S1**, pin the canonical ticket worktree path, branch and full start
+SHA. Run the checkout commands below with `python3 -I /trusted/path/workflow_checkout.py`,
+using an independently trusted copy of this skill, not the target checkout's copy. Make the
+copy as in [regression-drive.md](regression-drive.md), with `pre-pr-review/` beside it.
+
+Run `worktree <absolute-worktree> <branch> <start-sha> <approved-startup-sha>`. Choose the
+approved startup SHA independently (for example, the trusted policy SHA or an engineer-approved
+startup commit). The guard runs Git without system or global config, attributes or hooks, and
+rejects local config that can name a command, filter, include or object source. It then matches
+the startup paths and every `AGENTS.md` and `CLAUDE.md` to raw blobs hashed against their IDs,
+before `git status` runs. It rejects local and ignored overlays and allows only the repository's
+`.claude/skills` link to the verified `.agents/skills` directory.
+
+Use an explicit native child profile. The supported starting point is Pi 1.9.1 with
+pi-subagents 0.90.0 and a project agent with an explicit `extensions` list. Use the literal
+checkout root to resolve each path, not the parent's cwd:
+
+- `.pi/extensions/babysit-pr.ts`
+- `.pi/extensions/native-agents.ts`
+- `.pi/extensions/protect-knowledgebase.ts`
+- `.pi/extensions/require-fresh-review.ts`
+- `.pi/extensions/require-gradle-wrapper.ts`
+
+Before launch, record the actual runner versions, resolved agent and exact extension paths,
+including runner runtime modules, tool-selected extensions, `subagentOnlyExtensions` and
+host-required guards. The explicit list does not remove host-required extensions. Verify all
+resolved paths, bytes and dependencies independently. An approved read-only observer can
+attest the loaded set; this profile does not cover arbitrary ambient or host extensions.
+
+Verify effective agent files, global and ancestor context, settings, shell and Git
+configuration, interpreter and package inputs, and the approved provider/model. For Pi's
+model registry, check the effective `models.json`, model store and auth source privately;
+record the resolved provider/model, not credentials. Verify any provider extension and its
+dependencies. Reject unexpected or unverifiable inputs before launch; do not clean the
+checkout to pass preflight.
+
+Launch native background Pi (`async: true`, `worktree: false`) with the literal
+absolute ticket worktree as `cwd` and no inherited conversation. Include the parent's
+pinned path, branch, start and approved startup SHAs in the S1 prompt. Before its first
+edit, S1 independently checks the expected identity and clean checkout and records its
+session ID, the benign probes `false && ./gradlew help` and `false && gh pr create`, and a
+permitted `git status --short --branch`. `false` prevents the underlying commands from
+running without their hooks. The Gradle probe must be denied. The PR probe must be denied
+unless trusted `RM check` reports a fresh marker for the start SHA; then record its verdict.
+The probes confirm hook behavior, not startup provenance.
+S1 is the sole implementation writer. Repeat
+parent and child checks for every fix run at its new pinned start SHA. If a started
+run fails, stop without switching runners. `cd` does not persist across Pi tool calls.
+
+**S2:** Use the first matching reviewer row for the actual committed range and each
+fix range. Native Sphinx workers supply fresh review context; use a fresh native run
+for `/code-review` when selected. Repeat the startup checks before any new trusted Pi
+session that loads project files from the candidate worktree.
+
+The parent verifies each report's terminal state, exact base and head and coverage
+of the final certified range before close. Retain the reviewed full-range merge base
+separately from a fix-round base. A partial, failed or mismatched report is not a pass.
+
+**S3:** In the implementation checkout, the parent pins the trusted policy SHA from the ref
+that the project hooks load (`refs/ddprof-policy/main` if present, else canonical `origin`'s
+`main`) and runs `clone-test <candidate-sha> <policy-sha> <approved-startup-sha>`. The clone
+has no remote and holds the policy as `refs/ddprof-policy/main`. Save the printed literal
+clone path and S3 clone ID as parent-owned launch inputs. Do not derive either from the test
+session or substitute the regression fixture parent.
+
+In a separate tool call, run `checkout-test <literal-clone> <clone-id> <candidate-sha>
+<policy-sha>`. Then make the execution copy with `cp -a` of the clone into a new, empty
+parent-owned directory, and run `s3 <literal-clone> <clone-id> <candidate-sha> <policy-sha>
+<approved-startup-sha> <execution-copy>` from the clone before launch. The guard requires the
+issued standalone checkout, detached at the reviewed commit. It matches source types and raw
+bytes to the candidate and rejects untracked and ignored overlays. In the execution copy, it
+requires the candidate's `HEAD` and tracked bytes, and allows only untracked entries that the
+candidate's ignore rules ignore, such as build outputs.
+
+Launch the [dedicated Pi S3 profile](regression-drive.md#pi-s3-profile) with the approved
+real provider/model and real project guards. Pi keeps its provider credentials outside the
+Linux command sandbox: every S3 command runs read-only in the issued clone, without Pi's
+environment, home directory or network, and writes only to a parent-made execution copy and
+scratch. Save evidence of no MCP servers tied to that launch, session, issued clone and
+candidate. A scripted probe is not an acceptance run.
+
+In S3, confirm both benign project-guard denials. Run each acceptance check as one sandboxed
+command that runs `s3` with the pinned inputs before and after the build:
+`<s3> && (cd <execution-copy> && <build>) && <s3>`. Build in the execution copy, never in the
+issued clone. The parent checks this bracketing in the `S3_EVIDENCE` command log. Keep the
+implementation branch unchanged. Missing isolation evidence is `blocked`; wrong checkout or
+revision is not passing evidence.
+
+**Close:** Only the parent records Jira evidence and writes the marker. After S2 and S3
+pass, use the same canonical worktree, branch, reviewed full-range merge base, tested tip
+and trusted policy SHA. The guard rejects ambiguous refs, multiple merge bases, replacement
+refs, grafts, shallow histories and Git environment overrides. Run the guard and existing
+`RM write` together in that worktree. `marker-source` emits the policy's marker writer from
+hash-verified objects, so no textconv or filter can change it. Keep the same trusted Git
+configuration and object view as the review; do not allow concurrent writers, ref or config
+changes, or fetches during review or close. For example:
+
+```bash
+(
+  set -euo pipefail
+  cd -- '/absolute/candidate/worktree'
+  python3 -I '/trusted/copy/workflow_checkout.py' close '/absolute/candidate/worktree' \
+    '<branch>' 'origin/<base>' '<reviewed-merge-base>' '<tested-tip>' '<trusted-policy-sha>'
+  python3 -I '/trusted/copy/workflow_checkout.py' marker-source '/absolute/candidate/worktree' \
+    '<trusted-policy-sha>' | python3 -I - write \
+    --tool '<reviewer>' --session '<parent-session>' --base 'origin/<base>'
+)
+```
+
+Use `pre-pr-review`'s existing marker fallback only if the policy commit is verified and
+its marker script is absent. A failed guard or unreadable policy is not absence. A changed
+merge base needs review coverage; a new tip invalidates prior test evidence. Keep the
+existing round, cost and marker rules.
+
+See [Regression drive](regression-drive.md) for the disposable workflow fixture.
 
 ## `gh` in test drives
 

@@ -81,6 +81,13 @@ Only when that `git show` fails on an existing canonical commit (the gate is not
    unavailable-reviewer path below (do not write a marker); otherwise review
    `$MB..HEAD` and record `--tool opencode-subagent` in the marker.
 
+   In Pi, if medium `/code-review` is unavailable, use standard Sphinx for the last
+   row, or for a fix range when the entire certified diff still qualifies for the
+   last row. Do not use this fallback for a change covered by the trust-boundary or
+   production-code row. Choose the expected row from the planned scope before
+   implementation; reclassify the committed diff and each fix range before review.
+   An uncertain scope does not qualify for the docs, skills or tests fallback.
+
    Report only — run no reviewer fix flow; step 4 does the triage and fixes. If no
    reviewer is available, say so and get explicit user sign-off; do not write a marker
    then. Tell the reviewer to skip `.knowledgebase/`: its content is cairn's, and step 4
