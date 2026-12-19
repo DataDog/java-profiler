@@ -5,11 +5,14 @@
 
 package com.datadoghq.profiler;
 
+import com.datadoghq.profiler.cpu.RetransformAgent;
 import com.datadoghq.profiler.referencechains.LeakTagCorrelationScenario;
 import com.datadoghq.profiler.referencechains.LeakingCacheScenario;
 import com.datadoghq.profiler.referencechains.StaticFieldGrowingCollectionScenario;
 import com.datadoghq.profiler.referencechains.ThreadLocalLeakScenario;
 import java.io.IOException;
+import java.lang.instrument.ClassDefinition;
+import java.lang.instrument.Instrumentation;
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadMXBean;
 import java.lang.reflect.Method;
@@ -79,6 +82,10 @@ import java.util.regex.Pattern;
  *       system property (default 0), each with a hundred class definitions in between, then starts
  *       the profiler, prints the {@code klass_trace_id_offset} counter and stops it; see {@code
  *       LazyTraceIdCalibrationTest}
+ *   <li>lazy-lifecycle &lt;start command&gt;|||&lt;dump path&gt; - samples a custom-loader class
+ *       across a live dump and stop, then repeats the recording in the same child JVM
+ *   <li>lazy-redefine &lt;start command&gt;|||&lt;dump path&gt; - samples a class after a rejected
+ *       redefinition and across a successful redefinition during the same recording
  *   <li>line-numbers &lt;';'-delimited profiler command lists, required&gt; - for each command list
  *       in turn, starts the profiler, runs the same JDK-heavy workload, prints the {@code
  *       method_resolve_lazy_resolved} counter and stops the profiler; see {@code
@@ -184,6 +191,73 @@ public class ExternalLauncher {
           mode + " requires \"<start command>|||<scratch dump path>\", got: " + packed);
     }
     return new String[] {packed.substring(0, sep), packed.substring(sep + "|||".length())};
+  }
+
+  /** Defines the workload after start so each session samples methods without preloaded IDs. */
+  private static void runLazyLifecycle(String[] args) throws Exception {
+    String[] scenario = unpackScenarioArgs("lazy-lifecycle", args);
+    JavaProfiler profiler = JavaProfiler.getInstance();
+    for (int run = 0; run < 2; run++) {
+      System.out.println("[lazy-lifecycle] Starting " + run);
+      profiler.execute(scenario[0] + run);
+      System.out.println("[lazy-lifecycle] Started " + run);
+      Class<?> probe = SpinClasses.define("com/datadoghq/profiler/generated/LifecycleProbe" + run);
+      Method spin = probe.getMethod("spin", long.class);
+      spin.invoke(null, 1_000_000_000L);
+      profiler.dump(Paths.get(scenario[1] + run));
+      Map<String, Long> counters = profiler.getDebugCounters();
+      System.out.println(
+          "[lazy-lifecycle] Counters "
+              + counters.get("klass_trace_id_offset")
+              + " "
+              + counters.get("lazy_dump_classes")
+              + " "
+              + counters.get("method_resolve_lazy_resolved"));
+      spin.invoke(null, 1_000_000_000L);
+      profiler.stop();
+    }
+  }
+
+  /** Dumps queued pre-change samples after redefinition, then records only post-change samples. */
+  private static void runLazyRedefinition(String[] args) throws Exception {
+    String[] scenario = unpackScenarioArgs("lazy-redefine", args);
+    Instrumentation inst = RetransformAgent.instrumentation;
+    if (inst == null || !inst.isRedefineClassesSupported()) {
+      throw new IllegalStateException("The startup agent must support class redefinition");
+    }
+    JavaProfiler profiler = JavaProfiler.getInstance();
+    profiler.execute(scenario[0]);
+    String className = "com/datadoghq/profiler/generated/CheckedRedefinitionProbe";
+    Class<?> probe = SpinClasses.define(className);
+    Method spin = probe.getMethod("spin", long.class);
+    try {
+      inst.redefineClasses(new ClassDefinition(probe, new byte[] {0}));
+      throw new IllegalStateException("The JVM accepted a malformed class file");
+    } catch (ClassFormatError expected) {
+      System.out.println("[lazy-redefine] Rejected malformed class file");
+    }
+    spin.invoke(null, 1_000_000_000L);
+    profiler.dump(Paths.get(scenario[1]));
+    printRedefinitionCounters(profiler);
+
+    spin.invoke(null, 1_000_000_000L);
+    inst.redefineClasses(new ClassDefinition(probe, SpinClasses.redefinedBytes(className)));
+    profiler.dump(Paths.get(scenario[1] + ".stale"));
+    printRedefinitionCounters(profiler);
+    spin.invoke(null, 1_000_000_000L);
+    profiler.stop();
+    printRedefinitionCounters(profiler);
+  }
+
+  private static void printRedefinitionCounters(JavaProfiler profiler) {
+    Map<String, Long> counters = profiler.getDebugCounters();
+    System.out.println(
+        "[lazy-redefine] Counters "
+            + counters.get("klass_trace_id_offset")
+            + " "
+            + counters.get("klass_registry_redefinitions_marked")
+            + " "
+            + counters.get("method_resolve_lazy_redefined"));
   }
 
   /** How long the {@code line-numbers} workload runs under each command list. */
@@ -478,6 +552,10 @@ public class ExternalLauncher {
                 + " arrays="
                 + arrayClass.getName());
         instance.stop();
+      } else if (args[0].equals("lazy-lifecycle")) {
+        runLazyLifecycle(args);
+      } else if (args[0].equals("lazy-redefine")) {
+        runLazyRedefinition(args);
       } else if (args[0].equals("line-numbers")) {
         if (args.length < 2 || args[1].isEmpty()) {
           throw new IllegalArgumentException("line-numbers requires profiler command lists");

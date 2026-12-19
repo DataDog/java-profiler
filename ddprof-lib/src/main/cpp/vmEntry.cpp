@@ -471,9 +471,10 @@ bool VM::initProfilerBridge(JavaVM *vm, bool attach) {
   // VM_INIT has not fired yet, so VMStructs would otherwise stay uninitialized until
   // VM::VMInit() runs -- but CodeHeap::available()/VMFlag::find() below are used
   // synchronously in this function. Get VMStructs (and crash-protection signal
-  // handlers) ready now; VM::ready() is idempotent, so the later VM::VMInit()
+  // handlers) ready now. VM::ready() is safe to repeat in the later VM::VMInit()
   // callback (attach == false) or the direct call from VM::initLibrary() (already
-  // run before a JNI-triggered attach == true call gets here) is a safe no-op.
+  // run before a JNI-triggered attach == true call gets here). The checked-JNI mirror
+  // check needs the live phase, so it runs in VM::VMInit() or VM::initLibrary().
   ready(jvmti(), jni());
 
   if (!attach && hotspot_version() == 8 && OS::isLinux()) {
@@ -605,6 +606,7 @@ void VM::ready(jvmtiEnv *jvmti, JNIEnv *jni) {
     // Initialize VMStructs
     VMStructs::init(lib);
     VMStructs::ready();
+    VMKlass::verifyCheckedMirrorRead(jvmti, jni);
   }
 }
 
