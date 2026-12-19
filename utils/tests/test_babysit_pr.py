@@ -3645,6 +3645,64 @@ class CliTest(unittest.TestCase):
         out = self.cli("wait", "--immediate", "--max-wait", "0")
         self.assertEqual(out["outcome"], "action_needed")
         self.assertIn("head_moved", [e["kind"] for e in out["events"]])
+        # The void retires the head from previous_heads: a stale entry would keep a
+        # later return to it in the lag treatment.
+        self.assertNotIn(self.head, self.cli("status")["previous_heads"])
+
+    def test_return_to_an_adopted_head_is_re_surfaced_across_polls(self):
+        # A→B→A→B where the session acks and adopts every external move: B's first
+        # ack must not swallow B's second arrival, or the head mismatch stalls the
+        # run. The interleaved polls close the lag window, so previous_heads is empty.
+        self.cli("start")
+        self.git("commit", "-q", "--allow-empty", "-m", "moved")
+        e2 = self.git("rev-parse", "HEAD")
+        self.git("push", "-q", "origin", "topic")
+        self.routes({}, head=e2)
+        self.assertEqual(self.cli("wait", "--immediate", "--max-wait", "0")["outcome"], "action_needed")
+        b_ack = {"kind": "head_moved", "key": "head:" + e2, "source": "head:" + e2, "head": e2}
+        self.edit_state(expected_head=e2, surfaced=["head:" + e2], acked={"head:" + e2: b_ack})
+        self.routes({}, head=e2)
+        self.cli("wait", "--immediate", "--max-wait", "0")
+        # Back to A: a fresh move (head:A was never surfaced), acked and adopted the same way.
+        self.git("push", "-q", "--force", "origin", "%s:topic" % self.head)
+        self.routes({}, head=self.head)
+        self.assertEqual(self.cli("wait", "--immediate", "--max-wait", "0")["outcome"], "action_needed")
+        a_ack = {"kind": "head_moved", "key": "head:" + self.head, "source": "head:" + self.head,
+                 "head": self.head}
+        self.edit_state(expected_head=self.head, surfaced=["head:" + e2, "head:" + self.head],
+                        acked={"head:" + e2: b_ack, "head:" + self.head: a_ack})
+        self.routes({}, head=self.head)
+        self.cli("wait", "--immediate", "--max-wait", "0")
+        # The PR returns to B: the branch ref proves a real move, so B's old ack must be
+        # voided and the move re-surfaced for a fresh decision despite the earlier poll.
+        self.git("push", "-q", "--force", "origin", "%s:topic" % e2)
+        self.routes({}, head=e2)
+        out = self.cli("wait", "--immediate", "--max-wait", "0")
+        self.assertEqual(out["outcome"], "action_needed")
+        self.assertEqual([(e["kind"], e["head"]) for e in out["events"]], [("head_moved", e2)])
+
+    def test_adopted_head_replayed_by_a_lagging_api_keeps_its_ack(self):
+        # The session replaces an adopted head with its own push; while GitHub's PR view
+        # still reports the adopted head, the branch tip sits at the expected head. The
+        # widened rollback probe must keep this as lag: no void, no re-surfaced move.
+        self.cli("start")
+        self.git("commit", "-q", "--allow-empty", "-m", "moved")
+        e2 = self.git("rev-parse", "HEAD")
+        self.git("push", "-q", "origin", "topic")
+        self.routes({}, head=e2)
+        self.cli("wait", "--immediate", "--max-wait", "0")
+        self.edit_state(expected_head=e2, surfaced=["head:" + e2],
+                        acked={"head:" + e2: {"kind": "head_moved", "key": "head:" + e2,
+                                              "source": "head:" + e2, "head": e2}})
+        self.git("commit", "-q", "--allow-empty", "-m", "session fix")
+        e3 = self.git("rev-parse", "HEAD")
+        self.git("push", "-q", "origin", "topic")
+        # previous_heads is empty the way the lag-window clear leaves it: e2 is only
+        # reachable through its surfaced marker.
+        self.edit_state(expected_head=e3, previous_heads=[])
+        self.routes({}, head=e2)
+        self.assertEqual(self.cli("wait", "--immediate", "--max-wait", "0")["outcome"], "continue")
+        self.assertIn("head:" + e2, self.cli("status")["acked"])
 
     def test_bits_trigger_rechecks_the_head_before_posting(self):
         self.cli("start")
