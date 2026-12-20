@@ -417,6 +417,9 @@ expect "author tier: because-clause after the tier name counts" 0 \
 expect_grep "author tier: waiver without recommended is rejected" "human_review:waived" \
   "$(full '- **Human review assessment:** Author review is sufficient because the change is docs-only')" \
   '["human_review:author", "human_review:waived"]' alice
+expect "author tier: cased label variant agrees after normalization" 0 \
+  "$(full '- **Human review assessment:** Author self-review: the change is docs-only with hermetic tests')" \
+  '["human_review:Author"]' alice
 expect_grep "unknown human_review label is rejected" "unknown human_review label" \
   "$(full '- **Human review assessment:** Recommended. Docs only.')" \
   '["human_review:recommended", "human_review:bogus"]' alice

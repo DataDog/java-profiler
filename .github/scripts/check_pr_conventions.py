@@ -410,7 +410,7 @@ def validate(body, labels):
         level, hr_errors = parse_human_review(sections["additional_notes"])
         violations.extend(hr_errors)
 
-    hr_labels = {lbl for lbl in labels if lbl.startswith("human_review:")}
+    hr_labels = {lbl.lower() for lbl in labels if lbl.lower().startswith("human_review:")}
     unknown = sorted(hr_labels - HUMAN_REVIEW_LABELS - HUMAN_ONLY_LABELS)
     if unknown:
         violations.append(
