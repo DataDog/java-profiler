@@ -21,6 +21,13 @@ they require. The memory overhead check runs next to them:
 
 ---
 
+## Source Checks and Guard Tests
+
+The `source-invariant-checks` job installs the Markdown parser and runs the link checker
+separately from Gradle's `qualityChecks` task. The `script-tests` job installs both parsers.
+To run the link checker or guard suites locally, first run the
+[guard parser setup](../../utils/README.md#guard-parser-setup).
+
 ## Tier 1 — C++ Unit Tests (Every Branch Push)
 
 **Pipeline:** `.gitlab/sanitizer-tests/.gitlab-ci.yml`, `sanitizer` stage

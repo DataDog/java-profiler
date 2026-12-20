@@ -4,6 +4,8 @@
 
 This directory contains utility scripts for managing the java-profiler project.
 
+Scripts that produce measurements or gate CI fail loud. A failed run, an exit status above 128 (death by signal), a missing expected output line (e.g. `[metrics]`), or a tool path that cannot be resolved is reported on stderr and makes the script exit non-zero, or marks its report INVALID. Never substitute default values such as `0`, discard a child's stderr, or silently fall back to another tool on `PATH`.
+
 ---
 
 ## Release
@@ -251,7 +253,7 @@ Exit codes: `0` no findings outside the allowlist (or self-test passed), `1` new
 
 ### Source quality checks
 
-Standalone, stdlib-only checks over the git-tracked files. Each prints one `<path>[:<line>]: <problem>` line per violation and exits `0` clean, `1` violations, `2` environment error; `--root` selects the checkout (default: the one containing the script).
+Standalone checks over the checkout. Except for the link checker, the Python checks use only the standard library. Each prints one `<path>[:<line>]: <problem>` line per violation and exits `0` clean, `1` violations, `2` environment error; `--root` selects the checkout (default: the one containing the script).
 
 | Script | Checks |
 |---|---|
@@ -265,16 +267,49 @@ Standalone, stdlib-only checks over the git-tracked files. Each prints one `<pat
 | `check-knowledgebase.py` | Every tracked `.knowledgebase/memories/` file carries cairn's required memory frontmatter. |
 | `check-skills.py` | Every tracked `.agents/skills/` skill has loadable frontmatter, `.claude/skills` links to it, and `AGENTS.md` names only existing skills. |
 | `check-native-agents.py` | The native-code instruction file named in `.agents/native-agents.json` reaches all agent harnesses from the same directory list: each listed directory has a `CLAUDE.md` stub that imports the file, every nested `CLAUDE.md` is listed, and the root `AGENTS.md` names the file and each directory. |
+| `check-doc-links.py` | CommonMark links, images, reference definitions and HTML `href`/`src` in tracked and unignored Markdown resolve to repository paths, apart from the `KNOWN_BROKEN` list. Inline diagnostics use the containing block's first line. |
 
 `.githooks/pre-push` runs `check-copyright.py` and `check-claude-md.py` on every pushed branch commit, so a violation stops the push before CI sees it (see `review-marker.py` below for the trust model). Set `branch.<name>.gh-merge-base` for a branch stacked on another feature branch. A push to a branch with an open PR that passes those gates warns to re-verify the PR description against the pushed commits; the warning never blocks.
 
 **Usage:**
 ```bash
 ./utils/check-doc-index.py                 # any one check
-./gradlew :ddprof-lib:qualityChecks        # signal-reachability check (+ --self-test on Linux) plus all ten; run by CI (ci.yml source-invariant-checks job)
+./gradlew :ddprof-lib:qualityChecks        # dependency-free source scripts plus the signal-reachability check on ELF
+python3 -I utils/check-doc-links.py        # after optional guard parser setup
 ```
 
-CI runs every `utils/tests/*.sh` suite in the `script-tests` job of `.github/workflows/ci.yml`, with Node.js 22 for the Pi adapter cases.
+The `source-invariant-checks` job runs the link checker separately from `qualityChecks`.
+The `script-tests` job runs every `utils/tests/*.sh` suite with Node.js 22 for Pi cases.
+
+#### Guard parser setup
+
+Use Python 3.10 or newer. From a trusted checkout in a regular terminal, run:
+
+```bash
+python3 -I utils/install-guard-parsers.py
+```
+
+Setup installs checksum-pinned Markdown wheels and the Bash parser under
+`~/.local/share/ddprof/guard-parsers/`. Use `--markdown-only` to omit the Pi parser.
+CI runs setup explicitly. In interactive sessions, Pi and Claude Code can show a startup
+hint when the optional assets are missing. Hooks never install or download code. Do not
+install from an untrusted checkout or share the install directory with untrusted writers.
+
+Enable the Markdown write guards only in sessions that trust their agent configuration
+and adapter code. The adapters verify the checker script and start it under isolated
+Python. The checker loads the installed parser, not a parser from the checkout. When the
+parser is missing, the checker exits with an environment error. CI fails; the write guards
+emit an unavailable-check diagnostic and leave the decision to the harness, as they do when
+the checker cannot start, times out or dies by a signal. Write checks validate the whole
+resulting document, so violations it already had block too, and limit the displayed
+diagnostics without changing the verdict. CI reports all violations.
+
+The Pi shell guard uses a Bash syntax tree to identify static command words. It is a
+hygiene check, not a sandbox: it does not evaluate aliases or computed command names.
+It skips the value of a launcher option it knows (`nice -n 5`, `env -u NAME`); after an
+option it does not know, every later literal word is checked against the deny list. If the parser cannot load, Pi reports that the optional
+check is inactive and leaves the decision to the harness. When the parser is loaded,
+unparseable Bash is blocked if the deny list is active.
 
 ### `patch-dd-java-agent.sh`
 

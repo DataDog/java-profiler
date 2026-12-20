@@ -156,6 +156,8 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
+      - name: Install pinned guard parsers
+        run: python3 -I utils/install-guard-parsers.py
       - name: Run the hermetic script tests
         run: |
           sudo apt-get update
@@ -283,6 +285,12 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y curl zip unzip binutils g++ python3
+
+      - name: Install pinned Markdown parser
+        run: python3 -I utils/install-guard-parsers.py --markdown-only
+
+      - name: Check Markdown links
+        run: python3 -I utils/check-doc-links.py
 
       - name: Cache Gradle Wrapper Binaries
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

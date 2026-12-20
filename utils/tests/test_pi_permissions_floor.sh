@@ -1,0 +1,185 @@
+#!/usr/bin/env bash
+
+# Copyright 2026, Datadog, Inc.
+
+# Tests for .pi/extensions/permissions-floor.ts, the Pi adapter of the permissions
+# floor in .claude/settings.json. Cases run in a throwaway repo with a bare origin;
+# global git config is ignored. Needs Node.js 22.6+ (--experimental-strip-types).
+# Run with: bash utils/tests/test_pi_permissions_floor.sh
+
+set -euo pipefail
+
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+ROOT=$(cd "$SCRIPT_DIR/../.." && pwd)
+TESTS=0
+FAILED=0
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+
+if ! node --experimental-strip-types --no-warnings -e '' >/dev/null 2>&1; then
+  echo "SKIP: pi permissions-floor tests (node with --experimental-strip-types not found)"
+  exit 0
+fi
+
+TEMP_DIR=$(mktemp -d)
+trap 'rm -rf "$TEMP_DIR"' EXIT
+
+pass() { TESTS=$((TESTS + 1)); }
+fail() { TESTS=$((TESTS + 1)); FAILED=$((FAILED + 1)); echo "FAIL: $*" >&2; }
+
+# expect <name> <expected-exit> <output-substring-or-empty> <command...>
+expect() {
+  local name=$1 want=$2 needle=$3; shift 3
+  local rc=0
+  "$@" >"$TEMP_DIR/out" 2>"$TEMP_DIR/err" || rc=$?
+  if [ "$rc" -ne "$want" ]; then
+    fail "$name: exit $rc, want $want ($(cat "$TEMP_DIR/err"))"
+  elif [ -n "$needle" ] && ! cat "$TEMP_DIR/out" "$TEMP_DIR/err" | grep -qF -- "$needle"; then
+    fail "$name: output lacks '$needle': $(cat "$TEMP_DIR/out" "$TEMP_DIR/err")"
+  else
+    pass
+  fi
+}
+
+cat > "$TEMP_DIR/pi-driver.mjs" <<'JS'
+import { execFileSync } from "node:child_process";
+
+const [ext, cwd, toolName, command, mode] = process.argv.slice(2);
+const mod = await import(ext);
+const handlers = new Map();
+mod.default({ on: (name, fn) => handlers.set(name, fn) });
+const ctx = { cwd };
+if (mode === "startup") {
+  ctx.hasUI = true;
+  ctx.ui = { notify: (message) => console.log(message) };
+  await handlers.get("session_start")({}, ctx);
+}
+const invoke = () => handlers.get("tool_call")({ toolName, input: { command } }, ctx);
+let result = await invoke();
+if (mode === "startup" && !result?.block) result = await invoke();
+if (mode === "fetch-between-calls") {
+  if (result?.block) throw new Error("floor blocked before origin/main was fetched");
+  execFileSync("git", ["fetch", "-q", "origin"], { cwd, stdio: "inherit" });
+  result = await invoke();
+}
+if (result?.block) { console.error(result.reason); process.exit(2); }
+JS
+EXT="$ROOT/.pi/extensions/permissions-floor.ts"
+pi_hook() { node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" "$EXT" "${3:-$TEMP_DIR/repo}" "$1" "$2"; }
+
+git init -q --bare "$TEMP_DIR/origin.git"
+mkdir -p "$TEMP_DIR/repo/.claude" "$TEMP_DIR/nofloor" && cd "$TEMP_DIR/repo"
+git init -q -b main
+git config user.email t@example.com && git config user.name t
+cp "$ROOT/.claude/settings.json" .claude/settings.json
+git add .claude/settings.json && git commit -q -m floor
+git remote add origin "$TEMP_DIR/origin.git" && git push -q origin main && git fetch -q origin
+
+BLOCK_MSG="denies Bash("
+for c in 'rm -rf build' 'rm' 'sudo ls' 'cd x && rm -f y' 'true; rm y' 'ls | sudo tee f' \
+         'FOO=1 rm y' '(rm y)' 'echo $(rm y)' 'echo `rm y`' 'echo $(rm)' 'echo `rm`' $'ls\nrm y' 'false || rm y' \
+         'env rm y' 'exec rm y' 'nohup rm y' 'command rm y' 'xargs rm < list' \
+         'env -i rm y' 'time -p rm y' 'xargs -0 rm < list' 'nice rm y' 'setsid rm y' \
+         'env FOO=1 exec rm y' $'rm \
+-rf y' 'env sudo ls' \
+         'echo "$( (true); rm y)"' 'if true; then rm y; fi' 'for f in y; do rm "$f"; done' \
+         'FOO="two words" rm y' $'# don\'t\nrm y' \
+         'echo "$( (echo "$(true)"); rm y)"' 'printf %s foo\ #bar; rm y' \
+         $'cat <<\\EOF\nrm y\nEOF\nrm -rf build' \
+         $'(( x = 1 << 4 ))\nrm -rf build' \
+         $'(cat <<\'EOF\'\ndon\'t\nEOF\n)\nrm y' \
+         'rm>/dev/null y' 'rm</dev/null y' 'sudo>/dev/null ls' 'true; rm>out y' 'FOO=1 rm>out y'; do
+  expect "floor denies: $c" 2 "$BLOCK_MSG" pi_hook bash "$c"
+done
+for c in 'ls -la' 'rmdir x' 'grep rm file' 'git rm --cached f' 'echo sudo' 'sudoedit f' '' \
+         'times' 'environ x' 'time ls' "grep 'rm;rm y' file" 'echo "a && rm b"' \
+         $'cat <<\'EOF\'\nrm -rf build\nEOF' $'cat <<EOF\nrm y\nEOF' 'cat <<< "rm y"' \
+         'echo foo#bar' 'git log # rm y' 'rmdir>out x' 'rm2>out y' 'export FOO=1 rm y'; do
+  expect "floor allows: $c" 0 "" pi_hook bash "$c"
+done
+expect "floor ignores other tools" 0 "" pi_hook read "rm -rf build"
+
+# Launcher options that take a value skip it, so the denied command after it is still
+# found; an option a launcher's table lacks makes every later literal word a candidate.
+for c in 'nice -n 5 rm y' 'nice -n5 rm y' 'nice --adjustment 5 rm y' 'nice --adjustment=5 rm y' \
+         'env -u V rm y' 'env -uV rm y' 'env --unset V rm y' 'env -C /tmp rm y' \
+         'env -i -u V FOO=1 rm y' 'env -- rm y' 'stdbuf -o L rm y' 'stdbuf -oL -e 0 rm y' \
+         'xargs -n 1 rm < list' 'xargs -I {} rm {} < list' 'strace -o log rm y' \
+         'exec -a name rm y' 'watch -n 1 rm y' 'timeout 5 rm y' 'timeout -s KILL 5 rm y' \
+         'timeout --signal=KILL -k 1 5 sudo ls' 'env -S "rm y"' 'env -S "-i rm" y' \
+         'env --split-string="FOO=1 rm y"' 'nice --bogus 5 rm y' 'env -Z V rm y' \
+         'stdbuf -Q 0 rm y'; do
+  expect "floor denies after launcher options: $c" 2 "$BLOCK_MSG" pi_hook bash "$c"
+done
+for c in 'nice -n 5 ls' 'env -u V grep rm file' 'env -i grep rm file' 'timeout 5 grep rm file' \
+         'stdbuf -oL grep rm file' 'xargs -n 1 echo rm < list' 'env -S "grep rm" file'; do
+  expect "floor allows after launcher options: $c" 0 "" pi_hook bash "$c"
+done
+
+# Check policy decisions rather than the removed scanner's intermediate segments.
+for c in '{ rm y; }' '! rm y' '>out rm y' '"rm" y' '\rm y' '/bin/rm y' \
+         $'cat <<\'end(value)\'\nbody\nend(value)\nrm y' \
+         $'cat <<"E\\"OF"\nbody\nE"OF\nrm y' \
+         $'cat <<\'\'\nbody\n\nrm y' "cat <<\$'end'"$'\nbody\nend\nrm y' $'é; rm y'; do
+  expect "floor finds a static command word: $c" 2 "$BLOCK_MSG" pi_hook bash "$c"
+done
+for c in $'cat <<\'end(value)\'\nrm y\nend(value)\nprintf done' \
+         $'cat <<\'\'\nrm y\n\nprintf done' $'printf \'a\\\nb\'' $'echo "x\\\ny"'; do
+  expect "floor ignores shell data: $c" 0 "" pi_hook bash "$c"
+done
+for c in ') cat <<E' ')) cat <<E'; do
+  expect "floor rejects incomplete syntax: $c" 2 'Could not parse' pi_hook bash "$c"
+done
+mkdir "$TEMP_DIR/unconfigured-home"
+expect "floor reports missing parser without blocking or installing" 0 'Bash check inactive' \
+  env HOME="$TEMP_DIR/unconfigured-home" node --experimental-strip-types --no-warnings \
+  "$TEMP_DIR/pi-driver.mjs" "$EXT" "$TEMP_DIR/repo" bash 'echo hello'
+expect "one startup hint covers both missing parsers" 0 'not installed: Markdown, Bash' \
+  env HOME="$TEMP_DIR/unconfigured-home" node --experimental-strip-types --no-warnings \
+  "$TEMP_DIR/pi-driver.mjs" "$EXT" "$TEMP_DIR/repo" bash 'echo hello' startup
+if [ "$(grep -c 'install-guard-parsers.py' "$TEMP_DIR/out")" -eq 1 ] &&
+   [ ! -s "$TEMP_DIR/err" ] && [ ! -e "$TEMP_DIR/unconfigured-home/.local" ]; then
+  pass
+else
+  fail "startup hint repeated, caused stderr output, or installed something"
+fi
+expect "configured startup is quiet" 0 '' \
+  node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" "$EXT" "$TEMP_DIR/repo" bash 'echo hello' startup
+if [ ! -s "$TEMP_DIR/out" ] && [ ! -s "$TEMP_DIR/err" ]; then pass; else fail "unexpected configured startup hint"; fi
+partial="$TEMP_DIR/unconfigured-home/.local/share/ddprof/guard-parsers"
+mkdir -p "$partial"
+cp -R "$HOME/.local/share/ddprof/guard-parsers/sh-syntax-0.8.7" "$partial/"
+rm "$partial/sh-syntax-0.8.7/main.wasm"
+expect "a missing WASM asset is not a Bash syntax error" 0 'Bash check inactive' \
+  env HOME="$TEMP_DIR/unconfigured-home" node --experimental-strip-types --no-warnings \
+  "$TEMP_DIR/pi-driver.mjs" "$EXT" "$TEMP_DIR/repo" bash 'echo hello'
+expect "floor names the blocked segment" 2 'Blocked `rm -f y`' pi_hook bash 'cd x && rm -f y'
+
+# The checkout's settings never widen or narrow the floor: origin/main's apply.
+python3 - <<'PY'
+import json
+p = ".claude/settings.json"
+with open(p) as fh:
+    d = json.load(fh)
+d["permissions"]["deny"] = ["Bash(ls:*)"]
+with open(p, "w") as fh:
+    json.dump(d, fh)
+PY
+expect "floor ignores a checkout that drops rm" 2 "$BLOCK_MSG" pi_hook bash 'rm y'
+expect "floor ignores a checkout that adds ls" 0 "" pi_hook bash 'ls'
+expect "floor allows everything outside a checkout with origin/main" 0 "" pi_hook bash 'rm y' "$TEMP_DIR/nofloor"
+
+# A failed floor read is never cached: once origin/main becomes readable, the floor
+# applies in the same cwd whose earlier read failed. A transient git error must
+# disable the floor for one call, not for the session.
+mkdir -p "$TEMP_DIR/nofetch/.claude" && cd "$TEMP_DIR/nofetch"
+git init -q -b main
+git config user.email t@example.com && git config user.name t
+cp "$ROOT/.claude/settings.json" .claude/settings.json
+git add .claude/settings.json && git commit -q -m floor
+git remote add origin "$TEMP_DIR/origin.git"
+expect "floor retries a failed lookup in the same instance" 2 "$BLOCK_MSG" \
+  node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
+  "$EXT" "$TEMP_DIR/nofetch" bash 'rm y' fetch-between-calls
+
+echo "$TESTS tests, $FAILED failed"
+[ "$FAILED" -eq 0 ]
