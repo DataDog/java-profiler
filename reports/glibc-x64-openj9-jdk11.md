@@ -5,7 +5,7 @@ title: glibc-x64-openj9-jdk11
 
 ## glibc-x64-openj9-jdk11 - ✅ PASS
 
-**Date:** 2026-12-20 13:14:00 EST
+**Date:** 2026-12-20 13:25:37 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: glibc-x64-openj9-jdk11
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 34 |
-| Sample Rate | 0.57/sec |
-| Health Score | 36% |
-| Threads | 10 |
+| CPU Samples | 31 |
+| Sample Rate | 0.52/sec |
+| Health Score | 32% |
+| Threads | 7 |
 | Allocations | 0 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 6 |
-| Sample Rate | 0.10/sec |
-| Health Score | 6% |
-| Threads | 5 |
+| CPU Samples | 5 |
+| Sample Rate | 0.08/sec |
+| Health Score | 5% |
+| Threads | 4 |
 | Allocations | 0 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 13-13 cores)</summary>
 
 ```
-1797790191 13
-1797790196 13
-1797790201 13
-1797790206 13
-1797790211 13
-1797790216 13
-1797790221 13
-1797790226 13
-1797790231 13
-1797790236 13
-1797790241 13
-1797790246 13
-1797790251 13
-1797790256 13
-1797790261 13
-1797790266 13
-1797790271 13
-1797790276 13
-1797790281 13
-1797790286 13
+1797790868 13
+1797790873 13
+1797790878 13
+1797790883 13
+1797790888 13
+1797790893 13
+1797790898 13
+1797790903 13
+1797790908 13
+1797790913 13
+1797790918 13
+1797790923 13
+1797790928 13
+1797790933 13
+1797790938 13
+1797790943 13
+1797790948 13
+1797790953 13
+1797790958 13
+1797790963 13
 ```
 </details>
 
