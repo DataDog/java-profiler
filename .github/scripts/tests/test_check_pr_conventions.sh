@@ -404,5 +404,22 @@ Tests pass.
 expect "a comment after an unmatched backtick stays comment-hidden" 0 \
   "$UNMATCHED_MD" '["human_review:recommended"]' alice
 
+# --- author tier (PROF-17246 calibration) ---
+expect "author tier: label agrees with the tier statement" 0 \
+  "$(full '- **Human review assessment:** Author self-review: the change is docs-only with hermetic tests')" \
+  '["human_review:author"]' alice
+expect_grep "author tier: bare tier name is not a reason" "must include a reason" \
+  "$(full '- **Human review assessment:** Author self-review')" \
+  '["human_review:author"]' alice
+expect "author tier: because-clause after the tier name counts" 0 \
+  "$(full '- **Human review assessment:** Author self-review because the change is comment-only')" \
+  '["human_review:author"]' alice
+expect_grep "author tier: waiver without recommended is rejected" "human_review:waived" \
+  "$(full '- **Human review assessment:** Author review is sufficient because the change is docs-only')" \
+  '["human_review:author", "human_review:waived"]' alice
+expect_grep "unknown human_review label is rejected" "unknown human_review label" \
+  "$(full '- **Human review assessment:** Recommended. Docs only.')" \
+  '["human_review:recommended", "human_review:bogus"]' alice
+
 echo "$TESTS tests, $FAILED failed"
 [ "$FAILED" -eq 0 ]

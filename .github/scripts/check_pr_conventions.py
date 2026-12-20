@@ -107,6 +107,11 @@ def _label_level(token):
     return name if name in ("mandatory", "recommended", "author") else "recommended"
 
 
+# "Author self-review" is the author tier's full name; the continuation after the tier
+# word is part of the name, never a justification.
+TIER_CONTINUATION = re.compile(r"^\s*self[- ]review\b[\s:—–-]*", re.IGNORECASE)
+
+
 def fence_delimiter(line, opener=""):
     """Return a valid opening or closing marker for the current fence state."""
     match = FENCE.match(line)
@@ -253,8 +258,8 @@ def normalize_level(label_token, word_token):
 def parse_human_review(lines):
     """Parse Human review assessment(s) from scanned lines inside Additional Notes.
 
-    Returns (level, errors) where level is 'mandatory', 'recommended', 'none', or None
-    when missing/invalid/conflicting.
+    Returns (level, errors) where level is 'mandatory', 'recommended', 'author',
+    'none', or None when missing/invalid/conflicting.
     """
     errors = []
     levels = []
@@ -283,6 +288,11 @@ def parse_human_review(lines):
             # handlers (label human_review:mandatory).") — keep both sides; the shared
             # cleanup below drops a parenthetical that merely echoes the label.
             remainder = rest[: m_label.start()] + rest[m_label.end() :]
+        if level == "author":
+            # "Author self-review" is the tier's full name; without stripping the
+            # continuation the parser counts "self-review" as the justification and a
+            # bare tier name passes as reasoned.
+            remainder = TIER_CONTINUATION.sub("", remainder, count=1)
         levels.append(level)
         # A parenthetical echo naming a different level states two different review
         # levels ("Required (human_review:recommended)"); reject it instead of silently
@@ -408,6 +418,14 @@ def validate(body, labels):
             % (", ".join(unknown), ", ".join(sorted(HUMAN_REVIEW_LABELS)))
         )
     known_hr = hr_labels & HUMAN_REVIEW_LABELS
+    if "human_review:waived" in hr_labels and "human_review:recommended" not in known_hr:
+        # Same rule as check_human_review_labels.py: waived is only valid alongside
+        # recommended, so a tier change away from recommended needs the human to
+        # remove the waiver first — the hook fails here rather than diverging from CI.
+        violations.append(
+            "human_review:waived requires human_review:recommended; have a human "
+            "remove the waiver before changing the review tier."
+        )
     if len(known_hr) > 1:
         violations.append(
             "conflicting human_review assessment labels: %s are set."
