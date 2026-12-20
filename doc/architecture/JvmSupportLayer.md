@@ -337,7 +337,10 @@ Caveats:
   (`hotspot/hotspotStackFrame.h`).
 - **Stub unwind tables.** `StubUnwindInfo` exists only on aarch64. On x64,
   `unwindStub()` ignores the `info` argument (`hotspot/hotspotStackFrame.h`,
-  comment on `unwindStub`). The analyzer derives an exact rule only for code whose entry state it has proven: straight-line code from the stub entry, the return point of an in-stub call, or code after a `br` in a blob flagged `multi_entry` (I2C/C2I adapters). Code reached through an unproven edge, such as code after a `br` in any other blob or an `ADR` target, falls back instead of guessing.
+  comment on `unwindStub`). The analyzer checks whether incoming branches agree on
+  the stack state at a target. It marks unsupported ranges so `unwindStub()` can
+  fall back to name-based heuristics. Code after an indirect branch normally falls
+  back; `multi_entry` blobs can contain separately analyzed entries.
 - **`klassRegistry` is not signal-safe.** Every operation takes an internal
   mutex and calls JNI (`hotspot/klassRegistry.h`, class comment). It is used
   from the redefinition hooks and at dump time, never from a signal handler.

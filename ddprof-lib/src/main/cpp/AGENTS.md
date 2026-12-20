@@ -65,7 +65,10 @@ small and put frame arrays in the pre-allocated per-stripe `CallTraceBuffer`. Ma
 async-signal-unsafe functions with `DEBUG_ASSERT_NOT_IN_SIGNAL()` (`signalSafety.h`,
 active in debug and ASan builds).
 
-**Signal-handler skeleton.** `ErrnoPreserver` is the first local of the installed `sa_sigaction` entry function (wall clock: `sharedSignalHandler`, not the inner `signalHandler` helpers) and precedes every origin check, including PerfEvents' `si_code <= 0` bail. New or changed handlers follow the shared skeleton in
+**Signal-handler skeleton.** Save `errno` in the installed `sa_sigaction` entry point,
+not in an inner helper (wall clock: `sharedSignalHandler`). A rejection before any
+profiler work, such as PerfEvents' `si_code <= 0` return, does not need a guard.
+New or changed handlers follow the shared skeleton in
 [ProfilingEngines.md](/doc/architecture/ProfilingEngines.md#common-signal-handler-contract):
 `ErrnoPreserver` as the first local → origin check (`OS::shouldProcessSignal()` with a
 `SignalCookie`; forward foreign signals via `OS::forwardForeignSignal()`) →
@@ -232,7 +235,7 @@ before any JNI down-call, context snapshot copy or stack capture, and classify s
 (e.g. a slot's ownership) once per call instead of re-validating it through a second helper. On per-event paths
 (context enter/exit, park/block hooks, thread start/end, `JavaCritical_*` entry points)
 the common no-op case takes no mutex, runs no CAS loop and writes no cache line another
-thread reads: test with a plain load first and write only when the state changes.
+thread reads: use a load with the required memory ordering and write only when state changes.
 
 **C++ exceptions.** Never write `throw`/`try`/`catch`: an uncaught exception escaping
 through a JVMTI callback terminates the JVM, and a try/catch frame on a pthread-cancel or
@@ -242,8 +245,9 @@ task fails on any exception keyword in native sources outside the checker's exce
 (the rule and its failure-handling convention: root `AGENTS.md`, "C++ exceptions").
 
 **Concurrent data structure iteration.** Publish concurrent arrays pointer-first, as
-`CodeCacheArray::add()` does (CAS-reserve a slot, release-store the pointer, then advance
-`count()`), so every index < `count()` is non-NULL. An array whose writer bumps the count
+`CodeCacheArray::add()` does: reserve a slot, release-store its pointer, wait for earlier
+reservations to publish, then advance `count()`. Readers get a non-NULL pointer at every
+index below `count()`. An array whose writer bumps the count
 before storing the pointer can expose NULL slots: NULL-check every slot, and never advance an
 iteration cursor past a NULL gap — stop at the first NULL so missing entries are retried.
 

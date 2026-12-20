@@ -209,9 +209,9 @@ C++ engine `ddprof-lib/src/main/cpp/` (implementation-specific code under `hotsp
   new branch in concurrency, eviction, overflow and aging logic. Tests that exercise only
   an empty or trivial state, and manual runs, do not count. Each test must assert its
   claim (no print-only checks), fail if the behavior it names is removed, and not
-  duplicate another test's assertions. Tests must fail fast on missing data: assert that
-  JFR fields and accessors the event requires are non-null before any loop, and cover
-  every event field and code path the feature writes. See [TestWritingRules](doc/reference/TestWritingRules.md)
+  duplicate another test's coverage. Tests must fail fast on missing data: check
+  required JFR fields and accessors before use, and cover every event field and code
+  path the feature writes. See [TestWritingRules](doc/reference/TestWritingRules.md)
   for how to verify test coverage.
 - Bug fixes need a test in the same PR, not a follow-up: it fails before the fix and
   passes after. Native-only fixes need a gtest in `ddprof-lib/src/test/cpp`. Assert that

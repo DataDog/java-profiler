@@ -128,10 +128,10 @@ job log.
 **Workflows:** `.github/workflows/ci.yml` (PRs and pushes) and
 `.github/workflows/nightly.yml`, both calling the reusable `test_workflow.yml`
 
-**Action pinning:** every workflow `uses:` reference pins a full commit SHA (org
-policy: version tags are mutable); never replace it with a tag such as `@v4`. Steps of
-one action (e.g. codeql-action `init`/`analyze`) stay on the same SHA. Dependabot bumps
-them, and its PRs auto-merge when CI passes (`dependabot-automerge.yml`).
+**Action pinning:** pin remote `uses:` references to a full commit SHA, not a mutable
+version tag. Local reusable workflows use a relative path with no ref. Pin steps of
+one action, such as CodeQL `init` and `analyze`, to the same SHA. The scheduled
+`dependabot-automerge.yml` workflow attempts to merge Dependabot PRs.
 
 **Gradle task:** `:ddprof-test:test<Config>` (or `:ddprof-test:testSlow<Config>` for
 slow tests), with `-Pskip-gtest` in the nightly runs
