@@ -115,11 +115,17 @@ class HtmlLinks(HTMLParser):
                           if key in ("href", "src") and value is not None)
 
     def handle_starttag(self, tag, attrs):
+        # the opening tag's own src/href are read before raw-text mode starts, but
+        # tag-like text inside the body of an open raw-text element never renders
+        if self._raw:
+            return
         self._read_attrs(tag, attrs)
         if tag in _RAW_TEXT_ELEMENTS:
             self._raw = tag
 
     def handle_startendtag(self, tag, attrs):
+        if self._raw:
+            return
         self._read_attrs(tag, attrs)
 
     def handle_endtag(self, tag):

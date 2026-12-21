@@ -103,10 +103,16 @@ with tempfile.TemporaryDirectory() as path:
     installed, = root.glob("sh-syntax-*/lib/index.js")
     assert installed.read_bytes() == content
     # a manifest from the successful install lets a warm run verify without fetching
-    assert installed_matches(shell_destination(root))
+    installer["write_manifest"](shell_destination(root), shell_destination(root),
+                                ("sha512", installer["SHELL_SHA512"]))
+    assert installed_matches(shell_destination(root), ("sha512", installer["SHELL_SHA512"]))
+    # a manifest claiming a different archive fails the warm check
+    (shell_destination(root) / ".ddprof-verified").write_text(
+        "archive sha512 wrong\n", encoding="utf-8")
+    assert not installed_matches(shell_destination(root), ("sha512", installer["SHELL_SHA512"]))
     # a damaged cached file reports the mismatch instead of reading it whole
     installed.write_bytes(b"x" * (installer["ASSET_LIMIT"] + 10))
-    assert not installed_matches(shell_destination(root))
+    assert not installed_matches(shell_destination(root), ("sha512", installer["SHELL_SHA512"]))
     with tempfile.TemporaryDirectory(dir=root) as stage:
         try:
             install_shell(good, root, Path(stage))
@@ -116,7 +122,7 @@ with tempfile.TemporaryDirectory() as path:
             raise AssertionError("the installer accepted a changed installation")
     # a missing manifest never verifies
     (shell_destination(root) / ".ddprof-verified").unlink()
-    assert not installed_matches(shell_destination(root))
+    assert not installed_matches(shell_destination(root), ("sha512", installer["SHELL_SHA512"]))
     with tempfile.TemporaryDirectory(dir=root) as stage:
         try:
             install_shell(good, root, Path(stage))

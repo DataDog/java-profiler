@@ -54,10 +54,18 @@ const LAUNCHERS: Record<string, Launcher> = {
   // one: it marks names for export and never runs them. The interpreters matter most:
   // bash/sh/zsh -c and eval re-parse their operand as shell, so a static denied
   // command inside them is as real as a bare one.
-  bash: { flags: "eirsuvxB", values: "cO", shell: "c", optional: "l",
+  // login (-l) and zsh's -s are flags: an optional-value misreading ends the
+  // short-group scan and hides a later -c
+  bash: { flags: "eirsuvxBl", values: "cO", shell: "c",
     long: { norc: "flag", noprofile: "flag", rcfile: "value", posix: "flag" } },
   sh: { flags: "eirsuvx", values: "c", shell: "c" },
-  zsh: { flags: "efikrsvxCG", values: "co", shell: "c", optional: "s" },
+  zsh: { flags: "efikrsvxCGs", values: "co", shell: "c" },
+  dash: { flags: "eirsuvx", values: "c", shell: "c" },
+  ksh: { flags: "eirsuvx", values: "c", shell: "c" },
+  mksh: { flags: "eirsuvx", values: "c", shell: "c" },
+  ash: { flags: "eirsuvx", values: "c", shell: "c" },
+  yash: { flags: "eefgilnrsuvx", values: "c", shell: "c" },
+  fish: { flags: "dghiNnpqvV", values: "cC", shell: "c" },
   sudo: { flags: "bEHiKknsSvVA", values: "gpurtTu", assigns: true, optional: "lhD",
     long: { login: "flag", shell: "flag", "preserve-env": "optional", edit: "flag",
       "reset-timestamp": "flag", validate: "flag", stdin: "flag", "non-interactive": "flag",
@@ -244,8 +252,9 @@ function decodeAnsiC(value: string): string | null {
       i += hex.length;
       const code = parseInt(hex, 16);
       // fromCodePoint keeps astral code points (\U0001xxxx) intact where
-      // fromCharCode would truncate them
-      out += code <= 0x10ffff ? String.fromCodePoint(code) : "";
+      // fromCharCode would truncate them; beyond Unicode fails closed
+      if (code > 0x10ffff || Number.isNaN(code)) return null;
+      out += String.fromCodePoint(code);
       continue;
     }
     if (next >= "0" && next <= "7") {
@@ -392,17 +401,71 @@ function launcherOption(spec: Launcher, word: string): { words: number; key?: st
   return { words: 1 };
 }
 
-// A launcher option whose value is a shell command string (sh/bash/zsh -c, su -c,
-// flock -c, eval operands): every token is a potential command, so shell separators
-// and quotes split the string before each token is checked against the deny list.
-// A conservative over-block on a quoted phrase is acceptable; a missed separator is
-// not.
+// Split a shell command string the way sh reads command boundaries: quotes
+// concatenate (r''m is one word, rm), backslashes escape, and an unquoted ; & |
+// starts a new simple command. Only the first word of each segment is a command;
+// the rest are its arguments, so an argument that merely names a denied command
+// is not one. Command substitutions stay outside the floor, like computed words.
+function shellStringCommands(value: string): string[] {
+  const commands: string[] = [];
+  let current = "";
+  let quote: string | null = null;
+  let escaped = false;
+  // three states: afterSeparator (the next word is a command), collecting (inside
+  // the command word), done (only separators matter now)
+  let afterSeparator = true;
+  let collecting = false;
+  const push = () => {
+    if (current) commands.push(current);
+    current = "";
+    collecting = false;
+    afterSeparator = true;
+  };
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i]!;
+    if (escaped) {
+      if (collecting || afterSeparator) current += ch;
+      collecting = true;
+      afterSeparator = false;
+      escaped = false;
+      continue;
+    }
+    if (ch === "\\" && quote !== "'") {
+      escaped = true;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) quote = null;
+      else if (collecting || afterSeparator) current += ch;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      if (collecting || afterSeparator) quote = ch;
+      continue;
+    }
+    if (ch === ";" || ch === "&" || ch === "|" || ch === "\n") {
+      push();
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      collecting = false;
+      continue;
+    }
+    if (collecting || afterSeparator) {
+      current += ch;
+      collecting = true;
+      afterSeparator = false;
+    }
+  }
+  push();
+  return commands;
+}
+
 function deniedShellString(value: string, denied: Set<string>): string | undefined {
-  for (const token of value.split(/[\s;&|`$()<>'"{}]+/)) {
-    if (!token) continue;
-    const command = basename(token);
-    if (denied.has(token)) return token;
+  for (const command of shellStringCommands(value)) {
+    const base = basename(command);
     if (denied.has(command)) return command;
+    if (denied.has(base)) return base;
   }
   return undefined;
 }
@@ -438,7 +501,7 @@ function deniedCall(args: Word[], denied: Set<string>): string | undefined {
     if (command === "eval") {
       for (const arg of args.slice(i)) {
         const operand = literal(arg.parts);
-        if (operand === null) break; // computed operand remains outside the floor
+        if (operand === null) continue; // computed operand outside the floor; later ones are not
         const hit = deniedShellString(operand, denied);
         if (hit) return hit;
       }

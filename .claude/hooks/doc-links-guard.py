@@ -15,12 +15,14 @@ verify this adapter; the digest covers only the checker it selects.
 import hashlib
 import json
 import os
+import select
 import shutil
 import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 _MD_EXTS = (".md", ".markdown")
 # Digest-pinned checker: a modified checker is never executed (an untrusted branch
@@ -28,7 +30,7 @@ _MD_EXTS = (".md", ".markdown")
 # copy runs only when it matches this digest; otherwise origin/main's blob runs if it
 # matches; otherwise the check is skipped with a diagnostic. Update the digest whenever
 # utils/check-doc-links.py changes (test_doc_links_guard.sh fails on drift).
-CHECKER_SHA256 = "009f73f40927cdbb06b8c29b874ef775f2c24b2b784d224005f31da2394bb56b"
+CHECKER_SHA256 = "97fac692b531fa4e0bb28076d6c8de004fc2c2f631590caccbf79e9d26d4af18"
 TRUSTED_REF = "refs/remotes/origin/main"
 CHECKER_TIMEOUT = 15  # seconds; the checker bounds its own git calls to 10s
 # The checker scripts stay orders of magnitude below this; anything larger is treated
@@ -171,23 +173,45 @@ def _checker_file(root):
 
 
 def _trusted_blob(root):
-    """origin/main's checker blob, read under a wall-clock deadline so a stalled git
-    show cannot hold the hook past the checker's own timeout. The read itself is
-    bounded by git's output for one blob; an oversized result is rejected by the
-    length check before its digest is verified."""
+    """origin/main's checker blob, read with a hard byte cap under a wall-clock
+    deadline so a stalled or oversized git show can neither hang the hook nor exhaust
+    its memory before the digest check."""
     try:
         proc = subprocess.Popen(
             ["git", "-C", root, "show", TRUSTED_REF + ":utils/check-doc-links.py"],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     except OSError:
         return None
+    # select with the remaining budget bounds each wait; os.read returns whatever the
+    # pipe holds, so a slow-drip git still ends when the deadline passes
+    deadline = time.monotonic() + 10
+    chunks = []
+    fd = proc.stdout.fileno()
     try:
-        blob, _ = proc.communicate(timeout=10)
-    except subprocess.TimeoutExpired:
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            ready, _, _ = select.select([fd], [], [], remaining)
+            if not ready:
+                break  # deadline expired
+            chunk = os.read(fd, 1 << 16)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            if sum(len(c) for c in chunks) > _CHECKER_SIZE_LIMIT:
+                break  # oversized: rejected by the length check below
+    except OSError:
+        chunks = []
+    try:
         proc.kill()
-        proc.communicate()
+        proc.communicate(timeout=5)
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        pass
+    if not chunks:
         return None
-    if proc.returncode != 0 or blob is None or len(blob) > _CHECKER_SIZE_LIMIT:
+    blob = b"".join(chunks)
+    if len(blob) > _CHECKER_SIZE_LIMIT:
         return None
     if hashlib.sha256(blob).hexdigest() != CHECKER_SHA256:
         return None

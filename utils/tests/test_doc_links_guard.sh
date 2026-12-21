@@ -312,6 +312,10 @@ expect "checker: an alias to an ignored untracked document is not scanned repo-w
   python3 "$TEMP_REPO/utils/check-doc-links.py" --root "$TEMP_REPO"
 rm "$TEMP_REPO/alias-doc.md" "$TEMP_REPO/scratch/ignored-doc.md"
 
+# --- regression: tag-like text inside a raw-text body is still suppressed ---
+expect "claude: an inner tag inside a textarea is not checked" 0 "" \
+  claude_repo '{"tool_name":"Write","tool_input":{"file_path":"'"$TEMP_REPO"'/guide.md","content":"<textarea><a href=\"absent-inner.md\">x</a></textarea>\n"}}'
+
 # --- F-82c49f502f81: the pathspec mode is explicit, never inherited ---
 expect "checker: GIT_LITERAL_PATHSPECS=1 does not break the targeted lookup" 0 "" \
   bash -c "printf '[x](note(1).md)\\n' | GIT_LITERAL_PATHSPECS=1 python3 -I '$TEMP_REPO/utils/check-doc-links.py' --root '$TEMP_REPO' --check-file guide.md"
@@ -389,6 +393,19 @@ chmod +x "$TEMP_DIR/bin-stall/python3"
 export BROKEN_WRITE
 expect "claude: a stalled checker is reported without blocking" 0 "checker timed out" \
   bash -c "printf '%s' \"\$BROKEN_WRITE\" | env PATH='$TEMP_DIR/bin-stall:$PATH' CLAUDE_PROJECT_DIR='$TEMP_REPO' timeout 30 '$PY3' '$ROOT/.claude/hooks/doc-links-guard.py'"
+
+# --- the trusted-ref fallback is deadline-bounded: a stalled git cannot hang the hook ---
+cp "$TEMP_REPO/utils/check-doc-links.py" "$TEMP_DIR/checker4.bak"
+printf '# tampered-stall\n' >> "$TEMP_REPO/utils/check-doc-links.py"
+mkdir -p "$TEMP_DIR/bin-stallgit"
+printf '#!/bin/sh\nsleep 60\n' > "$TEMP_DIR/bin-stallgit/git"
+chmod +x "$TEMP_DIR/bin-stallgit/git"
+TESTS=$((TESTS + 1))
+RC=0
+printf '%s' "$BROKEN_WRITE" | env PATH="$TEMP_DIR/bin-stallgit:$PATH" CLAUDE_PROJECT_DIR="$TEMP_REPO" timeout 30 "$PY3" "$ROOT/.claude/hooks/doc-links-guard.py" \
+  >"$TEMP_DIR/out" 2>"$TEMP_DIR/err" || RC=$?
+if [ "$RC" -eq 0 ] && grep -qF "no checker matching the pinned digest" "$TEMP_DIR/err"; then pass; else fail "claude: a stalled trusted-ref git did not fail fast: rc=$RC ($(head -1 "$TEMP_DIR/err"))"; fi
+cp "$TEMP_DIR/checker4.bak" "$TEMP_REPO/utils/check-doc-links.py"
 
 # --- F-b956b64c1100: the configured hook is registered for every edit tool ---
 TESTS=$((TESTS + 1))
@@ -493,7 +510,8 @@ exact.unlink()
 print("hook boundary fixtures passed")
 PY
 TESTS=$((TESTS + 1))
-if [ $? -eq 0 ]; then pass; else fail "hook boundary fixtures failed"; fi
+rc=$?
+if [ "$rc" -eq 0 ]; then pass; else fail "hook boundary fixtures failed (rc=$rc)"; fi
 
 # --- pi adapter: tool_call handler, block returns {block:true} ---
 if node --experimental-strip-types --no-warnings -e '' >/dev/null 2>&1; then

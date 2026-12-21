@@ -73,18 +73,25 @@ def wheel_matches(wheel, digest):
     return len(data) <= ASSET_LIMIT and hashlib.sha256(data).digest() == digest
 
 
-def installed_matches(installation):
+def installed_matches(installation, pinned_archive):
     """Verify an existing installation against a manifest of its file digests; the
     manifest is written by a previous successful install, so a warm runner skips the
-    download entirely and a damaged cache reports the normal mismatch diagnostic."""
+    download entirely and a damaged cache reports the normal mismatch diagnostic.
+    The manifest names the archive digest it mirrors; a manifest claiming any other
+    archive fails the check, so the warm path stays tied to the pinned download."""
     manifest = installation / ".ddprof-verified"
     if not manifest.is_file():
         return False
     try:
+        lines = [line for line in manifest.read_text(encoding="utf-8").splitlines() if line]
+        # the manifest lives beside the parsers it verifies: a writer who can rewrite
+        # either already controls what the hooks execute, so the pin documents which
+        # archive the manifest claims to mirror rather than defending against that
+        if lines[0] != f"archive {pinned_archive[0]} {pinned_archive[1]}":
+            return False
         expected = {name: digest for name, digest in
-                    (line.rsplit(" ", 1) for line in
-                     manifest.read_text(encoding="utf-8").splitlines() if line)}
-    except (OSError, ValueError):
+                    (line.rsplit(" ", 1) for line in lines[1:])}
+    except (OSError, ValueError, IndexError):
         return False
     installed = {p.relative_to(installation).as_posix() for p in installation.rglob("*")
                  if p.is_file() and p.name != ".ddprof-verified"}
@@ -103,8 +110,8 @@ def installed_matches(installation):
     return True
 
 
-def write_manifest(installation, stage):
-    lines = []
+def write_manifest(installation, stage, pinned_archive):
+    lines = [f"archive {pinned_archive[0]} {pinned_archive[1]}"]
     for path in sorted(stage.rglob("*")):
         # the manifest never lists itself: the verification compares the installed
         # set against the expected names
@@ -146,7 +153,7 @@ def install_shell(data, root, temporary):
         stage.rename(destination)
     # the manifest enumerates the installed directory: after the rename the stage
     # path no longer exists, and a fresh install must not leave an empty manifest
-    write_manifest(destination, destination)
+    write_manifest(destination, destination, ("sha512", SHELL_SHA512))
 
 
 def main():
@@ -169,7 +176,7 @@ def main():
             if not args.markdown_only:
                 # a manifest from a previous install re-verifies without any registry
                 # request; otherwise the archive is fetched and compared as before
-                if not installed_matches(shell_destination(root)):
+                if not installed_matches(shell_destination(root), ("sha512", SHELL_SHA512)):
                     data = download(SHELL_URL, "sha512", base64.b64decode(SHELL_SHA512))
                     install_shell(data, root, temporary)
     except (OSError, ValueError, tarfile.TarError) as exc:

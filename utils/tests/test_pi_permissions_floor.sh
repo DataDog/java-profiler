@@ -116,6 +116,16 @@ done
 for c in "bash -c 'ls -la'" "sh -c 'ls'" "eval 'ls -la'" "su -c 'ls -la'"; do
   expect "floor allows harmless interpreters and shell strings: $c" 0 "" pi_hook bash "$c"
 done
+for c in "dash -c 'rm y'" "ksh -c 'rm y'" "mksh -c 'rm y'" "ash -c 'rm y'" "yash -c 'rm y'" \
+         "bash -lc 'rm y'" "bash -lc 'rm y' y" \
+         "su -c '\\rm y'" "su -c \"r''m y\"" "bash -c 'true || rm y'" \
+         "eval \"\$X\" rm y" "eval \"\$(true)\" rm y"; do
+  expect "floor denies escaped/quoted/computed shell strings: $c" 2 "$BLOCK_MSG" pi_hook bash "$c"
+done
+for c in "bash -c 'grep rm file'" "bash -c 'echo rm && echo done'" "bash -lc 'ls -la'" \
+         "bash -c '\\ls'" "fish -c 'ls -la'"; do
+  expect "floor allows argument words and escaped harmless commands: $c" 0 "" pi_hook bash "$c"
+done
 
 # Launcher options that take a value skip it, so the denied command after it is still
 # found; an option a launcher's table lacks makes every later literal word a candidate.
