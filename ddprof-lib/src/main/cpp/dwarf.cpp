@@ -469,8 +469,16 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
   const int data_align = cie.data_align;
   const u32 record_flags = recordFlags(cie);
 
-  // Row-count watermark: a record-framing failure rolls the table back to it.
-  const int base_count = _count;
+  // Rollback state for a framing failure: the row watermark, plus a copy of
+  // the row at base_count - 1 -- addRecord() coalescing (_prev->loc == loc)
+  // rewrites that row in place, so restoring the count alone would leak the
+  // discarded record's rule into the previous record's boundary row.
+  const bool has_base_prev = _prev != NULL && _count > 0;
+  const RowRollback rollback = {
+      _count,
+      has_base_prev,
+      has_base_prev ? *_prev : FrameDesc(),
+  };
 
   u32 cfa_reg = DW_REG_SP;
   int cfa_off = EMPTY_FRAME_SIZE;
@@ -494,44 +502,44 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
       case DW_CFA_advance_loc1:
         addRecord(loc, cfa_reg, cfa_off, fp_off, pc_off, record_flags);
         if ((size_t)(end - _ptr) < 1) {
-          return discardTruncatedRecord(base_count);
+          return discardTruncatedRecord(rollback);
         }
         loc += get8() * code_align;
         break;
       case DW_CFA_advance_loc2:
         addRecord(loc, cfa_reg, cfa_off, fp_off, pc_off, record_flags);
         if ((size_t)(end - _ptr) < 2) {
-          return discardTruncatedRecord(base_count);
+          return discardTruncatedRecord(rollback);
         }
         loc += get16() * code_align;
         break;
       case DW_CFA_advance_loc4:
         addRecord(loc, cfa_reg, cfa_off, fp_off, pc_off, record_flags);
         if ((size_t)(end - _ptr) < 4) {
-          return discardTruncatedRecord(base_count);
+          return discardTruncatedRecord(rollback);
         }
         loc += get32() * code_align;
         break;
       case DW_CFA_offset_extended: {
         u32 reg;
         if (!getLeb(end, reg)) {
-          return discardTruncatedRecord(base_count);
+          return discardTruncatedRecord(rollback);
         }
         switch (reg) {
         case DW_REG_FP: {
           u32 off;
-          if (!getLeb(end, off)) return discardTruncatedRecord(base_count);
+          if (!getLeb(end, off)) return discardTruncatedRecord(rollback);
           fp_off = off * data_align;
           break;
         }
         case DW_REG_PC: {
           u32 off;
-          if (!getLeb(end, off)) return discardTruncatedRecord(base_count);
+          if (!getLeb(end, off)) return discardTruncatedRecord(rollback);
           pc_off = off * data_align;
           break;
         }
         default:
-          if (!skipLeb(end)) return discardTruncatedRecord(base_count);
+          if (!skipLeb(end)) return discardTruncatedRecord(rollback);
         }
         break;
       }
@@ -540,7 +548,7 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         // For the return-address column both mean "as on entry": still in LR on aarch64.
         u32 reg;
         if (!getLeb(end, reg)) {
-          return discardTruncatedRecord(base_count);
+          return discardTruncatedRecord(rollback);
         }
         if (reg == DW_REG_FP) {
           fp_off = DW_SAME_FP;
@@ -552,7 +560,7 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
       case DW_CFA_undefined: {
         u32 reg;
         if (!getLeb(end, reg)) {
-          return discardTruncatedRecord(base_count);
+          return discardTruncatedRecord(rollback);
         }
         if (reg == DW_REG_FP) {
           fp_off = DW_SAME_FP;
@@ -562,7 +570,7 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
       case DW_CFA_register: {
         u32 reg;
         if (!getLeb(end, reg) || !skipLeb(end)) {
-          return discardTruncatedRecord(base_count);
+          return discardTruncatedRecord(rollback);
         }
         if (reg == DW_REG_PC) {
           pc_off = DW_PC_UNTRACKED;
@@ -584,7 +592,7 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
       case DW_CFA_def_cfa: {
         u32 reg, off;
         if (!getLeb(end, reg) || !getLeb(end, off)) {
-          return discardTruncatedRecord(base_count);
+          return discardTruncatedRecord(rollback);
         }
         cfa_reg = reg;
         cfa_off = off;
@@ -593,7 +601,7 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
       case DW_CFA_def_cfa_register: {
         u32 reg;
         if (!getLeb(end, reg)) {
-          return discardTruncatedRecord(base_count);
+          return discardTruncatedRecord(rollback);
         }
         cfa_reg = reg;
         break;
@@ -601,7 +609,7 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
       case DW_CFA_def_cfa_offset: {
         u32 off;
         if (!getLeb(end, off)) {
-          return discardTruncatedRecord(base_count);
+          return discardTruncatedRecord(rollback);
         }
         cfa_off = off;
         break;
@@ -612,7 +620,7 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         // length or an overrunning payload discards the record as a whole.
         u32 len;
         if (!getLeb(end, len) || len > (size_t)(end - _ptr)) {
-          return discardTruncatedRecord(base_count);
+          return discardTruncatedRecord(rollback);
         }
         cfa_reg = len == sizeof(PLT_CFA_EXPRESSION) &&
                           memcmp(_ptr, PLT_CFA_EXPRESSION, sizeof(PLT_CFA_EXPRESSION)) == 0
@@ -628,30 +636,30 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         // next record's bytes before the length check could restore _ptr.
         u32 reg, len;
         if (!getLeb(end, reg) || !getLeb(end, len) || !skipBytes(len, end)) {
-          return discardTruncatedRecord(base_count);
+          return discardTruncatedRecord(rollback);
         }
         break;
       }
       case DW_CFA_offset_extended_sf: {
         u32 reg;
         if (!getLeb(end, reg)) {
-          return discardTruncatedRecord(base_count);
+          return discardTruncatedRecord(rollback);
         }
         switch (reg) {
         case DW_REG_FP: {
           int off;
-          if (!getSLeb(end, off)) return discardTruncatedRecord(base_count);
+          if (!getSLeb(end, off)) return discardTruncatedRecord(rollback);
           fp_off = off * data_align;
           break;
         }
         case DW_REG_PC: {
           int off;
-          if (!getSLeb(end, off)) return discardTruncatedRecord(base_count);
+          if (!getSLeb(end, off)) return discardTruncatedRecord(rollback);
           pc_off = off * data_align;
           break;
         }
         default:
-          if (!skipLeb(end)) return discardTruncatedRecord(base_count);
+          if (!skipLeb(end)) return discardTruncatedRecord(rollback);
         }
         break;
       }
@@ -659,7 +667,7 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         u32 reg;
         int off;
         if (!getLeb(end, reg) || !getSLeb(end, off)) {
-          return discardTruncatedRecord(base_count);
+          return discardTruncatedRecord(rollback);
         }
         cfa_reg = reg;
         cfa_off = off * data_align;
@@ -668,7 +676,7 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
       case DW_CFA_def_cfa_offset_sf: {
         int off;
         if (!getSLeb(end, off)) {
-          return discardTruncatedRecord(base_count);
+          return discardTruncatedRecord(rollback);
         }
         cfa_off = off * data_align;
         break;
@@ -678,13 +686,13 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         // Neither operand changes a rule this parser tracks; both are skipped,
         // bounded by the record.
         if (!skipLeb(end) || !skipLeb(end)) {
-          return discardTruncatedRecord(base_count);
+          return discardTruncatedRecord(rollback);
         }
         break;
       case DW_CFA_val_expression: {
         u32 reg;
         if (!getLeb(end, reg)) {
-          return discardTruncatedRecord(base_count);
+          return discardTruncatedRecord(rollback);
         }
         if (reg == DW_REG_PC) {
           int off;
@@ -692,7 +700,7 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
           case EXPR_TRUNCATED:
             // The length or payload crossed the record boundary: the record is
             // malformed, so no row derived from it can be published.
-            return discardTruncatedRecord(base_count);
+            return discardTruncatedRecord(rollback);
           case EXPR_MALFORMED:
             break;  // expression-local failure: the rule stays unchanged
           case EXPR_OK:
@@ -704,7 +712,7 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         } else {
           u32 len;
           if (!getLeb(end, len) || !skipBytes(len, end)) {
-            return discardTruncatedRecord(base_count);
+            return discardTruncatedRecord(rollback);
           }
         }
         break;
@@ -715,7 +723,7 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
 #endif
       case DW_CFA_GNU_args_size:
         if (!skipLeb(end)) {
-          return discardTruncatedRecord(base_count);
+          return discardTruncatedRecord(rollback);
         }
         break;
       default:
@@ -730,7 +738,7 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
     case DW_CFA_offset: {
       u32 off;
       if (!getLeb(end, off)) {
-        return discardTruncatedRecord(base_count);
+        return discardTruncatedRecord(rollback);
       }
       switch (op & 0x3f) {
       case DW_REG_FP:
@@ -756,12 +764,15 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
   return true;
 }
 
-bool DwarfParser::discardTruncatedRecord(int base_count) {
+bool DwarfParser::discardTruncatedRecord(const RowRollback &rollback) {
   Log::warn("Truncated DWARF instruction in %s", _name);
-  _count = base_count;
+  _count = rollback.base_count;
   // _prev may point into a buffer freed by a realloc inside addRecordRaw(), so
   // it is recomputed from the current _table rather than restored by value.
-  _prev = base_count > 0 ? &_table[base_count - 1] : NULL;
+  _prev = rollback.base_count > 0 ? &_table[rollback.base_count - 1] : NULL;
+  if (rollback.has_prev) {
+    _table[rollback.base_count - 1] = rollback.prev;
+  }
   return false;
 }
 

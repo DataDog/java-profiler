@@ -305,10 +305,17 @@ class DwarfParser {
     // staged for it is discarded and no rule derived from it is published.
     bool parseInstructions(u32 loc, const char* end, const CieInfo& cie);
     ExpressionStatus parseExpression(const char *end, int &out);
-    // On a framing failure: logs, restores the row count staged by the current
-    // record to `base_count`, and returns false for
-    // `return discardTruncatedRecord(base_count)`.
-    bool discardTruncatedRecord(int base_count);
+    // Rollback state for a record whose staged rows are discarded: the row
+    // count at parseInstructions() entry, plus a copy of the row at
+    // base_count - 1, which addRecord() coalescing rewrites in place.
+    struct RowRollback {
+        int base_count;
+        bool has_prev;
+        FrameDesc prev;
+    };
+    // On a framing failure: logs, restores the staged rows from `rollback`,
+    // and returns false for `return discardTruncatedRecord(rollback)`.
+    bool discardTruncatedRecord(const RowRollback &rollback);
 
     void addRecord(u32 loc, u32 cfa_reg, int cfa_off, int fp_off, int pc_off, u32 flags);
     FrameDesc* addRecordRaw(u32 loc, int cfa, int fp_off, int pc_off, u32 flags);

@@ -1593,6 +1593,22 @@ TEST(DwarfEhFrame, PcValExpressionOffsetBeyondTaggedRangeIsRejected) {
     delete dwarf;
 }
 
+// An offset below -2^30 is rejected by the lower bound of the tagged-range
+// check: at -2^30 - 1 the tagged encoding would decode to a different value.
+TEST(DwarfEhFrame, PcValExpressionOffsetBelowTaggedRangeIsRejected) {
+    DwarfParser* dwarf = parseProgram(
+        concat({0x16, static_cast<uint8_t>(DW_REG_PC), 6, OP_BREG_PC,
+                0xff, 0xff, 0xff, 0xff, 0x7b},  // -2^30 - 1
+               ADVANCE_THEN_STATE_CHANGE));
+    ASSERT_TRUE(hasLoc(dwarf->table(), dwarf->count(), SKIP_TEST_RANGE_START));
+    EXPECT_EQ(fpOffAtLoc(dwarf->table(), dwarf->count(), SKIP_TEST_RANGE_START), DW_SAME_FP)
+        << "an offset below the tagged range must not be published";
+    EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), SKIP_TEST_RANGE_START + 40))
+        << "decoding must resume at the expression end";
+    free(dwarf->table());
+    delete dwarf;
+}
+
 // Expression arithmetic that leaves the tagged range (INT_MAX + 1) is rejected:
 // the in-range operands alone do not make the result publishable.
 TEST(DwarfEhFrame, PcValExpressionArithmeticOutOfRangeIsRejected) {
@@ -1611,7 +1627,8 @@ TEST(DwarfEhFrame, PcValExpressionArithmeticOutOfRangeIsRejected) {
 // ---------------------------------------------------------------------------
 // Ordinary CFI operands are bounded by the record end like expression lengths:
 // an operand cut off by the record end is a framing failure and the FDE
-// publishes no rows, on both the linear and the indexed path.
+// publishes no rows. Both FDE readers share parseInstructions(), so the linear
+// path shown here covers the indexed one too.
 // ---------------------------------------------------------------------------
 
 // Appends an FDE whose last byte is `opcode` (its operand would have to come
@@ -1630,7 +1647,12 @@ static void appendFdeEndingInOpcode(std::vector<uint8_t>& buf, uint8_t opcode) {
 // though the advance_loc row for the initial state was already emitted: the
 // next record's first byte (0x12) must not decode as the operand.
 TEST(DwarfEhFrame, TruncatedCfiOperandDiscardsStagedRows) {
-    for (uint8_t opcode : {0x02, 0x03, 0x04, 0x0e}) {  // advance_loc1/2/4, def_cfa_offset
+    for (uint8_t opcode :
+         {0x02, 0x03, 0x04, 0x0e,  // advance_loc1/2/4, def_cfa_offset
+          0x86,                    // DW_CFA_offset, FP register
+          0x12, 0x13,              // def_cfa_sf, def_cfa_offset_sf
+          0x14,                    // val_offset
+          0x2e}) {                 // GNU_args_size
         SCOPED_TRACE(testing::Message() << "opcode " << static_cast<int>(opcode));
         std::vector<uint8_t> buf;
         appendCieWithCodeAlign(buf, 4);
@@ -1647,6 +1669,47 @@ TEST(DwarfEhFrame, TruncatedCfiOperandDiscardsStagedRows) {
         free(dwarf->table());
         delete dwarf;
     }
+}
+
+// A discarded record whose first row coalesced into the previous FDE's closing
+// sentinel must not leak its rule into that row: addRecord() rewrites the row
+// at the rollback watermark in place when the previous sentinel's location
+// equals this record's range_start, so the discard restores its contents.
+TEST(DwarfEhFrame, TruncatedRecordCoalescedIntoPreviousSentinelRestoresIt) {
+    std::vector<uint8_t> buf;
+    appendCieWithCodeAlign(buf, 4);
+    // FDE1 at pcrel 21: rows at 21 and 61, closing sentinel at 21 + 100 = 121.
+    appendFdeWithAdvances(buf, 0, 100, 10, 5);
+    // FDE2: its range_start (pcrel field offset + 78) is exactly FDE1's
+    // sentinel location, so FDE2's first staged row coalesces into (rewrites)
+    // that sentinel row. The trailing truncated def_cfa_offset then discards
+    // every row staged for FDE2.
+    uint32_t fde2_pcrel_offset = static_cast<uint32_t>(buf.size()) + 8;
+    uint32_t cie_id_field_offset = fde2_pcrel_offset - 4;
+    put32(buf, 15);
+    put32(buf, cie_id_field_offset);        // CIE starts at offset 0
+    put32(buf, 121 - fde2_pcrel_offset);    // pcrel: range_start = 121
+    put32(buf, 100);
+    put8(buf, 0x02);                        // DW_CFA_advance_loc1
+    put8(buf, 10);                          // stages a row at 121
+    put8(buf, 0x0e);                        // DW_CFA_def_cfa_offset, operand cut off
+    uint32_t fde3_offset = static_cast<uint32_t>(buf.size());
+    appendFdeWithAdvances(buf, 0, 100, 10, 5);
+    appendTerminator(buf);
+    DwarfParser* dwarf = parseBuf(buf);
+    // The sentinel FDE1 published at its range end (= FDE2's range_start) must
+    // survive FDE2's discard with FDE1's own CFA, not FDE2's rule.
+    ASSERT_TRUE(hasLoc(dwarf->table(), dwarf->count(), 121));
+    for (int i = 0; i < dwarf->count(); i++) {
+        if (dwarf->table()[i].loc == 121) {
+            EXPECT_EQ(dwarf->table()[i].cfa & 0xff, static_cast<uint32_t>(DW_REG_FP))
+                << "FDE1's sentinel row must keep FDE1's CFA after FDE2 is discarded";
+        }
+    }
+    EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), fde3_offset + 8 + 40))
+        << "the FDE after the truncated one must still be parsed";
+    free(dwarf->table());
+    delete dwarf;
 }
 
 // The register operand of DW_CFA_expression is bounded by the record like the
