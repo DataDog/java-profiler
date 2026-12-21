@@ -482,6 +482,34 @@ TEST_F(ReferenceChainsRecordingBoundaryTest, StopResetsPriorityLaneDedupeSet) {
     tracker->stop();
 }
 
+// stop() must release the expand lanes' buffer capacity and empty the anchor index with
+// its paired views and counters: the tracker singleton outlives recordings, so a retained
+// span would hold a deep search's peak until the JVM exits.
+TEST_F(ReferenceChainsRecordingBoundaryTest, StopReleasesLaneBuffersAndAnchorIndex) {
+    Arguments args;
+    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=64"));
+    ReferenceChainTracker *tracker = ReferenceChainTracker::instance();
+    ASSERT_FALSE(tracker->start(args));
+    // Grow the priority lane past RingFifo's initial capacity so the capacity assertion
+    // below cannot pass on a buffer stop() never had to release.
+    for (jlong tag = 1; tag <= 2048; tag++) {
+        ReferenceChainsTestAccessor::pushPriorityExpand(tag);
+    }
+    ReferenceChainsTestAccessor::indexAnchorForRotationForTest(1, 7);
+    EXPECT_GT(ReferenceChainsTestAccessor::pendingExpandCapacityForTest(), (size_t)0);
+    EXPECT_EQ((size_t)1, ReferenceChainsTestAccessor::anchorIndexSizeForTest());
+
+    tracker->stop();
+
+    EXPECT_EQ((size_t)0, ReferenceChainsTestAccessor::pendingExpandCapacityForTest());
+    EXPECT_EQ((size_t)0, ReferenceChainsTestAccessor::anchorIndexSizeForTest());
+    EXPECT_EQ((size_t)0, ReferenceChainsTestAccessor::anchorOwnClassTagsSizeForTest());
+    EXPECT_EQ((size_t)0, ReferenceChainsTestAccessor::durableAnchorCountForTest());
+
+    tracker->start(args);
+    tracker->stop();
+}
+
 TEST_F(ReferenceChainsRecordingBoundaryTest, NoStaleFrontierIdsAfterRecordingBoundary) {
     Arguments args;
     ASSERT_FALSE(args.parse("referencechains=true"));

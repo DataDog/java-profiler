@@ -1478,6 +1478,12 @@ public:
                                    t->_priority_expand.end());
     }
 
+    // Backing-buffer capacity of the priority lane - 0 once stop()'s release has swapped
+    // the buffer out, so a test can tell an emptied lane from a released one.
+    static size_t pendingExpandCapacityForTest() {
+        return ReferenceChainTracker::instance()->_priority_expand.capacity();
+    }
+
     // Report a root without running a whole pass, so its scheduling effect can
     // be checked independently of the ordinary rotation collectors.
     static jvmtiIterationControl reportHeapRootForTest(

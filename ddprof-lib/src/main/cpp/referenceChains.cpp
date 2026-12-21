@@ -457,16 +457,29 @@ void ReferenceChainTracker::stop() {
   // The BFS thread is joined (checked on entry), so no scope is live; the epoch bump keeps any stale token from replaying against the reused tags.
   _anchor_observations.reset();
 
-  // Recording-boundary buffer release (LivenessTracker's stop-release pattern): the
-  // singleton outlives recordings, so a deep search's peak allocations would otherwise
-  // outlive it. Tag release is unchanged - still gated on the next start()'s terminal
-  // check, per the search-teardown comment above.
-  _static_anchor_sidecar.clear();
-  _static_anchor_sidecar.shrink_to_fit();
-  _pending_expand.release();
-  _priority_expand.release();
-  // The set mirrors the priority lane's contents.
-  _priority_expand_set.clear();
+  // Recording-boundary release of the expand lanes' FIFO buffers, the anchor sidecar span
+  // and the anchor index/own-class-tag views (LivenessTracker's stop-release pattern): the
+  // singleton outlives recordings, so they would otherwise retain a deep search's peak.
+  // Tag release is unchanged - still gated on the next start()'s terminal check, per the
+  // search-teardown comment above. Under _engine_lock: the test seams' readers iterate
+  // these containers holding it, and joining the BFS thread does not exclude them (the
+  // lock is recursive, so a nested acquisition stays legal).
+  {
+    MutexLocker engine_guard(_engine_lock);
+    _static_anchor_sidecar.clear();
+    _static_anchor_sidecar.shrink_to_fit();
+    _pending_expand.release();
+    _priority_expand.release();
+    // The set mirrors the priority lane's contents.
+    _priority_expand_set.clear();
+    // The index and its paired views reset with the same intent as restartSearch()'s: a
+    // surviving index would retain the released tag span and answer stale anchor-tier
+    // queries until the next search rebuilds it.
+    _static_anchor_index.clear();
+    _static_anchor_own_class_tags.clear();
+    _static_anchor_indexed_count = 0;
+    _indexed_zero_class_tag_count = 0;
+  }
 
   // Do not disable GC notifications here - LivenessTracker follows the same rule: the JVMTI env
   // and its tracker singletons outlive start/stop recording cycles, even though LivenessTracker
