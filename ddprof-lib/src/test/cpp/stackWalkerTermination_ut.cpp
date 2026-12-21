@@ -6,9 +6,9 @@
 // Truncation reporting of HotspotSupport::walkVM over synthetic frame chains
 // deeper than max_depth, with walkFP/walkDwarf as the parity reference. No JVM
 // is attached: VMStructs is not initialised, so CodeHeap::contains() is false
-// and walkVM takes its native branch on every frame. Covers PROF-16879: a walk
-// that reached the depth limit must report truncated=true also when the first
-// recorded frame is unknown and the epilogue's dropUnknownLeaf() removes it.
+// and walkVM takes its native branch on every frame. A walk that reached the
+// depth limit must report truncated=true also when the first recorded frame is
+// unknown and the epilogue's dropUnknownLeaf() removes it.
 //
 // Frame layout used by all three walkers here: slot 0 holds the caller's fp,
 // slot FRAME_PC_SLOT holds the return address. FrameDesc::default_frame reads
@@ -234,8 +234,7 @@ TEST_P(StackWalkerTerminationTest, ChainDeeperThanMaxDepthIsTruncated) {
 
 // Every pc outside any library: walkVM takes its FP-chain fallback. The chain
 // continues far past max_depth, so a bounded result that is not flagged
-// truncated loses that fact (PROF-16879: walkVM failed here, walkFP/walkDwarf
-// passed).
+// truncated loses that fact; walkFP/walkDwarf flag the same chain.
 TEST_P(StackWalkerTerminationTest, UnresolvedDeepChainIsBoundedAndFlagged) {
     const int n = 5 * kMaxDepth;
     for (int i = 0; i < n; i++) {

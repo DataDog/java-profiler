@@ -1355,7 +1355,7 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
 
     // Captured before dropUnknownLeaf(): a walk that reached the limit records
     // max_depth + 1 frames, and dropping the unknown leaf brings the depth back
-    // to max_depth, which a post-drop check alone cannot see (PROF-16879).
+    // to max_depth, which a post-drop check alone cannot see.
     const bool reached_depth_limit = depth > max_depth;
 
     // Drop unknown leaf frame - it provides no useful information and breaks
