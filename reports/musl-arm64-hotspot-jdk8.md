@@ -5,7 +5,7 @@ title: musl-arm64-hotspot-jdk8
 
 ## musl-arm64-hotspot-jdk8 - ✅ PASS
 
-**Date:** 2026-12-21 12:23:29 EST
+**Date:** 2026-12-21 12:36:03 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: musl-arm64-hotspot-jdk8
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 105 |
-| Sample Rate | 1.75/sec |
-| Health Score | 109% |
-| Threads | 9 |
+| CPU Samples | 69 |
+| Sample Rate | 1.15/sec |
+| Health Score | 72% |
+| Threads | 12 |
 | Allocations | 0 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 28 |
-| Sample Rate | 0.47/sec |
-| Health Score | 29% |
-| Threads | 10 |
+| CPU Samples | 25 |
+| Sample Rate | 0.42/sec |
+| Health Score | 26% |
+| Threads | 5 |
 | Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (2 unique values: 59-64 cores)</summary>
+<summary>CPU Timeline (1 unique values: 59-59 cores)</summary>
 
 ```
-1797873189 59
-1797873194 59
-1797873199 59
-1797873204 59
-1797873209 59
-1797873214 59
-1797873219 59
-1797873224 59
-1797873229 59
-1797873234 59
-1797873239 59
-1797873244 59
-1797873249 59
-1797873254 59
-1797873259 59
-1797873264 64
-1797873269 64
-1797873274 59
-1797873279 59
-1797873284 59
+1797874259 59
+1797874264 59
+1797874269 59
+1797874274 59
+1797874279 59
+1797874284 59
+1797874289 59
+1797874294 59
+1797874299 59
+1797874304 59
+1797874309 59
+1797874314 59
+1797874319 59
+1797874324 59
+1797874329 59
+1797874334 59
+1797874339 59
+1797874344 59
+1797874349 59
+1797874354 59
 ```
 </details>
 
