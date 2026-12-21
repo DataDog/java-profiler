@@ -1306,40 +1306,44 @@ TEST(DwarfEhFrame, TruncatedFdeHeaderKeepsParsingLaterRecords) {
 }
 
 // An FDE whose header fits the record exactly -- the 8 bytes after the CIE
-// pointer are precisely range_start and range_len -- is accepted on both paths:
-// the header guard rejects only fewer bytes. Pairs with
+// pointer are precisely range_start and range_len -- is accepted on the linear
+// path: the header guard rejects only fewer bytes. Pairs with
 // TruncatedFdeHeaderKeepsParsingLaterRecords on the rejected side.
 TEST(DwarfEhFrame, FdeHeaderFittingTheRecordExactlyIsAccepted) {
-    for (bool hdr : {false, true}) {
-        SCOPED_TRACE(hdr ? "eh_frame_hdr path" : "linear path");
-        std::vector<uint8_t> body;
-        uint32_t cie_offset = static_cast<uint32_t>(body.size());
-        appendCieWithCodeAlign(body, 4);  // non-z CIE, 13 bytes
-        uint32_t fde_offset = static_cast<uint32_t>(body.size());
-        // length 12: cie_offset(4) + range_start(4) + range_len(4); nothing after.
-        put32(body, 12);
-        put32(body, fde_offset + 4 - cie_offset);
-        put32(body, 0);
-        put32(body, 100);
-        uint32_t range_start;
-        DwarfParser* dwarf;
-        if (hdr) {
-            std::vector<uint8_t> buf = buildEhFrameHdrImage(body, {fde_offset});
-            const char* base = reinterpret_cast<const char*>(buf.data());
-            dwarf = new DwarfParser("test", base, base, buf.size(), DwarfParser::EhFrameHdrTag{},
-                                    base + buf.size());
-            range_start = hdrSizeFor(1) + fde_offset + 8;
-        } else {
-            dwarf = parseBuf(body);
-            range_start = fde_offset + 8;
-        }
-        // The empty program emits its initial row and the range-end sentinel.
-        EXPECT_EQ(dwarf->count(), 2);
-        EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), range_start));
-        EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), range_start + 100));
-        free(dwarf->table());
-        delete dwarf;
-    }
+    std::vector<uint8_t> buf;
+    appendCieWithCodeAlign(buf, 4);  // non-z CIE, 13 bytes
+    uint32_t fde_offset = static_cast<uint32_t>(buf.size());
+    put32(buf, 12);  // cie_offset(4) + range_start(4) + range_len(4); nothing after
+    put32(buf, fde_offset + 4);
+    put32(buf, 0);
+    put32(buf, 100);
+    const char* base = reinterpret_cast<const char*>(buf.data());
+    DwarfParser dwarf("test", base, base, buf.size());
+    // The empty program emits its initial row and the range-end sentinel.
+    ASSERT_EQ(dwarf.count(), 2);
+    EXPECT_TRUE(hasLoc(dwarf.table(), dwarf.count(), fde_offset + 8));
+    EXPECT_TRUE(hasLoc(dwarf.table(), dwarf.count(), fde_offset + 8 + 100));
+    free(dwarf.table());
+}
+
+// The same exact fit on the .eh_frame_hdr path; the buffer outlives the parser.
+TEST(DwarfEhFrameHdr, FdeHeaderFittingTheRecordExactlyIsAccepted) {
+    std::vector<uint8_t> body;
+    appendCieWithCodeAlign(body, 4);  // non-z CIE, 13 bytes
+    uint32_t fde_offset = static_cast<uint32_t>(body.size());
+    put32(body, 12);
+    put32(body, fde_offset + 4);
+    put32(body, 0);
+    put32(body, 100);
+    std::vector<uint8_t> buf = buildEhFrameHdrImage(body, {fde_offset});
+    const char* base = reinterpret_cast<const char*>(buf.data());
+    DwarfParser dwarf("test", base, base, buf.size(), DwarfParser::EhFrameHdrTag{},
+                      base + buf.size());
+    uint32_t range_start = hdrSizeFor(1) + fde_offset + 8;
+    ASSERT_EQ(dwarf.count(), 2);
+    EXPECT_TRUE(hasLoc(dwarf.table(), dwarf.count(), range_start));
+    EXPECT_TRUE(hasLoc(dwarf.table(), dwarf.count(), range_start + 100));
+    free(dwarf.table());
 }
 
 // A record too short to hold the CIE id is skipped without being read as a CIE:
@@ -1371,9 +1375,10 @@ TEST(DwarfEhFrame, ShortRecordDoesNotClearTheActiveCie) {
     delete dwarf;
 }
 
-// An FDE whose CIE pointer does not reference the active CIE must not be decoded
-// against it: the factors and augmentation layout it would get belong to another
-// record. The record is skipped whole; a well-referencing FDE after it still parses.
+// An FDE whose CIE pointer does not name the CIE it would be decoded against
+// must be skipped: the reference is resolved on its own terms, and offset 1 is
+// not a CIE. The record is skipped whole; a well-referencing FDE after it
+// still parses.
 TEST(DwarfEhFrame, FdeNotReferencingTheActiveCieIsSkipped) {
     std::vector<uint8_t> buf;
     appendCieWithCodeAlign(buf, 4);  // non-z CIE at 0, 13 bytes
@@ -1393,6 +1398,33 @@ TEST(DwarfEhFrame, FdeNotReferencingTheActiveCieIsSkipped) {
     EXPECT_FALSE(hasLoc(dwarf->table(), dwarf->count(), bad_fde_offset + 8));
     EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), good_fde_offset + 8));
     EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), good_fde_offset + 8 + 10 * 4));
+    free(dwarf->table());
+    delete dwarf;
+}
+
+// Each FDE resolves the CIE its backward reference names, so a section with
+// two CIEs and one FDE per CIE decodes both with their own factors: the FDE
+// referencing the earlier CIE is not dropped, and neither inherits the other
+// CIE's factors.
+TEST(DwarfEhFrame, FdesReferencingDifferentCiesUseTheirOwnFactors) {
+    std::vector<uint8_t> buf;
+    appendCieWithCodeAlign(buf, 1);  // CIE A at 0, 13 bytes, code_align 1
+    uint32_t cie_b_offset = static_cast<uint32_t>(buf.size());
+    appendCieWithCodeAlign(buf, 4);  // CIE B, code_align 4
+
+    uint32_t fde_a_offset = static_cast<uint32_t>(buf.size());
+    appendFdeWithInstructions(buf, 0, 100, ADVANCE_THEN_STATE_CHANGE);
+    uint32_t fde_b_offset = static_cast<uint32_t>(buf.size());
+    appendFdeWithInstructions(buf, cie_b_offset, 100, ADVANCE_THEN_STATE_CHANGE);
+    appendTerminator(buf);
+    DwarfParser* dwarf = parseBuf(buf);
+    EXPECT_EQ(dwarf->count(), 6);
+    // FDE A resolves CIE A (code_align 1): the advance moves 10 * 1.
+    EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), fde_a_offset + 8 + 10));
+    EXPECT_FALSE(hasLoc(dwarf->table(), dwarf->count(), fde_a_offset + 8 + 10 * 4));
+    // FDE B resolves CIE B (code_align 4): the advance moves 10 * 4.
+    EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), fde_b_offset + 8 + 10 * 4));
+    EXPECT_FALSE(hasLoc(dwarf->table(), dwarf->count(), fde_b_offset + 8 + 10));
     free(dwarf->table());
     delete dwarf;
 }
