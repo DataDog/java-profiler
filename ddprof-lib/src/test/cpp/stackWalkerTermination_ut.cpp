@@ -1,0 +1,324 @@
+/*
+ * Copyright 2026, Datadog, Inc.
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+// Truncation reporting of HotspotSupport::walkVM over synthetic frame chains
+// deeper than max_depth, with walkFP/walkDwarf as the parity reference. No JVM
+// is attached: VMStructs is not initialised, so CodeHeap::contains() is false
+// and walkVM takes its native branch on every frame. Covers PROF-16879: a walk
+// that reached the depth limit must report truncated=true also when the first
+// recorded frame is unknown and the epilogue's dropUnknownLeaf() removes it.
+//
+// Frame layout used by all three walkers here: slot 0 holds the caller's fp,
+// slot FRAME_PC_SLOT holds the return address. FrameDesc::default_frame reads
+// the same two slots on x86_64 and Linux/aarch64; the test checks that
+// instead of assuming it.
+
+#include <gtest/gtest.h>
+#include <cstdint>
+#include <cstring>
+#include <ucontext.h>
+#include "arch.h"
+#include "codeCache.h"
+#include "dwarf.h"
+#include "event.h"
+#include "gtest_crash_handler.h"
+#include "hotspot/hotspotSupport.h"
+#include "libraries.h"
+#include "os.h"
+#include "profiler.h"
+#include "stackFrame.h"
+#include "stackWalker.h"
+#include "stackWalker.inline.h"
+#include "threadLocalData.inline.h"
+#include "vmEntry.h"
+
+// Friend of VM: walkVM asserts VM::isHotspot(), which only a JVM attach sets.
+class VMTestAccessor {
+  public:
+    static bool getHotspot() { return VM::_hotspot; }
+    static void setHotspot(bool v) { VM::_hotspot = v; }
+};
+
+// Friend of HotspotSupport: walkVM is private.
+class HotspotSupportTestAccessor {
+  public:
+    static int walkVM(void* ucontext, ASGCT_CallFrame* frames, int max_depth,
+                      StackWalkFeatures features, EventType event_type,
+                      int lock_index, bool* truncated) {
+        StackFrame frame(ucontext);
+        return HotspotSupport::walkVM(ucontext, frames, max_depth, features,
+                                      event_type, reinterpret_cast<const void*>(frame.pc()),
+                                      false, frame.sp(), frame.fp(), lock_index, truncated,
+                                      /*seeded_from_anchor=*/false);
+    }
+};
+
+namespace {
+
+constexpr char TEST_NAME[] = "StackWalkerTerminationTest";
+
+// Far above anything the loader maps. A cache without symbols and without a
+// build id: pcs inside it resolve to BCI_NATIVE_FRAME_REMOTE with a packed
+// pc_offset, pcs outside any library stay unknown (method_id == NULL).
+const char* const kLibBase = (const char*)0x5a6000000000ULL;
+const size_t kLibSpan = 0x10000;
+
+// Not covered by any library: drives walkVM's FP-chain fallback.
+const char* const kNoLibBase = (const char*)0x5a7000000000ULL;
+
+constexpr int kMaxDepth = 8;
+constexpr size_t kWords = 1024;
+constexpr size_t kStride = 4;  // words between planted frames
+
+enum class Walker { FP, DWARF, VM };
+
+const char* walkerName(Walker w) {
+    switch (w) {
+        case Walker::FP: return "walkFP";
+        case Walker::DWARF: return "walkDwarf";
+        case Walker::VM: return "walkVM";
+    }
+    return "?";
+}
+
+void ensureLibRegistered() {
+    static const bool registered = [] {
+        static CodeCache lib("termination_nosymbols", /*lib_index=*/-1,
+                             kLibBase, kLibBase + kLibSpan, /*image_base=*/kLibBase);
+        return Libraries::instance()->addLibraryForTest(&lib);
+    }();
+    ASSERT_TRUE(registered);
+}
+
+const void* pcAt(const char* base, int i) { return base + 0x100 + i * 0x10; }
+
+uintptr_t* frameAt(uintptr_t* scratch, int i) { return &scratch[16 + i * kStride]; }
+
+void plant(uintptr_t* frame, uintptr_t next_fp, const void* pc) {
+    frame[0] = next_fp;
+    frame[FRAME_PC_SLOT] = (uintptr_t)pc;
+}
+
+// Static on purpose: the walkers bound the chain by their own stack frame
+// (bottom = &local + MAX_WALK_SIZE, 1 MB) and by MAX_FRAME_SIZE above the
+// planted sp, so the chain must live in the image's low memory, not in a
+// gtest fixture, which new-allocates on the malloc heap far above the stack.
+uintptr_t scratch[kWords];
+
+class StackWalkerTerminationTestBase {
+  protected:
+    void setUpCommon() {
+        installGtestCrashHandler<TEST_NAME>();
+        ensureLibRegistered();
+        ProfiledThread::initCurrentThread();
+        ASSERT_NE(nullptr, ProfiledThread::current());
+        _orig_hotspot = VMTestAccessor::getHotspot();
+        VMTestAccessor::setHotspot(true);
+        _orig_segv = OS::replaceSigsegvHandler(Profiler::segvHandler);
+        _orig_bus = OS::replaceSigbusHandler(Profiler::busHandler);
+        memset(scratch, 0, sizeof(scratch));
+        // A walk that does not terminate kills the binary through the default
+        // SIGALRM action instead of hanging the run.
+        alarm(20);
+    }
+
+    void tearDownCommon() {
+        alarm(0);
+        OS::replaceSigsegvHandler(_orig_segv);
+        OS::replaceSigbusHandler(_orig_bus);
+        VMTestAccessor::setHotspot(_orig_hotspot);
+        ProfiledThread::release();
+        restoreDefaultSignalHandlers();
+    }
+
+  private:
+    bool _orig_hotspot = false;
+    SigAction _orig_segv = nullptr;
+    SigAction _orig_bus = nullptr;
+};
+
+struct WalkResult {
+    int depth;
+    bool truncated;
+};
+
+class StackWalkerTerminationTest : public StackWalkerTerminationTestBase,
+                                   public ::testing::TestWithParam<Walker> {
+  protected:
+    void SetUp() override { setUpCommon(); }
+    void TearDown() override { tearDownCommon(); }
+
+    WalkResult walk(Walker w, const void* leaf_pc, uintptr_t* start, int max_depth) {
+        ucontext_t uc{};
+#ifdef __APPLE__
+        _STRUCT_MCONTEXT64 mc{};
+        uc.uc_mcontext = &mc;
+#endif
+        StackFrame frame(&uc);
+        frame.pc() = (uintptr_t)leaf_pc;
+        frame.sp() = (uintptr_t)start;
+        frame.fp() = (uintptr_t)start;
+
+        WalkResult r{0, false};
+        if (w == Walker::VM) {
+            ASGCT_CallFrame frames[kWords];
+            StackWalkFeatures features{};
+            r.depth = HotspotSupportTestAccessor::walkVM(&uc, frames, max_depth, features,
+                                                         EXECUTION_SAMPLE, 0, &r.truncated);
+        } else {
+            const void* callchain[kWords];
+            StackContext java_ctx{};
+            r.depth = w == Walker::FP
+                ? StackWalker::walkFP(&uc, callchain, max_depth, &java_ctx, &r.truncated)
+                : StackWalker::walkDwarf(&uc, callchain, max_depth, &java_ctx, &r.truncated);
+        }
+        return r;
+    }
+};
+
+// Runs walkVM with an explicit frames buffer so tests can inspect it.
+// ALLOC_SAMPLE keeps details off (event_type > SOCKET_SAMPLE), so an unknown
+// leaf is recorded at frames[0] instead of being skipped by the anchor-recovery
+// fall-through — the only way to reach the epilogue's dropUnknownLeaf() with a
+// leaf in no library.
+WalkResult walkVmBuffered(EventType event_type, const void* leaf_pc, uintptr_t* start,
+                          int max_depth, ASGCT_CallFrame* frames, int /*frames_len*/) {
+    ucontext_t uc{};
+#ifdef __APPLE__
+    _STRUCT_MCONTEXT64 mc{};
+    uc.uc_mcontext = &mc;
+#endif
+    StackFrame frame(&uc);
+    frame.pc() = (uintptr_t)leaf_pc;
+    frame.sp() = (uintptr_t)start;
+    frame.fp() = (uintptr_t)start;
+
+    WalkResult r{0, false};
+    StackWalkFeatures features{};
+    r.depth = HotspotSupportTestAccessor::walkVM(&uc, frames, max_depth, features,
+                                                 event_type, 0, &r.truncated);
+    return r;
+}
+
+class StackWalkerTerminationVmTest : public StackWalkerTerminationTestBase,
+                                     public ::testing::Test {
+  protected:
+    void SetUp() override { setUpCommon(); }
+    void TearDown() override { tearDownCommon(); }
+};
+
+}  // namespace
+
+// The planted layout is the one the DWARF step reads, not an assumption.
+TEST(StackWalkerTerminationLayout, DefaultFrameReadsSlotZeroAndPcSlot) {
+    const FrameDesc& f = FrameDesc::default_frame;
+    ASSERT_EQ(DW_REG_FP, (int)(u8)f.cfa);
+    int cfa_off = f.cfa >> 8;
+    EXPECT_EQ(0, cfa_off + f.fp_off);
+    EXPECT_EQ((int)(FRAME_PC_SLOT * sizeof(void*)), cfa_off + f.pc_off);
+}
+
+// A well-formed resolved chain much deeper than max_depth: clamped and flagged,
+// identically on all three walkers. Baseline for the unresolved cases below.
+TEST_P(StackWalkerTerminationTest, ChainDeeperThanMaxDepthIsTruncated) {
+    const int n = 5 * kMaxDepth;
+    for (int i = 0; i < n; i++) {
+        plant(frameAt(scratch, i), (uintptr_t)frameAt(scratch, i + 1), pcAt(kLibBase, i + 1));
+    }
+    WalkResult r = walk(GetParam(), pcAt(kLibBase, 0), frameAt(scratch, 0), kMaxDepth);
+    EXPECT_EQ(kMaxDepth, r.depth);
+    EXPECT_TRUE(r.truncated);
+}
+
+// Every pc outside any library: walkVM takes its FP-chain fallback. The chain
+// continues far past max_depth, so a bounded result that is not flagged
+// truncated loses that fact (PROF-16879: walkVM failed here, walkFP/walkDwarf
+// passed).
+TEST_P(StackWalkerTerminationTest, UnresolvedDeepChainIsBoundedAndFlagged) {
+    const int n = 5 * kMaxDepth;
+    for (int i = 0; i < n; i++) {
+        plant(frameAt(scratch, i), (uintptr_t)frameAt(scratch, i + 1), pcAt(kNoLibBase, i + 1));
+    }
+    WalkResult r = walk(GetParam(), pcAt(kNoLibBase, 0), frameAt(scratch, 0), kMaxDepth);
+    EXPECT_LE(r.depth, kMaxDepth);
+    EXPECT_TRUE(r.truncated) << "the chain continues past max_depth";
+}
+
+// Leaf resolves, callers do not. frames[0] is then a known frame, so
+// dropUnknownLeaf() removes nothing and the limit check sees max_depth + 1.
+TEST_P(StackWalkerTerminationTest, ResolvedLeafUnresolvedCallersIsFlagged) {
+    const int n = 5 * kMaxDepth;
+    for (int i = 0; i < n; i++) {
+        plant(frameAt(scratch, i), (uintptr_t)frameAt(scratch, i + 1), pcAt(kNoLibBase, i + 1));
+    }
+    WalkResult r = walk(GetParam(), pcAt(kLibBase, 0), frameAt(scratch, 0), kMaxDepth);
+    EXPECT_LE(r.depth, kMaxDepth);
+    EXPECT_TRUE(r.truncated);
+}
+
+INSTANTIATE_TEST_SUITE_P(AllWalkers, StackWalkerTerminationTest,
+                         ::testing::Values(Walker::FP, Walker::DWARF, Walker::VM),
+                         [](const ::testing::TestParamInfo<Walker>& info) {
+                             return std::string(walkerName(info.param));
+                         });
+
+// An unknown leaf is dropped by the epilogue; the max_depth frames kept after
+// the drop are walked frames 2..max_depth+1, in order, and nothing is written
+// past frames[max_depth]. Resolved callers carry packed remote pc_offsets,
+// which pins the frame order and identity.
+TEST_F(StackWalkerTerminationVmTest, UnknownLeafDropKeepsWalkedFramesInOrder) {
+    const int n = 5 * kMaxDepth;
+    for (int i = 0; i < n; i++) {
+        plant(frameAt(scratch, i), (uintptr_t)frameAt(scratch, i + 1), pcAt(kLibBase, i + 1));
+    }
+
+    ASGCT_CallFrame frames[kWords];
+    const jmethodID kSentinel = (jmethodID)0x1;
+    for (size_t i = 0; i < kWords; i++) {
+        frames[i].bci = BCI_ERROR;
+        frames[i].method_id = kSentinel;
+    }
+
+    WalkResult r = walkVmBuffered(ALLOC_SAMPLE, pcAt(kNoLibBase, 0), frameAt(scratch, 0),
+                                  kMaxDepth, frames, kWords);
+
+    EXPECT_EQ(kMaxDepth, r.depth);
+    EXPECT_TRUE(r.truncated) << "the chain continues past max_depth";
+    for (int i = 0; i < kMaxDepth; i++) {
+        ASSERT_EQ(BCI_NATIVE_FRAME_REMOTE, frames[i].bci) << "frame " << i;
+        // Walked frame i+2 carries pc pcAt(kLibBase, i+1); the walk resolves
+        // the attribution pc (return address minus one) and packs its offset
+        // against the library's image base.
+        uintptr_t expected_offset = (uintptr_t)((const char*)attributionPC(pcAt(kLibBase, i + 1), true) - (const char*)kLibBase);
+        EXPECT_EQ(expected_offset,
+                  Profiler::RemoteFramePacker::unpackPcOffset((unsigned long)frames[i].method_id))
+            << "frame " << i;
+    }
+    for (size_t i = kMaxDepth + 1; i < kWords; i++) {
+        ASSERT_EQ(kSentinel, frames[i].method_id) << "slot " << i;
+        ASSERT_EQ(BCI_ERROR, frames[i].bci) << "slot " << i;
+    }
+}
+
+// Boundary: an unknown leaf on a stack of exactly max_depth frames ends the
+// walk below the limit. The drop leaves max_depth - 1 frames and the trace
+// must stay complete — guards against over-flagging every unknown-leaf walk.
+TEST_F(StackWalkerTerminationVmTest, UnknownLeafAtExactLimitIsNotFlagged) {
+    // kMaxDepth - 1 planted frames plus the unknown leaf: exactly kMaxDepth
+    // recorded frames. The last frame's fp is 0, so the chain ends the walk
+    // below the limit: no error frame, no depth-limit reach.
+    const int n = kMaxDepth - 1;
+    for (int i = 0; i < n; i++) {
+        uintptr_t next = i + 1 < n ? (uintptr_t)frameAt(scratch, i + 1) : 0;
+        plant(frameAt(scratch, i), next, pcAt(kNoLibBase, i + 1));
+    }
+
+    ASGCT_CallFrame frames[kWords];
+    WalkResult r = walkVmBuffered(ALLOC_SAMPLE, pcAt(kNoLibBase, 0), frameAt(scratch, 0),
+                                  kMaxDepth, frames, kWords);
+
+    EXPECT_EQ(kMaxDepth - 1, r.depth);
+    EXPECT_FALSE(r.truncated) << "the stack ends before the limit";
+}
