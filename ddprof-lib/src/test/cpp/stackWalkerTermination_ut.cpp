@@ -86,7 +86,8 @@ const char* walkerName(Walker w) {
 void ensureLibRegistered() {
     static const bool registered = [] {
         static CodeCache lib("termination_nosymbols", /*lib_index=*/-1,
-                             kLibBase, kLibBase + kLibSpan, /*image_base=*/kLibBase);
+                             kLibBase, (const char*)((uintptr_t)kLibBase + kLibSpan),
+                             /*image_base=*/kLibBase);
         return Libraries::instance()->addLibraryForTest(&lib);
     }();
     ASSERT_TRUE(registered);
@@ -115,11 +116,21 @@ uintptr_t scratch[kWords];
 class StackWalkerTerminationTestBase {
   protected:
     void setUpCommon() {
-        // Saved before installGtestCrashHandler() so the restore puts back the
-        // dispositions the binary ran with (e.g. ASan's), not the test handler.
-        _orig_segv = OS::replaceSigsegvHandler(Profiler::segvHandler);
-        _orig_bus = OS::replaceSigbusHandler(Profiler::busHandler);
+        // Full sigaction snapshots, saved before anything is installed: the
+        // teardown restore must put back the flags and mask the binary ran
+        // with (e.g. ASan's), not just a handler pointer. macOS's
+        // replaceSigbusHandler rewrites both SIGBUS and SIGSEGV, so the two
+        // saves must happen before either install.
+        struct sigaction sa;
+        ASSERT_EQ(0, sigaction(SIGSEGV, nullptr, &_orig_segv));
+        ASSERT_EQ(0, sigaction(SIGBUS, nullptr, &_orig_bus));
+        _handlers_saved = true;
+        // The gtest handler must precede the profiler handlers: during the
+        // walks SIGSEGV/SIGBUS belong to Profiler's crash protection, and a
+        // gtest install afterwards would _exit on the first walk fault.
         installGtestCrashHandler<TEST_NAME>();
+        OS::replaceSigsegvHandler(Profiler::segvHandler);
+        OS::replaceSigbusHandler(Profiler::busHandler);
         ensureLibRegistered();
         ProfiledThread::initCurrentThread();
         ASSERT_NE(nullptr, ProfiledThread::current());
@@ -129,16 +140,17 @@ class StackWalkerTerminationTestBase {
         // A walk that does not terminate kills the binary through the default
         // SIGALRM action instead of hanging the run.
         alarm(20);
-        // TearDown runs even when SetUp fails mid-way; nothing to undo before
-        // this point is torn down safely.
         _setup_done = true;
     }
 
     void tearDownCommon() {
         alarm(0);
+        if (_handlers_saved) {
+            sigaction(SIGSEGV, &_orig_segv, nullptr);
+            sigaction(SIGBUS, &_orig_bus, nullptr);
+            _handlers_saved = false;
+        }
         if (_setup_done) {
-            OS::replaceSigsegvHandler(_orig_segv);
-            OS::replaceSigbusHandler(_orig_bus);
             VMTestAccessor::setHotspot(_orig_hotspot);
             ProfiledThread::release();
         }
@@ -147,9 +159,10 @@ class StackWalkerTerminationTestBase {
 
   private:
     bool _setup_done = false;
+    bool _handlers_saved = false;
     bool _orig_hotspot = false;
-    SigAction _orig_segv = nullptr;
-    SigAction _orig_bus = nullptr;
+    struct sigaction _orig_segv {};
+    struct sigaction _orig_bus {};
 };
 
 struct WalkResult {
@@ -316,19 +329,28 @@ TEST_F(StackWalkerTerminationVmTest, UnknownLeafDropKeepsWalkedFramesInOrder) {
                   Profiler::RemoteFramePacker::unpackPcOffset((unsigned long)frames[i].method_id))
             << "frame " << i;
     }
+    // The stale slot past the kept frames still holds the last recorded frame
+    // (walked frame max_depth + 1): this is what distinguishes "recorded and
+    // dropped" from "never recorded" — a skipped leaf would shift every
+    // recorded frame down one and leave a different pc here.
+    EXPECT_EQ(BCI_NATIVE_FRAME_REMOTE, frames[kMaxDepth].bci);
+    EXPECT_EQ((uintptr_t)attributionPC(pcAt(kLibBase, kMaxDepth), true) - (uintptr_t)kLibBase,
+              Profiler::RemoteFramePacker::unpackPcOffset((unsigned long)frames[kMaxDepth].method_id));
     for (size_t i = kMaxDepth + 1; i < kWords; i++) {
         ASSERT_EQ(kSentinel, frames[i].method_id) << "slot " << i;
         ASSERT_EQ(BCI_ERROR, frames[i].bci) << "slot " << i;
     }
 }
 
-// Boundary: an unknown leaf on a stack of exactly max_depth frames ends the
-// walk below the limit. The drop leaves max_depth - 1 frames and the trace
+// Boundary: an unknown leaf on a stack that ends below the limit. The trace
 // must stay complete — guards against over-flagging every unknown-leaf walk.
-TEST_F(StackWalkerTerminationVmTest, UnknownLeafAtExactLimitIsNotFlagged) {
-    // kMaxDepth - 1 planted frames plus the unknown leaf: exactly kMaxDepth
-    // recorded frames. The last frame's fp is 0, so the chain ends the walk
-    // below the limit: no error frame, no depth-limit reach.
+// The exact-limit boundary (max_depth + 1 recorded, dropped to max_depth) is
+// pinned by UnknownLeafDropKeepsWalkedFramesInOrder and
+// UnresolvedDeepChainIsBoundedAndFlagged; how many frames a null-terminated
+// chain yields below the limit differs per platform (the step into the frame
+// whose fp is 0 fails on Linux, records on macOS), so this case asserts the
+// invariant, not an exact count.
+TEST_F(StackWalkerTerminationVmTest, UnknownLeafBelowLimitIsNotFlagged) {
     const int n = kMaxDepth - 1;
     for (int i = 0; i < n; i++) {
         uintptr_t next = i + 1 < n ? (uintptr_t)frameAt(scratch, i + 1) : 0;
