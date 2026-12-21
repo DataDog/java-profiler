@@ -11,6 +11,7 @@ from pathlib import Path, PurePosixPath
 import sys
 import tarfile
 import tempfile
+import threading
 from urllib.request import urlopen
 
 
@@ -23,15 +24,92 @@ WHEELS = (
 SHELL_URL = "https://registry.npmjs.org/sh-syntax/-/sh-syntax-0.8.7.tgz"
 SHELL_SHA512 = "zaJUdXFCbDFgtREm3KiqvX3dBlngGY0tumPzHvC5RqX67UuaBLIIZqb16MCbYLGyk5rPYrM+5FlghF+w6WdVUw=="
 ASSET_LIMIT = 8 << 20
+# A socket timeout bounds one read, not the transfer: a response dripping bytes every
+# few seconds would hold the installer open forever. The watchdog closes the response
+# when the whole download exceeds this budget.
+DOWNLOAD_BUDGET = 120
+COMPARE_CHUNK = 1 << 20
 
 
-def download(url, algorithm, digest):
+def download(url, algorithm, digest, budget=DOWNLOAD_BUDGET):
     """Check bytes before installing or unpacking anything from the response."""
     with urlopen(url, timeout=30) as response:
-        data = response.read(ASSET_LIMIT + 1)
+        watchdog = threading.Timer(budget, response.close)
+        watchdog.daemon = True
+        watchdog.start()
+        try:
+            data = response.read(ASSET_LIMIT + 1)
+        except OSError as exc:
+            raise ValueError(f"download exceeded its {budget}s budget for {url}: {exc}") from exc
+        finally:
+            watchdog.cancel()
     if len(data) > ASSET_LIMIT or hashlib.new(algorithm, data).digest() != digest:
         raise ValueError(f"size or digest mismatch for {url}")
     return data
+
+
+def files_match(left, right):
+    """Bounded-chunk comparison: a damaged or oversized cached file is reported as a
+    mismatch instead of being read whole into memory."""
+    with left.open("rb") as a, right.open("rb") as b:
+        while True:
+            ca = a.read(COMPARE_CHUNK)
+            cb = b.read(COMPARE_CHUNK)
+            if ca != cb:
+                return False
+            if not ca:
+                return True
+
+
+def wheel_matches(wheel, digest):
+    if not wheel.is_file():
+        return False
+    with wheel.open("rb") as fh:
+        data = fh.read(ASSET_LIMIT + 1)
+    return len(data) <= ASSET_LIMIT and hashlib.sha256(data).digest() == digest
+
+
+def installed_matches(installation):
+    """Verify an existing installation against a manifest of its file digests; the
+    manifest is written by a previous successful install, so a warm runner skips the
+    download entirely and a damaged cache reports the normal mismatch diagnostic."""
+    manifest = installation / ".ddprof-verified"
+    if not manifest.is_file():
+        return False
+    try:
+        expected = {name: digest for name, digest in
+                    (line.rsplit(" ", 1) for line in
+                     manifest.read_text(encoding="utf-8").splitlines() if line)}
+    except (OSError, ValueError):
+        return False
+    installed = {p.relative_to(installation).as_posix() for p in installation.rglob("*")
+                 if p.is_file() and p.name != ".ddprof-verified"}
+    if installed != set(expected):
+        return False
+    for name, digest in expected.items():
+        path = installation / name
+        if path.is_symlink():
+            return False
+        # a bounded read: an oversized or damaged cached file is a mismatch, never a
+        # full read into memory
+        data = path.open("rb").read(ASSET_LIMIT + 1)
+        if len(data) > ASSET_LIMIT or hashlib.sha256(data).hexdigest() != digest:
+            return False
+    return True
+
+
+def write_manifest(installation, stage):
+    lines = []
+    for path in sorted(stage.rglob("*")):
+        if path.is_file():
+            rel = path.relative_to(stage).as_posix()
+            lines.append(f"{rel} {hashlib.sha256(path.read_bytes()).hexdigest()}")
+    (installation / ".ddprof-verified").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def shell_destination(root):
+    name = "sh-syntax-" + SHELL_URL.rsplit("sh-syntax-", 1)[1].removesuffix(".tgz")
+    return root / name
 
 
 def install_shell(data, root, temporary):
@@ -52,12 +130,14 @@ def install_shell(data, root, temporary):
     destination = root / name
     if destination.exists():
         expected = {p.relative_to(stage) for p in stage.rglob("*") if p.is_file()}
-        installed = {p.relative_to(destination) for p in destination.rglob("*") if p.is_file()}
+        installed = {p.relative_to(destination) for p in destination.rglob("*")
+                     if p.is_file() and p.name != ".ddprof-verified"}
         if (expected != installed or any((destination / p).is_symlink() or
-                (destination / p).read_bytes() != (stage / p).read_bytes() for p in expected)):
+                not files_match(destination / p, stage / p) for p in expected)):
             raise ValueError(f"installed package differs; move {destination} aside and retry")
     else:
         stage.rename(destination)
+    write_manifest(destination, stage)
 
 
 def main():
@@ -70,12 +150,19 @@ def main():
         with tempfile.TemporaryDirectory(prefix="install-", dir=root) as path:
             temporary = Path(path)
             for url, digest in WHEELS:
-                wheel = temporary / url.rsplit("/", 1)[1]
-                wheel.write_bytes(download(url, "sha256", bytes.fromhex(digest)))
-                os.replace(wheel, root / wheel.name)
+                wheel = root / url.rsplit("/", 1)[1]
+                # a warm runner re-verifies the pinned digest of the installed wheel
+                # instead of reaching for the registry again
+                if not wheel_matches(wheel, bytes.fromhex(digest)):
+                    staged = temporary / wheel.name
+                    staged.write_bytes(download(url, "sha256", bytes.fromhex(digest)))
+                    os.replace(staged, wheel)
             if not args.markdown_only:
-                data = download(SHELL_URL, "sha512", base64.b64decode(SHELL_SHA512))
-                install_shell(data, root, temporary)
+                # a manifest from a previous install re-verifies without any registry
+                # request; otherwise the archive is fetched and compared as before
+                if not installed_matches(shell_destination(root)):
+                    data = download(SHELL_URL, "sha512", base64.b64decode(SHELL_SHA512))
+                    install_shell(data, root, temporary)
     except (OSError, ValueError, tarfile.TarError) as exc:
         print(f"guard parser setup: {exc}", file=sys.stderr)
         return 2

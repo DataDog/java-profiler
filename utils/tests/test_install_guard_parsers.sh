@@ -40,6 +40,47 @@ for size, accepted in ((limit, True), (limit + 1, False)):
             assert accepted, f"a {size}-byte payload above the cap was accepted"
             assert result == blob
 
+# The wall-clock budget closes the response even when each socket read keeps making
+# slow progress: a fake response that blocks in read() is closed by the watchdog and
+# the download fails with a budget diagnostic instead of hanging.
+import threading
+
+
+class SlowResponse:
+    def __init__(self):
+        self.closed = threading.Event()
+
+    def read(self, n):
+        # each read returns a byte after a nap; only close() breaks the loop
+        while not self.closed.wait(timeout=0.05):
+            pass
+        raise OSError("response closed by watchdog")
+
+    def close(self):
+        self.closed.set()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+        return False
+
+
+slow = SlowResponse()
+with patch.dict(download.__globals__, urlopen=lambda *a, **kw: slow):
+    try:
+        download("https://example.invalid/slow", "sha256", digest, budget=0.2)
+    except ValueError as exc:
+        assert "budget" in str(exc), f"unexpected budget failure: {exc}"
+        assert slow.closed.is_set(), "the watchdog did not close the response"
+    else:
+        raise AssertionError("the installer hung on a slow-drip response")
+
+# A fast download inside the budget is unaffected by the watchdog.
+with patch.dict(download.__globals__, urlopen=lambda *a, **kw: io.BytesIO(content)):
+    assert download("https://example.invalid/fixture", "sha256", digest, budget=30) == content
+
 
 def tarball(member, data=content):
     payload = io.BytesIO()
@@ -51,6 +92,8 @@ def tarball(member, data=content):
 
 
 install_shell = installer["install_shell"]
+installed_matches = installer["installed_matches"]
+shell_destination = installer["shell_destination"]
 with tempfile.TemporaryDirectory() as path:
     root = Path(path)
     good = tarball("package/lib/index.js")
@@ -59,7 +102,21 @@ with tempfile.TemporaryDirectory() as path:
             install_shell(good, root, Path(stage))
     installed, = root.glob("sh-syntax-*/lib/index.js")
     assert installed.read_bytes() == content
-    installed.write_bytes(b"not the package")
+    # a manifest from the successful install lets a warm run verify without fetching
+    assert installed_matches(shell_destination(root))
+    # a damaged cached file reports the mismatch instead of reading it whole
+    installed.write_bytes(b"x" * (installer["ASSET_LIMIT"] + 10))
+    assert not installed_matches(shell_destination(root))
+    with tempfile.TemporaryDirectory(dir=root) as stage:
+        try:
+            install_shell(good, root, Path(stage))
+        except ValueError as exc:
+            assert "installed package differs" in str(exc)
+        else:
+            raise AssertionError("the installer accepted a changed installation")
+    # a missing manifest never verifies
+    (shell_destination(root) / ".ddprof-verified").unlink()
+    assert not installed_matches(shell_destination(root))
     with tempfile.TemporaryDirectory(dir=root) as stage:
         try:
             install_shell(good, root, Path(stage))
