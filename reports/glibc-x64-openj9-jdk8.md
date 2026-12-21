@@ -5,7 +5,7 @@ title: glibc-x64-openj9-jdk8
 
 ## glibc-x64-openj9-jdk8 - ✅ PASS
 
-**Date:** 2026-12-21 11:29:05 EST
+**Date:** 2026-12-21 11:33:53 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: glibc-x64-openj9-jdk8
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 27 |
-| CPU Cores (end) | 48 |
+| CPU Cores (start) | 50 |
+| CPU Cores (end) | 55 |
 | Throttling | 0% |
 
 ### Test Results
@@ -38,36 +38,36 @@ title: glibc-x64-openj9-jdk8
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 15 |
-| Sample Rate | 0.25/sec |
-| Health Score | 16% |
-| Threads | 7 |
+| CPU Samples | 25 |
+| Sample Rate | 0.42/sec |
+| Health Score | 26% |
+| Threads | 4 |
 | Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (1 unique values: 27-27 cores)</summary>
+<summary>CPU Timeline (5 unique values: 49-59 cores)</summary>
 
 ```
-1797870197 27
-1797870202 27
-1797870207 27
-1797870212 27
-1797870217 27
-1797870222 27
-1797870227 27
-1797870232 27
-1797870237 27
-1797870242 27
-1797870247 27
-1797870252 27
-1797870257 27
-1797870262 27
-1797870267 27
-1797870272 27
-1797870277 27
-1797870282 27
-1797870287 27
-1797870292 27
+1797870282 50
+1797870287 50
+1797870292 50
+1797870297 50
+1797870302 50
+1797870307 59
+1797870312 59
+1797870317 49
+1797870322 49
+1797870327 55
+1797870332 55
+1797870337 53
+1797870342 53
+1797870347 53
+1797870352 53
+1797870357 53
+1797870362 53
+1797870367 55
+1797870372 55
+1797870377 55
 ```
 </details>
 
