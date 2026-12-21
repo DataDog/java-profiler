@@ -23,8 +23,9 @@ they require. The memory overhead check runs next to them:
 
 ## Source Checks and Guard Tests
 
-The `source-invariant-checks` job installs the Markdown parser and runs the link checker
-separately from Gradle's `qualityChecks` task. The `script-tests` job installs both parsers.
+The `markdown-links` job installs the Markdown parser and runs the link checker
+separately from Gradle's `qualityChecks` task. The `guard-tests` job installs both
+parsers for the parser-dependent guard suites; `script-tests` runs the hermetic suites.
 To run the link checker or guard suites locally, first run the
 [guard parser setup](../../utils/README.md#guard-parser-setup).
 
