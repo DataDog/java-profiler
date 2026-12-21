@@ -1353,6 +1353,11 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
     done:
     jmp_scope.disarm();
 
+    // Captured before dropUnknownLeaf(): a walk that reached the limit records
+    // max_depth + 1 frames, and dropping the unknown leaf brings the depth back
+    // to max_depth, which a post-drop check alone cannot see.
+    const bool reached_depth_limit = depth > max_depth;
+
     // Drop unknown leaf frame - it provides no useful information and breaks
     // aggregation by lumping unrelated samples under a single "unknown" entry
     depth = StackWalkValidation::dropUnknownLeaf(frames, depth);
@@ -1368,14 +1373,12 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
     }
 
     if (truncated) {
-        if (depth > max_depth) {
+        if (reached_depth_limit) {
             *truncated = true;
-            depth = max_depth;
-        } else if (depth > 0) {
-            if (frames[depth - 1].bci == BCI_ERROR) {
-                // root frame is error; best guess is that the trace is truncated
-                *truncated = true;
-            }
+            if (depth > max_depth) depth = max_depth;
+        } else if (depth > 0 && frames[depth - 1].bci == BCI_ERROR) {
+            // root frame is error; best guess is that the trace is truncated
+            *truncated = true;
         }
     }
 
