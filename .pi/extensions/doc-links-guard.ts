@@ -16,7 +16,7 @@ import { homedir } from "node:os";
 // matches this digest; otherwise origin/main's blob runs if it matches; otherwise the
 // check is skipped with a diagnostic. Update the digest whenever check-doc-links.py
 // changes (test_doc_links_guard.sh fails on drift).
-const CHECKER_SHA256 = "97fac692b531fa4e0bb28076d6c8de004fc2c2f631590caccbf79e9d26d4af18";
+const CHECKER_SHA256 = "1d5357038e386702633750d557e3e848420a01f871b04b31352279bafe6319a2";
 // A violation verdict always carries doc:line diagnostics; a bare exit 1 without them
 // is a checker failure, never a reason to block.
 const VIOLATION_MARKERS = [": broken link ", ": unclosed code fence"];
@@ -79,7 +79,20 @@ export function previewEdits(original: string, edits: Record<string, unknown>[])
       index = base.indexOf(needle);
     }
     if (index === -1) return null;
-    if (normalized.indexOf(needle, index + 1) !== -1) return null; // not unique
+    // Count occurrences the way pi's edit tool does (split semantics: non-overlapping,
+    // on the normalized text). An index-based second search can re-count overlapping
+    // regions of one match and discard a replacement pi would apply.
+    const normalizedNeedle = fuzzy ? needle : fuzzyNorm(needle);
+    if (normalizedNeedle === "") {
+      // a needle that normalizes to empty matches between characters: pi's split
+      // counts one occurrence only while the document is a single character
+      if (normalized.length > 2) return null;
+    } else {
+      const first = normalized.indexOf(normalizedNeedle);
+      if (first !== -1 && normalized.indexOf(normalizedNeedle, first + normalizedNeedle.length) !== -1) {
+        return null; // not unique
+      }
+    }
     repls.push({ index, length: needle.length, text: news[n]! });
   }
   repls.sort((a, b) => a.index - b.index);
@@ -311,23 +324,39 @@ export default function (pi: ExtensionAPI) {
     try {
       abs = realpathSync(abs); // pi may pass the symlinked path (macOS /var)
     } catch {
-      // not on disk yet: pi's write creates missing parent directories, so resolve
-      // through the deepest existing ancestor instead of skipping the check
-      const tail: string[] = [];
-      let probe = abs;
-      for (;;) {
-        // pi's write follows symlinks: a dangling link names the file the write
-        // creates, so its components resolve before the document path is derived
-        probe = resolveSymlinkComponents(probe);
+      // pi's edit lookup falls back to the NFKC-normalized spelling when the exact
+      // path is missing (a nonbreaking space in the request, plain space on disk);
+      // mirror that order so the guard validates the file pi would actually edit
+      const normalized = (isAbsolute(p) ? p : resolve(cwd, p))
+        .split(sep).map((c) => c.replace(/[\u00A0\u2002-\u200A\u202F\u205F\u3000]/g, " ")).join(sep);
+      let found = false;
+      if (normalized !== abs) {
         try {
-          // tail holds the components below the existing ancestor, deepest first
-          abs = join(realpathSync(dirname(probe)), basename(probe), ...tail);
-          break;
+          abs = realpathSync(normalized);
+          found = true;
         } catch {
-          const parent = dirname(probe);
-          if (parent === probe) return undefined; // no existing ancestor: allow
-          tail.unshift(basename(probe));
-          probe = parent;
+          // fall through to the existing-ancestor walk on the requested spelling
+        }
+      }
+      if (!found) {
+        // not on disk yet: pi's write creates missing parent directories, so resolve
+        // through the deepest existing ancestor instead of skipping the check
+        const tail: string[] = [];
+        let probe = abs;
+        for (;;) {
+          // pi's write follows symlinks: a dangling link names the file the write
+          // creates, so its components resolve before the document path is derived
+          probe = resolveSymlinkComponents(probe);
+          try {
+            // tail holds the components below the existing ancestor, deepest first
+            abs = join(realpathSync(dirname(probe)), basename(probe), ...tail);
+            break;
+          } catch {
+            const parent = dirname(probe);
+            if (parent === probe) return undefined; // no existing ancestor: allow
+            tail.unshift(basename(probe));
+            probe = parent;
+          }
         }
       }
     }

@@ -77,6 +77,86 @@ with patch.dict(download.__globals__, urlopen=lambda *a, **kw: slow):
     else:
         raise AssertionError("the installer hung on a slow-drip response")
 
+# A real buffered reader holds its lock during read(), so a watchdog calling
+# response.close() would wait out the very read it must interrupt; the watchdog
+# closes the raw socket instead and the blocked read raises without that lock.
+import time
+import types
+
+
+class FakeSocket:
+    def __init__(self):
+        self.closed = threading.Event()
+        self.was_closed = False
+
+    def close(self):
+        self.was_closed = True
+        self.closed.set()
+
+    def settimeout(self, timeout):
+        pass
+
+
+class LockHoldingResponse:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.sock = FakeSocket()
+        self.fp = types.SimpleNamespace(raw=types.SimpleNamespace(_sock=self.sock))
+
+    def read(self, n):
+        with self.lock:  # response.close() would block on this lock
+            while not self.sock.closed.wait(timeout=0.05):
+                pass
+        raise OSError("interrupted by socket close")
+
+    def close(self):
+        pass  # a real close would block on self.lock
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+        return False
+
+
+locked = LockHoldingResponse()
+with patch.dict(download.__globals__, urlopen=lambda *a, **kw: locked):
+    try:
+        download("https://example.invalid/locked", "sha256", digest, budget=0.2)
+    except ValueError as exc:
+        assert "budget" in str(exc), f"unexpected budget failure: {exc}"
+        assert locked.sock.was_closed, "the watchdog did not close the raw socket"
+    else:
+        raise AssertionError("the watchdog could not interrupt a read holding the lock")
+
+# The deadline is also enforced between reads: a response that returns a chunk
+# every few seconds runs past the budget even though no single read blocks.
+class DripResponse:
+    def read(self, n):
+        time.sleep(0.05)
+        return b"x"
+
+    def close(self):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+        return False
+
+
+drip = DripResponse()
+with patch.dict(download.__globals__, urlopen=lambda *a, **kw: drip):
+    try:
+        download("https://example.invalid/drip", "sha256", digest, budget=0.2)
+    except ValueError as exc:
+        assert "budget" in str(exc), f"unexpected budget failure: {exc}"
+    else:
+        raise AssertionError("dripping reads ran past the download budget")
+
 # A fast download inside the budget is unaffected by the watchdog.
 with patch.dict(download.__globals__, urlopen=lambda *a, **kw: io.BytesIO(content)):
     assert download("https://example.invalid/fixture", "sha256", digest, budget=30) == content

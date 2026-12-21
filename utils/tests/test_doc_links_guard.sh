@@ -316,6 +316,34 @@ rm "$TEMP_REPO/alias-doc.md" "$TEMP_REPO/scratch/ignored-doc.md"
 expect "claude: an inner tag inside a textarea is not checked" 0 "" \
   claude_repo '{"tool_name":"Write","tool_input":{"file_path":"'"$TEMP_REPO"'/guide.md","content":"<textarea><a href=\"absent-inner.md\">x</a></textarea>\n"}}'
 
+# --- Bits: a raw-text close after body text must end the suppression ---
+expect "claude: a close tag after raw body text resumes link checking" 2 "broken link" \
+  claude_repo '{"tool_name":"Write","tool_input":{"file_path":"'"$TEMP_REPO"'/guide.md","content":"<textarea>body text</textarea>\n\n[x](absent.md)\n"}}'
+expect "claude: an HTML link after a raw close on the same line is checked" 2 "broken link" \
+  claude_repo '{"tool_name":"Write","tool_input":{"file_path":"'"$TEMP_REPO"'/guide.md","content":"<textarea>body</textarea> <a href=\"absent.html\">x</a>\n"}}'
+
+# --- Bits: a reference definition inside a raw-text body never renders ---
+# the checker's raw state outlives the blank line that ends markdown-it's html
+# block, so the definition line is parsed as Markdown but is textarea content per
+# HTML semantics: it must not be validated as a destination
+expect "claude: a reference definition inside a raw-text body is not validated" 0 "" \
+  claude_repo '{"tool_name":"Write","tool_input":{"file_path":"'"$TEMP_REPO"'/guide.md","content":"text <textarea>\n\n[x]: absent-raw.md\n\n</textarea>\n\n[x]\n"}}'
+
+# --- Bits: a reference-style image's alt text is not traversed ---
+expect "claude: a nested link inside reference-image alt text is not validated" 0 "" \
+  claude_repo '{"tool_name":"Write","tool_input":{"file_path":"'"$TEMP_REPO"'/guide.md","content":"[![alt with [nested](absent-alt.md)](fenced-real.md)]\n"}}'
+
+# --- Bits: destinations through a tracked directory symlink resolve ---
+mkdir -p "$TEMP_REPO/real-skills"
+printf '[skill](../README.md)\n' > "$TEMP_REPO/real-skills/SKILL.md"
+ln -s real-skills "$TEMP_REPO/linked-skills"
+git -C "$TEMP_REPO" add real-skills linked-skills
+expect "claude: a link through a tracked directory symlink is allowed" 0 "" \
+  claude_repo '{"tool_name":"Write","tool_input":{"file_path":"'"$TEMP_REPO"'/guide.md","content":"[x](linked-skills/SKILL.md)\n"}}'
+expect "checker: a broken link through a tracked directory symlink is reported" 1 "linked-skills/absent.md" \
+  bash -c "printf '[x](linked-skills/absent.md)\\n' | python3 -I '$TEMP_REPO/utils/check-doc-links.py' --root '$TEMP_REPO' --check-file guide.md"
+rm -rf "$TEMP_REPO/real-skills" "$TEMP_REPO/linked-skills"
+
 # --- F-82c49f502f81: the pathspec mode is explicit, never inherited ---
 expect "checker: GIT_LITERAL_PATHSPECS=1 does not break the targeted lookup" 0 "" \
   bash -c "printf '[x](note(1).md)\\n' | GIT_LITERAL_PATHSPECS=1 python3 -I '$TEMP_REPO/utils/check-doc-links.py' --root '$TEMP_REPO' --check-file guide.md"
@@ -821,7 +849,23 @@ PY
   expect "pi: an edit that matches nowhere is allowed (pi's edit fails)" 0 "" \
     node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
     "$ROOT/.pi/extensions/doc-links-guard.ts" "$TEMP_REPO" edit "$TEMP_REPO/fuzzy.md" '[x](docs/absent.md)' edits 'no such text'
-  rm -f "$TEMP_REPO/crlf.md" "$TEMP_REPO/fuzzy.md"
+  # occurrence counting follows pi's split semantics: overlapping regions of one
+  # match must not read as a second occurrence and discard the check
+  printf 'aaa\n' > "$TEMP_REPO/overlap.md"
+  expect "pi: an overlapping single-occurrence edit is checked" 2 "broken link" \
+    node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
+    "$ROOT/.pi/extensions/doc-links-guard.ts" "$TEMP_REPO" edit "$TEMP_REPO/overlap.md" $'aa [x](docs/absent.md)' edits 'aa'
+  printf 'one\ntwo\n' > "$TEMP_REPO/ws.md"
+  expect "pi: a whitespace-normalizing edit is checked" 2 "broken link" \
+    node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
+    "$ROOT/.pi/extensions/doc-links-guard.ts" "$TEMP_REPO" edit "$TEMP_REPO/ws.md" $'one [x](docs/absent.md)\ntwo' edits $'one  \ntwo'
+  # pi's edit lookup falls back to the NFKC-normalized spelling when the exact path
+  # is missing: the guard must check the file pi would actually edit
+  printf 'plain\n' > "$TEMP_REPO/nbsp target.md"
+  expect "pi: an edit through a nonbreaking-space path hits the plain file" 2 "broken link" \
+    node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
+    "$ROOT/.pi/extensions/doc-links-guard.ts" "$TEMP_REPO" edit "$TEMP_REPO/nbsp$(printf '\xc2\xa0')target.md" '[x](docs/absent.md)' edits plain
+  rm -f "$TEMP_REPO/crlf.md" "$TEMP_REPO/fuzzy.md" "$TEMP_REPO/overlap.md" "$TEMP_REPO/ws.md" "$TEMP_REPO/nbsp target.md"
 
   # Link shapes the checker must see through every adapter: a repository-root /path
   # link, a destination on the next line, an unquoted HTML attribute value.

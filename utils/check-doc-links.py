@@ -142,10 +142,12 @@ def document(parser, text):
     """Return link destinations and unclosed-fence lines from one parse."""
     env = {}
     tokens = parser.parse(text, env)
-    links = [(ref["map"][0] + 1, "reference definition", ref["href"])
-             for ref in [*env.get("references", {}).values(), *env.get("duplicate_refs", [])]]
+    links = []
     line = 1
     raw = None
+    # line spans where a raw-text element is open: visible markup (including
+    # reference definitions) inside them never renders
+    raw_spans = []
     for block in tokens:
         if block.map:
             line = block.map[0] + 1
@@ -156,17 +158,34 @@ def document(parser, text):
                 # markdown-it still tokenizes raw-text content as markup; the state
                 # persists across blocks and tokens until the matching close tag.
                 if token.type in ("html_inline", "html_block"):
-                    close = _RAW_TEXT_CLOSE.match(token.content)
-                    if close and close.group(1).lower() == raw:
+                    close = _RAW_TEXT_CLOSE.search(token.content)
+                    while close and close.group(1).lower() != raw:
+                        close = _RAW_TEXT_CLOSE.search(token.content, close.end())
+                    if close:
                         raw = None
+                        raw_spans[-1][1] = start
+                        # the close may carry rendered text after it, or open a new
+                        # raw element: that remainder is visible markup, so scan it
+                        rest = token.content[close.end():]
+                        if rest.strip():
+                            html = HtmlLinks()
+                            html.feed(rest)
+                            html.close()
+                            if html._raw:
+                                raw = html._raw
+                                raw_spans.append([start, None])
+                            links.extend((start + (offset - 1 if token.type == "html_block" else 0), key, value)
+                                         for offset, key, value in html.links)
                 todo.extend((child, start) for child in reversed(token.children or ()))
                 continue
-            if token.type in ("link_open", "image") and "label" not in token.meta:
-                dest = token.attrGet("src" if token.type == "image" else "href")
-                if dest is not None:
-                    links.append((start, token.type, dest))
-                # Alt text renders as plain text: scan an image's own source but never
-                # descend into its children, where markdown-it keeps the alt tokens.
+            if token.type in ("link_open", "image"):
+                if "label" not in token.meta:
+                    dest = token.attrGet("src" if token.type == "image" else "href")
+                    if dest is not None:
+                        links.append((start, token.type, dest))
+                # Alt text renders as plain text: never descend into an image's
+                # children, where markdown-it keeps the alt tokens. A reference-style
+                # image's destination is checked through its reference definition.
                 if token.type == "image":
                     continue
             if token.type in ("html_inline", "html_block"):
@@ -177,9 +196,18 @@ def document(parser, text):
                 html.close()
                 if html._raw:
                     raw = html._raw
+                    raw_spans.append([start, None])
                 links.extend((start + (offset - 1 if token.type == "html_block" else 0), key, value)
                              for offset, key, value in html.links)
             todo.extend((child, start) for child in reversed(token.children or ()))
+    for span in raw_spans:
+        if span[1] is None:
+            span[1] = len(text.splitlines()) + 1
+    # a reference definition inside a raw-text body never renders, so it is not a
+    # destination the visible document can use
+    links.extend((ref["map"][0] + 1, "reference definition", ref["href"])
+                 for ref in [*env.get("references", {}).values(), *env.get("duplicate_refs", [])]
+                 if not any(span[0] <= ref["map"][0] + 1 <= span[1] for span in raw_spans))
     return sorted(links, key=lambda link: link[0]), env.get("unclosed_fences", [])
 
 
@@ -220,6 +248,40 @@ def resolve(doc, href):
     return posixpath.normpath(posixpath.join(posixpath.dirname(doc), path)), must_be_dir
 
 
+def _through_dir_symlinks(root, path):
+    """Rewrite a relative path through an on-disk directory symlink, or None.
+
+    Git tracks a directory symlink as the link itself, so a pathspec naming a file
+    under it matches nothing in ls-files output even though the document exists.
+    The first symlinked component is resolved against the checkout; a target that
+    leaves the checkout (or a dangling link) returns None so the destination stays
+    reported missing.
+    """
+    current = root
+    parts = path.split("/")
+    for i, part in enumerate(parts):
+        current = os.path.join(current, part)
+        if not os.path.islink(current):
+            continue
+        target = os.path.realpath(current)
+        root_real = os.path.realpath(root)
+        if target != root_real and not target.startswith(root_real + os.sep):
+            return None
+        rest = "/".join(parts[i + 1:])
+        resolved = os.path.join(target, rest) if rest else target
+        rel = os.path.relpath(resolved, root_real).replace(os.sep, "/")
+        if rel == ".." or rel.startswith("../") or os.path.isabs(rel):
+            return None
+        return posixpath.normpath(rel)
+    return path
+
+
+def _spec_ok(path):
+    """Whether a relative path is a safe pathspec and ls-files member key."""
+    return (path != "." and path != ".." and not path.startswith(("../", "/"))
+            and "\0" not in path and len(os.fsencode(path)) <= 4096)
+
+
 def listed_paths(root, candidates=None):
     """List actual checkout files; use a bounded pathspec query when practical."""
     # --literal-pathspecs pins the mode: an inherited GIT_LITERAL_PATHSPECS=1 would
@@ -228,11 +290,19 @@ def listed_paths(root, candidates=None):
     argv = ["git", "--literal-pathspecs", "-C", root, "ls-files", "-z",
             "--cached", "--others", "--exclude-standard"]
     specs = []
+    aliases = {}
     if candidates is not None:
-        specs = [c for c in sorted(candidates) if c != "." and c != ".."
-                 and not c.startswith(("../", "/")) and "\0" not in c and len(os.fsencode(c)) <= 4096]
-        if not specs:
+        valid = [c for c in sorted(candidates) if _spec_ok(c)]
+        if not valid:
             return set()
+        # a candidate may reach its document through a tracked directory symlink:
+        # query the resolved spelling too, then accept the original spelling when
+        # the resolution exists in the checkout
+        for c in valid:
+            resolved = _through_dir_symlinks(root, c)
+            if resolved is not None and resolved != c and _spec_ok(resolved):
+                aliases.setdefault(resolved, c)
+        specs = valid + sorted(aliases)
     try:
         if specs and len(specs) <= 128 and sum(len(os.fsencode(s)) + 1 for s in specs) < 32768:
             output = subprocess.check_output([*argv, "--", *specs], timeout=_GIT_TIMEOUT)
@@ -244,11 +314,45 @@ def listed_paths(root, candidates=None):
         output = subprocess.check_output(argv, timeout=_GIT_TIMEOUT)
     listed = {os.fsdecode(p) for p in output.split(b"\0") if p}
     if candidates is not None:
-        # The unbounded fallback lists the whole checkout; keep only the candidates and
-        # their directory descendants so existence is not probed for unrelated paths.
+        # The unbounded fallback lists the whole checkout; keep only the candidates
+        # and their directory descendants so existence is not probed for unrelated
+        # paths. The alias keys count as candidates: a resolved spelling being
+        # listed is what admits the original spelling below.
+        alias_keys = frozenset(aliases)
+        alias_prefixes = tuple(k + "/" for k in aliases)
         prefixes = tuple(c + "/" for c in candidates)
-        listed = {p for p in listed if p in candidates or p.startswith(prefixes)}
-    return {p for p in listed if os.path.exists(os.path.join(root, p))}
+        listed = {p for p in listed
+                  if p in candidates or p in alias_keys or p.startswith(prefixes)
+                  or p.startswith(alias_prefixes)}
+        for resolved, original in aliases.items():
+            if resolved in listed:
+                listed.add(original)
+            for other in [o for o in listed if o.startswith(resolved + "/")]:
+                listed.add(original + other[len(resolved):])
+    expanded = set()
+    dir_links = []
+    for name in listed:
+        full = os.path.join(root, name)
+        if not os.path.exists(full):
+            continue
+        if os.path.islink(full):
+            dir_links.append((name, os.path.realpath(full)))
+        else:
+            expanded.add(name)
+    # Git tracks a directory symlink as the link itself: documents under its target
+    # are also reachable through the alias path, so the alias names must count as
+    # existing or a link written through the alias is reported broken. Resolving
+    # against realpath(root) keeps a link pointing out of the checkout from adding
+    # names; symlinked FILES are already listed under their own name.
+    root_real = os.path.realpath(root)
+    for name, target in dir_links:
+        if target != root_real and not target.startswith(root_real + os.sep):
+            continue
+        rel_target = os.path.relpath(target, root_real).replace(os.sep, "/")
+        for other in list(expanded):
+            if other.startswith(rel_target + "/"):
+                expanded.add(name + other[len(rel_target):])
+    return expanded
 
 
 def _source_eligible(root, doc):

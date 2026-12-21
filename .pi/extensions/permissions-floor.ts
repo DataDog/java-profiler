@@ -27,6 +27,9 @@ type Launcher = {
   shellLong?: string[];
   // the launcher recognizes NAME=VALUE operands before the command (env, sudo)
   assigns?: boolean;
+  // after its positional operands the launcher runs the remaining words as a
+  // fresh command line (su, chroot, taskset, flock, nsenter, busybox)
+  thenCommand?: boolean;
   long?: Record<string, "flag" | "value" | "optional">;
 };
 const LAUNCHERS: Record<string, Launcher> = {
@@ -78,16 +81,18 @@ const LAUNCHERS: Record<string, Launcher> = {
       "preserve-listing": "flag", list: "optional" } },
   doas: { flags: "Lns", values: "Cua", long: { config: "value", nolog: "flag",
     persist: "flag", stdin: "flag", user: "value", authstyle: "value" } },
-  su: { flags: "flmp", values: "cs", shell: "c", positionals: 1,
+  su: { flags: "flmp", values: "cs", shell: "c", positionals: 1, thenCommand: true,
+    shellLong: ["command", "session-command"],
     long: { login: "flag", command: "value", "session-command": "value",
       fast: "flag", "preserve-environment": "flag", shell: "value" } },
-  busybox: { flags: "", values: "" },
-  chroot: { flags: "", values: "uG", positionals: 1, long: { userspec: "value",
+  busybox: { flags: "", values: "", positionals: 1, thenCommand: true },
+  chroot: { flags: "", values: "uG", positionals: 1, thenCommand: true, long: { userspec: "value",
     groups: "value", "skip-chdir": "flag" } },
   ionice: { flags: "t", values: "cnp" },
-  taskset: { flags: "ap", values: "c", long: { "all-tasks": "flag", pid: "flag",
-    "cpu-list": "value" } },
-  flock: { flags: "sxuneF", values: "wEc", shell: "c", positionals: 1, long: { shared: "flag",
+  taskset: { flags: "acp", values: "", positionals: 1, thenCommand: true,
+    long: { "all-tasks": "flag", pid: "flag", "cpu-list": "flag" } },
+  flock: { flags: "sxuneF", values: "wEc", shell: "c", positionals: 1, thenCommand: true,
+    long: { shared: "flag",
     exclusive: "flag", unlock: "flag", "nonblock": "flag", close: "flag",
     wait: "value", "conflict-exit-code": "value", fd: "value" } },
   setpriv: { flags: "", values: "", long: {} },
@@ -96,10 +101,11 @@ const LAUNCHERS: Record<string, Launcher> = {
       "map-root-user": "flag", "map-auto": "flag", cgroup: "flag", time: "flag",
       "kill-child": "optional", wd: "value", root: "value", propagation: "value",
       "setuid": "value", "setgid": "value", "mount-proc": "optional", rgb: "optional" } },
-  nsenter: { flags: "Uimpfrnw", values: "tugMSGFw", long: { target: "value",
-    user: "value", mount: "value", pid: "value", uts: "value", ipc: "value", net: "value",
-    cgroup: "value", time: "value", "preserve-credentials": "flag", root: "value",
-    wd: "value", "no-fork": "flag" } },
+  nsenter: { flags: "FUimpfrnw", values: "tugMSGw", positionals: 1, thenCommand: true,
+    long: { target: "value",
+    user: "optional", mount: "optional", pid: "optional", uts: "optional", ipc: "optional",
+    net: "optional", cgroup: "optional", time: "optional", "preserve-credentials": "flag",
+    root: "optional", wd: "optional", "no-fork": "flag" } },
 };
 // The remote URL patterns mirror canonical_url() in utils/review-marker.py: a remote
 // is policy-worthy only when every fetch URL names the canonical repository.
@@ -412,9 +418,46 @@ function launcherOption(spec: Launcher, word: string): { words: number; key?: st
 // subshells and grammar cannot hide a denied command. The deliberate cost is an
 // over-block when an argument merely names a denied command (grep rm file); a
 // missed command name is a bypass, so the trade is one-sided.
+// A `$'...'` segment the outer shell passes through as literal text (e.g. inside a
+// double-quoted or escaped operand) is decoded by the INNER shell before it runs, so
+// the nested scan must decode it before the word split. An undecodable escape stays
+// literal, mirroring Bash's own behavior for invalid ANSI-C escapes.
+function decodeNestedAnsiC(value: string): string {
+  let out = "";
+  for (let i = 0; i < value.length;) {
+    if (value[i] !== "$" || value[i + 1] !== "'") {
+      out += value[i++]!;
+      continue;
+    }
+    let j = i + 2;
+    let inner = "";
+    let closed = false;
+    while (j < value.length) {
+      if (value[j] === "\\" && j + 1 < value.length) {
+        inner += value[j] + value[j + 1]!;
+        j += 2;
+        continue;
+      }
+      if (value[j] === "'") {
+        closed = true;
+        j++;
+        break;
+      }
+      inner += value[j++]!;
+    }
+    if (!closed) {
+      out += value.slice(i);
+      break;
+    }
+    out += decodeAnsiC(inner) ?? `$'${inner}'`;
+    i = j;
+  }
+  return out;
+}
+
 function deniedShellString(value: string, denied: Set<string>): string | undefined {
   // a backslash-newline joins its line to the next before any split sees it
-  const joined = value.replace(/\\\r?\n/g, "");
+  const joined = decodeNestedAnsiC(value.replace(/\\\r?\n/g, ""));
   for (const raw of joined.split(/[\s;&|<>(){}$`]+/)) {
     let word = "";
     let escaped = false;
@@ -493,10 +536,16 @@ function deniedCall(args: Word[], denied: Set<string>): string | undefined {
       if (!endOfOptions && word !== null && word.startsWith("-")) {
         const option = launcherOption(spec, word);
         if (!option) {
-          for (const later of args.slice(i + 1)) {
-            const hit = deniedWord(later, denied);
+          const later = args.slice(i + 1);
+          for (const w of later) {
+            const hit = deniedWord(w, denied);
             if (hit) return hit;
           }
+          // an unknown option ends confident parsing; the remaining words are
+          // re-parsed as a command line so a nested interpreter's shell source
+          // (sh -c 'rm y' behind a misspelled sudo option) is still scanned
+          const nested = deniedCall(later, denied);
+          if (nested) return nested;
           return undefined;
         }
         if (command === "env" && (option.key === "S" || option.key === "split-string")) {
@@ -528,7 +577,20 @@ function deniedCall(args: Word[], denied: Set<string>): string | undefined {
         i++;
         continue;
       }
-      if (positionals === 0) break;
+      if (positionals === 0) {
+        // these launchers run the remaining words as a fresh command line; the
+        // recursion parses it through the same launcher table (strictly smaller
+        // argument list, so it terminates)
+        if (spec.thenCommand) return deniedCall(args.slice(i), denied);
+        break;
+      }
+      // the positional itself can name the command (busybox rm): check it as a word
+      const pw = literal(args[i]!.parts);
+      if (pw !== null) {
+        if (denied.has(pw)) return pw;
+        const pc = basename(pw);
+        if (denied.has(pc)) return pc;
+      }
       positionals--;
       i++;
     }
