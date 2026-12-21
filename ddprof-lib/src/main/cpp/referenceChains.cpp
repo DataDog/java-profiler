@@ -93,8 +93,9 @@ int readRcDebugLevelFile(const char *path) {
   // Open first (O_NOFOLLOW rejects a symlink swap outright) and fstat the
   // resulting descriptor: a stat-then-open sequence would re-resolve the path
   // after the check, leaving a TOCTOU window where the checked file is
-  // swapped for another one before the read.
-  int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+  // swapped for another one before the read. O_NONBLOCK keeps the open from
+  // stalling on a FIFO with no writer, which fstat then rejects.
+  int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
   if (fd < 0) {
     return -1;
   }
