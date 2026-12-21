@@ -463,22 +463,23 @@ bool MallocTracer::shouldSample(ProfiledThread* prof_thread, size_t size, u64 ep
         return true;
     }
     // Redraw before consuming bytes so the decision and weight use the same interval.
-    if (prof_thread->_malloc_epoch != epoch || prof_thread->_malloc_generating_interval != interval) {
-        if (prof_thread->_malloc_epoch != epoch) {
-            prof_thread->_malloc_rng = xorshift::seed(
+    if (prof_thread->_malloc_sampler.epoch != epoch ||
+        prof_thread->_malloc_sampler.generating_interval != interval) {
+        if (prof_thread->_malloc_sampler.epoch != epoch) {
+            prof_thread->_malloc_sampler.rng = xorshift::seed(
                 (u64)(uintptr_t)prof_thread ^ ((u64)(u32)prof_thread->tid() << 32) ^ TSC::ticks(), epoch);
-            prof_thread->_malloc_epoch = epoch;
+            prof_thread->_malloc_sampler.epoch = epoch;
         }
-        prof_thread->_malloc_bytes_until_sample = poissonCountdown(prof_thread->_malloc_rng, interval);
-        prof_thread->_malloc_generating_interval = interval;
+        prof_thread->_malloc_sampler.bytes_until_sample = poissonCountdown(prof_thread->_malloc_sampler.rng, interval);
+        prof_thread->_malloc_sampler.generating_interval = interval;
     }
-    u64 countdown = prof_thread->_malloc_bytes_until_sample;
+    u64 countdown = prof_thread->_malloc_sampler.bytes_until_sample;
     sampled_interval = interval;
     if (size < countdown) {
-        prof_thread->_malloc_bytes_until_sample = countdown - size;
+        prof_thread->_malloc_sampler.bytes_until_sample = countdown - size;
         return false;
     }
-    prof_thread->_malloc_bytes_until_sample = poissonCountdown(prof_thread->_malloc_rng, interval);
+    prof_thread->_malloc_sampler.bytes_until_sample = poissonCountdown(prof_thread->_malloc_sampler.rng, interval);
     return true;
 }
 

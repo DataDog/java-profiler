@@ -144,9 +144,9 @@ TEST_F(MallocTracerSamplingTest, RetuneDiscardsCountdownBeforeSampling) {
     EXPECT_GT(fresh_countdown, 1u);
     EXPECT_FALSE(MallocTracerTestAccessor::shouldSample(pt, 1, epoch, sampled_interval));
     const auto state = pt->snapshotForTest();
-    EXPECT_EQ(state.malloc_countdown, fresh_countdown - 1);
-    EXPECT_EQ(state.malloc_rng, rng);
-    EXPECT_EQ(state.malloc_generating_interval, interval);
+    EXPECT_EQ(state.malloc_sampler.bytes_until_sample, fresh_countdown - 1);
+    EXPECT_EQ(state.malloc_sampler.rng, rng);
+    EXPECT_EQ(state.malloc_sampler.generating_interval, interval);
     EXPECT_TRUE(MallocTracerTestAccessor::shouldSample(pt, fresh_countdown - 1, epoch, sampled_interval));
     EXPECT_EQ(sampled_interval, interval);
   }

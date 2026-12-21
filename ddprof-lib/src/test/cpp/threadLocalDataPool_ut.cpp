@@ -125,7 +125,7 @@ TEST_F(ThreadLocalDataPoolTest, reclaimedSlotHasResetState) {
     // sampler side of the reseed).
     EXPECT_EQ(second->mallocBytesUntilSampleForTest(), 0u);
     EXPECT_EQ(second->mallocEpochForTest(), 0u);
-    EXPECT_EQ(second->snapshotForTest().malloc_generating_interval, 0u);
+    EXPECT_EQ(second->snapshotForTest().malloc_sampler.generating_interval, 0u);
     // If _in_critical_section had leaked as true, this compare-and-swap would
     // fail because the slot would already look "entered".
     EXPECT_TRUE(second->tryEnterCriticalSection());
@@ -181,7 +181,7 @@ TEST(ProfiledThreadTest, UnclaimAndResetMatchesFreshInstance) {
     // Sanity-check the dirtying above actually took effect, so a broken
     // mutator can't make the post-reset comparison pass vacuously.
     ASSERT_NE(dirty->snapshotForTest().misc_flags, fresh->snapshotForTest().misc_flags);
-    ASSERT_NE(dirty->snapshotForTest().malloc_epoch, fresh->snapshotForTest().malloc_epoch);
+    ASSERT_NE(dirty->snapshotForTest().malloc_sampler.epoch, fresh->snapshotForTest().malloc_sampler.epoch);
 
     dirty->unclaimAndResetForTest();
 
@@ -209,10 +209,10 @@ TEST(ProfiledThreadTest, UnclaimAndResetMatchesFreshInstance) {
     EXPECT_EQ(reset_snapshot.in_critical_section, fresh_snapshot.in_critical_section);
     EXPECT_EQ(reset_snapshot.otel_ctx_initialized, fresh_snapshot.otel_ctx_initialized);
     EXPECT_EQ(reset_snapshot.otel_local_root_span_id, fresh_snapshot.otel_local_root_span_id);
-    EXPECT_EQ(reset_snapshot.malloc_countdown, fresh_snapshot.malloc_countdown);
-    EXPECT_EQ(reset_snapshot.malloc_rng, fresh_snapshot.malloc_rng);
-    EXPECT_EQ(reset_snapshot.malloc_epoch, fresh_snapshot.malloc_epoch);
-    EXPECT_EQ(reset_snapshot.malloc_generating_interval, fresh_snapshot.malloc_generating_interval);
+    EXPECT_EQ(reset_snapshot.malloc_sampler.bytes_until_sample, fresh_snapshot.malloc_sampler.bytes_until_sample);
+    EXPECT_EQ(reset_snapshot.malloc_sampler.rng, fresh_snapshot.malloc_sampler.rng);
+    EXPECT_EQ(reset_snapshot.malloc_sampler.epoch, fresh_snapshot.malloc_sampler.epoch);
+    EXPECT_EQ(reset_snapshot.malloc_sampler.generating_interval, fresh_snapshot.malloc_sampler.generating_interval);
 
     OtelThreadContextRecord zero_record{};
     EXPECT_EQ(memcmp(dirty->getOtelContextRecord(), &zero_record, sizeof(OtelThreadContextRecord)), 0);
