@@ -335,7 +335,7 @@ def listed_paths(root, candidates=None):
         full = os.path.join(root, name)
         if not os.path.exists(full):
             continue
-        if os.path.islink(full):
+        if os.path.isdir(full) and os.path.islink(full):
             dir_links.append((name, os.path.realpath(full)))
         else:
             expanded.add(name)

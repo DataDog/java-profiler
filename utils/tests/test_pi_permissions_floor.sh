@@ -139,7 +139,8 @@ done
 for c in "taskset 0x1 rm y" "taskset -c 0-3 rm y" "taskset --cpu-list 0-3 rm y" \
          "chroot /tmp/sandbox rm y" "flock 9 rm y" "flock /tmp/l rm y" \
          "su root rm y" "nsenter -F -t 1 rm y" "nsenter --mount --uts rm y" \
-         "busybox rm y" "su -- unknown rm y"; do
+         "busybox rm y" "su -- unknown rm y" \
+         "busybox sh -c 'rm y'" "nsenter -t 1 sh -c 'rm y'"; do
   expect "floor denies the program after a positional: $c" 2 "$BLOCK_MSG" pi_hook bash "$c"
 done
 for c in "taskset 0x1 ls -la" "chroot /tmp/sandbox ls" "flock 9 ls -la" \
