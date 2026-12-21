@@ -54,11 +54,8 @@ _WRITE_MAX_LINE_CHARS = 2048
 # Well below every adapter timeout: a git call that outlives this deadline means the
 # checker itself must fail (exit 2) rather than hold the editor write hostage.
 _GIT_TIMEOUT = 10
-# The checker scripts stay orders of magnitude below this; a larger blob is a mismatch.
-_CHECKER_SIZE_LIMIT = 4 << 20
 _NESTING_LIMIT = 20
 _NESTING_PROBE_LIMIT = 100_000
-_VIOLATION_LINE = re.compile(r"^\S+:\d+: (broken link|unclosed code fence)")
 
 
 def is_markdown_name(name):

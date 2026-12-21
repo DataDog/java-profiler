@@ -30,7 +30,7 @@ _MD_EXTS = (".md", ".markdown")
 # copy runs only when it matches this digest; otherwise origin/main's blob runs if it
 # matches; otherwise the check is skipped with a diagnostic. Update the digest whenever
 # utils/check-doc-links.py changes (test_doc_links_guard.sh fails on drift).
-CHECKER_SHA256 = "0b3063c282443d20721ea7332d6eb5a3ed9f5f449e0e39ab5acf31aa5334479e"
+CHECKER_SHA256 = "e0da750aec4147e548ceda9b032dd9b4fe90815685be587c266a71a42e09daf8"
 TRUSTED_REF = "refs/remotes/origin/main"
 CHECKER_TIMEOUT = 15  # seconds; the checker bounds its own git calls to 10s
 # The checker scripts stay orders of magnitude below this; anything larger is treated
@@ -207,6 +207,8 @@ def _trusted_blob(root):
         chunks = []
     try:
         proc.kill()
+        # a killed checker can still be flushing; reap it without surfacing the
+        # reaper's own failures — the missing output below already fails the check
         proc.communicate(timeout=5)
     except (OSError, subprocess.TimeoutExpired, ValueError):
         pass

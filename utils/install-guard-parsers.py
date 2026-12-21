@@ -43,6 +43,8 @@ def _interrupt_read(sock, expired, response):
     """
     expired.set()
     if sock is not None:
+        # the expiry already surfaced through `expired`; a close race with the main
+        # thread must not escape into the timer thread
         try:
             sock.close()
         except OSError:
