@@ -257,6 +257,25 @@ TEST_F(MallocTracerSamplingTest, RateControlIntegratorFrozenAtFloor) {
   MallocTracerTestAccessor::resetPid();
 }
 
+// The upper actuator clamp: at MAX_INTERVAL the controller can only lower the
+// interval, so an oversampling burst must leave both the interval and the
+// integrator untouched (the symmetric lower-clamp case is covered above).
+TEST_F(MallocTracerSamplingTest, RateControlUpperClampFreezesIntegrator) {
+  u64 configured = MallocTracerTestAccessor::configuredInterval();
+  MallocTracerTestAccessor::setConfiguredInterval(MallocTracerTestAccessor::maxInterval());
+  MallocTracerTestAccessor::setInterval(MallocTracerTestAccessor::maxInterval());
+  MallocTracerTestAccessor::resetPid();
+
+  MallocTracerTestAccessor::setSampleCount(10000);
+  MallocTracerTestAccessor::setLastConfigUpdateTs(OS::nanotime() - 2ULL * 1000000000ULL);
+  MallocTracerTestAccessor::recordMalloc((void*)0x1000, 64, 1, 0, 1, MallocTracerTestAccessor::maxInterval());
+  EXPECT_EQ(MallocTracerTestAccessor::interval(), MallocTracerTestAccessor::maxInterval());
+  EXPECT_EQ(MallocTracerTestAccessor::pidIntegralValue(), 0.0);
+
+  MallocTracerTestAccessor::setConfiguredInterval(configured);
+  MallocTracerTestAccessor::resetPid();
+}
+
 // The countdown draw is Exp(interval): the sample mean of many draws matches
 // the interval, and the floor(raw) + 1 shift keeps every countdown >= 1.
 TEST_F(MallocTracerSamplingTest, PoissonCountdownMeanMatchesInterval) {
@@ -432,10 +451,9 @@ TEST_F(MallocTracerSamplingTest, SparseIntervalVolumeEstimateMatchesVolume) {
   EXPECT_LE(sampled, 31);
   // Every sampled weight resolves the sparse probability in double.
   EXPECT_GE(estimate / (sampled > 0 ? sampled : 1), (u64)1e6);
-  // Each sample contributes ~1 GiB, so the estimate tracks the sampled count;
-  // the 1.1 band is consistent with the 4-sigma count bounds above (31 samples
-  // is a ~1.03 relative error) and still rejects a collapsed estimator.
-  double relative_error = (double)(estimate > total_volume ? estimate - total_volume
-                                                           : total_volume - estimate) / (double)total_volume;
-  EXPECT_LT(relative_error, 1.1);
+  // Each sample contributes weight * 64 ~= interval = 1 GiB (the exact weight
+  // differs from interval / 64 by ~3e-8), so the estimate is pinned to the
+  // observed sample count; a 1000x-off weight fails here and above.
+  double expected = (double)sampled * (double)(1ULL << 30);
+  EXPECT_NEAR(estimate, expected, 0.01 * expected);
 }

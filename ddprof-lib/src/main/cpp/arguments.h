@@ -264,6 +264,10 @@ public:
   u8 _reference_chains_tuned_mask;
   // Explicit opt-in for the legacy whole-graph JVMTI FollowReferences walk.
   long _nativemem;
+  // Upper bound of the nativemem sampling interval: MallocTracer's PID actuator
+  // cannot raise the interval beyond this (mallocTracer.cpp). The parser clamps
+  // nativemem to it so the recorded settings report the effective interval.
+  static constexpr u64 NATIVEMEM_MAX_INTERVAL = 1ULL << 40;
   // arenawarn=<percent>: threshold for the malloc arena warning; 0 disables the warning.
   int _arena_warn_percent;
   int  _jstackdepth;

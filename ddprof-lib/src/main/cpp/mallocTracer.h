@@ -111,7 +111,7 @@ class MallocTracer : public Engine {
     static const int TARGET_SAMPLES_PER_WINDOW = 100;
     // Upper actuator clamp of updateConfiguration(): bounds the PID output and,
     // via start(), the configured floor, so the floor is always reachable.
-    static const u64 MAX_INTERVAL = 1ULL << 40;
+    static constexpr u64 MAX_INTERVAL = Arguments::NATIVEMEM_MAX_INTERVAL;
 
     // Draws an exponentially distributed countdown (mean interval) from the
     // thread's PRNG stream: floor(raw) + 1, capped before the u64 narrowing.
@@ -178,6 +178,7 @@ class MallocTracerTestAccessor {
     static void setLastConfigUpdateTs(u64 v) { __atomic_store_n(&MallocTracer::_last_config_update_ts, v, __ATOMIC_RELEASE); }
     static u64 configuredInterval() { return MallocTracer::_configured_interval; }
     static void setConfiguredInterval(u64 v) { MallocTracer::_configured_interval = v; }
+    static u64 maxInterval() { return MallocTracer::MAX_INTERVAL; }
     static double pidIntegralValue() { return MallocTracer::_pid._integral_value; }
     static double pidAvgError() { return MallocTracer::_pid._avg_error; }
     static void resetPid() { MallocTracer::_pid.reset(); }

@@ -601,6 +601,7 @@ Error MallocTracer::start(Arguments& args) {
         ExclusiveLockGuard pid_lock_guard(&_pid_lock);
         // Clamp the floor to the actuator's upper bound: an unreachable configured
         // floor would keep updateConfiguration() from ever reaching its own clamp.
+        // The argument parser clamps too; this covers callers that bypass it.
         _configured_interval = std::min<u64>(args._nativemem > 0 ? args._nativemem : 0,
                                              MallocTracer::MAX_INTERVAL);
         __atomic_store_n(&_interval, _configured_interval, __ATOMIC_RELEASE);

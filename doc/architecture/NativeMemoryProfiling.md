@@ -15,6 +15,8 @@ Sampled allocation events carry a full Java + native stack trace and are emitted
 The feature is activated by passing `nativemem=<interval>` to the profiler, where
 `<interval>` is the byte-sampling interval (e.g. `nativemem=524288` samples roughly
 one event per 512 KiB allocated). Passing `nativemem=0` records every allocation.
+Values above 2^40 (1 TiB, the rate controller's actuator ceiling) are clamped down
+to 2^40 at argument parsing, and the recorded settings report the effective value.
 
 ---
 
@@ -322,7 +324,10 @@ stores the timestamp and calls `updateConfiguration()`. A callback whose epoch n
 longer matches (a stop or restart since the sample was taken) drops its bookkeeping
 instead. The interval is clamped to
 `[configured nativemem interval, 2^40]`, so it never drops below what the user asked
-for.
+for. The controller integrates conditional on the clamps (anti-windup): while the
+interval sits on one of them and the error pushes further into it, the error is not
+integrated, so quiet phases do not accrue integral debt that a later burst unwinds
+as minutes of oversampling.
 
 `MallocTracer`'s globals form two groups: the read-mostly group (`_running`, `_interval`,
 `_epoch`, `_configured_interval`) is read by every intercepted allocation, and the
