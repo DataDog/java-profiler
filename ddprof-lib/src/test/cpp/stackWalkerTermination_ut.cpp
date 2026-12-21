@@ -121,9 +121,9 @@ class StackWalkerTerminationTestBase {
         // with (e.g. ASan's), not just a handler pointer. macOS's
         // replaceSigbusHandler rewrites both SIGBUS and SIGSEGV, so the two
         // saves must happen before either install.
-        struct sigaction sa;
-        ASSERT_EQ(0, sigaction(SIGSEGV, nullptr, &_orig_segv));
-        ASSERT_EQ(0, sigaction(SIGBUS, nullptr, &_orig_bus));
+        for (int i = 0; i < kSignalCount; i++) {
+            ASSERT_EQ(0, sigaction(kWatchedSignals[i], nullptr, &_orig_actions[i]));
+        }
         _handlers_saved = true;
         // The gtest handler must precede the profiler handlers: during the
         // walks SIGSEGV/SIGBUS belong to Profiler's crash protection, and a
@@ -146,8 +146,9 @@ class StackWalkerTerminationTestBase {
     void tearDownCommon() {
         alarm(0);
         if (_handlers_saved) {
-            sigaction(SIGSEGV, &_orig_segv, nullptr);
-            sigaction(SIGBUS, &_orig_bus, nullptr);
+            for (int i = 0; i < kSignalCount; i++) {
+                sigaction(kWatchedSignals[i], &_orig_actions[i], nullptr);
+            }
             _handlers_saved = false;
         }
         if (_setup_done) {
@@ -158,11 +159,14 @@ class StackWalkerTerminationTestBase {
     }
 
   private:
+    // The five dispositions installGtestCrashHandler() replaces (no-op under
+    // TSan); all are saved before the install and restored at teardown.
+    static constexpr int kWatchedSignals[] = {SIGSEGV, SIGBUS, SIGABRT, SIGFPE, SIGILL};
+    static constexpr int kSignalCount = 5;
     bool _setup_done = false;
     bool _handlers_saved = false;
     bool _orig_hotspot = false;
-    struct sigaction _orig_segv {};
-    struct sigaction _orig_bus {};
+    struct sigaction _orig_actions[kSignalCount] {};
 };
 
 struct WalkResult {
