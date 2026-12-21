@@ -5,7 +5,7 @@ title: glibc-x64-openj9-jdk17
 
 ## glibc-x64-openj9-jdk17 - ✅ PASS
 
-**Date:** 2026-12-21 06:35:31 EST
+**Date:** 2026-12-21 06:50:16 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: glibc-x64-openj9-jdk17
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 35 |
-| CPU Cores (end) | 26 |
+| CPU Cores (start) | 32 |
+| CPU Cores (end) | 32 |
 | Throttling | 0% |
 
 ### Test Results
@@ -31,7 +31,7 @@ title: glibc-x64-openj9-jdk17
 | CPU Samples | 27 |
 | Sample Rate | 0.45/sec |
 | Health Score | 28% |
-| Threads | 7 |
+| Threads | 5 |
 | Allocations | 0 |
 
 #### Scenario 2: Tracer+Profiler ✅
@@ -45,29 +45,29 @@ title: glibc-x64-openj9-jdk17
 | Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (2 unique values: 26-35 cores)</summary>
+<summary>CPU Timeline (2 unique values: 30-32 cores)</summary>
 
 ```
-1797852668 35
-1797852673 35
-1797852678 35
-1797852683 35
-1797852688 35
-1797852693 35
-1797852698 35
-1797852703 35
-1797852708 35
-1797852713 35
-1797852718 35
-1797852723 35
-1797852728 26
-1797852733 26
-1797852738 26
-1797852743 26
-1797852748 26
-1797852753 26
-1797852758 35
-1797852763 35
+1797853518 32
+1797853523 32
+1797853528 32
+1797853533 30
+1797853538 30
+1797853543 30
+1797853548 30
+1797853553 30
+1797853558 30
+1797853563 32
+1797853568 32
+1797853573 32
+1797853578 32
+1797853583 32
+1797853588 32
+1797853593 32
+1797853598 32
+1797853603 32
+1797853608 32
+1797853613 32
 ```
 </details>
 
