@@ -195,8 +195,11 @@ TEST_F(ReferenceChainsAllocationTest, SiteCaptureRecordsCallPathWhenRequested) {
     // IPA cloning) one source-level call site captures as several frame sets,
     // because the anchor is a return address of a machine-level call site.
     // Config-honest invariant: every counted allocation lands in some slot
-    // whose frames are its own, none in overflow. Only an unoptimized build
-    // pins the one-call-site-to-one-slot mapping.
+    // whose frames are its own, none in overflow. Full-path matching records
+    // one slot per distinct captured stack: the two invocations share the
+    // allocator-helper frame (the anchor) but differ in the frame above it
+    // (the test body's call-site line), so even an unoptimized build pins a
+    // slot per invocation, never a shared slot with merged hits.
     int total = 0;
     int filled = 0;
     for (int i = 0; i < SITE_SLOTS; i++) {
@@ -208,13 +211,17 @@ TEST_F(ReferenceChainsAllocationTest, SiteCaptureRecordsCallPathWhenRequested) {
     EXPECT_EQ(2, total) << "every counted allocation must be attributed to a slot";
     EXPECT_EQ(0, g_site_overflow_hits) << "two hits of one site must not overflow";
 #if !defined(__OPTIMIZE__)
-    EXPECT_EQ(1, filled) << "one call site must map to one slot without optimization";
+    EXPECT_EQ(2, filled) << "each invocation captures its own full call path";
     EXPECT_NE(nullptr, g_sites[0].addrs[0]);
 #if defined(__x86_64__) || defined(__APPLE__)
     // Platforms where the unwinder's IP and __builtin_return_address(0) agree
     // bit-for-bit (no return-address signing), so the walk must anchor.
     EXPECT_NE(nullptr, g_sites[0].addrs[1])
         << "the unwinder must capture frames beyond the immediate caller";
+    EXPECT_EQ(g_sites[0].addrs[0], g_sites[1].addrs[0])
+        << "both invocations share the allocator-helper frame";
+    EXPECT_NE(g_sites[0].addrs[1], g_sites[1].addrs[1])
+        << "the invocations differ in the frame above the helper (distinct test-body call sites)";
 #endif
 #endif
 }
@@ -264,6 +271,48 @@ TEST_F(ReferenceChainsAllocationTest, SiteTableOverflowIsNotAttributedToASlot) {
         overflow = rc_alloc_counting::g_site_overflow_hits;
     }
     EXPECT_EQ(0, overflow) << "CountingScope must reset the overflow counter";
+}
+
+// Distinct deeper call paths that share the immediate allocator-helper return
+// address (frame 0) must occupy separate slots: matching frame 0 alone would
+// merge their hits and report the combined count against whichever stack was
+// captured first, so the slot's frames would not describe every hit.
+TEST_F(ReferenceChainsAllocationTest, SiteMatchingComparesFullCallPath) {
+    // Capture off: only the synthetic sites below touch the table.
+    ScopedAllocSitesEnv env(false);
+    void *site_helper_a[rc_alloc_counting::SITE_FRAMES] = {};
+    void *site_helper_b[rc_alloc_counting::SITE_FRAMES] = {};
+    // Same frame 0 (the shared allocator-helper return address) and same
+    // frames above the differing one; the deeper frame differs per path.
+    constexpr int kDivergingFrame = 2;
+    for (int f = 0; f < rc_alloc_counting::SITE_FRAMES; f++) {
+        site_helper_a[f] =
+            reinterpret_cast<void *>((uintptr_t)(0x6000 + 0x10 * f));
+        site_helper_b[f] = site_helper_a[f];
+    }
+    site_helper_b[kDivergingFrame] = reinterpret_cast<void *>((uintptr_t)0x9000);
+
+    long overflow;
+    {
+        AllocCounter counter;
+        rc_alloc_counting::noteSite(site_helper_a, rc_alloc_counting::SITE_FRAMES);
+        // Same frame 0, different deeper path: must NOT merge into slot 0.
+        rc_alloc_counting::noteSite(site_helper_b, rc_alloc_counting::SITE_FRAMES);
+        // Repeat hits of each path must count in their own slot.
+        rc_alloc_counting::noteSite(site_helper_a, rc_alloc_counting::SITE_FRAMES);
+        rc_alloc_counting::noteSite(site_helper_b, rc_alloc_counting::SITE_FRAMES);
+        overflow = rc_alloc_counting::g_site_overflow_hits;
+    }
+    EXPECT_EQ(0, overflow) << "two sites never saturate the table";
+    ASSERT_EQ(2, g_sites[0].hits) << "the first path's slot must count only its own hits";
+    ASSERT_EQ(2, g_sites[1].hits)
+        << "a path sharing frame 0 must take its own slot, not merge into the first";
+    for (int f = 0; f < rc_alloc_counting::SITE_FRAMES; f++) {
+        EXPECT_EQ(site_helper_a[f], g_sites[0].addrs[f])
+            << "slot 0's frames must stay the first path's, frame " << f;
+        EXPECT_EQ(site_helper_b[f], g_sites[1].addrs[f])
+            << "slot 1's frames must stay the second path's, frame " << f;
+    }
 }
 
 static void *foreignAllocator(void *) {

@@ -107,15 +107,29 @@ inline bool g_capture_sites = false;
 inline bool sitesEnabled() { return g_capture_sites; }
 
 // Linear scan over <=16 slots per counted allocation - small-set rule.
+// A slot matches only on the whole captured frame sequence: allocations
+// through the same non-inlined STL allocator helper share the immediate
+// return address (frame 0) while coming from different deeper call paths, and
+// matching frame 0 alone would merge those paths into the first-captured
+// stack. Callers pass SITE_FRAMES zero-padded frames (noteAllocSite does;
+// CountingScope zeroes the stored slots), so the comparison covers every
+// captured frame including the padding.
 inline void noteSite(void *const *ret_addrs, int n) {
     for (int i = 0; i < SITE_SLOTS; i++) {
-        bool match = g_sites[i].hits > 0 &&
-                     g_sites[i].addrs[0] == ret_addrs[0];
-        if (match) {
-            g_sites[i].hits++;
-            return;
-        }
-        if (g_sites[i].hits == 0) {
+        if (g_sites[i].hits > 0) {
+            bool match = true;
+            for (int f = 0; f < SITE_FRAMES; f++) {
+                if (g_sites[i].addrs[f] != ret_addrs[f]) {
+                    match = false;
+                    break;
+                }
+            }
+            if (match) {
+                g_sites[i].hits++;
+                return;
+            }
+        } else {
+            // Empty slot: claim it for this site's frames.
             for (int f = 0; f < n; f++) g_sites[i].addrs[f] = ret_addrs[f];
             g_sites[i].hits = 1;
             return;
