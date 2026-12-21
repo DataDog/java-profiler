@@ -132,7 +132,30 @@ if [ ! -f "${CHAOS_JAR}" ]; then
   # --no-daemon: a lingering Gradle daemon shares this container's cgroup with
   # the chaos JVM we're about to launch and eats into the same memory ceiling
   # the MemoryGovernor is trying to protect.
-  ( cd "${ROOT}" && ./gradlew :ddprof-stresstest:chaosJar -q --no-daemon )
+  # A failed or killed build can leave a truncated jar that a later run would
+  # treat as ready: delete it so existence always means a completed build.
+  if ! ( cd "${ROOT}" && ./gradlew :ddprof-stresstest:chaosJar -q --no-daemon ); then
+    rm -f "${CHAOS_JAR}"
+  fi
+fi
+if [ ! -f "${CHAOS_JAR}" ]; then
+  # Retry once with a 2 GiB build heap: under Zing the default-sized Gradle JVM
+  # OOMs applying the kotlin-dsl plugin in build-logic (every 21-zing chaos
+  # cell). Only when the caller pinned no org.gradle.jvmargs in GRADLE_OPTS or
+  # JAVA_OPTS — a pinned heap that fails is surfaced, not second-guessed.
+  # 2048m matches the Zing test-JVM heap in ProfilerTestPlugin.
+  case "${GRADLE_OPTS:-} ${JAVA_OPTS:-}" in
+    *org.gradle.jvmargs*)
+      echo "chaos.jar still missing after the caller-pinned build configuration" >&2
+      ;;
+    *)
+      echo "chaos.jar still missing — retrying the build with a 2 GiB Gradle heap"
+      if ! ( cd "${ROOT}" && GRADLE_OPTS="${GRADLE_OPTS:+$GRADLE_OPTS }-Dorg.gradle.jvmargs=-Xmx2048m" \
+          ./gradlew :ddprof-stresstest:chaosJar -q --no-daemon ); then
+        rm -f "${CHAOS_JAR}"
+      fi
+      ;;
+  esac
 fi
 if [ ! -f "${CHAOS_JAR}" ]; then
   echo "FAIL:chaos.jar unavailable" >&2

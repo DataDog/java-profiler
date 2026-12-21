@@ -222,5 +222,152 @@ else
   fail "reliability consumers must need chaos:summary instead of both chaos matrices"
 fi
 
+# HotSpot fixture for the harness cases below.
+HOTSPOT_HOME="$TEMP_DIR/fake-hotspot"
+mkdir -p "$HOTSPOT_HOME/bin"
+cat > "$HOTSPOT_HOME/bin/java" <<'EOF2'
+#!/usr/bin/env bash
+echo 'openjdk version "21.0.3" 2024-04-16' >&2
+echo 'OpenJDK 64-Bit Server VM' >&2
+exit 0
+EOF2
+chmod +x "$HOTSPOT_HOME/bin/java"
+
+# HotSpot fixture for the harness cases below.
+HOTSPOT_HOME="$TEMP_DIR/fake-hotspot"
+mkdir -p "$HOTSPOT_HOME/bin"
+cat > "$HOTSPOT_HOME/bin/java" <<'EOF2'
+#!/usr/bin/env bash
+echo 'openjdk version "21.0.3" 2024-04-16' >&2
+echo 'OpenJDK 64-Bit Server VM' >&2
+exit 0
+EOF2
+chmod +x "$HOTSPOT_HOME/bin/java"
+
+# --- 8. run-chaos-harness.sh retries a failed inline build with an explicit heap ---
+# Under Zing the default-sized Gradle JVM OOMs applying kotlin-dsl in build-logic
+# (every 21-zing chaos cell). The harness builds normally first and retries once
+# with -Dorg.gradle.jvmargs=-Xmx2048m after a real failure — but only when the
+# caller pinned no org.gradle.jvmargs; a pinned heap that fails is surfaced.
+# A failed build deletes any truncated jar, so existence means completed.
+
+# build_harness_fixture <record> <fail_first: yes|no> <patch-marker>
+# Emits a fake repo: gradlew records the effective GRADLE_OPTS per invocation
+# (appending one line); with fail_first, invocation 1 exits 1 without building
+# and invocation 2 builds. The fake patch-dd-java-agent.sh writes the marker
+# file, so an assertion on the marker proves the harness got past the build.
+build_harness_fixture() {
+  local record="$1" fail_first="$2" marker="$3"
+  local repo="$TEMP_DIR/harness-$(basename "$record")"
+  mkdir -p "$repo/utils" "$repo/ddprof-lib/build/libs" \
+    "$repo/ddprof-stresstest/build/libs" "$repo/.chaos-harness"
+  cp "$REPO_ROOT/utils/run-chaos-harness.sh" "$repo/utils/run-chaos-harness.sh"
+  chmod +x "$repo/utils/run-chaos-harness.sh"
+  cat > "$repo/utils/install-zing.sh" <<EOF
+#!/usr/bin/env bash
+echo "$ZING_FAKE_HOME"
+EOF
+  chmod +x "$repo/utils/install-zing.sh"
+  cat > "$repo/utils/patch-dd-java-agent.sh" <<EOF
+#!/usr/bin/env bash
+: > "\$OUTPUT_JAR"
+: > "$marker"
+EOF
+  chmod +x "$repo/utils/patch-dd-java-agent.sh"
+  : > "$repo/ddprof-lib/build/libs/ddprof-1.0.jar"   # local ddprof jar: skips the Maven path
+  : > "$repo/.chaos-harness/dd-java-agent.jar"       # skips the wget path
+  local chaos_jar="$repo/ddprof-stresstest/build/libs/chaos.jar"
+  if [ "$fail_first" = yes ]; then
+    cat > "$repo/gradlew" <<EOF
+#!/usr/bin/env bash
+echo "\${GRADLE_OPTS:-}" >> "$record"
+if [ "\$(wc -l < "$record" | tr -d ' ')" -ge 2 ]; then : > "$chaos_jar"; exit 0; fi
+exit 1
+EOF
+  else
+    cat > "$repo/gradlew" <<EOF
+#!/usr/bin/env bash
+echo "\${GRADLE_OPTS:-}" >> "$record"
+: > "$chaos_jar"
+exit 0
+EOF
+  fi
+  chmod +x "$repo/gradlew"
+  echo "$repo"
+}
+
+invocations() { wc -l < "$1" 2>/dev/null | tr -d ' '; }
+
+# Zing + failing unpinned build: retried once with the explicit heap, and the
+# harness continues past the build (the patch marker proves it).
+RECORD_ZING="$TEMP_DIR/record-zing"
+MARKER_ZING="$TEMP_DIR/marker-zing"
+REPO=$(build_harness_fixture "$RECORD_ZING" yes "$MARKER_ZING")
+rc=0
+env -i PATH="$ZING_FAKE_HOME/bin:/usr/bin:/bin" CHAOS_JDK=21-zing \
+  CHAOS_JDK_DIR="$TEMP_DIR/chaos-jdk-dest" \
+  bash "$REPO/utils/run-chaos-harness.sh" 10 profiler gmalloc >/dev/null 2>&1 || rc=$?
+assert_eq 0 "$rc" "a successful retry lets the harness complete"
+assert_eq 2 "$(invocations "$RECORD_ZING")" "failing Zing build is retried once"
+assert_eq "-Dorg.gradle.jvmargs=-Xmx2048m" "$(sed -n 2p "$RECORD_ZING" 2>/dev/null)" \
+  "the retry build gets the explicit 2 GiB heap"
+[ -f "$MARKER_ZING" ] && pass || fail "the harness reached agent patching after the retry"
+
+# Zing + caller pin that fails: surfaced, not second-guessed; exactly one build.
+RECORD_PIN="$TEMP_DIR/record-pin"
+REPO=$(build_harness_fixture "$RECORD_PIN" yes "$TEMP_DIR/marker-pin-unreached")
+env -i PATH="$ZING_FAKE_HOME/bin:/usr/bin:/bin" CHAOS_JDK=21-zing \
+  CHAOS_JDK_DIR="$TEMP_DIR/chaos-jdk-dest" \
+  GRADLE_OPTS="-Dorg.gradle.jvmargs=-Xmx4g -XX:+HeapDumpOnOutOfMemoryError" \
+  bash "$REPO/utils/run-chaos-harness.sh" 10 profiler gmalloc >/dev/null 2>&1 || rc=1
+assert_eq 1 "$rc" "a failing caller-pinned build is surfaced"
+assert_eq 1 "$(invocations "$RECORD_PIN")" "a caller pin suppresses the retry"
+assert_eq "-Dorg.gradle.jvmargs=-Xmx4g -XX:+HeapDumpOnOutOfMemoryError" \
+  "$(sed -n 1p "$RECORD_PIN" 2>/dev/null)" \
+  "the caller's Gradle JVM flags are never modified"
+[ -f "$TEMP_DIR/marker-pin-unreached" ] && fail "harness continued past a failed build" || pass
+
+# Zing + always-failing unpinned build: exactly one retry, then the terminal
+# diagnostic, and no truncated jar left behind.
+RECORD_ALWAYS="$TEMP_DIR/record-always"
+REPO=$(build_harness_fixture "$RECORD_ALWAYS" yes "$TEMP_DIR/marker-always-unreached")
+# Overwrite the fail-first gradlew with an always-failing one.
+cat > "$REPO/gradlew" <<EOF
+#!/usr/bin/env bash
+echo "\${GRADLE_OPTS:-}" >> "$RECORD_ALWAYS"
+rm -f "$REPO/ddprof-stresstest/build/libs/chaos.jar"
+exit 1
+EOF
+chmod +x "$REPO/gradlew"
+env -i PATH="$ZING_FAKE_HOME/bin:/usr/bin:/bin" CHAOS_JDK=21-zing \
+  CHAOS_JDK_DIR="$TEMP_DIR/chaos-jdk-dest" \
+  bash "$REPO/utils/run-chaos-harness.sh" 10 profiler gmalloc >/dev/null 2>&1 || rc=1
+assert_eq 1 "$rc" "a twice-failing build exits nonzero"
+assert_eq 2 "$(invocations "$RECORD_ALWAYS")" "the build is retried at most once"
+[ -f "$REPO/ddprof-stresstest/build/libs/chaos.jar" ] \
+  && fail "a failed build left a jar behind" || pass
+
+# HotSpot + succeeding build: no retry, no heap pin, harness completes.
+RECORD_HS="$TEMP_DIR/record-hotspot"
+MARKER_HS="$TEMP_DIR/marker-hotspot"
+REPO=$(build_harness_fixture "$RECORD_HS" no "$MARKER_HS")
+rc=0
+env -i PATH="$HOTSPOT_HOME/bin:/usr/bin:/bin" CHAOS_JDK=21.0.3-tem \
+  bash "$REPO/utils/run-chaos-harness.sh" 10 profiler gmalloc >/dev/null 2>&1 || rc=$?
+assert_eq 0 "$rc" "a succeeding HotSpot build completes the harness"
+assert_eq 1 "$(invocations "$RECORD_HS")" "a succeeding build is not retried"
+assert_eq "" "$(sed -n 1p "$RECORD_HS" 2>/dev/null)" \
+  "a succeeding build gets no heap pin"
+
+# HotSpot + failing build: the retry is vendor-agnostic — it follows the failure.
+RECORD_HS2="$TEMP_DIR/record-hotspot-fail"
+REPO=$(build_harness_fixture "$RECORD_HS2" yes "$TEMP_DIR/marker-hotspot-fail")
+rc=0
+env -i PATH="$HOTSPOT_HOME/bin:/usr/bin:/bin" CHAOS_JDK=21.0.3-tem \
+  bash "$REPO/utils/run-chaos-harness.sh" 10 profiler gmalloc >/dev/null 2>&1 || rc=$?
+assert_eq 0 "$rc" "a HotSpot retry completes the harness"
+assert_eq "-Dorg.gradle.jvmargs=-Xmx2048m" "$(sed -n 2p "$RECORD_HS2" 2>/dev/null)" \
+  "the retry follows a real failure on HotSpot too"
+
 echo "test_zing_ci_wiring.sh: $TESTS checks, $FAILED failed"
 [[ "$FAILED" -eq 0 ]]
