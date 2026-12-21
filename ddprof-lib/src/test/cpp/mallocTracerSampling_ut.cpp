@@ -227,8 +227,9 @@ TEST_F(MallocTracerSamplingTest, RateControlWindowFiresUnderLock) {
 }
 
 // Anti-windup: quiet windows that undersample the target while the interval is
-// clamped at the configured floor must not accrue integral debt; the burst
-// window after them must still integrate and raise the interval.
+// clamped at the configured floor must not accrue integral debt, and the error
+// filter must still track; the burst window after them must still integrate and
+// raise the interval.
 TEST_F(MallocTracerSamplingTest, RateControlIntegratorFrozenAtFloor) {
   u64 configured = MallocTracerTestAccessor::configuredInterval();
   MallocTracerTestAccessor::setConfiguredInterval(1ULL << 30);
@@ -240,6 +241,9 @@ TEST_F(MallocTracerSamplingTest, RateControlIntegratorFrozenAtFloor) {
     MallocTracerTestAccessor::setLastConfigUpdateTs(OS::nanotime() - 2ULL * 1000000000ULL);
     MallocTracerTestAccessor::recordMalloc((void*)0x1000, 64, 1, 0, 1, 1ULL << 30);
     EXPECT_EQ(MallocTracerTestAccessor::pidIntegralValue(), 0.0);
+    // compute() must keep running in frozen windows: the error filter the
+    // derivative term reads advances even while integration is suppressed.
+    EXPECT_GT(MallocTracerTestAccessor::pidAvgError(), 0.0);
   }
 
   MallocTracerTestAccessor::setSampleCount(10000);
@@ -273,17 +277,21 @@ TEST_F(MallocTracerSamplingTest, PoissonCountdownMeanMatchesInterval) {
 // A draw far beyond the u64 range must saturate at UINT64_MAX before the
 // narrowing cast, not wrap into a small countdown. With interval = UINT64_MAX/2
 // a draw saturates whenever -log(u) >= 2 (P ~= 13.5% per draw); a missing guard
-// wraps those draws to values below UINT64_MAX.
+// wraps those draws to values below UINT64_MAX, and clamping by interval alone
+// would saturate every draw.
 TEST_F(MallocTracerSamplingTest, PoissonCountdownSaturatesBeforeNarrowing) {
   const u64 interval = UINT64_MAX / 2;
   u64 rng = xorshift::seed(0x5eed, 99);
   bool saturated = false;
-  for (int i = 0; i < 1000 && !saturated; i++) {
+  bool unsaturated = false;
+  for (int i = 0; i < 1000 && !(saturated && unsaturated); i++) {
     u64 countdown = MallocTracerTestAccessor::poissonCountdown(rng, interval);
     ASSERT_GE(countdown, 1u);
-    saturated = countdown == UINT64_MAX;
+    saturated |= countdown == UINT64_MAX;
+    unsaturated |= countdown != UINT64_MAX;
   }
   EXPECT_TRUE(saturated);
+  EXPECT_TRUE(unsaturated);
 }
 
 // Sparse weight: for size 64 at a 1 GiB interval the sampling probability is
@@ -424,7 +432,10 @@ TEST_F(MallocTracerSamplingTest, SparseIntervalVolumeEstimateMatchesVolume) {
   EXPECT_LE(sampled, 31);
   // Every sampled weight resolves the sparse probability in double.
   EXPECT_GE(estimate / (sampled > 0 ? sampled : 1), (u64)1e6);
+  // Each sample contributes ~1 GiB, so the estimate tracks the sampled count;
+  // the 1.1 band is consistent with the 4-sigma count bounds above (31 samples
+  // is a ~1.03 relative error) and still rejects a collapsed estimator.
   double relative_error = (double)(estimate > total_volume ? estimate - total_volume
                                                            : total_volume - estimate) / (double)total_volume;
-  EXPECT_LT(relative_error, 0.9);
+  EXPECT_LT(relative_error, 1.1);
 }

@@ -522,17 +522,17 @@ void MallocTracer::maybeRecord(void* ret, size_t size) {
 }
 
 void MallocTracer::updateConfiguration(u64 events, double time_coefficient) {
-    // Anti-windup: while clamped at the configured floor and undersampling the
-    // target, the controller cannot act, and integrating the positive error only
-    // builds debt a later burst unwinds as minutes of oversampling.
-    bool frozen = __atomic_load_n(&_interval, __ATOMIC_ACQUIRE) == _configured_interval &&
-                  (double)events * time_coefficient < (double)_pid.target();
-    double signal = _pid.compute(events, time_coefficient, !frozen);
-    int64_t new_interval = (int64_t)__atomic_load_n(&_interval, __ATOMIC_ACQUIRE) - (int64_t)signal;
+    // computeBounded freezes the integrator while the interval sits on one of the
+    // clamps below and the error pushes further into it, so quiet phases do not
+    // accrue integral debt a later burst unwinds as minutes of oversampling.
+    u64 interval = __atomic_load_n(&_interval, __ATOMIC_ACQUIRE);
+    double signal = _pid.computeBounded(events, time_coefficient, (double)interval,
+                                        (double)_configured_interval, (double)MAX_INTERVAL);
+    int64_t new_interval = (int64_t)interval - (int64_t)signal;
     if (new_interval < (int64_t)_configured_interval)
         new_interval = (int64_t)_configured_interval;
-    if (new_interval > (int64_t)(1ULL << 40))
-        new_interval = (int64_t)(1ULL << 40);
+    if (new_interval > (int64_t)MAX_INTERVAL)
+        new_interval = (int64_t)MAX_INTERVAL;
     __atomic_store_n(&_interval, (u64)new_interval, __ATOMIC_RELEASE);
 }
 
@@ -599,7 +599,10 @@ Error MallocTracer::start(Arguments& args) {
     // reset against a late sampled thread's updateConfiguration().
     {
         ExclusiveLockGuard pid_lock_guard(&_pid_lock);
-        _configured_interval = args._nativemem > 0 ? args._nativemem : 0;
+        // Clamp the floor to the actuator's upper bound: an unreachable configured
+        // floor would keep updateConfiguration() from ever reaching its own clamp.
+        _configured_interval = std::min<u64>(args._nativemem > 0 ? args._nativemem : 0,
+                                             MallocTracer::MAX_INTERVAL);
         __atomic_store_n(&_interval, _configured_interval, __ATOMIC_RELEASE);
         __atomic_store_n(&_sample_count, (u64)0, __ATOMIC_RELEASE);
         // Clear accumulated integral/derivative so a fresh session is not biased by
