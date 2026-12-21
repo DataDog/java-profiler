@@ -207,6 +207,232 @@ expect "claude: write from a non-repo cwd is allowed" 0 "" \
 expect "claude: write targeting an untracked file is allowed" 0 "" \
   env CLAUDE_PROJECT_DIR="$TEMP_REPO" bash -c "printf '%s' '{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$TEMP_REPO/notes.md\",\"content\":\"[x](untracked.md)\\n\"}}' | python3 '$ROOT/.claude/hooks/doc-links-guard.py'"
 
+# --- F-8a47df64c802: shared source-document eligibility across both modes ---
+rm -f "$TEMP_REPO/draft.md"
+printf 'scratch/\n' > "$TEMP_REPO/.gitignore"
+git -C "$TEMP_REPO" add .gitignore
+mkdir -p "$TEMP_REPO/scratch"
+expect "claude: a link between two ignored drafts is allowed" 0 "" \
+  claude_repo '{"tool_name":"Write","tool_input":{"file_path":"'"$TEMP_REPO"'/scratch/draft1.md","content":"[next](draft2.md)\\n"}}'
+printf 'tracked\n' > "$TEMP_REPO/scratch/tracked.md"
+git -C "$TEMP_REPO" add -f scratch/tracked.md
+expect "claude: a tracked file under an ignored directory stays eligible" 2 "broken link" \
+  claude_repo '{"tool_name":"Write","tool_input":{"file_path":"'"$TEMP_REPO"'/scratch/tracked.md","content":"[x](absent.md)\\n"}}'
+
+# --- F-34eca58f3c34: a trailing slash requires a directory ---
+expect "claude: a trailing-slash link to a regular file is broken" 2 "broken link" \
+  claude_repo '{"tool_name":"Write","tool_input":{"file_path":"'"$TEMP_REPO"'/guide.md","content":"[x](fenced-real.md/)\\n"}}'
+expect "claude: a trailing-slash link to a directory is allowed" 0 "" \
+  claude_repo '{"tool_name":"Write","tool_input":{"file_path":"'"$TEMP_REPO"'/guide.md","content":"[x](utils/)\\n"}}'
+
+# --- F-0d403ac85635: image alt text is plain text, never a link ---
+expect "claude: a link inside image alt text is not a link" 0 "" \
+  claude_repo '{"tool_name":"Write","tool_input":{"file_path":"'"$TEMP_REPO"'/guide.md","content":"![See [the guide](absent-alt.md)](fenced-real.md)\\n"}}'
+expect "claude: a broken image source is still caught" 2 "broken link" \
+  claude_repo '{"tool_name":"Write","tool_input":{"file_path":"'"$TEMP_REPO"'/guide.md","content":"![alt](absent.png)\\n"}}'
+
+# --- F-0b68e7b3921b: HTML URL attributes are whitespace-trimmed like a browser ---
+expect "claude: an HTML href with surrounding whitespace resolves" 0 "" \
+  claude_repo '{"tool_name":"Write","tool_input":{"file_path":"'"$TEMP_REPO"'/guide.md","content":"<a href=\" fenced-real.md \">x</a>\\n"}}'
+expect "claude: a percent-encoded space in a missing target is caught" 2 "broken link" \
+  claude_repo '{"tool_name":"Write","tool_input":{"file_path":"'"$TEMP_REPO"'/guide.md","content":"[x](no%20such%20file.md)\\n"}}'
+
+# --- F-92e0d9e5bd1c: raw-text element content is never rendered ---
+expect "claude: a link inside a textarea is not checked" 0 "" \
+  claude_repo '{"tool_name":"Write","tool_input":{"file_path":"'"$TEMP_REPO"'/guide.md","content":"<textarea>[x](absent-raw.md)</textarea>\\n"}}'
+expect "claude: checking resumes after a raw-text element closes" 2 "broken link" \
+  claude_repo '{"tool_name":"Write","tool_input":{"file_path":"'"$TEMP_REPO"'/guide.md","content":"<textarea>text</textarea>\n\n[x](absent.md)\n"}}'
+
+# --- F-62828e62badb: the repo-wide scan agrees with the hooks on Markdown names ---
+printf '[x](absent.md)\\n' > "$TEMP_REPO/.md"
+git -C "$TEMP_REPO" add -A 2>/dev/null || true
+expect "checker: repo-wide mode checks a bare .md filename" 1 ".md:1: broken link" \
+  python3 "$TEMP_REPO/utils/check-doc-links.py" --root "$TEMP_REPO"
+rm "$TEMP_REPO/.md"
+
+# --- F-50b85e27887b: parser nesting exhaustion is a validation failure ---
+NESTED="$TEMP_DIR/nested.md"
+python3 - "$NESTED" <<'PY'
+import sys
+with open(sys.argv[1], "w", encoding="utf-8") as fh:
+    for depth in range(1, 30):
+        fh.write(">" * depth + " [x](deep{0}.md)\n".format(depth))
+PY
+expect "checker: nesting exhaustion fails --check-file with a diagnostic" 2 "nesting limit" \
+  bash -c "python3 -I '$TEMP_REPO/utils/check-doc-links.py' --root '$TEMP_REPO' --check-file guide.md < '$NESTED'"
+cp "$NESTED" "$TEMP_REPO/nested-deep.md"
+expect "checker: nesting exhaustion fails the repo-wide scan" 2 "nesting limit" \
+  python3 "$TEMP_REPO/utils/check-doc-links.py" --root "$TEMP_REPO"
+rm "$TEMP_REPO/nested-deep.md"
+
+# --- F-6d17a0a3bb8b: unclosed fences are reported, closed ones are not ---
+expect "claude: an unclosed fence is reported" 2 "unclosed code fence" \
+  claude_repo '{"tool_name":"Write","tool_input":{"file_path":"'"$TEMP_REPO"'/guide.md","content":"text\n\n```python\nprint(1)\nmore code\n"}}'
+expect "claude: a closed fence inside a block quote is not reported" 0 "" \
+  claude_repo '{"tool_name":"Write","tool_input":{"file_path":"'"$TEMP_REPO"'/guide.md","content":"> ```python\\n> print(1)\\n> ```\\n"}}'
+
+# --- F-8a47df64c802 / stale KNOWN_BROKEN: fixing a grandfathered link reports the entry ---
+printf '[fixed](README.md) [k2](./.gitlab/dd-trace-integration/.gitlab-ci.yml)\\n' > "$TEMP_REPO/test-validation/README.md"
+expect "checker: a fixed known-broken link reports the stale entry" 1 "no longer broken" \
+  python3 "$TEMP_REPO/utils/check-doc-links.py" --root "$TEMP_REPO"
+printf '[k1](../test-apps/README.md) [k2](./.gitlab/dd-trace-integration/.gitlab-ci.yml)\\n' > "$TEMP_REPO/test-validation/README.md"
+
+# --- F-3a34fba489bc / F-0d0756a88d4f: symlinks are aliases of their canonical target ---
+printf '[x](absent-alias.md)\\n' > "$TEMP_REPO/docs-target.md"
+ln -s docs-target.md "$TEMP_REPO/alias.md"
+git -C "$TEMP_REPO" add docs-target.md
+expect "checker: a Markdown symlink is scanned once under its canonical name" 1 "docs-target.md:1: broken link" \
+  bash -c "python3 -I '$TEMP_REPO/utils/check-doc-links.py' --root '$TEMP_REPO' 2>&1"
+if python3 -I "$TEMP_REPO/utils/check-doc-links.py" --root "$TEMP_REPO" 2>/dev/null | grep -q 'alias.md:'; then
+  fail "checker: the symlink alias is scanned as its own document"
+else
+  pass
+fi
+rm "$TEMP_REPO/alias.md" "$TEMP_REPO/docs-target.md"
+printf '[out](nope-nowhere.md)\\n' > "$TEMP_DIR/outside.md"
+ln -s ../outside.md "$TEMP_REPO/escape.md"
+expect "checker: a symlink escaping the checkout is not a source document" 0 "doc links: OK" \
+  python3 "$TEMP_REPO/utils/check-doc-links.py" --root "$TEMP_REPO"
+rm "$TEMP_REPO/escape.md" "$TEMP_DIR/outside.md"
+
+# --- F-82c49f502f81: the pathspec mode is explicit, never inherited ---
+expect "checker: GIT_LITERAL_PATHSPECS=1 does not break the targeted lookup" 0 "" \
+  bash -c "printf '[x](note(1).md)\\n' | GIT_LITERAL_PATHSPECS=1 python3 -I '$TEMP_REPO/utils/check-doc-links.py' --root '$TEMP_REPO' --check-file guide.md"
+
+# --- F-6cc3be9cc500: git is bounded by the checker's own deadline ---
+mkdir -p "$TEMP_DIR/bin-nogit"
+ln -sf "$(command -v python3)" "$TEMP_DIR/bin-nogit/python3"
+expect "checker: an unavailable git is an environment error, not a violation" 2 "doc links:" \
+  bash -c "printf '[x](fenced-real.md)
+' | env PATH='$TEMP_DIR/bin-nogit' python3 -I '$TEMP_REPO/utils/check-doc-links.py' --root '$TEMP_REPO' --check-file guide.md"
+
+# --- F-72bc4a4d3343: a bare exit 1 is a checker failure, never a block ---
+mkdir -p "$TEMP_DIR/bin-exit1"
+printf '#!/bin/sh\nexit 1\n' > "$TEMP_DIR/bin-exit1/python3"
+chmod +x "$TEMP_DIR/bin-exit1/python3"
+expect "claude: a violation status without diagnostics does not block" 0 "violation status without a violation diagnostic" \
+  claude_bin "$TEMP_DIR/bin-exit1:$PATH"
+
+# --- F-eddab94c3011: the document protocol is UTF-8 under any locale ---
+NAVE=$(printf 'na\303\257ve')
+NOPE=$(printf 'n\303\266pe')
+printf 'target\n' > "$TEMP_REPO/$NAVE.md"
+git -C "$TEMP_REPO" add "$TEMP_REPO/$NAVE.md"
+expect "claude: a resolvable non-ASCII link is allowed under LC_ALL=C" 0 "" \
+  env LC_ALL=C LANG=C CLAUDE_PROJECT_DIR="$TEMP_REPO" bash -c "printf '%s' '{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"guide.md\",\"content\":\"[x]($NAVE.md)\\n\"}}' | python3 '$ROOT/.claude/hooks/doc-links-guard.py'"
+expect "claude: a missing non-ASCII target is caught under LC_ALL=C" 2 "broken link" \
+  env LC_ALL=C LANG=C CLAUDE_PROJECT_DIR="$TEMP_REPO" bash -c "printf '%s' '{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"guide.md\",\"content\":\"[x]($NOPE.md)\\n\"}}' | python3 '$ROOT/.claude/hooks/doc-links-guard.py'"
+rm "$TEMP_REPO/$NAVE.md"
+
+# --- F-d5715dc08267: invalid UTF-8 never crashes the hook ---
+printf 'broken\xff\xfe text\n' > "$TEMP_REPO/bad-utf8.md"
+expect "claude: an edit on a non-UTF-8 file that cannot match is allowed" 0 "" \
+  claude_repo '{"tool_name":"Edit","tool_input":{"file_path":"'"$TEMP_REPO"'/bad-utf8.md","old_string":"absent-marker","new_string":"x"}}'
+expect "claude: an edit on a non-UTF-8 file is still reconstructed and checked" 2 "broken link" \
+  claude_repo '{"tool_name":"Edit","tool_input":{"file_path":"'"$TEMP_REPO"'/bad-utf8.md","old_string":"text","new_string":"[x](absent.md)"}}'
+rm "$TEMP_REPO/bad-utf8.md"
+
+# --- F-240c466305bc: relative tool paths resolve against the payload cwd ---
+mkdir -p "$TEMP_REPO/cwdsub"
+expect "claude: a relative write resolves against the payload cwd" 2 "broken link" \
+  env CLAUDE_PROJECT_DIR="$TEMP_REPO" bash -c "printf '%s' '{\"tool_name\":\"Write\",\"cwd\":\"$TEMP_REPO/cwdsub\",\"tool_input\":{\"file_path\":\"sub.md\",\"content\":\"[x](../fenced-real.md) [y](absent-cwd.md)\n\"}}' | python3 '$ROOT/.claude/hooks/doc-links-guard.py'"
+
+# --- F-246570dd8e4a: special-file edit targets fail fast, without blocking ---
+mkfifo "$TEMP_REPO/fifo.md"
+expect "claude: a fifo edit target is reported without blocking" 0 "not a readable regular file" \
+  bash -c "printf '%s' '{\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"'"$TEMP_REPO"'/fifo.md\",\"old_string\":\"a\",\"new_string\":\"b\"}}' | timeout 15 env CLAUDE_PROJECT_DIR='$TEMP_REPO' python3 '$ROOT/.claude/hooks/doc-links-guard.py'"
+rm "$TEMP_REPO/fifo.md"
+
+# --- F-1578c70d0af5: the replace_all preview is size-bounded ---
+python3 -c "print('x\\n' * 5000, end='')" > "$TEMP_REPO/many-x.md"
+NEWBIG=$(python3 -c "print('y' * 2000, end='')")
+TESTS=$((TESTS + 1))
+RC=0
+printf '%s' '{"tool_name":"Edit","tool_input":{"file_path":"'"$TEMP_REPO"'/many-x.md","old_string":"x","new_string":"'"$NEWBIG"'","replace_all":true}}' \
+  | CLAUDE_PROJECT_DIR="$TEMP_REPO" timeout 20 python3 "$ROOT/.claude/hooks/doc-links-guard.py" \
+  >"$TEMP_DIR/out" 2>"$TEMP_DIR/err" || RC=$?
+if [ "$RC" -eq 0 ] && grep -qF "edit preview would exceed" "$TEMP_DIR/err"; then
+  pass
+else
+  fail "claude: the replace_all preview cap did not bound the preview: rc=$RC ($(cat "$TEMP_DIR/err" | head -2))"
+fi
+rm "$TEMP_REPO/many-x.md"
+
+# --- F-40d7079b8ad4: an oversized worktree checker is a mismatch, not a full read ---
+cp "$TEMP_REPO/utils/check-doc-links.py" "$TEMP_DIR/checker2.bak"
+dd if=/dev/zero of="$TEMP_REPO/utils/check-doc-links.py" bs=1048576 count=5 2>/dev/null
+expect "claude: an oversized worktree checker is skipped with a diagnostic" 0 "no checker matching the pinned digest" \
+  claude_repo '{"tool_name":"Write","tool_input":{"file_path":"'"$TEMP_REPO"'/guide.md","content":"[x](absent.md)\\n"}}'
+cp "$TEMP_DIR/checker2.bak" "$TEMP_REPO/utils/check-doc-links.py"
+
+# --- F-8033d7b9a88d: a stalled checker times out without blocking ---
+mkdir -p "$TEMP_DIR/bin-stall"
+printf '#!/bin/sh\nsleep 30\n' > "$TEMP_DIR/bin-stall/python3"
+chmod +x "$TEMP_DIR/bin-stall/python3"
+export BROKEN_WRITE
+expect "claude: a stalled checker is reported without blocking" 0 "checker timed out" \
+  bash -c "printf '%s' \"\$BROKEN_WRITE\" | env PATH='$TEMP_DIR/bin-stall:$PATH' CLAUDE_PROJECT_DIR='$TEMP_REPO' timeout 30 '$PY3' '$ROOT/.claude/hooks/doc-links-guard.py'"
+
+# --- F-b956b64c1100: the configured hook is registered for every edit tool ---
+TESTS=$((TESTS + 1))
+WIRED=$(python3 -I - "$ROOT/.claude/settings.json" <<'PY'
+import json
+import sys
+with open(sys.argv[1], encoding="utf-8") as fh:
+    hooks = json.load(fh)["hooks"]["PreToolUse"]
+for tool in ("Write", "Edit", "MultiEdit"):
+    matched = [h["command"] for entry in hooks
+               if tool in entry["matcher"].split("|") for h in entry["hooks"]
+               if "/doc-links-guard.py" in h["command"]]
+    if not matched:
+        sys.exit(f"doc-links hook not registered for {tool}")
+print("wired")
+PY
+)
+if [ "$WIRED" = "wired" ]; then pass; else fail "claude: hook wiring incomplete: $WIRED"; fi
+
+# --- F-31739d62b652: a batch applies more than one edit ---
+expect "claude: multiedit where the second edit breaks the document is blocked" 2 "broken link" \
+  claude_repo '{"tool_name":"MultiEdit","tool_input":{"file_path":"'"$TEMP_REPO"'/guide.md","edits":[{"old_string":"print(1)","new_string":"print(1)"},{"old_string":"[real](fenced-real.md)","new_string":"[real](fenced-real.md) [x](absent.md)"}]}}'
+expect "claude: a batch valid only after all edits is allowed" 0 "" \
+  claude_repo '{"tool_name":"MultiEdit","tool_input":{"file_path":"'"$TEMP_REPO"'/guide.md","edits":[{"old_string":"[real](fenced-real.md)","new_string":"[broken](absent.md)"},{"old_string":"[broken](absent.md)","new_string":"[real](fenced-real.md)"}]}}'
+
+# --- F-681b747ce499 / F-474fd0a75420: diagnostics name the specific target ---
+TESTS=$((TESTS + 1))
+RC=0
+claude_repo '{"tool_name":"Write","tool_input":{"file_path":"'"$TEMP_REPO"'/parent-links.md","content":"[parent](..) [bad](missing.md)\\n"}}' \
+  >"$TEMP_DIR/out" 2>"$TEMP_DIR/err" || RC=$?
+if [ "$RC" -eq 2 ] && grep -qF "missing.md" "$TEMP_DIR/err"; then pass; else fail "claude: bare-parent verdict does not name missing.md: rc=$RC"; fi
+printf '[x](absent.md)\\n' > "$TEMP_REPO/UPPER.MD"
+git -C "$TEMP_REPO" add -A 2>/dev/null || true
+expect "checker: repo-wide mode names the .MD diagnostic" 1 "UPPER.MD:1: broken link" \
+  python3 "$TEMP_REPO/utils/check-doc-links.py" --root "$TEMP_REPO"
+rm "$TEMP_REPO/UPPER.MD"
+
+# the pi broken-draft cases below need the draft again
+printf '[old](missing-before.md)\n\nunrelated text\n' > "$TEMP_REPO/draft.md"
+
+# --- F-4fac6c95fba9: a suffixless alias to a Markdown file is still Markdown ---
+ln -s guide.md "$TEMP_REPO/notes"
+expect "claude: an edit through a suffixless alias is checked" 2 "broken link" \
+  claude_repo '{"tool_name":"Edit","tool_input":{"file_path":"'"$TEMP_REPO"'/notes","old_string":"[real](fenced-real.md)","new_string":"[x](absent.md)"}}'
+expect "claude: a resolvable edit through a suffixless alias is allowed" 0 "" \
+  claude_repo '{"tool_name":"Edit","tool_input":{"file_path":"'"$TEMP_REPO"'/notes","old_string":"[real](fenced-real.md)","new_string":"[fixed](fenced-real.md)"}}'
+rm "$TEMP_REPO/notes"
+
+# --- F-1611b064f776: positive tilde cases pin the expansion, not just the block ---
+TILDE_DIR=$(mktemp -d "$HOME/.doc-links-tilde-XXXXXX")
+TILDE_REPO="$TILDE_DIR/repo"
+mkdir -p "$TILDE_REPO/utils"
+cp "$ROOT/utils/check-doc-links.py" "$TILDE_REPO/utils/"
+printf '[real](fenced-real.md)\n' > "$TILDE_REPO/notes.md"
+printf 't\n' > "$TILDE_REPO/fenced-real.md"
+git -C "$TILDE_REPO" init -q
+TILDE_SPELL="${TILDE_REPO/#$HOME/~}"
+expect "claude: a tilde write resolving at its real location is allowed" 0 "" \
+  env CLAUDE_PROJECT_DIR="$TILDE_REPO" bash -c "printf '%s' '{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$TILDE_SPELL/notes.md\",\"content\":\"[x](fenced-real.md)\\n\"}}' | python3 '$ROOT/.claude/hooks/doc-links-guard.py'"
+rm -rf "$TILDE_DIR"
+
 # --- pi adapter: tool_call handler, block returns {block:true} ---
 if node --experimental-strip-types --no-warnings -e '' >/dev/null 2>&1; then
   cat > "$TEMP_DIR/pi-driver.mjs" <<'JS'
@@ -218,6 +444,8 @@ let handler;
 mod.default({ on: (name, fn) => { if (name === "tool_call") handler = fn; } });
 const input = field === "edits"
   ? { path: "@" + path, edits: [{ oldText, newText: content }] }
+  : field === "editsJson"
+  ? { path, edits: JSON.parse(content) }
   : field === "atpath"
   ? { path, edits: [{ oldText, newText: content }] }
   : field === "newText"
@@ -534,6 +762,138 @@ PY
   expect "pi: an unquoted HTML attribute value is checked" 2 "broken link" \
     node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
     "$ROOT/.pi/extensions/doc-links-guard.ts" "$TEMP_REPO" write "$TEMP_REPO/guide.md" '<img src=absent.png>' content
+
+  # --- F-4fac6c95fba9: a suffixless alias to a Markdown file is still Markdown ---
+  ln -s guide.md "$TEMP_REPO/notes"
+  expect "pi: an edit through a suffixless alias is checked" 2 "broken link" \
+    node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
+    "$ROOT/.pi/extensions/doc-links-guard.ts" "$TEMP_REPO" edit "$TEMP_REPO/notes" '[x](absent.md)' edits '[real](fenced-real.md)'
+  expect "pi: a resolvable edit through a suffixless alias is allowed" 0 "" \
+    node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
+    "$ROOT/.pi/extensions/doc-links-guard.ts" "$TEMP_REPO" edit "$TEMP_REPO/notes" '[fixed](fenced-real.md)' edits '[real](fenced-real.md)'
+  rm "$TEMP_REPO/notes"
+
+  # --- F-fba4753d98f8: a dangling symlink anchors at the file the write creates ---
+  mkdir -p "$TEMP_REPO/sub"
+  ln -s ../new-target.md "$TEMP_REPO/sub/alias.md"
+  expect "pi: a write through a dangling symlink anchors at its referent" 0 "" \
+    node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
+    "$ROOT/.pi/extensions/doc-links-guard.ts" "$TEMP_REPO" write "$TEMP_REPO/sub/alias.md" '[x](fenced-real.md)' content
+  expect "pi: a broken link through a dangling symlink is still caught" 2 "broken link" \
+    node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
+    "$ROOT/.pi/extensions/doc-links-guard.ts" "$TEMP_REPO" write "$TEMP_REPO/sub/alias.md" '[x](absent.md)' content
+  rm "$TEMP_REPO/sub/alias.md" "$TEMP_REPO/new-target.md" 2>/dev/null || true
+  rmdir "$TEMP_REPO/sub"
+
+  # --- F-1611b064f776: positive tilde case pins the expansion, not just the block ---
+  TILDE_DIR=$(mktemp -d "$HOME/.doc-links-tilde-XXXXXX")
+  TILDE_REPO="$TILDE_DIR/repo"
+  mkdir -p "$TILDE_REPO/utils"
+  cp "$ROOT/utils/check-doc-links.py" "$TILDE_REPO/utils/"
+  printf '[real](fenced-real.md)\n' > "$TILDE_REPO/notes.md"
+  printf 't\n' > "$TILDE_REPO/fenced-real.md"
+  git -C "$TILDE_REPO" init -q
+  TILDE_SPELL="${TILDE_REPO/#$HOME/~}"
+  expect "pi: a tilde write resolving at its real location is allowed" 0 "" \
+    node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
+    "$ROOT/.pi/extensions/doc-links-guard.ts" "$TILDE_REPO" write "$TILDE_SPELL/notes.md" '[x](fenced-real.md)' content
+  rm -rf "$TILDE_DIR"
+
+  # --- F-8033d7b9a88d / F-72bc4a4d3343: stalled checker and bare exit 1 on pi ---
+  TMO=$(command -v timeout)
+STALLPATH="$TEMP_DIR/bin-stall:$PATH"
+expect "pi: a stalled checker is reported without blocking" 0 "checker timed out" \
+    bash -c "env PATH='$STALLPATH' '$TMO' 30 '$NODE' --experimental-strip-types --no-warnings '$TEMP_DIR/pi-driver.mjs' \
+    '$ROOT/.pi/extensions/doc-links-guard.ts' '$TEMP_REPO' write '$TEMP_REPO/guide.md' '[x](absent.md)' content"
+  expect "pi: a violation status without diagnostics does not block" 0 "violation status without a violation diagnostic" \
+    pi_bin "$TEMP_DIR/bin-exit1:$PATH"
+
+  # --- F-3c093bbbb55e: the 300-link case is a real lookup, not a silent skip ---
+  TESTS=$((TESTS + 1))
+  RC=0
+  node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
+    "$ROOT/.pi/extensions/doc-links-guard.ts" "$TEMP_REPO" write "$TEMP_REPO/farm.md" "$(cat "$FARM")" content \
+    >"$TEMP_DIR/out" 2>"$TEMP_DIR/err" || RC=$?
+  if [ "$RC" -eq 0 ] && ! grep -qF "check unavailable" "$TEMP_DIR/err"; then pass; else fail "pi: the 300-link case did not complete a real lookup: rc=$RC"; fi
+  FARM_BROKEN="$TEMP_DIR/farm-broken.md"
+  { cat "$FARM"; echo "[m](farmtargets/missing-one.md)"; } > "$FARM_BROKEN"
+  expect "pi: a missing target in a 300-link document is named" 2 "missing-one.md" \
+    node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
+    "$ROOT/.pi/extensions/doc-links-guard.ts" "$TEMP_REPO" write "$TEMP_REPO/farm.md" "$(cat "$FARM_BROKEN")" content
+
+  # --- F-1a500ead0a1e: more than 128 destinations still resolve exactly ---
+  WIDE="$TEMP_DIR/wide.md"
+  { for i in $(seq 1 150); do echo "[t$i](farmtargets/t$i.md)"; done; echo "[bad](absent-wide.md)"; } > "$WIDE"
+  expect "pi: a 150-destination document with a missing target is caught" 2 "absent-wide.md" \
+    node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
+    "$ROOT/.pi/extensions/doc-links-guard.ts" "$TEMP_REPO" write "$TEMP_REPO/wide.md" "$(cat "$WIDE")" content
+  sed -i '' '/absent-wide/d' "$WIDE"
+  expect "pi: a 150-destination document with resolvable targets is allowed" 0 "" \
+    node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
+    "$ROOT/.pi/extensions/doc-links-guard.ts" "$TEMP_REPO" write "$TEMP_REPO/wide.md" "$(cat "$WIDE")" content
+
+  # --- F-31739d62b652: a pi batch applies more than one edit ---
+  expect "pi: a two-edit batch where the second edit breaks the document is blocked" 2 "broken link" \
+    node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
+    "$ROOT/.pi/extensions/doc-links-guard.ts" "$TEMP_REPO" edit "$TEMP_REPO/guide.md" \
+    '[{"oldText":"print(1)","newText":"print(1)"},{"oldText":"[real](fenced-real.md)","newText":"[real](fenced-real.md) [x](absent.md)"}]' editsJson
+  expect "pi: a batch valid only after all edits is allowed" 0 "" \
+    node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
+    "$ROOT/.pi/extensions/doc-links-guard.ts" "$TEMP_REPO" edit "$TEMP_REPO/guide.md" \
+    '[{"oldText":"[real](fenced-real.md)","newText":"[broken](absent.md)"},{"oldText":"[broken](absent.md)","newText":"[real](fenced-real.md)"}]' editsJson
+
+  # --- F-81710f4976ca: a whitespace-only final line without a newline survives a
+  # fuzzy edit on an earlier line --- The edit preview must not discard the check.
+  printf 'aaa\nquoted \nbbb\n   ' > "$TEMP_REPO/wsfinal.md"
+  expect "pi: a fuzzy edit with an untouched whitespace-only final line is checked" 2 "broken link" \
+    node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
+    "$ROOT/.pi/extensions/doc-links-guard.ts" "$TEMP_REPO" edit "$TEMP_REPO/wsfinal.md" \
+    '[{"oldText":"quoted\n","newText":"[x](docs/absent.md)\n"}]' editsJson
+  expect "pi: the same fuzzy edit with a resolvable link is allowed" 0 "" \
+    node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
+    "$ROOT/.pi/extensions/doc-links-guard.ts" "$TEMP_REPO" edit "$TEMP_REPO/wsfinal.md" \
+    '[{"oldText":"quoted\n","newText":"[x](fenced-real.md)\n"}]' editsJson
+  rm "$TEMP_REPO/wsfinal.md"
+
+  # --- F-cc90bab90fdf: a nonexistent parent under a symlinked ancestor resolves
+  # through the canonical location, not the lexical path ---
+  mkdir -p "$TEMP_REPO/deep/a"
+  ln -s deep/a "$TEMP_REPO/shortcut"
+  expect "pi: a symlinked ancestor anchors relative links canonically" 2 "broken link" \
+    node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
+    "$ROOT/.pi/extensions/doc-links-guard.ts" "$TEMP_REPO" write "$TEMP_REPO/shortcut/docs/guide.md" '[x](../../fenced-real.md)' content
+  expect "pi: a canonical-only resolvable link through a symlinked ancestor is allowed" 0 "" \
+    node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
+    "$ROOT/.pi/extensions/doc-links-guard.ts" "$TEMP_REPO" write "$TEMP_REPO/shortcut/docs/guide.md" '[x](../../../fenced-real.md)' content
+  rm "$TEMP_REPO/shortcut"
+
+  # --- F-13022b1d522b: a checkout directory whose name ends in whitespace is valid ---
+  WSDIR="$TEMP_DIR/ws "
+  mkdir -p "$WSDIR/utils" && cp "$ROOT/utils/check-doc-links.py" "$WSDIR/utils/"
+  (cd "$WSDIR" && git init -q && printf 't\n' > fenced-real.md && git add -A)
+  expect "pi: a checkout root with trailing whitespace in its name is checked" 2 "broken link" \
+    node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
+    "$ROOT/.pi/extensions/doc-links-guard.ts" "$WSDIR" write "$WSDIR/guide.md" '[x](absent.md)' content
+  rm -rf "$WSDIR"
+
+  # --- F-3c1bbd776018: an operational git failure is reported, not swallowed ---
+  # (a checkout with a corrupt HEAD reads as a confirmed non-checkout; the
+  # operational path is git itself being unresolvable)
+  GITLESS="$TEMP_DIR/gitless"
+  mkdir -p "$GITLESS"
+  expect "pi: a broken git lookup is reported without blocking" 0 "check unavailable" \
+    env PATH="$TEMP_DIR/bin-nogit" "$NODE" --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
+    "$ROOT/.pi/extensions/doc-links-guard.ts" "$GITLESS" write "$GITLESS/guide.md" '[x](absent.md)' content
+
+  # --- F-9d05feac014e: a named pipe in the checker slot cannot hang the tool call ---
+  cp "$TEMP_REPO/utils/check-doc-links.py" "$TEMP_DIR/checker3.bak"
+  rm "$TEMP_REPO/utils/check-doc-links.py"
+  mkfifo "$TEMP_REPO/utils/check-doc-links.py"
+  expect "pi: a checker slot holding a fifo is skipped without blocking" 0 "no checker matching the pinned digest" \
+    bash -c "timeout 20 node --experimental-strip-types --no-warnings '$TEMP_DIR/pi-driver.mjs' \
+    '$ROOT/.pi/extensions/doc-links-guard.ts' '$TEMP_REPO' write '$TEMP_REPO/guide.md' '[x](absent.md)' content"
+  rm "$TEMP_REPO/utils/check-doc-links.py"  # a fifo: cp would block opening it for write
+  cp "$TEMP_DIR/checker3.bak" "$TEMP_REPO/utils/check-doc-links.py"
 else
   echo "SKIP: pi doc-links-guard cases (node with --experimental-strip-types not found)"
 fi

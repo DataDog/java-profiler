@@ -16,6 +16,8 @@ import hashlib
 import json
 import os
 import shutil
+import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -26,9 +28,72 @@ _MD_EXTS = (".md", ".markdown")
 # copy runs only when it matches this digest; otherwise origin/main's blob runs if it
 # matches; otherwise the check is skipped with a diagnostic. Update the digest whenever
 # utils/check-doc-links.py changes (test_doc_links_guard.sh fails on drift).
-CHECKER_SHA256 = "2e30adff57d6b2264c97ec9eaa4785fbeed801c590c01bfef64439de9eee3228"
+CHECKER_SHA256 = "5408cfb55097f3cafc392bef78dfc136856e866ae3986427fd8ec204850b6eaa"
 TRUSTED_REF = "refs/remotes/origin/main"
-CHECKER_TIMEOUT = 15  # seconds
+CHECKER_TIMEOUT = 15  # seconds; the checker bounds its own git calls to 10s
+# The checker scripts stay orders of magnitude below this; anything larger is treated
+# as a mismatch (checker) or an unsupported preview (document) instead of a full read.
+_CHECKER_SIZE_LIMIT = 4 << 20
+_PREVIEW_LIMIT = 8 << 20
+# A violation verdict always carries doc:line diagnostics; a bare exit 1 without them
+# is a checker failure, never a reason to block.
+# A violation verdict always carries doc:line diagnostics; a bare exit 1 without
+# them is a checker failure, never a reason to block.
+_VIOLATION_MARKERS = (": broken link ", ": unclosed code fence")
+
+
+class PreviewUnavailable(Exception):
+    """The document a call would produce cannot be determined; the write is allowed."""
+
+
+def _read_regular(path, limit):
+    """At most limit+1 bytes of a regular file, opened nonblocking so a swapped-in
+    named pipe cannot hang the hook; None when the entry is not a regular file."""
+    flags = os.O_RDONLY
+    if hasattr(os, "O_NONBLOCK"):
+        flags |= os.O_NONBLOCK
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        chunks = []
+        remaining = limit + 1
+        while remaining > 0:
+            chunk = os.read(fd, min(1 << 16, remaining))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        return b"".join(chunks)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def _replace_bounded(content, old, new, replace_all):
+    """Single-pass replacement with a projected-size cap: a replace_all preview grows
+    with matches times replacement size, so it is checked before each append."""
+    out = []
+    total = 0
+    pos = 0
+    while True:
+        idx = content.find(old, pos)
+        if idx < 0:
+            out.append(content[pos:])
+            return "".join(out)
+        out.append(content[pos:idx])
+        out.append(new)
+        total += (idx - pos) + len(new)
+        if total > _PREVIEW_LIMIT:
+            raise PreviewUnavailable(f"the edit preview would exceed {_PREVIEW_LIMIT} bytes")
+        pos = idx + len(old)
+        if not replace_all:
+            out.append(content[pos:])
+            return "".join(out)
 
 
 def _resulting_content(tool_name, tool_input, incoming_path):
@@ -39,11 +104,14 @@ def _resulting_content(tool_name, tool_input, incoming_path):
     # Edit/MultiEdit: check the resulting file, never just the introduced fragment —
     # a fragment's code fences balance against the surrounding file, so fragment-only
     # checking false-blocks valid edits and misses breaks formed by the combination.
-    try:
-        with open(incoming_path, encoding="utf-8") as fh:
-            content = fh.read()
-    except OSError:
-        return None  # unreadable target: allow, the edit call itself will fail
+    blob = _read_regular(incoming_path, _PREVIEW_LIMIT)
+    if blob is None:
+        raise PreviewUnavailable(f"edit target is not a readable regular file: {incoming_path}")
+    if len(blob) > _PREVIEW_LIMIT:
+        raise PreviewUnavailable(f"edit target exceeds the {_PREVIEW_LIMIT}-byte preview limit")
+    # Invalid UTF-8 decodes with replacement: if the edit tool accepts the file at all,
+    # its old_string then cannot match the replaced text and the edit fails anyway.
+    content = blob.decode("utf-8", "replace")
     if tool_name == "Edit":
         edits = [tool_input]
     else:
@@ -54,8 +122,8 @@ def _resulting_content(tool_name, tool_input, incoming_path):
             return None  # cannot reconstruct the result: allow, the edit call will fail
         # Claude Code's Edit replaces every occurrence under replace_all; otherwise
         # only the first (the tool contracts require a unique match).
-        count = content.count(old) if edit.get("replace_all") else 1
-        content = content.replace(old, edit.get("new_string", ""), count)
+        content = _replace_bounded(content, old, edit.get("new_string", ""),
+                                   bool(edit.get("replace_all")))
     return content
 
 
@@ -70,30 +138,20 @@ def worktree_path(root):
 
 
 def _checker_file(root):
-    """Path to a staged python file whose bytes hash to the pinned digest, or None
+    """(staged path, staging dir) whose bytes hash to the pinned digest, or (None, None)
     when neither the worktree copy nor origin/main's blob matches. The verified
     bytes are staged and executed from the staging copy, never from the worktree
     path: hashing a path and executing that path leaves a window where a
-    concurrent writer swaps the file between the two."""
-    bytes_blob = None
-    try:
-        with open(worktree_path(root), "rb") as fh:
-            bytes_blob = fh.read()
-    except OSError:
-        bytes_blob = None  # unreadable worktree checker: fall through to the origin/main blob
-    if bytes_blob is None or hashlib.sha256(bytes_blob).hexdigest() != CHECKER_SHA256:
-        try:
-            res = subprocess.run(
-                ["git", "-C", root, "show", TRUSTED_REF + ":utils/check-doc-links.py"],
-                stdout=subprocess.PIPE, check=True, timeout=10)
-        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
-            res = None
-        if res is not None and hashlib.sha256(res.stdout).hexdigest() == CHECKER_SHA256:
-            bytes_blob = res.stdout
-        else:
+    concurrent writer swaps the file between the two. Both reads are size-bounded:
+    a damaged or oversized candidate is a mismatch, not a full read into memory."""
+    bytes_blob = _read_regular(worktree_path(root), _CHECKER_SIZE_LIMIT)
+    if bytes_blob is None or len(bytes_blob) > _CHECKER_SIZE_LIMIT or \
+            hashlib.sha256(bytes_blob).hexdigest() != CHECKER_SHA256:
+        bytes_blob = _trusted_blob(root)
+        if bytes_blob is None:
             print("doc-links guard: no checker matching the pinned digest; doc-link check skipped",
                   file=sys.stderr)
-            return None
+            return None, None
     # stdin carries the document, so the verified bytes are staged on disk; a staging
     # failure must skip the check, not wedge the agent
     try:
@@ -101,10 +159,30 @@ def _checker_file(root):
         path = os.path.join(dirpath, "check-doc-links.py")
         with open(path, "wb") as fh:
             fh.write(bytes_blob)
-        return path
+        return path, dirpath
     except OSError:
         print("doc-links guard: checker staging failed; doc-link check skipped", file=sys.stderr)
+        return None, None
+
+
+def _trusted_blob(root):
+    """origin/main's checker blob, read with a hard byte cap so an unexpectedly large
+    object cannot exhaust memory before its digest is even checked."""
+    try:
+        proc = subprocess.Popen(
+            ["git", "-C", root, "show", TRUSTED_REF + ":utils/check-doc-links.py"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except OSError:
         return None
+    with proc:
+        blob = proc.stdout.read(_CHECKER_SIZE_LIMIT + 1)
+        proc.stdout.close()
+        proc.wait(timeout=10)
+    if proc.returncode != 0 or len(blob) > _CHECKER_SIZE_LIMIT:
+        return None
+    if hashlib.sha256(blob).hexdigest() != CHECKER_SHA256:
+        return None
+    return blob
 
 
 def setup_hint():
@@ -118,6 +196,52 @@ def setup_hint():
     return 0
 
 
+def _run_checker(root, rel_arg, content):
+    """Run the staged checker; returns (verdict|None, unavailable-reason|None)."""
+    checker, dirpath = _checker_file(root)
+    if checker is None:
+        return None, "no checker matching the pinned digest"
+    try:
+        proc = subprocess.Popen(
+            # -I: no PYTHON* variables, user site or script directory on sys.path, so a
+            # PYTHONPATH naming an untrusted checkout cannot shadow a stdlib module
+            ["python3", "-I", checker, "--root", root, "--check-file", rel_arg],
+            cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, start_new_session=True)
+    except OSError as exc:
+        _discard(dirpath)
+        return None, f"checker did not run: {exc}"
+    try:
+        stdout, stderr = proc.communicate(content.encode("utf-8"), timeout=CHECKER_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        # start_new_session puts the checker in its own process group: kill the whole
+        # group so a git child outliving the checker is reaped even on this path
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except OSError:
+            proc.kill()
+        proc.communicate()
+        _discard(dirpath)
+        return None, f"checker timed out after {CHECKER_TIMEOUT}s"
+    _discard(dirpath)
+    if proc.returncode == 1:
+        text = stdout.decode("utf-8", "replace")
+        if not any(marker in text for marker in _VIOLATION_MARKERS):
+            return None, "checker reported a violation status without a violation diagnostic"
+        return ("violation", text), None
+    if proc.returncode == 2:
+        return None, stderr.decode("utf-8", "replace").strip()
+    if proc.returncode < 0:
+        return None, f"checker terminated by signal {-proc.returncode}"
+    if proc.returncode != 0:
+        return None, f"checker exited with status {proc.returncode}: {stderr.decode('utf-8', 'replace').strip()}"
+    return ("clean", ""), None
+
+
+def _discard(dirpath):
+    shutil.rmtree(dirpath, ignore_errors=True)
+
+
 def main():
     try:
         payload = json.load(sys.stdin)
@@ -125,7 +249,7 @@ def main():
         return 0
     tool_input = payload.get("tool_input") or {}
     path = tool_input.get("file_path") or tool_input.get("path")
-    if not path or not str(path).lower().endswith(_MD_EXTS):
+    if not path:
         return 0
     root = os.environ.get("CLAUDE_PROJECT_DIR") or os.path.dirname(
         os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -139,49 +263,45 @@ def main():
     if incoming_path == "~" or incoming_path.startswith("~/"):
         # [1:] keeps the leading slash and os.path.join would discard the home prefix
         incoming_path = os.path.join(os.path.expanduser("~"), incoming_path[2:])
+    # Relative tool paths are resolved against the payload's cwd — the directory the
+    # edit tool itself anchors them at — with the project dir as fallback.
     if not os.path.isabs(incoming_path):
-        base = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
-        incoming_path = os.path.join(base, incoming_path)
+        base = payload.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+        incoming_path = os.path.join(str(base), incoming_path)
     # realpath before the containment test: macOS reports /var for /private/var and
     # the two spellings must agree, like the pi adapter
     try:
         incoming_path = os.path.realpath(incoming_path)
     except OSError:
         return 0  # unresolvable target: the write call itself will fail
+    # The Markdown test applies to the canonical path as well as the name the tool
+    # passed: an edit through a suffixless alias to a Markdown file is an edit of
+    # Markdown.
+    if not str(path).lower().endswith(_MD_EXTS) and \
+            not incoming_path.lower().endswith(_MD_EXTS):
+        return 0
     rel = os.path.relpath(incoming_path, root)
     # "..notes" is a file whose name starts with dots, not an outside path
     if rel == ".." or rel.startswith(".." + os.sep) or os.path.isabs(rel):
         return 0  # outside the checkout
-    content = _resulting_content(payload.get("tool_name"), tool_input, incoming_path)
+    try:
+        content = _resulting_content(payload.get("tool_name"), tool_input, incoming_path)
+    except PreviewUnavailable as exc:
+        return _unavailable(str(exc))
     if not content:
         return 0
-    checker = _checker_file(root)
-    if checker is None:
-        return 0  # untrusted checker: skip rather than execute
     # "./" keeps a root-level "-notes.md" from being parsed as an option
     rel_arg = "./" + rel if rel.startswith("-") else rel
-    try:
-        res = subprocess.run(
-            # -I: no PYTHON* variables, user site or script directory on sys.path, so a
-            # PYTHONPATH naming an untrusted checkout cannot shadow a stdlib module
-            ["python3", "-I", checker, "--root", root, "--check-file", rel_arg],
-            cwd=root, input=content, text=True, capture_output=True, timeout=CHECKER_TIMEOUT)
-    except subprocess.TimeoutExpired:
-        return _unavailable(f"checker timed out after {CHECKER_TIMEOUT}s")
-    except OSError as exc:
-        return _unavailable(f"checker did not run: {exc}")
-    finally:
-        shutil.rmtree(os.path.dirname(checker), ignore_errors=True)
-    if res.returncode == 1:
+    verdict, unavailable = _run_checker(root, rel_arg, content)
+    if unavailable == "no checker matching the pinned digest":
+        return 0  # already diagnosed by _checker_file; skip rather than execute
+    if unavailable is not None:
+        return _unavailable(unavailable)
+    if verdict[0] == "violation":
         # --check-file reports every violation in the whole document, pre-existing ones too
-        sys.stderr.write("Blocked: the resulting document contains doc-link violations.\n" + res.stdout)
+        sys.stderr.write("Blocked: the resulting document contains doc-link violations.\n"
+                         + verdict[1])
         return 2
-    if res.returncode == 2:
-        return _unavailable(res.stderr.strip())
-    if res.returncode < 0:
-        return _unavailable(f"checker terminated by signal {-res.returncode}")
-    if res.returncode != 0:
-        return _unavailable(f"checker exited with status {res.returncode}: {res.stderr.strip()}")
     return 0
 
 

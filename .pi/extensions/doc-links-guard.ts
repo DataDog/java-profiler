@@ -1,10 +1,12 @@
 // Copyright 2026, Datadog, Inc.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, openSync, readFileSync, readlinkSync, readSync, realpathSync, rmSync, writeFileSync,
+  closeSync, fstatSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { O_NONBLOCK, O_RDONLY } from "node:constants";
 import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
 
@@ -14,7 +16,13 @@ import { homedir } from "node:os";
 // matches this digest; otherwise origin/main's blob runs if it matches; otherwise the
 // check is skipped with a diagnostic. Update the digest whenever check-doc-links.py
 // changes (test_doc_links_guard.sh fails on drift).
-const CHECKER_SHA256 = "2e30adff57d6b2264c97ec9eaa4785fbeed801c590c01bfef64439de9eee3228";
+const CHECKER_SHA256 = "5408cfb55097f3cafc392bef78dfc136856e866ae3986427fd8ec204850b6eaa";
+// A violation verdict always carries doc:line diagnostics; a bare exit 1 without them
+// is a checker failure, never a reason to block.
+const VIOLATION_MARKERS = [": broken link ", ": unclosed code fence"];
+// The checker scripts stay orders of magnitude below this; a larger candidate is a
+// mismatch, not a full read into memory.
+const CHECKER_SIZE_LIMIT = 4 << 20;
 
 // pi's edit tool matches against LF-normalized content and falls back to fuzzy matching
 // (edit-diff.ts): trailing whitespace, smart quotes, Unicode dashes and spaces compare
@@ -31,7 +39,12 @@ const fuzzyNorm = (t: string) =>
     .replace(/[\u00A0\u2002-\u200A\u202F\u205F\u3000]/g, " ");
 const lineSpans = (t: string) => {
   let o = 0;
-  return (t.match(/[^\n]*\n|[^\n]+/g) ?? []).map((l) => ({ start: o, end: (o += l.length) }));
+  const spans = (t.match(/[^\n]*\n|[^\n]+/g) ?? []).map((l) => ({ start: o, end: (o += l.length) }));
+  // the logical line after a trailing newline (or in an empty text) has no span in the
+  // regex output; without it a fuzzy-normalized final line would shift every later
+  // line index and discard the whole preview
+  if (t === "" || t.endsWith("\n")) spans.push({ start: o, end: o });
+  return spans;
 };
 type Repl = { index: number; length: number; text: string };
 const applyRepls = (content: string, repls: Repl[], offset = 0) => {
@@ -53,6 +66,9 @@ export function previewEdits(original: string, edits: Record<string, unknown>[])
   if (olds.length === 0) return null;
   const fuzzy = !olds.every((o) => content.includes(o));
   const base = fuzzy ? fuzzyNorm(content) : content;
+  // Uniqueness is judged on normalized text; computing it once per preview instead of
+  // per edit keeps a many-edit batch linear in the document size.
+  const normalized = fuzzy ? base : fuzzyNorm(base);
   const repls: Repl[] = [];
   for (let n = 0; n < olds.length; n++) {
     let needle = olds[n]!;
@@ -62,7 +78,7 @@ export function previewEdits(original: string, edits: Record<string, unknown>[])
       index = base.indexOf(needle);
     }
     if (index === -1) return null;
-    if (fuzzyNorm(base).split(fuzzyNorm(olds[n]!)).length - 1 > 1) return null; // not unique
+    if (normalized.indexOf(needle, index + 1) !== -1) return null; // not unique
     repls.push({ index, length: needle.length, text: news[n]! });
   }
   repls.sort((a, b) => a.index - b.index);
@@ -108,6 +124,21 @@ export function previewEdits(original: string, edits: Record<string, unknown>[])
 // sed -i) bypass it, and a checker that yields no verdict must not wedge the agent.
 const CHECKER_TIMEOUT_MS = 15_000;
 
+// Follow symlinks on the final component chain, bounded like the kernel's ELOOP limit;
+// stops at the first non-link so the caller can anchor at the file a write creates.
+function resolveSymlinkComponents(p: string): string {
+  for (let n = 0; n < 16; n++) {
+    let link: string;
+    try {
+      link = readlinkSync(p);
+    } catch {
+      return p; // not a symlink (or already gone)
+    }
+    p = isAbsolute(link) ? link : join(dirname(p), link);
+  }
+  return p;
+}
+
 // Why a finished checker run produced no verdict (status 0 or 1), or null when it did.
 // The write is still allowed; the caller reports this bounded reason.
 function noVerdict(res: {
@@ -133,7 +164,9 @@ export default function (pi: ExtensionAPI) {
   // cwd → repository root. The checker lives at the root's utils/, so a session whose
   // cwd is a subdirectory resolves the root once and reuses it.
   const rootCache = new Map<string, string>(); // failures are never stored
-  function repoRoot(cwd: string): string | null {
+  // null: confirmed non-checkout (fail open, silent). string: an operational lookup
+  // failure — the check is unavailable and the reason is reported, not swallowed.
+  function repoRoot(cwd: string): string | null | { unavailable: string } {
     const cached = rootCache.get(cwd);
     if (cached !== undefined) return cached;
     const res = spawnSync("git", ["rev-parse", "--show-toplevel"], {
@@ -143,10 +176,53 @@ export default function (pi: ExtensionAPI) {
     // cwd may be the symlinked form, so both sides go through realpathSync before the
     // containment comparison. A failed lookup is never cached: a transient git error
     // must disable the guard for one call, not for the session.
-    if (res.status !== 0) return null; // a failed lookup is never cached
-    const root = realpathSync(String(res.stdout).trim());
+    if (res.error) return { unavailable: `git lookup failed: ${res.error.message}` };
+    if (res.status !== 0) {
+      const stderr = String(res.stderr ?? "").trim();
+      if (res.status === 128 && stderr.includes("not a git repository")) return null;
+      return { unavailable: `git lookup failed: exit ${res.status}: ${stderr.slice(0, 256)}` };
+    }
+    // Only git's terminating line ending is stripped: a checkout directory whose name
+    // ends in whitespace is a valid checkout, and trimming more would answer a
+    // different path than the one the tool writes to.
+    const reported = String(res.stdout).replace(/\r?\n$/, "");
+    let root: string;
+    try {
+      root = realpathSync(reported);
+    } catch (error) {
+      return { unavailable: `checkout root is not resolvable: ${(error as Error).message}` };
+    }
     rootCache.set(cwd, root);
     return root;
+  }
+
+  // Read at most limit+1 bytes of a regular file, opened nonblocking so a swapped-in
+  // named pipe cannot hang the tool call beyond the checker timeout's reach; null when
+  // the entry is not a regular file.
+  function readRegular(path: string, limit: number): Buffer | null {
+    let fd: number;
+    try {
+      fd = openSync(path, O_RDONLY | O_NONBLOCK);
+    } catch {
+      return null;
+    }
+    try {
+      if (!fstatSync(fd).isFile()) return null;
+      const chunks: Buffer[] = [];
+      let remaining = limit + 1;
+      while (remaining > 0) {
+        const buf = Buffer.alloc(Math.min(1 << 16, remaining));
+        const read = readSync(fd, buf);
+        if (read === 0) break;
+        chunks.push(read === buf.length ? buf : buf.subarray(0, read));
+        remaining -= read;
+      }
+      return Buffer.concat(chunks);
+    } catch {
+      return null;
+    } finally {
+      closeSync(fd);
+    }
   }
 
   // Path to a staged python file whose bytes hash to the pinned digest, or null when
@@ -154,31 +230,30 @@ export default function (pi: ExtensionAPI) {
   // staged and executed from the staging copy, never from the worktree path: hashing
   // a path and executing that path leaves a window where a concurrent writer swaps
   // the file between the two.
-  function checkerFile(root: string): string | null {
-    let bytes: Buffer | null = null;
-    try {
-      bytes = readFileSync(join(root, "utils/check-doc-links.py"));
-    } catch {
-      // fall through to origin/main
-    }
-    if (!bytes || createHash("sha256").update(bytes).digest("hex") !== CHECKER_SHA256) {
+  function checkerFile(root: string): { file: string; dir: string } | null {
+    let bytes = readRegular(join(root, "utils/check-doc-links.py"), CHECKER_SIZE_LIMIT);
+    if (!bytes || bytes.length > CHECKER_SIZE_LIMIT ||
+        createHash("sha256").update(bytes).digest("hex") !== CHECKER_SHA256) {
       const res = spawnSync("git", ["show", "refs/remotes/origin/main:utils/check-doc-links.py"],
-        { cwd: root, encoding: "buffer", timeout: 10_000, maxBuffer: 4 << 20 });
+        { cwd: root, encoding: "buffer", timeout: 10_000, maxBuffer: CHECKER_SIZE_LIMIT + 1 });
       bytes = res.status === 0 ? res.stdout : null;
-      if (!bytes || createHash("sha256").update(bytes).digest("hex") !== CHECKER_SHA256) {
+      if (!bytes || bytes.length > CHECKER_SIZE_LIMIT ||
+          createHash("sha256").update(bytes).digest("hex") !== CHECKER_SHA256) {
         console.error("doc-links guard: no checker matching the pinned digest; doc-link check skipped");
         return null;
       }
     }
     // stdin carries the document, so the verified bytes are staged on disk; a
-    // staging failure must skip the check, not throw out of the tool_call handler
+    // staging failure must skip the check, not throw out of the tool_call handler.
+    // The staging directory stays in scope so a failed checker write cannot leave it.
+    const dir = mkdtempSync(join(tmpdir(), "doc-links-checker-"));
     try {
-      const dir = mkdtempSync(join(tmpdir(), "doc-links-checker-"));
       const file = join(dir, "check-doc-links.py");
       writeFileSync(file, bytes);
-      return file;
-    } catch {
-      console.error("doc-links guard: checker staging failed; doc-link check skipped");
+      return { file, dir };
+    } catch (error) {
+      rmSync(dir, { force: true, recursive: true });
+      console.error(`doc-links guard: checker staging failed (${(error as Error).message}); doc-link check skipped`);
       return null;
     }
   }
@@ -206,7 +281,6 @@ export default function (pi: ExtensionAPI) {
     if (p === "~" || p.startsWith("~/")) {
       p = join(homedir(), p.slice(1));
     }
-    if (!/\.(md|markdown)$/i.test(p)) return undefined;
     // Check the document the call would produce, never just the introduced fragment:
     // a fragment's code fences balance against the surrounding file, so fragment-only
     // checking false-blocks valid edits and misses breaks formed by the combination.
@@ -217,7 +291,13 @@ export default function (pi: ExtensionAPI) {
       return undefined; // vanished cwd: allow, the tool call itself will fail
     }
     const root = repoRoot(cwd);
-    if (!root) return undefined; // not a checkout: nothing to check against
+    if (root === null) return undefined; // not a checkout: nothing to check against
+    if (typeof root === "object") {
+      // A failed git lookup is operational, not a confirmed non-checkout: keep the
+      // fail-open behavior but report the bounded reason instead of disabling silently.
+      console.error(`doc-links guard: check unavailable: ${root.unavailable.slice(0, 2048)}`);
+      return undefined;
+    }
     let abs = isAbsolute(p) ? p : resolve(cwd, p);
     try {
       abs = realpathSync(abs); // pi may pass the symlinked path (macOS /var)
@@ -227,6 +307,9 @@ export default function (pi: ExtensionAPI) {
       const tail: string[] = [];
       let probe = abs;
       for (;;) {
+        // pi's write follows symlinks: a dangling link names the file the write
+        // creates, so its components resolve before the document path is derived
+        probe = resolveSymlinkComponents(probe);
         try {
           // tail holds the components below the existing ancestor, deepest first
           abs = join(realpathSync(dirname(probe)), basename(probe), ...tail);
@@ -239,6 +322,9 @@ export default function (pi: ExtensionAPI) {
         }
       }
     }
+    // The Markdown test applies to the canonical path as well as the name pi passed:
+    // an edit through a suffixless alias to a Markdown file is an edit of Markdown.
+    if (!/\.(md|markdown)$/i.test(p) && !/\.(md|markdown)$/i.test(abs)) return undefined;
     const rel = relative(root, abs);
     // "..notes" is a file whose name starts with dots, not an outside path
     if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel) || rel === "") {
@@ -271,12 +357,19 @@ export default function (pi: ExtensionAPI) {
       res = spawnSync(
         // -I: no PYTHON* variables, user site or script directory on sys.path, so a
         // PYTHONPATH naming an untrusted checkout cannot shadow a stdlib module
-        "python3", ["-I", checker, "--root", root, "--check-file", relArg],
+        "python3", ["-I", checker.file, "--root", root, "--check-file", relArg],
         { cwd: root, input: doc, encoding: "utf8", timeout: CHECKER_TIMEOUT_MS },
       );
+      // spawnSync kills only the checker on timeout; its git children are bounded by
+      // the checker's own 10s deadline, so they cannot outlive it by more than that
     } finally {
-      rmSync(checker, { force: true });
-      rmSync(dirname(checker), { force: true, recursive: true });
+      // Best-effort cleanup in one recursive pass: a cleanup error is reported on its
+      // own and must never override the checker's verdict.
+      try {
+        rmSync(checker.dir, { force: true, recursive: true });
+      } catch (error) {
+        console.error(`doc-links guard: checker staging cleanup failed: ${(error as Error).message}`);
+      }
     }
     const unavailable = noVerdict(res);
     if (unavailable !== null) {
@@ -284,10 +377,15 @@ export default function (pi: ExtensionAPI) {
       return undefined;
     }
     if (res.status === 1) {
+      const stdout = String(res.stdout);
+      if (!VIOLATION_MARKERS.some((marker) => stdout.includes(marker))) {
+        console.error("doc-links guard: check unavailable: checker reported a violation status without a violation diagnostic");
+        return undefined;
+      }
       // --check-file reports every violation in the whole document, pre-existing ones too
       return {
         block: true,
-        reason: `Blocked: the resulting document contains doc-link violations.\n${String(res.stdout).trim()}`,
+        reason: `Blocked: the resulting document contains doc-link violations.\n${stdout.trim()}`,
       };
     }
     return undefined;

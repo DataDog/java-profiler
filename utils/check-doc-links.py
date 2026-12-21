@@ -5,7 +5,24 @@
 Also checks HTML href/src, unused reference definitions, and unclosed fences.
 Markdown diagnostics identify the containing block's first line. Run
 `python3 -I utils/install-guard-parsers.py --markdown-only` to install the parser.
-Exit codes: 0 clean, 1 violations, 2 environment error or self-test failure.
+Exit codes: 0 clean, 1 violations, 2 environment error or self-test failure,
+3 unexpected checker failure.
+
+Supported Markdown semantics (both check modes apply the same rules):
+- CommonMark (commonmark preset plus tables) via the pinned markdown-it-py build.
+- Image alt text is not scanned: a browser renders it as plain text, so a link
+  inside alt text is not a link.
+- Content of raw-text HTML elements (script, style, textarea, title, xmp, iframe,
+  noembed, noframes, plaintext) is not scanned: browsers do not render it.
+- A link destination ending in `/` requires a directory target.
+- HTML href/src attribute values are trimmed of surrounding ASCII whitespace
+  before resolution, like a browser; spaces inside a target must be percent-encoded.
+- A Markdown symlink is an alias of its target: each in-repository physical
+  document is scanned once, anchored at its canonical path, and a symlink whose
+  target leaves the checkout is not a source document.
+- The parser's block-nesting limit (20) bounds the parse; a document deep enough
+  to exhaust it cannot be validated and fails the run instead of passing silently.
+- Documents and diagnostics are UTF-8 on both stdin and stdout regardless of locale.
 """
 
 import argparse
@@ -24,13 +41,36 @@ KNOWN_BROKEN = {
     ("test-validation/README.md", "./.gitlab/dd-trace-integration/.gitlab-ci.yml"),
 }
 PARSER_WHEELS = ("markdown_it_py-4.4.0-py3-none-any.whl", "mdurl-0.1.2-py3-none-any.whl")
+_MD_SUFFIXES = (".md", ".markdown")
 _SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.\-]*:")
+_HTML_WS = " \t\n\f\r"
+# Elements whose content browsers never render as markup; links inside them are dead.
+_RAW_TEXT_ELEMENTS = ("script", "style", "textarea", "title", "xmp", "iframe",
+                      "noembed", "noframes", "plaintext")
+_RAW_TEXT_CLOSE = re.compile(r"</([a-zA-Z][a-zA-Z0-9-]*)\s*>", re.ASCII)
 # Stay below the adapters' subprocess output buffers even for multibyte diagnostics.
 _WRITE_MAX_DIAGNOSTICS = 32
 _WRITE_MAX_LINE_CHARS = 2048
+# Well below every adapter timeout: a git call that outlives this deadline means the
+# checker itself must fail (exit 2) rather than hold the editor write hostage.
+_GIT_TIMEOUT = 10
+# The checker scripts stay orders of magnitude below this; a larger blob is a mismatch.
+_CHECKER_SIZE_LIMIT = 4 << 20
+_NESTING_LIMIT = 20
+_NESTING_PROBE_LIMIT = 100_000
+_VIOLATION_LINE = re.compile(r"^\S+:\d+: (broken link|unclosed code fence)")
 
 
-def markdown_parser():
+def is_markdown_name(name):
+    """The same end-of-name test the write guards apply, including a bare '.md' name."""
+    return name.lower().endswith(_MD_SUFFIXES)
+
+
+class ParseLimit(Exception):
+    """The document exceeds the parser's block-nesting limit and cannot be validated."""
+
+
+def markdown_parser(max_nesting=_NESTING_LIMIT):
     root = Path.home() / ".local/share/ddprof/guard-parsers"
     paths = [root / wheel for wheel in PARSER_WHEELS]
     if not all(p.is_file() for p in paths):
@@ -42,27 +82,55 @@ def markdown_parser():
     def check_fence(state, start, end, silent):
         matched = fence(state, start, end, silent)
         if matched and not silent:
-            # Only a closed fence omits its last parsed line from token.content.
-            consumed = state.getLines(start + 1, state.line, state.sCount[start], True)
-            if state.tokens[-1].content == consumed:
+            # The fence rule retains the body in token.content; a closed fence also
+            # consumes its closing line, so the consumed line count exceeds the body's.
+            # A body at EOF keeps no trailing newline: count lines, not newlines.
+            token = state.tokens[-1]
+            body_lines = token.content.count("\n") + (0 if token.content.endswith("\n") or not token.content else 1)
+            if body_lines == state.line - (start + 1):
                 state.env.setdefault("unclosed_fences", []).append(start + 1)
         return matched
 
-    md = MarkdownIt("commonmark", {"store_labels": True}).enable("table")
+    md = MarkdownIt("commonmark", {"store_labels": True, "maxNesting": max_nesting}).enable("table")
     md.block.ruler.at("fence", check_fence, {"alt": ["paragraph", "reference", "blockquote", "list"]})
     return md
 
 
 class HtmlLinks(HTMLParser):
-    """Read attributes from HTML nodes without treating comments or code as markup."""
+    """Read attributes from HTML nodes without treating comments or code as markup.
+
+    Raw-text element content is never markup for a browser; html.parser only applies
+    CDATA mode to script and style, so the remaining raw-text elements are tracked here.
+    """
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.links = []
+        self._raw = None
 
     def handle_starttag(self, tag, attrs):
-        self.links.extend((self.getpos()[0], key, value) for key, value in attrs
+        if self._raw:
+            return
+        if tag in _RAW_TEXT_ELEMENTS:
+            self._raw = tag
+            return
+        self.links.extend((self.getpos()[0], key, _trim_url(value)) for key, value in attrs
                           if key in ("href", "src") and value is not None)
+
+    def handle_startendtag(self, tag, attrs):
+        if self._raw:
+            return
+        self.links.extend((self.getpos()[0], key, _trim_url(value)) for key, value in attrs
+                          if key in ("href", "src") and value is not None)
+
+    def handle_endtag(self, tag):
+        if self._raw == tag:
+            self._raw = None
+
+
+def _trim_url(value):
+    """Browsers strip surrounding ASCII whitespace from URL attributes before resolving."""
+    return value.strip(_HTML_WS)
 
 
 def document(parser, text):
@@ -72,58 +140,158 @@ def document(parser, text):
     links = [(ref["map"][0] + 1, "reference definition", ref["href"])
              for ref in [*env.get("references", {}).values(), *env.get("duplicate_refs", [])]]
     line = 1
+    raw = None
     for block in tokens:
         if block.map:
             line = block.map[0] + 1
         todo = [(block, line)]
         while todo:
             token, start = todo.pop()
+            if raw:
+                # markdown-it still tokenizes raw-text content as markup; the state
+                # persists across blocks and tokens until the matching close tag.
+                if token.type in ("html_inline", "html_block"):
+                    close = _RAW_TEXT_CLOSE.match(token.content)
+                    if close and close.group(1).lower() == raw:
+                        raw = None
+                todo.extend((child, start) for child in reversed(token.children or ()))
+                continue
             if token.type in ("link_open", "image") and "label" not in token.meta:
                 dest = token.attrGet("src" if token.type == "image" else "href")
                 if dest is not None:
                     links.append((start, token.type, dest))
+                # Alt text renders as plain text: scan an image's own source but never
+                # descend into its children, where markdown-it keeps the alt tokens.
+                if token.type == "image":
+                    continue
             if token.type in ("html_inline", "html_block"):
+                # html.parser's CDATA mode only covers script/style; the other raw-text
+                # elements keep their state across tokens of the same inline stream.
                 html = HtmlLinks()
                 html.feed(token.content)
                 html.close()
+                if html._raw:
+                    raw = html._raw
                 links.extend((start + (offset - 1 if token.type == "html_block" else 0), key, value)
                              for offset, key, value in html.links)
             todo.extend((child, start) for child in reversed(token.children or ()))
     return sorted(links, key=lambda link: link[0]), env.get("unclosed_fences", [])
 
 
+def parse_document(parser, shadow, text, name):
+    """Parse with the supported nesting limit and prove nothing was silently dropped.
+
+    The block tokenizer stops (without an error) at the nesting limit, so a document
+    deeper than the limit would yield a partial token stream and a clean verdict. The
+    shadow parse with an effectively unbounded limit must agree; a disagreement, or a
+    recursion limit from an extreme document, is a validation failure.
+    """
+    try:
+        result = document(parser, text)
+    except RecursionError as exc:
+        raise ParseLimit(name) from exc
+    try:
+        if result != document(shadow, text):
+            raise ParseLimit(name)
+    except RecursionError as exc:
+        raise ParseLimit(name) from exc
+    return result
+
+
 def resolve(doc, href):
-    """Resolve a parsed href; split URL syntax before decoding filename escapes."""
+    """Resolve a parsed href to (path, must_be_dir); URL syntax splits before decoding."""
     if _SCHEME.match(href) or href.startswith("//"):
-        return None
+        return None, False
+    # A trailing slash names a directory: normalize it away for candidate lookup but
+    # remember the requirement so a regular-file target is still reported broken.
+    must_be_dir = href.rstrip(_HTML_WS).endswith("/")
     path = unquote(re.split(r"[#?]", href, maxsplit=1)[0])
     if not path:
-        return None
+        return None, False
     if href.startswith("/"):
-        return posixpath.normpath(path.lstrip("/") or ".")
-    return posixpath.normpath(posixpath.join(posixpath.dirname(doc), path))
+        return posixpath.normpath(path.lstrip("/") or "."), must_be_dir
+    return posixpath.normpath(posixpath.join(posixpath.dirname(doc), path)), must_be_dir
 
 
 def listed_paths(root, candidates=None):
     """List actual checkout files; use a bounded pathspec query when practical."""
-    argv = ["git", "-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"]
+    # --literal-pathspecs pins the mode: an inherited GIT_LITERAL_PATHSPECS=1 would
+    # otherwise turn the :(literal) prefixes into filename characters and report
+    # every candidate as missing.
+    argv = ["git", "--literal-pathspecs", "-C", root, "ls-files", "-z",
+            "--cached", "--others", "--exclude-standard"]
     specs = []
     if candidates is not None:
-        specs = [":(literal)" + c for c in sorted(candidates) if c != "." and c != ".."
+        specs = [c for c in sorted(candidates) if c != "." and c != ".."
                  and not c.startswith(("../", "/")) and "\0" not in c and len(os.fsencode(c)) <= 4096]
         if not specs:
             return set()
-    if specs and len(specs) <= 128 and sum(len(os.fsencode(s)) + 1 for s in specs) < 32768:
-        try:
-            output = subprocess.check_output([*argv, "--", *specs])
-        except OSError as exc:
-            if exc.errno != errno.E2BIG:
-                raise
-            output = subprocess.check_output(argv)
-    else:
-        output = subprocess.check_output(argv)
+    try:
+        if specs and len(specs) <= 128 and sum(len(os.fsencode(s)) + 1 for s in specs) < 32768:
+            output = subprocess.check_output([*argv, "--", *specs], timeout=_GIT_TIMEOUT)
+        else:
+            output = subprocess.check_output(argv, timeout=_GIT_TIMEOUT)
+    except OSError as exc:
+        if exc.errno != errno.E2BIG:
+            raise
+        output = subprocess.check_output(argv, timeout=_GIT_TIMEOUT)
     listed = {os.fsdecode(p) for p in output.split(b"\0") if p}
+    if candidates is not None:
+        # The unbounded fallback lists the whole checkout; keep only the candidates and
+        # their directory descendants so existence is not probed for unrelated paths.
+        prefixes = tuple(c + "/" for c in candidates)
+        listed = {p for p in listed if p in candidates or p.startswith(prefixes)}
     return {p for p in listed if os.path.exists(os.path.join(root, p))}
+
+
+def _source_eligible(root, doc):
+    """Whether --check-file should check this document at all.
+
+    Tracked files are source documents even when an ignore rule matches them; an
+    untracked ignored path (including a prospective one) is scratch space, matching
+    the repo-wide scan, which never lists it.
+    """
+    tracked = subprocess.run(["git", "--literal-pathspecs", "-C", root, "ls-files",
+                              "--error-unmatch", "--", doc],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             timeout=_GIT_TIMEOUT)
+    if tracked.returncode == 0:
+        return True
+    # check-ignore takes pathnames, not pathspecs, and rejects pathspec magic:
+    # keep literal mode off for it even when GIT_LITERAL_PATHSPECS is inherited
+    env = {**os.environ, "GIT_LITERAL_PATHSPECS": "0"}
+    ignored = subprocess.run(["git", "-C", root, "check-ignore", "-q", "--", doc],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             env=env, timeout=_GIT_TIMEOUT)
+    return ignored.returncode != 0
+
+
+def _iter_documents(root, parser, shadow, paths):
+    """Parse each eligible Markdown document once, anchored at its canonical path.
+
+    A symlink is an alias: the physical document is scanned under its canonical name,
+    and a symlink whose target leaves the checkout (or does not resolve) is not a
+    source document — reading through it could otherwise pull content from anywhere.
+    """
+    root_real = Path(root).resolve()
+    seen = set()
+    for doc in sorted(paths):
+        full = Path(root) / doc
+        if not is_markdown_name(full.name):
+            continue
+        try:
+            canonical = full.resolve()
+            key = canonical.relative_to(root_real).as_posix()
+        except (OSError, ValueError):
+            continue  # unresolvable or escaping target: not an eligible document
+        if key in seen or not canonical.is_file():
+            continue
+        seen.add(key)
+        try:
+            text = canonical.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        yield key, parse_document(parser, shadow, text, key)
 
 
 def violations(documents, paths, include_stale=True):
@@ -135,16 +303,19 @@ def violations(documents, paths, include_stale=True):
             dirs.add(parent)
             parent = posixpath.dirname(parent)
     exempted = set()
-    for doc, (links, fences) in documents.items():
+    for doc, (links, fences) in documents:
         for line, label, href in links:
-            path = resolve(doc, href)
-            if path is None or path in paths or path in dirs:
+            path, must_be_dir = resolve(doc, href)
+            if path is None:
+                continue
+            if path in dirs or (not must_be_dir and path in paths):
                 continue
             key = (doc, href)
             if key in KNOWN_BROKEN and key not in exempted:
                 exempted.add(key)
                 continue
-            yield f"{doc}:{line}: broken link {href!r} ({label}, no such path in the repository)"
+            kind = "no such directory in the repository" if must_be_dir else "no such path in the repository"
+            yield f"{doc}:{line}: broken link {href!r} ({label}, {kind})"
         for line in fences:
             yield f"{doc}:{line}: unclosed code fence"
     if include_stale:
@@ -164,37 +335,60 @@ def self_test(parser):
     return ([href for _, _, href in links] ==
             ["Missing.md", "absent.png", "ref.md", "two%20words.md", "outer.md", "nested.png"]
             and fences == [len(text.splitlines()) - 1]
-            and resolve("doc/A.md", "same%23file.md#fragment") == "doc/same#file.md"
-            and resolve("doc/A.md", "/README.md") == "README.md"
-            and resolve("doc/A.md", "//example.com/elsewhere") is None)
+            and resolve("doc/A.md", "same%23file.md#fragment") == ("doc/same#file.md", False)
+            and resolve("doc/A.md", "/README.md") == ("README.md", False)
+            and resolve("doc/A.md", "//example.com/elsewhere") == (None, False)
+            and resolve("doc/A.md", "sub/") == ("doc/sub", True)
+            and resolve("doc/A.md", "guide/") == ("doc/guide", True))
+
+
+def _relativize(doc, root):
+    """A --check-file argument in native form, relative to root and POSIX-normalized."""
+    doc = os.path.normpath(doc)
+    if os.path.isabs(doc):
+        doc = os.path.relpath(doc, root)
+    doc = Path(doc).as_posix()
+    return posixpath.normpath(doc)
+
+
+def read_stdin_document():
+    """The document bytes are UTF-8 by adapter contract, whatever the locale says."""
+    data = sys.stdin.buffer.read()
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"document is not valid UTF-8: {exc}") from exc
 
 
 def main():
+    # -I freezes locale-derived defaults; the document protocol is UTF-8 on both sides
+    # regardless of the environment the checker runs under.
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--root", default=str(Path(__file__).resolve().parent.parent), help="checkout root")
     ap.add_argument("--check-file", metavar="DOC", help="check a proposed document on stdin")
     args = ap.parse_args()
     try:
         parser = markdown_parser()
+        shadow = markdown_parser(max_nesting=_NESTING_PROBE_LIMIT)
         if not self_test(parser):
             print("doc links: self-test failed", file=sys.stderr)
             return 2
         if args.check_file is not None:
-            doc = posixpath.normpath(args.check_file)
-            if os.path.isabs(doc):
-                doc = os.path.relpath(doc, args.root)
-            parsed = document(parser, sys.stdin.read())
-            candidates = {p for _, _, href in parsed[0] if (p := resolve(doc, href)) is not None}
+            doc = _relativize(args.check_file, args.root)
+            if doc.startswith("../"):
+                print(f"doc links: {args.check_file} is outside {args.root}", file=sys.stderr)
+                return 2
+            if not _source_eligible(args.root, doc):
+                return 0  # untracked ignored scratch path: not a source document
+            parsed = parse_document(parser, shadow, read_stdin_document(), doc)
+            candidates = {p for _, _, href in parsed[0] if (p := resolve(doc, href)[0]) is not None}
             paths = listed_paths(args.root, candidates) | {doc}
-            lines = violations({doc: parsed}, paths, include_stale=False)
+            lines = violations([(doc, parsed)], paths, include_stale=False)
         else:
             paths = listed_paths(args.root)
-            docs = {}
-            for doc in sorted(paths):
-                full = Path(args.root) / doc
-                if full.suffix.lower() in (".md", ".markdown") and full.is_file():
-                    docs[doc] = document(parser, full.read_text(encoding="utf-8", errors="replace"))
-            lines = violations(docs, paths)
+            lines = violations(_iter_documents(args.root, parser, shadow, paths), paths)
         count = 0
         for count, line in enumerate(lines, 1):
             if args.check_file is None or count <= _WRITE_MAX_DIAGNOSTICS:
@@ -208,10 +402,25 @@ def main():
         if args.check_file is None:
             print("doc links: OK")
         return 0
-    except (ImportError, OSError, ValueError, subprocess.CalledProcessError) as exc:
+    except ParseLimit as exc:
+        print(f"doc links: {exc.args[0]}: exceeds the parser's block-nesting limit; "
+              "the document cannot be validated", file=sys.stderr)
+        return 2
+    except (ImportError, OSError, ValueError, subprocess.CalledProcessError,
+            subprocess.TimeoutExpired) as exc:
         print(f"doc links: {exc}", file=sys.stderr)
         return 2
 
 
+def cli():
+    """Boundary between the checker and its adapters: an unexpected exception must
+    never masquerade as a violation verdict, so it gets its own status."""
+    try:
+        return main()
+    except Exception as exc:  # noqa: BLE001 - the adapters' fail-open boundary
+        print(f"doc links: unexpected checker failure: {exc!r}", file=sys.stderr)
+        return 3
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(cli())
