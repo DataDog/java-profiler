@@ -1575,6 +1575,38 @@ TEST(DwarfEhFrame, PcValExpressionZeroOffsetPublishesPcRelativeRule) {
     delete dwarf;
 }
 
+// An empty payload carries no PC term: it must keep the current rule instead of
+// publishing a zero-offset PC-relative rule that pins the caller PC to the
+// current PC, and decoding must resume at the expression end.
+TEST(DwarfEhFrame, PcValExpressionEmptyPayloadKeepsTheRule) {
+    DwarfParser* dwarf = parseProgram(
+        concat({0x16, static_cast<uint8_t>(DW_REG_PC), 0}, ADVANCE_THEN_STATE_CHANGE));
+    ASSERT_TRUE(hasLoc(dwarf->table(), dwarf->count(), SKIP_TEST_RANGE_START));
+    EXPECT_EQ(fpOffAtLoc(dwarf->table(), dwarf->count(), SKIP_TEST_RANGE_START), DW_SAME_FP)
+        << "an empty payload is not a PC-relative rule";
+    EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), SKIP_TEST_RANGE_START + 40))
+        << "decoding must resume at the expression end";
+    free(dwarf->table());
+    delete dwarf;
+}
+
+// A constant-only payload (DW_OP_const1u 7) computes a value that is not
+// relative to the current PC: it must keep the current rule instead of
+// publishing a zero-offset PC-relative rule, and decoding must resume at the
+// expression end.
+TEST(DwarfEhFrame, PcValExpressionConstantOnlyPayloadKeepsTheRule) {
+    DwarfParser* dwarf = parseProgram(
+        concat({0x16, static_cast<uint8_t>(DW_REG_PC), 2, 0x08 /* DW_OP_const1u */, 7},
+               ADVANCE_THEN_STATE_CHANGE));
+    ASSERT_TRUE(hasLoc(dwarf->table(), dwarf->count(), SKIP_TEST_RANGE_START));
+    EXPECT_EQ(fpOffAtLoc(dwarf->table(), dwarf->count(), SKIP_TEST_RANGE_START), DW_SAME_FP)
+        << "a constant-only payload is not a PC-relative rule";
+    EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), SKIP_TEST_RANGE_START + 40))
+        << "decoding must resume at the expression end";
+    free(dwarf->table());
+    delete dwarf;
+}
+
 // An in-range operand that does not fit the tagged fp_off representation (the
 // tag occupies bit 0, so the offset must fit the signed 31 remaining bits) is
 // rejected instead of being published as a different, apparently valid offset:
@@ -1880,6 +1912,45 @@ TEST(DwarfEhFrame, FdeAugDataLengthLebIsRejectedWhenCutOff) {
         }
         EXPECT_FALSE(rows);
     }
+}
+
+// A cut-off augmentation-data length in the linear __eh_frame scan is skipped
+// with the cursor left at the record end: the scan must resume at the next
+// record so later valid FDEs keep their rows instead of losing them to an
+// abandoned section scan.
+TEST(DwarfEhFrame, FdeAugDataLengthLebCutOffKeepsLaterRecords) {
+    std::vector<uint8_t> body;
+    CieSpec spec;
+    spec.z_augmentation = true;
+    spec.code_align = 4;
+    uint32_t cie_offset = appendCie(body, spec);
+    uint32_t fde_offset = static_cast<uint32_t>(body.size());
+    uint32_t cie_id_field_offset = fde_offset + 4;
+    const std::vector<uint8_t> aug_len = {0x80, 0x80, 0x80, 0x80, 0x80};  // never terminates
+    put32(body, static_cast<uint32_t>(12 + aug_len.size() + ADVANCE_THEN_STATE_CHANGE.size()));
+    put32(body, cie_id_field_offset - cie_offset);
+    put32(body, 0);
+    put32(body, 100);
+    body.insert(body.end(), aug_len.begin(), aug_len.end());
+    body.insert(body.end(), ADVANCE_THEN_STATE_CHANGE.begin(), ADVANCE_THEN_STATE_CHANGE.end());
+    uint32_t fde2_offset = static_cast<uint32_t>(body.size());
+    uint32_t fde2_cie_id_field_offset = fde2_offset + 4;
+    // A valid z-augmented FDE: body = cie_offset(4) + range_start(4) +
+    // range_len(4) + aug_len(1) + ADVANCE_THEN_STATE_CHANGE = 19.
+    put32(body, 19);
+    put32(body, fde2_cie_id_field_offset - cie_offset);
+    put32(body, 0);  // range_start pcrel = 0
+    put32(body, 100);
+    put8(body, 0);   // augmentation data length = 0
+    body.insert(body.end(), ADVANCE_THEN_STATE_CHANGE.begin(), ADVANCE_THEN_STATE_CHANGE.end());
+    appendTerminator(body);
+    DwarfParser* dwarf = parseBuf(body);
+    EXPECT_FALSE(hasLoc(dwarf->table(), dwarf->count(), fde_offset + 8))
+        << "the FDE with a cut-off augmentation length must publish no rows";
+    EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), fde2_offset + 8 + 40))
+        << "the FDE after the cut-off one must still be parsed";
+    free(dwarf->table());
+    delete dwarf;
 }
 
 #endif  // DWARF_SUPPORTED

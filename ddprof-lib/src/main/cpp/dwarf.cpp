@@ -300,12 +300,18 @@ void DwarfParser::parseEhFrame(const char *eh_frame, size_t size) {
       u32 range_start = (u32)(getPtr() - _image_base);
       u32 range_len = get32();
       if (cie.has_z_augmentation) {
-        // An unreadable length, or one that overruns the record, ends the walk. Check in
-        // integer space before the advance (an unchecked `_ptr += aug_len` is UB past the
-        // section); a successful read leaves _ptr <= record_end, so the difference
-        // cannot underflow.
+        // An unreadable length leaves _ptr at record_end (the failed read's
+        // contract), so this FDE is skipped and the scan resumes at the next
+        // record: later valid FDEs keep their unwind rows. A length that
+        // overruns the record marks the record itself as malformed; it ends
+        // the walk. Check in integer space before the advance (an unchecked
+        // `_ptr += aug_len` is UB past the section); a successful read leaves
+        // _ptr <= record_end, so the difference cannot underflow.
         u32 aug_len;
-        if (!getLeb(record_end, aug_len) || aug_len > (size_t)(record_end - _ptr)) {
+        if (!getLeb(record_end, aug_len)) {
+          continue;
+        }
+        if (aug_len > (size_t)(record_end - _ptr)) {
           break;
         }
         _ptr += aug_len;
@@ -806,6 +812,9 @@ static size_t fixedOperandSize(u8 op) {
 // EXPR_OK and EXPR_MALFORMED, the record end for EXPR_TRUNCATED. `end` is the
 // enclosing record's end: an image-supplied expression length overrunning the
 // record must not feed the next record's bytes into the expression decoder.
+// An EXPR_OK result must be PC-derived: the payload must contain at least one
+// DW_OP_breg_pc, otherwise the offset is a constant, not a PC-relative rule --
+// a zero one would pin the caller PC to the current PC.
 DwarfParser::ExpressionStatus DwarfParser::parseExpression(const char *end, int &out) {
   out = 0;
 
@@ -830,6 +839,10 @@ DwarfParser::ExpressionStatus DwarfParser::parseExpression(const char *end, int 
   // 64 bits before the per-step bound below and the final range check.
   long long pc_off = 0;
   long long tos = 0;
+  // Set when DW_OP_breg_pc supplies the accumulator's PC-derived term. Only a
+  // result carrying this term describes the previous PC relative to the
+  // current one; see the function comment.
+  bool pc_derived = false;
 
   // Every operand read is bounded by expr_end, so an operand cannot consume
   // the CFI bytes that follow the expression.
@@ -846,6 +859,7 @@ DwarfParser::ExpressionStatus DwarfParser::parseExpression(const char *end, int 
       int off;
       if (!getSLeb(expr_end, off)) return EXPR_MALFORMED;
       pc_off = off;
+      pc_derived = true;
       break;
     }
     case DW_OP_const1u:
@@ -906,6 +920,14 @@ DwarfParser::ExpressionStatus DwarfParser::parseExpression(const char *end, int 
   // (INT_MAX decodes to -1).
   if (pc_off < -(1LL << 30) || pc_off > (1LL << 30) - 1) {
     Log::warn("DWARF PC offset out of range in %s", _name);
+    _ptr = expr_end;
+    return EXPR_MALFORMED;
+  }
+  // A constant-only or empty payload never describes a PC-relative rule: keep
+  // the current rule instead of publishing a zero-offset one that pins the
+  // caller PC to the current PC.
+  if (!pc_derived) {
+    Log::warn("DWARF PC expression without a PC term in %s", _name);
     _ptr = expr_end;
     return EXPR_MALFORMED;
   }
