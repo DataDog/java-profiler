@@ -35,9 +35,11 @@
 #include "common.h"
 
 // The level machinery is compiled in ALL builds (the gtest binary is a
-// non-DEBUG build and tests it directly; in non-DEBUG builds nothing calls
-// it because the TEST_LOG macros are no-ops), while the macros below stay
-// DEBUG-only like TEST_LOG itself.
+// non-DEBUG build and tests it directly; in non-DEBUG builds the only callers
+// are the BFS thread loop's rcDebugLevelRefresh() - kept out of DEBUG_ONLY so
+// RC_DIAG_LOG's release gate tracks the override file - and RC_DIAG_LOG's
+// level check itself, while TEST_LOG stays a no-op), while the macros below
+// stay DEBUG-only like TEST_LOG itself.
 int rcDebugLevel();                      // cached; lazy env init on first use
 void rcDebugLevelRefresh(bool force = false); // file override check, ~1s TTL
 int parseRcDebugLevel(const char *value); // pure: NULL/invalid -> -1, else 0/1/2

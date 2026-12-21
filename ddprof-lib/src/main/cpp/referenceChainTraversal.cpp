@@ -917,6 +917,13 @@ void ReferenceChainTracker::expandFrontier(jvmtiEnv *jvmti, JNIEnv *jni,
           // A single FollowReferences over the holder array expands this whole BFS level in one
           // stop-the-world HeapWalkOperation (instead of one per frontier entry).
           ctx._last_visited_batch_tag = 0; // reset rolling cursor; the reset above cleared completion
+          // The mark below re-arms the EMA's elapsed window at this batch's start, so the callback
+          // counter must restart with it: a counter left over from the previous batch fires the
+          // first check of this batch early, and noteDeadlineCheck() then divides a partial
+          // window's elapsed time by the full interval - a too-low per-callback estimate that
+          // inflates _deadline_check_interval and delays deadline detection (see
+          // noteDeadlineCheck()'s "the counter is exact" comment in referenceChains.h).
+          ctx.deadline_check_counter = 0;
           _deadline_check_mark_ns = OS::nanotime();
           u64 follow_start_ns = _deadline_check_mark_ns;
           jvmtiError follow_err =

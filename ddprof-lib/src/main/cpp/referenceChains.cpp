@@ -645,7 +645,9 @@ void ReferenceChainTracker::threadLoop() {
     Log::warn("ReferenceChains: VM::attachThread failed; BFS thread exiting");
     return;
   }
-  DEBUG_ONLY(rcDebugLevelRefresh(true)); // apply the override file before the first log line
+  rcDebugLevelRefresh(true); // apply the override file before the first log line; not DEBUG_ONLY -
+                             // RC_DIAG_LOG is a release-build diagnostic, so its level gate must
+                             // track the override file in release too (see rcDebugLevel.h)
   TEST_LOG_SUMMARY("ReferenceChainTracker::threadLoop started, cadence=%lluns rc_debug_level=%d", (unsigned long long)load(_effective_cadence_ns), rcDebugLevel());
 
   int iteration = 0;
@@ -673,8 +675,9 @@ void ReferenceChainTracker::threadLoop() {
     u64 now_ns = OS::nanotime();
 
     // Re-check the runtime debug-level override file (~1s TTL; see rcDebugLevel.h) - never in heap
-    // callbacks, which only read the cached atomic.
-    DEBUG_ONLY(rcDebugLevelRefresh());
+    // callbacks, which only read the cached atomic. Not DEBUG_ONLY: RC_DIAG_LOG is a release-build
+    // diagnostic, so the release build must honor the override file too (see rcDebugLevel.h).
+    rcDebugLevelRefresh();
 
     // Hand the ramp state to shouldRunPass() before it decides: _oom_ramp_active bypasses the
     // canary-backoff gate, and the growth-gated admission (held between heap-floor samples)
