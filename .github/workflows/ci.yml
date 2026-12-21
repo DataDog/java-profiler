@@ -141,10 +141,10 @@ jobs:
           .github/scripts/tests/test_generate_test_summary.sh
           .github/scripts/tests/test_prepare_reports.sh
 
-  # Hermetic tests for the utils/ scripts, agent hooks and CI helper scripts.
-  # Node.js 22 runs the Pi adapter cases (--experimental-strip-types needs 22.6+);
-  # bubblewrap runs the build-test-review S3 sandbox cases.
-  script-tests:
+  # Parser-dependent guard suites: the two adapters need the pinned parsers from the
+  # registry and npm, so they run in their own job — a setup outage cannot take the
+  # hermetic suites down with it, and the setup stays a visible failure of this job.
+  guard-tests:
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     permissions:
@@ -158,12 +158,38 @@ jobs:
           node-version: '22'
       - name: Install pinned guard parsers
         run: python3 -I utils/install-guard-parsers.py
+      - name: Run the parser-dependent guard suites
+        run: |
+          status=0
+          for t in utils/tests/test_doc_links_guard.sh utils/tests/test_pi_permissions_floor.sh; do
+            echo "::group::$t"
+            bash "$t" || { echo "::error::$t failed"; status=1; }
+            echo "::endgroup::"
+          done
+          exit $status
+
+  # Hermetic tests for the utils/ scripts, agent hooks and CI helper scripts.
+  # Node.js 22 runs the Pi adapter cases (--experimental-strip-types needs 22.6+);
+  # bubblewrap runs the build-test-review S3 sandbox cases. The parser-dependent
+  # guard suites are excluded: they run in the guard-tests job.
+  script-tests:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
       - name: Run the hermetic script tests
         run: |
           sudo apt-get update
           sudo apt-get install -y binutils bubblewrap g++ jq
           status=0
-          for t in utils/tests/*.sh .github/scripts/tests/test_check_pr_ticket.sh .github/scripts/tests/test_check_human_review_labels.sh .github/scripts/tests/test_bits_review_gate.sh; do
+          for t in $(ls utils/tests/*.sh | grep -Ev 'test_doc_links_guard\.sh|test_pi_permissions_floor\.sh') .github/scripts/tests/test_check_pr_ticket.sh .github/scripts/tests/test_check_human_review_labels.sh .github/scripts/tests/test_bits_review_gate.sh; do
             echo "::group::$t"
             bash "$t" || { echo "::error::$t failed"; status=1; }
             echo "::endgroup::"
@@ -266,6 +292,23 @@ jobs:
             build-logic/conventions/build/test-results/test/*.xml
           if-no-files-found: warn
 
+  # The Markdown link check runs in its own job: default success() conditions would
+  # otherwise skip every later step of a shared job once it failed, taking the native
+  # source checks down with a broken link.
+  markdown-links:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Markdown parser
+        run: python3 -I utils/install-guard-parsers.py --markdown-only
+      - name: Check Markdown links
+        run: python3 -I utils/check-doc-links.py
+
   source-invariant-checks:
     runs-on: ubuntu-22.04
     needs: check-for-pr
@@ -285,12 +328,6 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y curl zip unzip binutils g++ python3
-
-      - name: Install pinned Markdown parser
-        run: python3 -I utils/install-guard-parsers.py --markdown-only
-
-      - name: Check Markdown links
-        run: python3 -I utils/check-doc-links.py
 
       - name: Cache Gradle Wrapper Binaries
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
