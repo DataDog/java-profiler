@@ -5,7 +5,7 @@ title: glibc-x64-openj9-jdk11
 
 ## glibc-x64-openj9-jdk11 - ✅ PASS
 
-**Date:** 2026-12-21 10:43:35 EST
+**Date:** 2026-12-21 11:29:04 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: glibc-x64-openj9-jdk11
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 62 |
-| CPU Cores (end) | 66 |
+| CPU Cores (start) | 72 |
+| CPU Cores (end) | 75 |
 | Throttling | 0% |
 
 ### Test Results
@@ -41,33 +41,33 @@ title: glibc-x64-openj9-jdk11
 | CPU Samples | 7 |
 | Sample Rate | 0.12/sec |
 | Health Score | 8% |
-| Threads | 6 |
+| Threads | 7 |
 | Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (4 unique values: 61-70 cores)</summary>
+<summary>CPU Timeline (4 unique values: 68-73 cores)</summary>
 
 ```
-1797867353 62
-1797867358 62
-1797867363 62
-1797867368 62
-1797867373 62
-1797867378 62
-1797867383 62
-1797867388 62
-1797867393 62
-1797867398 70
-1797867403 70
-1797867408 61
-1797867413 61
-1797867418 61
-1797867423 61
-1797867428 61
-1797867433 61
-1797867438 61
-1797867443 61
-1797867448 61
+1797870206 72
+1797870211 72
+1797870216 72
+1797870221 72
+1797870226 72
+1797870231 72
+1797870236 72
+1797870241 72
+1797870246 72
+1797870251 70
+1797870256 70
+1797870261 70
+1797870266 68
+1797870271 68
+1797870276 68
+1797870281 68
+1797870286 68
+1797870291 68
+1797870296 70
+1797870301 70
 ```
 </details>
 
