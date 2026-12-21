@@ -277,7 +277,10 @@ protected:
 // duplicate-lookup hot path identified by the fragmentation investigation.
 TEST_F(ReferenceChainsPerfWalkTest, FanoutPasses) {
     Arguments args;
-    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=512"));
+    // pausetarget=0 pins the pass deadline off: the untuned default scales from machine state
+    // (up to 50 ms) and can truncate the expansion mid-pass at different points across runs, so
+    // the passes would compare unequal workloads (same discipline as RootEnumWide below).
+    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=512:pausetarget=0"));
     ReferenceChainTracker *tracker = ReferenceChainTracker::instance();
     ASSERT_FALSE(tracker->start(args));
     // A failed ASSERT below must not leave the process-wide tracker started.
@@ -308,14 +311,15 @@ TEST_F(ReferenceChainsPerfWalkTest, FanoutPasses) {
         bool ok = tracker->runPass(&mock_jvmti, &mock_jni, &truncated);
         ASSERT_TRUE(ok);
         Snapshot d = delta.finish("fanout", "pass", (double)(p + 1));
-        if (d.allocs == 0) {
-            // Completed searches make later runPass() calls no-ops; a pass
-            // that allocated nothing is past the useful work.
-            break;
-        }
-        anyWork = true;
+        anyWork = anyWork || d.allocs > 0;
+        // Completion comes from the search's own state: an allocation-free
+        // pass may still have pending frontier work, while a completed search
+        // makes every later runPass() a no-op worth measuring nothing.
+        if (tracker->searchState() != SearchState::RUNNING) break;
     }
     EXPECT_TRUE(anyWork) << "budget truncation must spread the fanout over several passes";
+    EXPECT_EQ((u8)SearchState::COMPLETED, tracker->searchState())
+        << "the fanout traversal must complete within the pass cap, not stall or abandon";
 }
 
 // Deep chain: a small edge budget forces repeated frontier continuation.
@@ -325,7 +329,10 @@ TEST_F(ReferenceChainsPerfWalkTest, DeepChainPasses) {
     // several passes, or later passes measure a completed-search no-op. The
     // hop cap covers the whole chain: a node at depth >= hops is never
     // admitted, so a lower cap would silently cut the workload short.
-    ASSERT_FALSE(args.parse("referencechains=true:hops=512:budget=64"));
+    // pausetarget=0 pins the pass deadline off: the untuned default scales from machine state
+    // (up to 50 ms) and can truncate the chain walk at different points across runs, so the
+    // passes would compare unequal workloads (same discipline as RootEnumWide below).
+    ASSERT_FALSE(args.parse("referencechains=true:hops=512:budget=64:pausetarget=0"));
     ReferenceChainTracker *tracker = ReferenceChainTracker::instance();
     ASSERT_FALSE(tracker->start(args));
     // A failed ASSERT below must not leave the process-wide tracker started.
@@ -350,12 +357,14 @@ TEST_F(ReferenceChainsPerfWalkTest, DeepChainPasses) {
         bool ok = tracker->runPass(&mock_jvmti, &mock_jni, &truncated);
         ASSERT_TRUE(ok);
         Snapshot d = delta.finish("deep", "pass", (double)(p + 1));
-        if (d.allocs == 0) {
-            break;
-        }
-        anyWork = true;
+        anyWork = anyWork || d.allocs > 0;
+        // Completion from the search's own state, not the allocation count:
+        // an allocation-free pass may still have pending frontier work.
+        if (tracker->searchState() != SearchState::RUNNING) break;
     }
     EXPECT_TRUE(anyWork) << "budget truncation must spread the chain over several passes";
+    EXPECT_EQ((u8)SearchState::COMPLETED, tracker->searchState())
+        << "the 512-edge chain must complete within the pass cap, not stall or abandon";
 }
 
 // Root enumeration: many JNI-global roots in one enumeration attempt - the
