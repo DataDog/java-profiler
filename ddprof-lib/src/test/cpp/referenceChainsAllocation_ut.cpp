@@ -191,15 +191,10 @@ TEST_F(ReferenceChainsAllocationTest, SiteCaptureRecordsCallPathWhenRequested) {
         allocateFromOneSite();
     }
     ASSERT_TRUE(enabled);
-    // Optimizer-sensitive attribution: with inlining (or loop unrolling, or
-    // IPA cloning) one source-level call site captures as several frame sets,
-    // because the anchor is a return address of a machine-level call site.
-    // Config-honest invariant: every counted allocation lands in some slot
-    // whose frames are its own, none in overflow. Full-path matching records
-    // one slot per distinct captured stack: the two invocations share the
-    // allocator-helper frame (the anchor) but differ in the frame above it
-    // (the test body's call-site line), so even an unoptimized build pins a
-    // slot per invocation, never a shared slot with merged hits.
+    // Optimizer-sensitive attribution: with inlining or IPA cloning one
+    // source-level call site captures as several frame sets, so the
+    // config-honest invariant is only that every counted allocation lands in
+    // some slot whose frames are its own, none in overflow.
     int total = 0;
     int filled = 0;
     for (int i = 0; i < SITE_SLOTS; i++) {
@@ -212,13 +207,10 @@ TEST_F(ReferenceChainsAllocationTest, SiteCaptureRecordsCallPathWhenRequested) {
     EXPECT_EQ(0, g_site_overflow_hits) << "two hits of one site must not overflow";
 #if !defined(__OPTIMIZE__)
 #if defined(__x86_64__) || defined(__APPLE__)
-    // Platforms where the unwinder's IP and __builtin_return_address(0) agree
-    // bit-for-bit (no return-address signing), so the walk must anchor. Each
-    // invocation then captures its own full call path: the two slots share
-    // the allocator-helper frame but differ in the frame above it (the
-    // test body's call-site line).
+    // Anchored walk (unwinder IP and __builtin_return_address(0) agree):
+    // each invocation captures its own full call path - the two slots share
+    // the allocator-helper frame but differ in the frame above it.
     EXPECT_EQ(2, filled) << "each invocation captures its own full call path";
-    EXPECT_NE(nullptr, g_sites[0].addrs[0]);
     EXPECT_NE(nullptr, g_sites[0].addrs[1])
         << "the unwinder must capture frames beyond the immediate caller";
     EXPECT_EQ(g_sites[0].addrs[0], g_sites[1].addrs[0])
