@@ -81,7 +81,18 @@ expected_args = [
     "--no-build-cache", "--no-daemon", "--no-watch-fs",
 ]
 assert run.strip() == "./.claude/commands/build-and-summarize " + " ".join(expected_args)
-assert "for t in utils/tests/*.sh " in job("script-tests"), "contract test must run in CI"
+# Every utils/tests suite must run in CI: the parser-dependent guard suites run in
+# guard-tests (they need the pinned parsers), everything else in script-tests.
+guard_tests = job("guard-tests")
+for suite in ("test_doc_links_guard.sh", "test_pi_permissions_floor.sh"):
+    assert suite in guard_tests, f"{suite} must run in the guard-tests job"
+excluded = re.search(
+    r"for t in \$\(ls utils/tests/\*\.sh \| grep -Ev '([^']*)'\)", job("script-tests")
+)
+assert excluded, "contract suites must still run in the script-tests job"
+assert excluded.group(1).split("|") == [
+    "test_doc_links_guard\\.sh", "test_pi_permissions_floor\\.sh"
+], "script-tests may exclude only the parser-dependent guard suites"
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
