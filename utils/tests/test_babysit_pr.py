@@ -392,33 +392,13 @@ class PolicyTest(unittest.TestCase):
         self.assertEqual((d["actions"], d["events"]), ([], []))
 
     def test_trigger_comment_newer_than_head_suppresses_the_trigger(self):
-        # The session's opening @datadog review (posted before the driver started) is
-        # not in driver state; a trigger comment newer than the head's commit date
-        # already requested this head, so the driver must not post a duplicate.
+        # Removed with the commit-date heuristic: a commit can be created before a
+        # request and pushed after it, so dates cannot tell which head a comment
+        # targeted. Deduplication is state-owned: the session records the opening
+        # request with note-review-request, the driver records its own.
         sts = [{"context": P.BITS_CONTEXT, "state": "pending"}]
         s = snap(statuses=sts)
         s["pr"]["head_date"] = "2026-12-21T10:00:00Z"
-        s["issue_comments"] = [{"id": 1, "user": {"id": 9},
-                                "body": P.BITS_TRIGGER,
-                                "created_at": "2026-12-21T11:00:00Z"}]
-        self.assertEqual(P.decide(base_state(), s, trusted, 0)["actions"], [])
-
-    def test_trigger_comment_older_than_head_still_triggers(self):
-        # A comment older than the head covered a replaced head; the new head needs
-        # its own request.
-        sts = [{"context": P.BITS_CONTEXT, "state": "pending"}]
-        s = snap(statuses=sts)
-        s["pr"]["head_date"] = "2026-12-21T12:00:00Z"
-        s["issue_comments"] = [{"id": 1, "user": {"id": 9},
-                                "body": P.BITS_TRIGGER,
-                                "created_at": "2026-12-21T11:00:00Z"}]
-        self.assertEqual(P.decide(base_state(), s, trusted, 0)["actions"],
-                         [("trigger_bits", HEAD)])
-
-    def test_missing_head_date_fails_open_to_the_trigger(self):
-        sts = [{"context": P.BITS_CONTEXT, "state": "pending"}]
-        s = snap(statuses=sts)
-        s["pr"]["head_date"] = None
         s["issue_comments"] = [{"id": 1, "user": {"id": 9},
                                 "body": P.BITS_TRIGGER,
                                 "created_at": "2026-12-21T11:00:00Z"}]
@@ -1683,6 +1663,29 @@ class CliTest(unittest.TestCase):
         self.assertEqual((out["result"], out["event_head"]), ("head_moved", old))
         self.assertEqual(self.cli("status")["bits_rerequested"], [])
         self.assertEqual(self.cli("trigger-bits", "--reason", "r", "--head", new)["result"], "head_moved")
+
+    def test_note_review_request_records_and_suppresses_the_auto_trigger(self):
+        self.cli("start")
+        out = self.cli("note-review-request", "--head", self.head)
+        self.assertEqual((out["result"], out["head"]), ("recorded", self.head))
+        self.assertIn(self.head, self.cli("status")["bits_triggered"])
+        # Idempotent: a re-run does not duplicate the record.
+        self.assertEqual(self.cli("note-review-request", "--head", self.head)["result"],
+                         "already_recorded")
+
+    def test_note_review_request_refuses_a_stale_head(self):
+        self.cli("start")
+        old = self.head
+        self.write("ddprof-lib/src/main/cpp/a.cpp", "int a = 2;\n")
+        self.git("commit", "-qam", "move", cwd=self.repo)
+        self.git("push", "-q", "origin", "topic", cwd=self.repo)
+        new = self.git("rev-parse", "HEAD")
+        self.routes({}, head=new)
+        out = self.cli("note-review-request", "--head", old, rc=1)
+        self.assertEqual(out["result"], "refused")
+        self.assertEqual(self.cli("status")["bits_triggered"], [])
+        # The current head is recordable.
+        self.assertEqual(self.cli("note-review-request", "--head", new)["result"], "recorded")
 
     def test_due_poll_delivers_only_the_head_move_with_an_old_inbox(self):
         self.cli("start")

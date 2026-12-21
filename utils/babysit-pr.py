@@ -532,10 +532,6 @@ def snapshot(pr_number):
                "mergeable_state": pr.get("mergeable_state"), "draft": pr.get("draft"),
                "author": pr["user"]["login"], "author_id": pr["user"]["id"],
                "base_ref": (pr.get("base") or {}).get("ref"),
-               # The trigger dedup compares trigger comments against this date: a
-               # comment newer than the head was posted while this head was current.
-               "head_date": (gh_api("repos/%s/commits/%s" % (REPO, head))
-                             .get("commit", {}).get("committer", {}).get("date")),
                # A missing labels key is an unreadable list (None), not an empty one:
                # staleness of opt-in checks stays unknown and their reruns refuse.
                "labels": sorted(l["name"] for l in pr["labels"])
@@ -1076,6 +1072,32 @@ def cmd_reply(a):
         log(st, "answered", "%s %d" % (a.kind, a.to))
         publish(st, save)
     emit({"result": "posted" if posted else "already_replied", "id": posted})
+    return 0
+
+
+def cmd_note_review_request(a):
+    """Record a review request posted outside the driver (the session's opening
+    `@datadog review`): the projection would otherwise re-post it for a head whose
+    Bits status is still pending, because driver state never saw the request."""
+    with locked(a.pr) as (box, save):
+        st = require(box, a.pr)
+        require_active(st)
+        if st.get("worker_dir") and st["status"] == "running" \
+                and os.path.realpath(git("rev-parse", "--show-toplevel")) == st["worker_dir"]:
+            raise Refused("the opening request is the session's duty; run this from "
+                          "the session checkout, not the worker worktree")
+        head = a.head
+        pr = gh_api("repos/%s/pulls/%d" % (REPO, st["pr"]))
+        if pr["state"] != "open" or pr["head"]["sha"] != head:
+            raise Refused("head %s is not the PR's current head; a stale request must "
+                          "not suppress a needed one" % head[:9])
+        if head in st["bits_triggered"] or head in st.get("bits_rerequested", []):
+            emit({"result": "already_recorded", "head": head})
+            return 0
+        st["bits_triggered"].append(head)
+        save(st)
+        log(st, "Bits", "opening review request recorded on `%s`" % head[:9])
+    emit({"result": "recorded", "head": head})
     return 0
 
 
@@ -2066,6 +2088,9 @@ def main(argv):
     w.add_argument("--dir", required=True, help="path for the new worktree (must not exist)")
     w.add_argument("--head", required=True, help="exact PR head the session approved for the worker")
     add("start", cmd_start, "open or resume the run (session checkout)")
+    n = add("note-review-request", cmd_note_review_request,
+            "record an opening @datadog review the session posted outside the driver")
+    n.add_argument("--head", required=True, help="the head the request targeted")
     w = add("wait", cmd_wait, "poll until an event needs the worker, the run ends, or the slice elapses")
     w.add_argument("--max-wait", type=int, default=MAX_WAIT_S)
     w.add_argument("--immediate", action="store_true")

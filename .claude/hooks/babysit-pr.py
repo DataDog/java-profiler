@@ -115,9 +115,11 @@ def main():
     print("Babysit-pr trigger: pull request #%s was created (%s).\n"
           "Invoke the babysit-pr skill now and follow it exactly: post one `@datadog "
           "review` top-level comment on PR #%s to trigger the agentic cloud review "
-          "(once per PR open, per the pr-writing skill — never on later pushes), then "
-          "launch the background babysitter for PR #%s as the skill specifies."
-          % (number, selected.group(0), number, number),
+          "(once per PR open, per the pr-writing skill — never on later pushes); after "
+          "the driver is provisioned and started, record that request with "
+          "`note-review-request --pr %s --head <sha>` so the driver does not re-post it; "
+          "then launch the background babysitter for PR #%s as the skill specifies."
+          % (number, selected.group(0), number, number, number),
           file=sys.stderr)
     return 2
 

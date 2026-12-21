@@ -59,6 +59,10 @@ enforced by the CLI.
 4. **Start.** `python3 -I "$T/babysit-pr.py" start --pr <n>`. Results:
    `started`/`resumed` → launch the worker; `live` (exit 3) → another worker owns the
    PR, relay that and stop; `handoff_pending` (exit 4) → handle it (below) first.
+   When the session just posted the opening `@datadog review` (the `pr-writing` skill's
+   once-per-PR-open rule), record it so the driver does not re-post it for a head whose
+   Bits status is still pending:
+   `python3 -I "$T/babysit-pr.py" note-review-request --pr <n> --head <expected_head>`.
 5. **Launch the worker.** Verify the `expected_head` from `start` before creating a
    worktree. A worktree shares the session's Git state and is not a sandbox. If you
    would not run tests from that exact revision with your credentials, stop.
