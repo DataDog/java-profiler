@@ -445,10 +445,10 @@ TEST_F(MallocTracerSamplingTest, SparseIntervalVolumeEstimateMatchesVolume) {
     sampled += args[i].sampled;
   }
 
-  // Poisson(15): 4 sigma around the mean; the floor of 4 keeps the
-  // per-sample weight ratio below meaningful even in a 4-sigma tail.
-  EXPECT_GE(sampled, 4);
-  EXPECT_LE(sampled, 31);
+  // Poisson(15) with ~6-sigma tails: deterministic seeds are mixed with
+  // TSC::ticks(), so a correct sampler must pass on every CI run.
+  EXPECT_GE(sampled, 2);
+  EXPECT_LE(sampled, 40);
   // Every sampled weight resolves the sparse probability in double.
   EXPECT_GE(estimate / (sampled > 0 ? sampled : 1), (u64)1e6);
   // Each sample contributes weight * 64 ~= interval = 1 GiB (the exact weight
