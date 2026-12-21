@@ -1218,6 +1218,9 @@ TEST(DwarfEhFrame, FdeAugDataOverrunKeepsParsingLaterRecords) {
     appendFdeWithAugData(buf, 0, 100, 10, {});
     appendTerminator(buf);
     DwarfParser* dwarf = parseBuf(buf);
+    // The rejected FDE emits no rows at all -- not even the range-end sentinel:
+    // only the good FDE's initial row, its advanced row and its sentinel remain.
+    EXPECT_EQ(dwarf->count(), 3);
     EXPECT_FALSE(hasLoc(dwarf->table(), dwarf->count(), bad_fde_offset + 8))
         << "the rejected FDE must emit no rows";
     EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), good_fde_offset + 8 + 10 * 4));
@@ -1300,6 +1303,43 @@ TEST(DwarfEhFrame, TruncatedFdeHeaderKeepsParsingLaterRecords) {
     EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), good_fde_offset + 8 + 10 * 4));
     free(dwarf->table());
     delete dwarf;
+}
+
+// An FDE whose header fits the record exactly -- the 8 bytes after the CIE
+// pointer are precisely range_start and range_len -- is accepted on both paths:
+// the header guard rejects only fewer bytes. Pairs with
+// TruncatedFdeHeaderKeepsParsingLaterRecords on the rejected side.
+TEST(DwarfEhFrame, FdeHeaderFittingTheRecordExactlyIsAccepted) {
+    for (bool hdr : {false, true}) {
+        SCOPED_TRACE(hdr ? "eh_frame_hdr path" : "linear path");
+        std::vector<uint8_t> body;
+        uint32_t cie_offset = static_cast<uint32_t>(body.size());
+        appendCieWithCodeAlign(body, 4);  // non-z CIE, 13 bytes
+        uint32_t fde_offset = static_cast<uint32_t>(body.size());
+        // length 12: cie_offset(4) + range_start(4) + range_len(4); nothing after.
+        put32(body, 12);
+        put32(body, fde_offset + 4 - cie_offset);
+        put32(body, 0);
+        put32(body, 100);
+        uint32_t range_start;
+        DwarfParser* dwarf;
+        if (hdr) {
+            std::vector<uint8_t> buf = buildEhFrameHdrImage(body, {fde_offset});
+            const char* base = reinterpret_cast<const char*>(buf.data());
+            dwarf = new DwarfParser("test", base, base, buf.size(), DwarfParser::EhFrameHdrTag{},
+                                    base + buf.size());
+            range_start = hdrSizeFor(1) + fde_offset + 8;
+        } else {
+            dwarf = parseBuf(body);
+            range_start = fde_offset + 8;
+        }
+        // The empty program emits its initial row and the range-end sentinel.
+        EXPECT_EQ(dwarf->count(), 2);
+        EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), range_start));
+        EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), range_start + 100));
+        free(dwarf->table());
+        delete dwarf;
+    }
 }
 
 // A record too short to hold the CIE id is skipped without being read as a CIE:
