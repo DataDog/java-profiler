@@ -1309,6 +1309,32 @@ TEST(DwarfEhFrame, ShortRecordDoesNotClearTheActiveCie) {
     delete dwarf;
 }
 
+// An FDE whose CIE pointer does not reference the active CIE must not be decoded
+// against it: the factors and augmentation layout it would get belong to another
+// record. The record is skipped whole; a well-referencing FDE after it still parses.
+TEST(DwarfEhFrame, FdeNotReferencingTheActiveCieIsSkipped) {
+    std::vector<uint8_t> buf;
+    appendCieWithCodeAlign(buf, 4);  // non-z CIE at 0, 13 bytes
+
+    // FDE whose cie_offset points one byte past the CIE start: no CIE there.
+    uint32_t bad_fde_offset = static_cast<uint32_t>(buf.size());
+    put32(buf, 12);
+    put32(buf, bad_fde_offset + 3);  // references offset 1, not the CIE at 0
+    put32(buf, 0);
+    put32(buf, 100);
+
+    uint32_t good_fde_offset = static_cast<uint32_t>(buf.size());
+    appendFdeWithInstructions(buf, 0, 100, ADVANCE_THEN_STATE_CHANGE);
+    appendTerminator(buf);
+    DwarfParser* dwarf = parseBuf(buf);
+    EXPECT_EQ(dwarf->count(), 3) << "the misreferencing FDE must emit no rows";
+    EXPECT_FALSE(hasLoc(dwarf->table(), dwarf->count(), bad_fde_offset + 8));
+    EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), good_fde_offset + 8));
+    EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), good_fde_offset + 8 + 10 * 4));
+    free(dwarf->table());
+    delete dwarf;
+}
+
 // A block length within the record is skipped exactly: the 0x41 block bytes
 // would decode as DW_CFA_advance_loc(1) and shift the advanced row.
 TEST(DwarfEhFrame, ExpressionBlockWithinRecordIsSkippedExactly) {

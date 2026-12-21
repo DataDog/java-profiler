@@ -218,6 +218,9 @@ void DwarfParser::parseEhFrame(const char *eh_frame, size_t size) {
   _ptr = eh_frame;
 
   CieInfo cie = defaultCieInfo();
+  // Start of the CIE record that produced the active `cie`. Set on every CIE
+  // branch entry, so `cie.valid` implies `cie_start` is the matching record.
+  const char *cie_start = NULL;
 
   // canRead(), not `_ptr + 4 <= _section_end`: a per-record `continue` can leave
   // _ptr at the section end, and forming _ptr + 4 from there is a pointer past
@@ -254,13 +257,12 @@ void DwarfParser::parseEhFrame(const char *eh_frame, size_t size) {
       // return_address_register and everything after data_align are not consumed; _ptr = record_end
       // at the bottom of the loop skips them.
       //
-      // `cie` below is overwritten by every CIE encountered.  The DWARF spec allows
-      // multiple CIEs with different augmentation strings in a single .eh_frame section, so
-      // strictly speaking each FDE should resolve its own CIE via the backward cie_id offset.
-      // We intentionally skip that: macOS binaries compiled by clang typically emit a single CIE
-      // per module, and this parser is only called for macOS __eh_frame sections.  Multi-CIE
-      // binaries are not produced by the toolchains we target here.  The state is local to this
-      // function so that this single-CIE policy stays independent of parseFde()'s per-FDE one.
+      // `cie` is overwritten by every CIE; the last accepted one serves the FDEs
+      // that reference it (verified below). Full per-FDE resolution is unnecessary
+      // here: only macOS __eh_frame sections reach this parser and their toolchains
+      // emit a single CIE per module. Local state keeps this single-CIE policy
+      // independent of parseFde()'s per-FDE resolution.
+      cie_start = record_start;
       cie = defaultCieInfo();  // every field assigned fresh per CIE, never latched
       if (_ptr >= record_end) {
         _ptr = record_end;
@@ -298,6 +300,15 @@ void DwarfParser::parseEhFrame(const char *eh_frame, size_t size) {
       // augmentation-data-length field is known, so the record is skipped
       // rather than decoded against platform defaults.
       if (!cie.valid) {
+        _ptr = record_end;
+        continue;
+      }
+      // `cie` carries the last accepted CIE's factors, so an FDE referencing a
+      // different (or nonexistent) CIE would be decoded against another record's
+      // alignment and augmentation layout. Both pointers are inside the section
+      // and the CIE was parsed earlier in the stream, so the difference cannot
+      // underflow.
+      if (cie_id != (u32)((record_start + 4) - cie_start)) {
         _ptr = record_end;
         continue;
       }
