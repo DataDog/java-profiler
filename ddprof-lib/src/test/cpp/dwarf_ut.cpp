@@ -1633,14 +1633,20 @@ TEST(DwarfEhFrame, PcValExpressionArithmeticOutOfRangeIsRejected) {
 
 // Appends an FDE whose last byte is `opcode` (its operand would have to come
 // from the bytes of the following record), then a well-formed FDE.
-static void appendFdeEndingInOpcode(std::vector<uint8_t>& buf, uint8_t opcode) {
+// Appends an FDE whose last bytes are `instrs` (their remaining operands would
+// have to come from the bytes of the following record).
+static void appendFdeEndingIn(std::vector<uint8_t>& buf, const std::vector<uint8_t>& instrs) {
     uint32_t cie_id_field_offset = static_cast<uint32_t>(buf.size()) + 4;
-    // body = cie_offset(4) + pcrel(4) + range_len(4) + the single opcode byte
-    put32(buf, 13);
+    // body = cie_offset(4) + pcrel(4) + range_len(4) + the instruction bytes
+    put32(buf, static_cast<uint32_t>(12 + instrs.size()));
     put32(buf, cie_id_field_offset);  // CIE starts at offset 0
     put32(buf, 0);
     put32(buf, 100);
-    put8(buf, opcode);
+    buf.insert(buf.end(), instrs.begin(), instrs.end());
+}
+
+static void appendFdeEndingInOpcode(std::vector<uint8_t>& buf, uint8_t opcode) {
+    appendFdeEndingIn(buf, {opcode});
 }
 
 // An operand cut off by the record end discards the FDE's staged rows, even
@@ -1710,6 +1716,38 @@ TEST(DwarfEhFrame, TruncatedRecordCoalescedIntoPreviousSentinelRestoresIt) {
         << "the FDE after the truncated one must still be parsed";
     free(dwarf->table());
     delete dwarf;
+}
+
+// The register branches of offset_extended and offset_extended_sf read their
+// value operand per register, and def_cfa_register has an operand of its own:
+// each truncation point discards the FDE's rows like the single-opcode ones.
+TEST(DwarfEhFrame, TruncatedRegisterBranchOperandDiscardsStagedRows) {
+    const std::vector<std::vector<uint8_t>> cases = {
+        {0x05, 6},                // offset_extended, FP register, value cut off
+        {0x05, 16},               // offset_extended, PC register, value cut off
+        {0x05, 3},                // offset_extended, other register, skipped value cut off
+        {0x0d},                   // def_cfa_register, register operand cut off
+        {0x11, 6},                // offset_extended_sf, FP register, value cut off
+        {0x11, 16},               // offset_extended_sf, PC register, value cut off
+        {0x11, 3},                // offset_extended_sf, other register, skipped value cut off
+    };
+    for (const std::vector<uint8_t>& instrs : cases) {
+        SCOPED_TRACE(testing::Message() << "instrs " << static_cast<int>(instrs[0]) << ","
+                                        << static_cast<int>(instrs[instrs.size() - 1]));
+        std::vector<uint8_t> buf;
+        appendCieWithCodeAlign(buf, 4);
+        appendFdeEndingIn(buf, instrs);
+        uint32_t fde2_offset = static_cast<uint32_t>(buf.size());
+        appendFdeWithAdvances(buf, 0, 100, 10, 5);
+        appendTerminator(buf);
+        DwarfParser* dwarf = parseBuf(buf);
+        EXPECT_FALSE(hasLoc(dwarf->table(), dwarf->count(), SKIP_TEST_RANGE_START))
+            << "a record cut off inside an instruction must publish no rows";
+        EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), fde2_offset + 8 + 40))
+            << "the FDE after the truncated one must still be parsed";
+        free(dwarf->table());
+        delete dwarf;
+    }
 }
 
 // The register operand of DW_CFA_expression is bounded by the record like the
