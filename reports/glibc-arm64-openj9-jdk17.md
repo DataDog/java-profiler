@@ -5,7 +5,7 @@ title: glibc-arm64-openj9-jdk17
 
 ## glibc-arm64-openj9-jdk17 - ✅ PASS
 
-**Date:** 2026-12-21 09:09:13 EST
+**Date:** 2026-12-21 09:23:06 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,7 +18,7 @@ title: glibc-arm64-openj9-jdk17
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 52 |
+| CPU Cores (start) | 64 |
 | CPU Cores (end) | 64 |
 | Throttling | 0% |
 
@@ -28,9 +28,9 @@ title: glibc-arm64-openj9-jdk17
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 26 |
-| Sample Rate | 0.43/sec |
-| Health Score | 27% |
+| CPU Samples | 27 |
+| Sample Rate | 0.45/sec |
+| Health Score | 28% |
 | Threads | 8 |
 | Allocations | 0 |
 
@@ -41,33 +41,33 @@ title: glibc-arm64-openj9-jdk17
 | CPU Samples | 8 |
 | Sample Rate | 0.13/sec |
 | Health Score | 8% |
-| Threads | 6 |
+| Threads | 7 |
 | Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (2 unique values: 52-64 cores)</summary>
+<summary>CPU Timeline (1 unique values: 64-64 cores)</summary>
 
 ```
-1797861888 52
-1797861893 52
-1797861898 52
-1797861903 52
-1797861908 52
-1797861913 52
-1797861918 52
-1797861923 52
-1797861928 52
-1797861933 52
-1797861938 52
-1797861943 52
-1797861948 52
-1797861953 52
-1797861958 52
-1797861963 52
-1797861968 52
-1797861973 52
-1797861978 52
-1797861983 52
+1797862710 64
+1797862715 64
+1797862720 64
+1797862725 64
+1797862730 64
+1797862735 64
+1797862740 64
+1797862745 64
+1797862750 64
+1797862755 64
+1797862760 64
+1797862765 64
+1797862770 64
+1797862775 64
+1797862780 64
+1797862785 64
+1797862790 64
+1797862795 64
+1797862800 64
+1797862805 64
 ```
 </details>
 
