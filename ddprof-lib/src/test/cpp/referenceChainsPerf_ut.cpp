@@ -277,9 +277,10 @@ protected:
 // duplicate-lookup hot path identified by the fragmentation investigation.
 TEST_F(ReferenceChainsPerfWalkTest, FanoutPasses) {
     Arguments args;
-    // pausetarget=0 pins the pass deadline off: the untuned default scales from machine state
-    // (up to 50 ms) and can truncate the expansion mid-pass at different points across runs, so
-    // the passes would compare unequal workloads (same discipline as RootEnumWide below).
+    // pausetarget=0 pins the pass deadline off: the untuned default scales with the host's
+    // CPU count (up to 50 ms) and can truncate the expansion mid-pass at different points
+    // across machines, so the passes would compare unequal workloads (same discipline as
+    // RootEnumWide below).
     ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=512:pausetarget=0"));
     ReferenceChainTracker *tracker = ReferenceChainTracker::instance();
     ASSERT_FALSE(tracker->start(args));
@@ -329,9 +330,10 @@ TEST_F(ReferenceChainsPerfWalkTest, DeepChainPasses) {
     // several passes, or later passes measure a completed-search no-op. The
     // hop cap covers the whole chain: a node at depth >= hops is never
     // admitted, so a lower cap would silently cut the workload short.
-    // pausetarget=0 pins the pass deadline off: the untuned default scales from machine state
-    // (up to 50 ms) and can truncate the chain walk at different points across runs, so the
-    // passes would compare unequal workloads (same discipline as RootEnumWide below).
+    // pausetarget=0 pins the pass deadline off: the untuned default scales with the host's
+    // CPU count (up to 50 ms) and can truncate the chain walk at different points across
+    // machines, so the passes would compare unequal workloads (same discipline as RootEnumWide
+    // below).
     ASSERT_FALSE(args.parse("referencechains=true:hops=512:budget=64:pausetarget=0"));
     ReferenceChainTracker *tracker = ReferenceChainTracker::instance();
     ASSERT_FALSE(tracker->start(args));
@@ -371,9 +373,9 @@ TEST_F(ReferenceChainsPerfWalkTest, DeepChainPasses) {
 // phase whose pause cost the production gate measures in milliseconds.
 TEST_F(ReferenceChainsPerfWalkTest, RootEnumWide) {
     Arguments args;
-    // pausetarget=0 pins the pass deadline off: the untuned default scales from machine state
+    // pausetarget=0 pins the pass deadline off: the untuned default scales with the host's CPU count
     // and can truncate the expansion mid-pass, making cpu_ns compare a fuller vs a more truncated
-    // pass across runs (the 67<->79 alloc flip observed on the workspace).
+    // pass across machines (the 67<->79 alloc flip observed on the workspace).
     ASSERT_FALSE(args.parse(
         "referencechains=true:hops=64:budget=100000:pausetarget=0"));
     ReferenceChainTracker *tracker = ReferenceChainTracker::instance();

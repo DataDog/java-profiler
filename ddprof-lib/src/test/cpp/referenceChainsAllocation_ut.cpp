@@ -211,17 +211,25 @@ TEST_F(ReferenceChainsAllocationTest, SiteCaptureRecordsCallPathWhenRequested) {
     EXPECT_EQ(2, total) << "every counted allocation must be attributed to a slot";
     EXPECT_EQ(0, g_site_overflow_hits) << "two hits of one site must not overflow";
 #if !defined(__OPTIMIZE__)
-    EXPECT_EQ(2, filled) << "each invocation captures its own full call path";
-    EXPECT_NE(nullptr, g_sites[0].addrs[0]);
 #if defined(__x86_64__) || defined(__APPLE__)
     // Platforms where the unwinder's IP and __builtin_return_address(0) agree
-    // bit-for-bit (no return-address signing), so the walk must anchor.
+    // bit-for-bit (no return-address signing), so the walk must anchor. Each
+    // invocation then captures its own full call path: the two slots share
+    // the allocator-helper frame but differ in the frame above it (the
+    // test body's call-site line).
+    EXPECT_EQ(2, filled) << "each invocation captures its own full call path";
+    EXPECT_NE(nullptr, g_sites[0].addrs[0]);
     EXPECT_NE(nullptr, g_sites[0].addrs[1])
         << "the unwinder must capture frames beyond the immediate caller";
     EXPECT_EQ(g_sites[0].addrs[0], g_sites[1].addrs[0])
         << "both invocations share the allocator-helper frame";
     EXPECT_NE(g_sites[0].addrs[1], g_sites[1].addrs[1])
         << "the invocations differ in the frame above the helper (distinct test-body call sites)";
+#else
+    // Without a guaranteed anchor the site degrades to the immediate caller
+    // alone, and both invocations collapse into one slot - still their own
+    // frames, never overflow.
+    EXPECT_GE(filled, 1) << "each invocation must land in some slot";
 #endif
 #endif
 }
@@ -244,14 +252,12 @@ TEST_F(ReferenceChainsAllocationTest, SiteTableOverflowIsNotAttributedToASlot) {
     {
         AllocCounter counter;
         for (int s = 0; s < SITE_SLOTS; s++) {
-            rc_alloc_counting::noteSite(site_frames[s], rc_alloc_counting::SITE_FRAMES);
+            rc_alloc_counting::noteSite(site_frames[s]);
         }
         for (int r = 0; r < 3; r++) {
-            rc_alloc_counting::noteSite(site_frames[SITE_SLOTS],
-                                        rc_alloc_counting::SITE_FRAMES);
+            rc_alloc_counting::noteSite(site_frames[SITE_SLOTS]);
         }
-        rc_alloc_counting::noteSite(site_frames[SITE_SLOTS - 1],
-                                    rc_alloc_counting::SITE_FRAMES);
+        rc_alloc_counting::noteSite(site_frames[SITE_SLOTS - 1]);
         overflow = rc_alloc_counting::g_site_overflow_hits;
     }
     EXPECT_EQ(3, overflow) << "hits of an untabled site must count as overflow";
@@ -295,12 +301,12 @@ TEST_F(ReferenceChainsAllocationTest, SiteMatchingComparesFullCallPath) {
     long overflow;
     {
         AllocCounter counter;
-        rc_alloc_counting::noteSite(site_helper_a, rc_alloc_counting::SITE_FRAMES);
+        rc_alloc_counting::noteSite(site_helper_a);
         // Same frame 0, different deeper path: must NOT merge into slot 0.
-        rc_alloc_counting::noteSite(site_helper_b, rc_alloc_counting::SITE_FRAMES);
+        rc_alloc_counting::noteSite(site_helper_b);
         // Repeat hits of each path must count in their own slot.
-        rc_alloc_counting::noteSite(site_helper_a, rc_alloc_counting::SITE_FRAMES);
-        rc_alloc_counting::noteSite(site_helper_b, rc_alloc_counting::SITE_FRAMES);
+        rc_alloc_counting::noteSite(site_helper_a);
+        rc_alloc_counting::noteSite(site_helper_b);
         overflow = rc_alloc_counting::g_site_overflow_hits;
     }
     EXPECT_EQ(0, overflow) << "two sites never saturate the table";

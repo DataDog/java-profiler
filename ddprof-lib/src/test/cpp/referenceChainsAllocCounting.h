@@ -107,14 +107,12 @@ inline bool g_capture_sites = false;
 inline bool sitesEnabled() { return g_capture_sites; }
 
 // Linear scan over <=16 slots per counted allocation - small-set rule.
-// A slot matches only on the whole captured frame sequence: allocations
-// through the same non-inlined STL allocator helper share the immediate
-// return address (frame 0) while coming from different deeper call paths, and
-// matching frame 0 alone would merge those paths into the first-captured
-// stack. Callers pass SITE_FRAMES zero-padded frames (noteAllocSite does;
-// CountingScope zeroes the stored slots), so the comparison covers every
-// captured frame including the padding.
-inline void noteSite(void *const *ret_addrs, int n) {
+// A slot matches only on the whole SITE_FRAMES sequence (callers pass
+// zero-padded frames; noteAllocSite fills the tail with zeros): allocations
+// through the same allocator helper share the immediate return address while
+// coming from different deeper call paths, and matching frame 0 alone would
+// merge those paths into the first-captured stack.
+inline void noteSite(void *const *ret_addrs) {
     for (int i = 0; i < SITE_SLOTS; i++) {
         if (g_sites[i].hits > 0) {
             bool match = true;
@@ -130,7 +128,7 @@ inline void noteSite(void *const *ret_addrs, int n) {
             }
         } else {
             // Empty slot: claim it for this site's frames.
-            for (int f = 0; f < n; f++) g_sites[i].addrs[f] = ret_addrs[f];
+            for (int f = 0; f < SITE_FRAMES; f++) g_sites[i].addrs[f] = ret_addrs[f];
             g_sites[i].hits = 1;
             return;
         }
@@ -180,7 +178,7 @@ inline void noteAllocSite(void *caller) {
     if (st.captured == 0) {
         frames[0] = caller;
     }
-    noteSite(frames, SITE_FRAMES);
+    noteSite(frames);
 }
 
 inline void *plainAlloc(std::size_t size, bool nothrow) {
