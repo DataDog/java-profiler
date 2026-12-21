@@ -25,6 +25,7 @@ using rc_alloc_counting::plainAlloc;
 using rc_alloc_counting::alignedAlloc;
 using rc_alloc_counting::g_pause_depth;
 using rc_alloc_counting::g_allocs;
+using rc_alloc_counting::g_site_overflow_hits;
 using rc_alloc_counting::g_sites;
 using rc_alloc_counting::SITE_SLOTS;
 
@@ -190,14 +191,31 @@ TEST_F(ReferenceChainsAllocationTest, SiteCaptureRecordsCallPathWhenRequested) {
         allocateFromOneSite();
     }
     ASSERT_TRUE(enabled);
-    EXPECT_EQ(2, g_sites[0].hits) << "one call site must map to one slot";
+    // Optimizer-sensitive attribution: with inlining (or loop unrolling, or
+    // IPA cloning) one source-level call site captures as several frame sets,
+    // because the anchor is a return address of a machine-level call site.
+    // Config-honest invariant: every counted allocation lands in some slot
+    // whose frames are its own, none in overflow. Only an unoptimized build
+    // pins the one-call-site-to-one-slot mapping.
+    int total = 0;
+    int filled = 0;
+    for (int i = 0; i < SITE_SLOTS; i++) {
+        if (g_sites[i].hits == 0) continue;
+        total += g_sites[i].hits;
+        filled++;
+        EXPECT_NE(nullptr, g_sites[i].addrs[0]);
+    }
+    EXPECT_EQ(2, total) << "every counted allocation must be attributed to a slot";
+    EXPECT_EQ(0, g_site_overflow_hits) << "two hits of one site must not overflow";
+#if !defined(__OPTIMIZE__)
+    EXPECT_EQ(1, filled) << "one call site must map to one slot without optimization";
     EXPECT_NE(nullptr, g_sites[0].addrs[0]);
-    EXPECT_EQ(0, g_sites[1].hits);
 #if defined(__x86_64__) || defined(__APPLE__)
     // Platforms where the unwinder's IP and __builtin_return_address(0) agree
     // bit-for-bit (no return-address signing), so the walk must anchor.
     EXPECT_NE(nullptr, g_sites[0].addrs[1])
         << "the unwinder must capture frames beyond the immediate caller";
+#endif
 #endif
 }
 
