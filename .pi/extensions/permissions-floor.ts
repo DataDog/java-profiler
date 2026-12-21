@@ -23,6 +23,8 @@ type Launcher = {
   flags: string; values: string; optional?: string; positionals?: number;
   // option letters whose value is a shell command string env/flock/su run later
   shell?: string;
+  // long option names with the same shell-command-string value
+  shellLong?: string[];
   // the launcher recognizes NAME=VALUE operands before the command (env, sudo)
   assigns?: boolean;
   long?: Record<string, "flag" | "value" | "optional">;
@@ -65,7 +67,9 @@ const LAUNCHERS: Record<string, Launcher> = {
   mksh: { flags: "eirsuvx", values: "c", shell: "c" },
   ash: { flags: "eirsuvx", values: "c", shell: "c" },
   yash: { flags: "eefgilnrsuvx", values: "c", shell: "c" },
-  fish: { flags: "dghiNnpqvV", values: "cC", shell: "cC" },
+  fish: { flags: "dghiNnpqvV", values: "cC", shell: "cC",
+    shellLong: ["command", "init-command"],
+    long: { command: "value", "init-command": "value", private: "flag" } },
   sudo: { flags: "bEHiKknsSvVA", values: "gpurtTu", assigns: true, optional: "lhD",
     long: { login: "flag", shell: "flag", "preserve-env": "optional", edit: "flag",
       "reset-timestamp": "flag", validate: "flag", stdin: "flag", "non-interactive": "flag",
@@ -409,7 +413,9 @@ function launcherOption(spec: Launcher, word: string): { words: number; key?: st
 // over-block when an argument merely names a denied command (grep rm file); a
 // missed command name is a bypass, so the trade is one-sided.
 function deniedShellString(value: string, denied: Set<string>): string | undefined {
-  for (const raw of value.split(/[\s;&|<>()]+/)) {
+  // a backslash-newline joins its line to the next before any split sees it
+  const joined = value.replace(/\\\r?\n/g, "");
+  for (const raw of joined.split(/[\s;&|<>(){}$`]+/)) {
     let word = "";
     let escaped = false;
     for (const ch of raw) {
@@ -505,7 +511,8 @@ function deniedCall(args: Word[], denied: Set<string>): string | undefined {
           }
           return deniedCall([litWord("env"), ...split.map(litWord), ...rest], denied);
         }
-        if (spec.shell && option.key && spec.shell.includes(option.key)) {
+        if ((spec.shell?.includes(option.key ?? "") ||
+             (spec.shellLong?.includes(option.key ?? "") ?? false)) && option.key) {
           const value = option.attached ?? (args[i + 1] ? literal(args[i + 1]!.parts) : null);
           if (value !== null) {
             const hit = deniedShellString(value, denied);

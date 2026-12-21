@@ -119,7 +119,9 @@ done
 for c in "dash -c 'rm y'" "ksh -c 'rm y'" "mksh -c 'rm y'" "ash -c 'rm y'" "yash -c 'rm y'" \
          "bash -lc 'rm y'" "bash -lc 'rm y' y" \
          "su -c '\\rm y'" "su -c \"r''m y\"" "bash -c 'true || rm y'" \
-         "eval \"\$X\" rm y" "eval \"\$(true)\" rm y"; do
+         "eval \"\$X\" rm y" "eval \"\$(true)\" rm y" \
+         "bash -c 'r\\
+m y'"; do
   expect "floor denies escaped/quoted/computed shell strings: $c" 2 "$BLOCK_MSG" pi_hook bash "$c"
 done
 # the shell-string scan is one-sided on purpose: an argument that merely names a

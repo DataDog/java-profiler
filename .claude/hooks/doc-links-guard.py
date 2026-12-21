@@ -186,6 +186,7 @@ def _trusted_blob(root):
     # pipe holds, so a slow-drip git still ends when the deadline passes
     deadline = time.monotonic() + 10
     chunks = []
+    total = 0
     fd = proc.stdout.fileno()
     try:
         while True:
@@ -199,7 +200,8 @@ def _trusted_blob(root):
             if not chunk:
                 break
             chunks.append(chunk)
-            if sum(len(c) for c in chunks) > _CHECKER_SIZE_LIMIT:
+            total += len(chunk)
+            if total > _CHECKER_SIZE_LIMIT:
                 break  # oversized: rejected by the length check below
     except OSError:
         chunks = []
