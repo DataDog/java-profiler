@@ -16,7 +16,7 @@
 
 #include "pidController.h"
 
-double PidController::compute(u64 input, double time_delta_coefficient) {
+double PidController::compute(u64 input, double time_delta_coefficient, bool integrate_error) {
   // time_delta_coefficient allows variable sampling window
   // the values are linearly scaled using that coefficient to reinterpret the
   // given value within the expected sampling window
@@ -32,7 +32,13 @@ double PidController::compute(u64 input, double time_delta_coefficient) {
                   _integral_gain * _integral_value +
                   _derivative_gain * derivative;
 
-  _integral_value += absolute_error;
+  // integrate_error == false freezes the integrator (anti-windup): the caller
+  // passes it while its actuator is clamped and the error only pushes further
+  // into the clamp, so the debt never accrues. The error filter still tracks,
+  // keeping the derivative term valid when integration resumes.
+  if (integrate_error) {
+    _integral_value += absolute_error;
+  }
   _avg_error = avg_error;
 
   return signal;

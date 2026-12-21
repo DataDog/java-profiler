@@ -56,7 +56,13 @@ public:
         _avg_error(0),
         _integral_value(0) {}
 
-  double compute(u64 input, double time_delta_seconds);
+  double compute(u64 input, double time_delta_seconds, bool integrate_error = true);
+
+  // The per-window input the controller drives toward; callers compare their
+  // scaled event count against it to detect actuator saturation.
+  u64 target() const { return _target; }
+
+  double integralValueForTest() const { return _integral_value; }
 
   // Reset integrator/derivative state. Intended for tests and for cases where the
   // controller must start from a clean slate (e.g. a new profiling session on a

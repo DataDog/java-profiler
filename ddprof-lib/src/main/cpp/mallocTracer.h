@@ -173,6 +173,10 @@ class MallocTracerTestAccessor {
     static void setSampleCount(u64 v) { __atomic_store_n(&MallocTracer::_sample_count, v, __ATOMIC_RELEASE); }
     static u64 lastConfigUpdateTs() { return __atomic_load_n(&MallocTracer::_last_config_update_ts, __ATOMIC_ACQUIRE); }
     static void setLastConfigUpdateTs(u64 v) { __atomic_store_n(&MallocTracer::_last_config_update_ts, v, __ATOMIC_RELEASE); }
+    static u64 configuredInterval() { return MallocTracer::_configured_interval; }
+    static void setConfiguredInterval(u64 v) { MallocTracer::_configured_interval = v; }
+    static double pidIntegralValue() { return MallocTracer::_pid.integralValueForTest(); }
+    static void resetPid() { MallocTracer::_pid.reset(); }
     static uintptr_t intervalAddr() { return reinterpret_cast<uintptr_t>(&MallocTracer::_interval); }
     static uintptr_t runningAddr() { return reinterpret_cast<uintptr_t>(&MallocTracer::_running); }
     static uintptr_t sampleCountAddr() { return reinterpret_cast<uintptr_t>(&MallocTracer::_sample_count); }

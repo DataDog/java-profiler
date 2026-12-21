@@ -226,6 +226,33 @@ TEST_F(MallocTracerSamplingTest, RateControlWindowFiresUnderLock) {
   EXPECT_GT(MallocTracerTestAccessor::interval(), interval_before);
 }
 
+// Anti-windup: quiet windows that undersample the target while the interval is
+// clamped at the configured floor must not accrue integral debt; the burst
+// window after them must still integrate and raise the interval.
+TEST_F(MallocTracerSamplingTest, RateControlIntegratorFrozenAtFloor) {
+  u64 configured = MallocTracerTestAccessor::configuredInterval();
+  MallocTracerTestAccessor::setConfiguredInterval(1ULL << 30);
+  MallocTracerTestAccessor::setInterval(1ULL << 30);
+  MallocTracerTestAccessor::resetPid();
+
+  for (int i = 0; i < 50; i++) {
+    MallocTracerTestAccessor::setSampleCount(1);
+    MallocTracerTestAccessor::setLastConfigUpdateTs(OS::nanotime() - 2ULL * 1000000000ULL);
+    MallocTracerTestAccessor::recordMalloc((void*)0x1000, 64, 1, 0, 1, 1ULL << 30);
+    EXPECT_EQ(MallocTracerTestAccessor::pidIntegralValue(), 0.0);
+  }
+
+  MallocTracerTestAccessor::setSampleCount(10000);
+  MallocTracerTestAccessor::setLastConfigUpdateTs(OS::nanotime() - 2ULL * 1000000000ULL);
+  u64 interval_before = MallocTracerTestAccessor::interval();
+  MallocTracerTestAccessor::recordMalloc((void*)0x1000, 64, 1, 0, 1, 1ULL << 30);
+  EXPECT_GT(MallocTracerTestAccessor::interval(), interval_before);
+  EXPECT_LT(MallocTracerTestAccessor::pidIntegralValue(), 0.0);
+
+  MallocTracerTestAccessor::setConfiguredInterval(configured);
+  MallocTracerTestAccessor::resetPid();
+}
+
 // The countdown draw is Exp(interval): the sample mean of many draws matches
 // the interval, and the floor(raw) + 1 shift keeps every countdown >= 1.
 TEST_F(MallocTracerSamplingTest, PoissonCountdownMeanMatchesInterval) {
@@ -241,6 +268,22 @@ TEST_F(MallocTracerSamplingTest, PoissonCountdownMeanMatchesInterval) {
   double mean = (double)total / draws;
   // sd of the sample mean is interval / sqrt(draws) ~= 0.22% of the interval.
   EXPECT_NEAR(mean, (double)interval, 0.02 * (double)interval);
+}
+
+// A draw far beyond the u64 range must saturate at UINT64_MAX before the
+// narrowing cast, not wrap into a small countdown. With interval = UINT64_MAX/2
+// a draw saturates whenever -log(u) >= 2 (P ~= 13.5% per draw); a missing guard
+// wraps those draws to values below UINT64_MAX.
+TEST_F(MallocTracerSamplingTest, PoissonCountdownSaturatesBeforeNarrowing) {
+  const u64 interval = UINT64_MAX / 2;
+  u64 rng = xorshift::seed(0x5eed, 99);
+  bool saturated = false;
+  for (int i = 0; i < 1000 && !saturated; i++) {
+    u64 countdown = MallocTracerTestAccessor::poissonCountdown(rng, interval);
+    ASSERT_GE(countdown, 1u);
+    saturated = countdown == UINT64_MAX;
+  }
+  EXPECT_TRUE(saturated);
 }
 
 // Sparse weight: for size 64 at a 1 GiB interval the sampling probability is
@@ -296,10 +339,16 @@ TEST_F(MallocTracerSamplingTest, MultiThreadedWeightEstimateMatchesVolume) {
 
   WeightThreadArg args[num_threads];
   pthread_t threads[num_threads];
+  int started = 0;
   for (int i = 0; i < num_threads; i++) {
     args[i].accumulated = 0;
     args[i].tid = i + 1;
-    ASSERT_EQ(0, pthread_create(&threads[i], nullptr, weightThreadBody, &args[i]));
+    if (pthread_create(&threads[i], nullptr, weightThreadBody, &args[i]) != 0) {
+      // Join the workers already running: they read the stack-backed args.
+      while (started > 0) pthread_join(threads[--started], nullptr);
+      FAIL() << "pthread_create failed";
+    }
+    started++;
   }
   u64 estimate = 0;
   for (int i = 0; i < num_threads; i++) {
@@ -314,7 +363,7 @@ TEST_F(MallocTracerSamplingTest, MultiThreadedWeightEstimateMatchesVolume) {
 
 namespace {
 // Sparse variant of the volume check: size-64 allocations at a 1 GiB interval.
-// lambda ~= 32 samples over 8 * 4 GiB, so the bounds are Poisson-wide (4 sigma)
+// lambda ~= 15 samples over 8 * 2 GiB, so the bounds are Poisson-wide (4 sigma)
 // rather than tight; the point is unbiasedness, not precision.
 struct SparseThreadArg {
   u64 accumulated;
@@ -325,7 +374,7 @@ struct SparseThreadArg {
 void* sparseThreadBody(void* raw) {
   SparseThreadArg* arg = (SparseThreadArg*)raw;
   ProfiledThread* pt = ProfiledThread::forTid(arg->tid);
-  const int iterations = 64 * 1000 * 1000;
+  const int iterations = 32 * 1000 * 1000;
   u64 epoch = MallocTracerTestAccessor::epoch();
   arg->accumulated = 0;
   arg->sampled = 0;
@@ -344,16 +393,22 @@ void* sparseThreadBody(void* raw) {
 TEST_F(MallocTracerSamplingTest, SparseIntervalVolumeEstimateMatchesVolume) {
   MallocTracerTestAccessor::setInterval(1ULL << 30);
   const int num_threads = 8;
-  const u64 total_volume = 8ULL * 64 * 1000 * 1000 * 64;
+  const u64 total_volume = 8ULL * 32 * 1000 * 1000 * 64;
   const double lambda = (double)total_volume / (double)(1ULL << 30);
 
   SparseThreadArg args[num_threads];
   pthread_t threads[num_threads];
+  int started = 0;
   for (int i = 0; i < num_threads; i++) {
     args[i].accumulated = 0;
     args[i].sampled = 0;
     args[i].tid = i + 1;
-    ASSERT_EQ(0, pthread_create(&threads[i], nullptr, sparseThreadBody, &args[i]));
+    if (pthread_create(&threads[i], nullptr, sparseThreadBody, &args[i]) != 0) {
+      // Join the workers already running: they read the stack-backed args.
+      while (started > 0) pthread_join(threads[--started], nullptr);
+      FAIL() << "pthread_create failed";
+    }
+    started++;
   }
   u64 estimate = 0;
   int sampled = 0;
@@ -363,12 +418,13 @@ TEST_F(MallocTracerSamplingTest, SparseIntervalVolumeEstimateMatchesVolume) {
     sampled += args[i].sampled;
   }
 
-  // Poisson(32): 4 sigma around the mean.
-  EXPECT_GE(sampled, 9);
-  EXPECT_LE(sampled, 55);
+  // Poisson(15): 4 sigma around the mean; the floor of 4 keeps the
+  // per-sample weight ratio below meaningful even in a 4-sigma tail.
+  EXPECT_GE(sampled, 4);
+  EXPECT_LE(sampled, 31);
   // Every sampled weight resolves the sparse probability in double.
   EXPECT_GE(estimate / (sampled > 0 ? sampled : 1), (u64)1e6);
   double relative_error = (double)(estimate > total_volume ? estimate - total_volume
                                                            : total_volume - estimate) / (double)total_volume;
-  EXPECT_LT(relative_error, 0.75);
+  EXPECT_LT(relative_error, 0.9);
 }

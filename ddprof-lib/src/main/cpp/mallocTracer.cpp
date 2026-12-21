@@ -522,7 +522,12 @@ void MallocTracer::maybeRecord(void* ret, size_t size) {
 }
 
 void MallocTracer::updateConfiguration(u64 events, double time_coefficient) {
-    double signal = _pid.compute(events, time_coefficient);
+    // Anti-windup: while clamped at the configured floor and undersampling the
+    // target, the controller cannot act, and integrating the positive error only
+    // builds debt a later burst unwinds as minutes of oversampling.
+    bool frozen = __atomic_load_n(&_interval, __ATOMIC_ACQUIRE) == _configured_interval &&
+                  (double)events * time_coefficient < (double)_pid.target();
+    double signal = _pid.compute(events, time_coefficient, !frozen);
     int64_t new_interval = (int64_t)__atomic_load_n(&_interval, __ATOMIC_ACQUIRE) - (int64_t)signal;
     if (new_interval < (int64_t)_configured_interval)
         new_interval = (int64_t)_configured_interval;
