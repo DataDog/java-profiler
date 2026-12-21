@@ -338,7 +338,11 @@ Check the PR target again before a new send. Do not use the current checkout as 
 that a fix landed.
 
 The `bits-review-gate` workflow publishes the `bits-review/head` commit status
-for PR heads targeting `main`; see [doc/BitsReviewMergeGateDesign.md](doc/BitsReviewMergeGateDesign.md)
+for PR heads targeting `main`, plus two companion statuses from the same trusted
+publish job: `codeowner-review/head` (sensitive paths need an approval from a login
+in the checked-in `.github/scripts/owner_roster.txt`) and `human-review-gate` (a PR
+labeled `human_review:mandatory` needs the same roster approval; unlabeled PRs pass).
+Both depend on the owner roster; see [doc/BitsReviewMergeGateDesign.md](doc/BitsReviewMergeGateDesign.md)
 for the design and its current activation status.
 
 Isolation, parallel sessions and the rest of the tracking contract are in

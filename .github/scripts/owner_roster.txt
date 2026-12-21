@@ -1,13 +1,39 @@
-# The logins this gate accepts approving reviews from, one per line: the
-# gate reads this file from the trusted refs/heads/main checkout, never
-# from a pull request head.
+# ENFORCEMENT IDENTITY SOURCE — read this before editing.
 #
-# The file sits under /.github/scripts/ in CODEOWNERS, so an edit to it is
-# a sensitive-path change and needs an approval from a login listed below.
-# To add or remove a member, edit this file in a pull request.
+# The logins listed here are the ONLY approving reviewers both review
+# gates accept: the sensitive-path codeowner gate (status
+# `codeowner-review/head`) and the human-review gate (status
+# `human-review-gate`, applied to every PR labeled
+# `human_review:mandatory`). One login per line; blank lines and `#`
+# comments are ignored.
+#
+# WHY A LIST, NOT THE TEAM: CODEOWNERS names the owning team
+# (@DataDog/profiling-java) but never its members, and resolving team
+# membership needs an org-level API read the publish job's tokens do not
+# carry. This file is the team flattened into logins; every CODEOWNERS
+# entry must name exactly that team, and the codeowner gate fails closed
+# if any entry names another team.
+#
+# The gate reads this file from the trusted refs/heads/main checkout,
+# never from a pull request head.
+#
+# The file sits under /.github/scripts/ in CODEOWNERS, so an edit to it
+# is a sensitive-path change and needs an approval from a login listed
+# below. To add or remove a member, edit this file in a pull request.
+#
+# An approval does NOT count when ANY of these holds — all fail closed,
+# so a missing login below shows up as a mystery "approval required"
+# failure, not as a bypass:
+#   - the approver is a team member but NOT listed here
+#   - the approver is the PR author (self-approval never counts)
+#   - the approval was given on an earlier commit (it must be bound to
+#     the PR head being merged)
+#   - a later review from the same login changed state (changes-requested
+#     supersedes an earlier approval)
 #
 # Drift is fail-closed: a team member missing from this list has their
-# approval rejected until their login lands here.
+# approval rejected until their login lands here. When onboarding a
+# maintainer, add the login in the same PR that grants the role.
 
 jbachorik
 kaahos
