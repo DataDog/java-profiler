@@ -206,12 +206,12 @@ C++ engine `ddprof-lib/src/main/cpp/` (implementation-specific code under `hotsp
   (including CI and shell scripts) needs a test that fails when that branch is removed or
   mistyped — every new guard and boundary branch (null inputs, exact size/index limits,
   first value rejected past a capacity), counter label and RAII guard contract, and every
-  new branch in concurrency, eviction, overflow and aging logic. Tests that exercise only
-  an empty or trivial state, and manual runs, do not count. Each test must assert its
-  claim (no print-only checks), fail if the behavior it names is removed, and not
-  duplicate another test's coverage. Tests must fail fast on missing data: check
-  required JFR fields and accessors before use, and cover every event field and code
-  path the feature writes. See [TestWritingRules](doc/reference/TestWritingRules.md)
+  new branch in concurrency, eviction, overflow and aging logic. An empty or trivial
+  fixture counts only if it reaches the branch under test. Manual runs do not count.
+  Each test must assert its claim (no print-only checks), fail if the behavior it names
+  is removed, and not duplicate another test's coverage. Tests must fail fast on missing
+  data: check required JFR fields and accessors before use, and cover every event field
+  and code path the feature writes. See [TestWritingRules](doc/reference/TestWritingRules.md)
   for how to verify test coverage.
 - Bug fixes need a test in the same PR, not a follow-up: it fails before the fix and
   passes after. Native-only fixes need a gtest in `ddprof-lib/src/test/cpp`. Assert that

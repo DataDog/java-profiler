@@ -244,12 +244,12 @@ forced-unwind path aborts under `-static-libgcc` (`libraryPatcher_linux.cpp`). B
 task fails on any exception keyword in native sources outside the checker's exception list
 (the rule and its failure-handling convention: root `AGENTS.md`, "C++ exceptions").
 
-**Concurrent data structure iteration.** Publish concurrent arrays pointer-first, as
-`CodeCacheArray::add()` does: reserve a slot, release-store its pointer, wait for earlier
-reservations to publish, then advance `count()`. Readers get a non-NULL pointer at every
-index below `count()`. An array whose writer bumps the count
-before storing the pointer can expose NULL slots: NULL-check every slot, and never advance an
-iteration cursor past a NULL gap — stop at the first NULL so missing entries are retried.
+**Concurrent data structure iteration.** Publish each slot pointer before release-storing
+its count. Linux and macOS symbol parsers serialize calls to `CodeCacheArray::add()` with
+`Symbols::_parse_lock`; its relaxed wait does not synchronize concurrent publishers.
+Without the lock, acquire the preceding count publication before publishing the next count
+so a reader that acquires the count sees every pointer below it. If an array can expose
+NULL slots, check each slot and stop the iteration cursor at the first gap so it retries that slot.
 
 **Stack completeness.** A successful carrier crossing does not establish a complete
 virtual-thread stack. Every capture path that stops early (the depth limit, a fault recovered
