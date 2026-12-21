@@ -5,7 +5,7 @@ title: glibc-arm64-zing-jdk17
 
 ## glibc-arm64-zing-jdk17 - ✅ PASS
 
-**Date:** 2026-12-21 08:58:04 EST
+**Date:** 2026-12-21 09:09:13 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: glibc-arm64-zing-jdk17
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 175 |
-| Sample Rate | 2.92/sec |
-| Health Score | 182% |
+| CPU Samples | 127 |
+| Sample Rate | 2.12/sec |
+| Health Score | 132% |
 | Threads | 9 |
-| Allocations | 59 |
+| Allocations | 53 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 27 |
-| Sample Rate | 0.45/sec |
-| Health Score | 28% |
-| Threads | 7 |
-| Allocations | 15 |
+| CPU Samples | 22 |
+| Sample Rate | 0.37/sec |
+| Health Score | 23% |
+| Threads | 6 |
+| Allocations | 12 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 47-47 cores)</summary>
 
 ```
-1797861260 47
-1797861265 47
-1797861270 47
-1797861275 47
-1797861280 47
-1797861285 47
-1797861290 47
-1797861295 47
-1797861300 47
-1797861305 47
-1797861310 47
-1797861315 47
-1797861320 47
-1797861325 47
-1797861330 47
-1797861335 47
-1797861340 47
-1797861345 47
-1797861350 47
-1797861355 47
+1797861891 47
+1797861896 47
+1797861901 47
+1797861906 47
+1797861911 47
+1797861916 47
+1797861921 47
+1797861926 47
+1797861931 47
+1797861936 47
+1797861941 47
+1797861946 47
+1797861951 47
+1797861956 47
+1797861961 47
+1797861966 47
+1797861971 47
+1797861976 47
+1797861981 47
+1797861986 47
 ```
 </details>
 
