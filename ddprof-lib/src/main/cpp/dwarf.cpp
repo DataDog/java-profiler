@@ -362,15 +362,19 @@ void DwarfParser::parseEhFrame(const char *eh_frame, size_t size) {
 DwarfParser::CieInfo DwarfParser::parseCie() {
   CieInfo cie = defaultCieInfo();
 
-  if (_ptr + 4 > _image_end) return cie;
+  // rule 1: canRead() bounds _ptr in integer space, on both ends.
+  if (!canRead(4)) return cie;
   u32 cie_len = get32();
   if (cie_len == 0 || cie_len == 0xffffffff) {
     return cie;
   }
 
   const char *cie_start = _ptr;
+  // rule 1: check the declared length against the remaining section bytes in
+  // integer space before forming cie_end; canRead() left _ptr inside the
+  // section, so the difference cannot underflow.
+  if (cie_len > (size_t)(_section_end - cie_start)) return cie;
   const char *cie_end = cie_start + cie_len;
-  if (cie_end > _section_end) return cie;
 
   if (!canRead(5)) { _ptr = _section_end; return cie; }
   u32 cie_id = get32();
@@ -442,17 +446,25 @@ DwarfParser::CieInfo DwarfParser::resolveCie(const char *cie_ptr) {
 }
 
 void DwarfParser::parseFde() {
-  if (_ptr + 4 > _image_end) return;
+  // rule 1: canRead() bounds _ptr against the section in integer space, on both
+  // ends; a raw `_ptr + 4` would form a pointer past one-past-the-end (the
+  // table entries feeding _ptr are image-supplied and can sit outside the image).
+  if (!canRead(4)) return;
   u32 fde_len = get32();
   if (fde_len == 0 || fde_len == 0xffffffff) {
     return;
   }
 
   const char *fde_start = _ptr;
+  // rule 1: check the declared length against the remaining image bytes in
+  // integer space before forming fde_end; canRead() left _ptr inside the
+  // section, so the difference cannot underflow.
+  if (fde_len > (size_t)(_image_end - fde_start)) return;
   const char *fde_end = fde_start + fde_len;
-  if (fde_end > _image_end) return;
 
-  if (_ptr + 4 > fde_end) return;
+  // rule 1: check _ptr <= fde_end before the remaining-bytes difference; a
+  // declared length below 4 leaves fde_end before the cie_offset field.
+  if (_ptr > fde_end || (size_t)(fde_end - _ptr) < 4) return;
   u32 cie_offset = get32();
   if (cie_offset > (size_t)(fde_start - _section_start)) {
     return;

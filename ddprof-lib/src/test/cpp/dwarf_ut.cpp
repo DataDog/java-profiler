@@ -236,6 +236,28 @@ TEST(DwarfEhFrameHdr, FdeExceedsImageEnd) {
     free(dwarf.table());
 }
 
+// A table entry whose fde_ptr sits below the image must be rejected without a
+// read: the sdata4 offset is image-supplied and can be negative. Pairs with
+// FdeExceedsImageEnd on the upper bound.
+TEST(DwarfEhFrameHdr, FdePtrBelowImageStart) {
+    std::vector<uint8_t> hdr(24, 0);
+    hdr[0] = 1;     // version
+    hdr[1] = 0x03;  // eh_frame_ptr_enc = DW_EH_PE_udata4
+    hdr[2] = 0x03;  // fde_count_enc    = DW_EH_PE_udata4
+    hdr[3] = 0x33;  // table_enc        = DW_EH_PE_datarel | DW_EH_PE_udata4
+    hdr[8]  = 1;    // fde_count = 1
+    // table[0].fde_ptr = 0xFFFFFFF0 = -16 as sdata4 -> below image_base.
+    hdr[16] = 0xF0;
+    hdr[17] = 0xFF;
+    hdr[18] = 0xFF;
+    hdr[19] = 0xFF;
+
+    const char* base = reinterpret_cast<const char*>(hdr.data());
+    DwarfParser dwarf("test", base, base, hdr.size(), DwarfParser::EhFrameHdrTag{}, base + hdr.size());
+    EXPECT_EQ(dwarf.count(), 0);  // rejected: below the image, no crash
+    free(dwarf.table());
+}
+
 // Regression test for the .eh_frame_hdr hardening (found by fuzz_dwarf).
 // A hostile .eh_frame_hdr can claim a large fde_count while providing no
 // binary-search table; pre-hardening, parse() walked `table[i*2]` off the end
