@@ -5,7 +5,7 @@ title: musl-arm64-hotspot-jdk8
 
 ## musl-arm64-hotspot-jdk8 - ✅ PASS
 
-**Date:** 2026-12-21 05:36:03 EST
+**Date:** 2026-12-21 06:06:40 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,9 +28,9 @@ title: musl-arm64-hotspot-jdk8
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 120 |
-| Sample Rate | 2.00/sec |
-| Health Score | 125% |
+| CPU Samples | 107 |
+| Sample Rate | 1.78/sec |
+| Health Score | 111% |
 | Threads | 10 |
 | Allocations | 0 |
 
@@ -38,36 +38,36 @@ title: musl-arm64-hotspot-jdk8
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 74 |
-| Sample Rate | 1.23/sec |
-| Health Score | 77% |
-| Threads | 11 |
+| CPU Samples | 33 |
+| Sample Rate | 0.55/sec |
+| Health Score | 34% |
+| Threads | 6 |
 | Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (1 unique values: 30-30 cores)</summary>
+<summary>CPU Timeline (2 unique values: 25-30 cores)</summary>
 
 ```
-1797849075 30
-1797849080 30
-1797849085 30
-1797849090 30
-1797849095 30
-1797849100 30
-1797849105 30
-1797849110 30
-1797849115 30
-1797849121 30
-1797849126 30
-1797849131 30
-1797849136 30
-1797849141 30
-1797849146 30
-1797849151 30
-1797849156 30
-1797849161 30
-1797849166 30
-1797849171 30
+1797850840 30
+1797850845 25
+1797850850 25
+1797850855 25
+1797850860 25
+1797850865 25
+1797850870 25
+1797850875 25
+1797850880 25
+1797850885 25
+1797850890 25
+1797850895 30
+1797850900 30
+1797850905 30
+1797850910 30
+1797850915 30
+1797850920 30
+1797850925 30
+1797850930 30
+1797850935 30
 ```
 </details>
 
