@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <new>
 #include <pthread.h>
+#include <string>
 #include <thread>
 
 #include "arguments.h"
@@ -24,6 +25,8 @@ using rc_alloc_counting::plainAlloc;
 using rc_alloc_counting::alignedAlloc;
 using rc_alloc_counting::g_pause_depth;
 using rc_alloc_counting::g_allocs;
+using rc_alloc_counting::g_sites;
+using rc_alloc_counting::SITE_SLOTS;
 
 // The operator new/delete interpositions come from the shared header
 // (referenceChainsAllocCounting.h) so each gtest binary interposes from one
@@ -112,6 +115,137 @@ TEST_F(ReferenceChainsAllocationTest, GuardsReleaseThroughCapturedHook) {
             << "a guard built with a null hook must not call it";
     }
     EXPECT_EQ(0, g_pause_depth);
+}
+
+// Sets RC_ALLOC_SITES for one test and restores the previous value on exit, so
+// the site-capture tests never leak the diagnostic option into other tests.
+struct ScopedAllocSitesEnv {
+    bool had_value;
+    std::string saved;
+    explicit ScopedAllocSitesEnv(bool enable) {
+        const char *v = std::getenv("RC_ALLOC_SITES");
+        had_value = v != nullptr;
+        if (had_value) saved = v;
+        if (enable) {
+            setenv("RC_ALLOC_SITES", "1", 1);
+        } else {
+            unsetenv("RC_ALLOC_SITES");
+        }
+    }
+    ~ScopedAllocSitesEnv() {
+        if (had_value) {
+            setenv("RC_ALLOC_SITES", saved.c_str(), 1);
+        } else {
+            unsetenv("RC_ALLOC_SITES");
+        }
+    }
+    ScopedAllocSitesEnv(const ScopedAllocSitesEnv &) = delete;
+    ScopedAllocSitesEnv &operator=(const ScopedAllocSitesEnv &) = delete;
+};
+
+// Site capture is diagnostic tracing: without RC_ALLOC_SITES at scope open no
+// replacement operator may capture frames or touch the site table, so routine
+// cpu/wall measurements carry no tracing cost. Setting the variable after the
+// scope opened must not switch capture on mid-interval.
+TEST_F(ReferenceChainsAllocationTest, SiteCaptureOffUnlessRequestedAtScopeOpen) {
+    ScopedAllocSitesEnv env(false);
+    long counted;
+    bool enabled;
+    {
+        AllocCounter counter;
+        setenv("RC_ALLOC_SITES", "1", 1);
+        enabled = rc_alloc_counting::sitesEnabled();
+        const std::align_val_t al{64};
+        ::operator delete(::operator new(16));
+        ::operator delete[](::operator new[](16));
+        ::operator delete(::operator new(16, std::nothrow));
+        ::operator delete[](::operator new[](16, std::nothrow));
+        ::operator delete(::operator new(64, al), al);
+        ::operator delete[](::operator new[](64, al), al);
+        ::operator delete(::operator new(64, al, std::nothrow), al);
+        ::operator delete[](::operator new[](64, al, std::nothrow), al);
+        counted = counter.count();
+    }
+    EXPECT_FALSE(enabled) << "the option must be cached when the scope opens";
+    EXPECT_GE(counted, 8) << "every replacement operator must still count";
+    for (int i = 0; i < SITE_SLOTS; i++) {
+        EXPECT_EQ(0, g_sites[i].hits) << "site slot " << i << " filled with capture disabled";
+    }
+}
+
+static void __attribute__((noinline)) allocateFromOneSite() {
+    ::operator delete(::operator new(24));
+}
+
+// With RC_ALLOC_SITES set, a counted allocation is attributed to its caller
+// and the call path above it, captured by the bounded table-driven unwinder
+// (never by walking frame-pointer links).
+TEST_F(ReferenceChainsAllocationTest, SiteCaptureRecordsCallPathWhenRequested) {
+    ScopedAllocSitesEnv env(true);
+    bool enabled;
+    {
+        AllocCounter counter;
+        enabled = rc_alloc_counting::sitesEnabled();
+        allocateFromOneSite();
+        allocateFromOneSite();
+    }
+    ASSERT_TRUE(enabled);
+    EXPECT_EQ(2, g_sites[0].hits) << "one call site must map to one slot";
+    EXPECT_NE(nullptr, g_sites[0].addrs[0]);
+    EXPECT_EQ(0, g_sites[1].hits);
+#if defined(__x86_64__) || defined(__APPLE__)
+    // Platforms where the unwinder's IP and __builtin_return_address(0) agree
+    // bit-for-bit (no return-address signing), so the walk must anchor.
+    EXPECT_NE(nullptr, g_sites[0].addrs[1])
+        << "the unwinder must capture frames beyond the immediate caller";
+#endif
+}
+
+// Once every slot holds a distinct site, hits of further new sites must be
+// counted as overflow and never charged to an existing slot, whose frames
+// belong to a different site; repeat hits of a tabled site still match it.
+TEST_F(ReferenceChainsAllocationTest, SiteTableOverflowIsNotAttributedToASlot) {
+    // Capture off: real allocations must not touch the table, so only the
+    // synthetic sites below fill it.
+    ScopedAllocSitesEnv env(false);
+    void *site_frames[SITE_SLOTS + 1][rc_alloc_counting::SITE_FRAMES] = {};
+    for (int s = 0; s <= SITE_SLOTS; s++) {
+        for (int f = 0; f < rc_alloc_counting::SITE_FRAMES; f++) {
+            site_frames[s][f] =
+                reinterpret_cast<void *>((uintptr_t)(0x1000 * (s + 1) + 0x10 * f));
+        }
+    }
+    long overflow;
+    {
+        AllocCounter counter;
+        for (int s = 0; s < SITE_SLOTS; s++) {
+            rc_alloc_counting::noteSite(site_frames[s], rc_alloc_counting::SITE_FRAMES);
+        }
+        for (int r = 0; r < 3; r++) {
+            rc_alloc_counting::noteSite(site_frames[SITE_SLOTS],
+                                        rc_alloc_counting::SITE_FRAMES);
+        }
+        rc_alloc_counting::noteSite(site_frames[SITE_SLOTS - 1],
+                                    rc_alloc_counting::SITE_FRAMES);
+        overflow = rc_alloc_counting::g_site_overflow_hits;
+    }
+    EXPECT_EQ(3, overflow) << "hits of an untabled site must count as overflow";
+    for (int s = 0; s < SITE_SLOTS - 1; s++) {
+        EXPECT_EQ(1, g_sites[s].hits) << "site slot " << s;
+    }
+    EXPECT_EQ(2, g_sites[SITE_SLOTS - 1].hits)
+        << "the last slot must count only its own site's hits";
+    for (int f = 0; f < rc_alloc_counting::SITE_FRAMES; f++) {
+        EXPECT_EQ(site_frames[SITE_SLOTS - 1][f], g_sites[SITE_SLOTS - 1].addrs[f])
+            << "the last slot's frames must stay its own site's, frame " << f;
+    }
+
+    // The next counting interval starts with an empty overflow counter.
+    {
+        AllocCounter counter;
+        overflow = rc_alloc_counting::g_site_overflow_hits;
+    }
+    EXPECT_EQ(0, overflow) << "CountingScope must reset the overflow counter";
 }
 
 static void *foreignAllocator(void *) {

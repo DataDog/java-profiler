@@ -40,9 +40,11 @@ using liveness_mock_jvm::LivenessTrackerMockJvmTest;
 
 static constexpr char REFCHAIN_PERF_TEST_NAME[] = "ReferenceChainsPerfTest";
 
-// Counting is interposed binary-wide by referenceChainsAllocation_ut.cpp's
-// operator new/delete definitions; under TSan that interposition does not
-// exist, so every scenario here would silently measure nothing.
+// Counting is interposed binary-wide by the replacement operator new/delete
+// that referenceChainsAllocCounting.h (included above) defines in this TU -
+// each _ut.cpp links as its own gtest binary, so this file must provide its
+// own interposition. Under TSan that interposition does not exist, so every
+// scenario here would silently measure nothing.
 #if defined(TSAN_ENABLED)
 #define PERF_SKIP_IF_NO_COUNTING() \
     GTEST_SKIP() << "operator new/delete interposition is compiled out under TSan"
@@ -50,21 +52,15 @@ static constexpr char REFCHAIN_PERF_TEST_NAME[] = "ReferenceChainsPerfTest";
 #define PERF_SKIP_IF_NO_COUNTING() (void)0
 #endif
 
-static double threadCpuNs() {
-#if defined(__linux__)
-    timespec ts;
-    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
-    return (double)ts.tv_sec * 1e9 + (double)ts.tv_nsec;
-#else
-    // macOS has no per-thread CPU clock; clock() is process CPU, which is
-    // adequate for these serial single-thread scenarios.
-    return (double)std::clock() * (1e9 / CLOCKS_PER_SEC);
-#endif
-}
+// The same clock the mock heap uses for its GetObjectsWithTags attribution,
+// so gotw_cpu_ns is always a share of cpu_ns, never a wall-time figure.
+static double threadCpuNs() { return ReferenceChainsMockHeap::threadCpuNs(); }
 
 // One JSON line per scenario: the contract the optimization loop parses.
-// hist[i] is the count of allocations of requested size in
-// (2^(i+3), 2^(i+4)] bytes (i=0: <=16, i=9: >4096).
+// hist has HIST_BUCKETS + 1 entries counting allocations by requested size:
+// hist[0] is <= 16 bytes; hist[i] for i in 1..HIST_BUCKETS-1 is
+// (2^(i+3), 2^(i+4)] bytes (hist[9] = (4096, 8192]); hist[HIST_BUCKETS]
+// (hist[10]) is > 8192.
 static void printMetrics(const char *scenario, const char *unit, double count,
                          const Snapshot &delta, double cpu_ns, double wall_ns) {
     std::printf(
@@ -102,10 +98,11 @@ struct PerfDelta {
     }
 
     // One PERF_SITES line per captured return address: resolved offline with
-    // addr2line against the gtest binary. Capture must be enabled by the
-    // RC_ALLOC_SITES env var so routine runs skip the per-alloc site scan.
+    // addr2line against the gtest binary. Capture is enabled by the
+    // RC_ALLOC_SITES env var, cached when the counting scope opened, so routine
+    // runs neither capture frames nor scan the site table per allocation.
     void printSites(const char *scenario) {
-        if (std::getenv("RC_ALLOC_SITES") == nullptr) return;
+        if (!rc_alloc_counting::sitesEnabled()) return;
         Dl_info self{};
         // PIE: link-time vaddr = runtime addr - dli_fbase; addr2line the vaddr.
         if (dladdr((void *)&printMetrics, &self) != 0) {
@@ -122,6 +119,13 @@ struct PerfDelta {
                 std::printf("%s\"%p\"", f ? "," : "", v);
             }
             std::printf("]}\n");
+        }
+        // Hits of sites that found the table saturated: their own entry with
+        // no frames, so they are never read as belonging to a captured site.
+        if (rc_alloc_counting::g_site_overflow_hits > 0) {
+            std::printf("PERF_SITES {\"scenario\":\"%s\",\"overflow\":true,"
+                        "\"hits\":%ld,\"frames\":[]}\n",
+                        scenario, rc_alloc_counting::g_site_overflow_hits);
         }
         std::fflush(stdout);
     }
@@ -142,6 +146,13 @@ TEST_F(ReferenceChainsPerfTrackTest, TrackAdmission) {
     const int kGcs = 16;
     long total = 0;
 
+    // Sweeps never erase mock objects, so the workload needs storage for all
+    // kPerGc * kGcs of them: reserve it before the measured interval, or the
+    // vector grows inside it and its reallocation/copy is recorded as
+    // admission cost (and moves the objects already handed to the tracker).
+    jvm.objects.reserve(jvm.objects.size() + (size_t)kPerGc * kGcs);
+    const void *storage = jvm.objects.data();
+
     PerfDelta delta;
     for (int g = 0; g < kGcs; g++) {
         jobject batch[kPerGc];
@@ -156,6 +167,8 @@ TEST_F(ReferenceChainsPerfTrackTest, TrackAdmission) {
     }
     Snapshot d = delta.finish("track_admission", "track", (double)total);
     delta.printSites("track_admission");
+    EXPECT_EQ(storage, (const void *)jvm.objects.data())
+        << "mock object storage must not grow inside the measured interval";
     EXPECT_EQ(0u, tracker->tableSizeForTest())
         << "sweeps must drain the table or later tracks measure table-full drops";
     // track() admission is expected to be allocation-free (preallocated table
@@ -202,11 +215,11 @@ TEST_F(ReferenceChainsPerfTrackTest, CleanupFold) {
     // proven by the track_admission and root_enum scenarios' nonzero counts.
 }
 
-// Candidate selection + leak tagging: the correlation path that hands leak
-// tags to the reference-chain collector. Runs the real selection gate over a
-// seeded qualifying population and the real tagLeakInstances() tagging pass
-// against the mock jvmti.
-TEST_F(ReferenceChainsPerfTrackTest, CandidateSelectionAndTagging) {
+// Candidate selection: the gate that picks the leak candidates later handed to
+// the reference-chain collector. Measures only the real selectLeakCandidates()
+// pass over a seeded qualifying population; the tagLeakInstances() tagging
+// pass is not exercised here.
+TEST_F(ReferenceChainsPerfTrackTest, CandidateSelection) {
     PERF_SKIP_IF_NO_COUNTING();
     LivenessTracker *tracker = LivenessTracker::instance();
     const int kCandidates = 5;
@@ -267,6 +280,8 @@ TEST_F(ReferenceChainsPerfWalkTest, FanoutPasses) {
     ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=512"));
     ReferenceChainTracker *tracker = ReferenceChainTracker::instance();
     ASSERT_FALSE(tracker->start(args));
+    // A failed ASSERT below must not leave the process-wide tracker started.
+    ReferenceChainsTestAccessor::TrackerStopGuard stop_guard;
 
     void *classHolder = (void *)0x3001, *classChild = (void *)0x3002;
     int ch = addClass(classHolder, "Lcom/perf/Holder;");
@@ -301,17 +316,20 @@ TEST_F(ReferenceChainsPerfWalkTest, FanoutPasses) {
         anyWork = true;
     }
     EXPECT_TRUE(anyWork) << "budget truncation must spread the fanout over several passes";
-    tracker->stop();
 }
 
-// Deep chain: hop-cap truncation forces repeated frontier continuation.
+// Deep chain: a small edge budget forces repeated frontier continuation.
 TEST_F(ReferenceChainsPerfWalkTest, DeepChainPasses) {
     Arguments args;
     // Small edge budget: truncation must spread the 512-edge chain over
-    // several passes, or later passes measure a completed-search no-op.
-    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=64"));
+    // several passes, or later passes measure a completed-search no-op. The
+    // hop cap covers the whole chain: a node at depth >= hops is never
+    // admitted, so a lower cap would silently cut the workload short.
+    ASSERT_FALSE(args.parse("referencechains=true:hops=512:budget=64"));
     ReferenceChainTracker *tracker = ReferenceChainTracker::instance();
     ASSERT_FALSE(tracker->start(args));
+    // A failed ASSERT below must not leave the process-wide tracker started.
+    ReferenceChainsTestAccessor::TrackerStopGuard stop_guard;
 
     const int kDepth = 512;
     std::vector<int> nodes;
@@ -338,7 +356,6 @@ TEST_F(ReferenceChainsPerfWalkTest, DeepChainPasses) {
         anyWork = true;
     }
     EXPECT_TRUE(anyWork) << "budget truncation must spread the chain over several passes";
-    tracker->stop();
 }
 
 // Root enumeration: many JNI-global roots in one enumeration attempt - the
@@ -352,6 +369,8 @@ TEST_F(ReferenceChainsPerfWalkTest, RootEnumWide) {
         "referencechains=true:hops=64:budget=100000:pausetarget=0"));
     ReferenceChainTracker *tracker = ReferenceChainTracker::instance();
     ASSERT_FALSE(tracker->start(args));
+    // A failed ASSERT below must not leave the process-wide tracker started.
+    ReferenceChainsTestAccessor::TrackerStopGuard stop_guard;
 
     const int kRoots = 2000;
     std::vector<int> roots;
@@ -370,5 +389,4 @@ TEST_F(ReferenceChainsPerfWalkTest, RootEnumWide) {
     Snapshot d = delta.finish("root_enum_wide", "pass", (double)kRoots);
     delta.printSites("root_enum_wide");
     EXPECT_GT(d.allocs, 0) << "root enumeration measured zero allocations";
-    tracker->stop();
 }

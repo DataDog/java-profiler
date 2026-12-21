@@ -14,8 +14,10 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <new>
 #include <pthread.h>
+#include <unwind.h>
 
 #if defined(__linux__)
 #include <malloc.h>
@@ -43,8 +45,11 @@ inline std::atomic<bool> g_thread_published{false};
 inline std::atomic<long> g_allocs{0};
 inline std::atomic<size_t> g_alloc_bytes_requested{0};
 inline std::atomic<size_t> g_alloc_bytes_usable{0};
-// Requested-size histogram: bucket i covers (2^(i+3), 2^(i+4)] bytes, i.e.
-// 16/32/64/.../4096; bucket HIST_BUCKETS covers everything above 4096.
+// Requested-size histogram (HIST_BUCKETS + 1 entries), bucketed by upper bound
+// 16 << i: bucket 0 covers <= 16 bytes (8-byte and zero-byte requests
+// included); bucket i in 1..HIST_BUCKETS-1 covers (2^(i+3), 2^(i+4)] bytes,
+// i.e. (16,32], (32,64], ..., (4096,8192] for i = 9; bucket HIST_BUCKETS
+// covers everything above 8192.
 constexpr int HIST_BUCKETS = 10;
 inline std::atomic<long> g_size_hist[HIST_BUCKETS + 1];
 // Each thread pauses only its own mock bookkeeping; other threads' mocks
@@ -65,17 +70,26 @@ inline void recordAlloc(std::size_t size) {
     g_allocs.fetch_add(1, std::memory_order_relaxed);
     g_alloc_bytes_requested.fetch_add(size, std::memory_order_relaxed);
     int bucket = 0;
-    // 8-byte granularity upward; index 0 covers <= 16 bytes, HIST_BUCKETS
-    // covers > 4096.
+    // Stops at the first upper bound 16 << bucket that holds the size: index 0
+    // covers <= 16 bytes, index HIST_BUCKETS - 1 covers (4096, 8192], and
+    // HIST_BUCKETS covers > 8192.
     while (bucket < HIST_BUCKETS && size > (std::size_t(16) << bucket)) bucket++;
     g_size_hist[bucket].fetch_add(1, std::memory_order_relaxed);
 }
 
-// Allocation-site attribution for the perf harness: captures the caller of
-// operator new (return address) into a fixed top-K table. Slots are filled
-// first-come; the table is cleared by CountingScope like the counters.
+// Allocation-site attribution for the perf harness: records the call path of
+// operator new into a fixed table. Slots are filled first-come; once every
+// slot holds a distinct site, hits of further new sites go to
+// g_site_overflow_hits, never to an existing slot, so each slot's hits only
+// ever belong to its own captured frames. The table and the overflow counter
+// are cleared by CountingScope like the counters.
+//
+// Site capture is diagnostic tracing, not part of what a scenario measures:
+// it runs only when the RC_ALLOC_SITES env var is set. The option is cached by
+// CountingScope when the interval opens - before any measured work - so the
+// per-allocation path never calls getenv and an unset option costs one load.
 constexpr int SITE_SLOTS = 16;
-// Frames captured per site: ra(0) is the allocator wrapper's caller (usually
+// Frames captured per site: frame 0 is the allocator wrapper's caller (usually
 // the STL machinery); deeper frames name the real allocating code path.
 constexpr int SITE_FRAMES = 8;
 struct SiteEntry {
@@ -83,6 +97,15 @@ struct SiteEntry {
     long hits;
 };
 inline SiteEntry g_sites[SITE_SLOTS];
+// Hits of sites that arrived after the table saturated; they carry no frames.
+// Same single-thread discipline as g_sites.
+inline long g_site_overflow_hits = 0;
+// Written only by CountingScope on the counting thread before g_counting is
+// release-stored; every reader first acquires g_counting in shouldCount().
+inline bool g_capture_sites = false;
+
+inline bool sitesEnabled() { return g_capture_sites; }
+
 // Linear scan over <=16 slots per counted allocation - small-set rule.
 inline void noteSite(void *const *ret_addrs, int n) {
     for (int i = 0; i < SITE_SLOTS; i++) {
@@ -98,7 +121,52 @@ inline void noteSite(void *const *ret_addrs, int n) {
             return;
         }
     }
-    g_sites[SITE_SLOTS - 1].hits++; // overflow slot
+    // Table saturated with other sites: account the hit separately instead of
+    // charging it to a slot whose frames belong to a different site.
+    g_site_overflow_hits++;
+}
+
+// Frames walked while looking for operator new's caller: the anchor sits two
+// or three frames above the unwinder's entry, so this only bounds the walk
+// when the anchor cannot be matched (e.g. a frame without unwind info).
+constexpr int SITE_MAX_UNANCHORED_FRAMES = 16;
+
+struct SiteUnwindState {
+    void *anchor;
+    void **out;
+    int captured;
+    int skipped;
+};
+
+inline _Unwind_Reason_Code siteUnwindStep(struct _Unwind_Context *ctx, void *arg) {
+    SiteUnwindState *st = static_cast<SiteUnwindState *>(arg);
+    void *ip = reinterpret_cast<void *>(_Unwind_GetIP(ctx));
+    if (st->captured == 0 && ip != st->anchor) {
+        // Still inside the capture machinery / operator new itself.
+        return ++st->skipped < SITE_MAX_UNANCHORED_FRAMES ? _URC_NO_REASON
+                                                          : _URC_END_OF_STACK;
+    }
+    st->out[st->captured++] = ip;
+    return st->captured < SITE_FRAMES ? _URC_NO_REASON : _URC_END_OF_STACK;
+}
+
+// Records the allocation site of one counted operator new call. `caller` is
+// the operator's own __builtin_return_address(0) - the only frame address
+// that is valid without walking frame links. Deeper frames come from the
+// table-driven unwinder (_Unwind_Backtrace), which never dereferences frame
+// pointers, so frame-pointer-less callers (e.g. a system Google Test build)
+// end the walk instead of faulting it. The walk is bounded by SITE_FRAMES
+// captured frames and SITE_MAX_UNANCHORED_FRAMES skipped ones; if the anchor
+// is never reached the site degrades to the immediate caller alone.
+inline void noteAllocSite(void *caller) {
+    if (!g_capture_sites) return;
+    void *frames[SITE_FRAMES] = {};
+    SiteUnwindState st{caller, frames, 0, 0};
+    _Unwind_Backtrace(&siteUnwindStep, &st);
+    if (st.captured == 0) {
+        frames[0] = caller;
+    }
+    noteSite(frames, SITE_FRAMES);
 }
 
 inline void *plainAlloc(std::size_t size, bool nothrow) {
@@ -172,6 +240,9 @@ struct CountingScope {
             for (int f = 0; f < SITE_FRAMES; f++) g_sites[i].addrs[f] = nullptr;
             g_sites[i].hits = 0;
         }
+        g_site_overflow_hits = 0;
+        // Cache the diagnostic option here, outside the measured interval.
+        g_capture_sites = std::getenv("RC_ALLOC_SITES") != nullptr;
         g_counting.store(true, std::memory_order_release);
     }
     ~CountingScope() { g_counting.store(false, std::memory_order_release); }
@@ -193,106 +264,48 @@ struct CountingScope {
 // operator new/delete symbols; interposing here fails the TSan link. Without
 // the interposition the counting is inert, so fixtures skip under TSan.
 #ifndef TSAN_ENABLED
+// Every variant notes its site (when RC_ALLOC_SITES enabled capture) only after
+// the owner-thread gate: foreign-thread allocations are never attributed.
 void *operator new(std::size_t size) {
-    // __builtin_return_address(N>0) is valid only while the caller's frames exist; a shallow
-    // foreign-thread stack (e.g. a bare pthread entry calling operator new) has none past its
-    // own return address, so the capture must stay behind the owner-thread gate.
-    if (!rc_alloc_counting::shouldCount())
-        return rc_alloc_counting::plainAlloc(size, false);
-    void *ras[rc_alloc_counting::SITE_FRAMES] = {__builtin_return_address(0),
-                                                 __builtin_return_address(1),
-                                                 __builtin_return_address(2),
-                                                 __builtin_return_address(3)};
-    rc_alloc_counting::noteSite(ras, rc_alloc_counting::SITE_FRAMES);
+    if (rc_alloc_counting::shouldCount())
+        rc_alloc_counting::noteAllocSite(__builtin_return_address(0));
     return rc_alloc_counting::plainAlloc(size, false);
 }
 void *operator new[](std::size_t size) {
-    // __builtin_return_address(N>0) is valid only while the caller's frames exist; a shallow
-    // foreign-thread stack (e.g. a bare pthread entry calling operator new) has none past its
-    // own return address, so the capture must stay behind the owner-thread gate.
-    if (!rc_alloc_counting::shouldCount())
-        return rc_alloc_counting::plainAlloc(size, false);
-    void *ras[rc_alloc_counting::SITE_FRAMES] = {__builtin_return_address(0),
-                                                 __builtin_return_address(1),
-                                                 __builtin_return_address(2),
-                                                 __builtin_return_address(3)};
-    rc_alloc_counting::noteSite(ras, rc_alloc_counting::SITE_FRAMES);
+    if (rc_alloc_counting::shouldCount())
+        rc_alloc_counting::noteAllocSite(__builtin_return_address(0));
     return rc_alloc_counting::plainAlloc(size, false);
 }
 void *operator new(std::size_t size, const std::nothrow_t &) noexcept {
-    // __builtin_return_address(N>0) is valid only while the caller's frames exist; a shallow
-    // foreign-thread stack (e.g. a bare pthread entry calling operator new) has none past its
-    // own return address, so the capture must stay behind the owner-thread gate.
-    if (!rc_alloc_counting::shouldCount())
-        return rc_alloc_counting::plainAlloc(size, true);
-    void *ras[rc_alloc_counting::SITE_FRAMES] = {__builtin_return_address(0),
-                                                 __builtin_return_address(1),
-                                                 __builtin_return_address(2),
-                                                 __builtin_return_address(3)};
-    rc_alloc_counting::noteSite(ras, rc_alloc_counting::SITE_FRAMES);
+    if (rc_alloc_counting::shouldCount())
+        rc_alloc_counting::noteAllocSite(__builtin_return_address(0));
     return rc_alloc_counting::plainAlloc(size, true);
 }
 void *operator new[](std::size_t size, const std::nothrow_t &) noexcept {
-    // __builtin_return_address(N>0) is valid only while the caller's frames exist; a shallow
-    // foreign-thread stack (e.g. a bare pthread entry calling operator new) has none past its
-    // own return address, so the capture must stay behind the owner-thread gate.
-    if (!rc_alloc_counting::shouldCount())
-        return rc_alloc_counting::plainAlloc(size, true);
-    void *ras[rc_alloc_counting::SITE_FRAMES] = {__builtin_return_address(0),
-                                                 __builtin_return_address(1),
-                                                 __builtin_return_address(2),
-                                                 __builtin_return_address(3)};
-    rc_alloc_counting::noteSite(ras, rc_alloc_counting::SITE_FRAMES);
+    if (rc_alloc_counting::shouldCount())
+        rc_alloc_counting::noteAllocSite(__builtin_return_address(0));
     return rc_alloc_counting::plainAlloc(size, true);
 }
 void *operator new(std::size_t size, std::align_val_t alignment) {
-    // Same gate-first order as the plain variants: the ra(2..3) capture needs caller frames
-    // that a shallow foreign-thread stack does not have.
-    if (!rc_alloc_counting::shouldCount())
-        return rc_alloc_counting::alignedAlloc(size, static_cast<std::size_t>(alignment), false);
-    void *ras[rc_alloc_counting::SITE_FRAMES] = {__builtin_return_address(0),
-                                                 __builtin_return_address(1),
-                                                 __builtin_return_address(2),
-                                                 __builtin_return_address(3)};
-    rc_alloc_counting::noteSite(ras, rc_alloc_counting::SITE_FRAMES);
+    if (rc_alloc_counting::shouldCount())
+        rc_alloc_counting::noteAllocSite(__builtin_return_address(0));
     return rc_alloc_counting::alignedAlloc(size, static_cast<std::size_t>(alignment), false);
 }
 void *operator new[](std::size_t size, std::align_val_t alignment) {
-    // Same gate-first order as the plain variants: the ra(2..3) capture needs caller frames
-    // that a shallow foreign-thread stack does not have.
-    if (!rc_alloc_counting::shouldCount())
-        return rc_alloc_counting::alignedAlloc(size, static_cast<std::size_t>(alignment), false);
-    void *ras[rc_alloc_counting::SITE_FRAMES] = {__builtin_return_address(0),
-                                                 __builtin_return_address(1),
-                                                 __builtin_return_address(2),
-                                                 __builtin_return_address(3)};
-    rc_alloc_counting::noteSite(ras, rc_alloc_counting::SITE_FRAMES);
+    if (rc_alloc_counting::shouldCount())
+        rc_alloc_counting::noteAllocSite(__builtin_return_address(0));
     return rc_alloc_counting::alignedAlloc(size, static_cast<std::size_t>(alignment), false);
 }
 void *operator new(std::size_t size, std::align_val_t alignment,
                           const std::nothrow_t &) noexcept {
-    // Same gate-first order as the plain variants: the ra(2..3) capture needs caller frames
-    // that a shallow foreign-thread stack does not have.
-    if (!rc_alloc_counting::shouldCount())
-        return rc_alloc_counting::alignedAlloc(size, static_cast<std::size_t>(alignment), true);
-    void *ras[rc_alloc_counting::SITE_FRAMES] = {__builtin_return_address(0),
-                                                 __builtin_return_address(1),
-                                                 __builtin_return_address(2),
-                                                 __builtin_return_address(3)};
-    rc_alloc_counting::noteSite(ras, rc_alloc_counting::SITE_FRAMES);
+    if (rc_alloc_counting::shouldCount())
+        rc_alloc_counting::noteAllocSite(__builtin_return_address(0));
     return rc_alloc_counting::alignedAlloc(size, static_cast<std::size_t>(alignment), true);
 }
 void *operator new[](std::size_t size, std::align_val_t alignment,
                             const std::nothrow_t &) noexcept {
-    // Same gate-first order as the plain variants: the ra(2..3) capture needs caller frames
-    // that a shallow foreign-thread stack does not have.
-    if (!rc_alloc_counting::shouldCount())
-        return rc_alloc_counting::alignedAlloc(size, static_cast<std::size_t>(alignment), true);
-    void *ras[rc_alloc_counting::SITE_FRAMES] = {__builtin_return_address(0),
-                                                 __builtin_return_address(1),
-                                                 __builtin_return_address(2),
-                                                 __builtin_return_address(3)};
-    rc_alloc_counting::noteSite(ras, rc_alloc_counting::SITE_FRAMES);
+    if (rc_alloc_counting::shouldCount())
+        rc_alloc_counting::noteAllocSite(__builtin_return_address(0));
     return rc_alloc_counting::alignedAlloc(size, static_cast<std::size_t>(alignment), true);
 }
 
