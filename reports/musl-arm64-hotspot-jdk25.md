@@ -5,7 +5,7 @@ title: musl-arm64-hotspot-jdk25
 
 ## musl-arm64-hotspot-jdk25 - ✅ PASS
 
-**Date:** 2026-12-21 08:53:55 EST
+**Date:** 2026-12-21 08:58:05 EST
 
 ### Configuration
 | Setting | Value |
@@ -19,7 +19,7 @@ title: musl-arm64-hotspot-jdk25
 | Metric | Value |
 |--------|-------|
 | CPU Cores (start) | 64 |
-| CPU Cores (end) | 48 |
+| CPU Cores (end) | 64 |
 | Throttling | 0% |
 
 ### Test Results
@@ -38,36 +38,36 @@ title: musl-arm64-hotspot-jdk25
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 26 |
-| Sample Rate | 0.43/sec |
-| Health Score | 27% |
-| Threads | 9 |
-| Allocations | 28 |
+| CPU Samples | 16 |
+| Sample Rate | 0.27/sec |
+| Health Score | 17% |
+| Threads | 8 |
+| Allocations | 23 |
 
 <details>
-<summary>CPU Timeline (2 unique values: 48-64 cores)</summary>
+<summary>CPU Timeline (2 unique values: 62-64 cores)</summary>
 
 ```
-1797860954 64
-1797860959 64
-1797860964 64
-1797860969 64
-1797860974 64
-1797860979 64
-1797860984 64
-1797860989 64
-1797860994 64
-1797860999 64
-1797861004 48
-1797861009 48
-1797861014 48
-1797861019 48
-1797861024 48
-1797861029 48
-1797861034 48
-1797861039 48
-1797861044 48
-1797861049 48
+1797861118 64
+1797861123 64
+1797861128 64
+1797861133 64
+1797861138 64
+1797861143 64
+1797861148 64
+1797861153 64
+1797861158 64
+1797861163 64
+1797861168 62
+1797861173 62
+1797861178 62
+1797861183 62
+1797861188 62
+1797861193 62
+1797861198 62
+1797861203 62
+1797861208 62
+1797861213 62
 ```
 </details>
 
