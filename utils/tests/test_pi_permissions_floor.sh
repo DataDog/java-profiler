@@ -59,6 +59,10 @@ if (mode === "startup" && !result?.block) result = await invoke();
 if (mode === "fetch-between-calls") {
   if (result?.block) throw new Error("floor blocked before origin/main was fetched");
   execFileSync("git", ["fetch", "-q", "origin"], { cwd, stdio: "inherit" });
+  // the floor follows review-marker.py's policy-source convention: the dedicated
+  // refs/ddprof-policy/main first, so a policy update is published through that ref
+  execFileSync("git", ["update-ref", "refs/ddprof-policy/main", "refs/remotes/origin/main"],
+    { cwd, stdio: "inherit" });
   result = await invoke();
 }
 if (result?.block) { console.error(result.reason); process.exit(2); }
@@ -73,6 +77,7 @@ git config user.email t@example.com && git config user.name t
 cp "$ROOT/.claude/settings.json" .claude/settings.json
 git add .claude/settings.json && git commit -q -m floor
 git remote add origin "$TEMP_DIR/origin.git" && git push -q origin main && git fetch -q origin
+git update-ref refs/ddprof-policy/main refs/remotes/origin/main
 
 BLOCK_MSG="denies Bash("
 for c in 'rm -rf build' 'rm' 'sudo ls' 'cd x && rm -f y' 'true; rm y' 'ls | sudo tee f' \
@@ -93,7 +98,12 @@ done
 for c in 'ls -la' 'rmdir x' 'grep rm file' 'git rm --cached f' 'echo sudo' 'sudoedit f' '' \
          'times' 'environ x' 'time ls' "grep 'rm;rm y' file" 'echo "a && rm b"' \
          $'cat <<\'EOF\'\nrm -rf build\nEOF' $'cat <<EOF\nrm y\nEOF' 'cat <<< "rm y"' \
-         'echo foo#bar' 'git log # rm y' 'rmdir>out x' 'rm2>out y' 'export FOO=1 rm y'; do
+         'echo foo#bar' 'git log # rm y' 'rmdir>out x' 'rm2>out y' 'export FOO=1 rm y' \
+         'command -v sudo' 'command -V rm' 'command -vp sudo' 'command ls' \
+         'su -c "ls -la"' 'flock -c ls' 'env -S "'"'"'A=rm y'"'"' ls"' \
+         'busybox --list' 'env FOO=$(whoami) ls' \
+         'env -S "a b rm"' 'env -S "a\\_b rm"' 'timeout -- -k 5 rm y' \
+         'timeout -- 5 grep rm file'; do
   expect "floor allows: $c" 0 "" pi_hook bash "$c"
 done
 expect "floor ignores other tools" 0 "" pi_hook read "rm -rf build"
@@ -107,13 +117,32 @@ for c in 'nice -n 5 rm y' 'nice -n5 rm y' 'nice --adjustment 5 rm y' 'nice --adj
          'exec -a name rm y' 'watch -n 1 rm y' 'timeout 5 rm y' 'timeout -s KILL 5 rm y' \
          'timeout --signal=KILL -k 1 5 sudo ls' 'env -S "rm y"' 'env -S "-i rm" y' \
          'env --split-string="FOO=1 rm y"' 'nice --bogus 5 rm y' 'env -Z V rm y' \
-         'stdbuf -Q 0 rm y'; do
+         'stdbuf -Q 0 rm y' \
+         'timeout 5 -- rm y' 'timeout -- 5 rm y' 'env -- sudo rm y' \
+         'command -p rm y' 'command rm y' 'command -- sudo' \
+         'env "FOO"=1 rm y' 'env 1=2 rm y' 'env -- FOO=1 rm y' \
+         'sudo -u root rm y' 'sudo -n rm y' 'sudo -- rm y' 'doas rm y' 'doas -u root rm y' \
+         'su -c "rm y"' 'su user -c "rm y"' 'flock -c "rm y"' 'flock /var/lock rm y' \
+         'busybox rm y' 'chroot /srv rm y' 'ionice rm y' 'ionice -c 3 rm y' \
+         'taskset -c 0-3 rm y' 'setpriv --reuid 1000 rm y' 'unshare --map-root-user rm y' \
+         'nsenter -t 1 rm y' 'sudo FOO=1 rm y' 'env -S "rm a"' \
+         'nice -n 5 sudo -V'; do
   expect "floor denies after launcher options: $c" 2 "$BLOCK_MSG" pi_hook bash "$c"
 done
 for c in 'nice -n 5 ls' 'env -u V grep rm file' 'env -i grep rm file' 'timeout 5 grep rm file' \
          'stdbuf -oL grep rm file' 'xargs -n 1 echo rm < list' 'env -S "grep rm" file'; do
   expect "floor allows after launcher options: $c" 0 "" pi_hook bash "$c"
 done
+
+# ANSI-C quoting is static: $'rm' and $'\x72m' decode to the same command word
+# without running anything, so every spelling gets the same verdict.
+for c in "\$'rm' y" "\$'\\x72m' y" "\$'\\u0072m' y"; do
+  expect "floor finds a static ANSI-C command word: $c" 2 "$BLOCK_MSG" pi_hook bash "$c"
+done
+# An undocumented ANSI-C escape stays outside the floor (literal() fails closed and
+# the command name is computed, which the floor never interprets).
+expect "floor leaves undocumented ANSI-C escapes alone" 0 "" \
+  pi_hook bash "\$'rm \\qy' y"
 
 # Check policy decisions rather than the removed scanner's intermediate segments.
 for c in '{ rm y; }' '! rm y' '>out rm y' '"rm" y' '\rm y' '/bin/rm y' \
@@ -154,7 +183,8 @@ expect "a missing WASM asset is not a Bash syntax error" 0 'Bash check inactive'
   "$TEMP_DIR/pi-driver.mjs" "$EXT" "$TEMP_DIR/repo" bash 'echo hello'
 expect "floor names the blocked segment" 2 'Blocked `rm -f y`' pi_hook bash 'cd x && rm -f y'
 
-# The checkout's settings never widen or narrow the floor: origin/main's apply.
+# The checkout's settings never widen or narrow the floor: the canonical policy's
+# deny rules apply.
 python3 - <<'PY'
 import json
 p = ".claude/settings.json"
@@ -180,6 +210,58 @@ git remote add origin "$TEMP_DIR/origin.git"
 expect "floor retries a failed lookup in the same instance" 2 "$BLOCK_MSG" \
   node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
   "$EXT" "$TEMP_DIR/nofetch" bash 'rm y' fetch-between-calls
+
+# A fork is never a policy source: with a fork as origin and no dedicated policy ref,
+# the floor is inactive and says so, instead of trusting the fork's origin/main.
+mkdir -p "$TEMP_DIR/fork/.claude" && cd "$TEMP_DIR/fork"
+git init -q -b main
+git config user.email t@example.com && git config user.name t
+cp "$ROOT/.claude/settings.json" .claude/settings.json
+git add .claude/settings.json && git commit -q -m floor
+git remote add origin "$TEMP_DIR/fork-origin.git"
+git init -q --bare "$TEMP_DIR/fork-origin.git"
+git push -q origin main && git fetch -q origin
+expect "a fork's origin/main is not a policy source" 0 "no canonical policy source" \
+  node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
+  "$EXT" "$TEMP_DIR/fork" bash 'rm y'
+# Publishing the dedicated policy ref arms the floor in the same checkout, matching
+# review-marker.py's supported policy path.
+git update-ref refs/ddprof-policy/main refs/remotes/origin/main
+expect "the dedicated policy ref arms a fork checkout" 2 "$BLOCK_MSG" \
+  node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
+  "$EXT" "$TEMP_DIR/fork" bash 'rm y'
+# Added and removed deny rules both take effect once the policy ref moves: the read
+# is not cached across calls.
+python3 - <<'PY'
+import json
+p = ".claude/settings.json"
+with open(p) as fh:
+    d = json.load(fh)
+d["permissions"]["deny"] = ["Bash(rm:*)", "Bash(ls:*)"]
+with open(p, "w") as fh:
+    json.dump(d, fh)
+PY
+git add .claude/settings.json && git commit -q -m widen
+git push -q origin main && git fetch -q origin
+git update-ref refs/ddprof-policy/main refs/remotes/origin/main
+expect "a deny rule added on the policy ref applies" 2 "$BLOCK_MSG" \
+  node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
+  "$EXT" "$TEMP_DIR/fork" bash 'ls'
+python3 - <<'PY'
+import json
+p = ".claude/settings.json"
+with open(p) as fh:
+    d = json.load(fh)
+d["permissions"]["deny"] = ["Bash(rm:*)"]
+with open(p, "w") as fh:
+    json.dump(d, fh)
+PY
+git add .claude/settings.json && git commit -q -m narrow
+git push -q origin main && git fetch -q origin
+git update-ref refs/ddprof-policy/main refs/remotes/origin/main
+expect "a deny rule removed from the policy ref applies" 0 "" \
+  node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
+  "$EXT" "$TEMP_DIR/fork" bash 'ls'
 
 echo "$TESTS tests, $FAILED failed"
 [ "$FAILED" -eq 0 ]

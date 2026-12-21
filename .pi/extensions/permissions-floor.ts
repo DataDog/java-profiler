@@ -6,20 +6,31 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const TRUSTED_REF = "refs/remotes/origin/main";
+// The policy source follows utils/review-marker.py's convention: the dedicated
+// refs/ddprof-policy/main first, otherwise main of a remote whose URL matches the
+// canonical DataDog/java-profiler. A fork's origin/main is never policy.
+const POLICY_REF = "refs/ddprof-policy/main";
+const CANONICAL_ORIGIN_FALLBACK = "https://github.com/DataDog/java-profiler.git";
 const DENY_RULE = /^Bash\((.+):\*\)$/;
 // Launcher options: `values`/"value" take an argument (attached or the next word),
 // `optional` only an attached one. An option missing from the table makes every later
 // literal word a candidate, so an unmodeled option cannot hide a denied command.
+// Tables are minimal on purpose: an unknown wrapper option fails closed through that
+// same fallback scan, so only options whose misreading could SKIP a word need entries
+// — and a value-taking option misread as a flag is safe (the value word is then
+// evaluated as a command candidate), never the reverse.
 type Launcher = {
   flags: string; values: string; optional?: string; positionals?: number;
+  // option letters whose value is a shell command string env/flock/su run later
+  shell?: string;
+  // the launcher recognizes NAME=VALUE operands before the command (env, sudo)
+  assigns?: boolean;
   long?: Record<string, "flag" | "value" | "optional">;
 };
 const LAUNCHERS: Record<string, Launcher> = {
-  env: { flags: "0iv", values: "uCS", long: { "ignore-environment": "flag", null: "flag",
+  env: { flags: "0iv", values: "uCS", assigns: true, long: { "ignore-environment": "flag", null: "flag",
     debug: "flag", unset: "value", chdir: "value", "split-string": "value" } },
   exec: { flags: "cl", values: "a" },
-  export: { flags: "fnp", values: "" },
   nohup: { flags: "", values: "" },
   command: { flags: "pvV", values: "" },
   stdbuf: { flags: "", values: "ioe", long: { input: "value", output: "value", error: "value" } },
@@ -39,28 +50,109 @@ const LAUNCHERS: Record<string, Launcher> = {
   // the duration operand precedes the command
   timeout: { flags: "v", values: "ks", positionals: 1, long: { "kill-after": "value",
     signal: "value", "preserve-status": "flag", foreground: "flag", verbose: "flag" } },
+  // wrappers that execute their operands as a command. `export` is deliberately not
+  // one: it marks names for export and never runs them.
+  sudo: { flags: "bEHiKknsSvVA", values: "gpurtTu", assigns: true, optional: "lhD",
+    long: { login: "flag", shell: "flag", "preserve-env": "optional", edit: "flag",
+      "reset-timestamp": "flag", validate: "flag", stdin: "flag", "non-interactive": "flag",
+      host: "optional", "command-timeout": "optional", chdir: "optional", type: "value",
+      role: "value", user: "value", group: "value", "other-user": "value",
+      "preserve-listing": "flag", list: "optional" } },
+  doas: { flags: "Lns", values: "Cua", long: { config: "value", nolog: "flag",
+    persist: "flag", stdin: "flag", user: "value", authstyle: "value" } },
+  su: { flags: "flmp", values: "cs", shell: "c", positionals: 1,
+    long: { login: "flag", command: "value", "session-command": "value",
+      fast: "flag", "preserve-environment": "flag", shell: "value" } },
+  busybox: { flags: "", values: "" },
+  chroot: { flags: "", values: "uG", positionals: 1, long: { userspec: "value",
+    groups: "value", "skip-chdir": "flag" } },
+  ionice: { flags: "t", values: "cnp" },
+  taskset: { flags: "ap", values: "c", long: { "all-tasks": "flag", pid: "flag",
+    "cpu-list": "value" } },
+  flock: { flags: "sxuneF", values: "wEc", shell: "c", positionals: 1, long: { shared: "flag",
+    exclusive: "flag", unlock: "flag", "nonblock": "flag", close: "flag",
+    wait: "value", "conflict-exit-code": "value", fd: "value" } },
+  setpriv: { flags: "", values: "", long: {} },
+  unshare: { flags: "filmporuwbncdC", values: "wZ", long: { fork: "flag", mount: "flag",
+      pid: "flag", uts: "flag", ipc: "flag", net: "flag", user: "flag", map: "optional",
+      "map-root-user": "flag", "map-auto": "flag", cgroup: "flag", time: "flag",
+      "kill-child": "optional", wd: "value", root: "value", propagation: "value",
+      "setuid": "value", "setgid": "value", "mount-proc": "optional", rgb: "optional" } },
+  nsenter: { flags: "Uimpfrnw", values: "tugMSGFw", long: { target: "value",
+    user: "value", mount: "value", pid: "value", uts: "value", ipc: "value", net: "value",
+    cgroup: "value", time: "value", "preserve-credentials": "flag", root: "value",
+    wd: "value", "no-fork": "flag" } },
 };
-const deniedCommandsCache = new Map<string, Set<string>>();
+// The remote URL patterns mirror canonical_url() in utils/review-marker.py: a remote
+// is policy-worthy only when every fetch URL names the canonical repository.
+const CANONICAL_ORIGIN = /^(?:https:\/\/github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)(datadog\/java-profiler)(?:\.git)?\/?$/i;
+const SANDBOX_ORIGIN = /^https:\/\/code-gen-sandbox\.datadog\.com\/github\.com\/datadog\/java-profiler(?:\.git)?\/?$/i;
+const SANDBOX_ROUTE = /^https:\/\/code-gen-sandbox\.datadog\.com\/githttp\/(\d+)\/([A-Za-z0-9_-]+)\/?$/;
+const SANDBOX_REPO_IDS = new Set([
+  // base64url of github.com/datadog/java-profiler and its uppercase-host spelling
+  "Z2l0aHViLmNvbS9kYXRhZG9nL2phdmEtcHJvZmlsZXI", "Z2l0aHViLmNvbS9EYXRhRG9nL2phdmEtcHJvZmlsZXI",
+]);
 
-function deniedCommands(cwd: string): Set<string> {
-  const cached = deniedCommandsCache.get(cwd);
-  if (cached !== undefined) return cached;
-  // Read the remote-tracking ref, never settings from the branch under inspection.
-  const res = spawnSync("git", ["show", `${TRUSTED_REF}:.claude/settings.json`], {
+function remoteIsCanonical(remote: string, cwd: string): boolean {
+  const res = spawnSync("git", ["remote", "get-url", "--all", remote],
+    { cwd, encoding: "utf8", timeout: 10_000 });
+  if (res.status !== 0) return false;
+  const urls = String(res.stdout).split("\n").filter((u) => u.trim());
+  if (!urls.length) return false;
+  return urls.every((url) => {
+    const trimmed = url.trim();
+    if (CANONICAL_ORIGIN.test(trimmed)) return true;
+    if (process.env.SANDBOX_IDENTITY) {
+      if (SANDBOX_ORIGIN.test(trimmed)) return true;
+      const route = SANDBOX_ROUTE.exec(trimmed);
+      // /githttp/<orgID>/<base64url(repoID)>: trust binds to the encoded repo ID
+      if (route && /^\d+$/.test(route[1]!) && SANDBOX_REPO_IDS.has(route[2]!)) return true;
+    }
+    return false;
+  });
+}
+
+function policyRef(cwd: string): { ref?: string; hint: string } {
+  const dedicated = spawnSync("git", ["show-ref", "--verify", "--hash", POLICY_REF],
+    { cwd, encoding: "utf8", timeout: 10_000 });
+  if (dedicated.status === 0) return { ref: POLICY_REF, hint: "" };
+  const remotes = spawnSync("git", ["remote"], { cwd, encoding: "utf8", timeout: 10_000 });
+  if (remotes.status === 0) {
+    const names = String(remotes.stdout).split("\n").filter((n) => n.trim()).sort();
+    // origin first, then the rest alphabetically: the first canonical remote wins
+    for (const remote of [...names.filter((n) => n === "origin"), ...names.filter((n) => n !== "origin")]) {
+      if (!remoteIsCanonical(remote, cwd)) continue;
+      const ref = `refs/remotes/${remote}/main`;
+      const verify = spawnSync("git", ["show-ref", "--verify", "--hash", ref],
+        { cwd, encoding: "utf8", timeout: 10_000 });
+      if (verify.status === 0) return { ref, hint: "" };
+    }
+  }
+  return { hint: `git fetch ${CANONICAL_ORIGIN_FALLBACK} main:${POLICY_REF}` };
+}
+
+function deniedCommands(cwd: string): { rules: Set<string>; inactiveReason?: string } {
+  // Re-read on every check: the policy ref may be fetched to a different commit
+  // between calls, and a cached list would keep applying the first rules seen.
+  const source = policyRef(cwd);
+  if (!source.ref) {
+    return { rules: new Set(),
+      inactiveReason: `no canonical policy source; deny rules are inactive. Fetch it first: ${source.hint}` };
+  }
+  const res = spawnSync("git", ["show", `${source.ref}:.claude/settings.json`], {
     cwd, encoding: "utf8", timeout: 10_000,
   });
   if (res.status !== 0) {
-    console.error(`permissions floor: failed to read ${TRUSTED_REF}:.claude/settings.json; deny rules are inactive`);
-    return new Set();
+    return { rules: new Set(),
+      inactiveReason: `failed to read ${source.ref}:.claude/settings.json; deny rules are inactive` };
   }
   try {
     const deny: unknown[] = JSON.parse(res.stdout)?.permissions?.deny ?? [];
     const rules = new Set(deny.map((r) => DENY_RULE.exec(String(r))?.[1]).filter((c): c is string => !!c));
-    deniedCommandsCache.set(cwd, rules);
-    return rules;
+    return { rules };
   } catch {
-    console.error(`permissions floor: invalid deny rules in ${TRUSTED_REF}:.claude/settings.json`);
-    return new Set();
+    return { rules: new Set(),
+      inactiveReason: `invalid deny rules in ${source.ref}:.claude/settings.json` };
   }
 }
 
@@ -98,6 +190,10 @@ function literal(parts: Part[], quoted = false): string | null {
         (_, char: string) => char === "\n" ? "" : char);
     } else if (part.type === "SglQuoted" && !part.dollar) {
       out += part.value;
+    } else if (part.type === "SglQuoted" && part.dollar) {
+      const decoded = decodeAnsiC(part.value ?? "");
+      if (decoded === null) return null;
+      out += decoded;
     } else if (part.type === "DblQuoted" && !part.dollar && part.parts) {
       const value = literal(part.parts, true);
       if (value === null) return null;
@@ -109,7 +205,154 @@ function literal(parts: Part[], quoted = false): string | null {
   return out;
 }
 
+// Bash ANSI-C quoting ($'...') is static: every documented escape resolves without
+// running anything. An escape outside the documented set fails closed (null) rather
+// than guessing what Bash would produce.
+function decodeAnsiC(value: string): string | null {
+  let out = "";
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i]!;
+    if (ch !== "\\") {
+      out += ch;
+      continue;
+    }
+    const next = value[++i];
+    if (next === undefined) return null;
+    if (next === "c") {
+      const target = value[++i];
+      if (target === undefined) return null;
+      const code = target.toUpperCase().charCodeAt(0);
+      if (code < 0x40 || code > 0x5f) return null;
+      out += String.fromCharCode(code & 0x1f);
+      continue;
+    }
+    if (next === "x" || next === "u" || next === "U") {
+      const width = next === "x" ? 2 : next === "u" ? 4 : 8;
+      let hex = "";
+      for (let n = 0; n < width; n++) {
+        const digit = value[i + 1 + n];
+        if (!/^[0-9a-fA-F]$/.test(digit ?? "")) break;
+        hex += digit;
+      }
+      if (!hex.length) return null;
+      i += hex.length;
+      out += String.fromCharCode(parseInt(hex, 16));
+      continue;
+    }
+    if (next >= "0" && next <= "7") {
+      let oct = next;
+      for (let n = 0; n < 2; n++) {
+        const digit = value[i + 1];
+        if (digit === undefined || digit < "0" || digit > "7") break;
+        oct += digit;
+        i++;
+      }
+      out += String.fromCharCode(parseInt(oct, 8));
+      continue;
+    }
+    const simple: Record<string, string> = { a: "\x07", b: "\b", e: "\x1b", E: "\x1b",
+      f: "\f", n: "\n", r: "\r", t: "\t", v: "\v", "\\": "\\", "'": "'", '"': '"', "?": "?" };
+    const mapped = simple[next];
+    if (mapped === undefined) return null;
+    out += mapped;
+  }
+  return out;
+}
+
+// GNU env -S splitting (coreutils manual, "Modified command invocation"): whitespace
+// separates outside quotes; single quotes are literal except \\ and \'; double quotes
+// honor the documented backslash escapes; \_ separates outside quotes and is a space
+// inside double quotes; \c discards the rest. An undocumented escape makes env error
+// out; returning null falls back to the conservative raw scan instead of guessing.
+function splitEnvString(value: string): string[] | null {
+  const words: string[] = [];
+  let current = "";
+  let quote: "'" | '"' | null = null;
+  let discard = false;
+  const separators = (ch: string) => {
+    if (current) words.push(current);
+    current = "";
+    void ch;
+  };
+  for (let i = 0; i < value.length && !discard; i++) {
+    const ch = value[i]!;
+    if (quote === "'") {
+      if (ch === "'") {
+        quote = null;
+      } else if (ch === "\\" && (value[i + 1] === "\\" || value[i + 1] === "'")) {
+        current += value[++i];
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '"') {
+        quote = null;
+      } else if (ch === "\\") {
+        const next = value[++i];
+        if (next === undefined) return null;
+        if (next === "_") current += " ";
+        else if (next === "c") return null; // env errors on \c inside double quotes
+        else if ("\\\"'#\$fnrtv".includes(next)) current += unescapeChar(next);
+        else return null;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      separators(ch);
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (ch === "\\") {
+      const next = value[++i];
+      if (next === undefined) return null;
+      if (next === "_") separators(" ");
+      else if (next === "c") discard = true;
+      else if ("\\\"'#\$fnrtv".includes(next)) current += unescapeChar(next);
+      else return null;
+      continue;
+    }
+    current += ch;
+  }
+  if (quote !== null) return null;
+  if (current || words.length) words.push(current);
+  return words;
+}
+
+function unescapeChar(ch: string): string {
+  switch (ch) {
+    case "f": return "\f";
+    case "n": return "\n";
+    case "r": return "\r";
+    case "t": return "\t";
+    case "v": return "\v";
+    default: return ch;
+  }
+}
+
 const litWord = (value: string): Word => ({ parts: [{ type: "Lit", value }] });
+
+// An operand is an env/sudo NAME=VALUE assignment when a '=' is provably in the
+// static text: expansions only extend the value, never remove the separator.
+function isAssignment(word: Word): boolean {
+  const raw = literal(word.parts);
+  if (raw !== null) return raw.includes("=");
+  let text = "";
+  for (const part of word.parts) {
+    const piece = part.type === "Lit" && part.value !== undefined ? part.value
+      : part.type === "SglQuoted" ? part.value ?? "" : null;
+    if (piece === null) break;
+    text += piece;
+    if (text.includes("=")) return true;
+  }
+  return false;
+}
 
 function deniedWord(word: Word, denied: Set<string>): string | undefined {
   const raw = literal(word.parts);
@@ -140,6 +383,12 @@ function launcherOption(spec: Launcher, word: string): { words: number; key?: st
   return { words: 1 };
 }
 
+// A launcher option whose value is a shell command string (su -c, flock -c): split it
+// the way sh would see words and evaluate the pieces as the command line they become.
+function deniedShellString(value: string, denied: Set<string>): string | undefined {
+  return deniedCall(value.split(/[\s]+/).filter((w) => w).map(litWord), denied);
+}
+
 function deniedCall(args: Word[], denied: Set<string>): string | undefined {
   for (let i = 0; i < args.length;) {
     const raw = literal(args[i++]!.parts);
@@ -147,42 +396,78 @@ function deniedCall(args: Word[], denied: Set<string>): string | undefined {
     const command = basename(raw);
     if (denied.has(raw)) return raw;
     if (denied.has(command)) return command;
+    // `command -v/-V` reports what Bash would resolve and runs nothing; only the
+    // execution forms (bare, -p) reach the launcher table below.
+    if (command === "command") {
+      let lookup = false;
+      let sawEnd = false;
+      while (i < args.length) {
+        const word = literal(args[i]!.parts);
+        if (word === null) break; // computed option: assume the execution form
+        if (!sawEnd && word === "--") { sawEnd = true; i++; continue; }
+        if (!sawEnd && word.startsWith("-")) {
+          if (word.slice(1).includes("v") || word.slice(1).includes("V")) lookup = true;
+          i++;
+          continue;
+        }
+        break;
+      }
+      if (lookup) return undefined;
+      continue;
+    }
     const spec = Object.hasOwn(LAUNCHERS, command) ? LAUNCHERS[command]! : undefined;
     if (!spec) break;
     let positionals = spec.positionals ?? 0;
+    let endOfOptions = false;
     while (i < args.length) {
-      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(args[i]!.parts[0]?.value ?? "")) {
-        i++;
-        continue;
-      }
       const word = literal(args[i]!.parts);
-      if (word === "--") {
-        i++;
-        break;
-      }
-      if (word === null || !word.startsWith("-")) {
-        if (positionals === 0) break;
-        positionals--;
+      if (!endOfOptions && word === "--") {
+        // -- ends option handling, not operand handling: the configured duration and
+        // the command word still follow
+        endOfOptions = true;
         i++;
         continue;
       }
-      const option = launcherOption(spec, word);
-      if (!option) {
-        for (const later of args.slice(i + 1)) {
-          const hit = deniedWord(later, denied);
-          if (hit) return hit;
+      if (!endOfOptions && word !== null && word.startsWith("-")) {
+        const option = launcherOption(spec, word);
+        if (!option) {
+          for (const later of args.slice(i + 1)) {
+            const hit = deniedWord(later, denied);
+            if (hit) return hit;
+          }
+          return undefined;
         }
-        return undefined;
+        if (command === "env" && (option.key === "S" || option.key === "split-string")) {
+          // env re-splits this string into its own command line, options included
+          const value = option.attached ?? (args[i + 1] ? literal(args[i + 1]!.parts) : null);
+          const rest = args.slice(i + option.words);
+          if (value === null) return rest.map((w) => deniedWord(w, denied)).find((hit) => hit);
+          const split = splitEnvString(value);
+          if (split === null) {
+            // env would reject the escape; conservatively scan the raw words
+            return deniedCall([...value.split(/\s+/).filter((w) => w).map(litWord), ...rest], denied);
+          }
+          return deniedCall([litWord("env"), ...split.map(litWord), ...rest], denied);
+        }
+        if (spec.shell && option.key && spec.shell.includes(option.key)) {
+          const value = option.attached ?? (args[i + 1] ? literal(args[i + 1]!.parts) : null);
+          if (value !== null) {
+            const hit = deniedShellString(value, denied);
+            if (hit) return hit;
+          }
+        }
+        i += option.words;
+        continue;
       }
-      if (command === "env" && (option.key === "S" || option.key === "split-string")) {
-        // env re-splits this string into its own command line, options included
-        const value = option.attached ?? (args[i + 1] ? literal(args[i + 1]!.parts) : null);
-        const rest = args.slice(i + option.words);
-        if (value === null) return rest.map((w) => deniedWord(w, denied)).find((hit) => hit);
-        const split = value.split(/[ \t\n]+/).filter((w) => w).map(litWord);
-        return deniedCall([litWord("env"), ...split, ...rest], denied);
+      // assignments are operands: an option-looking word (--split-string=...) must be
+      // parsed as an option above before the '=' rule can claim it
+      if (spec.assigns && isAssignment(args[i]!)) {
+        i++;
+        continue;
       }
-      i += option.words;
+      if (positionals === 0) break;
+      positionals--;
+      i++;
     }
   }
 }
@@ -208,7 +493,10 @@ export default function (pi: ExtensionAPI) {
   });
   pi.on("tool_call", async (event, ctx) => {
     if (event.toolName !== "bash") return undefined;
-    const denied = deniedCommands(ctx.cwd);
+    const { rules: denied, inactiveReason } = deniedCommands(ctx.cwd);
+    if (inactiveReason) {
+      console.error(`permissions floor: ${inactiveReason}`);
+    }
     if (!denied.size) return undefined;
     const text = String(event.input.command ?? "");
     let tree: Node;
@@ -239,7 +527,7 @@ export default function (pi: ExtensionAPI) {
     if (hit) {
       // The AST stores byte offsets, not JavaScript string indices.
       const segment = Buffer.from(text).subarray(hit.node.start, Math.min(hit.node.end, hit.node.start + 256)).toString("utf8");
-      return { block: true, reason: `Blocked \`${segment}\`: .claude/settings.json denies Bash(${hit.rule}:*) in agent sessions.` };
+      return { block: true, reason: `Blocked \`${segment}\`: the canonical policy denies Bash(${hit.rule}:*) in agent sessions.` };
     }
     return undefined;
   });
