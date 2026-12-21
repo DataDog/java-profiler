@@ -459,7 +459,10 @@ private:
    public:
     void push_back(const T &value) {
       if (_head + _size == _buf.size()) {
-        if (_head > 0) {
+        if (_head > 0 && _head >= _size) {
+          // Compaction must reclaim at least the live size or a nearly-full backlog
+          // pays a full live-range copy on every refill of an admission batch -
+          // queue-depth work inside FollowReferences; growing keeps copies geometric.
           compactToFront();
         } else {
           _buf.resize(_buf.empty() ? INITIAL_CAP : _buf.size() * 2);
@@ -490,6 +493,14 @@ private:
       }
     }
     void clear() {
+      _head = 0;
+      _size = 0;
+    }
+    // Frees the buffer, unlike clear() which keeps peak capacity for reuse across
+    // passes: the singleton outlives recordings, so a tracker left idle would
+    // otherwise retain a deep search's peak allocation indefinitely.
+    void release() {
+      std::vector<T>().swap(_buf);
       _head = 0;
       _size = 0;
     }

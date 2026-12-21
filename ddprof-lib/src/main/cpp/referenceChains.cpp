@@ -457,6 +457,17 @@ void ReferenceChainTracker::stop() {
   // The BFS thread is joined (checked on entry), so no scope is live; the epoch bump keeps any stale token from replaying against the reused tags.
   _anchor_observations.reset();
 
+  // Recording-boundary buffer release (LivenessTracker's stop-release pattern): the
+  // singleton outlives recordings, so a deep search's peak allocations would otherwise
+  // outlive it. Tag release is unchanged - still gated on the next start()'s terminal
+  // check, per the search-teardown comment above.
+  _static_anchor_sidecar.clear();
+  _static_anchor_sidecar.shrink_to_fit();
+  _pending_expand.release();
+  _priority_expand.release();
+  // The set mirrors the priority lane's contents.
+  _priority_expand_set.clear();
+
   // Do not disable GC notifications here - LivenessTracker follows the same rule: the JVMTI env
   // and its tracker singletons outlive start/stop recording cycles, even though LivenessTracker
   // frees its tracking state on every stop (LivenessTracker::release()).
