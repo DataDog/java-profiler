@@ -532,6 +532,10 @@ def snapshot(pr_number):
                "mergeable_state": pr.get("mergeable_state"), "draft": pr.get("draft"),
                "author": pr["user"]["login"], "author_id": pr["user"]["id"],
                "base_ref": (pr.get("base") or {}).get("ref"),
+               # The trigger dedup compares trigger comments against this date: a
+               # comment newer than the head was posted while this head was current.
+               "head_date": (gh_api("repos/%s/commits/%s" % (REPO, head))
+                             .get("commit", {}).get("committer", {}).get("date")),
                # A missing labels key is an unreadable list (None), not an empty one:
                # staleness of opt-in checks stays unknown and their reruns refuse.
                "labels": sorted(l["name"] for l in pr["labels"])

@@ -529,7 +529,19 @@ def decide(state, snap, trusted, now, verify_run=None):
             out["facts"]["bits_ignored"] = True
     elif bits_applies and bits in ("pending", "missing") and (ci["state"] == "green" or pr.get("draft")) \
             and head not in state["bits_triggered"] and head not in state.get("bits_rerequested", []):
-        out["actions"].append(("trigger_bits", head))
+        # The session's opening request (and a previous run's post) never enters this
+        # state: recognize it instead of re-posting. A trigger comment newer than the
+        # head's commit date was posted while this head was current, so the head is
+        # already requested. A comment older than the head covers only a replaced head,
+        # so a push after it still auto-triggers. An unreadable head_date (missing key,
+        # clock skew) fails open to a duplicate request, which is cheap.
+        head_date = pr.get("head_date") or ""
+        opening_requested = head_date and any(
+            (c.get("body") or "").strip() == BITS_TRIGGER
+            and (c.get("created_at") or "") > head_date
+            for c in snap["issue_comments"])
+        if not opening_requested:
+            out["actions"].append(("trigger_bits", head))
 
     reviews, out["untrusted"], out["baselines"], open_threads, _ = review_work(state, snap, trusted)
     events.extend(reviews.values())
