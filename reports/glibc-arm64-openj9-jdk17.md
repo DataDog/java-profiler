@@ -5,7 +5,7 @@ title: glibc-arm64-openj9-jdk17
 
 ## glibc-arm64-openj9-jdk17 - ✅ PASS
 
-**Date:** 2026-12-21 06:06:38 EST
+**Date:** 2026-12-21 06:35:30 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: glibc-arm64-openj9-jdk17
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 26 |
-| Sample Rate | 0.43/sec |
-| Health Score | 27% |
-| Threads | 8 |
+| CPU Samples | 25 |
+| Sample Rate | 0.42/sec |
+| Health Score | 26% |
+| Threads | 9 |
 | Allocations | 0 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 10 |
-| Sample Rate | 0.17/sec |
-| Health Score | 11% |
-| Threads | 7 |
+| CPU Samples | 8 |
+| Sample Rate | 0.13/sec |
+| Health Score | 8% |
+| Threads | 6 |
 | Allocations | 0 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 30-30 cores)</summary>
 
 ```
-1797850884 30
-1797850889 30
-1797850894 30
-1797850899 30
-1797850904 30
-1797850909 30
-1797850914 30
-1797850919 30
-1797850924 30
-1797850929 30
-1797850934 30
-1797850939 30
-1797850944 30
-1797850949 30
-1797850954 30
-1797850959 30
-1797850964 30
-1797850969 30
-1797850974 30
-1797850979 30
+1797852657 30
+1797852662 30
+1797852667 30
+1797852672 30
+1797852677 30
+1797852682 30
+1797852687 30
+1797852692 30
+1797852697 30
+1797852702 30
+1797852707 30
+1797852712 30
+1797852717 30
+1797852722 30
+1797852727 30
+1797852732 30
+1797852737 30
+1797852742 30
+1797852747 30
+1797852752 30
 ```
 </details>
 
