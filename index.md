@@ -5,13 +5,13 @@ title: Java Profiler Build - Test Dashboard
 
 # Java Profiler Build - Test Dashboard
 
-> **Last Updated:** 2026-12-21 12:12 UTC
+> **Last Updated:** 2026-12-21 12:22 UTC
 
 ## Quick Status
 
 | Test Type | Latest | Status | Branch | PR |
 |-----------|--------|--------|--------|-----|
-| [Integration](integration/) | [#163183944](https://gitlab.ddbuild.io/DataDog/java-profiler/-/pipelines/163183944) | ✅ | main | - |
+| [Integration](integration/) | [#163185725](https://gitlab.ddbuild.io/DataDog/java-profiler/-/pipelines/163185725) | ✅ | main | - |
 | [Benchmarks](benchmarks/) | - | - | - | - |
 | [Reliability](reliability/) | - | - | - | - |
 
@@ -24,8 +24,7 @@ dd-trace-java compatibility tests verifying profiler works correctly with the Da
 Tests run on every main branch build across multiple JDK versions and platforms.
 
 ### Benchmarks
-Performance regression testing using Renaissance benchmark suite.
-Compares profiler overhead against baseline (no profiling).
+Historical Renaissance-based results only. No new runs are published here.
 
 ### Reliability Tests
 Long-running stability tests checking for memory leaks and crashes.
@@ -37,11 +36,11 @@ Tests multiple allocator configurations (gmalloc, tcmalloc, jemalloc).
 
 | Date | Type | Pipeline | Branch | PR | Status |
 |------|------|----------|--------|-----|--------|
+| 2026-12-21 | Integration | [#163185725](https://gitlab.ddbuild.io/DataDog/java-profiler/-/pipelines/163185725) | main | - | ✅ |
 | 2026-12-21 | Integration | [#163183944](https://gitlab.ddbuild.io/DataDog/java-profiler/-/pipelines/163183944) | main | - | ✅ |
 | 2026-12-21 | Integration | [#163175115](https://gitlab.ddbuild.io/DataDog/java-profiler/-/pipelines/163175115) | main | - | ✅ |
 | 2026-12-21 | Integration | [#163169236](https://gitlab.ddbuild.io/DataDog/java-profiler/-/pipelines/163169236) | main | - | ✅ |
 | 2026-12-21 | Integration | [#163159053](https://gitlab.ddbuild.io/DataDog/java-profiler/-/pipelines/163159053) | main | - | ✅ |
-| 2026-12-21 | Integration | [#163149677](https://gitlab.ddbuild.io/DataDog/java-profiler/-/pipelines/163149677) | main | - | ⚠️ |
 
 ---
 
