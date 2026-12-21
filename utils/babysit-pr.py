@@ -484,8 +484,8 @@ def cmd_start(a):
                       self_id=gh_api("user")["id"], started_at=now, started_hhmm=hhmm(now),
                       deadline_at=now + CAP_S, fix_rounds_used=0, expected_head=pr["head"]["sha"],
                       status_comment_id=reuse, run_log=[], surfaced=[], inbox={}, untrusted={},
-                      perm_cache={}, comment_digests={}, previous_heads=[], facts={}, idle_polls=0,
-                      next_poll_at=0, pushed=[], flags=[], pending_handoff=None, acked={},
+                      perm_cache={}, comment_digests={}, previous_heads=[], adopted_heads=[], facts={},
+                      idle_polls=0, next_poll_at=0, pushed=[], flags=[], pending_handoff=None, acked={},
                       # `replied` is carried across runs; the baseline keeps the status
                       # footer's "findings answered" count scoped to this run.
                       replied_baseline=len((st or {}).get("replied") or []), run_id=run_id)
@@ -658,21 +658,33 @@ def poll_once(pr_number, run_id, budget_end=None):
             return None  # a concurrent poll already applied a newer snapshot
         st.setdefault("comment_digests", {})
         st.setdefault("previous_heads", [])
+        st.setdefault("adopted_heads", [])
         # A force-push back to a decided head replays as lag while the PR view catches
-        # up: previous_heads holds heads the session replaced itself, surfaced holds
-        # every head whose move decision was delivered (an externally adopted head only
-        # ever reaches surfaced). The branch ref decides: a tip off the expected head is
-        # a real return — void the stale decision and re-surface; a tip at it is lag.
+        # up: previous_heads holds heads the session replaced itself (by push or by
+        # adoption) and empties once the lag window closes; adopted_heads persistently
+        # holds every head the session adopted through resolve-handoff --adopt-head, so
+        # a return to an externally adopted head is still caught after that clear. Only
+        # a decision the session already took can be stale: a move the worker acked but the
+        # session has not adopted yet is still the pending decision, and voiding it
+        # would re-deliver it every poll. The branch ref decides: a tip at the reported
+        # head is a real return — void the stale decision and re-surface; any other tip
+        # (the expected head, or a third head the PR view has not caught up to) is lag,
+        # and the decision stays until the branch ref confirms the head it belongs to.
         moved = snap["pr"]["head"]
         if moved != st["expected_head"] and (moved in st["previous_heads"]
-                                             or "head:" + moved in st["surfaced"]):
+                                             or ("head:" + moved in st["surfaced"]
+                                                 and moved in st["adopted_heads"])):
             try:
                 tip = git("ls-remote", push_destination(st), "refs/heads/" + st["branch"], check=False)
             except EnvError:
                 tip = None  # an unresolvable push endpoint proves nothing: keep the lag treatment
-            if tip and tip.split()[0] != st["expected_head"]:
+            if tip and tip.split()[0] == moved:
                 if moved in st["previous_heads"]:
                     st["previous_heads"].remove(moved)
+                # The re-surfaced move is a new pending decision: until the session adopts
+                # the head again, its ack must not void it.
+                if moved in st["adopted_heads"]:
+                    st["adopted_heads"].remove(moved)
                 if "head:" + moved in st["surfaced"]:
                     st["surfaced"].remove("head:" + moved)
                 st["acked"].pop("head:" + moved, None)
@@ -773,6 +785,32 @@ def poll_once(pr_number, run_id, budget_end=None):
                 # The failing check stays red and the next wait stops the run.
                 break
             if act[0] == "rerun":
+                # The snapshot (and verify_run) authorized the rerun against the head it
+                # read; a push since then supersedes it. The rerun re-enters the per-PR
+                # cancel-in-progress concurrency group, so a retry of the old head's run
+                # would cancel CI for the new one: re-read the live PR first. The retry
+                # stays unconsumed — the next poll sees the move. The read runs under the
+                # slice budget like every other call of the poll; a read the budget cut
+                # short or that failed is a skipped rerun, never an aborted poll: the
+                # projection committed above must still be saved.
+                if budget_end is not None and time.time() >= budget_end:
+                    log(st, "CI", "retry of %s (run %d) skipped: wait slice budget exhausted"
+                        % (act[2], act[1]))
+                    break
+                try:
+                    pr_now = gh_api("repos/%s/pulls/%d" % (REPO, pr_number))
+                except EnvError as e:
+                    log(st, "CI", "retry of %s (run %d) skipped: live PR re-read failed (%s)"
+                        % (act[2], act[1], "budget exhausted" if isinstance(e, OutOfTime) else e))
+                    if isinstance(e, OutOfTime):
+                        break  # the slice is spent: every later write would be cut short too
+                    continue
+                if time.time() >= st["deadline_at"]:
+                    break
+                if pr_now["state"] != "open" or pr_now["head"]["sha"] != snap["pr"]["head"]:
+                    log(st, "CI", "retry of %s (run %d) skipped: PR %s at `%s`"
+                        % (act[2], act[1], pr_now["state"], pr_now["head"]["sha"][:9]))
+                    continue
                 # Saved before the POST: a failed or interrupted rerun must not become one
                 # rerun per poll. "already running" or an unsent request: GitHub did nothing.
                 st["retried_runs"].append(act[1])
@@ -931,6 +969,22 @@ def review_projection(st, pr):
     return policy.review_work(st, review_snapshot(st["pr"]), make_trusted(st, pr["user"]["id"]))
 
 
+def projection_versioned(key):
+    """A projection-versioned review key ends in the 64-hex version review_event binds.
+    Legacy keys from earlier driver iterations carry no comparable version."""
+    suffix = key.rsplit(":", 1)[-1]
+    return len(suffix) == 64 and all(c in "0123456789abcdef" for c in suffix.lower())
+
+
+def current_pr(st):
+    """The live PR, refused when it closed or moved off the watched head: review work
+    delivered for the watched head is no longer current on either."""
+    pr = gh_api("repos/%s/pulls/%d" % (REPO, st["pr"]))
+    if pr["state"] != "open" or pr["head"]["sha"] != st["expected_head"]:
+        raise Refused("PR closed or moved; review work is no longer current")
+    return pr
+
+
 def validate_review_acks(st, keys, target=None):
     """A reply or handoff must not act on a version that changed since delivery."""
     selected = {}
@@ -944,10 +998,7 @@ def validate_review_acks(st, keys, target=None):
         raise Refused("the acknowledgment does not match the reply target")
     if not selected:
         return
-    pr = gh_api("repos/%s/pulls/%d" % (REPO, st["pr"]))
-    if pr["state"] != "open" or pr["head"]["sha"] != st["expected_head"]:
-        raise Refused("PR closed or moved; review work is no longer current")
-    versions = review_projection(st, pr)[4]
+    versions = review_projection(st, current_pr(st))[4]
     # One key per source, and it must be the current version: a stale key must not
     # ride along under the cover of a current one.
     stale = {source for source, seen in selected.items()
@@ -1061,12 +1112,12 @@ def cmd_reply(a):
                 # means the text changed, and None means the source is gone or
                 # untrusted — never merely edited. Legacy keys from earlier driver
                 # iterations have no comparable version; presence stays their only
-                # check.
-                pr = gh_api("repos/%s/pulls/%d" % (REPO, st["pr"]))
+                # check. The PR itself must still be open at the watched head, as for
+                # an explicit acknowledgment: a closed or moved PR can still project
+                # the same version.
+                pr = current_pr(st)
                 current = review_projection(st, pr)[4].get(target)
-                suffix = target_event["key"].rsplit(":", 1)[-1]
-                versioned = len(suffix) == 64 and all(c in "0123456789abcdef" for c in suffix.lower())
-                if versioned and current != target_event["key"]:
+                if projection_versioned(target_event["key"]) and current != target_event["key"]:
                     raise Refused("review work changed; refresh with wait --immediate before acting")
             require_active(st, kinds=kinds)
 
@@ -1140,9 +1191,10 @@ def load_replies(path):
     if not isinstance(replies, list) or not all(
             isinstance(r, dict) and isinstance(r.get("to"), int)
             and r.get("kind") in ("inline", "issue", "review")
+            and isinstance(r.get("event"), str) and r["event"]
             and isinstance(r.get("body"), str) for r in replies):
         raise Refused('replies file must be a list of {"to": <id>, "kind": "inline"|"issue"|"review", '
-                      '"body": "..."}')
+                      '"event": "<the delivered event key the reply answers>", "body": "..."}')
     return replies
 
 
@@ -1282,15 +1334,30 @@ def cmd_stage_handoff(a):
     with locked(a.pr) as (box, save):
         st = require(box, a.pr)
         require_active(st)
+        reply_versions = []
         for r in replies:
             # A queued reply publishes under the operator's signature, so it must
-            # target an event the projection actually delivered — the same gate the
+            # answer an event the projection actually delivered — the same gate the
             # direct cmd_reply applies. The digest check above only proves existence.
+            # The reply names the exact delivered event (its versioned key), not just
+            # the source: a reviewer edit between drafting and staging would otherwise
+            # be absorbed into the digest pinned above, and the reply drafted for the
+            # original text would publish against the edited one.
             src = {"issue": "comment", "inline": "thread", "review": "review"}[r["kind"]]
-            if not any((ev or {}).get("source") == "%s:%d" % (src, r["to"])
-                       for ev in list(st["inbox"].values()) + list(st["acked"].values())):
-                raise Refused("queued reply target %s %d was never delivered as an event"
-                              % (r["kind"], r["to"]))
+            target = "%s:%d" % (src, r["to"])
+            ev = st["inbox"].get(r["event"]) or st["acked"].get(r["event"])
+            if ev is None:
+                if not any((e or {}).get("source") == target
+                           for e in list(st["inbox"].values()) + list(st["acked"].values())):
+                    raise Refused("queued reply target %s %d was never delivered as an event"
+                                  % (r["kind"], r["to"]))
+                raise Refused("queued reply event %s was never delivered; name the key the "
+                              "trust gate returned" % r["event"])
+            if ev.get("source") != target:
+                raise Refused("queued reply event %s does not answer %s %d"
+                              % (r["event"], r["kind"], r["to"]))
+            if ev.get("kind") in REVIEW_EVENTS and projection_versioned(r["event"]):
+                reply_versions.append(r["event"])
         if st.get("pending_handoff"):
             raise Refused("run is %s; a handoff is staged only from a running run" % st["status"])
         if a.kind in ("fix", "rebase") and (st["fix_rounds_used"] >= MAX_ROUNDS or time.time() >= st["deadline_at"]):
@@ -1331,7 +1398,10 @@ def cmd_stage_handoff(a):
             files, tree = stage_tree(st, top, a.scope)
             with open(a.message_file) as f:
                 handoff.update(message=f.read(), files=files, scope=a.scope, tree=tree)
-        validate_review_acks(st, handoff["acks"])
+        # Each queued reply's delivered version must still be the current one, checked
+        # after the digest was pinned: an edit before this point fails here, an edit
+        # after it fails the post-time digest check. The acks ride the same check.
+        validate_review_acks(st, handoff["acks"] + reply_versions)
         require_active(st)
         ack_keys(st, handoff["acks"])
         if handoff["kind"] == "fix":
@@ -1974,6 +2044,11 @@ def cmd_resolve_handoff(a):
             if old != current and old not in st.setdefault("previous_heads", []):
                 st["previous_heads"].append(old)
                 del st["previous_heads"][:-8]
+            # adopted_heads persists past the lag-window clear of previous_heads: it is
+            # what lets a later return to this head void the decision taken now, while
+            # a move acked but not yet adopted stays the pending decision.
+            if current not in st.setdefault("adopted_heads", []):
+                st["adopted_heads"].append(current)
             st["expected_head"] = current
             # A snapshot read before the adoption must not commit after it and report
             # the superseded head as a fresh move.

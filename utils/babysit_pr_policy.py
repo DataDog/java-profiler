@@ -498,6 +498,12 @@ def decide(state, snap, trusted, now, verify_run=None):
         surface(_event("conflict", "conflict:" + head, head=head))
     rerun = set()
     for f in ci["failing"]:
+        if f["run_id"] is not None and f["run_id"] in ci["running_runs"]:
+            # A sibling job of the same workflow run is still in flight: the run's
+            # evidence is incomplete. GitHub refuses rerun-failed-jobs until every job
+            # finishes, and verify_run refuses the unfinished run — wait silently
+            # instead of waking the worker on a failure the next poll may retry.
+            continue
         # `stale` False means the admitting label is proven current; None (unreadable
         # labels) reports red but must not rerun — a rerun re-evaluates the original
         # label event and could re-execute withdrawn coverage. The rollup only
@@ -506,11 +512,10 @@ def decide(state, snap, trusted, now, verify_run=None):
         if f["kind"] == "gha" and f["run_id"] is not None and f.get("stale") is False \
                 and f["run_id"] not in state["retried_runs"] \
                 and (verify_run is None or verify_run(f["run_id"])):
-            # One rerun per workflow run, and only once the run is finished: GitHub refuses
-            # rerun-failed-jobs while any job of the run is still in flight, and a rerun
-            # already under way is transient — both stay silent instead of waking the
-            # worker. A run id the verify_run check refuses is surfaced, never written.
-            if f["run_id"] not in rerun and f["run_id"] not in ci["running_runs"]:
+            # One rerun per workflow run (the run is finished: in-flight runs were
+            # skipped above). A run id the verify_run check refuses is surfaced,
+            # never written.
+            if f["run_id"] not in rerun:
                 rerun.add(f["run_id"])
                 out["actions"].append(("rerun", f["run_id"], f["name"]))
         else:

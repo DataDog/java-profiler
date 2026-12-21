@@ -199,7 +199,9 @@ function passes every argument through untouched.
    commit-message and replies files into `$TMPDIR` — never into the worktree, where
    staging would sweep them up as source changes: a summary file (first line: one-line
    title), a commit message file, and a replies file
-   `[{"to": <id>, "kind": "inline"|"issue"|"review", "body": "Fixed in {commit}: ..."}]`. Then:
+   `[{"to": <id>, "kind": "inline"|"issue"|"review", "event": "<key>", "body": "Fixed in {commit}: ..."}]`,
+   where `event` is the exact event `key` `wait` delivered for that finding — staging refuses
+   a reply whose delivered version is no longer current. Then:
 
    `b stage-handoff --pr <n> --kind fix --summary-file "$TMPDIR/S" --message-file "$TMPDIR/M"
    --replies-file "$TMPDIR/R" --scope <every changed file> --ack <keys>

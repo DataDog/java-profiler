@@ -273,6 +273,28 @@ class PolicyTest(unittest.TestCase):
         d = P.decide(base_state(), snap(check_runs=runs), trusted, 0)
         self.assertEqual((d["actions"], d["events"]), ([], []))
 
+    def test_no_ci_red_while_a_sibling_job_of_the_failed_run_is_in_flight(self):
+        # The driver's verify_run refuses an unfinished run; the failure must still wait
+        # for the run to complete instead of waking the worker with ci_red, and the
+        # incomplete run is never handed to verify_run at all.
+        runs = [gha_run("a", "failure", run_id=5, job=1), gha_run("b", status="in_progress", run_id=5, job=2)]
+        asked = []
+
+        def verify(rid):
+            asked.append(rid)
+            return False
+        d = P.decide(base_state(), snap(check_runs=runs), trusted, 0, verify_run=verify)
+        self.assertEqual((d["actions"], d["events"], asked), ([], [], []))
+        # An opt-in failure with unreadable labels (stale None) waits the same way.
+        optin = [gha_run("test-release / cell", "failure", run_id=5, job=1), runs[1]]
+        self.assertIsNone(P.ci_summary(optin, [], None)["failing"][0]["stale"])
+        d = P.decide(base_state(), snap(check_runs=optin), trusted, 0, verify_run=verify)
+        self.assertEqual((d["actions"], d["events"]), ([], []))
+        # Once the sibling finishes, the refused run surfaces.
+        done = [runs[0], gha_run("b", "success", run_id=5, job=2)]
+        d = P.decide(base_state(), snap(check_runs=done), trusted, 0, verify_run=verify)
+        self.assertEqual((d["actions"], [e["kind"] for e in d["events"]]), ([], ["ci_red"]))
+
     def test_non_actions_app_run_id_is_not_a_write_target(self):
         # A producer that is not GitHub Actions may not drive a rerun with the
         # operator's credentials: surface the failure instead.
@@ -717,11 +739,14 @@ class CliTest(unittest.TestCase):
         with open(self.state_path()) as f:
             st = json.load(f)
         inbox = st.setdefault("inbox", {})
+        replies = [dict(r) for r in replies]
         for r in replies:
             key = "%s:%d" % (r["kind"], r["to"])
             if key not in inbox:
                 inbox[key] = {"kind": r["kind"], "key": key, "source": "%s:%d" % (src[r["kind"]], r["to"]),
                               "head": st["expected_head"]}
+            # Every queued reply names the delivered event it answers.
+            r.setdefault("event", key)
         with open(self.state_path(), "w") as f:
             json.dump(st, f)
         for name, text in (("sum", "fix the bug\n"), ("msg", "Fix a\n"),
@@ -1813,12 +1838,44 @@ class CliTest(unittest.TestCase):
         # delivered as an event: only the trust gate catches this one.
         self.routes({"GET repos/o/r/pulls/comments/4242": {"id": 4242, "user": AUTHOR, "body": "finding"}})
         for name, text in (("sum", "fix the bug\n"), ("msg", "Fix a\n"),
-                           ("rep", json.dumps([{"to": 4242, "kind": "inline", "body": "Fixed."}]))):
+                           ("rep", json.dumps([{"to": 4242, "kind": "inline", "event": "thread:4242:v1",
+                                                 "body": "Fixed."}]))):
             self.write(os.path.join(self.tmp, name), text, root="/")
         out = self.cli("stage-handoff", "--kind", "fix", "--summary-file", os.path.join(self.tmp, "sum"),
                        "--message-file", os.path.join(self.tmp, "msg"), "--replies-file",
                        os.path.join(self.tmp, "rep"), "--scope", "ddprof-lib/src/main/cpp/a.cpp", rc=1, cwd=wt)
         self.assertIn("never delivered as an event", out["reason"])
+
+    def test_queued_reply_is_bound_to_the_delivered_review_version(self):
+        # The reviewer edits the finding after the worker drafted its reply and the
+        # finding's key is not in --ack: staging must refuse instead of pinning the
+        # edited text's digest under a reply written for the original.
+        v1 = {"id": 30, "user": AUTHOR, "state": "CHANGES_REQUESTED", "body": "v1"}
+        v2 = dict(v1, body="v2")
+        self.routes({"GET repos/o/r/pulls/1/reviews": [v1], "GET repos/o/r/pulls/1/reviews/30": v1})
+        self.cli("start")
+        self.cli("wait", "--immediate", "--max-wait", "0")
+        key = self.queued_key("review:30")
+        wt = self.worker()
+        reply = {"to": 30, "kind": "review", "event": key, "body": "Done in {commit}."}
+        self.routes({"GET repos/o/r/pulls/1/reviews": [v2], "GET repos/o/r/pulls/1/reviews/30": v2})
+        self.assertIn("review work changed", self.stage_fix(wt, replies=[reply], rc=1)["reason"])
+        # A reply must name its delivered event, and the event must be the target's.
+        self.routes({"GET repos/o/r/pulls/1/reviews": [v1], "GET repos/o/r/pulls/1/reviews/30": v1})
+        self.assertIn("does not answer", self.stage_fix(
+            wt, replies=[{"to": 10, "kind": "inline", "event": key, "body": "x"}], rc=1)["reason"])
+        self.assertIn("never delivered", self.stage_fix(
+            wt, replies=[dict(reply, event="review:30:" + "0" * 64)], rc=1)["reason"])
+        self.write(os.path.join(self.tmp, "rep"), json.dumps([{"to": 30, "kind": "review", "body": "x"}]),
+                   root="/")
+        out = self.cli("stage-handoff", "--kind", "fix", "--summary-file", os.path.join(self.tmp, "sum"),
+                       "--message-file", os.path.join(self.tmp, "msg"), "--replies-file",
+                       os.path.join(self.tmp, "rep"), "--scope", "ddprof-lib/src/main/cpp/a.cpp",
+                       rc=1, cwd=wt)
+        self.assertIn('"event"', out["reason"])
+        # The delivered version still current: the reply stages bound to it.
+        self.assertEqual(self.stage_fix(wt, replies=[reply])["result"], "staged")
+        self.assertEqual([r["event"] for r in self.cli("status")["pending_handoff"]["replies"]], [key])
 
     def test_deferred_reply_without_ack_validates_the_delivered_version(self):
         # A deferred decision may omit --ack, but the target's delivered event still
@@ -1842,6 +1899,31 @@ class CliTest(unittest.TestCase):
         self.assertEqual(self.cli("reply", "--to", "30", "--kind", "review", "--body-file",
                                   os.path.join(self.tmp, "b"))["result"], "posted")
         self.assertIn(key, self.cli("status")["surfaced"])
+
+    def test_deferred_reply_without_ack_refuses_a_closed_or_moved_pr(self):
+        # The review still projects to the delivered version, but the PR closed or its
+        # head moved while the decision was pending: the bare reply must refuse exactly
+        # like an explicit --ack would, and must not consume the decision.
+        reviews = {"GET repos/o/r/pulls/1/reviews": [{"id": 30, "user": AUTHOR,
+                                                     "state": "CHANGES_REQUESTED", "body": "v1"}]}
+        self.routes(reviews)
+        self.cli("start")
+        self.cli("wait", "--immediate", "--max-wait", "0")
+        key = self.queued_key("review:30")
+        with open(os.path.join(self.tmp, "b"), "w") as f:
+            f.write("Resolved.")
+        for kw in ({"pr_state": "closed"}, {"head": "b" * 40}):
+            self.routes(reviews, **kw)
+            out = self.cli("reply", "--to", "30", "--kind", "review", "--body-file",
+                           os.path.join(self.tmp, "b"), rc=1)
+            self.assertIn("PR closed or moved", out["reason"])
+        self.assertFalse([c for c in self.calls() if c["key"] == "POST repos/o/r/issues/1/comments"
+                          and "Resolved." in (c["body"] or {}).get("body", "")])
+        self.assertNotIn(key, self.cli("status")["surfaced"])
+        # Open at the watched head again: the bare reply posts.
+        self.routes(reviews)
+        self.assertEqual(self.cli("reply", "--to", "30", "--kind", "review", "--body-file",
+                                  os.path.join(self.tmp, "b"))["result"], "posted")
 
     def test_bare_reply_refused_when_the_source_stops_projecting(self):
         # A trust revocation or a deleted source drops the delivered event from the
@@ -1907,6 +1989,7 @@ class CliTest(unittest.TestCase):
         self.adopt_head(wt)
         self.assertEqual(self.cli("status")["expected_head"], b)
         self.assertEqual(self.cli("status")["previous_heads"], [a0])
+        self.assertEqual(self.cli("status")["adopted_heads"], [b])
         # The relaunch rebinds the worker worktree to the adopted head; the external
         # commits themselves are made in the session checkout, whose HEAD is not
         # worker-bound.
@@ -1928,9 +2011,41 @@ class CliTest(unittest.TestCase):
         self.assertEqual(out["outcome"], "action_needed")
         self.assertIn("head_moved", [e["kind"] for e in out["events"]])
         # The probe consumed b's previous-heads entry and voided the old ack; a0
-        # (a head the session did not just leave) is untouched.
-        self.assertEqual(self.cli("status")["previous_heads"], [a0])
-        self.assertNotIn("head:" + b, self.cli("status")["acked"])
+        # (a head the session did not just leave) is untouched. The re-surfaced move is
+        # pending again: b leaves adopted_heads until the session adopts it anew.
+        st = self.cli("status")
+        self.assertEqual(st["previous_heads"], [a0])
+        self.assertNotIn("head:" + b, st["acked"])
+        self.assertEqual(st["adopted_heads"], [a_head])
+
+    def test_acked_move_awaiting_adoption_is_not_re_delivered(self):
+        # The worker acks the head move; until the session runs resolve-handoff
+        # --adopt-head, the branch ref and the PR view both sit at the moved head while
+        # expected_head is unchanged. That ack is the pending decision, not a stale one:
+        # voiding it would re-wake the worker with the same move on every poll.
+        self.cli("start")
+        wt = self.worker()
+        self.git("commit", "-q", "--allow-empty", "-m", "external b")
+        b = self.git("rev-parse", "HEAD")
+        self.git("push", "-q", "origin", "topic")
+        self.routes({}, head=b)
+        out = self.cli("wait", "--immediate", "--max-wait", "0", cwd=wt)
+        self.assertEqual([(e["kind"], e["head"]) for e in out["events"]], [("head_moved", b)])
+        self.cli("ack", "head:" + b, cwd=wt)
+        for _ in range(2):
+            out = self.cli("wait", "--immediate", "--max-wait", "0", cwd=wt)
+            self.assertEqual(out["outcome"], "continue")
+            self.assertNotIn("events", out)
+            st = self.cli("status")
+            self.assertEqual(st["expected_head"], self.head)
+            self.assertIn("head:" + b, st["surfaced"])
+            self.assertIn("head:" + b, st["acked"])
+            self.assertEqual(st["inbox"], {})
+        # The session adopts it: the decision is settled, and only a later return to b
+        # (after the run moves on) may void it.
+        self.adopt_head(wt)
+        st = self.cli("status")
+        self.assertEqual((st["expected_head"], st["adopted_heads"]), (b, [b]))
 
     def test_previous_heads_cap_holds_for_adoptions(self):
         # The adopt path trims previous_heads to the same 8-entry cap a push uses.
@@ -2391,6 +2506,85 @@ class CliTest(unittest.TestCase):
         self.assertEqual(sorted(e["check"] for e in out["events"]), ["j0", "j1", "j2"])
         keys = [c["key"] for c in self.calls()]
         self.assertEqual(keys.count("POST repos/o/r/actions/runs/77/rerun-failed-jobs"), 1)
+
+    def rerun_with_live_pr(self, live):
+        """One wait whose rerun was authorized against the snapshot head; the live PR
+        re-read after authorization returns live(res) (or raises). Asserts the rerun was
+        neither posted nor consumed, then that an unchanged PR reruns the run."""
+        self.cli("start")
+        runs = [self.gha_run("j", "failure", run_id=77)]
+        self.routes({"GET repos/o/r/commits/%s/check-runs" % self.head: {"check_runs": runs},
+                     "GET repos/o/r/actions/runs/77": {"head_sha": self.head},
+                     "GET repos/o/r/actions/runs/77/jobs":
+                     [{"id": 1, "name": "j", "conclusion": "failure"}]})
+        mod = self.load_cli()
+        real = mod.gh_api
+        authorized = []
+
+        def gh(path, *args, **kw):
+            res = real(path, *args, **kw)
+            if path.startswith("repos/o/r/actions/runs/77/jobs"):
+                authorized.append(path)  # verify_run done: the PR changes now
+            elif path == "repos/o/r/pulls/1" and authorized:
+                res = live(mod, res)
+            return res
+        with unittest.mock.patch.object(mod, "gh_api", gh), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(mod.main(["wait", "--pr", "1", "--immediate", "--max-wait", "0"]), 0)
+        self.assertTrue(authorized)
+        self.assertFalse([c for c in self.calls()
+                          if c["key"] == "POST repos/o/r/actions/runs/77/rerun-failed-jobs"])
+        st = self.cli("status")
+        self.assertEqual(st["retried_runs"], [])
+        # The poll itself completed: its projection and next poll time were saved.
+        self.assertEqual(st["polled_head"], self.head)
+        self.assertGreater(st["next_poll_at"], 0)
+        # Without the change the same state reruns the run.
+        self.cli("wait", "--immediate", "--max-wait", "0")
+        self.assertTrue([c for c in self.calls()
+                         if c["key"] == "POST repos/o/r/actions/runs/77/rerun-failed-jobs"])
+        return st
+
+    def test_rerun_rechecks_the_live_head_before_posting(self):
+        # A push lands after the snapshot authorized the rerun: the rerun of the old
+        # head's run would re-enter the per-PR concurrency group and cancel the new
+        # head's CI. The live re-read refuses it and leaves the retry unconsumed.
+        self.rerun_with_live_pr(lambda mod, res: dict(res, head=dict(res["head"], sha="b" * 40)))
+
+    def test_rerun_rechecks_the_live_state_before_posting(self):
+        # The PR closes at the watched head after the snapshot authorized the rerun:
+        # the live re-read refuses the write even though the head did not move.
+        self.rerun_with_live_pr(lambda mod, res: dict(res, state="closed"))
+
+    def test_rerun_live_reread_failure_skips_the_rerun(self):
+        # A failed live re-read is a skipped rerun, not an aborted poll: no write
+        # without a successful recheck, and the retry stays unconsumed.
+        def fail(mod, res):
+            raise mod.EnvError("gh api GET repos/o/r/pulls/1 failed: HTTP 502")
+        st = self.rerun_with_live_pr(fail)
+        self.assertIn("live PR re-read failed", " ".join(e["fact"] for e in st["run_log"]))
+
+    def test_rerun_live_reread_out_of_budget_skips_the_rerun(self):
+        # The re-read runs under the wait slice budget: a read the budget cuts short
+        # skips the rerun and still saves the poll instead of discarding it.
+        def out_of_time(mod, res):
+            raise mod.OutOfTime(started=True)
+        st = self.rerun_with_live_pr(out_of_time)
+        self.assertIn("budget exhausted", " ".join(e["fact"] for e in st["run_log"]))
+
+    def test_rerun_skipped_when_the_cap_lands_after_the_reread(self):
+        # The run's cap lands between the live re-read and the POST: the write would
+        # outlive the run. The guard skips the rerun and keeps the retry unconsumed.
+        real_time = time.time
+
+        def cap_lands(mod, res):
+            mod.time.time = lambda: 10 ** 12
+            return res
+
+        try:
+            self.rerun_with_live_pr(cap_lands)
+        finally:
+            time.time = real_time
 
     def test_rerun_failure_does_not_consume_an_edited_comment(self):
         self.cli("start")
@@ -3516,7 +3710,8 @@ class CliTest(unittest.TestCase):
         mod = self.load_cli()
         deadline = self.cli("status")["deadline_at"]
         for name, text in (("sum", "fix the bug\n"), ("msg", "Fix a\n"),
-                           ("rep", json.dumps([{"to": 10, "kind": "inline", "body": "x"}]))):
+                           ("rep", json.dumps([{"to": 10, "kind": "inline", "event": "inline:10",
+                                                 "body": "x"}]))):
             self.write(os.path.join(self.tmp, name), text, root="/")
         self.git("worktree", "add", "-q", "-b", "topic-babysit", os.path.join(self.tmp, "wt"), "origin/topic")
         self.write("ddprof-lib/src/main/cpp/a.cpp", "int a = 2;\n",
@@ -3660,7 +3855,9 @@ class CliTest(unittest.TestCase):
         self.routes({}, head=e2)
         self.assertEqual(self.cli("wait", "--immediate", "--max-wait", "0")["outcome"], "action_needed")
         b_ack = {"kind": "head_moved", "key": "head:" + e2, "source": "head:" + e2, "head": e2}
-        self.edit_state(expected_head=e2, surfaced=["head:" + e2], acked={"head:" + e2: b_ack})
+        # The ack and the adoption, as resolve-handoff --adopt-head records them.
+        self.edit_state(expected_head=e2, surfaced=["head:" + e2], acked={"head:" + e2: b_ack},
+                        adopted_heads=[e2])
         self.routes({}, head=e2)
         self.cli("wait", "--immediate", "--max-wait", "0")
         # Back to A: a fresh move (head:A was never surfaced), acked and adopted the same way.
@@ -3670,7 +3867,8 @@ class CliTest(unittest.TestCase):
         a_ack = {"kind": "head_moved", "key": "head:" + self.head, "source": "head:" + self.head,
                  "head": self.head}
         self.edit_state(expected_head=self.head, surfaced=["head:" + e2, "head:" + self.head],
-                        acked={"head:" + e2: b_ack, "head:" + self.head: a_ack})
+                        acked={"head:" + e2: b_ack, "head:" + self.head: a_ack},
+                        adopted_heads=[e2, self.head])
         self.routes({}, head=self.head)
         self.cli("wait", "--immediate", "--max-wait", "0")
         # The PR returns to B: the branch ref proves a real move, so B's old ack must be
@@ -3680,6 +3878,32 @@ class CliTest(unittest.TestCase):
         out = self.cli("wait", "--immediate", "--max-wait", "0")
         self.assertEqual(out["outcome"], "action_needed")
         self.assertEqual([(e["kind"], e["head"]) for e in out["events"]], [("head_moved", e2)])
+
+    def test_acked_head_replayed_while_the_branch_sits_at_a_third_head_keeps_its_ack(self):
+        # Expected A, the PR view replays the acknowledged B, the branch ref already
+        # points at C: the ref confirms neither A nor B. B's decision must survive until
+        # the ref confirms B; the move the operator must hear about is C's, once the
+        # PR view reports it.
+        self.cli("start")
+        self.git("commit", "-q", "--allow-empty", "-m", "b")
+        b = self.git("rev-parse", "HEAD")
+        self.git("commit", "-q", "--allow-empty", "-m", "c")
+        c = self.git("rev-parse", "HEAD")
+        self.git("push", "-q", "origin", "topic")
+        b_ack = {"kind": "head_moved", "key": "head:" + b, "source": "head:" + b, "head": b}
+        # B was decided and adopted earlier (the session has since returned to A), so the
+        # probe runs and the branch ref alone keeps B's decision.
+        self.edit_state(surfaced=["head:" + b], acked={"head:" + b: b_ack}, previous_heads=[],
+                        adopted_heads=[b])
+        self.routes({}, head=b)
+        self.assertEqual(self.cli("wait", "--immediate", "--max-wait", "0")["outcome"], "continue")
+        st = self.cli("status")
+        self.assertIn("head:" + b, st["acked"])
+        self.assertIn("head:" + b, st["surfaced"])
+        # The PR view catches up to C: that move is the one delivered.
+        self.routes({}, head=c)
+        out = self.cli("wait", "--immediate", "--max-wait", "0")
+        self.assertEqual([(e["kind"], e["head"]) for e in out["events"]], [("head_moved", c)])
 
     def test_adopted_head_replayed_by_a_lagging_api_keeps_its_ack(self):
         # The session replaces an adopted head with its own push; while GitHub's PR view
@@ -3691,7 +3915,7 @@ class CliTest(unittest.TestCase):
         self.git("push", "-q", "origin", "topic")
         self.routes({}, head=e2)
         self.cli("wait", "--immediate", "--max-wait", "0")
-        self.edit_state(expected_head=e2, surfaced=["head:" + e2],
+        self.edit_state(expected_head=e2, surfaced=["head:" + e2], adopted_heads=[e2],
                         acked={"head:" + e2: {"kind": "head_moved", "key": "head:" + e2,
                                               "source": "head:" + e2, "head": e2}})
         self.git("commit", "-q", "--allow-empty", "-m", "session fix")
