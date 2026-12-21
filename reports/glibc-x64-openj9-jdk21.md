@@ -5,7 +5,7 @@ title: glibc-x64-openj9-jdk21
 
 ## glibc-x64-openj9-jdk21 - ✅ PASS
 
-**Date:** 2026-12-20 20:33:35 EST
+**Date:** 2026-12-20 20:34:28 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,9 +28,9 @@ title: glibc-x64-openj9-jdk21
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 26 |
-| Sample Rate | 0.43/sec |
-| Health Score | 27% |
+| CPU Samples | 27 |
+| Sample Rate | 0.45/sec |
+| Health Score | 28% |
 | Threads | 5 |
 | Allocations | 0 |
 
@@ -38,36 +38,36 @@ title: glibc-x64-openj9-jdk21
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 5 |
-| Sample Rate | 0.08/sec |
-| Health Score | 5% |
-| Threads | 5 |
+| CPU Samples | 6 |
+| Sample Rate | 0.10/sec |
+| Health Score | 6% |
+| Threads | 6 |
 | Allocations | 0 |
 
 <details>
 <summary>CPU Timeline (3 unique values: 38-57 cores)</summary>
 
 ```
-1797816588 38
-1797816593 40
-1797816598 40
-1797816603 40
-1797816608 40
-1797816613 40
-1797816618 40
-1797816623 40
-1797816628 40
-1797816633 40
-1797816638 40
-1797816643 40
-1797816648 40
-1797816653 40
-1797816658 40
-1797816663 40
-1797816668 38
-1797816673 38
-1797816678 38
-1797816683 38
+1797816589 38
+1797816594 40
+1797816599 40
+1797816604 40
+1797816609 40
+1797816614 40
+1797816619 40
+1797816624 40
+1797816629 40
+1797816634 40
+1797816639 40
+1797816644 40
+1797816649 40
+1797816654 40
+1797816659 40
+1797816664 40
+1797816669 38
+1797816674 38
+1797816679 38
+1797816684 38
 ```
 </details>
 
