@@ -202,8 +202,8 @@ native-side mutation:
 
 1. **SIGPROF signal handler** — interrupts the writing thread
    mid-sequence, runs on the same thread.
-2. **External OTEP profiler** — reads from a different thread via the
-   `otel_thread_ctx_v1` TLS pointer.
+2. **External OTEP profiler** — reads the owning thread’s `otel_thread_ctx_v1`
+   through a probe on the same CPU while the thread is not executing user code.
 
 Both must see either a complete old state or a complete new state, never
 a partially-written record.
@@ -279,6 +279,10 @@ sequence, ensuring all record field writes are visible if `valid` reads
 as 1.
 
 ### Reader: External OTEP Profiler
+
+Cross-thread reads are unsupported. Thread teardown clears `otel_thread_ctx_v1`
+before returning the record to the pool. A probe must check both the pointer
+and the `valid` flag before reading fields.
 
 External profilers follow the OTEP #4947 protocol:
 
