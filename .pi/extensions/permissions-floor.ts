@@ -51,7 +51,13 @@ const LAUNCHERS: Record<string, Launcher> = {
   timeout: { flags: "v", values: "ks", positionals: 1, long: { "kill-after": "value",
     signal: "value", "preserve-status": "flag", foreground: "flag", verbose: "flag" } },
   // wrappers that execute their operands as a command. `export` is deliberately not
-  // one: it marks names for export and never runs them.
+  // one: it marks names for export and never runs them. The interpreters matter most:
+  // bash/sh/zsh -c and eval re-parse their operand as shell, so a static denied
+  // command inside them is as real as a bare one.
+  bash: { flags: "eirsuvxB", values: "cO", shell: "c", optional: "l",
+    long: { norc: "flag", noprofile: "flag", rcfile: "value", posix: "flag" } },
+  sh: { flags: "eirsuvx", values: "c", shell: "c" },
+  zsh: { flags: "efikrsvxCG", values: "co", shell: "c", optional: "s" },
   sudo: { flags: "bEHiKknsSvVA", values: "gpurtTu", assigns: true, optional: "lhD",
     long: { login: "flag", shell: "flag", "preserve-env": "optional", edit: "flag",
       "reset-timestamp": "flag", validate: "flag", stdin: "flag", "non-interactive": "flag",
@@ -236,7 +242,10 @@ function decodeAnsiC(value: string): string | null {
       }
       if (!hex.length) return null;
       i += hex.length;
-      out += String.fromCharCode(parseInt(hex, 16));
+      const code = parseInt(hex, 16);
+      // fromCodePoint keeps astral code points (\U0001xxxx) intact where
+      // fromCharCode would truncate them
+      out += code <= 0x10ffff ? String.fromCodePoint(code) : "";
       continue;
     }
     if (next >= "0" && next <= "7") {
@@ -383,10 +392,19 @@ function launcherOption(spec: Launcher, word: string): { words: number; key?: st
   return { words: 1 };
 }
 
-// A launcher option whose value is a shell command string (su -c, flock -c): split it
-// the way sh would see words and evaluate the pieces as the command line they become.
+// A launcher option whose value is a shell command string (sh/bash/zsh -c, su -c,
+// flock -c, eval operands): every token is a potential command, so shell separators
+// and quotes split the string before each token is checked against the deny list.
+// A conservative over-block on a quoted phrase is acceptable; a missed separator is
+// not.
 function deniedShellString(value: string, denied: Set<string>): string | undefined {
-  return deniedCall(value.split(/[\s]+/).filter((w) => w).map(litWord), denied);
+  for (const token of value.split(/[\s;&|`$()<>'"{}]+/)) {
+    if (!token) continue;
+    const command = basename(token);
+    if (denied.has(token)) return token;
+    if (denied.has(command)) return command;
+  }
+  return undefined;
 }
 
 function deniedCall(args: Word[], denied: Set<string>): string | undefined {
@@ -414,6 +432,17 @@ function deniedCall(args: Word[], denied: Set<string>): string | undefined {
       }
       if (lookup) return undefined;
       continue;
+    }
+    // eval re-parses its operands as a command line: every static operand is a shell
+    // string under the same rule as the interpreters' -c options
+    if (command === "eval") {
+      for (const arg of args.slice(i)) {
+        const operand = literal(arg.parts);
+        if (operand === null) break; // computed operand remains outside the floor
+        const hit = deniedShellString(operand, denied);
+        if (hit) return hit;
+      }
+      return undefined;
     }
     const spec = Object.hasOwn(LAUNCHERS, command) ? LAUNCHERS[command]! : undefined;
     if (!spec) break;

@@ -101,6 +101,8 @@ class HtmlLinks(HTMLParser):
 
     Raw-text element content is never markup for a browser; html.parser only applies
     CDATA mode to script and style, so the remaining raw-text elements are tracked here.
+    The opening tag's own attributes are read before the raw-text mode starts: the rule
+    suppresses the element's body, not its src or href.
     """
 
     def __init__(self):
@@ -108,20 +110,17 @@ class HtmlLinks(HTMLParser):
         self.links = []
         self._raw = None
 
-    def handle_starttag(self, tag, attrs):
-        if self._raw:
-            return
-        if tag in _RAW_TEXT_ELEMENTS:
-            self._raw = tag
-            return
+    def _read_attrs(self, tag, attrs):
         self.links.extend((self.getpos()[0], key, _trim_url(value)) for key, value in attrs
                           if key in ("href", "src") and value is not None)
 
+    def handle_starttag(self, tag, attrs):
+        self._read_attrs(tag, attrs)
+        if tag in _RAW_TEXT_ELEMENTS:
+            self._raw = tag
+
     def handle_startendtag(self, tag, attrs):
-        if self._raw:
-            return
-        self.links.extend((self.getpos()[0], key, _trim_url(value)) for key, value in attrs
-                          if key in ("href", "src") and value is not None)
+        self._read_attrs(tag, attrs)
 
     def handle_endtag(self, tag):
         if self._raw == tag:
@@ -202,10 +201,12 @@ def resolve(doc, href):
     """Resolve a parsed href to (path, must_be_dir); URL syntax splits before decoding."""
     if _SCHEME.match(href) or href.startswith("//"):
         return None, False
-    # A trailing slash names a directory: normalize it away for candidate lookup but
-    # remember the requirement so a regular-file target is still reported broken.
-    must_be_dir = href.rstrip(_HTML_WS).endswith("/")
-    path = unquote(re.split(r"[#?]", href, maxsplit=1)[0])
+    # A trailing slash on the PATH component names a directory: a fragment or query
+    # after it does not. Normalize the slash away for candidate lookup but remember
+    # the requirement so a regular-file target is still reported broken.
+    path_part = re.split(r"[#?]", href, maxsplit=1)[0]
+    must_be_dir = path_part.rstrip(_HTML_WS).endswith("/")
+    path = unquote(path_part)
     if not path:
         return None, False
     if href.startswith("/"):
@@ -285,6 +286,11 @@ def _iter_documents(root, parser, shadow, paths):
         except (OSError, ValueError):
             continue  # unresolvable or escaping target: not an eligible document
         if key in seen or not canonical.is_file():
+            continue
+        # Eligibility is decided by the canonical document, the same document the
+        # --check-file mode sees after the adapters canonicalize: a symlink alias
+        # must not check a document the canonical name would skip.
+        if not _source_eligible(str(root), key):
             continue
         seen.add(key)
         try:

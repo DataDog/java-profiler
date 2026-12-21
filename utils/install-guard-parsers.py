@@ -12,6 +12,7 @@ import sys
 import tarfile
 import tempfile
 import threading
+import time
 from urllib.request import urlopen
 
 
@@ -33,8 +34,11 @@ COMPARE_CHUNK = 1 << 20
 
 def download(url, algorithm, digest, budget=DOWNLOAD_BUDGET):
     """Check bytes before installing or unpacking anything from the response."""
+    # the whole-download budget starts before urlopen: connection setup, redirects
+    # and response headers all spend it, not only the body read
+    deadline = time.monotonic() + budget
     with urlopen(url, timeout=30) as response:
-        watchdog = threading.Timer(budget, response.close)
+        watchdog = threading.Timer(max(0.1, deadline - time.monotonic()), response.close)
         watchdog.daemon = True
         watchdog.start()
         try:
@@ -92,7 +96,8 @@ def installed_matches(installation):
             return False
         # a bounded read: an oversized or damaged cached file is a mismatch, never a
         # full read into memory
-        data = path.open("rb").read(ASSET_LIMIT + 1)
+        with path.open("rb") as fh:
+            data = fh.read(ASSET_LIMIT + 1)
         if len(data) > ASSET_LIMIT or hashlib.sha256(data).hexdigest() != digest:
             return False
     return True
@@ -101,7 +106,9 @@ def installed_matches(installation):
 def write_manifest(installation, stage):
     lines = []
     for path in sorted(stage.rglob("*")):
-        if path.is_file():
+        # the manifest never lists itself: the verification compares the installed
+        # set against the expected names
+        if path.is_file() and path.name != ".ddprof-verified":
             rel = path.relative_to(stage).as_posix()
             lines.append(f"{rel} {hashlib.sha256(path.read_bytes()).hexdigest()}")
     (installation / ".ddprof-verified").write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -137,7 +144,9 @@ def install_shell(data, root, temporary):
             raise ValueError(f"installed package differs; move {destination} aside and retry")
     else:
         stage.rename(destination)
-    write_manifest(destination, stage)
+    # the manifest enumerates the installed directory: after the rename the stage
+    # path no longer exists, and a fresh install must not leave an empty manifest
+    write_manifest(destination, destination)
 
 
 def main():

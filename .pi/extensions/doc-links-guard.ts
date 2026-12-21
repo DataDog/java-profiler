@@ -16,13 +16,14 @@ import { homedir } from "node:os";
 // matches this digest; otherwise origin/main's blob runs if it matches; otherwise the
 // check is skipped with a diagnostic. Update the digest whenever check-doc-links.py
 // changes (test_doc_links_guard.sh fails on drift).
-const CHECKER_SHA256 = "5408cfb55097f3cafc392bef78dfc136856e866ae3986427fd8ec204850b6eaa";
+const CHECKER_SHA256 = "009f73f40927cdbb06b8c29b874ef775f2c24b2b784d224005f31da2394bb56b";
 // A violation verdict always carries doc:line diagnostics; a bare exit 1 without them
 // is a checker failure, never a reason to block.
 const VIOLATION_MARKERS = [": broken link ", ": unclosed code fence"];
 // The checker scripts stay orders of magnitude below this; a larger candidate is a
 // mismatch, not a full read into memory.
 const CHECKER_SIZE_LIMIT = 4 << 20;
+const PREVIEW_LIMIT = 8 << 20;
 
 // pi's edit tool matches against LF-normalized content and falls back to fuzzy matching
 // (edit-diff.ts): trailing whitespace, smart quotes, Unicode dashes and spaces compare
@@ -225,38 +226,46 @@ export default function (pi: ExtensionAPI) {
     }
   }
 
-  // Path to a staged python file whose bytes hash to the pinned digest, or null when
-  // neither the worktree copy nor origin/main's blob matches. The verified bytes are
-  // staged and executed from the staging copy, never from the worktree path: hashing
-  // a path and executing that path leaves a window where a concurrent writer swaps
-  // the file between the two.
-  function checkerFile(root: string): { file: string; dir: string } | null {
-    let bytes = readRegular(join(root, "utils/check-doc-links.py"), CHECKER_SIZE_LIMIT);
-    if (!bytes || bytes.length > CHECKER_SIZE_LIMIT ||
-        createHash("sha256").update(bytes).digest("hex") !== CHECKER_SHA256) {
-      const res = spawnSync("git", ["show", "refs/remotes/origin/main:utils/check-doc-links.py"],
-        { cwd: root, encoding: "buffer", timeout: 10_000, maxBuffer: CHECKER_SIZE_LIMIT + 1 });
-      bytes = res.status === 0 ? res.stdout : null;
-      if (!bytes || bytes.length > CHECKER_SIZE_LIMIT ||
+    // Path to a staged python file whose bytes hash to the pinned digest, or null when
+    // neither the worktree copy nor origin/main's blob matches. The verified bytes are
+    // staged and executed from the staging copy, never from the worktree path: hashing
+    // a path and executing that path leaves a window where a concurrent writer swaps
+    // the file between the two.
+    function checkerFile(root: string): { file: string; dir: string } | null {
+      let bytes: Buffer;
+      let dir: string;
+      try {
+        bytes = readRegular(join(root, "utils/check-doc-links.py"), CHECKER_SIZE_LIMIT)
+          ?? Buffer.alloc(0);
+        dir = mkdtempSync(join(tmpdir(), "doc-links-checker-"));
+      } catch (error) {
+        // mkdtemp failure is a staging failure like any other: skip, never throw out
+        // of the tool_call handler
+        console.error(`doc-links guard: checker staging failed (${(error as Error).message}); doc-link check skipped`);
+        return null;
+      }
+      if (bytes.length === 0 || bytes.length > CHECKER_SIZE_LIMIT ||
           createHash("sha256").update(bytes).digest("hex") !== CHECKER_SHA256) {
-        console.error("doc-links guard: no checker matching the pinned digest; doc-link check skipped");
+        const res = spawnSync("git", ["show", "refs/remotes/origin/main:utils/check-doc-links.py"],
+          { cwd: root, encoding: "buffer", timeout: 10_000, maxBuffer: CHECKER_SIZE_LIMIT + 1 });
+        bytes = res.status === 0 ? res.stdout : Buffer.alloc(0);
+        if (bytes.length === 0 || bytes.length > CHECKER_SIZE_LIMIT ||
+            createHash("sha256").update(bytes).digest("hex") !== CHECKER_SHA256) {
+          rmSync(dir, { force: true, recursive: true });
+          console.error("doc-links guard: no checker matching the pinned digest; doc-link check skipped");
+          return null;
+        }
+      }
+      try {
+        const file = join(dir, "check-doc-links.py");
+        writeFileSync(file, bytes);
+        return { file, dir };
+      } catch (error) {
+        rmSync(dir, { force: true, recursive: true });
+        console.error(`doc-links guard: checker staging failed (${(error as Error).message}); doc-link check skipped`);
         return null;
       }
     }
-    // stdin carries the document, so the verified bytes are staged on disk; a
-    // staging failure must skip the check, not throw out of the tool_call handler.
-    // The staging directory stays in scope so a failed checker write cannot leave it.
-    const dir = mkdtempSync(join(tmpdir(), "doc-links-checker-"));
-    try {
-      const file = join(dir, "check-doc-links.py");
-      writeFileSync(file, bytes);
-      return { file, dir };
-    } catch (error) {
-      rmSync(dir, { force: true, recursive: true });
-      console.error(`doc-links guard: checker staging failed (${(error as Error).message}); doc-link check skipped`);
-      return null;
-    }
-  }
 
   pi.on("tool_call", async (event, ctx) => {
     const tool = String(event.toolName);
@@ -334,10 +343,12 @@ export default function (pi: ExtensionAPI) {
     if (tool === "write") {
       if (typeof input.content === "string") doc = input.content;
     } else {
-      try {
-        doc = readFileSync(abs, "utf8");
-      } catch {
-        return undefined; // unreadable target: allow, the edit call itself will fail
+      // Bounded regular-file read, like the Claude adapter: a named pipe or an
+      // oversized target must not hang or balloon the tool_call handler.
+      const blob = readRegular(abs, PREVIEW_LIMIT);
+      if (blob === null || blob.length > PREVIEW_LIMIT) {
+        console.error(`doc-links guard: check unavailable: edit target is not a readable regular file within ${PREVIEW_LIMIT} bytes: ${abs}`);
+        return undefined; // allow; the edit call itself will fail on such a target
       }
       // pi's edit tool carries {edits: [{oldText, newText}]}; other harnesses use a
       // single old/new pair. previewEdits() applies pi's matching semantics (LF
@@ -345,7 +356,7 @@ export default function (pi: ExtensionAPI) {
       const edits = Array.isArray(input.edits)
         ? (input.edits as Record<string, unknown>[])
         : [{ oldText: input.oldText ?? input.old_string, newText: input.newText ?? input.new_string }];
-      doc = previewEdits(doc, edits); // null: pi's edit would fail, so allow
+      doc = previewEdits(blob.toString("utf8"), edits); // null: pi's edit would fail, so allow
     }
     if (doc === null) return undefined;
     const checker = checkerFile(root);

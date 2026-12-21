@@ -28,7 +28,7 @@ _MD_EXTS = (".md", ".markdown")
 # copy runs only when it matches this digest; otherwise origin/main's blob runs if it
 # matches; otherwise the check is skipped with a diagnostic. Update the digest whenever
 # utils/check-doc-links.py changes (test_doc_links_guard.sh fails on drift).
-CHECKER_SHA256 = "5408cfb55097f3cafc392bef78dfc136856e866ae3986427fd8ec204850b6eaa"
+CHECKER_SHA256 = "009f73f40927cdbb06b8c29b874ef775f2c24b2b784d224005f31da2394bb56b"
 TRUSTED_REF = "refs/remotes/origin/main"
 CHECKER_TIMEOUT = 15  # seconds; the checker bounds its own git calls to 10s
 # The checker scripts stay orders of magnitude below this; anything larger is treated
@@ -37,8 +37,6 @@ _CHECKER_SIZE_LIMIT = 4 << 20
 _PREVIEW_LIMIT = 8 << 20
 # A violation verdict always carries doc:line diagnostics; a bare exit 1 without them
 # is a checker failure, never a reason to block.
-# A violation verdict always carries doc:line diagnostics; a bare exit 1 without
-# them is a checker failure, never a reason to block.
 _VIOLATION_MARKERS = (": broken link ", ": unclosed code fence")
 
 
@@ -77,6 +75,10 @@ def _read_regular(path, limit):
 def _replace_bounded(content, old, new, replace_all):
     """Single-pass replacement with a projected-size cap: a replace_all preview grows
     with matches times replacement size, so it is checked before each append."""
+    if not old:
+        # an empty old_string can never match a real edit; without this guard the
+        # replace loop below would spin on the same offset forever
+        raise PreviewUnavailable("the edit carries an empty old_string")
     out = []
     total = 0
     pos = 0
@@ -117,12 +119,15 @@ def _resulting_content(tool_name, tool_input, incoming_path):
     else:
         edits = tool_input.get("edits") or []
     for edit in edits:
+        if not isinstance(edit, dict):
+            return None  # malformed payload: allow, the edit call itself will fail
         old = edit.get("old_string")
-        if not isinstance(old, str) or old not in content:
+        new = edit.get("new_string", "")
+        if not isinstance(old, str) or not isinstance(new, str) or old not in content:
             return None  # cannot reconstruct the result: allow, the edit call will fail
         # Claude Code's Edit replaces every occurrence under replace_all; otherwise
         # only the first (the tool contracts require a unique match).
-        content = _replace_bounded(content, old, edit.get("new_string", ""),
+        content = _replace_bounded(content, old, new,
                                    bool(edit.get("replace_all")))
     return content
 
@@ -166,19 +171,23 @@ def _checker_file(root):
 
 
 def _trusted_blob(root):
-    """origin/main's checker blob, read with a hard byte cap so an unexpectedly large
-    object cannot exhaust memory before its digest is even checked."""
+    """origin/main's checker blob, read under a wall-clock deadline so a stalled git
+    show cannot hold the hook past the checker's own timeout. The read itself is
+    bounded by git's output for one blob; an oversized result is rejected by the
+    length check before its digest is verified."""
     try:
         proc = subprocess.Popen(
             ["git", "-C", root, "show", TRUSTED_REF + ":utils/check-doc-links.py"],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     except OSError:
         return None
-    with proc:
-        blob = proc.stdout.read(_CHECKER_SIZE_LIMIT + 1)
-        proc.stdout.close()
-        proc.wait(timeout=10)
-    if proc.returncode != 0 or len(blob) > _CHECKER_SIZE_LIMIT:
+    try:
+        blob, _ = proc.communicate(timeout=10)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.communicate()
+        return None
+    if proc.returncode != 0 or blob is None or len(blob) > _CHECKER_SIZE_LIMIT:
         return None
     if hashlib.sha256(blob).hexdigest() != CHECKER_SHA256:
         return None

@@ -108,6 +108,15 @@ for c in 'ls -la' 'rmdir x' 'grep rm file' 'git rm --cached f' 'echo sudo' 'sudo
 done
 expect "floor ignores other tools" 0 "" pi_hook read "rm -rf build"
 
+# --- interpreters and shell command strings cannot hide a denied command ---
+for c in "bash -c 'rm y'" "sh -c 'rm y'" "zsh -c 'rm y'" "eval 'rm y'" "eval rm y" \
+         "su -c 'true;rm y'" "flock -c 'true && rm y'" "bash -c 'echo hi; rm y'"; do
+  expect "floor denies inside interpreters and shell strings: $c" 2 "$BLOCK_MSG" pi_hook bash "$c"
+done
+for c in "bash -c 'ls -la'" "sh -c 'ls'" "eval 'ls -la'" "su -c 'ls -la'"; do
+  expect "floor allows harmless interpreters and shell strings: $c" 0 "" pi_hook bash "$c"
+done
+
 # Launcher options that take a value skip it, so the denied command after it is still
 # found; an option a launcher's table lacks makes every later literal word a candidate.
 for c in 'nice -n 5 rm y' 'nice -n5 rm y' 'nice --adjustment 5 rm y' 'nice --adjustment=5 rm y' \

@@ -295,6 +295,23 @@ expect "checker: a symlink escaping the checkout is not a source document" 0 "do
   python3 "$TEMP_REPO/utils/check-doc-links.py" --root "$TEMP_REPO"
 rm "$TEMP_REPO/escape.md" "$TEMP_DIR/outside.md"
 
+# --- F-6d43bf437ce2: the trailing slash is judged on the path component ---
+expect "claude: a fragment after a file path does not demand a directory" 0 "" \
+  claude_repo '{"tool_name":"Write","tool_input":{"file_path":"'"$TEMP_REPO"'/guide.md","content":"[x](fenced-real.md#intro)\n"}}'
+expect "claude: a slash before a fragment still demands a directory" 2 "broken link" \
+  claude_repo '{"tool_name":"Write","tool_input":{"file_path":"'"$TEMP_REPO"'/guide.md","content":"[x](fenced-real.md/#intro)\n"}}'
+
+# --- F-26902923ca40: a raw-text element's own attributes are still checked ---
+expect "claude: a raw-text open tag's src is checked" 2 "broken link" \
+  claude_repo '{"tool_name":"Write","tool_input":{"file_path":"'"$TEMP_REPO"'/guide.md","content":"<script src=\"absent.js\"></script>\n"}}'
+
+# --- F-368d90d84000: both modes agree on canonical eligibility ---
+ln -s scratch/ignored-doc.md "$TEMP_REPO/alias-doc.md"
+printf '[gone](absent-ignored.md)\n' > "$TEMP_REPO/scratch/ignored-doc.md"
+expect "checker: an alias to an ignored untracked document is not scanned repo-wide" 0 "doc links: OK" \
+  python3 "$TEMP_REPO/utils/check-doc-links.py" --root "$TEMP_REPO"
+rm "$TEMP_REPO/alias-doc.md" "$TEMP_REPO/scratch/ignored-doc.md"
+
 # --- F-82c49f502f81: the pathspec mode is explicit, never inherited ---
 expect "checker: GIT_LITERAL_PATHSPECS=1 does not break the targeted lookup" 0 "" \
   bash -c "printf '[x](note(1).md)\\n' | GIT_LITERAL_PATHSPECS=1 python3 -I '$TEMP_REPO/utils/check-doc-links.py' --root '$TEMP_REPO' --check-file guide.md"
@@ -432,6 +449,51 @@ TILDE_SPELL="${TILDE_REPO/#$HOME/~}"
 expect "claude: a tilde write resolving at its real location is allowed" 0 "" \
   env CLAUDE_PROJECT_DIR="$TILDE_REPO" bash -c "printf '%s' '{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$TILDE_SPELL/notes.md\",\"content\":\"[x](fenced-real.md)\\n\"}}' | python3 '$ROOT/.claude/hooks/doc-links-guard.py'"
 rm -rf "$TILDE_DIR"
+
+# --- F-6f0c110f1004 / F-772e2b7325e4 / F-a349b99831de: hook internals at their
+# boundaries, exercised directly ---
+python3 -I - "$ROOT/.claude/hooks/doc-links-guard.py" "$TEMP_DIR" <<'PY'
+import importlib.util
+import pathlib
+import sys
+
+spec = importlib.util.spec_from_file_location("hook", sys.argv[1])
+hook = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(hook)
+
+scratch = pathlib.Path(sys.argv[2])
+limit = hook._PREVIEW_LIMIT
+
+# an edit target of exactly the read limit is read whole; one byte more is reported
+exact = scratch / "read-exact.bin"
+exact.write_bytes(b"a" * limit)
+data = hook._read_regular(str(exact), limit)
+assert data is not None and len(data) == limit, f"exact-limit read returned {len(data) if data else None}"
+exact.write_bytes(b"a" * (limit + 1))
+data = hook._read_regular(str(exact), limit)
+assert data is not None and len(data) == limit + 1, "the bounded read must return limit+1 for an oversized file"
+
+# an empty old_string must end the reconstruction, not spin the replace loop
+try:
+    hook._replace_bounded("content", "", "x", True)
+except hook.PreviewUnavailable:
+    pass
+else:
+    raise AssertionError("an empty old_string did not stop the replace loop")
+
+# a non-string new_string or a non-dict edit entry is cannot-reconstruct, not a crash
+target = scratch / "edit-target.md"
+target.write_text("abc\n", encoding="utf-8")
+base = {"file_path": str(target)}
+assert hook._resulting_content("Edit", {**base, "old_string": "a", "new_string": 5}, str(target)) is None
+assert hook._resulting_content("MultiEdit", {"edits": ["not-a-dict"]}, str(target)) is None
+assert hook._resulting_content("Edit", {**base, "old_string": "a", "new_string": "b"}, str(target)) == "bbc\n"
+target.unlink()
+exact.unlink()
+print("hook boundary fixtures passed")
+PY
+TESTS=$((TESTS + 1))
+if [ $? -eq 0 ]; then pass; else fail "hook boundary fixtures failed"; fi
 
 # --- pi adapter: tool_call handler, block returns {block:true} ---
 if node --experimental-strip-types --no-warnings -e '' >/dev/null 2>&1; then
@@ -799,6 +861,30 @@ PY
     "$ROOT/.pi/extensions/doc-links-guard.ts" "$TILDE_REPO" write "$TILDE_SPELL/notes.md" '[x](fenced-real.md)' content
   rm -rf "$TILDE_DIR"
 
+  # --- F-d797957ad19f: a duplicate-match edit yields null (pi's edit would fail) ---
+  printf 'abc\nabc\n' > "$TEMP_REPO/dupmatch.md"
+  expect "pi: an edit matching more than once is allowed (pi's edit fails)" 0 "" \
+    node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
+    "$ROOT/.pi/extensions/doc-links-guard.ts" "$TEMP_REPO" edit "$TEMP_REPO/dupmatch.md" '[x](absent.md)' edits 'abc'
+  rm "$TEMP_REPO/dupmatch.md"
+
+  # --- F-e06d41973339: a fifo edit target cannot hang the pi adapter ---
+  mkfifo "$TEMP_REPO/fifo-edit.md"
+  expect "pi: a fifo edit target is reported without blocking" 0 "not a readable regular file" \
+    bash -c "timeout 20 node --experimental-strip-types --no-warnings '$TEMP_DIR/pi-driver.mjs' \
+    '$ROOT/.pi/extensions/doc-links-guard.ts' '$TEMP_REPO' edit '$TEMP_REPO/fifo-edit.md' 'b' edits 'a'"
+  rm "$TEMP_REPO/fifo-edit.md"
+
+  # --- F-5b7fb6b8985e: an edit target of exactly the preview limit is still read ---
+  python3 -c "import sys; sys.stdout.buffer.write(b'x\n' * 838861)" > "$TEMP_REPO/exact-limit.md"
+  TESTS=$((TESTS + 1))
+  RC=0
+  node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
+    "$ROOT/.pi/extensions/doc-links-guard.ts" "$TEMP_REPO" edit "$TEMP_REPO/exact-limit.md" 'first line' edits 'x' \
+    >"$TEMP_DIR/out" 2>"$TEMP_DIR/err" || RC=$?
+  if [ "$RC" -eq 0 ] && ! grep -qF "exceed" "$TEMP_DIR/err"; then pass; else fail "pi: an exact-limit edit target was rejected: rc=$RC ($(head -1 "$TEMP_DIR/err"))"; fi
+  rm "$TEMP_REPO/exact-limit.md"
+
   # --- F-8033d7b9a88d / F-72bc4a4d3343: stalled checker and bare exit 1 on pi ---
   TMO=$(command -v timeout)
 STALLPATH="$TEMP_DIR/bin-stall:$PATH"
@@ -827,7 +913,8 @@ expect "pi: a stalled checker is reported without blocking" 0 "checker timed out
   expect "pi: a 150-destination document with a missing target is caught" 2 "absent-wide.md" \
     node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
     "$ROOT/.pi/extensions/doc-links-guard.ts" "$TEMP_REPO" write "$TEMP_REPO/wide.md" "$(cat "$WIDE")" content
-  sed -i '' '/absent-wide/d' "$WIDE"
+  # portable in-place edit: GNU sed rejects BSD sed's empty backup-suffix argument
+  grep -v 'absent-wide' "$WIDE" > "$WIDE.filtered" && mv "$WIDE.filtered" "$WIDE"
   expect "pi: a 150-destination document with resolvable targets is allowed" 0 "" \
     node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
     "$ROOT/.pi/extensions/doc-links-guard.ts" "$TEMP_REPO" write "$TEMP_REPO/wide.md" "$(cat "$WIDE")" content
