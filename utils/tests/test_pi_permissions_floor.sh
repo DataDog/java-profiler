@@ -122,9 +122,14 @@ for c in "dash -c 'rm y'" "ksh -c 'rm y'" "mksh -c 'rm y'" "ash -c 'rm y'" "yash
          "eval \"\$X\" rm y" "eval \"\$(true)\" rm y"; do
   expect "floor denies escaped/quoted/computed shell strings: $c" 2 "$BLOCK_MSG" pi_hook bash "$c"
 done
-for c in "bash -c 'grep rm file'" "bash -c 'echo rm && echo done'" "bash -lc 'ls -la'" \
-         "bash -c '\\ls'" "fish -c 'ls -la'"; do
-  expect "floor allows argument words and escaped harmless commands: $c" 0 "" pi_hook bash "$c"
+# the shell-string scan is one-sided on purpose: an argument that merely names a
+# denied command is over-blocked, because a missed name is a bypass
+for c in "bash -c 'grep rm file'" "bash -c 'echo rm && echo done'" "fish -C 'rm y'" \
+         "bash -c 'if rm y; then :; fi'" "bash -c '\\rm y'" "su -c \"r''m y\""; do
+  expect "floor denies every word of a shell string: $c" 2 "$BLOCK_MSG" pi_hook bash "$c"
+done
+for c in "bash -lc 'ls -la'" "bash -c '\\ls'" "fish -c 'ls -la'" "fish -C 'ls -la'"; do
+  expect "floor allows harmless shell strings: $c" 0 "" pi_hook bash "$c"
 done
 
 # Launcher options that take a value skip it, so the denied command after it is still

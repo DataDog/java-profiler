@@ -65,7 +65,7 @@ const LAUNCHERS: Record<string, Launcher> = {
   mksh: { flags: "eirsuvx", values: "c", shell: "c" },
   ash: { flags: "eirsuvx", values: "c", shell: "c" },
   yash: { flags: "eefgilnrsuvx", values: "c", shell: "c" },
-  fish: { flags: "dghiNnpqvV", values: "cC", shell: "c" },
+  fish: { flags: "dghiNnpqvV", values: "cC", shell: "cC" },
   sudo: { flags: "bEHiKknsSvVA", values: "gpurtTu", assigns: true, optional: "lhD",
     long: { login: "flag", shell: "flag", "preserve-env": "optional", edit: "flag",
       "reset-timestamp": "flag", validate: "flag", stdin: "flag", "non-interactive": "flag",
@@ -401,71 +401,35 @@ function launcherOption(spec: Launcher, word: string): { words: number; key?: st
   return { words: 1 };
 }
 
-// Split a shell command string the way sh reads command boundaries: quotes
-// concatenate (r''m is one word, rm), backslashes escape, and an unquoted ; & |
-// starts a new simple command. Only the first word of each segment is a command;
-// the rest are its arguments, so an argument that merely names a denied command
-// is not one. Command substitutions stay outside the floor, like computed words.
-function shellStringCommands(value: string): string[] {
-  const commands: string[] = [];
-  let current = "";
-  let quote: string | null = null;
-  let escaped = false;
-  // three states: afterSeparator (the next word is a command), collecting (inside
-  // the command word), done (only separators matter now)
-  let afterSeparator = true;
-  let collecting = false;
-  const push = () => {
-    if (current) commands.push(current);
-    current = "";
-    collecting = false;
-    afterSeparator = true;
-  };
-  for (let i = 0; i < value.length; i++) {
-    const ch = value[i]!;
-    if (escaped) {
-      if (collecting || afterSeparator) current += ch;
-      collecting = true;
-      afterSeparator = false;
-      escaped = false;
-      continue;
-    }
-    if (ch === "\\" && quote !== "'") {
-      escaped = true;
-      continue;
-    }
-    if (quote) {
-      if (ch === quote) quote = null;
-      else if (collecting || afterSeparator) current += ch;
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      if (collecting || afterSeparator) quote = ch;
-      continue;
-    }
-    if (ch === ";" || ch === "&" || ch === "|" || ch === "\n") {
-      push();
-      continue;
-    }
-    if (/\s/.test(ch)) {
-      collecting = false;
-      continue;
-    }
-    if (collecting || afterSeparator) {
-      current += ch;
-      collecting = true;
-      afterSeparator = false;
-    }
-  }
-  push();
-  return commands;
-}
-
+// A shell command string (sh/bash/zsh/dash/ksh/mksh/ash/yash/fish -c/-C, su -c,
+// flock -c, eval operands) is shell source, and full shell grammar cannot be
+// parsed statically here. The floor therefore fails closed: every word after
+// per-word quote removal and backslash unescaping is checked, so separators,
+// subshells and grammar cannot hide a denied command. The deliberate cost is an
+// over-block when an argument merely names a denied command (grep rm file); a
+// missed command name is a bypass, so the trade is one-sided.
 function deniedShellString(value: string, denied: Set<string>): string | undefined {
-  for (const command of shellStringCommands(value)) {
-    const base = basename(command);
+  for (const raw of value.split(/[\s;&|<>()]+/)) {
+    let word = "";
+    let escaped = false;
+    for (const ch of raw) {
+      if (escaped) {
+        word += ch;
+        escaped = false;
+        continue;
+      }
+      if (ch === "\\") {
+        escaped = true;
+        continue;
+      }
+      if (ch === "'" || ch === '"' || ch === "`") continue;
+      word += ch;
+    }
+    if (escaped) word += "\\";
+    if (!word) continue;
+    const command = basename(word);
+    if (denied.has(word)) return word;
     if (denied.has(command)) return command;
-    if (denied.has(base)) return base;
   }
   return undefined;
 }
