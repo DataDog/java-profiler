@@ -142,6 +142,16 @@ class DwarfParser {
         bool valid;
     };
 
+    // Outcome of parseExpression(): EXPR_OK carries the offset in `out`,
+    // EXPR_MALFORMED fails inside a well-framed payload (the rule stays),
+    // EXPR_TRUNCATED means the length or payload crossed the record end (the
+    // caller discards the record's rows).
+    enum ExpressionStatus {
+        EXPR_OK,
+        EXPR_MALFORMED,
+        EXPR_TRUNCATED
+    };
+
     static CieInfo defaultCieInfo() {
         return CieInfo{(u32)sizeof(instruction_t), -(int)sizeof(void*), false, false, false};
     }
@@ -200,18 +210,6 @@ class DwarfParser {
         return result;
     }
 
-    u32 getLeb() {
-        u32 result = 0;
-        for (u32 shift = 0; canRead(1) && shift < 32; shift += 7) {
-            u8 b = *_ptr++;
-            result |= (u32)(b & 0x7f) << shift;
-            if ((b & 0x80) == 0) {
-                break;
-            }
-        }
-        return result;
-    }
-
     // Record-bounded LEB128 reads of an image-supplied field. `end` is clamped to
     // _section_end on entry. The decode status is separate from the value: false
     // means no terminating byte lies before `end` within five bytes, or the
@@ -233,23 +231,6 @@ class DwarfParser {
         out = 0;
         _ptr = end;
         return false;
-    }
-
-    int getSLeb() {
-        int result = 0;
-        for (u32 shift = 0; canRead(1) && shift < 32; shift += 7) {
-            u8 b = *_ptr++;
-            // Compute in unsigned to avoid signed left-shift overflow (UB) for
-            // large shift values; the result is reinterpreted as signed below.
-            result |= (int)((u32)(b & 0x7f) << shift);
-            if ((b & 0x80) == 0) {
-                if ((b & 0x40) != 0 && (shift += 7) < 32) {
-                    result |= (int)(~0U << shift);
-                }
-                break;
-            }
-        }
-        return result;
     }
 
     // Signed counterpart of getLeb(end, out); same status and failure contract.
@@ -276,8 +257,15 @@ class DwarfParser {
         return false;
     }
 
-    void skipLeb() {
-        while (canRead(1) && (*_ptr++ & 0x80)) {}
+    // Record-bounded skip of an ignored LEB128 operand. Returns false when no
+    // terminating byte lies before `end`; _ptr is left at `end`.
+    bool skipLeb(const char* end) {
+        if (end > _section_end) end = _section_end;
+        while (_ptr < end) {
+            u8 b = *_ptr++;
+            if ((b & 0x80) == 0) return true;
+        }
+        return false;
     }
 
     // Advances _ptr by an image-supplied `len`, checked against `end` in integer
@@ -313,8 +301,14 @@ class DwarfParser {
     CieInfo parseCie();
     CieInfo resolveCie(const char* cie_ptr);
     void parseFde();
-    void parseInstructions(u32 loc, const char* end, const CieInfo& cie);
-    int parseExpression(const char *end);
+    // Returns false when the record is truncated mid-instruction: every row
+    // staged for it is discarded and no rule derived from it is published.
+    bool parseInstructions(u32 loc, const char* end, const CieInfo& cie);
+    ExpressionStatus parseExpression(const char *end, int &out);
+    // On a framing failure: logs, restores the row count staged by the current
+    // record to `base_count`, and returns false for
+    // `return discardTruncatedRecord(base_count)`.
+    bool discardTruncatedRecord(int base_count);
 
     void addRecord(u32 loc, u32 cfa_reg, int cfa_off, int fp_off, int pc_off, u32 flags);
     FrameDesc* addRecordRaw(u32 loc, int cfa, int fp_off, int pc_off, u32 flags);
