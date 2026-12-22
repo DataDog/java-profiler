@@ -226,9 +226,8 @@ fi
 if [ "$chaos_jar_ready" = 0 ]; then
   discard_chaos_jar || exit 1
   echo "chaos.jar not present — building inline"
-  # _JAVA_OPTIONS reaches every JVM after its command-line options, so a
-  # -Dorg.gradle.jvmargs in it can defeat the retry override; log only.
-  [ -z "${_JAVA_OPTIONS:-}" ] || echo "note: _JAVA_OPTIONS is set; its -D flags can override the retry heap" >&2
+  # A direct JVM heap flag can override the Gradle daemon's requested heap.
+  [ -z "${_JAVA_OPTIONS:-}" ] || echo "note: _JAVA_OPTIONS is set; a direct -Xmx can override the retry heap" >&2
   build_chaos_jar "" || rc=$?
   settle_chaos_build
 fi
