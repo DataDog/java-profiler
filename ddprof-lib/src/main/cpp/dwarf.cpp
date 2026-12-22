@@ -224,14 +224,15 @@ void DwarfParser::parseEhFrame(const char *eh_frame, size_t size) {
   _section_end = eh_frame + size;
   _ptr = eh_frame;
 
-  // CIE record starts seen by this scan, as section offsets. An FDE's backward
-  // reference must name one of them, so bytes inside another record that pass
-  // parseCie()'s field checks cannot publish rows. Sections hold a handful of
-  // CIEs; past the cap, further CIEs are skipped and references naming them
-  // resolve no FDEs.
-  static constexpr int kTrackedCieStarts = 256;  // linear-scan resource cutoff
-  ptrdiff_t cie_start_offs[kTrackedCieStarts];
+  // CIE record starts seen by this scan, as section offsets, grown by
+  // doubling. An FDE's backward reference must name one of them, so bytes
+  // inside another record that pass parseCie()'s field checks cannot publish
+  // rows. If the array cannot grow, tracking stops and further references are
+  // skipped: conservative, and unreachable for real sections.
+  ptrdiff_t *cie_start_offs =
+      static_cast<ptrdiff_t *>(malloc(64 * sizeof(ptrdiff_t)));
   int cie_start_count = 0;
+  int cie_start_capacity = cie_start_offs != NULL ? 64 : 0;
 
   // canRead(), not `_ptr + 4 <= _section_end`: a per-record `continue` can leave
   // _ptr at the section end, and forming _ptr + 4 from there is a pointer past
@@ -261,7 +262,15 @@ void DwarfParser::parseEhFrame(const char *eh_frame, size_t size) {
     u32 cie_id = get32();
 
     if (cie_id == 0) {
-      if (cie_start_count < kTrackedCieStarts) {
+      if (cie_start_count == cie_start_capacity) {
+        ptrdiff_t *grown = static_cast<ptrdiff_t *>(realloc(
+            cie_start_offs, cie_start_capacity * 2 * sizeof(ptrdiff_t)));
+        if (grown != NULL) {
+          cie_start_offs = grown;
+          cie_start_capacity *= 2;
+        }
+      }
+      if (cie_start_count < cie_start_capacity) {
         cie_start_offs[cie_start_count++] = record_start - _section_start;
       }
     } else {
@@ -320,6 +329,8 @@ void DwarfParser::parseEhFrame(const char *eh_frame, size_t size) {
 
     _ptr = record_end;
   }
+
+  free(cie_start_offs);
 
   if (_count > 1) {
     qsort(_table, _count, sizeof(FrameDesc), FrameDesc::comparator);

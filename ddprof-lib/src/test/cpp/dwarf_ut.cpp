@@ -1501,13 +1501,13 @@ TEST(DwarfEhFrame, FdeReferencingMidRecordFakeCieIsSkipped) {
     uint32_t good_fde_offset = static_cast<uint32_t>(buf.size());
     appendFdeWithInstructions(buf, 0, 100, ADVANCE_THEN_STATE_CHANGE);
     appendTerminator(buf);
-    DwarfParser* dwarf = parseBuf(buf);
-    EXPECT_EQ(dwarf->count(), 5);  // carrier 2 + good 3; the mid-record reference emits none
-    EXPECT_FALSE(hasLoc(dwarf->table(), dwarf->count(), bad_fde_offset + 8));
-    EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), carrier_offset + 8));
-    EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), good_fde_offset + 8 + 40));
-    free(dwarf->table());
-    delete dwarf;
+    const char* base = reinterpret_cast<const char*>(buf.data());
+    DwarfParser dwarf("test", base, base, buf.size());
+    EXPECT_EQ(dwarf.count(), 5);  // carrier 2 + good 3; the mid-record reference emits none
+    EXPECT_FALSE(hasLoc(dwarf.table(), dwarf.count(), bad_fde_offset + 8));
+    EXPECT_TRUE(hasLoc(dwarf.table(), dwarf.count(), carrier_offset + 8));
+    EXPECT_TRUE(hasLoc(dwarf.table(), dwarf.count(), good_fde_offset + 8 + 40));
+    free(dwarf.table());
 }
 
 // A block length within the record is skipped exactly: the 0x41 block bytes
