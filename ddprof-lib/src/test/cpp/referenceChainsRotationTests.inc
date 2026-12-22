@@ -1780,3 +1780,90 @@ TEST_F(ReferenceChainsBfsTest, FreshLanePopUsesIndexClassTagForQueuedEntries) {
 
     tracker->stop();
 }
+
+// Durable eviction must upgrade a queued first look that still carries the admission-time class
+// tag 0 from the index's sidecar BEFORE erasing that sidecar: the preserved turn is the holder's
+// only rotation walk (an evicted anchor has no fair-tier fallback), and a stale 0 would spend it
+// on the unresolvable shape fallback (reparented holders are selectable only through their class
+// shape). The stale state arises on the re-enlist path: the re-indexed tag's sidecar is created
+// fresh with the resolved tag while the preserved queue entry is PENDING, so no new push and no
+// indexAnchorForRotation() queue sync runs for it.
+TEST_F(ReferenceChainsBfsTest, DurableEvictionUpgradesQueuedOwnClassTagFromSidecar) {
+    Arguments args;
+    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=64"));
+    ReferenceChainTracker *tracker = ReferenceChainTracker::instance();
+    ASSERT_FALSE(tracker->start(args));
+    FrontierTable *frontier = tracker->frontierTable();
+
+    const size_t durable_cap = ReferenceChainsTestAccessor::kDurableAnchorIndexCap;
+    const size_t evict_batch = ReferenceChainsTestAccessor::kDurableAnchorEvictBatch;
+    const jlong resolved_class = -3401;
+    const jlong holder = 44001;
+    ReferenceChainsTestAccessor::primeClassShapeForTest(resolved_class, true);
+    // Reparented holder: the root-attached eligibility is gone, so selection goes through the
+    // class shape - the exact holder shape a stale 0 would strand.
+    ASSERT_TRUE(ReferenceChainsTestAccessor::insertFrontierEntry(
+        frontier, holder, 999, 1, FrontierEntryState::FRONTIER,
+        JVMTI_HEAP_REFERENCE_STACK_LOCAL));
+    ReferenceChainsTestAccessor::addToStaticAnchorIndexForTest(
+        holder, 0, JVMTI_HEAP_REFERENCE_STATIC_FIELD);
+    ASSERT_TRUE(ReferenceChainsTestAccessor::freshAnchorQueueContainsForTest(holder));
+    ASSERT_EQ(0, ReferenceChainsTestAccessor::freshQueueEntryOwnClassTagForTest(holder));
+
+    // Durable cap pressure evicts the oldest index entries first, and the holder is at the front.
+    auto admitFiller = [&](jlong tag) {
+        ASSERT_TRUE(ReferenceChainsTestAccessor::insertFrontierEntry(
+            frontier, tag, 0, 0, FrontierEntryState::FRONTIER,
+            JVMTI_HEAP_REFERENCE_STATIC_FIELD));
+        ReferenceChainsTestAccessor::addToStaticAnchorIndexForTest(
+            tag, -3402, JVMTI_HEAP_REFERENCE_STATIC_FIELD);
+    };
+    for (size_t i = 0; i < durable_cap; i++) {
+        admitFiller(45000 + (jlong)i);
+    }
+    EXPECT_FALSE(ReferenceChainsTestAccessor::anchorIndexContainsForTest(holder))
+        << "cap pressure must evict the oldest indexed holder";
+    EXPECT_TRUE(ReferenceChainsTestAccessor::freshAnchorQueueContainsForTest(holder))
+        << "durable eviction must preserve the queued first look";
+
+    // Re-enlist with the resolved class: the sidecar is created fresh with the resolved tag while
+    // the preserved queue entry is PENDING - no new push, no queue sync.
+    ReferenceChainsTestAccessor::addToStaticAnchorIndexForTest(
+        holder, resolved_class, JVMTI_HEAP_REFERENCE_STATIC_FIELD);
+    ASSERT_EQ(resolved_class,
+              ReferenceChainsTestAccessor::indexedAnchorClassTagForTest(holder));
+    ASSERT_TRUE(ReferenceChainsTestAccessor::freshAnchorQueueContainsForTest(holder));
+    ASSERT_EQ(0, ReferenceChainsTestAccessor::freshQueueEntryOwnClassTagForTest(holder))
+        << "precondition: the queued turn still carries the admission-time 0";
+
+    // More cap pressure: the fillers before the holder are evicted first, then the holder - this
+    // eviction must upgrade the queued turn from the sidecar before erasing it.
+    for (size_t i = 0;
+         i < durable_cap + evict_batch &&
+         ReferenceChainsTestAccessor::anchorIndexContainsForTest(holder);
+         i++) {
+        // The frontier table caps at 65536 slots (DEFAULT_REFERENCE_CHAINS_FRONTIER_CAP), so the
+        // filler tags must stay below it - 53200 + 9215 < 65536, and clear of the f-fillers.
+        admitFiller(53200 + (jlong)i);
+    }
+    ASSERT_FALSE(ReferenceChainsTestAccessor::anchorIndexContainsForTest(holder))
+        << "the second eviction round must reach the re-enlisted holder";
+    EXPECT_TRUE(ReferenceChainsTestAccessor::freshAnchorQueueContainsForTest(holder));
+    EXPECT_EQ(resolved_class,
+              ReferenceChainsTestAccessor::freshQueueEntryOwnClassTagForTest(holder))
+        << "eviction must write the sidecar's resolved tag into the preserved turn";
+
+    // The upgraded turn is spendable: the fresh lane selects the holder on the resolved shape
+    // even though the index metadata (sidecar) is gone.
+    std::vector<ReferenceChainsTestAccessor::FreshAnchor> fresh_picked;
+    std::vector<jlong> selected =
+        ReferenceChainsTestAccessor::collectStaticFieldAnchorsForRotationForTest(
+            1, &fresh_picked);
+    ASSERT_EQ(1u, selected.size());
+    EXPECT_EQ(holder, selected[0]);
+    ASSERT_EQ(1u, fresh_picked.size());
+    EXPECT_EQ(holder, fresh_picked[0].tag);
+    EXPECT_EQ(resolved_class, fresh_picked[0].own_class_tag);
+
+    tracker->stop();
+}
