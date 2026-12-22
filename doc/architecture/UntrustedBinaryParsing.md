@@ -20,8 +20,13 @@ index and LEB128 value read from the image is attacker-controlled.
    (`strtab +`, `_ptr +=`, `e_phoff`) and route or justify each hit.
 3. **Check decoded lengths before advancing.** Bound the length read and the subsequent
    advance by the earlier of the record end and section end. After decoding, compare the
-   length with the bytes remaining in that range. Reject the record if it does not fit.
-   Form the new pointer only after this check passes.
+   length with the bytes remaining in that range. Reject the record if it does not fit:
+   `DwarfParser::parseInstructions()` discards every row staged for the record and the
+   record's own rule, and parsing continues with the next record. Form the new pointer
+   only after this check passes. Every CFI operand read — not only expression lengths —
+   is bounded by the record, and a recognized rule is selected by the payload content,
+   not its length alone: `DW_CFA_def_cfa_expression` emits `DW_REG_PLT` only for the
+   exact expression binutils generates for PLT stubs.
 4. **A missing size needs an independent bound.** Use a fallback only if a validated
    enclosing range bounds the read. Otherwise log the missing size and skip the data.
    For example, the dynamic ELF parser skips symbols and imports when `DT_STRSZ` is absent or zero.
