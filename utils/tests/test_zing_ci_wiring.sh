@@ -272,9 +272,12 @@ case "$build_mode" in
     fi
     ;;
   project-pin)
-    effective=\$(sed -n 's/^org\.gradle\.jvmargs=//p' gradle.properties)
+    effective=\$(sed -n 's/^\(systemProp\.\)\{0,1\}org\.gradle\.jvmargs=//p' gradle.properties | tail -1)
     for opt in \${GRADLE_OPTS:-}; do
       case "\$opt" in -Dorg.gradle.jvmargs=*) effective=\${opt#*=} ;; esac
+    done
+    for arg in "\$@"; do
+      case "\$arg" in -Dorg.gradle.jvmargs=*) effective=\${arg#*=} ;; esac
     done
     printf '%s\n' "\$effective" >> "$record.jvmargs"
     [ "\$effective" = -Xmx2048m ] || exit 1
@@ -304,7 +307,7 @@ assert_eq 2 "$(invocations "$RECORD_ZING")" "failing Zing build is retried once"
 assert_eq "opts= args=:ddprof-stresstest:chaosJar -q --no-daemon" \
   "$(sed -n 1p "$RECORD_ZING" 2>/dev/null)" \
   "the first Zing build runs with the caller's original options"
-assert_eq "opts=-Dorg.gradle.jvmargs=-Xmx2048m args=:ddprof-stresstest:chaosJar -q --no-daemon" \
+assert_eq "opts= args=:ddprof-stresstest:chaosJar -q --no-daemon -Dorg.gradle.jvmargs=-Xmx2048m" \
   "$(sed -n 2p "$RECORD_ZING" 2>/dev/null)" \
   "the retry build gets the explicit heap, the right task, and --no-daemon"
 leftover_seen "$RECORD_ZING" \
@@ -314,8 +317,9 @@ leftover_seen "$RECORD_ZING" \
 [ -f "$MARKER_ZING" ] && pass || fail "the harness reached agent patching after the retry"
 
 # A caller org.gradle.jvmargs pin is overridden by the retry BY DESIGN — the
-# first build with that configuration already failed — and the caller's other
-# flags are preserved in the appended options. The override is logged on stderr.
+# first build with that configuration already failed. The override rides the
+# Gradle command line, which beats property, systemProp.* and GRADLE_OPTS pins;
+# the caller's GRADLE_OPTS itself is left untouched.
 RECORD_PIN="$TEMP_DIR/record-pin"
 REPO=$(build_harness_fixture "$RECORD_PIN" yes "$TEMP_DIR/marker-pin")
 rc=0
@@ -328,9 +332,9 @@ assert_eq 2 "$(invocations "$RECORD_PIN")" "a failed build is retried despite a 
 assert_eq "opts=-Dorg.gradle.jvmargs=-Xmx4g -XX:+HeapDumpOnOutOfMemoryError args=:ddprof-stresstest:chaosJar -q --no-daemon" \
   "$(sed -n 1p "$RECORD_PIN" 2>/dev/null)" \
   "the first attempt gets the caller's pin unchanged"
-assert_eq "opts=-Dorg.gradle.jvmargs=-Xmx4g -XX:+HeapDumpOnOutOfMemoryError -Dorg.gradle.jvmargs=-Xmx2048m args=:ddprof-stresstest:chaosJar -q --no-daemon" \
+assert_eq "opts=-Dorg.gradle.jvmargs=-Xmx4g -XX:+HeapDumpOnOutOfMemoryError args=:ddprof-stresstest:chaosJar -q --no-daemon -Dorg.gradle.jvmargs=-Xmx2048m" \
   "$(sed -n 2p "$RECORD_PIN" 2>/dev/null)" \
-  "the retry appends the 2 GiB heap after the caller's flags"
+  "the retry passes the 2 GiB heap as a Gradle argument, leaving GRADLE_OPTS untouched"
 grep -q "overrides any caller org.gradle.jvmargs" "$TEMP_DIR/pin-err.log" \
   && pass || fail "the retry logs that it overrides caller jvmargs"
 
@@ -348,6 +352,22 @@ assert_eq 2 "$(invocations "$RECORD_PROPS")" "a gradle.properties pin does not b
 assert_eq $'-Xmx1536m\n-Xmx2048m' "$(cat "$RECORD_PROPS.jvmargs" 2>/dev/null || true)" \
   "the first attempt uses the project pin and the retry overrides it"
 [ -f "$MARKER_PROPS" ] && pass || fail "the properties-pinned retry reaches agent patching"
+
+# A systemProp.org.gradle.jvmargs pin (system-property form) is overridden the
+# same way: the command-line -D wins over gradle.properties systemProp entries.
+RECORD_SYSPROP="$TEMP_DIR/record-sysprop"
+MARKER_SYSPROP="$TEMP_DIR/marker-sysprop"
+REPO=$(build_harness_fixture "$RECORD_SYSPROP" project-pin "$MARKER_SYSPROP")
+echo 'systemProp.org.gradle.jvmargs=-Xmx768m' > "$REPO/gradle.properties"
+rc=0
+env -i PATH="$ZING_FAKE_HOME/bin:/usr/bin:/bin" CHAOS_JDK=21-zing \
+  CHAOS_JDK_DIR="$TEMP_DIR/chaos-jdk-dest" \
+  bash "$REPO/utils/run-chaos-harness.sh" 10 profiler bogus >/dev/null 2>&1 || rc=$?
+assert_eq 1 "$rc" "the ALLOCATOR=bogus stop fires after the systemProp-pinned retry"
+assert_eq 2 "$(invocations "$RECORD_SYSPROP")" "a systemProp.* pin does not block the retry"
+assert_eq $'-Xmx768m\n-Xmx2048m' "$(cat "$RECORD_SYSPROP.jvmargs" 2>/dev/null || true)" \
+  "the first attempt uses the systemProp pin and the retry overrides it"
+[ -f "$MARKER_SYSPROP" ] && pass || fail "the systemProp-pinned retry reaches agent patching"
 
 # Zing + always-failing unpinned build: exactly one retry, the terminal
 # diagnostic on stderr, and no jar or stamp left behind (the fake gradlew
@@ -555,7 +575,7 @@ rc=0
 env -i PATH="$HOTSPOT_HOME/bin:/usr/bin:/bin" CHAOS_JDK=21.0.3-tem \
   bash "$REPO/utils/run-chaos-harness.sh" 10 profiler bogus >/dev/null 2>&1 || rc=$?
 assert_eq 1 "$rc" "the HotSpot retry hits the ALLOCATOR=bogus stop"
-assert_eq "opts=-Dorg.gradle.jvmargs=-Xmx2048m args=:ddprof-stresstest:chaosJar -q --no-daemon" \
+assert_eq "opts= args=:ddprof-stresstest:chaosJar -q --no-daemon -Dorg.gradle.jvmargs=-Xmx2048m" \
   "$(sed -n 2p "$RECORD_HS2" 2>/dev/null)" \
   "the retry follows a real failure on HotSpot too"
 [ -f "$MARKER_HS2" ] && pass || fail "the HotSpot retry reaches agent patching"

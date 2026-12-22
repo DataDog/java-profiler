@@ -160,11 +160,12 @@ build_chaos_jar() {
   set -m
   (
     cd "${ROOT}" || exit 1
-    if [ -n "$1" ]; then
-      export GRADLE_OPTS="${GRADLE_OPTS:+$GRADLE_OPTS }$1"
-    fi
+    # A heap override must ride the Gradle command line, not GRADLE_OPTS: a
+    # systemProp.org.gradle.jvmargs pin in gradle.properties can override a
+    # GRADLE_OPTS-provided -D (observed on Gradle 8.10.2); a command-line -D
+    # wins over both.
     # Do not leave a Gradle daemon competing with the chaos JVM for cgroup memory.
-    exec ./gradlew :ddprof-stresstest:chaosJar -q --no-daemon
+    exec ./gradlew :ddprof-stresstest:chaosJar -q --no-daemon ${1:+"$1"}
   ) &
   build_pid=$!
   case "$shell_flags" in *m*) ;; *) set +m ;; esac
@@ -225,6 +226,9 @@ fi
 if [ "$chaos_jar_ready" = 0 ]; then
   discard_chaos_jar || exit 1
   echo "chaos.jar not present — building inline"
+  # _JAVA_OPTIONS reaches every JVM after its command-line options, so a
+  # -Dorg.gradle.jvmargs in it can defeat the retry override; log only.
+  [ -z "${_JAVA_OPTIONS:-}" ] || echo "note: _JAVA_OPTIONS is set; its -D flags can override the retry heap" >&2
   build_chaos_jar "" || rc=$?
   settle_chaos_build
 fi
@@ -232,8 +236,9 @@ fi
 if [ "$chaos_jar_ready" = 0 ] && [ "$rc" -ne 0 ]; then
   # Retry once with a 2 GiB heap (the Zing test-JVM heap in ProfilerTestPlugin):
   # under Zing the default Gradle JVM OOMs applying kotlin-dsl in build-logic.
-  # The -D overrides any caller org.gradle.jvmargs by design — the first build
-  # with that configuration already failed — and the override is logged.
+  # The command-line -D beats any caller org.gradle.jvmargs (property,
+  # systemProp.* or GRADLE_OPTS) by design — that configuration already failed —
+  # and the override is logged.
   echo "chaos.jar still missing — retrying the build with a 2 GiB Gradle heap (overrides any caller org.gradle.jvmargs)" >&2
   rc=0
   build_chaos_jar "-Dorg.gradle.jvmargs=-Xmx2048m" || rc=$?
