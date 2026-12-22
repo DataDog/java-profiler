@@ -51,6 +51,11 @@ case "$1 $2" in
                https://github.com/*) url_repo=${3#https://github.com/}; url_repo=${url_repo%%/pull*} ;;
                */*) exit 1 ;;
              esac
+             # A bare ready resolves the PR from the invoking directory; $VIEW_ALT_DIR
+             # lets a test serve that directory a different PR than the session's.
+             if [ -n "$VIEW_ALT_DIR" ] && [ "$(pwd -P)" = "$(cd "$VIEW_ALT_DIR" && pwd -P)" ] && [ -n "$VIEW_ALT_HEAD" ]; then
+               echo "${VIEW_ALT_ID:-PRR_alt} $VIEW_ALT_NUMBER $VIEW_ALT_HEAD $VIEW_ALT_OID $VIEW_ALT_BASE https://github.com/${VIEW_ALT_REPO:-DataDog/java-profiler}/pull/$VIEW_ALT_NUMBER"; exit 0
+             fi
              if [ -n "$VIEW_REPO" ]; then
                if [ -n "$url_repo" ]; then
                  [ "$url_repo" = "$VIEW_REPO" ] || exit 1
@@ -59,7 +64,7 @@ case "$1 $2" in
                fi
              fi
              [ -n "$VIEW_ID" ] || VIEW_ID=PRR_stub
-             [ -n "$VIEW_HEAD" ] && echo "$VIEW_ID $VIEW_NUMBER $VIEW_HEAD $VIEW_OID $VIEW_BASE" && exit 0; exit 1 ;;
+             [ -n "$VIEW_HEAD" ] && echo "$VIEW_ID $VIEW_NUMBER $VIEW_HEAD $VIEW_OID $VIEW_BASE https://github.com/${VIEW_REPO:-DataDog/java-profiler}/pull/$VIEW_NUMBER" && exit 0; exit 1 ;;
   "api graphql") [ -n "$VIEW_GRAPHQL" ] || exit 1
                  if [ -n "$GRAPHQL_ID" ]; then
                    case "$*" in *"-f i=$GRAPHQL_ID"*) ;; *) exit 1 ;; esac
@@ -93,6 +98,7 @@ done
 printf '#!/bin/sh\n' > "$TEMP_DIR/nogh/gh" && chmod -x "$TEMP_DIR/nogh/gh"
 export PATH="$TEMP_DIR/bin:$PATH" GH_LOG="$TEMP_DIR/gh.log"
 export OPEN_PRS="" VIEW_HEAD="" VIEW_OID="" VIEW_BASE="" VIEW_REPO="" GH_FAIL="" DEFAULT_BRANCH="" NAME_FAIL="" NETWORK_ROOTS="" GRAPHQL_ID=""
+export VIEW_ALT_DIR="" VIEW_ALT_HEAD="" VIEW_ALT_OID="" VIEW_ALT_BASE="" VIEW_ALT_NUMBER="" VIEW_ALT_ID=""
 export VIEW_NUMBER="" VIEW_ID="" VIEW_GRAPHQL="" OWNER_NAME=""
 
 # Repo whose origin/main carries the gate scripts (in a second commit, $PRE_GATE being
@@ -505,8 +511,12 @@ WT_STALE=$(git rev-parse wt)
 (cd ../h-wt && git reset -q --hard "$WT_TIP")
 mkdir -p "$TEMP_DIR/elsewhere" && (cd "$TEMP_DIR/elsewhere" && git init -q)
 hook() {
-  python3 -c 'import json,sys; print(json.dumps({"cwd": sys.argv[2], "tool_input": {"command": sys.argv[1]}}))' \
-    "$1" "${2:-$PWD}" | CLAUDE_PROJECT_DIR=$PWD python3 .claude/hooks/require-fresh-review.py
+  python3 -c 'import json, sys
+payload = {"cwd": sys.argv[2], "tool_input": {"command": sys.argv[1]}}
+if sys.argv[3]:
+    payload["command_cwd"] = sys.argv[3]
+print(json.dumps(payload))' \
+    "$1" "${2:-$PWD}" "${3:-}" | CLAUDE_PROJECT_DIR=$PWD python3 .claude/hooks/require-fresh-review.py
 }
 STALE_MSG="Run the pre-pr-review skill"
 expect "hook ignores unrelated command" 0 "" hook "ls -la"
@@ -754,6 +764,31 @@ VIEW_NUMBER=12 VIEW_HEAD=wt VIEW_OID=$WT_TIP VIEW_BASE=main VIEW_GRAPHQL="$(gq 2
   expect "hook fails open when the description timestamp lacks a UTC designator" 0 "" hook "gh pr ready 12"
 VIEW_NUMBER=12 VIEW_HEAD=wt VIEW_OID=$WT_TIP VIEW_BASE=main \
   expect "hook fails open when the description probe fails" 0 "" hook "gh pr ready 12"
+# A bare ready resolves its PR from the directory gh runs in (payload command_cwd), so the
+# session-dir spawn of a workdir command must not judge the session branch's own PR.
+VIEW_NUMBER=40 VIEW_HEAD=feature VIEW_OID=$WT_STALE VIEW_BASE=main \
+  expect "hook judges a bare ready against the judged branch's own PR" 2 "$STALE_MSG" \
+  hook "gh pr ready"
+VIEW_NUMBER=40 VIEW_HEAD=feature VIEW_OID=$WT_STALE VIEW_BASE=main \
+  VIEW_ALT_DIR=$TEMP_DIR/h-wt VIEW_ALT_NUMBER=30 VIEW_ALT_HEAD=wt VIEW_ALT_OID=$WT_TIP VIEW_ALT_BASE=main \
+  GRAPHQL_ID=PRR_alt VIEW_GRAPHQL="$(gq 2020-01-01T00:00:00Z $WT_TIP 2020-01-01T00:00:00Z)" \
+  expect "hook resolves a bare ready from command_cwd, not the judged directory" 0 "" \
+  hook "gh pr ready" "$PWD" "$TEMP_DIR/h-wt"
+# gh resolved the command directory's PR in another repository: not this repo's policy,
+# even though that branch holds no review marker here.
+OLD_ORIGIN=$(git remote get-url origin)
+git remote set-url origin https://github.com/DataDog/java-profiler.git
+VIEW_NUMBER=40 VIEW_HEAD=feature VIEW_OID=$WT_STALE VIEW_BASE=main \
+  VIEW_ALT_DIR=$TEMP_DIR/h-wt VIEW_ALT_NUMBER=30 VIEW_ALT_HEAD=wt VIEW_ALT_OID=1234567890123456789012345678901234567890 VIEW_ALT_BASE=main \
+  VIEW_ALT_REPO=acme/widget \
+  expect "hook allows a bare ready whose resolved PR lives in another repository" 0 "" \
+  hook "gh pr ready" "$PWD" "$TEMP_DIR/h-wt"
+VIEW_NUMBER=40 VIEW_HEAD=feature VIEW_OID=$WT_STALE VIEW_BASE=main \
+  VIEW_ALT_DIR=$TEMP_DIR/h-wt VIEW_ALT_NUMBER=30 VIEW_ALT_HEAD=wt VIEW_ALT_OID=$WT_STALE VIEW_ALT_BASE=main \
+  VIEW_ALT_REPO=other-fork/java-profiler NETWORK_ROOTS="other-fork/java-profiler=datadog/java-profiler" \
+  expect "hook still judges a bare ready whose resolved PR shares the fork network" 2 "$STALE_MSG" \
+  hook "gh pr ready" "$PWD" "$TEMP_DIR/h-wt"
+git remote set-url origin "$OLD_ORIGIN"
 VIEW_NUMBER=12 VIEW_HEAD=wt VIEW_OID=$WT_TIP VIEW_BASE=main VIEW_GRAPHQL="$(gq not-a-date $WT_TIP 2020-01-01T00:00:00Z)" \
   expect "hook fails open when the description timestamp is unparseable" 0 "" hook "gh pr ready 12"
 VIEW_NUMBER=12 VIEW_HEAD=wt VIEW_OID=$WT_TIP VIEW_BASE=main VIEW_GRAPHQL="{\"data\":{\"node\":{\"lastEditedAt\":\"2019-06-01T00:00:00Z\",\"createdAt\":\"2018-01-01T00:00:00Z\",\"headRefOid\":\"$WT_TIP\",\"commits\":{\"nodes\":[]}}}}" \
@@ -895,7 +930,14 @@ printf 'no reference\n' > body.md
 expect "hook blocks a --body-file without a ticket" 2 "$TICKET_MSG" hook 'gh pr create --title Fix -F body.md'
 expect "hook lets --body-file override --body" 2 "$TICKET_MSG" \
   hook 'gh pr create --title Fix --body PROF-1 -F body.md'
-rm body.md
+mkdir body-workdir
+printf 'Fixes #12\n' > body-workdir/body.md
+expect "hook reads the body from command_cwd when the judged cwd's file has no ticket" 0 "" \
+  hook 'gh pr create --base main --title Fix --body-file body.md' "$PWD" "$PWD/body-workdir"
+expect "hook does not use a ticket from the judged cwd instead of command_cwd" 2 "$TICKET_MSG" \
+  hook 'gh pr create --base main --title Fix -F body.md' "$PWD/body-workdir" "$PWD"
+rm body.md body-workdir/body.md
+rmdir body-workdir
 expect "hook uses the last --body, as gh does" 2 "$TICKET_MSG" \
   hook 'gh pr create --title Fix --body PROF-1 --body Details'
 expect "hook blocks --fill when the commits have no ticket" 2 "$TICKET_MSG" hook 'gh pr create --fill'
