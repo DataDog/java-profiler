@@ -1,5 +1,5 @@
 /*
- * Copyright 2023 Datadog, Inc
+ * Copyright 2023, 2026, Datadog, Inc.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -20,6 +20,8 @@
 #include "arch.h"
 #include <cmath>
 
+class MallocTracerTestAccessor;
+
 /*
  * A simple implementation of a PID controller.
  * Heavily influenced by
@@ -36,6 +38,8 @@ private:
   double _avg_error;
   double _integral_value;
 
+  friend class MallocTracerTestAccessor;
+
   inline static double computeAlpha(float cutoff) {
     if (cutoff <= 0)
       return 1;
@@ -43,6 +47,9 @@ private:
     const double c = std::cos(2 * double(M_PI) * cutoff);
     return c - 1 + std::sqrt(c * c - 4 * c + 3);
   }
+
+  double computeInternal(u64 input, double time_delta_coefficient, bool bounded,
+                         double current_value, double min_value, double max_value);
 
 public:
   PidController(u64 target_per_second, double proportional_gain,
@@ -57,6 +64,12 @@ public:
         _integral_value(0) {}
 
   double compute(u64 input, double time_delta_seconds);
+
+  // Conditional-integration variant: like compute(), but the error is not
+  // integrated while the actuator value current - signal sits outside
+  // [min_value, max_value] and the error pushes further into the clamp.
+  double computeBounded(u64 input, double time_delta_seconds, double current_value,
+                        double min_value, double max_value);
 
   // Reset integrator/derivative state. Intended for tests and for cases where the
   // controller must start from a clean slate (e.g. a new profiling session on a

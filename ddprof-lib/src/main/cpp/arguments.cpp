@@ -444,6 +444,10 @@ Error Arguments::parse(const char *args) {
       _nativemem = value == NULL ? 0 : parseUnits(value, BYTES);
       if (_nativemem < 0) {
         msg = "nativemem must be >= 0";
+      } else if (_nativemem > (long)NATIVEMEM_MAX_INTERVAL) {
+        // Above the sampler's actuator ceiling the extra interval is unreachable;
+        // clamping here keeps the recorded settings equal to the effective interval.
+        _nativemem = (long)NATIVEMEM_MAX_INTERVAL;
       }
 
       CASE("arenawarn")

@@ -38,8 +38,19 @@ public:
   }
 };
 
+// Per-thread malloc sampling state (used by MallocTracer): only the owning
+// thread touches it, under CriticalSection, so no atomics. rng is 0 only while
+// clean; epoch carries the sampler session (0 = clean, live >= 1).
+struct MallocSamplerState {
+  u64 bytes_until_sample;
+  u64 rng;
+  u64 epoch;
+  u64 generating_interval;
+};
+
 class ProfiledThread : public ThreadLocalData {
   friend class ThreadLocalDataPool;
+  friend class MallocTracer;
 
   // PTHREAD_KEY_2NDLEVEL_SIZE is an internal macro set to 32 in the GNU C Library (glibc) NPTL
   // implementation. Slot indexes less than PTHREAD_KEY_2NDLEVEL_SIZE are pre-allocated.
@@ -96,6 +107,11 @@ private:
   // xorshift64 PRNG state for compile-time fault injection (faultInjection.h).
   // Per-thread, so the signal-path draw needs no lock/atomic; must never be 0.
   FAULT_INJECTION_ONLY(u64 _fi_rng;)
+  // Per-thread malloc sampling state (mallocTracer.h): only the owning thread
+  // touches it, under CriticalSection, so no atomics. rng is 0 only while
+  // clean; epoch carries the sampler session (0 = clean, live >= 1). Cleared
+  // as a unit in unclaimAndReset() so pool reuse yields a fresh stream.
+  MallocSamplerState _malloc_sampler;
 
   bool _otel_ctx_initialized;
   // alignas(8) + sizeof(OtelThreadContextRecord)==640 (multiple of 8) guarantee
@@ -112,6 +128,7 @@ private:
         _wall_epoch(0), _call_trace_id(0), _recording_epoch(0), _misc_flags(0),
         _park_block_token(0), _filter_slot_id(-1), _init_window(0),
         _signal_depth(0),
+        _malloc_sampler{},
         _otel_ctx_initialized(false),
         _otel_ctx_record{}, _otel_tag_encodings{}, _otel_local_root_span_id(0) {
 #ifdef __FAULT_INJECTION__
@@ -180,6 +197,17 @@ public:
   // for the pool-mediated equivalent).
   void unclaimAndResetForTest() { unclaimAndReset(); }
 
+  // Dirties the malloc-sampler countdown state so reset tests can observe
+  // unclaimAndReset() restoring it (threadLocalDataPool_ut.cpp).
+  void setMallocSamplerStateForTest(u64 countdown, u64 rng, u64 epoch, u64 interval) {
+    _malloc_sampler.bytes_until_sample = countdown;
+    _malloc_sampler.rng = rng;
+    _malloc_sampler.epoch = epoch;
+    _malloc_sampler.generating_interval = interval;
+  }
+  u64 mallocBytesUntilSampleForTest() const { return _malloc_sampler.bytes_until_sample; }
+  u64 mallocEpochForTest() const { return _malloc_sampler.epoch; }
+
   // Snapshot of every field unclaimAndReset() is responsible for, so a test
   // can assert its output matches a freshly-constructed instance's state.
   // _tid is deliberately excluded: it's reseeded by claimAcquire() on the
@@ -201,6 +229,7 @@ public:
     bool in_critical_section;
     bool otel_ctx_initialized;
     u64 otel_local_root_span_id;
+    MallocSamplerState malloc_sampler;
   };
 
   ResetStateForTest snapshotForTest() const {
@@ -211,7 +240,8 @@ public:
       __atomic_load_n(&_misc_flags, __ATOMIC_RELAXED),
       _park_block_token, _filter_slot_id, _init_window,
       __atomic_load_n(&_signal_depth, __ATOMIC_RELAXED),
-      _in_critical_section, _otel_ctx_initialized, _otel_local_root_span_id
+      _in_critical_section, _otel_ctx_initialized, _otel_local_root_span_id,
+      _malloc_sampler
     };
   }
 #endif

@@ -177,6 +177,7 @@ void ProfiledThread::unclaimAndReset() {
   _otel_ctx_initialized = false;
   _otel_ctx_record = {};
   _otel_local_root_span_id = 0;
+  _malloc_sampler = {};
   for (int index = 0; index < DD_TAGS_CAPACITY; index++) {
     _otel_tag_encodings[index] = 0;
   }

@@ -25,6 +25,7 @@
 #include "threadLocalData.inline.h"
 #include "tsc.h"
 #include "vmEntry.h"
+#include "xorshift.h"
 
 static void* (*_orig_malloc)(size_t);
 static void* (*_orig_calloc)(size_t, size_t);
@@ -78,12 +79,13 @@ extern "C" void* aligned_alloc_hook(size_t alignment, size_t size) {
     return ret;
 }
 
-volatile u64 MallocTracer::_interval;
-volatile u64 MallocTracer::_bytes_until_sample;
+alignas(DEFAULT_CACHE_LINE_SIZE) volatile u64 MallocTracer::_interval;
 u64 MallocTracer::_configured_interval;
-volatile u64 MallocTracer::_sample_count;
-volatile u64 MallocTracer::_last_config_update_ts;
+volatile u64 MallocTracer::_epoch;
 volatile bool MallocTracer::_running = false;
+alignas(DEFAULT_CACHE_LINE_SIZE) volatile u64 MallocTracer::_sample_count;
+volatile u64 MallocTracer::_last_config_update_ts;
+SpinLock MallocTracer::_pid_lock;
 PidController MallocTracer::_pid(MallocTracer::TARGET_SAMPLES_PER_WINDOW,
     31, 511, 3, MallocTracer::CONFIG_UPDATE_CHECK_PERIOD_SECS, 15);
 
@@ -93,10 +95,6 @@ bool MallocHooker::_initialized = false;
 MallocPatchEntry MallocHooker::_entries[MallocHooker::MAX_MALLOC_ENTRIES];
 int MallocHooker::_entry_count = 0;
 int MallocHooker::_kept_count = 0;
-// xoroshiro128+ PRNG state — shared, relaxed atomics.
-// Benign races are acceptable: occasional duplicate output is harmless
-// for a sampling PRNG and thread_local cannot be used on the malloc path.
-static u64 _xo_state[2];
 
 static pthread_t _current_thread;
 static volatile bool _nested_malloc = false;
@@ -178,19 +176,6 @@ static void resolveMallocSymbols() {
 
     sink = (intptr_t)p1 + (intptr_t)p2 + (intptr_t)p3 + (intptr_t)p4;
 }
-
-// Seed xoroshiro128+ state from a 64-bit value using splitmix64.
-static void splitmix64_seed(u64 seed) {
-    seed += 0x9e3779b97f4a7c15ULL;
-    seed = (seed ^ (seed >> 30)) * 0xbf58476d1ce4e5b9ULL;
-    seed = (seed ^ (seed >> 27)) * 0x94d049bb133111ebULL;
-    __atomic_store_n(&_xo_state[0], seed ^ (seed >> 31), __ATOMIC_RELAXED);
-    seed += 0x9e3779b97f4a7c15ULL;
-    seed = (seed ^ (seed >> 30)) * 0xbf58476d1ce4e5b9ULL;
-    seed = (seed ^ (seed >> 27)) * 0x94d049bb133111ebULL;
-    __atomic_store_n(&_xo_state[1], seed ^ (seed >> 31), __ATOMIC_RELAXED);
-}
-
 Error MallocHooker::initialize() {
     static const char* const RESOLUTION_ERROR =
         "Failed to resolve malloc symbols; native memory profiling unavailable";
@@ -241,10 +226,10 @@ Error MallocHooker::initialize() {
 
     if (candidate[0] == NULL) {
         // Required-resolution failure: same caching as before, but return
-        // before any commit, probe, mark or seed. With _orig_malloc NULL,
+        // before any commit, probe or mark. With _orig_malloc NULL,
         // patchLibraries() returns at its first line and the cached path
         // returns the resolution error forever, so no later code reads the
-        // other saved pointers, the marks or the PRNG seed. In particular
+        // other saved pointers or the marks. In particular
         // the nested probe no longer runs here: its temporary write can land
         // in the image that owns the posix_memalign target, which can be a
         // ddprof hook image.
@@ -253,7 +238,7 @@ Error MallocHooker::initialize() {
     }
 
     // Admission runs before any _orig_* write: a rejected start leaves every
-    // resolver field, the marks and the seed untouched.
+    // resolver field and the marks untouched.
     MallocAdmissionInput in;
     for (int op = 0; op < 5; op++) {
         for (int type = 0; type < NUM_IMPORT_TYPES; type++) in.current[op][type] = current[op][type];
@@ -288,7 +273,6 @@ Error MallocHooker::initialize() {
         },
         MARK_JAVA_PROFILER);
 
-    splitmix64_seed(TSC::ticks());
     _initialized = true;
     return Error::OK;
 }
@@ -459,38 +443,52 @@ void MallocHooker::sortEntriesByLibrary() {
 // patchLibraries() and unpatchLibraries() are per platform:
 // mallocTracer_linux.cpp and mallocTracer_macos.cpp.
 
-static inline u64 xo_rotl(u64 x, int k) {
-    return (x << k) | (x >> (64 - k));
+// Exponentially distributed countdown, mean interval, floor(raw) + 1: "size < countdown"
+// is the exact complement of P(X < size) = 1 - exp(-size / interval), even for 1-byte
+// allocations. Doubles above the u64 range saturate before the narrowing cast.
+u64 MallocTracer::poissonCountdown(u64& rng, u64 interval) {
+    double u = xorshift::toUnitDouble(xorshift::next(rng));
+    double raw = (double)interval * -log(u);
+    if (raw >= (double)UINT64_MAX) return UINT64_MAX;
+    return (u64)raw + 1;
 }
 
-u64 MallocTracer::nextPoissonInterval() {
-    // xoroshiro128+ — relaxed atomics tolerate benign races on the shared state.
-    u64 s0 = __atomic_load_n(&_xo_state[0], __ATOMIC_RELAXED);
-    u64 s1 = __atomic_load_n(&_xo_state[1], __ATOMIC_RELAXED);
-    u64 result = s0 + s1;
-    s1 ^= s0;
-    __atomic_store_n(&_xo_state[0], xo_rotl(s0, 55) ^ s1 ^ (s1 << 14), __ATOMIC_RELAXED);
-    __atomic_store_n(&_xo_state[1], xo_rotl(s1, 36), __ATOMIC_RELAXED);
-    double u = (double)(result >> 11) / (double)(1ULL << 53);
-    if (u < 1e-18) u = 1e-18;
-    return (u64)(__atomic_load_n(&_interval, __ATOMIC_ACQUIRE) * -log(u));
-}
-
-bool MallocTracer::shouldSample(size_t size) {
-    if (__atomic_load_n(&_interval, __ATOMIC_ACQUIRE) <= 1) return true;
-    while (true) {
-        u64 prev = __atomic_load_n(&_bytes_until_sample, __ATOMIC_RELAXED);
-        if (size < prev) {
-            if (__atomic_compare_exchange_n(&_bytes_until_sample, &prev, prev - size,
-                                            false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
-                return false;
-        } else {
-            u64 next = nextPoissonInterval();
-            if (__atomic_compare_exchange_n(&_bytes_until_sample, &prev, next,
-                                            false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
-                return true;
-        }
+// Per-thread Poisson sampling (HotSpot ThreadHeapSampler model): each thread runs an
+// independent exponential process over its allocated bytes, so the unsampled path
+// writes nothing shared; the caller's CriticalSection makes the plain fields race-free.
+bool MallocTracer::shouldSample(ProfiledThread* prof_thread, size_t size, u64 epoch, u64& sampled_interval) {
+    u64 interval = __atomic_load_n(&_interval, __ATOMIC_ACQUIRE);
+    if (interval <= 1) {
+        sampled_interval = interval;
+        return true;
     }
+    // Redraw before consuming bytes so the decision and weight use the same interval.
+    if (prof_thread->_malloc_sampler.epoch != epoch ||
+        prof_thread->_malloc_sampler.generating_interval != interval) {
+        if (prof_thread->_malloc_sampler.epoch != epoch) {
+            prof_thread->_malloc_sampler.rng = xorshift::seed(
+                (u64)(uintptr_t)prof_thread ^ ((u64)(u32)prof_thread->tid() << 32) ^ TSC::ticks(), epoch);
+            prof_thread->_malloc_sampler.epoch = epoch;
+        }
+        prof_thread->_malloc_sampler.bytes_until_sample = poissonCountdown(prof_thread->_malloc_sampler.rng, interval);
+        prof_thread->_malloc_sampler.generating_interval = interval;
+    }
+    u64 countdown = prof_thread->_malloc_sampler.bytes_until_sample;
+    sampled_interval = interval;
+    if (size < countdown) {
+        prof_thread->_malloc_sampler.bytes_until_sample = countdown - size;
+        return false;
+    }
+    prof_thread->_malloc_sampler.bytes_until_sample = poissonCountdown(prof_thread->_malloc_sampler.rng, interval);
+    return true;
+}
+
+// Horvitz-Thompson weight 1 / P(sampled). double keeps the small-size tail exact
+// where float underflows 1 - exp(-size / interval) to 0 and silently reports
+// weight 1.0 for sparse intervals.
+double MallocTracer::computeWeight(size_t size, u64 sampled_interval) {
+    if (size == 0 || sampled_interval <= 1) return 1.0;
+    return 1.0 / (1.0 - exp(-(double)size / (double)sampled_interval));
 }
 
 // acquireCurrent() runs before shouldSample() is checked, so every allocation
@@ -508,6 +506,7 @@ void MallocTracer::maybeRecord(void* ret, size_t size) {
     // recording memory was released since.
     const u32 session = Profiler::instance()->recordingSession();
     if (running() && ret && size) {
+        const u64 epoch = __atomic_load_n(&_epoch, __ATOMIC_ACQUIRE);
         // Even we are not in a signal handler, we cannot malloc or
         // we may get into indefinite loop
         ProfiledThread* prof_thread = ProfiledThread::acquireCurrent();
@@ -516,19 +515,25 @@ void MallocTracer::maybeRecord(void* ret, size_t size) {
             return;
         }
         CriticalSection cs(prof_thread);
-        if (cs.entered() && shouldSample(size)) {
-            recordMalloc(ret, size, prof_thread->tid(), session);
+        u64 sampled_interval = 0;
+        if (cs.entered() && shouldSample(prof_thread, size, epoch, sampled_interval)) {
+            recordMalloc(ret, size, prof_thread->tid(), session, epoch, sampled_interval);
         }
     }
 }
 
 void MallocTracer::updateConfiguration(u64 events, double time_coefficient) {
-    double signal = _pid.compute(events, time_coefficient);
-    int64_t new_interval = (int64_t)__atomic_load_n(&_interval, __ATOMIC_ACQUIRE) - (int64_t)signal;
+    // computeBounded freezes the integrator while the interval sits on one of the
+    // clamps below and the error pushes further into it, so quiet phases do not
+    // accrue integral debt a later burst unwinds as minutes of oversampling.
+    u64 interval = __atomic_load_n(&_interval, __ATOMIC_ACQUIRE);
+    double signal = _pid.computeBounded(events, time_coefficient, (double)interval,
+                                        (double)_configured_interval, (double)MAX_INTERVAL);
+    int64_t new_interval = (int64_t)interval - (int64_t)signal;
     if (new_interval < (int64_t)_configured_interval)
         new_interval = (int64_t)_configured_interval;
-    if (new_interval > (int64_t)(1ULL << 40))
-        new_interval = (int64_t)(1ULL << 40);
+    if (new_interval > (int64_t)MAX_INTERVAL)
+        new_interval = (int64_t)MAX_INTERVAL;
     __atomic_store_n(&_interval, (u64)new_interval, __ATOMIC_RELEASE);
 }
 
@@ -536,62 +541,80 @@ void MallocTracer::updateConfiguration(u64 events, double time_coefficient) {
 // run before this is reached so that unsampled allocations never pay for the
 // cost of recordMalloc itself. acquireCurrent()/CriticalSection are already
 // paid by then, since maybeRecord acquires them before checking shouldSample().
-void MallocTracer::recordMalloc(void* address, size_t size, int tid, u32 session) {
+void MallocTracer::recordMalloc(void* address, size_t size, int tid, u32 session, u64 epoch, u64 sampled_interval) {
     // maybeRecord() has already applied the shouldSample() gate and holds the
     // CriticalSection, so every call here is a real sampled allocation. Distinct
     // from event._start_time below: that is the event's own timestamp, this
     // measures what recording it costs.
     SAMPLER_PERF_PROBE(SP_NATIVEMEM);
 
-    u64 current_interval = __atomic_load_n(&_interval, __ATOMIC_ACQUIRE);
     MallocEvent event;
     event._start_time = TSC::ticks();
     event._address = (uintptr_t)address;
     event._size = size;
-    // _interval == 0 means sample every allocation; weight is 1.0.
-    if (size == 0 || current_interval <= 1) {
-        event._weight = 1.0f;
-    } else {
-        event._weight = (float)(1.0 / (1.0 - exp(-(double)size / (double)current_interval)));
-    }
+    event._weight = (float)computeWeight(size, sampled_interval);
 
     Profiler::instance()->recordSample(NULL, size, tid, BCI_NATIVE_MALLOC, 0, &event, nullptr,
                                        &session);
 
-    u64 current_samples = __atomic_add_fetch(&_sample_count, 1, __ATOMIC_RELAXED);
-    if ((current_samples % TARGET_SAMPLES_PER_WINDOW) == 0) {
-        u64 now = OS::nanotime();
-        u64 prev_ts = __atomic_load_n(&_last_config_update_ts, __ATOMIC_ACQUIRE);
-        u64 time_diff = now - prev_ts;
-        u64 check_period_ns = (u64)CONFIG_UPDATE_CHECK_PERIOD_SECS * 1000000000ULL;
-        if (time_diff > check_period_ns) {
-            if (__atomic_compare_exchange_n(&_last_config_update_ts, &prev_ts, now,
-                                           false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
-                __atomic_fetch_sub(&_sample_count, current_samples, __ATOMIC_RELEASE);
-                updateConfiguration(current_samples,
-                                    (double)check_period_ns / time_diff);
+    // A stop() or restart since the sample was taken: the callback belongs to
+    // the finished session, and its rate-control bookkeeping must not leak
+    // into the next one.
+    if (!running() || __atomic_load_n(&_epoch, __ATOMIC_ACQUIRE) != epoch) return;
+
+    // Pure counter: nothing depends on its ordering.
+    __atomic_add_fetch(&_sample_count, 1, __ATOMIC_RELAXED);
+    u64 now = OS::nanotime();
+    u64 prev_ts = __atomic_load_n(&_last_config_update_ts, __ATOMIC_ACQUIRE);
+    u64 check_period_ns = (u64)CONFIG_UPDATE_CHECK_PERIOD_SECS * 1000000000ULL;
+    if (now > prev_ts && now - prev_ts > check_period_ns) {
+        // tryLock, never lock: this runs in a malloc hook, and the holder may be
+        // start() on another thread. Manual pair, not a guard: no SpinLock guard
+        // expresses conditional acquisition; the single exit keeps unlock unconditional.
+        if (_pid_lock.tryLock()) {
+            // Re-check under the lock: a racing sampled thread may have won
+            // the window, and a start() may have bumped the epoch meanwhile.
+            prev_ts = __atomic_load_n(&_last_config_update_ts, __ATOMIC_ACQUIRE);
+            if (__atomic_load_n(&_epoch, __ATOMIC_ACQUIRE) == epoch &&
+                now > prev_ts && now - prev_ts > check_period_ns) {
+                // Relaxed is safe: the count only feeds the release store of
+                // _interval inside updateConfiguration().
+                u64 events = __atomic_exchange_n(&_sample_count, (u64)0, __ATOMIC_RELAXED);
+                __atomic_store_n(&_last_config_update_ts, now, __ATOMIC_RELEASE);
+                updateConfiguration(events, (double)check_period_ns / (now - prev_ts));
             }
+            _pid_lock.unlock();
         }
     }
 }
 
 Error MallocTracer::start(Arguments& args) {
-    _configured_interval = args._nativemem > 0 ? args._nativemem : 0;
-    __atomic_store_n(&_interval, _configured_interval, __ATOMIC_RELEASE);
-    __atomic_store_n(&_bytes_until_sample,
-                     _configured_interval > 1 ? nextPoissonInterval() : 0,
-                     __ATOMIC_RELEASE);
-    __atomic_store_n(&_sample_count, (u64)0, __ATOMIC_RELEASE);
-    // Clear accumulated integral/derivative so a fresh session is not biased by
-    // state from a prior one (relevant for tests that stop and restart the profiler).
-    _pid.reset();
-    __atomic_store_n(&_last_config_update_ts, OS::nanotime(), __ATOMIC_RELEASE);
-
-    // initialize() propagates the admission rejection, the indeterminacy
-    // error or the resolution failure; only an admitted (or admitted cached)
-    // start reaches the _running store.
+    // initialize() first, so an admission rejection, an indeterminacy error or
+    // a resolution failure leaves the sampler state of the previous session
+    // untouched.
     Error error = MallocHooker::initialize();
     if (error) return error;
+
+    // Safe to block: start() runs on a profiler control thread, not a malloc hook
+    // or signal handler, and holds no allocation inside the lock. Serializes the
+    // reset against a late sampled thread's updateConfiguration().
+    {
+        ExclusiveLockGuard pid_lock_guard(&_pid_lock);
+        // Clamp the floor to the actuator's upper bound: an unreachable configured
+        // floor would keep updateConfiguration() from ever reaching its own clamp.
+        // The argument parser clamps too; this covers callers that bypass it.
+        _configured_interval = std::min<u64>(args._nativemem > 0 ? args._nativemem : 0,
+                                             MallocTracer::MAX_INTERVAL);
+        __atomic_store_n(&_interval, _configured_interval, __ATOMIC_RELEASE);
+        __atomic_store_n(&_sample_count, (u64)0, __ATOMIC_RELEASE);
+        // Clear accumulated integral/derivative so a fresh session is not biased by
+        // state from a prior one (relevant for tests that stop and restart the profiler).
+        _pid.reset();
+        __atomic_store_n(&_last_config_update_ts, OS::nanotime(), __ATOMIC_RELEASE);
+        // Bumped under the lock so per-thread countdowns and bookkeeping re-validated
+        // against it cannot straddle the reset. 0 stays the clean sentinel.
+        __atomic_add_fetch(&_epoch, 1, __ATOMIC_RELEASE);
+    }
 
     // Enable recording before patching so a concurrent dlopen() during patchLibraries()
     // sees running()==true and patches the new library via installHooks().
