@@ -145,7 +145,8 @@ for c in "bash -c 'grep rm file'" "bash -c 'echo rm && echo done'" "fish -C 'rm 
          "watch --no-wrap 'rm y'" "watch -x rm y" \
          "bash -c \$'# don\\'t\nrm y'" \
          "bash -c 'echo \$#; rm y'" \
-         "bash -c \$'true;# don\\'t\nrm y'"; do
+         "bash -c \$'true;# don\\'t\nrm y'" \
+         "watch -nx 'foo;rm y'"; do
   expect "floor denies every word of a shell string: $c" 2 "$BLOCK_MSG" pi_hook bash "$c"
 done
 for c in "bash -lc 'ls -la'" "bash -c '\\ls'" "fish -c 'ls -la'" "fish -C 'ls -la'" \

@@ -344,6 +344,22 @@ ln -s . "$TEMP_REPO/rootalias2" && ln -s . "$TEMP_REPO/rootalias3"
 git -C "$TEMP_REPO" add rootalias2 rootalias3
 expect "checker: stacked root aliases stay bounded and clean" 0 "doc links: OK" \
   python3 "$TEMP_REPO/utils/check-doc-links.py" --root "$TEMP_REPO"
+# An alias expansion that outgrows its cap must fail the run instead of silently
+# reporting an existing target broken.
+python3 - "$TEMP_REPO" <<'PY'
+import importlib.util
+import sys
+spec = importlib.util.spec_from_file_location("cdl", sys.argv[1] + "/utils/check-doc-links.py")
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+m._EXPANSION_LIMIT = 3
+try:
+    m.listed_paths(sys.argv[1])
+except m.AliasExpansionLimit:
+    raise SystemExit(0)
+raise SystemExit("the alias expansion completed past its cap")
+PY
+if [ $? -eq 0 ]; then pass; else fail "checker: the alias expansion cap did not fail the run"; fi
 rm "$TEMP_REPO/rootalias" "$TEMP_REPO/rootalias2" "$TEMP_REPO/rootalias3" "$TEMP_REPO/rootlink.md" "$TEMP_REPO/rootdirlink.md"
 
 # --- F-6d43bf437ce2: the trailing slash is judged on the path component ---

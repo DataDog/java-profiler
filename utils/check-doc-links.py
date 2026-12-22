@@ -59,6 +59,7 @@ _WRITE_MAX_LINE_CHARS = 2048
 _GIT_TIMEOUT = 10
 _NESTING_LIMIT = 20
 _NESTING_PROBE_LIMIT = 100_000
+_EXPANSION_LIMIT = 100_000
 
 
 def is_markdown_name(name):
@@ -68,6 +69,11 @@ def is_markdown_name(name):
 
 class ParseLimit(Exception):
     """The document exceeds the parser's block-nesting limit and cannot be validated."""
+
+
+class AliasExpansionLimit(Exception):
+    """Directory-symlink alias expansion exceeded its bounded size: the path set is
+    incomplete and a verdict from it would silently misreport existing targets."""
 
 
 def markdown_parser(max_nesting=_NESTING_LIMIT):
@@ -375,7 +381,11 @@ def listed_paths(root, candidates=None):
                 if not other.startswith(prefix):
                     continue
                 merged = f"{name}/{other[len(prefix):]}"
-                if merged not in expanded and len(expanded) < 100_000:
+                if merged not in expanded:
+                    if len(expanded) >= _EXPANSION_LIMIT:
+                        raise AliasExpansionLimit(
+                            f"directory-symlink alias expansion exceeded {_EXPANSION_LIMIT} paths; "
+                            "the link check cannot complete for this checkout")
                     expanded.add(merged)
                     added = True
         if not added:
@@ -549,6 +559,9 @@ def main():
     except ParseLimit as exc:
         print(f"doc links: {exc.args[0]}: exceeds the parser's block-nesting limit; "
               "the document cannot be validated", file=sys.stderr)
+        return 2
+    except AliasExpansionLimit as exc:
+        print(f"doc links: {exc}", file=sys.stderr)
         return 2
     except (ImportError, OSError, ValueError, subprocess.CalledProcessError,
             subprocess.TimeoutExpired) as exc:

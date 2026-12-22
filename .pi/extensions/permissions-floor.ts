@@ -655,11 +655,17 @@ function deniedCall(args: Word[], denied: Set<string>): string | undefined {
         if (spec.execOptions) {
           // watch -x, -xt and --exec all switch the operand to a direct argument
           // vector; the flag char is lost from group keys, and the long name must
-          // match exactly rather than as a character run (--exact is not --exec)
+          // match exactly rather than as a character run (--exact is not --exec).
+          // A value-taking char ends the cluster: its operand is a value, not a
+          // flag (-nx sets -n to "x" and still runs the operand through the shell)
           const cluster = word.startsWith("--") ? "" : word.slice(1).split("=", 1)[0]!;
           const longName = word.startsWith("--") ? word.slice(2).split("=", 1)[0]! : "";
-          if ((cluster !== "" && [...cluster].some((c) => spec.flags.includes(c) && spec.execOptions!.includes(c))) ||
-              (longName !== "" && spec.execOptions.includes(longName))) {
+          let execFlag = false;
+          for (const c of cluster) {
+            if (spec.values.includes(c) || spec.optional?.includes(c)) break;
+            if (spec.execOptions!.includes(c)) execFlag = true;
+          }
+          if (execFlag || (longName !== "" && spec.execOptions.includes(longName))) {
             execMode = true;
           }
         }
