@@ -510,7 +510,9 @@ def main():
     if not gated:
         return 0
     project = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
-    top = git_out(["rev-parse", "--show-toplevel"], payload.get("cwd") or os.getcwd())
+    cwd = payload.get("cwd") or os.getcwd()
+    command_cwd = payload.get("command_cwd") or cwd
+    top = git_out(["rev-parse", "--show-toplevel"], cwd)
     common = top and git_out(["rev-parse", "--path-format=absolute", "--git-common-dir"], top)
     if not common or common != git_out(["rev-parse", "--path-format=absolute",
                                         "--git-common-dir"], project):
@@ -539,8 +541,7 @@ def main():
             reason = evaluate(source, top, sub, args, command, m.group(0))
             if not reason and sub == "create":
                 # From the flags to the end: a quoted body may span lines.
-                reason = ticket_reason(top, payload.get("cwd") or os.getcwd(),
-                                       command[m.start(2):], policy_commit)
+                reason = ticket_reason(top, command_cwd, command[m.start(2):], policy_commit)
         if reason:
             print("Blocked `gh pr %s`: %s" % (sub, reason), file=sys.stderr)
             return 2

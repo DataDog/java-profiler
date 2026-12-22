@@ -75,9 +75,10 @@ export interface HookOutcome {
   reason: string;
 }
 
-// Runs one .claude/hooks script with the payload on stdin. The payload's `cwd`
-// names the directory the hook's git commands run in; repoRoot is the repository
-// scope the hook gets as CLAUDE_PROJECT_DIR and the hook process's spawn cwd.
+// `cwd` is the directory being judged; `command_cwd`, when supplied, is where
+// the shell resolves relative arguments. The hook runs in repoRoot with
+// CLAUDE_PROJECT_DIR set to repoRoot.
+//
 // Synchronous on purpose: the hook decides on git state that must not move under
 // the call, and the timeout bounds the wait. Exit 2 blocks the call with the
 // hook's stderr as the reason; any other outcome (including a spawn failure or
@@ -125,12 +126,14 @@ export function toolPaths(tool: string, input: Record<string, unknown>): string[
   return typeof path === "string" && path ? [path] : [];
 }
 
-// Appends note to a tool result the model reads: an array `content` of parts by
-// pushing a text part, else a string `output` in place. V2 delivers `content` to
-// the model and keeps `output` as the machine value, so `content` wins when a
-// result carries both. Returns true when the shape was one of the two known ones
-// and the note landed.
+// V2 delivers `content` to the model and keeps `output` as the machine value.
+// Prefer text or parts in `content`, falling back to V1's string `output`.
+// Returns true only when the note landed.
 export function appendToResult(target: Record<string, any>, note: string): boolean {
+  if (typeof target?.content === "string") {
+    target.content += note;
+    return true;
+  }
   if (Array.isArray(target?.content)) {
     target.content.push({ type: "text", text: note });
     return true;

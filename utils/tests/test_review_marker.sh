@@ -505,8 +505,12 @@ WT_STALE=$(git rev-parse wt)
 (cd ../h-wt && git reset -q --hard "$WT_TIP")
 mkdir -p "$TEMP_DIR/elsewhere" && (cd "$TEMP_DIR/elsewhere" && git init -q)
 hook() {
-  python3 -c 'import json,sys; print(json.dumps({"cwd": sys.argv[2], "tool_input": {"command": sys.argv[1]}}))' \
-    "$1" "${2:-$PWD}" | CLAUDE_PROJECT_DIR=$PWD python3 .claude/hooks/require-fresh-review.py
+  python3 -c 'import json, sys
+payload = {"cwd": sys.argv[2], "tool_input": {"command": sys.argv[1]}}
+if sys.argv[3]:
+    payload["command_cwd"] = sys.argv[3]
+print(json.dumps(payload))' \
+    "$1" "${2:-$PWD}" "${3:-}" | CLAUDE_PROJECT_DIR=$PWD python3 .claude/hooks/require-fresh-review.py
 }
 STALE_MSG="Run the pre-pr-review skill"
 expect "hook ignores unrelated command" 0 "" hook "ls -la"
@@ -895,7 +899,14 @@ printf 'no reference\n' > body.md
 expect "hook blocks a --body-file without a ticket" 2 "$TICKET_MSG" hook 'gh pr create --title Fix -F body.md'
 expect "hook lets --body-file override --body" 2 "$TICKET_MSG" \
   hook 'gh pr create --title Fix --body PROF-1 -F body.md'
-rm body.md
+mkdir body-workdir
+printf 'Fixes #12\n' > body-workdir/body.md
+expect "hook reads the body from command_cwd when the judged cwd's file has no ticket" 0 "" \
+  hook 'gh pr create --base main --title Fix --body-file body.md' "$PWD" "$PWD/body-workdir"
+expect "hook does not use a ticket from the judged cwd instead of command_cwd" 2 "$TICKET_MSG" \
+  hook 'gh pr create --base main --title Fix -F body.md' "$PWD/body-workdir" "$PWD"
+rm body.md body-workdir/body.md
+rmdir body-workdir
 expect "hook uses the last --body, as gh does" 2 "$TICKET_MSG" \
   hook 'gh pr create --title Fix --body PROF-1 --body Details'
 expect "hook blocks --fill when the commits have no ticket" 2 "$TICKET_MSG" hook 'gh pr create --fill'

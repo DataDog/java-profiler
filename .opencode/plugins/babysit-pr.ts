@@ -21,10 +21,10 @@ function prefilter(command: string): boolean {
   return /\bgh\b/.test(joined) && /\bpr\s+(create|new)\b/.test(joined);
 }
 
-// A result's text: a string `output` when the tool declared one, else the text
-// parts of its `content` array. Both shapes occur across OpenCode versions.
+// Use string `output` for stdout when present, otherwise read `content`.
 function resultText(result: Record<string, any> | undefined): string {
   if (typeof result?.output === "string") return result.output;
+  if (typeof result?.content === "string") return result.content;
   if (Array.isArray(result?.content)) {
     return result.content
       .map((part: any) => (part && part.type === "text" && typeof part.text === "string" ? part.text : ""))
@@ -84,13 +84,15 @@ export default {
     const hook = join(root, ".claude", "hooks", "babysit-pr.py");
     const MAX_TRACKED_CALLS = 256;
     const commands = new Map<string, { command: string; cwd: string }>();
-    const keyOf = (sessionID: unknown, callID: unknown): string => `${String(sessionID ?? "")}\n${String(callID ?? "")}`;
+    const keyOf = (event: { id?: unknown; sessionID?: unknown }): string | undefined =>
+      typeof event.id === "string" && event.id ? JSON.stringify([event.sessionID, event.id]) : undefined;
     await ctx.tool.hook("execute.before", async (raw: unknown) => {
-      const event = raw as { tool?: unknown; sessionID?: unknown; callID?: unknown; input?: { command?: unknown; workdir?: unknown } };
+      const event = raw as { tool?: unknown; sessionID?: unknown; id?: unknown; input?: { command?: unknown; workdir?: unknown } };
       if (!isShellTool(event?.tool)) return;
       const command = String(event?.input?.command ?? "");
       if (!command || !prefilter(command)) return;
-      const key = keyOf(event?.sessionID, event?.callID);
+      const key = keyOf(event);
+      if (key === undefined) return;
       commands.delete(key);
       commands.set(key, { command, cwd: effectiveWorkdir(session, event?.input?.workdir) });
       while (commands.size > MAX_TRACKED_CALLS) commands.delete(commands.keys().next().value!);
@@ -99,20 +101,16 @@ export default {
       const event = raw as {
         tool?: unknown;
         sessionID?: unknown;
-        callID?: unknown;
+        id?: unknown;
         input?: { command?: unknown; workdir?: unknown };
         result?: Record<string, any>;
         status?: unknown;
       };
       if (!isShellTool(event?.tool)) return;
-      if (event?.status === "error") {
-        // A failed command (e.g. "a pull request for branch ... already exists") is
-        // not this run's creation — never a trigger.
-        commands.delete(keyOf(event?.sessionID, event?.callID));
-        return;
-      }
-      const key = keyOf(event?.sessionID, event?.callID);
-      const remembered = commands.get(key);
+      const key = keyOf(event);
+      const remembered = key === undefined ? undefined : commands.get(key);
+      if (key !== undefined) commands.delete(key);
+      if (event.status === "error") return; // a failed command cannot have created this PR
       const command = typeof event?.input?.command === "string" && event.input.command
         ? event.input.command
         : remembered?.command ?? "";
@@ -121,7 +119,6 @@ export default {
       const cwd = typeof event?.input?.workdir === "string" && event.input.workdir
         ? effectiveWorkdir(session, event.input.workdir)
         : remembered?.cwd ?? session;
-      commands.delete(key);
       if (!command || !prefilter(command)) return;
       if (!existsSync(hook)) return; // a checkout from before the trigger
       const payload = {
@@ -131,8 +128,6 @@ export default {
       };
       const outcome = runHook(hook, root, payload);
       if (!outcome.blocked || !outcome.reason) return;
-      // Append the hook's instruction to the result the model reads: an array
-      // `content` of parts by pushing a text part, else a string `output` in place.
       if (event?.result) appendToResult(event.result, "\n" + outcome.reason);
     });
   },

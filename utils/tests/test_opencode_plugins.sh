@@ -36,7 +36,7 @@ cat > "$TEMP_DIR/driver.mjs" <<'EOF'
 // usage: node --experimental-strip-types --no-warnings driver.mjs <v1|v2> <plugin.ts> <scenario.json>
 // Environment: OC_ROOT is the checkout top (V1 worktree, V2 project directory); OC_SESSION
 // is the session directory (V1 directory, V2 location.directory), default OC_ROOT. Shell
-// inputs may carry "workdir".
+// inputs may carry "workdir". V1 uses `callID`; V2 uses `id` instead (`null` omits it).
 // Scenario ops:
 //   {"op":"before","tool":"bash","input":{"command":"..."},"sessionID":"s","callID":"c"}
 //   {"op":"after","tool":"read","input":{...},"result":{...},"sessionID":"s","callID":"c","status":"completed"}
@@ -107,25 +107,26 @@ if (mode === "v1") {
   };
   await mod.default.setup(ctx);
   for (const step of scenario) {
+    const call = { tool: step.tool, sessionID: SESSION(step.sessionID), id: step.id === null ? undefined : CALL(step.id) };
     if (step.op === "before") {
       try {
-        await hooks["execute.before"]({ tool: step.tool, sessionID: SESSION(step.sessionID), callID: CALL(step.callID), input: step.input ?? {} });
+        await hooks["execute.before"]({ ...call, input: step.input ?? {} });
         results.push({ op: "before", outcome: "allow" });
       } catch (e) {
         results.push({ op: "before", outcome: "block", message: String(e.message ?? e) });
       }
     } else if (step.op === "after") {
       const result = typeof step.result === "string" ? { output: step.result } : structuredClone(step.result ?? {});
-      await hooks["execute.after"]({
-        tool: step.tool, sessionID: SESSION(step.sessionID), callID: CALL(step.callID),
-        input: step.input ?? {}, result, status: step.status ?? "completed",
-      });
-      // V2 delivers `content` to the model and keeps `output` as the machine value, so
-      // the model-facing text prefers `content` when a result carries both.
-      const text = Array.isArray(result.content)
-        ? result.content.filter((p) => p?.type === "text").map((p) => p.text).join("\n")
-        : typeof result.output === "string" ? result.output : "";
-      results.push({ op: "after", outcome: "ok", text });
+      const originalOutput = JSON.stringify(result.output);
+      await hooks["execute.after"]({ ...call, input: step.input, result, status: step.status ?? "completed" });
+      // V2 keeps `output` as the machine value; the model reads `content`.
+      let text = typeof result.output === "string" ? result.output : "";
+      if (typeof result.content === "string") text = result.content;
+      else if (Array.isArray(result.content)) {
+        text = result.content.filter((p) => p?.type === "text").map((p) => p.text).join("\n");
+      }
+      const outputUnchanged = JSON.stringify(result.output) === originalOutput;
+      results.push({ op: "after", outcome: "ok", text, outputUnchanged });
     } else if (step.op === "event") {
       queue.push({ type: step.name, data: { sessionID: SESSION(step.sessionID) } });
       if (wake) { const w = wake; wake = null; w(); }
@@ -139,6 +140,19 @@ if (mode === "v1") {
 }
 console.log(JSON.stringify(results));
 EOF
+
+# The frontmatter keys differ, but the trusted worker policy and duties must agree.
+agent_body() { awk '/^---$/ { section++; next } section >= 2' "$1"; }
+agent="$ROOT/.opencode/agents/babysit-pr.md"
+for harness in .claude .pi; do
+  sibling="$ROOT/$harness/agents/babysit-pr.md"
+  if diff -u <(agent_body "$sibling") <(agent_body "$agent") \
+     && diff -u <(grep '^description:' "$sibling") <(grep '^description:' "$agent"); then
+    pass
+  else
+    fail "OpenCode babysitter instructions differ from $harness"
+  fi
+done
 
 # --- Option A offline seed shape (the repo copy, not the throwaway one) ---
 if node -e '
@@ -157,7 +171,7 @@ mkdir -p "$REPO" && cd "$REPO"
 git init -q -b main
 git config user.email t@example.com && git config user.name t
 mkdir -p utils .claude/hooks .agents .opencode/plugins .opencode/lib \
-  ddprof-lib/src/main/cpp ddprof-lib/src/main/java ddprof-lib/src/test/fuzz .knowledgebase/memories
+  ddprof-lib/src/main/cpp ddprof-lib/src/main/java ddprof-lib/src/test/cpp ddprof-lib/src/test/fuzz .knowledgebase/memories
 cp "$ROOT"/utils/gradle-command-policy.py "$ROOT"/utils/knowledgebase-write-policy.py \
    "$ROOT"/utils/review-marker.py utils/
 cp "$ROOT"/.claude/hooks/*.py .claude/hooks/
@@ -287,6 +301,9 @@ for mode in v1 v2; do
   expect_step "blocks pr create for an unreviewed workdir worktree" "$mode" require-fresh-review.ts \
     "[{\"op\":\"before\",\"tool\":\"$shell_tool\",\"input\":{\"command\":\"gh pr create --fill\",\"workdir\":\"$OTHER_WT\"}}]" \
     0 message "$STALE"
+  OC_SESSION="$OTHER_WT" expect_step "a fresh workdir does not excuse a stale session marker" "$mode" require-fresh-review.ts \
+    "[{\"op\":\"before\",\"tool\":\"$shell_tool\",\"input\":{\"command\":\"gh pr create --fill\",\"workdir\":\"$REPO\"}}]" \
+    0 message "$STALE"
   expect_step "passes pr create for the reviewed checkout named by workdir" "$mode" require-fresh-review.ts \
     "[{\"op\":\"before\",\"tool\":\"$shell_tool\",\"input\":{\"command\":\"gh pr create --fill\",\"workdir\":\"$REPO\"}}]" \
     0 outcome allow
@@ -375,6 +392,19 @@ expect_step "v2 content+output injection keeps the original text part" v2 native
 expect_step "v2 content+output delivery is not re-injected on a later read" v2 native-agents.ts \
   '[{"op":"after","tool":"read","input":{"filePath":"'"$CPP_FILE"'"},"result":'"$BOTH_RESULT"',"sessionID":"s","callID":"c1"},{"op":"after","tool":"read","input":{"filePath":"'"$CPP_FILE"'"},"result":'"$BOTH_RESULT"',"sessionID":"s","callID":"c2"}]' \
   1 text ORIGINAL
+# V2 text read/patch results carry string content and structured output.
+TEXT_RESULT='{"content":"ORIGINAL","output":{"metadata":{"value":"MACHINE"}}}'
+for args in \
+  '"tool":"read","input":{"filePath":"ddprof-lib/src/test/cpp/a.cpp"}' \
+  '"tool":"patch","input":{"patchText":"*** Update File: ddprof-lib/src/test/cpp/a.cpp\n@@"}'; do
+  scenario='[{"op":"after",'"$args"',"result":'"$TEXT_RESULT"'}]'
+  expect_step "v2 string content keeps the original text" v2 native-agents.ts \
+    "$scenario" 0 text ORIGINAL
+  expect_step "v2 string content includes the shared instructions" v2 native-agents.ts \
+    "$scenario" 0 text "NATIVE-RULES-TOKEN"
+  expect_step "v2 string content delivery leaves machine output unchanged" v2 native-agents.ts \
+    "$scenario" 0 outputUnchanged true
+done
 expect_step "a second read does not re-inject" v1 native-agents.ts \
   "[$(read_covered),{\"op\":\"after\",\"tool\":\"read\",\"input\":{\"filePath\":\"$CPP_FILE\"},\"result\":{\"output\":\"ORIGINAL\"},\"sessionID\":\"s\",\"callID\":\"c2\"}]" \
   1 text ORIGINAL
@@ -456,7 +486,7 @@ done
 expect_step "v1 triggers on a created PR URL" v1 babysit-pr.ts \
   "[$(after_trigger bash "{\"output\":\"$PR_URL_LINE\"}")]" 0 text "Babysit-pr trigger: pull request #123"
 expect_step "v2 triggers with the command from the before hook" v2 babysit-pr.ts \
-  "[{\"op\":\"before\",\"tool\":\"shell\",\"input\":{\"command\":\"gh pr create --fill\"},\"sessionID\":\"s\",\"callID\":\"c\"},$(after_trigger shell "{\"output\":\"$PR_URL_LINE\"}")]" \
+  "[{\"op\":\"before\",\"tool\":\"shell\",\"input\":{\"command\":\"gh pr create --fill\"},\"id\":\"c\"},{\"op\":\"after\",\"tool\":\"shell\",\"id\":\"c\",\"result\":{\"output\":\"$PR_URL_LINE\"}}]" \
   1 text "Babysit-pr trigger: pull request #123"
 expect_step "v2 triggers with the command from the after input" v2 babysit-pr.ts \
   "[$(after_trigger shell "{\"output\":\"$PR_URL_LINE\"}")]" 0 text "Babysit-pr trigger: pull request #123"
@@ -466,6 +496,9 @@ expect_step "v2 array content result gets the trigger" v2 babysit-pr.ts \
 expect_step "v2 trigger keeps the original text part" v2 babysit-pr.ts \
   "[$(after_trigger shell "{\"content\":[{\"type\":\"text\",\"text\":\"$PR_URL_LINE\"}]}")]" \
   0 text "$PR_URL_LINE"
+expect_step "v2 string content with structured output gets the trigger" v2 babysit-pr.ts \
+  "[$(after_trigger shell "{\"content\":\"$PR_URL_LINE\",\"output\":{\"metadata\":{}}}")]" \
+  0 text "Babysit-pr trigger: pull request #123"
 # The workdir is the payload cwd: a checkout subdirectory still triggers, a directory
 # outside any checkout does not; V2 reuses the workdir the before hook saw.
 for mode in v1 v2; do
@@ -494,6 +527,23 @@ done
 expect_step "v2 reuses the workdir the before hook saw" v2 babysit-pr.ts \
   "[{\"op\":\"before\",\"tool\":\"shell\",\"input\":{\"command\":\"gh pr create --fill\",\"workdir\":\"$OUTSIDE\"},\"sessionID\":\"s\",\"callID\":\"c\"},{\"op\":\"after\",\"tool\":\"shell\",\"sessionID\":\"s\",\"callID\":\"c\",\"result\":{\"output\":\"$PR_URL_LINE\"}}]" \
   1 text "$PR_URL_LINE"
+# Overlapping V2 calls in one session must not consume each other's workdir.
+scenario="[
+  {\"op\":\"before\",\"tool\":\"shell\",\"id\":\"inside\",\"input\":{\"command\":\"gh pr create --fill\"}},
+  {\"op\":\"before\",\"tool\":\"shell\",\"id\":\"outside\",\"input\":{\"command\":\"gh pr create --fill\",\"workdir\":\"$OUTSIDE\"}},
+  {\"op\":\"after\",\"tool\":\"shell\",\"id\":\"inside\",\"result\":{\"output\":\"$PR_URL_LINE\"}},
+  {\"op\":\"after\",\"tool\":\"shell\",\"id\":\"outside\",\"result\":{\"output\":\"$PR_URL_LINE\"}}
+]"
+expect_step "v2 overlapping commands keep their workdir by event id" v2 babysit-pr.ts \
+  "$scenario" 2 text "Babysit-pr trigger: pull request #123"
+got=$(oc v2 babysit-pr.ts "$scenario")
+if [ "$(ocjson "$got" 3 text)" = "$PR_URL_LINE" ]; then pass; else fail "v2 outside call unexpectedly triggered"; fi
+scenario="[
+  {\"op\":\"before\",\"tool\":\"shell\",\"id\":null,\"input\":{\"command\":\"gh pr create --fill\"}},
+  {\"op\":\"after\",\"tool\":\"shell\",\"id\":null,\"result\":{\"output\":\"$PR_URL_LINE\"}}
+]"
+got=$(oc v2 babysit-pr.ts "$scenario")
+if [ "$(ocjson "$got" 1 text)" = "$PR_URL_LINE" ]; then pass; else fail "v2 call without an id reused pending state"; fi
 expect_step "a foreign-repo URL does not trigger" v1 babysit-pr.ts \
   "[$(after_trigger bash '{"output":"https://github.com/datadog/speedlab/pull/5"}')]" \
   0 text "https://github.com/datadog/speedlab/pull/5"
@@ -549,11 +599,11 @@ fi
 node -e '
 const fs = require("fs");
 const steps = [];
-for (let i = 0; i < 257; i++) steps.push({op: "before", tool: "shell", input: {command: "gh pr create --fill"}, sessionID: "s", callID: "c" + i});
+for (let i = 0; i < 257; i++) steps.push({op: "before", tool: "shell", input: {command: "gh pr create --fill"}, sessionID: "s", id: "c" + i});
 // c0 was evicted: the after hook falls back to an empty command and never spawns.
-steps.push({op: "after", tool: "shell", sessionID: "s", callID: "c0", result: {output: "https://github.com/datadog/java-profiler/pull/123"}});
+steps.push({op: "after", tool: "shell", sessionID: "s", id: "c0", result: {output: "https://github.com/datadog/java-profiler/pull/123"}});
 // c1 is retained: the tracked command drives the hook.
-steps.push({op: "after", tool: "shell", sessionID: "s", callID: "c1", result: {output: "https://github.com/datadog/java-profiler/pull/123"}});
+steps.push({op: "after", tool: "shell", sessionID: "s", id: "c1", result: {output: "https://github.com/datadog/java-profiler/pull/123"}});
 fs.writeFileSync(process.argv[1], JSON.stringify(steps));
 ' "$TEMP_DIR/evict-commands.json"
 rc=0
@@ -647,8 +697,12 @@ matrix_stub() { # <hook file name>
   cat > ".claude/hooks/$1" <<'PYEOF'
 import json, os, sys
 d = json.load(sys.stdin)
+record = {"cwd": d.get("cwd"), "file": (d.get("tool_input") or {}).get("file_path"),
+          "scope": os.environ.get("CLAUDE_PROJECT_DIR")}
+if "command_cwd" in d:
+    record["command_cwd"] = d["command_cwd"]
 with open(os.environ["OBSERVED"], "a") as f:
-    f.write(json.dumps({"cwd": d.get("cwd"), "file": (d.get("tool_input") or {}).get("file_path"), "scope": os.environ.get("CLAUDE_PROJECT_DIR")}) + "\n")
+    f.write(json.dumps(record) + "\n")
 sys.exit(0)
 PYEOF
 }
@@ -710,23 +764,27 @@ for mode in v1 v2; do
     "[{\"op\":\"before\",\"tool\":\"$shell_tool\",\"input\":{\"command\":\"gh pr create --fill\"}}]" \
     "$REPO/ddprof-lib"
   expect_observed "fresh-review no workdir judges session only [$mode]" \
-    "{\"cwd\": \"$REPO/ddprof-lib\", \"file\": null, \"scope\": \"$REPO\"}"
+    "{\"cwd\": \"$REPO/ddprof-lib\", \"file\": null, \"scope\": \"$REPO\", \"command_cwd\": \"$REPO/ddprof-lib\"}"
   matrix_run "$mode" require-fresh-review.ts \
     "[{\"op\":\"before\",\"tool\":\"$shell_tool\",\"input\":{\"command\":\"gh pr create --fill\",\"workdir\":\"\"}}]" \
     "$REPO/ddprof-lib"
   expect_observed "fresh-review falsy workdir judges session only [$mode]" \
-    "{\"cwd\": \"$REPO/ddprof-lib\", \"file\": null, \"scope\": \"$REPO\"}"
-  matrix_restore require-fresh-review.py
+    "{\"cwd\": \"$REPO/ddprof-lib\", \"file\": null, \"scope\": \"$REPO\", \"command_cwd\": \"$REPO/ddprof-lib\"}"
 
-  # A workdir in another worktree: the call is judged there AND in the session
-  # directory, so a command that cds back cannot escape the session's marker.
-  matrix_stub require-fresh-review.py
+  matrix_run "$mode" require-fresh-review.ts \
+    "[{\"op\":\"before\",\"tool\":\"$shell_tool\",\"input\":{\"command\":\"gh pr create --title Fix --body-file body.md\",\"workdir\":\"src/test/cpp\"}}]" \
+    "$REPO/ddprof-lib"
+  expect_observed "fresh-review resolves relative PR body workdir for both judgments [$mode]" \
+    "{\"cwd\": \"$REPO/ddprof-lib\", \"file\": null, \"scope\": \"$REPO\", \"command_cwd\": \"$REPO/ddprof-lib/src/test/cpp\"}" \
+    "{\"cwd\": \"$REPO/ddprof-lib/src/test/cpp\", \"file\": null, \"scope\": \"$REPO\", \"command_cwd\": \"$REPO/ddprof-lib/src/test/cpp\"}"
+
+  # An outside workdir still requires judging the session directory too.
   matrix_run "$mode" require-fresh-review.ts \
     "[{\"op\":\"before\",\"tool\":\"$shell_tool\",\"input\":{\"command\":\"gh pr create --fill\",\"workdir\":\"$OUTSIDE\"}}]" \
     "$REPO/ddprof-lib"
   expect_observed "fresh-review outside workdir judged in both [$mode]" \
-    "{\"cwd\": \"$REPO/ddprof-lib\", \"file\": null, \"scope\": \"$REPO\"}" \
-    "{\"cwd\": \"$OUTSIDE\", \"file\": null, \"scope\": \"$REPO\"}"
+    "{\"cwd\": \"$REPO/ddprof-lib\", \"file\": null, \"scope\": \"$REPO\", \"command_cwd\": \"$OUTSIDE\"}" \
+    "{\"cwd\": \"$OUTSIDE\", \"file\": null, \"scope\": \"$REPO\", \"command_cwd\": \"$OUTSIDE\"}"
   matrix_restore require-fresh-review.py
 
   # File-tool paths stay raw in the payload and the payload cwd names the session

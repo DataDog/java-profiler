@@ -6,16 +6,15 @@
 // spawn policy live in .opencode/lib/hook-adapter.ts.
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { block, isShellTool, judgedDirs, repoRoot, runHook, sessionDir } from "../lib/hook-adapter.ts";
+import { block, effectiveWorkdir, isShellTool, judgedDirs, repoRoot, runHook, sessionDir } from "../lib/hook-adapter.ts";
 
 function judge(root: string, session: string, command: string, workdir: unknown): void {
   const hook = join(root, ".claude", "hooks", "require-fresh-review.py");
   if (!existsSync(hook)) return; // a checkout from before the gate
-  // Both directories, like the wrapper gate: the model picks the workdir and the
-  // command can `cd`, so a workdir outside the checkout must not switch the gate
-  // off (the session directory's own marker still counts).
+  // Check markers in both directories, but resolve PR text as the shell would.
+  const commandCwd = effectiveWorkdir(session, workdir);
   for (const cwd of judgedDirs(session, workdir)) {
-    block(runHook(hook, root, { cwd, tool_input: { command } }));
+    block(runHook(hook, root, { cwd, command_cwd: commandCwd, tool_input: { command } }));
   }
 }
 
