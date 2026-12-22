@@ -343,7 +343,7 @@ TEST(DwarfEhFrameHdr, FdePtrBeforeTheHeaderInsideTheImageParses) {
     buf[hdr_offset] = 1;     // version
     buf[hdr_offset + 1] = 0x03;  // eh_frame_ptr_enc = DW_EH_PE_udata4
     buf[hdr_offset + 2] = 0x03;  // fde_count_enc    = DW_EH_PE_udata4
-    buf[hdr_offset + 3] = 0x33;  // table_enc        = DW_EH_PE_datarel | DW_EH_PE_udata4
+    buf[hdr_offset + 3] = 0x3b;  // table_enc  = DW_EH_PE_datarel | DW_EH_PE_sdata4
     buf[hdr_offset + 8] = 1;     // fde_count = 1
     uint32_t entry = hdr_offset + 16;  // table[0].fde_ptr field
     int32_t off = (int32_t)fde_offset - (int32_t)hdr_offset;  // negative, in-image
