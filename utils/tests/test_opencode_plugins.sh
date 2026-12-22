@@ -367,6 +367,17 @@ expect_step "allows an added line quoting a Delete File header" v1 protect-knowl
 expect_step "blocks a Move to: destination after hunk context" v2 protect-knowledgebase.ts \
   "[{\"op\":\"before\",\"tool\":\"apply_patch\",\"input\":{\"patchText\":\"*** Update File: a.txt\\n@@\\n *** Move to: evil.txt\\n*** Move to: $KB\\n@@\"}}]" \
   0 message "knowledgebase"
+# Only Update sections carry hunk context: the parser still accepts indented headers
+# after Add/Delete/Move sections, so those stay write targets.
+expect_step "blocks an indented header after a Delete section" v1 protect-knowledgebase.ts \
+  "[{\"op\":\"before\",\"tool\":\"patch\",\"input\":{\"patchText\":\"*** Delete File: a.txt\\n  *** Add File: $KB\\n+content\"}}]" \
+  0 message "knowledgebase"
+expect_step "blocks an indented header after an Add section" v2 protect-knowledgebase.ts \
+  "[{\"op\":\"before\",\"tool\":\"apply_patch\",\"input\":{\"patchText\":\"*** Add File: a.txt\\n+content\\n  *** Update File: $KB\\n@@\"}}]" \
+  0 message "knowledgebase"
+expect_step "still allows hunk context inside an Update section after another section" v2 protect-knowledgebase.ts \
+  "[{\"op\":\"before\",\"tool\":\"apply_patch\",\"input\":{\"patchText\":\"*** Add File: a.txt\\n+content\\n*** Update File: b.txt\\n@@\\n *** Add File: $KB\\n*** End Patch\"}}]" \
+  0 outcome allow
 
 # --- native-agents: injection, sessions, compaction, patch ---
 # A read that touches a covered dir; expected to come back with the instructions.

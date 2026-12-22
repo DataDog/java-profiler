@@ -54,7 +54,7 @@ case "$1 $2" in
              # A bare ready resolves the PR from the invoking directory; $VIEW_ALT_DIR
              # lets a test serve that directory a different PR than the session's.
              if [ -n "$VIEW_ALT_DIR" ] && [ "$(pwd -P)" = "$(cd "$VIEW_ALT_DIR" && pwd -P)" ] && [ -n "$VIEW_ALT_HEAD" ]; then
-               echo "${VIEW_ALT_ID:-PRR_alt} $VIEW_ALT_NUMBER $VIEW_ALT_HEAD $VIEW_ALT_OID $VIEW_ALT_BASE"; exit 0
+               echo "${VIEW_ALT_ID:-PRR_alt} $VIEW_ALT_NUMBER $VIEW_ALT_HEAD $VIEW_ALT_OID $VIEW_ALT_BASE https://github.com/${VIEW_ALT_REPO:-DataDog/java-profiler}/pull/$VIEW_ALT_NUMBER"; exit 0
              fi
              if [ -n "$VIEW_REPO" ]; then
                if [ -n "$url_repo" ]; then
@@ -64,7 +64,7 @@ case "$1 $2" in
                fi
              fi
              [ -n "$VIEW_ID" ] || VIEW_ID=PRR_stub
-             [ -n "$VIEW_HEAD" ] && echo "$VIEW_ID $VIEW_NUMBER $VIEW_HEAD $VIEW_OID $VIEW_BASE" && exit 0; exit 1 ;;
+             [ -n "$VIEW_HEAD" ] && echo "$VIEW_ID $VIEW_NUMBER $VIEW_HEAD $VIEW_OID $VIEW_BASE https://github.com/${VIEW_REPO:-DataDog/java-profiler}/pull/$VIEW_NUMBER" && exit 0; exit 1 ;;
   "api graphql") [ -n "$VIEW_GRAPHQL" ] || exit 1
                  if [ -n "$GRAPHQL_ID" ]; then
                    case "$*" in *"-f i=$GRAPHQL_ID"*) ;; *) exit 1 ;; esac
@@ -774,6 +774,21 @@ VIEW_NUMBER=40 VIEW_HEAD=feature VIEW_OID=$WT_STALE VIEW_BASE=main \
   GRAPHQL_ID=PRR_alt VIEW_GRAPHQL="$(gq 2020-01-01T00:00:00Z $WT_TIP 2020-01-01T00:00:00Z)" \
   expect "hook resolves a bare ready from command_cwd, not the judged directory" 0 "" \
   hook "gh pr ready" "$PWD" "$TEMP_DIR/h-wt"
+# gh resolved the command directory's PR in another repository: not this repo's policy,
+# even though that branch holds no review marker here.
+OLD_ORIGIN=$(git remote get-url origin)
+git remote set-url origin https://github.com/DataDog/java-profiler.git
+VIEW_NUMBER=40 VIEW_HEAD=feature VIEW_OID=$WT_STALE VIEW_BASE=main \
+  VIEW_ALT_DIR=$TEMP_DIR/h-wt VIEW_ALT_NUMBER=30 VIEW_ALT_HEAD=wt VIEW_ALT_OID=1234567890123456789012345678901234567890 VIEW_ALT_BASE=main \
+  VIEW_ALT_REPO=acme/widget \
+  expect "hook allows a bare ready whose resolved PR lives in another repository" 0 "" \
+  hook "gh pr ready" "$PWD" "$TEMP_DIR/h-wt"
+VIEW_NUMBER=40 VIEW_HEAD=feature VIEW_OID=$WT_STALE VIEW_BASE=main \
+  VIEW_ALT_DIR=$TEMP_DIR/h-wt VIEW_ALT_NUMBER=30 VIEW_ALT_HEAD=wt VIEW_ALT_OID=$WT_STALE VIEW_ALT_BASE=main \
+  VIEW_ALT_REPO=other-fork/java-profiler NETWORK_ROOTS="other-fork/java-profiler=datadog/java-profiler" \
+  expect "hook still judges a bare ready whose resolved PR shares the fork network" 2 "$STALE_MSG" \
+  hook "gh pr ready" "$PWD" "$TEMP_DIR/h-wt"
+git remote set-url origin "$OLD_ORIGIN"
 VIEW_NUMBER=12 VIEW_HEAD=wt VIEW_OID=$WT_TIP VIEW_BASE=main VIEW_GRAPHQL="$(gq not-a-date $WT_TIP 2020-01-01T00:00:00Z)" \
   expect "hook fails open when the description timestamp is unparseable" 0 "" hook "gh pr ready 12"
 VIEW_NUMBER=12 VIEW_HEAD=wt VIEW_OID=$WT_TIP VIEW_BASE=main VIEW_GRAPHQL="{\"data\":{\"node\":{\"lastEditedAt\":\"2019-06-01T00:00:00Z\",\"createdAt\":\"2018-01-01T00:00:00Z\",\"headRefOid\":\"$WT_TIP\",\"commits\":{\"nodes\":[]}}}}" \

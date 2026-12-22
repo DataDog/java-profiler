@@ -156,17 +156,19 @@ def repo_flag(tokens):
 
 
 def ready_target(args, repo, cwd):
-    """(PR number, node id, head oid, check arguments) for the PR the PR-ready subcommand
-    targets, from GitHub so the commits the PR holds are checked; ("", "", "", []) means
-    the current branch, None that it cannot be resolved."""
+    """(PR number, node id, head oid, check arguments, OWNER/REPO) for the PR the
+    PR-ready subcommand targets, from GitHub so the commits the PR holds are checked;
+    ("", "", "", [], "") means the current branch, None that it cannot be resolved."""
     selector = pr_selector(args)
     out = gh_query(["pr", "view", *selector[:1], *(["-R", repo] if repo else []), "--json",
-                    "id,number,headRefName,headRefOid,baseRefName", "-q",
-                    '"\\(.id) \\(.number) \\(.headRefName) \\(.headRefOid) \\(.baseRefName)"'], cwd)
-    if not out or len(out.split()) != 5:
-        return None if selector else ("", "", "", [])
-    pr_id, number, head, oid, base = out.split()
-    return number, pr_id, oid, ["--branch", head, "--commit", oid, "--base", origin(base)]
+                    "id,number,headRefName,headRefOid,baseRefName,url", "-q",
+                    '"\\(.id) \\(.number) \\(.headRefName) \\(.headRefOid) \\(.baseRefName) \\(.url)"'], cwd)
+    if not out or len(out.split()) != 6:
+        return None if selector else ("", "", "", [], "")
+    pr_id, number, head, oid, base, url = out.split()
+    m = re.search(r"github\.com/(" + OWNER_REPO.pattern + r")/pull/", url)
+    return number, pr_id, oid, ["--branch", head, "--commit", oid, "--base", origin(base)], \
+        m.group(1) if m else ""
 
 
 # `gh pr create` flags that take a value, plus the global -R; short form -> long form.
@@ -244,6 +246,29 @@ def shell_words(text):
         return None
 
 
+def foreign_repo(name, top):
+    """True when OWNER/REPO certainly shares neither owner/repo, repo name nor GitHub
+    fork network with the checkout's remotes and this repository; False when uncertain
+    (a failed lookup keeps the marker check, as in foreign_target)."""
+    if not OWNER_REPO.fullmatch(name or ""):
+        return False
+    # Every fetch and push URL git uses, after url.<base>.insteadOf/pushInsteadOf.
+    urls = [u for r in (git_out(["remote"], top) or "").split()
+            for args in (["--all"], ["--push", "--all"])
+            for u in (git_out(["remote", "get-url", *args, r], top) or "").splitlines()]
+    remotes = [REMOTE_URL.fullmatch(u) for u in urls]
+    if not remotes or not all(remotes):
+        return False
+    names = {m.group(1).lower() for m in remotes} | {PROTECTED_REPO}
+    target = name.lower()
+    if target in names or target.split("/")[1] in {n.split("/")[1] for n in names}:
+        return False
+    # A fork network shares its root (GitHub's `source`), also across renames and transfers.
+    with ThreadPoolExecutor() as pool:
+        roots = list(pool.map(lambda n: network_root(n, top), [target] + sorted(names)))
+    return bool(roots and roots[0]) and all(roots) and roots[0] not in roots[1:]
+
+
 def foreign_target(command, top):
     """OWNER/REPO, lowercase, of another repository that `command` (as typed) certainly
     targets: one plain `gh [-R R] pr create|new|ready` call whose target and remotes are
@@ -288,16 +313,7 @@ def foreign_target(command, top):
     remotes = [REMOTE_URL.fullmatch(u) for u in urls]
     if not remotes or not all(remotes):
         return None
-    names = {m.group(1).lower() for m in remotes} | {PROTECTED_REPO}
-    target = target.lower()
-    if target in names or target.split("/")[1] in {n.split("/")[1] for n in names}:
-        return None
-    # A fork network shares its root (GitHub's `source`), also across renames and transfers.
-    with ThreadPoolExecutor() as pool:
-        roots = list(pool.map(lambda name: network_root(name, top), [target] + sorted(names)))
-    if not all(roots) or roots[0] in roots[1:]:
-        return None  # a failed lookup, or the same fork network
-    return target
+    return target.lower() if foreign_repo(target, top) else None
 
 
 def pr_selector(args):
@@ -468,7 +484,9 @@ def evaluate(source, cwd, sub, args, command, match_text, gh_cwd=None):
         target = ready_target(args, repo_flag(words(match_text)), gh_cwd)
         if target is None:
             return "cannot resolve the PR's head commit (gh failed); retry when gh works."
-        number, pr_id, approved_oid, extra = target
+        number, pr_id, approved_oid, extra, pr_repo = target
+        if pr_repo and foreign_repo(pr_repo, cwd):
+            return None  # gh resolved a PR in another repository: not this repo's policy
     else:
         if HEAD_FLAG.search(command):
             return "--head names a branch other than the checkout's.\n" \
