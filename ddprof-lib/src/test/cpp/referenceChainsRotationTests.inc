@@ -1863,6 +1863,4 @@ TEST_F(ReferenceChainsBfsTest, DurableEvictionUpgradesQueuedOwnClassTagFromSidec
     ASSERT_EQ(1u, fresh_picked.size());
     EXPECT_EQ(holder, fresh_picked[0].tag);
     EXPECT_EQ(resolved_class, fresh_picked[0].own_class_tag);
-
-    tracker->stop();
 }

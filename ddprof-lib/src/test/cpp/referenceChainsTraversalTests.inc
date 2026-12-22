@@ -3299,10 +3299,12 @@ TEST_F(ReferenceChainsBfsTest, RunPassVmOpsDiagFollowsLevelGate) {
 
     // Redirects stdout into a temp file; countAndRestore() counts "vm_ops us" lines and restores.
     // The destructor restores too, so an ASSERT early-return inside a capture scope cannot leave
-    // stdout redirected for the rest of the binary.
+    // stdout redirected for the rest of the binary. A failed redirect surfaces as the -1 sentinel
+    // from countAndRestore(), never as a silent zero.
     struct VmOpsCapture {
         int saved_fd = -1;
         int tmp_fd = -1;
+        bool redirected = false;
         char path[64] = {0};
         VmOpsCapture() {
             snprintf(path, sizeof(path), "/tmp/rc_vmops_XXXXXX");
@@ -3312,24 +3314,34 @@ TEST_F(ReferenceChainsBfsTest, RunPassVmOpsDiagFollowsLevelGate) {
             }
             fflush(stdout);
             saved_fd = dup(1);
-            if (saved_fd >= 0) {
-                dup2(tmp_fd, 1);
+            if (saved_fd < 0) {
+                return;
             }
-        }
-        void restore() {
-            if (saved_fd >= 0) {
-                fflush(stdout);
-                dup2(saved_fd, 1);
+            if (dup2(tmp_fd, 1) < 0) {
                 close(saved_fd);
                 saved_fd = -1;
+                return;
             }
+            redirected = true;
+        }
+        // Restores exactly once; on a failed dup2-back the destructor retries.
+        void restore() {
+            if (!redirected) {
+                return;
+            }
+            fflush(stdout);
+            if (dup2(saved_fd, 1) < 0) {
+                return;
+            }
+            close(saved_fd);
+            saved_fd = -1;
+            redirected = false;
         }
         int countAndRestore() {
-            restore();
-            // Setup failure sentinel: both assertions fail on it.
-            if (tmp_fd < 0 || saved_fd >= 0) {
-                return -1;
+            if (!redirected) {
+                return -1; // setup failure sentinel: both assertions fail on it
             }
+            restore();
             lseek(tmp_fd, 0, SEEK_SET);
             int count = 0;
             FILE *f = fdopen(tmp_fd, "r");
@@ -3379,6 +3391,4 @@ TEST_F(ReferenceChainsBfsTest, RunPassVmOpsDiagFollowsLevelGate) {
         EXPECT_GE(capture.countAndRestore(), 1)
             << "level 1 must print the vm_ops diagnostic";
     }
-
-    tracker->stop();
 }
