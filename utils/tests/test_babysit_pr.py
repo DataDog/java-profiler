@@ -1689,11 +1689,53 @@ class CliTest(unittest.TestCase):
 
     def test_note_review_request_refuses_a_non_session_checkout(self):
         self.cli("start")
-        wd = tempfile.mkdtemp()
+        # Under the fixture root: setUp's cleanup removes only self.tmp.
+        wd = tempfile.mkdtemp(dir=self.tmp)
         out = self.cli("worktree", "--dir", wd, "--head", self.head)
         self.assertEqual(out["result"], "created")
         res = self.cli("note-review-request", "--head", self.head, cwd=wd, rc=1)
         self.assertEqual(res["result"], "refused")
+        self.assertIn("session checkout", res["reason"])
+        self.assertEqual(self.cli("status")["bits_triggered"], [])
+
+    def test_note_review_request_accepts_the_session_checkout_after_a_resume(self):
+        self.cli("start")
+        wd = tempfile.mkdtemp(dir=self.tmp)
+        self.assertEqual(self.cli("worktree", "--dir", wd, "--head", self.head)["result"],
+                         "created")
+        # A stale heartbeat makes the next start a resume; the previous worker stays
+        # bound, so the worker-checkout gate would refuse the session checkout.
+        self.edit_state(heartbeat_at=0)
+        self.assertEqual(self.cli("start")["result"], "resumed")
+        st = self.cli("status")
+        self.assertEqual((st["status"], st["worker_dir"]), ("running", os.path.realpath(wd)))
+        out = self.cli("note-review-request", "--head", self.head)
+        self.assertEqual((out["result"], out["head"]), ("recorded", self.head))
+        self.assertIn(self.head, self.cli("status")["bits_triggered"])
+
+    def test_note_review_request_refuses_the_worker_when_it_is_the_session_checkout(self):
+        self.cli("start")
+        wd = tempfile.mkdtemp(dir=self.tmp)
+        self.assertEqual(self.cli("worktree", "--dir", wd, "--head", self.head)["result"],
+                         "created")
+        # A resume launched from inside the worker worktree records it as the session
+        # checkout; parent and worker paths then coincide.
+        self.edit_state(parent_checkout=wd)
+        res = self.cli("note-review-request", "--head", self.head, cwd=wd, rc=1)
+        self.assertEqual(res["result"], "refused")
+        self.assertIn("session checkout", res["reason"])
+        self.assertEqual(self.cli("status")["bits_triggered"], [])
+
+    def test_note_review_request_refuses_a_run_that_is_not_live(self):
+        self.cli("start")
+        self.edit_state(deadline_at=0)
+        res = self.cli("note-review-request", "--head", self.head, rc=1)
+        self.assertEqual(res["result"], "refused")
+        self.assertIn("cap", res["reason"])
+        self.edit_state(deadline_at=time.time() + 3600, status="waiting_parent")
+        res = self.cli("note-review-request", "--head", self.head, rc=1)
+        self.assertEqual(res["result"], "refused")
+        self.assertIn("waiting_parent", res["reason"])
         self.assertEqual(self.cli("status")["bits_triggered"], [])
 
     def test_due_poll_delivers_only_the_head_move_with_an_old_inbox(self):

@@ -603,17 +603,36 @@ def require_worker_checkout(st):
                       "worker must exit")
 
 
-def require_active(st, kinds=("running",)):
-    """Gate for worker write commands: replies, Bits re-requests and handoff staging
-    mutate the public PR only from a live run inside its cap. `kinds` extends the
-    accepted states: the session posts decision replies after the worker exited and
-    the run sits in waiting_parent."""
+def require_live(st, kinds=("running",)):
+    """Run liveness only: the run is in one of `kinds` and inside its cap. Says nothing
+    about which checkout may write; callers add their own checkout rule."""
     if st["status"] not in kinds:
         raise Refused("the run is %s; writes are accepted only from %s"
                       % (st["status"], " or ".join(kinds)))
     if time.time() >= st["deadline_at"]:
         raise Refused("the run's two-hour cap is reached; the next wait stops the run")
+
+
+def require_active(st, kinds=("running",)):
+    """Gate for worker write commands: replies, Bits re-requests and handoff staging
+    mutate the public PR only from a live run inside its cap. `kinds` extends the
+    accepted states: the session posts decision replies after the worker exited and
+    the run sits in waiting_parent."""
+    require_live(st, kinds)
     require_worker_checkout(st)
+
+
+def require_session_checkout(st, what):
+    """Session-owned writes come from the session checkout only. The worker worktree is
+    refused explicitly: a resume launched from inside the worker worktree records that
+    path as the session checkout, and the worker must still not pass as the session."""
+    checkout = os.path.realpath(git("rev-parse", "--show-toplevel"))
+    worker = st.get("worker_dir")
+    if checkout != os.path.realpath(st["parent_checkout"]) or (
+            worker and checkout == os.path.realpath(worker)):
+        raise Refused("%s from the session checkout (%s); the worker worktree and any "
+                      "other checkout must not write this record"
+                      % (what, st["parent_checkout"]))
 
 
 def current_branch_ref():
@@ -1081,12 +1100,10 @@ def cmd_note_review_request(a):
     Bits status is still pending, because driver state never saw the request."""
     with locked(a.pr) as (box, save):
         st = require(box, a.pr)
-        require_active(st)
-        if os.path.realpath(git("rev-parse", "--show-toplevel")) != \
-                os.path.realpath(st["parent_checkout"]):
-            raise Refused("record the opening request from the session checkout (%s); "
-                          "the worker worktree and any other checkout must not write "
-                          "this record" % st["parent_checkout"])
+        # Session-owned: the worker-checkout binding in require_active would refuse
+        # the session checkout whenever a resumed run still has a worker bound.
+        require_live(st)
+        require_session_checkout(st, "record the opening request")
         head = a.head
         pr = gh_api("repos/%s/pulls/%d" % (REPO, st["pr"]))
         if pr["state"] != "open" or pr["head"]["sha"] != head:
