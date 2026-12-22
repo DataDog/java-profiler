@@ -831,6 +831,18 @@ public:
                                 return entry.tag == tag;
                             }) != queue.end();
     }
+    // The queued first look's carried class tag (0 = admission-time, unresolved; the caller
+    // checks freshAnchorQueueContainsForTest() first - an absent tag reads as 0). Durable eviction
+    // must upgrade a stale 0 from the sidecar before erasing it.
+    static jlong freshQueueEntryOwnClassTagForTest(jlong tag) {
+        const auto &queue =
+            ReferenceChainTracker::instance()->_static_anchor_fresh_queue;
+        auto it = std::find_if(queue.begin(), queue.end(),
+                               [tag](const auto &entry) {
+                                   return entry.tag == tag;
+                               });
+        return it == queue.end() ? 0 : it->own_class_tag;
+    }
     // Snapshot of the fresh queue in FIFO order (front first) - pins the cross-pass service order.
     static std::vector<jlong> freshQueueTagsForTest() {
         const auto &queue =

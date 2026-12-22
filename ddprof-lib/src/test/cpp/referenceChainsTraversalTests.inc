@@ -3185,3 +3185,210 @@ TEST_F(ReferenceChainsBfsTest, ReferenceCallbackAbortsOnPastPassDeadline) {
     tracker->stop();
     T8Acc::setDeadlineCheckIntervalForTest(T8Acc::deadlineCheckIntervalInitForTest());
 }
+
+// The pass-deadline abort is a `>=`: ReferenceCallbackAbortsOnPastPassDeadline pins the abort
+// side, this pins the other side - a deadline in the future must not truncate, the edge is
+// delivered normally. (The exact equality tick cannot be forced through the callback's internal
+// OS::nanotime() read; the two sides bound the comparison.)
+TEST_F(ReferenceChainsBfsTest, ReferenceCallbackAdmitsBeforePassDeadline) {
+    Arguments args;
+    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=1000"));
+    ReferenceChainTracker *tracker = ReferenceChainTracker::instance();
+    ASSERT_FALSE(tracker->start(args));
+
+    ReferenceChainAnchorObservationScope scope(tracker);
+    ReferenceChainPassContext ctx(scope);
+    ctx.tracker = tracker;
+    ctx.frontier = tracker->frontierTable();
+    ctx.truncated = false;
+
+    T8Acc::setDeadlineCheckIntervalForTest(1);
+    T8Acc::setPassDeadlineForTest(OS::nanotime() + 1000000000ULL);
+    // Walk limits the deadline branch leaves untouched: the future deadline lets the callback
+    // proceed into admission, which reads hop_cap/budget/edges_admitted.
+    ctx.hop_cap = 64;
+    ctx.budget = 1000;
+    ctx.edges_admitted = 0;
+    ctx.truncated = false;
+    // *tag_ptr == 0: an untagged object, so the callback takes the admission arm and installs a
+    // fresh frontier tag (a positive input tag would take the already-tagged arm instead).
+    jlong tag = 0;
+    jint control = T8Acc::reportHeapReferenceForTest(
+        JVMTI_HEAP_REFERENCE_FIELD, /*class_tag=*/0, &tag,
+        /*referrer_tag=*/nullptr, &ctx);
+    EXPECT_EQ((jint)JVMTI_VISIT_OBJECTS, control);
+    EXPECT_GT(tag, 0) << "the edge must be admitted with a fresh frontier tag, not pruned";
+    EXPECT_FALSE(ctx.truncated);
+
+    tracker->stop();
+    T8Acc::setDeadlineCheckIntervalForTest(T8Acc::deadlineCheckIntervalInitForTest());
+}
+
+// noteDeadlineCheck()'s guard boundaries: a check landing exactly ON the mark (zero elapsed) and
+// a zero-calls count must leave the EMA and the calibrated interval untouched - the quotient is
+// only meaningful for a strictly positive elapsed window and call count. Both still re-arm the
+// mark, so the next window starts from the check time either way.
+TEST_F(ReferenceChainsBfsTest, DeadlineCheckIgnoresZeroElapsedAndZeroCalls) {
+    u64 ema0 = T8Acc::callbackCostEmaForTest();
+    u32 interval0 = T8Acc::deadlineCheckIntervalForTest();
+    T8Acc::setDeadlineCheckMarkForTest(5000000);
+
+    // now == mark: zero elapsed - no EMA/interval update, mark re-armed to the same value.
+    T8Acc::noteDeadlineCheckForTest(5000000, T8Acc::deadlineCheckIntervalForTest());
+    EXPECT_EQ(ema0, T8Acc::callbackCostEmaForTest());
+    EXPECT_EQ(interval0, T8Acc::deadlineCheckIntervalForTest());
+    EXPECT_EQ(5000000u, T8Acc::deadlineCheckMarkForTest());
+
+    // calls == 0: a non-zero elapsed with an empty call count must not divide by zero either.
+    T8Acc::noteDeadlineCheckForTest(6000000, 0);
+    EXPECT_EQ(ema0, T8Acc::callbackCostEmaForTest());
+    EXPECT_EQ(interval0, T8Acc::deadlineCheckIntervalForTest());
+    EXPECT_EQ(6000000u, T8Acc::deadlineCheckMarkForTest());
+
+    // Guard the guard: a strictly positive window and call count does update - the no-ops above
+    // are the boundary, not a broken update path.
+    T8Acc::noteDeadlineCheckForTest(7000000, 1);
+    u64 want_ema = ema0 == 0 ? 1000000u : ema0 - ema0 / 4 + 1000000u / 4;
+    EXPECT_EQ(want_ema, T8Acc::callbackCostEmaForTest());
+    u64 want_interval = T8Acc::deadlineOvershootTargetNsForTest() /
+                        std::max<u64>(want_ema, 1);
+    want_interval =
+        std::min<u64>(T8Acc::deadlineCheckIntervalMaxForTest(),
+                      std::max<u64>(T8Acc::deadlineCheckIntervalMinForTest(),
+                                    want_interval));
+    EXPECT_EQ((u32)want_interval, T8Acc::deadlineCheckIntervalForTest());
+    EXPECT_EQ(7000000u, T8Acc::deadlineCheckMarkForTest());
+
+    T8Acc::setDeadlineCheckIntervalForTest(interval0);
+}
+
+// runPass()'s per-pass vm_ops line is a release-build RC_DIAG_LOG, so its level gate must work in
+// every build: silent at level 0, present at level 1 (the line is the correlation point for an
+// external -Xlog:safepoint capture). The level guard restores the suite's pinned level.
+TEST_F(ReferenceChainsBfsTest, RunPassVmOpsDiagFollowsLevelGate) {
+    // The refresh's fixed override path is machine-global; skip rather than fight a developer
+    // machine that happens to have the file (same guard as RefreshFollowsEnvWhenNoOverrideFile).
+    if (access("/tmp/ddprof_root/refchains_debug_level", F_OK) == 0) {
+        GTEST_SKIP() << "override file present on this machine";
+    }
+    Arguments args;
+    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=1000"));
+    ReferenceChainTracker *tracker = ReferenceChainTracker::instance();
+    ReferenceChainsTestAccessor::TrackerStopGuard stop_guard;
+    ASSERT_FALSE(tracker->start(args));
+    int classNode = addNode();
+    int listNode = addNode();
+    std::vector<int> chainNodes(8);
+    for (int i = 0; i < 8; i++) {
+        chainNodes[i] = addNode();
+    }
+    addClass((void *)&node_tags[classNode], "Lcom/rc/VmOpsDiagHolder;");
+    script = {
+        {JVMTI_HEAP_REFERENCE_STATIC_FIELD, classNode, listNode, -1},
+    };
+    for (int i = 0; i + 1 < 8; i++) {
+        script.push_back({JVMTI_HEAP_REFERENCE_FIELD, chainNodes[i], chainNodes[i + 1], -1});
+    }
+
+    struct LevelGuard {
+        ~LevelGuard() {
+            setenv("DD_PROFILING_REFERENCE_CHAINS_DEBUG", "2", 1);
+            rcDebugLevelRefresh(true);
+        }
+    } level_guard;
+
+    // Redirects stdout into a temp file; countAndRestore() counts "vm_ops us" lines and restores.
+    // The destructor restores too, so an ASSERT early-return inside a capture scope cannot leave
+    // stdout redirected for the rest of the binary. A failed redirect surfaces as the -1 sentinel
+    // from countAndRestore(), never as a silent zero.
+    struct VmOpsCapture {
+        int saved_fd = -1;
+        int tmp_fd = -1;
+        bool redirected = false;
+        char path[64] = {0};
+        VmOpsCapture() {
+            snprintf(path, sizeof(path), "/tmp/rc_vmops_XXXXXX");
+            tmp_fd = mkstemp(path);
+            if (tmp_fd < 0) {
+                return;
+            }
+            fflush(stdout);
+            saved_fd = dup(1);
+            if (saved_fd < 0) {
+                return;
+            }
+            if (dup2(tmp_fd, 1) < 0) {
+                close(saved_fd);
+                saved_fd = -1;
+                return;
+            }
+            redirected = true;
+        }
+        // Restores exactly once; on a failed dup2-back the destructor retries.
+        void restore() {
+            if (!redirected) {
+                return;
+            }
+            fflush(stdout);
+            if (dup2(saved_fd, 1) < 0) {
+                return;
+            }
+            close(saved_fd);
+            saved_fd = -1;
+            redirected = false;
+        }
+        int countAndRestore() {
+            if (!redirected) {
+                return -1; // setup failure sentinel: both assertions fail on it
+            }
+            restore();
+            lseek(tmp_fd, 0, SEEK_SET);
+            int count = 0;
+            FILE *f = fdopen(tmp_fd, "r");
+            if (f != nullptr) {
+                char line[512];
+                while (fgets(line, sizeof(line), f)) {
+                    if (strstr(line, "vm_ops us") != nullptr) {
+                        count++;
+                    }
+                }
+                fclose(f); // closes tmp_fd
+                tmp_fd = -1;
+            }
+            unlink(path);
+            return count;
+        }
+        ~VmOpsCapture() {
+            restore();
+            if (tmp_fd >= 0) {
+                close(tmp_fd);
+            }
+            if (path[0] != '\0') {
+                unlink(path);
+            }
+        }
+    };
+
+    setenv("DD_PROFILING_REFERENCE_CHAINS_DEBUG", "0", 1);
+    rcDebugLevelRefresh(true);
+    bool truncated = true;
+    {
+        VmOpsCapture capture;
+        ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+        EXPECT_EQ(0, capture.countAndRestore())
+            << "level 0 must silence the vm_ops diagnostic";
+    }
+
+    // Pass 1 may complete the small graph; the terminal no-op path never reaches the walk or the
+    // log, so restart the (tags-released) search to give the level-1 pass real walk work.
+    ReferenceChainsTestAccessor::restartSearchForTest();
+
+    setenv("DD_PROFILING_REFERENCE_CHAINS_DEBUG", "1", 1);
+    rcDebugLevelRefresh(true);
+    {
+        VmOpsCapture capture;
+        ASSERT_TRUE(tracker->runPass(&mock_jvmti, &mock_jni, &truncated));
+        EXPECT_GE(capture.countAndRestore(), 1)
+            << "level 1 must print the vm_ops diagnostic";
+    }
+}
