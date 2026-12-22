@@ -30,6 +30,9 @@ type Launcher = {
   // after its positional operands the launcher runs the remaining words as a
   // fresh command line (su, chroot, taskset, flock, nsenter, busybox)
   thenCommand?: boolean;
+  // options that switch the operand from shell source to a direct argument
+  // vector (watch --exec)
+  execOptions?: string[];
   // the launcher's operand is shell source: watch passes its command to `sh -c`
   operandShell?: boolean;
   long?: Record<string, "flag" | "value" | "optional">;
@@ -55,7 +58,8 @@ const LAUNCHERS: Record<string, Launcher> = {
   nice: { flags: "0123456789", values: "n", long: { adjustment: "value" } },
   setsid: { flags: "cfw", values: "", long: { ctty: "flag", fork: "flag", wait: "flag" } },
   strace: { flags: "cCdDfFhikqrtTvVwxyYzZ", values: "abeEIoOpPsSuUX" },
-  watch: { flags: "bcCegprtwx", values: "nq", optional: "d", operandShell: true, long: { interval: "value",
+  watch: { flags: "bcCegprtwx", values: "nq", optional: "d", operandShell: true,
+    execOptions: ["x", "exec"], long: { interval: "value",
     differences: "optional", beep: "flag", color: "flag", chgexit: "flag", errexit: "flag",
     exec: "flag", "no-title": "flag", precise: "flag", equexit: "value" } },
   // the duration operand precedes the command
@@ -248,6 +252,10 @@ function literal(parts: Part[], quoted = false): string | null {
 function decodeAnsiC(value: string): string | null {
   let out = "";
   for (let i = 0; i < value.length; i++) {
+    // Bash uses the value only up to the first decoded NUL; escapes beyond it
+    // are never part of the word, and an undocumented one must not fail the
+    // decode of the prefix Bash would still run
+    if (out.endsWith("\0")) break;
     const ch = value[i]!;
     if (ch !== "\\") {
       out += ch;
@@ -419,6 +427,9 @@ function launcherOption(spec: Launcher, word: string): { words: number; key?: st
     if (eq >= 0) return { words: 1, key: name, attached: word.slice(eq + 1) };
     return kind === "value" ? { words: 2, key: name } : { words: 1 };
   }
+  // the last flag char is reported as the key so exec-style flag switches (watch
+  // -x) are detectable; no shell-command-value char is also a flag in any table
+  let flag: string | undefined;
   for (let c = 1; c < word.length; c++) {
     const ch = word[c]!;
     if (spec.values.includes(ch)) {
@@ -426,8 +437,9 @@ function launcherOption(spec: Launcher, word: string): { words: number; key?: st
     }
     if (spec.optional?.includes(ch)) return { words: 1 };
     if (!spec.flags.includes(ch)) return null;
+    flag = ch;
   }
-  return { words: 1 };
+  return { words: 1, key: flag };
 }
 
 // A shell command string (sh/bash/zsh/dash/ksh/mksh/ash/yash/fish -c/-C, su -c,
@@ -479,6 +491,7 @@ function deniedShellString(value: string, denied: Set<string>): string | undefin
   const joined = decodeNestedAnsiC(value.replace(/\\\r?\n/g, ""));
   let word = "";
   let quote: "'" | '"' | null = null;
+  let comment = false;
   const check = (): string | undefined => {
     if (!word) return undefined;
     const command = basename(word);
@@ -486,6 +499,12 @@ function deniedShellString(value: string, denied: Set<string>): string | undefin
   };
   for (let i = 0; i < joined.length; i++) {
     const ch = joined[i]!;
+    if (comment) {
+      // a Bash comment runs to the end of its line and cannot contain quotes,
+      // so an apostrophe in one must not carry quote state to the next line
+      if (ch === "\n") comment = false;
+      continue;
+    }
     // Separators (including `$` and backticks, whose substitutions stay opaque)
     // always split, quoted or not — the conservative side is the over-block. Quote
     // removal and backslash unescaping happen during the scan instead of after the
@@ -494,6 +513,11 @@ function deniedShellString(value: string, denied: Set<string>): string | undefin
       const hit = check();
       if (hit) return hit;
       word = "";
+      continue;
+    }
+    // '#' opens a comment only at the start of an unquoted word
+    if (quote === null && !word && ch === "#") {
+      comment = true;
       continue;
     }
     if (ch === "\\") {
@@ -572,6 +596,7 @@ function deniedCall(args: Word[], denied: Set<string>): string | undefined {
     if (!spec) break;
     let positionals = spec.positionals ?? 0;
     let endOfOptions = false;
+    let execMode = false;
     while (i < args.length) {
       const word = literal(args[i]!.parts);
       if (!endOfOptions && word === "--") {
@@ -596,10 +621,10 @@ function deniedCall(args: Word[], denied: Set<string>): string | undefined {
           // (sh -c 'rm y' behind a misspelled sudo option) is still scanned
           const nested = deniedCall(later, denied);
           if (nested) return nested;
-          // a shell-source launcher runs the remaining words itself: with option
-          // rules lost, every later word is shell source under the same rule as
-          // the -c options (bash --debug -c 'rm y')
-          if (spec.shell || spec.shellLong) {
+          // a launcher that runs shell source executes the remaining words itself
+          // even with its option rules lost (bash --debug -c 'rm y', watch --x):
+          // every later word is shell source under the same rule as the -c options
+          if (spec.shell || spec.shellLong || (spec.operandShell && !execMode)) {
             for (const w of later) {
               const raw = literal(w.parts);
               if (raw === null) continue; // computed operand outside the floor
@@ -621,6 +646,7 @@ function deniedCall(args: Word[], denied: Set<string>): string | undefined {
           }
           return deniedCall([litWord("env"), ...split.map(litWord), ...rest], denied);
         }
+        if (spec.execOptions?.includes(option.key ?? "")) execMode = true;
         if ((spec.shell?.includes(option.key ?? "") ||
              (spec.shellLong?.includes(option.key ?? "") ?? false)) && option.key) {
           const value = option.attached ?? (args[i + 1] ? literal(args[i + 1]!.parts) : null);
@@ -642,9 +668,10 @@ function deniedCall(args: Word[], denied: Set<string>): string | undefined {
         // these launchers run the remaining words as a fresh command line; the
         // recursion parses it through the same launcher table (strictly smaller
         // argument list, so it terminates)
-        if (spec.thenCommand) return deniedCall(args.slice(i), denied);
-        // watch runs its operand through sh -c: the operand text is shell source
-        if (spec.operandShell) {
+        if (spec.thenCommand || execMode) return deniedCall(args.slice(i), denied);
+        // watch runs its operand through sh -c unless --exec switched it to a
+        // direct argument vector, which the recursion above parses instead
+        if (spec.operandShell && !execMode) {
           for (const w of args.slice(i)) {
             const raw = literal(w.parts);
             if (raw === null) continue; // computed operand outside the floor

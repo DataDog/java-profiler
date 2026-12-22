@@ -320,6 +320,16 @@ expect "checker: a self-closed raw-text tag still opens the raw body" 0 "doc lin
   python3 "$TEMP_REPO/utils/check-doc-links.py" --root "$TEMP_REPO"
 rm "$TEMP_REPO/selfclosed.md"
 
+# A tracked directory symlink pointing at the checkout root: the link resolves to
+# '.', so every document is under it and a link through the alias must validate.
+ln -s . "$TEMP_REPO/rootalias"
+git -C "$TEMP_REPO" add rootalias
+printf '[x](rootalias/fenced-real.md)\n' > "$TEMP_REPO/rootlink.md"
+git -C "$TEMP_REPO" add rootlink.md
+expect "checker: a link through a checkout-root symlink alias validates" 0 "doc links: OK" \
+  python3 "$TEMP_REPO/utils/check-doc-links.py" --root "$TEMP_REPO"
+rm "$TEMP_REPO/rootalias" "$TEMP_REPO/rootlink.md"
+
 # --- F-6d43bf437ce2: the trailing slash is judged on the path component ---
 expect "claude: a fragment after a file path does not demand a directory" 0 "" \
   claude_repo '{"tool_name":"Write","tool_input":{"file_path":"'"$TEMP_REPO"'/guide.md","content":"[x](fenced-real.md#intro)\n"}}'

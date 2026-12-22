@@ -16,7 +16,7 @@ import { homedir } from "node:os";
 // matches this digest; otherwise origin/main's blob runs if it matches; otherwise the
 // check is skipped with a diagnostic. Update the digest whenever check-doc-links.py
 // changes (test_doc_links_guard.sh fails on drift).
-const CHECKER_SHA256 = "fe551d1605b0b7938a554af8371bb21dfeb88df2f25a8a2c784288a0901c52f3";
+const CHECKER_SHA256 = "3e0ab8512b8f8de3b8ac3c82eb57d46bd9049eebc9437ae0777a38e2ce933c4a";
 // A violation verdict always carries doc:line diagnostics; a bare exit 1 without them
 // is a checker failure, never a reason to block.
 const VIOLATION_MARKERS = [": broken link ", ": unclosed code fence"];

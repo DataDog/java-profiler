@@ -357,9 +357,11 @@ def listed_paths(root, candidates=None):
         if target != root_real and not target.startswith(root_real + os.sep):
             continue
         rel_target = os.path.relpath(target, root_real).replace(os.sep, "/")
+        # a link to the checkout root resolves to '.': every document is under it
+        prefix = "" if rel_target == "." else rel_target + "/"
         for other in list(expanded):
-            if other.startswith(rel_target + "/"):
-                expanded.add(name + other[len(rel_target):])
+            if other.startswith(prefix):
+                expanded.add(f"{name}/{other[len(prefix):]}")
     return expanded
 
 
