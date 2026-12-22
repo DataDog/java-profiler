@@ -9,7 +9,8 @@ no enforcement claim applies. Activation needs separate approval.
 
 ## Goal and scope
 
-Require a completed Bits Code Review PASS for the current head of each pull
+Require a completed Bits Code Review PASS (or an advisory WARNING, per the
+trusted-result table below) for the current head of each pull
 request targeting `main`. Apply the rule to human, bot, dependency, documentation,
 and fork pull requests. Do not add path-based or author-based exemptions.
 
@@ -54,7 +55,7 @@ Only a result from that pull request and SHA can satisfy the policy.
 | A newer valid result replaces PASS with FAIL on the same SHA | Block after reevaluation |
 | Another review starts after PASS on the same SHA | Keep the completed PASS until a new result or invalidation arrives |
 | Push or rebase changes the head SHA | Require a result for the new SHA |
-| Evaluation cannot establish a valid current PASS | Do not publish success |
+| Evaluation cannot establish a valid current PASS or WARNING | Do not publish success |
 
 “Latest” means submission order among candidate Bot reviews for the same PR and
 SHA, including untrusted origins. Compare submission times as UTC instants, with
@@ -69,8 +70,9 @@ review from any bot whose markers are absent and whose origin cannot be establis
 Copied markers from a User account are ignored.
 
 A dismissed FAIL is not a PASS. Resolving findings, replying to them, or receiving
-human approval does not clear FAIL. A new valid Bits PASS or an existing authorized
-admin bypass is needed. The developer procedure for a red review, including one whose
+human approval does not clear FAIL. A new valid Bits PASS, a newer trusted WARNING
+(the bot downgrading its own concern), or an existing authorized admin bypass is
+needed. The developer procedure for a red review, including one whose
 findings are all refuted, is in [BitsReviewRedReviewRunbook](BitsReviewRedReviewRunbook.md).
 
 ## Architecture
@@ -187,9 +189,10 @@ After validation, use this outcome order:
 | Latest allowlisted candidate has invalid markers | `malformed:<sub>` | `failure` |
 | Valid metadata says FAIL | `fail` | `failure` |
 | Valid metadata says PASS | `pass` | `success` |
+| Valid metadata says WARNING | `warning` | `success` |
 
 Valid metadata has one `autotest-meta` comment with exactly one case-sensitive
-`verdict=PASS` or `verdict=FAIL` token, one matching reviewer-ID comment, and the
+`verdict=PASS`, `verdict=FAIL` or `verdict=WARNING` token, one matching reviewer-ID comment, and the
 production environment marker with no conflicting environment marker. Malformed
 sub-reasons distinguish missing metadata, unknown or conflicting verdicts,
 reviewer-ID mismatch, and an invalid environment marker. Ignore badge text and
@@ -220,7 +223,7 @@ A failed status read must not suppress a safety update. An error decision fails
 the run even when an unchanged-status match suppresses its POST. Failed writes
 also fail the run.
 
-Only the all-PASS branch may publish success. Failure to start or write, or unstable
+Only the all-(PASS or WARNING) branch may publish success. Failure to start or write, or unstable
 snapshots with no write, can leave an older status visible. These paths do not
 establish that GitHub is blocking merges.
 
@@ -482,7 +485,7 @@ remain open until activation is separately authorized.
 | AC7 | test-drive | Same-repository, fork, and dependency bot PRs receive status updates without running PR-controlled code in the privileged writer |
 | AC8 | test-drive | A push invalidates an earlier PASS; submission, edit, dismissal, and retry update the head status; an actual bot body edit exposes the edit signal used by the evaluator |
 | AC9 | test-drive | A branch workflow cannot obtain publisher authority; each shared-head PR needs its own PASS; a missing-review duplicate blocks and closing it reevaluates the SHA |
-| AC10 | production-check | Over a controlled test PR lifecycle, an ordinary non-bypass actor cannot merge without PASS and becomes eligible with PASS, subject to other checks; a same-repository branch workflow posting `bits-review/head: success` with its own `GITHUB_TOKEN` does not satisfy the required check |
+| AC10 | production-check | Over a controlled test PR lifecycle, an ordinary non-bypass actor cannot merge without a trusted PASS (or advisory WARNING) and becomes eligible with PASS or WARNING, subject to other checks; a same-repository branch workflow posting `bits-review/head: success` with its own `GITHUB_TOKEN` does not satisfy the required check |
 | AC11 | production-check | Read-back confirms the required publisher app ID `5784409`, main-only scope, unchanged unrelated protections, and preserved admin bypass; an organization owner confirms on the configuration page of the installed app `java-profiler-bits-gate-c5a8bc` under the DataDog organization's installed GitHub Apps that repository access is still "Only select repositories" with only this repository |
 | AC12 | test-drive | Token exchange is denied for event_name `pull_request` and for ref `refs/heads/main-x` (no publisher token minted), proving full-value claim matching before activation; a caller outside the pool allow list is denied the pool's token; `GET /apps/java-profiler-bits-gate-c5a8bc` returns ID `5784409`; `domains/seceng/sit/apps/source-security/dd-octo-sts/cmd/app/static-config/enterprises/datadog-inc/pools/java-profiler-bits-gate/datacenters/build.prod/apps.json` in `ddoghq/dd-source` lists exactly one app; an organization owner confirms on the configuration page of the installed app `java-profiler-bits-gate-c5a8bc` under the DataDog organization's installed GitHub Apps that it grants only `statuses: write` and `metadata: read`, and that repository access is "Only select repositories" with only this repository |
 
