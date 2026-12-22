@@ -224,6 +224,15 @@ void DwarfParser::parseEhFrame(const char *eh_frame, size_t size) {
   _section_end = eh_frame + size;
   _ptr = eh_frame;
 
+  // CIE record starts seen by this scan, as section offsets. An FDE's backward
+  // reference must name one of them, so bytes inside another record that pass
+  // parseCie()'s field checks cannot publish rows. Sections hold a handful of
+  // CIEs; past the cap, further CIEs are skipped and references naming them
+  // resolve no FDEs.
+  static constexpr int kTrackedCieStarts = 256;  // linear-scan resource cutoff
+  ptrdiff_t cie_start_offs[kTrackedCieStarts];
+  int cie_start_count = 0;
+
   // canRead(), not `_ptr + 4 <= _section_end`: a per-record `continue` can leave
   // _ptr at the section end, and forming _ptr + 4 from there is a pointer past
   // one-past-the-end (UB) even though it is never dereferenced.
@@ -252,19 +261,27 @@ void DwarfParser::parseEhFrame(const char *eh_frame, size_t size) {
     u32 cie_id = get32();
 
     if (cie_id == 0) {
-      // CIE: nothing to record here; each FDE resolves the CIE its backward
-      // reference names, and resolveCie() memoizes the parse.
+      if (cie_start_count < kTrackedCieStarts) {
+        cie_start_offs[cie_start_count++] = record_start - _section_start;
+      }
     } else {
-      // FDE: parse frame description for the covered PC range. Resolve the CIE
-      // the backward reference names -- not the last CIE seen: the reference
-      // identifies the CIE, and multi-CIE sections exist. A reference outside
-      // the section, or one naming a CIE that fails validation, skips the
-      // record rather than decoding it against another record's factors.
-      if (cie_id > (size_t)((record_start + 4) - _section_start)) {
+      // FDE: parse frame description for the covered PC range. The backward
+      // reference must name a tracked CIE start; one naming anything else, or
+      // a CIE that fails validation, skips the record rather than decoding it
+      // against another record's factors.
+      const char *cie_ptr = NULL;
+      ptrdiff_t ref = (record_start + 4) - _section_start - (ptrdiff_t)cie_id;
+      for (int i = 0; i < cie_start_count; i++) {
+        if (cie_start_offs[i] == ref) {
+          cie_ptr = _section_start + ref;
+          break;
+        }
+      }
+      if (cie_ptr == NULL) {
         _ptr = record_end;
         continue;
       }
-      CieInfo cie = resolveCie((record_start + 4) - cie_id);
+      CieInfo cie = resolveCie(cie_ptr);
       if (!cie.valid) {
         _ptr = record_end;
         continue;

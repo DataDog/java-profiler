@@ -334,7 +334,10 @@ TEST(DwarfEhFrameHdr, FdePtrBeforeTheHeaderInsideTheImageParses) {
     uint32_t fde_offset = static_cast<uint32_t>(buf.size());
     appendFdeWithAdvances(buf, 0, 100, 10, 5);
 
-    // .eh_frame_hdr placed after the FDE, so its table entry is negative.
+    // .eh_frame_hdr placed after the FDE, so its table entry is negative. Pad
+    // to alignment first: parse() loads the count and entries through u32*.
+    const size_t alignment = alignof(uint32_t);
+    buf.resize((buf.size() + alignment - 1) / alignment * alignment, 0);
     const uint32_t HDR_SIZE = 28;  // 12-byte fixed header + one 8-byte entry
     uint32_t hdr_offset = static_cast<uint32_t>(buf.size());
     for (uint32_t i = 0; i < HDR_SIZE; i++) {
@@ -1464,6 +1467,45 @@ TEST(DwarfEhFrame, FdesReferencingDifferentCiesUseTheirOwnFactors) {
     // FDE B resolves CIE B (code_align 4): the advance moves 10 * 4.
     EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), fde_b_offset + 8 + 10 * 4));
     EXPECT_FALSE(hasLoc(dwarf->table(), dwarf->count(), fde_b_offset + 8 + 10));
+    free(dwarf->table());
+    delete dwarf;
+}
+
+// An FDE whose CIE pointer names bytes inside another record must not be
+// decoded even when those bytes would parse as a CIE: only CIE record starts
+// seen by the scan are valid reference targets.
+TEST(DwarfEhFrame, FdeReferencingMidRecordFakeCieIsSkipped) {
+    std::vector<uint8_t> buf;
+    appendCieWithCodeAlign(buf, 4);  // non-z CIE at 0, 13 bytes
+
+    // Carrier FDE: valid reference to the CIE at 0; a DW_CFA_nop ends its
+    // program, so the byte-for-byte valid CIE record embedded after it is
+    // never decoded as CFI and no scan step begins there.
+    const uint8_t fake_cie[] = {9, 0, 0, 0, 0, 0, 0, 0, 1, 0, 4, 0x78, 30};
+    uint32_t carrier_offset = static_cast<uint32_t>(buf.size());
+    put32(buf, 12 + 1 + sizeof(fake_cie));  // cie_offset + range + nop + payload
+    put32(buf, carrier_offset + 4);
+    put32(buf, 0);
+    put32(buf, 100);
+    put8(buf, 0x00);  // DW_CFA_nop: the rest of the record is skipped
+    buf.insert(buf.end(), std::begin(fake_cie), std::end(fake_cie));
+    const uint32_t fake_cie_offset = carrier_offset + 17;
+
+    // FDE referencing the embedded fake CIE: skipped, its rows must not appear.
+    uint32_t bad_fde_offset = static_cast<uint32_t>(buf.size());
+    put32(buf, 12);
+    put32(buf, bad_fde_offset + 4 - fake_cie_offset);
+    put32(buf, 0);
+    put32(buf, 100);
+
+    uint32_t good_fde_offset = static_cast<uint32_t>(buf.size());
+    appendFdeWithInstructions(buf, 0, 100, ADVANCE_THEN_STATE_CHANGE);
+    appendTerminator(buf);
+    DwarfParser* dwarf = parseBuf(buf);
+    EXPECT_EQ(dwarf->count(), 5);  // carrier 2 + good 3; the mid-record reference emits none
+    EXPECT_FALSE(hasLoc(dwarf->table(), dwarf->count(), bad_fde_offset + 8));
+    EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), carrier_offset + 8));
+    EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), good_fde_offset + 8 + 40));
     free(dwarf->table());
     delete dwarf;
 }
