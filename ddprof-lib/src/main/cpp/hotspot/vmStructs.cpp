@@ -882,30 +882,15 @@ VMNMethod* CodeHeap::findNMethod(char* heap, const void* pc) {
 template VMNMethod* CodeHeap::findNMethod<SAFE_ACCESS>(char* heap, const void* pc);
 template VMNMethod* CodeHeap::findNMethod<DIRECT_ACCESS>(char* heap, const void* pc);
 
-int VMNMethod::findScopeOffset(const void* pc) {
+ScopeLookup VMNMethod::lookupScope(const void* pc) {
     intptr_t pc_offset = (const char*)pc - code();
     if (pc_offset < 0 || pc_offset > 0x7fffffff) {
-        return -1;
+        return {-1, -1, false};
     }
 
     const int* scopes_pcs = (const int*) at(_scopes_pcs_offset);
-    PcDesc* pcd = (PcDesc*) immutableDataAt(scopes_pcs[0]);
-    PcDesc* pcd_end = (PcDesc*) immutableDataAt(scopes_pcs[1]);
-    int low = 0;
-    int high = (pcd_end - pcd) - 1;
-
-    while (low <= high) {
-        int mid = (unsigned int)(low + high) >> 1;
-        if (pcd[mid]._pc < pc_offset) {
-            low = mid + 1;
-        } else if (pcd[mid]._pc > pc_offset) {
-            high = mid - 1;
-        } else {
-            return pcd[mid]._scope_offset;
-        }
-    }
-
-    return pcd + low < pcd_end ? pcd[low]._scope_offset : -1;
+    return PcDesc::lookup((const PcDesc*) immutableDataAt(scopes_pcs[0]),
+                          (const PcDesc*) immutableDataAt(scopes_pcs[1]), (int) pc_offset);
 }
 
 int ScopeDesc::readInt() {

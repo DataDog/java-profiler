@@ -1365,6 +1365,42 @@ static inline bool startsWith(const char* s, const char (&pattern)[N]) {
     return true;
 }
 
+// The scope offsets around a pc in an nmethod's PcDesc table.
+struct ScopeLookup {
+    int offset;      // PcDesc at pc, else the next one by address; -1 or 0 if none
+    int before;      // PcDesc below pc when none is at it; -1 if none
+    bool inexact;    // no PcDesc at pc: offset is the next one by address
+};
+
+class PcDesc {
+  public:
+    int _pc;
+    int _scope_offset;
+    int _obj_offset;
+    int _flags;
+
+    // pcd[begin, end) is sorted by _pc. HotSpot's lookup for a pc without a PcDesc also takes the
+    // next one; its table starts and ends with sentinel PcDescs that have a null (0) scope offset.
+    static ScopeLookup lookup(const PcDesc* pcd, const PcDesc* pcd_end, int pc_offset) {
+        int low = 0;
+        int high = (pcd_end - pcd) - 1;
+
+        while (low <= high) {
+            int mid = (unsigned int)(low + high) >> 1;
+            if (pcd[mid]._pc < pc_offset) {
+                low = mid + 1;
+            } else if (pcd[mid]._pc > pc_offset) {
+                high = mid - 1;
+            } else {
+                return {pcd[mid]._scope_offset, -1, false};
+            }
+        }
+
+        return {pcd + low < pcd_end ? pcd[low]._scope_offset : -1,
+                low > 0 ? pcd[low - 1]._scope_offset : -1, true};
+    }
+};
+
 DECLARE(VMNMethod)
     // True unless the nmethod is known to be a standard entry: a missing entry BCI
     // offset counts as possible OSR, so callers skip argument-based recovery.
@@ -1512,7 +1548,7 @@ DECLARE(VMNMethod)
         return (VMMethod**) at(*(int*) at(_nmethod_metadata_offset));
     }
 
-    int findScopeOffset(const void* pc);
+    ScopeLookup lookupScope(const void* pc);
 
     // True if pc is a deopt handler entry that frame::deoptimize() writes over
     // the return address of a frame of this nmethod still on a stack.
@@ -1646,14 +1682,6 @@ DECLARE(VMFlag)
         *((char*)addr()) = value;
     }
 DECLARE_END
-
-class PcDesc {
-  public:
-    int _pc;
-    int _scope_offset;
-    int _obj_offset;
-    int _flags;
-};
 
 class ScopeDesc : VMStructs {
   private:
