@@ -666,16 +666,22 @@ def poll_once(pr_number, run_id, budget_end=None):
         # a return to an externally adopted head is still caught after that clear. Only
         # a decision the session already took can be stale: a move the worker acked but the
         # session has not adopted yet is still the pending decision, and voiding it
-        # would re-deliver it every poll. The branch ref decides: a tip at the reported
-        # head is a real return — void the stale decision and re-surface; any other tip
-        # (the expected head, or a third head the PR view has not caught up to) is lag,
-        # and the decision stays until the branch ref confirms the head it belongs to.
-        # The tip is read through push_tip: only the exact ref of the PR's head
-        # repository is evidence, never a lookalike ref ending in the same name.
+        # would re-deliver it every poll. The branch ref decides, for every head-state
+        # transition alike: a tip at the reported head is a real return — retire the
+        # head from previous_heads and adopted_heads, void any stale decision, and let
+        # this poll deliver the move fresh; any other tip (the expected head, or a third
+        # head the PR view has not caught up to) is lag, and the head stays recorded —
+        # the policy treats a reported head in either list as lag, so no decision is
+        # delivered and no record retired until the branch ref confirms the head. This
+        # holds whether or not the worker ever acknowledged the head's earlier move
+        # (resolve-handoff --adopt-head adopts without one): an adoption retired on the
+        # PR view's word alone would let a lag replay deliver a stale decision whose ack
+        # then suppresses the genuine return. The tip is read through push_tip: only
+        # the exact ref of the PR's head repository is evidence, never a lookalike ref
+        # ending in the same name, and an unresolvable endpoint proves nothing.
         moved = snap["pr"]["head"]
         if moved != st["expected_head"] and (moved in st["previous_heads"]
-                                             or ("head:" + moved in st["surfaced"]
-                                                 and moved in st["adopted_heads"])):
+                                             or moved in st["adopted_heads"]):
             try:
                 _, tip = push_tip(st)
             except (EnvError, Refused):
@@ -690,16 +696,6 @@ def poll_once(pr_number, run_id, budget_end=None):
                 if "head:" + moved in st["surfaced"]:
                     st["surfaced"].remove("head:" + moved)
                 st["acked"].pop("head:" + moved, None)
-        # resolve-handoff --adopt-head adopts the live PR head even when the worker never
-        # acknowledged its move (no head: marker in surfaced). A return to such a head
-        # after the lag window closed is delivered by this poll as a fresh decision, so
-        # it leaves adopted_heads now, as the void above does: otherwise the worker's ack
-        # of that fresh delivery would look like a stale decision to the next poll's
-        # probe and re-deliver the same move.
-        if (snap["pr"]["state"] == "open" and moved != st["expected_head"]
-                and moved in st["adopted_heads"] and moved not in st["previous_heads"]
-                and "head:" + moved not in st["surfaced"]):
-            st["adopted_heads"].remove(moved)
 
         runs_seen = {}
 

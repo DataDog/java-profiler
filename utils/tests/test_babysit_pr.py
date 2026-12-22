@@ -548,6 +548,19 @@ class PolicyTest(unittest.TestCase):
         # The replaced head's CI and Bits state must not be recorded as the watched head's.
         self.assertEqual(d["facts"], {"head_lag": True})
 
+    def test_unconfirmed_adopted_head_is_lag(self):
+        # The driver retires an adopted head only once the branch ref confirms a return
+        # to it: while the head is still recorded, the PR view reporting it is lag, never
+        # a fresh head_moved decision (whose ack would suppress the genuine return).
+        s = snap()
+        s["pr"]["head"] = HEAD
+        d = P.decide(base_state(expected_head="b" * 40, adopted_heads=[HEAD]), s, trusted, 0)
+        self.assertEqual((d["outcome"], d["actions"], d["events"]), ("continue", [], []))
+        self.assertEqual(d["facts"], {"head_lag": True})
+        # Once retired, the same report is a move again.
+        d = P.decide(base_state(expected_head="b" * 40, adopted_heads=[]), s, trusted, 0)
+        self.assertEqual([(e["kind"], e["head"]) for e in d["events"]], [("head_moved", HEAD)])
+
     def test_pending_review_is_not_an_event(self):
         reviews = [{"id": 30, "user": WRITER, "state": "PENDING", "body": "draft finding"},
                    {"id": 31, "user": WRITER, "state": "CHANGES_REQUESTED", "body": ""}]
@@ -4004,6 +4017,54 @@ class CliTest(unittest.TestCase):
             st = self.cli("status")
             self.assertIn("head:" + b, st["acked"])
             self.assertEqual(st["inbox"], {})
+
+    def test_unacked_adopted_head_replayed_by_a_lagging_api_is_not_retired(self):
+        # The session adopts B without the worker acknowledging B's move, then adopts A,
+        # and a poll at A closes the lag window. The PR view then replays B while the
+        # branch ref still sits at A: lag. No decision may be delivered and B's adoption
+        # record must stay — otherwise the worker's ack of that stale decision would
+        # suppress the genuine return to B the record exists to catch.
+        self.cli("start")
+        wt = self.worker()
+        self.git("commit", "-q", "--allow-empty", "-m", "external b")
+        b = self.git("rev-parse", "HEAD")
+        self.git("push", "-q", "origin", "topic")
+        self.routes({}, head=b)
+        self.cli("wait", "--immediate", "--max-wait", "0", cwd=wt)
+        self.adopt_head(wt)
+        self.git("reset", "-q", "--hard", b, cwd=wt)
+        self.git("commit", "-q", "--allow-empty", "-m", "external a")
+        a_head = self.git("rev-parse", "HEAD")
+        self.git("push", "-q", "--force", "origin", "%s:topic" % a_head)
+        self.routes({}, head=a_head)
+        self.cli("wait", "--immediate", "--max-wait", "0", cwd=wt)
+        self.adopt_head(wt)
+        self.git("reset", "-q", "--hard", a_head, cwd=wt)
+        self.cli("wait", "--immediate", "--max-wait", "0", cwd=wt)
+        st = self.cli("status")
+        self.assertEqual((st["previous_heads"], st["adopted_heads"]), ([], [b, a_head]))
+        self.assertNotIn("head:" + b, st["surfaced"])
+        # Lag replay: the PR view reports B, the branch ref is still at A.
+        self.routes({}, head=b)
+        for _ in range(2):
+            out = self.cli("wait", "--immediate", "--max-wait", "0", cwd=wt)
+            self.assertEqual(out["outcome"], "continue")
+            self.assertNotIn("events", out)
+            st = self.cli("status")
+            self.assertEqual(st["adopted_heads"], [b, a_head])
+            self.assertNotIn("head:" + b, st["surfaced"])
+            self.assertEqual(st["inbox"], {})
+        # The genuine return: the branch ref confirms B. Delivered once, fresh, and B's
+        # record is retired only now.
+        self.git("push", "-q", "--force", "origin", "%s:topic" % b)
+        out = self.cli("wait", "--immediate", "--max-wait", "0", cwd=wt)
+        self.assertEqual(out["outcome"], "action_needed")
+        self.assertEqual([(e["kind"], e["head"]) for e in out["events"]], [("head_moved", b)])
+        self.assertEqual(self.cli("status")["adopted_heads"], [a_head])
+        self.cli("ack", "head:" + b, cwd=wt)
+        out = self.cli("wait", "--immediate", "--max-wait", "0", cwd=wt)
+        self.assertEqual(out["outcome"], "continue")
+        self.assertIn("head:" + b, self.cli("status")["acked"])
 
     def test_bits_trigger_rechecks_the_head_before_posting(self):
         self.cli("start")

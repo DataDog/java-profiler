@@ -461,8 +461,10 @@ def decide(state, snap, trusted, now, verify_run=None):
     runs without waking the LLM: ("rerun", run_id) once per GHA run and
     ("trigger_bits", head) once per head. An event is surfaced once (state["surfaced"]),
     so a finding the worker chose not to act on does not re-wake it every poll.
-    state also carries previous_heads (heads the session itself replaced). The result
-    includes baselines for carried issue replies without an acknowledged version."""
+    state also carries previous_heads (heads the session itself replaced) and
+    adopted_heads (heads the session adopted); the driver retires a head from either
+    only once the branch ref confirms a return to it, so a reported head still in
+    either is lag. The result includes baselines for carried issue replies without an acknowledged version."""
     pr, head = snap["pr"], snap["pr"]["head"]
     out = {"outcome": "continue", "actions": [], "events": [], "facts": {}, "untrusted": [], "baselines": {}}
     if pr["state"] != "open":
@@ -472,7 +474,10 @@ def decide(state, snap, trusted, now, verify_run=None):
         out["outcome"], out["facts"]["reason"] = "stop", "two-hour cap reached"
         return out
     surfaced = set(state["surfaced"])
-    previous = set(state.get("previous_heads") or [])
+    # A head the session replaced or adopted stays recorded until the branch ref
+    # confirms a return to it: until then the PR view reporting it is lag, and a fresh
+    # head_moved for it would be a stale decision whose ack suppresses the real return.
+    previous = set(state.get("previous_heads") or []) | set(state.get("adopted_heads") or [])
     events = []
 
     def surface(ev):
@@ -481,8 +486,9 @@ def decide(state, snap, trusted, now, verify_run=None):
 
     if head != state["expected_head"]:
         if head in previous:
-            # GitHub can still report the head the session itself just replaced: lag,
-            # not a move. Skip the event and every head-specific write this poll.
+            # GitHub can still report a head the session itself replaced or adopted
+            # while the branch ref sits elsewhere: lag, not a move. Skip the event and
+            # every head-specific write this poll.
             out["facts"]["head_lag"] = True
             return out
         surface(_event("head_moved", "head:" + head, head=head, expected=state["expected_head"]))
