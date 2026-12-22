@@ -5,7 +5,7 @@ title: glibc-arm64-zing-jdk17
 
 ## glibc-arm64-zing-jdk17 - ✅ PASS
 
-**Date:** 2026-12-22 08:23:14 EST
+**Date:** 2026-12-22 08:24:16 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: glibc-arm64-zing-jdk17
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 27 |
-| CPU Cores (end) | 22 |
+| CPU Cores (start) | 64 |
+| CPU Cores (end) | 24 |
 | Throttling | 0% |
 
 ### Test Results
@@ -28,46 +28,46 @@ title: glibc-arm64-zing-jdk17
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 159 |
-| Sample Rate | 2.65/sec |
-| Health Score | 166% |
-| Threads | 8 |
-| Allocations | 68 |
+| CPU Samples | 177 |
+| Sample Rate | 2.95/sec |
+| Health Score | 184% |
+| Threads | 9 |
+| Allocations | 70 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 43 |
-| Sample Rate | 0.72/sec |
-| Health Score | 45% |
-| Threads | 10 |
-| Allocations | 18 |
+| CPU Samples | 31 |
+| Sample Rate | 0.52/sec |
+| Health Score | 32% |
+| Threads | 7 |
+| Allocations | 20 |
 
 <details>
-<summary>CPU Timeline (2 unique values: 22-27 cores)</summary>
+<summary>CPU Timeline (2 unique values: 24-64 cores)</summary>
 
 ```
-1797945562 27
-1797945567 27
-1797945572 27
-1797945577 27
-1797945582 27
-1797945587 27
-1797945592 27
-1797945597 27
-1797945602 27
-1797945607 27
-1797945612 27
-1797945617 22
-1797945622 22
-1797945627 22
-1797945632 22
-1797945637 22
-1797945642 22
-1797945647 22
-1797945652 22
-1797945657 22
+1797945584 64
+1797945589 64
+1797945594 24
+1797945599 24
+1797945604 24
+1797945609 24
+1797945614 24
+1797945619 24
+1797945624 24
+1797945629 24
+1797945634 24
+1797945639 24
+1797945644 24
+1797945649 24
+1797945654 24
+1797945659 24
+1797945664 24
+1797945669 24
+1797945674 24
+1797945679 24
 ```
 </details>
 
