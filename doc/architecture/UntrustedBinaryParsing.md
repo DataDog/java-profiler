@@ -8,8 +8,9 @@ index and LEB128 value read from the image is attacker-controlled.
 
 1. **Validate in integer space, then form the pointer.** Check
    `off > size || len > size - off` before computing `base + off`. Never form
-   `base + off` and range-check the result: computing a pointer past one-past-end is
-   undefined behavior. Check the integers even in sanitizer builds.
+   `base + off` and range-check the result: pointer arithmetic beyond one-past-end
+   is undefined behavior on its own — the address overflow a sanitizer can diagnose
+   is only one of its outcomes, so the integer checks stand even in sanitizer builds.
    See `ElfParser::contentAt()` and `phdrAt()`. The same applies to
    subtraction: check `cie_offset > fde_start - _section_start` before `fde_start - cie_offset`.
 2. **One accessor per kind of read, on every path.** Once a parser has a bounded accessor

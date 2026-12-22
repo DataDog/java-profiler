@@ -81,6 +81,8 @@ Linux OpenJ9 and Zing require glibc; see the [runtime matrix](doc/building/Testi
   file and point at it.
 - If a step fails, print the failing command and a one-line hint, then stop.
 - "build assembleDebugJar" means `./.claude/commands/build-and-summarize assembleDebugJar`.
+- The local Markdown and Pi shell guards are optional. Install their pinned parsers
+  from a trusted checkout; see [guard parser setup](utils/README.md#guard-parser-setup).
 - When renaming a symbol or concept, grep for the old name and update function names, comments and the PR title/description to the new name before requesting review.
 
 ## Build & Test Quick Reference

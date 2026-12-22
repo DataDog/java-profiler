@@ -82,7 +82,9 @@ can interrupt SIGPROF; SIGSEGV is `SA_NODEFER` and can hit inside either), so:
 - plain fields shared that way need `volatile` or `__atomic_*` so the compiler doesn't
   cache or tear them. Hardware ordering is irrelevant on the same thread.
   This covers Java writers of the thread-context record too: between `detach()` and
-  `attach()` use plain puts, since ordering lives only at the `valid` flag stores (see
+  `attach()` use plain puts, and carry the ordering on the release fences around the
+  relaxed `valid` stores — the fence after clearing `valid` keeps the invalidation
+  ahead of the payload writes, the fence before setting `valid` publishes them (see
   [TLSContext.md](/doc/architecture/TLSContext.md#memory-ordering)).
 
 The profiling signals (SIGPROF, SIGVTALRM) are hard-coded in `SignalBlocker` and
