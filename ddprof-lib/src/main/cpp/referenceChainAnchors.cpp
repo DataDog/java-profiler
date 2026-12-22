@@ -763,10 +763,11 @@ void ReferenceChainTracker::eraseAnchorEntriesSorted(
   for (size_t i = 0; i < _static_anchor_index.size(); i++) {
     // Every survivor has a valid slot (the index and the sidecar are updated in the same
     // step); a missing slot means a divergence, which must not write into an unrelated slot.
-    if (!anchorSidecarValid(_static_anchor_index[i])) {
+    StaticAnchorSidecarEntry *known = anchorSidecarGet(_static_anchor_index[i]);
+    if (known == nullptr) {
       continue;
     }
-    _static_anchor_sidecar[(size_t)_static_anchor_index[i] - 1].pos = (u32)i;
+    known->pos = (u32)i;
   }
   if (!preserve_pending_turns) {
     std::vector<jlong> pending_removed;
@@ -834,7 +835,7 @@ void ReferenceChainTracker::indexAnchorForRotation(jlong tag,
   _static_anchor_own_class_tags.push_back(own_class_tag);
   // Eviction compaction shifts survivor positions; the tag was not in the vector while that
   // ran, so its stored position needs the final one.
-  _static_anchor_sidecar[(size_t)tag - 1].pos = (u32)(_static_anchor_index.size() - 1);
+  anchorSidecarGet(tag)->pos = (u32)(_static_anchor_index.size() - 1);
   if (_frontier != nullptr) {
     if (_static_anchor_fresh_queue.size() < STATIC_ANCHOR_FRESH_CAP &&
         _frontier->tryMarkAnchorRotationPending(tag)) {

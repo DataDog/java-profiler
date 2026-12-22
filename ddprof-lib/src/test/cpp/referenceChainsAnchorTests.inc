@@ -690,6 +690,13 @@ TEST_F(ReferenceChainsBfsTest, RestartSearchReleasesOversizedAnchorSidecar) {
         far_tag, 556, JVMTI_HEAP_REFERENCE_STATIC_FIELD);
     ASSERT_TRUE(ReferenceChainsTestAccessor::anchorIndexContainsForTest(far_tag));
     ASSERT_GE(ReferenceChainsTestAccessor::staticAnchorSidecarSizeForTest(), (size_t)far_tag);
+    // The paged sidecar bounds a sparse far tag to the pages its admitted tags touched: the
+    // directory spans the tag range, but the allocated footprint stays at the retained
+    // small-span page plus far_tag's page - not a dense vector over the ~98k-tag range.
+    EXPECT_LE(ReferenceChainsTestAccessor::staticAnchorSidecarCapacityForTest(),
+              2 * ReferenceChainsTestAccessor::kStaticAnchorSidecarPageSlots);
+    EXPECT_LT(ReferenceChainsTestAccessor::staticAnchorSidecarCapacityForTest(),
+              (size_t)far_tag);
     ASSERT_EQ(1u, ReferenceChainsTestAccessor::anchorIndexSizeForTest());
 
     ReferenceChainsTestAccessor::restartSearchForTest();

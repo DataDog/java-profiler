@@ -22,6 +22,7 @@
 #include <deque>
 #include <jni.h>
 #include <jvmti.h>
+#include <memory>
 #include <pthread.h>
 #include <string>
 #include <unordered_map>
@@ -731,21 +732,33 @@ private:
   // upgrades it in place (a stored 0 would leave the reparented holder outside the
   // container-shape fallback forever). Positions are rebuilt by eraseAnchorEntries()'s
   // stable compaction, which already walks the full index.
-  // Tag-indexed sidecar view of the anchor index (replaces the former unordered_map class-tag
-  // view): tags are minted sequentially by nextTag() and the tag space resets to 1 at every
-  // restartSearch()/stop() reset, so a slot is validated by its epoch stamp - bumping the epoch
-  // at the resets invalidates all stale slots without touching the vector, and no node is
-  // allocated on the admission path. Slots for never-admitted tags stay invalid (epoch 0). An
-  // anchor-admitted tag is always a frontier tag, so the vector's span is bounded by the
-  // frontier table's per-search tag span. All access is serialized on the BFS thread (the
-  // enumeration callback and the replay run there); restartSearch() takes _engine_lock on the
-  // same thread. Every mutation of _static_anchor_index updates this sidecar in the same step.
+  // Tag-indexed paged sidecar view of the anchor index (replaces the former unordered_map
+  // class-tag view): tags are minted sequentially by nextTag() and the tag space resets to 1 at
+  // every restartSearch()/stop() reset, so a slot is validated by its epoch stamp - bumping the
+  // epoch at the resets invalidates all stale slots without touching the pages, and no node is
+  // allocated on the admission path. Slots for never-admitted tags stay invalid (epoch 0).
+  // Pages are allocated lazily per admitted tag, so a sparse anchor with a tag far past the
+  // anchor caps (the frontier tag space can reach millions) costs one 16 KB page plus the
+  // pointer directory instead of a dense vector spanning the whole tag range. An anchor-admitted
+  // tag is always a frontier tag, so the directory's span is bounded by the frontier table's
+  // per-search tag span. All access is serialized on the BFS thread (the enumeration callback
+  // and the replay run there); restartSearch() takes _engine_lock on the same thread. Every
+  // mutation of _static_anchor_index updates this sidecar in the same step.
   struct StaticAnchorSidecarEntry {
     jlong class_tag; // 0 = admission-time unresolved, upgraded in place by later reports
     u32 pos;         // index into _static_anchor_index/_static_anchor_own_class_tags
     u32 epoch;
   };
-  std::vector<StaticAnchorSidecarEntry> _static_anchor_sidecar;
+  static constexpr int STATIC_ANCHOR_SIDECAR_PAGE_BITS = 10;
+  static constexpr size_t STATIC_ANCHOR_SIDECAR_PAGE_SLOTS =
+      (size_t)1 << STATIC_ANCHOR_SIDECAR_PAGE_BITS;
+  struct StaticAnchorSidecarPage {
+    StaticAnchorSidecarEntry slots[STATIC_ANCHOR_SIDECAR_PAGE_SLOTS];
+  };
+  // Directory entry p covers tags [p*SLOTS + 1, (p+1)*SLOTS]; a null entry's tags were never
+  // admitted. The directory itself spans the largest admitted tag (8 bytes per 1024-tag range),
+  // which stays negligible next to a dense vector over the same span.
+  std::vector<std::unique_ptr<StaticAnchorSidecarPage>> _static_anchor_sidecar;
   u32 _static_anchor_sidecar_epoch = 1;
   // Live count of indexed tags, kept equal to _static_anchor_index.size() by the paired
   // mutations - except transiently inside indexAnchorForRotation(), where the count includes
@@ -776,9 +789,10 @@ private:
   // Eviction removes enough oldest entries to drop the share to cap - DURABLE_ANCHOR_EVICT_BATCH,
   // so one O(index) compaction is amortized over ~DURABLE_ANCHOR_EVICT_BATCH admissions.
   static constexpr size_t DURABLE_ANCHOR_EVICT_BATCH = 1024;
-  // Sidecar slots restartSearch() may carry into the next search: the tag-indexed sidecar spans
-  // the largest anchor tag (up to the frontier's tag span), so a larger vector is released at
-  // the restart - which empties the index - instead of pinning that span for the recording.
+  // Sidecar pages restartSearch() may carry into the next search: the directory spans the
+  // largest anchor tag (up to the frontier's tag span), so a larger span is released at the
+  // restart - which empties the index - instead of pinning it for the recording. The bound
+  // counts slot span, so at most RETAIN_SLOTS / PAGE_SLOTS 16 KB pages survive a restart.
   static constexpr size_t STATIC_ANCHOR_SIDECAR_RETAIN_SLOTS =
       LOCAL_ANCHOR_INDEX_CAP + DURABLE_ANCHOR_INDEX_CAP;
   // Resweep requests as a generation counter: every eviction batch bumps
@@ -1548,36 +1562,63 @@ private:
   bool isSelectableAnchor(const FrontierEntry &entry, jlong own_class_tag) const;
   // Callback and replay are serialized on the BFS thread, so callback-time reads see prior flushes.
   bool isAnchorIndexed(jlong tag) const { return anchorSidecarValid(tag); }
-  // Sidecar membership and access. tag >= 1 always holds for minted tags; a tag beyond the
-  // sidecar's span was never anchor-admitted in this tag generation.
+  // Sidecar membership and access. tag >= 1 always holds for minted tags; a tag outside the
+  // directory's span, or inside a never-allocated page, was never anchor-admitted in this tag
+  // generation.
   bool anchorSidecarValid(jlong tag) const {
-    return tag >= 1 && (size_t)tag <= _static_anchor_sidecar.size() &&
-           _static_anchor_sidecar[(size_t)tag - 1].epoch == _static_anchor_sidecar_epoch;
+    if (tag < 1) {
+      return false;
+    }
+    size_t page_idx = ((size_t)tag - 1) >> STATIC_ANCHOR_SIDECAR_PAGE_BITS;
+    const StaticAnchorSidecarPage *page =
+        page_idx < _static_anchor_sidecar.size() ? _static_anchor_sidecar[page_idx].get() : nullptr;
+    return page != nullptr &&
+           page->slots[((size_t)tag - 1) & (STATIC_ANCHOR_SIDECAR_PAGE_SLOTS - 1)]
+               .epoch == _static_anchor_sidecar_epoch;
   }
   StaticAnchorSidecarEntry *anchorSidecarGet(jlong tag) {
-    return anchorSidecarValid(tag) ? &_static_anchor_sidecar[(size_t)tag - 1] : nullptr;
+    return anchorSidecarValid(tag)
+               ? &_static_anchor_sidecar[((size_t)tag - 1) >> STATIC_ANCHOR_SIDECAR_PAGE_BITS]
+                    ->slots[((size_t)tag - 1) & (STATIC_ANCHOR_SIDECAR_PAGE_SLOTS - 1)]
+               : nullptr;
   }
   const StaticAnchorSidecarEntry *anchorSidecarGet(jlong tag) const {
-    return anchorSidecarValid(tag) ? &_static_anchor_sidecar[(size_t)tag - 1] : nullptr;
+    return anchorSidecarValid(tag)
+               ? &_static_anchor_sidecar[((size_t)tag - 1) >> STATIC_ANCHOR_SIDECAR_PAGE_BITS]
+                    ->slots[((size_t)tag - 1) & (STATIC_ANCHOR_SIDECAR_PAGE_SLOTS - 1)]
+               : nullptr;
   }
-  // Assigns the slot for tag (growing the sidecar; holes between admitted tags stay epoch-0).
+  // Assigns the slot for tag (allocating its page; tags in untouched pages of an existing
+  // directory stay epoch-0 invalid until admitted).
   void anchorSidecarAssign(jlong tag, jlong class_tag, size_t pos) {
-    if ((size_t)tag > _static_anchor_sidecar.size()) {
-      // Overshoot geometrically: the holes stay epoch-0 invalid, and the halved realloc count
-      // is worth the transient slack (16B per slot, bounded by 2x the tag span).
-      size_t doubled = _static_anchor_sidecar.size() * 2;
-      _static_anchor_sidecar.resize(doubled > (size_t)tag ? doubled : (size_t)tag);
+    size_t page_idx = ((size_t)tag - 1) >> STATIC_ANCHOR_SIDECAR_PAGE_BITS;
+    if (page_idx >= _static_anchor_sidecar.size()) {
+      _static_anchor_sidecar.resize(page_idx + 1);
     }
-    _static_anchor_sidecar[(size_t)tag - 1] = StaticAnchorSidecarEntry{
-        class_tag, (u32)pos, _static_anchor_sidecar_epoch};
+    StaticAnchorSidecarPage *page = _static_anchor_sidecar[page_idx].get();
+    if (page == nullptr) {
+      // () value-initializes: untouched slots of a fresh page stay epoch 0 (never admitted).
+      page = new StaticAnchorSidecarPage();
+      _static_anchor_sidecar[page_idx].reset(page);
+    }
+    page->slots[((size_t)tag - 1) & (STATIC_ANCHOR_SIDECAR_PAGE_SLOTS - 1)] =
+        StaticAnchorSidecarEntry{class_tag, (u32)pos, _static_anchor_sidecar_epoch};
     _static_anchor_indexed_count++;
   }
   void anchorSidecarErase(jlong tag) {
     if (!anchorSidecarValid(tag)) {
       return;
     }
-    _static_anchor_sidecar[(size_t)tag - 1].epoch = 0;
+    _static_anchor_sidecar[((size_t)tag - 1) >> STATIC_ANCHOR_SIDECAR_PAGE_BITS]
+        ->slots[((size_t)tag - 1) & (STATIC_ANCHOR_SIDECAR_PAGE_SLOTS - 1)]
+        .epoch = 0;
     _static_anchor_indexed_count--;
+  }
+  // Frees every page and the directory (restartSearch()'s retain bound, stop()'s
+  // recording-boundary release). The epoch stays as the caller set it.
+  void releaseAnchorSidecarPages() {
+    _static_anchor_sidecar.clear();
+    _static_anchor_sidecar.shrink_to_fit();
   }
   // True when an indexed anchor still carries the admission-time class tag 0 and this report
   // carries its resolved tag: the stamp dedup suppresses the repeated sighting, so the caller
@@ -1587,8 +1628,7 @@ private:
     if (class_tag == 0 || _indexed_zero_class_tag_count == 0) {
       return false;
     }
-    const StaticAnchorSidecarEntry *known =
-        anchorSidecarValid(tag) ? &_static_anchor_sidecar[(size_t)tag - 1] : nullptr;
+    const StaticAnchorSidecarEntry *known = anchorSidecarGet(tag);
     return known != nullptr && known->class_tag == 0;
   }
   // True when the tag sits in the capped local share (a subset of the durable index).

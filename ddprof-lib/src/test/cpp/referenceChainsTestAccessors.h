@@ -118,8 +118,7 @@ public:
         t->_stale_expanded_rotation_cursor = 1;
         t->_static_anchor_index.clear();
         t->_static_anchor_own_class_tags.clear();
-        t->_static_anchor_sidecar.clear();
-        t->_static_anchor_sidecar.shrink_to_fit();
+        t->releaseAnchorSidecarPages();
         t->_static_anchor_sidecar_epoch = 1;
         t->_static_anchor_indexed_count = 0;
         t->_local_anchor_tags.clear();
@@ -791,9 +790,10 @@ public:
         t->_static_anchor_own_class_tags.erase(
             t->_static_anchor_own_class_tags.begin() + pos);
         for (const jlong survivor : t->_static_anchor_index) {
-            if (t->anchorSidecarValid(survivor) &&
-                t->_static_anchor_sidecar[(size_t)survivor - 1].pos > pos) {
-                t->_static_anchor_sidecar[(size_t)survivor - 1].pos--;
+            ReferenceChainTracker::StaticAnchorSidecarEntry *entry =
+                t->anchorSidecarGet(survivor);
+            if (entry != nullptr && entry->pos > pos) {
+                entry->pos--;
             }
         }
     }
@@ -890,16 +890,29 @@ public:
         ReferenceChainTracker::PENDING_LOCAL_ANCHOR_CAP;
     static constexpr size_t kStaticAnchorSidecarRetainSlots =
         ReferenceChainTracker::STATIC_ANCHOR_SIDECAR_RETAIN_SLOTS;
+    static constexpr size_t kStaticAnchorSidecarPageSlots =
+        ReferenceChainTracker::STATIC_ANCHOR_SIDECAR_PAGE_SLOTS;
     // The tracker's private container types, standalone-constructible so tests drive their edge
     // cases without the tracker (both are self-contained value types).
     using JlongRingFifo = ReferenceChainTracker::RingFifo<jlong>;
     using PendingLocalAnchorTags = ReferenceChainTracker::PendingLocalAnchorTags;
-    // Sidecar span and epoch seams (restart compaction and the u32 epoch-wrap guard).
+    // Sidecar span, allocated-pages and epoch seams (restart compaction, the u32 epoch-wrap
+    // guard, and the sparse-tag boundedness). Span is the directory's covered range in slots -
+    // the paged sidecar's analogue of the former vector's size(); capacity counts slots backed
+    // by allocated 16 KB pages, which is the actual footprint a sparse tag must not inflate.
     static size_t staticAnchorSidecarSizeForTest() {
-        return ReferenceChainTracker::instance()->_static_anchor_sidecar.size();
+        return ReferenceChainTracker::instance()->_static_anchor_sidecar.size() *
+               ReferenceChainTracker::STATIC_ANCHOR_SIDECAR_PAGE_SLOTS;
     }
     static size_t staticAnchorSidecarCapacityForTest() {
-        return ReferenceChainTracker::instance()->_static_anchor_sidecar.capacity();
+        ReferenceChainTracker *t = ReferenceChainTracker::instance();
+        size_t pages = 0;
+        for (const auto &page : t->_static_anchor_sidecar) {
+            if (page != nullptr) {
+                pages++;
+            }
+        }
+        return pages * ReferenceChainTracker::STATIC_ANCHOR_SIDECAR_PAGE_SLOTS;
     }
     static u32 staticAnchorSidecarEpochForTest() {
         return ReferenceChainTracker::instance()->_static_anchor_sidecar_epoch;

@@ -466,8 +466,7 @@ void ReferenceChainTracker::stop() {
   // lock is recursive, so a nested acquisition stays legal).
   {
     MutexLocker engine_guard(_engine_lock);
-    _static_anchor_sidecar.clear();
-    _static_anchor_sidecar.shrink_to_fit();
+    releaseAnchorSidecarPages();
     _pending_expand.release();
     _priority_expand.release();
     // The set mirrors the priority lane's contents.
@@ -1173,16 +1172,16 @@ void ReferenceChainTracker::restartSearch() {
   _static_anchor_index.clear();
   _static_anchor_own_class_tags.clear();
   // The tag space resets to 1: bumping the epoch invalidates every sidecar slot without
-  // touching the vector. Capacity is kept only up to STATIC_ANCHOR_SIDECAR_RETAIN_SLOTS: the
-  // index is empty here, so compaction is a release of the old search's tag span.
+  // touching the pages. Pages are kept only up to STATIC_ANCHOR_SIDECAR_RETAIN_SLOTS of slot
+  // span: the index is empty here, so a larger span is a release of the old search's range.
   if (++_static_anchor_sidecar_epoch == 0) {
     // u32 wrap: an old slot could match the recycled epoch 1, so force the reset instead.
-    _static_anchor_sidecar.clear();
+    releaseAnchorSidecarPages();
     _static_anchor_sidecar_epoch = 1;
   }
-  if (_static_anchor_sidecar.size() > STATIC_ANCHOR_SIDECAR_RETAIN_SLOTS) {
-    _static_anchor_sidecar.clear();
-    _static_anchor_sidecar.shrink_to_fit();
+  if (_static_anchor_sidecar.size() * STATIC_ANCHOR_SIDECAR_PAGE_SLOTS >
+      STATIC_ANCHOR_SIDECAR_RETAIN_SLOTS) {
+    releaseAnchorSidecarPages();
   }
   _static_anchor_indexed_count = 0;
   _indexed_zero_class_tag_count = 0;
@@ -1306,10 +1305,9 @@ void ReferenceChainTracker::resetSearchStateForTest(jvmtiEnv *jvmti,
   _static_anchor_fifo_klass_counts.clear();
   _static_anchor_index.clear();
   _static_anchor_own_class_tags.clear();
-  // Recording-scoped memory: release the sidecar storage (restartSearch()'s epoch bump is not
-  // enough - the vector must shrink here like the former map's node release).
-  _static_anchor_sidecar.clear();
-  _static_anchor_sidecar.shrink_to_fit();
+  // Recording-scoped memory: release the sidecar pages (restartSearch()'s epoch bump is not
+  // enough - the pages must free here like the former map's node release).
+  releaseAnchorSidecarPages();
   _static_anchor_sidecar_epoch = 1;
   _static_anchor_indexed_count = 0;
   _indexed_zero_class_tag_count = 0;

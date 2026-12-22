@@ -246,10 +246,13 @@ The index carries two tag-keyed parallel views: `_static_anchor_index` maps each
 to its sidecar entry position, and `_static_anchor_own_class_tags` holds the holder's runtime
 class tag at that position. A root first reported before its class was tagged stores 0 there;
 the later edge that delivers the resolved tag upgrades it in place, or a reparented holder could
-never re-enter the container-shape fallback. The sidecar span itself (`_static_anchor_sidecar`)
-is a tag-indexed vector of per-holder entries stamped with the search epoch: entries left over
-from an earlier search are invalidated by the epoch on restart and dropped when the next walk
-compacts, so a stale tag can never alias a current holder's record.
+never re-enter the container-shape fallback. The sidecar itself (`_static_anchor_sidecar`) is
+a tag-indexed paged table of per-holder entries stamped with the search epoch: pages of 1024
+slots are allocated lazily per admitted tag (a sparse anchor whose tag sits far past the anchor
+caps costs one 16 KB page plus the 8-byte directory entry per 1024-tag range, not a dense
+vector over the whole tag span), and entries left over from an earlier search are invalidated
+by the epoch on restart and dropped when the next walk compacts, so a stale tag can never
+alias a current holder's record.
 
 `classImplementsContainerOrMap()` classifies with two JNI `IsAssignableFrom` calls against the
 cached `java/util/Collection` and `java/util/Map` global refs. The JVM answers from its
