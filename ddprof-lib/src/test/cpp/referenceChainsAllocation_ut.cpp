@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <new>
 #include <pthread.h>
+#include <string>
 #include <thread>
 
 #include "arguments.h"
@@ -16,109 +17,28 @@
 #include "referenceChainsTestAccessors.h"
 #include "referenceChainsMockHeap.h"
 #include "referenceChainsBatchTestSupport.h"
+#include "referenceChainsAllocCounting.h"
 
-// Counts operator new calls made by the constructing thread while an
-// AllocCounter scope is open; the hook pauses mock bookkeeping so mock
-// internals never pollute the count. Allocations of other threads never count.
-static std::atomic<bool> g_counting{false};
-// Identity is published once (first AllocCounter) and never rewritten: an
-// interceptor on any thread reads it only after acquiring g_counting == true,
-// which is stored after the single write - no repeated-write race exists.
-static pthread_t g_counting_thread;
-static std::atomic<bool> g_thread_published{false};
-// Relaxed: only the counting thread increments and reads the counter (the
-// identity check excludes every other thread), and all of that is same-thread.
-static std::atomic<long> g_allocs{0};
-// Each thread pauses only its own mock bookkeeping; other threads' mocks
-// must not suppress allocations counted on the gtest thread.
-static thread_local int g_pause_depth = 0;
+using rc_alloc_counting::accountingHook;
+using rc_alloc_counting::shouldCount;
+using rc_alloc_counting::plainAlloc;
+using rc_alloc_counting::alignedAlloc;
+using rc_alloc_counting::g_pause_depth;
+using rc_alloc_counting::g_allocs;
+using rc_alloc_counting::g_site_overflow_hits;
+using rc_alloc_counting::g_sites;
+using rc_alloc_counting::SITE_SLOTS;
 
-static void accountingHook(bool pause) {
-    g_pause_depth += pause ? 1 : -1;
-}
-
-static bool shouldCount() {
-    if (!g_counting.load(std::memory_order_acquire)) return false;
-    if (!pthread_equal(pthread_self(), g_counting_thread)) return false;
-    return g_pause_depth == 0;
-}
-
-static void *plainAlloc(std::size_t size, bool nothrow) {
-    if (shouldCount()) g_allocs.fetch_add(1, std::memory_order_relaxed);
-    void *ptr = malloc(size ? size : 1);
-    if (ptr == nullptr && !nothrow) throw std::bad_alloc();
-    return ptr;
-}
-
-static void *alignedAlloc(std::size_t size, std::size_t alignment, bool nothrow) {
-    if (shouldCount()) g_allocs.fetch_add(1, std::memory_order_relaxed);
-    void *ptr = nullptr;
-    if (posix_memalign(&ptr, alignment, size ? size : 1) != 0) ptr = nullptr;
-    if (ptr == nullptr && !nothrow) throw std::bad_alloc();
-    return ptr;
-}
-
-// TSan's runtime (libclang_rt.tsan_cxx, linked --whole-archive) defines strong
-// operator new/delete symbols; interposing here fails the TSan link. Without
-// the interposition the counting is inert, so SetUp() skips the fixture under TSan.
-#ifndef TSAN_ENABLED
-void *operator new(std::size_t size) { return plainAlloc(size, false); }
-void *operator new[](std::size_t size) { return plainAlloc(size, false); }
-void *operator new(std::size_t size, const std::nothrow_t &) noexcept {
-    return plainAlloc(size, true);
-}
-void *operator new[](std::size_t size, const std::nothrow_t &) noexcept {
-    return plainAlloc(size, true);
-}
-void *operator new(std::size_t size, std::align_val_t alignment) {
-    return alignedAlloc(size, static_cast<std::size_t>(alignment), false);
-}
-void *operator new[](std::size_t size, std::align_val_t alignment) {
-    return alignedAlloc(size, static_cast<std::size_t>(alignment), false);
-}
-void *operator new(std::size_t size, std::align_val_t alignment,
-                   const std::nothrow_t &) noexcept {
-    return alignedAlloc(size, static_cast<std::size_t>(alignment), true);
-}
-void *operator new[](std::size_t size, std::align_val_t alignment,
-                     const std::nothrow_t &) noexcept {
-    return alignedAlloc(size, static_cast<std::size_t>(alignment), true);
-}
-
-// Every new variant above allocates through malloc/posix_memalign, so every
-// delete variant frees with free(); freeing itself never counts.
-void operator delete(void *ptr) noexcept { free(ptr); }
-void operator delete[](void *ptr) noexcept { free(ptr); }
-void operator delete(void *ptr, std::size_t) noexcept { free(ptr); }
-void operator delete[](void *ptr, std::size_t) noexcept { free(ptr); }
-void operator delete(void *ptr, std::align_val_t) noexcept { free(ptr); }
-void operator delete[](void *ptr, std::align_val_t) noexcept { free(ptr); }
-void operator delete(void *ptr, std::size_t, std::align_val_t) noexcept { free(ptr); }
-void operator delete[](void *ptr, std::size_t, std::align_val_t) noexcept { free(ptr); }
-void operator delete(void *ptr, const std::nothrow_t &) noexcept { free(ptr); }
-void operator delete[](void *ptr, const std::nothrow_t &) noexcept { free(ptr); }
-void operator delete(void *ptr, std::align_val_t, const std::nothrow_t &) noexcept { free(ptr); }
-void operator delete[](void *ptr, std::align_val_t, const std::nothrow_t &) noexcept { free(ptr); }
-#endif  // !TSAN_ENABLED
+// The operator new/delete interpositions come from the shared header
+// (referenceChainsAllocCounting.h) so each gtest binary interposes from one
+// of its own TUs.
 
 // RAII owner of one counting interval: construction zeroes the count and
 // publishes counting, destruction closes it. All callers are serial scopes on
 // the gtest thread - it is not a general concurrent/multi-owner utility.
-struct AllocCounter {
-    AllocCounter() {
-        if (!g_thread_published.exchange(true, std::memory_order_acq_rel)) {
-            g_counting_thread = pthread_self();
-        }
-        g_allocs.store(0, std::memory_order_relaxed);
-        g_counting.store(true, std::memory_order_release);
-    }
-    ~AllocCounter() { g_counting.store(false, std::memory_order_release); }
-    AllocCounter(const AllocCounter &) = delete;
-    AllocCounter &operator=(const AllocCounter &) = delete;
-    AllocCounter(AllocCounter &&) = delete;
-    AllocCounter &operator=(AllocCounter &&) = delete;
-    long count() const { return g_allocs.load(std::memory_order_relaxed); }
-};
+// The full snapshot/byte/histogram surface lives in the shared header; this
+// suite only counts.
+using AllocCounter = rc_alloc_counting::CountingScope;
 
 class ReferenceChainsAllocationTest : public ::testing::Test,
                                       public ReferenceChainsMockHeap {
@@ -196,6 +116,201 @@ TEST_F(ReferenceChainsAllocationTest, GuardsReleaseThroughCapturedHook) {
             << "a guard built with a null hook must not call it";
     }
     EXPECT_EQ(0, g_pause_depth);
+}
+
+// Sets RC_ALLOC_SITES for one test and restores the previous value on exit, so
+// the site-capture tests never leak the diagnostic option into other tests.
+struct ScopedAllocSitesEnv {
+    bool had_value;
+    std::string saved;
+    explicit ScopedAllocSitesEnv(bool enable) {
+        const char *v = std::getenv("RC_ALLOC_SITES");
+        had_value = v != nullptr;
+        if (had_value) saved = v;
+        if (enable) {
+            setenv("RC_ALLOC_SITES", "1", 1);
+        } else {
+            unsetenv("RC_ALLOC_SITES");
+        }
+    }
+    ~ScopedAllocSitesEnv() {
+        if (had_value) {
+            setenv("RC_ALLOC_SITES", saved.c_str(), 1);
+        } else {
+            unsetenv("RC_ALLOC_SITES");
+        }
+    }
+    ScopedAllocSitesEnv(const ScopedAllocSitesEnv &) = delete;
+    ScopedAllocSitesEnv &operator=(const ScopedAllocSitesEnv &) = delete;
+};
+
+// Site capture is diagnostic tracing: without RC_ALLOC_SITES at scope open no
+// replacement operator may capture frames or touch the site table, so routine
+// cpu/wall measurements carry no tracing cost. Setting the variable after the
+// scope opened must not switch capture on mid-interval.
+TEST_F(ReferenceChainsAllocationTest, SiteCaptureOffUnlessRequestedAtScopeOpen) {
+    ScopedAllocSitesEnv env(false);
+    long counted;
+    bool enabled;
+    {
+        AllocCounter counter;
+        setenv("RC_ALLOC_SITES", "1", 1);
+        enabled = rc_alloc_counting::sitesEnabled();
+        const std::align_val_t al{64};
+        ::operator delete(::operator new(16));
+        ::operator delete[](::operator new[](16));
+        ::operator delete(::operator new(16, std::nothrow));
+        ::operator delete[](::operator new[](16, std::nothrow));
+        ::operator delete(::operator new(64, al), al);
+        ::operator delete[](::operator new[](64, al), al);
+        ::operator delete(::operator new(64, al, std::nothrow), al);
+        ::operator delete[](::operator new[](64, al, std::nothrow), al);
+        counted = counter.count();
+    }
+    EXPECT_FALSE(enabled) << "the option must be cached when the scope opens";
+    EXPECT_GE(counted, 8) << "every replacement operator must still count";
+    for (int i = 0; i < SITE_SLOTS; i++) {
+        EXPECT_EQ(0, g_sites[i].hits) << "site slot " << i << " filled with capture disabled";
+    }
+}
+
+static void __attribute__((noinline)) allocateFromOneSite() {
+    ::operator delete(::operator new(24));
+}
+
+// With RC_ALLOC_SITES set, a counted allocation is attributed to its caller
+// and the call path above it, captured by the bounded table-driven unwinder
+// (never by walking frame-pointer links).
+TEST_F(ReferenceChainsAllocationTest, SiteCaptureRecordsCallPathWhenRequested) {
+    ScopedAllocSitesEnv env(true);
+    bool enabled;
+    {
+        AllocCounter counter;
+        enabled = rc_alloc_counting::sitesEnabled();
+        allocateFromOneSite();
+        allocateFromOneSite();
+    }
+    ASSERT_TRUE(enabled);
+    // Optimizer-sensitive attribution: with inlining or IPA cloning one
+    // source-level call site captures as several frame sets, so the
+    // config-honest invariant is only that every counted allocation lands in
+    // some slot whose frames are its own, none in overflow.
+    int total = 0;
+    int filled = 0;
+    for (int i = 0; i < SITE_SLOTS; i++) {
+        if (g_sites[i].hits == 0) continue;
+        total += g_sites[i].hits;
+        filled++;
+        EXPECT_NE(nullptr, g_sites[i].addrs[0]);
+    }
+    EXPECT_EQ(2, total) << "every counted allocation must be attributed to a slot";
+    EXPECT_EQ(0, g_site_overflow_hits) << "two hits of one site must not overflow";
+#if !defined(__OPTIMIZE__)
+#if defined(__x86_64__) || defined(__APPLE__)
+    // Anchored walk (unwinder IP and __builtin_return_address(0) agree):
+    // each invocation captures its own full call path - the two slots share
+    // the allocator-helper frame but differ in the frame above it.
+    EXPECT_EQ(2, filled) << "each invocation captures its own full call path";
+    EXPECT_NE(nullptr, g_sites[0].addrs[1])
+        << "the unwinder must capture frames beyond the immediate caller";
+    EXPECT_EQ(g_sites[0].addrs[0], g_sites[1].addrs[0])
+        << "both invocations share the allocator-helper frame";
+    EXPECT_NE(g_sites[0].addrs[1], g_sites[1].addrs[1])
+        << "the invocations differ in the frame above the helper (distinct test-body call sites)";
+#else
+    // Without a guaranteed anchor the site degrades to the immediate caller
+    // alone, and both invocations collapse into one slot - still their own
+    // frames, never overflow.
+    EXPECT_GE(filled, 1) << "each invocation must land in some slot";
+#endif
+#endif
+}
+
+// Once every slot holds a distinct site, hits of further new sites must be
+// counted as overflow and never charged to an existing slot, whose frames
+// belong to a different site; repeat hits of a tabled site still match it.
+TEST_F(ReferenceChainsAllocationTest, SiteTableOverflowIsNotAttributedToASlot) {
+    // Capture off: real allocations must not touch the table, so only the
+    // synthetic sites below fill it.
+    ScopedAllocSitesEnv env(false);
+    void *site_frames[SITE_SLOTS + 1][rc_alloc_counting::SITE_FRAMES] = {};
+    for (int s = 0; s <= SITE_SLOTS; s++) {
+        for (int f = 0; f < rc_alloc_counting::SITE_FRAMES; f++) {
+            site_frames[s][f] =
+                reinterpret_cast<void *>((uintptr_t)(0x1000 * (s + 1) + 0x10 * f));
+        }
+    }
+    long overflow;
+    {
+        AllocCounter counter;
+        for (int s = 0; s < SITE_SLOTS; s++) {
+            rc_alloc_counting::noteSite(site_frames[s]);
+        }
+        for (int r = 0; r < 3; r++) {
+            rc_alloc_counting::noteSite(site_frames[SITE_SLOTS]);
+        }
+        rc_alloc_counting::noteSite(site_frames[SITE_SLOTS - 1]);
+        overflow = rc_alloc_counting::g_site_overflow_hits;
+    }
+    EXPECT_EQ(3, overflow) << "hits of an untabled site must count as overflow";
+    for (int s = 0; s < SITE_SLOTS - 1; s++) {
+        EXPECT_EQ(1, g_sites[s].hits) << "site slot " << s;
+    }
+    EXPECT_EQ(2, g_sites[SITE_SLOTS - 1].hits)
+        << "the last slot must count only its own site's hits";
+    for (int f = 0; f < rc_alloc_counting::SITE_FRAMES; f++) {
+        EXPECT_EQ(site_frames[SITE_SLOTS - 1][f], g_sites[SITE_SLOTS - 1].addrs[f])
+            << "the last slot's frames must stay its own site's, frame " << f;
+    }
+
+    // The next counting interval starts with an empty overflow counter.
+    {
+        AllocCounter counter;
+        overflow = rc_alloc_counting::g_site_overflow_hits;
+    }
+    EXPECT_EQ(0, overflow) << "CountingScope must reset the overflow counter";
+}
+
+// Distinct deeper call paths that share the immediate allocator-helper return
+// address (frame 0) must occupy separate slots: matching frame 0 alone would
+// merge their hits and report the combined count against whichever stack was
+// captured first, so the slot's frames would not describe every hit.
+TEST_F(ReferenceChainsAllocationTest, SiteMatchingComparesFullCallPath) {
+    // Capture off: only the synthetic sites below touch the table.
+    ScopedAllocSitesEnv env(false);
+    void *site_helper_a[rc_alloc_counting::SITE_FRAMES] = {};
+    void *site_helper_b[rc_alloc_counting::SITE_FRAMES] = {};
+    // Same frame 0 (the shared allocator-helper return address) and same
+    // frames above the differing one; the deeper frame differs per path.
+    constexpr int kDivergingFrame = 2;
+    for (int f = 0; f < rc_alloc_counting::SITE_FRAMES; f++) {
+        site_helper_a[f] =
+            reinterpret_cast<void *>((uintptr_t)(0x6000 + 0x10 * f));
+        site_helper_b[f] = site_helper_a[f];
+    }
+    site_helper_b[kDivergingFrame] = reinterpret_cast<void *>((uintptr_t)0x9000);
+
+    long overflow;
+    {
+        AllocCounter counter;
+        rc_alloc_counting::noteSite(site_helper_a);
+        // Same frame 0, different deeper path: must NOT merge into slot 0.
+        rc_alloc_counting::noteSite(site_helper_b);
+        // Repeat hits of each path must count in their own slot.
+        rc_alloc_counting::noteSite(site_helper_a);
+        rc_alloc_counting::noteSite(site_helper_b);
+        overflow = rc_alloc_counting::g_site_overflow_hits;
+    }
+    EXPECT_EQ(0, overflow) << "two sites never saturate the table";
+    ASSERT_EQ(2, g_sites[0].hits) << "the first path's slot must count only its own hits";
+    ASSERT_EQ(2, g_sites[1].hits)
+        << "a path sharing frame 0 must take its own slot, not merge into the first";
+    for (int f = 0; f < rc_alloc_counting::SITE_FRAMES; f++) {
+        EXPECT_EQ(site_helper_a[f], g_sites[0].addrs[f])
+            << "slot 0's frames must stay the first path's, frame " << f;
+        EXPECT_EQ(site_helper_b[f], g_sites[1].addrs[f])
+            << "slot 1's frames must stay the second path's, frame " << f;
+    }
 }
 
 static void *foreignAllocator(void *) {
