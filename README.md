@@ -58,6 +58,46 @@ inherit them automatically:
 ./gradlew buildDebug   -PenableSamplerPerf
 ```
 
+#### Production builds and the publish gate
+Every native library embeds one `DDPROF_BUILD_KIND=<kind>` string. The kind is
+`production`, `dev`, `fault-injection`, `sampler-perf` or
+`fault-injection+sampler-perf`.
+
+- `-PproductionBuild` appends `-D__PRODUCTION_BUILD__` to the `release`
+  configuration. The library then says `production`. The build fails at
+  configuration time if you combine it with `-PenableFaultInjection` or
+  `-PenableSamplerPerf`.
+- `assembleRelease` checks that the stripped release library carries exactly one
+  marker and that the marker matches the flags it was compiled with.
+- With `-Pwith-libs`, every `.so` and `.dylib` in that directory must carry
+  exactly one `production` marker, or packaging fails. `copyExternalLibs`
+  syncs that directory into the jar contents. It deletes the libraries that an
+  earlier `-Pwith-libs` run copied. Without `-Pwith-libs`, it deletes them and
+  copies nothing. A blank `-Pwith-libs`, or one that names a directory holding
+  the project, fails at configuration time.
+- The publish tasks fail without `-PproductionBuild`. To test an instrumented
+  build locally, `-PallowNonProductionPublish` permits `publishToMavenLocal`
+  only.
+- With `-PproductionBuild`, every publishable `assemble*Jar` task scans the jar
+  it built. The jar must hold at least one `.so` or `.dylib`. Each one must
+  carry exactly one `production` marker, and no two entries may share a path.
+  Entries in a `.dSYM` bundle are skipped. A jar that fails the scan is deleted.
+- Only `release` is compiled as `production`, and `-Pskip-native` compiles
+  nothing. With `-PproductionBuild`, a build that includes another publishable
+  jar (for example `assembleDebugJar` or a publish task), or the release jar
+  under `-Pskip-native`, fails before any task runs, unless it has
+  `-Pskip-native -Pwith-libs`.
+- Under `-Pskip-native`, a jar also packages the libraries that an earlier
+  build left in `ddprof-lib/build/native/<config>`. The scan rejects such a
+  library if it is not `production` or if it shares a path with a
+  `-Pwith-libs` library. It does not reject a `production` library at a
+  path of its own.
+
+```bash
+./gradlew buildRelease -PproductionBuild
+./gradlew publishToMavenLocal -PenableFaultInjection -PallowNonProductionPublish
+```
+
 #### Gritty details
 Since the upstream code might not be 100% compatible with the current version of the project, we extend the base classes
 with Datadog-specific functionality. These extensions are integrated directly into the base files (e.g., `stackWalker.h`)

@@ -72,7 +72,8 @@ if [ "$MODE" = "publish" ] || [ "$MODE" = "all" ]; then
     PRE_PUBLISH_SNAPSHOT_VER=$(get_debug_jar_snapshot_version "${META_URL}")
   fi
 
-  ./gradlew -Pskip-native -Pskip-tests -Pddprof_version="${LIB_VERSION}" -PbuildInfo.build.number=$CI_JOB_ID -Pwith-libs="$(pwd)/libs" publishToSonatype closeAndReleaseSonatypeStagingRepository --exclude-task compileFuzzer --max-workers=1 --no-build-cache --stacktrace --info --no-watch-fs --no-daemon
+  # -PproductionBuild: the publish tasks refuse to run without it (BuildKind.checkPublish).
+  ./gradlew -Pskip-native -Pskip-tests -PproductionBuild -Pddprof_version="${LIB_VERSION}" -PbuildInfo.build.number=$CI_JOB_ID -Pwith-libs="$(pwd)/libs" publishToSonatype closeAndReleaseSonatypeStagingRepository --exclude-task compileFuzzer --max-workers=1 --no-build-cache --stacktrace --info --no-watch-fs --no-daemon
 
   # Downstream consumers (e.g. benchmarking-platform's run-benchmarks.sh)
   # resolve the real timestamped filename via maven-metadata.xml right after
