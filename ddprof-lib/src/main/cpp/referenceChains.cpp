@@ -93,8 +93,9 @@ int readRcDebugLevelFile(const char *path) {
   // Open first (O_NOFOLLOW rejects a symlink swap outright) and fstat the
   // resulting descriptor: a stat-then-open sequence would re-resolve the path
   // after the check, leaving a TOCTOU window where the checked file is
-  // swapped for another one before the read.
-  int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+  // swapped for another one before the read. O_NONBLOCK keeps the open from
+  // stalling on a FIFO with no writer, which fstat then rejects.
+  int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
   if (fd < 0) {
     return -1;
   }
@@ -645,7 +646,9 @@ void ReferenceChainTracker::threadLoop() {
     Log::warn("ReferenceChains: VM::attachThread failed; BFS thread exiting");
     return;
   }
-  DEBUG_ONLY(rcDebugLevelRefresh(true)); // apply the override file before the first log line
+  rcDebugLevelRefresh(true); // apply the override file before the first log line; not DEBUG_ONLY -
+                             // RC_DIAG_LOG is a release-build diagnostic, so its level gate must
+                             // track the override file in release too (see rcDebugLevel.h)
   TEST_LOG_SUMMARY("ReferenceChainTracker::threadLoop started, cadence=%lluns rc_debug_level=%d", (unsigned long long)load(_effective_cadence_ns), rcDebugLevel());
 
   int iteration = 0;
@@ -673,8 +676,9 @@ void ReferenceChainTracker::threadLoop() {
     u64 now_ns = OS::nanotime();
 
     // Re-check the runtime debug-level override file (~1s TTL; see rcDebugLevel.h) - never in heap
-    // callbacks, which only read the cached atomic.
-    DEBUG_ONLY(rcDebugLevelRefresh());
+    // callbacks, which only read the cached atomic. Not DEBUG_ONLY: RC_DIAG_LOG is a release-build
+    // diagnostic, so the release build must honor the override file too (see rcDebugLevel.h).
+    rcDebugLevelRefresh();
 
     // Hand the ramp state to shouldRunPass() before it decides: _oom_ramp_active bypasses the
     // canary-backoff gate, and the growth-gated admission (held between heap-floor samples)
@@ -1212,6 +1216,12 @@ void ReferenceChainTracker::restartSearch() {
   _leak_tags_assigned = 0;
   _leak_tags_resolved = 0;
   _root_enum_incomplete = false;
+  // Fresh pause-cap ladder and op stats for the new search; the mark must not survive either -
+  // a stale one would poison the first deadline check's per-callback estimate.
+  _root_enum_deadline_ns = 0;
+  _root_enum_pause_cap_ns = ROOT_ENUM_PAUSE_CAP_INIT_NS;
+  _deadline_check_mark_ns = 0;
+  memset(_vm_op_stats, 0, sizeof(_vm_op_stats));
   _last_root_enum_attempt_id = 0;
   _root_enum_retry_base_attempt_id = 0;
   _root_report_attempt_sequence = 0;
@@ -1362,6 +1372,11 @@ void ReferenceChainTracker::resetSearchStateForTest(jvmtiEnv *jvmti,
   _last_root_enum_ns = 0;
   _last_root_enum_safepoint_ms = 0;
   _root_enum_incomplete = false;
+  // Same fresh-ladder/mark/stats contract as resetForRestart() above.
+  _root_enum_deadline_ns = 0;
+  _root_enum_pause_cap_ns = ROOT_ENUM_PAUSE_CAP_INIT_NS;
+  _deadline_check_mark_ns = 0;
+  memset(_vm_op_stats, 0, sizeof(_vm_op_stats));
   _last_root_enum_attempt_id = 0;
   _root_enum_retry_base_attempt_id = 0;
   _root_report_attempt_sequence = 0;

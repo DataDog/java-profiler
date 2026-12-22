@@ -172,13 +172,18 @@ jint JNICALL ReferenceChainTracker::heapReferenceCallback(
   }
 
   if (ctx->tracker->_pass_deadline_ns != 0 &&
-      (++ctx->deadline_check_counter & 0xFFF) == 0 &&
-      OS::nanotime() >= ctx->tracker->_pass_deadline_ns) {
-    // This pass has run past its wall-clock share (see _pass_deadline_ns's own comment) - treat it
-    // exactly like ordinary budget exhaustion so it ends early without abandoning the search; a
-    // later pass re-enumerates whatever roots/edges this one didn't get to.
-    ctx->truncated = true;
-    return JVMTI_VISIT_ABORT;
+      ++ctx->deadline_check_counter >= ctx->tracker->_deadline_check_interval) {
+    u64 now_ns = OS::nanotime();
+    ctx->deadline_check_counter = 0;
+    u32 calls = ctx->tracker->_deadline_check_interval;
+    ctx->tracker->noteDeadlineCheck(now_ns, calls);
+    if (now_ns >= ctx->tracker->_pass_deadline_ns) {
+      // This pass has run past its wall-clock share (see _pass_deadline_ns's own comment) - treat it
+      // exactly like ordinary budget exhaustion so it ends early without abandoning the search; a
+      // later pass re-enumerates whatever roots/edges this one didn't get to.
+      ctx->truncated = true;
+      return JVMTI_VISIT_ABORT;
+    }
   }
 
   // Retention-edge identity for every admission site below: the JVMTI heap callback's field ordinal
