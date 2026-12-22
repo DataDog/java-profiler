@@ -127,18 +127,19 @@ if [ ! -f "${DD_AGENT_JAR}" ]; then
 fi
 
 CHAOS_JAR="${ROOT}/ddprof-stresstest/build/libs/chaos.jar"
-# The stamp, not the jar's existence, means "ready": a jar alone can be a
-# truncated leftover of a killed harness or a build whose cleanup failed.
+# A stamp marks a jar this harness built to completion. A jar found at startup
+# (artifact pipeline or an earlier completed run) is trusted; stamp writes are
+# best-effort so a read-only checkout can still reuse a prebuilt jar.
 CHAOS_JAR_READY="${CHAOS_JAR}.ok"
-if [ -f "${CHAOS_JAR_READY}" ] && [ ! -f "${CHAOS_JAR}" ]; then
-  rm -f "${CHAOS_JAR_READY}"
+chaos_jar_ready=0
+if [ -f "${CHAOS_JAR}" ]; then
+  chaos_jar_ready=1
+  [ -f "${CHAOS_JAR_READY}" ] || { : > "${CHAOS_JAR_READY}"; } 2>/dev/null
+else
+  rm -f "${CHAOS_JAR_READY}" 2>/dev/null
 fi
-if [ -f "${CHAOS_JAR}" ] && [ ! -f "${CHAOS_JAR_READY}" ]; then
-  # A jar without a stamp comes from the artifact pipeline or an earlier
-  # completed run: trust it, matching the pre-stamp behavior for prebuilts.
-  : > "${CHAOS_JAR_READY}"
-fi
-if [ ! -f "${CHAOS_JAR_READY}" ]; then
+rc=0
+if [ "$chaos_jar_ready" = 0 ]; then
   echo "chaos.jar not present — building inline"
   # --no-daemon: a lingering Gradle daemon shares this container's cgroup with
   # the chaos JVM we're about to launch and eats into the same memory ceiling
@@ -155,39 +156,65 @@ if [ ! -f "${CHAOS_JAR_READY}" ]; then
   discard_chaos_jar() {
     rm -f "${CHAOS_JAR}" "${CHAOS_JAR_READY}"
   }
-  rc=0
+  # Settles one attempt: a signal propagates, a failure discards the output,
+  # and only a zero exit that produced the jar counts as ready.
+  settle_chaos_build() {
+    if [ "$rc" -ge 128 ]; then
+      # An operator cancel: retrying would second-guess it.
+      discard_chaos_jar
+      echo "FAIL:chaos.jar build killed by signal $((rc - 128))" >&2
+      exit "$rc"
+    fi
+    if [ "$rc" -ne 0 ]; then
+      discard_chaos_jar
+    elif [ -f "${CHAOS_JAR}" ]; then
+      chaos_jar_ready=1
+      { : > "${CHAOS_JAR_READY}"; } 2>/dev/null
+    else
+      echo "chaos.jar build exited 0 without producing ${CHAOS_JAR}" >&2
+    fi
+  }
   build_chaos_jar "" || rc=$?
-  if [ "$rc" -ge 128 ]; then
-    # The build died on a signal (operator cancel): retrying would second-guess
-    # the cancellation.
-    discard_chaos_jar
-    echo "FAIL:chaos.jar build killed by signal $((rc - 128))" >&2
-    exit "$rc"
-  fi
-  if [ "$rc" -ne 0 ]; then
-    discard_chaos_jar
-  else
-    : > "${CHAOS_JAR_READY}"
-  fi
+  settle_chaos_build
 fi
-if [ ! -f "${CHAOS_JAR_READY}" ]; then
-  # Retry once with a 2 GiB build heap: under Zing the default-sized Gradle JVM
-  # OOMs applying the kotlin-dsl plugin in build-logic (every 21-zing chaos cell).
-  # Skipped when the caller pinned org.gradle.jvmargs anywhere Gradle reads it —
-  # GRADLE_OPTS, JAVA_OPTS, JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS, or a
-  # gradle.properties — since a launcher -D would silently override those; a
-  # pinned heap that fails is surfaced, not re-tuned. 2048m matches the Zing
-  # test-JVM heap in ProfilerTestPlugin.
+# A zero-exit build without a jar is not retried: a bigger heap cannot fix it.
+if [ "$chaos_jar_ready" = 0 ] && [ "$rc" -ne 0 ]; then
+  # Retry once with a 2 GiB heap (the Zing test-JVM heap in ProfilerTestPlugin):
+  # under Zing the default Gradle JVM OOMs applying kotlin-dsl in build-logic.
+  # A caller-pinned org.gradle.jvmargs is surfaced, never overridden by a -D.
   PINNED_JVMARGS=0
-  case "${GRADLE_OPTS:-} ${JAVA_OPTS:-} ${JAVA_TOOL_OPTIONS:-} ${JDK_JAVA_OPTIONS:-}" in
-    *org.gradle.jvmargs*) PINNED_JVMARGS=1 ;;
-  esac
-  # Mirror Gradle's resolution: a relative GRADLE_USER_HOME is relative to the
-  # build's working directory (${ROOT}), not this script's.
-  GH="${GRADLE_USER_HOME:-$HOME/.gradle}"
+  # Prints the Gradle launcher JVM's options one per line, in the order the JVM
+  # applies them (a later -D wins). @argfiles expand as the java launcher does
+  # (never in JAVA_TOOL_OPTIONS), relative to the build's working directory.
+  gradle_launcher_jvm_options() {
+    local src tok argfile
+    local -a toks
+    for src in JAVA_TOOL_OPTIONS JDK_JAVA_OPTIONS JAVA_OPTS GRADLE_OPTS; do
+      read -r -a toks <<< "${!src:-}"
+      for tok in "${toks[@]}"; do
+        if [ "$src" != JAVA_TOOL_OPTIONS ] && [[ "$tok" == @[!@]* ]]; then
+          argfile="${tok#@}"
+          case "$argfile" in /*) ;; *) argfile="${ROOT}/${argfile}" ;; esac
+          [ -f "$argfile" ] && grep -v '^[[:space:]]*#' "$argfile" | tr -s '[:space:]' '\n'
+        else
+          printf '%s\n' "$tok"
+        fi
+      done
+    done | sed "s/^[\"']//; s/[\"']\$//"
+  }
+  LAUNCHER_OPTS=$(gradle_launcher_jvm_options)
+  # Option-anchored: a value that merely mentions the key is not a pin.
+  if printf '%s\n' "$LAUNCHER_OPTS" | grep -qE '^-Dorg\.gradle\.jvmargs(=|$)'; then
+    PINNED_JVMARGS=1
+  fi
+  # The wrapper honors -Dgradle.user.home ahead of GRADLE_USER_HOME; a relative
+  # home resolves against the build's working directory (${ROOT}).
+  GH=$(printf '%s\n' "$LAUNCHER_OPTS" | sed -n 's/^-Dgradle\.user\.home=//p' | tail -n 1)
+  GH="${GH:-${GRADLE_USER_HOME:-$HOME/.gradle}}"
   case "$GH" in /*) ;; *) GH="${ROOT}/${GH}" ;; esac
   for props in "${ROOT}/gradle.properties" "${GH}/gradle.properties"; do
-    if [ -f "$props" ] && grep -v '^[[:space:]]*#' "$props" 2>/dev/null | grep -q 'org\.gradle\.jvmargs'; then
+    # Key-anchored: '#'/'!' comment lines and values mentioning the key never match.
+    if [ -f "$props" ] && grep -qE '^[[:space:]]*org\.gradle\.jvmargs([[:space:]]*[=:]|[[:space:]]|$)' "$props" 2>/dev/null; then
       PINNED_JVMARGS=1
     fi
   done
@@ -197,19 +224,10 @@ if [ ! -f "${CHAOS_JAR_READY}" ]; then
     echo "chaos.jar still missing — retrying the build with a 2 GiB Gradle heap" >&2
     rc=0
     build_chaos_jar "-Dorg.gradle.jvmargs=-Xmx2048m" || rc=$?
-    if [ "$rc" -ge 128 ]; then
-      discard_chaos_jar
-      echo "FAIL:chaos.jar build killed by signal $((rc - 128))" >&2
-      exit "$rc"
-    fi
-    if [ "$rc" -ne 0 ]; then
-      discard_chaos_jar
-    else
-      : > "${CHAOS_JAR_READY}"
-    fi
+    settle_chaos_build
   fi
 fi
-if [ ! -f "${CHAOS_JAR_READY}" ]; then
+if [ "$chaos_jar_ready" = 0 ] || [ ! -f "${CHAOS_JAR}" ]; then
   echo "FAIL:chaos.jar unavailable" >&2
   exit 1
 fi
