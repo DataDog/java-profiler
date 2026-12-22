@@ -6,7 +6,7 @@
 
 | Report | Tool | Sources | Output |
 |--------|------|---------|--------|
-| C++ | gcovr | gtest binaries + Java integration tests | `ddprof-lib/build/reports/coverage/cpp/index.html` |
+| C++ | gcovr | gtest binaries + Java integration tests | `ddprof-lib/build/reports/coverage/cpp/index.html`, tracefile `.../cpp/coverage.json` |
 | Java | JaCoCo | Java integration tests (incl. child JVMs) | `ddprof-lib/build/reports/coverage/java/html/index.html`, `.../java/jacoco.xml` |
 
 Coverage is opt-in. Pass `-PenableCoverage`, or none of the coverage tasks exist.
@@ -105,15 +105,76 @@ failing gtest stops the build before the report.
 
 `utils/run-containers-tests.sh` base images include gcovr from PyPI, and `llvm` on
 glibc for the unversioned `llvm-cov`. The script reuses cached images, so a base image
-cached before these packages were added lacks them, and so does every JDK test image
-built on it. Pass `--rebuild-base` once: it rebuilds the base image and the JDK image
-on top of it.
+cached before these packages were added lacks them. Pass `--rebuild-base` once per
+libc and architecture. Each JDK image records the ID of the base image it was built
+on, and the script rebuilds it when that base image changes.
 
-The script's `--config` does not accept `coverage`. Open a shell in the container and
-run the task there:
+`--coverage-out=DIR` runs the report for one cell and copies the reports, the JaCoCo
+`.exec` files, the classes they were recorded against and a `cell.properties` file to
+`DIR` (see [utils/README.md](../../utils/README.md)). A failing gtest stops the build
+before the report, so that cell exports no C++ tracefile.
 
 ```bash
-./utils/run-containers-tests.sh --libc=glibc --jdk=21 --rebuild-base --shell
-# inside the container:
-./gradlew :ddprof-lib:coverageReport -PenableCoverage
+./utils/run-containers-tests.sh --libc=musl --arch=aarch64 --jdk=21 --test-max-heap=2g --coverage-out=build/cov/musl-aarch64-21
 ```
+
+## Merging Platforms
+
+One run covers one libc, architecture and test JVM. Code that only runs on another
+platform (aarch64 stack walking, musl paths, J9 support) shows as not covered.
+`utils/merge-coverage.sh` merges `--coverage-out` directories built from one commit:
+gcovr merges the `coverage.json` tracefiles, and the JaCoCo CLI merges the `.exec`
+files and reports against one cell's classes. Every container builds with OpenJDK 21
+(Temurin on glibc, Liberica on musl), whose class files match in practice; the script warns when they differ. The host's
+gcovr must be at least as new as the containers': an older one rejects their
+tracefiles with "Wrong format version". A cell whose Gradle was killed by a signal
+(`gradle_exit` 128 or more) holds partial data and is left out of both reports. When
+gcovr fails, the script leaves out the cells whose tracefile it rejects and merges the
+rest. There is no C++ report when gcovr is missing or the rest still fails to merge.
+The script still writes the Java report and `summary.md`, then exits with 2. The
+`test-coverage` skill runs the host's native architecture on glibc and musl
+(the oldest and newest JDK of OpenJ9, GraalVM and HotSpot, no emulation) and merges it.
+
+## CI
+
+The `coverage` GitHub workflow (`.github/workflows/coverage.yml`, manual dispatch) runs the
+coverage build natively on 14 cells, each with `-PtestMaxHeap=2g`:
+
+| Runner | JDKs |
+|---|---|
+| glibc x64 | 8, 25, 8-j9, 17-j9, 17-graal, 25-graal |
+| glibc aarch64 | 17, 25, 8-j9, 17-j9, 17-graal, 25-graal |
+| musl x64 (Alpine container) | 8-librca, 25-librca |
+
+The aarch64 cells exclude `FrozenVirtualThreadStackTest` and `HighArityVirtualThreadStackTest`
+with `-PcoverageExcludeTests` (a comma-separated list of test patterns, applied to the Java
+coverage test tasks; the musl tasks reject it). Under the instrumented build their 1 ms sampling takes tens of minutes
+or misses the tests' 10 s deadline on that runner (JDK 25). `FrozenVirtualThreadStackTest`
+passes in the regular aarch64 jobs. Their coverage is missing from the merged report.
+
+Every cell builds the commit that a `pin` job resolved, exports itself with
+`.github/actions/coverage_cell` (`utils/export-coverage-cell.sh`) and uploads a
+`coverage-cell-<libc>-<arch>-<jdk>` artifact. A merge job runs `merge-coverage.sh` on the
+downloaded cells and uploads the `coverage-merged` artifact. A cell that fails still exports
+what it measured. A cell that failed before it could export (for example during JDK setup) is
+listed in `summary.md` under "Cells that never exported", and an `excluded tests` column shows
+what each cell left out. Musl aarch64 and a
+schedule are not wired up.
+
+`release-validated.yml` calls the same workflow on the release commit (`target_sha`) with
+`informational: true`, also on a dry run (a dry run creates no release, so it only produces the report); an explicit `skip_tests` skips coverage on a dry run too. `create-release` does not depend on it, and the flag turns a failed
+cell or merge into a success, so a coverage failure never blocks the release. The
+`cache-jdks` call job cannot take `continue-on-error`: if the JDK cache fails, the run
+concludes as failed. The run also stays open until coverage finishes (up to about 3.5 hours, the timeout of a cell plus the merge),
+which delays the release train's completion report. The `coverage-merged` artifact of the
+run holds the release's coverage.
+
+### Release notes
+
+After a real release, the `coverage-release-notes` job of `release-validated.yml` runs
+`utils/post-coverage-release-notes.sh` on the release's `coverage-merged` artifact. It adds a
+"Test coverage" section to the GitHub release notes, replacing its own section on a re-run. The
+job is informational (`continue-on-error`), so a failure never fails the release run, and it is
+skipped on dry runs and emergency releases (`skip_tests`). After a retag it removes the section instead, because the draft keeps its notes while the release moves to another commit. It runs from the dispatched
+ref, so a patch branch that predates the script gets no section. The run keeps the report
+(artifacts expire after the repository's retention period); the notes keep its numbers.

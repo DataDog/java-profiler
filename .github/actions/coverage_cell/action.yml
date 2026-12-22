@@ -1,0 +1,61 @@
+name: Run one coverage cell
+description: Runs the coverage Gradle build natively, exports the cell and uploads it
+
+inputs:
+  libc:
+    description: "glibc or musl"
+    required: true
+  arch:
+    description: "x64 or aarch64"
+    required: true
+  jdk:
+    description: "Test JDK label of the cell"
+    required: true
+  max_heap:
+    description: "Test JVM heap; the -O0 JaCoCo build needs more than the default 512m"
+    required: false
+    default: "2g"
+
+  exclude_tests:
+    description: "Comma-separated test patterns that do not finish under the instrumented build on this runner"
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Coverage
+      shell: bash
+      env:
+        LIBC: ${{ inputs.libc }}
+        ARCH: ${{ inputs.arch }}
+        JDK: ${{ inputs.jdk }}
+        MAX_HEAP: ${{ inputs.max_heap }}
+        EXCLUDE_TESTS: ${{ inputs.exclude_tests }}
+        # The musl-specific test branches read this, as in the container coverage runner.
+        TEST_CONFIGURATION: ${{ inputs.libc }}/${{ inputs.jdk }}-coverage-${{ inputs.arch }}
+      run: |
+        # The export must run after a failed Gradle too: the reports of the tests that ran
+        # are still worth merging, and the step result stays Gradle's.
+        rc=0
+        # Only data written after this file is exported.
+        touch coverage-run-start
+        extra=()
+        [ -z "$EXCLUDE_TESTS" ] || extra+=(-PcoverageExcludeTests="$EXCLUDE_TESTS")
+        # No --build-cache: a FROM-CACHE coverage test task restores .exec data but never runs the
+        # native library, so the .gcda counts of the Java tests would be missing.
+        ./gradlew -PCI -PenableCoverage -PtestMaxHeap="$MAX_HEAP" "${extra[@]}" :ddprof-lib:coverageReport \
+          --no-daemon --parallel --no-watch-fs || rc=$?
+        ./utils/export-coverage-cell.sh --out=coverage-cell --libc="$LIBC" --arch="$ARCH" \
+          --jdk="$JDK" --excluded="$EXCLUDE_TESTS" --since=coverage-run-start --gradle-exit="$rc" || { [ "$rc" -ne 0 ] || rc=70; }
+        exit "$rc"
+    - name: Upload cell
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      # A cell without cell.properties is incomplete: the merge job must not see it.
+      if: always() && hashFiles('coverage-cell/cell.properties') != ''
+      with:
+        name: coverage-cell-${{ inputs.libc }}-${{ inputs.arch }}-${{ inputs.jdk }}
+        # A re-run of the cell replaces the export of the earlier attempt.
+        overwrite: true
+        path: coverage-cell
+        if-no-files-found: error
