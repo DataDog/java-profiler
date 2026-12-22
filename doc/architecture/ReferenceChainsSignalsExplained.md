@@ -139,12 +139,20 @@ four times that base. A pass outside the comfort band removes the grant.
 
 ### Callback deadlines
 
-Reference callbacks check time every 4,096 invocations; expansion also checks its outer
-loop. Candidate-thread traversal, ordinary expansion, and rotation receive separate
-deadlines. Static scanning shares an earlier deadline, so earlier work can consume it.
+Reference callbacks check time every `_deadline_check_interval` invocations; expansion also
+checks its outer loop. Candidate-thread traversal, ordinary expansion, and rotation receive
+separate deadlines. Static scanning shares an earlier deadline, so earlier work can consume it.
+
+The check interval self-calibrates: at each check the callbacks update an EMA of the per-callback
+elapsed cost (JVM engine work plus callback work) and set the next interval to
+`DEADLINE_OVERSHOOT_TARGET_NS / EMA`, clamped to [64, 65536]. One interval of callbacks therefore
+costs about the overshoot target past a deadline before the abort is seen, instead of a fixed
+4096-callback overshoot. The EMA mark is re-armed at each JVMTI walk call so non-callback
+bookkeeping between walks does not pollute it.
 
 The target is therefore not a hard whole-pass pause ceiling. JVM work and callback
-granularity can cause overshoot. Root callbacks do not check this deadline.
+granularity can cause overshoot. Root callbacks do not check the pass deadline; they check the
+root-enumeration pause cap instead (see below).
 
 ### Root-enumeration interval
 
@@ -154,7 +162,14 @@ use the same interval. The new-search gate also enforces it before restarting.
 
 The phase has no saved enumeration cursor. Already-admitted roots do not consume ordinary
 admission budget, and direct-root leak-tag conversion bypasses that budget check. Neither
-the deadline mechanism nor the admission count bounds root-enumeration elapsed time.
+the deadline mechanism nor the admission count bounds root-enumeration elapsed time; the
+pause-cap ladder does. A search's first attempt is capped at `ROOT_ENUM_PAUSE_CAP_INIT_NS`
+(250 ms); every cap-truncated attempt doubles the cap, and past the maximum rung the cap
+disables. A completed attempt keeps its rung (stepping down one rung only when it finished
+within half of the lower rung), so a process whose enumeration outlives the top rung is
+not truncated again every cycle; a new search restarts the ladder. The escalation is what
+keeps the cap progress-preserving: a truncated attempt re-walks the JVM's root prefix, so
+a fixed cap could truncate at the same point forever.
 
 For this release, a root-enumeration pause is acceptable if it is shorter than three
 seconds. This acceptance threshold and the controller target are not hard real-time

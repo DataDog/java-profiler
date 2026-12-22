@@ -111,7 +111,6 @@ Root enumeration uses `firstpassbudget`, including attempts after the first pass
 Root enumeration has no JVMTI cursor. It skips compatible indexed anchors and stamps accepted
 durable reports by tag, source, kind, and attempt. A retry suppresses only reports accepted by its
 preceding incomplete attempt; static-field chunks keep separate stamps across index eviction.
-
 A weaker `JNI_GLOBAL` report does not replace `STATIC_FIELD` attribution but can re-enlist an evicted
 anchor when no index or accepted report covers it. Suppression of the weaker report is bound to the
 live index or an accepted retry stamp only: a stale static-sweep stamp alone never suppresses, so a
@@ -121,8 +120,21 @@ be upgraded by roots.
 
 Repeated attempts can examine already-admitted roots without charging admission budget. Direct-root
 leak-tag conversion also bypasses the ordinary admission-budget check; elapsed time is not bounded.
-For this release, a root-enumeration pause is acceptable when it stays under three seconds; separate
-work tracks the measurement and a progress-preserving mitigation.
+For this release, a root-enumeration pause is acceptable when it stays under three seconds.
+
+Root enumeration also carries a pause-cap ladder (`ROOT_ENUM_PAUSE_CAP_INIT_NS`). The armed cap
+aborts the walk through the root callbacks when the attempt's elapsed time passes it, and the
+attempt ends truncated. A truncated attempt re-walks the JVM's whole root prefix on the next
+attempt - the report stamps skip only the callback work, not the JVM's root collection - so a
+fixed cap tighter than the time to reach fresh roots would truncate at the same point forever.
+The ladder therefore escalates: each cap-truncated attempt doubles the cap, and past the maximum
+rung the cap disables so a root-heavy process still completes enumeration. A completed attempt
+keeps the rung it completed at, disabled included, so an enumeration longer than the top rung
+does not re-pay every truncated rung each cycle. It steps down one rung only when it finished
+within half of the lower rung; a new search starts again from `ROOT_ENUM_PAUSE_CAP_INIT_NS`.
+Every attempt's measured in-safepoint time is also recorded per walk-op class (`_vm_op_stats`,
+search-cumulative), which attributes pause time to the op class that caused it; the level-1
+`vm_ops` diagnostic line reports a per-pass copy that each pass zeroes before its walk.
 
 ### Static fields
 
@@ -167,7 +179,8 @@ from measured call time. Queue length and remaining budget can make an actual ba
 If JNI setup fails or leaves an exception, the tracker marks the operation as truncated. It does not mark the affected entries as expanded. A later pass can retry them.
 
 Ordinary admission gates count new objects, not every callback. Reference callbacks check
-the deadline every 4,096 invocations, and expansion also checks its outer loop. The hop cap
+the deadline at a self-calibrated interval (see [the scheduling reference](ReferenceChainsSignalsExplained.md#callback-deadlines)),
+and expansion also checks its outer loop. The hop cap
 prunes deeper branches; budget, deadline, capacity, and abort checks do not bound call duration.
 
 ## Candidate tags and correlation
