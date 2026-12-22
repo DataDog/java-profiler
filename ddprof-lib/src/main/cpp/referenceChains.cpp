@@ -457,6 +457,56 @@ void ReferenceChainTracker::stop() {
   // The BFS thread is joined (checked on entry), so no scope is live; the epoch bump keeps any stale token from replaying against the reused tags.
   _anchor_observations.reset();
 
+  // Recording-boundary release of the expand lanes' FIFO buffers, the anchor sidecar span
+  // and the anchor index/own-class-tag views (LivenessTracker's stop-release pattern): the
+  // singleton outlives recordings, so they would otherwise retain a deep search's peak.
+  // Tag release is unchanged - still gated on the next start()'s terminal check, per the
+  // search-teardown comment above. Under _engine_lock: the test seams' readers iterate
+  // these containers holding it, and joining the BFS thread does not exclude them (the
+  // lock is recursive, so a nested acquisition stays legal).
+  {
+    MutexLocker engine_guard(_engine_lock);
+    releaseAnchorSidecarPages();
+    _pending_expand.release();
+    _priority_expand.release();
+    // The set mirrors the priority lane's contents.
+    _priority_expand_set.clear();
+    // The index and its paired views reset with the same intent as restartSearch()'s: a
+    // surviving index would retain the released tag span and answer stale anchor-tier
+    // queries until the next search rebuilds it.
+    _static_anchor_index.clear();
+    _static_anchor_own_class_tags.clear();
+    _static_anchor_indexed_count = 0;
+    _indexed_zero_class_tag_count = 0;
+    // Member scratch vectors too: per the native AGENTS recording-lifecycle rule,
+    // recording-scoped memory is freed at stop(); a recording with reference chains
+    // disabled afterwards must not retain this search's scratch peak. Reuse between
+    // passes is preserved - only the recording boundary drops the capacity.
+    _gotw_batch_scratch.clear();
+    _gotw_batch_scratch.shrink_to_fit();
+    _leak_picks_scratch.clear();
+    _leak_picks_scratch.shrink_to_fit();
+    _fresh_picks_scratch.clear();
+    _fresh_picks_scratch.shrink_to_fit();
+    _container_picks_scratch.clear();
+    _container_picks_scratch.shrink_to_fit();
+    _other_picks_scratch.clear();
+    _other_picks_scratch.shrink_to_fit();
+    _fresh_spent_scratch.clear();
+    _fresh_spent_scratch.shrink_to_fit();
+    _leak_spent_scratch.clear();
+    _leak_spent_scratch.shrink_to_fit();
+    _dead_tags_scratch.clear();
+    _dead_tags_scratch.shrink_to_fit();
+    _evict_scratch.clear();
+    _evict_scratch.shrink_to_fit();
+    _erase_scratch.clear();
+    _erase_scratch.shrink_to_fit();
+    _served_scratch.clear();
+    _served_scratch.shrink_to_fit();
+    _static_anchor_fresh_queue_scratch.release();
+  }
+
   // Do not disable GC notifications here - LivenessTracker follows the same rule: the JVMTI env
   // and its tracker singletons outlive start/stop recording cycles, even though LivenessTracker
   // frees its tracking state on every stop (LivenessTracker::release()).
@@ -1121,8 +1171,19 @@ void ReferenceChainTracker::restartSearch() {
   _static_anchor_fifo_klass_counts.clear();
   _static_anchor_index.clear();
   _static_anchor_own_class_tags.clear();
-  _static_anchor_index_tags.clear();
-  _static_anchor_index_class_tags.clear();
+  // The tag space resets to 1: bumping the epoch invalidates every sidecar slot without
+  // touching the pages. Pages are kept only up to STATIC_ANCHOR_SIDECAR_RETAIN_SLOTS of slot
+  // span: the index is empty here, so a larger span is a release of the old search's range.
+  if (++_static_anchor_sidecar_epoch == 0) {
+    // u32 wrap: an old slot could match the recycled epoch 1, so force the reset instead.
+    releaseAnchorSidecarPages();
+    _static_anchor_sidecar_epoch = 1;
+  }
+  if (_static_anchor_sidecar.size() * STATIC_ANCHOR_SIDECAR_PAGE_SLOTS >
+      STATIC_ANCHOR_SIDECAR_RETAIN_SLOTS) {
+    releaseAnchorSidecarPages();
+  }
+  _static_anchor_indexed_count = 0;
   _indexed_zero_class_tag_count = 0;
   _local_anchor_tags.clear();
   _pending_local_anchors.clear();
@@ -1244,8 +1305,11 @@ void ReferenceChainTracker::resetSearchStateForTest(jvmtiEnv *jvmti,
   _static_anchor_fifo_klass_counts.clear();
   _static_anchor_index.clear();
   _static_anchor_own_class_tags.clear();
-  _static_anchor_index_tags.clear();
-  _static_anchor_index_class_tags.clear();
+  // Recording-scoped memory: release the sidecar pages (restartSearch()'s epoch bump is not
+  // enough - the pages must free here like the former map's node release).
+  releaseAnchorSidecarPages();
+  _static_anchor_sidecar_epoch = 1;
+  _static_anchor_indexed_count = 0;
   _indexed_zero_class_tag_count = 0;
   _local_anchor_tags.clear();
   _pending_local_anchors.clear();

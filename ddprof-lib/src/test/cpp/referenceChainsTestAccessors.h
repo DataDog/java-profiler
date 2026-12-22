@@ -118,8 +118,9 @@ public:
         t->_stale_expanded_rotation_cursor = 1;
         t->_static_anchor_index.clear();
         t->_static_anchor_own_class_tags.clear();
-        t->_static_anchor_index_tags.clear();
-        t->_static_anchor_index_class_tags.clear();
+        t->releaseAnchorSidecarPages();
+        t->_static_anchor_sidecar_epoch = 1;
+        t->_static_anchor_indexed_count = 0;
         t->_local_anchor_tags.clear();
         t->_pending_local_anchors.clear();
         t->_pending_local_anchor_tags.clear();
@@ -722,7 +723,6 @@ public:
         ReferenceChainTracker *t = ReferenceChainTracker::instance();
         return t->_static_anchor_index.empty() &&
                t->_static_anchor_own_class_tags.empty() &&
-               t->_static_anchor_index_tags.empty() &&
                t->_local_anchor_tags.empty() &&
                t->_pending_local_anchors.empty() &&
                t->_pending_local_anchor_tags.empty() &&
@@ -753,19 +753,19 @@ public:
     // Durable share: indexed tags minus the capped local share.
     static size_t durableAnchorCountForTest() {
         ReferenceChainTracker *t = ReferenceChainTracker::instance();
-        return t->_static_anchor_index_tags.size() - t->_local_anchor_tags.size();
+        return t->_static_anchor_indexed_count - t->_local_anchor_tags.size();
     }
     static bool localAnchorTagsAreIndexedForTest() {
         ReferenceChainTracker *t = ReferenceChainTracker::instance();
         for (const auto &local : t->_local_anchor_tags) {
-            if (t->_static_anchor_index_tags.count(local.first) == 0) {
+            if (!t->anchorSidecarValid(local.first)) {
                 return false;
             }
         }
         return true;
     }
     static bool anchorIndexContainsForTest(jlong tag) {
-        return ReferenceChainTracker::instance()->_static_anchor_index_tags.count(tag) > 0;
+        return ReferenceChainTracker::instance()->anchorSidecarValid(tag);
     }
     // Caller keeps idx < anchorIndexSizeForTest().
     static jlong anchorIndexTagForTest(size_t idx) {
@@ -780,19 +780,20 @@ public:
     // its parallel views while any queued first look stays alive.
     static void evictStaticAnchorIndexEntryForTest(jlong tag) {
         ReferenceChainTracker *t = ReferenceChainTracker::instance();
-        auto pos_it = t->_static_anchor_index_class_tags.find(tag);
-        if (pos_it == t->_static_anchor_index_class_tags.end()) {
+        ReferenceChainTracker::StaticAnchorSidecarEntry *entry = t->anchorSidecarGet(tag);
+        if (entry == nullptr) {
             return;
         }
-        size_t pos = pos_it->second.pos;
-        t->_static_anchor_index_class_tags.erase(pos_it);
-        t->_static_anchor_index_tags.erase(tag);
+        size_t pos = entry->pos;
+        t->anchorSidecarErase(tag);
         t->_static_anchor_index.erase(t->_static_anchor_index.begin() + pos);
         t->_static_anchor_own_class_tags.erase(
             t->_static_anchor_own_class_tags.begin() + pos);
-        for (auto &entry : t->_static_anchor_index_class_tags) {
-            if (entry.second.pos > pos) {
-                entry.second.pos--;
+        for (const jlong survivor : t->_static_anchor_index) {
+            ReferenceChainTracker::StaticAnchorSidecarEntry *entry =
+                t->anchorSidecarGet(survivor);
+            if (entry != nullptr && entry->pos > pos) {
+                entry->pos--;
             }
         }
     }
@@ -801,10 +802,9 @@ public:
     }
     // The durable index's stored class tag for `tag` (0 when unindexed or un-upgraded).
     static jlong indexedAnchorClassTagForTest(jlong tag) {
-        const auto &tags =
-            ReferenceChainTracker::instance()->_static_anchor_index_class_tags;
-        auto it = tags.find(tag);
-        return it == tags.end() ? 0 : it->second.class_tag;
+        const ReferenceChainTracker::StaticAnchorSidecarEntry *entry =
+            ReferenceChainTracker::instance()->anchorSidecarGet(tag);
+        return entry == nullptr ? 0 : entry->class_tag;
     }
     static void indexAnchorForRotationForTest(jlong tag, jlong class_tag) {
         ReferenceChainTracker::instance()->indexAnchorForRotation(tag, class_tag);
@@ -888,6 +888,38 @@ public:
         ReferenceChainTracker::DURABLE_ANCHOR_EVICT_BATCH;
     static constexpr size_t kPendingLocalAnchorCap =
         ReferenceChainTracker::PENDING_LOCAL_ANCHOR_CAP;
+    static constexpr size_t kStaticAnchorSidecarRetainSlots =
+        ReferenceChainTracker::STATIC_ANCHOR_SIDECAR_RETAIN_SLOTS;
+    static constexpr size_t kStaticAnchorSidecarPageSlots =
+        ReferenceChainTracker::STATIC_ANCHOR_SIDECAR_PAGE_SLOTS;
+    // The tracker's private container types, standalone-constructible so tests drive their edge
+    // cases without the tracker (both are self-contained value types).
+    using JlongRingFifo = ReferenceChainTracker::RingFifo<jlong>;
+    using PendingLocalAnchorTags = ReferenceChainTracker::PendingLocalAnchorTags;
+    // Sidecar span, allocated-pages and epoch seams (restart compaction, the u32 epoch-wrap
+    // guard, and the sparse-tag boundedness). Span is the directory's covered range in slots -
+    // the paged sidecar's analogue of the former vector's size(); capacity counts slots backed
+    // by allocated 16 KB pages, which is the actual footprint a sparse tag must not inflate.
+    static size_t staticAnchorSidecarSizeForTest() {
+        return ReferenceChainTracker::instance()->_static_anchor_sidecar.size() *
+               ReferenceChainTracker::STATIC_ANCHOR_SIDECAR_PAGE_SLOTS;
+    }
+    static size_t staticAnchorSidecarCapacityForTest() {
+        ReferenceChainTracker *t = ReferenceChainTracker::instance();
+        size_t pages = 0;
+        for (const auto &page : t->_static_anchor_sidecar) {
+            if (page != nullptr) {
+                pages++;
+            }
+        }
+        return pages * ReferenceChainTracker::STATIC_ANCHOR_SIDECAR_PAGE_SLOTS;
+    }
+    static u32 staticAnchorSidecarEpochForTest() {
+        return ReferenceChainTracker::instance()->_static_anchor_sidecar_epoch;
+    }
+    static void setStaticAnchorSidecarEpochForTest(u32 epoch) {
+        ReferenceChainTracker::instance()->_static_anchor_sidecar_epoch = epoch;
+    }
     static constexpr int kLocalCompactBackoff =
         ReferenceChainTracker::LOCAL_ANCHOR_COMPACT_BACKOFF;
     static constexpr size_t kLocalCompactMinReclaim =
@@ -910,7 +942,7 @@ public:
     }
     static bool pendingLocalAnchorContainsForTest(jlong tag) {
         return ReferenceChainTracker::instance()
-                   ->_pending_local_anchor_tags.count(tag) > 0;
+                   ->_pending_local_anchor_tags.contains(tag);
     }
 
     // Reconcile collection step (see collectUnclassifiedAnchorClassTags()).
@@ -1459,6 +1491,12 @@ public:
                                    t->_priority_expand.end());
     }
 
+    // Backing-buffer capacity of the priority lane - 0 once stop()'s release has swapped
+    // the buffer out, so a test can tell an emptied lane from a released one.
+    static size_t pendingExpandCapacityForTest() {
+        return ReferenceChainTracker::instance()->_priority_expand.capacity();
+    }
+
     // Report a root without running a whole pass, so its scheduling effect can
     // be checked independently of the ordinary rotation collectors.
     static jvmtiIterationControl reportHeapRootForTest(
@@ -1556,6 +1594,7 @@ public:
     static void setGotwBatchSize(size_t v) {
         ReferenceChainTracker::instance()->_gotw_batch_size = v;
     }
+
 
     // Read-only peeks at the batch-control constants (private statics - friendship applies inside
     // this class's methods, not in test bodies).

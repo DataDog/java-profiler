@@ -658,6 +658,106 @@ TEST_F(ReferenceChainsBfsTest, RestartSearchClearsDiscoveredInstanceTags) {
     tracker->stop();
 }
 
+// The tag-indexed sidecar spans the largest admitted anchor tag, which can sit far past the
+// anchor count. restartSearch() empties the index, so a span past the retain bound is released
+// there; a small span keeps its capacity and is invalidated by the epoch bump alone.
+TEST_F(ReferenceChainsBfsTest, RestartSearchReleasesOversizedAnchorSidecar) {
+    Arguments args;
+    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=1000"));
+    ReferenceChainTracker *tracker = ReferenceChainTracker::instance();
+    ReferenceChainsTestAccessor::TrackerStopGuard stop_guard;
+    ASSERT_FALSE(tracker->start(args));
+
+    const size_t retain = ReferenceChainsTestAccessor::kStaticAnchorSidecarRetainSlots;
+    const jlong small_tag = 3;
+    ReferenceChainsTestAccessor::addToStaticAnchorIndexForTest(
+        small_tag, 555, JVMTI_HEAP_REFERENCE_STATIC_FIELD);
+    size_t small_span = ReferenceChainsTestAccessor::staticAnchorSidecarSizeForTest();
+    ASSERT_GE(small_span, (size_t)small_tag);
+    ASSERT_LE(small_span, retain);
+    u32 epoch = ReferenceChainsTestAccessor::staticAnchorSidecarEpochForTest();
+
+    ReferenceChainsTestAccessor::restartSearchForTest();
+    EXPECT_EQ(small_span, ReferenceChainsTestAccessor::staticAnchorSidecarSizeForTest())
+        << "a span within the retain bound keeps its slots for the next search";
+    EXPECT_EQ(epoch + 1, ReferenceChainsTestAccessor::staticAnchorSidecarEpochForTest());
+    EXPECT_FALSE(ReferenceChainsTestAccessor::anchorIndexContainsForTest(small_tag))
+        << "the epoch bump must invalidate the retained slot";
+
+    // One anchor with a tag far past the anchor caps: the span follows the tag, not the count.
+    const jlong far_tag = (jlong)(retain * 8);
+    ReferenceChainsTestAccessor::addToStaticAnchorIndexForTest(
+        far_tag, 556, JVMTI_HEAP_REFERENCE_STATIC_FIELD);
+    ASSERT_TRUE(ReferenceChainsTestAccessor::anchorIndexContainsForTest(far_tag));
+    ASSERT_GE(ReferenceChainsTestAccessor::staticAnchorSidecarSizeForTest(), (size_t)far_tag);
+    // The paged sidecar bounds a sparse far tag to the pages its admitted tags touched: the
+    // directory spans the tag range, but the allocated footprint stays at the retained
+    // small-span page plus far_tag's page - not a dense vector over the ~98k-tag range.
+    EXPECT_LE(ReferenceChainsTestAccessor::staticAnchorSidecarCapacityForTest(),
+              2 * ReferenceChainsTestAccessor::kStaticAnchorSidecarPageSlots);
+    EXPECT_LT(ReferenceChainsTestAccessor::staticAnchorSidecarCapacityForTest(),
+              (size_t)far_tag);
+    ASSERT_EQ(1u, ReferenceChainsTestAccessor::anchorIndexSizeForTest());
+
+    ReferenceChainsTestAccessor::restartSearchForTest();
+    EXPECT_EQ(0u, ReferenceChainsTestAccessor::staticAnchorSidecarSizeForTest());
+    EXPECT_LE(ReferenceChainsTestAccessor::staticAnchorSidecarCapacityForTest(), retain)
+        << "the oversized span must be released at the restart, not carried forward";
+    EXPECT_FALSE(ReferenceChainsTestAccessor::anchorIndexContainsForTest(far_tag));
+
+    // The released sidecar regrows on demand in the restarted search.
+    ReferenceChainsTestAccessor::addToStaticAnchorIndexForTest(
+        small_tag, 557, JVMTI_HEAP_REFERENCE_STATIC_FIELD);
+    EXPECT_TRUE(ReferenceChainsTestAccessor::anchorIndexContainsForTest(small_tag));
+    EXPECT_EQ(557, ReferenceChainsTestAccessor::indexedAnchorClassTagForTest(small_tag));
+}
+
+// The sidecar epoch is a u32 bumped at every restart. At the wrap it would recycle 0 - the
+// epoch of every never-admitted hole - and then 1, so restartSearch() must clear the vector and
+// restart at 1 instead of letting stale slots or holes validate.
+TEST_F(ReferenceChainsBfsTest, RestartSearchEpochWrapClearsAnchorSidecar) {
+    Arguments args;
+    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=1000"));
+    ReferenceChainTracker *tracker = ReferenceChainTracker::instance();
+    ReferenceChainsTestAccessor::TrackerStopGuard stop_guard;
+    ASSERT_FALSE(tracker->start(args));
+
+    ReferenceChainsTestAccessor::setStaticAnchorSidecarEpochForTest(UINT32_MAX - 1);
+    const jlong first = 5;
+    ReferenceChainsTestAccessor::addToStaticAnchorIndexForTest(
+        first, 601, JVMTI_HEAP_REFERENCE_STATIC_FIELD);
+    ASSERT_TRUE(ReferenceChainsTestAccessor::anchorIndexContainsForTest(first));
+
+    // Restart onto the last epoch before the wrap: an ordinary bump, slots kept.
+    ReferenceChainsTestAccessor::restartSearchForTest();
+    ASSERT_EQ(UINT32_MAX, ReferenceChainsTestAccessor::staticAnchorSidecarEpochForTest());
+    EXPECT_FALSE(ReferenceChainsTestAccessor::anchorIndexContainsForTest(first));
+    const jlong second = 7;
+    ReferenceChainsTestAccessor::addToStaticAnchorIndexForTest(
+        second, 602, JVMTI_HEAP_REFERENCE_STATIC_FIELD);
+    ASSERT_TRUE(ReferenceChainsTestAccessor::anchorIndexContainsForTest(second));
+    ASSERT_GT(ReferenceChainsTestAccessor::staticAnchorSidecarSizeForTest(), 0u);
+
+    // Restart across the wrap.
+    ReferenceChainsTestAccessor::restartSearchForTest();
+    EXPECT_EQ(1u, ReferenceChainsTestAccessor::staticAnchorSidecarEpochForTest())
+        << "the wrap must skip epoch 0 (the never-admitted holes' stamp)";
+    EXPECT_EQ(0u, ReferenceChainsTestAccessor::staticAnchorSidecarSizeForTest())
+        << "the wrap must clear the slots so no old stamp can match a recycled epoch";
+    for (jlong tag = 1; tag <= second; tag++) {
+        EXPECT_FALSE(ReferenceChainsTestAccessor::anchorIndexContainsForTest(tag))
+            << "tag " << tag << " validated after the epoch wrap";
+    }
+
+    // The post-wrap generation indexes and invalidates normally.
+    ReferenceChainsTestAccessor::addToStaticAnchorIndexForTest(
+        first, 603, JVMTI_HEAP_REFERENCE_STATIC_FIELD);
+    EXPECT_TRUE(ReferenceChainsTestAccessor::anchorIndexContainsForTest(first));
+    ReferenceChainsTestAccessor::restartSearchForTest();
+    EXPECT_EQ(2u, ReferenceChainsTestAccessor::staticAnchorSidecarEpochForTest());
+    EXPECT_FALSE(ReferenceChainsTestAccessor::anchorIndexContainsForTest(first));
+}
+
 // A chain whose target carries a leak tag must mark its canary candidate found - otherwise the
 // search reports "0/1 candidates found" while leak-tagged instances ARE intercepted and chains
 // re-emitted.
