@@ -96,7 +96,7 @@ PR/review events + recovery sweep + manual retry
 ```
 
 The shared-SHA result is a conjunction, not a transferable approval. An unreviewed
-duplicate PR blocks the reviewed PR until the duplicate gets PASS or closes, or
+duplicate PR blocks the reviewed PR until the duplicate gets a trusted PASS or WARNING or closes, or
 an existing authorized admin bypass is used. This block-only denial risk is accepted.
 
 ### Trusted result recognition
@@ -119,7 +119,8 @@ Bits shard false-blocks its PRs until added.
 | `datadog-prod-us1-5[bot]` | `266081015` | [PR 941](https://github.com/DataDog/java-profiler/pull/941#pullrequestreview-5784227207) |
 | `datadog-prod-us1-6[bot]` | `266788760` | [PR 920](https://github.com/DataDog/java-profiler/pull/920#pullrequestreview-5696813787) |
 
-PASS requires trusted origin and validated Bits summary metadata, including the
+A trusted result of any tier (PASS, WARNING, FAIL) requires trusted origin and
+validated Bits summary metadata, including the
 `datadog-code-review` reviewer ID `bad90057-5c12-4101-ad47-d91c9dff0f90` and
 `datadog-autotest:v1:prod` marker. A badge alone never establishes a result.
 
@@ -484,7 +485,7 @@ remain open until activation is separately authorized.
 | AC6 | local | Controlled interleavings prove head changes and stale runs cannot publish success for the wrong candidate or overwrite a newer decision |
 | AC7 | test-drive | Same-repository, fork, and dependency bot PRs receive status updates without running PR-controlled code in the privileged writer |
 | AC8 | test-drive | A push invalidates an earlier PASS; submission, edit, dismissal, and retry update the head status; an actual bot body edit exposes the edit signal used by the evaluator |
-| AC9 | test-drive | A branch workflow cannot obtain publisher authority; each shared-head PR needs its own PASS; a missing-review duplicate blocks and closing it reevaluates the SHA |
+| AC9 | test-drive | A branch workflow cannot obtain publisher authority; each shared-head PR needs its own trusted PASS or WARNING; a missing-review duplicate blocks and closing it reevaluates the SHA |
 | AC10 | production-check | Over a controlled test PR lifecycle, an ordinary non-bypass actor cannot merge without a trusted PASS (or advisory WARNING) and becomes eligible with PASS or WARNING, subject to other checks; a same-repository branch workflow posting `bits-review/head: success` with its own `GITHUB_TOKEN` does not satisfy the required check |
 | AC11 | production-check | Read-back confirms the required publisher app ID `5784409`, main-only scope, unchanged unrelated protections, and preserved admin bypass; an organization owner confirms on the configuration page of the installed app `java-profiler-bits-gate-c5a8bc` under the DataDog organization's installed GitHub Apps that repository access is still "Only select repositories" with only this repository |
 | AC12 | test-drive | Token exchange is denied for event_name `pull_request` and for ref `refs/heads/main-x` (no publisher token minted), proving full-value claim matching before activation; a caller outside the pool allow list is denied the pool's token; `GET /apps/java-profiler-bits-gate-c5a8bc` returns ID `5784409`; `domains/seceng/sit/apps/source-security/dd-octo-sts/cmd/app/static-config/enterprises/datadog-inc/pools/java-profiler-bits-gate/datacenters/build.prod/apps.json` in `ddoghq/dd-source` lists exactly one app; an organization owner confirms on the configuration page of the installed app `java-profiler-bits-gate-c5a8bc` under the DataDog organization's installed GitHub Apps that it grants only `statuses: write` and `metadata: read`, and that repository access is "Only select repositories" with only this repository |
