@@ -670,15 +670,17 @@ def poll_once(pr_number, run_id, budget_end=None):
         # head is a real return — void the stale decision and re-surface; any other tip
         # (the expected head, or a third head the PR view has not caught up to) is lag,
         # and the decision stays until the branch ref confirms the head it belongs to.
+        # The tip is read through push_tip: only the exact ref of the PR's head
+        # repository is evidence, never a lookalike ref ending in the same name.
         moved = snap["pr"]["head"]
         if moved != st["expected_head"] and (moved in st["previous_heads"]
                                              or ("head:" + moved in st["surfaced"]
                                                  and moved in st["adopted_heads"])):
             try:
-                tip = git("ls-remote", push_destination(st), "refs/heads/" + st["branch"], check=False)
-            except EnvError:
+                _, tip = push_tip(st)
+            except (EnvError, Refused):
                 tip = None  # an unresolvable push endpoint proves nothing: keep the lag treatment
-            if tip and tip.split()[0] == moved:
+            if tip == moved:
                 if moved in st["previous_heads"]:
                     st["previous_heads"].remove(moved)
                 # The re-surfaced move is a new pending decision: until the session adopts
@@ -688,6 +690,16 @@ def poll_once(pr_number, run_id, budget_end=None):
                 if "head:" + moved in st["surfaced"]:
                     st["surfaced"].remove("head:" + moved)
                 st["acked"].pop("head:" + moved, None)
+        # resolve-handoff --adopt-head adopts the live PR head even when the worker never
+        # acknowledged its move (no head: marker in surfaced). A return to such a head
+        # after the lag window closed is delivered by this poll as a fresh decision, so
+        # it leaves adopted_heads now, as the void above does: otherwise the worker's ack
+        # of that fresh delivery would look like a stale decision to the next poll's
+        # probe and re-deliver the same move.
+        if (snap["pr"]["state"] == "open" and moved != st["expected_head"]
+                and moved in st["adopted_heads"] and moved not in st["previous_heads"]
+                and "head:" + moved not in st["surfaced"]):
+            st["adopted_heads"].remove(moved)
 
         runs_seen = {}
 

@@ -3928,6 +3928,83 @@ class CliTest(unittest.TestCase):
         self.assertEqual(self.cli("wait", "--immediate", "--max-wait", "0")["outcome"], "continue")
         self.assertIn("head:" + e2, self.cli("status")["acked"])
 
+    def test_rollback_probe_reads_only_the_exact_branch_ref(self):
+        # The ls-remote pattern also matches ref-name tails, and Git lists the lookalike
+        # first. Only refs/heads/topic itself is branch evidence: a lookalike at another
+        # commit must neither void a decision the branch does not confirm nor suppress
+        # a return the branch does confirm.
+        self.cli("start")
+        self.git("commit", "-q", "--allow-empty", "-m", "moved")
+        e2 = self.git("rev-parse", "HEAD")
+        self.git("push", "-q", "origin", "topic")
+        lookalike = "refs/heads/archive/refs/heads/topic"
+        self.git("--git-dir", self.origin, "update-ref", lookalike, self.head)
+        self.assertEqual(self.git("ls-remote", "origin", "refs/heads/topic").splitlines()[0]
+                         .split("\t")[1], lookalike)
+        old_ack = {"head:" + self.head: {"kind": "head_moved", "key": "head:" + self.head,
+                                         "source": "head:" + self.head, "head": self.head}}
+        self.edit_state(expected_head=e2, previous_heads=[self.head],
+                        surfaced=["head:" + self.head], acked=old_ack)
+        # Lag: the branch sits at the expected head; only the lookalike points at the
+        # replayed head. The decision stays.
+        self.routes({}, head=self.head)
+        self.assertEqual(self.cli("wait", "--immediate", "--max-wait", "0")["outcome"], "continue")
+        st = self.cli("status")
+        self.assertIn("head:" + self.head, st["acked"])
+        self.assertEqual(st["previous_heads"], [self.head])
+        # A genuine return: the branch is back at the old head, the lookalike elsewhere.
+        self.git("--git-dir", self.origin, "update-ref", lookalike, e2)
+        self.git("push", "-q", "--force", "origin", "%s:topic" % self.head)
+        out = self.cli("wait", "--immediate", "--max-wait", "0")
+        self.assertEqual(out["outcome"], "action_needed")
+        self.assertEqual([(e["kind"], e["head"]) for e in out["events"]], [("head_moved", self.head)])
+        self.assertNotIn("head:" + self.head, self.cli("status")["acked"])
+
+    def test_fresh_ack_for_a_returning_adopted_head_is_kept(self):
+        # The session adopts B without the worker ever acknowledging B's move, then
+        # adopts A, and a poll at A closes the lag window. B's return is a fresh
+        # decision: once the worker acks it, the next poll must not treat that ack as a
+        # stale adoption and wake the worker with the same move again.
+        self.cli("start")
+        wt = self.worker()
+        self.git("commit", "-q", "--allow-empty", "-m", "external b")
+        b = self.git("rev-parse", "HEAD")
+        self.git("push", "-q", "origin", "topic")
+        self.routes({}, head=b)
+        out = self.cli("wait", "--immediate", "--max-wait", "0", cwd=wt)
+        self.assertIn("head_moved", [e["kind"] for e in out["events"]])
+        self.adopt_head(wt)
+        st = self.cli("status")
+        self.assertEqual((st["expected_head"], st["adopted_heads"]), (b, [b]))
+        self.assertNotIn("head:" + b, st["surfaced"])
+        self.git("reset", "-q", "--hard", b, cwd=wt)
+        self.git("commit", "-q", "--allow-empty", "-m", "external a")
+        a_head = self.git("rev-parse", "HEAD")
+        self.git("push", "-q", "--force", "origin", "%s:topic" % a_head)
+        self.routes({}, head=a_head)
+        out = self.cli("wait", "--immediate", "--max-wait", "0", cwd=wt)
+        self.assertIn("head_moved", [e["kind"] for e in out["events"]])
+        self.adopt_head(wt)
+        self.git("reset", "-q", "--hard", a_head, cwd=wt)
+        self.cli("wait", "--immediate", "--max-wait", "0", cwd=wt)
+        st = self.cli("status")
+        self.assertEqual((st["previous_heads"], st["adopted_heads"]), ([], [b, a_head]))
+        # The PR returns to B: delivered once as a fresh decision, and B leaves
+        # adopted_heads before the delivery.
+        self.git("push", "-q", "--force", "origin", "%s:topic" % b)
+        self.routes({}, head=b)
+        out = self.cli("wait", "--immediate", "--max-wait", "0", cwd=wt)
+        self.assertEqual([(e["kind"], e["head"]) for e in out["events"]], [("head_moved", b)])
+        self.assertEqual(self.cli("status")["adopted_heads"], [a_head])
+        self.cli("ack", "head:" + b, cwd=wt)
+        for _ in range(2):
+            out = self.cli("wait", "--immediate", "--max-wait", "0", cwd=wt)
+            self.assertEqual(out["outcome"], "continue")
+            self.assertNotIn("events", out)
+            st = self.cli("status")
+            self.assertIn("head:" + b, st["acked"])
+            self.assertEqual(st["inbox"], {})
+
     def test_bits_trigger_rechecks_the_head_before_posting(self):
         self.cli("start")
         self.routes(self.bits_routes())
