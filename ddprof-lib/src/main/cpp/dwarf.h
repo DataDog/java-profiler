@@ -125,6 +125,7 @@ class DwarfParser {
     FrameDesc* _prev;
 
     int _linked_frame_size;  // detected from FP-based DWARF entries; -1 = undetected
+    int _untracked_cie_starts;
 
     // The per-record slice of a CIE that the FDE path needs. With a CIE
     // resolved per FDE these values are per-record context, not parser-wide
@@ -347,6 +348,13 @@ class DwarfParser {
 
     int count() const {
         return _count;
+    }
+
+    // CIE record starts the raw .eh_frame scan could not track because the
+    // bounded tracking window was full. Non-zero means FDEs referencing
+    // later CIEs were skipped; the caller chooses how to surface it.
+    int untrackedCieStarts() const {
+        return _untracked_cie_starts;
     }
 
     const FrameDesc& detectedDefaultFrame() const {

@@ -1510,6 +1510,37 @@ TEST(DwarfEhFrame, FdeReferencingMidRecordFakeCieIsSkipped) {
     free(dwarf.table());
 }
 
+// The CIE-start tracking window is bounded: a CIE record beyond it is counted
+// in untrackedCieStarts() and FDEs referencing it are skipped, while FDEs
+// referencing CIEs inside the window still parse. The counter also pins the
+// window bound: an off-by-one write past the array leaves the counter at zero.
+TEST(DwarfEhFrame, CieStartsBeyondTheTrackingWindowAreCounted) {
+    std::vector<uint8_t> buf;
+    for (int i = 0; i < 257; i++) {
+        appendCieWithCodeAlign(buf, 4);  // 13 bytes each; CIE N starts at N * 13
+    }
+
+    // FDE referencing the 257th CIE: outside the window, skipped.
+    uint32_t bad_fde_offset = static_cast<uint32_t>(buf.size());
+    put32(buf, 12);
+    put32(buf, bad_fde_offset + 4 - 256 * 13);
+    put32(buf, 0);
+    put32(buf, 100);
+
+    // FDE referencing the first CIE: inside the window, parses.
+    uint32_t good_fde_offset = static_cast<uint32_t>(buf.size());
+    appendFdeWithInstructions(buf, 0, 100, ADVANCE_THEN_STATE_CHANGE);
+    appendTerminator(buf);
+    const char* base = reinterpret_cast<const char*>(buf.data());
+    DwarfParser dwarf("test", base, base, buf.size());
+    EXPECT_EQ(dwarf.untrackedCieStarts(), 1);
+    EXPECT_EQ(dwarf.count(), 3);  // the good FDE's rows only
+    EXPECT_FALSE(hasLoc(dwarf.table(), dwarf.count(), bad_fde_offset + 8));
+    EXPECT_TRUE(hasLoc(dwarf.table(), dwarf.count(), good_fde_offset + 8));
+    EXPECT_TRUE(hasLoc(dwarf.table(), dwarf.count(), good_fde_offset + 8 + 40));
+    free(dwarf.table());
+}
+
 // A block length within the record is skipped exactly: the 0x41 block bytes
 // would decode as DW_CFA_advance_loc(1) and shift the advanced row.
 TEST(DwarfEhFrame, ExpressionBlockWithinRecordIsSkippedExactly) {
