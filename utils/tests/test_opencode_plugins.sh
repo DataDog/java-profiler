@@ -352,6 +352,21 @@ expect_step "allows a patch outside .knowledgebase" v1 protect-knowledgebase.ts 
 expect_step "blocks a patch body in the patch field" v1 protect-knowledgebase.ts \
   "[{\"op\":\"before\",\"tool\":\"patch\",\"input\":{\"patch\":\"*** Update File: $KB\\n@@\"}}]" \
   0 message "knowledgebase"
+# Hunk context carries a single leading space: a context line quoting a documented
+# example header is hunk content, not a write target; an indented header before any
+# section stays a header.
+expect_step "allows a hunk-context line quoting an Add File header" v1 protect-knowledgebase.ts \
+  "[{\"op\":\"before\",\"tool\":\"patch\",\"input\":{\"patchText\":\"*** Begin Patch\\n*** Update File: a.txt\\n@@\\n context\\n *** Add File: $KB\\n*** End Patch\"}}]" \
+  0 outcome allow
+expect_step "blocks an indented top-level Add File header" v1 protect-knowledgebase.ts \
+  "[{\"op\":\"before\",\"tool\":\"patch\",\"input\":{\"patchText\":\"  *** Add File: $KB\\n+content\"}}]" \
+  0 message "knowledgebase"
+expect_step "allows an added line quoting a Delete File header" v1 protect-knowledgebase.ts \
+  "[{\"op\":\"before\",\"tool\":\"patch\",\"input\":{\"patchText\":\"*** Add File: a.txt\\n+*** Delete File: $KB\"}}]" \
+  0 outcome allow
+expect_step "blocks a Move to: destination after hunk context" v2 protect-knowledgebase.ts \
+  "[{\"op\":\"before\",\"tool\":\"apply_patch\",\"input\":{\"patchText\":\"*** Update File: a.txt\\n@@\\n *** Move to: evil.txt\\n*** Move to: $KB\\n@@\"}}]" \
+  0 message "knowledgebase"
 
 # --- native-agents: injection, sessions, compaction, patch ---
 # A read that touches a covered dir; expected to come back with the instructions.
@@ -408,6 +423,12 @@ done
 expect_step "a second read does not re-inject" v1 native-agents.ts \
   "[$(read_covered),{\"op\":\"after\",\"tool\":\"read\",\"input\":{\"filePath\":\"$CPP_FILE\"},\"result\":{\"output\":\"ORIGINAL\"},\"sessionID\":\"s\",\"callID\":\"c2\"}]" \
   1 text ORIGINAL
+# A covered path named only in hunk context is not a write target: no injection.
+CTX_PATCH='{"op":"after","tool":"patch","input":{"patchText":"*** Update File: a.txt\\n@@\\n *** Update File: '"$CPP_FILE"'\\n*** End Patch"},"result":{"output":"ORIGINAL"}}'
+expect_step "a hunk-context covered path does not inject" v2 native-agents.ts \
+  "[$CTX_PATCH]" 0 text ORIGINAL
+expect_step "a hunk-context covered path leaves the output unchanged" v2 native-agents.ts \
+  "[$CTX_PATCH]" 0 outputUnchanged true
 expect_step "a file outside the covered dirs is untouched" v1 native-agents.ts \
   '[{"op":"after","tool":"read","input":{"filePath":"ddprof-lib/src/main/java/A.java"},"result":{"output":"ORIGINAL"}}]' \
   0 text ORIGINAL

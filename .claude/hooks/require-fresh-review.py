@@ -451,11 +451,21 @@ def default_base(cwd):
     return origin(default) if default else None
 
 
-def evaluate(source, cwd, sub, args, command, match_text):
-    """Return None to allow, else the reason to block."""
+def evaluate(source, cwd, sub, args, command, match_text, gh_cwd=None):
+    """Return None to allow, else the reason to block.
+
+    `gh_cwd` is the directory gh itself runs in (the command's effective workdir);
+    only the subcommands whose gh calls resolve repository state from the invoking
+    directory consult it. The marker checks stay pinned to `cwd`, the judged
+    directory, in both spawns.
+    """
+    gh_cwd = gh_cwd or cwd
     if sub == "ready":
-        # The repo flag may sit before `pr` (`gh -R o/r pr ready`), so read it from the whole match.
-        target = ready_target(args, repo_flag(words(match_text)), cwd)
+        # gh resolves a bare `gh pr ready` against the directory it runs in, so the
+        # implicit PR lookup and the description probe must read that directory, not
+        # the judged one: the session-dir spawn of a workdir command would otherwise
+        # resolve the session branch's unrelated PR.
+        target = ready_target(args, repo_flag(words(match_text)), gh_cwd)
         if target is None:
             return "cannot resolve the PR's head commit (gh failed); retry when gh works."
         number, pr_id, approved_oid, extra = target
@@ -476,7 +486,7 @@ def evaluate(source, cwd, sub, args, command, match_text):
     if res.returncode == 0 and sub == "ready":
         # The probe reuses the PR gh itself resolved (ready_target's node id and the oid
         # the marker check approved), so no second URL/flag parse can disagree with it.
-        stale = stale_description(pr_id, approved_oid, cwd)
+        stale = stale_description(pr_id, approved_oid, gh_cwd)
         if stale:
             return "the PR description was last edited before the PR's head commit and " \
                    "may not match the pushed code. Re-verify the title and description " \
@@ -512,6 +522,9 @@ def main():
     project = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
     cwd = payload.get("cwd") or os.getcwd()
     command_cwd = payload.get("command_cwd") or cwd
+    # command_cwd is the directory gh itself runs in: gh resolves a bare `gh pr ready`
+    # (and reads a relative --body-file) from it, while the marker checks stay judged
+    # per directory in both spawns.
     top = git_out(["rev-parse", "--show-toplevel"], cwd)
     common = top and git_out(["rev-parse", "--path-format=absolute", "--git-common-dir"], top)
     if not common or common != git_out(["rev-parse", "--path-format=absolute",
@@ -538,7 +551,8 @@ def main():
                      "which the check cannot see beforehand.\nRun `gh pr %s` as its own " \
                      "command." % sub
         else:
-            reason = evaluate(source, top, sub, args, command, m.group(0))
+            reason = evaluate(source, top, sub, args, command, m.group(0),
+                              gh_cwd=command_cwd)
             if not reason and sub == "create":
                 # From the flags to the end: a quoted body may span lines.
                 reason = ticket_reason(top, command_cwd, command[m.start(2):], policy_commit)

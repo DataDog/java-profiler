@@ -51,6 +51,11 @@ case "$1 $2" in
                https://github.com/*) url_repo=${3#https://github.com/}; url_repo=${url_repo%%/pull*} ;;
                */*) exit 1 ;;
              esac
+             # A bare ready resolves the PR from the invoking directory; $VIEW_ALT_DIR
+             # lets a test serve that directory a different PR than the session's.
+             if [ -n "$VIEW_ALT_DIR" ] && [ "$(pwd -P)" = "$(cd "$VIEW_ALT_DIR" && pwd -P)" ] && [ -n "$VIEW_ALT_HEAD" ]; then
+               echo "${VIEW_ALT_ID:-PRR_alt} $VIEW_ALT_NUMBER $VIEW_ALT_HEAD $VIEW_ALT_OID $VIEW_ALT_BASE"; exit 0
+             fi
              if [ -n "$VIEW_REPO" ]; then
                if [ -n "$url_repo" ]; then
                  [ "$url_repo" = "$VIEW_REPO" ] || exit 1
@@ -93,6 +98,7 @@ done
 printf '#!/bin/sh\n' > "$TEMP_DIR/nogh/gh" && chmod -x "$TEMP_DIR/nogh/gh"
 export PATH="$TEMP_DIR/bin:$PATH" GH_LOG="$TEMP_DIR/gh.log"
 export OPEN_PRS="" VIEW_HEAD="" VIEW_OID="" VIEW_BASE="" VIEW_REPO="" GH_FAIL="" DEFAULT_BRANCH="" NAME_FAIL="" NETWORK_ROOTS="" GRAPHQL_ID=""
+export VIEW_ALT_DIR="" VIEW_ALT_HEAD="" VIEW_ALT_OID="" VIEW_ALT_BASE="" VIEW_ALT_NUMBER="" VIEW_ALT_ID=""
 export VIEW_NUMBER="" VIEW_ID="" VIEW_GRAPHQL="" OWNER_NAME=""
 
 # Repo whose origin/main carries the gate scripts (in a second commit, $PRE_GATE being
@@ -758,6 +764,16 @@ VIEW_NUMBER=12 VIEW_HEAD=wt VIEW_OID=$WT_TIP VIEW_BASE=main VIEW_GRAPHQL="$(gq 2
   expect "hook fails open when the description timestamp lacks a UTC designator" 0 "" hook "gh pr ready 12"
 VIEW_NUMBER=12 VIEW_HEAD=wt VIEW_OID=$WT_TIP VIEW_BASE=main \
   expect "hook fails open when the description probe fails" 0 "" hook "gh pr ready 12"
+# A bare ready resolves its PR from the directory gh runs in (payload command_cwd), so the
+# session-dir spawn of a workdir command must not judge the session branch's own PR.
+VIEW_NUMBER=40 VIEW_HEAD=feature VIEW_OID=$WT_STALE VIEW_BASE=main \
+  expect "hook judges a bare ready against the judged branch's own PR" 2 "$STALE_MSG" \
+  hook "gh pr ready"
+VIEW_NUMBER=40 VIEW_HEAD=feature VIEW_OID=$WT_STALE VIEW_BASE=main \
+  VIEW_ALT_DIR=$TEMP_DIR/h-wt VIEW_ALT_NUMBER=30 VIEW_ALT_HEAD=wt VIEW_ALT_OID=$WT_TIP VIEW_ALT_BASE=main \
+  GRAPHQL_ID=PRR_alt VIEW_GRAPHQL="$(gq 2020-01-01T00:00:00Z $WT_TIP 2020-01-01T00:00:00Z)" \
+  expect "hook resolves a bare ready from command_cwd, not the judged directory" 0 "" \
+  hook "gh pr ready" "$PWD" "$TEMP_DIR/h-wt"
 VIEW_NUMBER=12 VIEW_HEAD=wt VIEW_OID=$WT_TIP VIEW_BASE=main VIEW_GRAPHQL="$(gq not-a-date $WT_TIP 2020-01-01T00:00:00Z)" \
   expect "hook fails open when the description timestamp is unparseable" 0 "" hook "gh pr ready 12"
 VIEW_NUMBER=12 VIEW_HEAD=wt VIEW_OID=$WT_TIP VIEW_BASE=main VIEW_GRAPHQL="{\"data\":{\"node\":{\"lastEditedAt\":\"2019-06-01T00:00:00Z\",\"createdAt\":\"2018-01-01T00:00:00Z\",\"headRefOid\":\"$WT_TIP\",\"commits\":{\"nodes\":[]}}}}" \

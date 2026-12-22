@@ -104,11 +104,29 @@ export function block(outcome: HookOutcome): void {
 // Update). Checking every header path covers a mutation, a deletion, and a move
 // whose destination lands in a protected directory (the moved-away source is
 // caught by its Update header).
+//
+// Hunk awareness: a section header opens a hunk/file body whose context lines
+// carry a single leading space, so inside a section only a column-0 `***` line is
+// structural — an indented `*** <Action>:` line there is hunk context quoting a
+// documented example header, not a write target. Indented headers before any
+// section (or after `*** End Patch`) stay accepted.
 export function patchPaths(patchText: string): string[] {
   const paths: string[] = [];
+  let inSection = false;
   for (const line of patchText.split("\n")) {
-    const m = /^\s*\*\*\* (?:Add File|Update File|Delete File|Move to):\s*(\S.*?)\s*$/.exec(line);
-    if (m) paths.push(m[1]);
+    if (line.startsWith("***")) {
+      const m = /^\*\*\* (?:Add File|Update File|Delete File|Move to):\s*(\S.*?)\s*$/.exec(line);
+      if (m) paths.push(m[1]);
+      inSection = m !== null;
+      continue;
+    }
+    if (!inSection) {
+      const m = /^\s*\*\*\* (?:Add File|Update File|Delete File|Move to):\s*(\S.*?)\s*$/.exec(line);
+      if (m) {
+        paths.push(m[1]);
+        inSection = true;
+      }
+    }
   }
   return paths;
 }
