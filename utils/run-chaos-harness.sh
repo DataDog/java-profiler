@@ -127,37 +127,89 @@ if [ ! -f "${DD_AGENT_JAR}" ]; then
 fi
 
 CHAOS_JAR="${ROOT}/ddprof-stresstest/build/libs/chaos.jar"
-if [ ! -f "${CHAOS_JAR}" ]; then
+# The stamp, not the jar's existence, means "ready": a jar alone can be a
+# truncated leftover of a killed harness or a build whose cleanup failed.
+CHAOS_JAR_READY="${CHAOS_JAR}.ok"
+if [ -f "${CHAOS_JAR_READY}" ] && [ ! -f "${CHAOS_JAR}" ]; then
+  rm -f "${CHAOS_JAR_READY}"
+fi
+if [ -f "${CHAOS_JAR}" ] && [ ! -f "${CHAOS_JAR_READY}" ]; then
+  # A jar without a stamp comes from the artifact pipeline or an earlier
+  # completed run: trust it, matching the pre-stamp behavior for prebuilts.
+  : > "${CHAOS_JAR_READY}"
+fi
+if [ ! -f "${CHAOS_JAR_READY}" ]; then
   echo "chaos.jar not present — building inline"
   # --no-daemon: a lingering Gradle daemon shares this container's cgroup with
   # the chaos JVM we're about to launch and eats into the same memory ceiling
   # the MemoryGovernor is trying to protect.
-  # A failed or killed build can leave a truncated jar that a later run would
-  # treat as ready: delete it so existence always means a completed build.
-  if ! ( cd "${ROOT}" && ./gradlew :ddprof-stresstest:chaosJar -q --no-daemon ); then
-    rm -f "${CHAOS_JAR}"
+  build_chaos_jar() {
+    ( cd "${ROOT}"
+      if [ -n "$1" ]; then
+        export GRADLE_OPTS="${GRADLE_OPTS:+$GRADLE_OPTS }$1"
+      fi
+      exec ./gradlew :ddprof-stresstest:chaosJar -q --no-daemon )
+  }
+  # A failed or signal-killed build can leave a truncated jar: delete it and
+  # its stamp so readiness always means a completed build.
+  discard_chaos_jar() {
+    rm -f "${CHAOS_JAR}" "${CHAOS_JAR_READY}"
+  }
+  rc=0
+  build_chaos_jar "" || rc=$?
+  if [ "$rc" -ge 128 ]; then
+    # The build died on a signal (operator cancel): retrying would second-guess
+    # the cancellation.
+    discard_chaos_jar
+    echo "FAIL:chaos.jar build killed by signal $((rc - 128))" >&2
+    exit "$rc"
+  fi
+  if [ "$rc" -ne 0 ]; then
+    discard_chaos_jar
+  else
+    : > "${CHAOS_JAR_READY}"
   fi
 fi
-if [ ! -f "${CHAOS_JAR}" ]; then
+if [ ! -f "${CHAOS_JAR_READY}" ]; then
   # Retry once with a 2 GiB build heap: under Zing the default-sized Gradle JVM
-  # OOMs applying the kotlin-dsl plugin in build-logic (every 21-zing chaos
-  # cell). Only when the caller pinned no org.gradle.jvmargs in GRADLE_OPTS or
-  # JAVA_OPTS — a pinned heap that fails is surfaced, not second-guessed.
-  # 2048m matches the Zing test-JVM heap in ProfilerTestPlugin.
-  case "${GRADLE_OPTS:-} ${JAVA_OPTS:-}" in
-    *org.gradle.jvmargs*)
-      echo "chaos.jar still missing after the caller-pinned build configuration" >&2
-      ;;
-    *)
-      echo "chaos.jar still missing — retrying the build with a 2 GiB Gradle heap"
-      if ! ( cd "${ROOT}" && GRADLE_OPTS="${GRADLE_OPTS:+$GRADLE_OPTS }-Dorg.gradle.jvmargs=-Xmx2048m" \
-          ./gradlew :ddprof-stresstest:chaosJar -q --no-daemon ); then
-        rm -f "${CHAOS_JAR}"
-      fi
-      ;;
+  # OOMs applying the kotlin-dsl plugin in build-logic (every 21-zing chaos cell).
+  # Skipped when the caller pinned org.gradle.jvmargs anywhere Gradle reads it —
+  # GRADLE_OPTS, JAVA_OPTS, JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS, or a
+  # gradle.properties — since a launcher -D would silently override those; a
+  # pinned heap that fails is surfaced, not re-tuned. 2048m matches the Zing
+  # test-JVM heap in ProfilerTestPlugin.
+  PINNED_JVMARGS=0
+  case "${GRADLE_OPTS:-} ${JAVA_OPTS:-} ${JAVA_TOOL_OPTIONS:-} ${JDK_JAVA_OPTIONS:-}" in
+    *org.gradle.jvmargs*) PINNED_JVMARGS=1 ;;
   esac
+  # Mirror Gradle's resolution: a relative GRADLE_USER_HOME is relative to the
+  # build's working directory (${ROOT}), not this script's.
+  GH="${GRADLE_USER_HOME:-$HOME/.gradle}"
+  case "$GH" in /*) ;; *) GH="${ROOT}/${GH}" ;; esac
+  for props in "${ROOT}/gradle.properties" "${GH}/gradle.properties"; do
+    if [ -f "$props" ] && grep -v '^[[:space:]]*#' "$props" 2>/dev/null | grep -q 'org\.gradle\.jvmargs'; then
+      PINNED_JVMARGS=1
+    fi
+  done
+  if [ "$PINNED_JVMARGS" = 1 ]; then
+    echo "chaos.jar still missing after the caller-pinned build configuration" >&2
+  else
+    echo "chaos.jar still missing — retrying the build with a 2 GiB Gradle heap" >&2
+    rc=0
+    build_chaos_jar "-Dorg.gradle.jvmargs=-Xmx2048m" || rc=$?
+    if [ "$rc" -ge 128 ]; then
+      discard_chaos_jar
+      echo "FAIL:chaos.jar build killed by signal $((rc - 128))" >&2
+      exit "$rc"
+    fi
+    if [ "$rc" -ne 0 ]; then
+      discard_chaos_jar
+    else
+      : > "${CHAOS_JAR_READY}"
+    fi
+  fi
 fi
-if [ ! -f "${CHAOS_JAR}" ]; then
+if [ ! -f "${CHAOS_JAR_READY}" ]; then
   echo "FAIL:chaos.jar unavailable" >&2
   exit 1
 fi

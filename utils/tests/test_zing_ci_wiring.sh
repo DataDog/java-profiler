@@ -248,14 +248,15 @@ chmod +x "$HOTSPOT_HOME/bin/java"
 # Under Zing the default-sized Gradle JVM OOMs applying kotlin-dsl in build-logic
 # (every 21-zing chaos cell). The harness builds normally first and retries once
 # with -Dorg.gradle.jvmargs=-Xmx2048m after a real failure — but only when the
-# caller pinned no org.gradle.jvmargs; a pinned heap that fails is surfaced.
-# A failed build deletes any truncated jar, so existence means completed.
+# caller pinned no org.gradle.jvmargs anywhere Gradle reads it. Readiness is the
+# chaos.jar.ok stamp: a jar alone can be a truncated leftover of a killed build.
 
 # build_harness_fixture <record> <fail_first: yes|no> <patch-marker>
-# Emits a fake repo: gradlew records the effective GRADLE_OPTS per invocation
-# (appending one line); with fail_first, invocation 1 exits 1 without building
-# and invocation 2 builds. The fake patch-dd-java-agent.sh writes the marker
-# file, so an assertion on the marker proves the harness got past the build.
+# Emits a fake repo: gradlew appends one "invocation" line (the effective
+# GRADLE_OPTS) and its arguments to the record; with fail_first, invocation 1
+# exits 1 without building and invocation 2 builds. The fake
+# patch-dd-java-agent.sh writes the marker, so a marker assertion proves the
+# harness got past the build.
 build_harness_fixture() {
   local record="$1" fail_first="$2" marker="$3"
   local repo="$TEMP_DIR/harness-$(basename "$record")"
@@ -280,14 +281,14 @@ EOF
   if [ "$fail_first" = yes ]; then
     cat > "$repo/gradlew" <<EOF
 #!/usr/bin/env bash
-echo "\${GRADLE_OPTS:-}" >> "$record"
+echo "opts=\${GRADLE_OPTS:-} args=\$*" >> "$record"
 if [ "\$(wc -l < "$record" | tr -d ' ')" -ge 2 ]; then : > "$chaos_jar"; exit 0; fi
 exit 1
 EOF
   else
     cat > "$repo/gradlew" <<EOF
 #!/usr/bin/env bash
-echo "\${GRADLE_OPTS:-}" >> "$record"
+echo "opts=\${GRADLE_OPTS:-} args=\$*" >> "$record"
 : > "$chaos_jar"
 exit 0
 EOF
@@ -296,78 +297,165 @@ EOF
   echo "$repo"
 }
 
-invocations() { wc -l < "$1" 2>/dev/null | tr -d ' '; }
+invocations() { cat "$1" 2>/dev/null | wc -l | tr -d ' '; }
 
-# Zing + failing unpinned build: retried once with the explicit heap, and the
-# harness continues past the build (the patch marker proves it).
+# Zing + failing unpinned build: retried once with the explicit heap, the first
+# build ran unpinned, the jar and its stamp both exist, and the harness reached
+# agent patching (the ALLOCATOR=bogus stop fires after the build steps).
 RECORD_ZING="$TEMP_DIR/record-zing"
 MARKER_ZING="$TEMP_DIR/marker-zing"
 REPO=$(build_harness_fixture "$RECORD_ZING" yes "$MARKER_ZING")
 rc=0
 env -i PATH="$ZING_FAKE_HOME/bin:/usr/bin:/bin" CHAOS_JDK=21-zing \
   CHAOS_JDK_DIR="$TEMP_DIR/chaos-jdk-dest" \
-  bash "$REPO/utils/run-chaos-harness.sh" 10 profiler gmalloc >/dev/null 2>&1 || rc=$?
-assert_eq 0 "$rc" "a successful retry lets the harness complete"
+  bash "$REPO/utils/run-chaos-harness.sh" 10 profiler bogus >/dev/null 2>&1 || rc=$?
+assert_eq 1 "$rc" "the ALLOCATOR=bogus stop fires after the build"
 assert_eq 2 "$(invocations "$RECORD_ZING")" "failing Zing build is retried once"
-assert_eq "-Dorg.gradle.jvmargs=-Xmx2048m" "$(sed -n 2p "$RECORD_ZING" 2>/dev/null)" \
-  "the retry build gets the explicit 2 GiB heap"
+assert_eq "opts= args=:ddprof-stresstest:chaosJar -q --no-daemon" \
+  "$(sed -n 1p "$RECORD_ZING" 2>/dev/null)" \
+  "the first Zing build runs with the caller's original options"
+assert_eq "opts=-Dorg.gradle.jvmargs=-Xmx2048m args=:ddprof-stresstest:chaosJar -q --no-daemon" \
+  "$(sed -n 2p "$RECORD_ZING" 2>/dev/null)" \
+  "the retry build gets the explicit heap, the right task, and --no-daemon"
+[ -f "$REPO/ddprof-stresstest/build/libs/chaos.jar" ] && pass || fail "the retry leaves the built jar"
+[ -f "$REPO/ddprof-stresstest/build/libs/chaos.jar.ok" ] && pass || fail "the retry stamps the jar ready"
 [ -f "$MARKER_ZING" ] && pass || fail "the harness reached agent patching after the retry"
 
-# Zing + caller pin that fails: surfaced, not second-guessed; exactly one build.
+# Zing + caller pin in GRADLE_OPTS that fails: surfaced, not second-guessed;
+# exactly one build, with the caller's flags untouched.
 RECORD_PIN="$TEMP_DIR/record-pin"
 REPO=$(build_harness_fixture "$RECORD_PIN" yes "$TEMP_DIR/marker-pin-unreached")
+rc=0
 env -i PATH="$ZING_FAKE_HOME/bin:/usr/bin:/bin" CHAOS_JDK=21-zing \
   CHAOS_JDK_DIR="$TEMP_DIR/chaos-jdk-dest" \
   GRADLE_OPTS="-Dorg.gradle.jvmargs=-Xmx4g -XX:+HeapDumpOnOutOfMemoryError" \
-  bash "$REPO/utils/run-chaos-harness.sh" 10 profiler gmalloc >/dev/null 2>&1 || rc=1
+  bash "$REPO/utils/run-chaos-harness.sh" 10 profiler bogus >/dev/null 2>&1 || rc=1
 assert_eq 1 "$rc" "a failing caller-pinned build is surfaced"
 assert_eq 1 "$(invocations "$RECORD_PIN")" "a caller pin suppresses the retry"
-assert_eq "-Dorg.gradle.jvmargs=-Xmx4g -XX:+HeapDumpOnOutOfMemoryError" \
+assert_eq "opts=-Dorg.gradle.jvmargs=-Xmx4g -XX:+HeapDumpOnOutOfMemoryError args=:ddprof-stresstest:chaosJar -q --no-daemon" \
   "$(sed -n 1p "$RECORD_PIN" 2>/dev/null)" \
   "the caller's Gradle JVM flags are never modified"
 [ -f "$TEMP_DIR/marker-pin-unreached" ] && fail "harness continued past a failed build" || pass
 
-# Zing + always-failing unpinned build: exactly one retry, then the terminal
-# diagnostic, and no truncated jar left behind.
+# Zing + pin in a project gradle.properties: same suppression.
+RECORD_PROPS="$TEMP_DIR/record-props"
+REPO=$(build_harness_fixture "$RECORD_PROPS" yes "$TEMP_DIR/marker-props-unreached")
+cat > "$REPO/gradle.properties" <<'EOF2'
+org.gradle.jvmargs=-Xmx1536m -XX:+HeapDumpOnOutOfMemoryError
+EOF2
+rc=0
+env -i PATH="$ZING_FAKE_HOME/bin:/usr/bin:/bin" CHAOS_JDK=21-zing \
+  CHAOS_JDK_DIR="$TEMP_DIR/chaos-jdk-dest" \
+  bash "$REPO/utils/run-chaos-harness.sh" 10 profiler bogus >/dev/null 2>&1 || rc=1
+assert_eq 1 "$rc" "a failing gradle.properties-pinned build is surfaced"
+assert_eq 1 "$(invocations "$RECORD_PROPS")" "a gradle.properties pin suppresses the retry"
+
+# Zing + only a COMMENTED pin in gradle.properties: the retry must still fire.
+RECORD_COMMENT="$TEMP_DIR/record-comment"
+REPO=$(build_harness_fixture "$RECORD_COMMENT" yes "$TEMP_DIR/marker-comment")
+cat > "$REPO/gradle.properties" <<'EOF2'
+# org.gradle.jvmargs=-Xmx2g -XX:+HeapDumpOnOutOfMemoryError
+EOF2
+rc=0
+env -i PATH="$ZING_FAKE_HOME/bin:/usr/bin:/bin" CHAOS_JDK=21-zing \
+  CHAOS_JDK_DIR="$TEMP_DIR/chaos-jdk-dest" \
+  bash "$REPO/utils/run-chaos-harness.sh" 10 profiler bogus >/dev/null 2>&1 || rc=$?
+assert_eq 1 "$rc" "the ALLOCATOR=bogus stop fires for the commented-pin case"
+assert_eq 2 "$(invocations "$RECORD_COMMENT")" \
+  "a commented gradle.properties pin does not suppress the retry"
+
+# Zing + a JAVA_TOOL_OPTIONS pin that fails: surfaced, not overridden.
+RECORD_JATO="$TEMP_DIR/record-jato"
+REPO=$(build_harness_fixture "$RECORD_JATO" yes "$TEMP_DIR/marker-jato-unreached")
+rc=0
+env -i PATH="$ZING_FAKE_HOME/bin:/usr/bin:/bin" CHAOS_JDK=21-zing \
+  CHAOS_JDK_DIR="$TEMP_DIR/chaos-jdk-dest" \
+  JAVA_TOOL_OPTIONS="-Dorg.gradle.jvmargs=-Xmx1024m" \
+  bash "$REPO/utils/run-chaos-harness.sh" 10 profiler bogus >/dev/null 2>&1 || rc=1
+assert_eq 1 "$rc" "a failing JAVA_TOOL_OPTIONS-pinned build is surfaced"
+assert_eq 1 "$(invocations "$RECORD_JATO")" "a JAVA_TOOL_OPTIONS pin suppresses the retry"
+
+# Zing + always-failing unpinned build: exactly one retry, the terminal
+# diagnostic on stderr, and no jar or stamp left behind (the fake gradlew
+# leaves a truncated jar after the first failure for the harness to clean).
 RECORD_ALWAYS="$TEMP_DIR/record-always"
 REPO=$(build_harness_fixture "$RECORD_ALWAYS" yes "$TEMP_DIR/marker-always-unreached")
-# Overwrite the fail-first gradlew with an always-failing one.
 cat > "$REPO/gradlew" <<EOF
 #!/usr/bin/env bash
-echo "\${GRADLE_OPTS:-}" >> "$RECORD_ALWAYS"
-rm -f "$REPO/ddprof-stresstest/build/libs/chaos.jar"
+echo "opts=\${GRADLE_OPTS:-} args=\$*" >> "$RECORD_ALWAYS"
+: > "$REPO/ddprof-stresstest/build/libs/chaos.jar"
 exit 1
 EOF
 chmod +x "$REPO/gradlew"
+rc=0
 env -i PATH="$ZING_FAKE_HOME/bin:/usr/bin:/bin" CHAOS_JDK=21-zing \
   CHAOS_JDK_DIR="$TEMP_DIR/chaos-jdk-dest" \
-  bash "$REPO/utils/run-chaos-harness.sh" 10 profiler gmalloc >/dev/null 2>&1 || rc=1
+  bash "$REPO/utils/run-chaos-harness.sh" 10 profiler bogus >"$TEMP_DIR/always-out.log" 2>"$TEMP_DIR/always-err.log" || rc=$?
 assert_eq 1 "$rc" "a twice-failing build exits nonzero"
 assert_eq 2 "$(invocations "$RECORD_ALWAYS")" "the build is retried at most once"
+grep -q "FAIL:chaos.jar unavailable" "$TEMP_DIR/always-err.log" \
+  && pass || fail "the terminal diagnostic names the missing jar"
 [ -f "$REPO/ddprof-stresstest/build/libs/chaos.jar" ] \
   && fail "a failed build left a jar behind" || pass
+[ -f "$REPO/ddprof-stresstest/build/libs/chaos.jar.ok" ] \
+  && fail "a failed build left its readiness stamp behind" || pass
 
-# HotSpot + succeeding build: no retry, no heap pin, harness completes.
+# Signal-killed build: no retry, the signal propagates, no jar left behind.
+RECORD_SIG="$TEMP_DIR/record-sig"
+REPO=$(build_harness_fixture "$RECORD_SIG" no "$TEMP_DIR/marker-sig")
+cat > "$REPO/gradlew" <<EOF
+#!/usr/bin/env bash
+echo "invoked" >> "$RECORD_SIG"
+: > "$REPO/ddprof-stresstest/build/libs/chaos.jar"
+exit 143
+EOF
+chmod +x "$REPO/gradlew"
+rc=0
+env -i PATH="$ZING_FAKE_HOME/bin:/usr/bin:/bin" CHAOS_JDK=21-zing \
+  CHAOS_JDK_DIR="$TEMP_DIR/chaos-jdk-dest" \
+  bash "$REPO/utils/run-chaos-harness.sh" 10 profiler bogus >/dev/null 2>&1 || rc=$?
+assert_eq 143 "$rc" "a signal-killed build propagates the signal"
+assert_eq 1 "$(invocations "$RECORD_SIG")" "a signal-killed build is not retried"
+[ -f "$REPO/ddprof-stresstest/build/libs/chaos.jar" ] \
+  && fail "a signal-killed build left a jar behind" || pass
+
+# HotSpot + succeeding build: no retry, no heap pin, stamp created.
 RECORD_HS="$TEMP_DIR/record-hotspot"
 MARKER_HS="$TEMP_DIR/marker-hotspot"
 REPO=$(build_harness_fixture "$RECORD_HS" no "$MARKER_HS")
 rc=0
 env -i PATH="$HOTSPOT_HOME/bin:/usr/bin:/bin" CHAOS_JDK=21.0.3-tem \
-  bash "$REPO/utils/run-chaos-harness.sh" 10 profiler gmalloc >/dev/null 2>&1 || rc=$?
-assert_eq 0 "$rc" "a succeeding HotSpot build completes the harness"
+  bash "$REPO/utils/run-chaos-harness.sh" 10 profiler bogus >/dev/null 2>&1 || rc=$?
+assert_eq 1 "$rc" "the HotSpot ALLOCATOR=bogus stop fires after the build"
 assert_eq 1 "$(invocations "$RECORD_HS")" "a succeeding build is not retried"
-assert_eq "" "$(sed -n 1p "$RECORD_HS" 2>/dev/null)" \
+assert_eq "opts= args=:ddprof-stresstest:chaosJar -q --no-daemon" \
+  "$(sed -n 1p "$RECORD_HS" 2>/dev/null)" \
   "a succeeding build gets no heap pin"
+[ -f "$REPO/ddprof-stresstest/build/libs/chaos.jar.ok" ] && pass || fail "the stamp marks the built jar ready"
 
 # HotSpot + failing build: the retry is vendor-agnostic — it follows the failure.
 RECORD_HS2="$TEMP_DIR/record-hotspot-fail"
 REPO=$(build_harness_fixture "$RECORD_HS2" yes "$TEMP_DIR/marker-hotspot-fail")
 rc=0
 env -i PATH="$HOTSPOT_HOME/bin:/usr/bin:/bin" CHAOS_JDK=21.0.3-tem \
-  bash "$REPO/utils/run-chaos-harness.sh" 10 profiler gmalloc >/dev/null 2>&1 || rc=$?
-assert_eq 0 "$rc" "a HotSpot retry completes the harness"
-assert_eq "-Dorg.gradle.jvmargs=-Xmx2048m" "$(sed -n 2p "$RECORD_HS2" 2>/dev/null)" \
+  bash "$REPO/utils/run-chaos-harness.sh" 10 profiler bogus >/dev/null 2>&1 || rc=$?
+assert_eq 1 "$rc" "the HotSpot retry hits the ALLOCATOR=bogus stop"
+assert_eq "opts=-Dorg.gradle.jvmargs=-Xmx2048m args=:ddprof-stresstest:chaosJar -q --no-daemon" \
+  "$(sed -n 2p "$RECORD_HS2" 2>/dev/null)" \
   "the retry follows a real failure on HotSpot too"
+
+# A prebuilt jar (artifact pipeline) is trusted: no Gradle invocation at all.
+RECORD_PREBUILT="$TEMP_DIR/record-prebuilt"
+REPO=$(build_harness_fixture "$RECORD_PREBUILT" no "$TEMP_DIR/marker-prebuilt")
+: > "$REPO/ddprof-stresstest/build/libs/chaos.jar"
+rc=0
+env -i PATH="$ZING_FAKE_HOME/bin:/usr/bin:/bin" CHAOS_JDK=21-zing \
+  CHAOS_JDK_DIR="$TEMP_DIR/chaos-jdk-dest" \
+  bash "$REPO/utils/run-chaos-harness.sh" 10 profiler bogus >/dev/null 2>&1 || rc=$?
+assert_eq 1 "$rc" "the ALLOCATOR=bogus stop fires for the prebuilt jar"
+assert_eq 0 "$(invocations "$RECORD_PREBUILT")" \
+  "a prebuilt jar skips the inline build entirely"
+[ -f "$REPO/ddprof-stresstest/build/libs/chaos.jar.ok" ] && pass || fail "the prebuilt jar is stamped ready"
 
 echo "test_zing_ci_wiring.sh: $TESTS checks, $FAILED failed"
 [[ "$FAILED" -eq 0 ]]
