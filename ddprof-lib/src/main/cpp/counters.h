@@ -176,6 +176,13 @@
   X(NATIVE_LIBS_DROPPED, "native_libs_dropped")                                \
   X(SIGACTION_PATCHED_LIBS, "sigaction_patched_libs")                          \
   X(SIGACTION_INTERCEPTED, "sigaction_intercepted")                            \
+  X(DDIAG_H_START, "ddiag_handler_start")                                      \
+  X(DDIAG_RS_OK, "ddiag_record_pre_event")                                     \
+  X(DDIAG_RS_FALSE, "ddiag_record_event_false")                                \
+  X(DDIAG_REC_NULL, "ddiag_rec_null")                                          \
+  X(DDIAG_CS_FAIL, "ddiag_ctimer_cs_fail")                                     \
+  X(DDIAG_DISABLED, "ddiag_ctimer_disabled")                                   \
+  X(DDIAG_REC_DROP, "ddiag_record_sample_drop")                                \
   X(CTIMER_SIGNAL_OWN, "ctimer_signal_own")                                    \
   X(CTIMER_SIGNAL_FOREIGN, "ctimer_signal_foreign")                            \
   X(WALLCLOCK_SIGNAL_OWN, "wallclock_signal_own")                              \

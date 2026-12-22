@@ -936,6 +936,7 @@ bool Profiler::recordSample(void *ucontext, u64 counter, int tid,
                             const u32 *recording_session) {
   atomicIncRelaxed(_total_samples);
   auto drop = [&]() {
+    Counters::increment(DDIAG_REC_DROP);
     atomicIncRelaxed(_failures[-ticks_skipped]);
     if (event_type == BCI_CPU && _cpu_engine == &perf_events) {
       // Need to reset PerfEvents ring buffer, even though we discard the
@@ -1010,7 +1011,9 @@ bool Profiler::recordSample(void *ucontext, u64 counter, int tid,
     }
 #endif // COUNTERS
   }
+  Counters::increment(DDIAG_RS_OK);
   bool recorded = _jfr.recordEvent(lock_index, tid, call_trace_id, event_type, event);
+  if (!recorded) { Counters::increment(DDIAG_RS_FALSE); }
   if (recorded && recorded_call_trace_id != nullptr) {
     *recorded_call_trace_id = call_trace_id;
   }

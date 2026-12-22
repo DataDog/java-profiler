@@ -3230,6 +3230,8 @@ bool FlightRecorder::recordEvent(int lock_index, int tid, u64 call_trace_id,
         rec->flushIfNeeded(buf);
         rec->addThread(lock_index, tid);
         return true;
+      } else {
+        Counters::increment(DDIAG_REC_NULL);
       }
   } else {
     Counters::increment(SAMPLES_DROPPED_REC_LOCK);
