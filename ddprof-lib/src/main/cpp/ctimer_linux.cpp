@@ -359,6 +359,7 @@ void CTimerJvmti::signalHandler(int signo, siginfo_t *siginfo, void *ucontext) {
     return;
   }
   if (!__atomic_load_n(&_enabled, __ATOMIC_ACQUIRE)) {
+    Counters::increment(DDIAG_DISABLED);
     return;
   }
 
@@ -371,6 +372,7 @@ void CTimerJvmti::signalHandler(int signo, siginfo_t *siginfo, void *ucontext) {
   {
     int tid = current->tid();
     SighandlerTidScope sighandler_tid(tid);
+    Counters::increment(DDIAG_H_START);
     ExecutionEvent event;
     event._execution_mode = getThreadExecutionMode();
     // Opted into JVMTI delegation; drop the sample if the JVM rejects the
@@ -409,6 +411,7 @@ void CTimer::signalHandler(int signo, siginfo_t *siginfo, void *ucontext) {
   // Atomically try to enter critical section - prevents all reentrancy races
   CriticalSection cs(current);
   if (!cs.entered()) {
+    Counters::increment(DDIAG_CS_FAIL);
     return;  // Another critical section is active, defer profiling
   }
   // we want to ensure memory order because of the possibility the instance gets
