@@ -133,12 +133,18 @@ for c in "bash -c 'grep rm file'" "bash -c 'echo rm && echo done'" "fish -C 'rm 
          "bash --debug -c 'rm y'" "bash --debug eval 'rm y'" \
          "bash -c \$'rm\\0ls'" "su -c \$'rm\\0x'" \
          "bash -O globstar -c 'rm y'" \
+         "builtin command rm y" "builtin eval 'rm y'" \
+         "bash +m -c 'rm y'" "bash +O globstar -c 'rm y'" \
+         "bash -c 'sh -c \"rm y\"'" \
          "fish -p log -c 'rm y'" "fish -d iotrace -c 'rm y'" \
+         "fish --debug iotrace -c 'rm y'" "fish --profile log -c 'rm y'" \
+         "nsenter -w rm y" "nsenter -U rm y" "nsenter -u rm y" \
          "watch 'rm y'" "watch -n 2 'rm y'" "watch -d 'rm y'" \
          "bash -c 'r\\m y'" "bash -c \$'\\162m y'"; do
   expect "floor denies every word of a shell string: $c" 2 "$BLOCK_MSG" pi_hook bash "$c"
 done
-for c in "bash -lc 'ls -la'" "bash -c '\\ls'" "fish -c 'ls -la'" "fish -C 'ls -la'"; do
+for c in "bash -lc 'ls -la'" "bash -c '\\ls'" "fish -c 'ls -la'" "fish -C 'ls -la'" \
+         "builtin pwd" "bash +m ls -la" "nsenter -w /tmp ls"; do
   expect "floor allows harmless shell strings: $c" 0 "" pi_hook bash "$c"
 done
 # An escaped separator joins the one word Bash would run: 'rm\ -rf /' names the

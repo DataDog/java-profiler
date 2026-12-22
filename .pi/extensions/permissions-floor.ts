@@ -40,6 +40,10 @@ const LAUNCHERS: Record<string, Launcher> = {
   exec: { flags: "cl", values: "a" },
   nohup: { flags: "", values: "" },
   command: { flags: "pvV", values: "" },
+  // `builtin` dispatches only shell builtins; as a known launcher the scan keeps
+  // running over the dispatched builtin (`builtin eval 'rm y'`), while an unknown
+  // word would break the scan and leave the rest unchecked
+  builtin: { flags: "", values: "" },
   stdbuf: { flags: "", values: "ioe", long: { input: "value", output: "value", error: "value" } },
   time: { flags: "apqvV", values: "fo", long: { format: "value", output: "value", append: "flag",
     portability: "flag", verbose: "flag", quiet: "flag" } },
@@ -78,7 +82,8 @@ const LAUNCHERS: Record<string, Launcher> = {
   yash: { flags: "eefgilnrsuvx", values: "c", shell: "c" },
   fish: { flags: "ghiNnqvV", values: "cCdp", shell: "cC",
     shellLong: ["command", "init-command"],
-    long: { command: "value", "init-command": "value", private: "flag" } },
+    long: { command: "value", "init-command": "value", private: "flag",
+      debug: "value", profile: "value" } },
   sudo: { flags: "bEHiKknsSvVA", values: "gpurtTu", assigns: true, optional: "lhD",
     long: { login: "flag", shell: "flag", "preserve-env": "optional", edit: "flag",
       "reset-timestamp": "flag", validate: "flag", stdin: "flag", "non-interactive": "flag",
@@ -107,7 +112,9 @@ const LAUNCHERS: Record<string, Launcher> = {
       "map-root-user": "flag", "map-auto": "flag", cgroup: "flag", time: "flag",
       "kill-child": "optional", wd: "value", root: "value", propagation: "value",
       "setuid": "value", "setgid": "value", "mount-proc": "optional", rgb: "optional" } },
-  nsenter: { flags: "FUimpfrnw", values: "tugMSGw", thenCommand: true,
+  // the namespace options take optional arguments that getopt accepts only
+  // attached (nsenter -w rm runs rm as the program), while -t/-S/-G require one
+  nsenter: { flags: "Ff", values: "tgMSG", optional: "CimnprTuwU", thenCommand: true,
     long: { target: "value",
     user: "optional", mount: "optional", pid: "optional", uts: "optional", ipc: "optional",
     net: "optional", cgroup: "optional", time: "optional", "preserve-credentials": "flag",
@@ -574,7 +581,9 @@ function deniedCall(args: Word[], denied: Set<string>): string | undefined {
         i++;
         continue;
       }
-      if (!endOfOptions && word !== null && word.startsWith("-")) {
+      // plus-prefixed options are option words too: bash +m -c 'rm y' still runs
+      // the command string, so a leading + must not end option handling
+      if (!endOfOptions && word !== null && (word.startsWith("-") || word.startsWith("+"))) {
         const option = launcherOption(spec, word);
         if (!option) {
           const later = args.slice(i + 1);

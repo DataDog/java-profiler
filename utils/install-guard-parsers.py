@@ -50,11 +50,11 @@ def _interrupt_read(sock, expired, response):
         try:
             sock.shutdown(socket.SHUT_RDWR)
         except OSError:
-            pass
+            pass  # already detached: the expiry surfaced through `expired`
         try:
             sock.close()
         except OSError:
-            pass
+            pass  # the main thread's close below tolerates an already-closed socket
     elif response is not None:
         try:
             response.close()
