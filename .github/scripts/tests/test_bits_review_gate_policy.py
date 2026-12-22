@@ -526,6 +526,17 @@ class WarningVerdictTest(unittest.TestCase):
         fail["submitted_at"] = "2026-11-12T11:00:00Z"
         self.assertEqual(policy.outcome([warning, fail], head=PR968_HEAD), "fail")
 
+    def test_warning_replacing_a_fail_clears_the_block(self):
+        # Latest candidate only: a rerun that downgrades the bot's own prior
+        # FAIL to WARNING is the bot's current statement, and the gate never
+        # rescans history behind the latest candidate (the same invariant that
+        # forbids falling back to an older PASS after a dismissed result).
+        fail = passing_record(body=pass_body().replace("verdict=PASS", "verdict=FAIL", 1))
+        warning = passing_record(body=pass_body().replace("verdict=PASS", "verdict=WARNING", 1))
+        warning["id"] = fail["id"] + 1
+        warning["submitted_at"] = "2026-11-12T11:00:00Z"
+        self.assertEqual(policy.outcome([fail, warning], head=PR968_HEAD), "warning")
+
 
 class InvalidInputPrecedenceTest(unittest.TestCase):
     """Rule 1: a possible candidate that failed validation wins wherever it

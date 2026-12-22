@@ -43,7 +43,7 @@ Only a result from that pull request and SHA can satisfy the policy.
 | Condition | Required outcome |
 | --- | --- |
 | Latest candidate is a trusted, valid, never-edited PASS for the current head | Pass the Bits requirement |
-| Latest candidate is a trusted, valid, never-edited WARNING for the current head | Pass the Bits requirement; the flagged advisory concern is owned by human reviewers and the human review gate |
+| Latest candidate is a trusted, valid, never-edited WARNING for the current head | Pass the Bits requirement; the flagged advisory concern is owned by human reviewers and the human review gate. This also holds when it replaces a FAIL on the same SHA: the bot downgraded its own blocking concern, and the gate never rescans history behind the latest candidate |
 | Latest candidate is a trusted FAIL for the current head | Block |
 | No completed result exists for the current head | Block |
 | PASS exists only for another SHA or another pull request | Block |
