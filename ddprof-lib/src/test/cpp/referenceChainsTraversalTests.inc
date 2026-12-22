@@ -3204,11 +3204,20 @@ TEST_F(ReferenceChainsBfsTest, ReferenceCallbackAdmitsBeforePassDeadline) {
 
     T8Acc::setDeadlineCheckIntervalForTest(1);
     T8Acc::setPassDeadlineForTest(OS::nanotime() + 1000000000ULL);
-    jlong tag = 7;
+    // Walk limits the deadline branch leaves untouched: the future deadline lets the callback
+    // proceed into admission, which reads hop_cap/budget/edges_admitted.
+    ctx.hop_cap = 64;
+    ctx.budget = 1000;
+    ctx.edges_admitted = 0;
+    ctx.truncated = false;
+    // *tag_ptr == 0: an untagged object, so the callback takes the admission arm and installs a
+    // fresh frontier tag (a positive input tag would take the already-tagged arm instead).
+    jlong tag = 0;
     jint control = T8Acc::reportHeapReferenceForTest(
         JVMTI_HEAP_REFERENCE_FIELD, /*class_tag=*/0, &tag,
         /*referrer_tag=*/nullptr, &ctx);
-    EXPECT_NE((jint)JVMTI_VISIT_ABORT, control);
+    EXPECT_EQ((jint)JVMTI_VISIT_OBJECTS, control);
+    EXPECT_GT(tag, 0) << "the edge must be admitted with a fresh frontier tag, not pruned";
     EXPECT_FALSE(ctx.truncated);
 
     tracker->stop();
@@ -3265,6 +3274,7 @@ TEST_F(ReferenceChainsBfsTest, RunPassVmOpsDiagFollowsLevelGate) {
     Arguments args;
     ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=1000"));
     ReferenceChainTracker *tracker = ReferenceChainTracker::instance();
+    ReferenceChainsTestAccessor::TrackerStopGuard stop_guard;
     ASSERT_FALSE(tracker->start(args));
     int classNode = addNode();
     int listNode = addNode();
@@ -3288,6 +3298,8 @@ TEST_F(ReferenceChainsBfsTest, RunPassVmOpsDiagFollowsLevelGate) {
     } level_guard;
 
     // Redirects stdout into a temp file; countAndRestore() counts "vm_ops us" lines and restores.
+    // The destructor restores too, so an ASSERT early-return inside a capture scope cannot leave
+    // stdout redirected for the rest of the binary.
     struct VmOpsCapture {
         int saved_fd = -1;
         int tmp_fd = -1;
@@ -3295,27 +3307,53 @@ TEST_F(ReferenceChainsBfsTest, RunPassVmOpsDiagFollowsLevelGate) {
         VmOpsCapture() {
             snprintf(path, sizeof(path), "/tmp/rc_vmops_XXXXXX");
             tmp_fd = mkstemp(path);
+            if (tmp_fd < 0) {
+                return;
+            }
             fflush(stdout);
             saved_fd = dup(1);
-            dup2(tmp_fd, 1);
+            if (saved_fd >= 0) {
+                dup2(tmp_fd, 1);
+            }
+        }
+        void restore() {
+            if (saved_fd >= 0) {
+                fflush(stdout);
+                dup2(saved_fd, 1);
+                close(saved_fd);
+                saved_fd = -1;
+            }
         }
         int countAndRestore() {
-            fflush(stdout);
-            dup2(saved_fd, 1);
-            close(saved_fd);
-            saved_fd = -1;
+            restore();
+            // Setup failure sentinel: both assertions fail on it.
+            if (tmp_fd < 0 || saved_fd >= 0) {
+                return -1;
+            }
             lseek(tmp_fd, 0, SEEK_SET);
             int count = 0;
             FILE *f = fdopen(tmp_fd, "r");
-            char line[512];
-            while (fgets(line, sizeof(line), f)) {
-                if (strstr(line, "vm_ops us") != nullptr) {
-                    count++;
+            if (f != nullptr) {
+                char line[512];
+                while (fgets(line, sizeof(line), f)) {
+                    if (strstr(line, "vm_ops us") != nullptr) {
+                        count++;
+                    }
                 }
+                fclose(f); // closes tmp_fd
+                tmp_fd = -1;
             }
-            fclose(f);
             unlink(path);
             return count;
+        }
+        ~VmOpsCapture() {
+            restore();
+            if (tmp_fd >= 0) {
+                close(tmp_fd);
+            }
+            if (path[0] != '\0') {
+                unlink(path);
+            }
         }
     };
 

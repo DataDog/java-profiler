@@ -1790,6 +1790,7 @@ TEST_F(ReferenceChainsBfsTest, DurableEvictionUpgradesQueuedOwnClassTagFromSidec
     Arguments args;
     ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=64"));
     ReferenceChainTracker *tracker = ReferenceChainTracker::instance();
+    ReferenceChainsTestAccessor::TrackerStopGuard stop_guard;
     ASSERT_FALSE(tracker->start(args));
     FrontierTable *frontier = tracker->frontierTable();
 
