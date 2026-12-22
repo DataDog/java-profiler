@@ -461,6 +461,7 @@ class MalformedMarkerTest(unittest.TestCase):
                 self._outcome_for_body(pass_body().replace("verdict=PASS", replacement, 1))
         self._outcome_for_body(pass_body().replace("verdict=PASS ", "", 1))
 
+
     def test_reviewer_id(self):
         self.sub_reason = "reviewer-id"
         self._outcome_for_body(pass_body().replace(REVIEWER_ID_COMMENT, ""))
@@ -500,6 +501,30 @@ class MalformedMarkerTest(unittest.TestCase):
     def _assert_pass(self, body):
         self.assertIn("verdict=PASS", meta_comment(body))
         self.assertEqual(policy.outcome([passing_record(body=body)], head=PR968_HEAD), "pass")
+class WarningVerdictTest(unittest.TestCase):
+    """The trusted WARNING tier is advisory: accepted by the marker
+    validator, mapped to the non-blocking warning outcome."""
+
+    def test_marker_validator_accepts_warning(self):
+        sub_reason, verdict = policy._validate_markers(
+            pass_body().replace("verdict=PASS", "verdict=WARNING", 1))
+        self.assertIsNone(sub_reason)
+        self.assertEqual(verdict, "WARNING")
+
+    def test_outcome_maps_warning_to_warning_token(self):
+        record = passing_record(body=pass_body().replace("verdict=PASS", "verdict=WARNING", 1))
+        self.assertEqual(policy.outcome([record], head=PR968_HEAD), "warning")
+
+    def test_warning_outcome_state_is_success(self):
+        self.assertEqual(policy.outcome_state("warning"), "success")
+
+    def test_warning_does_not_mask_a_fail(self):
+        # The severity order still puts a failure over an advisory on one head.
+        warning = passing_record(body=pass_body().replace("verdict=PASS", "verdict=WARNING", 1))
+        fail = passing_record(body=pass_body().replace("verdict=PASS", "verdict=FAIL", 1))
+        fail["id"] = warning["id"] + 1
+        fail["submitted_at"] = "2026-11-12T11:00:00Z"
+        self.assertEqual(policy.outcome([warning, fail], head=PR968_HEAD), "fail")
 
 
 class InvalidInputPrecedenceTest(unittest.TestCase):
