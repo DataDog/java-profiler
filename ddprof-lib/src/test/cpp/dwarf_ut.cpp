@@ -244,7 +244,7 @@ TEST(DwarfEhFrameHdr, FdePtrBelowImageStart) {
     hdr[0] = 1;     // version
     hdr[1] = 0x03;  // eh_frame_ptr_enc = DW_EH_PE_udata4
     hdr[2] = 0x03;  // fde_count_enc    = DW_EH_PE_udata4
-    hdr[3] = 0x33;  // table_enc        = DW_EH_PE_datarel | DW_EH_PE_udata4
+    hdr[3] = 0x3b;  // table_enc = DW_EH_PE_datarel | DW_EH_PE_sdata4
     hdr[8]  = 1;    // fde_count = 1
     // table[0].fde_ptr = 0xFFFFFFF0 = -16 as sdata4 -> below image_base.
     hdr[16] = 0xF0;
