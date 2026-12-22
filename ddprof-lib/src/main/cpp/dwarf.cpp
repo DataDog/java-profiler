@@ -124,9 +124,12 @@ void DwarfParser::init(const char *name, const char *image_base, const char *ima
   _prev = NULL;
 
   _linked_frame_size = -1;
-  _last_cie_ptr = NULL;
-  _last_cie = defaultCieInfo();
+  _cie_memo_next = 0;
+  for (int i = 0; i < kCieMemoSlots; i++) {
+    _cie_memo_ptrs[i] = NULL;
+  }
   _cie_warning_emitted = false;
+  _untracked_cie_starts = 0;
 }
 
 DwarfParser::DwarfParser(const char *name, const char *image_base,
@@ -200,8 +203,15 @@ void DwarfParser::parse(const char *eh_frame_hdr, size_t size, const char *image
   }
   for (u32 i = 0; i < fde_count; i++) {
     // table[i*2] is initial_loc; table[i*2+1] is the FDE pointer (datarel sdata4).
-    // Cast to int to correctly handle negative offsets (FDE before the header).
-    _ptr = eh_frame_hdr + (int)table[i * 2 + 1];
+    // rule 1: the entry is image-supplied; bound the signed offset against the
+    // image span in integer space before forming the FDE pointer. The span
+    // comparison stays signed so an FDE placed before the header (negative
+    // offset, in-image) keeps parsing.
+    ptrdiff_t off = (int)table[i * 2 + 1];
+    if (off < _image_base - eh_frame_hdr || off > _image_end - eh_frame_hdr - 4) {
+      continue;
+    }
+    _ptr = eh_frame_hdr + off;
     parseFde();
   }
 }
@@ -217,9 +227,19 @@ void DwarfParser::parseEhFrame(const char *eh_frame, size_t size) {
   _section_end = eh_frame + size;
   _ptr = eh_frame;
 
-  CieInfo cie = defaultCieInfo();
+  // CIE record starts seen by this scan, as section offsets, bounded by the
+  // linear-scan resource cutoff. An FDE's backward reference must name one of
+  // them, so bytes inside another record that pass parseCie()'s field checks
+  // cannot publish rows. A CIE record beyond the window is counted in
+  // _untracked_cie_starts; references naming it are skipped.
+  static constexpr int kTrackedCieStarts = 256;  // linear-scan resource cutoff
+  ptrdiff_t cie_start_offs[kTrackedCieStarts];
+  int cie_start_count = 0;
 
-  while (_ptr + 4 <= _section_end) {
+  // canRead(), not `_ptr + 4 <= _section_end`: a per-record `continue` can leave
+  // _ptr at the section end, and forming _ptr + 4 from there is a pointer past
+  // one-past-the-end (UB) even though it is never dereferenced.
+  while (canRead(4)) {
     const char *record_start = _ptr;
     u32 length = get32();
     if (length == 0) {
@@ -234,58 +254,39 @@ void DwarfParser::parseEhFrame(const char *eh_frame, size_t size) {
     }
     const char *record_end = record_start + 4 + length;
 
+    // The CIE id / CIE pointer is the first four bytes of the record. A shorter
+    // record is neither a CIE nor an FDE; skip it without reading the id, which
+    // would consume bytes of the next record.
+    if (length < 4) {
+      _ptr = record_end;
+      continue;
+    }
     u32 cie_id = get32();
 
     if (cie_id == 0) {
-      // CIE: update code and data alignment factors.
-      // Layout after cie_id: [1-byte version][augmentation string \0][code_align LEB][data_align SLEB]
-      //   [return_address_register][augmentation data (if 'z')]...
-      // return_address_register and everything after data_align are not consumed; _ptr = record_end
-      // at the bottom of the loop skips them.
-      //
-      // `cie` below is overwritten by every CIE encountered.  The DWARF spec allows
-      // multiple CIEs with different augmentation strings in a single .eh_frame section, so
-      // strictly speaking each FDE should resolve its own CIE via the backward cie_id offset.
-      // We intentionally skip that: macOS binaries compiled by clang typically emit a single CIE
-      // per module, and this parser is only called for macOS __eh_frame sections.  Multi-CIE
-      // binaries are not produced by the toolchains we target here.  The state is local to this
-      // function so that this single-CIE policy stays independent of parseFde()'s per-FDE one.
-      cie = defaultCieInfo();  // every field assigned fresh per CIE, never latched
-      if (_ptr >= record_end) {
-        _ptr = record_end;
-        continue;
-      }
-      _ptr++;  // skip version
-      if (_ptr >= record_end) {
-        _ptr = record_end;
-        continue;
-      }
-      cie.has_z_augmentation = (*_ptr == 'z');
-      while (_ptr < record_end) {
-        char c = *_ptr++;
-        if (c == 0) break;
-        if (c == 'S') cie.is_signal_frame = true;
-      }
-      if (_ptr >= record_end) {
-        _ptr = record_end;
-        continue;
-      }
-      // Same terms as parseCie(): a factor that is unreadable (the record ended
-      // or the LEB is unterminated) or zero leaves the platform defaults, invalid.
-      u32 code_align;
-      int data_align;
-      if (getLeb(record_end, code_align) && getSLeb(record_end, data_align) &&
-          code_align != 0 && data_align != 0) {
-        cie.code_align = code_align;
-        cie.data_align = data_align;
-        cie.valid = true;
+      if (cie_start_count < kTrackedCieStarts) {
+        cie_start_offs[cie_start_count++] = record_start - _section_start;
+      } else {
+        _untracked_cie_starts++;
       }
     } else {
-      // FDE: parse frame description for the covered PC range. Without a
-      // readable CIE ahead of it -- none seen yet, or the last one rejected --
-      // neither the alignment factors nor the presence of the
-      // augmentation-data-length field is known, so the record is skipped
-      // rather than decoded against platform defaults.
+      // FDE: parse frame description for the covered PC range. The backward
+      // reference must name a tracked CIE start; one naming anything else, or
+      // a CIE that fails validation, skips the record rather than decoding it
+      // against another record's factors.
+      const char *cie_ptr = NULL;
+      ptrdiff_t ref = (record_start + 4) - _section_start - (ptrdiff_t)cie_id;
+      for (int i = 0; i < cie_start_count; i++) {
+        if (cie_start_offs[i] == ref) {
+          cie_ptr = _section_start + ref;
+          break;
+        }
+      }
+      if (cie_ptr == NULL) {
+        _ptr = record_end;
+        continue;
+      }
+      CieInfo cie = resolveCie(cie_ptr);
       if (!cie.valid) {
         _ptr = record_end;
         continue;
@@ -294,27 +295,26 @@ void DwarfParser::parseEhFrame(const char *eh_frame, size_t size) {
       // Assumes DW_EH_PE_pcrel | DW_EH_PE_sdata4 encoding for range-start (clang macOS default).
       // The augmentation data length field (and the data itself) is only present when the CIE
       // augmentation string starts with 'z'.
-      if (_ptr + 8 > record_end) {
-        break;
+      // rule 1: compare in integer space — `_ptr + 8` can form a pointer past
+      // one-past-the-end when the record ends at the backing buffer boundary
+      if (record_end - _ptr < 8) {
+        // Same per-record granularity as the augmentation-length rejection
+        // below: the record boundary is known, so skip it and keep parsing.
+        _ptr = record_end;
+        continue;
       }
       u32 range_start = (u32)(getPtr() - _image_base);
       u32 range_len = get32();
       if (cie.has_z_augmentation) {
-        // An unreadable length leaves _ptr at record_end (the failed read's
-        // contract), so this FDE is skipped and the scan resumes at the next
-        // record: later valid FDEs keep their unwind rows. A length that
-        // overruns the record marks the record itself as malformed; it ends
-        // the walk. Check in integer space before the advance (an unchecked
-        // `_ptr += aug_len` is UB past the section); a successful read leaves
-        // _ptr <= record_end, so the difference cannot underflow.
+        // Either failure leaves the record boundary known: skip the record and
+        // resume, so later valid FDEs keep their unwind rows. skipBytes()
+        // checks the advance in integer space (an unchecked `_ptr += aug_len`
+        // is UB past the section) and leaves _ptr at the record end on failure.
         u32 aug_len;
-        if (!getLeb(record_end, aug_len)) {
+        if (!getLeb(record_end, aug_len) || !skipBytes(aug_len, record_end)) {
+          _ptr = record_end;
           continue;
         }
-        if (aug_len > (size_t)(record_end - _ptr)) {
-          break;
-        }
-        _ptr += aug_len;
       }
       if (parseInstructions(range_start, record_end, cie)) {
         addRecord(range_start + range_len, DW_REG_FP, LINKED_FRAME_CLANG_SIZE,
@@ -337,15 +337,19 @@ void DwarfParser::parseEhFrame(const char *eh_frame, size_t size) {
 DwarfParser::CieInfo DwarfParser::parseCie() {
   CieInfo cie = defaultCieInfo();
 
-  if (_ptr + 4 > _image_end) return cie;
+  // rule 1: canRead() bounds _ptr in integer space, on both ends.
+  if (!canRead(4)) return cie;
   u32 cie_len = get32();
   if (cie_len == 0 || cie_len == 0xffffffff) {
     return cie;
   }
 
   const char *cie_start = _ptr;
+  // rule 1: check the declared length against the remaining section bytes in
+  // integer space before forming cie_end; canRead() left _ptr inside the
+  // section, so the difference cannot underflow.
+  if (cie_len > (size_t)(_section_end - cie_start)) return cie;
   const char *cie_end = cie_start + cie_len;
-  if (cie_end > _section_end) return cie;
 
   if (!canRead(5)) { _ptr = _section_end; return cie; }
   u32 cie_id = get32();
@@ -397,8 +401,10 @@ DwarfParser::CieInfo DwarfParser::parseCie() {
 
 // Resolves (and memoizes) the CIE at `cie_ptr`. Leaves _ptr untouched.
 DwarfParser::CieInfo DwarfParser::resolveCie(const char *cie_ptr) {
-  if (cie_ptr == _last_cie_ptr) {
-    return _last_cie;
+  for (int i = 0; i < kCieMemoSlots; i++) {
+    if (cie_ptr == _cie_memo_ptrs[i]) {
+      return _cie_memo[i];
+    }
   }
 
   const char *saved_ptr = _ptr;
@@ -406,8 +412,10 @@ DwarfParser::CieInfo DwarfParser::resolveCie(const char *cie_ptr) {
   CieInfo cie = parseCie();
   _ptr = saved_ptr;
 
-  _last_cie_ptr = cie_ptr;
-  _last_cie = cie;
+  int slot = _cie_memo_next;
+  _cie_memo_next = (slot + 1) % kCieMemoSlots;
+  _cie_memo_ptrs[slot] = cie_ptr;
+  _cie_memo[slot] = cie;
 
   if (!cie.valid && !_cie_warning_emitted) {
     _cie_warning_emitted = true;
@@ -417,17 +425,25 @@ DwarfParser::CieInfo DwarfParser::resolveCie(const char *cie_ptr) {
 }
 
 void DwarfParser::parseFde() {
-  if (_ptr + 4 > _image_end) return;
+  // rule 1: canRead() bounds _ptr against the section in integer space, on both
+  // ends; a raw `_ptr + 4` would form a pointer past one-past-the-end (the
+  // table entries feeding _ptr are image-supplied and can sit outside the image).
+  if (!canRead(4)) return;
   u32 fde_len = get32();
   if (fde_len == 0 || fde_len == 0xffffffff) {
     return;
   }
 
   const char *fde_start = _ptr;
+  // rule 1: check the declared length against the remaining image bytes in
+  // integer space before forming fde_end; canRead() left _ptr inside the
+  // section, so the difference cannot underflow.
+  if (fde_len > (size_t)(_image_end - fde_start)) return;
   const char *fde_end = fde_start + fde_len;
-  if (fde_end > _image_end) return;
 
-  if (_ptr + 4 > fde_end) return;
+  // rule 1: check _ptr <= fde_end before the remaining-bytes difference; a
+  // declared length below 4 leaves fde_end before the cie_offset field.
+  if (_ptr > fde_end || (size_t)(fde_end - _ptr) < 4) return;
   u32 cie_offset = get32();
   if (cie_offset > (size_t)(fde_start - _section_start)) {
     return;
@@ -440,17 +456,17 @@ void DwarfParser::parseFde() {
   if (!cie.valid) return;
   _ptr = fde_start + 4;
 
-  if (_ptr + 8 > fde_end) return;
+  if (fde_end - _ptr < 8) return;  // rule 1: integer-space bound, no pointer formed
   u32 range_start = getPtr() - _image_base;
   u32 range_len = get32();
   if (cie.has_z_augmentation) {
     // Same integer-space check as parseEhFrame(): an unchecked advance by the
-    // image-supplied aug-data length forms a pointer past the section (UB).
+    // image-supplied aug-data length forms a pointer past the section (UB);
+    // skipBytes() also rejects _ptr already past fde_end.
     u32 aug_len;
-    if (!getLeb(fde_end, aug_len) || aug_len > (size_t)(fde_end - _ptr)) {
+    if (!getLeb(fde_end, aug_len) || !skipBytes(aug_len, fde_end)) {
       return;
     }
-    _ptr += aug_len;
   }
   if (!parseInstructions(range_start, fde_end, cie)) {
     return;
@@ -475,13 +491,10 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
   const int data_align = cie.data_align;
   const u32 record_flags = recordFlags(cie);
 
-  // Rollback state for a framing failure: the row watermark, plus a copy of
-  // the row at base_count - 1 -- addRecord() coalescing (_prev->loc == loc)
-  // rewrites that row in place, so restoring the count alone would leak the
-  // discarded record's rule into the previous record's boundary row.
   const bool has_base_prev = _prev != NULL && _count > 0;
   const RowRollback rollback = {
       _count,
+      _linked_frame_size,
       has_base_prev,
       has_base_prev ? *_prev : FrameDesc(),
   };
@@ -773,6 +786,7 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
 bool DwarfParser::discardTruncatedRecord(const RowRollback &rollback) {
   Log::warn("Truncated DWARF instruction in %s", _name);
   _count = rollback.base_count;
+  _linked_frame_size = rollback.linked_frame_size;
   // _prev may point into a buffer freed by a realloc inside addRecordRaw(), so
   // it is recomputed from the current _table rather than restored by value.
   _prev = rollback.base_count > 0 ? &_table[rollback.base_count - 1] : NULL;

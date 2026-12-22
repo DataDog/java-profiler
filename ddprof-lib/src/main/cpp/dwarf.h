@@ -125,6 +125,7 @@ class DwarfParser {
     FrameDesc* _prev;
 
     int _linked_frame_size;  // detected from FP-based DWARF entries; -1 = undetected
+    int _untracked_cie_starts;
 
     // The per-record slice of a CIE that the FDE path needs. With a CIE
     // resolved per FDE these values are per-record context, not parser-wide
@@ -161,11 +162,15 @@ class DwarfParser {
         return cie.is_signal_frame ? FrameDesc::FLAG_SIGNAL_FRAME : 0;
     }
 
-    // Real toolchains emit long runs of FDEs sharing one CIE, so the last
-    // resolved CIE is memoized by its start address: every FDE must resolve
-    // its own CIE, but need not re-parse one already seen.
-    const char* _last_cie_ptr;
-    CieInfo _last_cie;
+    // Real toolchains emit long runs of FDEs sharing one CIE, so recently
+    // resolved CIEs are memoized by start address: every FDE must resolve its
+    // own CIE, but need not re-parse one already seen. The ring is small and
+    // fixed so hostile sections cannot grow the memo; a wider working set
+    // re-parses linearly, bounded by the tracked-CIE window.
+    static const int kCieMemoSlots = 4;
+    const char* _cie_memo_ptrs[kCieMemoSlots];
+    CieInfo _cie_memo[kCieMemoSlots];
+    int _cie_memo_next;
     // A malformed CIE degrades every FDE referencing it; warn once per
     // section rather than once per FDE.
     bool _cie_warning_emitted;
@@ -305,16 +310,16 @@ class DwarfParser {
     // staged for it is discarded and no rule derived from it is published.
     bool parseInstructions(u32 loc, const char* end, const CieInfo& cie);
     ExpressionStatus parseExpression(const char *end, int &out);
-    // Rollback state for a record whose staged rows are discarded: the row
-    // count at parseInstructions() entry, plus a copy of the row at
-    // base_count - 1, which addRecord() coalescing rewrites in place.
+    // Snapshot at record entry: addRecord() can rewrite the boundary row
+    // in place and latch the fallback frame layout before validation completes.
     struct RowRollback {
         int base_count;
+        int linked_frame_size;
         bool has_prev;
         FrameDesc prev;
     };
-    // On a framing failure: logs, restores the staged rows from `rollback`,
-    // and returns false for `return discardTruncatedRecord(rollback)`.
+    // On a framing failure: restores the row table and layout detection,
+    // then returns false for `return discardTruncatedRecord(rollback)`.
     bool discardTruncatedRecord(const RowRollback &rollback);
 
     void addRecord(u32 loc, u32 cfa_reg, int cfa_off, int fp_off, int pc_off, u32 flags);
@@ -347,6 +352,13 @@ class DwarfParser {
 
     int count() const {
         return _count;
+    }
+
+    // CIE record starts the raw .eh_frame scan could not track because the
+    // bounded tracking window was full. Non-zero means FDEs referencing
+    // later CIEs were skipped; the caller chooses how to surface it.
+    int untrackedCieStarts() const {
+        return _untracked_cie_starts;
     }
 
     const FrameDesc& detectedDefaultFrame() const {

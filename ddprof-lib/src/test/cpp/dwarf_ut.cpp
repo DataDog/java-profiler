@@ -180,7 +180,7 @@ TEST(DwarfEhFrame, FdeAugDataOverrun) {
 
     // FDE body: cie_offset(4) + range_start(4) + range_len(4) + aug_data_len(1) = 13
     // aug_data_len = 100 exceeds the 0 bytes left in the record → the integer-space
-    // check rejects it before the pointer moves → break
+    // check rejects it before the pointer moves → the record is skipped
     uint32_t cie_id_field_offset = static_cast<uint32_t>(buf.size()) + 4;
     put32(buf, 13);                       // length
     put32(buf, cie_id_field_offset - 0);  // cie_offset back to CIE at offset 0
@@ -193,6 +193,7 @@ TEST(DwarfEhFrame, FdeAugDataOverrun) {
     free(dwarf->table());
     delete dwarf;
 }
+
 
 // CIE + FDE whose body ends at exactly the last byte of the section (no
 // terminator appended). Verifies that _image_end-bounded reads are not
@@ -232,6 +233,28 @@ TEST(DwarfEhFrameHdr, FdeExceedsImageEnd) {
     const char* base = reinterpret_cast<const char*>(hdr.data());
     DwarfParser dwarf("test", base, base, hdr.size(), DwarfParser::EhFrameHdrTag{}, base + hdr.size());
     EXPECT_EQ(dwarf.count(), 0);  // rejected: fde_end > image_end, no crash
+    free(dwarf.table());
+}
+
+// A table entry whose fde_ptr sits below the image must be rejected without a
+// read: the sdata4 offset is image-supplied and can be negative. Pairs with
+// FdeExceedsImageEnd on the upper bound.
+TEST(DwarfEhFrameHdr, FdePtrBelowImageStart) {
+    std::vector<uint8_t> hdr(24, 0);
+    hdr[0] = 1;     // version
+    hdr[1] = 0x03;  // eh_frame_ptr_enc = DW_EH_PE_udata4
+    hdr[2] = 0x03;  // fde_count_enc    = DW_EH_PE_udata4
+    hdr[3] = 0x3b;  // table_enc = DW_EH_PE_datarel | DW_EH_PE_sdata4
+    hdr[8]  = 1;    // fde_count = 1
+    // table[0].fde_ptr = 0xFFFFFFF0 = -16 as sdata4 -> below image_base.
+    hdr[16] = 0xF0;
+    hdr[17] = 0xFF;
+    hdr[18] = 0xFF;
+    hdr[19] = 0xFF;
+
+    const char* base = reinterpret_cast<const char*>(hdr.data());
+    DwarfParser dwarf("test", base, base, hdr.size(), DwarfParser::EhFrameHdrTag{}, base + hdr.size());
+    EXPECT_EQ(dwarf.count(), 0);  // rejected: below the image, no crash
     free(dwarf.table());
 }
 
@@ -300,6 +323,48 @@ static bool hasLoc(const FrameDesc* table, int count, uint32_t loc) {
     }
     return false;
 }
+
+// A negative table offset that still lands inside the image must parse: the
+// entry is signed (datarel sdata4) and an FDE placed before the header is
+// valid. The signed span comparison must not fold such an entry into the
+// out-of-image rejection.
+TEST(DwarfEhFrameHdr, FdePtrBeforeTheHeaderInsideTheImageParses) {
+    std::vector<uint8_t> buf;
+    appendCieWithCodeAlign(buf, 4);  // non-z CIE at 0, 13 bytes
+    uint32_t fde_offset = static_cast<uint32_t>(buf.size());
+    appendFdeWithAdvances(buf, 0, 100, 10, 5);
+
+    // .eh_frame_hdr placed after the FDE, so its table entry is negative. Pad
+    // to alignment first: parse() loads the count and entries through u32*.
+    const size_t alignment = alignof(uint32_t);
+    buf.resize((buf.size() + alignment - 1) / alignment * alignment, 0);
+    const uint32_t HDR_SIZE = 28;  // 12-byte fixed header + one 8-byte entry
+    uint32_t hdr_offset = static_cast<uint32_t>(buf.size());
+    for (uint32_t i = 0; i < HDR_SIZE; i++) {
+        buf.push_back(0);
+    }
+    buf[hdr_offset] = 1;     // version
+    buf[hdr_offset + 1] = 0x03;  // eh_frame_ptr_enc = DW_EH_PE_udata4
+    buf[hdr_offset + 2] = 0x03;  // fde_count_enc    = DW_EH_PE_udata4
+    buf[hdr_offset + 3] = 0x3b;  // table_enc  = DW_EH_PE_datarel | DW_EH_PE_sdata4
+    buf[hdr_offset + 8] = 1;     // fde_count = 1
+    uint32_t entry = hdr_offset + 16;  // table[0].fde_ptr field
+    int32_t off = (int32_t)fde_offset - (int32_t)hdr_offset;  // negative, in-image
+    for (int b = 0; b < 4; b++) {
+        buf[entry + b] = static_cast<uint8_t>((uint32_t)off >> (8 * b));
+    }
+
+    const char* base = reinterpret_cast<const char*>(buf.data());
+    DwarfParser dwarf("test", base, base + hdr_offset, HDR_SIZE, DwarfParser::EhFrameHdrTag{},
+                      base + buf.size());
+    uint32_t range_start = fde_offset + 8;
+    ASSERT_EQ(dwarf.count(), 3);
+    EXPECT_TRUE(hasLoc(dwarf.table(), dwarf.count(), range_start));
+    EXPECT_TRUE(hasLoc(dwarf.table(), dwarf.count(), range_start + 40));
+    EXPECT_TRUE(hasLoc(dwarf.table(), dwarf.count(), range_start + 100));
+    free(dwarf.table());
+}
+
 
 // Regression test for per-FDE CIE resolution (parseFde() resolves and parses each
 // FDE's own CIE rather than caching the first one seen): a code_align factor from
@@ -1108,6 +1173,7 @@ TEST(DwarfPcColumn, PltRangeBelowFirstRowUsesInitialPcOffset) {
     EXPECT_EQ(INITIAL_PC_OFFSET, row.pc_off);
 }
 
+
 // Boundary control for FdeAugDataOverrun: an aug-data length exactly equal to
 // the bytes left in the record is well-formed and must be accepted by
 // parseEhFrame().
@@ -1171,6 +1237,309 @@ static std::vector<uint8_t> concat(std::vector<uint8_t> a, const std::vector<uin
 static constexpr uint32_t SKIP_TEST_RANGE_START = 21;
 // advance_loc1(10) then def_cfa_offset(16): lands a row at range_start + 40.
 static const std::vector<uint8_t> ADVANCE_THEN_STATE_CHANGE = {0x02, 10, 0x0e, 16};
+
+// An FDE whose aug-data-length overruns its record must not stop the section
+// parse: later records in the same section still produce rows, matching
+// parseFde()'s per-FDE rejection on the .eh_frame_hdr path. Both FDEs reference
+// the one "z" CIE, so the follow-up row also shows the scan recovered.
+TEST(DwarfEhFrame, FdeAugDataOverrunKeepsParsingLaterRecords) {
+    std::vector<uint8_t> buf;
+    appendCie(buf);  // CIE at offset 0, 15 bytes; advertises a "z" augmentation
+
+    // Malformed FDE at 15..31: aug_data_len = 100, no aug data follows.
+    uint32_t bad_fde_offset = static_cast<uint32_t>(buf.size());
+    put32(buf, 13);
+    put32(buf, bad_fde_offset + 4);  // cie_offset back to the CIE at 0
+    put32(buf, 0);
+    put32(buf, 128);
+    put8(buf, 100);
+
+    // Well-formed FDE against the same CIE: the malformed record's rows are
+    // dropped but this one's are not (fails on the previous whole-section stop).
+    uint32_t good_fde_offset = static_cast<uint32_t>(buf.size());
+    appendFdeWithAugData(buf, 0, 100, 10, {});
+    appendTerminator(buf);
+    DwarfParser* dwarf = parseBuf(buf);
+    // The rejected FDE emits no rows at all -- not even the range-end sentinel:
+    // only the good FDE's initial row, its advanced row and its sentinel remain.
+    EXPECT_EQ(dwarf->count(), 3);
+    EXPECT_FALSE(hasLoc(dwarf->table(), dwarf->count(), bad_fde_offset + 8))
+        << "the rejected FDE must emit no rows";
+    EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), good_fde_offset + 8 + 10 * 4));
+    free(dwarf->table());
+    delete dwarf;
+}
+
+// A rejected record that ends exactly at the section end (no terminator) leaves
+// the cursor at the end of an exactly sized buffer; the record loop must stop
+// there without testing a pointer past the section.
+TEST(DwarfEhFrame, RejectedRecordEndingTheSectionStopsTheLoop) {
+    std::vector<uint8_t> buf;
+    appendCie(buf);  // "z" CIE at 0
+
+    uint32_t bad_fde_offset = static_cast<uint32_t>(buf.size());
+    put32(buf, 13);
+    put32(buf, bad_fde_offset + 4);
+    put32(buf, 0);
+    put32(buf, 128);
+    put8(buf, 100);  // aug_data_len overruns; the record is the last bytes of the section
+    DwarfParser* dwarf = parseBuf(buf);
+    EXPECT_EQ(dwarf->count(), 0);
+    free(dwarf->table());
+    delete dwarf;
+}
+
+// The same recovery for an augmentation length that never terminates: the
+// accumulated bits would read as 0 and let the bytes after it decode as CFI.
+TEST(DwarfEhFrame, FdeAugDataLengthLebCutOffKeepsParsingLaterRecords) {
+    std::vector<uint8_t> buf;
+    appendCie(buf);  // "z" CIE at 0
+
+    // Malformed FDE: five continuation bytes where the aug-data-length LEB goes,
+    // then an advance_loc1 that would decode if the length were taken as 0.
+    uint32_t bad_fde_offset = static_cast<uint32_t>(buf.size());
+    put32(buf, 12 + 5 + 2);
+    put32(buf, bad_fde_offset + 4);
+    put32(buf, 0);
+    put32(buf, 128);
+    for (int i = 0; i < 5; i++) put8(buf, 0x80);
+    put8(buf, 0x02);  // DW_CFA_advance_loc1
+    put8(buf, 10);
+
+    uint32_t good_fde_offset = static_cast<uint32_t>(buf.size());
+    appendFdeWithAugData(buf, 0, 100, 10, {});
+    appendTerminator(buf);
+    DwarfParser* dwarf = parseBuf(buf);
+    // The rejected FDE emits no rows at all: only the good FDE's initial row,
+    // its advanced row and its sentinel remain.
+    EXPECT_EQ(dwarf->count(), 3);
+    EXPECT_FALSE(hasLoc(dwarf->table(), dwarf->count(), bad_fde_offset + 8))
+        << "the rejected FDE must emit no rows";
+    EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), good_fde_offset + 8 + 10 * 4));
+    free(dwarf->table());
+    delete dwarf;
+}
+
+// A truncated FDE header (fewer than 8 bytes after the CIE pointer) must not
+// stop the section parse either: the record boundary is known, so later
+// records still produce rows. The CIE is non-"z" so the augmentation-length
+// read cannot reject the record: only the header guard stands between the
+// section-bounded range reads and rows built from the next record's bytes.
+TEST(DwarfEhFrame, TruncatedFdeHeaderKeepsParsingLaterRecords) {
+    std::vector<uint8_t> buf;
+    appendCieWithCodeAlign(buf, 4);  // non-z CIE at 0, 13 bytes
+
+    // Malformed FDE at 13..22: the length claims a body with only 2 bytes after
+    // the CIE pointer, so range_start and range_len cannot fit.
+    uint32_t bad_fde_offset = static_cast<uint32_t>(buf.size());
+    put32(buf, 6);
+    put32(buf, bad_fde_offset + 4);  // cie_offset back to the CIE at 0
+    put8(buf, 0x41);
+    put8(buf, 0x42);
+
+    // Well-formed FDE against the same CIE: rows at its range_start and the
+    // advance, plus the sentinel, and nothing from the rejected record.
+    uint32_t good_fde_offset = static_cast<uint32_t>(buf.size());
+    appendFdeWithInstructions(buf, 0, 100, ADVANCE_THEN_STATE_CHANGE);
+    appendTerminator(buf);
+    DwarfParser* dwarf = parseBuf(buf);
+    EXPECT_EQ(dwarf->count(), 3) << "the rejected FDE must emit no rows";
+    EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), good_fde_offset + 8));
+    EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), good_fde_offset + 8 + 10 * 4));
+    free(dwarf->table());
+    delete dwarf;
+}
+
+// An FDE whose header fits the record exactly -- the 8 bytes after the CIE
+// pointer are precisely range_start and range_len -- is accepted on the linear
+// path: the header guard rejects only fewer bytes. Pairs with
+// TruncatedFdeHeaderKeepsParsingLaterRecords on the rejected side.
+TEST(DwarfEhFrame, FdeHeaderFittingTheRecordExactlyIsAccepted) {
+    std::vector<uint8_t> buf;
+    appendCieWithCodeAlign(buf, 4);  // non-z CIE, 13 bytes
+    uint32_t fde_offset = static_cast<uint32_t>(buf.size());
+    put32(buf, 12);  // cie_offset(4) + range_start(4) + range_len(4); nothing after
+    put32(buf, fde_offset + 4);
+    put32(buf, 0);
+    put32(buf, 100);
+    const char* base = reinterpret_cast<const char*>(buf.data());
+    DwarfParser dwarf("test", base, base, buf.size());
+    // The empty program emits its initial row and the range-end sentinel.
+    ASSERT_EQ(dwarf.count(), 2);
+    EXPECT_TRUE(hasLoc(dwarf.table(), dwarf.count(), fde_offset + 8));
+    EXPECT_TRUE(hasLoc(dwarf.table(), dwarf.count(), fde_offset + 8 + 100));
+    free(dwarf.table());
+}
+
+// The same exact fit on the .eh_frame_hdr path; the buffer outlives the parser.
+TEST(DwarfEhFrameHdr, FdeHeaderFittingTheRecordExactlyIsAccepted) {
+    std::vector<uint8_t> body;
+    appendCieWithCodeAlign(body, 4);  // non-z CIE, 13 bytes
+    uint32_t fde_offset = static_cast<uint32_t>(body.size());
+    put32(body, 12);
+    put32(body, fde_offset + 4);
+    put32(body, 0);
+    put32(body, 100);
+    std::vector<uint8_t> buf = buildEhFrameHdrImage(body, {fde_offset});
+    const char* base = reinterpret_cast<const char*>(buf.data());
+    DwarfParser dwarf("test", base, base, buf.size(), DwarfParser::EhFrameHdrTag{},
+                      base + buf.size());
+    uint32_t range_start = hdrSizeFor(1) + fde_offset + 8;
+    ASSERT_EQ(dwarf.count(), 2);
+    EXPECT_TRUE(hasLoc(dwarf.table(), dwarf.count(), range_start));
+    EXPECT_TRUE(hasLoc(dwarf.table(), dwarf.count(), range_start + 100));
+    free(dwarf.table());
+}
+
+// A record too short to hold the CIE id is skipped without reading the id,
+// which would consume bytes of the next record. The scan resumes at the
+// record boundary: the following FDE still decodes against the CIE it names.
+TEST(DwarfEhFrame, ShortRecordKeepsLaterRecordsParsable) {
+    std::vector<uint8_t> buf;
+    appendCieWithCodeAlign(buf, 4);  // non-z CIE at 0, 13 bytes
+
+    // Short record at 13..19: length 3, body 0 0 0; the id read would end on the
+    // next record's first length byte (0x00).
+    put32(buf, 3);
+    put8(buf, 0);
+    put8(buf, 0);
+    put8(buf, 0);
+
+    // FDE of length 256: the instructions, then no-ops to pad it out.
+    uint32_t good_fde_offset = static_cast<uint32_t>(buf.size());
+    std::vector<uint8_t> instrs = ADVANCE_THEN_STATE_CHANGE;
+    instrs.resize(256 - 12, 0x00);
+    appendFdeWithInstructions(buf, 0, 100, instrs);
+    appendTerminator(buf);
+    DwarfParser* dwarf = parseBuf(buf);
+    EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), good_fde_offset + 8 + 10 * 4))
+        << "the FDE after a short record must still resolve the CIE it names";
+    free(dwarf->table());
+    delete dwarf;
+}
+
+// An FDE whose CIE pointer does not name a CIE must be skipped: the reference
+// is resolved on its own terms, and offset 1 is not a CIE. The record is
+// skipped whole; a well-referencing FDE after it still parses.
+TEST(DwarfEhFrame, FdeWithDanglingCieReferenceIsSkipped) {
+    std::vector<uint8_t> buf;
+    appendCieWithCodeAlign(buf, 4);  // non-z CIE at 0, 13 bytes
+
+    // FDE whose cie_offset points one byte past the CIE start: no CIE there.
+    uint32_t bad_fde_offset = static_cast<uint32_t>(buf.size());
+    put32(buf, 12);
+    put32(buf, bad_fde_offset + 3);  // references offset 1, not the CIE at 0
+    put32(buf, 0);
+    put32(buf, 100);
+
+    uint32_t good_fde_offset = static_cast<uint32_t>(buf.size());
+    appendFdeWithInstructions(buf, 0, 100, ADVANCE_THEN_STATE_CHANGE);
+    appendTerminator(buf);
+    DwarfParser* dwarf = parseBuf(buf);
+    EXPECT_EQ(dwarf->count(), 3) << "the misreferencing FDE must emit no rows";
+    EXPECT_FALSE(hasLoc(dwarf->table(), dwarf->count(), bad_fde_offset + 8));
+    EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), good_fde_offset + 8));
+    EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), good_fde_offset + 8 + 10 * 4));
+    free(dwarf->table());
+    delete dwarf;
+}
+
+// Each FDE resolves the CIE its backward reference names, so a section with
+// two CIEs and one FDE per CIE decodes both with their own factors: the FDE
+// referencing the earlier CIE is not dropped, and neither inherits the other
+// CIE's factors.
+TEST(DwarfEhFrame, FdesReferencingDifferentCiesUseTheirOwnFactors) {
+    std::vector<uint8_t> buf;
+    appendCieWithCodeAlign(buf, 1);  // CIE A at 0, 13 bytes, code_align 1
+    uint32_t cie_b_offset = static_cast<uint32_t>(buf.size());
+    appendCieWithCodeAlign(buf, 4);  // CIE B, code_align 4
+
+    uint32_t fde_a_offset = static_cast<uint32_t>(buf.size());
+    appendFdeWithInstructions(buf, 0, 100, ADVANCE_THEN_STATE_CHANGE);
+    uint32_t fde_b_offset = static_cast<uint32_t>(buf.size());
+    appendFdeWithInstructions(buf, cie_b_offset, 100, ADVANCE_THEN_STATE_CHANGE);
+    appendTerminator(buf);
+    DwarfParser* dwarf = parseBuf(buf);
+    EXPECT_EQ(dwarf->count(), 6);
+    // FDE A resolves CIE A (code_align 1): the advance moves 10 * 1.
+    EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), fde_a_offset + 8 + 10));
+    EXPECT_FALSE(hasLoc(dwarf->table(), dwarf->count(), fde_a_offset + 8 + 10 * 4));
+    // FDE B resolves CIE B (code_align 4): the advance moves 10 * 4.
+    EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), fde_b_offset + 8 + 10 * 4));
+    EXPECT_FALSE(hasLoc(dwarf->table(), dwarf->count(), fde_b_offset + 8 + 10));
+    free(dwarf->table());
+    delete dwarf;
+}
+
+// An FDE whose CIE pointer names bytes inside another record must not be
+// decoded even when those bytes would parse as a CIE: only CIE record starts
+// seen by the scan are valid reference targets.
+TEST(DwarfEhFrame, FdeReferencingMidRecordFakeCieIsSkipped) {
+    std::vector<uint8_t> buf;
+    appendCieWithCodeAlign(buf, 4);  // non-z CIE at 0, 13 bytes
+
+    // Carrier FDE: valid reference to the CIE at 0; a DW_CFA_nop ends its
+    // program, so the byte-for-byte valid CIE record embedded after it is
+    // never decoded as CFI and no scan step begins there.
+    const uint8_t fake_cie[] = {9, 0, 0, 0, 0, 0, 0, 0, 1, 0, 4, 0x78, 30};
+    uint32_t carrier_offset = static_cast<uint32_t>(buf.size());
+    put32(buf, 12 + 1 + sizeof(fake_cie));  // cie_offset + range + nop + payload
+    put32(buf, carrier_offset + 4);
+    put32(buf, 0);
+    put32(buf, 100);
+    put8(buf, 0x00);  // DW_CFA_nop: the rest of the record is skipped
+    buf.insert(buf.end(), std::begin(fake_cie), std::end(fake_cie));
+    const uint32_t fake_cie_offset = carrier_offset + 17;
+
+    // FDE referencing the embedded fake CIE: skipped, its rows must not appear.
+    uint32_t bad_fde_offset = static_cast<uint32_t>(buf.size());
+    put32(buf, 12);
+    put32(buf, bad_fde_offset + 4 - fake_cie_offset);
+    put32(buf, 0);
+    put32(buf, 100);
+
+    uint32_t good_fde_offset = static_cast<uint32_t>(buf.size());
+    appendFdeWithInstructions(buf, 0, 100, ADVANCE_THEN_STATE_CHANGE);
+    appendTerminator(buf);
+    const char* base = reinterpret_cast<const char*>(buf.data());
+    DwarfParser dwarf("test", base, base, buf.size());
+    EXPECT_EQ(dwarf.count(), 5);  // carrier 2 + good 3; the mid-record reference emits none
+    EXPECT_FALSE(hasLoc(dwarf.table(), dwarf.count(), bad_fde_offset + 8));
+    EXPECT_TRUE(hasLoc(dwarf.table(), dwarf.count(), carrier_offset + 8));
+    EXPECT_TRUE(hasLoc(dwarf.table(), dwarf.count(), good_fde_offset + 8 + 40));
+    free(dwarf.table());
+}
+
+// The CIE-start tracking window is bounded: a CIE record beyond it is counted
+// in untrackedCieStarts() and FDEs referencing it are skipped, while FDEs
+// referencing CIEs inside the window still parse. The counter also pins the
+// window bound: an off-by-one write past the array leaves the counter at zero.
+TEST(DwarfEhFrame, CieStartsBeyondTheTrackingWindowAreCounted) {
+    std::vector<uint8_t> buf;
+    for (int i = 0; i < 257; i++) {
+        appendCieWithCodeAlign(buf, 4);  // 13 bytes each; CIE N starts at N * 13
+    }
+
+    // FDE referencing the 257th CIE: outside the window, skipped.
+    uint32_t bad_fde_offset = static_cast<uint32_t>(buf.size());
+    put32(buf, 12);
+    put32(buf, bad_fde_offset + 4 - 256 * 13);
+    put32(buf, 0);
+    put32(buf, 100);
+
+    // FDE referencing the first CIE: inside the window, parses.
+    uint32_t good_fde_offset = static_cast<uint32_t>(buf.size());
+    appendFdeWithInstructions(buf, 0, 100, ADVANCE_THEN_STATE_CHANGE);
+    appendTerminator(buf);
+    const char* base = reinterpret_cast<const char*>(buf.data());
+    DwarfParser dwarf("test", base, base, buf.size());
+    EXPECT_EQ(dwarf.untrackedCieStarts(), 1);
+    EXPECT_EQ(dwarf.count(), 3);  // the good FDE's rows only
+    EXPECT_FALSE(hasLoc(dwarf.table(), dwarf.count(), bad_fde_offset + 8));
+    EXPECT_TRUE(hasLoc(dwarf.table(), dwarf.count(), good_fde_offset + 8));
+    EXPECT_TRUE(hasLoc(dwarf.table(), dwarf.count(), good_fde_offset + 8 + 40));
+    free(dwarf.table());
+}
 
 // A block length within the record is skipped exactly: the 0x41 block bytes
 // would decode as DW_CFA_advance_loc(1) and shift the advanced row.
@@ -1707,6 +2076,31 @@ TEST(DwarfEhFrame, TruncatedCfiOperandDiscardsStagedRows) {
         free(dwarf->table());
         delete dwarf;
     }
+}
+
+TEST(DwarfEhFrame, TruncatedFdeDoesNotDetermineDefaultFrameLayout) {
+    if (LINKED_FRAME_SIZE == LINKED_FRAME_CLANG_SIZE) {
+        GTEST_SKIP() << "default frame layouts are indistinguishable on this architecture";
+    }
+
+    std::vector<uint8_t> buf;
+    appendCieWithCodeAlign(buf, 4);
+    // The advance stages an FP-based row before def_cfa_offset runs out of bytes.
+    appendFdeWithInstructions(buf, 0, 100,
+                              {0x0c, DW_REG_FP, 2 * LINKED_FRAME_CLANG_SIZE, 0x41, 0x0e});
+    const uint32_t valid_start = static_cast<uint32_t>(buf.size()) + 8;
+    appendFdeWithInstructions(buf, 0, 100, {0x0c, DW_REG_FP, LINKED_FRAME_CLANG_SIZE});
+    appendTerminator(buf);
+
+    const char* base = reinterpret_cast<const char*>(buf.data());
+    DwarfParser dwarf("test", base, base, buf.size());
+    FrameDesc* table = dwarf.table();
+    EXPECT_EQ(2, dwarf.count());
+    EXPECT_FALSE(hasLoc(table, dwarf.count(), SKIP_TEST_RANGE_START));
+    EXPECT_FALSE(hasLoc(table, dwarf.count(), SKIP_TEST_RANGE_START + 100));
+    EXPECT_TRUE(hasLoc(table, dwarf.count(), valid_start));
+    EXPECT_EQ(&FrameDesc::default_clang_frame, &dwarf.detectedDefaultFrame());
+    free(table);
 }
 
 // A discarded record whose first row coalesced into the previous FDE's closing
