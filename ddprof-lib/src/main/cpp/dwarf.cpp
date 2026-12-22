@@ -200,12 +200,12 @@ void DwarfParser::parse(const char *eh_frame_hdr, size_t size, const char *image
   }
   for (u32 i = 0; i < fde_count; i++) {
     // table[i*2] is initial_loc; table[i*2+1] is the FDE pointer (datarel sdata4).
-    // rule 1: the entry is image-supplied; bound the offset against the image
-    // span in integer space before forming the FDE pointer (a negative entry
-    // would point before the image).
-    int off = (int)table[i * 2 + 1];
-    if (off < (int)(_image_base - eh_frame_hdr) ||
-        (size_t)off > (size_t)(_image_end - eh_frame_hdr) - 4) {
+    // rule 1: the entry is image-supplied; bound the signed offset against the
+    // image span in integer space before forming the FDE pointer. The span
+    // comparison stays signed so an FDE placed before the header (negative
+    // offset, in-image) keeps parsing.
+    ptrdiff_t off = (int)table[i * 2 + 1];
+    if (off < _image_base - eh_frame_hdr || off > _image_end - eh_frame_hdr - 4) {
       continue;
     }
     _ptr = eh_frame_hdr + off;
@@ -243,9 +243,8 @@ void DwarfParser::parseEhFrame(const char *eh_frame, size_t size) {
     const char *record_end = record_start + 4 + length;
 
     // The CIE id / CIE pointer is the first four bytes of the record. A shorter
-    // record is neither a CIE nor an FDE: reading the id anyway would take bytes
-    // from the next record, and a zero there would pass for a CIE and clear the
-    // active one, so every later FDE would be skipped.
+    // record is neither a CIE nor an FDE; skip it without reading the id, which
+    // would consume bytes of the next record.
     if (length < 4) {
       _ptr = record_end;
       continue;
