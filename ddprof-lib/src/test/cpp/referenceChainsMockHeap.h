@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <map>
 #include <set>
 #include <string>
@@ -181,6 +182,35 @@ public:
     int local_refs_deleted_ = 0;
     int deallocate_calls_ = 0;
     int gotw_calls_ = 0;
+    double gotw_cpu_ns_ = 0.0; // thread-cpu spent inside mock_GetObjectsWithTags, for the perf harness's cpu attribution
+
+    // CPU clock shared by the GetObjectsWithTags attribution below and the perf harness's
+    // enclosing cpu_ns measurement: both sides of the breakdown must use the same clock, or a
+    // descheduled thread puts wall time into the stage figure and it can exceed the total.
+    static double threadCpuNs() {
+#if defined(__linux__)
+        timespec ts;
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+        return (double)ts.tv_sec * 1e9 + (double)ts.tv_nsec;
+#else
+        // macOS has no per-thread CPU clock here; clock() is process CPU, which is adequate for
+        // the serial single-thread perf scenarios.
+        return (double)std::clock() * (1e9 / CLOCKS_PER_SEC);
+#endif
+    }
+
+    // The perf harness reads the accumulator through the class because active_fixture is private
+    // to the fixture machinery; returns the value and resets it for the next measured interval.
+    static double mockGotwCpuNsAndReset() {
+        // Scenarios driven by the liveness mock (e.g. candidate selection) have no fixture
+        // active - they contribute no GOTW cpu.
+        if (active_fixture == nullptr) {
+            return 0.0;
+        }
+        double v = active_fixture->gotw_cpu_ns_;
+        active_fixture->gotw_cpu_ns_ = 0.0;
+        return v;
+    }
     int follow_references_calls_ = 0;
 
     // When set, marks mock-internal work as "not a production allocation":
@@ -647,6 +677,16 @@ public:
             jobject **object_result_ptr, jlong **tag_result_ptr) {
         MockAllocPause alloc_pause;
         active_fixture->gotw_calls_++;
+        // Every return path - the injected-failure early return included - must charge its time
+        // to gotw_cpu_ns_, or the attribution undercounts the calls that bail out early.
+        struct GotwCpuAccumulator {
+            double &acc;
+            double t0;
+            explicit GotwCpuAccumulator(double &a) : acc(a), t0(threadCpuNs()) {}
+            ~GotwCpuAccumulator() { acc += threadCpuNs() - t0; }
+            GotwCpuAccumulator(const GotwCpuAccumulator &) = delete;
+            GotwCpuAccumulator &operator=(const GotwCpuAccumulator &) = delete;
+        } gotw_cpu(active_fixture->gotw_cpu_ns_);
         if (active_fixture->fail_get_objects_with_tags) {
             // Deliberately leave *count_ptr/*object_result_ptr/*tag_result_ptr untouched - a real
             // failed JVMTI call makes no promise about them, and releaseSearchTags() must not read
