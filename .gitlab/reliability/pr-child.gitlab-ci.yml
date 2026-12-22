@@ -81,6 +81,11 @@ reliability-aarch64:
   timeout: 6h
   variables:
     RUNTIME: "120"
+    # The runner default 6 GiB is not enough for a 21-zing cell: the inline
+    # Gradle build runs under Zing, which pre-reserves ~1.3-1.5x its heap, and
+    # the 2 GiB build JVM plus the client (and the Kotlin compile daemon) peak
+    # past 6 GiB before the chaos JVM starts (job 2409287884: OOMKilled).
+    KUBERNETES_MEMORY_LIMIT: 8G
     # Fabric Egress Gateway blocks cdn.azul.com by default (CONNECT 403).
     KUBERNETES_POD_ANNOTATIONS_ZING_NO_PROXY: "beta.fabric.datadoghq.com/no-proxy-additions=cdn.azul.com"
   needs:
