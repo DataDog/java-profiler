@@ -5,7 +5,7 @@ title: glibc-arm64-zing-jdk21
 
 ## glibc-arm64-zing-jdk21 - ✅ PASS
 
-**Date:** 2026-12-22 11:16:13 EST
+**Date:** 2026-12-22 11:23:25 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,9 +28,9 @@ title: glibc-arm64-zing-jdk21
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 118 |
-| Sample Rate | 1.97/sec |
-| Health Score | 123% |
+| CPU Samples | 132 |
+| Sample Rate | 2.20/sec |
+| Health Score | 138% |
 | Threads | 8 |
 | Allocations | 54 |
 
@@ -38,36 +38,36 @@ title: glibc-arm64-zing-jdk21
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 33 |
-| Sample Rate | 0.55/sec |
-| Health Score | 34% |
-| Threads | 7 |
-| Allocations | 10 |
+| CPU Samples | 25 |
+| Sample Rate | 0.42/sec |
+| Health Score | 26% |
+| Threads | 8 |
+| Allocations | 8 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 44-44 cores)</summary>
 
 ```
-1797955860 44
-1797955865 44
-1797955870 44
-1797955875 44
-1797955880 44
-1797955885 44
-1797955891 44
-1797955896 44
-1797955901 44
-1797955906 44
-1797955911 44
-1797955916 44
-1797955921 44
-1797955926 44
-1797955931 44
-1797955936 44
-1797955941 44
-1797955946 44
-1797955951 44
-1797955956 44
+1797956121 44
+1797956126 44
+1797956131 44
+1797956136 44
+1797956141 44
+1797956146 44
+1797956151 44
+1797956156 44
+1797956161 44
+1797956166 44
+1797956171 44
+1797956176 44
+1797956181 44
+1797956186 44
+1797956191 44
+1797956196 44
+1797956201 44
+1797956206 44
+1797956211 44
+1797956216 44
 ```
 </details>
 
