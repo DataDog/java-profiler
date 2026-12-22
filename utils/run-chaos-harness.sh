@@ -181,73 +181,12 @@ fi
 if [ "$chaos_jar_ready" = 0 ] && [ "$rc" -ne 0 ]; then
   # Retry once with a 2 GiB heap (the Zing test-JVM heap in ProfilerTestPlugin):
   # under Zing the default Gradle JVM OOMs applying kotlin-dsl in build-logic.
-  # A caller-pinned org.gradle.jvmargs is surfaced, never overridden by a -D.
-  PINNED_JVMARGS=0
-  # Prints the Gradle launcher JVM's options one per line, in the order the JVM
-  # applies them (a later -D wins). @argfiles expand as the java launcher does
-  # (never in JAVA_TOOL_OPTIONS), relative to the build's working directory.
-  gradle_launcher_jvm_options() {
-    local src tok argfile
-    for src in JAVA_TOOL_OPTIONS JDK_JAVA_OPTIONS JAVA_OPTS GRADLE_OPTS; do
-      if [ "$src" = JAVA_OPTS ] || [ "$src" = GRADLE_OPTS ]; then
-        # gradlew resolves these through shell eval: quotes collapse into
-        # single tokens, so quoted values with spaces stay intact.
-        eval "set -- ${!src:-}"
-        for tok in "$@"; do
-          case "$tok" in
-            @[!@]*)
-              argfile="${tok#@}"
-              case "$argfile" in /*) ;; *) argfile="${ROOT}/${argfile}" ;; esac
-              # Strip # comments (inline and full-line): a commented jvmargs
-              # in an argfile must never read as a pin.
-              [ -f "$argfile" ] && sed 's/[[:space:]]*#.*$//' "$argfile" | grep -v '^[[:space:]]*$'
-              ;;
-            *) printf '%s\n' "$tok" ;;
-          esac
-        done
-      else
-        # JATO/JDK_JAVA_OPTIONS are whitespace-split by the JVM; no quote or
-        # argfile processing happens before the split.
-        for tok in ${!src:-}; do
-          printf '%s\n' "$tok"
-        done
-      fi
-    done
-  }
-  LAUNCHER_OPTS=$(gradle_launcher_jvm_options)
-  # Option-anchored: a value that merely mentions the key is not a pin.
-  if printf '%s\n' "$LAUNCHER_OPTS" | grep -qE '^-Dorg\.gradle\.jvmargs(=|$)'; then
-    PINNED_JVMARGS=1
-  fi
-  # The wrapper honors -Dgradle.user.home ahead of GRADLE_USER_HOME; a relative
-  # home resolves against the build's working directory (${ROOT}).
-  # The wrapper honors -Dgradle.user.home ahead of GRADLE_USER_HOME, and a
-  # systemProp.gradle.user.home in the project properties selects a home too.
-  # Scan every candidate: a pin in any of them means no override.
-  GH_LIST=$(printf '%s\n' "$LAUNCHER_OPTS" | sed -n 's/^-Dgradle\.user\.home=//p')
-  GH_LIST="$GH_LIST ${GRADLE_USER_HOME:-$HOME/.gradle}"
-  GH_LIST="$GH_LIST $(sed -n 's/^systemProp\.gradle\.user\.home=//p' "${ROOT}/gradle.properties" 2>/dev/null)"
-  for props in "${ROOT}/gradle.properties"; do
-    : # the project properties are scanned in their own right, not just for systemProp
-  done
-  for GH in $GH_LIST; do
-    case "$GH" in /*) ;; *) GH="${ROOT}/${GH}" ;; esac
-    GH_LIST_FILES="$GH_LIST_FILES ${GH}/gradle.properties"
-  done
-  for props in "${ROOT}/gradle.properties" $GH_LIST_FILES; do
-    # Key-anchored: '#'/'!' comment lines and values mentioning the key never match.
-    if [ -f "$props" ] && grep -qE '^[[:space:]]*org\.gradle\.jvmargs([[:space:]]*[=:]|[[:space:]]|$)' "$props" 2>/dev/null; then
-      PINNED_JVMARGS=1
-    fi
-  done
-  if [ "$PINNED_JVMARGS" = 1 ]; then
-    echo "chaos.jar still missing after the caller-pinned build configuration" >&2
-  else
-    echo "chaos.jar still missing — retrying the build with a 2 GiB Gradle heap" >&2
-    rc=0
-    build_chaos_jar "-Dorg.gradle.jvmargs=-Xmx2048m" || rc=$?
-    settle_chaos_build
-  fi
+  # The -D overrides any caller org.gradle.jvmargs by design — the first build
+  # with that configuration already failed — and the override is logged.
+  echo "chaos.jar still missing — retrying the build with a 2 GiB Gradle heap (overrides any caller org.gradle.jvmargs)" >&2
+  rc=0
+  build_chaos_jar "-Dorg.gradle.jvmargs=-Xmx2048m" || rc=$?
+  settle_chaos_build
 fi
 if [ "$chaos_jar_ready" = 0 ] || [ ! -f "${CHAOS_JAR}" ]; then
   echo "FAIL:chaos.jar unavailable" >&2

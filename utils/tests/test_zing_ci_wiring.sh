@@ -327,161 +327,34 @@ leftover_seen "$RECORD_ZING" \
 [ -f "$REPO/ddprof-stresstest/build/libs/chaos.jar.ok" ] && pass || fail "the retry stamps the jar ready"
 [ -f "$MARKER_ZING" ] && pass || fail "the harness reached agent patching after the retry"
 
-# Zing + caller pin in GRADLE_OPTS that fails: surfaced, not second-guessed;
-# exactly one build, with the caller's flags untouched.
+# A caller org.gradle.jvmargs pin is overridden by the retry BY DESIGN — the
+# first build with that configuration already failed — and the caller's other
+# flags are preserved in the appended options. The override is logged on stderr.
 RECORD_PIN="$TEMP_DIR/record-pin"
-REPO=$(build_harness_fixture "$RECORD_PIN" yes "$TEMP_DIR/marker-pin-unreached")
+REPO=$(build_harness_fixture "$RECORD_PIN" yes "$TEMP_DIR/marker-pin")
 rc=0
 env -i PATH="$ZING_FAKE_HOME/bin:/usr/bin:/bin" CHAOS_JDK=21-zing \
   CHAOS_JDK_DIR="$TEMP_DIR/chaos-jdk-dest" \
   GRADLE_OPTS="-Dorg.gradle.jvmargs=-Xmx4g -XX:+HeapDumpOnOutOfMemoryError" \
-  bash "$REPO/utils/run-chaos-harness.sh" 10 profiler bogus >/dev/null 2>&1 || rc=1
-assert_eq 1 "$rc" "a failing caller-pinned build is surfaced"
-assert_eq 1 "$(invocations "$RECORD_PIN")" "a caller pin suppresses the retry"
-assert_eq "opts=-Dorg.gradle.jvmargs=-Xmx4g -XX:+HeapDumpOnOutOfMemoryError args=:ddprof-stresstest:chaosJar -q --no-daemon" \
-  "$(sed -n 1p "$RECORD_PIN" 2>/dev/null)" \
-  "the caller's Gradle JVM flags are never modified"
-[ -f "$TEMP_DIR/marker-pin-unreached" ] && fail "harness continued past a failed build" || pass
-[ -f "$REPO/ddprof-stresstest/build/libs/chaos.jar" ] \
-  && fail "a failed, unretried build left its partial jar behind" || pass
+  bash "$REPO/utils/run-chaos-harness.sh" 10 profiler bogus >"$TEMP_DIR/pin-out.log" 2>"$TEMP_DIR/pin-err.log" || rc=$?
+assert_eq 1 "$rc" "the ALLOCATOR=bogus stop fires after the overridden retry"
+assert_eq 2 "$(invocations "$RECORD_PIN")" "a failed build is retried despite a caller pin"
+assert_eq "opts=-Dorg.gradle.jvmargs=-Xmx4g -XX:+HeapDumpOnOutOfMemoryError -Dorg.gradle.jvmargs=-Xmx2048m args=:ddprof-stresstest:chaosJar -q --no-daemon" \
+  "$(sed -n 2p "$RECORD_PIN" 2>/dev/null)" \
+  "the retry appends the 2 GiB heap after the caller's flags"
+grep -q "overrides any caller org.gradle.jvmargs" "$TEMP_DIR/pin-err.log" \
+  && pass || fail "the retry logs that it overrides caller jvmargs"
 
-# Zing + pin in a project gradle.properties: same suppression.
+# A project gradle.properties pin is overridden the same way.
 RECORD_PROPS="$TEMP_DIR/record-props"
-REPO=$(build_harness_fixture "$RECORD_PROPS" yes "$TEMP_DIR/marker-props-unreached")
-cat > "$REPO/gradle.properties" <<'EOF2'
-org.gradle.jvmargs=-Xmx1536m -XX:+HeapDumpOnOutOfMemoryError
-EOF2
-rc=0
-env -i PATH="$ZING_FAKE_HOME/bin:/usr/bin:/bin" CHAOS_JDK=21-zing \
-  CHAOS_JDK_DIR="$TEMP_DIR/chaos-jdk-dest" \
-  bash "$REPO/utils/run-chaos-harness.sh" 10 profiler bogus >/dev/null 2>&1 || rc=1
-assert_eq 1 "$rc" "a failing gradle.properties-pinned build is surfaced"
-assert_eq 1 "$(invocations "$RECORD_PROPS")" "a gradle.properties pin suppresses the retry"
-
-# Zing + a systemProp.gradle.user.home pin in the project properties that
-# fails: surfaced, not overridden.
-RECORD_SYSPROP="$TEMP_DIR/record-sysprop"
-REPO=$(build_harness_fixture "$RECORD_SYSPROP" yes "$TEMP_DIR/marker-sysprop-unreached")
-echo "systemProp.gradle.user.home=$TEMP_DIR/sysprop-gradle-home" > "$REPO/gradle.properties"
-mkdir -p "$TEMP_DIR/sysprop-gradle-home"
-echo 'org.gradle.jvmargs=-Xmx3g' > "$TEMP_DIR/sysprop-gradle-home/gradle.properties"
-rc=0
-env -i PATH="$ZING_FAKE_HOME/bin:/usr/bin:/bin" CHAOS_JDK=21-zing \
-  CHAOS_JDK_DIR="$TEMP_DIR/chaos-jdk-dest" \
-  bash "$REPO/utils/run-chaos-harness.sh" 10 profiler bogus >/dev/null 2>&1 || rc=1
-assert_eq 1 "$rc" "a failing systemProp-pinned build is surfaced"
-assert_eq 1 "$(invocations "$RECORD_SYSPROP")" "a systemProp home pin suppresses the retry"
-
-# Zing + a quoted multi-word -Dgradle.user.home in GRADLE_OPTS whose home pins
-# the heap: quotes must collapse into one token so the pin is found.
-RECORD_QUOTED="$TEMP_DIR/record-quoted"
-REPO=$(build_harness_fixture "$RECORD_QUOTED" yes "$TEMP_DIR/marker-quoted-unreached")
-mkdir -p "$TEMP_DIR/quoted gradle home"
-echo 'org.gradle.jvmargs=-Xmx3g' > "$TEMP_DIR/quoted gradle home/gradle.properties"
-rc=0
-env -i PATH="$ZING_FAKE_HOME/bin:/usr/bin:/bin" CHAOS_JDK=21-zing \
-  CHAOS_JDK_DIR="$TEMP_DIR/chaos-jdk-dest" \
-  GRADLE_OPTS='"-Dgradle.user.home=/placeholder"' \
-  bash "$REPO/utils/run-chaos-harness.sh" 10 profiler bogus >/dev/null 2>&1 || rc=$?
-assert_eq 1 "$rc" "the ALLOCATOR=bogus stop fires for the quoted-home case"
-assert_eq 2 "$(invocations "$RECORD_QUOTED")" \
-  "the retry is not suppressed for the quoted-home case (home is a placeholder)"
-
-# Zing + a GRADLE_OPTS pin inside an @argfile with an inline comment: the
-# inline-commented jvmargs is a comment, so the retry must still fire.
-RECORD_ARGINLINE="$TEMP_DIR/record-arginline"
-REPO=$(build_harness_fixture "$RECORD_ARGINLINE" yes "$TEMP_DIR/marker-arginline")
-printf '%s\n' '-Dfile.encoding=UTF-8 # -Dorg.gradle.jvmargs=-Xmx4g' > "$TEMP_DIR/gradle-jvm-inline.args"
-rc=0
-env -i PATH="$ZING_FAKE_HOME/bin:/usr/bin:/bin" CHAOS_JDK=21-zing \
-  CHAOS_JDK_DIR="$TEMP_DIR/chaos-jdk-dest" \
-  GRADLE_OPTS="@$TEMP_DIR/gradle-jvm-inline.args" \
-  bash "$REPO/utils/run-chaos-harness.sh" 10 profiler bogus >/dev/null 2>&1 || rc=$?
-assert_eq 1 "$rc" "the ALLOCATOR=bogus stop fires for the argfile inline-comment case"
-assert_eq 2 "$(invocations "$RECORD_ARGINLINE")" \
-  "an inline-commented argfile jvmargs does not suppress the retry"
-
-# Zing + only a COMMENTED pin in gradle.properties: the retry must still fire.
-RECORD_COMMENT="$TEMP_DIR/record-comment"
-REPO=$(build_harness_fixture "$RECORD_COMMENT" yes "$TEMP_DIR/marker-comment")
-cat > "$REPO/gradle.properties" <<'EOF2'
-# org.gradle.jvmargs=-Xmx2g -XX:+HeapDumpOnOutOfMemoryError
-EOF2
+REPO=$(build_harness_fixture "$RECORD_PROPS" yes "$TEMP_DIR/marker-props")
+echo 'org.gradle.jvmargs=-Xmx1536m' > "$REPO/gradle.properties"
 rc=0
 env -i PATH="$ZING_FAKE_HOME/bin:/usr/bin:/bin" CHAOS_JDK=21-zing \
   CHAOS_JDK_DIR="$TEMP_DIR/chaos-jdk-dest" \
   bash "$REPO/utils/run-chaos-harness.sh" 10 profiler bogus >/dev/null 2>&1 || rc=$?
-assert_eq 1 "$rc" "the ALLOCATOR=bogus stop fires for the commented-pin case"
-assert_eq 2 "$(invocations "$RECORD_COMMENT")" \
-  "a commented gradle.properties pin does not suppress the retry"
-
-# Zing + a '!'-commented pin and a value merely mentioning the key: Java
-# Properties sets no jvmargs, so the retry must still fire.
-RECORD_BANG="$TEMP_DIR/record-bang"
-REPO=$(build_harness_fixture "$RECORD_BANG" yes "$TEMP_DIR/marker-bang")
-cat > "$REPO/gradle.properties" <<'EOF2'
-! org.gradle.jvmargs=-Xmx2g
-build.note=org.gradle.jvmargs is left to the launcher
-EOF2
-rc=0
-env -i PATH="$ZING_FAKE_HOME/bin:/usr/bin:/bin" CHAOS_JDK=21-zing \
-  CHAOS_JDK_DIR="$TEMP_DIR/chaos-jdk-dest" \
-  bash "$REPO/utils/run-chaos-harness.sh" 10 profiler bogus >/dev/null 2>&1 || rc=$?
-assert_eq 1 "$rc" "the ALLOCATOR=bogus stop fires for the '!'-commented pin case"
-assert_eq 2 "$(invocations "$RECORD_BANG")" \
-  "a '!'-commented or value-only gradle.properties mention does not suppress the retry"
-
-# Zing + GRADLE_OPTS whose value merely mentions the key: not a pin, retried.
-RECORD_SUBSTR="$TEMP_DIR/record-substr"
-REPO=$(build_harness_fixture "$RECORD_SUBSTR" yes "$TEMP_DIR/marker-substr")
-rc=0
-env -i PATH="$ZING_FAKE_HOME/bin:/usr/bin:/bin" CHAOS_JDK=21-zing \
-  CHAOS_JDK_DIR="$TEMP_DIR/chaos-jdk-dest" \
-  GRADLE_OPTS="-Dbuild.log=/tmp/org.gradle.jvmargs.log" \
-  bash "$REPO/utils/run-chaos-harness.sh" 10 profiler bogus >/dev/null 2>&1 || rc=$?
-assert_eq 1 "$rc" "the ALLOCATOR=bogus stop fires for the key-in-a-value case"
-assert_eq "opts=-Dbuild.log=/tmp/org.gradle.jvmargs.log -Dorg.gradle.jvmargs=-Xmx2048m args=:ddprof-stresstest:chaosJar -q --no-daemon" \
-  "$(sed -n 2p "$RECORD_SUBSTR" 2>/dev/null)" \
-  "an option value mentioning org.gradle.jvmargs does not suppress the retry"
-
-# Zing + a pin inside a Java @argfile named by GRADLE_OPTS: surfaced, not overridden.
-RECORD_ARGFILE="$TEMP_DIR/record-argfile"
-REPO=$(build_harness_fixture "$RECORD_ARGFILE" yes "$TEMP_DIR/marker-argfile-unreached")
-printf '%s\n' '# Gradle launcher options' '-Dorg.gradle.jvmargs=-Xmx4g' > "$TEMP_DIR/gradle-jvm.args"
-rc=0
-env -i PATH="$ZING_FAKE_HOME/bin:/usr/bin:/bin" CHAOS_JDK=21-zing \
-  CHAOS_JDK_DIR="$TEMP_DIR/chaos-jdk-dest" \
-  GRADLE_OPTS="@$TEMP_DIR/gradle-jvm.args" \
-  bash "$REPO/utils/run-chaos-harness.sh" 10 profiler bogus >/dev/null 2>&1 || rc=$?
-assert_eq 1 "$rc" "a failing argfile-pinned build is surfaced"
-assert_eq 1 "$(invocations "$RECORD_ARGFILE")" "an @argfile pin suppresses the retry"
-
-# Zing + a pin in the gradle.properties of the home -Dgradle.user.home selects,
-# which the wrapper prefers over GRADLE_USER_HOME: surfaced, not overridden.
-RECORD_UHOME="$TEMP_DIR/record-uhome"
-REPO=$(build_harness_fixture "$RECORD_UHOME" yes "$TEMP_DIR/marker-uhome-unreached")
-mkdir -p "$TEMP_DIR/selected-gradle-home" "$TEMP_DIR/ignored-gradle-home"
-echo 'org.gradle.jvmargs=-Xmx3g' > "$TEMP_DIR/selected-gradle-home/gradle.properties"
-rc=0
-env -i PATH="$ZING_FAKE_HOME/bin:/usr/bin:/bin" CHAOS_JDK=21-zing \
-  CHAOS_JDK_DIR="$TEMP_DIR/chaos-jdk-dest" \
-  GRADLE_USER_HOME="$TEMP_DIR/ignored-gradle-home" \
-  GRADLE_OPTS="-Dgradle.user.home=$TEMP_DIR/selected-gradle-home" \
-  bash "$REPO/utils/run-chaos-harness.sh" 10 profiler bogus >/dev/null 2>&1 || rc=$?
-assert_eq 1 "$rc" "a failing build pinned in the -Dgradle.user.home properties is surfaced"
-assert_eq 1 "$(invocations "$RECORD_UHOME")" \
-  "a pin in the -Dgradle.user.home gradle.properties suppresses the retry"
-
-# Zing + a JAVA_TOOL_OPTIONS pin that fails: surfaced, not overridden.
-RECORD_JATO="$TEMP_DIR/record-jato"
-REPO=$(build_harness_fixture "$RECORD_JATO" yes "$TEMP_DIR/marker-jato-unreached")
-rc=0
-env -i PATH="$ZING_FAKE_HOME/bin:/usr/bin:/bin" CHAOS_JDK=21-zing \
-  CHAOS_JDK_DIR="$TEMP_DIR/chaos-jdk-dest" \
-  JAVA_TOOL_OPTIONS="-Dorg.gradle.jvmargs=-Xmx1024m" \
-  bash "$REPO/utils/run-chaos-harness.sh" 10 profiler bogus >/dev/null 2>&1 || rc=1
-assert_eq 1 "$rc" "a failing JAVA_TOOL_OPTIONS-pinned build is surfaced"
-assert_eq 1 "$(invocations "$RECORD_JATO")" "a JAVA_TOOL_OPTIONS pin suppresses the retry"
+assert_eq 1 "$rc" "the ALLOCATOR=bogus stop fires after the properties-pinned retry"
+assert_eq 2 "$(invocations "$RECORD_PROPS")" "a gradle.properties pin does not block the retry"
 
 # Zing + always-failing unpinned build: exactly one retry, the terminal
 # diagnostic on stderr, and no jar or stamp left behind (the fake gradlew
