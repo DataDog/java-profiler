@@ -105,10 +105,15 @@ struct PerfDelta {
         if (!rc_alloc_counting::sitesEnabled()) return;
         Dl_info self{};
         // PIE: link-time vaddr = runtime addr - dli_fbase; addr2line the vaddr.
-        if (dladdr((void *)&printMetrics, &self) != 0) {
-            std::printf("PERF_SITES {\"scenario\":\"base\",\"addr\":\"%p\",\"hits\":0}\n",
-                        self.dli_fbase);
+        // A dladdr failure leaves dli_fbase null, so the frames below would print absolute
+        // addresses the offline addr2line step (which expects base-relative vaddrs) cannot
+        // resolve - skip the whole dump rather than emit addresses that decode against the
+        // wrong base.
+        if (dladdr((void *)&printMetrics, &self) == 0) {
+            return;
         }
+        std::printf("PERF_SITES {\"scenario\":\"base\",\"addr\":\"%p\",\"hits\":0}\n",
+                    self.dli_fbase);
         for (int i = 0; i < rc_alloc_counting::SITE_SLOTS; i++) {
             if (rc_alloc_counting::g_sites[i].hits == 0) break;
             std::printf("PERF_SITES {\"scenario\":\"%s\",\"hits\":%ld,\"frames\":[",
