@@ -127,14 +127,123 @@ if [ ! -f "${DD_AGENT_JAR}" ]; then
 fi
 
 CHAOS_JAR="${ROOT}/ddprof-stresstest/build/libs/chaos.jar"
-if [ ! -f "${CHAOS_JAR}" ]; then
-  echo "chaos.jar not present — building inline"
-  # --no-daemon: a lingering Gradle daemon shares this container's cgroup with
-  # the chaos JVM we're about to launch and eats into the same memory ceiling
-  # the MemoryGovernor is trying to protect.
-  ( cd "${ROOT}" && ./gradlew :ddprof-stresstest:chaosJar -q --no-daemon )
+CHAOS_JAR_READY="${CHAOS_JAR}.ok"
+
+stamp_chaos_jar() {
+  # Stamp writes are best-effort so a read-only checkout can reuse a prebuilt jar.
+  { : > "${CHAOS_JAR_READY}"; } 2>/dev/null
+}
+
+discard_chaos_jar() {
+  if ! rm -f "${CHAOS_JAR}" "${CHAOS_JAR_READY}"; then
+    echo "FAIL:could not discard chaos.jar or its readiness stamp" >&2
+    return 1
+  fi
+}
+
+forward_chaos_build_signal() {
+  if [ -z "$build_signal" ]; then
+    build_signal=$1
+    signal_status=$2
+  fi
+  wait_interrupted=1
+  if [ -n "$build_pid" ]; then
+    kill -s "$1" -- "-$build_pid" 2>/dev/null || :
+  fi
+}
+
+build_chaos_jar() {
+  local build_pid= build_signal= signal_status=0 wait_interrupted=0 status shell_flags=$-
+  trap 'forward_chaos_build_signal INT 130' INT
+  trap 'forward_chaos_build_signal TERM 143' TERM
+  # Job control gives Gradle its own process group, including any single-use JVM.
+  set -m
+  (
+    cd "${ROOT}" || exit 1
+    # A heap override must ride the Gradle command line, not GRADLE_OPTS: a
+    # systemProp.org.gradle.jvmargs pin in gradle.properties can override a
+    # GRADLE_OPTS-provided -D (observed on Gradle 8.10.2); a command-line -D
+    # wins over both.
+    # Do not leave a Gradle daemon competing with the chaos JVM for cgroup memory.
+    exec ./gradlew :ddprof-stresstest:chaosJar -q --no-daemon ${1:+"$1"}
+  ) &
+  build_pid=$!
+  case "$shell_flags" in *m*) ;; *) set +m ;; esac
+  if [ -n "$build_signal" ]; then
+    # A trap can run between launching Gradle and capturing $!.
+    forward_chaos_build_signal "$build_signal" "$signal_status"
+  fi
+  while :; do
+    wait_interrupted=0
+    wait "$build_pid"
+    status=$?
+    # A trapped signal can interrupt wait before Gradle has stopped writing.
+    [ "$wait_interrupted" = 1 ] || break
+  done
+  trap - INT TERM
+  if [ "$signal_status" -ne 0 ]; then
+    return "$signal_status"
+  fi
+  return "$status"
+}
+
+settle_chaos_build() {
+  if [ "$rc" -ge 128 ]; then
+    # Preserve the cancellation status even if cleanup also fails.
+    discard_chaos_jar || :
+    echo "FAIL:chaos.jar build killed by signal $((rc - 128))" >&2
+    exit "$rc"
+  fi
+  if [ "$rc" -ne 0 ]; then
+    discard_chaos_jar || exit 1
+  elif [ -f "${CHAOS_JAR}" ]; then
+    chaos_jar_ready=1
+    stamp_chaos_jar
+  else
+    echo "chaos.jar build exited 0 without producing ${CHAOS_JAR}" >&2
+  fi
+}
+
+chaos_jar_ready=0
+rc=0
+if [ -f "${CHAOS_JAR}" ]; then
+  if [ -f "${CHAOS_JAR_READY}" ]; then
+    chaos_jar_ready=1
+  else
+    # An unstamped JAR can be a prebuilt artifact or a killed Gradle build.
+    if ! command -v unzip >/dev/null 2>&1; then
+      echo "FAIL:unzip is required to validate the unstamped chaos.jar" >&2
+      exit 1
+    fi
+    if unzip -tq "${CHAOS_JAR}" >/dev/null 2>&1; then
+      chaos_jar_ready=1
+      stamp_chaos_jar
+    else
+      echo "Ignoring invalid unstamped chaos.jar" >&2
+    fi
+  fi
 fi
-if [ ! -f "${CHAOS_JAR}" ]; then
+if [ "$chaos_jar_ready" = 0 ]; then
+  discard_chaos_jar || exit 1
+  echo "chaos.jar not present — building inline"
+  # A direct JVM heap flag can override the Gradle daemon's requested heap.
+  [ -z "${_JAVA_OPTIONS:-}" ] || echo "note: _JAVA_OPTIONS is set; a direct -Xmx can override the retry heap" >&2
+  build_chaos_jar "" || rc=$?
+  settle_chaos_build
+fi
+# A zero-exit build without a jar is not retried: a bigger heap cannot fix it.
+if [ "$chaos_jar_ready" = 0 ] && [ "$rc" -ne 0 ]; then
+  # Retry once with a 2 GiB heap (the Zing test-JVM heap in ProfilerTestPlugin):
+  # under Zing the default Gradle JVM OOMs applying kotlin-dsl in build-logic.
+  # The command-line -D beats any caller org.gradle.jvmargs (property,
+  # systemProp.* or GRADLE_OPTS) by design — that configuration already failed —
+  # and the override is logged.
+  echo "chaos.jar still missing — retrying the build with a 2 GiB Gradle heap (overrides any caller org.gradle.jvmargs)" >&2
+  rc=0
+  build_chaos_jar "-Dorg.gradle.jvmargs=-Xmx2048m" || rc=$?
+  settle_chaos_build
+fi
+if [ "$chaos_jar_ready" = 0 ] || [ ! -f "${CHAOS_JAR}" ]; then
   echo "FAIL:chaos.jar unavailable" >&2
   exit 1
 fi
