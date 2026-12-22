@@ -1346,6 +1346,58 @@ TEST_F(ReturnAddressAttributionTest, Test5b_DwPcOffsetAppliesOffsetToRawPc) {
 #endif  // __x86_64__ || __aarch64__
 }
 
+#if defined(__x86_64__) || defined(__aarch64__)
+asm(
+    ".text\n"
+    ".globl prof_ra_zero_pcoff_fn\n"
+#if defined(__x86_64__)
+    ".type prof_ra_zero_pcoff_fn,@function\n"
+#else
+    ".type prof_ra_zero_pcoff_fn,%function\n"
+#endif
+"prof_ra_zero_pcoff_fn:\n"
+    ".cfi_startproc\n"
+    // DW_CFA_val_expression: recover the return address as DW_OP_breg<PC> + 0.
+#if defined(__x86_64__)
+    ".cfi_def_cfa %rsp, 16\n"
+    ".cfi_escape 0x16, 16, 0x02, 0x80, 0\n"
+#else
+    ".cfi_def_cfa sp, 16\n"
+    ".cfi_escape 0x16, 30, 0x02, 0x8e, 0\n"
+#endif
+    ".rept 8\n"
+    "nop\n"
+    ".endr\n"
+    "ret\n"
+    ".cfi_endproc\n"
+    ".size prof_ra_zero_pcoff_fn, .-prof_ra_zero_pcoff_fn\n"
+);
+extern "C" void prof_ra_zero_pcoff_fn(void);
+#endif
+
+TEST_F(ReturnAddressAttributionTest, ZeroPcOffsetCannotRepeatTheSampledFrame) {
+#if !defined(__x86_64__) && !defined(__aarch64__)
+    GTEST_SKIP() << "DW_PC_OFFSET fixture only implemented for x86_64/aarch64";
+#else
+    // Both the sampled PC and its return-address attribution lie inside the row.
+    const char* sampled_pc = (const char*)&prof_ra_zero_pcoff_fn + 4;
+    CodeCache* lib = Libraries::instance()->findLibraryByAddress(sampled_pc);
+    ASSERT_NE(nullptr, lib);
+    FrameDesc row = lib->findFrameDesc(sampled_pc);
+    ASSERT_EQ(DW_PC_OFFSET, row.fp_off);
+    ASSERT_EQ(static_cast<u32>(DW_REG_SP | (16 << 8)), row.cfa);
+    ASSERT_EQ(DW_PC_OFFSET, lib->findFrameDesc(sampled_pc - 1).fp_off);
+
+    static uintptr_t scratch[64];
+    ucontext_t uc = makeFabricatedContext(sampled_pc, scratch, 64);
+    StackContext ctx{};
+    const void* chain[8];
+    ASSERT_EQ(1, StackWalker::walkDwarf(&uc, chain, 8, &ctx));
+    EXPECT_EQ(sampled_pc, chain[0]);
+    ++g_gating_assertions_reached;
+#endif
+}
+
 // ===========================================================================
 // Test 6 -- Link-register recovery sets the flag (coverage row 7).
 //

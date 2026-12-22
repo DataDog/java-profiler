@@ -2078,6 +2078,31 @@ TEST(DwarfEhFrame, TruncatedCfiOperandDiscardsStagedRows) {
     }
 }
 
+TEST(DwarfEhFrame, TruncatedFdeDoesNotDetermineDefaultFrameLayout) {
+    if (LINKED_FRAME_SIZE == LINKED_FRAME_CLANG_SIZE) {
+        GTEST_SKIP() << "default frame layouts are indistinguishable on this architecture";
+    }
+
+    std::vector<uint8_t> buf;
+    appendCieWithCodeAlign(buf, 4);
+    // The advance stages an FP-based row before def_cfa_offset runs out of bytes.
+    appendFdeWithInstructions(buf, 0, 100,
+                              {0x0c, DW_REG_FP, 2 * LINKED_FRAME_CLANG_SIZE, 0x41, 0x0e});
+    const uint32_t valid_start = static_cast<uint32_t>(buf.size()) + 8;
+    appendFdeWithInstructions(buf, 0, 100, {0x0c, DW_REG_FP, LINKED_FRAME_CLANG_SIZE});
+    appendTerminator(buf);
+
+    const char* base = reinterpret_cast<const char*>(buf.data());
+    DwarfParser dwarf("test", base, base, buf.size());
+    FrameDesc* table = dwarf.table();
+    EXPECT_EQ(2, dwarf.count());
+    EXPECT_FALSE(hasLoc(table, dwarf.count(), SKIP_TEST_RANGE_START));
+    EXPECT_FALSE(hasLoc(table, dwarf.count(), SKIP_TEST_RANGE_START + 100));
+    EXPECT_TRUE(hasLoc(table, dwarf.count(), valid_start));
+    EXPECT_EQ(&FrameDesc::default_clang_frame, &dwarf.detectedDefaultFrame());
+    free(table);
+}
+
 // A discarded record whose first row coalesced into the previous FDE's closing
 // sentinel must not leak its rule into that row: addRecord() rewrites the row
 // at the rollback watermark in place when the previous sentinel's location

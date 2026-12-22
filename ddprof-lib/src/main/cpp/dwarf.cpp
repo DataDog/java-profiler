@@ -491,13 +491,10 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
   const int data_align = cie.data_align;
   const u32 record_flags = recordFlags(cie);
 
-  // Rollback state for a framing failure: the row watermark, plus a copy of
-  // the row at base_count - 1 -- addRecord() coalescing (_prev->loc == loc)
-  // rewrites that row in place, so restoring the count alone would leak the
-  // discarded record's rule into the previous record's boundary row.
   const bool has_base_prev = _prev != NULL && _count > 0;
   const RowRollback rollback = {
       _count,
+      _linked_frame_size,
       has_base_prev,
       has_base_prev ? *_prev : FrameDesc(),
   };
@@ -789,6 +786,7 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
 bool DwarfParser::discardTruncatedRecord(const RowRollback &rollback) {
   Log::warn("Truncated DWARF instruction in %s", _name);
   _count = rollback.base_count;
+  _linked_frame_size = rollback.linked_frame_size;
   // _prev may point into a buffer freed by a realloc inside addRecordRaw(), so
   // it is recomputed from the current _table rather than restored by value.
   _prev = rollback.base_count > 0 ? &_table[rollback.base_count - 1] : NULL;
