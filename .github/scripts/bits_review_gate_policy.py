@@ -40,6 +40,7 @@ STATUS_CONTEXT = "bits-review/head"
 #: outcomes map to failure through the prefix rule in ``outcome_state``.
 OUTCOME_STATES = {
     "pass": "success",
+    "warning": "success",
     "fail": "failure",
     "dismissed": "failure",
     "untrusted-origin": "failure",
@@ -378,7 +379,7 @@ def fingerprint(snapshot):
 def _validate_markers(body):
     """Marker validation in the contract's order. Returns (sub-reason,
     verdict): sub-reason is None only for valid markers, and then verdict is
-    exactly PASS or FAIL. Delivery markers, badges and image text are never
+    exactly PASS, FAIL or WARNING. Delivery markers, badges and image text are never
     consulted."""
     meta = [c for c in _COMMENT_RE.findall(body) if "autotest-meta" in c]
     if len(meta) != 1:
@@ -386,7 +387,7 @@ def _validate_markers(body):
     verdicts = _VERDICT_RE.findall(meta[0])
     if len(verdicts) > 1:
         return "conflicting-verdict", None
-    if len(verdicts) != 1 or verdicts[0] not in ("PASS", "FAIL"):
+    if len(verdicts) != 1 or verdicts[0] not in ("PASS", "FAIL", "WARNING"):
         return "unknown-verdict", None
     if body.count(_REVIEWER_ID_MARKER) != 1:
         return "reviewer-id", None
@@ -443,4 +444,4 @@ def outcome(records, validation=validate_review_record, head=None, api_error=Fal
     sub_reason, verdict = _validate_markers(latest.get("body"))
     if sub_reason is not None:
         return "malformed:" + sub_reason
-    return "fail" if verdict == "FAIL" else "pass"
+    return "fail" if verdict == "FAIL" else "warning" if verdict == "WARNING" else "pass"
