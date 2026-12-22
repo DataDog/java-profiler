@@ -88,6 +88,11 @@ class FakeSocket:
     def __init__(self):
         self.closed = threading.Event()
         self.was_closed = False
+        self.was_shutdown = False
+
+    def shutdown(self, how):
+        # the shutdown is what wakes a blocked read on every platform
+        self.was_shutdown = True
 
     def close(self):
         self.was_closed = True
@@ -126,6 +131,7 @@ with patch.dict(download.__globals__, urlopen=lambda *a, **kw: locked):
         download("https://example.invalid/locked", "sha256", digest, budget=0.2)
     except ValueError as exc:
         assert "budget" in str(exc), f"unexpected budget failure: {exc}"
+        assert locked.sock.was_shutdown, "the watchdog did not shutdown the socket"
         assert locked.sock.was_closed, "the watchdog did not close the raw socket"
     else:
         raise AssertionError("the watchdog could not interrupt a read holding the lock")

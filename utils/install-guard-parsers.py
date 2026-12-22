@@ -13,6 +13,7 @@ import tarfile
 import tempfile
 import threading
 import time
+import socket
 from urllib.request import urlopen
 
 
@@ -43,8 +44,13 @@ def _interrupt_read(sock, expired, response):
     """
     expired.set()
     if sock is not None:
-        # the expiry already surfaced through `expired`; a close race with the main
-        # thread must not escape into the timer thread
+        # shutdown wakes a blocked recv on every platform (a close alone does
+        # not on macOS); the expiry already surfaced through `expired`, so a
+        # close race with the main thread must not escape into the timer thread
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
         try:
             sock.close()
         except OSError:

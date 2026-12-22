@@ -129,7 +129,9 @@ done
 for c in "bash -c 'grep rm file'" "bash -c 'echo rm && echo done'" "fish -C 'rm y'" \
          "bash -c 'if rm y; then :; fi'" "bash -c '\\rm y'" "su -c \"r''m y\"" \
          "bash -c \$'r\\x6d y'" "sudo --unknown sh -c 'rm y'" \
-         "su --command 'rm y'" "su --session-command='rm y'"; do
+         "su --command 'rm y'" "su --session-command='rm y'" \
+         "bash --debug -c 'rm y'" "bash --debug eval 'rm y'" \
+         "bash -c \$'rm\\0ls'" "su -c \$'rm\\0x'"; do
   expect "floor denies every word of a shell string: $c" 2 "$BLOCK_MSG" pi_hook bash "$c"
 done
 for c in "bash -lc 'ls -la'" "bash -c '\\ls'" "fish -c 'ls -la'" "fish -C 'ls -la'"; do

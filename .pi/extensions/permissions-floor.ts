@@ -284,7 +284,10 @@ function decodeAnsiC(value: string): string | null {
     if (mapped === undefined) return null;
     out += mapped;
   }
-  return out;
+  // Bash terminates the quoted value at a decoded NUL: keep comparing the same
+  // word Bash would run, never the bytes past it
+  const nul = out.indexOf("\0");
+  return nul === -1 ? out : out.slice(0, nul);
 }
 
 // GNU env -S splitting (coreutils manual, "Modified command invocation"): whitespace
@@ -546,6 +549,17 @@ function deniedCall(args: Word[], denied: Set<string>): string | undefined {
           // (sh -c 'rm y' behind a misspelled sudo option) is still scanned
           const nested = deniedCall(later, denied);
           if (nested) return nested;
+          // a shell-source launcher runs the remaining words itself: with option
+          // rules lost, every later word is shell source under the same rule as
+          // the -c options (bash --debug -c 'rm y')
+          if (spec.shell || spec.shellLong) {
+            for (const w of later) {
+              const raw = literal(w.parts);
+              if (raw === null) continue; // computed operand outside the floor
+              const hit = deniedShellString(raw, denied);
+              if (hit) return hit;
+            }
+          }
           return undefined;
         }
         if (command === "env" && (option.key === "S" || option.key === "split-string")) {
