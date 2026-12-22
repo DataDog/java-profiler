@@ -1687,6 +1687,15 @@ class CliTest(unittest.TestCase):
         # The current head is recordable.
         self.assertEqual(self.cli("note-review-request", "--head", new)["result"], "recorded")
 
+    def test_note_review_request_refuses_a_non_session_checkout(self):
+        self.cli("start")
+        wd = tempfile.mkdtemp()
+        out = self.cli("worktree", "--dir", wd, "--head", self.head)
+        self.assertEqual(out["result"], "created")
+        res = self.cli("note-review-request", "--head", self.head, cwd=wd, rc=1)
+        self.assertEqual(res["result"], "refused")
+        self.assertEqual(self.cli("status")["bits_triggered"], [])
+
     def test_due_poll_delivers_only_the_head_move_with_an_old_inbox(self):
         self.cli("start")
         self.routes({"GET repos/o/r/issues/1/comments": [{"id": 30, "user": AUTHOR, "body": "old head"}]})

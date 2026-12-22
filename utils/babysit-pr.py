@@ -1082,10 +1082,11 @@ def cmd_note_review_request(a):
     with locked(a.pr) as (box, save):
         st = require(box, a.pr)
         require_active(st)
-        if st.get("worker_dir") and st["status"] == "running" \
-                and os.path.realpath(git("rev-parse", "--show-toplevel")) == st["worker_dir"]:
-            raise Refused("the opening request is the session's duty; run this from "
-                          "the session checkout, not the worker worktree")
+        if os.path.realpath(git("rev-parse", "--show-toplevel")) != \
+                os.path.realpath(st["parent_checkout"]):
+            raise Refused("record the opening request from the session checkout (%s); "
+                          "the worker worktree and any other checkout must not write "
+                          "this record" % st["parent_checkout"])
         head = a.head
         pr = gh_api("repos/%s/pulls/%d" % (REPO, st["pr"]))
         if pr["state"] != "open" or pr["head"]["sha"] != head:
