@@ -30,7 +30,7 @@ _MD_EXTS = (".md", ".markdown")
 # copy runs only when it matches this digest; otherwise origin/main's blob runs if it
 # matches; otherwise the check is skipped with a diagnostic. Update the digest whenever
 # utils/check-doc-links.py changes (test_doc_links_guard.sh fails on drift).
-CHECKER_SHA256 = "3e0ab8512b8f8de3b8ac3c82eb57d46bd9049eebc9437ae0777a38e2ce933c4a"
+CHECKER_SHA256 = "301049edcf9fb2710a381ec1cd7bc918c83ca2cbf6f9c897d1b6b9815467a9c4"
 TRUSTED_REF = "refs/remotes/origin/main"
 CHECKER_TIMEOUT = 15  # seconds; the checker bounds its own git calls to 10s
 # The checker scripts stay orders of magnitude below this; anything larger is treated

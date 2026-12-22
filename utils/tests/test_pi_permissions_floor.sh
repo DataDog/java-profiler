@@ -144,12 +144,14 @@ for c in "bash -c 'grep rm file'" "bash -c 'echo rm && echo done'" "fish -C 'rm 
          "bash -c \$'rm\\0\\q'" \
          "watch --no-wrap 'rm y'" "watch -x rm y" \
          "bash -c \$'# don\\'t\nrm y'" \
-         "bash -c 'echo \$#; rm y'"; do
+         "bash -c 'echo \$#; rm y'" \
+         "bash -c \$'true;# don\\'t\nrm y'"; do
   expect "floor denies every word of a shell string: $c" 2 "$BLOCK_MSG" pi_hook bash "$c"
 done
 for c in "bash -lc 'ls -la'" "bash -c '\\ls'" "fish -c 'ls -la'" "fish -C 'ls -la'" \
          "builtin pwd" "bash +m ls -la" "nsenter -w /tmp ls" \
-         "watch -x grep rm file" "bash -c 'echo hi # comment'" "bash -c 'echo a#b'"; do
+         "watch -x grep rm file" "watch --exec grep rm file" "watch -xt grep rm file" \
+         "bash -c 'echo hi # comment'" "bash -c 'echo a#b'"; do
   expect "floor allows harmless shell strings: $c" 0 "" pi_hook bash "$c"
 done
 # An escaped separator joins the one word Bash would run: 'rm\ -rf /' names the

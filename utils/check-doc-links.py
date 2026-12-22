@@ -304,14 +304,19 @@ def listed_paths(root, candidates=None):
         # a candidate may reach its document through a tracked directory symlink:
         # query the resolved spelling too, then accept every original spelling when
         # the resolution exists in the checkout — two aliases can share one target,
-        # and keeping only the first spelling would report the second broken
+        # and keeping only the first spelling would report the second broken. A
+        # symlink to the checkout root resolves to '.', which no pathspec names:
+        # it is kept as an alias key and admits the whole listing below.
         for c in valid:
             resolved = _through_dir_symlinks(root, c)
-            if resolved is not None and resolved != c and _spec_ok(resolved):
+            if resolved is not None and resolved != c and (resolved == "." or _spec_ok(resolved)):
                 aliases.setdefault(resolved, []).append(c)
-        specs = valid + sorted(aliases)
+        specs = valid + sorted(k for k in aliases if k != ".")
+        # a root alias's descendants are the whole checkout: a pathspec query would
+        # return only the symlink, so the unbounded listing feeds the expansion
+        root_alias = "." in aliases
     try:
-        if specs and len(specs) <= 128 and sum(len(os.fsencode(s)) + 1 for s in specs) < 32768:
+        if specs and not root_alias and len(specs) <= 128 and sum(len(os.fsencode(s)) + 1 for s in specs) < 32768:
             output = subprocess.check_output([*argv, "--", *specs], timeout=_GIT_TIMEOUT)
         else:
             output = subprocess.check_output(argv, timeout=_GIT_TIMEOUT)
@@ -324,15 +329,17 @@ def listed_paths(root, candidates=None):
         # The unbounded fallback lists the whole checkout; keep only the candidates
         # and their directory descendants so existence is not probed for unrelated
         # paths. The alias keys count as candidates: a resolved spelling being
-        # listed is what admits the original spelling below.
+        # listed is what admits the original spelling below. A root alias keeps the
+        # whole listing: its descendants are what the expansion mirrors under it.
         alias_keys = frozenset(aliases)
         alias_prefixes = tuple(k + "/" for k in aliases)
         prefixes = tuple(c + "/" for c in candidates)
+        keep_all = "." in aliases
         listed = {p for p in listed
-                  if p in candidates or p in alias_keys or p.startswith(prefixes)
+                  if keep_all or p in candidates or p in alias_keys or p.startswith(prefixes)
                   or p.startswith(alias_prefixes)}
         for resolved, originals in aliases.items():
-            if resolved in listed:
+            if resolved == "." or resolved in listed:
                 listed.update(originals)
             for other in [o for o in listed if o.startswith(resolved + "/")]:
                 for original in originals:
@@ -353,15 +360,26 @@ def listed_paths(root, candidates=None):
     # against realpath(root) keeps a link pointing out of the checkout from adding
     # names; symlinked FILES are already listed under their own name.
     root_real = os.path.realpath(root)
-    for name, target in dir_links:
-        if target != root_real and not target.startswith(root_real + os.sep):
-            continue
-        rel_target = os.path.relpath(target, root_real).replace(os.sep, "/")
-        # a link to the checkout root resolves to '.': every document is under it
-        prefix = "" if rel_target == "." else rel_target + "/"
-        for other in list(expanded):
-            if other.startswith(prefix):
-                expanded.add(f"{name}/{other[len(prefix):]}")
+    # each round lets an alias see documents that only became reachable through an
+    # earlier alias (stacked links); the round and size caps keep N aliases linear
+    # instead of letting every alias re-expand every earlier alias's additions
+    for _ in range(3):
+        added = False
+        for name, target in dir_links:
+            if target != root_real and not target.startswith(root_real + os.sep):
+                continue
+            rel_target = os.path.relpath(target, root_real).replace(os.sep, "/")
+            # a link to the checkout root resolves to '.': every document is under it
+            prefix = "" if rel_target == "." else rel_target + "/"
+            for other in list(expanded):
+                if not other.startswith(prefix):
+                    continue
+                merged = f"{name}/{other[len(prefix):]}"
+                if merged not in expanded and len(expanded) < 100_000:
+                    expanded.add(merged)
+                    added = True
+        if not added:
+            break
     return expanded
 
 

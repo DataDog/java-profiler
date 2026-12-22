@@ -517,10 +517,12 @@ function deniedShellString(value: string, denied: Set<string>): string | undefin
       continue;
     }
     // '#' opens a comment only at the start of an unquoted word that Bash also
-    // treats as a word start — after whitespace or at the string start. `$` and
-    // the other opaque separators also leave the word empty ($#, ${#x}), and
-    // treating their '#' as a comment would hide the rest of the line.
-    if (quote === null && !word && ch === "#" && (prev === "" || /[\s]/.test(prev))) {
+    // treats as a word start — after whitespace, a command separator, or at the
+    // string start. After '$', '{', a backtick, ')' or a redirect it is part of
+    // the word ($#, ${#x}, `x`#y, )#x, >#f), and treating it as a comment would
+    // hide the rest of the line.
+    if (quote === null && !word && ch === "#" &&
+        (prev === "" || /[\s;&|(]/.test(prev))) {
       comment = true;
       continue;
     }
@@ -650,7 +652,12 @@ function deniedCall(args: Word[], denied: Set<string>): string | undefined {
           }
           return deniedCall([litWord("env"), ...split.map(litWord), ...rest], denied);
         }
-        if (spec.execOptions?.includes(option.key ?? "")) execMode = true;
+        if (spec.execOptions && [...word.slice(word.startsWith("--") ? 2 : 1)]
+            .some((c) => spec.execOptions!.includes(c))) {
+          // watch -x, -xt and --exec all switch the operand to a direct argument
+          // vector; the flag char is lost from group and long-option keys
+          execMode = true;
+        }
         if ((spec.shell?.includes(option.key ?? "") ||
              (spec.shellLong?.includes(option.key ?? "") ?? false)) && option.key) {
           const value = option.attached ?? (args[i + 1] ? literal(args[i + 1]!.parts) : null);

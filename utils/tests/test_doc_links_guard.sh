@@ -328,7 +328,23 @@ printf '[x](rootalias/fenced-real.md)\n' > "$TEMP_REPO/rootlink.md"
 git -C "$TEMP_REPO" add rootlink.md
 expect "checker: a link through a checkout-root symlink alias validates" 0 "doc links: OK" \
   python3 "$TEMP_REPO/utils/check-doc-links.py" --root "$TEMP_REPO"
-rm "$TEMP_REPO/rootalias" "$TEMP_REPO/rootlink.md"
+expect "checker: a root-alias directory link validates in single-file checks" 0 "" \
+  bash -c 'python3 -I "$1/utils/check-doc-links.py" --root "$1" --check-file rootlink.md < "$2"' \
+  bash "$TEMP_REPO" "$TEMP_REPO/rootlink.md"
+# A directory link through a root alias is the only destination: the targeted
+# query must still admit the alias and its descendants.
+printf '[d](rootalias/)\n' > "$TEMP_REPO/rootdirlink.md"
+git -C "$TEMP_REPO" add rootdirlink.md
+expect "checker: a root-alias directory link validates" 0 "" \
+  bash -c 'python3 -I "$1/utils/check-doc-links.py" --root "$1" --check-file rootdirlink.md < "$2"' \
+  bash "$TEMP_REPO" "$TEMP_REPO/rootdirlink.md"
+# Stacked root aliases must not multiply the path set exponentially: three aliases
+# stay bounded and the repo-wide check still comes out clean.
+ln -s . "$TEMP_REPO/rootalias2" && ln -s . "$TEMP_REPO/rootalias3"
+git -C "$TEMP_REPO" add rootalias2 rootalias3
+expect "checker: stacked root aliases stay bounded and clean" 0 "doc links: OK" \
+  python3 "$TEMP_REPO/utils/check-doc-links.py" --root "$TEMP_REPO"
+rm "$TEMP_REPO/rootalias" "$TEMP_REPO/rootalias2" "$TEMP_REPO/rootalias3" "$TEMP_REPO/rootlink.md" "$TEMP_REPO/rootdirlink.md"
 
 # --- F-6d43bf437ce2: the trailing slash is judged on the path component ---
 expect "claude: a fragment after a file path does not demand a directory" 0 "" \
