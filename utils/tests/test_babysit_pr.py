@@ -391,6 +391,20 @@ class PolicyTest(unittest.TestCase):
         d = P.decide(base_state(bits_rerequested=[HEAD]), snap(statuses=sts), trusted, 0)
         self.assertEqual((d["actions"], d["events"]), ([], []))
 
+    def test_trigger_comment_newer_than_head_suppresses_the_trigger(self):
+        # Removed with the commit-date heuristic: a commit can be created before a
+        # request and pushed after it, so dates cannot tell which head a comment
+        # targeted. Deduplication is state-owned: the session records the opening
+        # request with note-review-request, the driver records its own.
+        sts = [{"context": P.BITS_CONTEXT, "state": "pending"}]
+        s = snap(statuses=sts)
+        s["pr"]["head_date"] = "2026-12-21T10:00:00Z"
+        s["issue_comments"] = [{"id": 1, "user": {"id": 9},
+                                "body": P.BITS_TRIGGER,
+                                "created_at": "2026-12-21T11:00:00Z"}]
+        self.assertEqual(P.decide(base_state(), s, trusted, 0)["actions"],
+                         [("trigger_bits", HEAD)])
+
     def test_bits_only_applies_to_main_base(self):
         # The Bits gate publishes only for base=main; another base must neither trigger
         # it nor wait for it before completing.
@@ -651,7 +665,11 @@ class CliTest(unittest.TestCase):
              "GET repos/o/r/issues/comments/11": {"id": 11, "user": AUTHOR, "body": "finding"},
              "GET repos/o/r/pulls/1/reviews/11": {"id": 11, "user": AUTHOR, "body": "finding"},
              "GET repos/o/r/commits/%s/check-runs" % (head or self.head): {"check_runs": []},
-             "GET repos/o/r/commits/%s/status" % (head or self.head): {"statuses": []}}
+             "GET repos/o/r/commits/%s/status" % (head or self.head): {"statuses": []},
+             # The trigger dedup reads the head commit's committer date; the default
+             # predates every fixture comment, so a trigger comment always covers.
+             "GET repos/o/r/commits/%s" % (head or self.head):
+                 {"commit": {"committer": {"date": "2000-01-01T00:00:00Z"}}}}
         r.update(extra)
         with open(os.path.join(self.gh_dir, "routes.json"), "w") as f:
             json.dump(r, f)
@@ -1645,6 +1663,80 @@ class CliTest(unittest.TestCase):
         self.assertEqual((out["result"], out["event_head"]), ("head_moved", old))
         self.assertEqual(self.cli("status")["bits_rerequested"], [])
         self.assertEqual(self.cli("trigger-bits", "--reason", "r", "--head", new)["result"], "head_moved")
+
+    def test_note_review_request_records_and_suppresses_the_auto_trigger(self):
+        self.cli("start")
+        out = self.cli("note-review-request", "--head", self.head)
+        self.assertEqual((out["result"], out["head"]), ("recorded", self.head))
+        self.assertIn(self.head, self.cli("status")["bits_triggered"])
+        # Idempotent: a re-run does not duplicate the record.
+        self.assertEqual(self.cli("note-review-request", "--head", self.head)["result"],
+                         "already_recorded")
+
+    def test_note_review_request_refuses_a_stale_head(self):
+        self.cli("start")
+        old = self.head
+        self.write("ddprof-lib/src/main/cpp/a.cpp", "int a = 2;\n")
+        self.git("commit", "-qam", "move", cwd=self.repo)
+        self.git("push", "-q", "origin", "topic", cwd=self.repo)
+        new = self.git("rev-parse", "HEAD")
+        self.routes({}, head=new)
+        out = self.cli("note-review-request", "--head", old, rc=1)
+        self.assertEqual(out["result"], "refused")
+        self.assertEqual(self.cli("status")["bits_triggered"], [])
+        # The current head is recordable.
+        self.assertEqual(self.cli("note-review-request", "--head", new)["result"], "recorded")
+
+    def test_note_review_request_refuses_a_non_session_checkout(self):
+        self.cli("start")
+        # Under the fixture root: setUp's cleanup removes only self.tmp.
+        wd = tempfile.mkdtemp(dir=self.tmp)
+        out = self.cli("worktree", "--dir", wd, "--head", self.head)
+        self.assertEqual(out["result"], "created")
+        res = self.cli("note-review-request", "--head", self.head, cwd=wd, rc=1)
+        self.assertEqual(res["result"], "refused")
+        self.assertIn("session checkout", res["reason"])
+        self.assertEqual(self.cli("status")["bits_triggered"], [])
+
+    def test_note_review_request_accepts_the_session_checkout_after_a_resume(self):
+        self.cli("start")
+        wd = tempfile.mkdtemp(dir=self.tmp)
+        self.assertEqual(self.cli("worktree", "--dir", wd, "--head", self.head)["result"],
+                         "created")
+        # A stale heartbeat makes the next start a resume; the previous worker stays
+        # bound, so the worker-checkout gate would refuse the session checkout.
+        self.edit_state(heartbeat_at=0)
+        self.assertEqual(self.cli("start")["result"], "resumed")
+        st = self.cli("status")
+        self.assertEqual((st["status"], st["worker_dir"]), ("running", os.path.realpath(wd)))
+        out = self.cli("note-review-request", "--head", self.head)
+        self.assertEqual((out["result"], out["head"]), ("recorded", self.head))
+        self.assertIn(self.head, self.cli("status")["bits_triggered"])
+
+    def test_note_review_request_refuses_the_worker_when_it_is_the_session_checkout(self):
+        self.cli("start")
+        wd = tempfile.mkdtemp(dir=self.tmp)
+        self.assertEqual(self.cli("worktree", "--dir", wd, "--head", self.head)["result"],
+                         "created")
+        # A resume launched from inside the worker worktree records it as the session
+        # checkout; parent and worker paths then coincide.
+        self.edit_state(parent_checkout=wd)
+        res = self.cli("note-review-request", "--head", self.head, cwd=wd, rc=1)
+        self.assertEqual(res["result"], "refused")
+        self.assertIn("session checkout", res["reason"])
+        self.assertEqual(self.cli("status")["bits_triggered"], [])
+
+    def test_note_review_request_refuses_a_run_that_is_not_live(self):
+        self.cli("start")
+        self.edit_state(deadline_at=0)
+        res = self.cli("note-review-request", "--head", self.head, rc=1)
+        self.assertEqual(res["result"], "refused")
+        self.assertIn("cap", res["reason"])
+        self.edit_state(deadline_at=time.time() + 3600, status="waiting_parent")
+        res = self.cli("note-review-request", "--head", self.head, rc=1)
+        self.assertEqual(res["result"], "refused")
+        self.assertIn("waiting_parent", res["reason"])
+        self.assertEqual(self.cli("status")["bits_triggered"], [])
 
     def test_due_poll_delivers_only_the_head_move_with_an_old_inbox(self):
         self.cli("start")

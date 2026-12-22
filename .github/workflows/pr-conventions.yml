@@ -1,0 +1,54 @@
+name: PR conventions
+
+# Enforce PR template sections, Human review assessment under Additional Notes, and
+# agreement with human_review:* labels (.agents/skills/pr-writing/SKILL.md). Separate
+# from ci.yml so description or label edits re-run only this check.
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+jobs:
+  check-pr-conventions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # The validator script runs from refs/heads/main, so a PR cannot soften the check
+      # by editing its own copy. Residual: for same-repo PRs GitHub takes this workflow
+      # definition itself from the PR's merge ref, so a branch pusher can neuter this
+      # gate in their own PR; internal sessions are covered by the local hook, which
+      # loads everything from origin/main.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - name: "Check out the PR head (bootstrap: main lacks the validator)"
+        if: ${{ github.event.pull_request.number != 0 }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/pull/${{ github.event.pull_request.number }}/head
+          path: pr-head
+          persist-credentials: false
+          sparse-checkout: .github/scripts/check_pr_conventions.py
+      - name: Check PR template sections and human-review label agreement
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_IS_BOT: ${{ github.event.pull_request.user.type == 'Bot' }}
+          PR_IS_FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
+        run: |
+          if [ ! -f .github/scripts/check_pr_conventions.py ]; then
+            # Bootstrap: this PR introduces the gate, so main cannot carry it yet; the
+            # PR head proves the script ships with the change. A main that loses the
+            # script without a PR adding it is a real misconfiguration and must fail.
+            if [ -f pr-head/.github/scripts/check_pr_conventions.py ]; then
+              echo "pr conventions: the gate is not on main yet; skipped (bootstrap)"
+              exit 0
+            fi
+            echo "error: check_pr_conventions.py is on neither main nor the PR head" >&2
+            exit 1
+          fi
+          python3 .github/scripts/check_pr_conventions.py

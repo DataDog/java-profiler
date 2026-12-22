@@ -603,17 +603,36 @@ def require_worker_checkout(st):
                       "worker must exit")
 
 
-def require_active(st, kinds=("running",)):
-    """Gate for worker write commands: replies, Bits re-requests and handoff staging
-    mutate the public PR only from a live run inside its cap. `kinds` extends the
-    accepted states: the session posts decision replies after the worker exited and
-    the run sits in waiting_parent."""
+def require_live(st, kinds=("running",)):
+    """Run liveness only: the run is in one of `kinds` and inside its cap. Says nothing
+    about which checkout may write; callers add their own checkout rule."""
     if st["status"] not in kinds:
         raise Refused("the run is %s; writes are accepted only from %s"
                       % (st["status"], " or ".join(kinds)))
     if time.time() >= st["deadline_at"]:
         raise Refused("the run's two-hour cap is reached; the next wait stops the run")
+
+
+def require_active(st, kinds=("running",)):
+    """Gate for worker write commands: replies, Bits re-requests and handoff staging
+    mutate the public PR only from a live run inside its cap. `kinds` extends the
+    accepted states: the session posts decision replies after the worker exited and
+    the run sits in waiting_parent."""
+    require_live(st, kinds)
     require_worker_checkout(st)
+
+
+def require_session_checkout(st, what):
+    """Session-owned writes come from the session checkout only. The worker worktree is
+    refused explicitly: a resume launched from inside the worker worktree records that
+    path as the session checkout, and the worker must still not pass as the session."""
+    checkout = os.path.realpath(git("rev-parse", "--show-toplevel"))
+    worker = st.get("worker_dir")
+    if checkout != os.path.realpath(st["parent_checkout"]) or (
+            worker and checkout == os.path.realpath(worker)):
+        raise Refused("%s from the session checkout (%s); the worker worktree and any "
+                      "other checkout must not write this record"
+                      % (what, st["parent_checkout"]))
 
 
 def current_branch_ref():
@@ -1072,6 +1091,31 @@ def cmd_reply(a):
         log(st, "answered", "%s %d" % (a.kind, a.to))
         publish(st, save)
     emit({"result": "posted" if posted else "already_replied", "id": posted})
+    return 0
+
+
+def cmd_note_review_request(a):
+    """Record a review request posted outside the driver (the session's opening
+    `@datadog review`): the projection would otherwise re-post it for a head whose
+    Bits status is still pending, because driver state never saw the request."""
+    with locked(a.pr) as (box, save):
+        st = require(box, a.pr)
+        # Session-owned: the worker-checkout binding in require_active would refuse
+        # the session checkout whenever a resumed run still has a worker bound.
+        require_live(st)
+        require_session_checkout(st, "record the opening request")
+        head = a.head
+        pr = gh_api("repos/%s/pulls/%d" % (REPO, st["pr"]))
+        if pr["state"] != "open" or pr["head"]["sha"] != head:
+            raise Refused("head %s is not the PR's current head; a stale request must "
+                          "not suppress a needed one" % head[:9])
+        if head in st["bits_triggered"] or head in st.get("bits_rerequested", []):
+            emit({"result": "already_recorded", "head": head})
+            return 0
+        st["bits_triggered"].append(head)
+        save(st)
+        log(st, "Bits", "opening review request recorded on `%s`" % head[:9])
+    emit({"result": "recorded", "head": head})
     return 0
 
 
@@ -2062,6 +2106,9 @@ def main(argv):
     w.add_argument("--dir", required=True, help="path for the new worktree (must not exist)")
     w.add_argument("--head", required=True, help="exact PR head the session approved for the worker")
     add("start", cmd_start, "open or resume the run (session checkout)")
+    n = add("note-review-request", cmd_note_review_request,
+            "record an opening @datadog review the session posted outside the driver")
+    n.add_argument("--head", required=True, help="the head the request targeted")
     w = add("wait", cmd_wait, "poll until an event needs the worker, the run ends, or the slice elapses")
     w.add_argument("--max-wait", type=int, default=MAX_WAIT_S)
     w.add_argument("--immediate", action="store_true")
