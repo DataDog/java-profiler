@@ -5,7 +5,7 @@ title: glibc-x64-openj9-jdk21
 
 ## glibc-x64-openj9-jdk21 - ✅ PASS
 
-**Date:** 2026-12-22 07:08:56 EST
+**Date:** 2026-12-22 07:16:48 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: glibc-x64-openj9-jdk21
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 30 |
-| CPU Cores (end) | 27 |
+| CPU Cores (start) | 90 |
+| CPU Cores (end) | 90 |
 | Throttling | 0% |
 
 ### Test Results
@@ -38,36 +38,36 @@ title: glibc-x64-openj9-jdk21
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 5 |
-| Sample Rate | 0.08/sec |
-| Health Score | 5% |
+| CPU Samples | 6 |
+| Sample Rate | 0.10/sec |
+| Health Score | 6% |
 | Threads | 5 |
 | Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (3 unique values: 27-36 cores)</summary>
+<summary>CPU Timeline (1 unique values: 90-90 cores)</summary>
 
 ```
-1797941060 30
-1797941065 30
-1797941070 36
-1797941075 36
-1797941080 36
-1797941085 36
-1797941090 27
-1797941095 27
-1797941100 27
-1797941105 27
-1797941110 27
-1797941115 27
-1797941120 27
-1797941125 27
-1797941130 27
-1797941135 27
-1797941140 27
-1797941145 27
-1797941150 27
-1797941155 27
+1797941480 90
+1797941485 90
+1797941490 90
+1797941495 90
+1797941500 90
+1797941505 90
+1797941510 90
+1797941515 90
+1797941520 90
+1797941525 90
+1797941530 90
+1797941535 90
+1797941540 90
+1797941545 90
+1797941550 90
+1797941555 90
+1797941560 90
+1797941565 90
+1797941570 90
+1797941575 90
 ```
 </details>
 
