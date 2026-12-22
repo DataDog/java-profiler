@@ -163,6 +163,45 @@ with patch.dict(download.__globals__, urlopen=lambda *a, **kw: drip):
     else:
         raise AssertionError("dripping reads ran past the download budget")
 
+# Response setup alone can outlast the budget: the watchdog is armed before
+# urlopen, so a setup that returns after the deadline fails the download even
+# though nothing was read yet.
+class SetupResponse:
+    def __init__(self):
+        self.closed = threading.Event()
+
+    def read(self, n):
+        while not self.closed.wait(timeout=0.05):
+            pass
+        raise OSError("response closed by watchdog")
+
+    def close(self):
+        self.closed.set()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+        return False
+
+
+setup = SetupResponse()
+
+
+def slow_setup_urlopen(*args, **kwargs):
+    time.sleep(0.5)  # connection plus headers outlast the 0.2s budget
+    return setup
+
+
+with patch.dict(download.__globals__, urlopen=slow_setup_urlopen):
+    try:
+        download("https://example.invalid/setup", "sha256", digest, budget=0.2)
+    except ValueError as exc:
+        assert "budget" in str(exc), f"unexpected setup failure: {exc}"
+    else:
+        raise AssertionError("a slow response setup ran past the download budget")
+
 # A fast download inside the budget is unaffected by the watchdog.
 with patch.dict(download.__globals__, urlopen=lambda *a, **kw: io.BytesIO(content)):
     assert download("https://example.invalid/fixture", "sha256", digest, budget=30) == content

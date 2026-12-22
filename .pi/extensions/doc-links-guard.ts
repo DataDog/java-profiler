@@ -16,7 +16,7 @@ import { homedir } from "node:os";
 // matches this digest; otherwise origin/main's blob runs if it matches; otherwise the
 // check is skipped with a diagnostic. Update the digest whenever check-doc-links.py
 // changes (test_doc_links_guard.sh fails on drift).
-const CHECKER_SHA256 = "e0da750aec4147e548ceda9b032dd9b4fe90815685be587c266a71a42e09daf8";
+const CHECKER_SHA256 = "fe551d1605b0b7938a554af8371bb21dfeb88df2f25a8a2c784288a0901c52f3";
 // A violation verdict always carries doc:line diagnostics; a bare exit 1 without them
 // is a checker failure, never a reason to block.
 const VIOLATION_MARKERS = [": broken link ", ": unclosed code fence"];
@@ -324,18 +324,22 @@ export default function (pi: ExtensionAPI) {
     try {
       abs = realpathSync(abs); // pi may pass the symlinked path (macOS /var)
     } catch {
-      // pi's edit lookup falls back to the NFKC-normalized spelling when the exact
+      // pi's EDIT lookup falls back to the NFKC-normalized spelling when the exact
       // path is missing (a nonbreaking space in the request, plain space on disk);
-      // mirror that order so the guard validates the file pi would actually edit
-      const normalized = (isAbsolute(p) ? p : resolve(cwd, p))
-        .split(sep).map((c) => c.replace(/[\u00A0\u2002-\u200A\u202F\u205F\u3000]/g, " ")).join(sep);
+      // mirror that order so the guard validates the file pi would actually edit.
+      // A write never looks a path up — it creates the exact requested spelling —
+      // so the folded lookup would validate a different file than the one pi writes
       let found = false;
-      if (normalized !== abs) {
-        try {
-          abs = realpathSync(normalized);
-          found = true;
-        } catch {
-          // fall through to the existing-ancestor walk on the requested spelling
+      if (tool === "edit") {
+        const normalized = (isAbsolute(p) ? p : resolve(cwd, p))
+          .split(sep).map((c) => c.replace(/[\u00A0\u2002-\u200A\u202F\u205F\u3000]/g, " ")).join(sep);
+        if (normalized !== abs) {
+          try {
+            abs = realpathSync(normalized);
+            found = true;
+          } catch {
+            // fall through to the existing-ancestor walk on the requested spelling
+          }
         }
       }
       if (!found) {

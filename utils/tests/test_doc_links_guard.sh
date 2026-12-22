@@ -295,6 +295,31 @@ expect "checker: a symlink escaping the checkout is not a source document" 0 "do
   python3 "$TEMP_REPO/utils/check-doc-links.py" --root "$TEMP_REPO"
 rm "$TEMP_REPO/escape.md" "$TEMP_DIR/outside.md"
 
+# Two tracked directory-symlink aliases of one target are both valid spellings:
+# --check-file resolves each through the alias and must accept both.
+mkdir -p "$TEMP_REPO/docs_real"
+printf 'real page\n' > "$TEMP_REPO/docs_real/page.md"
+ln -s docs_real "$TEMP_REPO/docs_a"
+ln -s docs_real "$TEMP_REPO/docs_b"
+git -C "$TEMP_REPO" add docs_a docs_b
+printf '[a](docs_a/page.md) [b](docs_b/page.md)\n' > "$TEMP_REPO/aliased.md"
+git -C "$TEMP_REPO" add aliased.md
+if [ "$(python3 -I "$TEMP_REPO/utils/check-doc-links.py" --root "$TEMP_REPO" --check-file aliased.md < "$TEMP_REPO/aliased.md" 2>&1 | wc -c)" -eq 0 ]; then
+  pass
+else
+  fail "checker: a directory-symlink alias of one target was reported broken"
+fi
+rm "$TEMP_REPO/docs_a" "$TEMP_REPO/docs_b" "$TEMP_REPO/aliased.md"
+
+# A self-closing slash does not close a raw-text element: the body of <title/>
+# is RCDATA a browser never renders, so a link inside it is not a violation while
+# the visible link after the real close tag still is.
+printf '<title/>\n\n[broken](absent-raw.md)\n\n</title>\n\n[ok](fenced-real.md)\n' > "$TEMP_REPO/selfclosed.md"
+git -C "$TEMP_REPO" add selfclosed.md
+expect "checker: a self-closed raw-text tag still opens the raw body" 0 "doc links: OK" \
+  python3 "$TEMP_REPO/utils/check-doc-links.py" --root "$TEMP_REPO"
+rm "$TEMP_REPO/selfclosed.md"
+
 # --- F-6d43bf437ce2: the trailing slash is judged on the path component ---
 expect "claude: a fragment after a file path does not demand a directory" 0 "" \
   claude_repo '{"tool_name":"Write","tool_input":{"file_path":"'"$TEMP_REPO"'/guide.md","content":"[x](fenced-real.md#intro)\n"}}'
@@ -650,6 +675,23 @@ expect "pi: dash-leading filename is checked" 2 "broken link" \
   node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
   "$ROOT/.pi/extensions/doc-links-guard.ts" "$TEMP_REPO" write "$TEMP_REPO/-notes.md" '[x](absent.md)' content
 rm "$TEMP_REPO/-notes.md"
+
+# pi's write creates the exact requested spelling: a nonbreaking space in a path
+# component is not folded to the plain-space sibling (that fold is pi's EDIT lookup
+# fallback), so the write is checked under the name the tool will actually create,
+# while an edit through the folded spelling still follows pi's edit lookup.
+mkdir -p "$TEMP_REPO/doc s"
+printf '[x](target.md)\n' > "$TEMP_REPO/doc s/notes.md"
+printf 't\n' > "$TEMP_REPO/doc s/target.md"
+git -C "$TEMP_REPO" add "doc s/notes.md" "doc s/target.md"
+NBPATH="$TEMP_REPO/doc$(printf '\302\240')s/notes.md"
+expect "pi: a write is checked under the exact spelling it creates" 2 "broken link" \
+  node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
+  "$ROOT/.pi/extensions/doc-links-guard.ts" "$TEMP_REPO" write "$NBPATH" '[x](target.md)' content
+expect "pi: an edit still follows the folded lookup" 2 "broken link" \
+  node --experimental-strip-types --no-warnings "$TEMP_DIR/pi-driver.mjs" \
+  "$ROOT/.pi/extensions/doc-links-guard.ts" "$TEMP_REPO" edit "$NBPATH" '[x](absent.md)' newText '[x](target.md)'
+rm -r "$TEMP_REPO/doc s"
 
 # A link farm must not overflow the git argv nor spawn a process per chunk:
 # 300 distinct resolvable targets pass.

@@ -13,13 +13,16 @@ Supported Markdown semantics (both check modes apply the same rules):
 - Image alt text is not scanned: a browser renders it as plain text, so a link
   inside alt text is not a link.
 - Content of raw-text HTML elements (script, style, textarea, title, xmp, iframe,
-  noembed, noframes, plaintext) is not scanned: browsers do not render it.
+  noembed, noframes, plaintext) is not scanned: browsers do not render it. HTML
+  ignores a self-closing slash on a non-void element, so `<script/>` opens the
+  raw-text body like `<script>` does.
 - A link destination ending in `/` requires a directory target.
 - HTML href/src attribute values are trimmed of surrounding ASCII whitespace
   before resolution, like a browser; spaces inside a target must be percent-encoded.
 - A Markdown symlink is an alias of its target: each in-repository physical
   document is scanned once, anchored at its canonical path, and a symlink whose
-  target leaves the checkout is not a source document.
+  target leaves the checkout is not a source document. Two directory-symlink
+  aliases of one target are both accepted spellings of its documents.
 - The parser's block-nesting limit (20) bounds the parse; a document deep enough
   to exhaust it cannot be validated and fails the run instead of passing silently.
 - Documents and diagnostics are UTF-8 on both stdin and stdout regardless of locale.
@@ -124,6 +127,12 @@ class HtmlLinks(HTMLParser):
         if self._raw:
             return
         self._read_attrs(tag, attrs)
+        # HTML ignores a self-closing slash on a non-void element: <script/> opens
+        # the element and its body stays raw until a real close tag, exactly like
+        # <script> (browsers, HTML5 tokenizer); html.parser skips its own CDATA
+        # mode for startend tags, so the raw tracking here is the only one
+        if tag in _RAW_TEXT_ELEMENTS:
+            self._raw = tag
 
     def handle_endtag(self, tag):
         if self._raw == tag:
@@ -293,12 +302,13 @@ def listed_paths(root, candidates=None):
         if not valid:
             return set()
         # a candidate may reach its document through a tracked directory symlink:
-        # query the resolved spelling too, then accept the original spelling when
-        # the resolution exists in the checkout
+        # query the resolved spelling too, then accept every original spelling when
+        # the resolution exists in the checkout — two aliases can share one target,
+        # and keeping only the first spelling would report the second broken
         for c in valid:
             resolved = _through_dir_symlinks(root, c)
             if resolved is not None and resolved != c and _spec_ok(resolved):
-                aliases.setdefault(resolved, c)
+                aliases.setdefault(resolved, []).append(c)
         specs = valid + sorted(aliases)
     try:
         if specs and len(specs) <= 128 and sum(len(os.fsencode(s)) + 1 for s in specs) < 32768:
@@ -321,11 +331,12 @@ def listed_paths(root, candidates=None):
         listed = {p for p in listed
                   if p in candidates or p in alias_keys or p.startswith(prefixes)
                   or p.startswith(alias_prefixes)}
-        for resolved, original in aliases.items():
+        for resolved, originals in aliases.items():
             if resolved in listed:
-                listed.add(original)
+                listed.update(originals)
             for other in [o for o in listed if o.startswith(resolved + "/")]:
-                listed.add(original + other[len(resolved):])
+                for original in originals:
+                    listed.add(original + other[len(resolved):])
     expanded = set()
     dir_links = []
     for name in listed:

@@ -55,7 +55,7 @@ def _interrupt_read(sock, expired, response):
             sock.close()
         except OSError:
             pass
-    else:
+    elif response is not None:
         try:
             response.close()
         except OSError:
@@ -65,42 +65,55 @@ def _interrupt_read(sock, expired, response):
 def download(url, algorithm, digest, budget=DOWNLOAD_BUDGET):
     """Check bytes before installing or unpacking anything from the response."""
     # the whole-download budget starts before urlopen: connection setup, redirects
-    # and response headers all spend it, not only the body read. The read loop
-    # re-checks the deadline between chunks and shrinks each read's socket timeout
-    # to the remaining budget, so a dripping transfer cannot outlast it.
+    # and response headers all spend it, not only the body read. The watchdog is
+    # armed before urlopen and the expiry is re-checked once the response exists, so
+    # setup spending past the budget fails the download. The watchdog cannot
+    # interrupt a stalled DNS resolution (no socket to close yet) — the timeout=30
+    # socket timeout bounds every phase after name resolution.
     deadline = time.monotonic() + budget
     expired = threading.Event()
-    with urlopen(url, timeout=30) as response:
+    holder = {}
+
+    def _watchdog():
+        _interrupt_read(holder.get("sock"), expired, holder.get("response"))
+
+    watchdog = threading.Timer(max(0.1, deadline - time.monotonic()), _watchdog)
+    watchdog.daemon = True
+    watchdog.start()
+    response = None
+    try:
+        response = urlopen(url, timeout=30)
         fp = getattr(response, "fp", None)
         sock = getattr(getattr(fp, "raw", None), "_sock", None)
-        watchdog = threading.Timer(max(0.1, deadline - time.monotonic()),
-                                   _interrupt_read, (sock, expired, response))
-        watchdog.daemon = True
-        watchdog.start()
-        try:
-            data = bytearray()
-            while len(data) <= ASSET_LIMIT:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise ValueError(f"download exceeded its {budget}s budget for {url}")
-                if sock is not None:
-                    try:
-                        sock.settimeout(min(30.0, remaining))
-                    except OSError:
-                        pass  # a non-socket body: the deadline checks still bound it
+        holder["sock"] = sock
+        holder["response"] = response
+        if expired.is_set() or time.monotonic() >= deadline:
+            raise ValueError(f"download exceeded its {budget}s budget for {url}")
+        data = bytearray()
+        while len(data) <= ASSET_LIMIT:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ValueError(f"download exceeded its {budget}s budget for {url}")
+            if sock is not None:
                 try:
-                    chunk = response.read(COMPARE_CHUNK)
-                except OSError as exc:
-                    # a mid-read failure the watchdog did not cause is a transfer
-                    # error, not a budget expiry
-                    if not expired.is_set():
-                        raise ValueError(f"download failed for {url}: {exc}") from exc
-                    raise ValueError(f"download exceeded its {budget}s budget for {url}") from exc
-                if not chunk:
-                    break
-                data.extend(chunk)
-        finally:
-            watchdog.cancel()
+                    sock.settimeout(min(30.0, remaining))
+                except OSError:
+                    pass  # a non-socket body: the deadline checks still bound it
+            try:
+                chunk = response.read(COMPARE_CHUNK)
+            except OSError as exc:
+                # a mid-read failure the watchdog did not cause is a transfer
+                # error, not a budget expiry
+                if not expired.is_set():
+                    raise ValueError(f"download failed for {url}: {exc}") from exc
+                raise ValueError(f"download exceeded its {budget}s budget for {url}") from exc
+            if not chunk:
+                break
+            data.extend(chunk)
+    finally:
+        watchdog.cancel()
+        if response is not None:
+            response.close()
     data = bytes(data)
     if len(data) > ASSET_LIMIT or hashlib.new(algorithm, data).digest() != digest:
         raise ValueError(f"size or digest mismatch for {url}")

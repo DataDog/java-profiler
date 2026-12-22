@@ -30,6 +30,8 @@ type Launcher = {
   // after its positional operands the launcher runs the remaining words as a
   // fresh command line (su, chroot, taskset, flock, nsenter, busybox)
   thenCommand?: boolean;
+  // the launcher's operand is shell source: watch passes its command to `sh -c`
+  operandShell?: boolean;
   long?: Record<string, "flag" | "value" | "optional">;
 };
 const LAUNCHERS: Record<string, Launcher> = {
@@ -49,7 +51,7 @@ const LAUNCHERS: Record<string, Launcher> = {
   nice: { flags: "0123456789", values: "n", long: { adjustment: "value" } },
   setsid: { flags: "cfw", values: "", long: { ctty: "flag", fork: "flag", wait: "flag" } },
   strace: { flags: "cCdDfFhikqrtTvVwxyYzZ", values: "abeEIoOpPsSuUX" },
-  watch: { flags: "bcCegprtwx", values: "nq", optional: "d", long: { interval: "value",
+  watch: { flags: "bcCegprtwx", values: "nq", optional: "d", operandShell: true, long: { interval: "value",
     differences: "optional", beep: "flag", color: "flag", chgexit: "flag", errexit: "flag",
     exec: "flag", "no-title": "flag", precise: "flag", equexit: "value" } },
   // the duration operand precedes the command
@@ -61,7 +63,9 @@ const LAUNCHERS: Record<string, Launcher> = {
   // command inside them is as real as a bare one.
   // login (-l) and zsh's -s are flags: an optional-value misreading ends the
   // short-group scan and hides a later -c
-  bash: { flags: "eirsuvxBl", values: "cO", shell: "c",
+  // -O takes an optional argument that getopt only accepts attached (-Oopt), so
+  // `bash -O -c 'rm y'` leaves -c as the option it is
+  bash: { flags: "eirsuvxBl", values: "c", optional: "O", shell: "c",
     long: { norc: "flag", noprofile: "flag", rcfile: "value", posix: "flag" } },
   sh: { flags: "eirsuvx", values: "c", shell: "c" },
   zsh: { flags: "efikrsvxCGs", values: "co", shell: "c" },
@@ -70,7 +74,7 @@ const LAUNCHERS: Record<string, Launcher> = {
   mksh: { flags: "eirsuvx", values: "c", shell: "c" },
   ash: { flags: "eirsuvx", values: "c", shell: "c" },
   yash: { flags: "eefgilnrsuvx", values: "c", shell: "c" },
-  fish: { flags: "dghiNnpqvV", values: "cC", shell: "cC",
+  fish: { flags: "ghiNnqvV", values: "cCdp", shell: "cC",
     shellLong: ["command", "init-command"],
     long: { command: "value", "init-command": "value", private: "flag" } },
   sudo: { flags: "bEHiKknsSvVA", values: "gpurtTu", assigns: true, optional: "lhD",
@@ -275,7 +279,10 @@ function decodeAnsiC(value: string): string | null {
         oct += digit;
         i++;
       }
-      out += String.fromCharCode(parseInt(oct, 8));
+      // \nnn is "the eight-bit character whose value is the octal value nnn":
+      // Bash masks the value to eight bits, so \400 decodes to NUL and truncates
+      // the value through the NUL rule below
+      out += String.fromCharCode(parseInt(oct, 8) & 0xff);
       continue;
     }
     const simple: Record<string, string> = { a: "\x07", b: "\b", e: "\x1b", E: "\x1b",
@@ -461,29 +468,58 @@ function decodeNestedAnsiC(value: string): string {
 function deniedShellString(value: string, denied: Set<string>): string | undefined {
   // a backslash-newline joins its line to the next before any split sees it
   const joined = decodeNestedAnsiC(value.replace(/\\\r?\n/g, ""));
-  for (const raw of joined.split(/[\s;&|<>(){}$`]+/)) {
-    let word = "";
-    let escaped = false;
-    for (const ch of raw) {
-      if (escaped) {
-        word += ch;
-        escaped = false;
-        continue;
-      }
-      if (ch === "\\") {
-        escaped = true;
-        continue;
-      }
-      if (ch === "'" || ch === '"' || ch === "`") continue;
-      word += ch;
-    }
-    if (escaped) word += "\\";
-    if (!word) continue;
+  let word = "";
+  let quote: "'" | '"' | null = null;
+  const check = (): string | undefined => {
+    if (!word) return undefined;
     const command = basename(word);
-    if (denied.has(word)) return word;
-    if (denied.has(command)) return command;
+    return denied.has(word) ? word : denied.has(command) ? command : undefined;
+  };
+  for (let i = 0; i < joined.length; i++) {
+    const ch = joined[i]!;
+    // Separators (including `$` and backticks, whose substitutions stay opaque)
+    // always split, quoted or not — the conservative side is the over-block. Quote
+    // removal and backslash unescaping happen during the scan instead of after the
+    // split, so an escaped separator joins the one word Bash would run.
+    if (/[\s;&|<>(){}$`]/.test(ch)) {
+      const hit = check();
+      if (hit) return hit;
+      word = "";
+      continue;
+    }
+    if (ch === "\\") {
+      // single quotes keep backslashes literal; anywhere else the escaped
+      // character joins the word, even when it is a separator or a quote
+      if (quote === "'") {
+        word += "\\";
+        continue;
+      }
+      const next = joined[i + 1];
+      if (next === undefined) {
+        word += "\\";
+        continue;
+      }
+      word += next;
+      i++;
+      continue;
+    }
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      else word += ch;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '"') quote = null;
+      else word += ch;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    word += ch;
   }
-  return undefined;
+  return check();
 }
 
 function deniedCall(args: Word[], denied: Set<string>): string | undefined {
@@ -596,6 +632,15 @@ function deniedCall(args: Word[], denied: Set<string>): string | undefined {
         // recursion parses it through the same launcher table (strictly smaller
         // argument list, so it terminates)
         if (spec.thenCommand) return deniedCall(args.slice(i), denied);
+        // watch runs its operand through sh -c: the operand text is shell source
+        if (spec.operandShell) {
+          for (const w of args.slice(i)) {
+            const raw = literal(w.parts);
+            if (raw === null) continue; // computed operand outside the floor
+            const hit = deniedShellString(raw, denied);
+            if (hit) return hit;
+          }
+        }
         break;
       }
       // the positional itself can name the command (busybox rm): check it as a word
