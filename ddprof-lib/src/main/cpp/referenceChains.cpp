@@ -479,6 +479,33 @@ void ReferenceChainTracker::stop() {
     _static_anchor_own_class_tags.clear();
     _static_anchor_indexed_count = 0;
     _indexed_zero_class_tag_count = 0;
+    // Member scratch vectors too: per the native AGENTS recording-lifecycle rule,
+    // recording-scoped memory is freed at stop(); a recording with reference chains
+    // disabled afterwards must not retain this search's scratch peak. Reuse between
+    // passes is preserved - only the recording boundary drops the capacity.
+    _gotw_batch_scratch.clear();
+    _gotw_batch_scratch.shrink_to_fit();
+    _leak_picks_scratch.clear();
+    _leak_picks_scratch.shrink_to_fit();
+    _fresh_picks_scratch.clear();
+    _fresh_picks_scratch.shrink_to_fit();
+    _container_picks_scratch.clear();
+    _container_picks_scratch.shrink_to_fit();
+    _other_picks_scratch.clear();
+    _other_picks_scratch.shrink_to_fit();
+    _fresh_spent_scratch.clear();
+    _fresh_spent_scratch.shrink_to_fit();
+    _leak_spent_scratch.clear();
+    _leak_spent_scratch.shrink_to_fit();
+    _dead_tags_scratch.clear();
+    _dead_tags_scratch.shrink_to_fit();
+    _evict_scratch.clear();
+    _evict_scratch.shrink_to_fit();
+    _erase_scratch.clear();
+    _erase_scratch.shrink_to_fit();
+    _served_scratch.clear();
+    _served_scratch.shrink_to_fit();
+    _static_anchor_fresh_queue_scratch.release();
   }
 
   // Do not disable GC notifications here - LivenessTracker follows the same rule: the JVMTI env
