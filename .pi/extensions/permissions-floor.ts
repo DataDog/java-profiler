@@ -652,11 +652,16 @@ function deniedCall(args: Word[], denied: Set<string>): string | undefined {
           }
           return deniedCall([litWord("env"), ...split.map(litWord), ...rest], denied);
         }
-        if (spec.execOptions && [...word.slice(word.startsWith("--") ? 2 : 1)]
-            .some((c) => spec.execOptions!.includes(c))) {
+        if (spec.execOptions) {
           // watch -x, -xt and --exec all switch the operand to a direct argument
-          // vector; the flag char is lost from group and long-option keys
-          execMode = true;
+          // vector; the flag char is lost from group keys, and the long name must
+          // match exactly rather than as a character run (--exact is not --exec)
+          const cluster = word.startsWith("--") ? "" : word.slice(1).split("=", 1)[0]!;
+          const longName = word.startsWith("--") ? word.slice(2).split("=", 1)[0]! : "";
+          if ((cluster !== "" && [...cluster].some((c) => spec.flags.includes(c) && spec.execOptions!.includes(c))) ||
+              (longName !== "" && spec.execOptions.includes(longName))) {
+            execMode = true;
+          }
         }
         if ((spec.shell?.includes(option.key ?? "") ||
              (spec.shellLong?.includes(option.key ?? "") ?? false)) && option.key) {
