@@ -3,9 +3,9 @@ layout: default
 title: glibc-arm64-openj9-jdk8
 ---
 
-## glibc-arm64-openj9-jdk8 - ❌ FAIL
+## glibc-arm64-openj9-jdk8 - ✅ PASS
 
-**Date:** 2026-12-22 05:41:58 EST
+**Date:** 2026-12-22 05:56:45 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: glibc-arm64-openj9-jdk8
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 18 |
-| CPU Cores (end) | 18 |
+| CPU Cores (start) | 30 |
+| CPU Cores (end) | 30 |
 | Throttling | 0% |
 
 ### Test Results
@@ -34,40 +34,40 @@ title: glibc-arm64-openj9-jdk8
 | Threads | 5 |
 | Allocations | 0 |
 
-#### Scenario 2: Tracer+Profiler ❌
+#### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
-| Status | FAIL |
-| CPU Samples | 1 |
-| Sample Rate | 0.02/sec |
-| Health Score | 1% |
-| Threads | 1 |
+| Status | PASS |
+| CPU Samples | 16 |
+| Sample Rate | 0.27/sec |
+| Health Score | 17% |
+| Threads | 7 |
 | Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (1 unique values: 18-18 cores)</summary>
+<summary>CPU Timeline (1 unique values: 30-30 cores)</summary>
 
 ```
-1797935866 18
-1797935871 18
-1797935876 18
-1797935881 18
-1797935886 18
-1797935891 18
-1797935896 18
-1797935901 18
-1797935906 18
-1797935911 18
-1797935916 18
-1797935921 18
-1797935926 18
-1797935931 18
-1797935936 18
-1797935941 18
-1797935946 18
-1797935951 18
-1797935956 18
-1797935961 18
+1797936701 30
+1797936706 30
+1797936711 30
+1797936716 30
+1797936721 30
+1797936726 30
+1797936731 30
+1797936736 30
+1797936741 30
+1797936746 30
+1797936751 30
+1797936756 30
+1797936761 30
+1797936766 30
+1797936771 30
+1797936776 30
+1797936781 30
+1797936786 30
+1797936791 30
+1797936796 30
 ```
 </details>
 
