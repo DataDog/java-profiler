@@ -499,6 +499,7 @@ function deniedShellString(value: string, denied: Set<string>): string | undefin
   };
   for (let i = 0; i < joined.length; i++) {
     const ch = joined[i]!;
+    const prev = i > 0 ? joined[i - 1]! : "";
     if (comment) {
       // a Bash comment runs to the end of its line and cannot contain quotes,
       // so an apostrophe in one must not carry quote state to the next line
@@ -515,8 +516,11 @@ function deniedShellString(value: string, denied: Set<string>): string | undefin
       word = "";
       continue;
     }
-    // '#' opens a comment only at the start of an unquoted word
-    if (quote === null && !word && ch === "#") {
+    // '#' opens a comment only at the start of an unquoted word that Bash also
+    // treats as a word start — after whitespace or at the string start. `$` and
+    // the other opaque separators also leave the word empty ($#, ${#x}), and
+    // treating their '#' as a comment would hide the rest of the line.
+    if (quote === null && !word && ch === "#" && (prev === "" || /[\s]/.test(prev))) {
       comment = true;
       continue;
     }
