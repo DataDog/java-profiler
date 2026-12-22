@@ -127,53 +127,104 @@ if [ ! -f "${DD_AGENT_JAR}" ]; then
 fi
 
 CHAOS_JAR="${ROOT}/ddprof-stresstest/build/libs/chaos.jar"
-# A stamp marks a jar this harness built to completion. A jar found at startup
-# (artifact pipeline or an earlier completed run) is trusted; stamp writes are
-# best-effort so a read-only checkout can still reuse a prebuilt jar.
 CHAOS_JAR_READY="${CHAOS_JAR}.ok"
+
+stamp_chaos_jar() {
+  # Stamp writes are best-effort so a read-only checkout can reuse a prebuilt jar.
+  { : > "${CHAOS_JAR_READY}"; } 2>/dev/null
+}
+
+discard_chaos_jar() {
+  if ! rm -f "${CHAOS_JAR}" "${CHAOS_JAR_READY}"; then
+    echo "FAIL:could not discard chaos.jar or its readiness stamp" >&2
+    return 1
+  fi
+}
+
+forward_chaos_build_signal() {
+  if [ -z "$build_signal" ]; then
+    build_signal=$1
+    signal_status=$2
+  fi
+  wait_interrupted=1
+  if [ -n "$build_pid" ]; then
+    kill -s "$1" -- "-$build_pid" 2>/dev/null || :
+  fi
+}
+
+build_chaos_jar() {
+  local build_pid= build_signal= signal_status=0 wait_interrupted=0 status shell_flags=$-
+  trap 'forward_chaos_build_signal INT 130' INT
+  trap 'forward_chaos_build_signal TERM 143' TERM
+  # Job control gives Gradle its own process group, including any single-use JVM.
+  set -m
+  (
+    cd "${ROOT}" || exit 1
+    if [ -n "$1" ]; then
+      export GRADLE_OPTS="${GRADLE_OPTS:+$GRADLE_OPTS }$1"
+    fi
+    # Do not leave a Gradle daemon competing with the chaos JVM for cgroup memory.
+    exec ./gradlew :ddprof-stresstest:chaosJar -q --no-daemon
+  ) &
+  build_pid=$!
+  case "$shell_flags" in *m*) ;; *) set +m ;; esac
+  if [ -n "$build_signal" ]; then
+    # A trap can run between launching Gradle and capturing $!.
+    forward_chaos_build_signal "$build_signal" "$signal_status"
+  fi
+  while :; do
+    wait_interrupted=0
+    wait "$build_pid"
+    status=$?
+    # A trapped signal can interrupt wait before Gradle has stopped writing.
+    [ "$wait_interrupted" = 1 ] || break
+  done
+  trap - INT TERM
+  if [ "$signal_status" -ne 0 ]; then
+    return "$signal_status"
+  fi
+  return "$status"
+}
+
+settle_chaos_build() {
+  if [ "$rc" -ge 128 ]; then
+    # Preserve the cancellation status even if cleanup also fails.
+    discard_chaos_jar || :
+    echo "FAIL:chaos.jar build killed by signal $((rc - 128))" >&2
+    exit "$rc"
+  fi
+  if [ "$rc" -ne 0 ]; then
+    discard_chaos_jar || exit 1
+  elif [ -f "${CHAOS_JAR}" ]; then
+    chaos_jar_ready=1
+    stamp_chaos_jar
+  else
+    echo "chaos.jar build exited 0 without producing ${CHAOS_JAR}" >&2
+  fi
+}
+
 chaos_jar_ready=0
-if [ -f "${CHAOS_JAR}" ]; then
-  chaos_jar_ready=1
-  [ -f "${CHAOS_JAR_READY}" ] || { : > "${CHAOS_JAR_READY}"; } 2>/dev/null
-else
-  rm -f "${CHAOS_JAR_READY}" 2>/dev/null
-fi
 rc=0
-if [ "$chaos_jar_ready" = 0 ]; then
-  echo "chaos.jar not present — building inline"
-  # --no-daemon: a lingering Gradle daemon shares this container's cgroup with
-  # the chaos JVM we're about to launch and eats into the same memory ceiling
-  # the MemoryGovernor is trying to protect.
-  build_chaos_jar() {
-    ( cd "${ROOT}"
-      if [ -n "$1" ]; then
-        export GRADLE_OPTS="${GRADLE_OPTS:+$GRADLE_OPTS }$1"
-      fi
-      exec ./gradlew :ddprof-stresstest:chaosJar -q --no-daemon )
-  }
-  # A failed or signal-killed build can leave a truncated jar: delete it and
-  # its stamp so readiness always means a completed build.
-  discard_chaos_jar() {
-    rm -f "${CHAOS_JAR}" "${CHAOS_JAR_READY}"
-  }
-  # Settles one attempt: a signal propagates, a failure discards the output,
-  # and only a zero exit that produced the jar counts as ready.
-  settle_chaos_build() {
-    if [ "$rc" -ge 128 ]; then
-      # An operator cancel: retrying would second-guess it.
-      discard_chaos_jar
-      echo "FAIL:chaos.jar build killed by signal $((rc - 128))" >&2
-      exit "$rc"
+if [ -f "${CHAOS_JAR}" ]; then
+  if [ -f "${CHAOS_JAR_READY}" ]; then
+    chaos_jar_ready=1
+  else
+    # An unstamped JAR can be a prebuilt artifact or a killed Gradle build.
+    if ! command -v unzip >/dev/null 2>&1; then
+      echo "FAIL:unzip is required to validate the unstamped chaos.jar" >&2
+      exit 1
     fi
-    if [ "$rc" -ne 0 ]; then
-      discard_chaos_jar
-    elif [ -f "${CHAOS_JAR}" ]; then
+    if unzip -tq "${CHAOS_JAR}" >/dev/null 2>&1; then
       chaos_jar_ready=1
-      { : > "${CHAOS_JAR_READY}"; } 2>/dev/null
+      stamp_chaos_jar
     else
-      echo "chaos.jar build exited 0 without producing ${CHAOS_JAR}" >&2
+      echo "Ignoring invalid unstamped chaos.jar" >&2
     fi
-  }
+  fi
+fi
+if [ "$chaos_jar_ready" = 0 ]; then
+  discard_chaos_jar || exit 1
+  echo "chaos.jar not present — building inline"
   build_chaos_jar "" || rc=$?
   settle_chaos_build
 fi
