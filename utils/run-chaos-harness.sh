@@ -188,19 +188,31 @@ if [ "$chaos_jar_ready" = 0 ] && [ "$rc" -ne 0 ]; then
   # (never in JAVA_TOOL_OPTIONS), relative to the build's working directory.
   gradle_launcher_jvm_options() {
     local src tok argfile
-    local -a toks
     for src in JAVA_TOOL_OPTIONS JDK_JAVA_OPTIONS JAVA_OPTS GRADLE_OPTS; do
-      read -r -a toks <<< "${!src:-}"
-      for tok in "${toks[@]}"; do
-        if [ "$src" != JAVA_TOOL_OPTIONS ] && [[ "$tok" == @[!@]* ]]; then
-          argfile="${tok#@}"
-          case "$argfile" in /*) ;; *) argfile="${ROOT}/${argfile}" ;; esac
-          [ -f "$argfile" ] && grep -v '^[[:space:]]*#' "$argfile" | tr -s '[:space:]' '\n'
-        else
+      if [ "$src" = JAVA_OPTS ] || [ "$src" = GRADLE_OPTS ]; then
+        # gradlew resolves these through shell eval: quotes collapse into
+        # single tokens, so quoted values with spaces stay intact.
+        eval "set -- ${!src:-}"
+        for tok in "$@"; do
+          case "$tok" in
+            @[!@]*)
+              argfile="${tok#@}"
+              case "$argfile" in /*) ;; *) argfile="${ROOT}/${argfile}" ;; esac
+              # Strip # comments (inline and full-line): a commented jvmargs
+              # in an argfile must never read as a pin.
+              [ -f "$argfile" ] && sed 's/[[:space:]]*#.*$//' "$argfile" | grep -v '^[[:space:]]*$'
+              ;;
+            *) printf '%s\n' "$tok" ;;
+          esac
+        done
+      else
+        # JATO/JDK_JAVA_OPTIONS are whitespace-split by the JVM; no quote or
+        # argfile processing happens before the split.
+        for tok in ${!src:-}; do
           printf '%s\n' "$tok"
-        fi
-      done
-    done | sed "s/^[\"']//; s/[\"']\$//"
+        done
+      fi
+    done
   }
   LAUNCHER_OPTS=$(gradle_launcher_jvm_options)
   # Option-anchored: a value that merely mentions the key is not a pin.
@@ -209,10 +221,20 @@ if [ "$chaos_jar_ready" = 0 ] && [ "$rc" -ne 0 ]; then
   fi
   # The wrapper honors -Dgradle.user.home ahead of GRADLE_USER_HOME; a relative
   # home resolves against the build's working directory (${ROOT}).
-  GH=$(printf '%s\n' "$LAUNCHER_OPTS" | sed -n 's/^-Dgradle\.user\.home=//p' | tail -n 1)
-  GH="${GH:-${GRADLE_USER_HOME:-$HOME/.gradle}}"
-  case "$GH" in /*) ;; *) GH="${ROOT}/${GH}" ;; esac
-  for props in "${ROOT}/gradle.properties" "${GH}/gradle.properties"; do
+  # The wrapper honors -Dgradle.user.home ahead of GRADLE_USER_HOME, and a
+  # systemProp.gradle.user.home in the project properties selects a home too.
+  # Scan every candidate: a pin in any of them means no override.
+  GH_LIST=$(printf '%s\n' "$LAUNCHER_OPTS" | sed -n 's/^-Dgradle\.user\.home=//p')
+  GH_LIST="$GH_LIST ${GRADLE_USER_HOME:-$HOME/.gradle}"
+  GH_LIST="$GH_LIST $(sed -n 's/^systemProp\.gradle\.user\.home=//p' "${ROOT}/gradle.properties" 2>/dev/null)"
+  for props in "${ROOT}/gradle.properties"; do
+    : # the project properties are scanned in their own right, not just for systemProp
+  done
+  for GH in $GH_LIST; do
+    case "$GH" in /*) ;; *) GH="${ROOT}/${GH}" ;; esac
+    GH_LIST_FILES="$GH_LIST_FILES ${GH}/gradle.properties"
+  done
+  for props in "${ROOT}/gradle.properties" $GH_LIST_FILES; do
     # Key-anchored: '#'/'!' comment lines and values mentioning the key never match.
     if [ -f "$props" ] && grep -qE '^[[:space:]]*org\.gradle\.jvmargs([[:space:]]*[=:]|[[:space:]]|$)' "$props" 2>/dev/null; then
       PINNED_JVMARGS=1

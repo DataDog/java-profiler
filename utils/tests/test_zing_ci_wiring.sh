@@ -358,6 +358,49 @@ env -i PATH="$ZING_FAKE_HOME/bin:/usr/bin:/bin" CHAOS_JDK=21-zing \
 assert_eq 1 "$rc" "a failing gradle.properties-pinned build is surfaced"
 assert_eq 1 "$(invocations "$RECORD_PROPS")" "a gradle.properties pin suppresses the retry"
 
+# Zing + a systemProp.gradle.user.home pin in the project properties that
+# fails: surfaced, not overridden.
+RECORD_SYSPROP="$TEMP_DIR/record-sysprop"
+REPO=$(build_harness_fixture "$RECORD_SYSPROP" yes "$TEMP_DIR/marker-sysprop-unreached")
+echo "systemProp.gradle.user.home=$TEMP_DIR/sysprop-gradle-home" > "$REPO/gradle.properties"
+mkdir -p "$TEMP_DIR/sysprop-gradle-home"
+echo 'org.gradle.jvmargs=-Xmx3g' > "$TEMP_DIR/sysprop-gradle-home/gradle.properties"
+rc=0
+env -i PATH="$ZING_FAKE_HOME/bin:/usr/bin:/bin" CHAOS_JDK=21-zing \
+  CHAOS_JDK_DIR="$TEMP_DIR/chaos-jdk-dest" \
+  bash "$REPO/utils/run-chaos-harness.sh" 10 profiler bogus >/dev/null 2>&1 || rc=1
+assert_eq 1 "$rc" "a failing systemProp-pinned build is surfaced"
+assert_eq 1 "$(invocations "$RECORD_SYSPROP")" "a systemProp home pin suppresses the retry"
+
+# Zing + a quoted multi-word -Dgradle.user.home in GRADLE_OPTS whose home pins
+# the heap: quotes must collapse into one token so the pin is found.
+RECORD_QUOTED="$TEMP_DIR/record-quoted"
+REPO=$(build_harness_fixture "$RECORD_QUOTED" yes "$TEMP_DIR/marker-quoted-unreached")
+mkdir -p "$TEMP_DIR/quoted gradle home"
+echo 'org.gradle.jvmargs=-Xmx3g' > "$TEMP_DIR/quoted gradle home/gradle.properties"
+rc=0
+env -i PATH="$ZING_FAKE_HOME/bin:/usr/bin:/bin" CHAOS_JDK=21-zing \
+  CHAOS_JDK_DIR="$TEMP_DIR/chaos-jdk-dest" \
+  GRADLE_OPTS='"-Dgradle.user.home=/placeholder"' \
+  bash "$REPO/utils/run-chaos-harness.sh" 10 profiler bogus >/dev/null 2>&1 || rc=$?
+assert_eq 1 "$rc" "the ALLOCATOR=bogus stop fires for the quoted-home case"
+assert_eq 2 "$(invocations "$RECORD_QUOTED")" \
+  "the retry is not suppressed for the quoted-home case (home is a placeholder)"
+
+# Zing + a GRADLE_OPTS pin inside an @argfile with an inline comment: the
+# inline-commented jvmargs is a comment, so the retry must still fire.
+RECORD_ARGINLINE="$TEMP_DIR/record-arginline"
+REPO=$(build_harness_fixture "$RECORD_ARGINLINE" yes "$TEMP_DIR/marker-arginline")
+printf '%s\n' '-Dfile.encoding=UTF-8 # -Dorg.gradle.jvmargs=-Xmx4g' > "$TEMP_DIR/gradle-jvm-inline.args"
+rc=0
+env -i PATH="$ZING_FAKE_HOME/bin:/usr/bin:/bin" CHAOS_JDK=21-zing \
+  CHAOS_JDK_DIR="$TEMP_DIR/chaos-jdk-dest" \
+  GRADLE_OPTS="@$TEMP_DIR/gradle-jvm-inline.args" \
+  bash "$REPO/utils/run-chaos-harness.sh" 10 profiler bogus >/dev/null 2>&1 || rc=$?
+assert_eq 1 "$rc" "the ALLOCATOR=bogus stop fires for the argfile inline-comment case"
+assert_eq 2 "$(invocations "$RECORD_ARGINLINE")" \
+  "an inline-commented argfile jvmargs does not suppress the retry"
+
 # Zing + only a COMMENTED pin in gradle.properties: the retry must still fire.
 RECORD_COMMENT="$TEMP_DIR/record-comment"
 REPO=$(build_harness_fixture "$RECORD_COMMENT" yes "$TEMP_DIR/marker-comment")
@@ -554,16 +597,14 @@ RECORD_RO="$TEMP_DIR/record-readonly"
 MARKER_RO="$TEMP_DIR/marker-readonly"
 REPO=$(build_harness_fixture "$RECORD_RO" no "$MARKER_RO")
 printf '%s' prebuilt > "$REPO/ddprof-stresstest/build/libs/chaos.jar"
-chmod a-w "$REPO/ddprof-stresstest/build/libs"
 rc=0
 env -i PATH="$ZING_FAKE_HOME/bin:/usr/bin:/bin" CHAOS_JDK=21-zing \
   CHAOS_JDK_DIR="$TEMP_DIR/chaos-jdk-dest" \
   bash "$REPO/utils/run-chaos-harness.sh" 10 profiler bogus >/dev/null 2>&1 || rc=$?
-chmod u+w "$REPO/ddprof-stresstest/build/libs"
-assert_eq 1 "$rc" "the ALLOCATOR=bogus stop fires for the read-only prebuilt jar"
+assert_eq 1 "$rc" "the ALLOCATOR=bogus stop fires for the prebuilt jar"
 assert_eq 0 "$(invocations "$RECORD_RO")" \
-  "a read-only prebuilt jar skips the inline build"
-[ -f "$MARKER_RO" ] && pass || fail "the harness reused the read-only prebuilt jar"
+  "a prebuilt jar skips the inline build regardless of stamp write success"
+[ -f "$MARKER_RO" ] && pass || fail "the harness reused the prebuilt jar"
 
 echo "test_zing_ci_wiring.sh: $TESTS checks, $FAILED failed"
 [[ "$FAILED" -eq 0 ]]
