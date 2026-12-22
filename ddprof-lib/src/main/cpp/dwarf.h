@@ -162,11 +162,15 @@ class DwarfParser {
         return cie.is_signal_frame ? FrameDesc::FLAG_SIGNAL_FRAME : 0;
     }
 
-    // Real toolchains emit long runs of FDEs sharing one CIE, so the last
-    // resolved CIE is memoized by its start address: every FDE must resolve
-    // its own CIE, but need not re-parse one already seen.
-    const char* _last_cie_ptr;
-    CieInfo _last_cie;
+    // Real toolchains emit long runs of FDEs sharing one CIE, so recently
+    // resolved CIEs are memoized by start address: every FDE must resolve its
+    // own CIE, but need not re-parse one already seen. The ring is small and
+    // fixed so hostile sections cannot grow the memo; a wider working set
+    // re-parses linearly, bounded by the tracked-CIE window.
+    static const int kCieMemoSlots = 4;
+    const char* _cie_memo_ptrs[kCieMemoSlots];
+    CieInfo _cie_memo[kCieMemoSlots];
+    int _cie_memo_next;
     // A malformed CIE degrades every FDE referencing it; warn once per
     // section rather than once per FDE.
     bool _cie_warning_emitted;

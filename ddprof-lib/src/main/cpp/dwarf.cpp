@@ -124,8 +124,10 @@ void DwarfParser::init(const char *name, const char *image_base, const char *ima
   _prev = NULL;
 
   _linked_frame_size = -1;
-  _last_cie_ptr = NULL;
-  _last_cie = defaultCieInfo();
+  _cie_memo_next = 0;
+  for (int i = 0; i < kCieMemoSlots; i++) {
+    _cie_memo_ptrs[i] = NULL;
+  }
   _cie_warning_emitted = false;
   _untracked_cie_starts = 0;
 }
@@ -399,8 +401,10 @@ DwarfParser::CieInfo DwarfParser::parseCie() {
 
 // Resolves (and memoizes) the CIE at `cie_ptr`. Leaves _ptr untouched.
 DwarfParser::CieInfo DwarfParser::resolveCie(const char *cie_ptr) {
-  if (cie_ptr == _last_cie_ptr) {
-    return _last_cie;
+  for (int i = 0; i < kCieMemoSlots; i++) {
+    if (cie_ptr == _cie_memo_ptrs[i]) {
+      return _cie_memo[i];
+    }
   }
 
   const char *saved_ptr = _ptr;
@@ -408,8 +412,10 @@ DwarfParser::CieInfo DwarfParser::resolveCie(const char *cie_ptr) {
   CieInfo cie = parseCie();
   _ptr = saved_ptr;
 
-  _last_cie_ptr = cie_ptr;
-  _last_cie = cie;
+  int slot = _cie_memo_next;
+  _cie_memo_next = (slot + 1) % kCieMemoSlots;
+  _cie_memo_ptrs[slot] = cie_ptr;
+  _cie_memo[slot] = cie;
 
   if (!cie.valid && !_cie_warning_emitted) {
     _cie_warning_emitted = true;
