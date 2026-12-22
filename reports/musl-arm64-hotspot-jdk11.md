@@ -5,7 +5,7 @@ title: musl-arm64-hotspot-jdk11
 
 ## musl-arm64-hotspot-jdk11 - ✅ PASS
 
-**Date:** 2026-12-22 07:16:48 EST
+**Date:** 2026-12-22 07:31:57 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: musl-arm64-hotspot-jdk11
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 92 |
-| Sample Rate | 1.53/sec |
-| Health Score | 96% |
-| Threads | 11 |
-| Allocations | 64 |
+| CPU Samples | 100 |
+| Sample Rate | 1.67/sec |
+| Health Score | 104% |
+| Threads | 9 |
+| Allocations | 54 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 23 |
-| Sample Rate | 0.38/sec |
-| Health Score | 24% |
+| CPU Samples | 29 |
+| Sample Rate | 0.48/sec |
+| Health Score | 30% |
 | Threads | 8 |
-| Allocations | 18 |
+| Allocations | 15 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 64-64 cores)</summary>
 
 ```
-1797941489 64
-1797941494 64
-1797941499 64
-1797941504 64
-1797941509 64
-1797941514 64
-1797941520 64
-1797941525 64
-1797941530 64
-1797941535 64
-1797941540 64
-1797941545 64
-1797941550 64
-1797941555 64
-1797941560 64
-1797941565 64
-1797941570 64
-1797941575 64
-1797941580 64
-1797941585 64
+1797942419 64
+1797942424 64
+1797942429 64
+1797942434 64
+1797942439 64
+1797942444 64
+1797942449 64
+1797942454 64
+1797942459 64
+1797942464 64
+1797942469 64
+1797942474 64
+1797942479 64
+1797942484 64
+1797942489 64
+1797942494 64
+1797942499 64
+1797942504 64
+1797942509 64
+1797942514 64
 ```
 </details>
 
