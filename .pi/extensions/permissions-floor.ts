@@ -63,9 +63,11 @@ const LAUNCHERS: Record<string, Launcher> = {
   // command inside them is as real as a bare one.
   // login (-l) and zsh's -s are flags: an optional-value misreading ends the
   // short-group scan and hides a later -c
-  // -O takes an optional argument that getopt only accepts attached (-Oopt), so
-  // `bash -O -c 'rm y'` leaves -c as the option it is
-  bash: { flags: "eirsuvxBl", values: "c", optional: "O", shell: "c",
+  // -O takes the NEXT argv word as the shopt name (bash's own parser, not getopt:
+  // `bash -O globstar -c cmd` works, the attached `-Oglobstar` is a parse error),
+  // so the value word is consumed here. `bash -O -c cmd` then errors out on the
+  // invalid shopt name and runs nothing, which matches consuming -c as the value.
+  bash: { flags: "eirsuvxBl", values: "cO", shell: "c",
     long: { norc: "flag", noprofile: "flag", rcfile: "value", posix: "flag" } },
   sh: { flags: "eirsuvx", values: "c", shell: "c" },
   zsh: { flags: "efikrsvxCGs", values: "co", shell: "c" },

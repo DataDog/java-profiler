@@ -132,7 +132,8 @@ for c in "bash -c 'grep rm file'" "bash -c 'echo rm && echo done'" "fish -C 'rm 
          "su --command 'rm y'" "su --session-command='rm y'" \
          "bash --debug -c 'rm y'" "bash --debug eval 'rm y'" \
          "bash -c \$'rm\\0ls'" "su -c \$'rm\\0x'" \
-         "bash -O -c 'rm y'" "bash -Oautocd -c 'rm y'" \
+         "bash -O -c \$'rm\\0ls'" "su -c \$'rm\\0x'" \
+         "bash -O globstar -c 'rm y'" \
          "fish -p log -c 'rm y'" "fish -d iotrace -c 'rm y'" \
          "watch 'rm y'" "watch -n 2 'rm y'" "watch -d 'rm y'" \
          "bash -c 'r\\m y'" "bash -c \$'\\162m y'"; do
@@ -144,7 +145,8 @@ done
 # An escaped separator joins the one word Bash would run: 'rm\ -rf /' names the
 # command "rm -rf", which Bash does not find, so blocking it would only over-block.
 for c in "bash -c 'rm\\ -rf /'" "bash -c \$'\\400; rm y'" \
-         "bash -O" "fish -p log -c 'ls -la'" "watch 'ls -la'" "watch -t df"; do
+         "bash -O" "bash -O -c 'rm y'" \
+         "fish -p log -c 'ls -la'" "watch 'ls -la'" "watch -t df"; do
   expect "floor allows the word Bash would run: $c" 0 "" pi_hook bash "$c"
 done
 # --- positional launchers must check the program they run ---
