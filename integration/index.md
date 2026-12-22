@@ -13,6 +13,23 @@ Tests dd-trace-java compatibility with ddprof across multiple JDK versions and p
 
 <details markdown="1">
 <summary>
+<strong>2026-12-22 16:00</strong> | ✅ | main | Pipeline [#163694820](https://gitlab.ddbuild.io/DataDog/java-profiler/-/pipelines/163694820)
+</summary>
+
+**Version:** unknown
+**Commit:** bfdd28ac
+
+| Metric | Value |
+|--------|-------|
+| Jobs | 34 |
+| Passed | 34 |
+| Failed | 0 |
+| Quarantined (non-gating) | 0 |
+
+</details>
+
+<details markdown="1">
+<summary>
 <strong>2026-12-22 15:45</strong> | ✅ | main | Pipeline [#163688047](https://gitlab.ddbuild.io/DataDog/java-profiler/-/pipelines/163688047)
 </summary>
 
@@ -161,25 +178,6 @@ Tests dd-trace-java compatibility with ddprof across multiple JDK versions and p
 | Passed | 0 |
 | Failed | 0 |
 | Quarantined (non-gating) | 0 |
-
-</details>
-
-<details markdown="1">
-<summary>
-<strong>2026-12-22 12:48</strong> | ⚠️ | main | Pipeline [#163614582](https://gitlab.ddbuild.io/DataDog/java-profiler/-/pipelines/163614582)
-</summary>
-
-**Version:** unknown
-**Commit:** 6532216c
-
-| Metric | Value |
-|--------|-------|
-| Jobs | 34 |
-| Passed | 33 |
-| Failed | 1 |
-| Quarantined (non-gating) | 0 |
-
-**Failed Configs:** musl-arm64-hotspot-jdk8
 
 </details>
 
