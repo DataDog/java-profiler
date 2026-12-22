@@ -751,6 +751,47 @@ TEST_F(ReferenceChainsBfsTest, RestartSearchEpochWrapClearsAnchorSidecar) {
     EXPECT_FALSE(ReferenceChainsTestAccessor::anchorIndexContainsForTest(first));
 }
 
+// The retain bound is a strict `>`: a sidecar of exactly STATIC_ANCHOR_SIDECAR_RETAIN_SLOTS
+// slots keeps its storage across restartSearch() (only the epoch bump invalidates the slots),
+// while one slot past the bound is cleared and shrunk. RestartSearchReleasesOversizedAnchorSidecar
+// covers the small-span and far-past-bound cases; this pins the exact boundary values. The slot
+// count is driven to the exact boundary from an empty vector - admission growth doubles the
+// vector, so an oversized tag never lands one slot past the bound on its own.
+TEST_F(ReferenceChainsBfsTest, RestartSearchRetainBoundIsStrictlyGreaterThan) {
+    Arguments args;
+    ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=1000"));
+    ReferenceChainTracker *tracker = ReferenceChainTracker::instance();
+    ReferenceChainsTestAccessor::TrackerStopGuard stop_guard;
+    ASSERT_FALSE(tracker->start(args));
+
+    const size_t retain = ReferenceChainsTestAccessor::kStaticAnchorSidecarRetainSlots;
+    // A sidecar of exactly `retain` slots sits ON the bound: kept (a `>=` bound would clear it).
+    ReferenceChainsTestAccessor::addToStaticAnchorIndexForTest(
+        (jlong)retain, 555, JVMTI_HEAP_REFERENCE_STATIC_FIELD);
+    ASSERT_EQ(retain, ReferenceChainsTestAccessor::staticAnchorSidecarSizeForTest());
+
+    ReferenceChainsTestAccessor::restartSearchForTest();
+    EXPECT_EQ(retain, ReferenceChainsTestAccessor::staticAnchorSidecarSizeForTest())
+        << "a span of exactly the retain bound must keep its slots";
+
+    // Empty the sidecar (an oversized span releases at the restart) so the next admission grows
+    // the vector to its exact tag span.
+    ReferenceChainsTestAccessor::addToStaticAnchorIndexForTest(
+        (jlong)retain * 8, 556, JVMTI_HEAP_REFERENCE_STATIC_FIELD);
+    ReferenceChainsTestAccessor::restartSearchForTest();
+    ASSERT_EQ(0u, ReferenceChainsTestAccessor::staticAnchorSidecarSizeForTest());
+
+    // One slot past the bound: cleared AND shrunk.
+    ReferenceChainsTestAccessor::addToStaticAnchorIndexForTest(
+        (jlong)retain + 1, 557, JVMTI_HEAP_REFERENCE_STATIC_FIELD);
+    ASSERT_EQ(retain + 1, ReferenceChainsTestAccessor::staticAnchorSidecarSizeForTest());
+
+    ReferenceChainsTestAccessor::restartSearchForTest();
+    EXPECT_EQ(0u, ReferenceChainsTestAccessor::staticAnchorSidecarSizeForTest());
+    EXPECT_EQ(0u, ReferenceChainsTestAccessor::staticAnchorSidecarCapacityForTest())
+        << "shrink_to_fit must release the oversized span's storage";
+}
+
 // A chain whose target carries a leak tag must mark its canary candidate found - otherwise the
 // search reports "0/1 candidates found" while leak-tagged instances ARE intercepted and chains
 // re-emitted.
