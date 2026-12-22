@@ -3255,8 +3255,7 @@ TEST_F(ReferenceChainsBfsTest, DeadlineCheckIgnoresZeroElapsedAndZeroCalls) {
 
 // runPass()'s per-pass vm_ops line is a release-build RC_DIAG_LOG, so its level gate must work in
 // every build: silent at level 0, present at level 1 (the line is the correlation point for an
-// external -Xlog:safepoint capture). The level guard restores the suite's pinned level on every
-// exit path.
+// external -Xlog:safepoint capture). The level guard restores the suite's pinned level.
 TEST_F(ReferenceChainsBfsTest, RunPassVmOpsDiagFollowsLevelGate) {
     // The refresh's fixed override path is machine-global; skip rather than fight a developer
     // machine that happens to have the file (same guard as RefreshFollowsEnvWhenNoOverrideFile).

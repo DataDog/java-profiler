@@ -753,10 +753,8 @@ TEST_F(ReferenceChainsBfsTest, RestartSearchEpochWrapClearsAnchorSidecar) {
 
 // The retain bound is a strict `>`: a sidecar of exactly STATIC_ANCHOR_SIDECAR_RETAIN_SLOTS
 // slots keeps its storage across restartSearch() (only the epoch bump invalidates the slots),
-// while one slot past the bound is cleared and shrunk. RestartSearchReleasesOversizedAnchorSidecar
-// covers the small-span and far-past-bound cases; this pins the exact boundary values. The slot
-// count is driven to the exact boundary from an empty vector - admission growth doubles the
-// vector, so an oversized tag never lands one slot past the bound on its own.
+// while one slot past the bound is cleared and shrunk. The exact boundary values are driven from
+// an empty vector - admission growth doubles the vector, so it never lands one past the bound.
 TEST_F(ReferenceChainsBfsTest, RestartSearchRetainBoundIsStrictlyGreaterThan) {
     Arguments args;
     ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=1000"));

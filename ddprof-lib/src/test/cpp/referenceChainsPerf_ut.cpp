@@ -107,8 +107,7 @@ struct PerfDelta {
         // PIE: link-time vaddr = runtime addr - dli_fbase; addr2line the vaddr.
         // A dladdr failure leaves dli_fbase null, so the frames below would print absolute
         // addresses the offline addr2line step (which expects base-relative vaddrs) cannot
-        // resolve - skip the whole dump rather than emit addresses that decode against the
-        // wrong base.
+        // resolve - skip the whole dump rather than emit unresolvable addresses.
         if (dladdr((void *)&printMetrics, &self) == 0) {
             return;
         }

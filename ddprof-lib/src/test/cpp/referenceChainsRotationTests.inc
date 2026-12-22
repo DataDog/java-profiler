@@ -1783,11 +1783,9 @@ TEST_F(ReferenceChainsBfsTest, FreshLanePopUsesIndexClassTagForQueuedEntries) {
 
 // Durable eviction must upgrade a queued first look that still carries the admission-time class
 // tag 0 from the index's sidecar BEFORE erasing that sidecar: the preserved turn is the holder's
-// only rotation walk (an evicted anchor has no fair-tier fallback), and a stale 0 would spend it
-// on the unresolvable shape fallback (reparented holders are selectable only through their class
-// shape). The stale state arises on the re-enlist path: the re-indexed tag's sidecar is created
-// fresh with the resolved tag while the preserved queue entry is PENDING, so no new push and no
-// indexAnchorForRotation() queue sync runs for it.
+// only rotation walk, and a stale 0 spends it on the unresolvable shape fallback. The stale state
+// arises on the re-enlist path: the sidecar is created fresh with the resolved tag while the
+// preserved queue entry is PENDING, so no new push and no queue sync runs for it.
 TEST_F(ReferenceChainsBfsTest, DurableEvictionUpgradesQueuedOwnClassTagFromSidecar) {
     Arguments args;
     ASSERT_FALSE(args.parse("referencechains=true:hops=64:budget=64"));
