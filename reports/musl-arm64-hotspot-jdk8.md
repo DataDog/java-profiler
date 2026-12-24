@@ -5,7 +5,7 @@ title: musl-arm64-hotspot-jdk8
 
 ## musl-arm64-hotspot-jdk8 - ✅ PASS
 
-**Date:** 2026-12-24 00:04:50 EST
+**Date:** 2026-12-24 05:54:24 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,9 +28,9 @@ title: musl-arm64-hotspot-jdk8
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 109 |
-| Sample Rate | 1.82/sec |
-| Health Score | 114% |
+| CPU Samples | 108 |
+| Sample Rate | 1.80/sec |
+| Health Score | 112% |
 | Threads | 9 |
 | Allocations | 0 |
 
@@ -38,9 +38,9 @@ title: musl-arm64-hotspot-jdk8
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 72 |
-| Sample Rate | 1.20/sec |
-| Health Score | 75% |
+| CPU Samples | 96 |
+| Sample Rate | 1.60/sec |
+| Health Score | 100% |
 | Threads | 11 |
 | Allocations | 0 |
 
@@ -48,26 +48,26 @@ title: musl-arm64-hotspot-jdk8
 <summary>CPU Timeline (1 unique values: 30-30 cores)</summary>
 
 ```
-1798088457 30
-1798088462 30
-1798088467 30
-1798088472 30
-1798088477 30
-1798088482 30
-1798088487 30
-1798088492 30
-1798088497 30
-1798088502 30
-1798088507 30
-1798088512 30
-1798088517 30
-1798088522 30
-1798088527 30
-1798088532 30
-1798088537 30
-1798088542 30
-1798088547 30
-1798088552 30
+1798109352 30
+1798109357 30
+1798109362 30
+1798109367 30
+1798109372 30
+1798109377 30
+1798109382 30
+1798109387 30
+1798109392 30
+1798109397 30
+1798109402 30
+1798109407 30
+1798109412 30
+1798109417 30
+1798109422 30
+1798109427 30
+1798109432 30
+1798109437 30
+1798109442 30
+1798109447 30
 ```
 </details>
 

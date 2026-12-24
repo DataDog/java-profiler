@@ -5,7 +5,7 @@ title: glibc-arm64-zing-jdk21
 
 ## glibc-arm64-zing-jdk21 - ✅ PASS
 
-**Date:** 2026-12-24 00:04:48 EST
+**Date:** 2026-12-24 05:54:22 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: glibc-arm64-zing-jdk21
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 176 |
-| Sample Rate | 2.93/sec |
-| Health Score | 183% |
-| Threads | 8 |
-| Allocations | 77 |
+| CPU Samples | 150 |
+| Sample Rate | 2.50/sec |
+| Health Score | 156% |
+| Threads | 9 |
+| Allocations | 81 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 77 |
-| Sample Rate | 1.28/sec |
-| Health Score | 80% |
-| Threads | 11 |
-| Allocations | 20 |
+| CPU Samples | 38 |
+| Sample Rate | 0.63/sec |
+| Health Score | 39% |
+| Threads | 5 |
+| Allocations | 13 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 30-30 cores)</summary>
 
 ```
-1798088493 30
-1798088498 30
-1798088503 30
-1798088508 30
-1798088513 30
-1798088518 30
-1798088523 30
-1798088528 30
-1798088533 30
-1798088538 30
-1798088543 30
-1798088548 30
-1798088553 30
-1798088558 30
-1798088563 30
-1798088568 30
-1798088573 30
-1798088578 30
-1798088583 30
-1798088588 30
+1798109429 30
+1798109434 30
+1798109439 30
+1798109444 30
+1798109449 30
+1798109454 30
+1798109459 30
+1798109464 30
+1798109469 30
+1798109474 30
+1798109479 30
+1798109484 30
+1798109489 30
+1798109494 30
+1798109499 30
+1798109504 30
+1798109509 30
+1798109514 30
+1798109519 30
+1798109524 30
 ```
 </details>
 
