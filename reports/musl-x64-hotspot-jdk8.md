@@ -5,7 +5,7 @@ title: musl-x64-hotspot-jdk8
 
 ## musl-x64-hotspot-jdk8 - ✅ PASS
 
-**Date:** 2026-12-27 00:05:27 EST
+**Date:** 2026-12-27 05:53:27 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: musl-x64-hotspot-jdk8
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 140 |
-| Sample Rate | 2.33/sec |
-| Health Score | 146% |
-| Threads | 10 |
+| CPU Samples | 136 |
+| Sample Rate | 2.27/sec |
+| Health Score | 142% |
+| Threads | 8 |
 | Allocations | 0 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 66 |
-| Sample Rate | 1.10/sec |
-| Health Score | 69% |
-| Threads | 7 |
+| CPU Samples | 26 |
+| Sample Rate | 0.43/sec |
+| Health Score | 27% |
+| Threads | 6 |
 | Allocations | 0 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 58-58 cores)</summary>
 
 ```
-1798347664 58
-1798347669 58
-1798347674 58
-1798347679 58
-1798347684 58
-1798347689 58
-1798347694 58
-1798347699 58
-1798347704 58
-1798347709 58
-1798347714 58
-1798347719 58
-1798347724 58
-1798347729 58
-1798347734 58
-1798347739 58
-1798347744 58
-1798347749 58
-1798347754 58
-1798347759 58
+1798368507 58
+1798368512 58
+1798368517 58
+1798368522 58
+1798368527 58
+1798368532 58
+1798368537 58
+1798368542 58
+1798368547 58
+1798368552 58
+1798368557 58
+1798368562 58
+1798368567 58
+1798368572 58
+1798368577 58
+1798368582 58
+1798368587 58
+1798368592 58
+1798368597 58
+1798368602 58
 ```
 </details>
 

@@ -5,7 +5,7 @@ title: glibc-x64-openj9-jdk25
 
 ## glibc-x64-openj9-jdk25 - ✅ PASS
 
-**Date:** 2026-12-27 00:05:25 EST
+**Date:** 2026-12-27 05:53:26 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,9 +28,9 @@ title: glibc-x64-openj9-jdk25
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 228 |
-| Sample Rate | 3.80/sec |
-| Health Score | 237% |
+| CPU Samples | 249 |
+| Sample Rate | 4.15/sec |
+| Health Score | 259% |
 | Threads | 7 |
 | Allocations | 0 |
 
@@ -38,9 +38,9 @@ title: glibc-x64-openj9-jdk25
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 39 |
-| Sample Rate | 0.65/sec |
-| Health Score | 41% |
+| CPU Samples | 52 |
+| Sample Rate | 0.87/sec |
+| Health Score | 54% |
 | Threads | 8 |
 | Allocations | 0 |
 
@@ -48,26 +48,26 @@ title: glibc-x64-openj9-jdk25
 <summary>CPU Timeline (1 unique values: 20-20 cores)</summary>
 
 ```
-1798347666 20
-1798347671 20
-1798347676 20
-1798347681 20
-1798347686 20
-1798347691 20
-1798347696 20
-1798347701 20
-1798347706 20
-1798347711 20
-1798347716 20
-1798347721 20
-1798347726 20
-1798347731 20
-1798347736 20
-1798347741 20
-1798347746 20
-1798347751 20
-1798347756 20
-1798347761 20
+1798368537 20
+1798368542 20
+1798368547 20
+1798368552 20
+1798368557 20
+1798368562 20
+1798368567 20
+1798368572 20
+1798368577 20
+1798368582 20
+1798368587 20
+1798368592 20
+1798368597 20
+1798368602 20
+1798368607 20
+1798368612 20
+1798368617 20
+1798368622 20
+1798368627 20
+1798368632 20
 ```
 </details>
 
