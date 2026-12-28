@@ -5,7 +5,7 @@ title: glibc-arm64-openj9-jdk21
 
 ## glibc-arm64-openj9-jdk21 - ✅ PASS
 
-**Date:** 2026-12-28 06:42:01 EST
+**Date:** 2026-12-28 08:59:59 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,9 +28,9 @@ title: glibc-arm64-openj9-jdk21
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 24 |
-| Sample Rate | 0.40/sec |
-| Health Score | 25% |
+| CPU Samples | 26 |
+| Sample Rate | 0.43/sec |
+| Health Score | 27% |
 | Threads | 8 |
 | Allocations | 0 |
 
@@ -38,36 +38,36 @@ title: glibc-arm64-openj9-jdk21
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 13 |
-| Sample Rate | 0.22/sec |
-| Health Score | 14% |
-| Threads | 8 |
+| CPU Samples | 12 |
+| Sample Rate | 0.20/sec |
+| Health Score | 12% |
+| Threads | 7 |
 | Allocations | 0 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 14-14 cores)</summary>
 
 ```
-1798457818 14
-1798457823 14
-1798457828 14
-1798457833 14
-1798457838 14
-1798457843 14
-1798457848 14
-1798457853 14
-1798457858 14
-1798457863 14
-1798457868 14
-1798457873 14
-1798457878 14
-1798457883 14
-1798457888 14
-1798457893 14
-1798457898 14
-1798457903 14
-1798457908 14
-1798457913 14
+1798466099 14
+1798466104 14
+1798466109 14
+1798466114 14
+1798466119 14
+1798466124 14
+1798466129 14
+1798466134 14
+1798466139 14
+1798466144 14
+1798466149 14
+1798466154 14
+1798466159 14
+1798466164 14
+1798466169 14
+1798466174 14
+1798466179 14
+1798466184 14
+1798466189 14
+1798466194 14
 ```
 </details>
 
