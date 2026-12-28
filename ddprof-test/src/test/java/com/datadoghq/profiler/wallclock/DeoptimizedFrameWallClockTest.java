@@ -69,11 +69,12 @@ public class DeoptimizedFrameWallClockTest extends AbstractProfilerTest {
     int complete = 0;
     for (JfrEvent sample : verifyEvents("datadog.MethodSample")) {
       JfrStackTrace stack = sample.getStackTrace();
-      if (!worker.equals(sample.getThreadName("eventThread")) || !hasMethod(stack, "sleep")) {
+      if (!worker.equals(sample.getThreadName("eventThread"))
+          || !WallClockStacks.hasMethod(stack, "sleep")) {
         continue;
       }
       sleeping++;
-      if (!reachesThreadRun(stack)) {
+      if (!WallClockStacks.reachesThreadRun(stack)) {
         continue;
       }
       complete++;
@@ -92,23 +93,6 @@ public class DeoptimizedFrameWallClockTest extends AbstractProfilerTest {
             + " samples of "
             + worker
             + " in Thread.sleep reach Thread.run");
-  }
-
-  private static boolean hasMethod(JfrStackTrace stack, String name) {
-    for (JfrFrame frame : stack.frames()) {
-      if (name.equals(frame.methodName())) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  private static boolean reachesThreadRun(JfrStackTrace stack) {
-    if (stack.isEmpty()) {
-      return false;
-    }
-    JfrFrame root = stack.frames().get(stack.frames().size() - 1);
-    return "run".equals(root.methodName()) && Thread.class.getName().equals(root.className());
   }
 
   private static JfrFrame findCallerFrame(JfrStackTrace stack) {

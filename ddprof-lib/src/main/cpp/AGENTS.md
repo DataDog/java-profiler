@@ -259,6 +259,8 @@ in a walker landing pad, a JVMTI `GetStackTrace` that returns a frame past the l
 the trace truncated or fails so the caller retries; a short stack is never stored as complete.
 Preserve walker-reported truncation through JFR serialization;
 see [JvmSupportLayer.md](/doc/architecture/JvmSupportLayer.md#continuation-completeness).
+When validating a pointer-backed HotSpot jmethodID, reject a redirect if the
+holder's ID capacity is exhausted or unknown: an obsolete method can share the idnum.
 
 **JVM abstraction.** Shared code must not refer to JVM-implementation-specific code directly,
 only through the abstraction files: `jvmSupport.{h,inline.h,cpp}`, `jvmThread.{h,cpp}`,

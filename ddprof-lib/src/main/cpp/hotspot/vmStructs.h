@@ -288,6 +288,7 @@ typedef void* address;
         field(_class_loader_data_offset, offset, MATCH_SYMBOLS("_class_loader_data"))                               \
         field(_methods_offset, offset, MATCH_SYMBOLS("_methods"))                                                   \
         field(_jmethod_ids_offset, offset, MATCH_SYMBOLS("_methods_jmethod_ids"))                                   \
+        field(_method_idnum_count_offset, offset, MATCH_SYMBOLS("_idnum_allocated_count"))                          \
     type_end()                                                                                                      \
     type_begin(VMInstanceKlass, MATCH_SYMBOLS("InstanceKlass"))                                                     \
         field_with_version(_instance_klass_misc_flags_offset, offset, 11, 16, MATCH_SYMBOLS("_misc_flags"))         \
@@ -1304,10 +1305,14 @@ DECLARE(VMConstMethod)
 
     template <MemoryAccess access>
     inline VMConstantPool* constants_or_null() const;
+    // Reads the pool holder without requiring a full constant-pool readability probe.
+    template <MemoryAccess access>
+    inline const void* holderOrNull() const;
     template <MemoryAccess access>
     inline VMSymbol* name() const;
     template <MemoryAccess access>
     inline VMSymbol* signature() const;
+    template <MemoryAccess access>
     inline u16 idnum() const;
     inline u16 codeSize() const;
     // Start of the compressed line number table, which HotSpot places right
@@ -1325,6 +1330,8 @@ DECLARE(VMMethod)
     static bool check_jmethodID_J9(jmethodID id);
     template <MemoryAccess access>
     static bool check_jmethodID_hotspot(jmethodID id);
+    template <MemoryAccess access>
+    inline bool isRedefinedAs(const void* target) const;
 
   public:
     template <MemoryAccess access>

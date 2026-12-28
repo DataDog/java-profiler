@@ -2593,7 +2593,7 @@ static bool readMethodHolder(const void* method, VMMethod** out_vm_method,
   }
   *out_vm_method = vm_method;
   *out_holder = holder;
-  *out_idnum = const_method->idnum();
+  *out_idnum = const_method->idnum<DIRECT_ACCESS>();
   return true;
 }
 

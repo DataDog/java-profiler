@@ -371,6 +371,9 @@ Caveats:
   of losing the retry. So does
   `VMThread::isThreadAccessible()` in `getJavaTraceAsync`: it gates `VM::jni()`,
   whose GetEnv runs in libjvm, where a fault is not recovered.
+- **Redirected method IDs.** With pointer-backed IDs, `VMMethod::validatedId`
+  accepts a redirect only if the holder and idnum match and the holder has IDs left.
+  At saturation, an obsolete method can retain the same idnum as its replacement.
 - **`cstack=vm` needs `VMStructs`.** If `VMStructs::hasStackStructs()` is false,
   `cstack=vm` is downgraded to DWARF or `no` (`Profiler::start()`).
 

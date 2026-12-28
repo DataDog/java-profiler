@@ -60,6 +60,25 @@ public:
 
     ~VMStructsTestAccessor() { _restore(_saved); }
 
+    class RedefinitionLayout {
+    public:
+        explicit RedefinitionLayout(int count_offset)
+            : _saved_count_offset(VMStructs::_method_idnum_count_offset),
+              _saved_dereference(VMStructs::_can_dereference_jmethod_id) {
+            VMStructs::_method_idnum_count_offset = count_offset;
+            VMStructs::_can_dereference_jmethod_id = true;
+        }
+
+        ~RedefinitionLayout() {
+            VMStructs::_method_idnum_count_offset = _saved_count_offset;
+            VMStructs::_can_dereference_jmethod_id = _saved_dereference;
+        }
+
+    private:
+        int _saved_count_offset;
+        bool _saved_dereference;
+    };
+
     // Offsets beyond the id() set, needed to walk a fake Method* all the way to
     // its name/signature/class Symbols the way HotspotSupport::resolve() does.
     struct SymbolOffsets {
@@ -281,9 +300,9 @@ struct FakeConstantPool {
     void* holder;
 };
 
-// Fake VMKlass: pointer to jmethodID array at offset 0.
 struct FakeKlass {
     void* ids;
+    uint32_t idnum_count; // HotSpot uses the low 16 bits; SafeAccess reads a full word.
 };
 
 // jmethodID cache array: [length (i32), padding, id[0], id[1], ...]
@@ -368,6 +387,44 @@ TEST(HotspotMethodIdTest, IdReturnsValidIdForPopulatedSlot) {
 
     VMMethod* vm_method = reinterpret_cast<VMMethod*>(&md.method);
     EXPECT_EQ(vm_method->id<SAFE_ACCESS>(), expected);
+}
+
+TEST(HotspotMethodIdTest, RedirectedMethodIdRequiresMatchingMetadataAndAvailableIds) {
+    HotspotMethodIdVMHotspotGuard hotspot;
+    VMStructsTestAccessor offsets(ID_OFFSETS);
+    VMStructsTestAccessor::RedefinitionLayout layout(offsetof(FakeKlass, idnum_count));
+    FakeMetadata old{};
+    FakeMetadata newer{};
+    old.link(1, 3);
+    newer.link(1, 3);
+    void* target = &old.method;
+    const jmethodID slot = reinterpret_cast<jmethodID>(&target);
+    old.id_cache.slots[1] = slot;
+    auto* method = VMMethod::cast_raw(&old.method);
+    EXPECT_EQ(method->validatedId<SAFE_ACCESS>(), slot);
+
+    target = nullptr;
+    EXPECT_EQ(method->validatedId<SAFE_ACCESS>(), JMETHODID_NOT_WALKABLE);
+    target = reinterpret_cast<void*>(0x38);
+    EXPECT_EQ(method->validatedId<SAFE_ACCESS>(), JMETHODID_NOT_WALKABLE);
+    target = &newer.method;
+    EXPECT_EQ(method->validatedId<SAFE_ACCESS>(), JMETHODID_NOT_WALKABLE);
+
+    newer.cpool.holder = &old.klass;
+    old.klass.idnum_count = 0xFFFD;
+    ASSERT_EQ(method->validatedId<SAFE_ACCESS>(), slot);
+    old.klass.idnum_count = 0xFFFE;
+    EXPECT_EQ(method->validatedId<SAFE_ACCESS>(), JMETHODID_NOT_WALKABLE);
+    old.klass.idnum_count = 0xFFFD;
+    {
+        VMStructsTestAccessor::RedefinitionLayout unavailable(-1);
+        EXPECT_EQ(method->validatedId<SAFE_ACCESS>(), JMETHODID_NOT_WALKABLE);
+    }
+    newer.const_method.idnum = 2;
+    EXPECT_EQ(method->validatedId<SAFE_ACCESS>(), JMETHODID_NOT_WALKABLE);
+    newer.const_method.idnum = 1;
+    newer.method.const_method = nullptr;
+    EXPECT_EQ(method->validatedId<SAFE_ACCESS>(), JMETHODID_NOT_WALKABLE);
 }
 
 #ifdef __linux__
