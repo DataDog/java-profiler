@@ -371,6 +371,12 @@ if (tasks.names.contains("linkRelease")) {
 dependsOn(tasks.getByName("linkRelease"))
 ```
 
+### Decide From the Task Graph, Order With Finalizers
+
+Use `gradle.taskGraph.hasTask(":project:task")` inside `gradle.taskGraph.whenReady` to check whether a task is selected, not whether it ran. `gradle.startParameter.taskNames` contains the user’s input, not the resolved graph.
+
+Use `finalizedBy` to schedule a follow-up task, as `coverageReport` does for `:ddprof-test:checkCoverageTestFailures`. Use `mustRunAfter` to order two tasks that are already selected. Do not rely on the order of `doLast` actions added from different build scripts.
+
 ## Testing Build Changes
 
 After modifying build-logic:

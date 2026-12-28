@@ -3,16 +3,31 @@
 """Claude Code PreToolUse hook: block Edit/Write/NotebookEdit into .knowledgebase/, which
 only the cairn skills write. The policy is utils/knowledgebase-write-policy.py."""
 
+import base64
 import json
 import os
+import re
 import subprocess
 import sys
 
-TRUSTED_REF = "refs/remotes/origin/main"  # qualified: a tag named origin/main must not win
-# git_out and the trusted-ref loading are copied in require-fresh-review.py,
-# require-gradle-wrapper.py, protect-knowledgebase.py and babysit-pr.py
-# (babysit-pr.py copies git_out only); change all four together.
+# git_out and the canonical policy-commit loader are copied in require-fresh-review.py,
+# require-gradle-wrapper.py, protect-knowledgebase.py, .githooks/pre-push, and
+# utils/review-marker.py (babysit-pr.py copies git_out only); change all copies together.
 # Only this hook falls back to the checkout's policy: it guards accidents, not a branch.
+CANONICAL_URL = re.compile(
+    r"(?:https://github\.com/|ssh://git@github\.com/|git@github\.com:)"
+    r"datadog/java-profiler(?:\.git)?/?",
+    re.I | re.A,
+)
+SANDBOX_PROXY_GITHUB = re.compile(
+    r"https://code-gen-sandbox\.datadog\.com/github\.com/datadog/java-profiler(?:\.git)?/?",
+    re.I | re.A,
+)
+SANDBOX_PROXY_GITHTTP = re.compile(
+    r"https://code-gen-sandbox\.datadog\.com/githttp/[0-9]+/([A-Za-z0-9_-]+)/?",
+    re.I | re.A,
+)
+POLICY_REF = "refs/ddprof-policy/main"
 POLICY = "utils/knowledgebase-write-policy.py"
 PATH_FIELDS = ("file_path", "notebook_path")
 
@@ -28,7 +43,59 @@ def read(top, rel):
 def git_out(args, cwd):
     res = subprocess.run(["git", *args], cwd=cwd, stdout=subprocess.PIPE,
                          stderr=subprocess.DEVNULL)
-    return res.stdout.decode().strip() if res.returncode == 0 else None
+    return res.stdout.decode(errors="replace").strip() if res.returncode == 0 else None
+
+
+def exact_commit(ref, cwd):
+    """Commit OID for exact full `ref` (never resolves tags/short names), or None."""
+    oid = git_out(["show-ref", "--verify", "--hash", ref], cwd)
+    return git_out(["rev-parse", "--verify", "--quiet", oid + "^{commit}"], cwd) if oid else None
+
+
+def canonical_sandbox_githttp(url):
+    """True when `url` is a Bits Code /githttp/<org>/<base64url(repoID)> route for this repo."""
+    m = SANDBOX_PROXY_GITHTTP.fullmatch(url)
+    if not m:
+        return False
+    seg = m.group(1)
+    try:
+        raw = base64.urlsafe_b64decode(seg + "=" * (-len(seg) % 4))
+    except ValueError:
+        return False
+    return (base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=") == seg
+            and raw.isascii()
+            and raw.decode("ascii").lower() == "github.com/datadog/java-profiler")
+
+
+def canonical_remote(name, cwd):
+    """True when every fetch URL of `name` (after insteadOf) is canonical DataDog/java-profiler,
+    or its Bits Code sandbox Git proxy when SANDBOX_IDENTITY is set."""
+    urls = [u for u in (git_out(["remote", "get-url", "--all", name], cwd) or "").splitlines() if u]
+    if not urls:
+        return False
+    in_sandbox = bool(os.environ.get("SANDBOX_IDENTITY"))
+    for u in urls:
+        if CANONICAL_URL.fullmatch(u):
+            continue
+        if in_sandbox and (SANDBOX_PROXY_GITHUB.fullmatch(u) or canonical_sandbox_githttp(u)):
+            continue
+        return False
+    return True
+
+
+def trusted_policy_commit(cwd):
+    """Commit OID for executable policy: exact POLICY_REF first, else canonical remote main."""
+    oid = exact_commit(POLICY_REF, cwd)
+    if oid:
+        return oid
+    remotes = (git_out(["remote"], cwd) or "").split()
+    ordered = (["origin"] if "origin" in remotes else []) + sorted(r for r in remotes if r != "origin")
+    for remote in ordered:
+        if canonical_remote(remote, cwd):
+            oid = exact_commit("refs/remotes/%s/main" % remote, cwd)
+            if oid:
+                return oid
+    return None
 
 
 def common_dir(path):
@@ -77,10 +144,11 @@ def main():
         top = checkout_of(candidate)
         if not top or common_dir(top) != project:
             continue  # another repository, or not a git checkout: not this repo's policy
-        # The rule comes from origin/main, so a branch cannot change it; this hook itself runs
-        # from the checkout under Claude Code's workspace trust. A stale fork as origin falls
-        # back to the checkout's policy rather than allowing every write.
-        source = git_out(["show", TRUSTED_REF + ":" + POLICY], top) or read(top, POLICY)
+        # The rule comes from canonical upstream (never a fork origin), falling back to the
+        # checkout's policy when no canonical ref carries it yet.
+        policy_commit = trusted_policy_commit(top)
+        source = (git_out(["show", policy_commit + ":" + POLICY], top)
+                  if policy_commit else None) or read(top, POLICY)
         if source is None:
             return 0  # neither has the policy yet
         # -I keeps the checkout root off sys.path, so planted stdlib-named files are not imported.

@@ -81,6 +81,8 @@ reliability-aarch64:
   timeout: 6h
   variables:
     RUNTIME: "120"
+    # Fabric Egress Gateway blocks cdn.azul.com by default (CONNECT 403).
+    KUBERNETES_POD_ANNOTATIONS_ZING_NO_PROXY: "beta.fabric.datadoghq.com/no-proxy-additions=cdn.azul.com"
   needs:
     - job: get-versions
       artifacts: true
@@ -90,18 +92,29 @@ reliability-aarch64:
     matrix:
       - CONFIG: ["profiler", "profiler+tracer"]
         ALLOCATOR: ["gmalloc", "jemalloc", "tcmalloc"]
-        CHAOS_JDK: ["21.0.3-tem", "25.0.3-tem"]
+        CHAOS_JDK: ["21.0.3-tem", "25.0.3-tem", "21-zing"]
   script:
     - set +e
     - echo "runtime=${RUNTIME}, config=${CONFIG}, allocator=${ALLOCATOR}, arch=${ARCH}, jdk=${CHAOS_JDK}"
-    - CHAOS_JDK="${CHAOS_JDK}" .gitlab/reliability/chaos_check.sh "$RUNTIME" "$CONFIG" "$ALLOCATOR" 2>err.log 1>out.log
+    - CHAOS_JDK="${CHAOS_JDK}" .gitlab/reliability/chaos_check.sh "$RUNTIME" "$CONFIG" "$ALLOCATOR" 2>err.log 1>out.log; HARNESS_EXIT=$?
     - REASON=$(grep -m1 'FAIL:' err.log | cut -f2- -d':' | tr -d '\n') || true
-    - if [ -n "${REASON}" ]; then _key=$(printf 'REASON_%s_%s_%s_%sXchaos' "${CONFIG}" "${ALLOCATOR}" "${ARCH}" "${CHAOS_JDK//[.-]/_}" | tr '+' '_'); echo "${_key}=${REASON}" >> build.env; exit 1; fi
+    - |
+      if [ -n "${REASON}" ] || [ "${HARNESS_EXIT}" -ne 0 ]; then
+        if [ -z "${REASON}" ]; then
+          REASON="Harness exited ${HARNESS_EXIT} without a failure reason"
+        fi
+        _key=$(printf 'REASON_%s_%s_%s_%sXchaos' "${CONFIG}" "${ALLOCATOR}" "${ARCH}" "${CHAOS_JDK//[.-]/_}" | tr '+' '_')
+        echo "${_key}=${REASON}" >> build.env
+        echo "CHAOS_RESULT_${CONFIG}_${ALLOCATOR}_${ARCH}_${CHAOS_JDK//[.-]/_}Xchaos=fail" | tr '+' '_' >> build.env
+        exit 1
+      fi
+    - echo "CHAOS_RESULT_${CONFIG}_${ALLOCATOR}_${ARCH}_${CHAOS_JDK//[.-]/_}Xchaos=pass" | tr '+' '_' >> build.env
   after_script:
     - |
       if [[ "$CI_JOB_STATUS" == "failed" ]]; then
         _key=$(printf 'REASON_%s_%s_%s_%sXchaos' "${CONFIG}" "${ALLOCATOR}" "${ARCH}" "${CHAOS_JDK//[.-]/_}" | tr '+' '_')
         grep -q "${_key}=" build.env 2>/dev/null || echo "${_key}=Unknown failure, perhaps timeout" >> build.env
+        echo "CHAOS_RESULT_${CONFIG}_${ALLOCATOR}_${ARCH}_${CHAOS_JDK//[.-]/_}Xchaos=fail" | tr '+' '_' >> build.env
       fi
   artifacts:
     name: "chaos-results-${ARCH}"
@@ -130,6 +143,59 @@ reliability-chaos-aarch64:
 
 # ── PR comment ───────────────────────────────────────────────────────────────
 
+# Rolls up the chaos matrix's dotenv failure reasons into one artifact: the
+# PR-comment consumer would need all 36 chaos matrix instances (60 needs with
+# the non-chaos jobs), over GitLab's default 50-needs limit.
+chaos:summary:
+  stage: notify
+  tags: [ "arch:amd64" ]
+  image: $BENCHMARK_IMAGE_AMD64
+  needs:
+    - job: reliability-chaos-amd64
+      artifacts: true
+    - job: reliability-chaos-aarch64
+      artifacts: true
+  rules:
+    - when: always
+  script:
+    - |
+      # Dotenv artifacts of the needed jobs arrive as REASON_* variables; the
+      # grep fallback keeps an all-green run from failing the job on pipefail.
+      # build.env is published as a regular file (not a dotenv report): the
+      # consumers source it, and a merged dotenv can exceed GitLab's default
+      # per-job variable limit with many failed cells.
+      : > build.env
+      env | { grep '^REASON_' || true; } | while IFS='=' read -r key value; do
+        printf '%s=%s\n' "${key}" "${value}" >> build.env
+      done
+      # Every chaos matrix cell must have reported an explicit outcome: a
+      # cell that timed out or never ran must surface as a failure, not read
+      # as a pass by omission.
+      missing=0
+      for cfg in profiler profiler+tracer; do
+        cfg_key=${cfg//+/_}
+        for alloc in gmalloc jemalloc tcmalloc; do
+          for jdk in 21.0.3-tem 25.0.3-tem 21-zing; do
+            jdk_key=${jdk//[.-]/_}
+            for arch in amd64 aarch64; do
+              outcome_key="CHAOS_RESULT_${cfg_key}_${alloc}_${arch}_${jdk_key}Xchaos"
+              if [[ ! -v "${outcome_key}" ]]; then
+                echo "REASON_${cfg_key}_${alloc}_${arch}_${jdk_key}Xchaos=No outcome (job timeout or infrastructure failure)" >> build.env
+                missing=1
+              fi
+            done
+          done
+        done
+      done
+      if [ "${missing}" -ne 0 ]; then
+        echo "::warning::One or more chaos cells did not report an outcome; recorded as failures"
+      fi
+      cat build.env
+  artifacts:
+    paths:
+      - build.env
+    expire_in: 1 day
+
 post-reliability-pr-comment:
   extends: .retry-config
   stage: notify
@@ -143,9 +209,7 @@ post-reliability-pr-comment:
       artifacts: true
     - job: reliability-aarch64
       artifacts: true
-    - job: reliability-chaos-amd64
-      artifacts: true
-    - job: reliability-chaos-aarch64
+    - job: chaos:summary
       artifacts: true
   rules:
     - when: always

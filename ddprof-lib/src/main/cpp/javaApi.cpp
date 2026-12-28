@@ -412,7 +412,11 @@ Java_com_datadoghq_profiler_JavaProfiler_recordQueueEnd0(
   const u32 session = profiler->recordingSession();
   // Nothing records the event while idle; interning the names would allocate
   // the class-name dictionary stop() released. Null names would intern "".
-  if (!profiler->internOpen() || task == NULL || scheduler == NULL || queueType == NULL) {
+  // threadMapReconciled: origin attribution resolves through the java-tid
+  // map, which is not trustworthy until start()'s post-enable reconciliation
+  // ran (see _thread_map_reconciled).
+  if (!profiler->internOpen() || !profiler->threadMapReconciled() ||
+      task == NULL || scheduler == NULL || queueType == NULL) {
     return;
   }
 

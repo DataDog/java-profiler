@@ -26,8 +26,9 @@ inline VMNMethod* VMStructs::enterSpecialNMethod() {
     if (nm != nullptr) return nm;
     // The native wrapper can be generated after profiler initialization. As with the
     // initialization-time lookup, the result is kept; racing publishers store the same value.
+    // A plain-load lookup: the only caller, walkVM, runs it inside its sigsetjmp window.
     const void* pc = contEntryReturnPc();
-    nm = pc != nullptr ? CodeHeap::findNMethod(pc) : nullptr;
+    nm = pc != nullptr ? CodeHeap::findNMethod<DIRECT_ACCESS>(pc) : nullptr;
     if (nm != nullptr) __atomic_store_n(&_enter_special_nm, nm, __ATOMIC_RELEASE);
     return nm;
 }
@@ -53,10 +54,10 @@ inline const char* VMStructs::at(int offset) const {
     return INJECT_FAULT_ADDRESS_RARE(ptr);
 }
 
-template <typename T, bool safe>
+template <typename T, MemoryAccess access>
 T VMStructs::load_at_offset(int offset) const {
     const char* raw = (const char*)this + offset;
-    if (safe) {
+    if (access == SAFE_ACCESS) {
         // SafeAccess loads must work even when crash protection isn't active; avoid at() asserts.
         return (T)SafeAccess::loadPtr((void**)INJECT_FAULT_ADDRESS_RARE(raw), nullptr);
     }
@@ -88,24 +89,25 @@ VMThread* VMThread::fromJavaThread(JNIEnv* env, jthread thread) {
 int VMThread::nativeThreadId(JNIEnv* jni, jthread thread) {
     if (_has_native_thread_id) {
         VMThread* vm_thread = fromJavaThread(jni, thread);
-        return vm_thread != NULL ? vm_thread->osThreadId() : -1;
+        return vm_thread != NULL ? vm_thread->osThreadId<SAFE_ACCESS>() : -1;
     }
     return -1;
 }
 
 void** VMThread::vtable() {
-    assert(SafeAccess::isReadable(this));
+    assert(crashProtectionActive() || SafeAccess::isReadable(this));
     return *(void***)this;
 }
 
 // This thread is considered a JavaThread if at least 2 of the selected 3 vtable entries
 // match those of a known JavaThread (which is either application thread or AttachListener).
 // Indexes were carefully chosen to work on OpenJDK 8 to 25, both product an debug builds.
+template <MemoryAccess access>
 bool VMThread::hasJavaThreadVtable() {
     void** vtbl = vtable();
-    return (SafeAccess::load(&vtbl[1]) == _java_thread_vtbl[1]) +
-           (SafeAccess::load(&vtbl[3]) == _java_thread_vtbl[3]) +
-           (SafeAccess::load(&vtbl[5]) == _java_thread_vtbl[5]) >= 2;
+    return (loadPtr<access>(&vtbl[1], nullptr) == _java_thread_vtbl[1]) +
+           (loadPtr<access>(&vtbl[3], nullptr) == _java_thread_vtbl[3]) +
+           (loadPtr<access>(&vtbl[5], nullptr) == _java_thread_vtbl[5]) >= 2;
 }
 
 VMNMethod* VMMethod::code() {
@@ -114,8 +116,9 @@ VMNMethod* VMMethod::code() {
     return VMNMethod::cast(code_ptr);
 }
 
+template <MemoryAccess access>
 VMMethod* VMThread::compiledMethod() {
-    if (!isJavaThread(this)) return NULL;
+    if (!isJavaThread<access>(this)) return NULL;
     assert(_comp_method_offset >= 0);
     assert(_comp_env_offset >= 0);
     assert(_comp_task_offset >= 0);
@@ -123,52 +126,51 @@ VMMethod* VMThread::compiledMethod() {
     if (env != NULL) {
         const char* task = *(const char**) (env + _comp_task_offset);
         if (task != NULL) {
-            return VMMethod::load_then_cast((const void*)(task + _comp_method_offset));
+            return VMMethod::load_then_cast<access>((const void*)(task + _comp_method_offset));
         }
     }
     return NULL;
 }
 
+template <MemoryAccess access>
 VMConstMethod* VMMethod::constMethod_or_null() const {
     assert(_method_constmethod_offset >= 0);
-    return VMConstMethod::load_then_cast(at(_method_constmethod_offset));
+    return VMConstMethod::cast_or_null<access>(readableConstMethod<access>());
 }
 
+template <MemoryAccess access>
 VMConstMethod* VMMethod::readableConstMethod() const {
-    const void* const_method = SafeAccess::load((void**) at(_method_constmethod_offset));
+    const char* slot = reinterpret_cast<const char*>(this) + _method_constmethod_offset;
+    const void* const_method = loadPtr<access>(INJECT_FAULT_ADDRESS_RARE(slot), nullptr);
     return goodPtr(const_method) ? VMConstMethod::cast_raw(const_method) : nullptr;
 }
 
+template <MemoryAccess access>
 const void* VMMethod::holderOrNull() const {
-    const char* const_method = reinterpret_cast<const char*>(readableConstMethod());
-    if (const_method == nullptr) {
-        return nullptr;
-    }
-    const char* cpool = (const char*) SafeAccess::load((void**)(const_method + _constmethod_constants_offset));
-    if (!goodPtr(cpool)) {
-        return nullptr;
-    }
-    const void* holder = SafeAccess::loadPtr((void**)(cpool + _pool_holder_offset), nullptr);
-    return goodPtr(holder) ? holder : nullptr;
+    const VMConstMethod* const_method = readableConstMethod<access>();
+    return const_method != nullptr ? const_method->holderOrNull<access>() : nullptr;
 }
 
+template <MemoryAccess access>
 jmethodID VMMethod::id() {
-    // We may find a bogus NMethod during stack walking, it does not always point to a valid VMMethod
-    const char* const_method = reinterpret_cast<const char*>(readableConstMethod());
+    // We may find a bogus NMethod during stack walking, it does not always point to a valid VMMethod.
+    // With DIRECT_ACCESS a fault on it lands in the caller's sigsetjmp window and ends the walk.
+    const VMConstMethod* const_method = readableConstMethod<access>();
     if (const_method == nullptr) {
         return JMETHODID_NOT_WALKABLE;
     }
 
-    const char* cpool = (const char*) SafeAccess::load((void**)(const_method + _constmethod_constants_offset));
-    unsigned short num = (unsigned short) SafeAccess::load32((int32_t*)(const_method + _constmethod_idnum_offset), 0);
+    const char* cpool_slot = reinterpret_cast<const char*>(const_method) + _constmethod_constants_offset;
+    const char* cpool = (const char*) loadPtr<access>(cpool_slot, nullptr);
+    unsigned short num = const_method->idnum<access>();
     if (goodPtr(cpool)) {
-        VMKlass* holder = (VMKlass*) SafeAccess::loadPtr((void**)(cpool + _pool_holder_offset), nullptr);
+        VMKlass* holder = (VMKlass*) loadPtr<access>(cpool + _pool_holder_offset, nullptr);
         if (goodPtr(holder)) {
-            jmethodID* ids = (jmethodID*) SafeAccess::loadPtr((void**)((char*)holder + _jmethod_ids_offset), nullptr);
+            jmethodID* ids = (jmethodID*) loadPtr<access>((char*)holder + _jmethod_ids_offset, nullptr);
             if (ids != NULL) {
-                size_t len = (size_t) SafeAccess::load32((int32_t*)ids, 0);
+                size_t len = (size_t) load32<access>(ids, 0);
                 if (num < len) {
-                    return (jmethodID) SafeAccess::loadPtr((void**)(ids + num + 1), JMETHODID_NOT_WALKABLE);
+                    return (jmethodID) loadPtr<access>(ids + num + 1, JMETHODID_NOT_WALKABLE);
                 } else {
                     // Cache exists but this slot is out of range — likely
                     // post-invalidation after RedefineClasses/RetransformClasses
@@ -190,8 +192,9 @@ jmethodID VMMethod::id() {
 }
 
 
+template <MemoryAccess access>
 jmethodID VMMethod::validatedId() {
-    jmethodID method_id = id();
+    jmethodID method_id = id<access>();
     // id() returns nullptr when no jmethodID is available (unprimed klass or
     // post-invalidation). fillJavaFrame handles the raw Method* fallback.
     if (method_id == JMETHODID_NOT_WALKABLE || method_id == nullptr) {
@@ -203,39 +206,52 @@ jmethodID VMMethod::validatedId() {
     if (!goodPtr(method_id)) {
         return JMETHODID_NOT_WALKABLE;
     }
-    const void* target = SafeAccess::loadPtr((void**)method_id, nullptr);
+    const void* target = loadPtr<access>(method_id, nullptr);
     if (target == this) {
         return method_id;
     }
-    if (isRedefinedAs(target)) {
+    if (isRedefinedAs<access>(target)) {
         Counters::increment(WALKVM_REDEFINED_METHOD);
         return method_id;
     }
     return JMETHODID_NOT_WALKABLE;
 }
 
+template <MemoryAccess access>
 bool VMMethod::isRedefinedAs(const void* target) const {
-    VMMethod* newer = VMMethod::cast_or_null(target);
-    if (newer == nullptr) {
+    if (!goodPtr(target) || _method_idnum_count_offset < 0) {
         return false;
     }
-    VMConstMethod* mine = constMethod_or_null();
-    VMConstMethod* theirs = newer->constMethod_or_null();
+    const VMConstMethod* mine = readableConstMethod<access>();
+    const VMConstMethod* theirs = VMMethod::cast_raw(target)->readableConstMethod<access>();
     if (mine == nullptr || theirs == nullptr) {
         return false;
     }
-    const void* holder = holderOrNull();
-    return holder != nullptr && holder == newer->holderOrNull() && mine->idnum() == theirs->idnum();
+    const void* holder = mine->holderOrNull<access>();
+    if (holder == nullptr || holder != theirs->holderOrNull<access>()) {
+        return false;
+    }
+    // At saturation, HotSpot cannot assign an obsolete version a fresh idnum.
+    constexpr u16 MAX_METHOD_IDNUM = 0xFFFE;
+    const char* count = reinterpret_cast<const char*>(holder) + _method_idnum_count_offset;
+    if (loadU16<access>(count, 0xFFFF) >= MAX_METHOD_IDNUM) {
+        return false;
+    }
+    const u16 idnum = mine->idnum<access>();
+    return idnum != 0xFFFF && idnum == theirs->idnum<access>();
 }
 
+template <MemoryAccess access>
 VMKlass* VMConstantPool::holder_or_null() const {
     assert(_pool_holder_offset >= 0);
-    return VMKlass::load_then_cast(at(_pool_holder_offset));   
+    return VMKlass::load_then_cast<access>(at(_pool_holder_offset));
 }
+
+template <MemoryAccess access>
 VMSymbol* VMConstantPool::symbolAt(int index) const {
     if (index < 0) return nullptr;
-    void* ptr = SafeAccess::load((void**)&base()[index], nullptr); 
-    return VMSymbol::cast_or_null(ptr);
+    void* ptr = loadPtr<access>(&base()[index], nullptr);
+    return VMSymbol::cast_or_null<access>(ptr);
 }
 
 intptr_t* VMConstantPool::base() const {
@@ -243,29 +259,45 @@ intptr_t* VMConstantPool::base() const {
     return (intptr_t*)(((char*)this) + _VMConstantPool_size);
 }
 
+template <MemoryAccess access>
 VMConstantPool* VMConstMethod::constants_or_null() const {
-    return VMConstantPool::load_then_cast(at(_constmethod_constants_offset));
+    return VMConstantPool::load_then_cast<access>(at(_constmethod_constants_offset));
 }
 
+template <MemoryAccess access>
+const void* VMConstMethod::holderOrNull() const {
+    const char* slot = reinterpret_cast<const char*>(this) + _constmethod_constants_offset;
+    const char* cpool = static_cast<const char*>(loadPtr<access>(slot, nullptr));
+    if (!goodPtr(cpool)) {
+        return nullptr;
+    }
+    const void* holder = loadPtr<access>(cpool + _pool_holder_offset, nullptr);
+    return goodPtr(holder) ? holder : nullptr;
+}
+
+template <MemoryAccess access>
 VMSymbol* VMConstMethod::name() const {
-    VMConstantPool* cpool = constants_or_null();
+    VMConstantPool* cpool = constants_or_null<access>();
     if (cpool == nullptr) return nullptr;
 
     u16 name_index = nameIndex();
-    return cpool->symbolAt(name_index);
+    return cpool->symbolAt<access>(name_index);
 }
 
+template <MemoryAccess access>
 VMSymbol* VMConstMethod::signature() const {
-    VMConstantPool* cpool = constants_or_null();
+    VMConstantPool* cpool = constants_or_null<access>();
     if (cpool == nullptr) return nullptr;
 
     u16 sig_index = signatureIndex();
-    return cpool->symbolAt(sig_index);
+    return cpool->symbolAt<access>(sig_index);
 }
 
+template <MemoryAccess access>
 u16 VMConstMethod::idnum() const {
-    assert(_constmethod_idnum_offset >= 0 && "Invalid idnum");
-    return *(u16*)at(_constmethod_idnum_offset);
+    assert(_constmethod_idnum_offset >= 0 && "Invalid idnum offset");
+    const char* slot = reinterpret_cast<const char*>(this) + _constmethod_idnum_offset;
+    return loadU16<access>(INJECT_FAULT_ADDRESS_RARE(slot), 0xFFFF);
 }
 
 u16 VMConstMethod::codeSize() const {
@@ -307,7 +339,7 @@ u16 VMConstMethod::signatureIndex() const {
 // This method may be called without crash protection, so read the name via SafeAccess.
 inline const char* VMFlag::name() const {
     assert(_flag_name_offset >= 0);
-    return load_at_offset<const char*, true /* safe load */>(_flag_name_offset);
+    return load_at_offset<const char*, SAFE_ACCESS>(_flag_name_offset);
 }
 
 #endif // _HOTSPOT_VMSTRUCTS_INLINE_H

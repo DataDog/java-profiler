@@ -65,7 +65,7 @@ dependency-free leak-demo app; not published).
 
 **Supported JVMs:** HotSpot, J9, Zing — see [doc/architecture/JvmSupportLayer.md](doc/architecture/JvmSupportLayer.md).
 **Platforms:** Linux x64/arm64 (primary), macOS arm64/x64; musl libc handled automatically.
-Linux OpenJ9 requires glibc; see the [runtime matrix](doc/building/TestingGuide.md#tier-3--dd-trace-integration-tests-gitlab-every-push).
+Linux OpenJ9 and Zing require glibc; see the [runtime matrix](doc/building/TestingGuide.md#tier-3--dd-trace-integration-tests-gitlab-every-push).
 
 ## Operating Rules for Agent Sessions
 
@@ -81,6 +81,8 @@ Linux OpenJ9 requires glibc; see the [runtime matrix](doc/building/TestingGuide.
   file and point at it.
 - If a step fails, print the failing command and a one-line hint, then stop.
 - "build assembleDebugJar" means `./.claude/commands/build-and-summarize assembleDebugJar`.
+- The local Markdown and Pi shell guards are optional. Install their pinned parsers
+  from a trusted checkout; see [guard parser setup](utils/README.md#guard-parser-setup).
 - When renaming a symbol or concept, grep for the old name and update function names, comments and the PR title/description to the new name before requesting review.
 
 ## Build & Test Quick Reference
@@ -112,6 +114,10 @@ JAVA_TEST_HOME=/path/to/test/jdk ./.claude/commands/build-and-summarize :ddprof-
   `post-pr-comment.sh`, and a flaky cell+scenario is quarantined in
   `.gitlab/dd-trace-integration/quarantine.txt` with a PROF ticket and an expiry
   (see [doc/building/TestingGuide.md](doc/building/TestingGuide.md), Tier 3).
+- PR label opt-ins (`test:release`, `test:asan`, `test:tsan`, `test:fuzz`) run in the
+  separate `ci-opt-in.yml` workflow: a label event admits only its own job, and label
+  events never restart baseline `CI Run` (see
+  [doc/building/TestingGuide.md](doc/building/TestingGuide.md)).
 - Native-memory budget: the `memcheck:*` GitLab jobs fail a PR whose profiler memory
   exceeds `utils/memcheck/budget.txt`; fix the regression or raise the limit with the
   reason in the PR (see [doc/building/MemoryOverheadCheck.md](doc/building/MemoryOverheadCheck.md)).
@@ -129,6 +135,7 @@ JAVA_TEST_HOME=/path/to/test/jdk ./.claude/commands/build-and-summarize :ddprof-
   the Maven Central artifacts are live. The GitLab tag pipeline notifies
   `#java-profiler-lib` when GitHub records a new draft or an asset job failure
   leaves a draft — see [doc/building/ReleaseTrain.md](doc/building/ReleaseTrain.md).
+- Speedlab overhead benchmarks: manual child pipelines, see [doc/building/SpeedlabBenchmarks.md](doc/building/SpeedlabBenchmarks.md).
 - Code quality: `spotlessApply` before committing (CI fails on `spotlessCheck`),
   `qualityChecks` (source invariants, copyright headers, `CLAUDE.md` and the native-code
   stubs), `scanBuild` (Linux only), `:ddprof-stresstest:runStressTests`,
@@ -141,8 +148,9 @@ JAVA_TEST_HOME=/path/to/test/jdk ./.claude/commands/build-and-summarize :ddprof-
   [doc/building/TestingGuide.md](doc/building/TestingGuide.md).
 
 GitLab dd-trace integration selects and verifies the labeled JVM and JDK major;
-OpenJ9 uses Semeru on glibc. Musl/OpenJ9 cells are not scheduled and are reported
-as not applicable because upstream publishes no musl runtime.
+OpenJ9 uses Semeru and Zing uses Azul Prime 26.01 on glibc. Musl/OpenJ9 and
+musl/Zing cells are not scheduled and are reported as not applicable because
+upstream publishes no musl runtimes.
 See [TestingGuide](doc/building/TestingGuide.md#tier-3--dd-trace-integration-tests-gitlab-every-push).
 
 Full task reference: [doc/building/GradleTasks.md](doc/building/GradleTasks.md). Native issues:
@@ -200,12 +208,13 @@ C++ engine `ddprof-lib/src/main/cpp/` (implementation-specific code under `hotsp
   (including CI and shell scripts) needs a test that fails when that branch is removed or
   mistyped — every new guard and boundary branch (null inputs, exact size/index limits,
   first value rejected past a capacity), counter label and RAII guard contract, and every
-  new branch in concurrency, eviction, overflow and aging logic. Tests that exercise only
-  an empty or trivial state, and manual runs, do not count. Each test must assert its
-  claim (no print-only checks), fail if the behavior it names is removed, and not
-  duplicate another test's assertions. Tests must fail fast on missing data: assert that
-  JFR fields and accessors the event requires are non-null before any loop, and cover
-  every event field and code path the feature writes.
+  new branch in concurrency, eviction, overflow and aging logic. An empty or trivial
+  fixture counts only if it reaches the branch under test. Manual runs do not count.
+  Each test must assert its claim (no print-only checks), fail if the behavior it names
+  is removed, and not duplicate another test's coverage. Tests must fail fast on missing
+  data: check required JFR fields and accessors before use, and cover every event field
+  and code path the feature writes. See [TestWritingRules](doc/reference/TestWritingRules.md)
+  for how to verify test coverage.
 - Bug fixes need a test in the same PR, not a follow-up: it fails before the fix and
   passes after. Native-only fixes need a gtest in `ddprof-lib/src/test/cpp`. Assert that
   the scenario was actually reached (e.g. threshold crossed, signals suppressed), not just
@@ -311,8 +320,11 @@ it must be disclosed per the rule at the top of this file. These rules always ap
   changes only with the engineer's sign-off. Agents own execution; humans approve the
   intent, the criteria, the merge and any rollout.
 - **Evidence states.** Report each check as `passed`, `failed`, `blocked` or `inconclusive`.
-  Keep observations separate from interpretation. Missing evidence means unverified.
-  Evidence binds to the exact candidate; a changed candidate invalidates it.
+  Keep observations separate from interpretation. Missing evidence is `blocked` or
+  `inconclusive`, never a pass. Evidence binds to the exact candidate. On a changed
+  candidate, an earlier result other than `blocked` is stale until the check reruns,
+  unless it [carries forward](doc/WorkTracking.md#carry-forward). A stale result is
+  reported as `inconclusive` and does not stop the work.
 - **Done requires evidence.** Every acceptance criterion must have passing evidence,
   including any `production-check` criteria. [Work Tracking](doc/WorkTracking.md#production-verification-for-a-library)
   defines production verification by change kind. Merge alone is not Done.
@@ -324,8 +336,16 @@ it must be disclosed per the rule at the top of this file. These rules always ap
   a GitHub issue `#<n>`. Enforced in CI: the `PR ticket reference` workflow
   (`.github/workflows/pr-ticket.yml`) fails the PR otherwise; bot PRs are exempt.
 
+For a babysitter push, follow [PR handoff recovery](doc/WorkTracking.md#pr-handoff-recovery).
+Check the PR target again before a new send. Do not use the current checkout as proof
+that a fix landed.
+
 The `bits-review-gate` workflow publishes the `bits-review/head` commit status
-for PR heads targeting `main`; see [doc/BitsReviewMergeGateDesign.md](doc/BitsReviewMergeGateDesign.md)
+for PR heads targeting `main`, plus two companion statuses from the same trusted
+publish job: `codeowner-review/head` (sensitive paths need an approval from a login
+in the checked-in `.github/scripts/owner_roster.txt`) and `human-review-gate` (a PR
+labeled `human_review:mandatory` needs the same roster approval; unlabeled PRs pass).
+Both depend on the owner roster; see [doc/BitsReviewMergeGateDesign.md](doc/BitsReviewMergeGateDesign.md)
 for the design and its current activation status.
 
 Isolation, parallel sessions and the rest of the tracking contract are in

@@ -14,12 +14,20 @@ they require. The memory overhead check runs next to them:
 | Tier | System | When | Sanitizers | Purpose |
 |------|--------|------|-----------|---------|
 | **C++ unit tests** | GitLab | Every branch push | ASan + TSan (+ optimised release build) | Data races and memory errors in native internals |
-| **Java functional tests** | GitHub Actions | Every PR/push (debug); nightly (ASan, slow tests) | ASan (nightly or `test:asan` label) | Correctness + memory errors in JVMTI paths |
+| **Java functional tests** | GitHub Actions | Every PR/push (debug; label opt-ins in `ci-opt-in.yml`); nightly (ASan, slow tests) | ASan (nightly or `test:asan` label) | Correctness + memory errors in JVMTI paths |
 | **dd-trace integration** | GitLab | Every branch push (not `release/*`) | None | Compatibility with the tracer agent |
 | **Chaos / reliability** | GitLab | Scheduled pipelines; PRs with `test:reliability` label | None | Long-duration stability and probabilistic crash detection |
 | **Memory overhead check** | GitLab | Every PR pipeline | None | Native-memory budget of the profiler; see [MemoryOverheadCheck](MemoryOverheadCheck.md) |
 
 ---
+
+## Source Checks and Guard Tests
+
+The `markdown-links` job installs the Markdown parser and runs the link checker
+separately from Gradle's `qualityChecks` task. The `guard-tests` job installs both
+parsers for the parser-dependent guard suites; `script-tests` runs the hermetic suites.
+To run the link checker or guard suites locally, first run the
+[guard parser setup](../../utils/README.md#guard-parser-setup).
 
 ## Tier 1 — C++ Unit Tests (Every Branch Push)
 
@@ -33,6 +41,8 @@ they require. The memory overhead check runs next to them:
 binaries under `ddprof-lib/build/bin/gtest/<config>_<test>/` directly from the shell
 via `.gitlab/scripts/run-gtest-quarantine.sh`, because the Gradle daemon swallows
 child-process output when fd 1/2 are not a terminal.
+
+CI build images are pinned by digest (`BUILD_IMAGE_*` variables). A Dockerfile change takes effect only after a `rebuild-images` pipeline (`REBUILD_IMAGES="<image>"`) has built and pushed the image and the resulting digest has been re-pinned in the same PR. A PR that edits an image Dockerfile while still pinning the old or a placeholder digest is incomplete. Before review, check that the pinned digest comes from a rebuild that includes the change (for example, the build log shows the newly installed package).
 
 **Runs on:** amd64 and aarch64, using the standard `BUILD_IMAGE_X64` / `BUILD_IMAGE_ARM64`
 images, on every branch push. Skipped for GitLab merge-request pipelines and for
@@ -79,6 +89,8 @@ Actions' ubuntu-latest runners have `vm.mmap_rnd_bits=32` and their seccomp prof
 blocks the `personality` syscall. The Datadog GitLab runners have stable kernel
 settings tuned for benchmark workloads.
 
+**Process-wide state.** All tests in one `*_ut.cpp` file run in one binary and share its singletons (`Profiler::instance()`, `JVMThread`, `ThreadLocal` keys). A test that changes such state (e.g. latches `Profiler` into `ERROR`) restores it before each retry attempt and before it returns. State with no reset path (a created pthread key, `JVMThread::_tid`) is never forced from a test; reach the path under test without it, not through a test-only `friend` in a production header.
+
 **Key test files:**
 
 | File | Covers |
@@ -124,11 +136,16 @@ job log.
 **Workflows:** `.github/workflows/ci.yml` (PRs and pushes) and
 `.github/workflows/nightly.yml`, both calling the reusable `test_workflow.yml`
 
+**Action pinning:** pin remote `uses:` references to a full commit SHA, not a mutable
+version tag. Local reusable workflows use a relative path with no ref. Pin steps of
+one action, such as CodeQL `init` and `analyze`, to the same SHA. The scheduled
+`dependabot-automerge.yml` workflow attempts to merge Dependabot PRs.
+
 **Gradle task:** `:ddprof-test:test<Config>` (or `:ddprof-test:testSlow<Config>` for
 slow tests), with `-Pskip-gtest` in the nightly runs
 
 **Runs on:** amd64 and aarch64 × glibc and musl ×
-HotSpot / OpenJ9 / GraalVM / IBM / Liberica across JDK 8–25. The exact JDK matrix
+HotSpot / OpenJ9 / Zing (17, 21 on glibc; debug/release only) / GraalVM / IBM / Liberica across JDK 8–25. The exact JDK matrix
 per platform lives in `test_workflow.yml`; musl jobs drop `asan`/`tsan` configs.
 
 **Triggers:**
@@ -152,15 +169,21 @@ C++ gtests are skipped in the nightly (`-Pskip-gtest`) because they already run 
 every branch push in Tier 1.
 
 **Test configurations triggered by PR labels** (optional, in addition to the always-on
-debug build):
+debug build). The four GitHub Actions opt-ins below run in the separate
+`ci-opt-in.yml` workflow, which a label event admits only for its own coverage
+and which never cancels the baseline `CI Run` workflow. Each label applied when
+the PR is opened fires its own label event, and each new commit re-runs the
+coverage the PR's labels request:
 
 | Label | Effect |
 |-------|--------|
-| `test:release` | Run Java functional tests with release library |
-| `test:asan` | Run Java functional tests with ASan library on the PR |
-| `test:tsan` | Run Java functional tests with TSan library on the PR (expect JVM false positives) |
-| `test:fuzz` | Run the libFuzzer targets on the PR (GitHub Actions `fuzz` job) |
-| `test:reliability` | Run the Tier 4 reliability + chaos matrix as a GitLab child pipeline |
+| `test:release` | Run Java functional tests with release library (`test-release` job) |
+| `test:asan` | Run Java functional tests with ASan library on the PR (`test-asan` job) |
+| `test:tsan` | Run Java functional tests with TSan library on the PR (`test-tsan` job; expect JVM false positives) |
+| `test:fuzz` | Run the libFuzzer targets on the PR (`fuzz` job, GitHub Actions) |
+
+The `test:reliability` label opts into the Tier 4 reliability + chaos matrix
+instead, which runs as a GitLab child pipeline rather than in `ci-opt-in.yml`.
 
 **Local run:**
 ```bash
@@ -197,29 +220,29 @@ as artifacts.
 
 **Pipeline:** `.gitlab/dd-trace-integration/.gitlab-ci.yml`
 
-**Runtime matrix:** JDK 8, 11, 17, 21 and 25 on each applicable platform.
+**Runtime matrix:** JDK 8, 11, 17, 21 and 25 on HotSpot and OpenJ9; JDK 17 and 21 on Zing.
 
-| Architecture | libc | HotSpot | OpenJ9 |
-|--------------|------|---------|--------|
-| amd64 | glibc | Scheduled | Scheduled (IBM Semeru) |
-| aarch64 | glibc | Scheduled | Scheduled (IBM Semeru) |
-| amd64 | musl | Scheduled | Not applicable (no upstream runtime) |
-| aarch64 | musl | Scheduled | Not applicable (no upstream runtime) |
+| Architecture | libc | HotSpot | OpenJ9 | Zing |
+|--------------|------|---------|--------|------|
+| amd64 | glibc | Scheduled | Scheduled (IBM Semeru) | Scheduled (JDK 17, 21) |
+| aarch64 | glibc | Scheduled | Scheduled (IBM Semeru) | Scheduled (JDK 17, 21) |
+| amd64 | musl | Scheduled | Not applicable (no upstream runtime) | Not applicable (no upstream runtime) |
+| aarch64 | musl | Scheduled | Not applicable (no upstream runtime) | Not applicable (no upstream runtime) |
 
 [Upstream OpenJ9 platform support](https://github.com/eclipse-openj9/openj9-docs/blob/e2f1f05b69b04b45c262ea9ed3527e1bb861df08/docs/openj9_support.md)
-requires glibc on Linux for all five JDK lines. Upstream publishes no musl runtime.
+and Azul Prime (Zing) both require glibc on Linux; neither publishes a musl runtime.
 
-The musl integration matrices omit OpenJ9, so those ten combinations are not scheduled.
+The musl integration matrices omit OpenJ9 and Zing, and Zing glibc schedules only JDK 17 and 21, so those 26 combinations are not scheduled.
 The PR reporter counts them as not applicable, not as passes, failures or missing results.
-The other 30 configurations still require validation logs; missing results fail the report.
+The other 34 configurations still require validation logs; missing results fail the report.
 
-OpenJ9 glibc cells install pinned IBM Semeru JDKs, not distro OpenJDK packages.
-The installer makes up to five download attempts within a shared 300-second deadline.
-It retries a curl failure, HTTP 408, 429 or 5xx, and a body that is not a gzip tar archive.
+OpenJ9 glibc cells install pinned IBM Semeru JDKs, and Zing glibc cells install pinned Azul Prime (Zing) tarballs through `utils/install-zing.sh`, not distro OpenJDK packages.
+Both installers make up to five download attempts within a shared 300-second deadline.
+They retry a curl failure, HTTP 408, 429 or 5xx, and a body that is not a gzip tar archive.
 A transfer that stays under 100 KiB/s for 30 seconds is aborted and retried.
 Any other HTTP status, or the spent deadline, fails the cell.
-Each archive must match the SHA-256 that upstream publishes for it; a mismatch fails the cell without a retry.
-Direct musl/OpenJ9 provisioning still fails closed, as do failed downloads and invalid JDK archives.
+Each archive must match its pinned SHA-256. The OpenJ9 installer fails the cell on a mismatch without a retry; the Zing installer treats it like a download failure and retries within the same deadline (asserted by `test_install_zing.sh`).
+Direct musl provisioning for OpenJ9 or Zing fails closed, as do failed downloads and invalid JDK archives.
 
 `verify-jvm.sh` checks `java.vm.name` and the JDK major (`25` or `25.*`; `1.8.*` for JDK 8) before prerequisites and tests.
 A mismatch or failed identity query fails the cell. The verified identity is in the job log.
@@ -286,7 +309,7 @@ runs `memory_trend_check.py` to detect upward memory trends.
 `utils/run-chaos-harness.sh`, which patches a `dd-java-agent.jar` with the ddprof jar
 under test and runs the `ddprof-stresstest` chaos harness (`src/chaos`) under
 continuous antagonist load. Matrix: `profiler` / `profiler+tracer` × `gmalloc` /
-`jemalloc` / `tcmalloc` × `CHAOS_JDK` (`21.0.3-tem`, `25.0.3-tem`).
+`jemalloc` / `tcmalloc` × `CHAOS_JDK` (`21.0.3-tem`, `25.0.3-tem`, `21-zing`).
 
 Antagonists are implemented in `ddprof-stresstest/src/chaos/java/com/datadoghq/profiler/chaos/`
 and selected by name in `Main.create()`. The default set is defined in
@@ -330,6 +353,19 @@ several JDKs in the image the selector prefers the one whose path contains
 `JDK_VERSION` and fails instead of guessing. The job echoes `java -version` for both
 JVMs, so the selected JDK is visible in the job log; shell tests for the selector
 run in the `shell-unit-tests` job.
+
+---
+
+## Benchmarks
+
+GitLab CI does not run a Renaissance benchmark pipeline. The `benchmarks` page on GitHub Pages keeps the historical
+Renaissance results and receives no new runs.
+
+The reliability jobs still use `renaissance.jar` as a workload, not as a benchmark.
+
+The `benchmarks` stage has optional manual triggers for Speedlab child pipelines that measure
+profiling overhead.
+See [SpeedlabBenchmarks](SpeedlabBenchmarks.md).
 
 ---
 
@@ -416,6 +452,13 @@ with an error. See [utils/README.md](../../utils/README.md#run-containers-testss
 
 # Debug build against a specific JDK
 ./utils/run-containers-tests.sh --config=debug --jdk=17-j9 --libc=glibc
+./utils/run-containers-tests.sh --config=debug --jdk=21-zing --libc=glibc
+
+# Install Zing on a bare Linux host or workspace (SDKMAN! cannot install Zing)
+# and run a focused suite: the full testDebug suite still carries the known
+# PROF-17119 Zing failures until that fix lands (CI quarantines them).
+zing_env="$(./utils/install-zing.sh --version=21 --env)" && eval "$zing_env" && \
+  ./.claude/commands/build-and-summarize :ddprof-test:testDebug -Ptests='ContendedCallTraceStorageTest'
 
 # Musl build
 ./utils/run-containers-tests.sh --config=debug --jdk=21 --libc=musl

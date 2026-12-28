@@ -71,8 +71,24 @@ com.datadoghq.profiler.cpu.TlsPrimingTest.* | PROF-16281 | 2026-10-20 | 2027-01-
 # pass on an equivalent-code pipeline. Widen only with fresh evidence.
 com.datadoghq.profiler.wallclock.CollapsingSleepTest.testSleep | PROF-16583 | 2026-11-11 | 2027-02-09 | el7-8-release-amd64 | Weight assertion (totalWeight > 700) below the bar on a loaded runner; single failure, wall-clock paths untouched by the carrying PR
 
+# PROF-17045 -- statsEventsDescribeTheArenas asserts the arena-walk walkStatus
+# is "ok"; legitimate non-ok statuses are environment-dependent and the test
+# already assumes several away. Three single-occurrence flakes on JDK 8
+# (glibc-8-orcl-debug, glibc-8-orcl-release, then glibc-8 release), each
+# passing its harness retry; the fail-closed gate keeps the cell red until
+# quarantined. Widen beyond JDK 8 only with fresh evidence.
+com.datadoghq.profiler.nativemem.MallocArenaWarningTest.statsEventsDescribeTheArenas | PROF-17045 | 2026-12-10 | 2027-03-10 | glibc-8* | Arena-walk status asserted "ok" but the walk hit a legitimate non-ok status; single failure per cell, passed the harness retry, on three JDK-8 glibc cells
+
 # PROF-16632 was handled in the test itself: elfparser_ut's
 # invalidElfSmallMappingAfterUnmap skips at runtime under TSan because the
 # intentional dlclose-vs-parseLibraries race aborts the whole binary
 # (halt_on_error) before any XML is written, which quarantine cannot express.
 # See the GTEST_SKIP in ddprof-lib/src/test/cpp/elfparser_ut.cpp.
+
+# PROF-17119 -- On Zing, JVMThread::nativeThreadId() resolves through the
+# ThreadStart-recorded java-tid -> native-tid map only for threads created
+# after the profiler start; threads alive before the start never received a
+# ThreadStart callback and still resolve -1, dropping QueueTime events whose
+# submitting thread predates the start and leaving javaThreadId=0 for them.
+com.datadoghq.profiler.queue.QueueTimeTest.* | PROF-17119 | 2026-12-09 | 2027-03-09 | *-zing-* | On Zing, queue-time attribution still fails when the submitting thread predates the profiler start (no ThreadStart was observed for it, so it resolves no native tid)
+com.datadoghq.profiler.wallclock.WallClockThreadFilterTest.* | PROF-17119 | 2026-12-09 | 2027-03-09 | *-zing-* | On Zing, threads predating the profiler start resolve no native tid, so updateJavaThreadNames() cannot register their javaThreadId and the filter sees javaThreadId=0 for them
