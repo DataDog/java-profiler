@@ -1,15 +1,13 @@
 #!/bin/bash
-
+# Copyright 2026, Datadog, Inc.
 set -e
 set -x
 
-apt update && apt install -y wget curl zip unzip time maven jq git libjemalloc-dev libtcmalloc-minimal4
-
-pip install numpy matplotlib
-
-# debug output
-#echo $JAVA_HOME
-#mvn -version
+apt-get update
+# Distro packages keep the plot dependencies on Ubuntu's managed Python.
+DEBIAN_FRONTEND=noninteractive apt-get install -y wget curl zip unzip time maven jq git \
+    libjemalloc-dev libstdc++6 libtcmalloc-minimal4 python3-numpy python3-matplotlib
+rm -rf /var/lib/apt/lists/*
 
 # retrieve the standard benchmark apps
 mkdir -p /var/lib/benchmarks

@@ -334,6 +334,20 @@ artifact. Crashes are also reported to Slack.
 No sanitizers are used. Tier 4 catches races that require hours at production-scale
 concurrency to trigger with meaningful probability.
 
+### Shared reliability runner
+
+Scheduled and opt-in PR reliability jobs use the same architecture-specific
+[image pins](../../.gitlab/benchmarks/images.yml). The amd64 image is also referenced
+by the upstream JDK benchmark job. Speedlab uses separate images.
+
+The existing `rebuild-images` job builds and signs `benchmarks-amd64` and
+`benchmarks-arm64` from the pinned Ubuntu 24.04 base. The recipe installs the system
+C++ runtime, allocator libraries and Python plotting packages from Ubuntu.
+
+Before updating both pins, validate the signed images on native Linux amd64 and
+arm64. Check pinned Zing 21 starts with the system C++ runtime, then run the
+existing reliability workloads with Zing and Temurin and verify the benchmark jobs.
+
 ### JDK integration tests
 
 `.gitlab/jdk-integration/.gitlab-ci.yml` handles upstream testing against custom JDK
