@@ -310,6 +310,8 @@ runs `memory_trend_check.py` to detect upward memory trends.
 under test and runs the `ddprof-stresstest` chaos harness (`src/chaos`) under
 continuous antagonist load. Matrix: `profiler` / `profiler+tracer` × `gmalloc` /
 `jemalloc` / `tcmalloc` × `CHAOS_JDK` (`21.0.3-tem`, `25.0.3-tem`, `21-zing`).
+The `-tem` cells require Eclipse Adoptium and the requested major, not the literal
+patch in the label. The harness downloads the latest Temurin patch if needed.
 
 Antagonists are implemented in `ddprof-stresstest/src/chaos/java/com/datadoghq/profiler/chaos/`
 and selected by name in `Main.create()`. The default set is defined in
@@ -337,16 +339,24 @@ concurrency to trigger with meaningful probability.
 ### Shared reliability runner
 
 Scheduled and opt-in PR reliability jobs use the same architecture-specific
-[image pins](../../.gitlab/benchmarks/images.yml). The amd64 image is also referenced
-by the upstream JDK benchmark job. Speedlab uses separate images.
+[image pins](../../.gitlab/benchmarks/images.yml). The upstream JDK configuration also
+references the amd64 pin. Speedlab uses separate images.
 
-The existing `rebuild-images` job builds and signs `benchmarks-amd64` and
-`benchmarks-arm64` from the pinned Ubuntu 24.04 base. The recipe installs the system
-C++ runtime, allocator libraries and Python plotting packages from Ubuntu.
+The Ubuntu 24.04 recipe installs the system C++ runtime, allocator libraries and
+Python plotting packages. A recipe change alone does not change the images CI runs.
 
-Before updating both pins, validate the signed images on native Linux amd64 and
-arm64. Check pinned Zing 21 starts with the system C++ runtime, then run the
-existing reliability workloads with Zing and Temurin and verify the benchmark jobs.
+Before updating the pins together:
+
+- Build `benchmarks-amd64` and `benchmarks-arm64` with `rebuild-images`. Verify the
+  signature for each exact digest; a proposed pin does not establish signing success.
+- On each native architecture, run the scheduled and opt-in PR chaos workloads
+  against the candidate digest. Verify Zing 21 starts with the system C++ runtime
+  and each Temurin cell logs the intended JVM vendor and major.
+- For the separate JIT and memory workloads, confirm the matching native ddprof
+  library loaded and require an explicit memory trend verdict. A green job alone
+  is not evidence of either.
+- For the upstream JDK benchmark, establish the effective job and image digest
+  before using its result as evidence for the replacement amd64 image.
 
 ### JDK integration tests
 

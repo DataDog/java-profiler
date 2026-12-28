@@ -15,8 +15,8 @@
 #   antagonists: comma-separated antagonist names; overrides the config default
 #
 # Env vars:
-#   CHAOS_JDK        sdkman-style version (e.g. 21.0.3-tem) or Zing tag
-#                     (17-zing, 21-zing) to require/download.
+#   CHAOS_JDK        sdkman-style major/vendor (e.g. 21.0.3-tem) or Zing tag
+#                     (17-zing, 21-zing). Adoptium serves the latest patch of the major.
 #                     If unset, uses whatever `java` is already on PATH.
 #   CHAOS_JDK_DIR     where to install a downloaded JDK (default: under
 #                     CHAOS_WORK_DIR; set to a persistent path to cache across runs).
@@ -45,8 +45,17 @@ mkdir -p "${WORK_DIR}"
 echo "Chaos run: runtime=${RUNTIME}s config=${CONFIG} allocator=${ALLOCATOR}"
 
 # --- JDK resolution ---------------------------------------------------------
-# Only fetch a JDK if the caller explicitly pinned one via CHAOS_JDK and it
-# doesn't match what's already active; otherwise just use `java` as found.
+# Use the JVM properties because Ubuntu and Temurin can report the same major.
+requested_temurin() {
+  local properties
+  properties=$("$1" -XshowSettings:properties -version 2>&1) || return 1
+  awk -F ' = ' -v major="$JDK_MAJOR" '
+    $1 ~ /^[[:space:]]+java.vendor$/ { vendor = $2 }
+    $1 ~ /^[[:space:]]+java.specification.version$/ { version = $2 }
+    END { exit !(vendor == "Eclipse Adoptium" && version == major) }
+  ' <<< "$properties"
+}
+
 if [ -n "${CHAOS_JDK:-}" ]; then
   if [[ "${CHAOS_JDK}" == *-zing ]]; then
     JDK_MAJOR="${CHAOS_JDK%%-*}"
@@ -66,7 +75,8 @@ if [ -n "${CHAOS_JDK:-}" ]; then
   else
     JDK_MAJOR="${CHAOS_JDK%%.*}"
     ACTIVE_MAJOR=$(java -version 2>&1 | grep -m1 'version "' | grep -oE '"[0-9]+' | tr -d '"')
-    if [ "${ACTIVE_MAJOR}" != "${JDK_MAJOR}" ]; then
+    if [ "${ACTIVE_MAJOR}" != "${JDK_MAJOR}" ] ||
+      { [[ "${CHAOS_JDK}" == *-tem ]] && ! requested_temurin java; }; then
       JDK_ARCH=$(uname -m | sed 's/x86_64/x64/')
       JDK_INSTALL_DIR="${CHAOS_JDK_DIR:-${WORK_DIR}/jdk-${CHAOS_JDK}}"
       if [ ! -x "${JDK_INSTALL_DIR}/bin/java" ]; then
@@ -78,9 +88,17 @@ if [ -n "${CHAOS_JDK:-}" ]; then
           rm -rf "${TMP}"
           exit 1
         fi
-        mkdir -p "${JDK_INSTALL_DIR}"
-        tar -xzf "${TMP}/jdk.tar.gz" -C "${JDK_INSTALL_DIR}" --strip-components=1
+        if ! mkdir -p "${JDK_INSTALL_DIR}" ||
+          ! tar -xzf "${TMP}/jdk.tar.gz" -C "${JDK_INSTALL_DIR}" --strip-components=1; then
+          echo "FAIL:JDK ${CHAOS_JDK} could not be unpacked into ${JDK_INSTALL_DIR}" >&2
+          rm -rf "${TMP}"
+          exit 1
+        fi
         rm -rf "${TMP}"
+      fi
+      if [[ "${CHAOS_JDK}" == *-tem ]] && ! requested_temurin "${JDK_INSTALL_DIR}/bin/java"; then
+        echo "FAIL:JDK ${CHAOS_JDK} requires Temurin ${JDK_MAJOR} in ${JDK_INSTALL_DIR}" >&2
+        exit 1
       fi
       export JAVA_HOME="${JDK_INSTALL_DIR}"
       export PATH="${JAVA_HOME}/bin:${PATH}"
@@ -92,7 +110,7 @@ if ! command -v java >/dev/null 2>&1; then
   echo "FAIL:no java on PATH (set CHAOS_JDK to have one downloaded)" >&2
   exit 1
 fi
-echo "Using: $(java -version 2>&1 | grep -m1 'version "')"
+echo "Using: $(java -version 2>&1)"
 
 # --- ddprof jar --------------------------------------------------------------
 # Prefer a local build artifact. If absent and CURRENT_VERSION is set (CI
