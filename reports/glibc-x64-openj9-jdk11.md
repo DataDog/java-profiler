@@ -5,7 +5,7 @@ title: glibc-x64-openj9-jdk11
 
 ## glibc-x64-openj9-jdk11 - ✅ PASS
 
-**Date:** 2026-12-28 09:00:00 EST
+**Date:** 2026-12-28 09:46:35 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: glibc-x64-openj9-jdk11
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 66 |
-| CPU Cores (end) | 79 |
+| CPU Cores (start) | 39 |
+| CPU Cores (end) | 42 |
 | Throttling | 0% |
 
 ### Test Results
@@ -28,46 +28,46 @@ title: glibc-x64-openj9-jdk11
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 27 |
-| Sample Rate | 0.45/sec |
-| Health Score | 28% |
-| Threads | 5 |
+| CPU Samples | 30 |
+| Sample Rate | 0.50/sec |
+| Health Score | 31% |
+| Threads | 6 |
 | Allocations | 0 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 6 |
-| Sample Rate | 0.10/sec |
-| Health Score | 6% |
-| Threads | 6 |
+| CPU Samples | 8 |
+| Sample Rate | 0.13/sec |
+| Health Score | 8% |
+| Threads | 8 |
 | Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (3 unique values: 51-79 cores)</summary>
+<summary>CPU Timeline (2 unique values: 39-42 cores)</summary>
 
 ```
-1798466077 66
-1798466082 66
-1798466087 66
-1798466092 66
-1798466097 66
-1798466102 66
-1798466107 66
-1798466112 66
-1798466117 66
-1798466122 51
-1798466127 51
-1798466132 51
-1798466137 51
-1798466142 51
-1798466147 51
-1798466152 51
-1798466157 51
-1798466162 51
-1798466167 51
-1798466172 51
+1798468999 39
+1798469004 39
+1798469009 39
+1798469014 39
+1798469019 39
+1798469024 39
+1798469029 39
+1798469034 39
+1798469039 39
+1798469044 39
+1798469049 39
+1798469054 39
+1798469059 39
+1798469064 39
+1798469069 39
+1798469074 39
+1798469079 39
+1798469084 39
+1798469089 39
+1798469094 39
 ```
 </details>
 
