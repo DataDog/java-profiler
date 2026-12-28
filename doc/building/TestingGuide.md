@@ -21,6 +21,14 @@ they require. The memory overhead check runs next to them:
 
 ---
 
+## Source Checks and Guard Tests
+
+The `markdown-links` job installs the Markdown parser and runs the link checker
+separately from Gradle's `qualityChecks` task. The `guard-tests` job installs both
+parsers for the parser-dependent guard suites; `script-tests` runs the hermetic suites.
+To run the link checker or guard suites locally, first run the
+[guard parser setup](../../utils/README.md#guard-parser-setup).
+
 ## Tier 1 — C++ Unit Tests (Every Branch Push)
 
 **Pipeline:** `.gitlab/sanitizer-tests/.gitlab-ci.yml`, `sanitizer` stage
@@ -33,6 +41,8 @@ they require. The memory overhead check runs next to them:
 binaries under `ddprof-lib/build/bin/gtest/<config>_<test>/` directly from the shell
 via `.gitlab/scripts/run-gtest-quarantine.sh`, because the Gradle daemon swallows
 child-process output when fd 1/2 are not a terminal.
+
+CI build images are pinned by digest (`BUILD_IMAGE_*` variables). A Dockerfile change takes effect only after a `rebuild-images` pipeline (`REBUILD_IMAGES="<image>"`) has built and pushed the image and the resulting digest has been re-pinned in the same PR. A PR that edits an image Dockerfile while still pinning the old or a placeholder digest is incomplete. Before review, check that the pinned digest comes from a rebuild that includes the change (for example, the build log shows the newly installed package).
 
 **Runs on:** amd64 and aarch64, using the standard `BUILD_IMAGE_X64` / `BUILD_IMAGE_ARM64`
 images, on every branch push. Skipped for GitLab merge-request pipelines and for
@@ -79,6 +89,8 @@ Actions' ubuntu-latest runners have `vm.mmap_rnd_bits=32` and their seccomp prof
 blocks the `personality` syscall. The Datadog GitLab runners have stable kernel
 settings tuned for benchmark workloads.
 
+**Process-wide state.** All tests in one `*_ut.cpp` file run in one binary and share its singletons (`Profiler::instance()`, `JVMThread`, `ThreadLocal` keys). A test that changes such state (e.g. latches `Profiler` into `ERROR`) restores it before each retry attempt and before it returns. State with no reset path (a created pthread key, `JVMThread::_tid`) is never forced from a test; reach the path under test without it, not through a test-only `friend` in a production header.
+
 **Key test files:**
 
 | File | Covers |
@@ -123,6 +135,11 @@ job log.
 
 **Workflows:** `.github/workflows/ci.yml` (PRs and pushes) and
 `.github/workflows/nightly.yml`, both calling the reusable `test_workflow.yml`
+
+**Action pinning:** pin remote `uses:` references to a full commit SHA, not a mutable
+version tag. Local reusable workflows use a relative path with no ref. Pin steps of
+one action, such as CodeQL `init` and `analyze`, to the same SHA. The scheduled
+`dependabot-automerge.yml` workflow attempts to merge Dependabot PRs.
 
 **Gradle task:** `:ddprof-test:test<Config>` (or `:ddprof-test:testSlow<Config>` for
 slow tests), with `-Pskip-gtest` in the nightly runs

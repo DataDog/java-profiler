@@ -477,6 +477,11 @@ class VMStructs {
     // HotSpot's CheckJNICalls flag: gates the mirror-read skip and marks
     // complete-frame PCs unknown for the continuation-entry decoders.
     static bool _check_jni_calls;
+    // Set once VMKlass::verifyCheckedMirrorRead() has matched raw mirror reads
+    // against known classes; lifts the checked-JNI mirror-read skip.
+    static bool _checked_mirror_read_verified;
+    // One check per process in the live phase, so a failure warns once.
+    static bool _checked_mirror_read_attempted;
     // What an inflated compact mark holds, derived from the UseObjectMonitorTable flag.
     enum class InflatedMark { Unknown, MonitorPointer, Header };
     enum class BoolFlag { Absent, NotBool, False, True };
@@ -878,25 +883,15 @@ DECLARE(VMClassLoaderData)
 DECLARE_END
 
 DECLARE(VMKlass)    
-    // Reads the mirror's Klass* without JNI: a jobject on HotSpot is a handle
-    // whose slot holds the oop, and the mirror stores its Klass* at
-    // java_lang_Class::_klass_offset. Keeps the fabricated jfieldID (_klass)
-    // away from -Xcheck:jni and from the JVMTI field-access-watch probe, which
-    // asserts a real field descriptor (fastdebug abort). Returns nullptr when
-    // VMStructs, the mirror, or the read makes the lookup unsafe; gated skips
-    // and failed reads are counted separately (VM_MIRROR_READ_SKIPPED /
-    // VM_MIRROR_READ_NULL).
-    static VMKlass* fromJavaClass_or_null(jclass cls) {
-        if (!VM::isHotspot() || _klass == nullptr || _check_jni_calls || cls == nullptr ||
-            _klass_mirror_offset < 0 || type_size() == 0) {
-            if (cls != nullptr) {
-                Counters::increment(VM_MIRROR_READ_SKIPPED);
-            }
-            return nullptr;
-        }
+  private:
+    static bool mirrorLayoutKnown() {
+        return VM::isHotspot() && _klass != nullptr && _klass_mirror_offset >= 0 && type_size() > 0;
+    }
+
+    // The raw read behind fromJavaClass_or_null(); callers check mirrorLayoutKnown().
+    static VMKlass* readMirror(jclass cls) {
         const void* mirror = SafeAccess::load(reinterpret_cast<void**>(cls));
         if (mirror == nullptr) {
-            Counters::increment(VM_MIRROR_READ_NULL);
             return nullptr;
         }
         const void* raw = sizeof(VMKlass*) == 8
@@ -904,12 +899,39 @@ DECLARE(VMKlass)
                   reinterpret_cast<void**>(reinterpret_cast<uintptr_t>(mirror) + _klass_mirror_offset)))
             : reinterpret_cast<const void*>(static_cast<uintptr_t>(SafeAccess::load32(
                   reinterpret_cast<int32_t*>(reinterpret_cast<uintptr_t>(mirror) + _klass_mirror_offset))));
-        VMKlass* klass = VMKlass::cast_or_null<SAFE_ACCESS>(raw);
+        return VMKlass::cast_or_null<SAFE_ACCESS>(raw);
+    }
+
+    static bool mirrorReadsAs(JNIEnv* jni, const char* name);
+
+  public:
+    // Reads the mirror's Klass* without JNI: a jobject on HotSpot is a handle
+    // whose slot holds the oop, and the mirror stores its Klass* at
+    // java_lang_Class::_klass_offset. Keeps the fabricated jfieldID (_klass)
+    // away from -Xcheck:jni and from the JVMTI field-access-watch probe, which
+    // asserts a real field descriptor (fastdebug abort). Under checked JNI the
+    // read waits for verifyCheckedMirrorRead(). Returns nullptr when VMStructs,
+    // the mirror, or the read makes the lookup unsafe; gated skips and failed
+    // reads are counted separately (VM_MIRROR_READ_SKIPPED / VM_MIRROR_READ_NULL).
+    static VMKlass* fromJavaClass_or_null(jclass cls) {
+        if (cls == nullptr || !mirrorLayoutKnown() ||
+            (_check_jni_calls && !__atomic_load_n(&_checked_mirror_read_verified, __ATOMIC_ACQUIRE))) {
+            if (cls != nullptr) {
+                Counters::increment(VM_MIRROR_READ_SKIPPED);
+            }
+            return nullptr;
+        }
+        VMKlass* klass = readMirror(cls);
         if (klass == nullptr) {
             Counters::increment(VM_MIRROR_READ_NULL);
         }
         return klass;
     }
+
+    // Under checked JNI, enables fromJavaClass_or_null() once raw reads of the
+    // java.lang.Object and java.lang.String mirrors name those classes. Needs
+    // the live phase for FindClass and runs once; a failed check keeps the skip.
+    static void verifyCheckedMirrorRead(jvmtiEnv* jvmti, JNIEnv* jni);
 
     static VMKlass* fromHandle(uintptr_t handle) {
         return VMKlass::cast((const void*)handle);

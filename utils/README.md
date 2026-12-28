@@ -4,6 +4,8 @@
 
 This directory contains utility scripts for managing the java-profiler project.
 
+Scripts that produce measurements or gate CI fail loud. A failed run, an exit status above 128 (death by signal), a missing expected output line (e.g. `[metrics]`), or a tool path that cannot be resolved is reported on stderr and makes the script exit non-zero, or marks its report INVALID. Never substitute default values such as `0`, discard a child's stderr, or silently fall back to another tool on `PATH`.
+
 ---
 
 ## Release
@@ -251,7 +253,7 @@ Exit codes: `0` no findings outside the allowlist (or self-test passed), `1` new
 
 ### Source quality checks
 
-Standalone, stdlib-only checks over the git-tracked files. Each prints one `<path>[:<line>]: <problem>` line per violation and exits `0` clean, `1` violations, `2` environment error; `--root` selects the checkout (default: the one containing the script).
+Standalone checks over the checkout. Except for the link checker, the Python checks use only the standard library. Each prints one `<path>[:<line>]: <problem>` line per violation and exits `0` clean, `1` violations, `2` environment error; `--root` selects the checkout (default: the one containing the script).
 
 | Script | Checks |
 |---|---|
@@ -265,16 +267,51 @@ Standalone, stdlib-only checks over the git-tracked files. Each prints one `<pat
 | `check-knowledgebase.py` | Every tracked `.knowledgebase/memories/` file carries cairn's required memory frontmatter. |
 | `check-skills.py` | Every tracked `.agents/skills/` skill has loadable frontmatter, `.claude/skills` links to it, and `AGENTS.md` names only existing skills. |
 | `check-native-agents.py` | The native-code instruction file named in `.agents/native-agents.json` reaches all agent harnesses from the same directory list: each listed directory has a `CLAUDE.md` stub that imports the file, every nested `CLAUDE.md` is listed, and the root `AGENTS.md` names the file and each directory. |
+| `check-doc-links.py` | CommonMark links, images, reference definitions and HTML `href`/`src` in tracked and unignored Markdown resolve to repository paths, apart from the `KNOWN_BROKEN` list. Inline diagnostics use the containing block's first line. |
 
 `.githooks/pre-push` runs `check-copyright.py` and `check-claude-md.py` on every pushed branch commit, so a violation stops the push before CI sees it (see `review-marker.py` below for the trust model). Set `branch.<name>.gh-merge-base` for a branch stacked on another feature branch. A push to a branch with an open PR that passes those gates warns to re-verify the PR description against the pushed commits; the warning never blocks.
 
 **Usage:**
 ```bash
 ./utils/check-doc-index.py                 # any one check
-./gradlew :ddprof-lib:qualityChecks        # signal-reachability check (+ --self-test on Linux) plus all ten; run by CI (ci.yml source-invariant-checks job)
+./gradlew :ddprof-lib:qualityChecks        # dependency-free source scripts plus the signal-reachability check on ELF
+python3 -I utils/check-doc-links.py        # after optional guard parser setup
 ```
 
-CI runs every `utils/tests/*.sh` suite in the `script-tests` job of `.github/workflows/ci.yml`, with Node.js 22 for the Pi adapter cases.
+The `markdown-links` job runs the link checker separately from `qualityChecks`.
+The `script-tests` job runs the hermetic `utils/tests/*.sh` suites with Node.js 22 for
+Pi cases; the `guard-tests` job installs the parsers and runs the two parser-dependent
+suites (`test_doc_links_guard.sh`, `test_pi_permissions_floor.sh`).
+
+#### Guard parser setup
+
+Use Python 3.10 or newer. From a trusted checkout in a regular terminal, run:
+
+```bash
+python3 -I utils/install-guard-parsers.py
+```
+
+Setup installs checksum-pinned Markdown wheels and the Bash parser under
+`~/.local/share/ddprof/guard-parsers/`. Use `--markdown-only` to omit the Pi parser.
+CI runs setup explicitly. In interactive sessions, Pi and Claude Code can show a startup
+hint when the optional assets are missing. Hooks never install or download code. Do not
+install from an untrusted checkout or share the install directory with untrusted writers.
+
+Enable the Markdown write guards only in sessions that trust their agent configuration
+and adapter code. The adapters verify the checker script and start it under isolated
+Python. The checker loads the installed parser, not a parser from the checkout. When the
+parser is missing, the checker exits with an environment error. CI fails; the write guards
+emit an unavailable-check diagnostic and leave the decision to the harness, as they do when
+the checker cannot start, times out or dies by a signal. Write checks validate the whole
+resulting document, so violations it already had block too, and limit the displayed
+diagnostics without changing the verdict. CI reports all violations.
+
+The Pi shell guard uses a Bash syntax tree to identify static command words. It is a
+hygiene check, not a sandbox: it does not evaluate aliases or computed command names.
+It skips the value of a launcher option it knows (`nice -n 5`, `env -u NAME`); after an
+option it does not know, every later literal word is checked against the deny list. If the parser cannot load, Pi reports that the optional
+check is inactive and leaves the decision to the harness. When the parser is loaded,
+unparseable Bash is blocked if the deny list is active.
 
 ### `patch-dd-java-agent.sh`
 
@@ -348,6 +385,34 @@ policy_source=$(git show "${POLICY_OID:?Set POLICY_OID to a verified canonical p
 ./utils/review-marker.py check                                   # current branch
 ./utils/review-marker.py check --branch <b> --commit <sha>       # as pre-push does
 bash utils/tests/test_review_marker.sh                           # tests
+```
+
+### `babysit-pr.py`
+
+Deterministic driver of the `babysit-pr` skill; `babysit_pr_policy.py` holds its pure decision logic. The session runs `start`, `apply-handoff`, `push-and-reply` and `resolve-handoff` in its own checkout; the worker runs `wait`, `ack`, `reply`, `trigger-bits` and `stage-handoff` in its worktree. Every command prints one JSON object.
+
+- Run state is `<git-common-dir>/babysit-pr/pr-<n>.json`, shared by all worktrees, written under an `flock` with atomic rename. It carries `bits_triggered`, `bits_rerequested`, `replied` (entries namespaced by originating resource — `inline:<id>`, `issue:<id>`, `review:<id>` — because GitHub uses separate id spaces) and `retried_runs` across runs.
+- `wait` polls the GitHub REST API only (10 minutes, 20 after three idle polls) and returns within 8 minutes: every call it makes is capped at the time left in the slice. A cancelled check counts as pending, never as a failure: `ci.yml`'s concurrency group cancels superseded runs; cancelled checks that no newer run replaces, with no check failing, wake the worker once. A failed job whose workflow run still has a job in flight neither reruns nor wakes the worker until the run completes. Without waking the worker it reruns a finished, failed GitHub Actions run once (only after re-reading the live PR still open at the polled head — a re-read that fails or runs out of the slice skips the rerun and leaves it for the next poll; recorded before the request; retried when GitHub answers that the run is still going), posts `@datadog review` once per head (repeated when the post's outcome was not recorded) when Bits is pending on a green or draft head, and stops the run when the PR closes, the two-hour cap passes, or CI, Bits and every trusted thread are done and no event awaits the worker. Other findings from trusted authors (the PR author, admin/maintain/write collaborators, the Bits gate's `TRUSTED_BOT_IDS` read from the base repository's default branch, pinned bot accounts bound by id) are returned as events, with the full comment body, until the worker acks them.
+- `stage-handoff --kind fix` requires staging from the worker worktree (never the session checkout), the worker's HEAD to be the PR head, every changed file to match the `babysit-scope-guard.py` allowlist and the declared `--scope`, and no ignored untracked files under module source directories; it stages through a temporary index and records the staged **tree OID**, pinned under `refs/babysit-pr/pr-<n>-handoff` so a gc cannot prune it. No patch bytes are captured or compared. `--reviewers` accepts only authors of `CHANGES_REQUESTED` reviews on the PR. `apply-handoff` refuses untracked files and sequencer state, re-derives the mode, type and scope guards from the staged tree itself, makes the checkout's index exactly that tree, commits with the checkout's signing config and refuses a commit whose signature does not verify (`%G?` must be `G`; SSH keys need `gpg.ssh.allowedSignersFile`) or whose tree differs from the staged one, restoring the base tree; after a crash between commit and state save it adopts the signed single-parent commit carrying the handoff tree.
+- `worktree --dir <dir> --head <sha>` creates a unique `*-babysit-<id>` branch at the approved SHA, if GitHub still reports that head. A worktree is not a sandbox. Provision the worker's instructions alongside the trusted driver, not from the worker checkout.
+- Code and policy that gate the run (`review-marker.py`, `bits_review_gate_policy.py`) are read from the freshly fetched default branch of the base repository's remote only, never from the PR's base ref (`start` and every trust refresh fetch it first); a stale ref, a missing file or `TRUSTED_BOT_IDS` literal — parsed as a Python AST, not scraped digits — is an error, never a fallback to the checkout. The base remote must have one effective fetch URL that names the PR's base repository. The push remote must have one effective push URL that names the PR's head repository. The driver refuses endpoints that Git would rewrite again when passed literally. `worktree` fetches `refs/pull/<n>/head` from the verified base endpoint before checkout.
+- CI deduplication uses the producing app, check name and workflow ID. A re-trigger supersedes older results from the same workflow; another workflow with the same display name stays separate. When the ID is unavailable, the driver uses the check suite instead.
+- A successful due poll replaces actionable work with what still qualifies. A failed refresh does not deliver the old queue. The stop summary keeps prior acknowledgments separately from the pending queue.
+- Review events have a namespaced `source` and a versioned `key`. Pass the exact `key` to `ack`, `reply --ack`, or `stage-handoff --ack`. Replies and handoffs that cite review keys recheck the current bodies and trust before acting, and refuse when the PR closed or moved off the watched head; a bare `reply` without `--ack` gets the same checks against its target's delivered event. Every queued reply in a `stage-handoff --replies-file` names the delivered event it answers (`"event": "<key>"`), and staging refuses it unless that version is still current. Permission verdicts bind to the account ID and login and expire.
+- Review replies use `review:<id>` receipt keys even though they travel as issue comments. The scope-guard allowlist that gates staging is loaded from the driver's trusted provisioned directory, not the PR checkout; the PR's own copy gates only direct worker pushes, and the human review of each handoff's file list is the check on it.
+- `push-and-reply` refuses a new push after the two-hour cap, a rebase handoff with an empty replay, a replay that does not contain the fetched base, or a merge above that base, unsigned outgoing commits (for a rebase, those above the fetched base), and any fix HEAD that is not a signed, file-set-preserving child of the handoff base or commit (an amendment or an appended commit may edit content but never widen the declared files). It checks the review marker against the candidate SHA and PR base, then records `pushing` with that SHA. Before a new send or retry, it checks that the PR is still open on the same target with the head the handoff expects, and that time remains after that check.
+- Git updates `<sha>:refs/heads/<branch>` with `--no-follow-tags` and a lease on the handoff base at the head repository's single push URL. The lease protects the branch tip, not whether the PR closes or changes target after the final GitHub read.
+- On restart, `push-and-reply` uses the recorded SHA, not the current checkout. An exact PR-branch tip at that SHA confirms landing. An advanced tip or merge also confirms landing if it contains the candidate and the lease base did not. Recovery does not adopt the newer tip as the watched head. A previously committed fix has a known SHA; a staged rebase alone does not. If the PR is open and the remote is still at the lease base, the driver can retry the same candidate after rechecking the push guards.
+- The driver records `pushed`, the expected and previous heads, the push history and the spent round together, before posting any queued reply. A retry then resumes the outstanding replies, even past the cap. Posted and permanently rejected replies use `<kind>:<id>` keys; `replies_dead` reports the rejections, in the command output and in the stop summary. `reply` also posts from a `waiting_parent` run (the session's decision replies), while staging and Bits re-requests stay running-only. `stop` refuses a committed fix or a recorded landing whose replies are outstanding. For an unconfirmed push, `stop --park-push` stops the run without dropping its handoff. `start` cannot replace that handoff and `resolve-handoff` cannot discard it. `push-and-reply` can finish replies from a parked run if it confirms landing, but cannot send a new push.
+- A failed or budget-skipped status-comment update never fails the command that saved its work: the output carries `"status_update": "deferred"`, and every later status update (the polls inside `wait`, `stop`, `start` and the other commands) retries it. The status comment carries a per-run marker; a `start` resuming a run whose ambiguous POST landed adopts that comment instead of posting a duplicate, a fresh `start` takes over a comment it still cannot update, and a deleted comment is replaced by a new one.
+- A moved head blocks the poll: `head_moved` is the only event until the session decides (`resolve-handoff --adopt-head` follows it), and a head GitHub still reports right after the session's own push is treated as lag, not as a move. A return to an already-decided head — one the session replaced with its own push or adopted with `--adopt-head` and has since moved off — voids that decision and re-surfaces the move only when the branch ref itself points at that head; any other tip keeps the lag treatment. A move the worker acked but the session has not adopted yet is still the pending decision and is not re-delivered. The two-hour cap stops a running worker even with a full inbox. Pending events stay in the stop summary. Worker writes check the cap before posting or saving a handoff. `trigger-bits` requires an open PR on the watched head, a pending Bits failure event, and a current Bits failure.
+- Every `gh`/`git` call has a timeout; reads retry, writes run once. `BABYSIT_GH`, `BABYSIT_REPO`, `BABYSIT_SLEEP_SCALE` and `BABYSIT_ALLOW_LOCAL_REMOTE` exist for the tests.
+- In a worker worktree, `wait` writes `build/babysit-pr-<n>.json` with an empty scope, so `.githooks/pre-push` refuses a direct push from the worktree.
+
+**Usage:**
+```bash
+python3 utils/babysit-pr.py --help
+bash utils/tests/test_babysit_pr.sh                              # tests
 ```
 
 ### `gradle-command-policy.py`

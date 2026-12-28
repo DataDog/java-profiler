@@ -15,6 +15,7 @@
 #include "jniHelper.h"
 #include "jvmHeap.h"
 #include "jvmThread.h"
+#include "log.h"
 #include "safeAccess.h"
 #include "signalSafety.h"
 #include "spinLock.h"
@@ -33,6 +34,8 @@ bool VMStructs::_compact_object_headers = false;
 // Pre-resolve default follows the continuation-entry decoder (checked JNI
 // marks complete-frame PCs unknown); resolveOffsets() applies the actual flag.
 bool VMStructs::_check_jni_calls = false;
+bool VMStructs::_checked_mirror_read_verified = false;
+bool VMStructs::_checked_mirror_read_attempted = false;
 VMStructs::InflatedMark VMStructs::_inflated_mark = VMStructs::InflatedMark::Unknown;
 
 char* VMStructs::_code_heap[3] = {};
@@ -138,6 +141,61 @@ void VMStructs::init(CodeCache* libjvm) {
 void VMStructs::ready() {
     resolveOffsets();
     patchSafeFetch();
+}
+
+// Compares the class name behind a raw mirror read through SafeAccess: a
+// wrong handle or mirror layout yields an arbitrary Klass*.
+bool VMKlass::mirrorReadsAs(JNIEnv* jni, const char* name) {
+    jclass cls = jni->FindClass(name);
+    if (cls == nullptr) {
+        jni->ExceptionClear();
+        return false;
+    }
+    VMKlass* klass = readMirror(cls);
+    if (klass == nullptr) {
+        return false;
+    }
+    const char* symbol = static_cast<const char*>(SafeAccess::load(
+        reinterpret_cast<void**>(reinterpret_cast<uintptr_t>(klass) + _klass_name_offset)));
+    size_t len = strlen(name);
+    unsigned short symbol_len = 0;
+    if (symbol == nullptr ||
+        !SafeAccess::safeCopy(&symbol_len, symbol + _symbol_length_offset, sizeof(symbol_len)) ||
+        symbol_len != len) {
+        return false;
+    }
+    for (size_t i = 0; i < len; i++) {
+        char c;
+        if (!SafeAccess::safeCopy(&c, symbol + _symbol_body_offset + i, 1) || c != name[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void VMKlass::verifyCheckedMirrorRead(jvmtiEnv* jvmti, JNIEnv* jni) {
+    // VM::ready() serializes callers, so the plain attempted flag needs no atomics.
+    jvmtiPhase phase;
+    if (!_check_jni_calls || _checked_mirror_read_attempted || !mirrorLayoutKnown() ||
+        _klass_name_offset < 0 || _symbol_length_offset < 0 || _symbol_body_offset < 0 ||
+        jvmti == nullptr || jni == nullptr || jvmti->GetPhase(&phase) != JVMTI_ERROR_NONE ||
+        phase != JVMTI_PHASE_LIVE) {
+        return;
+    }
+    _checked_mirror_read_attempted = true;
+    bool verified = false;
+    if (jni->PushLocalFrame(4) == JNI_OK) {
+        // Two classes, so that a read that always lands on the same Klass* fails.
+        verified = mirrorReadsAs(jni, "java/lang/Object") && mirrorReadsAs(jni, "java/lang/String");
+        jni->PopLocalFrame(nullptr);
+    } else {
+        jni->ExceptionClear();
+    }
+    if (!verified) {
+        Log::warn("checked JNI: class mirror reads failed verification; fjmethodid=lazy is unavailable "
+                  "and hidden classes are detected by name");
+    }
+    __atomic_store_n(&_checked_mirror_read_verified, verified, __ATOMIC_RELEASE);
 }
 
 bool matchAny(const char* target_name, std::initializer_list<const char*> names) {

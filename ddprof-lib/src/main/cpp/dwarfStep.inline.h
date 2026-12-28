@@ -115,13 +115,13 @@ inline bool advanceDwarfFrame(WalkPc& walk_pc, uintptr_t& sp, uintptr_t& fp,
 
     const void* prev_pc = walk_pc.raw();
     if (f.fp_off & DW_PC_OFFSET) {
-        // f.fp_off carries the offset of a DW_CFA_val_expression of the form
-        // DW_OP_breg<PC> + K on the return-address register column
-        // (DwarfParser::parseExpression). DW_OP_breg names the *register
-        // value*, which is the raw walking pc, so the offset is applied to
-        // that and not to the row-lookup address.
-        walk_pc.setRecoveredPc((const char*)walk_pc.raw() + (f.fp_off >> 1),
-                               f.isSignalFrame());
+        const int pc_offset = f.fp_off >> 1;
+        // A PC-relative self-reference cannot recover a caller, even if the CFA advances SP.
+        if (pc_offset == 0) {
+            return false;
+        }
+        // DW_OP_breg<PC> names the raw register value, not the row-lookup address.
+        walk_pc.setRecoveredPc((const char*)prev_pc + pc_offset, f.isSignalFrame());
     } else {
         if (f.fp_off != DW_SAME_FP && f.fp_off < MAX_FRAME_SIZE && f.fp_off > -MAX_FRAME_SIZE) {
             uintptr_t fp_addr = sp + f.fp_off;

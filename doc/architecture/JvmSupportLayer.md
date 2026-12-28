@@ -338,13 +338,23 @@ Caveats:
   (`hotspot/hotspotStackFrame.h`).
 - **Stub unwind tables.** `StubUnwindInfo` exists only on aarch64. On x64,
   `unwindStub()` ignores the `info` argument (`hotspot/hotspotStackFrame.h`,
-  comment on `unwindStub`).
+  comment on `unwindStub`). The analyzer checks whether incoming branches agree on
+  the stack state at a target. It marks unsupported ranges so `unwindStub()` can
+  fall back to name-based heuristics. Code after an indirect branch normally falls
+  back; `multi_entry` blobs can contain separately analyzed entries.
 - **`klassRegistry` is not signal-safe.** Every operation takes an internal
   mutex and calls JNI (`hotspot/klassRegistry.h`, class comment). It is used
   from the redefinition hooks and at dump time, never from a signal handler.
 - **Lazy mode depends on `KlassTraceId`.** If calibration finds no offset
   (for example, a build without JFR), `initLazyResolution()` fails, and
   `initExecution()` falls back to `Partial_loaded` (`jvmSupport.cpp:86-91`).
+- **Checked JNI needs a verified mirror read.** `VMKlass::fromJavaClass_or_null()`
+  reads the class mirror from the JNI handle without a JNI call. Under
+  `-Xcheck:jni`, it reads only after `VM::ready()` has checked raw reads of the
+  `java.lang.Object` and `java.lang.String` mirrors against their class names.
+  If that check fails, calibration fails and lazy mode falls back as above.
+  The check needs the live phase. With `-agentpath`, classes prepared before
+  `VMInit` get no mirror read, so JDK 8 skips their class-loader-data patch.
 - **VMStructs accessors state their protection.** An accessor that reads VM
   memory that can fault takes `template <MemoryAccess access>`, with no default.
   `<SAFE_ACCESS>` reads through `SafeAccess` and returns a fallback on a fault.
@@ -512,7 +522,9 @@ inline functions in `jvmSupport.inline.h` do.
 2. Branch on `VM::isHotspot()` / `VM::isOpenJ9()` / `VM::isZing()`. Call the
    implementation class and return a safe default for VMs that lack the feature.
 3. Put the implementation in `hotspot/`, `j9/`, or `zing/`. If an
-   implementation function must stay private, declare `JVMSupport` as a friend,
+   implementation function must stay private, declare `JVMSupport` as a friend
+   (a HotSpot-only method that shared code must not call, e.g. `VMThread::nativeThreadId()`,
+   is private or asserts `VM::isHotspot()`; shared code calls `JVMThread`/`JVMSupport`),
    as `HotspotSupport` does.
 4. Shared callers include `jvmSupport.h` (or `jvmSupport.inline.h`), not the
    implementation header.

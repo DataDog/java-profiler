@@ -118,6 +118,8 @@ public:
         bool can_dereference_jmethod_id;
         bool check_jni_calls;
         int klass_mirror_offset;
+        bool checked_mirror_read_verified;
+        bool checked_mirror_read_attempted;
     };
 
     explicit VMStructsTestAccessor(const State& s) : _saved(save()) { apply(s); }
@@ -129,6 +131,8 @@ public:
     static void setKlassMirrorOffset(int off) { VMStructs::_klass_mirror_offset = off; }
     static bool getCheckJniCalls() { return VMStructs::_check_jni_calls; }
     static void setCheckJniCalls(bool v) { VMStructs::_check_jni_calls = v; }
+    static bool getCheckedMirrorReadVerified() { return VMStructs::_checked_mirror_read_verified; }
+    static void setCheckedMirrorReadVerified(bool v) { VMStructs::_checked_mirror_read_verified = v; }
 
 private:
     State _saved;
@@ -161,6 +165,8 @@ private:
             VMStructs::_can_dereference_jmethod_id,
             VMStructs::_check_jni_calls,
             VMStructs::_klass_mirror_offset,
+            VMStructs::_checked_mirror_read_verified,
+            VMStructs::_checked_mirror_read_attempted,
         };
     }
 
@@ -191,6 +197,8 @@ private:
         VMStructs::_can_dereference_jmethod_id = s.can_dereference_jmethod_id;
         VMStructs::_check_jni_calls = s.check_jni_calls;
         VMStructs::_klass_mirror_offset = s.klass_mirror_offset;
+        VMStructs::_checked_mirror_read_verified = s.checked_mirror_read_verified;
+        VMStructs::_checked_mirror_read_attempted = s.checked_mirror_read_attempted;
     }
 };
 
@@ -271,6 +279,8 @@ const VMStructsTestAccessor::State LAYOUT = {
     /*can_dereference*/       true,
     /*check_jni_calls*/       false,
     /*klass_mirror_offset*/   (int)offsetof(FakeObject, klass),
+    /*checked_mirror_read_verified*/ false,
+    /*checked_mirror_read_attempted*/ false,
 };
 
 // One class, com/example/Spin, with one method, spin(J)V, and no jmethodIDs.
@@ -341,11 +351,15 @@ public:
         _jni_tbl.ExceptionClear = &exceptionClear;
         _jni_tbl.ExceptionOccurred = &exceptionOccurred;
         _jni_tbl.Throw = &throwException;
+        _jni_tbl.FindClass = &findClass;
+        _jni_tbl.PushLocalFrame = &pushLocalFrame;
+        _jni_tbl.PopLocalFrame = &popLocalFrame;
         _jni_env.functions = &_jni_tbl;
         _jvmti_tbl.GetClassStatus = &getClassStatus;
         _jvmti_tbl.GetClassMethods = &getClassMethods;
         _jvmti_tbl.GetClassSignature = &getClassSignature;
         _jvmti_tbl.Deallocate = &deallocate;
+        _jvmti_tbl.GetPhase = &getPhase;
         _jvmti.functions = &_jvmti_tbl;
         _saved_jvmti = VMTestAccessor::getJvmti();
         VMTestAccessor::setJvmti(&_jvmti);
@@ -376,6 +390,14 @@ public:
     // JVMTI GetClassSignature() payload, keyed by the jclass mirror the dump
     // pins; a mirror absent from the map fails the call.
     std::map<jclass, const char*> mirror_signatures;
+    // FindClass() results by class name; a missing name throws, as JNI does.
+    std::map<std::string, jclass> classes;
+    int find_class_calls = 0;
+    int pushed_frames = 0;
+    int popped_frames = 0;
+    jvmtiPhase phase = JVMTI_PHASE_LIVE;
+    bool phase_error = false;
+    bool fail_push_frame = false;  // PushLocalFrame fails with OutOfMemoryError
 
     jclass mirror(FakeObject& obj) {
         FakeHandle& h = _handles[&obj];
@@ -455,6 +477,35 @@ private:
         return s_instance->wrapLocal(s_instance->resolve(ref));
     }
     static void JNICALL deleteLocalRef(JNIEnv*, jobject) {}
+    static jclass JNICALL findClass(JNIEnv*, const char* name) {
+        checkNoException();
+        s_instance->find_class_calls++;
+        auto it = s_instance->classes.find(name);
+        if (it == s_instance->classes.end()) {
+            s_instance->exception_pending = true;  // NoClassDefFoundError
+            return nullptr;
+        }
+        return it->second;
+    }
+    static jint JNICALL pushLocalFrame(JNIEnv*, jint) {
+        if (s_instance->fail_push_frame) {
+            s_instance->exception_pending = true;
+            return JNI_ERR;
+        }
+        s_instance->pushed_frames++;
+        return JNI_OK;
+    }
+    static jobject JNICALL popLocalFrame(JNIEnv*, jobject result) {
+        s_instance->popped_frames++;
+        return result;
+    }
+    static jvmtiError JNICALL getPhase(jvmtiEnv*, jvmtiPhase* phase) {
+        if (s_instance->phase_error) {
+            return JVMTI_ERROR_INTERNAL;
+        }
+        *phase = s_instance->phase;
+        return JVMTI_ERROR_NONE;
+    }
     // A jmethodID preload (loadMethodIDsIfNeededImpl()); only the call is
     // recorded. Resolution never makes it: only a successful redefinition
     // preloads.
@@ -899,9 +950,10 @@ TEST_F(HotspotLazyResolveTest, Jdk15UnknownAnonymousStatusKeepsNameFallback) {
     VMTestAccessor::setHotspotVersion(saved_version);
 }
 
-// buildDumpClasses() must skip mirror reads under checked JNI: the dump pins
-// nothing (so lazy frames resolve as unknown), counted in vm_mirror_read_null.
-TEST_F(HotspotLazyResolveTest, BeginDumpSkipsPinningUnderCheckedJni) {
+// buildDumpClasses() must skip mirror reads under checked JNI until the
+// startup check passes: the dump pins nothing (so lazy frames resolve as
+// unknown), counted in vm_mirror_read_skipped.
+TEST_F(HotspotLazyResolveTest, BeginDumpSkipsPinningUnderUnverifiedCheckedJni) {
     registerClass(_old_mirror);
     VMStructsTestAccessor::State checked = LAYOUT;
     checked.check_jni_calls = true;
@@ -915,8 +967,164 @@ TEST_F(HotspotLazyResolveTest, BeginDumpSkipsPinningUnderCheckedJni) {
     EXPECT_EQ(null_reads + 1, Counters::getCounter(VM_MIRROR_READ_SKIPPED));
 }
 
-// With CheckJNICalls flagged, tryIsHiddenClass bails out before the mirror
-// read so callers fall back to isHiddenClassName().
+// Once verifyCheckedMirrorRead() has passed, checked JNI pins and resolves
+// like unchecked JNI.
+TEST_F(HotspotLazyResolveTest, BeginDumpPinsUnderVerifiedCheckedJni) {
+    registerClass(_old_mirror);
+    VMStructsTestAccessor::State checked = LAYOUT;
+    checked.check_jni_calls = true;
+    checked.checked_mirror_read_verified = true;
+    VMStructsTestAccessor override_layout(checked);
+    beginDump();
+    long long skipped = Counters::getCounter(VM_MIRROR_READ_SKIPPED);
+    ASGCT_CallFrame frame = sample();
+    ResolvedMethod result;
+    ASSERT_TRUE(HotspotSupport::resolve(frame.method, frame.bci, result));
+    EXPECT_STREQ(FakeClass::KLASS_NAME, result.klassName());
+    EXPECT_EQ(skipped, Counters::getCounter(VM_MIRROR_READ_SKIPPED));
+}
+
+// verifyCheckedMirrorRead(): java.lang.Object and java.lang.String mirrors,
+// each with a Klass* whose name the test controls.
+class CheckedMirrorReadTest : public HotspotLazyResolveTest {
+protected:
+    FakeClass _object_cls;
+    FakeClass _string_cls;
+    FakeObject _object_mirror{10};
+    FakeObject _string_mirror{11};
+    VMStructsTestAccessor::State _checked = checkedLayout();
+    VMStructsTestAccessor _checked_layout{_checked};
+
+    static VMStructsTestAccessor::State checkedLayout() {
+        VMStructsTestAccessor::State checked = LAYOUT;
+        checked.check_jni_calls = true;
+        return checked;
+    }
+
+    void SetUp() override {
+        HotspotLazyResolveTest::SetUp();
+        FakeClass::setSymbol(_object_cls.klass_name, "java/lang/Object");
+        FakeClass::setSymbol(_string_cls.klass_name, "java/lang/String");
+        _object_mirror.klass = _object_cls.klassPtr();
+        _string_mirror.klass = _string_cls.klassPtr();
+        _jvm.classes["java/lang/Object"] = _jvm.mirror(_object_mirror);
+        _jvm.classes["java/lang/String"] = _jvm.mirror(_string_mirror);
+    }
+
+    const void* read(FakeObject& mirror) {
+        return VMKlass::fromJavaClass_or_null(_jvm.mirror(mirror));
+    }
+};
+
+TEST_F(CheckedMirrorReadTest, MatchingNamesEnableReads) {
+    EXPECT_EQ(nullptr, read(_object_mirror));
+    VMKlass::verifyCheckedMirrorRead(_jvm.jvmti(), _jvm.jni());
+    EXPECT_TRUE(VMStructsTestAccessor::getCheckedMirrorReadVerified());
+    EXPECT_EQ(_object_cls.klassPtr(), read(_object_mirror));
+    EXPECT_EQ(2, _jvm.find_class_calls);
+    EXPECT_EQ(1, _jvm.pushed_frames);
+    EXPECT_EQ(1, _jvm.popped_frames);
+}
+
+// A read that lands on the wrong class keeps the skip; String is checked too,
+// so a read that always yields the same Klass* fails.
+TEST_F(CheckedMirrorReadTest, WrongClassKeepsSkip) {
+    FakeClass::setSymbol(_string_cls.klass_name, "java/lang/Object");
+    VMKlass::verifyCheckedMirrorRead(_jvm.jvmti(), _jvm.jni());
+    EXPECT_FALSE(VMStructsTestAccessor::getCheckedMirrorReadVerified());
+    EXPECT_EQ(nullptr, read(_object_mirror));
+    EXPECT_EQ(1, _jvm.popped_frames);
+}
+
+// A same-length name with different bytes must fail the comparison.
+TEST_F(CheckedMirrorReadTest, SameLengthDifferentNameKeepsSkip) {
+    FakeClass::setSymbol(_object_cls.klass_name, "java/lang/Obxect");
+    VMKlass::verifyCheckedMirrorRead(_jvm.jvmti(), _jvm.jni());
+    EXPECT_FALSE(VMStructsTestAccessor::getCheckedMirrorReadVerified());
+}
+
+// FindClass needs the live phase; the check under Agent_OnLoad waits for VMInit.
+TEST_F(CheckedMirrorReadTest, WaitsForLivePhase) {
+    _jvm.phase = JVMTI_PHASE_ONLOAD;
+    VMKlass::verifyCheckedMirrorRead(_jvm.jvmti(), _jvm.jni());
+    EXPECT_FALSE(VMStructsTestAccessor::getCheckedMirrorReadVerified());
+    EXPECT_EQ(0, _jvm.find_class_calls);
+    _jvm.phase = JVMTI_PHASE_LIVE;
+    VMKlass::verifyCheckedMirrorRead(_jvm.jvmti(), _jvm.jni());
+    EXPECT_TRUE(VMStructsTestAccessor::getCheckedMirrorReadVerified());
+    EXPECT_EQ(2, _jvm.find_class_calls);
+}
+
+// A failed FindClass leaves no pending exception behind.
+TEST_F(CheckedMirrorReadTest, MissingClassClearsException) {
+    _jvm.classes.erase("java/lang/String");
+    VMKlass::verifyCheckedMirrorRead(_jvm.jvmti(), _jvm.jni());
+    EXPECT_FALSE(VMStructsTestAccessor::getCheckedMirrorReadVerified());
+    EXPECT_FALSE(_jvm.exception_pending);
+    EXPECT_EQ(0, _jvm.calls_with_exception_pending);
+    EXPECT_EQ(1, _jvm.popped_frames);
+}
+
+// One check per process: a failure is not retried, so it warns once.
+TEST_F(CheckedMirrorReadTest, RunsOncePerProcess) {
+    FakeClass::setSymbol(_string_cls.klass_name, "java/lang/Object");
+    VMKlass::verifyCheckedMirrorRead(_jvm.jvmti(), _jvm.jni());
+    FakeClass::setSymbol(_string_cls.klass_name, "java/lang/String");
+    VMKlass::verifyCheckedMirrorRead(_jvm.jvmti(), _jvm.jni());
+    EXPECT_FALSE(VMStructsTestAccessor::getCheckedMirrorReadVerified());
+    EXPECT_EQ(2, _jvm.find_class_calls);
+}
+
+TEST_F(CheckedMirrorReadTest, FailedPushLocalFrameClearsException) {
+    _jvm.fail_push_frame = true;
+    VMKlass::verifyCheckedMirrorRead(_jvm.jvmti(), _jvm.jni());
+    EXPECT_FALSE(VMStructsTestAccessor::getCheckedMirrorReadVerified());
+    EXPECT_FALSE(_jvm.exception_pending);
+    EXPECT_EQ(0, _jvm.find_class_calls);
+    EXPECT_EQ(0, _jvm.popped_frames);
+}
+
+// Missing environments, a failed phase query or an unknown mirror or name
+// layout make no JNI calls and leave the check for a later VM::ready().
+TEST_F(CheckedMirrorReadTest, UnusableEnvironmentSkipsCheck) {
+    VMKlass::verifyCheckedMirrorRead(nullptr, _jvm.jni());
+    VMKlass::verifyCheckedMirrorRead(_jvm.jvmti(), nullptr);
+    _jvm.phase_error = true;
+    VMKlass::verifyCheckedMirrorRead(_jvm.jvmti(), _jvm.jni());
+    _jvm.phase_error = false;
+    int saved_offset = VMStructsTestAccessor::getKlassMirrorOffset();
+    VMStructsTestAccessor::setKlassMirrorOffset(-1);
+    VMKlass::verifyCheckedMirrorRead(_jvm.jvmti(), _jvm.jni());
+    VMStructsTestAccessor::setKlassMirrorOffset(saved_offset);
+    for (int field = 0; field < 3; field++) {
+        VMStructsTestAccessor::State no_names = _checked;
+        (field == 0 ? no_names.klass_name : field == 1 ? no_names.symbol_length : no_names.symbol_body) = -1;
+        VMStructsTestAccessor override_layout(no_names);
+        VMKlass::verifyCheckedMirrorRead(_jvm.jvmti(), _jvm.jni());
+    }
+    EXPECT_EQ(0, _jvm.find_class_calls);
+    EXPECT_EQ(0, _jvm.pushed_frames);
+    VMKlass::verifyCheckedMirrorRead(_jvm.jvmti(), _jvm.jni());
+    EXPECT_TRUE(VMStructsTestAccessor::getCheckedMirrorReadVerified());
+}
+
+TEST_F(CheckedMirrorReadTest, MissingClassNameKeepsSkip) {
+    _object_cls.klass.name = nullptr;
+    VMKlass::verifyCheckedMirrorRead(_jvm.jvmti(), _jvm.jni());
+    EXPECT_FALSE(VMStructsTestAccessor::getCheckedMirrorReadVerified());
+}
+
+// Unchecked JNI reads without the check, so it makes no JNI calls.
+TEST_F(CheckedMirrorReadTest, UncheckedJniSkipsCheck) {
+    VMStructsTestAccessor::setCheckJniCalls(false);
+    VMKlass::verifyCheckedMirrorRead(_jvm.jvmti(), _jvm.jni());
+    EXPECT_EQ(0, _jvm.find_class_calls);
+    EXPECT_FALSE(VMStructsTestAccessor::getCheckedMirrorReadVerified());
+    EXPECT_EQ(_object_cls.klassPtr(), read(_object_mirror));
+}
+
+// With CheckJNICalls flagged and no verified mirror read, tryIsHiddenClass
+// bails out before the mirror read so callers fall back to isHiddenClassName().
 TEST_F(HotspotLazyResolveTest, TryIsHiddenClassSkipsJniUnderCheckedJni) {
     static constexpr uint32_t JVM_ACC_IS_HIDDEN_CLASS = 0x04000000;
     jclass mirror = _jvm.mirror(_old_mirror);
@@ -934,6 +1142,14 @@ TEST_F(HotspotLazyResolveTest, TryIsHiddenClassSkipsJniUnderCheckedJni) {
 
     VMTestAccessor::setHotspotVersion(21);
     EXPECT_FALSE(JVMSupport::tryIsHiddenClass(nullptr, mirror, &hidden));
+
+    // A verified read gives the authoritative answer under checked JNI too.
+    bool saved_verified = VMStructsTestAccessor::getCheckedMirrorReadVerified();
+    VMStructsTestAccessor::setCheckedMirrorReadVerified(true);
+    hidden = false;
+    EXPECT_TRUE(JVMSupport::tryIsHiddenClass(_jvm.jni(), mirror, &hidden));
+    EXPECT_TRUE(hidden);
+    VMStructsTestAccessor::setCheckedMirrorReadVerified(saved_verified);
 
     _cls.klass.access_flags = 0;
     VMStructsTestAccessor::setCheckJniCalls(saved_check_jni);

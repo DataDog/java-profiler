@@ -42,7 +42,7 @@ All documentation files use **PascalCase** naming (e.g., `BuildSystemGuide.md`).
 - [NativeBuildPlugin](building/NativeBuildPlugin.md) - Native C++ compilation plugin
 - [ReleaseTrain](building/ReleaseTrain.md) - Automated release train: nightly certification, Friday minor release, Slack draft notifications, dd-trace-java bump
 - [SpeedlabBenchmarks](building/SpeedlabBenchmarks.md) - Manual profiling-overhead child pipelines, parent-pipeline artifact handoff, and result checks
-- [TestingGuide](building/TestingGuide.md) - Test strategy: tiers, sanitizers, CI layout, integration runtime applicability and JVM identity checks, local workflows and pre-setup CStack exclusions
+- [TestingGuide](building/TestingGuide.md) - Test tiers, sanitizers, CI layout, integration runtime checks, CStack exclusions, local workflows, and guard parser setup
 - [Versioning](building/Versioning.md) - Version computation from git tags
 
 ### Reference
@@ -52,15 +52,17 @@ All documentation files use **PascalCase** naming (e.g., `BuildSystemGuide.md`).
 - [RemoteSymbolicationFrameTypes](reference/RemoteSymbolicationFrameTypes.md) - Frame type design for symbolication
 - [SamplerPerfCounters](reference/SamplerPerfCounters.md) - Opt-in per-sampler timing counters and the stop-time report
 - [TestFlakinessAnalysis](reference/TestFlakinessAnalysis.md) - Test flakiness investigation results
+- [TestWritingRules](reference/TestWritingRules.md) - Constraints a test must satisfy to count as coverage
+- [UntrustedBinaryParsing](architecture/UntrustedBinaryParsing.md) - Rules for parsing ELF/DWARF data read from images
 
 ### Design
 
-- [BitsReviewMergeGateDesign](BitsReviewMergeGateDesign.md) - Bits PASS merge gate: policy, implementation, trusted status publisher, and enforcement proposal pending separate approval
+- [BitsReviewMergeGateDesign](BitsReviewMergeGateDesign.md) - Bits PASS merge gate and its companion codeowner-review and label-driven human-review statuses (owner roster dependency): policy, implementation, trusted status publisher, and enforcement proposal pending separate approval
 - [BitsReviewRedReviewRunbook](BitsReviewRedReviewRunbook.md) - Developer procedure for a red Bits review: what clears FAIL, what does not, and how to get a fresh review
 - [NativeMemoryProfilerExclusionDesign](NativeMemoryProfilerExclusionDesign.md) - Admission check design for conflicting native-memory profilers: decision, rationale and lifecycle limits
 - [ReferenceChainsCollectionSummary](ReferenceChainsCollectionSummary.md) - Short reference-chain overview and limits
 - [ReferenceChainsDesign](ReferenceChainsDesign.md) - Reference-chain design decision and trade-offs
-- [WorkTracking](WorkTracking.md) - Work-tracking phases: Intent, Design, Build and Test, Deploy
+- [WorkTracking](WorkTracking.md) - Work-tracking phases, evidence, and PR handoff push and recovery
 
 ### Reports
 

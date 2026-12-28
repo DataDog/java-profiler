@@ -81,6 +81,8 @@ Linux OpenJ9 and Zing require glibc; see the [runtime matrix](doc/building/Testi
   file and point at it.
 - If a step fails, print the failing command and a one-line hint, then stop.
 - "build assembleDebugJar" means `./.claude/commands/build-and-summarize assembleDebugJar`.
+- The local Markdown and Pi shell guards are optional. Install their pinned parsers
+  from a trusted checkout; see [guard parser setup](utils/README.md#guard-parser-setup).
 - When renaming a symbol or concept, grep for the old name and update function names, comments and the PR title/description to the new name before requesting review.
 
 ## Build & Test Quick Reference
@@ -206,12 +208,13 @@ C++ engine `ddprof-lib/src/main/cpp/` (implementation-specific code under `hotsp
   (including CI and shell scripts) needs a test that fails when that branch is removed or
   mistyped — every new guard and boundary branch (null inputs, exact size/index limits,
   first value rejected past a capacity), counter label and RAII guard contract, and every
-  new branch in concurrency, eviction, overflow and aging logic. Tests that exercise only
-  an empty or trivial state, and manual runs, do not count. Each test must assert its
-  claim (no print-only checks), fail if the behavior it names is removed, and not
-  duplicate another test's assertions. Tests must fail fast on missing data: assert that
-  JFR fields and accessors the event requires are non-null before any loop, and cover
-  every event field and code path the feature writes.
+  new branch in concurrency, eviction, overflow and aging logic. An empty or trivial
+  fixture counts only if it reaches the branch under test. Manual runs do not count.
+  Each test must assert its claim (no print-only checks), fail if the behavior it names
+  is removed, and not duplicate another test's coverage. Tests must fail fast on missing
+  data: check required JFR fields and accessors before use, and cover every event field
+  and code path the feature writes. See [TestWritingRules](doc/reference/TestWritingRules.md)
+  for how to verify test coverage.
 - Bug fixes need a test in the same PR, not a follow-up: it fails before the fix and
   passes after. Native-only fixes need a gtest in `ddprof-lib/src/test/cpp`. Assert that
   the scenario was actually reached (e.g. threshold crossed, signals suppressed), not just
@@ -333,8 +336,16 @@ it must be disclosed per the rule at the top of this file. These rules always ap
   a GitHub issue `#<n>`. Enforced in CI: the `PR ticket reference` workflow
   (`.github/workflows/pr-ticket.yml`) fails the PR otherwise; bot PRs are exempt.
 
+For a babysitter push, follow [PR handoff recovery](doc/WorkTracking.md#pr-handoff-recovery).
+Check the PR target again before a new send. Do not use the current checkout as proof
+that a fix landed.
+
 The `bits-review-gate` workflow publishes the `bits-review/head` commit status
-for PR heads targeting `main`; see [doc/BitsReviewMergeGateDesign.md](doc/BitsReviewMergeGateDesign.md)
+for PR heads targeting `main`, plus two companion statuses from the same trusted
+publish job: `codeowner-review/head` (sensitive paths need an approval from a login
+in the checked-in `.github/scripts/owner_roster.txt`) and `human-review-gate` (a PR
+labeled `human_review:mandatory` needs the same roster approval; unlabeled PRs pass).
+Both depend on the owner roster; see [doc/BitsReviewMergeGateDesign.md](doc/BitsReviewMergeGateDesign.md)
 for the design and its current activation status.
 
 Isolation, parallel sessions and the rest of the tracking contract are in

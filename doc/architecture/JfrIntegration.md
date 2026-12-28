@@ -271,6 +271,12 @@ Type IDs are the `JfrType` enum (`jfrMetadata.h:26-99`). Event serializers write
 the same enum value as their first field, so the enum ties each `record*()`
 function to its metadata entry.
 
+An event's name (the `type()` name string) is its consumer contract. Records carry
+only the numeric ID, and consumers match names from each chunk's metadata, so JFR has
+no alias: a second name means a second type with every sample emitted twice. The
+label is display-only. A PR that renames an event states whether the old name
+ever shipped enabled in a released integration.
+
 Element names, attribute keys and attribute values are stored as IDs into a
 static string table filled by `getId()` (`jfrMetadata.h:114-122`);
 `initialize()` drops the lookup map once the tree is built and keeps the ordered
@@ -380,9 +386,9 @@ the raw JFR recording; downstream consumers filter them from these flags.
 HotSpot JDK 11–23 reads the status from VMStructs (`InstanceKlass::_misc_flags`
 on JDK 11–16 — JDK 15–16 also treat the `_misc_is_unsafe_anonymous` bit as
 hidden — and `Klass::_access_flags` on JDK 15–23); on the `jmethodID` path
-(`tryIsHiddenClass`), active `-Xcheck:jni` skips the injected-field `_klass`
-JNI read and falls back to `JVMSupport::isHiddenClassName()`, as do other
-HotSpot versions, OpenJ9, Zing, and non-frame class entries.
+(`tryIsHiddenClass`), a `-Xcheck:jni` run whose startup mirror check failed
+falls back to `JVMSupport::isHiddenClassName()`, as do other HotSpot versions,
+OpenJ9, Zing, and non-frame class entries.
 
 `JVMSupport::isHiddenClassName()` accepts only the suffix forms the VMs
 actually emit: `.0x<hex>` (HotSpot 15+ hidden classes, and OpenJ9 17+),
