@@ -5,7 +5,7 @@ title: glibc-arm64-hotspot-jdk17
 
 ## glibc-arm64-hotspot-jdk17 - ✅ PASS
 
-**Date:** 2026-12-27 20:32:12 EST
+**Date:** 2026-12-27 20:33:06 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,11 +28,11 @@ title: glibc-arm64-hotspot-jdk17
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 77 |
-| Sample Rate | 1.28/sec |
-| Health Score | 80% |
-| Threads | 9 |
-| Allocations | 79 |
+| CPU Samples | 93 |
+| Sample Rate | 1.55/sec |
+| Health Score | 97% |
+| Threads | 12 |
+| Allocations | 60 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
@@ -41,17 +41,13 @@ title: glibc-arm64-hotspot-jdk17
 | CPU Samples | 24 |
 | Sample Rate | 0.40/sec |
 | Health Score | 25% |
-| Threads | 8 |
-| Allocations | 25 |
+| Threads | 10 |
+| Allocations | 16 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 30-30 cores)</summary>
 
 ```
-1798421296 30
-1798421301 30
-1798421306 30
-1798421311 30
 1798421316 30
 1798421321 30
 1798421326 30
@@ -66,8 +62,12 @@ title: glibc-arm64-hotspot-jdk17
 1798421371 30
 1798421376 30
 1798421381 30
-1798421386 30
-1798421391 30
+1798421387 30
+1798421392 30
+1798421397 30
+1798421402 30
+1798421407 30
+1798421412 30
 ```
 </details>
 

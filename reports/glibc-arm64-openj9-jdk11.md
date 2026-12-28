@@ -5,7 +5,7 @@ title: glibc-arm64-openj9-jdk11
 
 ## glibc-arm64-openj9-jdk11 - ✅ PASS
 
-**Date:** 2026-12-27 20:32:13 EST
+**Date:** 2026-12-27 20:33:07 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,34 +28,26 @@ title: glibc-arm64-openj9-jdk11
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 25 |
-| Sample Rate | 0.42/sec |
-| Health Score | 26% |
-| Threads | 9 |
+| CPU Samples | 27 |
+| Sample Rate | 0.45/sec |
+| Health Score | 28% |
+| Threads | 8 |
 | Allocations | 0 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 9 |
-| Sample Rate | 0.15/sec |
-| Health Score | 9% |
-| Threads | 6 |
+| CPU Samples | 10 |
+| Sample Rate | 0.17/sec |
+| Health Score | 11% |
+| Threads | 7 |
 | Allocations | 0 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 30-30 cores)</summary>
 
 ```
-1798421280 30
-1798421285 30
-1798421290 30
-1798421295 30
-1798421300 30
-1798421305 30
-1798421310 30
-1798421315 30
 1798421320 30
 1798421325 30
 1798421330 30
@@ -68,6 +60,14 @@ title: glibc-arm64-openj9-jdk11
 1798421365 30
 1798421370 30
 1798421375 30
+1798421380 30
+1798421385 30
+1798421390 30
+1798421395 30
+1798421400 30
+1798421405 30
+1798421410 30
+1798421415 30
 ```
 </details>
 
