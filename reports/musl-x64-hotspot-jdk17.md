@@ -5,7 +5,7 @@ title: musl-x64-hotspot-jdk17
 
 ## musl-x64-hotspot-jdk17 - ✅ PASS
 
-**Date:** 2026-12-27 05:53:27 EST
+**Date:** 2026-12-27 20:32:15 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: musl-x64-hotspot-jdk17
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 122 |
-| Sample Rate | 2.03/sec |
-| Health Score | 127% |
-| Threads | 10 |
-| Allocations | 63 |
+| CPU Samples | 113 |
+| Sample Rate | 1.88/sec |
+| Health Score | 117% |
+| Threads | 9 |
+| Allocations | 65 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 32 |
-| Sample Rate | 0.53/sec |
-| Health Score | 33% |
-| Threads | 9 |
-| Allocations | 22 |
+| CPU Samples | 16 |
+| Sample Rate | 0.27/sec |
+| Health Score | 17% |
+| Threads | 8 |
+| Allocations | 11 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 20-20 cores)</summary>
 
 ```
-1798368508 20
-1798368513 20
-1798368518 20
-1798368523 20
-1798368528 20
-1798368533 20
-1798368538 20
-1798368543 20
-1798368548 20
-1798368553 20
-1798368558 20
-1798368563 20
-1798368568 20
-1798368573 20
-1798368578 20
-1798368583 20
-1798368588 20
-1798368593 20
-1798368598 20
-1798368603 20
+1798421259 20
+1798421264 20
+1798421269 20
+1798421274 20
+1798421279 20
+1798421284 20
+1798421289 20
+1798421294 20
+1798421299 20
+1798421304 20
+1798421309 20
+1798421314 20
+1798421319 20
+1798421324 20
+1798421329 20
+1798421334 20
+1798421339 20
+1798421344 20
+1798421349 20
+1798421354 20
 ```
 </details>
 
