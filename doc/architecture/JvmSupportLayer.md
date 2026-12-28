@@ -190,6 +190,7 @@ walker, with raw `Method*` frames, and with lazy jmethodID resolution.
 | `contEntryTable.{h,cpp}` | `ContEntryTable`: the per-PC `enterSpecial` layout, decoded once per JVM by the first walker that reaches the wrapper |
 | `hotspotStackFrame.h`, `hotspotStackFrame_{x64,aarch64}.cpp` | `HotspotStackFrame`: unwinds through compiled frames, stubs, prologues, epilogues and sampled continuation-entry phases, and saves and restores the `JavaFrameAnchor` on fault recovery |
 | `vmStructs.{h,inline.h,cpp}` | Reads `gHotSpotVMStructs` offsets, and defines `VMThread`, `VMMethod`, `VMFlag`, `CodeHeap`, and related types |
+| `inlineChain.h` | Header-only logic for the leaf compiled frame: when the interrupted pc has no PcDesc of its own, `walkVM` decodes the chains of the PcDescs just below and above it and reports only the outer methods they share, or the nmethod's root method when they share none. It counts each cut in `walkvm_leaf_inline_trimmed`. Caller frames use return addresses, which match a PcDesc exactly, and are not cut |
 | `jitCodeCache.{h,cpp}` | JIT and runtime-stub address ranges from `CompiledMethodLoad`/`DynamicCodeGenerated`, used by `isJitCode` and `runtimeStubsMemoryUsage` |
 | `stubUnwindInfo.{h,cpp}` | Per-PC unwind phases for HotSpot runtime stubs (aarch64 only). They are computed in the `DynamicCodeGenerated` callback, and the walker reads them without locks |
 | `klassRegistry.{h,cpp}` | Redefinition marks keyed by `Klass*` for `fjmethodid=lazy` (`HotspotSupport::_klass_registry`, `hotspotSupport.h:161`) |

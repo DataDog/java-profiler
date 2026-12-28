@@ -16,6 +16,7 @@
 #include "hotspot/contBoundary.h"
 #include "hotspot/contEntryTable.h"
 #include "hotspot/hotspotSupport.h"
+#include "hotspot/inlineChain.h"
 #include "hotspot/jitCodeCache.h"
 #include "hotspot/klassTraceId.h"
 #include "hotspot/vmStructs.inline.h"
@@ -99,6 +100,29 @@ static bool isAddressInCode(const void *pc, bool include_stubs = true) {
 // there is nothing to read; a non-null one is read with a plain load.
 static jmethodID compiledMethodId(VMMethod* method) {
     return method != nullptr ? method->id<DIRECT_ACCESS>() : JMETHODID_NOT_WALKABLE;
+}
+
+// Reports the leaf frame's chain cut to the methods the PcDescs on both sides of the pc share,
+// leaving frames[depth..] untouched when nothing is cut. NOINLINE keeps its chain buffers off
+// walkVM's frame on the common exact-match path.
+static NOINLINE int fillTrimmedLeafFrames(ASGCT_CallFrame* frames, int depth, int max_depth, VMNMethod* nm,
+                                          const ScopeLookup& lookup, FrameTypeId root_type, bool details) {
+    ScopeDesc scope(nm);
+    InlineFrame chain[kMaxLeafChain];
+    LeafChainSlice slice;
+    if (!trimLeafChain(scope, lookup.offset, lookup.before, chain, slice)) {
+        return -1;
+    }
+    Counters::increment(WALKVM_LEAF_INLINE_TRIMMED);
+    for (int i = 0; i < slice.count && depth < max_depth; i++) {
+        const InlineFrame& f = chain[slice.first + i];
+        bool root = i + 1 == slice.count;
+        FrameTypeId type = details && !root ? FRAME_INLINED : root_type;
+        VMMethod* method = static_cast<VMMethod*>(f.method);
+        HotspotSupport::fillJavaFrame(frames[depth++], type, root && slice.root_bci_unknown ? 0 : f.bci,
+                                      compiledMethodId(method), method);
+    }
+    return depth;
 }
 
 // Called only inside walkVM's sigsetjmp window: an unreadable Method* faults
@@ -969,20 +993,28 @@ __attribute__((no_sanitize("address"))) int HotspotSupport::walkVM(void* ucontex
                             *deopt_recovered = true;
                         }
                     }
-                    int scope_offset = nm->findScopeOffset(scope_pc);
+                    ScopeLookup lookup = nm->lookupScope(scope_pc);
+                    int scope_offset = lookup.offset;
                     if (scope_offset > 0) {
                         depth--;
-                        ScopeDesc scope(nm);
-                        do {
-                            scope_offset = scope.decode(scope_offset);
-                            if (details) {
-                                type = scope_offset > 0 ? FRAME_INLINED :
-                                       level >= 1 && level <= 3 ? FRAME_C1_COMPILED : FRAME_JIT_COMPILED;
-                            }
-                            VMMethod* method = scope.method();
-                            jmethodID method_id = compiledMethodId(method);
-                            HotspotSupport::fillJavaFrame(frames[depth++], type, scope.bci(), method_id, method);
-                        } while (scope_offset > 0 && depth < max_depth);
+                        // Return addresses always match a PcDesc: only the leaf's interrupted pc can fall between two.
+                        int trimmed_depth = lookup.inexact && !walk_pc.isReturnAddress() && scope_pc == walk_pc.raw()
+                                ? fillTrimmedLeafFrames(frames, depth, max_depth, nm, lookup, type, details) : -1;
+                        if (trimmed_depth >= 0) {
+                            depth = trimmed_depth;
+                        } else {
+                            ScopeDesc scope(nm);
+                            do {
+                                scope_offset = scope.decode(scope_offset);
+                                if (details) {
+                                    type = scope_offset > 0 ? FRAME_INLINED :
+                                           level >= 1 && level <= 3 ? FRAME_C1_COMPILED : FRAME_JIT_COMPILED;
+                                }
+                                VMMethod* method = scope.method();
+                                jmethodID method_id = compiledMethodId(method);
+                                HotspotSupport::fillJavaFrame(frames[depth++], type, scope.bci(), method_id, method);
+                            } while (scope_offset > 0 && depth < max_depth);
+                        }
                     }
 
                     // Handle situations when sp is temporarily changed in the compiled code
