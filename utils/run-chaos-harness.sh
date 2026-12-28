@@ -79,6 +79,10 @@ if [ -n "${CHAOS_JDK:-}" ]; then
       { [[ "${CHAOS_JDK}" == *-tem ]] && ! requested_temurin java; }; then
       JDK_ARCH=$(uname -m | sed 's/x86_64/x64/')
       JDK_INSTALL_DIR="${CHAOS_JDK_DIR:-${WORK_DIR}/jdk-${CHAOS_JDK}}"
+      # Gradle resolves JAVA_HOME after the harness changes into the repository.
+      if [[ "${JDK_INSTALL_DIR}" != /* ]]; then
+        JDK_INSTALL_DIR="${PWD}/${JDK_INSTALL_DIR}"
+      fi
       if [ ! -x "${JDK_INSTALL_DIR}/bin/java" ]; then
         TMP=$(mktemp -d)
         DL_URL="https://api.adoptium.net/v3/binary/latest/${JDK_MAJOR}/ga/linux/${JDK_ARCH}/jdk/hotspot/normal/eclipse"

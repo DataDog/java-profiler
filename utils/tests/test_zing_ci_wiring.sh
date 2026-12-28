@@ -134,6 +134,7 @@ if [[ $1 == -XshowSettings:properties ]]; then
     "${TEST_CACHE_MAJOR:-21}" "${TEST_CACHE_VENDOR:-Eclipse Adoptium}" >&2
 fi
 printf 'openjdk version "%s" (cached Temurin)\n' "${TEST_CACHE_MAJOR:-21}.0.3" >&2
+printf 'JAVA_HOME=%s\n' "${JAVA_HOME:-}" >&2
 EOF
 chmod +x "$TEMURIN_HOME/bin/java"
 export TEMURIN_ARCHIVE="$TEMP_DIR/temurin.tar.gz"
@@ -156,6 +157,8 @@ run_temurin() {
 out=$(run_temurin "$TEMURIN_HOME" || true)
 assert_contains "$out" '(cached Temurin)' 'same-major Ubuntu Java is replaced by cached Temurin'
 assert_eq '' "$(<"$TEMURIN_TRACE")" 'valid Temurin cache does not fetch a JDK'
+out=$(cd "$TEMP_DIR" && run_temurin "${TEMURIN_HOME##*/}" || true)
+assert_contains "$out" "JAVA_HOME=$TEMURIN_HOME" 'relative Temurin cache exports an absolute JAVA_HOME for Gradle'
 
 out=$(TEST_JAVA_VENDOR='Eclipse Adoptium' run_temurin "$TEMP_DIR/unused" || true)
 assert_contains "$out" '(Eclipse Adoptium)' 'active Temurin of the requested major is reused'

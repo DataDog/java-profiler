@@ -352,9 +352,9 @@ Before updating the pins together:
 - On each native architecture, run the scheduled and opt-in PR chaos workloads
   against the candidate digest. Verify Zing 21 starts with the system C++ runtime
   and each Temurin cell logs the intended JVM vendor and major.
-- For the separate JIT and memory workloads, confirm the matching native ddprof
-  library loaded and require an explicit memory trend verdict. A green job alone
-  is not evidence of either.
+- Run the separate JIT and memory workloads on the same candidate digests. Confirm
+  the matching native ddprof library loaded and require an explicit memory trend
+  verdict; a green job alone is not evidence of either.
 - For the upstream JDK benchmark, establish the effective job and image digest
   before using its result as evidence for the replacement amd64 image.
 
