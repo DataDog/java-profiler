@@ -5,7 +5,7 @@ title: glibc-x64-hotspot-jdk21
 
 ## glibc-x64-hotspot-jdk21 - ✅ PASS
 
-**Date:** 2026-12-27 20:33:08 EST
+**Date:** 2026-12-28 00:04:34 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: glibc-x64-hotspot-jdk21
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 119 |
-| Sample Rate | 1.98/sec |
-| Health Score | 124% |
-| Threads | 11 |
-| Allocations | 73 |
+| CPU Samples | 117 |
+| Sample Rate | 1.95/sec |
+| Health Score | 122% |
+| Threads | 8 |
+| Allocations | 68 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 24 |
-| Sample Rate | 0.40/sec |
-| Health Score | 25% |
-| Threads | 8 |
-| Allocations | 8 |
+| CPU Samples | 22 |
+| Sample Rate | 0.37/sec |
+| Health Score | 23% |
+| Threads | 7 |
+| Allocations | 12 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 20-20 cores)</summary>
 
 ```
-1798421324 20
-1798421329 20
-1798421334 20
-1798421339 20
-1798421344 20
-1798421349 20
-1798421354 20
-1798421359 20
-1798421364 20
-1798421369 20
-1798421374 20
-1798421379 20
-1798421384 20
-1798421389 20
-1798421394 20
-1798421399 20
-1798421404 20
-1798421409 20
-1798421414 20
-1798421419 20
+1798433989 20
+1798433994 20
+1798433999 20
+1798434004 20
+1798434009 20
+1798434014 20
+1798434019 20
+1798434024 20
+1798434029 20
+1798434034 20
+1798434039 20
+1798434044 20
+1798434049 20
+1798434054 20
+1798434059 20
+1798434064 20
+1798434069 20
+1798434074 20
+1798434079 20
+1798434084 20
 ```
 </details>
 
