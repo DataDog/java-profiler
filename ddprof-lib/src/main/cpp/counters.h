@@ -120,8 +120,10 @@
   X(REMOTE_SYMBOLICATION_LIBS_WITH_BUILD_ID, "remote_symbolication_libs_with_build_id") \
   X(REMOTE_SYMBOLICATION_BUILD_ID_CACHE_HITS, "remote_symbolication_build_id_cache_hits") \
   X(VTABLE_RECEIVER_RESOLVE_FAILED, "vtable_receiver_resolve_failed")           \
+  /* JDK 11-16 VM-anonymous receivers dropped by the capture (no per-class   \
+   * identity the signal handler could fetch). */                             \
+  X(VTABLE_RECEIVER_ANON_DROPPED, "vtable_receiver_anon_dropped")              \
   X(THREAD_ENTRY_MARK_DETECTIONS, "thread_entry_mark_detections")              \
-  X(WALKVM_THREAD_INACCESSIBLE, "walkvm_thread_inaccessible")                  \
   X(WALKVM_ANCHOR_NULL, "walkvm_anchor_null")                                  \
   X(WALKVM_CACHED_NOT_JAVA, "walkvm_cached_not_java")                          \
   X(WALKVM_NO_VMTHREAD, "walkvm_no_vmthread")                                  \
@@ -223,8 +225,9 @@
   X(METHOD_RESOLVE_LAZY_RESOLVED, "method_resolve_lazy_resolved")             \
   /* STALE: the class now at the frame's holder address is a different load \
    * (its trace ID differs); serializes as "unknown".                        \
-   * UNTAGGABLE: a Method* using address bits the raw-frame tag needs, or   \
-   * an unreadable holder trace ID; the frame is stored as not walkable. */  \
+   * UNTAGGABLE: a Method* using address bits the raw-frame tag needs, a    \
+   * null holder or an unknown trace ID offset; the frame is stored as not   \
+   * walkable. An unreadable holder faults into the walk's landing pad. */   \
   X(METHOD_RESOLVE_LAZY_STALE, "method_resolve_lazy_stale")                   \
   /* REDEFINED: raw frame of a class that has been redefined (its Method*s   \
    * may have been freed and reused); serializes as "unknown". */            \
@@ -248,6 +251,16 @@
    * their Klass*s. */                                                        \
   X(LAZY_DUMP_CLASSES, "lazy_dump_classes")                                   \
   X(LAZY_DUMP_PIN_NS, "lazy_dump_pin_ns")                                     \
+  /* Dumps on JDK 11-16 where the mirrors for JVMTI signature lookup of VM  \
+   * anonymous classes could not be allocated: their anonymous lazy frames   \
+   * fall back to the /0x<addr> name suffix. */                               \
+  X(LAZY_DUMP_MIRRORS_UNAVAILABLE, "lazy_dump_mirrors_unavailable")           \
+  /* fromJavaClass_or_null() skipped a live reference (unverified checked    \
+   * JNI, missing VMStructs) or failed to recover its Klass*: separate        \
+   * counters so a real failed read is not drowned out by per-method gated    \
+   * skips. */                                                                 \
+  X(VM_MIRROR_READ_SKIPPED, "vm_mirror_read_skipped")                          \
+  X(VM_MIRROR_READ_NULL, "vm_mirror_read_null")                               \
   /* Raw Method* frame occurrences answered from Lookup's per-dump cache    \
    * instead of resolving them again. */                                     \
   X(RAW_FRAME_RESOLVE_CACHE_HITS, "raw_frame_resolve_cache_hits")             \

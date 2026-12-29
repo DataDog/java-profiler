@@ -23,16 +23,6 @@ function get_current_version() {
   get_version
 }
 
-function get_previous_version() {
-  CURRENT=$(get_current_version)
-  LOOKBACK=1
-  if [[ ! $CURRENT =~ ^.*?-SNAPSHOT$ ]]; then
-    # current version is not a snapshot; need to look at the previous tag
-    LOOKBACK=2
-  fi
-  git tag | grep v_ | sort -t_ -k2,2V | tail -n ${LOOKBACK} | head -n 1 | sed -e "s#v_##g"
-}
-
 function setup_java_home() {
   if [ -z "${JAVA_HOME}" ] || [ ! -x "${JAVA_HOME}/bin/java" ]; then
     if [ -x ~/.sdkman/candidates/java/current/bin/java ]; then

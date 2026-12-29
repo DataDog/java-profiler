@@ -1,0 +1,38 @@
+# Copyright 2026, Datadog, Inc.
+
+# Shared by the speedlab-child-<workload>.yml child configs. The include ref and SPEEDLAB_REF
+# pin the same reviewed Speedlab commit SHA; bump them together.
+include:
+  - project: DataDog/apm-reliability/speedlab
+    ref: '1c66ed1cad32bc852b794aec0d471d0e12deec41'
+    file: /.gitlab/ci-speedlab-template.yml
+
+# Only a parent's trigger job creates this pipeline.
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "parent_pipeline"'
+
+stages:
+  - speedlab-benchmarks
+
+.speedlab-java-profiler-benchmark:
+  extends: .speedlab-sdk-benchmark
+  # The parent runs build-artifact; this downloads its archive, not a child's.
+  needs:
+    - pipeline: $PARENT_PIPELINE_ID
+      job: build-artifact
+      artifacts: true
+  interruptible: false
+  variables:
+    CLEANUP: 'true'
+    GIT_STRATEGY: clone
+  before_script:
+    # Forwarded and project variables override YAML variables, so export the pin, the SDK,
+    # the source pipeline and no extra host variables. Each job exports its suite.
+    - export SPEEDLAB_REF='1c66ed1cad32bc852b794aec0d471d0e12deec41' SPEEDLAB_SDK=java-profiler SPEEDLAB_HOST_ENV_VARS=''
+    - export SPEEDLAB_SOURCE_PIPELINE_ID="$PARENT_PIPELINE_ID"
+    - bash "$CI_PROJECT_DIR/.gitlab/benchmarks/check-speedlab-artifact.sh"
+    - !reference [.speedlab-sdk-benchmark, before_script]
+  # The parent's manual trigger is the gate; replaces the template's manual rules.
+  rules:
+    - when: on_success

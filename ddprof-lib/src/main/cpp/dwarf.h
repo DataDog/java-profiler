@@ -130,6 +130,7 @@ class DwarfParser {
     FrameDesc* _prev;
 
     int _linked_frame_size;  // detected from FP-based DWARF entries; -1 = undetected
+    int _untracked_cie_starts;
 
     // A CFA rule plus the FP and return-address rules relative to it.
     struct InitialRules {
@@ -137,7 +138,7 @@ class DwarfParser {
         int cfa_off;
         int fp_off;
         int pc_off;
-        // Offset of a supported PC expression, 0 if none; it overrides pc_off.
+        // Tagged PC-relative offset, or 0 when no expression overrides pc_off.
         int pc_expr;
     };
 
@@ -159,6 +160,15 @@ class DwarfParser {
         InitialRules initial;
     };
 
+    // An incomplete operand also invalidates a CIE, whose rules other records inherit.
+    // EXPR_TRUNCATED means the length or payload does not fit the enclosing record.
+    enum ExpressionStatus {
+        EXPR_OK,
+        EXPR_MALFORMED,
+        EXPR_INCOMPLETE_OPERAND,
+        EXPR_TRUNCATED
+    };
+
     static CieInfo defaultCieInfo() {
         return CieInfo{static_cast<u32>(sizeof(instruction_t)), -static_cast<int>(sizeof(void*)), false, false, false,
                        {DW_REG_SP, EMPTY_FRAME_SIZE, DW_SAME_FP, INITIAL_PC_OFFSET, 0}};
@@ -169,27 +179,18 @@ class DwarfParser {
         return cie.is_signal_frame ? FrameDesc::FLAG_SIGNAL_FRAME : 0;
     }
 
-    // CFI instruction operands must stay within their own CIE/FDE record.
-    class ReadWindowScope {
-        const char*& _end;
-        const char* _previous;
-    public:
-        ReadWindowScope(const char*& end, const char* limit) : _end(end), _previous(end) { _end = limit; }
-        ~ReadWindowScope() { _end = _previous; }
-        ReadWindowScope(const ReadWindowScope&) = delete;
-        ReadWindowScope& operator=(const ReadWindowScope&) = delete;
-    };
-
-    // Real toolchains emit long runs of FDEs sharing one CIE, so the last
-    // resolved CIE is memoized by its start address: every FDE must resolve
-    // its own CIE, but need not re-parse one already seen.
-    const char* _last_cie_ptr;
-    CieInfo _last_cie;
+    // Real toolchains emit long runs of FDEs sharing one CIE, so recently
+    // resolved CIEs are memoized by start address: every FDE must resolve its
+    // own CIE, but need not re-parse one already seen. The ring is small and
+    // fixed so hostile sections cannot grow the memo; a wider working set
+    // re-parses linearly, bounded by the tracked-CIE window.
+    static const int kCieMemoSlots = 4;
+    const char* _cie_memo_ptrs[kCieMemoSlots];
+    CieInfo _cie_memo[kCieMemoSlots];
+    int _cie_memo_next;
     // A malformed CIE degrades every FDE referencing it; warn once per
     // section rather than once per FDE.
     bool _cie_warning_emitted;
-    // A value ran past its read window or was an over-long LEB; parseCie rejects such a CIE.
-    bool _truncated;
 
     // True if `size` bytes can be read at _ptr without leaving the section.
     // Guards against both over-reads (past _section_end) and under-reads
@@ -202,7 +203,6 @@ class DwarfParser {
     u8 get8() {
         if (!canRead(1)) {
             _ptr = _section_end;
-            _truncated = true;
             return 0;
         }
         return *_ptr++;
@@ -211,7 +211,6 @@ class DwarfParser {
     u16 get16() {
         if (!canRead(2)) {
             _ptr = _section_end;
-            _truncated = true;
             return 0;
         }
         const char* ptr = _ptr;
@@ -224,7 +223,6 @@ class DwarfParser {
     u32 get32() {
         if (!canRead(4)) {
             _ptr = _section_end;
-            _truncated = true;
             return 0;
         }
         const char* ptr = _ptr;
@@ -234,37 +232,33 @@ class DwarfParser {
         return result;
     }
 
-    u32 getLeb() {
-        u32 result = 0;
-        for (u32 shift = 0; canRead(1) && shift < 32; shift += 7) {
-            u8 b = *_ptr++;
-            result |= (u32)(b & 0x7f) << shift;
-            if ((b & 0x80) == 0) {
-                return result;
-            }
-        }
-        _truncated = true;
-        return result;
-    }
-
-    u32 getLeb(const char* end) {
+    // A record-bounded LEB must terminate and fit in 32 bits. On failure, _ptr
+    // advances to the earlier of the record and section ends, and out must not be used.
+    bool getLeb(const char* end, u32& out) {
         if (end > _section_end) end = _section_end;
         u32 result = 0;
-        for (u32 shift = 0; _ptr < end && shift < 32; shift += 7) {
+        for (u32 shift = 0; _ptr < end && shift < 35; shift += 7) {
             u8 b = *_ptr++;
+            if (shift == 28 && (b & 0x70) != 0) break;  // bits above 32 would be lost
             result |= (u32)(b & 0x7f) << shift;
             if ((b & 0x80) == 0) {
-                return result;
+                out = result;
+                return true;
             }
         }
-        _truncated = true;
-        return result;
+        out = 0;
+        _ptr = end;
+        return false;
     }
 
-    int getSLeb() {
+    // Signed counterpart of getLeb(end, out); same status and failure contract.
+    bool getSLeb(const char* end, int& out) {
+        if (end > _section_end) end = _section_end;
         int result = 0;
-        for (u32 shift = 0; canRead(1) && shift < 32; shift += 7) {
+        for (u32 shift = 0; _ptr < end && shift < 35; shift += 7) {
             u8 b = *_ptr++;
+            // A terminating fifth byte must be the sign extension of bit 31.
+            if (shift == 28 && (b & 0x80) == 0 && (b & 0x78) != 0 && (b & 0x78) != 0x78) break;
             // Compute in unsigned to avoid signed left-shift overflow (UB) for
             // large shift values; the result is reinterpreted as signed below.
             result |= (int)((u32)(b & 0x7f) << shift);
@@ -272,37 +266,38 @@ class DwarfParser {
                 if ((b & 0x40) != 0 && (shift += 7) < 32) {
                     result |= (int)(~0U << shift);
                 }
-                return result;
+                out = result;
+                return true;
             }
         }
-        _truncated = true;
-        return result;
+        out = 0;
+        _ptr = end;
+        return false;
     }
 
-    int getSLeb(const char* end) {
+    // Record-bounded skip of an ignored LEB128 operand. Returns false when no
+    // terminating byte lies before `end`; _ptr is left at `end`.
+    bool skipLeb(const char* end) {
         if (end > _section_end) end = _section_end;
-        int result = 0;
-        for (u32 shift = 0; _ptr < end && shift < 32; shift += 7) {
+        while (_ptr < end) {
             u8 b = *_ptr++;
-            // Compute in unsigned to avoid signed left-shift overflow (UB) for
-            // large shift values; the result is reinterpreted as signed below.
-            result |= (int)((u32)(b & 0x7f) << shift);
-            if ((b & 0x80) == 0) {
-                if ((b & 0x40) != 0 && (shift += 7) < 32) {
-                    result |= (int)(~0U << shift);
-                }
-                return result;
-            }
+            if ((b & 0x80) == 0) return true;
         }
-        _truncated = true;
-        return result;
+        return false;
     }
 
-    void skipLeb() {
-        while (canRead(1)) {
-            if ((*_ptr++ & 0x80) == 0) return;
+    // Advances _ptr by an image-supplied `len`, checked against `end` in integer
+    // space before the pointer moves. Returns false when the block does not fit:
+    // a length overrunning `end` (or _ptr already past it) leaves _ptr at `end`,
+    // never past it.
+    bool skipBytes(u32 len, const char* end) {
+        if (end > _section_end) end = _section_end;
+        if (_ptr > end || len > (size_t)(end - _ptr)) {
+            _ptr = end;
+            return false;
         }
-        _truncated = true;
+        _ptr += len;
+        return true;
     }
 
     const char* getPtr() {
@@ -324,8 +319,21 @@ class DwarfParser {
     CieInfo parseCie();
     CieInfo resolveCie(const char* cie_ptr);
     void parseFde();
-    void parseInstructions(u32 loc, const char* end, const CieInfo& cie, InitialRules* initial = nullptr);
-    int parseExpression();
+    // Returns false when the record is truncated mid-instruction: every row
+    // staged for it is discarded and no rule derived from it is published.
+    bool parseInstructions(u32 loc, const char* end, const CieInfo& cie, InitialRules* initial = nullptr);
+    ExpressionStatus parseExpression(const char *end, int &out);
+    // Snapshot at record entry: addRecord() can rewrite the boundary row
+    // in place and latch the fallback frame layout before validation completes.
+    struct RowRollback {
+        int base_count;
+        int linked_frame_size;
+        bool has_prev;
+        FrameDesc prev;
+    };
+    // On a framing failure: restores the row table and layout detection,
+    // then returns false for `return discardTruncatedRecord(rollback)`.
+    bool discardTruncatedRecord(const RowRollback &rollback);
 
     void addRecord(u32 loc, u32 cfa_reg, int cfa_off, int fp_off, int pc_off, u32 flags);
     FrameDesc* addRecordRaw(u32 loc, int cfa, int fp_off, int pc_off, u32 flags);
@@ -357,6 +365,13 @@ class DwarfParser {
 
     int count() const {
         return _count;
+    }
+
+    // CIE record starts the raw .eh_frame scan could not track because the
+    // bounded tracking window was full. Non-zero means FDEs referencing
+    // later CIEs were skipped; the caller chooses how to surface it.
+    int untrackedCieStarts() const {
+        return _untracked_cie_starts;
     }
 
     const FrameDesc& detectedDefaultFrame() const {

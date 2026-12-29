@@ -14,6 +14,8 @@ publishing carries the exact context and fails closed on unreadable
 CODEOWNERS, an unreadable roster and failed writes.
 """
 
+import contextlib
+import io
 import json
 import os
 import re
@@ -27,7 +29,9 @@ import bits_review_gate as gate  # noqa: E402
 import codeowner_review_gate as cogate  # noqa: E402
 
 import bits_review_gate_testlib as testlib  # noqa: E402
-from test_bits_review_gate_api import FakeResponse  # noqa: E402,F401
+from test_bits_review_gate_api import (  # noqa: E402
+    FakeResponse, FakeStatusResponse, RecordingHTTPError,
+)
 
 REPO = "DataDog/java-profiler"
 API = "https://api.example.test"
@@ -420,14 +424,81 @@ class EvaluateShaTest(unittest.TestCase):
             FakeResponse(200, [pr(101)]),
             FakeResponse(200, compare_page("doc/README.md")),
             FakeResponse(200, pr(101)),
+            FakeResponse(200, [pr(101)]),
         ])
         self.assertEqual(self.evaluate(transport)[1], "success")
+
+    def test_pr_retargeted_into_scope_fails_closed(self):
+        # The first listing (server-side base=main) misses a sensitive PR
+        # that shares the SHA and is retargeted to main afterwards. The
+        # per-member refresh never sees it, so only re-listing the complete
+        # scoped set can keep the status from passing unreviewed.
+        transport = testlib.FakeTransport([
+            FakeResponse(200, [pr(101)]),
+            FakeResponse(200, compare_page("doc/README.md")),
+            FakeResponse(200, pr(101)),
+            FakeResponse(200, [pr(101), pr(102)]),
+        ])
+        kind, state, description, _ = self.evaluate(transport)
+        self.assertEqual(state, "failure")
+        self.assertIn("PR set changed", description)
+
+    def test_member_leaving_scope_during_evaluation_fails_closed(self):
+        transport = testlib.FakeTransport([
+            FakeResponse(200, [pr(101), pr(102)]),
+            FakeResponse(200, compare_page("doc/README.md")),
+            FakeResponse(200, compare_page("doc/README.md")),
+            FakeResponse(200, pr(101)),
+            FakeResponse(200, pr(102)),
+            FakeResponse(200, [pr(101)]),
+        ])
+        kind, state, description, _ = self.evaluate(transport)
+        self.assertEqual(state, "failure")
+        self.assertIn("PR set changed", description)
+
+    def test_relisting_failure_fails_closed(self):
+        transport = testlib.FakeTransport([
+            FakeResponse(200, [pr(101)]),
+            FakeResponse(200, compare_page("doc/README.md")),
+            FakeResponse(200, pr(101)),
+        ] + [FakeResponse(500, []) for _ in range(gate.MAX_ATTEMPTS)])
+        kind, state, description, _ = self.evaluate(transport)
+        self.assertEqual(state, "failure")
+        self.assertIn("pulls revalidation failed", description)
+
+    def test_malformed_relisted_record_fails_closed(self):
+        transport = testlib.FakeTransport([
+            FakeResponse(200, [pr(101)]),
+            FakeResponse(200, compare_page("doc/README.md")),
+            FakeResponse(200, pr(101)),
+            FakeResponse(200, [pr(101), "not-a-record"]),
+        ])
+        kind, state, description, _ = self.evaluate(transport)
+        self.assertEqual(state, "failure")
+        self.assertIn("malformed PR record", description)
+
+    def test_malformed_relisted_head_fails_closed(self):
+        # A relisted record without a usable head SHA cannot be scoped to
+        # the evaluated commit: skipping it would leave its sensitive
+        # change unchecked, so the whole re-list fails.
+        record = pr(101)
+        record["head"] = {}
+        transport = testlib.FakeTransport([
+            FakeResponse(200, [pr(101)]),
+            FakeResponse(200, compare_page("doc/README.md")),
+            FakeResponse(200, pr(101)),
+            FakeResponse(200, [record]),
+        ])
+        kind, state, description, _ = self.evaluate(transport)
+        self.assertEqual(state, "failure")
+        self.assertIn("malformed PR record", description)
 
     def test_fork_head_fails_closed(self):
         transport = testlib.FakeTransport([
             FakeResponse(200, [pr(101, fork=True)]),
         ])
-        kind, state, description, _ = self.evaluate(transport)
+        reason, state, description, _ = self.evaluate(transport)
+        self.assertEqual(reason, "fork-pull-request")
         self.assertEqual(state, "failure")
         self.assertIn("fork pull request", description)
 
@@ -472,6 +543,7 @@ class EvaluateShaTest(unittest.TestCase):
             FakeResponse(200, pr(101)),
             FakeResponse(200, reviews_page(
                 [review("owner-a", "APPROVED", "2026-01-01T00:00:00Z")])),
+            FakeResponse(200, [pr(101)]),
         ])
         self.assertEqual(self.evaluate(transport)[1], "success")
 
@@ -488,7 +560,8 @@ class EvaluateShaTest(unittest.TestCase):
             FakeResponse(200, reviews_page(
                 [review("owner-a", "DISMISSED", "2026-01-02T00:00:00Z", 2)])),
         ])
-        kind, state, description, _ = self.evaluate(transport)
+        reason, state, description, _ = self.evaluate(transport)
+        self.assertEqual(reason, "owner-approval-required")
         self.assertEqual(state, "failure")
         self.assertIn("approval from @DataDog/profiling-java (listed in "
                       ".github/scripts/owner_roster.txt) required",
@@ -561,6 +634,7 @@ class EvaluateShaTest(unittest.TestCase):
             FakeResponse(200, reviews_page([
                 review("owner-a", "APPROVED", "2026-01-01T00:00:00Z", 1),
                 node])),
+            FakeResponse(200, [pr(101)]),
         ])
         self.assertEqual(self.evaluate(transport)[1], "success")
 
@@ -586,7 +660,8 @@ class EvaluateShaTest(unittest.TestCase):
             FakeResponse(200, pr(101)),
             gate.RateLimitError("rate limit"),
         ])
-        kind, state, description, _ = self.evaluate(transport)
+        reason, state, description, _ = self.evaluate(transport)
+        self.assertEqual(reason, "review-revalidation-failed")
         self.assertEqual(state, "failure")
         self.assertIn("cannot evaluate:", description)
 
@@ -630,7 +705,8 @@ class EvaluateShaTest(unittest.TestCase):
             FakeResponse(500, []),
             FakeResponse(500, []),
         ])
-        kind, state, description, _ = self.evaluate(transport)
+        reason, state, description, _ = self.evaluate(transport)
+        self.assertEqual(reason, "files-read-failed")
         self.assertEqual(state, "failure")
         self.assertIn("files read failed", description)
 
@@ -640,7 +716,8 @@ class EvaluateShaTest(unittest.TestCase):
             FakeResponse(200, {"files": files_page(*(
                 "f/%d.py" % index for index in range(300)))}),
         ])
-        kind, state, description, _ = self.evaluate(transport)
+        reason, state, description, _ = self.evaluate(transport)
+        self.assertEqual(reason, "compare-file-cap")
         self.assertEqual(state, "failure")
         self.assertIn("split the pull request", description)
 
@@ -663,7 +740,8 @@ class EvaluateShaTest(unittest.TestCase):
                 ".github/scripts/bits_review_gate.py")),
             gate.RateLimitError("rate limit"),
         ])
-        kind, state, description, _ = self.evaluate(transport)
+        reason, state, description, _ = self.evaluate(transport)
+        self.assertEqual(reason, "reviews-read-failed")
         self.assertEqual(state, "failure")
         self.assertIn("cannot evaluate:", description)
 
@@ -671,7 +749,7 @@ class EvaluateShaTest(unittest.TestCase):
         transport = testlib.FakeTransport([
             FakeResponse(200, ["not-a-record"]),
         ])
-        self.assertEqual(self.evaluate(transport)[1], "failure")
+        self.assertEqual(self.evaluate(transport)[:2], ("malformed-pr", "failure"))
 
     def test_pr_with_malformed_head_sha_fails_closed(self):
         transport = testlib.FakeTransport([
@@ -730,9 +808,10 @@ class EvaluateShaTest(unittest.TestCase):
         with unittest.mock.patch.object(
                 cogate, "ROSTER_PATH",
                 os.path.join(tempfile.gettempdir(), "no-such-roster")):
-            kind, state, description, _ = cogate.evaluate_sha(
+            reason, state, description, _ = cogate.evaluate_sha(
                 SHA, make_client(transport),
                 [".github/scripts/bits_review_gate.py"])
+        self.assertEqual(reason, "owner-roster-load-failed")
         self.assertEqual(state, "failure")
         self.assertIn("owner roster unreadable", description)
 
@@ -756,13 +835,14 @@ class EvaluateShaTest(unittest.TestCase):
         transport = testlib.FakeTransport([
             FakeResponse(200, [pr(101), pr(102)]),
             FakeResponse(200, compare_page("doc/README.md")),
-            FakeResponse(200, pr(101)),
             FakeResponse(200, compare_page(
                 ".github/scripts/bits_review_gate.py")),
             FakeResponse(200, reviews_page([])),
-            FakeResponse(200, pr(102)),
         ])
-        self.assertEqual(self.evaluate(transport)[1], "failure")
+        reason, state, _, target_url = self.evaluate(transport)
+        self.assertEqual(reason, "owner-approval-required")
+        self.assertEqual(state, "failure")
+        self.assertEqual(target_url, f"https://github.com/{REPO}/pull/102")
 
     def test_failed_pulls_read_fails_closed(self):
         transport = testlib.FakeTransport([
@@ -770,7 +850,7 @@ class EvaluateShaTest(unittest.TestCase):
             FakeResponse(500, []),
             FakeResponse(500, []),
         ])
-        self.assertEqual(self.evaluate(transport)[1], "failure")
+        self.assertEqual(self.evaluate(transport)[:2], ("pulls-read-failed", "failure"))
 
     def test_malformed_revalidation_record_fails_closed(self):
         # The approval stands, but the final PR read returns a record with
@@ -784,7 +864,8 @@ class EvaluateShaTest(unittest.TestCase):
                 [review("owner-a", "APPROVED", "2026-01-01T00:00:00Z")])),
             FakeResponse(200, {"state": "open", "head": None}),
         ])
-        kind, state, description, _ = self.evaluate(transport)
+        reason, state, description, _ = self.evaluate(transport)
+        self.assertEqual(reason, "pr-revalidation-failed")
         self.assertEqual(state, "failure")
         self.assertIn("PR 101 revalidation failed", description)
 
@@ -823,11 +904,15 @@ class PublishTest(unittest.TestCase):
             nodes = [review("owner-a", "APPROVED", "2026-01-01T00:00:00Z")] \
                 if approval else []
             responses.append(FakeResponse(200, reviews_page(nodes)))
-        responses.append(FakeResponse(200, pr(101)))
+        if not sensitive or approval:
+            responses.append(FakeResponse(200, pr(101)))
         if sensitive and approval:
             # The approval is re-read in the revalidation window.
             responses.append(FakeResponse(200, reviews_page(
                 [review("owner-a", "APPROVED", "2026-01-01T00:00:00Z")])))
+        if not sensitive or approval:
+            # A passing flow re-lists the scoped PR set before success.
+            responses.append(FakeResponse(200, [pr(101)]))
         responses.append(FakeResponse(200, []))
         responses.append(FakeResponse(200, []))
         return responses
@@ -863,11 +948,11 @@ class PublishTest(unittest.TestCase):
     def test_changed_status_is_republished(self):
         transport = testlib.FakeTransport(self.response_for_flow(True, False)[:-2]
                                           + [FakeResponse(200, [
-                                              self.recorded_status("success")])])
-        client = make_client(transport)
-        self.assertEqual(cogate.publish(SHA, client, STATUS_TOKEN), 1)
-        self.assertTrue(
-            any("/statuses/" in call.full_url for call in transport.calls))
+                                              self.recorded_status("success")]),
+                                             FakeResponse(200, {})])
+        self.assertEqual(self.publish(transport), 1)
+        self.assertTrue(transport.calls[-1].full_url.endswith("/statuses/" + SHA))
+        self.assertEqual(json.loads(transport.calls[-1].data)["state"], "failure")
 
     def test_no_open_pr_writes_nothing(self):
         transport = testlib.FakeTransport([
@@ -881,21 +966,75 @@ class PublishTest(unittest.TestCase):
 
     def test_missing_owner_review_publishes_failure_and_exits_one(self):
         transport = testlib.FakeTransport(self.response_for_flow(True, False))
-        self.assertEqual(self.publish(transport), 1)
+        with contextlib.redirect_stderr(io.StringIO()) as stderr:
+            self.assertEqual(self.publish(transport), 1)
         payload = json.loads(transport.calls[-1].data)
         self.assertEqual(payload["state"], "failure")
+        self.assertEqual(stderr.getvalue(),
+                         f"codeowner-review/head {SHA}: owner-approval-required; "
+                         "status published\n")
+
+    def test_unchanged_denial_logs_reason_without_posting(self):
+        recorded = self.recorded_status("failure")
+        recorded.update(
+            description="sensitive paths changed: approval from @DataDog/profiling-java "
+                        "(listed in .github/scripts/owner_roster.txt) required",
+            target_url=f"https://github.com/{REPO}/pull/101",
+        )
+        transport = testlib.FakeTransport(self.response_for_flow(True, False)[:-2]
+                                          + [FakeResponse(200, [recorded])])
+        with contextlib.redirect_stderr(io.StringIO()) as stderr:
+            self.assertEqual(self.publish(transport), 1)
+        self.assertFalse(any(call.get_method() == "POST" and
+                             call.full_url.endswith("/statuses/" + SHA)
+                             for call in transport.calls))
+        self.assertEqual(stderr.getvalue(),
+                         f"codeowner-review/head {SHA}: owner-approval-required; "
+                         "status unchanged\n")
+
+    def test_review_read_error_is_logged_without_raw_api_errors(self):
+        transport = testlib.FakeTransport([
+            FakeResponse(200, [pr(101)]),
+            FakeResponse(200, compare_page(".github/scripts/bits_review_gate.py")),
+            FakeResponse(200, {"errors": [{"message": "untrusted error text"}]}),
+            FakeResponse(200, []),
+            FakeResponse(200, {}),
+        ])
+        with contextlib.redirect_stderr(io.StringIO()) as stderr:
+            self.assertEqual(self.publish(transport), 1)
+        self.assertEqual(json.loads(transport.calls[-1].data)["state"], "failure")
+        self.assertEqual(stderr.getvalue(),
+                         f"codeowner-review/head {SHA}: reviews-read-failed; "
+                         "status published\n")
 
     def test_owner_review_publishes_success_and_exits_zero(self):
         transport = testlib.FakeTransport(self.response_for_flow(True, True))
         self.assertEqual(self.publish(transport), 0)
 
-    def test_failed_write_exits_one(self):
-        # The flow's final 200 is replaced by three 5xx: the status POST
-        # exhausts its attempts and the write fails.
-        transport = testlib.FakeTransport(
-            self.response_for_flow(False, False)[:-1]
-            + [FakeResponse(500, []) for _ in range(3)])
-        self.assertEqual(self.publish(transport), 1)
+    def test_failed_write_exits_one_with_safe_diagnostic(self):
+        url = f"{API}/repos/{REPO}/statuses/{SHA}"
+        for failures, detail in (
+                ([FakeResponse(500, {"message": STATUS_TOKEN}) for _ in range(3)],
+                 "HTTP 500"),
+                ([RecordingHTTPError(url, 403, STATUS_TOKEN, None, None)],
+                 "HTTP 403"),
+                ([RecordingHTTPError(url, 502, STATUS_TOKEN, None, None)
+                  for _ in range(3)], "HTTP 502"),
+                ([FakeStatusResponse(429, {"Retry-After": "100000"})],
+                 "rate limited"),
+                ([OSError(STATUS_TOKEN) for _ in range(3)], "API error")):
+            with self.subTest(detail=detail):
+                transport = testlib.FakeTransport(
+                    self.response_for_flow(False, False)[:-1] + failures)
+                with contextlib.redirect_stderr(io.StringIO()) as stderr:
+                    with unittest.mock.patch.object(gate.time, "sleep"):
+                        self.assertEqual(self.publish(transport), 1)
+                posts = [call for call in transport.calls if call.full_url == url]
+                self.assertEqual(len(posts), len(failures))
+                self.assertEqual(json.loads(posts[0].data)["state"], "success")
+                self.assertEqual(stderr.getvalue(),
+                                 f"codeowner-review/head {SHA}: status write failed "
+                                 f"({detail}); decision: satisfied\n")
 
     def test_oversized_description_is_truncated(self):
         with unittest.mock.patch.object(
@@ -935,11 +1074,17 @@ class PublishTest(unittest.TestCase):
     def test_unreadable_codeowners_fails_closed(self):
         # A missing CODEOWNERS file is fatal before any evaluation: point
         # the module constant at a path that cannot exist.
-        with unittest.mock.patch.object(
-                cogate, "CODEOWNERS_PATH",
-                os.path.join(tempfile.gettempdir(), "no-such-codeowners")):
-            self.assertEqual(cogate.publish(
-                SHA, make_client(testlib.FakeTransport([])), STATUS_TOKEN), 1)
+        transport = testlib.FakeTransport([FakeResponse(200, []), FakeResponse(200, {})])
+        client = make_client(transport)
+        with contextlib.redirect_stderr(io.StringIO()) as stderr:
+            with unittest.mock.patch.object(
+                    cogate, "CODEOWNERS_PATH",
+                    os.path.join(tempfile.gettempdir(), "no-such-codeowners")):
+                self.assertEqual(cogate.publish(SHA, client, STATUS_TOKEN), 1)
+        self.assertEqual(json.loads(transport.calls[-1].data)["state"], "failure")
+        self.assertEqual(stderr.getvalue(),
+                         f"codeowner-review/head {SHA}: codeowners-load-failed; "
+                         "status published\n")
 
     def test_sha_argument_must_be_forty_hex(self):
         with self.assertRaises(SystemExit):
@@ -1050,6 +1195,30 @@ class SelectedStatusTest(unittest.TestCase):
         statuses = [
             self.status(1, creator="someone-else"),
             self.status(2, context="other-context"),
+            self.status(3),
+        ]
+        self.assertEqual(cogate._selected_status(statuses)["id"], 3)
+
+    def test_explicit_context_selects_only_that_context(self):
+        # A companion gate passes its own context. Dropping the filter is
+        # caught by the unknown-context assertion, inverting it by the
+        # first one: an inverted filter would return the codeowner status
+        # for the human-review context instead of its own.
+        statuses = [
+            self.status(3),
+            self.status(5, context="human-review-gate"),
+        ]
+        self.assertEqual(
+            cogate._selected_status(statuses, "human-review-gate")["id"], 5)
+        self.assertIsNone(
+            cogate._selected_status(statuses, "no-such-context"))
+
+    def test_default_context_is_the_codeowner_context(self):
+        # The fallback keeps the module's own callers unchanged: a call
+        # without an explicit context selects the codeowner context, not
+        # some other gate's status.
+        statuses = [
+            self.status(7, context="human-review-gate"),
             self.status(3),
         ]
         self.assertEqual(cogate._selected_status(statuses)["id"], 3)

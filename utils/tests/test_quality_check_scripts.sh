@@ -838,15 +838,15 @@ NA_ROOT="$TEMP_DIR/native-agents"
 na() { rc=0; out=$(python3 "$NA" --root "$NA_ROOT" 2>&1) || rc=$?; }
 na_track() { git -C "$NA_ROOT" add -f "$@"; }
 na_reset() {  # a valid tree: the list, the instruction file, two stubs, the root line
-  rm -rf "$NA_ROOT" && mkdir -p "$NA_ROOT/.pi" "$NA_ROOT/lib/cpp" "$NA_ROOT/lib/test"
+  rm -rf "$NA_ROOT" && mkdir -p "$NA_ROOT/.agents" "$NA_ROOT/lib/cpp" "$NA_ROOT/lib/test"
   git -C "$NA_ROOT" init -q
-  printf '{"instructions": "lib/cpp/AGENTS.md", "dirs": ["lib/cpp", "lib/test"]}\n' > "$NA_ROOT/.pi/native-agents.json"
+  printf '{"instructions": "lib/cpp/AGENTS.md", "dirs": ["lib/cpp", "lib/test"]}\n' > "$NA_ROOT/.agents/native-agents.json"
   echo rules > "$NA_ROOT/lib/cpp/AGENTS.md"
   echo '@AGENTS.md' > "$NA_ROOT/lib/cpp/CLAUDE.md"
   echo '@../cpp/AGENTS.md' > "$NA_ROOT/lib/test/CLAUDE.md"
   echo 'Before you change `lib/cpp` or `lib/test`, read [lib/cpp/AGENTS.md](lib/cpp/AGENTS.md).' > "$NA_ROOT/AGENTS.md"
   echo '@AGENTS.md' > "$NA_ROOT/CLAUDE.md"
-  na_track .pi lib AGENTS.md CLAUDE.md
+  na_track .agents lib AGENTS.md CLAUDE.md
 }
 na_reset
 na; expect "T9a valid list, stubs and root line" 0 "$rc" "$out" "native agents: OK"
@@ -863,10 +863,10 @@ na; expect "T9f stub imports a missing file" 1 "$rc" "$out" "imports lib/gone/AG
 na_reset; echo '@AGENTS.md' > "$NA_ROOT/lib/test/CLAUDE.md"
 na; expect "T9g stub imports another file" 1 "$rc" "$out" "imports lib/test/AGENTS.md, expected lib/cpp/AGENTS.md"
 na_reset; mkdir -p "$NA_ROOT/other" && echo '@../lib/cpp/AGENTS.md' > "$NA_ROOT/other/CLAUDE.md" && na_track other
-na; expect "T9h nested stub not in the Pi list" 1 "$rc" "$out" "other/CLAUDE.md: not in .pi/native-agents.json"
+na; expect "T9h nested stub not in the manifest" 1 "$rc" "$out" "other/CLAUDE.md: not in .agents/native-agents.json"
 na_reset; mkdir -p "$NA_ROOT/draft" && echo x > "$NA_ROOT/draft/CLAUDE.md"
 na; expect "T9i untracked nested CLAUDE.md is ignored" 0 "$rc" "$out" "native agents: OK"
-na_reset; printf '{"instructions": "lib/cpp/AGENTS.md", "dirs": ["lib/cpp", "lib/test", "lib/cpp"]}\n' > "$NA_ROOT/.pi/native-agents.json"
+na_reset; printf '{"instructions": "lib/cpp/AGENTS.md", "dirs": ["lib/cpp", "lib/test", "lib/cpp"]}\n' > "$NA_ROOT/.agents/native-agents.json"
 na; expect "T9j directory listed twice" 1 "$rc" "$out" "lib/cpp is listed twice"
 na_reset; git -C "$NA_ROOT" rm -q --cached lib/cpp/AGENTS.md
 na; expect "T9k untracked instruction file" 1 "$rc" "$out" "instruction file lib/cpp/AGENTS.md is not tracked"
@@ -874,12 +874,12 @@ na_reset; echo 'Before you change `lib/cpp`, read [lib/cpp/AGENTS.md](lib/cpp/AG
 na; expect "T9l root AGENTS.md omits a covered dir" 1 "$rc" "$out" "AGENTS.md: does not name lib/test"
 na_reset; echo 'Before you change `lib/cpp` or `lib/test`, read the native file.' > "$NA_ROOT/AGENTS.md"
 na; expect "T9m root AGENTS.md omits the instruction file" 1 "$rc" "$out" "AGENTS.md: does not name lib/cpp/AGENTS.md"
-na_reset; rm "$NA_ROOT/.pi/native-agents.json"
-na; expect "T9n list missing" 2 "$rc" "$out" "error: cannot read .pi/native-agents.json"
-na_reset; echo '{"dirs": ' > "$NA_ROOT/.pi/native-agents.json"
+na_reset; rm "$NA_ROOT/.agents/native-agents.json"
+na; expect "T9n list missing" 2 "$rc" "$out" "error: cannot read .agents/native-agents.json"
+na_reset; echo '{"dirs": ' > "$NA_ROOT/.agents/native-agents.json"
 na; expect "T9o list is not JSON" 2 "$rc" "$out" "not valid JSON"
 for bad in '[]' '{"dirs": []}' '{"instructions": "x", "dirs": "lib/cpp"}' '{"instructions": "x", "dirs": [1]}'; do
-  na_reset; echo "$bad" > "$NA_ROOT/.pi/native-agents.json"
+  na_reset; echo "$bad" > "$NA_ROOT/.agents/native-agents.json"
   na; expect "T9p list of the wrong shape <$bad>" 2 "$rc" "$out" "expected {\"instructions\""
 done
 na_reset; rm "$NA_ROOT/AGENTS.md"

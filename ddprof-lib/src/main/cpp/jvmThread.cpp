@@ -4,6 +4,7 @@
  */
 
 #include "jvmThread.h"
+#include "profiler.h"
 #include "hotspot/hotspotSupport.h"
 #include "hotspot/vmStructs.inline.h"
 #include "j9/j9Support.h"
@@ -30,7 +31,28 @@ bool JVMThread::initialize() {
 }
 
 int JVMThread::nativeThreadId(JNIEnv* jni, jthread thread) {
-    return VM::isOpenJ9() ? J9Support::GetOSThreadID(thread) : VMThread::nativeThreadId(jni, thread);
+    if (VM::isOpenJ9()) {
+        return J9Support::GetOSThreadID(thread);
+    }
+    int tid = VMThread::nativeThreadId(jni, thread);
+    if (tid < 0) {
+        // Zing's JavaThread layout does not match the HotSpot VMStructs
+        // discovery, so the jthread → OS tid mapping fails for every
+        // thread. Resolve through the java tid observed at the thread's
+        // own ThreadStart callback — without it, every nativeThreadId
+        // caller (thread registration, queue-time attribution, name
+        // refresh) fails on Zing, not just the name refresh.
+        if (JVMThread::hasJavaThreadId()) {
+            jlong java_thread_id = javaThreadId(jni, thread);
+            if (java_thread_id != 0) {
+                tid = Profiler::nativeThreadForJavaId(java_thread_id);
+            }
+        }
+        if (jni->ExceptionCheck()) {
+            jni->ExceptionClear();
+        }
+    }
+    return tid;
 }
 
 void* JVMThread::currentThreadSlow() {

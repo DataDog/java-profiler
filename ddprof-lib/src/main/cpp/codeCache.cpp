@@ -8,6 +8,7 @@
 #include "dwarf.h"
 #include "os.h"
 #include "safeAccess.h"
+#include "threadLocalData.inline.h"
 
 #include <cassert>
 #include <stdint.h>
@@ -26,6 +27,16 @@ char *NativeFunc::create(const char *name, short lib_index) {
 
 void NativeFunc::destroy(char *name) { free(from(name)); }
 
+// The DIRECT_ACCESS load of read_mark(). Under ASan it stays out of line and
+// uninstrumented: a walk can read a NativeFunc that a library unload has freed.
+#ifdef ASAN_ENABLED
+NOINLINE NOSANITIZE_UNTRUSTED_LOAD
+#endif
+static int32_t loadMarkPrefix(const int32_t* prefix) {
+  return *prefix;
+}
+
+template <MemoryAccess access>
 char NativeFunc::read_mark(const char* name) {
   if (name == nullptr) {
     return 0;
@@ -34,12 +45,20 @@ char NativeFunc::read_mark(const char* name) {
   if (!is_aligned(func, sizeof(func))) {
     return 0;
   }
-  // Use SafeAccess to read the mark field in signal handler context
   // Read the first 4 bytes (lib_index + mark + reserved) and extract the mark byte
-  int32_t prefix = SafeAccess::safeFetch32((int32_t*)func, 0);
+  int32_t prefix;
+  if (access == SAFE_ACCESS) {
+    prefix = SafeAccess::safeFetch32((int32_t*)func, 0);
+  } else {
+    assert(ProfiledThread::current() != nullptr && ProfiledThread::current()->isProtected());
+    prefix = loadMarkPrefix(reinterpret_cast<const int32_t*>(func));
+  }
   // Extract mark byte: shift right by 16 bits to skip lib_index (2 bytes), mask to 1 byte
   return (char)((prefix >> 16) & 0xFF);
 }
+
+template char NativeFunc::read_mark<SAFE_ACCESS>(const char* name);
+template char NativeFunc::read_mark<DIRECT_ACCESS>(const char* name);
 
 CodeCache::CodeCache(const char *name, short lib_index,
                      const void *min_address, const void *max_address,

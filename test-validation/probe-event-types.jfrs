@@ -39,4 +39,14 @@ echo "HAS jdk.ThreadAllocationStatistics ${jdk_thread_alloc.count}"
 set dd_endpoint = events/datadog.Endpoint | count()
 echo "HAS datadog.Endpoint ${dd_endpoint.count}"
 
+# Sampled-thread NAME field presence: grouping on the javaName key aborts the
+# whole validation when the recording carries no such field (e.g. a JVM that
+# cannot report Java thread names), so validate-jfr.jfrs must know before it
+# queries. A failed groupBy set leaves the variable undefined and suppresses
+# the HAS line, exactly like the absent-type probes above.
+set dd_thread_name = events/datadog.ExecutionSample | groupBy(eventThread/javaName) | count()
+echo "HAS datadog.ExecutionSample.threadName ${dd_thread_name.count}"
+set jdk_thread_name = events/jdk.ExecutionSample | groupBy(sampledThread/javaName) | count()
+echo "HAS jdk.ExecutionSample.threadName ${jdk_thread_name.count}"
+
 echo "PROBE_COMPLETE"

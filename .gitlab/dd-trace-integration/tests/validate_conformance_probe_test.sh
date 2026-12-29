@@ -36,6 +36,9 @@ pass() {
 install_stub_jbang() {
   local probe_out="$1"
   local stub_exit="${2:-0}"
+  local probe_stderr="${3:-}"
+  local probe_stderr_b64
+  probe_stderr_b64="$(printf '%s' "${probe_stderr}" | base64)"
   mkdir -p "${WORK}/bin"
   cat > "${WORK}/bin/jbang" <<STUB
 #! /bin/bash
@@ -44,6 +47,7 @@ for arg in "\${args[@]}"; do
   case "\${arg}" in
     *probe-event-types.jfrs*)
       printf '%b\n' '${probe_out}'
+      printf '%s' '${probe_stderr_b64}' | base64 -d >&2
       # The probe invocation gets the same exit code as the validation one, so
       # a test can pin caller behavior for an exit-1 probe.
       exit "${stub_exit}"
@@ -56,9 +60,11 @@ for i in "\${!args[@]}"; do
   esac
 done
 # After the .jfrs path: 1=recording, 2=scenario, 3-5=min counts, 6=expected
-# CPU type, ...; the datadog.ExecutionSample HAS flag is argument 15.
+# CPU type, ...; the datadog.ExecutionSample HAS flag is argument 15 and the
+# two thread-name flags are arguments 20 and 21 (0-based fidx+19/fidx+20).
 expected_cpu="\${args[\$((fidx + 5))]}"
 dd_exec_flag="\${args[\$((fidx + 14))]}"
+printf '%s %s\n' "\${args[\$((fidx + 19))]}" "\${args[\$((fidx + 20))]}" >> "\${THREAD_FLAGS_OUT:-/dev/null}"
 if [ "\${expected_cpu}" = "datadog" ] && [ "\${dd_exec_flag}" != "true" ]; then
   echo '"VALIDATION_FAILED: required CPU events absent"'
   exit 1
@@ -214,6 +220,31 @@ PATH="${WORK}/bin-env:${PATH}" JAVA_HOME="/opt/java/openj9-25" \
     --output="${WORK}/validation-out.log" > "${WORK}/stdout.log" 2>&1 \
   || fail "JAVA_HOME leaked to jbang during conformance validation"
 pass "conformance validation unsets JAVA_HOME before invoking jbang"
+
+# 9. A missing thread-name HAS line with the CONFIRMED missing-key error on
+#    the probe stderr must flag the key absent (the quarantine path).
+install_stub_jbang 'HAS jdk.ExecutionSample 0\nHAS datadog.ExecutionSample 10\nHAS jdk.ObjectAllocationSample 0\nHAS datadog.ObjectSample 5\nHAS jdk.ThreadAllocationStatistics 1\nHAS datadog.Endpoint 0\nPROBE_COMPLETE' 0 \
+  "Query evaluation failed: groupBy: key 'eventThread/javaName' matched nothing in 2 events of datadog.ExecutionSample\nError: Undefined variable: dd_thread_name\nQuery evaluation failed: groupBy: key 'sampledThread/javaName' matched nothing in 2 events of jdk.ExecutionSample"
+export THREAD_FLAGS_OUT="${WORK}/thread-flags.log"; : > "${THREAD_FLAGS_OUT}"
+run_validate || fail "a confirmed missing thread-name key should still validate (gating skips the query)"
+read -r jdk_flag dd_flag < "${THREAD_FLAGS_OUT}"
+[ "${jdk_flag}" = "false" ] || fail "a confirmed missing sampledThread/javaName must flag false, got ${jdk_flag}"
+[ "${dd_flag}" = "false" ] || fail "a confirmed missing eventThread/javaName must flag false, got ${dd_flag}"
+pass "a confirmed missing-key probe error flags the thread-name keys absent"
+
+# 10. A missing thread-name HAS line with an UNRELATED probe error must keep
+#     the flags true so the validator runs the groupBy and fails loudly —
+#     an unexpected probe error must never be excusable as a missing key.
+install_stub_jbang 'HAS jdk.ExecutionSample 0\nHAS datadog.ExecutionSample 10\nHAS jdk.ObjectAllocationSample 0\nHAS datadog.ObjectSample 5\nHAS jdk.ThreadAllocationStatistics 1\nHAS datadog.Endpoint 0\nPROBE_COMPLETE' 0 \
+  "Query evaluation failed: backend connection reset"
+export THREAD_FLAGS_OUT="${WORK}/thread-flags2.log"; : > "${THREAD_FLAGS_OUT}"
+run_validate || fail "an unrelated probe error should not fail the conformance run itself"
+read -r jdk_flag dd_flag < "${THREAD_FLAGS_OUT}"
+[ "${jdk_flag}" = "true" ] || fail "an unrelated probe error must keep sampledThread/javaName gating (true), got ${jdk_flag}"
+[ "${dd_flag}" = "true" ] || fail "an unrelated probe error must keep eventThread/javaName gating (true), got ${dd_flag}"
+grep -q "thread-name probe failed unexpectedly" "${WORK}/stdout.log" \
+  || fail "an unrelated probe error should log a warning"
+pass "an unrelated probe error keeps the thread-name flags gating"
 
 [ "${FAILED}" -eq 0 ] || exit 1
 echo "All validate-jfr-conformance probe tests passed."
