@@ -5,7 +5,7 @@ title: glibc-x64-zing-jdk17
 
 ## glibc-x64-zing-jdk17 - ✅ PASS
 
-**Date:** 2026-12-28 09:46:35 EST
+**Date:** 2026-12-29 00:05:52 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: glibc-x64-zing-jdk17
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 97 |
-| Sample Rate | 1.62/sec |
-| Health Score | 101% |
-| Threads | 9 |
-| Allocations | 50 |
+| CPU Samples | 139 |
+| Sample Rate | 2.32/sec |
+| Health Score | 145% |
+| Threads | 10 |
+| Allocations | 57 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 13 |
-| Sample Rate | 0.22/sec |
-| Health Score | 14% |
-| Threads | 5 |
-| Allocations | 2 |
+| CPU Samples | 15 |
+| Sample Rate | 0.25/sec |
+| Health Score | 16% |
+| Threads | 9 |
+| Allocations | 4 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 68-68 cores)</summary>
 
 ```
-1798468938 68
-1798468943 68
-1798468948 68
-1798468953 68
-1798468958 68
-1798468963 68
-1798468968 68
-1798468973 68
-1798468978 68
-1798468983 68
-1798468988 68
-1798468993 68
-1798468998 68
-1798469003 68
-1798469008 68
-1798469013 68
-1798469018 68
-1798469023 68
-1798469028 68
-1798469033 68
+1798520482 68
+1798520487 68
+1798520492 68
+1798520497 68
+1798520502 68
+1798520507 68
+1798520512 68
+1798520517 68
+1798520522 68
+1798520527 68
+1798520532 68
+1798520537 68
+1798520542 68
+1798520547 68
+1798520552 68
+1798520557 68
+1798520562 68
+1798520567 68
+1798520572 68
+1798520577 68
 ```
 </details>
 
