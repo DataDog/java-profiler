@@ -319,8 +319,8 @@ class DwarfParser {
     CieInfo parseCie();
     CieInfo resolveCie(const char* cie_ptr);
     void parseFde();
-    // Returns false when the record is truncated mid-instruction: every row
-    // staged for it is discarded and no rule derived from it is published.
+    // Returns false when an operand is truncated or exceeds 32 bits, or a scaled offset
+    // is out of range: the record's staged rows are discarded and no rule is published.
     bool parseInstructions(u32 loc, const char* end, const CieInfo& cie, InitialRules* initial = nullptr);
     ExpressionStatus parseExpression(const char *end, int &out);
     // Snapshot at record entry: addRecord() can rewrite the boundary row
@@ -331,9 +331,14 @@ class DwarfParser {
         bool has_prev;
         FrameDesc prev;
     };
-    // On a framing failure: restores the row table and layout detection,
-    // then returns false for `return discardTruncatedRecord(rollback)`.
+    // Restores the row table and layout detection, then returns false for
+    // `return discardRecord(rollback)`.
+    bool discardRecord(const RowRollback &rollback);
+    // discardRecord() for a framing failure, which it logs.
     bool discardTruncatedRecord(const RowRollback &rollback);
+    // Multiplies an operand by the CIE's data alignment factor. Returns false, with
+    // `out` unchanged, if the product overflows int or equals a row sentinel.
+    bool scaleOffset(long long off, int data_align, int &out);
 
     void addRecord(u32 loc, u32 cfa_reg, int cfa_off, int fp_off, int pc_off, u32 flags);
     FrameDesc* addRecordRaw(u32 loc, int cfa, int fp_off, int pc_off, u32 flags);

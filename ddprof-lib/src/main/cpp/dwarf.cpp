@@ -19,6 +19,7 @@
 #include "common.h"
 #include "log.h"
 #include <assert.h>
+#include <limits.h>
 #include <stdlib.h>
 
 enum {
@@ -476,10 +477,8 @@ void DwarfParser::parseFde() {
             recordFlags(cie));
 }
 
-// Parses the CFI instructions of one record bounded by `end`. Returns false
-// when an operand read crosses the record boundary: the bytes a section-bounded
-// read would consume belong to a following record, so every row staged for this
-// record is discarded and no rule derived from it is published.
+// Parses the CFI instructions of one record bounded by `end`: the bytes past it
+// belong to a following record, so an operand that crosses it rejects this one.
 bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie, InitialRules* initial) {
   // `end` is derived from an untrusted record length; never let it run past
   // the section. Every operand read inside the loop is bounded by `end`, and
@@ -555,13 +554,13 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         case DW_REG_FP: {
           u32 off;
           if (!getLeb(end, off)) return discardTruncatedRecord(rollback);
-          fp_off = off * data_align;
+          if (!scaleOffset(off, data_align, fp_off)) return discardRecord(rollback);
           break;
         }
         case DW_REG_PC: {
           u32 off;
           if (!getLeb(end, off)) return discardTruncatedRecord(rollback);
-          pc_off = off * data_align;
+          if (!scaleOffset(off, data_align, pc_off)) return discardRecord(rollback);
           pc_expr = 0;
           break;
         }
@@ -684,13 +683,13 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         case DW_REG_FP: {
           int off;
           if (!getSLeb(end, off)) return discardTruncatedRecord(rollback);
-          fp_off = off * data_align;
+          if (!scaleOffset(off, data_align, fp_off)) return discardRecord(rollback);
           break;
         }
         case DW_REG_PC: {
           int off;
           if (!getSLeb(end, off)) return discardTruncatedRecord(rollback);
-          pc_off = off * data_align;
+          if (!scaleOffset(off, data_align, pc_off)) return discardRecord(rollback);
           pc_expr = 0;
           break;
         }
@@ -706,7 +705,7 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
           return discardTruncatedRecord(rollback);
         }
         cfa_reg = reg;
-        cfa_off = off * data_align;
+        if (!scaleOffset(off, data_align, cfa_off)) return discardRecord(rollback);
         break;
       }
       case DW_CFA_def_cfa_offset_sf: {
@@ -714,7 +713,7 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         if (!getSLeb(end, off)) {
           return discardTruncatedRecord(rollback);
         }
-        cfa_off = off * data_align;
+        if (!scaleOffset(off, data_align, cfa_off)) return discardRecord(rollback);
         break;
       }
       case DW_CFA_val_offset:
@@ -784,10 +783,10 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
       }
       switch (op & 0x3f) {
       case DW_REG_FP:
-        fp_off = off * data_align;
+        if (!scaleOffset(off, data_align, fp_off)) return discardRecord(rollback);
         break;
       case DW_REG_PC:
-        pc_off = off * data_align;
+        if (!scaleOffset(off, data_align, pc_off)) return discardRecord(rollback);
         pc_expr = 0;
         break;
       }
@@ -812,8 +811,23 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
   return true;
 }
 
+bool DwarfParser::scaleOffset(long long off, int data_align, int &out) {
+  long long scaled = off * data_align;
+  // The two lowest int values are row sentinels, not offsets.
+  if (scaled <= DW_PC_UNTRACKED || scaled > INT_MAX) {
+    Log::warn("DWARF offset out of range in %s", _name);
+    return false;
+  }
+  out = static_cast<int>(scaled);
+  return true;
+}
+
 bool DwarfParser::discardTruncatedRecord(const RowRollback &rollback) {
   Log::warn("Truncated DWARF instruction in %s", _name);
+  return discardRecord(rollback);
+}
+
+bool DwarfParser::discardRecord(const RowRollback &rollback) {
   _count = rollback.base_count;
   _linked_frame_size = rollback.linked_frame_size;
   // A realloc inside addRecordRaw() can invalidate the saved _prev address.

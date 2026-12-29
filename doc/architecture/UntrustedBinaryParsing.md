@@ -27,7 +27,9 @@ index and LEB128 value read from the image is attacker-controlled.
    only after this check passes. Every CFI operand read — not only expression lengths —
    is bounded by the record, and a recognized rule is selected by the payload content,
    not its length alone: `DW_CFA_def_cfa_expression` emits `DW_REG_PLT` only for the
-   exact expression binutils generates for PLT stubs.
+   exact expression binutils generates for PLT stubs. The record is also rejected when
+   an offset multiplied by the data alignment factor overflows `int` or equals a row
+   sentinel: `DwarfParser::scaleOffset()` computes the product in 64 bits.
 4. **A missing size needs an independent bound.** Use a fallback only if a validated
    enclosing range bounds the read. Otherwise log the missing size and skip the data.
    For example, the dynamic ELF parser skips symbols and imports when `DT_STRSZ` is absent or zero.

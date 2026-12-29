@@ -9,6 +9,8 @@
 #include "dwarf.h"
 #include "../../main/cpp/gtest_crash_handler.h"
 
+#include <algorithm>
+#include <climits>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -97,9 +99,10 @@ static std::vector<uint8_t> buildEhFrameHdrImage(const std::vector<uint8_t>& bod
 // Append appendCie's CIE with the return address in DW_REG_PC and `rules` as its
 // initial instructions; returns the CIE's offset in buf.
 static uint32_t appendCieWithRules(std::vector<uint8_t>& buf, const std::vector<uint8_t>& rules,
-                                   uint8_t augmentation_length = 0) {
+                                   uint8_t augmentation_length = 0, uint8_t data_align = 0x78) {
     uint32_t start = static_cast<uint32_t>(buf.size());
     appendCie(buf);
+    buf[start + 12] = data_align;
     buf[start + 13] = DW_REG_PC;
     buf[start + 14] = augmentation_length;
     buf[start] += rules.size();
@@ -111,9 +114,9 @@ static uint32_t appendCieWithRules(std::vector<uint8_t>& buf, const std::vector<
 static std::unique_ptr<FrameDesc, decltype(&free)> parseInstructionRows(
         const std::vector<uint8_t>& instructions, int& count,
         const std::vector<uint8_t>& initial_rules = {}, bool indexed = false,
-        uint8_t augmentation_length = 0) {
+        uint8_t augmentation_length = 0, uint8_t data_align = 0x78) {
     std::vector<uint8_t> buf;
-    appendCieWithRules(buf, initial_rules, augmentation_length);
+    appendCieWithRules(buf, initial_rules, augmentation_length, data_align);
     uint32_t fde_offset = static_cast<uint32_t>(buf.size());
     uint32_t cie_offset = fde_offset + 4;
     put32(buf, 13 + static_cast<uint32_t>(instructions.size()));
@@ -348,6 +351,76 @@ TEST(DwarfEhFrame, CieWithATruncatedOperandIsRejected) {
             int count;
             auto rows = parseInstructionRows({0x41}, count, rules, indexed);
             EXPECT_EQ(0, count) << "an FDE of a truncated CIE must emit no rows";
+        }
+    }
+}
+
+TEST(DwarfEhFrame, ScaledOffsetOutsideTheRowRangeRejectsTheRecord) {
+    const uint8_t fp = DW_REG_FP, pc = DW_REG_PC, minus_1 = 0x7f, minus_8 = 0x78;
+    struct Operand {
+        std::vector<uint8_t> leb;
+        uint8_t data_align;
+        bool is_signed;
+        bool accepted;
+        int scaled;  // checked only when accepted
+    };
+    const std::vector<Operand> operands{
+        {{0xfe, 0xff, 0xff, 0xff, 0x07}, minus_1, false, true, -(INT_MAX - 1)},
+        {{0xff, 0xff, 0xff, 0xff, 0x07}, minus_1, false, false, 0},  // -INT_MAX: untracked PC sentinel
+        {{0x80, 0x80, 0x80, 0x80, 0x01}, minus_8, false, false, 0},  // INT_MIN: same FP / LR sentinel
+        {{0x81, 0x80, 0x80, 0x80, 0x02}, minus_8, false, false, 0},  // -2^32 - 8 wraps to -8
+        {{0x81, 0x80, 0x80, 0x80, 0x78}, minus_1, true, true, INT_MAX},
+        {{0x80, 0x80, 0x80, 0x80, 0x78}, minus_1, true, false, 0},   // INT_MAX + 1
+        {{0xff, 0xff, 0xff, 0xff, 0x7d}, minus_8, true, false, 0},   // 2^32 + 8 wraps to 8
+    };
+    struct Rule {
+        std::vector<uint8_t> code;
+        bool is_signed;
+        int FrameDesc::*field;  // null for a CFA rule, whose limits lie outside a row's 24 bits
+    };
+    const std::vector<Rule> rules{
+        {{uint8_t(0x80 | fp)}, false, &FrameDesc::fp_off},  // DW_CFA_offset
+        {{uint8_t(0x80 | pc)}, false, &FrameDesc::pc_off},
+        {{0x05, fp}, false, &FrameDesc::fp_off},            // DW_CFA_offset_extended
+        {{0x05, pc}, false, &FrameDesc::pc_off},
+        {{0x11, fp}, true, &FrameDesc::fp_off},             // DW_CFA_offset_extended_sf
+        {{0x11, pc}, true, &FrameDesc::pc_off},
+        {{0x12, DW_REG_SP}, true, nullptr},                 // DW_CFA_def_cfa_sf
+        {{0x13}, true, nullptr},                            // DW_CFA_def_cfa_offset_sf
+    };
+    // A valid CFA follows the rule, so an accepted record always has the row checked below.
+    const std::vector<uint8_t> valid_cfa{0x41, 0x0e, 32, 0x41};
+    for (const auto& rule : rules) {
+        for (const auto& operand : operands) {
+            if (operand.is_signed && !rule.is_signed) continue;
+            std::vector<uint8_t> scaled_rule = rule.code;
+            scaled_rule.insert(scaled_rule.end(), operand.leb.begin(), operand.leb.end());
+            for (bool in_cie : {false, true}) {
+                for (bool indexed : {false, true}) {
+                    SCOPED_TRACE(testing::Message() << testing::PrintToString(scaled_rule)
+                                                    << (in_cie ? " CIE" : " FDE") << (indexed ? " indexed" : " linear"));
+                    // The leading advance stages a row, which a rejected FDE must discard.
+                    std::vector<uint8_t> code{0x41};
+                    if (!in_cie) code.insert(code.end(), scaled_rule.begin(), scaled_rule.end());
+                    code.insert(code.end(), valid_cfa.begin(), valid_cfa.end());
+                    int count;
+                    auto rows = parseInstructionRows(code, count, in_cie ? scaled_rule : std::vector<uint8_t>{},
+                                                     indexed, 0, operand.data_align);
+                    if (!operand.accepted) {
+                        EXPECT_EQ(0, count);
+                        continue;
+                    }
+                    const FrameDesc* begin = rows.get();
+                    const FrameDesc* end = begin + count;
+                    const FrameDesc* row = std::find_if(begin, end, [](const FrameDesc& r) {
+                        return static_cast<int>(r.cfa) >> 8 == 32;
+                    });
+                    ASSERT_NE(end, row);
+                    if (rule.field != nullptr) {
+                        EXPECT_EQ(operand.scaled, row->*rule.field);
+                    }
+                }
+            }
         }
     }
 }
