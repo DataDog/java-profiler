@@ -52,6 +52,7 @@ package time
 package maven
 package jq
 package git
+package build-essential
 package libjemalloc-dev
 package libstdc++6
 package libtcmalloc-minimal4

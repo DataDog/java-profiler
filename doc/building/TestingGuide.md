@@ -342,16 +342,19 @@ Scheduled and opt-in PR reliability jobs use the same architecture-specific
 [image pins](../../.gitlab/benchmarks/images.yml). The upstream JDK configuration also
 references the amd64 pin. Speedlab uses separate images.
 
-The Ubuntu 24.04 recipe installs the system C++ runtime, allocator libraries and
-Python plotting packages. A recipe change alone does not change the images CI runs.
+The Ubuntu 24.04 recipe installs `build-essential` for inline chaos builds, along
+with the system C++ runtime, allocator libraries and Python plotting packages.
+A recipe change alone does not change the images CI runs.
 
 Before updating the pins together:
 
 - Build `benchmarks-amd64` and `benchmarks-arm64` with `rebuild-images`. Verify the
   signature for each exact digest; a proposed pin does not establish signing success.
-- On each native architecture, run the scheduled and opt-in PR chaos workloads
-  against the candidate digest. Verify Zing 21 starts with the system C++ runtime
-  and each Temurin cell logs the intended JVM vendor and major.
+- On each native architecture, run scheduled and opt-in PR chaos against the
+  candidate digest. The opt-in run must build `chaos.jar` inline from a clean
+  checkout.
+- Verify Zing 21 starts with the system C++ runtime and each Temurin cell logs the
+  intended JVM vendor and major.
 - Run the separate JIT and memory workloads on the same candidate digests. Confirm
   the matching native ddprof library loaded and require an explicit memory trend
   verdict; a green job alone is not evidence of either.
