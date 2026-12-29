@@ -245,6 +245,7 @@ cp "$(dirname "$0")/../../utils/babysit-scope-guard.py" "$H/utils/"
 git -C "$H" add utils
 git -C "$H" -c user.email=t -c user.name=t commit -q -m gates
 git -C "$H" update-ref refs/remotes/origin/main HEAD
+git -C "$H" update-ref refs/ddprof-policy/main HEAD
 HB=$(git -C "$H" rev-parse HEAD)
 git -C "$H" checkout -q -b fix HEAD
 echo y >> "$H/ddprof-lib/src/main/cpp/a.cpp"

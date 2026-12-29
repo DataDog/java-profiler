@@ -23,6 +23,17 @@ def job(name):
     return matches[0]
 
 
+def optin_job(name):
+    # Deferred read so a missing ci-opt-in.yml fails at the fuzz pin check, after the
+    # earlier ci.yml assertions.
+    optin = Path(sys.argv[1]).with_name("ci-opt-in.yml").read_text()
+    matches = re.findall(
+        rf"^  {re.escape(name)}:\n(.*?)(?=^  [\w-]+:|\Z)", optin, re.M | re.S
+    )
+    assert len(matches) == 1, f"expected one {name} job in ci-opt-in.yml, found {len(matches)}"
+    return matches[0]
+
+
 def field(block, key, indent):
     matches = re.findall(rf"^{' ' * indent}{re.escape(key)}: (.+)$", block, re.M)
     assert len(matches) == 1, f"expected one {key} field, found {len(matches)}"
@@ -45,7 +56,9 @@ checkout, java, tests, artifacts = steps
 for step, action, reference in (
     (checkout, "checkout", job("check-formatting")),
     (java, "setup-java", job("check-formatting")),
-    (artifacts, "upload-artifact", job("fuzz")),
+    # The failure-artifacts pin must stay in lockstep with the fuzz job's, which
+    # lives in ci-opt-in.yml since the opt-in split.
+    (artifacts, "upload-artifact", optin_job("fuzz")),
 ):
     pin = rf"actions/{action}@[0-9a-f]{{40}}"
     actual = re.findall(pin, step)
@@ -68,7 +81,18 @@ expected_args = [
     "--no-build-cache", "--no-daemon", "--no-watch-fs",
 ]
 assert run.strip() == "./.claude/commands/build-and-summarize " + " ".join(expected_args)
-assert "for t in utils/tests/*.sh " in job("script-tests"), "contract test must run in CI"
+# Every utils/tests suite must run in CI: the parser-dependent guard suites run in
+# guard-tests (they need the pinned parsers), everything else in script-tests.
+guard_tests = job("guard-tests")
+for suite in ("test_doc_links_guard.sh", "test_pi_permissions_floor.sh"):
+    assert suite in guard_tests, f"{suite} must run in the guard-tests job"
+excluded = re.search(
+    r"for t in \$\(ls utils/tests/\*\.sh \| grep -Ev '([^']*)'\)", job("script-tests")
+)
+assert excluded, "contract suites must still run in the script-tests job"
+assert excluded.group(1).split("|") == [
+    "test_doc_links_guard\\.sh", "test_pi_permissions_floor\\.sh"
+], "script-tests may exclude only the parser-dependent guard suites"
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)

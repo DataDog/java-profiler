@@ -173,6 +173,76 @@ TEST(PutUtf8Test, AsciiProbeStopsAtCap) {
     EXPECT_EQ(std::string(MAX_STRING_LENGTH, 'a'), readJfrString(*buf));
 }
 
+// Writes name with putUtf8 and checks the length field bytes and the decoded payload.
+static void expectLengthField(const std::string &name, const std::string &bytes, const std::string &out) {
+    auto buf = std::make_unique<RecordingBuffer>();
+    buf->putUtf8(name.c_str());
+    EXPECT_EQ(bytes, std::string(buf->data() + 1, bytes.size()));
+    EXPECT_EQ(out, readJfrString(*buf));
+}
+
+TEST(PutUtf8Test, LengthFieldIsPatchedAfterDecodingAsAMinimalVarint) {
+    // 127 input bytes reserve one length byte; it is patched to the 126-byte output.
+    expectLengthField(std::string(125, 'a') + "\xC0\x80", "\x7E", std::string(125, 'a') + '\0');
+    // 128 input bytes reserve two length bytes; the 127-byte output is moved back to use one.
+    expectLengthField(std::string(126, 'a') + "\xC0\x80", "\x7F", std::string(126, 'a') + '\0');
+    std::string nuls;
+    for (int i = 0; i < 64; i++) {
+        nuls += "\xC0\x80";
+    }
+    expectLengthField(nuls, "\x40", std::string(64, '\0'));
+    // A 128-byte output keeps both reserved bytes.
+    expectLengthField(std::string(127, 'a') + "\xC0\x80", "\x80\x01", std::string(127, 'a') + '\0');
+    // 128 input bytes that stay 128 bytes keep both reserved bytes.
+    expectLengthField(std::string(126, 'a') + "\xC3\xA9", "\x80\x01", std::string(126, 'a') + "\xC3\xA9");
+    // A low length byte whose bit 7 is clear (300 = 0x12C) still carries the continuation bit.
+    expectLengthField(std::string(298, 'a') + "\xC3\xA9", "\xAC\x02", std::string(298, 'a') + "\xC3\xA9");
+}
+
+TEST(PutUtf8Test, DecodesPastTheCapWhenTheOutputShrinks) {
+    // C0 80 decodes to one byte, so the input past the cap still fills the capped output.
+    std::string name = std::string("\xC0\x80") + std::string(8200, 'a');
+    auto buf = std::make_unique<RecordingBuffer>();
+    buf->putUtf8(name.c_str(), name.size());
+    EXPECT_EQ(std::string(1, '\0') + std::string(MAX_STRING_LENGTH - 1, 'a'), readJfrString(*buf));
+}
+
+TEST(PutUtf8Test, FieldThatFitsOnlyAfterTheMoveBackIsAccepted) {
+    // 128 input bytes reserve two length bytes; the 129-byte field ends below limit() only once
+    // the 127-byte output has moved back, also after a 127-byte ASCII prefix and a cut character.
+    for (const std::string &name : {std::string("\xC0\x80") + std::string(126, 'a'),
+                                   std::string(127, 'a') + "\xC3"}) {
+        auto buf = std::make_unique<RecordingBuffer>();
+        const int start = buf->limit() - 130;
+        buf->skip(start);
+        buf->putUtf8(name.c_str());
+        EXPECT_EQ(buf->limit() - 1, buf->offset());
+        EXPECT_EQ('\x7F', buf->data()[start + 1]);
+    }
+    // One byte later, it no longer fits.
+    const std::string name = std::string("\xC0\x80") + std::string(126, 'a');
+    EXPECT_DEATH(
+        {
+            auto full = std::make_unique<RecordingBuffer>();
+            full->skip(full->limit() - 129);
+            full->putUtf8(name.c_str());
+        },
+        "Assertion .*");
+}
+
+TEST(AsciiPrefixLengthTest, StopsAtTheFirstNonAsciiByteAtEveryPosition) {
+    // Lengths and positions around the 16-byte steps, so both the word and the byte loop decide.
+    for (uint32_t len = 0; len <= 40; len++) {
+        std::string ascii(len, 'a');
+        EXPECT_EQ(len, asciiPrefixLength(ascii.data(), len));
+        for (uint32_t pos = 0; pos < len; pos++) {
+            std::string s = ascii;
+            s[pos] = '\x80';
+            EXPECT_EQ(pos, asciiPrefixLength(s.data(), len)) << "len " << len << " pos " << pos;
+        }
+    }
+}
+
 TEST(PutUtf8Test, NullIsWrittenAsNullString) {
     auto buf = std::make_unique<RecordingBuffer>();
     buf->putUtf8(nullptr);

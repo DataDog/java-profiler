@@ -24,4 +24,7 @@ one of them.
 4. **Check the result.** Run a syntax check (`bash -n <script>`, `python3 -m py_compile`).
    Trace each caller from step 1 against the new script, not only the local case. Hermetic
    tests for these scripts live in `tests/` directories next to them; list them with
-   `git ls-files '*/tests/*'`. Extend them for every branch you add or change.
+   `git ls-files '*/tests/*'`. Extend them for every branch you add or change. When
+   adding or editing an inline `run:` shell block in `.github/workflows/*.yml`, cover it
+   in `.github/scripts/tests/test_workflow_shell.py` against stubbed CLIs rather than
+   testing only the underlying helper script.

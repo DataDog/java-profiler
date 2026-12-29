@@ -28,7 +28,7 @@ All documentation files use **PascalCase** naming (e.g., `BuildSystemGuide.md`).
 - [ProfilingEngines](architecture/ProfilingEngines.md) - CPU, wall-clock, allocation, native-memory and liveness engines; gated thread registration; the persistent `pthread_create` hook (loader-binding rule, pending entries, foreign wrappers left alone); recording-scoped liveness; allocation/liveness stack capture, JVMTI retry, depth-limit truncation and verification scratch (`allocstack`)
 - [RefCountGuard](architecture/RefCountGuard.md) - Lock-free RAII reference-counting primitive used to drain readers before resource reclamation
 - [ReferenceChainsSignalsExplained](architecture/ReferenceChainsSignalsExplained.md) - Reference-chain scheduling and cost control
-- [JvmSupportLayer](architecture/JvmSupportLayer.md) - JVM-implementation abstraction (HotSpot, J9, Zing), continuation completeness, entry/OSR/carrier recovery, anchor retirement, vtable receiver frames, native DWARF, arm64 JNI wrappers and per-OS signal-restorer decoding
+- [JvmSupportLayer](architecture/JvmSupportLayer.md) - HotSpot, J9 and Zing support; continuation recovery, vtable receiver frames, VMStructs crash protection, native DWARF, arm64 JNI wrappers and signal-frame decoding
 - [SanityChecks](architecture/SanityChecks.md) - Startup sanity checks
 - [SigsegvPatching](architecture/SigsegvPatching.md) - SIGSEGV-safe library patching (persistent sigaction/pthread_create hooks)
 - [StringDictionary](architecture/StringDictionary.md) - Concurrency model: RefCountGuard, clearAll, release, and rotation protocols; lazy storage
@@ -42,7 +42,8 @@ All documentation files use **PascalCase** naming (e.g., `BuildSystemGuide.md`).
 - [MemoryOverheadCheck](building/MemoryOverheadCheck.md) - Per-PR native-memory budget check on GitLab and how to recalibrate it
 - [NativeBuildPlugin](building/NativeBuildPlugin.md) - Native C++ compilation plugin and Google Test archive dependency ordering
 - [ReleaseTrain](building/ReleaseTrain.md) - Automated release train: nightly certification, Friday minor release, Slack draft notifications, dd-trace-java bump
-- [TestingGuide](building/TestingGuide.md) - Test strategy: tiers, sanitizers, CI layout, integration runtime applicability and JVM identity checks, shared virtual-thread chaos coverage, local workflows and pre-setup CStack exclusions
+- [SpeedlabBenchmarks](building/SpeedlabBenchmarks.md) - Manual profiling-overhead child pipelines, parent-pipeline artifact handoff, and result checks
+- [TestingGuide](building/TestingGuide.md) - Test tiers, sanitizers, CI layout, JVM identity checks, CStack exclusions, virtual-thread remount coverage, local workflows and guard parser setup
 - [Versioning](building/Versioning.md) - Version computation from git tags
 
 ### Reference
@@ -52,15 +53,17 @@ All documentation files use **PascalCase** naming (e.g., `BuildSystemGuide.md`).
 - [RemoteSymbolicationFrameTypes](reference/RemoteSymbolicationFrameTypes.md) - Frame type design for symbolication
 - [SamplerPerfCounters](reference/SamplerPerfCounters.md) - Opt-in per-sampler timing counters and the stop-time report
 - [TestFlakinessAnalysis](reference/TestFlakinessAnalysis.md) - Test flakiness investigation results
+- [TestWritingRules](reference/TestWritingRules.md) - Constraints a test must satisfy to count as coverage
+- [UntrustedBinaryParsing](architecture/UntrustedBinaryParsing.md) - Rules for parsing ELF/DWARF data read from images
 
 ### Design
 
-- [BitsReviewMergeGateDesign](BitsReviewMergeGateDesign.md) - Bits PASS merge gate: policy, implementation, trusted status publisher, and enforcement proposal pending separate approval
+- [BitsReviewMergeGateDesign](BitsReviewMergeGateDesign.md) - Bits PASS merge gate and its companion codeowner-review and label-driven human-review statuses (owner roster dependency): policy, implementation, trusted status publisher, and enforcement proposal pending separate approval
 - [BitsReviewRedReviewRunbook](BitsReviewRedReviewRunbook.md) - Developer procedure for a red Bits review: what clears FAIL, what does not, and how to get a fresh review
 - [NativeMemoryProfilerExclusionDesign](NativeMemoryProfilerExclusionDesign.md) - Admission check design for conflicting native-memory profilers: decision, rationale and lifecycle limits
 - [ReferenceChainsCollectionSummary](ReferenceChainsCollectionSummary.md) - Short reference-chain overview and limits
 - [ReferenceChainsDesign](ReferenceChainsDesign.md) - Reference-chain design decision and trade-offs
-- [WorkTracking](WorkTracking.md) - Work-tracking phases: Intent, Design, Build and Test, Deploy
+- [WorkTracking](WorkTracking.md) - Work-tracking phases, evidence, and PR handoff push and recovery
 
 ### Reports
 

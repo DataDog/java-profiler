@@ -29,6 +29,9 @@ fi
 CONFIG_NAME=$(basename "${RESULTS_DIR}")
 IFS='-' read -r LIBC ARCH JVM_TYPE JDK_VERSION <<< "${CONFIG_NAME}"
 
+# Quarantine matching needs the shared lib next to this script.
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &> /dev/null && pwd)"
+
 # Get timestamp
 TIMESTAMP=$(date -Iseconds 2>/dev/null || date +%Y-%m-%dT%H:%M:%S%z)
 DATE_HUMAN=$(date "+%Y-%m-%d %H:%M:%S %Z" 2>/dev/null || date)
@@ -65,7 +68,34 @@ if [ -f "${S1_LOG}" ]; then
   if grep -q "SUCCESS: All validations passed" "${S1_LOG}"; then
     S1_STATUS="PASS"
   elif grep -q "VALIDATION_FAILED" "${S1_LOG}"; then
+    # The shared quarantine matcher decides known-vs-regression so the
+    # dashboard renders the documented PROF-17119 Zing failures as
+    # quarantined, like the PR gate does.
     S1_STATUS="FAIL"
+    if [ -f "${QUARANTINE_LIST:-}" ] || [ -f "${SCRIPT_DIR}/quarantine.txt" ]; then
+      # shellcheck disable=SC1091  # same directory at runtime
+      . "${SCRIPT_DIR}/quarantine-lib.sh"
+      [ -n "${QUARANTINE_LIST:-}" ] || QUARANTINE_LIST="$(quarantine_default_list)"
+      quarantine_load "${QUARANTINE_LIST}"
+      # The runner rejects the ENTIRE list when any entry is invalid, so its
+      # failures stay gating; apply the same validation before honoring a
+      # match, or the report could label a failed job non-gating.
+      if [ -z "${QUARANTINE_LIST_OK:-}" ]; then
+        if QUARANTINE_LIST="${QUARANTINE_LIST}" "${SCRIPT_DIR}/validate-quarantine.sh" >/dev/null 2>&1; then
+          QUARANTINE_LIST_OK=1
+        else
+          QUARANTINE_LIST_OK=0
+        fi
+      fi
+      # Only a signed match in a fully valid list is non-gating: the
+      # runner excuses signed entries of a validated list alone, so
+      # the report must reflect the certification result.
+      if [ "${QUARANTINE_LIST_OK}" = "1" ] &&
+         quarantine_find "${CONFIG_NAME}" "profiler-only" "${S1_LOG}" >/dev/null &&
+         [ "${QUARANTINE_MATCH_SIGNED}" = "1" ]; then
+        S1_STATUS="QUARANTINED"
+      fi
+    fi
   fi
   S1_SAMPLES=$(grep "ExecutionSample:" "${S1_LOG}" | grep -oE '[0-9]+ events' | awk '{print $1}' | head -1 || echo "N/A")
   S1_THREADS=$(grep "Thread diversity:" "${S1_LOG}" | grep -oE '[0-9]+ threads' | awk '{print $1}' | head -1 || echo "N/A")
@@ -84,16 +114,47 @@ if [ -f "${S2_LOG}" ]; then
     S2_STATUS="PASS"
   elif grep -q "VALIDATION_FAILED" "${S2_LOG}"; then
     S2_STATUS="FAIL"
+    if [ -f "${QUARANTINE_LIST:-}" ] || [ -f "${SCRIPT_DIR}/quarantine.txt" ]; then
+      # shellcheck disable=SC1091  # same directory at runtime
+      . "${SCRIPT_DIR}/quarantine-lib.sh"
+      [ -n "${QUARANTINE_LIST:-}" ] || QUARANTINE_LIST="$(quarantine_default_list)"
+      quarantine_load "${QUARANTINE_LIST}"
+      # The runner rejects the ENTIRE list when any entry is invalid, so its
+      # failures stay gating; apply the same validation before honoring a
+      # match, or the report could label a failed job non-gating.
+      if [ -z "${QUARANTINE_LIST_OK:-}" ]; then
+        if QUARANTINE_LIST="${QUARANTINE_LIST}" "${SCRIPT_DIR}/validate-quarantine.sh" >/dev/null 2>&1; then
+          QUARANTINE_LIST_OK=1
+        else
+          QUARANTINE_LIST_OK=0
+        fi
+      fi
+      # Only a signed match in a fully valid list is non-gating: the
+      # runner excuses signed entries of a validated list alone, so
+      # the report must reflect the certification result.
+      if [ "${QUARANTINE_LIST_OK}" = "1" ] &&
+         quarantine_find "${CONFIG_NAME}" "tracer-profiler" "${S2_LOG}" >/dev/null &&
+         [ "${QUARANTINE_MATCH_SIGNED}" = "1" ]; then
+        S2_STATUS="QUARANTINED"
+      fi
+    fi
   fi
   S2_SAMPLES=$(grep "ExecutionSample:" "${S2_LOG}" | grep -oE '[0-9]+ events' | awk '{print $1}' | head -1 || echo "N/A")
   S2_THREADS=$(grep "Thread diversity:" "${S2_LOG}" | grep -oE '[0-9]+ threads' | awk '{print $1}' | head -1 || echo "N/A")
   S2_ALLOC=$(grep "Allocation samples:" "${S2_LOG}" | grep -oE '[0-9]+ events' | awk '{print $1}' | head -1 || echo "N/A")
 fi
 
-# Calculate overall status
+# Calculate overall status: a quarantined scenario is non-gating but the
+# heading must distinguish it from a clean pass, like the dashboard history;
+# a missing result is incomplete, not quarantined, so readers can tell a
+# known failure from a missing one.
 OVERALL_STATUS="PASS"
 if [ "${S1_STATUS}" = "FAIL" ] || [ "${S2_STATUS}" = "FAIL" ]; then
   OVERALL_STATUS="FAIL"
+elif [ "${S1_STATUS}" = "N/A" ] || [ "${S2_STATUS}" = "N/A" ]; then
+  OVERALL_STATUS="INCOMPLETE"
+elif [ "${S1_STATUS}" = "QUARANTINED" ] || [ "${S2_STATUS}" = "QUARANTINED" ]; then
+  OVERALL_STATUS="QUARANTINED (non-gating)"
 fi
 
 # Calculate health scores (samples/sec compared to expected 1.6/sec baseline)

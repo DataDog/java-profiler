@@ -16,6 +16,9 @@ on:
     paths:
       - '.github/workflows/cache_java.yml'
       - '.github/scripts/java_setup.sh'
+      # The dedicated checker reads the Zing download pins from the
+      # installer: an installer-only pin change must run this check.
+      - 'utils/install-zing.sh'
 
 concurrency:
   group: jdk-url-check-${{ github.event.pull_request.number || github.ref }}

@@ -193,18 +193,52 @@ cmd_check() {
     echo "::error::Cannot parse $workflow with yq"
     exit 2
   fi
+  # Initialize the outputs before any pin lookup: a reused --out must never
+  # leave a previous run's rows behind for the alert step to misread.
+  local results="$out/results.tsv" table="$out/table.md" stale=0 ibm_url="" lookup_failed=0
+  : > "$results"
+  : > "$out/ibm.txt"
+  {
+    echo "| Variable | URL | HTTP status | Final URL |"
+    echo "| --- | --- | --- | --- |"
+  } > "$table"
+  # The Zing pins must be probed through the installer: the cache producers
+  # download via utils/install-zing.sh, so an installer-only pin update must
+  # not leave the checker probing a stale YAML copy. An unreadable pin is
+  # recorded and dropped — never substituted with the YAML mirror — while
+  # the unrelated JDK pins are still probed.
+  local var url installer_url
+  local zing_specs=(
+    "JAVA_17_ZING_URL 17 x64"
+    "JAVA_17_ZING_AARCH64_URL 17 aarch64"
+    "JAVA_21_ZING_URL 21 x64"
+    "JAVA_21_ZING_AARCH64_URL 21 aarch64"
+  )
+  local spec v a
+  for spec in "${zing_specs[@]}"; do
+    read -r var v a <<< "$spec"
+    # A --workflow fixture without this Zing pin (or with it commented out)
+    # selects no lookup: the check must not fail on pins it does not probe.
+    if ! awk -v v="$var" '$1 == v { found = 1 } END { exit !found }' <<< "$pins"; then
+      continue
+    fi
+    if ! installer_url=$("$ROOT_DIR/utils/install-zing.sh" --print-url --version="$v" --arch="$a" 2>/dev/null); then
+      echo "::error::Cannot read the $var pin from utils/install-zing.sh" >&2
+      pins=$(printf '%s\n' "$pins" | awk -v v="$var" '$1!=v')
+      printf '%s\tUNAVAILABLE\tLOOKUP_FAILED\t-\t-\n' "$var" >> "$results"
+      # shellcheck disable=SC2016  # the backticks are a Markdown code span
+      printf '| `%s` | (lookup failed) | LOOKUP_FAILED | - |\n' "$var" >> "$table"
+      lookup_failed=1
+      continue
+    fi
+    pins=$(printf '%s\n' "$pins" | awk -v v="$var" -v u="$installer_url" 'BEGIN{OFS=" "} $1==v {$2=u} {print}')
+  done
   # An empty list would pass every day while checking nothing.
   if [ -z "$pins" ]; then
     echo "::error::No env JAVA_*_URL keys found in $workflow"
     exit 2
   fi
 
-  local results="$out/results.tsv" table="$out/table.md" stale=0 ibm_url=""
-  : > "$results"
-  {
-    echo "| Variable | URL | HTTP status | Final URL |"
-    echo "| --- | --- | --- | --- |"
-  } > "$table"
   local var url probe code final class
   local deadline_start=$SECONDS deadline_hit=0
   while read -r var url; do
@@ -251,6 +285,11 @@ cmd_check() {
       echo
       cat "$table"
     } >> "$GITHUB_STEP_SUMMARY"
+  fi
+  # A failed pin lookup must fail the run like a stale URL: the pin CI
+  # downloads was not verified, so no alert may act on this output.
+  if [ "$lookup_failed" = 1 ]; then
+    return 1
   fi
   return "$stale"
 }

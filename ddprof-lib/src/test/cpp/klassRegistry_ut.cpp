@@ -398,21 +398,21 @@ TEST(VMKlassContainsMethodTest, FindsCurrentMethodsOnly) {
     VMKlass* vk = VMKlass::cast_raw(&klass);
 
     // Correct hint, wrong hint, and no hint all find a current method.
-    EXPECT_TRUE(vk->containsMethod(&m[1], 1));
-    EXPECT_TRUE(vk->containsMethod(&m[1], 0));
-    EXPECT_TRUE(vk->containsMethod(&m[2], -1));
+    EXPECT_TRUE(vk->containsMethod<SAFE_ACCESS>(&m[1], 1));
+    EXPECT_TRUE(vk->containsMethod<SAFE_ACCESS>(&m[1], 0));
+    EXPECT_TRUE(vk->containsMethod<SAFE_ACCESS>(&m[2], -1));
     // An out-of-range hint (stale idnum) must not read past the array.
-    EXPECT_TRUE(vk->containsMethod(&m[0], 7));
+    EXPECT_TRUE(vk->containsMethod<SAFE_ACCESS>(&m[0], 7));
     // A method that is not (or no longer) in the array.
-    EXPECT_FALSE(vk->containsMethod(&m[3], 3));
-    EXPECT_FALSE(vk->containsMethod(&m[3], -1));
+    EXPECT_FALSE(vk->containsMethod<SAFE_ACCESS>(&m[3], 3));
+    EXPECT_FALSE(vk->containsMethod<SAFE_ACCESS>(&m[3], -1));
 }
 
 TEST(VMKlassContainsMethodTest, NoMethodsArray) {
     VMStructsTestAccessor layout(offsetof(FakeKlass, methods));
     FakeKlass klass = {nullptr, nullptr};
     int m;
-    EXPECT_FALSE(VMKlass::cast_raw(&klass)->containsMethod(&m, 0));
+    EXPECT_FALSE(VMKlass::cast_raw(&klass)->containsMethod<SAFE_ACCESS>(&m, 0));
 }
 
 // A method that is not at its idnum's slot (e.g. after default-method
@@ -431,18 +431,18 @@ TEST(VMKlassContainsMethodTest, ScanIsCappedForLargeClasses) {
         FakeKlass klass = {nullptr, reinterpret_cast<FakeMethodArray*>(array.data())};
         VMKlass* vk = VMKlass::cast_raw(&klass);
         const void* m = &methods[count / 2];
-        EXPECT_TRUE(vk->containsMethod(m, count / 2)) << count;
+        EXPECT_TRUE(vk->containsMethod<SAFE_ACCESS>(m, count / 2)) << count;
         bool scanned = count <= VMKlass::MAX_METHODS_SCANNED;
         bool not_scanned = false;
-        EXPECT_EQ(scanned, vk->containsMethod(m, 0, &not_scanned)) << count;
+        EXPECT_EQ(scanned, vk->containsMethod<SAFE_ACCESS>(m, 0, &not_scanned)) << count;
         EXPECT_EQ(!scanned, not_scanned) << count;
         not_scanned = false;
-        EXPECT_EQ(scanned, vk->containsMethod(m, -1, &not_scanned)) << count;
+        EXPECT_EQ(scanned, vk->containsMethod<SAFE_ACCESS>(m, -1, &not_scanned)) << count;
         EXPECT_EQ(!scanned, not_scanned) << count;
         // A method found at its idnum, or absent from a scanned class, is not
         // reported as unscanned.
         not_scanned = false;
-        EXPECT_TRUE(vk->containsMethod(m, count / 2, &not_scanned)) << count;
+        EXPECT_TRUE(vk->containsMethod<SAFE_ACCESS>(m, count / 2, &not_scanned)) << count;
         EXPECT_FALSE(not_scanned) << count;
     }
 }

@@ -120,7 +120,9 @@ If either step fails, profiling is disabled.
 | `beginDump` / `endDump` | forwarded to `HotspotSupport` | no-op |
 | `resolve(method, bci, result)` (inline) | `HotspotSupport::resolve` (raw `Method*` frames) | `assert(false)` and returns `false`. Raw frames come only from HotSpot `walkVM` |
 | `maxHeapBytes()` | `Runtime.maxMemory()` through JNI, resolved once in `initExecution()`. `-1` until resolved | same |
-| `isHidden(modifiers)` (inline) | shared modifier-mask test | shared |
+| `isHidden(modifiers)` (inline) | shared modifier-mask test (preload heuristic) | shared |
+| `tryIsHiddenClass(jni, cls, out)` | `HotspotSupport::tryIsHiddenClass` (VMStructs on JDK 11–23) | `false` |
+| `isHiddenClassName(name, len)` | shared name-based hidden/anonymous class fallback | shared |
 
 `jvmSupport.inline.h` includes `hotspot/hotspotSupport.h` directly
 (`jvmSupport.inline.h:9`). Any file that includes the inline header therefore
@@ -159,7 +161,19 @@ thread in a `ThreadLocal`. It also keeps the `java.lang.Thread.tid` field ID.
   `perfEvents_linux.cpp:177` compares this key with its own.
 - `nativeThreadId(jni, thread)` (`jvmThread.cpp:32-34`) calls
   `J9Support::GetOSThreadID` on J9. On all other VMs it calls
-  `VMThread::nativeThreadId`.
+  `VMThread::nativeThreadId` first; when that returns -1 — on Zing, whose
+  VMStructs discovery finds no JavaThread `_osthread` field — it falls back
+  to `Profiler::nativeThreadForJavaId(javaThreadId)`, which resolves the
+  native tid from the java-tid → native-tid map that each thread's own
+  `ThreadStart` callback populated (`ThreadInfo::registerJavaToNative`,
+  `_java_to_native`). Threads that were already alive when the profiler
+  started never received a `ThreadStart` callback and resolve -1 on Zing:
+  their samples carry no `javaName`, and queue-time attribution and the
+  `javaApi` origin tid skip them. The map outlives `clearAll(live)` and
+  `clearAll()` (a reset start does not restart the JVM); entries of threads
+  that died while the profiler was stopped are reaped at resume by
+  `Profiler::reapJavaToNativeAgainstLiveThreads()`, reconciling on the java
+  identity so a recycled native tid cannot resurrect a mapping.
 - `javaThreadId()` reads `Thread.tid`. `hasJavaThreadId()` reports whether that
   field was found.
 
@@ -191,8 +205,9 @@ extended `DW_CFA_restore` for FP or the return address restore the CIE-defined
 rule, including a non-default stack offset;
 `DW_CFA_same_value` also keeps the return address in LR, as does a
 `DW_CFA_val_expression` of exactly `DW_OP_breg30 0` in its canonical encoding.
-Any other return-address expression on arm64 ends the walk. A saved return-address
-slot applies only while its CFI offset rule is active. On x64 the initial
+An unsupported return-address expression ends the walk instead of reusing an
+older rule. This includes any other expression on arm64 and a zero PC offset on x64.
+A saved return-address slot applies only while its CFI offset rule is active. On x64 the initial
 return address remains at CFA-8. LR is read only where the registers describe the
 current PC: the sampled leaf, or a context restored at a signal frame. Recovered
 PCs retain the normal return-address attribution and PAC stripping.
@@ -400,13 +415,40 @@ Caveats:
   (`hotspot/hotspotStackFrame.h`).
 - **Stub unwind tables.** `StubUnwindInfo` exists only on aarch64. On x64,
   `unwindStub()` ignores the `info` argument (`hotspot/hotspotStackFrame.h`,
-  comment on `unwindStub`).
+  comment on `unwindStub`). The analyzer checks whether incoming branches agree on
+  the stack state at a target. It marks unsupported ranges so `unwindStub()` can
+  fall back to name-based heuristics. Code after an indirect branch normally falls
+  back; `multi_entry` blobs can contain separately analyzed entries.
 - **`klassRegistry` is not signal-safe.** Every operation takes an internal
   mutex and calls JNI (`hotspot/klassRegistry.h`, class comment). It is used
   from the redefinition hooks and at dump time, never from a signal handler.
 - **Lazy mode depends on `KlassTraceId`.** If calibration finds no offset
   (for example, a build without JFR), `initLazyResolution()` fails, and
   `initExecution()` falls back to `Partial_loaded` (`jvmSupport.cpp:86-91`).
+- **Checked JNI needs a verified mirror read.** `VMKlass::fromJavaClass_or_null()`
+  reads the class mirror from the JNI handle without a JNI call. Under
+  `-Xcheck:jni`, it reads only after `VM::ready()` has checked raw reads of the
+  `java.lang.Object` and `java.lang.String` mirrors against their class names.
+  If that check fails, calibration fails and lazy mode falls back as above.
+  The check needs the live phase. With `-agentpath`, classes prepared before
+  `VMInit` get no mirror read, so JDK 8 skips their class-loader-data patch.
+- **VMStructs accessors state their protection.** An accessor that reads VM
+  memory that can fault takes `template <MemoryAccess access>`, with no default.
+  `<SAFE_ACCESS>` reads through `SafeAccess` and returns a fallback on a fault.
+  `<DIRECT_ACCESS>` is a
+  plain load for callers inside a `sigsetjmp` window: `walkVM`,
+  `getJavaTraceAsync`, `walkCurrentJavaStack` and `protectedWalk`. There, a
+  fault ends the walk at that frame. In `walkVM`, a partly mapped `VMThread`
+  faults on its first read, so the sample loses its native frames.
+  `STACKWALK_LONGJMP_RECOVERED` counts it together with all other recovered faults.
+  Debug builds assert an active window on
+  `<DIRECT_ACCESS>`. The vtable receiver capture keeps SafeAccess, so that a fault
+  drops only the receiver frame (see below). So does the nmethod range check in
+  the CodeHeap probe for that capture before the ASGCT retry in
+  `getJavaTraceAsync`, so that an unreadable nmethod skips the receiver instead
+  of losing the retry. So does
+  `VMThread::isThreadAccessible()` in `getJavaTraceAsync`: it gates `VM::jni()`,
+  whose GetEnv runs in libjvm, where a fault is not recovered.
 - **`cstack=vm` needs `VMStructs`.** If `VMStructs::hasStackStructs()` is false,
   `cstack=vm` is downgraded to DWARF or `no` (`Profiler::start()`).
 
@@ -459,6 +501,27 @@ If an ASGCT recovery prefix fills the frame budget, the trace is marked truncate
 
 Receiver frames store a raw `VMSymbol*`, not a `jmethodID`.
 Dump-time resolution reads the symbol with `SafeAccess` to assign the declaring class.
+
+The capture also records what the signal handler could learn about the
+receiver's hidden status in the frame's `bci` (`BCI_VTABLE_RECEIVER_HIDDEN`,
+`BCI_VTABLE_RECEIVER_ORDINARY`, or unknown via `BCI_VTABLE_RECEIVER`): on
+HotSpot JDK 15–23 the `Klass::_access_flags` hidden bit is authoritative;
+JDK 11–14 reads the anonymous bit instead — a readable clear bit is
+authoritative ORDINARY, a set bit drops the receiver, and only an unreadable
+bit leaves the state unknown. JDK 24+ and unreadable hidden flags (and
+JDK 15–16 with an unreadable anonymous bit)
+leave the state unknown and the dump
+falls back to the name heuristic for `Method.hidden`. The `+0x` → `.0x` name
+normalization runs only for the authoritative hidden state, and for unknown
+receivers on JDK 24+ where the name shape is the only signal (matching
+`readMethod` and the JVMTI class pass, so hidden receivers join their class
+records; a legal ordinary `+0x` name there is renamed too — the accepted
+trade-off). Ordinary and 15–23-unknown receivers keep their raw names. JDK
+11–16 VM-anonymous receivers are dropped entirely: their per-class identity
+needs a JVMTI call the signal handler must not make, and the raw
+`Klass::_name` would mislabel ordinary classes. A hidden and an ordinary
+receiver that resolve to the same class entry (the unresolved sentinel) get
+separate method rows via a hidden bit in the `MethodMap` receiver key.
 
 ### `j9/`
 
@@ -521,9 +584,9 @@ Caveat: `JVMThread::nativeThreadId()` sends Zing to
 `VMThread::nativeThreadId()`. That function returns -1 unless
 `_has_native_thread_id` is set (`hotspot/vmStructs.inline.h:77-83`). The flag is
 set only in `VMThread::initialize()` (`hotspot/vmStructs.cpp:667`), and Zing
-never calls that function. This is from reading the code and has not been
-checked on a Zing JVM. Zing is also currently disabled in the CI JDK matrix
-(`.github/workflows/test_workflow.yml:54-56`).
+never calls that function. CI covers Zing 17 and 21 on Linux glibc amd64 and
+aarch64 (`.github/workflows/test_workflow.yml`, `.gitlab/dd-trace-integration/.gitlab-ci.yml`,
+and `.gitlab/build-deploy/.gitlab-ci.yml`).
 
 ## Known boundary exceptions
 
@@ -550,7 +613,9 @@ inline functions in `jvmSupport.inline.h` do.
 2. Branch on `VM::isHotspot()` / `VM::isOpenJ9()` / `VM::isZing()`. Call the
    implementation class and return a safe default for VMs that lack the feature.
 3. Put the implementation in `hotspot/`, `j9/`, or `zing/`. If an
-   implementation function must stay private, declare `JVMSupport` as a friend,
+   implementation function must stay private, declare `JVMSupport` as a friend
+   (a HotSpot-only method that shared code must not call, e.g. `VMThread::nativeThreadId()`,
+   is private or asserts `VM::isHotspot()`; shared code calls `JVMThread`/`JVMSupport`),
    as `HotspotSupport` does.
 4. Shared callers include `jvmSupport.h` (or `jvmSupport.inline.h`), not the
    implementation header.

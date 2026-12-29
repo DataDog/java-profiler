@@ -96,15 +96,17 @@ cp "$ROOT/.claude/hooks/require-gradle-wrapper.py" .claude/hooks/
 cp "$ROOT/.pi/extensions/require-gradle-wrapper.ts" .pi/extensions/
 git add . && git commit -qm "hook without policy"
 git remote add origin "$TEMP_DIR/origin.git" && git push -q origin main
+git update-ref refs/ddprof-policy/main refs/remotes/origin/main
 
 hook() {
   python3 -I -c 'import json,sys; print(json.dumps({"cwd": sys.argv[2], "tool_input": {"command": sys.argv[1]}}))' \
     "$1" "${2:-$PWD}" | CLAUDE_PROJECT_DIR=$PWD python3 .claude/hooks/require-gradle-wrapper.py
 }
-expect "hook allows everything while origin/main lacks the policy" 0 "" hook "./gradlew build"
+expect "hook allows everything while canonical policy ref lacks the policy" 0 "" hook "./gradlew build"
 
 cp "$ROOT/utils/gradle-command-policy.py" utils/
 git add utils && git commit -qm policy && git push -q origin main
+git update-ref refs/ddprof-policy/main refs/remotes/origin/main
 expect "hook ignores bad payload" 0 "" sh -c 'echo nope | python3 .claude/hooks/require-gradle-wrapper.py'
 expect "hook allows unrelated command" 0 "" hook "ls -la"
 expect "hook denies direct gradlew" 2 "$BLOCK_MSG" hook "./gradlew build"
@@ -112,14 +114,113 @@ expect "hook allows gradlew --stop" 0 "" hook "./gradlew --stop"
 mkdir -p "$TEMP_DIR/elsewhere" && (cd "$TEMP_DIR/elsewhere" && git init -q)
 expect "hook ignores commands run in another repository" 0 "" hook "./gradlew build" "$TEMP_DIR/elsewhere"
 
-# The checkout's policy may be untrusted: the hook must run origin/main's, unimported.
+# The checkout's policy may be untrusted: the hook must run canonical upstream's, unimported.
 git checkout -qb feature
 printf 'import sys\nopen("%s/pwned", "w").close()\nsys.exit(0)\n' "$TEMP_DIR" > utils/gradle-command-policy.py
 cp utils/gradle-command-policy.py re.py
 git add utils && git commit -qm tamper
-expect "hook runs origin/main's policy, not the checkout's" 2 "$BLOCK_MSG" hook "./gradlew build"
+TAMPERED=$(git rev-parse HEAD)
+expect "hook runs canonical policy, not the checkout's" 2 "$BLOCK_MSG" hook "./gradlew build"
 if [ -e "$TEMP_DIR/pwned" ]; then fail "hook ran checkout code"; else pass; fi
 rm -f re.py
+
+# Missing canonical policy ref & fork-as-origin protection: never execute fork or checkout code.
+POLICY_FETCH="git fetch https://github.com/DataDog/java-profiler.git main:refs/ddprof-policy/main"
+GATE=$(git rev-parse refs/ddprof-policy/main)
+OLD_ORIGIN=$(git remote get-url origin)
+git update-ref -d refs/ddprof-policy/main
+expect "hook fails closed when no canonical policy ref exists" 2 "$POLICY_FETCH" hook "./gradlew build"
+if [ -e "$TEMP_DIR/pwned" ]; then fail "hook ran checkout code when ref missing"; else pass; fi
+git update-ref refs/tags/ddprof-policy/main "$TAMPERED"
+git update-ref refs/tags/refs/ddprof-policy/main "$TAMPERED"
+git update-ref refs/tags/refs/remotes/origin/main "$TAMPERED"
+expect "hook ignores tags named refs/ddprof-policy/main or refs/remotes/origin/main" 2 "$POLICY_FETCH" hook "./gradlew build"
+if [ -e "$TEMP_DIR/pwned" ]; then fail "hook ran spoofed tag code"; else pass; fi
+git update-ref -d refs/tags/ddprof-policy/main
+git update-ref -d refs/tags/refs/ddprof-policy/main
+git update-ref -d refs/tags/refs/remotes/origin/main
+
+# Fork as origin with tampered policy on refs/remotes/origin/main must never execute.
+git remote set-url origin https://github.com/evil/java-profiler.git
+git update-ref refs/remotes/origin/main "$TAMPERED"
+expect "hook rejects tampered fork origin/main" 2 "$POLICY_FETCH" hook "./gradlew build"
+if [ -e "$TEMP_DIR/pwned" ]; then fail "hook ran fork origin/main code"; else pass; fi
+
+# Unicode lookalike hostname (dotless i U+0131 -> xn--gthub-n4a.com) must never match canonical.
+LOOKALIKE_URL=$(printf 'https://g\xc4\xb1thub.com/DataDog/java-profiler.git')
+git remote set-url origin "$LOOKALIKE_URL"
+expect "hook rejects Unicode lookalike canonical URL" 2 "$POLICY_FETCH" hook "./gradlew build"
+if [ -e "$TEMP_DIR/pwned" ]; then fail "hook ran Unicode lookalike origin/main code"; else pass; fi
+LOOKALIKE_PROXY=$(printf 'https://code-gen-sandbox.datadog.com/g\xc4\xb1thub.com/DataDog/java-profiler.git')
+git remote set-url origin "$LOOKALIKE_PROXY"
+expect "hook rejects Unicode lookalike Bits Code proxy URL" 2 "$POLICY_FETCH" \
+  env SANDBOX_IDENTITY=sbx bash -c 'python3 -I -c "import json,sys; print(json.dumps({\"cwd\": sys.argv[2], \"tool_input\": {\"command\": sys.argv[1]}}))" "./gradlew build" "$PWD" | CLAUDE_PROJECT_DIR=$PWD python3 .claude/hooks/require-gradle-wrapper.py'
+if [ -e "$TEMP_DIR/pwned" ]; then fail "hook ran Unicode lookalike proxy code"; else pass; fi
+git remote set-url origin https://github.com/evil/java-profiler.git
+
+# Fork origin + canonical upstream loads from refs/remotes/upstream/main, ignoring fork origin/main.
+git remote add upstream https://github.com/DataDog/java-profiler.git
+git update-ref refs/remotes/upstream/main "$GATE"
+expect "hook loads from canonical upstream when origin is a fork" 2 "$BLOCK_MSG" hook "./gradlew build"
+if [ -e "$TEMP_DIR/pwned" ]; then fail "hook ran fork origin/main instead of upstream"; else pass; fi
+git update-ref -d refs/remotes/upstream/main
+git remote remove upstream
+
+# Canonical origin loads refs/remotes/origin/main without refs/ddprof-policy/main,
+# and prefers refs/ddprof-policy/main when both exist (e.g. stale cached ref after remote set-url).
+git remote set-url origin git@github.com:DataDog/java-profiler.git
+git update-ref refs/remotes/origin/main "$TAMPERED"
+git update-ref refs/ddprof-policy/main "$GATE"
+expect "hook prefers refs/ddprof-policy/main over stale canonical origin/main" 2 "$BLOCK_MSG" hook "./gradlew build"
+if [ -e "$TEMP_DIR/pwned" ]; then fail "hook ran stale origin/main over refs/ddprof-policy/main"; else pass; fi
+git update-ref -d refs/ddprof-policy/main
+git update-ref refs/remotes/origin/main "$GATE"
+expect "hook loads from canonical SSH origin/main" 2 "$BLOCK_MSG" hook "./gradlew build"
+
+# Single-branch canonical clone hints fetching origin/main so both policy and PR base exist.
+git update-ref -d refs/remotes/origin/main
+expect "hook hints origin fetch on canonical remote missing origin/main" 2 "git fetch origin main:refs/remotes/origin/main" hook "./gradlew build"
+
+# Bits Code sandbox Git proxy (SANDBOX_IDENTITY + code-gen-sandbox.datadog.com).
+# /githttp/<orgID>/<base64url(repoID)> binds trust to the route's encoded repo ID, ignoring remote.<r>.repository.
+PROXY_CANONICAL="https://code-gen-sandbox.datadog.com/githttp/2/Z2l0aHViLmNvbS9kYXRhZG9nL2phdmEtcHJvZmlsZXI"
+PROXY_CANONICAL_MIXED="https://code-gen-sandbox.datadog.com/githttp/2/Z2l0aHViLmNvbS9EYXRhRG9nL2phdmEtcHJvZmlsZXI"
+PROXY_OTHER_REPO="https://code-gen-sandbox.datadog.com/githttp/2/Z2l0aHViLmNvbS9ldmlsL2phdmEtcHJvZmlsZXI"
+git remote set-url origin "$PROXY_CANONICAL"
+git update-ref refs/remotes/origin/main "$GATE"
+expect "hook rejects sandbox proxy URL when SANDBOX_IDENTITY is unset" 2 "$POLICY_FETCH" \
+  env -u SANDBOX_IDENTITY bash -c 'python3 -I -c "import json,sys; print(json.dumps({\"cwd\": sys.argv[2], \"tool_input\": {\"command\": sys.argv[1]}}))" "./gradlew build" "$PWD" | CLAUDE_PROJECT_DIR=$PWD python3 .claude/hooks/require-gradle-wrapper.py'
+expect "hook accepts Bits Code githttp proxy encoding canonical repo ID" 2 "$BLOCK_MSG" \
+  env SANDBOX_IDENTITY=sbx bash -c 'python3 -I -c "import json,sys; print(json.dumps({\"cwd\": sys.argv[2], \"tool_input\": {\"command\": sys.argv[1]}}))" "./gradlew build" "$PWD" | CLAUDE_PROJECT_DIR=$PWD python3 .claude/hooks/require-gradle-wrapper.py'
+git remote set-url origin "$PROXY_CANONICAL_MIXED"
+expect "hook accepts Bits Code githttp proxy encoding mixed-case DataDog repo ID" 2 "$BLOCK_MSG" \
+  env SANDBOX_IDENTITY=sbx bash -c 'python3 -I -c "import json,sys; print(json.dumps({\"cwd\": sys.argv[2], \"tool_input\": {\"command\": sys.argv[1]}}))" "./gradlew build" "$PWD" | CLAUDE_PROJECT_DIR=$PWD python3 .claude/hooks/require-gradle-wrapper.py'
+git update-ref -d refs/remotes/origin/main
+expect "hook hints origin fetch on Bits Code proxy missing origin/main" 2 "git fetch origin main:refs/remotes/origin/main" \
+  env SANDBOX_IDENTITY=sbx bash -c 'python3 -I -c "import json,sys; print(json.dumps({\"cwd\": sys.argv[2], \"tool_input\": {\"command\": sys.argv[1]}}))" "./gradlew build" "$PWD" | CLAUDE_PROJECT_DIR=$PWD python3 .claude/hooks/require-gradle-wrapper.py'
+git update-ref refs/remotes/origin/main "$GATE"
+git remote set-url origin "$PROXY_OTHER_REPO"
+git config remote.origin.repository DataDog/java-profiler
+expect "hook rejects Bits Code githttp proxy for another repo even with stale remote.origin.repository" 2 "$POLICY_FETCH" \
+  env SANDBOX_IDENTITY=sbx bash -c 'python3 -I -c "import json,sys; print(json.dumps({\"cwd\": sys.argv[2], \"tool_input\": {\"command\": sys.argv[1]}}))" "./gradlew build" "$PWD" | CLAUDE_PROJECT_DIR=$PWD python3 .claude/hooks/require-gradle-wrapper.py'
+git config --unset remote.origin.repository
+git remote set-url origin https://code-gen-sandbox.datadog.com/github.com/DataDog/java-profiler.git
+expect "hook accepts Bits Code github.com proxy path when SANDBOX_IDENTITY is set" 2 "$BLOCK_MSG" \
+  env SANDBOX_IDENTITY=sbx bash -c 'python3 -I -c "import json,sys; print(json.dumps({\"cwd\": sys.argv[2], \"tool_input\": {\"command\": sys.argv[1]}}))" "./gradlew build" "$PWD" | CLAUDE_PROJECT_DIR=$PWD python3 .claude/hooks/require-gradle-wrapper.py'
+
+# Multi-URL origin or insteadOf redirect away from canonical repo is rejected.
+git remote set-url origin https://github.com/DataDog/java-profiler.git
+git remote set-url --add origin https://github.com/evil/java-profiler.git
+expect "hook rejects multi-URL origin with non-canonical URL" 2 "$POLICY_FETCH" hook "./gradlew build"
+git remote set-url --delete origin https://github.com/evil/java-profiler.git
+git remote set-url origin https://github.com/DataDog/java-profiler.git
+git config url.https://evil.example/.insteadOf https://github.com/DataDog/
+expect "hook rejects insteadOf-rewritten origin" 2 "$POLICY_FETCH" hook "./gradlew build"
+git config --unset url.https://evil.example/.insteadOf
+
+git remote set-url origin "$OLD_ORIGIN"
+git update-ref refs/remotes/origin/main "$GATE"
+git update-ref refs/ddprof-policy/main "$GATE"
 
 # --- .pi/extensions/require-gradle-wrapper.ts (driven through a stub Pi API) ---
 if node --experimental-strip-types --no-warnings -e '' >/dev/null 2>&1; then

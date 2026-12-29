@@ -179,22 +179,40 @@ public:
   void putUtf8(const char *v, u32 len) {
     // Probe only bytes that can be written: Profiler::dump writes constant pools under lockAll().
     const u32 capped = len < MAX_STRING_LENGTH ? len : MAX_STRING_LENGTH;
-    u32 ascii = 0;
-    while (ascii < capped && static_cast<unsigned char>(v[ascii]) < 0x80) {
-      ascii++;
-    }
+    const u32 ascii = asciiPrefixLength(v, capped);
+    put8(3);
     if (ascii == capped) {
-      put8(3);
       putVar32(capped);
       put(v, capped);
       return;
     }
-    u32 out_len = static_cast<u32>(toStandardUtf8(v, len, nullptr, MAX_STRING_LENGTH));
-    put8(3);
-    putVar32(out_len);
-    assert(static_cast<int>(_offset + out_len) < limit());
-    toStandardUtf8(v, len, _data + _offset, out_len);
+    // Decodes in one pass after a length field as wide as capped's varint, patched afterwards.
+    // The output is never longer than capped, so the field fits; an output that needs one varint
+    // byte less is moved back by one byte, so the length is always a minimal varint.
+    static_assert(MAX_STRING_LENGTH < (1 << 14), "the length field holds at most two varint bytes");
+    const int length_at = _offset;
+    int length_width = capped < 0x80 ? 1 : 2;
+    _offset += length_width;
+    std::memcpy(_data + _offset, v, ascii);
+    u32 out_len = ascii + static_cast<u32>(toStandardUtf8(v + ascii, len - ascii,
+                                                          _data + _offset + ascii,
+                                                          MAX_STRING_LENGTH - ascii));
     _offset += static_cast<int>(out_len);
+    if (length_width == 2 && out_len < 0x80) {
+      std::memmove(_data + length_at + 1, _data + length_at + 2, out_len);
+      _offset--;
+      length_width = 1;
+    }
+    // Checks the field as written, so the prefix skips put(), which would count both reserved bytes:
+    // a shrunk string may fit where its input length would not. If the check passes, the payload
+    // before the move back, one byte longer, stayed inside _data.
+    assert(_offset < limit());
+    if (length_width == 1) {
+      _data[length_at] = static_cast<char>(out_len);
+    } else {
+      _data[length_at] = static_cast<char>(out_len | 0x80);
+      _data[length_at + 1] = static_cast<char>(out_len >> 7);
+    }
   }
 
   __attribute__((no_sanitize("bounds")))
