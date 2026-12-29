@@ -203,7 +203,7 @@ printf 'PRIVATE_GRADLE_STDERR %s\n' "${GRADLE_OPTS:-}" >&2
 if [[ -n "${BUILD_DELAY:-}" ]]; then sleep "$BUILD_DELAY"; fi
 if [[ -e "$jar" || -e "$jar.ok" ]]; then exit 7; fi
 mkdir -p "$(dirname "$jar")"
-if [[ "$*" == *-Xmx3072m* ]]; then
+if [[ "$*" == *-Xmx2048m* ]]; then
   [[ "${RETRY_STATUS:-0}" == 0 ]] || exit "$RETRY_STATUS"
 elif [[ "${FIRST_STATUS:-0}" != 0 ]]; then
   printf 'partial' > "$jar"
@@ -238,10 +238,11 @@ fi
         status, calls, output = self.run_build(FIRST_STATUS="1", HEAP_ERROR="1")
         self.assertEqual(status, 0)
         self.assertEqual(calls, [":ddprof-stresstest:chaosJar -q --no-daemon -i --console=plain",
-                                 "-Dorg.gradle.jvmargs=-Xmx3072m :ddprof-stresstest:chaosJar -q --no-daemon -i --console=plain"])
+                                 "-Dorg.gradle.jvmargs=-Xmx2048m -Pkotlin.daemon.jvmargs=-Xmx1024m "
+                                 ":ddprof-stresstest:chaosJar -q --no-daemon -i --console=plain"])
         self.assertIn("phase=default build_exit=1 cgroup_limit_hits=no cgroup_oom_pressure=no "
                       "cgroup_oom_kill_observed=no java_heap_error_marker=yes", output)
-        self.assertIn("phase=heap3g build_exit=0 cgroup_limit_hits=no cgroup_oom_pressure=no "
+        self.assertIn("phase=heap2g_kotlin1g build_exit=0 cgroup_limit_hits=no cgroup_oom_pressure=no "
                       "cgroup_oom_kill_observed=no java_heap_error_marker=no", output)
         self.assertIn("phase=default point=before", output)
         paths = sorted((self.root / "build/logs").glob("*.log"))
@@ -260,14 +261,14 @@ fi
             self.assertIn(f"phase=default point={point} cg=unavailable cg_read=partial", output)
         self.assertIn("build_exit=0 cgroup_limit_hits=unknown cgroup_oom_pressure=unknown "
                       "cgroup_oom_kill_observed=unknown", output)
-        self.assertNotIn("phase=heap3g", output)
+        self.assertNotIn("phase=heap2g_kotlin1g", output)
 
     def test_signal_class_exit_does_not_retry(self):
         status, calls, output = self.run_build(FIRST_STATUS="137")
         self.assertEqual(status, 137)
         self.assertEqual(len(calls), 1)
         self.assertIn("build_exit=137 cgroup_limit_hits=no cgroup_oom_pressure=no cgroup_oom_kill_observed=no", output)
-        self.assertNotIn("phase=heap3g", output)
+        self.assertNotIn("phase=heap2g_kotlin1g", output)
 
     def test_oom_pressure_without_kill_evidence_does_not_retry(self):
         status, calls, output = self.run_build(FIRST_STATUS="1", EVENTS_FILE=str(self.cgroup / "memory.events"),
@@ -305,7 +306,7 @@ fi
         status, calls, output = self.run_build(FIRST_STATUS="1", RETRY_STATUS="6")
         self.assertEqual(status, 6)
         self.assertEqual(len(calls), 2)
-        self.assertIn("phase=heap3g build_exit=6", output)
+        self.assertIn("phase=heap2g_kotlin1g build_exit=6", output)
 
     def test_success_without_jar_does_not_retry(self):
         status, calls, output = self.run_build(NO_JAR="1")
@@ -336,7 +337,7 @@ for ((i=0; i<200; ++i)); do sleep 0.05; done
         while not (self.root / "terminated").exists() and time.monotonic() < deadline:
             time.sleep(0.02)
         self.assertTrue((self.root / "terminated").exists(), "Gradle fixture did not receive TERM")
-        self.assertNotIn("phase=heap3g", output)
+        self.assertNotIn("phase=heap2g_kotlin1g", output)
 
 
 class PipelineTest(FixtureTest):

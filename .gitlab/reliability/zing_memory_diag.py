@@ -16,7 +16,8 @@ CMDLINE_BYTES = 16 * 1024
 LOGS = Path("build/zing-memory-diag")
 CHAOS_JAR = Path("ddprof-stresstest/build/libs/chaos.jar")
 GRADLE = [":ddprof-stresstest:chaosJar", "-q", "--no-daemon"]
-HEAP_OVERRIDE = "-Dorg.gradle.jvmargs=-Xmx3072m"
+GRADLE_HEAP = "-Xmx2048m"
+KOTLIN_HEAP = "-Xmx1024m"
 JAVA_ROLES = {
     b"org.gradle.wrapper.GradleWrapperMain": "gradle-client",
     b"org.gradle.launcher.daemon.bootstrap.GradleDaemon": "gradle-daemon",
@@ -379,8 +380,9 @@ def main():
     if not clear_jar():
         return status
     # The wrapper derives its log filename from the first argument and timestamp.
-    trace("retrying ordinary Gradle failure with -Xmx3072m; reusing this job's Gradle cache")
-    status, _ = run_build("heap3g", [HEAP_OVERRIDE, *GRADLE], cgroup, processes, lambda: stopping)
+    trace(f"retrying with Gradle {GRADLE_HEAP} and Kotlin {KOTLIN_HEAP}; reusing this job's Gradle cache")
+    args = [f"-Dorg.gradle.jvmargs={GRADLE_HEAP}", f"-Pkotlin.daemon.jvmargs={KOTLIN_HEAP}", *GRADLE]
+    status, _ = run_build("heap2g_kotlin1g", args, cgroup, processes, lambda: stopping)
     return status if status else check_jar()
 
 
