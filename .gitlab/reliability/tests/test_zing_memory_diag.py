@@ -81,7 +81,7 @@ class SamplerTest(FixtureTest):
                          r"phase=default point=before cg=v2 cg_read=ok current_B=48000 limit_B=8000000000 "
                          r"peak_B=92000 anon_B=30000 file_B=18000 kernel_B=1000 slab_B=400 "
                          r"event.max=1 event.oom=0 event.oom_kill=0 event.oom_group_kill=0 "
-                         r"proc_kib\(rss/hwm/anon\)=none\n$")
+                         r"proc\(rss_kib/hwm_kib/anon_kib/argv_xmx\)=none\n$")
         self.assertNotIn("cgroup mount", output.getvalue())
 
     def test_private_namespace_mount_and_optional_unlimited_peak(self):
@@ -154,9 +154,9 @@ class SamplerTest(FixtureTest):
 
     def test_descendants_roles_bounds_and_pid_reuse(self):
         client = b"/jdk/bin/java\0-jar\0/work/gradle-wrapper.jar\0--token=PRIVATE\0"
-        daemon = b"/jdk/bin/java\0org.gradle.launcher.daemon.bootstrap.GradleDaemon\0"
-        kotlin = b"/jdk/bin/java\0org.jetbrains.kotlin.daemon.KotlinCompileDaemon\0"
-        worker = b"/jdk/bin/java\0worker.org.gradle.process.internal.worker.GradleWorkerMain\0"
+        daemon = b"/jdk/bin/java\0-Xmx2g\0-Xmx3072M\0org.gradle.launcher.daemon.bootstrap.GradleDaemon\0"
+        kotlin = b"/jdk/bin/java\0-Xmx3g\0-XmxSECRET\0org.jetbrains.kotlin.daemon.KotlinCompileDaemon\0"
+        worker = b"/jdk/bin/java\0worker.org.gradle.process.internal.worker.GradleWorkerMain\0-Xmx99g\0"
         self.process(100, 1, 100, 10, 50, client)
         self.process(101, 100, 101, 11, 500, daemon)
         self.process(102, 101, 102, 12, 200, kotlin, hwm="invalid")
@@ -167,13 +167,13 @@ class SamplerTest(FixtureTest):
         tracker = diag.BuildProcesses(self.proc)
         procs = tracker.sample(100).split(",")
         self.assertEqual(len(procs), 8)
-        self.assertEqual(procs[:4], ["gradle-daemon#101:500/900/100", "kotlin-daemon#102:200/na/100",
-                                    "gradle-worker#103:80/900/100", "gradle-client#100:50/900/100"])
-        self.assertEqual(procs[4:], [f"build#{pid}:{900 + pid}/900/100" for pid in range(211, 207, -1)])
+        self.assertEqual(procs[:4], ["gradle-daemon#101:500/900/100/3072m", "kotlin-daemon#102:200/na/100/3g",
+                                    "gradle-worker#103:80/900/100/na", "gradle-client#100:50/900/100/na"])
+        self.assertEqual(procs[4:], [f"build#{pid}:{900 + pid}/900/100/na" for pid in range(211, 207, -1)])
         self.process(102, 1, 102, 12, 200, kotlin)
         self.process(101, 1, 101, 15, 10000, daemon)
         after = tracker.sample(None)
-        self.assertIn("kotlin-daemon#102:200/900/100", after)
+        self.assertIn("kotlin-daemon#102:200/900/100/3g", after)
         self.assertNotIn("#101:", after)
         self.assertNotIn("#999:", after)
         self.assertNotIn("sensitive-process", after)
@@ -183,7 +183,7 @@ class SamplerTest(FixtureTest):
     def test_role_does_not_match_beyond_read_cap_or_embedded_arguments(self):
         self.process(100, 1, 100, 10, 50, b"java\0--secret=org.jetbrains.kotlin.daemon.KotlinCompileDaemon\0"
                      + b"x" * diag.CMDLINE_BYTES + b"\0org.jetbrains.kotlin.daemon.KotlinCompileDaemon\0")
-        self.assertEqual(diag.BuildProcesses(self.proc).sample(100), "java#100:50/900/100")
+        self.assertEqual(diag.BuildProcesses(self.proc).sample(100), "java#100:50/900/100/na")
 
 
 class BuildTest(FixtureTest):
@@ -203,7 +203,7 @@ printf 'PRIVATE_GRADLE_STDERR %s\n' "${GRADLE_OPTS:-}" >&2
 if [[ -n "${BUILD_DELAY:-}" ]]; then sleep "$BUILD_DELAY"; fi
 if [[ -e "$jar" || -e "$jar.ok" ]]; then exit 7; fi
 mkdir -p "$(dirname "$jar")"
-if [[ "$*" == *-Xmx2048m* ]]; then
+if [[ "$*" == *-Xmx3072m* ]]; then
   [[ "${RETRY_STATUS:-0}" == 0 ]] || exit "$RETRY_STATUS"
 elif [[ "${FIRST_STATUS:-0}" != 0 ]]; then
   printf 'partial' > "$jar"
@@ -238,10 +238,10 @@ fi
         status, calls, output = self.run_build(FIRST_STATUS="1", HEAP_ERROR="1")
         self.assertEqual(status, 0)
         self.assertEqual(calls, [":ddprof-stresstest:chaosJar -q --no-daemon -i --console=plain",
-                                 "-Dorg.gradle.jvmargs=-Xmx2048m :ddprof-stresstest:chaosJar -q --no-daemon -i --console=plain"])
+                                 "-Dorg.gradle.jvmargs=-Xmx3072m :ddprof-stresstest:chaosJar -q --no-daemon -i --console=plain"])
         self.assertIn("phase=default build_exit=1 cgroup_limit_hits=no cgroup_oom_pressure=no "
                       "cgroup_oom_kill_observed=no java_heap_error_marker=yes", output)
-        self.assertIn("phase=heap2g build_exit=0 cgroup_limit_hits=no cgroup_oom_pressure=no "
+        self.assertIn("phase=heap3g build_exit=0 cgroup_limit_hits=no cgroup_oom_pressure=no "
                       "cgroup_oom_kill_observed=no java_heap_error_marker=no", output)
         self.assertIn("phase=default point=before", output)
         paths = sorted((self.root / "build/logs").glob("*.log"))
@@ -260,14 +260,14 @@ fi
             self.assertIn(f"phase=default point={point} cg=unavailable cg_read=partial", output)
         self.assertIn("build_exit=0 cgroup_limit_hits=unknown cgroup_oom_pressure=unknown "
                       "cgroup_oom_kill_observed=unknown", output)
-        self.assertNotIn("phase=heap2g", output)
+        self.assertNotIn("phase=heap3g", output)
 
     def test_signal_class_exit_does_not_retry(self):
         status, calls, output = self.run_build(FIRST_STATUS="137")
         self.assertEqual(status, 137)
         self.assertEqual(len(calls), 1)
         self.assertIn("build_exit=137 cgroup_limit_hits=no cgroup_oom_pressure=no cgroup_oom_kill_observed=no", output)
-        self.assertNotIn("phase=heap2g", output)
+        self.assertNotIn("phase=heap3g", output)
 
     def test_oom_pressure_without_kill_evidence_does_not_retry(self):
         status, calls, output = self.run_build(FIRST_STATUS="1", EVENTS_FILE=str(self.cgroup / "memory.events"),
@@ -305,7 +305,7 @@ fi
         status, calls, output = self.run_build(FIRST_STATUS="1", RETRY_STATUS="6")
         self.assertEqual(status, 6)
         self.assertEqual(len(calls), 2)
-        self.assertIn("phase=heap2g build_exit=6", output)
+        self.assertIn("phase=heap3g build_exit=6", output)
 
     def test_success_without_jar_does_not_retry(self):
         status, calls, output = self.run_build(NO_JAR="1")
@@ -336,7 +336,7 @@ for ((i=0; i<200; ++i)); do sleep 0.05; done
         while not (self.root / "terminated").exists() and time.monotonic() < deadline:
             time.sleep(0.02)
         self.assertTrue((self.root / "terminated").exists(), "Gradle fixture did not receive TERM")
-        self.assertNotIn("phase=heap2g", output)
+        self.assertNotIn("phase=heap3g", output)
 
 
 class PipelineTest(FixtureTest):

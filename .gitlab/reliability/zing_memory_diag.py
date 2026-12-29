@@ -16,7 +16,7 @@ CMDLINE_BYTES = 16 * 1024
 LOGS = Path("build/zing-memory-diag")
 CHAOS_JAR = Path("ddprof-stresstest/build/libs/chaos.jar")
 GRADLE = [":ddprof-stresstest:chaosJar", "-q", "--no-daemon"]
-HEAP_OVERRIDE = "-Dorg.gradle.jvmargs=-Xmx2048m"
+HEAP_OVERRIDE = "-Dorg.gradle.jvmargs=-Xmx3072m"
 JAVA_ROLES = {
     b"org.gradle.wrapper.GradleWrapperMain": "gradle-client",
     b"org.gradle.launcher.daemon.bootstrap.GradleDaemon": "gradle-daemon",
@@ -141,21 +141,27 @@ def proc_identity(proc_dir):
     return (ppid, pgid, start) if None not in (ppid, pgid, start) else None
 
 
-def proc_role(proc_dir):
-    """Only fixed roles leave this function, never argument bytes or names."""
+def proc_details(proc_dir):
+    """Expose only a fixed role and a validated heap flag before the main class."""
     try:
         with (proc_dir / "cmdline").open("rb", buffering=0) as args_file:
             args = args_file.read(CMDLINE_BYTES).split(b"\0")[:-1]
     except OSError:
-        return "build"
+        return "build", None
     if not args or args[0].rsplit(b"/", 1)[-1] != b"java":
-        return "build"
-    for marker, role in JAVA_ROLES.items():
-        if marker in args:
-            return role
-    if any(arg == b"-jar" and jar.endswith(b"/gradle-wrapper.jar") for arg, jar in zip(args, args[1:])):
-        return "gradle-client"
-    return "java"
+        return "build", None
+    xmx = None
+    for i, arg in enumerate(args[1:], 1):
+        if arg in JAVA_ROLES:
+            return JAVA_ROLES[arg], xmx
+        if arg == b"-jar":
+            if i + 1 < len(args) and args[i + 1].endswith(b"/gradle-wrapper.jar"):
+                return "gradle-client", xmx
+            break
+        match = re.fullmatch(rb"-Xmx([1-9][0-9]{0,11}[kKmMgG]?)", arg)
+        if match:
+            xmx = match[1].decode("ascii").lower()
+    return "java", None
 
 
 def proc_memory(proc_dir):
@@ -206,10 +212,10 @@ class BuildProcesses:
             rss, hwm, anon = proc_memory(proc_dir)
             if rss is None:
                 continue
-            role = proc_role(proc_dir)
+            role, xmx = proc_details(proc_dir)
             identity = proc_identity(proc_dir)
             if identity is not None and identity[2] == self.seen[pid]:
-                samples.append((rss, pid, role, hwm, anon))
+                samples.append((rss, pid, role, hwm, anon, xmx))
         samples.sort(reverse=True)
         # Preserve the largest of each known role, then fill with top RSS.
         known = {}
@@ -218,8 +224,8 @@ class BuildProcesses:
                 known.setdefault(sample[2], sample)
         top = list(known.values())
         top += [sample for sample in samples if sample not in top][:MAX_PROCESSES - len(top)]
-        return ",".join(f"{role}#{pid}:{rss}/{shown(hwm)}/{shown(anon)}"
-                        for rss, pid, role, hwm, anon in top) or "none"
+        return ",".join(f"{role}#{pid}:{rss}/{shown(hwm)}/{shown(anon)}/{shown(xmx)}"
+                        for rss, pid, role, hwm, anon, xmx in top) or "none"
 
 
 def shown(value):
@@ -233,7 +239,7 @@ def sample(phase, point, cgroup, processes, build_pid=None):
     event_metrics = " ".join(f"event.{key}={shown(value)}" for key, value in events.items())
     procs = processes.sample(build_pid)
     trace(f"phase={phase} point={point} cg={cg} cg_read={'partial' if partial else 'ok'} "
-          f"{metrics} {event_metrics} proc_kib(rss/hwm/anon)={procs}")
+          f"{metrics} {event_metrics} proc(rss_kib/hwm_kib/anon_kib/argv_xmx)={procs}")
     return events
 
 
@@ -373,8 +379,8 @@ def main():
     if not clear_jar():
         return status
     # The wrapper derives its log filename from the first argument and timestamp.
-    trace("retrying ordinary Gradle failure with -Xmx2048m; reusing this job's Gradle cache")
-    status, _ = run_build("heap2g", [HEAP_OVERRIDE, *GRADLE], cgroup, processes, lambda: stopping)
+    trace("retrying ordinary Gradle failure with -Xmx3072m; reusing this job's Gradle cache")
+    status, _ = run_build("heap3g", [HEAP_OVERRIDE, *GRADLE], cgroup, processes, lambda: stopping)
     return status if status else check_jar()
 
 
