@@ -5,7 +5,7 @@ title: glibc-arm64-openj9-jdk21
 
 ## glibc-arm64-openj9-jdk21 - ✅ PASS
 
-**Date:** 2026-12-29 17:51:59 EST
+**Date:** 2026-12-29 18:51:47 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,9 +28,9 @@ title: glibc-arm64-openj9-jdk21
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 24 |
-| Sample Rate | 0.40/sec |
-| Health Score | 25% |
+| CPU Samples | 26 |
+| Sample Rate | 0.43/sec |
+| Health Score | 27% |
 | Threads | 7 |
 | Allocations | 0 |
 
@@ -38,36 +38,36 @@ title: glibc-arm64-openj9-jdk21
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 13 |
-| Sample Rate | 0.22/sec |
-| Health Score | 14% |
-| Threads | 8 |
+| CPU Samples | 10 |
+| Sample Rate | 0.17/sec |
+| Health Score | 11% |
+| Threads | 7 |
 | Allocations | 0 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 30-30 cores)</summary>
 
 ```
-1798584474 30
-1798584479 30
-1798584484 30
-1798584489 30
-1798584494 30
-1798584499 30
-1798584504 30
-1798584509 30
-1798584514 30
-1798584519 30
-1798584524 30
-1798584529 30
-1798584534 30
-1798584539 30
-1798584544 30
-1798584549 30
-1798584554 30
-1798584559 30
-1798584564 30
-1798584569 30
+1798588068 30
+1798588073 30
+1798588078 30
+1798588083 30
+1798588088 30
+1798588093 30
+1798588098 30
+1798588103 30
+1798588108 30
+1798588113 30
+1798588118 30
+1798588123 30
+1798588128 30
+1798588133 30
+1798588138 30
+1798588143 30
+1798588148 30
+1798588153 30
+1798588158 30
+1798588163 30
 ```
 </details>
 

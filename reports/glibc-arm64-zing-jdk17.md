@@ -5,7 +5,7 @@ title: glibc-arm64-zing-jdk17
 
 ## glibc-arm64-zing-jdk17 - ✅ PASS
 
-**Date:** 2026-12-29 17:51:59 EST
+**Date:** 2026-12-29 18:51:47 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: glibc-arm64-zing-jdk17
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 183 |
-| Sample Rate | 3.05/sec |
-| Health Score | 191% |
-| Threads | 9 |
-| Allocations | 53 |
+| CPU Samples | 197 |
+| Sample Rate | 3.28/sec |
+| Health Score | 205% |
+| Threads | 8 |
+| Allocations | 70 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 27 |
-| Sample Rate | 0.45/sec |
-| Health Score | 28% |
-| Threads | 8 |
-| Allocations | 12 |
+| CPU Samples | 20 |
+| Sample Rate | 0.33/sec |
+| Health Score | 21% |
+| Threads | 5 |
+| Allocations | 5 |
 
 <details>
-<summary>CPU Timeline (2 unique values: 59-64 cores)</summary>
+<summary>CPU Timeline (1 unique values: 64-64 cores)</summary>
 
 ```
-1798584499 64
-1798584504 64
-1798584509 64
-1798584514 64
-1798584519 64
-1798584524 64
-1798584529 64
-1798584534 64
-1798584540 64
-1798584545 59
-1798584550 59
-1798584555 59
-1798584560 59
-1798584565 59
-1798584570 59
-1798584575 59
-1798584580 59
-1798584585 59
-1798584590 59
-1798584595 64
+1798588070 64
+1798588075 64
+1798588080 64
+1798588085 64
+1798588090 64
+1798588095 64
+1798588100 64
+1798588105 64
+1798588110 64
+1798588115 64
+1798588120 64
+1798588125 64
+1798588130 64
+1798588135 64
+1798588140 64
+1798588145 64
+1798588150 64
+1798588155 64
+1798588160 64
+1798588165 64
 ```
 </details>
 
