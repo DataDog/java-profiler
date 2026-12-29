@@ -1400,20 +1400,28 @@ TEST_F(ReturnAddressAttributionTest, ZeroPcOffsetCannotRepeatTheSampledFrame) {
 #if !defined(__x86_64__) && !defined(__aarch64__)
     GTEST_SKIP() << "DW_PC_OFFSET fixture only implemented for x86_64/aarch64";
 #else
-    // Both the sampled PC and its return-address attribution lie inside the row.
     const char* sampled_pc = (const char*)&prof_ra_zero_pcoff_fn + 4;
     CodeCache* lib = Libraries::instance()->findLibraryByAddress(sampled_pc);
     ASSERT_NE(nullptr, lib);
     FrameDesc row = lib->findFrameDesc(sampled_pc);
-    ASSERT_EQ(DW_PC_OFFSET, row.fp_off);
-    ASSERT_EQ(static_cast<u32>(DW_REG_SP | (16 << 8)), row.cfa);
-    ASSERT_EQ(DW_PC_OFFSET, lib->findFrameDesc(sampled_pc - 1).fp_off);
+    ASSERT_FALSE(row.fp_off & DW_PC_OFFSET) << "a zero offset must not publish a PC-relative row";
 
     static uintptr_t scratch[64];
     ucontext_t uc = makeFabricatedContext(sampled_pc, scratch, 64);
     StackContext ctx{};
     const void* chain[8];
+#if defined(__x86_64__)
+    // breg<PC> + 0 names the sampled pc itself, so the row ends the walk.
+    ASSERT_EQ(static_cast<u32>(DW_REG_INVALID), row.cfa & 0xff);
     ASSERT_EQ(1, StackWalker::walkDwarf(&uc, chain, 8, &ctx));
+#else
+    // breg30 + 0 names LR, so the caller comes from the sampled link register.
+    ASSERT_EQ(DW_LINK_REGISTER, row.pc_off);
+    ASSERT_EQ(static_cast<u32>(DW_REG_SP | (16 << 8)), row.cfa);
+    uc.uc_mcontext.regs[30] = reinterpret_cast<uintptr_t>(sampled_pc + 8);
+    ASSERT_EQ(2, StackWalker::walkDwarf(&uc, chain, 8, &ctx));
+    EXPECT_EQ(sampled_pc + 7, chain[1]);
+#endif
     EXPECT_EQ(sampled_pc, chain[0]);
     ++g_gating_assertions_reached;
 #endif
