@@ -3,9 +3,9 @@ layout: default
 title: glibc-arm64-openj9-jdk8
 ---
 
-## glibc-arm64-openj9-jdk8 - ❌ FAIL
+## glibc-arm64-openj9-jdk8 - ✅ PASS
 
-**Date:** 2026-12-29 08:10:05 EST
+**Date:** 2026-12-29 17:51:59 EST
 
 ### Configuration
 | Setting | Value |
@@ -34,40 +34,40 @@ title: glibc-arm64-openj9-jdk8
 | Threads | 9 |
 | Allocations | 0 |
 
-#### Scenario 2: Tracer+Profiler ❌
+#### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
-| Status | FAIL |
-| CPU Samples | 0 |
-| Sample Rate | 0.00/sec |
-| Health Score | 0% |
-| Threads | 0 |
+| Status | PASS |
+| CPU Samples | 14 |
+| Sample Rate | 0.23/sec |
+| Health Score | 14% |
+| Threads | 6 |
 | Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (1 unique values: 64-64 cores)</summary>
+<summary>CPU Timeline (2 unique values: 59-64 cores)</summary>
 
 ```
-1798549563 64
-1798549568 64
-1798549573 64
-1798549578 64
-1798549583 64
-1798549588 64
-1798549593 64
-1798549598 64
-1798549603 64
-1798549608 64
-1798549613 64
-1798549618 64
-1798549623 64
-1798549628 64
-1798549633 64
-1798549638 64
-1798549643 64
-1798549648 64
-1798549653 64
-1798549658 64
+1798584483 64
+1798584488 64
+1798584493 64
+1798584498 64
+1798584503 64
+1798584508 64
+1798584513 64
+1798584518 64
+1798584523 64
+1798584528 64
+1798584533 64
+1798584538 64
+1798584543 59
+1798584548 59
+1798584553 59
+1798584558 59
+1798584563 59
+1798584568 59
+1798584573 59
+1798584578 59
 ```
 </details>
 
