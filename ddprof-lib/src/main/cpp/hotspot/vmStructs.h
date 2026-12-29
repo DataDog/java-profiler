@@ -989,7 +989,9 @@ DECLARE(VMKlass)
             if (narrow_klass == 0) {
                 return nullptr;
             }
-            return VMKlass::cast_or_null<SAFE_ACCESS>(_narrow_klass_base + (narrow_klass << _narrow_klass_shift));
+            // A valid JVM zero base is an integer address, not a C++ array pointer.
+            return VMKlass::cast_or_null<SAFE_ACCESS>(reinterpret_cast<const void*>(
+                    reinterpret_cast<uintptr_t>(_narrow_klass_base) + (narrow_klass << _narrow_klass_shift)));
         } else {
             return VMKlass::cast_or_null<SAFE_ACCESS>(SafeAccess::load(reinterpret_cast<void**>(oop + _oop_klass_offset)));
         }
@@ -1216,6 +1218,13 @@ DECLARE(VMThread)
 
     template <MemoryAccess access>
     JVMJavaThreadState state();
+
+    // Only read under a collector/state guard and walkVM's fault recovery.
+    uintptr_t carrierThreadOop() {
+        if (_thread_oop_offset < 0 || _oop_handle_offset < 0) return 0;
+        uintptr_t* handle = *reinterpret_cast<uintptr_t* const*>(at(_thread_oop_offset + _oop_handle_offset));
+        return handle == nullptr ? 0 : __atomic_load_n(handle, __ATOMIC_ACQUIRE);
+    }
 
     template <MemoryAccess access>
     bool inDeopt() {

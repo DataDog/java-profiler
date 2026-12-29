@@ -20,6 +20,7 @@
 #include "jvmThread.h"
 #include "libraries.h"
 #include "profiler.h"
+#include "protectedWindowTestSupport.h"
 #include "stackFrame.h"
 #include "threadLocalData.inline.h"
 #include "vmEntry.h"
@@ -357,7 +358,7 @@ protected:
             methods[i].constants = &constants[i].header;
             method_slots[i] = &methods[i];
             ids[i + 1] = reinterpret_cast<jmethodID>(&method_slots[i]);
-            ASSERT_EQ(ids[i + 1], VMMethod::cast_raw(&methods[i])->validatedId());
+            ASSERT_EQ(ids[i + 1], VMMethod::cast_raw(&methods[i])->validatedId<SAFE_ACCESS>());
         }
 #ifdef __aarch64__
         _interpreter_frame_bcp_offset = -9; // VMStructs::initOffsets, JDK 21
@@ -577,9 +578,11 @@ protected:
             ASSERT_FALSE(blob(2)->contains(thread.anchor.pc)); // redirect leaves the nmethod
         }
         if (native_origin) {
-            ASSERT_EQ(nullptr, CodeHeap::findNMethod(reinterpret_cast<void*>(frame.pc())));
-            Profiler::NativeFrameResolution resolution =
-                    Profiler::instance()->resolveNativeFrameForWalkVM(frame.pc(), false, 0);
+            ASSERT_EQ(nullptr, CodeHeap::findNMethod<SAFE_ACCESS>(reinterpret_cast<void*>(frame.pc())));
+            Profiler::NativeFrameResolution resolution(nullptr, 0);
+            ASSERT_TRUE(runInProtectedWindow(ProfiledThread::current(), [&] {
+                resolution = Profiler::instance()->resolveNativeFrameForWalkVM(frame.pc(), false, 0);
+            }));
             ASSERT_EQ(control == FreezeRuntimeAnchorB2, resolution.mark == MARK_CONT_RUNTIME);
             ASSERT_EQ(BCI_NATIVE_FRAME, resolution.bci);
             ASSERT_NE(nullptr, resolution.method_name);
@@ -591,7 +594,7 @@ protected:
         ASSERT_TRUE(blob(0)->isInterpreter());
         ASSERT_TRUE(FrozenStackWalker::available());
         ASSERT_TRUE(VMStructs::isContReturnBarrier(pc(1)));
-        ASSERT_EQ(_thread_in_Java, VMThread::current()->state());
+        ASSERT_EQ(_thread_in_Java, VMThread::current()->state<SAFE_ACCESS>());
         ASSERT_EQ(carrier_oop, VMThread::current()->carrierThreadOop());
         ASSERT_EQ(nullptr, continuation.parent);
         ASSERT_EQ(chunk.get(), continuation.tail);
@@ -778,7 +781,7 @@ protected:
         continuation.tail = &frozen;
         auto append = [&](int max_depth, bool details) {
             depth = 0;
-            return FrozenStackWalker::append(vm_thread, pc(0), 0, frames, depth, max_depth, details);
+            return appendProtected(vm_thread, pc(0), 0, frames, depth, max_depth, details);
         };
         auto expectFrame = [&](int i, jmethodID id, FrameTypeId type, int bci) {
             EXPECT_EQ(id, frames[i].method_id) << i;
@@ -844,6 +847,16 @@ protected:
         EXPECT_EQ(FrozenRecovery::Failed, append(CAPACITY, false));
         EXPECT_EQ(0, depth);
         continuation.tail = chunk.get();
+    }
+
+    // append's DIRECT_ACCESS reads require the sigsetjmp window walkVM holds around it.
+    static FrozenRecovery appendProtected(VMThread* vm_thread, const void* origin, unsigned int continuation_depth,
+                                          ASGCT_CallFrame* frames, volatile int& depth, int max_depth, bool details) {
+        FrozenRecovery result = FrozenRecovery::Failed;
+        EXPECT_TRUE(runInProtectedWindow(ProfiledThread::current(), [&] {
+            result = FrozenStackWalker::append(vm_thread, origin, continuation_depth, frames, depth, max_depth, details);
+        }));
+        return result;
     }
 
     // Stands in for the profiler's SIGSEGV handler: it opens the signal scope the
@@ -946,7 +959,7 @@ protected:
         volatile int depth = 0;
         auto append = [&]() {
             depth = 0;
-            return FrozenStackWalker::append(vm_thread, pc(0), 0, frames, depth, CAPACITY, false);
+            return appendProtected(vm_thread, pc(0), 0, frames, depth, CAPACITY, false);
         };
         const int bcp_offset = InterpreterFrame::bcp_offset();
         uintptr_t& bcp = chunk->words[12 + bcp_offset];
@@ -995,8 +1008,7 @@ TEST_F(OriginAnchorFrozenTest, AppendGuardsRejectUnsafeStatesAndBoundChunkChains
         volatile int depth = 0;
         auto append = [&](const void* origin, unsigned int continuation_depth, int max_depth) {
             depth = 0;
-            return FrozenStackWalker::append(vm_thread, origin, continuation_depth, frames, depth,
-                                             max_depth, false);
+            return appendProtected(vm_thread, origin, continuation_depth, frames, depth, max_depth, false);
         };
         ASSERT_EQ(FrozenRecovery::Recovered, append(pc(0), 0, CAPACITY));
         ASSERT_EQ(1, depth);

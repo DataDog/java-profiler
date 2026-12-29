@@ -693,8 +693,7 @@ int Profiler::convertNativeTrace(int native_frames, const void **callchain,
         if (skipping) continue;
 
         // Populate remote frame inline - no allocation needed!
-        // Pass the mark we already retrieved to avoid duplicate binarySearch
-        populateRemoteFrame(&frames[depth], pc, lib, mark);
+        populateRemoteFrame(&frames[depth], pc, lib, 0);
 
         // Use frame address as identifier for duplicate detection
         void* current_identifier = (void*)&frames[depth];

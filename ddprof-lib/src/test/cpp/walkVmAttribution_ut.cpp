@@ -662,7 +662,7 @@ void ensureMarkLibRegistered() {
 
 }  // namespace
 
-class NativeFrameMarkTest : public ::testing::Test {
+class NativeFrameMarkTest : public WalkVmAttributionTest {
   protected:
     static void SetUpTestSuite() { ensureMarkLibRegistered(); }
 };
@@ -670,14 +670,12 @@ class NativeFrameMarkTest : public ::testing::Test {
 // walkVM sets its freeze/thaw flag from the mark, then records the frame
 // under its own symbol; only walk-control marks drop the name.
 TEST_F(NativeFrameMarkTest, ContRuntimeMarkKeepsTheSymbolForWalkVM) {
-    Profiler::NativeFrameResolution cont = Profiler::instance()->resolveNativeFrameForWalkVM(
-            reinterpret_cast<uintptr_t>(kMarkLibBase + kContRuntimeOff + 4), /*pc_is_return_address=*/false, 0);
+    Profiler::NativeFrameResolution cont = resolve(kMarkLibBase + kContRuntimeOff + 4, /*pc_is_ra=*/false);
     EXPECT_EQ(MARK_CONT_RUNTIME, cont.mark);
     EXPECT_EQ(BCI_NATIVE_FRAME, cont.bci);
     EXPECT_STREQ("walkvm_mark_cont_runtime", cont.method_name);
 
-    Profiler::NativeFrameResolution vm = Profiler::instance()->resolveNativeFrameForWalkVM(
-            reinterpret_cast<uintptr_t>(kMarkLibBase + kVmRuntimeOff + 4), /*pc_is_return_address=*/false, 0);
+    Profiler::NativeFrameResolution vm = resolve(kMarkLibBase + kVmRuntimeOff + 4, /*pc_is_ra=*/false);
     EXPECT_EQ(MARK_VM_RUNTIME, vm.mark);
     EXPECT_EQ(nullptr, vm.method_name);
 }
@@ -701,10 +699,8 @@ TEST_F(NativeFrameMarkTest, NativeTraceContinuesThroughContRuntimeFrames) {
 TEST_F(NativeFrameMarkTest, RemoteContRuntimeFramesArePackedAndWalkable) {
     ProfilerTestAccessor::setRemoteSymbolication(true);
     const char* cont_pc = kRemoteMarkLibBase + kContRuntimeOff + 4;
-    Profiler::NativeFrameResolution cont = Profiler::instance()->resolveNativeFrameForWalkVM(
-            reinterpret_cast<uintptr_t>(cont_pc), /*pc_is_return_address=*/false, 0);
-    Profiler::NativeFrameResolution vm = Profiler::instance()->resolveNativeFrameForWalkVM(
-            reinterpret_cast<uintptr_t>(kRemoteMarkLibBase + kVmRuntimeOff + 4), false, 0);
+    Profiler::NativeFrameResolution cont = resolve(cont_pc, /*pc_is_ra=*/false);
+    Profiler::NativeFrameResolution vm = resolve(kRemoteMarkLibBase + kVmRuntimeOff + 4, /*pc_is_ra=*/false);
     const void* callchain[] = {cont_pc, kRemoteMarkLibBase + kPlainCallerOff + 4,
                                kRemoteMarkLibBase + kVmRuntimeOff + 4,
                                kRemoteMarkLibBase + kAfterStopOff + 4};

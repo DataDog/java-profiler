@@ -55,7 +55,7 @@ bool appendCompiled(VMNMethod* nm, const void* pc, uintptr_t unextended_sp, uint
                     uintptr_t frame_end, ASGCT_CallFrame* frames,
                     volatile int& depth, int max_depth, bool details) {
     const void* original_pc = nm->originalPC(pc, unextended_sp, low, frame_end);
-    if (original_pc == nullptr || (original_pc != pc && CodeHeap::findNMethod(original_pc) != nm)) return false;
+    if (original_pc == nullptr || (original_pc != pc && CodeHeap::findNMethod<DIRECT_ACCESS>(original_pc) != nm)) return false;
     int level = nm->level();
     FrameTypeId type = details && level >= 1 && level <= 3 ? FRAME_C1_COMPILED : FRAME_JIT_COMPILED;
     int scope_offset = nm->findScopeOffset(original_pc);
@@ -67,16 +67,16 @@ bool appendCompiled(VMNMethod* nm, const void* pc, uintptr_t unextended_sp, uint
             scope_offset = scope.decode(scope_offset);
             VMMethod* method = scope.method();
             if (method == nullptr) return false;
-            jmethodID id = method->validatedId();
+            jmethodID id = method->validatedId<DIRECT_ACCESS>();
             if (id == JMETHODID_NOT_WALKABLE) return false;
             FrameTypeId frame_type = details && scope_offset > 0 ? FRAME_INLINED : type;
             HotspotSupport::fillJavaFrame(frames[depth++], frame_type, scope.bci(), id, method);
         } while (scope_offset > 0 && depth < max_depth);
         return scope_offset <= 0;
     }
-    VMMethod* method = nm->method();
+    VMMethod* method = nm->method<DIRECT_ACCESS>();
     if (method == nullptr) return false;
-    jmethodID id = method->validatedId();
+    jmethodID id = method->validatedId<DIRECT_ACCESS>();
     if (id == JMETHODID_NOT_WALKABLE) return false;
     HotspotSupport::fillJavaFrame(frames[depth++], type, 0, id, method);
     return true;
@@ -138,13 +138,13 @@ void FrozenStackWalker::init() {
 FrozenRecovery FrozenStackWalker::append(VMThread* thread, const void* sampled_pc, unsigned int continuation_depth,
                                          ASGCT_CallFrame* frames, volatile int& depth, int max_depth,
                                          bool details) {
-    if (!available() || thread == nullptr || thread->state() != _thread_in_Java
+    if (!available() || thread == nullptr || thread->state<DIRECT_ACCESS>() != _thread_in_Java
             || continuation_depth != 0 || depth >= max_depth) return FrozenRecovery::Declined;
 
     // Freeze/thaw runs without a Java-to-VM transition: mid-copy frames can be
     // on the carrier and in a chunk at once, so the caller passes either the
     // interrupted PC or a fully verified mounted Java frame's PC.
-    VMNMethod* origin = CodeHeap::findNMethod(sampled_pc);
+    VMNMethod* origin = CodeHeap::findNMethod<DIRECT_ACCESS>(sampled_pc);
     if (origin == nullptr || (!origin->isInterpreter() &&
             (!origin->isNMethod() || origin->level() <= 0))) return FrozenRecovery::Declined;
 
@@ -183,7 +183,7 @@ FrozenRecovery FrozenStackWalker::append(VMThread* thread, const void* sampled_p
                 return FrozenRecovery::Failed;
             }
             const void* pc = stripPointer(reinterpret_cast<const void**>(sp)[-1]);
-            VMNMethod* nm = CodeHeap::findNMethod(pc);
+            VMNMethod* nm = CodeHeap::findNMethod<DIRECT_ACCESS>(pc);
             if (nm == nullptr) return FrozenRecovery::Failed;
             if (nm->isInterpreter()) {
                 uintptr_t fp;
@@ -194,7 +194,7 @@ FrozenRecovery FrozenStackWalker::append(VMThread* thread, const void* sampled_p
                 }
                 VMMethod* method = reinterpret_cast<VMMethod**>(fp)[InterpreterFrame::method_offset];
                 if (method == nullptr) return FrozenRecovery::Failed;
-                jmethodID id = method->validatedId();
+                jmethodID id = method->validatedId<DIRECT_ACCESS>();
                 if (id == JMETHODID_NOT_WALKABLE) return FrozenRecovery::Failed;
                 // The slot holds a pointer into this method's bytecode. Bounding it by the code size
                 // ties it to the Method* above, so a misplaced slot read fails.
