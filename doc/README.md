@@ -42,7 +42,7 @@ All documentation files use **PascalCase** naming (e.g., `BuildSystemGuide.md`).
 - [NativeBuildPlugin](building/NativeBuildPlugin.md) - Native C++ compilation plugin
 - [ReleaseTrain](building/ReleaseTrain.md) - Automated release train: nightly certification, Friday minor release, Slack draft notifications, dd-trace-java bump
 - [SpeedlabBenchmarks](building/SpeedlabBenchmarks.md) - Manual profiling-overhead child pipelines, parent-pipeline artifact handoff, and result checks
-- [TestingGuide](building/TestingGuide.md) - Test tiers, sanitizers, CI layout, integration runtime checks, CStack exclusions, local workflows, and guard parser setup
+- [TestingGuide](building/TestingGuide.md) - Test tiers, shared reliability runner, sanitizers, CI runtime checks, CStack exclusions, local workflows, and guard parser setup
 - [Versioning](building/Versioning.md) - Version computation from git tags
 
 ### Reference

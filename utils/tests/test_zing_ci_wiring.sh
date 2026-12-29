@@ -85,12 +85,13 @@ mkdir -p "$CHAOS_REPO/utils" "$CHAOS_REPO/ddprof-lib/build/libs" "$CHAOS_REPO/dd
 cp "$REPO_ROOT/utils/run-chaos-harness.sh" "$CHAOS_REPO/utils/run-chaos-harness.sh"
 chmod +x "$CHAOS_REPO/utils/run-chaos-harness.sh"
 
-# Fake HotSpot 21 java on PATH that must NOT be chosen for CHAOS_JDK=21-zing.
 cat > "$CHAOS_REPO/bin/java" <<'EOF'
 #!/usr/bin/env bash
-echo 'openjdk version "21.0.3" 2024-04-16' >&2
-echo 'OpenJDK 64-Bit Server VM' >&2
-exit 0
+if [[ $1 == -XshowSettings:properties ]]; then
+  printf '    java.specification.version = %s\n    java.vendor = %s\n' \
+    "${TEST_JAVA_MAJOR:-21}" "${TEST_JAVA_VENDOR:-Ubuntu}" >&2
+fi
+printf 'openjdk version "%s" (%s)\n' "${TEST_JAVA_MAJOR:-21}.0.13.1" "${TEST_JAVA_VENDOR:-Ubuntu}" >&2
 EOF
 chmod +x "$CHAOS_REPO/bin/java"
 
@@ -120,7 +121,66 @@ out=$(PATH="$CHAOS_REPO/bin:/usr/bin:/bin" CHAOS_JDK=21-zing \
 assert_contains "$(cat "$ZING_CALLS")" "--version=21 --dest=$TEMP_DIR/chaos-jdk-dest" "chaos harness calls install-zing.sh despite HotSpot 21 on PATH"
 assert_contains "$out" '21.0.9.0.101' "chaos harness activates Zing java on PATH"
 
-# --- 3. functional-tests.sh Zing branch (x64 & arm64) and invalid TEST_JVM ---
+# --- 3. run-chaos-harness.sh Temurin selection ---
+TEMURIN_HOME="$TEMP_DIR/temurin-21"
+TEMURIN_TRACE="$TEMP_DIR/temurin-downloads"
+export TEMURIN_TRACE
+mkdir -p "$TEMURIN_HOME/bin"
+cat > "$TEMURIN_HOME/bin/java" <<'EOF'
+#!/usr/bin/env bash
+if [[ $1 == -XshowSettings:properties ]]; then
+  printf '    java.specification.version = %s\n    java.vendor = %s\n' \
+    "${TEST_CACHE_MAJOR:-21}" "${TEST_CACHE_VENDOR:-Eclipse Adoptium}" >&2
+fi
+printf 'openjdk version "%s" (cached Temurin)\n' "${TEST_CACHE_MAJOR:-21}.0.3" >&2
+printf 'JAVA_HOME=%s\n' "${JAVA_HOME:-}" >&2
+EOF
+chmod +x "$TEMURIN_HOME/bin/java"
+export TEMURIN_ARCHIVE="$TEMP_DIR/temurin.tar.gz"
+tar -czf "$TEMURIN_ARCHIVE" -C "$TEMP_DIR" "${TEMURIN_HOME##*/}"
+cat > "$CHAOS_REPO/bin/curl" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$TEMURIN_TRACE"
+[[ $3 == 300 && $4 == https://api.adoptium.net/v3/binary/latest/21/ga/linux/*/jdk/hotspot/normal/eclipse && $5 == -o ]] || exit 90
+cp "$TEMURIN_ARCHIVE" "$6"
+EOF
+chmod +x "$CHAOS_REPO/bin/curl"
+
+run_temurin() {
+  PATH="$CHAOS_REPO/bin:/usr/bin:/bin" CURRENT_VERSION='' CHAOS_JDK=21.0.3-tem \
+    CHAOS_WORK_DIR="$TEMP_DIR/chaos-work" CHAOS_JDK_DIR="$1" \
+    bash "$CHAOS_REPO/utils/run-chaos-harness.sh" 10 profiler gmalloc 2>&1
+}
+
+: > "$TEMURIN_TRACE"
+out=$(run_temurin "$TEMURIN_HOME" || true)
+assert_contains "$out" '(cached Temurin)' 'same-major Ubuntu Java is replaced by cached Temurin'
+assert_eq '' "$(<"$TEMURIN_TRACE")" 'valid Temurin cache does not fetch a JDK'
+out=$(cd "$TEMP_DIR" && run_temurin "${TEMURIN_HOME##*/}" || true)
+assert_contains "$out" "JAVA_HOME=$TEMURIN_HOME" 'relative Temurin cache exports an absolute JAVA_HOME for Gradle'
+
+out=$(TEST_JAVA_VENDOR='Eclipse Adoptium' run_temurin "$TEMP_DIR/unused" || true)
+assert_contains "$out" '(Eclipse Adoptium)' 'active Temurin of the requested major is reused'
+assert_eq '' "$(<"$TEMURIN_TRACE")" 'matching active Temurin does not fetch a JDK'
+
+out=$(run_temurin "$TEMP_DIR/downloaded" || true)
+assert_contains "$(<"$TEMURIN_TRACE")" '/binary/latest/21/ga/linux/' 'no cache provisions Temurin of the requested major'
+assert_contains "$out" '(cached Temurin)' 'downloaded Temurin is activated on PATH'
+
+out=$(TEST_CACHE_VENDOR=Ubuntu run_temurin "$TEMURIN_HOME" || true)
+assert_contains "$out" 'FAIL:JDK 21.0.3-tem requires Temurin 21' 'same-major Ubuntu Java is rejected in the Temurin cache'
+out=$(TEST_CACHE_MAJOR=25 run_temurin "$TEMURIN_HOME" || true)
+assert_contains "$out" 'FAIL:JDK 21.0.3-tem requires Temurin 21' 'wrong-major Temurin is rejected in the cache'
+
+printf 'not a tarball' > "$TEMP_DIR/invalid-archive"
+out=$(TEMURIN_ARCHIVE="$TEMP_DIR/invalid-archive" run_temurin "$TEMP_DIR/invalid-download" || true)
+assert_contains "$out" 'FAIL:JDK 21.0.3-tem could not be unpacked' 'an unreadable archive fails before trying to launch Java'
+
+printf 'not a directory' > "$TEMP_DIR/not-a-directory"
+out=$(run_temurin "$TEMP_DIR/not-a-directory" || true)
+assert_contains "$out" 'FAIL:JDK 21.0.3-tem could not be unpacked' 'installation cannot proceed when the destination cannot be created'
+
+# --- 4. functional-tests.sh Zing branch (x64 & arm64) and invalid TEST_JVM ---
 FUNC_REPO="$TEMP_DIR/func-repo"
 mkdir -p "$FUNC_REPO/.gitlab/scripts" "$FUNC_REPO/.github/scripts" "$FUNC_REPO/utils"
 cp "$REPO_ROOT/.gitlab/scripts/functional-tests.sh" "$FUNC_REPO/.gitlab/scripts/functional-tests.sh"
@@ -171,7 +231,7 @@ out=$(cd "$FUNC_REPO" && JAVA_HOME="$ZING_FAKE_HOME" TARGET=linux-x64 TEST_JDK=2
 assert_eq 1 "$rc" "functional-tests rejects unknown TEST_JVM"
 assert_contains "$out" "Unsupported TEST_JVM: bogus" "functional-tests unknown TEST_JVM message"
 
-# --- 4. GitLab Zing jobs exempt cdn.azul.com from Fabric Egress Gateway ---
+# --- 5. GitLab Zing jobs exempt cdn.azul.com from Fabric Egress Gateway ---
 for yml in \
   ".gitlab/build-deploy/.gitlab-ci.yml" \
   ".gitlab/dd-trace-integration/.gitlab-ci.yml" \
@@ -181,7 +241,7 @@ for yml in \
     && pass || fail "$yml missing cdn.azul.com Fabric no-proxy annotation"
 done
 
-# --- 5. GitHub Actions glibc matrices exclude unsupported Zing x sanitizer combos ---
+# --- 6. GitHub Actions glibc matrices exclude unsupported Zing x sanitizer combos ---
 python3 - "$REPO_ROOT/.github/workflows/test_workflow.yml" <<'PY' && pass || fail "test_workflow.yml excludes Zing sanitizers"
 import sys, yaml
 with open(sys.argv[1]) as f:
@@ -193,7 +253,7 @@ for job in ("test-linux-glibc-amd64", "test-linux-glibc-aarch64"):
     assert want <= got, f"{job}: missing {want - got}"
 PY
 
-# --- 6. Zing integration quarantine is signature-narrow ---
+# --- 7. Zing integration quarantine is signature-narrow ---
 QT="$REPO_ROOT/.gitlab/dd-trace-integration/quarantine.txt"
 for cell in glibc-x64-zing glibc-arm64-zing; do
   for scenario in profiler-only tracer-profiler; do
@@ -203,20 +263,20 @@ for cell in glibc-x64-zing glibc-arm64-zing; do
 done
 ! grep -qE '^glibc-\*-zing' "$QT" && pass || fail "quarantine.txt still has a broad glibc-*-zing entry"
 
-# --- 7. Reliability consumers roll chaos reasons up through chaos:summary ---
+# --- 8. Reliability consumers roll chaos reasons up through chaos:summary ---
 for yml in ".gitlab/reliability/.gitlab-ci.yml" ".gitlab/reliability/pr-child.gitlab-ci.yml"; do
   grep -q '^chaos:summary:' "$REPO_ROOT/$yml" \
     && pass || fail "$yml missing chaos:summary aggregator"
 done
 # The aggregator pulls both chaos matrices; the consumers must list only it.
-grep -A 6 '^chaos:summary:' "$REPO_ROOT/.gitlab/reliability/.gitlab-ci.yml" | grep -q 'job: reliability-chaos-amd64' \
+grep -A 6 '^chaos:summary:' "$REPO_ROOT/.gitlab/reliability/.gitlab-ci.yml" | grep 'job: reliability-chaos-amd64' >/dev/null \
   && pass || fail "chaos:summary must need the chaos matrix jobs"
-if grep -A 16 '^notify-slack:' "$REPO_ROOT/.gitlab/reliability/.gitlab-ci.yml" | grep -q 'chaos:summary' \
-  && ! grep -A 16 '^notify-slack:' "$REPO_ROOT/.gitlab/reliability/.gitlab-ci.yml" | grep -q 'reliability-chaos' \
-  && grep -A 18 '^publish-reliability-gh-pages:' "$REPO_ROOT/.gitlab/reliability/.gitlab-ci.yml" | grep -q 'chaos:summary' \
-  && ! grep -A 18 '^publish-reliability-gh-pages:' "$REPO_ROOT/.gitlab/reliability/.gitlab-ci.yml" | grep -q 'reliability-chaos' \
-  && grep -A 20 '^post-reliability-pr-comment:' "$REPO_ROOT/.gitlab/reliability/pr-child.gitlab-ci.yml" | grep -q 'chaos:summary' \
-  && ! grep -A 20 '^post-reliability-pr-comment:' "$REPO_ROOT/.gitlab/reliability/pr-child.gitlab-ci.yml" | grep -q 'reliability-chaos'; then
+if grep -A 16 '^notify-slack:' "$REPO_ROOT/.gitlab/reliability/.gitlab-ci.yml" | grep 'chaos:summary' >/dev/null \
+  && ! grep -A 16 '^notify-slack:' "$REPO_ROOT/.gitlab/reliability/.gitlab-ci.yml" | grep 'reliability-chaos' >/dev/null \
+  && grep -A 18 '^publish-reliability-gh-pages:' "$REPO_ROOT/.gitlab/reliability/.gitlab-ci.yml" | grep 'chaos:summary' >/dev/null \
+  && ! grep -A 18 '^publish-reliability-gh-pages:' "$REPO_ROOT/.gitlab/reliability/.gitlab-ci.yml" | grep 'reliability-chaos' >/dev/null \
+  && grep -A 20 '^post-reliability-pr-comment:' "$REPO_ROOT/.gitlab/reliability/pr-child.gitlab-ci.yml" | grep 'chaos:summary' >/dev/null \
+  && ! grep -A 20 '^post-reliability-pr-comment:' "$REPO_ROOT/.gitlab/reliability/pr-child.gitlab-ci.yml" | grep 'reliability-chaos' >/dev/null; then
   pass
 else
   fail "reliability consumers must need chaos:summary instead of both chaos matrices"
