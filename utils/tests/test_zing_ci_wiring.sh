@@ -85,7 +85,6 @@ mkdir -p "$CHAOS_REPO/utils" "$CHAOS_REPO/ddprof-lib/build/libs" "$CHAOS_REPO/dd
 cp "$REPO_ROOT/utils/run-chaos-harness.sh" "$CHAOS_REPO/utils/run-chaos-harness.sh"
 chmod +x "$CHAOS_REPO/utils/run-chaos-harness.sh"
 
-# Same-major Ubuntu Java must not satisfy an explicit Zing or Temurin request.
 cat > "$CHAOS_REPO/bin/java" <<'EOF'
 #!/usr/bin/env bash
 if [[ $1 == -XshowSettings:properties ]]; then
@@ -122,7 +121,7 @@ out=$(PATH="$CHAOS_REPO/bin:/usr/bin:/bin" CHAOS_JDK=21-zing \
 assert_contains "$(cat "$ZING_CALLS")" "--version=21 --dest=$TEMP_DIR/chaos-jdk-dest" "chaos harness calls install-zing.sh despite HotSpot 21 on PATH"
 assert_contains "$out" '21.0.9.0.101' "chaos harness activates Zing java on PATH"
 
-# --- 3. Temurin chaos cells reject Ubuntu Java even at the requested major ---
+# --- 3. run-chaos-harness.sh Temurin selection ---
 TEMURIN_HOME="$TEMP_DIR/temurin-21"
 TEMURIN_TRACE="$TEMP_DIR/temurin-downloads"
 export TEMURIN_TRACE

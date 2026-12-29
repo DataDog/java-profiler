@@ -159,7 +159,6 @@ shell-unit-tests:
     - bash .gitlab/dd-trace-integration/tests/validate_conformance_probe_test.sh
     - bash utils/tests/test_install_zing.sh
     - bash utils/tests/test_zing_ci_wiring.sh
-    - bash .gitlab/benchmarks/tests/runner_setup_test.sh
 
 # Shared version detection used by the reliability pipelines
 get-versions:

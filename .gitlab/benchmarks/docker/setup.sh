@@ -1,14 +1,15 @@
 #!/bin/bash
-# Copyright 2026, Datadog, Inc.
+
 set -e
 set -x
 
-apt-get update
-# Inline chaos builds compile ddprof's debug native library through Gradle.
-# Distro packages keep the plot dependencies on Ubuntu's managed Python.
-DEBIAN_FRONTEND=noninteractive apt-get install -y wget curl zip unzip time maven jq git \
-    build-essential libjemalloc-dev libstdc++6 libtcmalloc-minimal4 python3-numpy python3-matplotlib
-rm -rf /var/lib/apt/lists/*
+# python3-* replace pip, which refuses system-wide installs on Ubuntu 24.04.
+apt update && apt install -y wget curl zip unzip time maven jq git libjemalloc-dev libtcmalloc-minimal4 \
+    build-essential python3-numpy python3-matplotlib
+
+# debug output
+#echo $JAVA_HOME
+#mvn -version
 
 # retrieve the standard benchmark apps
 mkdir -p /var/lib/benchmarks

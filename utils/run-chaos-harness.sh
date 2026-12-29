@@ -15,8 +15,9 @@
 #   antagonists: comma-separated antagonist names; overrides the config default
 #
 # Env vars:
-#   CHAOS_JDK        sdkman-style major/vendor (e.g. 21.0.3-tem) or Zing tag
-#                     (17-zing, 21-zing). Adoptium serves the latest patch of the major.
+#   CHAOS_JDK        JDK to run with: Temurin (e.g. 21.0.3-tem) or Zing (17-zing,
+#                     21-zing). For Temurin only the major counts: a download gets
+#                     the latest release of that major, not the exact version.
 #                     If unset, uses whatever `java` is already on PATH.
 #   CHAOS_JDK_DIR     where to install a downloaded JDK (default: under
 #                     CHAOS_WORK_DIR; set to a persistent path to cache across runs).
@@ -45,7 +46,8 @@ mkdir -p "${WORK_DIR}"
 echo "Chaos run: runtime=${RUNTIME}s config=${CONFIG} allocator=${ALLOCATOR}"
 
 # --- JDK resolution ---------------------------------------------------------
-# Use the JVM properties because Ubuntu and Temurin can report the same major.
+# True if the given java is Temurin (vendor "Eclipse Adoptium") of JDK_MAJOR.
+# The major alone is not enough: Ubuntu's own OpenJDK 21 would pass for Temurin 21.
 requested_temurin() {
   local properties
   properties=$("$1" -XshowSettings:properties -version 2>&1) || return 1

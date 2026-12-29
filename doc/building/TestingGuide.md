@@ -310,8 +310,6 @@ runs `memory_trend_check.py` to detect upward memory trends.
 under test and runs the `ddprof-stresstest` chaos harness (`src/chaos`) under
 continuous antagonist load. Matrix: `profiler` / `profiler+tracer` × `gmalloc` /
 `jemalloc` / `tcmalloc` × `CHAOS_JDK` (`21.0.3-tem`, `25.0.3-tem`, `21-zing`).
-The `-tem` cells require Eclipse Adoptium and the requested major, not the literal
-patch in the label. The harness downloads the latest Temurin patch if needed.
 
 Antagonists are implemented in `ddprof-stresstest/src/chaos/java/com/datadoghq/profiler/chaos/`
 and selected by name in `Main.create()`. The default set is defined in
@@ -353,8 +351,6 @@ Before updating the pins together:
 - On each native architecture, run scheduled and opt-in PR chaos against the
   candidate digest. The opt-in run must build `chaos.jar` inline from a clean
   checkout.
-- Verify Zing 21 starts with the system C++ runtime and each Temurin cell logs the
-  intended JVM vendor and major.
 - Run the separate JIT and memory workloads on the same candidate digests. Confirm
   the matching native ddprof library loaded and require an explicit memory trend
   verdict; a green job alone is not evidence of either.
