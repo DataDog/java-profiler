@@ -58,7 +58,7 @@ static void appendCie(std::vector<uint8_t>& buf) {
     put8(buf, 0);     // null terminator
     put8(buf, 4);     // code_align = 4 (LEB128)
     put8(buf, 0x78);  // data_align = -8 (SLEB128: 0x78)
-    put8(buf, 30);    // return address column = 30 (lr)
+    put8(buf, static_cast<uint8_t>(DW_REG_PC));  // return address column
     put8(buf, 0);     // augmentation data length = 0 (LEB128)
 }
 
@@ -138,6 +138,97 @@ static std::unique_ptr<FrameDesc, decltype(&free)> parseInstructionRows(
     DwarfParser parser("native-clock", base, base, buf.size());
     count = parser.count();
     return {parser.table(), &free};
+}
+
+TEST(DwarfEhFrame, SignalFrameCieUsesDeclaredReturnAddressColumn) {
+    // A signal-frame CIE can declare a separate PC column (e.g. 32 on arm64) while
+    // saving the ABI return-address register (x30/rip) in its own slot.
+    auto parseCustomCie = [](uint8_t version, uint8_t return_col,
+                             const std::vector<uint8_t>& cie_rules,
+                             const std::vector<uint8_t>& fde_rules,
+                             bool indexed, int& count) -> std::unique_ptr<FrameDesc, decltype(&free)> {
+        std::vector<uint8_t> cie_body;
+        put32(cie_body, 0);          // cie_id
+        put8(cie_body, version);
+        put8(cie_body, 'z');
+        put8(cie_body, 'S');         // signal frame
+        put8(cie_body, 0);
+        put8(cie_body, 4);           // code_align = 4
+        put8(cie_body, 0x78);        // data_align = -8
+        put8(cie_body, return_col);  // single-byte ubyte (v1) or 1-byte ULEB128 (v3, < 128)
+        put8(cie_body, 0);           // augmentation data length
+        cie_body.insert(cie_body.end(), cie_rules.begin(), cie_rules.end());
+
+        std::vector<uint8_t> buf;
+        put32(buf, static_cast<uint32_t>(cie_body.size()));
+        buf.insert(buf.end(), cie_body.begin(), cie_body.end());
+        uint32_t fde_offset = static_cast<uint32_t>(buf.size());
+        put32(buf, 13 + static_cast<uint32_t>(fde_rules.size()));
+        put32(buf, fde_offset + 4);
+        put32(buf, 0);
+        put32(buf, 256);
+        put8(buf, 0);
+        buf.insert(buf.end(), fde_rules.begin(), fde_rules.end());
+        appendTerminator(buf);
+        if (indexed) {
+            auto image = buildEhFrameHdrImage(buf, {fde_offset});
+            const char* base = reinterpret_cast<const char*>(image.data());
+            DwarfParser parser("signal-cie", base, base, image.size(),
+                               DwarfParser::EhFrameHdrTag{}, base + image.size());
+            count = parser.count();
+            return {parser.table(), &free};
+        }
+        const char* base = reinterpret_cast<const char*>(buf.data());
+        DwarfParser parser("signal-cie", base, base, buf.size());
+        count = parser.count();
+        return {parser.table(), &free};
+    };
+
+    const uint8_t abi_pc = static_cast<uint8_t>(DW_REG_PC);
+    const uint8_t custom_col = 32;  // AArch64 DWARF PC column (< 64)
+    const uint8_t high_col = 96;    // extended column (>= 64)
+    for (bool indexed : {false, true}) {
+        for (uint8_t version : {uint8_t(1), uint8_t(3)}) {
+            SCOPED_TRACE(testing::Message() << (indexed ? "indexed" : "linear") << " v" << int(version));
+            // Separate ABI LR save (-8) and declared column 32 save (-32); column 32 must win.
+            int count;
+            auto rows = parseCustomCie(version, custom_col,
+                                       {uint8_t(0x80 | abi_pc), 1, uint8_t(0x80 | custom_col), 4},
+                                       {0x41}, indexed, count);
+            ASSERT_GE(count, 1);
+            EXPECT_EQ(FrameDesc::FLAG_SIGNAL_FRAME, rows.get()[0].flags);
+            EXPECT_EQ(static_cast<u32>(DW_REG_SP), rows.get()[0].cfa & 0xff);
+            EXPECT_EQ(-32, rows.get()[0].pc_off);
+
+            // Without a rule for column 32, saving the ABI column must not supply the PC.
+            rows = parseCustomCie(version, custom_col, {uint8_t(0x80 | abi_pc), 1}, {0x41}, indexed, count);
+            ASSERT_GE(count, 1);
+            EXPECT_EQ(static_cast<u32>(DW_REG_INVALID), rows.get()[0].cfa & 0xff);
+
+            // same_value and val_expression on a non-ABI column must stop, while restore recovers the CIE slot.
+            rows = parseCustomCie(
+                version, custom_col,
+                {uint8_t(0x80 | custom_col), 4},
+                {0x41, 0x08, custom_col, 0x41,                          // DW_CFA_same_value(32)
+                 uint8_t(0xc0 | custom_col), 0x41,                      // DW_CFA_restore(32)
+                 0x16, custom_col, 2, uint8_t(0x70 + abi_pc), 0, 0x41}, // DW_CFA_val_expression(32, breg<abi_pc> 0)
+                indexed, count);
+            ASSERT_GE(count, 4);
+            EXPECT_EQ(-32, rows.get()[0].pc_off);
+            EXPECT_EQ(static_cast<u32>(DW_REG_INVALID), rows.get()[1].cfa & 0xff);
+            EXPECT_EQ(static_cast<u32>(DW_REG_SP), rows.get()[2].cfa & 0xff);
+            EXPECT_EQ(-32, rows.get()[2].pc_off);
+            EXPECT_EQ(static_cast<u32>(DW_REG_INVALID), rows.get()[3].cfa & 0xff);
+
+            // High ULEB128 column (>= 64) via DW_CFA_offset_extended ignores the ABI column rule.
+            rows = parseCustomCie(version, high_col,
+                                  {uint8_t(0x80 | abi_pc), 1, 0x05, high_col, 5},
+                                  {0x41}, indexed, count);
+            ASSERT_GE(count, 1);
+            EXPECT_EQ(static_cast<u32>(DW_REG_SP), rows.get()[0].cfa & 0xff);
+            EXPECT_EQ(-40, rows.get()[0].pc_off);
+        }
+    }
 }
 
 TEST(DwarfEhFrame, RestoreUsesCieDefinedReturnAddressRule) {
@@ -727,7 +818,7 @@ static void appendCieWithCodeAlign(std::vector<uint8_t>& buf, uint8_t code_align
     put8(buf, 0);            // empty augmentation string
     put8(buf, code_align);   // code_align (LEB128, fits in one byte for the values used here)
     put8(buf, 0x78);         // data_align = -8 (SLEB128)
-    put8(buf, 30);           // return address column
+    put8(buf, static_cast<uint8_t>(DW_REG_PC));  // return address column
 }
 
 // Append an FDE (no augmentation, so no aug-data-length byte) referencing the CIE at
@@ -913,7 +1004,7 @@ static uint32_t appendCie(std::vector<uint8_t>& buf, const CieSpec& spec) {
     put8(body, spec.code_align);  // code_align (LEB128, one byte for the values used here)
     uint32_t len_through_code_align = static_cast<uint32_t>(body.size());
     put8(body, 0x78);             // data_align = -8 (SLEB128)
-    put8(body, 30);               // return address column
+    put8(body, static_cast<uint8_t>(DW_REG_PC));  // return address column
     if (spec.z_augmentation) {
         put8(body, 0);  // augmentation data length
     }
@@ -2693,7 +2784,7 @@ static uint32_t appendCieWithLebs(std::vector<uint8_t>& buf, const std::vector<u
     put8(buf, 0);    // empty augmentation string
     buf.insert(buf.end(), code_align.begin(), code_align.end());
     buf.insert(buf.end(), data_align.begin(), data_align.end());
-    put8(buf, 30);   // return address column
+    put8(buf, static_cast<uint8_t>(DW_REG_PC));  // return address column
     return offset;
 }
 

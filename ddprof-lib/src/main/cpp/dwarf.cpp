@@ -382,13 +382,17 @@ DwarfParser::CieInfo DwarfParser::parseCie() {
   cie.code_align = code_align;
   cie.data_align = data_align;
 
-  // Consume the return-address column and optional augmentation block to
-  // locate the CIE's initial rules. Register columns remain architecture-based.
+  // Read the CIE's return-address column and skip any augmentation data before
+  // parsing the CIE's initial rules.
   if (version == 1) {
-    if (!skipBytes(1, cie_end)) return cie;
+    if (cie_end - _ptr < 1) return cie;
+    cie.return_register = get8();
   } else {
-    u32 return_register;
-    if (!getLeb(cie_end, return_register)) return cie;
+    if (!getLeb(cie_end, cie.return_register)) return cie;
+  }
+  if (cie.return_register != DW_REG_PC) {
+    // Only the ABI return-address register has an implicit initial location (CFA-8 or LR).
+    cie.initial.pc_off = DW_PC_UNTRACKED;
   }
   if (cie.has_z_augmentation) {
     u32 augmentation_size;
@@ -488,6 +492,8 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
   }
   const u32 code_align = cie.code_align;
   const int data_align = cie.data_align;
+  const u32 return_reg = cie.return_register;
+  const bool abi_return_reg = (return_reg == DW_REG_PC);
   const u32 record_flags = recordFlags(cie);
 
   const bool has_base_prev = _prev != NULL && _count > 0;
@@ -550,21 +556,17 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         if (!getLeb(end, reg)) {
           return discardTruncatedRecord(rollback);
         }
-        switch (reg) {
-        case DW_REG_FP: {
+        if (reg == DW_REG_FP || reg == return_reg) {
           u32 off;
           if (!getLeb(end, off)) return discardTruncatedRecord(rollback);
-          if (!scaleOffset(off, data_align, fp_off)) return discardRecord(rollback);
-          break;
-        }
-        case DW_REG_PC: {
-          u32 off;
-          if (!getLeb(end, off)) return discardTruncatedRecord(rollback);
-          if (!scaleOffset(off, data_align, pc_off)) return discardRecord(rollback);
-          pc_expr = 0;
-          break;
-        }
-        default:
+          int scaled;
+          if (!scaleOffset(off, data_align, scaled)) return discardRecord(rollback);
+          if (reg == DW_REG_FP) fp_off = scaled;
+          if (reg == return_reg) {
+            pc_off = scaled;
+            pc_expr = 0;
+          }
+        } else {
           if (!skipLeb(end)) return discardTruncatedRecord(rollback);
         }
         break;
@@ -572,15 +574,17 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
       case DW_CFA_restore_extended:
       case DW_CFA_same_value: {
         // Restore takes the CIE's rule, which can be a non-default slot; same_value
-        // means "as on entry", which leaves the return address in LR on aarch64.
+        // means "as on entry", which only the ABI return-address register can represent.
         u32 reg;
         if (!getLeb(end, reg)) {
           return discardTruncatedRecord(rollback);
         }
         if (reg == DW_REG_FP) {
           fp_off = op == DW_CFA_restore_extended ? cie.initial.fp_off : DW_SAME_FP;
-        } else if (reg == DW_REG_PC) {
-          pc_off = op == DW_CFA_restore_extended ? cie.initial.pc_off : INITIAL_PC_OFFSET;
+        }
+        if (reg == return_reg) {
+          pc_off = op == DW_CFA_restore_extended ? cie.initial.pc_off
+                                                 : (abi_return_reg ? INITIAL_PC_OFFSET : DW_PC_UNTRACKED);
           pc_expr = op == DW_CFA_restore_extended ? cie.initial.pc_expr : 0;
         }
         break;
@@ -590,7 +594,8 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         if (!getLeb(end, reg)) return discardTruncatedRecord(rollback);
         if (reg == DW_REG_FP) {
           fp_off = DW_SAME_FP;
-        } else if (reg == DW_REG_PC) {
+        }
+        if (reg == return_reg) {
           // An undefined return address marks the outermost frame: no caller to unwind to.
           pc_off = DW_PC_UNTRACKED;
           pc_expr = 0;
@@ -602,7 +607,7 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         if (!getLeb(end, reg) || !skipLeb(end)) {
           return discardTruncatedRecord(rollback);
         }
-        if (reg == DW_REG_PC) {
+        if (reg == return_reg) {
           pc_off = DW_PC_UNTRACKED;
           pc_expr = 0;
         }
@@ -668,7 +673,7 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         if (!getLeb(end, reg) || !getLeb(end, len) || !skipBytes(len, end)) {
           return discardTruncatedRecord(rollback);
         }
-        if (reg == DW_REG_PC) {
+        if (reg == return_reg) {
           pc_off = DW_PC_UNTRACKED;
           pc_expr = 0;
         }
@@ -679,21 +684,17 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         if (!getLeb(end, reg)) {
           return discardTruncatedRecord(rollback);
         }
-        switch (reg) {
-        case DW_REG_FP: {
+        if (reg == DW_REG_FP || reg == return_reg) {
           int off;
           if (!getSLeb(end, off)) return discardTruncatedRecord(rollback);
-          if (!scaleOffset(off, data_align, fp_off)) return discardRecord(rollback);
-          break;
-        }
-        case DW_REG_PC: {
-          int off;
-          if (!getSLeb(end, off)) return discardTruncatedRecord(rollback);
-          if (!scaleOffset(off, data_align, pc_off)) return discardRecord(rollback);
-          pc_expr = 0;
-          break;
-        }
-        default:
+          int scaled;
+          if (!scaleOffset(off, data_align, scaled)) return discardRecord(rollback);
+          if (reg == DW_REG_FP) fp_off = scaled;
+          if (reg == return_reg) {
+            pc_off = scaled;
+            pc_expr = 0;
+          }
+        } else {
           if (!skipLeb(end)) return discardTruncatedRecord(rollback);
         }
         break;
@@ -720,7 +721,7 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
       case DW_CFA_val_offset_sf: {
         u32 reg;
         if (!getLeb(end, reg) || !skipLeb(end)) return discardTruncatedRecord(rollback);
-        if (reg == DW_REG_PC) {
+        if (reg == return_reg) {
           pc_off = DW_PC_UNTRACKED;
           pc_expr = 0;
         }
@@ -730,9 +731,16 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         const char *reg_start = _ptr;
         u32 reg;
         if (!getLeb(end, reg)) return discardTruncatedRecord(rollback);
-        if (reg != DW_REG_PC) {
+        if (reg != return_reg) {
           u32 len;
           if (!getLeb(end, len) || !skipBytes(len, end)) return discardTruncatedRecord(rollback);
+          break;
+        }
+        if (!abi_return_reg) {
+          u32 len;
+          if (!getLeb(end, len) || !skipBytes(len, end)) return discardTruncatedRecord(rollback);
+          pc_off = DW_PC_UNTRACKED;
+          pc_expr = 0;
           break;
         }
 
@@ -781,25 +789,29 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
       if (!getLeb(end, off)) {
         return discardTruncatedRecord(rollback);
       }
-      switch (op & 0x3f) {
-      case DW_REG_FP:
-        if (!scaleOffset(off, data_align, fp_off)) return discardRecord(rollback);
-        break;
-      case DW_REG_PC:
-        if (!scaleOffset(off, data_align, pc_off)) return discardRecord(rollback);
-        pc_expr = 0;
-        break;
+      u32 reg = op & 0x3f;
+      if (reg == DW_REG_FP || reg == return_reg) {
+        int scaled;
+        if (!scaleOffset(off, data_align, scaled)) return discardRecord(rollback);
+        if (reg == DW_REG_FP) fp_off = scaled;
+        if (reg == return_reg) {
+          pc_off = scaled;
+          pc_expr = 0;
+        }
       }
       break;
     }
-    case DW_CFA_restore:
-      if ((op & 0x3f) == DW_REG_FP) {
+    case DW_CFA_restore: {
+      u32 reg = op & 0x3f;
+      if (reg == DW_REG_FP) {
         fp_off = cie.initial.fp_off;
-      } else if ((op & 0x3f) == DW_REG_PC) {
+      }
+      if (reg == return_reg) {
         pc_off = cie.initial.pc_off;
         pc_expr = cie.initial.pc_expr;
       }
       break;
+    }
     }
   }
 

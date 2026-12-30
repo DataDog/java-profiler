@@ -150,6 +150,7 @@ class DwarfParser {
     struct CieInfo {
         u32 code_align;
         int data_align;
+        u32 return_register;
         bool has_z_augmentation;
         // The augmentation string contains 'S': the FDEs referencing this CIE
         // describe signal frames, whose return-address column is the exact
@@ -170,7 +171,8 @@ class DwarfParser {
     };
 
     static CieInfo defaultCieInfo() {
-        return CieInfo{static_cast<u32>(sizeof(instruction_t)), -static_cast<int>(sizeof(void*)), false, false, false,
+        return CieInfo{static_cast<u32>(sizeof(instruction_t)), -static_cast<int>(sizeof(void*)),
+                       static_cast<u32>(DW_REG_PC), false, false, false,
                        {DW_REG_SP, EMPTY_FRAME_SIZE, DW_SAME_FP, INITIAL_PC_OFFSET, 0}};
     }
 
