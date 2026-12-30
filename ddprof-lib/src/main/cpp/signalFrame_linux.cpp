@@ -46,6 +46,7 @@ const void* SignalFrame::kernelRestorer(int signo, const void* handler) {
 SignalFrame::Result SignalFrame::decode(const void* pc, uintptr_t sp, uintptr_t bottom,
                                         const CodeCache* library, SignalFrame& result) {
 #ifdef __aarch64__
+    if ((reinterpret_cast<uintptr_t>(pc) & 3) != 0) return Result::NOT_SIGNAL;
     auto* ip = const_cast<uint32_t*>(static_cast<const uint32_t*>(pc));
     // Outside the vDSO, decode only at the restorer the kernel reports for our handlers (musl's
     // __restore_rt), comparing before any read: reading code at every native pc costs a cache

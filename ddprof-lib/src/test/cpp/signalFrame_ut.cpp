@@ -447,6 +447,25 @@ TEST_F(SignalFrameTest, UnreadableCodeAtTheTrustedRestorerIsNotASignalFrame) {
                                       reinterpret_cast<uintptr_t>(stack.data() + stack.size()), nullptr, result));
     }
 }
+
+TEST_F(SignalFrameTest, UnalignedVdsoPcIsRejectedWithoutReadingCode) {
+    ScopedSafeAccessHandler handler("SignalFrameTest.UnalignedVdsoPcIsRejectedWithoutReadingCode");
+    GuardedPage page;
+    ASSERT_TRUE(page.ok());
+    const char* guard = static_cast<const char*>(page.guardStart());
+    CodeCache vdso("[vdso]", -1, guard, guard + 16);
+    alignas(16) SignalStack stack{};
+    savedContext(stack);
+    uintptr_t sp = reinterpret_cast<uintptr_t>(stack.data());
+    uintptr_t bottom = reinterpret_cast<uintptr_t>(stack.data() + stack.size());
+    SignalFrame result{};
+    long long faults = Counters::getCounter(SAFEFETCH_FAILED);
+    for (int misalignment : {1, 2, 3}) {
+        EXPECT_EQ(SignalFrame::Result::NOT_SIGNAL,
+                  SignalFrame::decode(guard + misalignment, sp, bottom, &vdso, result));
+    }
+    EXPECT_EQ(faults, Counters::getCounter(SAFEFETCH_FAILED)) << "unaligned pcs must not read code";
+}
 } // namespace
 #else
 TEST(SignalFrameTest, UnsupportedAbiDoesNotProbeOrChangeOutput) {
