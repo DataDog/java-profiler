@@ -6,7 +6,8 @@
 HERE="$( cd "$( dirname "${BASH_SOURCE[0]}" )" >/dev/null 2>&1 && pwd )"
 ROOT="$( cd "${HERE}/../.." >/dev/null 2>&1 && pwd )"
 
-if [[ "${CI_PIPELINE_SOURCE:-}" == parent_pipeline ]]; then
+if [[ "${1:-}" == --require-chaos-jar ]]; then
+    shift
     # Reject an incomplete handoff before the standalone runner can build inline.
     jar="${ROOT}/ddprof-stresstest/build/libs/chaos.jar"
     if [[ ! -f "$jar" || ! -s "$jar" ]]; then

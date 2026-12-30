@@ -336,8 +336,11 @@ See `Main.create()` for the complete list (`bounded-pool`, `context-hop`,
 `consumer-group`, `hidden-class-churn`, `direct-memory`, `weakref-wave`, `dump-storm`,
 `reapply-context-value`, `reference-chain-leak`, ...).
 
-Failure criterion: a non-zero exit code (JVM crash), captured as an `hs_err.log`
-artifact. Crashes are also reported to Slack.
+A non-zero harness exit fails the cell. Check `err.log`, and check `hs_err.log` if
+Java produced one. If `chaos:build` fails, check the producer log for cells that
+never started. Scheduled results go to Slack; PR results go to the PR comment.
+
+If the JAR artifact has expired, rerun the producer before retrying a chaos cell.
 
 No sanitizers are used. Tier 4 catches races that require hours at production-scale
 concurrency to trigger with meaningful probability.

@@ -236,7 +236,7 @@ exit "$TASK_EXIT"
         self.assertTrue(jar.is_file())
         self.assertEqual(result.returncode, 23, result.stderr)
 
-    def cell(self, arch, artifact=None, source='parent_pipeline', *, directory=False):
+    def cell(self, arch, artifact=None, source='parent_pipeline', *, directory=False, caller='pr'):
         repo = Path(tempfile.mkdtemp(dir=self.work))
         for script in ('.gitlab/reliability/chaos_check.sh', 'utils/run-chaos-harness.sh'):
             target = repo / script
@@ -288,18 +288,26 @@ echo "$ARCH" > workload.calls
         self.executable(repo / 'bin/rm', '[[ "$*" == "-rf /tmp/ddprof_root" ]] || exec /bin/rm "$@"')
         for cmd in ('curl', 'mvn', 'wget', 'java'):
             self.executable(repo / 'bin' / cmd, f'echo "unexpected {cmd}" >> unexpected.calls; exit 99')
-        job = CHILD['.reliability_chaos_pr_job']
-        runtime = json.loads(fields(fields(job)['variables'])['RUNTIME'])
-        result = run_script(job, repo, CI_PIPELINE_SOURCE=source, CHAOS_JDK='21-zing',
+        pr = CHILD['.reliability_chaos_pr_job']
+        runtime = json.loads(fields(fields(pr)['variables'])['RUNTIME'])
+        job = {
+            'pr': pr,
+            'schedule': load('.gitlab/reliability/.gitlab-ci.yml')['.reliability_chaos_job'],
+            'local': 'script:\n  - .gitlab/reliability/chaos_check.sh "$RUNTIME" "$CONFIG" "$ALLOCATOR"',
+        }[caller]
+        env = {} if source is None else {'CI_PIPELINE_SOURCE': source}
+        result = run_script(job, repo, CHAOS_JDK='21-zing',
                             ARCH=arch, ALLOCATOR='gmalloc', CONFIG='profiler+tracer', RUNTIME=runtime,
-                            PATH=f"{repo / 'bin'}:{os.environ['PATH']}", FIXTURE=str(self.fixture), CHAOS_WORK_DIR=str(work))
+                            PATH=f"{repo / 'bin'}:{os.environ['PATH']}", FIXTURE=str(self.fixture),
+                            CHAOS_WORK_DIR=str(work), **env)
         self.assertFalse((repo / 'unexpected.calls').exists())
         return result, repo
 
     def test_invalid_artifact_fails_before_harness_on_both_arches(self):
-        for arch, (artifact, directory) in itertools.product(ARCHES, [(None, False), (b'', False), (None, True)]):
-            with self.subTest(arch=arch, artifact=artifact, directory=directory):
-                result, repo = self.cell(arch, artifact, directory=directory)
+        invalid = [(None, False), (b'', False), (None, True)]
+        for arch, (artifact, directory), source in itertools.product(ARCHES, invalid, ('parent_pipeline', None)):
+            with self.subTest(arch=arch, artifact=artifact, directory=directory, source=source):
+                result, repo = self.cell(arch, artifact, source=source, directory=directory)
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertEqual((repo / 'err.log').read_text(), f'FAIL:{ARTIFACT_REASON}\n')
                 self.assertEqual((repo / 'out.log').read_text(), '')
@@ -323,10 +331,11 @@ echo "$ARCH" > workload.calls
                                  f'CHAOS_RESULT_profiler_tracer_gmalloc_{arch}_21_zingXchaos=pass\n')
 
     def test_inline_fallback_still_works_outside_pr_child(self):
-        for source in ('schedule', ''):
-            with self.subTest(source=source):
-                result, repo = self.cell('amd64', source=source)
-                self.assertEqual(result.returncode, 0, (repo / 'err.log').read_text())
+        for caller, source in (('schedule', 'schedule'), ('local', None)):
+            with self.subTest(caller=caller):
+                result, repo = self.cell('amd64', source=source, caller=caller)
+                stderr = result.stderr if caller == 'local' else (repo / 'err.log').read_text()
+                self.assertEqual(result.returncode, 0, stderr)
                 self.assertEqual((repo / 'gradle.calls').read_text(), 'inline\n')
                 self.assertEqual((repo / 'workload.calls').read_text(), 'amd64\n')
 
