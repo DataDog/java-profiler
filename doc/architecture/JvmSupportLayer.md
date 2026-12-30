@@ -197,9 +197,12 @@ walker, with raw `Method*` frames, and with lazy jmethodID resolution.
 
 Native DWARF steps are shared by `StackWalker::walkDwarf` and the VM walker
 through `dwarfStep.inline.h`. An FDE starts from the CFA, FP and return-address
-rules of its CIE's initial instructions. When the CIE sets no return-address
-rule, the return address is in LR on arm64, and PLT leaf descriptors use the
-same rule. Compact and
+rules of its CIE's initial instructions, tracking the CIE's declared
+return-address column. A non-ABI return-address column (such as arm64 column 32
+in a signal-frame CIE) starts untracked until an offset rule locates it, so a
+separate `x30` save cannot override the interrupted PC. When an ABI CIE sets no
+return-address rule, the return address is in LR on arm64, and PLT leaf
+descriptors use the same rule. Compact and
 extended `DW_CFA_restore` for FP or the return address restore the CIE-defined
 rule, including a non-default stack offset;
 `DW_CFA_same_value` also keeps the return address in LR, as does a
@@ -220,7 +223,9 @@ unrelated instructions and fixed FP/LR saves. Continuation-entry spills use
 their separate entry-phase decoder before ordinary compiled-frame dispatch.
 C1 object-arraycopy has a second live save area around its subtype-check call.
 Matching pair pops on both paths of the following result branch establish the
-additional 16 bytes; the branch-target probe is bounded to 1,024 bytes.
+additional 16 bytes; the branch-target window is bounded to 1,024 bytes, and
+the remaining 16-byte outer save is also recognized when interrupted at the
+result branch or at either branch's pending pop.
 
 Interrupted arm64 JNI wrappers use their generated register-save phases rather
 than the complete frame size. Before the local-storage subtraction, only the
