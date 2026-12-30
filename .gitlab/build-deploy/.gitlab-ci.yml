@@ -364,9 +364,7 @@ functional:arm64-zing-jdk17:
 # reliability jobs can pull it as an artifact instead of compiling inline.
 # Schedule-only because reliability cells are schedule-only.
 chaos:build:
-  extends:
-    - .retry-config
-    - .cache-config-pull
+  extends: .chaos-build
   stage: stresstest
   needs:
     - job: prepare:start
@@ -375,18 +373,6 @@ chaos:build:
     - if: '$CI_PIPELINE_SOURCE == "schedule"'
       when: always
     - when: never
-  tags: [ "arch:amd64" ]
-  image: ${BUILD_IMAGE_X64_GLIBC}
-  script:
-    - |
-      if [ -z "${JAVA_HOME}" ] || [ ! -x "${JAVA_HOME}/bin/java" ]; then
-        export JAVA_HOME=~/.sdkman/candidates/java/current
-      fi
-    - ./gradlew :ddprof-stresstest:chaosJar -q
-  artifacts:
-    paths:
-      - ddprof-stresstest/build/libs/chaos.jar
-    expire_in: 1 day
 
 build-artifact:
   extends: .cache-config-pull

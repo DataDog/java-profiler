@@ -311,6 +311,14 @@ under test and runs the `ddprof-stresstest` chaos harness (`src/chaos`) under
 continuous antagonist load. Matrix: `profiler` / `profiler+tracer` × `gmalloc` /
 `jemalloc` / `tcmalloc` × `CHAOS_JDK` (`21.0.3-tem`, `25.0.3-tem`, `21-zing`).
 
+Scheduled and PR `chaos:build` jobs share the recipe in `.gitlab/common.yml` and
+use the same amd64 Temurin 21 build image. The PR child builds `chaos.jar` from
+its own checkout for both chaos matrices. Non-chaos jobs do not download it.
+
+The PR chaos jobs fail before launching the harness if the artifact is missing or
+empty. `CHAOS_JDK` selects the workload JVM, not the build JVM. The PR jobs still
+get the ddprof snapshot version from `get-versions` and download it from Maven.
+
 Antagonists are implemented in `ddprof-stresstest/src/chaos/java/com/datadoghq/profiler/chaos/`
 and selected by name in `Main.create()`. The default set is defined in
 `utils/run-chaos-harness.sh` (`DEFAULT_ANTAGONISTS`); `trace-context` is only included
@@ -328,11 +336,37 @@ See `Main.create()` for the complete list (`bounded-pool`, `context-hop`,
 `consumer-group`, `hidden-class-churn`, `direct-memory`, `weakref-wave`, `dump-storm`,
 `reapply-context-value`, `reference-chain-leak`, ...).
 
-Failure criterion: a non-zero exit code (JVM crash), captured as an `hs_err.log`
-artifact. Crashes are also reported to Slack.
+A non-zero harness exit fails the cell. Check `err.log`, and check `hs_err.log` if
+Java produced one. If `chaos:build` fails, check the producer log for cells that
+never started. Scheduled failures go to Slack; PR results go to the PR comment.
+
+If the JAR artifact has expired, rerun the producer before retrying a chaos cell.
 
 No sanitizers are used. Tier 4 catches races that require hours at production-scale
 concurrency to trigger with meaningful probability.
+
+### Shared reliability runner
+
+Scheduled and opt-in PR reliability jobs use the same architecture-specific
+[image pins](../../.gitlab/benchmarks/images.yml). The upstream JDK configuration also
+references the amd64 pin. Speedlab uses separate images.
+
+The Ubuntu 24.04 recipe installs `build-essential` for inline chaos builds, along
+with the system C++ runtime, allocator libraries and Python plotting packages.
+A recipe change alone does not change the images CI runs.
+
+Before updating the pins together:
+
+- Build `benchmarks-amd64` and `benchmarks-arm64` with `rebuild-images`. Verify the
+  signature for each exact digest; a proposed pin does not establish signing success.
+- On each native architecture, run scheduled and opt-in PR chaos against the
+  candidate digest. Verify that the PR cells download the prebuilt `chaos.jar`.
+  Separately verify an inline `chaos.jar` build from a clean checkout on each image.
+- Run the separate JIT and memory workloads on the same candidate digests. Confirm
+  the matching native ddprof library loaded and require an explicit memory trend
+  verdict; a green job alone is not evidence of either.
+- For the upstream JDK benchmark, establish the effective job and image digest
+  before using its result as evidence for the replacement amd64 image.
 
 ### JDK integration tests
 

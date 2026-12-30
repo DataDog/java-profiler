@@ -3,9 +3,10 @@
 set -e
 set -x
 
-apt update && apt install -y wget curl zip unzip time maven jq git libjemalloc-dev libtcmalloc-minimal4
-
-pip install numpy matplotlib
+apt update
+# python3-* replace pip, which refuses system-wide installs on Ubuntu 24.04.
+apt install -y wget curl zip unzip time maven jq git libjemalloc-dev libtcmalloc-minimal4 \
+    build-essential python3-numpy python3-matplotlib
 
 # debug output
 #echo $JAVA_HOME

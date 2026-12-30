@@ -1,14 +1,20 @@
 #!/usr/bin/env bash
 #
-# CI entry point for the chaos harness. Thin wrapper around
-# utils/run-chaos-harness.sh — this file only supplies the CI-specific
-# caching paths (so repeated scheduled runs on the same runner reuse the
-# downloaded JDK/agent jar) and the fixed hs_err.log location the pipeline's
-# `artifacts:` block expects at the repo root. All the actual build/run logic
-# lives in the standalone script, which is also runnable by hand.
+# CI entry point for utils/run-chaos-harness.sh. It provides the CI cache and
+# crash-log paths and checks the PR child's required workload artifact.
 
 HERE="$( cd "$( dirname "${BASH_SOURCE[0]}" )" >/dev/null 2>&1 && pwd )"
 ROOT="$( cd "${HERE}/../.." >/dev/null 2>&1 && pwd )"
+
+if [[ "${1:-}" == --require-chaos-jar ]]; then
+    shift
+    # Reject an incomplete handoff before the standalone runner can build inline.
+    jar="${ROOT}/ddprof-stresstest/build/libs/chaos.jar"
+    if [[ ! -f "$jar" || ! -s "$jar" ]]; then
+        echo "FAIL:Required chaos.jar artifact is missing or empty" >&2
+        exit 1
+    fi
+fi
 
 export CHAOS_JDK_DIR="${CHAOS_JDK_DIR:-/opt/jdk-${CHAOS_JDK}}"
 export CHAOS_WORK_DIR="${CHAOS_WORK_DIR:-/var/lib/datadog}"

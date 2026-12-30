@@ -159,6 +159,8 @@ shell-unit-tests:
     - bash .gitlab/dd-trace-integration/tests/validate_conformance_probe_test.sh
     - bash utils/tests/test_install_zing.sh
     - bash utils/tests/test_zing_ci_wiring.sh
+    - bash .gitlab/benchmarks/tests/runner_setup_test.sh
+    - python3 .gitlab/reliability/tests/test_pr_chaos_artifact.py
 
 # Shared version detection used by the reliability pipelines
 get-versions:
@@ -232,6 +234,8 @@ run-reliability-tests:
   variables:
     DDPROF_COMMIT_BRANCH: "$DDPROF_COMMIT_BRANCH"
     DDPROF_COMMIT_SHA: "$DDPROF_COMMIT_SHA"
+    RELIABILITY_CHAOS_BUILD_IMAGE: "$BUILD_IMAGE_X64_GLIBC"
+    RELIABILITY_CHAOS_MAVEN_PROXY: "$MAVEN_REPOSITORY_PROXY"
   needs:
     - job: generate-reliability-child-pipeline
       artifacts: true
@@ -257,6 +261,7 @@ run-reliability-tests:
         job: generate-reliability-child-pipeline
     strategy: depend
     forward:
+      yaml_variables: true
       pipeline_variables: true
 
 include:
