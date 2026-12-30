@@ -10,11 +10,14 @@ trap 'rm -rf "$TMP"' EXIT
 export TRACE="$TMP/trace"
 
 cat > "$TMP/apt" <<'EOF'
-#!/usr/bin/env bash
+#!/bin/bash
 printf 'apt %s\n' "$1" >> "$TRACE"
 case "$1" in
   update) exit "$UPDATE_STATUS" ;;
-  install) exit "$INSTALL_STATUS" ;;
+  install)
+    [[ " $* " == *' -y '* && " $* " == *' build-essential '* ]] || exit 98
+    exit "$INSTALL_STATUS"
+    ;;
   *) exit 99 ;;
 esac
 EOF
@@ -31,7 +34,7 @@ chmod +x "$TMP/apt" "$TMP/mkdir" "$TMP/wget"
 check() {
   local code=$1 calls=$2 rc=0
   : > "$TRACE"
-  PATH="$TMP:$PATH" bash "$SETUP" > "$TMP/output" 2>&1 || rc=$?
+  PATH="$TMP" "$BASH" "$SETUP" > "$TMP/output" 2>&1 || rc=$?
   if [[ "$rc" != "$code" || "$(<"$TRACE")" != "$calls" ]]; then
     printf 'update=%s install=%s: expected status %s and calls %q, got %s and %q\n' \
       "$UPDATE_STATUS" "$INSTALL_STATUS" "$code" "$calls" "$rc" "$(<"$TRACE")" >&2
