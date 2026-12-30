@@ -5,7 +5,7 @@ title: glibc-arm64-openj9-jdk17
 
 ## glibc-arm64-openj9-jdk17 - ✅ PASS
 
-**Date:** 2026-12-30 11:00:36 EST
+**Date:** 2026-12-30 11:11:24 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: glibc-arm64-openj9-jdk17
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 19 |
-| CPU Cores (end) | 19 |
+| CPU Cores (start) | 64 |
+| CPU Cores (end) | 64 |
 | Throttling | 0% |
 
 ### Test Results
@@ -28,46 +28,46 @@ title: glibc-arm64-openj9-jdk17
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 27 |
-| Sample Rate | 0.45/sec |
-| Health Score | 28% |
-| Threads | 8 |
+| CPU Samples | 25 |
+| Sample Rate | 0.42/sec |
+| Health Score | 26% |
+| Threads | 6 |
 | Allocations | 0 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 8 |
-| Sample Rate | 0.13/sec |
-| Health Score | 8% |
-| Threads | 6 |
+| CPU Samples | 11 |
+| Sample Rate | 0.18/sec |
+| Health Score | 11% |
+| Threads | 7 |
 | Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (1 unique values: 19-19 cores)</summary>
+<summary>CPU Timeline (1 unique values: 64-64 cores)</summary>
 
 ```
-1798646136 19
-1798646141 19
-1798646146 19
-1798646151 19
-1798646156 19
-1798646161 19
-1798646166 19
-1798646171 19
-1798646176 19
-1798646181 19
-1798646186 19
-1798646191 19
-1798646196 19
-1798646201 19
-1798646206 19
-1798646211 19
-1798646216 19
-1798646221 19
-1798646226 19
-1798646231 19
+1798646830 64
+1798646835 64
+1798646840 64
+1798646845 64
+1798646850 64
+1798646855 64
+1798646860 64
+1798646865 64
+1798646870 64
+1798646875 64
+1798646880 64
+1798646885 64
+1798646890 64
+1798646895 64
+1798646900 64
+1798646905 64
+1798646910 64
+1798646915 64
+1798646920 64
+1798646925 64
 ```
 </details>
 
