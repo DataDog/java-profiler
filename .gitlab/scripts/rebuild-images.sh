@@ -135,9 +135,10 @@ build_image() {
         --push \
         --metadata-file "${meta_file}" \
         ${dockerfile_flag} \
-        "${build_context}"
+        "${build_context}" >&2 || return 1
 
-    ddsign sign "${full_tag}" --docker-metadata-file "${meta_file}" >&2
+    # The caller tests this function's status, which suppresses Bash errexit inside it.
+    ddsign sign "${full_tag}" --docker-metadata-file "${meta_file}" >&2 || return 1
 
     # Get manifest digest from registry: more reliable than --metadata-file
     # which ddsign corrupts for some image types.
