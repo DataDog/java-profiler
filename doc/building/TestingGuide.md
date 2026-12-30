@@ -360,8 +360,8 @@ Before updating the pins together:
 - Build `benchmarks-amd64` and `benchmarks-arm64` with `rebuild-images`. Verify the
   signature for each exact digest; a proposed pin does not establish signing success.
 - On each native architecture, run scheduled and opt-in PR chaos against the
-  candidate digest. The opt-in run must build `chaos.jar` inline from a clean
-  checkout.
+  candidate digest. Verify that the PR cells download the prebuilt `chaos.jar`.
+  Separately verify an inline `chaos.jar` build from a clean checkout on each image.
 - Run the separate JIT and memory workloads on the same candidate digests. Confirm
   the matching native ddprof library loaded and require an explicit memory trend
   verdict; a green job alone is not evidence of either.
