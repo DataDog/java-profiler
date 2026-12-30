@@ -1,10 +1,9 @@
-# Child pipeline for reliability + chaos tests triggered on PRs
-# labelled test:reliability. Runs the same matrix as the scheduled pipeline
-# but with on_success rules and without needing parent-pipeline artifacts
-# (chaos_check.sh rebuilds chaos.jar inline when the artifact is absent).
+# The test:reliability PR child runs the scheduled matrix without downloading
+# parent-pipeline artifacts. It builds the chaos workload from its own checkout.
 
 stages:
   - prepare
+  - build
   - test
   - notify
 
@@ -73,8 +72,22 @@ reliability-aarch64:
     ARCH: aarch64
 
 # ── Chaos ────────────────────────────────────────────────────────────────────
-# chaos_check.sh builds chaos.jar inline (via Gradle) when the artifact is
-# absent, and downloads ddprof from Maven snapshots when no local jar exists.
+
+chaos:build:
+  extends: .chaos-build
+  stage: build
+  needs: []
+  image: $RELIABILITY_CHAOS_BUILD_IMAGE
+  before_script:
+    - export ORG_GRADLE_PROJECT_mavenRepositoryProxy="${RELIABILITY_CHAOS_MAVEN_PROXY}"
+  script:
+    - !reference [.chaos-build, script]
+    - |
+      jar=ddprof-stresstest/build/libs/chaos.jar
+      if [[ ! -f "$jar" || ! -s "$jar" ]]; then
+        echo "FAIL:chaosJar did not produce a nonempty chaos.jar" >&2
+        exit 1
+      fi
 
 .reliability_chaos_pr_job:
   stage: test
@@ -85,6 +98,8 @@ reliability-aarch64:
     KUBERNETES_POD_ANNOTATIONS_ZING_NO_PROXY: "beta.fabric.datadoghq.com/no-proxy-additions=cdn.azul.com"
   needs:
     - job: get-versions
+      artifacts: true
+    - job: chaos:build
       artifacts: true
   rules:
     - when: on_success
@@ -180,7 +195,7 @@ chaos:summary:
             for arch in amd64 aarch64; do
               outcome_key="CHAOS_RESULT_${cfg_key}_${alloc}_${arch}_${jdk_key}Xchaos"
               if [[ ! -v "${outcome_key}" ]]; then
-                echo "REASON_${cfg_key}_${alloc}_${arch}_${jdk_key}Xchaos=No outcome (job timeout or infrastructure failure)" >> build.env
+                echo "REASON_${cfg_key}_${alloc}_${arch}_${jdk_key}Xchaos=No outcome. Check chaos:build and the cell logs." >> build.env
                 missing=1
               fi
             done

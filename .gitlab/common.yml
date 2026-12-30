@@ -36,6 +36,24 @@
   cache:
     policy: pull
 
+# One Java-only workload JAR serves both architectures and all workload JVMs.
+.chaos-build:
+  extends:
+    - .retry-config
+    - .cache-config-pull
+  tags: [ "arch:amd64" ]
+  image: ${BUILD_IMAGE_X64_GLIBC}
+  script:
+    - |
+      if [ -z "${JAVA_HOME}" ] || [ ! -x "${JAVA_HOME}/bin/java" ]; then
+        export JAVA_HOME=~/.sdkman/candidates/java/current
+      fi
+    - ./gradlew :ddprof-stresstest:chaosJar -q
+  artifacts:
+    paths:
+      - ddprof-stresstest/build/libs/chaos.jar
+    expire_in: 1 day
+
 # Service account for jobs that publish artifacts or read SSM secrets. The
 # Slack notifier jobs need only the Slack token but share this account; its
 # SSM policy is managed outside this repository.

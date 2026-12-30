@@ -118,6 +118,9 @@ JAVA_TEST_HOME=/path/to/test/jdk ./.claude/commands/build-and-summarize :ddprof-
   separate `ci-opt-in.yml` workflow: a label event admits only its own job, and label
   events never restart baseline `CI Run` (see
   [doc/building/TestingGuide.md](doc/building/TestingGuide.md)).
+- PR chaos jobs use the `test:reliability` child pipeline's single Temurin 21 build of
+  `chaos.jar` on both architectures. The cells require that artifact and select the
+  workload JVM separately (see [TestingGuide](doc/building/TestingGuide.md#chaos-variant)).
 - Native-memory budget: the `memcheck:*` GitLab jobs fail a PR whose profiler memory
   exceeds `utils/memcheck/budget.txt`; fix the regression or raise the limit with the
   reason in the PR (see [doc/building/MemoryOverheadCheck.md](doc/building/MemoryOverheadCheck.md)).

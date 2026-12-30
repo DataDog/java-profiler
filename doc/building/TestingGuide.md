@@ -311,6 +311,14 @@ under test and runs the `ddprof-stresstest` chaos harness (`src/chaos`) under
 continuous antagonist load. Matrix: `profiler` / `profiler+tracer` × `gmalloc` /
 `jemalloc` / `tcmalloc` × `CHAOS_JDK` (`21.0.3-tem`, `25.0.3-tem`, `21-zing`).
 
+Scheduled and PR `chaos:build` jobs share the recipe in `.gitlab/common.yml` and
+use the same amd64 Temurin 21 build image. The PR child builds `chaos.jar` from
+its own checkout for both chaos matrices. Non-chaos jobs do not download it.
+
+The PR chaos jobs fail before launching the harness if the artifact is missing or
+empty. `CHAOS_JDK` selects the workload JVM, not the build JVM. The PR jobs still
+get the ddprof snapshot version from `get-versions` and download it from Maven.
+
 Antagonists are implemented in `ddprof-stresstest/src/chaos/java/com/datadoghq/profiler/chaos/`
 and selected by name in `Main.create()`. The default set is defined in
 `utils/run-chaos-harness.sh` (`DEFAULT_ANTAGONISTS`); `trace-context` is only included
