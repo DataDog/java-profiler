@@ -79,9 +79,56 @@ void StackFrame::ret() {
     pc() = link();
 }
 
+static bool isPostIndexPairPop(instruction_t insn) {
+    return (insn & 0xffff83e0U) == 0xa8c103e0U; // ldp ..., [sp], #16
+}
+
+static bool isNonFramePair(instruction_t insn) {
+    // FP/LR saves are part of the fixed frame, not outgoing arguments.
+    return (insn & 31) < 29 && ((insn >> 10) & 31) < 29;
+}
+
+// Returns the temporary `stp ..., [sp, #-16]!` preceding a call whose return PC is `pop_ip`,
+// allowing only far_call's address setup between push and call, or 0 if none matches.
+NOSANALIGSANITIZE static instruction_t findCallArgumentPush(const instruction_t* entry,
+                                                            const instruction_t* pop_ip) {
+    if (pop_ip <= entry) return 0;
+    bool direct_call = (pop_ip[-1] & 0xfc000000U) == 0x94000000U; // bl
+    bool indirect_call = (pop_ip[-1] & 0xfffffc1fU) == 0xd63f0000U; // blr
+    if (!direct_call && !indirect_call) return 0;
+
+    unsigned int call_reg = (pop_ip[-1] >> 5) & 31;
+    for (int back = 2; back <= 5 && pop_ip - entry >= back; back++) {
+        instruction_t insn = pop_ip[-back];
+        if ((insn & 0xffff83e0U) == 0xa9bf03e0U) { // stp ..., [sp, #-16]!
+            return isNonFramePair(insn) ? insn : 0;
+        }
+        bool address_setup = (insn & 0xff80001fU) == (0xd2800000U | call_reg) // movz
+                || (insn & 0xff80001fU) == (0xf2800000U | call_reg) // movk
+                || (insn & 0x9f00001fU) == (0x90000000U | call_reg) // adrp
+                || (insn & 0xffc003ffU) == (0x91000000U | call_reg << 5 | call_reg); // add
+        if (!indirect_call || !address_setup) return 0;
+    }
+    return 0;
+}
+
+// Matches C1 object-arraycopy's inner argument pop followed by `cbnz` and matching outer pops
+// on both branch paths; forward probes use SafeAccess because adjustSP has no nmethod end bound.
+NOSANALIGSANITIZE static bool isC1ArraycopyInnerPop(const instruction_t* pop_ip, instruction_t push) {
+    instruction_t pop = pop_ip[0];
+    if (!isPostIndexPairPop(pop) || ((push ^ pop) & 0x7c1fU) != 0) return false;
+    instruction_t branch = SafeAccess::safeFetch32(
+        reinterpret_cast<int*>(const_cast<instruction_t*>(pop_ip + 1)), 0);
+    int offset = (static_cast<int32_t>(branch << 8) >> 13) * 4;
+    return (branch & 0x7f00001fU) == (0x35000000U | (pop & 31)) && offset >= 4 && offset <= 1024 &&
+           SafeAccess::safeFetch32(reinterpret_cast<int*>(const_cast<instruction_t*>(pop_ip + 2)), 0) == static_cast<int32_t>(pop) &&
+           SafeAccess::safeFetch32(reinterpret_cast<int*>(reinterpret_cast<uintptr_t>(pop_ip + 1) + offset), 0) == static_cast<int32_t>(pop);
+}
+
 NOSANALIGSANITIZE void StackFrame::adjustSP(const void* entry, const void* pc, uintptr_t& sp) {
-    instruction_t* ip = (instruction_t*)pc;
-    if (ip > entry && (ip[-1] == 0xa9bf27ff || (ip - static_cast<const instruction_t*>(entry) >= 2 && ip[-1] == 0xd63f0100 && ip[-2] == 0xa9bf27ff))) {
+    const instruction_t* base = static_cast<const instruction_t*>(entry);
+    const instruction_t* ip = static_cast<const instruction_t*>(pc);
+    if (ip > base && (ip[-1] == 0xa9bf27ff || (ip - base >= 2 && ip[-1] == 0xd63f0100 && ip[-2] == 0xa9bf27ff))) {
         // When calling a leaf native from Java, JVM puts a dummy frame link onto the stack,
         // thus breaking the invariant: sender_sp == current_sp + frame_size.
         // Since JDK 21, there are more instructions between `blr` and `add`,
@@ -94,44 +141,58 @@ NOSANALIGSANITIZE void StackFrame::adjustSP(const void* entry, const void* pc, u
         return;
     }
 
-    if (ip <= entry) return;
-    bool direct_call = (ip[-1] & 0xfc000000) == 0x94000000; // bl
-    bool indirect_call = (ip[-1] & 0xfffffc1f) == 0xd63f0000; // blr
-    bool pops_pair = (ip[0] & 0xffff83e0) == 0xa8c103e0; // ldp ..., [sp], #16
-    bool pops_single = (ip[0] & 0xffffffe0) == 0xf84107e0; // ldr ..., [sp], #16
-    if (!(direct_call || indirect_call) || !(pops_pair || pops_single)) return;
+    if (ip <= base) return;
+    bool direct_call = (ip[-1] & 0xfc000000U) == 0x94000000U; // bl
+    bool indirect_call = (ip[-1] & 0xfffffc1fU) == 0xd63f0000U; // blr
+    bool pops_pair = isPostIndexPairPop(ip[0]);
+    bool pops_single = (ip[0] & 0xffffffe0U) == 0xf84107e0U; // ldr ..., [sp], #16
 
-    // C1 subtype-check callers push two arguments before far_call and pop
-    // them at its return PC. call_VM_leaf_base similarly saves x8/x12.
-    // These words are outside the nmethod frame size. Require the matching
-    // push, allowing only far_call's address setup between it and the call.
-    unsigned int call_reg = (ip[-1] >> 5) & 31;
-    for (int back = 2; back <= 5 && ip - static_cast<const instruction_t*>(entry) >= back; back++) {
-        instruction_t insn = ip[-back];
-        if ((insn & 0xffff83e0) == 0xa9bf03e0) { // stp ..., [sp, #-16]!
-            // FP/LR saves are part of the fixed frame, not outgoing arguments.
-            if ((insn & 31) >= 29 || ((insn >> 10) & 31) >= 29) return;
+    // C1 subtype-check callers and call_VM_leaf_base push 16 bytes before a call and pop
+    // them at its return PC; C1 object-arraycopy also keeps an outer 16-byte array save.
+    if (direct_call || indirect_call) {
+        if (!pops_pair && !pops_single) return;
+        instruction_t push = findCallArgumentPush(base, ip);
+        if (push != 0) {
             sp += 16;
-            // C1 object-arraycopy saves its arrays before passing subtype-check
-            // arguments. Both CBNZ paths pop the same outer pair after the
-            // immediate argument pop, so another 16 bytes are still live.
-            if (pops_pair && ((insn ^ ip[0]) & 0x7c1f) == 0) {
-                // SafeAccess: forward probes past ip lack an nmethod end bound; a fault declines +16.
-                instruction_t branch = SafeAccess::safeFetch32(reinterpret_cast<int*>(ip + 1), 0);
-                int offset = (static_cast<int32_t>(branch << 8) >> 13) * 4;
-                if ((branch & 0x7f00001f) == (0x35000000 | (ip[0] & 31)) && offset >= 4 && offset <= 1024 &&
-                    SafeAccess::safeFetch32(reinterpret_cast<int*>(ip + 2), 0) == static_cast<int32_t>(ip[0]) &&
-                    SafeAccess::safeFetch32(reinterpret_cast<int*>(reinterpret_cast<uintptr_t>(ip + 1) + offset), 0) == static_cast<int32_t>(ip[0])) {
-                    sp += 16;
-                }
+            if (pops_pair && isC1ArraycopyInnerPop(ip, push)) {
+                sp += 16;
             }
             return;
         }
-        bool address_setup = (insn & 0xff80001f) == (0xd2800000 | call_reg) // movz
-                || (insn & 0xff80001f) == (0xf2800000 | call_reg) // movk
-                || (insn & 0x9f00001f) == (0x90000000 | call_reg) // adrp
-                || (insn & 0xffc003ff) == (0x91000000 | call_reg << 5 | call_reg); // add
-        if (!indirect_call || !address_setup) return;
+        if (!pops_pair) return;
+    }
+
+    // Interrupted in C1 object-arraycopy after the inner pop: the outer 16-byte save stays
+    // live on the result branch and at either branch's pending restore.
+    if ((ip[0] & 0x7f000000U) == 0x35000000U) { // cbnz
+        if (isPostIndexPairPop(ip[-1])) {
+            instruction_t push = findCallArgumentPush(base, ip - 1);
+            if (push != 0 && isC1ArraycopyInnerPop(ip - 1, push)) {
+                sp += 16;
+            }
+        }
+        return;
+    }
+    if (!pops_pair || !isNonFramePair(ip[0])) return;
+
+    unsigned int rt = ip[0] & 31;
+    if (ip - base >= 2 && (ip[-1] & 0x7f00001fU) == (0x35000000U | rt)) {
+        instruction_t push = findCallArgumentPush(base, ip - 2);
+        if (push != 0 && isC1ArraycopyInnerPop(ip - 2, push)) {
+            sp += 16;
+            return;
+        }
+    }
+    for (int back = 2; back <= 256 && ip - base >= back + 2; back++) {
+        const instruction_t* branch_ip = ip - back;
+        instruction_t branch = *branch_ip;
+        if ((branch & 0x7f00001fU) != (0x35000000U | rt)) continue;
+        if ((static_cast<int32_t>(branch << 8) >> 13) != back) continue;
+        instruction_t push = findCallArgumentPush(base, branch_ip - 1);
+        if (push != 0 && isC1ArraycopyInnerPop(branch_ip - 1, push)) {
+            sp += 16;
+            return;
+        }
     }
 }
 
