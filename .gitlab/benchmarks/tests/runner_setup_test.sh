@@ -15,7 +15,16 @@ printf 'apt %s\n' "$1" >> "$TRACE"
 case "$1" in
   update) exit "$UPDATE_STATUS" ;;
   install)
-    [[ " $* " == *' -y '* && " $* " == *' build-essential '* ]] || exit 98
+    shift
+    noninteractive=false
+    toolchain=false
+    for arg in "$@"; do
+      case "$arg" in
+        -y) noninteractive=true ;;
+        build-essential) toolchain=true ;;
+      esac
+    done
+    [[ "$noninteractive" == true && "$toolchain" == true ]] || exit 98
     exit "$INSTALL_STATUS"
     ;;
   *) exit 99 ;;
@@ -45,4 +54,8 @@ check() {
 UPDATE_STATUS=17 INSTALL_STATUS=0 check 17 'apt update'
 UPDATE_STATUS=0 INSTALL_STATUS=18 check 18 $'apt update\napt install'
 UPDATE_STATUS=0 INSTALL_STATUS=0 check 0 $'apt update\napt install\nmkdir\nwget\nwget'
-printf 'runner_setup_test.sh: 3 checks passed\n'
+printf '%s\n' 'apt install -y "wget build-essential"' > "$TMP/combined-package"
+printf '%s\n' 'apt install "-y wget" build-essential' > "$TMP/combined-option"
+UPDATE_STATUS=0 INSTALL_STATUS=0 SETUP="$TMP/combined-package" check 98 'apt install'
+UPDATE_STATUS=0 INSTALL_STATUS=0 SETUP="$TMP/combined-option" check 98 'apt install'
+printf 'runner_setup_test.sh: 5 checks passed\n'
