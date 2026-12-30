@@ -425,6 +425,52 @@ TEST(DwarfEhFrame, ScaledOffsetOutsideTheRowRangeRejectsTheRecord) {
     }
 }
 
+TEST(DwarfEhFrame, UnsignedDefCfaOffsetAboveIntMaxRejectsTheRecord) {
+    struct Operand {
+        std::vector<uint8_t> leb;
+        bool accepted;
+    };
+    const std::vector<Operand> operands{
+        {{0xff, 0xff, 0xff, 0xff, 0x07}, true},   // INT_MAX: fits signed int (addRecord drops > 24-bit)
+        {{0x80, 0x80, 0x80, 0x80, 0x08}, false},  // INT_MAX + 1: wraps to INT_MIN
+        {{0xff, 0xff, 0xff, 0xff, 0x0f}, false},  // UINT32_MAX: would wrap to -1 and pass addRecord
+    };
+    const std::vector<std::vector<uint8_t>> rules{
+        {0x0c, DW_REG_SP},  // DW_CFA_def_cfa
+        {0x0e},             // DW_CFA_def_cfa_offset
+    };
+    // A valid CFA follows, so accepted records publish a row while rejected ones publish none.
+    const std::vector<uint8_t> valid_cfa{0x41, 0x0e, 32, 0x41};
+    for (const auto& rule : rules) {
+        for (const auto& operand : operands) {
+            std::vector<uint8_t> def_rule = rule;
+            def_rule.insert(def_rule.end(), operand.leb.begin(), operand.leb.end());
+            for (bool in_cie : {false, true}) {
+                for (bool indexed : {false, true}) {
+                    SCOPED_TRACE(testing::Message() << testing::PrintToString(def_rule)
+                                                    << (in_cie ? " CIE" : " FDE")
+                                                    << (indexed ? " indexed" : " linear"));
+                    std::vector<uint8_t> code{0x41};
+                    if (!in_cie) code.insert(code.end(), def_rule.begin(), def_rule.end());
+                    code.insert(code.end(), valid_cfa.begin(), valid_cfa.end());
+                    int count;
+                    auto rows = parseInstructionRows(code, count, in_cie ? def_rule : std::vector<uint8_t>{},
+                                                     indexed, 0, 0x78);
+                    if (!operand.accepted) {
+                        EXPECT_EQ(0, count);
+                    } else {
+                        const FrameDesc* begin = rows.get();
+                        const FrameDesc* end = begin + count;
+                        EXPECT_NE(end, std::find_if(begin, end, [](const FrameDesc& r) {
+                            return static_cast<int>(r.cfa) >> 8 == 32;
+                        }));
+                    }
+                }
+            }
+        }
+    }
+}
+
 TEST(DwarfEhFrame, NopDoesNotEndInstructionParsing) {
     for (bool indexed : {false, true}) {
         int count;

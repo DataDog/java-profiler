@@ -628,7 +628,7 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
           return discardTruncatedRecord(rollback);
         }
         cfa_reg = reg;
-        cfa_off = off;
+        if (!scaleOffset(off, 1, cfa_off)) return discardRecord(rollback);
         break;
       }
       case DW_CFA_def_cfa_register: {
@@ -644,7 +644,7 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         if (!getLeb(end, off)) {
           return discardTruncatedRecord(rollback);
         }
-        cfa_off = off;
+        if (!scaleOffset(off, 1, cfa_off)) return discardRecord(rollback);
         break;
       }
       case DW_CFA_def_cfa_expression: {
