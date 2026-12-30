@@ -5,7 +5,7 @@ title: glibc-arm64-hotspot-jdk8
 
 ## glibc-arm64-hotspot-jdk8 - ✅ PASS
 
-**Date:** 2026-12-30 00:08:34 EST
+**Date:** 2026-12-30 05:54:02 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: glibc-arm64-hotspot-jdk8
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 30 |
-| CPU Cores (end) | 30 |
+| CPU Cores (start) | 64 |
+| CPU Cores (end) | 64 |
 | Throttling | 0% |
 
 ### Test Results
@@ -28,46 +28,46 @@ title: glibc-arm64-hotspot-jdk8
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 105 |
-| Sample Rate | 1.75/sec |
-| Health Score | 109% |
-| Threads | 12 |
+| CPU Samples | 100 |
+| Sample Rate | 1.67/sec |
+| Health Score | 104% |
+| Threads | 10 |
 | Allocations | 0 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 17 |
-| Sample Rate | 0.28/sec |
-| Health Score | 18% |
-| Threads | 7 |
+| CPU Samples | 76 |
+| Sample Rate | 1.27/sec |
+| Health Score | 79% |
+| Threads | 11 |
 | Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (1 unique values: 30-30 cores)</summary>
+<summary>CPU Timeline (1 unique values: 64-64 cores)</summary>
 
 ```
-1798606874 30
-1798606879 30
-1798606884 30
-1798606889 30
-1798606894 30
-1798606899 30
-1798606904 30
-1798606909 30
-1798606914 30
-1798606919 30
-1798606924 30
-1798606929 30
-1798606934 30
-1798606939 30
-1798606944 30
-1798606949 30
-1798606954 30
-1798606959 30
-1798606964 30
-1798606969 30
+1798627792 64
+1798627797 64
+1798627802 64
+1798627807 64
+1798627812 64
+1798627817 64
+1798627822 64
+1798627827 64
+1798627832 64
+1798627837 64
+1798627842 64
+1798627847 64
+1798627852 64
+1798627857 64
+1798627862 64
+1798627867 64
+1798627872 64
+1798627877 64
+1798627882 64
+1798627887 64
 ```
 </details>
 
