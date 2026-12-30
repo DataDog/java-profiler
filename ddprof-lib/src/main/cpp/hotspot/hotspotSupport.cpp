@@ -292,7 +292,7 @@ static int receiverNameArrayState(VMSymbol* name) {
     return first == '[' ? 1 : 0;
 }
 
-VMSymbol* HotspotSupport::captureVtableReceiver(HotspotStackFrame& frame, uintptr_t pc,
+NOADDRSANITIZE VMSymbol* HotspotSupport::captureVtableReceiver(HotspotStackFrame& frame, uintptr_t pc,
                                               uintptr_t sp, uintptr_t fp, StackWalkFeatures features,
                                               jint* out_bci) {
     if (!features.vtable_target || !VMStructs::hasClassNames()
