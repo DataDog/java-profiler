@@ -331,8 +331,8 @@ echo "$ARCH" > workload.calls
                                  f'CHAOS_RESULT_profiler_tracer_gmalloc_{arch}_21_zingXchaos=pass\n')
 
     def test_inline_fallback_still_works_outside_pr_child(self):
-        for caller, source in (('schedule', 'schedule'), ('local', None)):
-            with self.subTest(caller=caller):
+        for caller, source in (('schedule', 'schedule'), ('local', None), ('local', 'parent_pipeline')):
+            with self.subTest(caller=caller, source=source):
                 result, repo = self.cell('amd64', source=source, caller=caller)
                 stderr = result.stderr if caller == 'local' else (repo / 'err.log').read_text()
                 self.assertEqual(result.returncode, 0, stderr)

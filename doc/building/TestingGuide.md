@@ -338,7 +338,7 @@ See `Main.create()` for the complete list (`bounded-pool`, `context-hop`,
 
 A non-zero harness exit fails the cell. Check `err.log`, and check `hs_err.log` if
 Java produced one. If `chaos:build` fails, check the producer log for cells that
-never started. Scheduled results go to Slack; PR results go to the PR comment.
+never started. Scheduled failures go to Slack; PR results go to the PR comment.
 
 If the JAR artifact has expired, rerun the producer before retrying a chaos cell.
 
