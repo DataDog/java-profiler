@@ -5,7 +5,7 @@ title: glibc-arm64-openj9-jdk8
 
 ## glibc-arm64-openj9-jdk8 - ✅ PASS
 
-**Date:** 2026-12-30 09:52:53 EST
+**Date:** 2026-12-30 11:00:36 EST
 
 ### Configuration
 | Setting | Value |
@@ -18,8 +18,8 @@ title: glibc-arm64-openj9-jdk8
 ### System Diagnostics
 | Metric | Value |
 |--------|-------|
-| CPU Cores (start) | 64 |
-| CPU Cores (end) | 64 |
+| CPU Cores (start) | 36 |
+| CPU Cores (end) | 24 |
 | Throttling | 0% |
 
 ### Test Results
@@ -45,29 +45,29 @@ title: glibc-arm64-openj9-jdk8
 | Allocations | 0 |
 
 <details>
-<summary>CPU Timeline (1 unique values: 64-64 cores)</summary>
+<summary>CPU Timeline (3 unique values: 24-52 cores)</summary>
 
 ```
-1798642125 64
-1798642130 64
-1798642135 64
-1798642140 64
-1798642145 64
-1798642150 64
-1798642155 64
-1798642160 64
-1798642165 64
-1798642170 64
-1798642175 64
-1798642180 64
-1798642185 64
-1798642190 64
-1798642195 64
-1798642200 64
-1798642205 64
-1798642210 64
-1798642215 64
-1798642220 64
+1798646156 36
+1798646161 36
+1798646166 36
+1798646171 36
+1798646176 36
+1798646181 36
+1798646186 36
+1798646191 36
+1798646196 36
+1798646201 36
+1798646206 36
+1798646211 36
+1798646216 36
+1798646221 36
+1798646226 52
+1798646231 52
+1798646236 52
+1798646241 52
+1798646246 52
+1798646251 52
 ```
 </details>
 
