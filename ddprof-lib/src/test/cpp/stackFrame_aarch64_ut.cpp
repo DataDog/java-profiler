@@ -57,6 +57,23 @@ TEST(StackFrameArgumentsTest, C1ArraycopyDiscardsArgumentsAndSavedArrays) {
     }
 }
 
+TEST(StackFrameArgumentsTest, ArraycopyDecodesBranchOffsetsForHighRegisters) {
+    // Registers >= 8 set bits [4:3] of Rt, which must not leak into the byte offset.
+    for (unsigned int reg : {8u, 16u, 24u}) {
+        instruction_t push = 0xa9bf03e0u | ((reg + 1) << 10) | reg;
+        instruction_t pop = 0xa8c103e0u | ((reg + 1) << 10) | reg;
+        for (instruction_t base_branch : {0xb5000060u, 0x35000060u}) {
+            SCOPED_TRACE(reg);
+            instruction_t code[] = {push, push, 0x94000000, pop,
+                                    base_branch | reg, pop, 0x14000002, pop, 0xd503201f};
+            StackFrame frame(nullptr);
+            uintptr_t sp = 0x1000;
+            frame.adjustSP(code, code + 3, sp);
+            EXPECT_EQ(0x1020u, sp);
+        }
+    }
+}
+
 TEST(StackFrameArgumentsTest, ArraycopyRequiresTheOuterPopOnBothBranchPaths) {
     instruction_t code[] = {0xa9bf07e0, 0xa9bf07e0, 0x94000000, 0xa8c107e0,
                             0xb5000060, 0xa8c107e0, 0x14000002, 0xd503201f, 0xd503201f};

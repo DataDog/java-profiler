@@ -37,7 +37,7 @@ uintptr_t& StackFrame::retval() {
     return (uintptr_t&)REG(regs[0], x[0]);
 }
 
-uintptr_t StackFrame::link() const {
+NOADDRSANITIZE uintptr_t StackFrame::link() const {
     return (uintptr_t)REG(regs[30], lr);
 }
 
@@ -47,19 +47,19 @@ void StackFrame::setLink(uintptr_t value) {
     }
 }
 
-uintptr_t StackFrame::arg0() const {
+NOADDRSANITIZE uintptr_t StackFrame::arg0() const {
     return (uintptr_t)REG(regs[0], x[0]);
 }
 
-uintptr_t StackFrame::arg1() const {
+NOADDRSANITIZE uintptr_t StackFrame::arg1() const {
     return (uintptr_t)REG(regs[1], x[1]);
 }
 
-uintptr_t StackFrame::arg2() const {
+NOADDRSANITIZE uintptr_t StackFrame::arg2() const {
     return (uintptr_t)REG(regs[2], x[2]);
 }
 
-uintptr_t StackFrame::arg3() const {
+NOADDRSANITIZE uintptr_t StackFrame::arg3() const {
     return (uintptr_t)REG(regs[3], x[3]);
 }
 
@@ -67,11 +67,11 @@ uintptr_t StackFrame::jarg0() const {
     return arg1();
 }
 
-uintptr_t StackFrame::method() const {
+NOADDRSANITIZE uintptr_t StackFrame::method() const {
     return (uintptr_t)REG(regs[12], x[12]);
 }
 
-uintptr_t StackFrame::senderSP() const {
+NOADDRSANITIZE uintptr_t StackFrame::senderSP() const {
     return (uintptr_t)REG(regs[19], x[19]);
 }
 
@@ -116,8 +116,9 @@ NOSANALIGSANITIZE void StackFrame::adjustSP(const void* entry, const void* pc, u
             // arguments. Both CBNZ paths pop the same outer pair after the
             // immediate argument pop, so another 16 bytes are still live.
             if (pops_pair && ((insn ^ ip[0]) & 0x7c1f) == 0) {
+                // SafeAccess: forward probes past ip lack an nmethod end bound; a fault declines +16.
                 instruction_t branch = SafeAccess::safeFetch32(reinterpret_cast<int*>(ip + 1), 0);
-                int offset = static_cast<int32_t>(branch << 8) >> 11;
+                int offset = (static_cast<int32_t>(branch << 8) >> 13) * 4;
                 if ((branch & 0x7f00001f) == (0x35000000 | (ip[0] & 31)) && offset >= 4 && offset <= 1024 &&
                     SafeAccess::safeFetch32(reinterpret_cast<int*>(ip + 2), 0) == static_cast<int32_t>(ip[0]) &&
                     SafeAccess::safeFetch32(reinterpret_cast<int*>(reinterpret_cast<uintptr_t>(ip + 1) + offset), 0) == static_cast<int32_t>(ip[0])) {

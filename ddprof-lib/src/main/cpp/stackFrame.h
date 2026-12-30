@@ -27,7 +27,8 @@ class StackFrame {
     }
 
     // True only for the interrupted instruction in the current register context.
-    // Signal-frame recovery can replace this view without modifying either context.
+    // Signal-frame recovery can replace this view with a stack-resident ucontext.
+    __attribute__((no_sanitize("address")))
     bool isInterruptedPC(const void* address) {
         return _ucontext != nullptr && pc() == reinterpret_cast<uintptr_t>(address);
     }
