@@ -73,6 +73,7 @@ CodeCache::CodeCache(const char *name, short lib_index,
   _plt_offset = 0;
   _plt_size = 0;
   _debug_symbols = false;
+  _vdso = strcmp(name, "[vdso]") == 0;
 
   // Initialize build-id fields
   _build_id = nullptr;
@@ -110,6 +111,7 @@ void CodeCache::copyFrom(const CodeCache& other) {
   _plt_offset = other._plt_offset;
   _plt_size = other._plt_size;
   _debug_symbols = other._debug_symbols;
+  _vdso = other._vdso;
 
   // Copy build-id information
   _build_id_len = other._build_id_len;

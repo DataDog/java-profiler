@@ -27,7 +27,7 @@ All documentation files use **PascalCase** naming (e.g., `BuildSystemGuide.md`).
 - [ProfilingEngines](architecture/ProfilingEngines.md) - CPU, wall-clock, allocation, native-memory and liveness engines; gated thread registration; the persistent `pthread_create` hook (loader-binding rule, pending entries, foreign wrappers left alone); recording-scoped liveness; allocation/liveness stack capture, JVMTI retry, depth-limit truncation and verification scratch (`allocstack`)
 - [RefCountGuard](architecture/RefCountGuard.md) - Lock-free RAII reference-counting primitive used to drain readers before resource reclamation
 - [ReferenceChainsSignalsExplained](architecture/ReferenceChainsSignalsExplained.md) - Reference-chain scheduling and cost control
-- [JvmSupportLayer](architecture/JvmSupportLayer.md) - JVM-implementation abstraction (HotSpot, J9, Zing), continuation completeness, entry phases, validated OSR/return-barrier recovery, anchor retirement, vtable receiver frames and the `MemoryAccess` crash-protection contract of the VMStructs accessors
+- [JvmSupportLayer](architecture/JvmSupportLayer.md) - HotSpot, J9 and Zing support; continuation recovery, vtable receiver frames, VMStructs crash protection, native DWARF, arm64 JNI wrappers and signal-frame decoding
 - [SanityChecks](architecture/SanityChecks.md) - Startup sanity checks
 - [SigsegvPatching](architecture/SigsegvPatching.md) - SIGSEGV-safe library patching (persistent sigaction/pthread_create hooks)
 - [StringDictionary](architecture/StringDictionary.md) - Concurrency model: RefCountGuard, clearAll, release, and rotation protocols; lazy storage
@@ -39,10 +39,10 @@ All documentation files use **PascalCase** naming (e.g., `BuildSystemGuide.md`).
 - [GradleTasks](building/GradleTasks.md) - Available Gradle tasks reference
 - [JdkUpgrades](building/JdkUpgrades.md) - Two-JDK pattern, JDK upgrade touchpoints and the pinned JDK URL check
 - [MemoryOverheadCheck](building/MemoryOverheadCheck.md) - Per-PR native-memory budget check on GitLab and how to recalibrate it
-- [NativeBuildPlugin](building/NativeBuildPlugin.md) - Native C++ compilation plugin
+- [NativeBuildPlugin](building/NativeBuildPlugin.md) - Native C++ compilation plugin and Google Test archive dependency ordering
 - [ReleaseTrain](building/ReleaseTrain.md) - Automated release train: nightly certification, Friday minor release, Slack draft notifications, dd-trace-java bump
 - [SpeedlabBenchmarks](building/SpeedlabBenchmarks.md) - Manual profiling-overhead child pipelines, parent-pipeline artifact handoff, and result checks
-- [TestingGuide](building/TestingGuide.md) - Test tiers, sanitizers, CI layout, integration runtime checks, CStack exclusions, local workflows, and guard parser setup
+- [TestingGuide](building/TestingGuide.md) - Test tiers, sanitizers, CI layout, JVM identity checks, CStack exclusions, virtual-thread remount coverage, local workflows and guard parser setup
 - [Versioning](building/Versioning.md) - Version computation from git tags
 
 ### Reference
@@ -53,7 +53,7 @@ All documentation files use **PascalCase** naming (e.g., `BuildSystemGuide.md`).
 - [SamplerPerfCounters](reference/SamplerPerfCounters.md) - Opt-in per-sampler timing counters and the stop-time report
 - [TestFlakinessAnalysis](reference/TestFlakinessAnalysis.md) - Test flakiness investigation results
 - [TestWritingRules](reference/TestWritingRules.md) - Constraints a test must satisfy to count as coverage
-- [UntrustedBinaryParsing](architecture/UntrustedBinaryParsing.md) - Rules for parsing ELF/DWARF data read from images
+- [UntrustedBinaryParsing](architecture/UntrustedBinaryParsing.md) - ELF/DWARF validation and readable mapping bounds
 
 ### Design
 

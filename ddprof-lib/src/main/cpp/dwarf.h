@@ -8,6 +8,7 @@
 #define _DWARF_H
 
 #include <stddef.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include "arch.h"
@@ -33,6 +34,8 @@ const int EMPTY_FRAME_SIZE = DW_STACK_SLOT;
 const int LINKED_FRAME_SIZE = 2 * DW_STACK_SLOT;
 const int LINKED_FRAME_CLANG_SIZE = LINKED_FRAME_SIZE;
 const int INITIAL_PC_OFFSET = -EMPTY_FRAME_SIZE;
+// DW_OP_breg<DW_REG_PC> names RIP, so a return-address expression is relative to the walking pc.
+const bool DW_PC_EXPRESSION_SUPPORTED = true;
 
 #elif defined(__aarch64__)
 
@@ -45,6 +48,8 @@ const int EMPTY_FRAME_SIZE = 0;
 const int LINKED_FRAME_SIZE = 0;
 const int LINKED_FRAME_CLANG_SIZE = 2 * DW_STACK_SLOT;  // clang uses different frame layout than GCC
 const int INITIAL_PC_OFFSET = DW_LINK_REGISTER;
+// DW_OP_breg30 names LR, not the pc: canonical breg30 0 is the LR rule, any other such expression ends the walk.
+const bool DW_PC_EXPRESSION_SUPPORTED = false;
 
 #else
 
@@ -57,6 +62,7 @@ const int EMPTY_FRAME_SIZE = 0;
 const int LINKED_FRAME_SIZE = 0;
 const int LINKED_FRAME_CLANG_SIZE = LINKED_FRAME_SIZE;
 const int INITIAL_PC_OFFSET = DW_LINK_REGISTER;
+const bool DW_PC_EXPRESSION_SUPPORTED = false;
 
 #endif
 
@@ -79,8 +85,10 @@ struct FrameDesc {
     // address after a call. Consumers must not apply the return-address
     // attribution adjustment to a pc recovered from such a row.
     static constexpr u32 FLAG_SIGNAL_FRAME = 1;
+    static constexpr u32 FLAG_UNSUPPORTED_RETURN = 2;
 
     bool isSignalFrame() const { return (flags & FLAG_SIGNAL_FRAME) != 0; }
+    bool hasUnsupportedReturn() const { return (flags & FLAG_UNSUPPORTED_RETURN) != 0; }
 
     static FrameDesc empty_frame;
     static FrameDesc default_frame;
@@ -107,15 +115,18 @@ struct FrameDesc {
 
 
 class DwarfParser {
+  public:
+    // One contiguous readable mapping of the ELF image, with an exclusive end.
+    struct ReadRange {
+        uintptr_t start;
+        uintptr_t end;
+    };
+
   private:
     const char* _name;
     const char* _image_base;
-    const char* _image_end;
     const char* _ptr;
-    // Read window [_section_start, _section_end). Both paths set this window:
-    // - parseEhFrame(): set to the .eh_frame section bounds.
-    // - parse(): set to the full ELF image bounds [image_base, image_end) so
-    //   that FDE reads into the adjacent .eh_frame are bounded to mapped memory.
+    // Raw section bounds, or the mapping of the indexed record being decoded.
     const char* _section_start;
     const char* _section_end;
 
@@ -127,6 +138,16 @@ class DwarfParser {
     int _linked_frame_size;  // detected from FP-based DWARF entries; -1 = undetected
     int _untracked_cie_starts;
 
+    // A CFA rule plus the FP and return-address rules relative to it.
+    struct InitialRules {
+        u32 cfa_reg;
+        int cfa_off;
+        int fp_off;
+        int64_t pc_off;
+        // Tagged PC-relative offset, or 0 when no expression overrides pc_off.
+        int pc_expr;
+    };
+
     // The per-record slice of a CIE that the FDE path needs. With a CIE
     // resolved per FDE these values are per-record context, not parser-wide
     // state, so they travel by value; `valid` lets parseFde() skip a record
@@ -135,26 +156,30 @@ class DwarfParser {
     struct CieInfo {
         u32 code_align;
         int data_align;
+        u32 return_register;
         bool has_z_augmentation;
         // The augmentation string contains 'S': the FDEs referencing this CIE
         // describe signal frames, whose return-address column is the exact
         // interrupted PC. Becomes FrameDesc::FLAG_SIGNAL_FRAME on every row.
         bool is_signal_frame;
         bool valid;
+        // Rules the CIE's initial instructions establish; every FDE starts from them.
+        InitialRules initial;
     };
 
-    // Outcome of parseExpression(): EXPR_OK carries the offset in `out`,
-    // EXPR_MALFORMED fails inside a well-framed payload (the rule stays),
-    // EXPR_TRUNCATED means the length or payload crossed the record end (the
-    // caller discards the record's rows).
+    // An incomplete operand also invalidates a CIE, whose rules other records inherit.
+    // EXPR_TRUNCATED means the length or payload does not fit the enclosing record.
     enum ExpressionStatus {
         EXPR_OK,
         EXPR_MALFORMED,
+        EXPR_INCOMPLETE_OPERAND,
         EXPR_TRUNCATED
     };
 
     static CieInfo defaultCieInfo() {
-        return CieInfo{(u32)sizeof(instruction_t), -(int)sizeof(void*), false, false, false};
+        return CieInfo{static_cast<u32>(sizeof(instruction_t)), -static_cast<int>(sizeof(void*)),
+                       static_cast<u32>(DW_REG_PC), false, false, false,
+                       {DW_REG_SP, EMPTY_FRAME_SIZE, DW_SAME_FP, INITIAL_PC_OFFSET, 0}};
     }
 
     // FrameDesc::flags value implied by `cie`.
@@ -215,12 +240,8 @@ class DwarfParser {
         return result;
     }
 
-    // Record-bounded LEB128 reads of an image-supplied field. `end` is clamped to
-    // _section_end on entry. The decode status is separate from the value: false
-    // means no terminating byte lies before `end` within five bytes, or the
-    // value does not fit 32 bits, and `out` is then 0 and must not be used.
-    // A failed read leaves _ptr at `end`, so a caller that abandons the record
-    // needs no further advance.
+    // A record-bounded LEB must terminate and fit in 32 bits. On failure, _ptr
+    // advances to the earlier of the record and section ends, and out must not be used.
     bool getLeb(const char* end, u32& out) {
         if (end > _section_end) end = _section_end;
         u32 result = 0;
@@ -287,28 +308,21 @@ class DwarfParser {
         return true;
     }
 
-    const char* getPtr() {
-        if (_ptr + 4 > _image_end) { _ptr = _image_end; return _image_base; }
-        const char* ptr = _ptr;
-        if (!canRead(4)) {
-            _ptr = _section_end;
-            return ptr;
-        }
-        int offset;
-        memcpy(&offset, _ptr, sizeof(int));
-        _ptr += 4;
-        return ptr + offset;
+    // The PC is not read here; the table stores its image-relative offset.
+    u32 getPcOffset() {
+        uintptr_t field = reinterpret_cast<uintptr_t>(_ptr);
+        return static_cast<u32>(field - reinterpret_cast<uintptr_t>(_image_base)) + get32();
     }
 
-    void init(const char* name, const char* image_base, const char* image_end);
-    void parse(const char* eh_frame_hdr, size_t size, const char* image_end);
+    void init(const char* name, const char* image_base);
+    void parse(const char* eh_frame_hdr, size_t size, const ReadRange* ranges, size_t range_count);
     void parseEhFrame(const char* eh_frame, size_t size);
     CieInfo parseCie();
-    CieInfo resolveCie(const char* cie_ptr);
-    void parseFde();
-    // Returns false when the record is truncated mid-instruction: every row
-    // staged for it is discarded and no rule derived from it is published.
-    bool parseInstructions(u32 loc, const char* end, const CieInfo& cie);
+    CieInfo resolveCie(const char* cie_ptr, const ReadRange* range = nullptr);
+    void parseFde(const ReadRange* ranges, size_t range_count);
+    // Returns false when an operand is truncated or exceeds 32 bits, or a scaled offset
+    // is out of range: the record's staged rows are discarded and no rule is published.
+    bool parseInstructions(u32 loc, const char* end, const CieInfo& cie, InitialRules* initial = nullptr);
     ExpressionStatus parseExpression(const char *end, int &out);
     // Snapshot at record entry: addRecord() can rewrite the boundary row
     // in place and latch the fallback frame layout before validation completes.
@@ -318,11 +332,16 @@ class DwarfParser {
         bool has_prev;
         FrameDesc prev;
     };
-    // On a framing failure: restores the row table and layout detection,
-    // then returns false for `return discardTruncatedRecord(rollback)`.
+    // Restores the row table and layout detection, then returns false for
+    // `return discardRecord(rollback)`.
+    bool discardRecord(const RowRollback &rollback);
+    // discardRecord() for a framing failure, which it logs.
     bool discardTruncatedRecord(const RowRollback &rollback);
+    // Multiplies an operand by the CIE's data alignment factor. Returns false, with
+    // `out` unchanged, if the product overflows int or equals a row sentinel.
+    bool scaleOffset(long long off, int data_align, int &out);
 
-    void addRecord(u32 loc, u32 cfa_reg, int cfa_off, int fp_off, int pc_off, u32 flags);
+    void addRecord(u32 loc, u32 cfa_reg, int cfa_off, int fp_off, int64_t pc_off, u32 flags);
     FrameDesc* addRecordRaw(u32 loc, int cfa, int fp_off, int pc_off, u32 flags);
 
   public:
@@ -330,7 +349,11 @@ class DwarfParser {
     // from the raw .eh_frame constructor below: with a size added, the two
     // would otherwise share a signature.
     struct EhFrameHdrTag {};
-    DwarfParser(const char* name, const char* image_base, const char* eh_frame_hdr, size_t eh_frame_hdr_size, EhFrameHdrTag, const char* image_end);
+    // Indexed DWARF: the header and each CIE/FDE must fit in one readable range.
+    DwarfParser(const char* name, const char* image_base, const char* eh_frame_hdr,
+                size_t eh_frame_hdr_size, EhFrameHdrTag, const ReadRange* ranges, size_t range_count);
+    DwarfParser(const char* name, const char* image_base, const char* eh_frame_hdr, size_t eh_frame_hdr_size,
+                EhFrameHdrTag, const char* image_end);
     DwarfParser(const char* name, const char* image_base, const char* eh_frame, size_t eh_frame_size);
 
     // Ownership of the returned pointer transfers to the caller.

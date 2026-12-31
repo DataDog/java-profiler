@@ -19,6 +19,7 @@
 #include "common.h"
 #include "log.h"
 #include <assert.h>
+#include <limits.h>
 #include <stdlib.h>
 
 enum {
@@ -85,10 +86,12 @@ enum {
   DW_EH_PE_omit = 0xff,
 };
 
-// Parser-only pc_off state after DW_CFA_register moved the return address to a
-// register the walker does not track; addRecord() marks such rows DW_REG_INVALID
-// so the walk stops there instead of trusting a stale LR or stack slot.
+// pc_off for a return-address rule the walker cannot evaluate (another register, an
+// expression, a value rule); addRecord() marks such rows DW_REG_INVALID so the walk
+// stops there instead of trusting a stale LR or stack slot.
 static const int DW_PC_UNTRACKED = DW_LINK_REGISTER + 1;
+// Parsing needs a separate end-of-stack state without reserving another row offset.
+static constexpr int64_t DW_PC_END = static_cast<int64_t>(INT_MIN) - 1;
 
 // The CFA expression binutils emits for x86-64 PLT stubs (bfd/elf64-x86-64.c,
 // elf_x86_64_eh_frame_plt): CFA = rsp + 8 + (((rip & 15) >= 11) << 3).
@@ -111,12 +114,11 @@ FrameDesc FrameDesc::default_frame = {0, DW_REG_FP | LINKED_FRAME_SIZE << 8,
 FrameDesc FrameDesc::default_clang_frame = {0, DW_REG_FP | LINKED_FRAME_CLANG_SIZE << 8, -LINKED_FRAME_CLANG_SIZE, -LINKED_FRAME_CLANG_SIZE + DW_STACK_SLOT};
 FrameDesc FrameDesc::no_dwarf_frame = {0, DW_REG_INVALID, DW_REG_INVALID, DW_REG_INVALID};
 
-void DwarfParser::init(const char *name, const char *image_base, const char *image_end) {
+void DwarfParser::init(const char *name, const char *image_base) {
   _name = name;
   _image_base = image_base;
-  _section_start = NULL;
-  _section_end = reinterpret_cast<const char*>(~(size_t)0);
-  _image_end = image_end;
+  _section_start = nullptr;
+  _section_end = nullptr;
 
   _capacity = 128;
   _count = 0;
@@ -134,14 +136,22 @@ void DwarfParser::init(const char *name, const char *image_base, const char *ima
 
 DwarfParser::DwarfParser(const char *name, const char *image_base,
                          const char *eh_frame_hdr, size_t eh_frame_hdr_size,
+                         EhFrameHdrTag, const ReadRange* ranges, size_t range_count) {
+  init(name, image_base);
+  parse(eh_frame_hdr, eh_frame_hdr_size, ranges, range_count);
+}
+
+DwarfParser::DwarfParser(const char *name, const char *image_base,
+                         const char *eh_frame_hdr, size_t eh_frame_hdr_size,
                          EhFrameHdrTag, const char *image_end) {
-  init(name, image_base, image_end);
-  parse(eh_frame_hdr, eh_frame_hdr_size, image_end);
+  ReadRange range{reinterpret_cast<uintptr_t>(image_base), reinterpret_cast<uintptr_t>(image_end)};
+  init(name, image_base);
+  parse(eh_frame_hdr, eh_frame_hdr_size, &range, 1);
 }
 
 DwarfParser::DwarfParser(const char *name, const char *image_base,
                          const char *eh_frame, size_t eh_frame_size) {
-  init(name, image_base, eh_frame + eh_frame_size);
+  init(name, image_base);
   parseEhFrame(eh_frame, eh_frame_size);
 }
 
@@ -155,24 +165,26 @@ static constexpr u8 omit_sign_bit_mask_low(u8 value) {
   return value & 0x7;
 }
 
-void DwarfParser::parse(const char *eh_frame_hdr, size_t size, const char *image_end) {
-  // Fixed .eh_frame_hdr header: version (1) + 3 encoding bytes + eh_frame_ptr (4)
-  // + fde_count at offset 8 (4), binary-search table starting at offset 12.
-  // Refuse anything too small.
-  if (eh_frame_hdr == NULL || size < 16) {
-    return;
+// Overlapping loads may clip a mapping at different ends. Choose the longest
+// containing range without joining ranges across mapping boundaries.
+static const DwarfParser::ReadRange* findReadRange(const DwarfParser::ReadRange* ranges,
+                                                  size_t count, uintptr_t address, size_t size) {
+  const DwarfParser::ReadRange* best = nullptr;
+  for (size_t i = 0; i < count; i++) {
+    const auto& range = ranges[i];
+    if (address >= range.start && address < range.end && size <= range.end - address &&
+        (best == nullptr || range.end > best->end)) {
+      best = &range;
+    }
   }
-  // The version/encoding bytes [0..3] and fde_count [8..11] are read directly
-  // (not via canRead), so reject if image_end does not cover the 12-byte prefix.
-  if (image_end < eh_frame_hdr + 12) {
-    return;
-  }
-  // Bound FDE reads to the full ELF image [image_base, image_end) so that
-  // pointers into the adjacent .eh_frame section are validated against mapped
-  // memory, not left unbounded.
-  _section_start = _image_base;
-  _section_end = image_end;
+  return best;
+}
 
+void DwarfParser::parse(const char *eh_frame_hdr, size_t size, const ReadRange* ranges, size_t range_count) {
+  uintptr_t header = reinterpret_cast<uintptr_t>(eh_frame_hdr);
+  if (eh_frame_hdr == nullptr || size < 16 || !findReadRange(ranges, range_count, header, size)) {
+    return;
+  }
 
   u8 version = eh_frame_hdr[0];
   u8 eh_frame_ptr_enc = eh_frame_hdr[1];
@@ -190,29 +202,32 @@ void DwarfParser::parse(const char *eh_frame_hdr, size_t size, const char *image
     return;
   }
 
-  u32 fde_count = *(u32 *)(eh_frame_hdr + 8);
+  u32 fde_count;
+  memcpy(&fde_count, eh_frame_hdr + 8, sizeof(fde_count));
   // Table starts at offset 12 (4-byte header + 4-byte eh_frame_ptr + 4-byte fde_count).
   // Each entry is a (initial_loc, fde_ptr) pair of 4-byte section-relative
   // offsets (DW_EH_PE_datarel | DW_EH_PE_udata4). Reject a count that would
   // make the table walk read past the section.
-  u32 *table = (u32 *)(eh_frame_hdr + 12);
+  const char* table = eh_frame_hdr + 12;
   if (fde_count > (size - 12) / 8) {
     Log::warn("Truncated or invalid .eh_frame_hdr (fde_count=%u, size=%lu) in %s",
               fde_count, (unsigned long)size, _name);
     return;
   }
   for (u32 i = 0; i < fde_count; i++) {
-    // table[i*2] is initial_loc; table[i*2+1] is the FDE pointer (datarel sdata4).
-    // rule 1: the entry is image-supplied; bound the signed offset against the
-    // image span in integer space before forming the FDE pointer. The span
-    // comparison stays signed so an FDE placed before the header (negative
-    // offset, in-image) keeps parsing.
-    ptrdiff_t off = (int)table[i * 2 + 1];
-    if (off < _image_base - eh_frame_hdr || off > _image_end - eh_frame_hdr - 4) {
+    // Read the signed FDE offset and validate its length field before forming a pointer.
+    int32_t off;
+    memcpy(&off, table + (static_cast<size_t>(i) * 2 + 1) * sizeof(off), sizeof(off));
+    uintptr_t address;
+    if (__builtin_add_overflow(header, off, &address) || address < reinterpret_cast<uintptr_t>(_image_base)) {
       continue;
     }
-    _ptr = eh_frame_hdr + off;
-    parseFde();
+    const ReadRange* range = findReadRange(ranges, range_count, address, sizeof(u32));
+    if (range == nullptr) continue;
+    _section_start = reinterpret_cast<const char*>(range->start);
+    _section_end = reinterpret_cast<const char*>(range->end);
+    _ptr = reinterpret_cast<const char*>(address);
+    parseFde(ranges, range_count);
   }
 }
 
@@ -227,18 +242,12 @@ void DwarfParser::parseEhFrame(const char *eh_frame, size_t size) {
   _section_end = eh_frame + size;
   _ptr = eh_frame;
 
-  // CIE record starts seen by this scan, as section offsets, bounded by the
-  // linear-scan resource cutoff. An FDE's backward reference must name one of
-  // them, so bytes inside another record that pass parseCie()'s field checks
-  // cannot publish rows. A CIE record beyond the window is counted in
-  // _untracked_cie_starts; references naming it are skipped.
-  static constexpr int kTrackedCieStarts = 256;  // linear-scan resource cutoff
+  // Only tracked CIE record starts can be referenced by an FDE; a byte sequence
+  // inside another record cannot become a CIE. The tracking array stays bounded.
+  static constexpr int kTrackedCieStarts = 256;
   ptrdiff_t cie_start_offs[kTrackedCieStarts];
   int cie_start_count = 0;
 
-  // canRead(), not `_ptr + 4 <= _section_end`: a per-record `continue` can leave
-  // _ptr at the section end, and forming _ptr + 4 from there is a pointer past
-  // one-past-the-end (UB) even though it is never dereferenced.
   while (canRead(4)) {
     const char *record_start = _ptr;
     u32 length = get32();
@@ -270,12 +279,9 @@ void DwarfParser::parseEhFrame(const char *eh_frame, size_t size) {
         _untracked_cie_starts++;
       }
     } else {
-      // FDE: parse frame description for the covered PC range. The backward
-      // reference must name a tracked CIE start; one naming anything else, or
-      // a CIE that fails validation, skips the record rather than decoding it
-      // against another record's factors.
+      // The FDE references a CIE backward from its CIE pointer field.
       const char *cie_ptr = NULL;
-      ptrdiff_t ref = (record_start + 4) - _section_start - (ptrdiff_t)cie_id;
+      ptrdiff_t ref = (record_start + 4) - _section_start - static_cast<ptrdiff_t>(cie_id);
       for (int i = 0; i < cie_start_count; i++) {
         if (cie_start_offs[i] == ref) {
           cie_ptr = _section_start + ref;
@@ -303,7 +309,7 @@ void DwarfParser::parseEhFrame(const char *eh_frame, size_t size) {
         _ptr = record_end;
         continue;
       }
-      u32 range_start = (u32)(getPtr() - _image_base);
+      u32 range_start = getPcOffset();
       u32 range_len = get32();
       if (cie.has_z_augmentation) {
         // Either failure leaves the record boundary known: skip the record and
@@ -351,7 +357,7 @@ DwarfParser::CieInfo DwarfParser::parseCie() {
   if (cie_len > (size_t)(_section_end - cie_start)) return cie;
   const char *cie_end = cie_start + cie_len;
 
-  if (!canRead(5)) { _ptr = _section_end; return cie; }
+  if (cie_len < 5) return cie;
   u32 cie_id = get32();
   if (cie_id != 0) return cie;
   u8 version = get8();
@@ -379,12 +385,8 @@ DwarfParser::CieInfo DwarfParser::parseCie() {
     _ptr += 2;  // address_size, segment_selector_size
   }
 
-  // Neither factor is ever legitimately zero: code_align multiplies every
-  // DW_CFA_advance_loc delta (zero collapses all rows onto range_start) and
-  // data_align multiplies every register offset (zero makes walkDwarf read
-  // the caller pc from sp+0). A factor the read could not decode (the CIE's
-  // declared length stops before it, or the LEB never terminates) is rejected
-  // the same way: the defaults stay and the CIE stays invalid.
+  // Zero code alignment collapses unwind rows; zero data alignment would make
+  // the walker read saved registers from the CFA instead of their real slots.
   u32 code_align;
   int data_align;
   if (!getLeb(cie_end, code_align) || !getSLeb(cie_end, data_align) ||
@@ -394,13 +396,30 @@ DwarfParser::CieInfo DwarfParser::parseCie() {
   cie.code_align = code_align;
   cie.data_align = data_align;
 
+  // Read the CIE's return-address column and skip any augmentation data before
+  // parsing the CIE's initial rules.
+  if (version == 1) {
+    if (cie_end - _ptr < 1) return cie;
+    cie.return_register = get8();
+  } else {
+    if (!getLeb(cie_end, cie.return_register)) return cie;
+  }
+  if (cie.return_register != DW_REG_PC) {
+    // Only the ABI return-address register has an implicit initial location (CFA-8 or LR).
+    cie.initial.pc_off = DW_PC_UNTRACKED;
+  }
+  if (cie.has_z_augmentation) {
+    u32 augmentation_size;
+    if (!getLeb(cie_end, augmentation_size) || !skipBytes(augmentation_size, cie_end)) return cie;
+  }
+  if (!parseInstructions(0, cie_end, cie, &cie.initial)) return cie;
   _ptr = cie_end;
   cie.valid = true;
   return cie;
 }
 
-// Resolves (and memoizes) the CIE at `cie_ptr`. Leaves _ptr untouched.
-DwarfParser::CieInfo DwarfParser::resolveCie(const char *cie_ptr) {
+// Resolves the CIE without moving the FDE cursor or changing its read window.
+DwarfParser::CieInfo DwarfParser::resolveCie(const char *cie_ptr, const ReadRange* range) {
   for (int i = 0; i < kCieMemoSlots; i++) {
     if (cie_ptr == _cie_memo_ptrs[i]) {
       return _cie_memo[i];
@@ -408,9 +427,17 @@ DwarfParser::CieInfo DwarfParser::resolveCie(const char *cie_ptr) {
   }
 
   const char *saved_ptr = _ptr;
+  const char* saved_start = _section_start;
+  const char* saved_end = _section_end;
+  if (range != nullptr) {
+    _section_start = reinterpret_cast<const char*>(range->start);
+    _section_end = reinterpret_cast<const char*>(range->end);
+  }
   _ptr = cie_ptr;
   CieInfo cie = parseCie();
   _ptr = saved_ptr;
+  _section_start = saved_start;
+  _section_end = saved_end;
 
   int slot = _cie_memo_next;
   _cie_memo_next = (slot + 1) % kCieMemoSlots;
@@ -424,31 +451,24 @@ DwarfParser::CieInfo DwarfParser::resolveCie(const char *cie_ptr) {
   return cie;
 }
 
-void DwarfParser::parseFde() {
-  // rule 1: canRead() bounds _ptr against the section in integer space, on both
-  // ends; a raw `_ptr + 4` would form a pointer past one-past-the-end (the
-  // table entries feeding _ptr are image-supplied and can sit outside the image).
-  if (!canRead(4)) return;
+void DwarfParser::parseFde(const ReadRange* ranges, size_t range_count) {
   u32 fde_len = get32();
   if (fde_len == 0 || fde_len == 0xffffffff) {
     return;
   }
 
   const char *fde_start = _ptr;
-  // rule 1: check the declared length against the remaining image bytes in
-  // integer space before forming fde_end; canRead() left _ptr inside the
-  // section, so the difference cannot underflow.
-  if (fde_len > (size_t)(_image_end - fde_start)) return;
+  // Validate the complete FDE before reading its CIE offset or instructions.
+  if (fde_len < sizeof(u32) || !canRead(fde_len)) return;
   const char *fde_end = fde_start + fde_len;
 
-  // rule 1: check _ptr <= fde_end before the remaining-bytes difference; a
-  // declared length below 4 leaves fde_end before the cie_offset field.
-  if (_ptr > fde_end || (size_t)(fde_end - _ptr) < 4) return;
+  uintptr_t field = reinterpret_cast<uintptr_t>(fde_start);
   u32 cie_offset = get32();
-  if (cie_offset > (size_t)(fde_start - _section_start)) {
-    return;
-  }
-  CieInfo cie = resolveCie(fde_start - cie_offset);
+  if (cie_offset > field - reinterpret_cast<uintptr_t>(_image_base)) return;
+  uintptr_t cie_address = field - cie_offset;
+  const ReadRange* cie_range = findReadRange(ranges, range_count, cie_address, sizeof(u32));
+  if (cie_range == nullptr) return;
+  CieInfo cie = resolveCie(reinterpret_cast<const char*>(cie_address), cie_range);
   // Without a readable CIE, neither the alignment factors nor the presence of
   // the augmentation-data-length field is known. Parsing this FDE anyway
   // would feed misaligned bytes to parseInstructions and emit arbitrary
@@ -457,7 +477,7 @@ void DwarfParser::parseFde() {
   _ptr = fde_start + 4;
 
   if (fde_end - _ptr < 8) return;  // rule 1: integer-space bound, no pointer formed
-  u32 range_start = getPtr() - _image_base;
+  u32 range_start = getPcOffset();
   u32 range_len = get32();
   if (cie.has_z_augmentation) {
     // Same integer-space check as parseEhFrame(): an unchecked advance by the
@@ -476,11 +496,9 @@ void DwarfParser::parseFde() {
             recordFlags(cie));
 }
 
-// Parses the CFI instructions of one record bounded by `end`. Returns false
-// when an operand read crosses the record boundary: the bytes a section-bounded
-// read would consume belong to a following record, so every row staged for this
-// record is discarded and no rule derived from it is published.
-bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie) {
+// Parses the CFI instructions of one record bounded by `end`: the bytes past it
+// belong to a following record, so an operand that crosses it rejects this one.
+bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie, InitialRules* initial) {
   // `end` is derived from an untrusted record length; never let it run past
   // the section. Every operand read inside the loop is bounded by `end`, and
   // this clamp keeps the loop bound honest even on a miscomputed caller.
@@ -489,6 +507,8 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
   }
   const u32 code_align = cie.code_align;
   const int data_align = cie.data_align;
+  const u32 return_reg = cie.return_register;
+  const bool abi_return_reg = (return_reg == DW_REG_PC);
   const u32 record_flags = recordFlags(cie);
 
   const bool has_base_prev = _prev != NULL && _count > 0;
@@ -499,15 +519,21 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
       has_base_prev ? *_prev : FrameDesc(),
   };
 
-  u32 cfa_reg = DW_REG_SP;
-  int cfa_off = EMPTY_FRAME_SIZE;
-  int fp_off = DW_SAME_FP;
-  int pc_off = INITIAL_PC_OFFSET;
+  u32 cfa_reg = cie.initial.cfa_reg;
+  int cfa_off = cie.initial.cfa_off;
+  int fp_off = cie.initial.fp_off;
+  int64_t pc_off = cie.initial.pc_off;
+  int pc_expr = cie.initial.pc_expr;
 
-  u32 rem_cfa_reg = DW_REG_SP;
-  int rem_cfa_off = EMPTY_FRAME_SIZE;
-  int rem_fp_off = DW_SAME_FP;
-  int rem_pc_off = INITIAL_PC_OFFSET;
+  u32 rem_cfa_reg = cfa_reg;
+  int rem_cfa_off = cfa_off;
+  int rem_fp_off = fp_off;
+  int64_t rem_pc_off = pc_off;
+  int rem_pc_expr = pc_expr;
+  // FrameDesc stores a PC expression in fp_off; the walker then keeps FP unchanged.
+  auto emit = [&](u32 at) {
+    addRecord(at, cfa_reg, cfa_off, pc_expr != 0 ? pc_expr : fp_off, pc_off, record_flags);
+  };
 
   while (_ptr < end) {
     u8 op = get8();
@@ -515,25 +541,27 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
     case 0:
       switch (op) {
       case DW_CFA_nop:
+        break;
       case DW_CFA_set_loc:
+        if (initial != nullptr) return false;
         _ptr = end;
         break;
       case DW_CFA_advance_loc1:
-        addRecord(loc, cfa_reg, cfa_off, fp_off, pc_off, record_flags);
+        if (initial == nullptr) emit(loc);
         if ((size_t)(end - _ptr) < 1) {
           return discardTruncatedRecord(rollback);
         }
         loc += get8() * code_align;
         break;
       case DW_CFA_advance_loc2:
-        addRecord(loc, cfa_reg, cfa_off, fp_off, pc_off, record_flags);
+        if (initial == nullptr) emit(loc);
         if ((size_t)(end - _ptr) < 2) {
           return discardTruncatedRecord(rollback);
         }
         loc += get16() * code_align;
         break;
       case DW_CFA_advance_loc4:
-        addRecord(loc, cfa_reg, cfa_off, fp_off, pc_off, record_flags);
+        if (initial == nullptr) emit(loc);
         if ((size_t)(end - _ptr) < 4) {
           return discardTruncatedRecord(rollback);
         }
@@ -544,45 +572,49 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         if (!getLeb(end, reg)) {
           return discardTruncatedRecord(rollback);
         }
-        switch (reg) {
-        case DW_REG_FP: {
+        if (reg == DW_REG_FP || reg == return_reg) {
           u32 off;
           if (!getLeb(end, off)) return discardTruncatedRecord(rollback);
-          fp_off = off * data_align;
-          break;
-        }
-        case DW_REG_PC: {
-          u32 off;
-          if (!getLeb(end, off)) return discardTruncatedRecord(rollback);
-          pc_off = off * data_align;
-          break;
-        }
-        default:
+          int scaled;
+          if (!scaleOffset(off, data_align, scaled)) return discardRecord(rollback);
+          if (reg == DW_REG_FP) fp_off = scaled;
+          if (reg == return_reg) {
+            pc_off = scaled;
+            pc_expr = 0;
+          }
+        } else {
           if (!skipLeb(end)) return discardTruncatedRecord(rollback);
         }
         break;
       }
       case DW_CFA_restore_extended:
       case DW_CFA_same_value: {
-        // For the return-address column both mean "as on entry": still in LR on aarch64.
+        // Restore takes the CIE's rule, which can be a non-default slot; same_value
+        // means "as on entry", which only the ABI return-address register can represent.
         u32 reg;
         if (!getLeb(end, reg)) {
           return discardTruncatedRecord(rollback);
         }
         if (reg == DW_REG_FP) {
-          fp_off = DW_SAME_FP;
-        } else if (reg == DW_REG_PC) {
-          pc_off = INITIAL_PC_OFFSET;
+          fp_off = op == DW_CFA_restore_extended ? cie.initial.fp_off : DW_SAME_FP;
+        }
+        if (reg == return_reg) {
+          pc_off = op == DW_CFA_restore_extended ? cie.initial.pc_off
+                                                 : (abi_return_reg ? INITIAL_PC_OFFSET : DW_PC_UNTRACKED);
+          pc_expr = op == DW_CFA_restore_extended ? cie.initial.pc_expr : 0;
         }
         break;
       }
       case DW_CFA_undefined: {
         u32 reg;
-        if (!getLeb(end, reg)) {
-          return discardTruncatedRecord(rollback);
-        }
+        if (!getLeb(end, reg)) return discardTruncatedRecord(rollback);
         if (reg == DW_REG_FP) {
           fp_off = DW_SAME_FP;
+        }
+        if (reg == return_reg) {
+          // An explicitly undefined return address is an outermost frame, not a failed unwind.
+          pc_off = DW_PC_END;
+          pc_expr = 0;
         }
         break;
       }
@@ -591,8 +623,9 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         if (!getLeb(end, reg) || !skipLeb(end)) {
           return discardTruncatedRecord(rollback);
         }
-        if (reg == DW_REG_PC) {
+        if (reg == return_reg) {
           pc_off = DW_PC_UNTRACKED;
+          pc_expr = 0;
         }
         break;
       }
@@ -601,12 +634,14 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         rem_cfa_off = cfa_off;
         rem_fp_off = fp_off;
         rem_pc_off = pc_off;
+        rem_pc_expr = pc_expr;
         break;
       case DW_CFA_restore_state:
         cfa_reg = rem_cfa_reg;
         cfa_off = rem_cfa_off;
         fp_off = rem_fp_off;
         pc_off = rem_pc_off;
+        pc_expr = rem_pc_expr;
         break;
       case DW_CFA_def_cfa: {
         u32 reg, off;
@@ -614,7 +649,7 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
           return discardTruncatedRecord(rollback);
         }
         cfa_reg = reg;
-        cfa_off = off;
+        if (!scaleOffset(off, 1, cfa_off)) return discardRecord(rollback);
         break;
       }
       case DW_CFA_def_cfa_register: {
@@ -630,7 +665,7 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         if (!getLeb(end, off)) {
           return discardTruncatedRecord(rollback);
         }
-        cfa_off = off;
+        if (!scaleOffset(off, 1, cfa_off)) return discardRecord(rollback);
         break;
       }
       case DW_CFA_def_cfa_expression: {
@@ -650,12 +685,13 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         break;
       }
       case DW_CFA_expression: {
-        // The register operand is ignored, but it must be bounded by the record
-        // like the val_expression register: an unbounded read would consume the
-        // next record's bytes before the length check could restore _ptr.
         u32 reg, len;
         if (!getLeb(end, reg) || !getLeb(end, len) || !skipBytes(len, end)) {
           return discardTruncatedRecord(rollback);
+        }
+        if (reg == return_reg) {
+          pc_off = DW_PC_UNTRACKED;
+          pc_expr = 0;
         }
         break;
       }
@@ -664,20 +700,17 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         if (!getLeb(end, reg)) {
           return discardTruncatedRecord(rollback);
         }
-        switch (reg) {
-        case DW_REG_FP: {
+        if (reg == DW_REG_FP || reg == return_reg) {
           int off;
           if (!getSLeb(end, off)) return discardTruncatedRecord(rollback);
-          fp_off = off * data_align;
-          break;
-        }
-        case DW_REG_PC: {
-          int off;
-          if (!getSLeb(end, off)) return discardTruncatedRecord(rollback);
-          pc_off = off * data_align;
-          break;
-        }
-        default:
+          int scaled;
+          if (!scaleOffset(off, data_align, scaled)) return discardRecord(rollback);
+          if (reg == DW_REG_FP) fp_off = scaled;
+          if (reg == return_reg) {
+            pc_off = scaled;
+            pc_expr = 0;
+          }
+        } else {
           if (!skipLeb(end)) return discardTruncatedRecord(rollback);
         }
         break;
@@ -689,7 +722,7 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
           return discardTruncatedRecord(rollback);
         }
         cfa_reg = reg;
-        cfa_off = off * data_align;
+        if (!scaleOffset(off, data_align, cfa_off)) return discardRecord(rollback);
         break;
       }
       case DW_CFA_def_cfa_offset_sf: {
@@ -697,42 +730,53 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         if (!getSLeb(end, off)) {
           return discardTruncatedRecord(rollback);
         }
-        cfa_off = off * data_align;
+        if (!scaleOffset(off, data_align, cfa_off)) return discardRecord(rollback);
         break;
       }
       case DW_CFA_val_offset:
-      case DW_CFA_val_offset_sf:
-        // Neither operand changes a rule this parser tracks; both are skipped,
-        // bounded by the record.
-        if (!skipLeb(end) || !skipLeb(end)) {
-          return discardTruncatedRecord(rollback);
+      case DW_CFA_val_offset_sf: {
+        u32 reg;
+        if (!getLeb(end, reg) || !skipLeb(end)) return discardTruncatedRecord(rollback);
+        if (reg == return_reg) {
+          pc_off = DW_PC_UNTRACKED;
+          pc_expr = 0;
         }
         break;
+      }
       case DW_CFA_val_expression: {
+        const char *reg_start = _ptr;
         u32 reg;
-        if (!getLeb(end, reg)) {
+        if (!getLeb(end, reg)) return discardTruncatedRecord(rollback);
+        if (reg != return_reg) {
+          u32 len;
+          if (!getLeb(end, len) || !skipBytes(len, end)) return discardTruncatedRecord(rollback);
+          break;
+        }
+        if (!abi_return_reg) {
+          u32 len;
+          if (!getLeb(end, len) || !skipBytes(len, end)) return discardTruncatedRecord(rollback);
+          pc_off = DW_PC_UNTRACKED;
+          pc_expr = 0;
+          break;
+        }
+
+        const char *block = _ptr;
+        int offset;
+        ExpressionStatus status = parseExpression(end, offset);
+        if (status == EXPR_TRUNCATED || (initial != nullptr && status == EXPR_INCOMPLETE_OPERAND)) {
           return discardTruncatedRecord(rollback);
         }
-        if (reg == DW_REG_PC) {
-          int off;
-          switch (parseExpression(end, off)) {
-          case EXPR_TRUNCATED:
-            // The length or payload crossed the record boundary: the record is
-            // malformed, so no row derived from it can be published.
-            return discardTruncatedRecord(rollback);
-          case EXPR_MALFORMED:
-            break;  // expression-local failure: the rule stays unchanged
-          case EXPR_OK:
-            // Unsigned shift: parseExpression() rejects offsets that do not fit
-            // the 31 bits the tag leaves, and bit 0 carries DW_PC_OFFSET.
-            fp_off = DW_PC_OFFSET | (int)((u32)off << 1);
-            break;
-          }
+        // On arm64 breg30 names LR, not PC. Only the exact LR + 0 block is usable.
+        bool link_register = !DW_PC_EXPRESSION_SUPPORTED && status == EXPR_OK &&
+                             block - reg_start == 1 && _ptr - block == 3 &&
+                             block[0] == 2 && static_cast<u8>(block[1]) == DW_OP_breg_pc && block[2] == 0;
+        if (status == EXPR_OK && DW_PC_EXPRESSION_SUPPORTED && offset != 0) {
+          pc_off = INITIAL_PC_OFFSET;
+          pc_expr = DW_PC_OFFSET | static_cast<int>(static_cast<u32>(offset) << 1);
         } else {
-          u32 len;
-          if (!getLeb(end, len) || !skipBytes(len, end)) {
-            return discardTruncatedRecord(rollback);
-          }
+          // An unusable replacement must not expose the previous return-address rule.
+          pc_off = link_register ? DW_LINK_REGISTER : DW_PC_UNTRACKED;
+          pc_expr = 0;
         }
         break;
       }
@@ -747,11 +791,12 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         break;
       default:
         Log::warn("Unknown DWARF instruction 0x%x in %s", op, _name);
-        return true;  // rows staged so far stay; no further instruction is decoded
+        // FDE rows already emitted describe earlier PCs; a partial CIE has no usable initial state.
+        return initial == nullptr;
       }
       break;
     case DW_CFA_advance_loc:
-      addRecord(loc, cfa_reg, cfa_off, fp_off, pc_off, record_flags);
+      if (initial == nullptr) emit(loc);
       loc += (op & 0x3f) * code_align;
       break;
     case DW_CFA_offset: {
@@ -759,36 +804,60 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
       if (!getLeb(end, off)) {
         return discardTruncatedRecord(rollback);
       }
-      switch (op & 0x3f) {
-      case DW_REG_FP:
-        fp_off = off * data_align;
-        break;
-      case DW_REG_PC:
-        pc_off = off * data_align;
-        break;
+      u32 reg = op & 0x3f;
+      if (reg == DW_REG_FP || reg == return_reg) {
+        int scaled;
+        if (!scaleOffset(off, data_align, scaled)) return discardRecord(rollback);
+        if (reg == DW_REG_FP) fp_off = scaled;
+        if (reg == return_reg) {
+          pc_off = scaled;
+          pc_expr = 0;
+        }
       }
       break;
     }
-    case DW_CFA_restore:
-      if ((op & 0x3f) == DW_REG_FP) {
-        fp_off = DW_SAME_FP;
-      } else if ((op & 0x3f) == DW_REG_PC) {
-        pc_off = INITIAL_PC_OFFSET;
+    case DW_CFA_restore: {
+      u32 reg = op & 0x3f;
+      if (reg == DW_REG_FP) {
+        fp_off = cie.initial.fp_off;
+      }
+      if (reg == return_reg) {
+        pc_off = cie.initial.pc_off;
+        pc_expr = cie.initial.pc_expr;
       }
       break;
+    }
     }
   }
 
-  addRecord(loc, cfa_reg, cfa_off, fp_off, pc_off, record_flags);
+  if (initial != nullptr) {
+    *initial = InitialRules{cfa_reg, cfa_off, fp_off, pc_off, pc_expr};
+  } else {
+    emit(loc);
+  }
+  return true;
+}
+
+bool DwarfParser::scaleOffset(long long off, int data_align, int &out) {
+  long long scaled = off * data_align;
+  // The two lowest int values are row sentinels, not offsets.
+  if (scaled <= DW_PC_UNTRACKED || scaled > INT_MAX) {
+    Log::warn("DWARF offset out of range in %s", _name);
+    return false;
+  }
+  out = static_cast<int>(scaled);
   return true;
 }
 
 bool DwarfParser::discardTruncatedRecord(const RowRollback &rollback) {
   Log::warn("Truncated DWARF instruction in %s", _name);
+  return discardRecord(rollback);
+}
+
+bool DwarfParser::discardRecord(const RowRollback &rollback) {
   _count = rollback.base_count;
   _linked_frame_size = rollback.linked_frame_size;
-  // _prev may point into a buffer freed by a realloc inside addRecordRaw(), so
-  // it is recomputed from the current _table rather than restored by value.
+  // A realloc inside addRecordRaw() can invalidate the saved _prev address.
   _prev = rollback.base_count > 0 ? &_table[rollback.base_count - 1] : NULL;
   if (rollback.has_prev) {
     _table[rollback.base_count - 1] = rollback.prev;
@@ -796,7 +865,6 @@ bool DwarfParser::discardTruncatedRecord(const RowRollback &rollback) {
   return false;
 }
 
-// Width of the fixed-size operand following `op`; 0 for LEB or no operand.
 static size_t fixedOperandSize(u8 op) {
   switch (op) {
   case DW_OP_const1u:
@@ -813,22 +881,9 @@ static size_t fixedOperandSize(u8 op) {
   }
 }
 
-// Parse a limited subset of DWARF expressions, which is used in
-// DW_CFA_val_expression to point to the previous PC relative to the current PC.
-// On EXPR_OK `out` carries the offset of the previous PC from the current PC.
-// EXPR_MALFORMED reports an expression-local failure -- an operand that cannot
-// be decoded, an unknown opcode, or a result that does not fit the tagged
-// fp_off representation; the caller keeps the current rule and decoding
-// resumes at the expression end. EXPR_TRUNCATED reports a framing failure: an
-// unreadable length, or a payload that does not fit the record, so the caller
-// discards the record's rows. A rejected expression is never evaluated. _ptr
-// is left at the end of the window the outcome concerns: expr_end for
-// EXPR_OK and EXPR_MALFORMED, the record end for EXPR_TRUNCATED. `end` is the
-// enclosing record's end: an image-supplied expression length overrunning the
-// record must not feed the next record's bytes into the expression decoder.
-// An EXPR_OK result must be PC-derived: the payload must contain at least one
-// DW_OP_breg_pc, otherwise the offset is a constant, not a PC-relative rule --
-// a zero one would pin the caller PC to the current PC.
+// Only expressions derived from the return-address register produce an offset.
+// _ptr ends at the expression boundary unless its length or payload overruns
+// the record, in which case no rows from that record can be used.
 DwarfParser::ExpressionStatus DwarfParser::parseExpression(const char *end, int &out) {
   out = 0;
 
@@ -849,8 +904,7 @@ DwarfParser::ExpressionStatus DwarfParser::parseExpression(const char *end, int 
   }
   const char *expr_end = _ptr + len;
 
-  // 64-bit accumulator: every operand fits int, so no single step can wrap
-  // 64 bits before the per-step bound below and the final range check.
+  // A wider accumulator preserves intermediate values outside the tagged range.
   long long pc_off = 0;
   long long tos = 0;
   // Set when DW_OP_breg_pc supplies the accumulator's PC-derived term. Only a
@@ -866,12 +920,12 @@ DwarfParser::ExpressionStatus DwarfParser::parseExpression(const char *end, int 
     if (fixedOperandSize(op) > (size_t)(expr_end - _ptr)) {
       Log::warn("Truncated DWARF opcode 0x%x operand in %s", op, _name);
       _ptr = expr_end;
-      return EXPR_MALFORMED;
+      return EXPR_INCOMPLETE_OPERAND;
     }
     switch (op) {
     case DW_OP_breg_pc: {
       int off;
-      if (!getSLeb(expr_end, off)) return EXPR_MALFORMED;
+      if (!getSLeb(expr_end, off)) return EXPR_INCOMPLETE_OPERAND;
       pc_off = off;
       pc_derived = true;
       break;
@@ -898,13 +952,13 @@ DwarfParser::ExpressionStatus DwarfParser::parseExpression(const char *end, int 
       break;
     case DW_OP_constu: {
       u32 v;
-      if (!getLeb(expr_end, v)) return EXPR_MALFORMED;
+      if (!getLeb(expr_end, v)) return EXPR_INCOMPLETE_OPERAND;
       tos = v;
       break;
     }
     case DW_OP_consts: {
       int v;
-      if (!getSLeb(expr_end, v)) return EXPR_MALFORMED;
+      if (!getSLeb(expr_end, v)) return EXPR_INCOMPLETE_OPERAND;
       tos = v;
       break;
     }
@@ -919,8 +973,7 @@ DwarfParser::ExpressionStatus DwarfParser::parseExpression(const char *end, int 
       _ptr = expr_end;
       return EXPR_MALFORMED;
     }
-    // Each step moves the accumulator by at most 2^31, so staying within
-    // +-2^62 here rules out 64-bit overflow before the final range check.
+    // Each step changes the accumulator by less than 2^32; keep headroom for the next.
     if (pc_off > (1LL << 62) || pc_off < -(1LL << 62)) {
       Log::warn("DWARF expression overflow in %s", _name);
       _ptr = expr_end;
@@ -937,9 +990,7 @@ DwarfParser::ExpressionStatus DwarfParser::parseExpression(const char *end, int 
     _ptr = expr_end;
     return EXPR_MALFORMED;
   }
-  // A constant-only or empty payload never describes a PC-relative rule: keep
-  // the current rule instead of publishing a zero-offset one that pins the
-  // caller PC to the current PC.
+  // A constant-only or empty payload cannot locate a caller relative to PC.
   if (!pc_derived) {
     Log::warn("DWARF PC expression without a PC term in %s", _name);
     _ptr = expr_end;
@@ -950,7 +1001,7 @@ DwarfParser::ExpressionStatus DwarfParser::parseExpression(const char *end, int 
 }
 
 void DwarfParser::addRecord(u32 loc, u32 cfa_reg, int cfa_off, int fp_off,
-                            int pc_off, u32 flags) {
+                            int64_t pc_off, u32 flags) {
   // cfa_reg and cfa_off are packed into a single u32 (cfa_off << 8 | cfa_reg),
   // so cfa_reg must fit in 8 bits (0..255) and cfa_off in a signed 24-bit range
   // (-2^23 .. 2^23-1). Well-formed compiler-generated DWARF always satisfies
@@ -960,8 +1011,10 @@ void DwarfParser::addRecord(u32 loc, u32 cfa_reg, int cfa_off, int fp_off,
   if (cfa_reg > 0xFF || cfa_off < -8388608 || cfa_off > 8388607) {
     return;
   }
-  if (pc_off == DW_PC_UNTRACKED) {
+  if (pc_off == DW_PC_UNTRACKED || pc_off == DW_PC_END) {
     cfa_reg = DW_REG_INVALID;
+    if (pc_off == DW_PC_UNTRACKED) flags |= FrameDesc::FLAG_UNSUPPORTED_RETURN;
+    pc_off = DW_PC_UNTRACKED;
   }
 
   // cfa_reg and cfa_off can be encoded to a single 32 bit value, considering the existing and supported systems

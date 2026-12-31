@@ -9,10 +9,13 @@
 #include "dwarf.h"
 #include "../../main/cpp/gtest_crash_handler.h"
 
+#include <algorithm>
+#include <climits>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <iterator>
+#include <memory>
 #include <vector>
 
 // Test name for crash handler
@@ -55,7 +58,7 @@ static void appendCie(std::vector<uint8_t>& buf) {
     put8(buf, 0);     // null terminator
     put8(buf, 4);     // code_align = 4 (LEB128)
     put8(buf, 0x78);  // data_align = -8 (SLEB128: 0x78)
-    put8(buf, 30);    // return address column = 30 (lr)
+    put8(buf, static_cast<uint8_t>(DW_REG_PC));  // return address column
     put8(buf, 0);     // augmentation data length = 0 (LEB128)
 }
 
@@ -89,6 +92,545 @@ static DwarfParser* parseBuf(const std::vector<uint8_t>& buf) {
     const char* base = reinterpret_cast<const char*>(buf.data());
     return new DwarfParser("test", base, base, buf.size());
 }
+
+static std::vector<uint8_t> buildEhFrameHdrImage(const std::vector<uint8_t>& body,
+                                                const std::vector<uint32_t>& fde_offsets);
+
+// Append appendCie's CIE with the return address in DW_REG_PC and `rules` as its
+// initial instructions; returns the CIE's offset in buf.
+static uint32_t appendCieWithRules(std::vector<uint8_t>& buf, const std::vector<uint8_t>& rules,
+                                   uint8_t augmentation_length = 0, uint8_t data_align = 0x78) {
+    uint32_t start = static_cast<uint32_t>(buf.size());
+    appendCie(buf);
+    buf[start + 12] = data_align;
+    buf[start + 13] = DW_REG_PC;
+    buf[start + 14] = augmentation_length;
+    buf[start] += rules.size();
+    buf.insert(buf.end(), rules.begin(), rules.end());
+    return start;
+}
+
+// Build a real CIE/FDE instruction stream and own the parser's resulting rows.
+static std::unique_ptr<FrameDesc, decltype(&free)> parseInstructionRows(
+        const std::vector<uint8_t>& instructions, int& count,
+        const std::vector<uint8_t>& initial_rules = {}, bool indexed = false,
+        uint8_t augmentation_length = 0, uint8_t data_align = 0x78) {
+    std::vector<uint8_t> buf;
+    appendCieWithRules(buf, initial_rules, augmentation_length, data_align);
+    uint32_t fde_offset = static_cast<uint32_t>(buf.size());
+    uint32_t cie_offset = fde_offset + 4;
+    put32(buf, 13 + static_cast<uint32_t>(instructions.size()));
+    put32(buf, cie_offset);
+    put32(buf, 0);
+    put32(buf, 256);
+    put8(buf, 0);
+    buf.insert(buf.end(), instructions.begin(), instructions.end());
+    appendTerminator(buf);
+    if (indexed) {
+        auto image = buildEhFrameHdrImage(buf, {fde_offset});
+        const char* base = reinterpret_cast<const char*>(image.data());
+        DwarfParser parser("native-clock", base, base, image.size(),
+                           DwarfParser::EhFrameHdrTag{}, base + image.size());
+        count = parser.count();
+        return {parser.table(), &free};
+    }
+    const char* base = reinterpret_cast<const char*>(buf.data());
+    DwarfParser parser("native-clock", base, base, buf.size());
+    count = parser.count();
+    return {parser.table(), &free};
+}
+
+TEST(DwarfEhFrame, SignalFrameCieUsesDeclaredReturnAddressColumn) {
+    // A signal-frame CIE can declare a separate PC column (e.g. 32 on arm64) while
+    // saving the ABI return-address register (x30/rip) in its own slot.
+    auto parseCustomCie = [](uint8_t version, uint8_t return_col,
+                             const std::vector<uint8_t>& cie_rules,
+                             const std::vector<uint8_t>& fde_rules,
+                             bool indexed, int& count) -> std::unique_ptr<FrameDesc, decltype(&free)> {
+        std::vector<uint8_t> cie_body;
+        put32(cie_body, 0);          // cie_id
+        put8(cie_body, version);
+        put8(cie_body, 'z');
+        put8(cie_body, 'S');         // signal frame
+        put8(cie_body, 0);
+        put8(cie_body, 4);           // code_align = 4
+        put8(cie_body, 0x78);        // data_align = -8
+        put8(cie_body, return_col);  // single-byte ubyte (v1) or 1-byte ULEB128 (v3, < 128)
+        put8(cie_body, 0);           // augmentation data length
+        cie_body.insert(cie_body.end(), cie_rules.begin(), cie_rules.end());
+
+        std::vector<uint8_t> buf;
+        put32(buf, static_cast<uint32_t>(cie_body.size()));
+        buf.insert(buf.end(), cie_body.begin(), cie_body.end());
+        uint32_t fde_offset = static_cast<uint32_t>(buf.size());
+        put32(buf, 13 + static_cast<uint32_t>(fde_rules.size()));
+        put32(buf, fde_offset + 4);
+        put32(buf, 0);
+        put32(buf, 256);
+        put8(buf, 0);
+        buf.insert(buf.end(), fde_rules.begin(), fde_rules.end());
+        appendTerminator(buf);
+        if (indexed) {
+            auto image = buildEhFrameHdrImage(buf, {fde_offset});
+            const char* base = reinterpret_cast<const char*>(image.data());
+            DwarfParser parser("signal-cie", base, base, image.size(),
+                               DwarfParser::EhFrameHdrTag{}, base + image.size());
+            count = parser.count();
+            return {parser.table(), &free};
+        }
+        const char* base = reinterpret_cast<const char*>(buf.data());
+        DwarfParser parser("signal-cie", base, base, buf.size());
+        count = parser.count();
+        return {parser.table(), &free};
+    };
+
+    const uint8_t abi_pc = static_cast<uint8_t>(DW_REG_PC);
+    const uint8_t custom_col = 32;  // AArch64 DWARF PC column (< 64)
+    const uint8_t high_col = 96;    // extended column (>= 64)
+    for (bool indexed : {false, true}) {
+        for (uint8_t version : {uint8_t(1), uint8_t(3)}) {
+            SCOPED_TRACE(testing::Message() << (indexed ? "indexed" : "linear") << " v" << int(version));
+            // Separate ABI LR save (-8) and declared column 32 save (-32); column 32 must win.
+            int count;
+            auto rows = parseCustomCie(version, custom_col,
+                                       {uint8_t(0x80 | abi_pc), 1, uint8_t(0x80 | custom_col), 4},
+                                       {0x41}, indexed, count);
+            ASSERT_GE(count, 1);
+            EXPECT_EQ(FrameDesc::FLAG_SIGNAL_FRAME, rows.get()[0].flags);
+            EXPECT_EQ(static_cast<u32>(DW_REG_SP), rows.get()[0].cfa & 0xff);
+            EXPECT_EQ(-32, rows.get()[0].pc_off);
+
+            // Without a rule for column 32, saving the ABI column must not supply the PC.
+            rows = parseCustomCie(version, custom_col, {uint8_t(0x80 | abi_pc), 1}, {0x41}, indexed, count);
+            ASSERT_GE(count, 1);
+            EXPECT_EQ(static_cast<u32>(DW_REG_INVALID), rows.get()[0].cfa & 0xff);
+
+            // same_value and val_expression on a non-ABI column must stop, while restore recovers the CIE slot.
+            rows = parseCustomCie(
+                version, custom_col,
+                {uint8_t(0x80 | custom_col), 4},
+                {0x41, 0x08, custom_col, 0x41,                          // DW_CFA_same_value(32)
+                 uint8_t(0xc0 | custom_col), 0x41,                      // DW_CFA_restore(32)
+                 0x16, custom_col, 2, uint8_t(0x70 + abi_pc), 0, 0x41}, // DW_CFA_val_expression(32, breg<abi_pc> 0)
+                indexed, count);
+            ASSERT_GE(count, 4);
+            EXPECT_EQ(-32, rows.get()[0].pc_off);
+            EXPECT_EQ(static_cast<u32>(DW_REG_INVALID), rows.get()[1].cfa & 0xff);
+            EXPECT_EQ(static_cast<u32>(DW_REG_SP), rows.get()[2].cfa & 0xff);
+            EXPECT_EQ(-32, rows.get()[2].pc_off);
+            EXPECT_EQ(static_cast<u32>(DW_REG_INVALID), rows.get()[3].cfa & 0xff);
+
+            // High ULEB128 column (>= 64) via DW_CFA_offset_extended ignores the ABI column rule.
+            rows = parseCustomCie(version, high_col,
+                                  {uint8_t(0x80 | abi_pc), 1, 0x05, high_col, 5},
+                                  {0x41}, indexed, count);
+            ASSERT_GE(count, 1);
+            EXPECT_EQ(static_cast<u32>(DW_REG_SP), rows.get()[0].cfa & 0xff);
+            EXPECT_EQ(-40, rows.get()[0].pc_off);
+        }
+    }
+}
+
+TEST(DwarfEhFrame, RestoreUsesCieDefinedReturnAddressRule) {
+    // A real CIE can define a return slot different from the ABI default.
+    // Exercise both ELF-header and linear readers, and both restore encodings.
+    const uint8_t reg = DW_REG_PC;
+    for (bool indexed : {false, true}) {
+        for (const auto& restore : std::vector<std::vector<uint8_t>>{{uint8_t(0xc0 | reg)}, {0x06, reg}}) {
+            std::vector<uint8_t> code{uint8_t(0x80 | reg), 3, 0x41};
+            code.insert(code.end(), restore.begin(), restore.end());
+            code.push_back(0x41);
+            int count;
+            auto rows = parseInstructionRows(code, count, {0, uint8_t(0x80 | reg), 2}, indexed);
+            ASSERT_GE(count, 3);
+            EXPECT_EQ(-24, rows.get()[0].pc_off);
+            EXPECT_EQ(-16, rows.get()[1].pc_off);
+        }
+    }
+}
+
+TEST(DwarfEhFrame, FdeRowsStartFromTheCieInitialRules) {
+    // A CIE can move the CFA and save FP and the return address relative to it.
+    const uint8_t fp = DW_REG_FP, pc = DW_REG_PC;
+    const u32 cie_cfa = 32 << 8 | DW_REG_FP;
+    for (bool indexed : {false, true}) {
+        for (const auto& restore_fp : std::vector<std::vector<uint8_t>>{{uint8_t(0xc0 | fp)}, {0x06, fp}}) {
+            // Rows: CIE rules; FP and CFA changed; FP restored; state restored without a remember.
+            std::vector<uint8_t> code{0x41, uint8_t(0x80 | fp), 1, 0x0e, 48, 0x41};
+            code.insert(code.end(), restore_fp.begin(), restore_fp.end());
+            code.insert(code.end(), {0x41, 0x0b, 0x41});
+            int count;
+            auto rows = parseInstructionRows(code, count,
+                                             {0x0c, fp, 32, uint8_t(0x80 | fp), 4, uint8_t(0x80 | pc), 3}, indexed);
+            ASSERT_GE(count, 4);
+            const FrameDesc* row = rows.get();
+            EXPECT_EQ(cie_cfa, row[0].cfa);
+            EXPECT_EQ(-32, row[0].fp_off);
+            EXPECT_EQ(-24, row[0].pc_off);
+            EXPECT_EQ(-8, row[1].fp_off);
+            EXPECT_EQ(static_cast<u32>(48 << 8 | DW_REG_FP), row[1].cfa);
+            EXPECT_EQ(-32, row[2].fp_off) << "restore takes the CIE's FP rule";
+            EXPECT_EQ(cie_cfa, row[3].cfa) << "remembered state starts from the CIE rules";
+        }
+    }
+}
+
+// DW_CFA_val_expression for the return address: DW_OP_breg<PC> + 8.
+static const std::vector<uint8_t> PC_PLUS_8{0x16, DW_REG_PC, 2, uint8_t(0x70 + DW_REG_PC), 8};
+static const int PC_PLUS_8_ROW = DW_PC_OFFSET | (8 << 1);
+
+// A PC_PLUS_8 row carries the expression where it applies to the walking pc; on
+// aarch64, where DW_OP_breg30 names LR, it is a row that ends the walk.
+static ::testing::AssertionResult isPcPlus8Row(const FrameDesc& row) {
+    if (DW_PC_EXPRESSION_SUPPORTED ? row.fp_off == PC_PLUS_8_ROW
+                                   : (row.cfa & 0xff) == static_cast<u32>(DW_REG_INVALID)) {
+        return ::testing::AssertionSuccess();
+    }
+    return ::testing::AssertionFailure() << "fp_off=" << row.fp_off << " cfa=" << row.cfa;
+}
+
+TEST(DwarfEhFrame, PcExpressionOutlivesAnFpRuleAndYieldsToAReturnAddressRule) {
+    const uint8_t fp = DW_REG_FP, pc = DW_REG_PC;
+    std::vector<uint8_t> code = PC_PLUS_8;
+    // The CFA change keeps row 1 distinct from row 0, which addRecord would merge.
+    code.insert(code.end(), {0x41, uint8_t(0x80 | fp), 1, 0x0e, 32, 0x41, uint8_t(0x80 | pc), 2, 0x41});
+    int count;
+    auto rows = parseInstructionRows(code, count);
+    ASSERT_GE(count, 3);
+    EXPECT_TRUE(isPcPlus8Row(rows.get()[0]));
+    EXPECT_TRUE(isPcPlus8Row(rows.get()[1])) << "an FP rule must not erase the PC expression";
+    EXPECT_EQ(-8, rows.get()[2].fp_off) << "a return-address rule replaces the PC expression";
+    EXPECT_EQ(-16, rows.get()[2].pc_off);
+}
+
+TEST(DwarfEhFrame, RestoreUsesCieDefinedPcExpression) {
+    const uint8_t pc = DW_REG_PC;
+    for (bool indexed : {false, true}) {
+        for (const auto& restore : std::vector<std::vector<uint8_t>>{{uint8_t(0xc0 | pc)}, {0x06, pc}}) {
+            std::vector<uint8_t> code{0x41, uint8_t(0x80 | pc), 2, 0x41};
+            code.insert(code.end(), restore.begin(), restore.end());
+            code.push_back(0x41);
+            int count;
+            auto rows = parseInstructionRows(code, count, PC_PLUS_8, indexed);
+            ASSERT_GE(count, 3);
+            EXPECT_TRUE(isPcPlus8Row(rows.get()[0]));
+            EXPECT_EQ(DW_SAME_FP, rows.get()[1].fp_off);
+            EXPECT_EQ(-16, rows.get()[1].pc_off);
+            EXPECT_TRUE(isPcPlus8Row(rows.get()[2]));
+        }
+    }
+}
+
+TEST(DwarfEhFrame, PcExpressionReplacesAnUntrackedReturnAddressRule) {
+    if (!DW_PC_EXPRESSION_SUPPORTED) GTEST_SKIP() << "PC expression rows end the walk on this architecture";
+    // The CIE keeps the return address in another register, which the walker cannot follow.
+    for (bool indexed : {false, true}) {
+        int count;
+        auto rows = parseInstructionRows(PC_PLUS_8, count, {0x09, DW_REG_PC, 1}, indexed);
+        ASSERT_GE(count, 1);
+        EXPECT_EQ(static_cast<u32>(DW_REG_SP), rows.get()[0].cfa & 0xff) << "the CFA stays usable";
+        EXPECT_TRUE(isPcPlus8Row(rows.get()[0]));
+    }
+}
+
+TEST(DwarfEhFrame, CieWithAnOverlongAugmentationLengthIsRejected) {
+    // The augmentation length continues for five bytes, past the 32-bit reader; the bytes
+    // after it would otherwise read as "return address at CFA-16".
+    const uint8_t pc = DW_REG_PC;
+    for (bool indexed : {false, true}) {
+        int count;
+        parseInstructionRows({}, count, {0x80, 0x80, 0x80, 0x80, uint8_t(0x80 | pc), 2}, indexed, 0x80);
+        EXPECT_EQ(0, count) << (indexed ? "indexed" : "linear");
+    }
+}
+
+TEST(DwarfEhFrame, UnevaluableReturnAddressRulesReplaceASavedSlot) {
+    // The CIE saves the return address in a slot; each FDE replaces it with a rule the
+    // walker cannot evaluate, which must end the walk rather than keep the slot.
+    const uint8_t pc = DW_REG_PC;
+    const std::vector<std::vector<uint8_t>> rules{
+        {0x10, pc, 1, 0x30},  // DW_CFA_expression, DW_OP_lit0
+        {0x14, pc, 1},        // DW_CFA_val_offset
+        {0x15, pc, 1},        // DW_CFA_val_offset_sf
+        {0x16, pc, 1, 0x30},  // DW_CFA_val_expression parseExpression rejects
+    };
+    for (bool indexed : {false, true}) {
+        for (const auto& rule : rules) {
+            int count;
+            auto rows = parseInstructionRows(rule, count, {uint8_t(0x80 | pc), 2}, indexed);
+            ASSERT_GE(count, 1);
+            EXPECT_EQ(static_cast<u32>(DW_REG_INVALID), rows.get()[0].cfa & 0xff)
+                << "opcode 0x" << std::hex << int(rule[0]) << (indexed ? " indexed" : " linear");
+        }
+    }
+}
+
+TEST(DwarfEhFrame, ZeroOffsetLinkRegisterExpressionUsesTheLinkRegister) {
+    if (DW_PC_EXPRESSION_SUPPORTED) GTEST_SKIP() << "breg<DW_REG_PC> names the pc on this architecture";
+    // The CIE saves the return address in a slot; each FDE replaces it with an LR-relative
+    // expression. Only the canonical DW_OP_breg30 0 is the LR rule.
+    const uint8_t pc = DW_REG_PC, breg = uint8_t(0x70 + pc);
+    const std::vector<std::pair<std::vector<uint8_t>, bool>> cases{
+        {{0x16, pc, 2, breg, 0}, true},                          // DW_OP_breg30 0
+        {{0x16, pc, 2, breg, 8}, false},                         // DW_OP_breg30 8
+        {{0x16, pc, 3, breg, 0x80, 0x00}, false},                // padded zero: not canonical
+        {{0x16, pc, 5, breg, 0, 0x08, 0, 0x22}, false},          // LR + 0 + 0: not canonical
+        {{0x16, pc, 3, breg, 0, 0x30}, false},                   // DW_OP_lit0 is rejected
+        {{0x16, uint8_t(0x80 | pc), 0, 2, breg, 0}, false},      // padded register
+        {{0x16, pc, 0x82, 0, breg, 0}, false},                   // padded length
+    };
+    for (const auto& c : cases) {
+        SCOPED_TRACE(testing::PrintToString(c.first));
+        int count;
+        auto rows = parseInstructionRows(c.first, count, {uint8_t(0x80 | pc), 2});
+        ASSERT_GE(count, 1);
+        const FrameDesc& row = rows.get()[0];
+        if (c.second) {
+            EXPECT_EQ(DW_LINK_REGISTER, row.pc_off);
+            EXPECT_NE(static_cast<u32>(DW_REG_INVALID), row.cfa & 0xff);
+            EXPECT_FALSE(row.fp_off & DW_PC_OFFSET) << "no expression offset is left on the row";
+        } else {
+            EXPECT_EQ(static_cast<u32>(DW_REG_INVALID), row.cfa & 0xff);
+        }
+    }
+}
+
+// Intermediate sums exceed int even when the final offset fits the row encoding.
+TEST(DwarfEhFrame, CieExpressionArithmeticUsesWideIntermediate) {
+    const uint8_t pc = DW_REG_PC, breg = uint8_t(0x70 + pc);
+    int count;
+    // breg<PC> 8; const4s INT_MAX; plus; const4s INT_MAX; minus: ends at 8.
+    auto rows = parseInstructionRows(
+        {}, count,
+        {0x16, pc, 14, breg, 8, 0x0d, 0xff, 0xff, 0xff, 0x7f, 0x22, 0x0d, 0xff, 0xff, 0xff, 0x7f, 0x1c});
+    ASSERT_GE(count, 1) << "the CIE stays valid";
+    EXPECT_TRUE(isPcPlus8Row(rows.get()[0]));
+}
+
+TEST(DwarfEhFrame, PcExpressionFollowsRememberedStateAndSameValue) {
+    const uint8_t pc = DW_REG_PC;
+    std::vector<uint8_t> remembered = PC_PLUS_8;
+    remembered.insert(remembered.end(), {0x0a, 0x41, uint8_t(0x80 | pc), 2, 0x41, 0x0b, 0x41});
+    int count;
+    auto rows = parseInstructionRows(remembered, count);
+    ASSERT_GE(count, 3);
+    EXPECT_EQ(-16, rows.get()[1].pc_off);
+    EXPECT_TRUE(isPcPlus8Row(rows.get()[2])) << "restore_state brings the PC expression back";
+
+    std::vector<uint8_t> same_value = PC_PLUS_8;
+    same_value.insert(same_value.end(), {0x41, 0x08, pc, 0x41});
+    rows = parseInstructionRows(same_value, count);
+    ASSERT_GE(count, 2);
+    EXPECT_EQ(DW_SAME_FP, rows.get()[1].fp_off) << "same_value replaces the PC expression";
+    EXPECT_EQ(INITIAL_PC_OFFSET, rows.get()[1].pc_off);
+}
+
+TEST(DwarfEhFrame, CieWithATruncatedOperandIsRejected) {
+    // Each rule's operand runs past the CIE or its block: a missing offset, unterminated
+    // LEBs, a short advance_loc2, and expression blocks longer or shorter than their operands.
+    for (bool indexed : {false, true}) {
+        for (const auto& rules : std::vector<std::vector<uint8_t>>{
+                 {uint8_t(0x80 | DW_REG_PC)}, {0x0e, 0x80}, {0x16, DW_REG_PC, 5, uint8_t(0x70 + DW_REG_PC)},
+                 {0x03, 1}, {0x81, 0x80}, {0x16, DW_REG_PC, 1, uint8_t(0x70 + DW_REG_PC), 8}}) {
+            int count;
+            auto rows = parseInstructionRows({0x41}, count, rules, indexed);
+            EXPECT_EQ(0, count) << "an FDE of a truncated CIE must emit no rows";
+        }
+    }
+}
+
+TEST(DwarfEhFrame, CieWithUnsupportedInstructionRejectsItsInitialRules) {
+    const std::vector<uint8_t> initial{0x0e, 32};  // DW_CFA_def_cfa_offset 32
+    constexpr uint8_t set_loc = 0x01;
+    constexpr uint8_t unknown = 0x3f;
+    for (bool indexed : {false, true}) {
+        SCOPED_TRACE(indexed ? "indexed" : "linear");
+        int count;
+        auto rows = parseInstructionRows({0x41}, count, initial, indexed);
+        ASSERT_EQ(2, count);
+        EXPECT_EQ(32, static_cast<int>(rows.get()[0].cfa) >> 8);
+
+        for (uint8_t op : {set_loc, unknown}) {
+            SCOPED_TRACE(op);
+            auto rules = initial;
+            rules.push_back(op);
+            rows = parseInstructionRows({0x41}, count, rules, indexed);
+            EXPECT_EQ(0, count) << "an FDE must not inherit only the decoded prefix of its CIE";
+        }
+    }
+}
+
+TEST(DwarfEhFrame, ScaledOffsetOutsideTheRowRangeRejectsTheRecord) {
+    const uint8_t fp = DW_REG_FP, pc = DW_REG_PC, minus_1 = 0x7f, minus_8 = 0x78;
+    struct Operand {
+        std::vector<uint8_t> leb;
+        uint8_t data_align;
+        bool is_signed;
+        bool accepted;
+        int scaled;  // checked only when accepted
+    };
+    const std::vector<Operand> operands{
+        {{0xfe, 0xff, 0xff, 0xff, 0x07}, minus_1, false, true, -(INT_MAX - 1)},
+        {{0xff, 0xff, 0xff, 0xff, 0x07}, minus_1, false, false, 0},  // -INT_MAX: untracked PC sentinel
+        {{0x80, 0x80, 0x80, 0x80, 0x01}, minus_8, false, false, 0},  // INT_MIN: same FP / LR sentinel
+        {{0x81, 0x80, 0x80, 0x80, 0x02}, minus_8, false, false, 0},  // -2^32 - 8 wraps to -8
+        {{0x81, 0x80, 0x80, 0x80, 0x78}, minus_1, true, true, INT_MAX},
+        {{0x80, 0x80, 0x80, 0x80, 0x78}, minus_1, true, false, 0},   // INT_MAX + 1
+        {{0xff, 0xff, 0xff, 0xff, 0x7d}, minus_8, true, false, 0},   // 2^32 + 8 wraps to 8
+    };
+    struct Rule {
+        std::vector<uint8_t> code;
+        bool is_signed;
+        int FrameDesc::*field;  // null for a CFA rule, whose limits lie outside a row's 24 bits
+    };
+    const std::vector<Rule> rules{
+        {{uint8_t(0x80 | fp)}, false, &FrameDesc::fp_off},  // DW_CFA_offset
+        {{uint8_t(0x80 | pc)}, false, &FrameDesc::pc_off},
+        {{0x05, fp}, false, &FrameDesc::fp_off},            // DW_CFA_offset_extended
+        {{0x05, pc}, false, &FrameDesc::pc_off},
+        {{0x11, fp}, true, &FrameDesc::fp_off},             // DW_CFA_offset_extended_sf
+        {{0x11, pc}, true, &FrameDesc::pc_off},
+        {{0x12, DW_REG_SP}, true, nullptr},                 // DW_CFA_def_cfa_sf
+        {{0x13}, true, nullptr},                            // DW_CFA_def_cfa_offset_sf
+    };
+    // A valid CFA follows the rule, so an accepted record always has the row checked below.
+    const std::vector<uint8_t> valid_cfa{0x41, 0x0e, 32, 0x41};
+    for (const auto& rule : rules) {
+        for (const auto& operand : operands) {
+            if (operand.is_signed && !rule.is_signed) continue;
+            std::vector<uint8_t> scaled_rule = rule.code;
+            scaled_rule.insert(scaled_rule.end(), operand.leb.begin(), operand.leb.end());
+            for (bool in_cie : {false, true}) {
+                for (bool indexed : {false, true}) {
+                    SCOPED_TRACE(testing::Message() << testing::PrintToString(scaled_rule)
+                                                    << (in_cie ? " CIE" : " FDE") << (indexed ? " indexed" : " linear"));
+                    // The leading advance stages a row, which a rejected FDE must discard.
+                    std::vector<uint8_t> code{0x41};
+                    if (!in_cie) code.insert(code.end(), scaled_rule.begin(), scaled_rule.end());
+                    code.insert(code.end(), valid_cfa.begin(), valid_cfa.end());
+                    int count;
+                    auto rows = parseInstructionRows(code, count, in_cie ? scaled_rule : std::vector<uint8_t>{},
+                                                     indexed, 0, operand.data_align);
+                    if (!operand.accepted) {
+                        EXPECT_EQ(0, count);
+                        continue;
+                    }
+                    const FrameDesc* begin = rows.get();
+                    const FrameDesc* end = begin + count;
+                    const FrameDesc* row = std::find_if(begin, end, [](const FrameDesc& r) {
+                        return static_cast<int>(r.cfa) >> 8 == 32;
+                    });
+                    ASSERT_NE(end, row);
+                    if (rule.field != nullptr) {
+                        EXPECT_EQ(operand.scaled, row->*rule.field);
+                    }
+                }
+            }
+        }
+    }
+}
+
+TEST(DwarfEhFrame, UnsignedDefCfaOffsetAboveIntMaxRejectsTheRecord) {
+    struct Operand {
+        std::vector<uint8_t> leb;
+        bool accepted;
+    };
+    const std::vector<Operand> operands{
+        {{0xff, 0xff, 0xff, 0xff, 0x07}, true},   // INT_MAX: fits signed int (addRecord drops > 24-bit)
+        {{0x80, 0x80, 0x80, 0x80, 0x08}, false},  // INT_MAX + 1: wraps to INT_MIN
+        {{0xff, 0xff, 0xff, 0xff, 0x0f}, false},  // UINT32_MAX: would wrap to -1 and pass addRecord
+    };
+    const std::vector<std::vector<uint8_t>> rules{
+        {0x0c, DW_REG_SP},  // DW_CFA_def_cfa
+        {0x0e},             // DW_CFA_def_cfa_offset
+    };
+    // A valid CFA follows, so accepted records publish a row while rejected ones publish none.
+    const std::vector<uint8_t> valid_cfa{0x41, 0x0e, 32, 0x41};
+    for (const auto& rule : rules) {
+        for (const auto& operand : operands) {
+            std::vector<uint8_t> def_rule = rule;
+            def_rule.insert(def_rule.end(), operand.leb.begin(), operand.leb.end());
+            for (bool in_cie : {false, true}) {
+                for (bool indexed : {false, true}) {
+                    SCOPED_TRACE(testing::Message() << testing::PrintToString(def_rule)
+                                                    << (in_cie ? " CIE" : " FDE")
+                                                    << (indexed ? " indexed" : " linear"));
+                    std::vector<uint8_t> code{0x41};
+                    if (!in_cie) code.insert(code.end(), def_rule.begin(), def_rule.end());
+                    code.insert(code.end(), valid_cfa.begin(), valid_cfa.end());
+                    int count;
+                    auto rows = parseInstructionRows(code, count, in_cie ? def_rule : std::vector<uint8_t>{},
+                                                     indexed, 0, 0x78);
+                    if (!operand.accepted) {
+                        EXPECT_EQ(0, count);
+                    } else {
+                        const FrameDesc* begin = rows.get();
+                        const FrameDesc* end = begin + count;
+                        EXPECT_NE(end, std::find_if(begin, end, [](const FrameDesc& r) {
+                            return static_cast<int>(r.cfa) >> 8 == 32;
+                        }));
+                    }
+                }
+            }
+        }
+    }
+}
+
+TEST(DwarfEhFrame, NopDoesNotEndInstructionParsing) {
+    for (bool indexed : {false, true}) {
+        int count;
+        auto rows = parseInstructionRows({0x00, 0x0e, 32, 0x41}, count, {}, indexed);
+        ASSERT_EQ(2, count);
+        EXPECT_EQ(32, static_cast<int>(rows.get()[0].cfa) >> 8);
+    }
+}
+
+TEST(DwarfEhFrame, AdvanceInCieInitialRulesAddsNoRow) {
+    for (bool indexed : {false, true}) {
+        for (const auto& advance : std::vector<std::vector<uint8_t>>{
+                 {0x41}, {0x02, 1}, {0x03, 1, 0}, {0x04, 1, 0, 0, 0}}) {
+            // A CIE row would sit at loc 0, before the FDE's first row.
+            int count;
+            auto rows = parseInstructionRows({0x0e, 32}, count, advance, indexed);
+            ASSERT_EQ(2, count);
+            EXPECT_EQ(32, static_cast<int>(rows.get()[0].cfa) >> 8);
+        }
+    }
+}
+
+TEST(DwarfEhFrame, LeafReturnAddressUsesArchitectureRegisterOrStackSlot) {
+    int count;
+    auto rows = parseInstructionRows({}, count);
+    ASSERT_EQ(2, count);
+    EXPECT_EQ(INITIAL_PC_OFFSET, rows.get()[0].pc_off);
+    EXPECT_EQ(DW_SAME_FP, rows.get()[0].fp_off);
+}
+
+#ifdef __aarch64__
+TEST(DwarfEhFrame, RestoredLinkRegisterReplacesSavedReturnAddressSlot) {
+    // clock_gettime saves LR at CFA-8, then restores it before returning.
+    // Compact restore, extended restore and same_value must all stop reading
+    // the released stack slot once LR holds the return address again.
+    for (const auto& restore : std::vector<std::vector<uint8_t>>{{0xde}, {0x06, 30}, {0x08, 30}}) {
+        std::vector<uint8_t> code{0x0e, 16, 0x9e, 1, 0x41};
+        code.insert(code.end(), restore.begin(), restore.end());
+        code.insert(code.end(), {0x0e, 0, 0x41});
+        int count;
+        auto rows = parseInstructionRows(code, count);
+        ASSERT_GE(count, 3);
+        EXPECT_EQ(-8, rows.get()[0].pc_off);
+        EXPECT_EQ(DW_LINK_REGISTER, rows.get()[1].pc_off);
+        EXPECT_EQ(static_cast<u32>(DW_REG_SP), rows.get()[1].cfa);
+    }
+}
+
+TEST(DwarfEhFrame, SameValueUsesLrEvenWhenCieDefinesStackSlot) {
+    int count;
+    auto rows = parseInstructionRows({0x08, 30}, count, {0x9e, 2});
+    ASSERT_EQ(2, count);
+    EXPECT_EQ(DW_LINK_REGISTER, rows.get()[0].pc_off);
+}
+#endif
 
 TEST(DwarfEhFrame, EmptySection) {
     std::vector<uint8_t> buf;
@@ -290,7 +832,7 @@ static void appendCieWithCodeAlign(std::vector<uint8_t>& buf, uint8_t code_align
     put8(buf, 0);            // empty augmentation string
     put8(buf, code_align);   // code_align (LEB128, fits in one byte for the values used here)
     put8(buf, 0x78);         // data_align = -8 (SLEB128)
-    put8(buf, 30);           // return address column
+    put8(buf, static_cast<uint8_t>(DW_REG_PC));  // return address column
 }
 
 // Append an FDE (no augmentation, so no aug-data-length byte) referencing the CIE at
@@ -476,7 +1018,7 @@ static uint32_t appendCie(std::vector<uint8_t>& buf, const CieSpec& spec) {
     put8(body, spec.code_align);  // code_align (LEB128, one byte for the values used here)
     uint32_t len_through_code_align = static_cast<uint32_t>(body.size());
     put8(body, 0x78);             // data_align = -8 (SLEB128)
-    put8(body, 30);               // return address column
+    put8(body, static_cast<uint8_t>(DW_REG_PC));  // return address column
     if (spec.z_augmentation) {
         put8(body, 0);  // augmentation data length
     }
@@ -933,6 +1475,38 @@ TEST(DwarfEhFrame, FdeAfterValidCieProducesRows) {
     delete dwarf;
 }
 
+// A CIE between an FDE and the CIE it references must not supply the FDE's rules.
+TEST(DwarfEhFrame, FdeUsesTheCieItReferences) {
+    const uint8_t pc = DW_REG_PC;
+    std::vector<uint8_t> buf;
+    uint32_t referenced = appendCieWithRules(buf, {uint8_t(0x80 | pc), 3});
+    appendCieWithRules(buf, {uint8_t(0x80 | pc), 2});
+    appendFde(buf, referenced, 256);
+    appendTerminator(buf);
+    DwarfParser* dwarf = parseBuf(buf);
+    ASSERT_GT(dwarf->count(), 0);
+    EXPECT_EQ(-24, dwarf->table()[0].pc_off);
+    free(dwarf->table());
+    delete dwarf;
+}
+
+// An FDE whose CIE pointer leaves the section gets no rows, even when readable
+// memory holding a valid CIE lies before the section.
+TEST(DwarfEhFrame, FdeWithCiePointerBeforeTheSectionProducesNoRows) {
+    std::vector<uint8_t> buf;
+    appendCieWithRules(buf, {});
+    size_t section = buf.size();
+    appendFde(buf, 0, 256);
+    appendTerminator(buf);
+    const char* base = reinterpret_cast<const char*>(buf.data());
+    DwarfParser whole("test", base, base, buf.size());
+    EXPECT_GT(whole.count(), 0) << "control: the CIE itself is valid";
+    free(whole.table());
+    DwarfParser tail("test", base, base + section, buf.size() - section);
+    EXPECT_EQ(0, tail.count());
+    free(tail.table());
+}
+
 // ---------------------------------------------------------------------------
 // Return-address column (pc_off) rules. INITIAL_PC_OFFSET is the CIE's
 // assumed rule: DW_LINK_REGISTER on aarch64 (x30 not yet saved), [CFA-8] on
@@ -1054,10 +1628,10 @@ TEST(DwarfPcColumn, SameValueOfPcResetsToInitialPcOffset) {
     EXPECT_EQ(INITIAL_PC_OFFSET, fde.rowAt(4)->pc_off);
 }
 
-// DW_CFA_undefined marks an outermost frame, not a return address in LR, so
-// it must not be folded into the reset above. Restoring an unrelated register
-// must not touch the column either: the case split reads its operand once.
-TEST(DwarfPcColumn, UndefinedOfPcAndRestoreOfOtherRegisterKeepTheSlot) {
+// DW_CFA_undefined marks an outermost frame, not a return address in LR or a
+// saved slot, so its rows end the walk. Restoring an unrelated register must
+// not revive the column: the case split reads its operand once.
+TEST(DwarfPcColumn, UndefinedOfPcEndsTheWalkAndRestoreOfOtherRegisterKeepsIt) {
     const uint8_t other_reg = 19;
     static_assert(other_reg != DW_REG_PC && other_reg != DW_REG_FP, "must be a third register");
     std::vector<uint8_t> insns = savePcInSlot();
@@ -1071,9 +1645,11 @@ TEST(DwarfPcColumn, UndefinedOfPcAndRestoreOfOtherRegisterKeepTheSlot) {
                                0x0e, 32,
                                DW_CFA_advance_loc_4});
     PcColumnFde fde(insns);
-    for (uint32_t offset : {0u, 4u, 8u}) {
+    ASSERT_NE(nullptr, fde.rowAt(0));
+    EXPECT_EQ(kSavedSlot, fde.rowAt(0)->pc_off);
+    for (uint32_t offset : {4u, 8u}) {
         ASSERT_NE(nullptr, fde.rowAt(offset)) << "offset " << offset;
-        EXPECT_EQ(kSavedSlot, fde.rowAt(offset)->pc_off) << "offset " << offset;
+        EXPECT_EQ(static_cast<u32>(DW_REG_INVALID), fde.rowAt(offset)->cfa & 0xff) << "offset " << offset;
     }
 }
 
@@ -1171,6 +1747,7 @@ TEST(DwarfPcColumn, PltRangeBelowFirstRowUsesInitialPcOffset) {
     // empty_frame, not the default frame: CFA is SP-based.
     EXPECT_EQ(static_cast<u32>(DW_REG_SP), row.cfa & 0xff);
     EXPECT_EQ(INITIAL_PC_OFFSET, row.pc_off);
+    EXPECT_EQ(DW_SAME_FP, row.fp_off) << "PLT stubs do not save FP";
 }
 
 
@@ -1720,18 +2297,27 @@ TEST(DwarfEhFrame, ExpressionBlockWithCutOffLengthStopsAtRecordEnd) {
     }
 }
 
-// Returns the fp_off of the row at `loc`, or DW_SAME_FP if no row is there.
-static int fpOffAtLoc(const FrameDesc* table, int count, uint32_t loc) {
+// Returns the exact row at loc, not a fallback from another PC range.
+static const FrameDesc* exactRowAt(const FrameDesc* table, int count, uint32_t loc) {
     for (int i = 0; i < count; i++) {
-        if (table[i].loc == loc) return table[i].fp_off;
+        if (table[i].loc == loc) return &table[i];
     }
-    return DW_SAME_FP;
+    return nullptr;
 }
 
-// DW_CFA_val_expression for DW_REG_PC decodes its block in parseExpression().
-// DW_OP_breg_pc(4) yields fp_off = DW_PC_OFFSET | (4 << 1).
+static void expectPcValExpressionRow(DwarfParser& dwarf, bool supportedOffset) {
+    const FrameDesc* row = exactRowAt(dwarf.table(), dwarf.count(), SKIP_TEST_RANGE_START);
+    ASSERT_NE(nullptr, row);
+    if (supportedOffset && DW_PC_EXPRESSION_SUPPORTED) {
+        EXPECT_EQ(DW_PC_OFFSET | (4 << 1), row->fp_off);
+        EXPECT_NE(static_cast<u32>(DW_REG_INVALID), row->cfa & 0xff);
+    } else {
+        EXPECT_EQ(static_cast<u32>(DW_REG_INVALID), row->cfa & 0xff);
+        EXPECT_FALSE(row->fp_off & DW_PC_OFFSET);
+    }
+}
+
 static const uint8_t OP_BREG_PC = static_cast<uint8_t>(0x70 + DW_REG_PC);
-static const int PC_EXPR_FP_OFF = DW_PC_OFFSET | (4 << 1);
 
 // An in-record expression length bounds the expression exactly: decoding
 // resumes at the instruction after it.
@@ -1743,7 +2329,7 @@ TEST(DwarfEhFrame, PcValExpressionWithinRecordIsDecodedExactly) {
         concat({0x16, static_cast<uint8_t>(DW_REG_PC), 2, OP_BREG_PC, 4}, ADVANCE_THEN_STATE_CHANGE));
     appendTerminator(buf);
     DwarfParser* dwarf = parseBuf(buf);
-    EXPECT_EQ(fpOffAtLoc(dwarf->table(), dwarf->count(), SKIP_TEST_RANGE_START), PC_EXPR_FP_OFF);
+    expectPcValExpressionRow(*dwarf, true);
     EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), SKIP_TEST_RANGE_START + 40))
         << "the instructions after the expression must be decoded as CFI";
     free(dwarf->table());
@@ -1760,8 +2346,7 @@ TEST(DwarfEhFrame, PcValExpressionLebOperandStopsAtExpressionEnd) {
         concat({0x16, static_cast<uint8_t>(DW_REG_PC), 1, OP_BREG_PC}, ADVANCE_THEN_STATE_CHANGE));
     appendTerminator(buf);
     DwarfParser* dwarf = parseBuf(buf);
-    ASSERT_TRUE(hasLoc(dwarf->table(), dwarf->count(), SKIP_TEST_RANGE_START));
-    EXPECT_EQ(fpOffAtLoc(dwarf->table(), dwarf->count(), SKIP_TEST_RANGE_START), DW_SAME_FP);
+    expectPcValExpressionRow(*dwarf, false);
     EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), SKIP_TEST_RANGE_START + 40))
         << "decoding must resume at the expression end";
     free(dwarf->table());
@@ -1787,9 +2372,7 @@ TEST(DwarfEhFrame, PcValExpressionFixedOperandBoundedByExpressionEnd) {
                                       concat(concat(instrs, expr), ADVANCE_THEN_STATE_CHANGE));
             appendTerminator(buf);
             DwarfParser* dwarf = parseBuf(buf);
-            ASSERT_TRUE(hasLoc(dwarf->table(), dwarf->count(), SKIP_TEST_RANGE_START));
-            EXPECT_EQ(fpOffAtLoc(dwarf->table(), dwarf->count(), SKIP_TEST_RANGE_START),
-                      present == widths[i] ? PC_EXPR_FP_OFF : DW_SAME_FP);
+            expectPcValExpressionRow(*dwarf, present == widths[i]);
             EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), SKIP_TEST_RANGE_START + 40))
                 << "decoding must resume at the expression end";
             free(dwarf->table());
@@ -1809,8 +2392,7 @@ TEST(DwarfEhFrame, PcValExpressionUnknownOpcodeResumesAtExpressionEnd) {
                ADVANCE_THEN_STATE_CHANGE));
     appendTerminator(buf);
     DwarfParser* dwarf = parseBuf(buf);
-    ASSERT_TRUE(hasLoc(dwarf->table(), dwarf->count(), SKIP_TEST_RANGE_START));
-    EXPECT_EQ(fpOffAtLoc(dwarf->table(), dwarf->count(), SKIP_TEST_RANGE_START), DW_SAME_FP);
+    expectPcValExpressionRow(*dwarf, false);
     EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), SKIP_TEST_RANGE_START + 40))
         << "decoding must resume at the expression end";
     free(dwarf->table());
@@ -1879,14 +2461,17 @@ TEST(DwarfEhFrame, PcValExpressionRegisterLebOverrunStopsAtRecordEnd) {
 // inside the record, followed by a well-formed in-record expression. Under a
 // reader that returns the accumulated bits, the register decodes as DW_REG_PC,
 // nothing else refuses, and the expression is evaluated and published.
-TEST(DwarfEhFrame, PcValExpressionRegisterLebWithoutTerminatorIsRejected) {
-    DwarfParser* dwarf = parseProgram(
-        {0x16, static_cast<uint8_t>((DW_REG_PC & 0x7f) | 0x80), 0x80, 0x80, 0x80, 0x80,
-         2, OP_BREG_PC, 4});
-    EXPECT_FALSE(hasLoc(dwarf->table(), dwarf->count(), SKIP_TEST_RANGE_START))
-        << "an unterminated register LEB discards the FDE's rows";
-    free(dwarf->table());
-    delete dwarf;
+TEST(DwarfEhFrame, PcValExpressionInvalidRegisterLebIsRejected) {
+    for (uint8_t last : {0x80, 0x10}) {
+        SCOPED_TRACE(last);
+        DwarfParser* dwarf = parseProgram(
+            {0x16, static_cast<uint8_t>((DW_REG_PC & 0x7f) | 0x80), 0x80, 0x80, 0x80, last,
+             2, OP_BREG_PC, 4});
+        EXPECT_FALSE(hasLoc(dwarf->table(), dwarf->count(), SKIP_TEST_RANGE_START))
+            << "an unterminated or out-of-range register LEB discards the FDE's rows";
+        free(dwarf->table());
+        delete dwarf;
+    }
 }
 
 // An expression whose declared length reaches past the record is rejected as a
@@ -1922,54 +2507,49 @@ TEST(DwarfEhFrame, PcValExpressionCutOffOperandIsRejected) {
     DwarfParser* dwarf = parseProgram(
         concat({0x16, static_cast<uint8_t>(DW_REG_PC), 6, OP_BREG_PC, 0x84, 0x80, 0x80, 0x80, 0x80},
                ADVANCE_THEN_STATE_CHANGE));
-    ASSERT_TRUE(hasLoc(dwarf->table(), dwarf->count(), SKIP_TEST_RANGE_START));
-    EXPECT_EQ(fpOffAtLoc(dwarf->table(), dwarf->count(), SKIP_TEST_RANGE_START), DW_SAME_FP);
+    expectPcValExpressionRow(*dwarf, false);
     EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), SKIP_TEST_RANGE_START + 40))
         << "decoding must resume at the expression end";
     free(dwarf->table());
     delete dwarf;
 }
 
-// A well-formed expression that evaluates to zero is a valid PC-relative rule,
-// not a rejected expression: the row must carry the DW_PC_OFFSET tag with a
-// zero offset instead of keeping the previous rule.
-TEST(DwarfEhFrame, PcValExpressionZeroOffsetPublishesPcRelativeRule) {
+// The exact zero expression is usable only when breg names LR, not PC.
+TEST(DwarfEhFrame, PcValExpressionZeroOffsetCannotUnwindToItself) {
     DwarfParser* dwarf = parseProgram(
         concat({0x16, static_cast<uint8_t>(DW_REG_PC), 2, OP_BREG_PC, 0x00},
                ADVANCE_THEN_STATE_CHANGE));
-    ASSERT_TRUE(hasLoc(dwarf->table(), dwarf->count(), SKIP_TEST_RANGE_START));
-    EXPECT_EQ(fpOffAtLoc(dwarf->table(), dwarf->count(), SKIP_TEST_RANGE_START), DW_PC_OFFSET);
+    const FrameDesc* row = exactRowAt(dwarf->table(), dwarf->count(), SKIP_TEST_RANGE_START);
+    ASSERT_NE(nullptr, row);
+    EXPECT_FALSE(row->fp_off & DW_PC_OFFSET);
+    if (DW_PC_EXPRESSION_SUPPORTED) {
+        EXPECT_EQ(static_cast<u32>(DW_REG_INVALID), row->cfa & 0xff);
+    } else {
+        EXPECT_NE(static_cast<u32>(DW_REG_INVALID), row->cfa & 0xff);
+        EXPECT_EQ(DW_LINK_REGISTER, row->pc_off);
+    }
     EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), SKIP_TEST_RANGE_START + 40));
     free(dwarf->table());
     delete dwarf;
 }
 
-// An empty payload carries no PC term: it must keep the current rule instead of
-// publishing a zero-offset PC-relative rule that pins the caller PC to the
-// current PC, and decoding must resume at the expression end.
-TEST(DwarfEhFrame, PcValExpressionEmptyPayloadKeepsTheRule) {
+// An empty payload cannot recover a caller, but decoding resumes after it.
+TEST(DwarfEhFrame, PcValExpressionEmptyPayloadStopsUnwinding) {
     DwarfParser* dwarf = parseProgram(
         concat({0x16, static_cast<uint8_t>(DW_REG_PC), 0}, ADVANCE_THEN_STATE_CHANGE));
-    ASSERT_TRUE(hasLoc(dwarf->table(), dwarf->count(), SKIP_TEST_RANGE_START));
-    EXPECT_EQ(fpOffAtLoc(dwarf->table(), dwarf->count(), SKIP_TEST_RANGE_START), DW_SAME_FP)
-        << "an empty payload is not a PC-relative rule";
+    expectPcValExpressionRow(*dwarf, false);
     EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), SKIP_TEST_RANGE_START + 40))
         << "decoding must resume at the expression end";
     free(dwarf->table());
     delete dwarf;
 }
 
-// A constant-only payload (DW_OP_const1u 7) computes a value that is not
-// relative to the current PC: it must keep the current rule instead of
-// publishing a zero-offset PC-relative rule, and decoding must resume at the
-// expression end.
-TEST(DwarfEhFrame, PcValExpressionConstantOnlyPayloadKeepsTheRule) {
+// A constant-only payload cannot locate the caller relative to the register.
+TEST(DwarfEhFrame, PcValExpressionConstantOnlyPayloadStopsUnwinding) {
     DwarfParser* dwarf = parseProgram(
         concat({0x16, static_cast<uint8_t>(DW_REG_PC), 2, 0x08 /* DW_OP_const1u */, 7},
                ADVANCE_THEN_STATE_CHANGE));
-    ASSERT_TRUE(hasLoc(dwarf->table(), dwarf->count(), SKIP_TEST_RANGE_START));
-    EXPECT_EQ(fpOffAtLoc(dwarf->table(), dwarf->count(), SKIP_TEST_RANGE_START), DW_SAME_FP)
-        << "a constant-only payload is not a PC-relative rule";
+    expectPcValExpressionRow(*dwarf, false);
     EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), SKIP_TEST_RANGE_START + 40))
         << "decoding must resume at the expression end";
     free(dwarf->table());
@@ -1985,9 +2565,7 @@ TEST(DwarfEhFrame, PcValExpressionOffsetBeyondTaggedRangeIsRejected) {
         concat({0x16, static_cast<uint8_t>(DW_REG_PC), 6, OP_BREG_PC,
                 0xff, 0xff, 0xff, 0xff, 0x07},  // INT_MAX
                ADVANCE_THEN_STATE_CHANGE));
-    ASSERT_TRUE(hasLoc(dwarf->table(), dwarf->count(), SKIP_TEST_RANGE_START));
-    EXPECT_EQ(fpOffAtLoc(dwarf->table(), dwarf->count(), SKIP_TEST_RANGE_START), DW_SAME_FP)
-        << "an offset outside the tagged range must not be published";
+    expectPcValExpressionRow(*dwarf, false);
     EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), SKIP_TEST_RANGE_START + 40))
         << "decoding must resume at the expression end";
     free(dwarf->table());
@@ -2001,25 +2579,22 @@ TEST(DwarfEhFrame, PcValExpressionOffsetBelowTaggedRangeIsRejected) {
         concat({0x16, static_cast<uint8_t>(DW_REG_PC), 6, OP_BREG_PC,
                 0xff, 0xff, 0xff, 0xff, 0x7b},  // -2^30 - 1
                ADVANCE_THEN_STATE_CHANGE));
-    ASSERT_TRUE(hasLoc(dwarf->table(), dwarf->count(), SKIP_TEST_RANGE_START));
-    EXPECT_EQ(fpOffAtLoc(dwarf->table(), dwarf->count(), SKIP_TEST_RANGE_START), DW_SAME_FP)
-        << "an offset below the tagged range must not be published";
+    expectPcValExpressionRow(*dwarf, false);
     EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), SKIP_TEST_RANGE_START + 40))
         << "decoding must resume at the expression end";
     free(dwarf->table());
     delete dwarf;
 }
 
-// Expression arithmetic that leaves the tagged range (INT_MAX + 1) is rejected:
-// the in-range operands alone do not make the result publishable.
+// A narrow accumulator would wrap UINT32_MAX + 8 to a usable offset of 7.
 TEST(DwarfEhFrame, PcValExpressionArithmeticOutOfRangeIsRejected) {
+    if (!DW_PC_EXPRESSION_SUPPORTED) GTEST_SKIP() << "the offset is only usable on x64";
     DwarfParser* dwarf = parseProgram(
-        concat({0x16, static_cast<uint8_t>(DW_REG_PC), 9, OP_BREG_PC,
-                0xff, 0xff, 0xff, 0xff, 0x07,  // INT_MAX
-                0x22, 0x08, 0x01},             // DW_OP_plus; DW_OP_const1u 1
+        concat({0x16, static_cast<uint8_t>(DW_REG_PC), 8, OP_BREG_PC, 8,
+                0x0c, 0xff, 0xff, 0xff, 0xff,  // DW_OP_const4u UINT32_MAX
+                0x22},                         // DW_OP_plus
                ADVANCE_THEN_STATE_CHANGE));
-    ASSERT_TRUE(hasLoc(dwarf->table(), dwarf->count(), SKIP_TEST_RANGE_START));
-    EXPECT_EQ(fpOffAtLoc(dwarf->table(), dwarf->count(), SKIP_TEST_RANGE_START), DW_SAME_FP);
+    expectPcValExpressionRow(*dwarf, false);
     EXPECT_TRUE(hasLoc(dwarf->table(), dwarf->count(), SKIP_TEST_RANGE_START + 40));
     free(dwarf->table());
     delete dwarf;
@@ -2223,7 +2798,7 @@ static uint32_t appendCieWithLebs(std::vector<uint8_t>& buf, const std::vector<u
     put8(buf, 0);    // empty augmentation string
     buf.insert(buf.end(), code_align.begin(), code_align.end());
     buf.insert(buf.end(), data_align.begin(), data_align.end());
-    put8(buf, 30);   // return address column
+    put8(buf, static_cast<uint8_t>(DW_REG_PC));  // return address column
     return offset;
 }
 
