@@ -21,7 +21,7 @@ zing-workload-arm64-8g:
     KUBERNETES_POD_ANNOTATIONS_ZING_NO_PROXY: "beta.fabric.datadoghq.com/no-proxy-additions=cdn.azul.com"
     ARCH: aarch64
     CHAOS_JDK: 21-zing
-    CHAOS_DIAG_PROFILER_OFF: "1"
+    CHAOS_DIAG_NATIVEMEM_OFF: "1"
     CURRENT_VERSION: 1.54.0-paul.fournillon_prof-17117-prebuild-pr-chaos-SNAPSHOT
   script:
     - python3 .gitlab/reliability/zing_workload_pulses.py

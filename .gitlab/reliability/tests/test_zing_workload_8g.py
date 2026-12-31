@@ -246,8 +246,15 @@ class ExperimentTest(unittest.TestCase):
             self.assertEqual(re.findall(r'^ARG:.*$', control, re.MULTILINE),
                              re.findall(r'^ARG:.*$', baseline.replace('profiling.enabled=true',
                                                                      'profiling.enabled=false'), re.MULTILINE))
-            self.assertEqual(evidence.marker('[pulse] profiling=false tracing=true'),
-                             {'event': 'workload_mode', 'profiling': False, 'tracing': True})
+            native_off = subprocess.check_output(command, env={**env, 'CHAOS_DIAG_NATIVEMEM_OFF': '1'},
+                                                 text=True, stderr=subprocess.PIPE)
+            self.assertIn('ARG:-Ddd.profiling.ddprof.nativemem.enabled=true', baseline)
+            self.assertIn('ARG:-Ddd.profiling.ddprof.nativemem.enabled=false', native_off)
+            self.assertEqual(re.findall(r'^ARG:.*$', native_off, re.MULTILINE),
+                             re.findall(r'^ARG:.*$', baseline.replace('nativemem.enabled=true',
+                                                                     'nativemem.enabled=false'), re.MULTILINE))
+            self.assertEqual(evidence.marker('[pulse] profiling=true tracing=true nativemem=false'),
+                             {'event': 'workload_mode', 'profiling': True, 'tracing': True, 'nativemem': False})
 
     def test_pulse_completion_proves_idle_windows_and_full_antagonist_set(self):
         def row(cycle, phase, elapsed_ms, started=0):

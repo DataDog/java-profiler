@@ -40,9 +40,11 @@ public final class PulseMain {
     }
     boolean profiling = Boolean.getBoolean("dd.profiling.enabled");
     boolean tracing = Boolean.getBoolean("dd.trace.enabled");
-    System.out.println("[pulse] profiling=" + profiling + " tracing=" + tracing);
+    boolean nativemem = Boolean.getBoolean("dd.profiling.ddprof.nativemem.enabled");
+    System.out.println("[pulse] profiling=" + profiling + " tracing=" + tracing + " nativemem=" + nativemem);
     boolean expectedProfiling = !"1".equals(System.getenv("CHAOS_DIAG_PROFILER_OFF"));
-    if (profiling != expectedProfiling || !tracing) {
+    boolean expectedNativemem = !"1".equals(System.getenv("CHAOS_DIAG_NATIVEMEM_OFF"));
+    if (profiling != expectedProfiling || !tracing || nativemem != expectedNativemem) {
       throw new IllegalStateException("Unexpected profiler/tracer settings for pulse experiment");
     }
     System.load(Paths.get("build", "zing-pulses", "libchaos_allocator.so").toAbsolutePath().toString());

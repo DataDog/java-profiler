@@ -290,6 +290,10 @@ echo "cgroup memory limit: ${CGROUP_MEM_LIMIT}"
 # config (job 1860026763); 3072m keeps comparable headroom to the off-heap
 # side while giving the heap itself real margin.
 HEAP_MB=3072
+NATIVE_MEMORY_ENABLED=true
+if [[ "${CHAOS_DIAG_NATIVEMEM_OFF:-0}" == 1 ]]; then
+  NATIVE_MEMORY_ENABLED=false
+fi
 
 HS_ERR="${CHAOS_ERROR_FILE:-${WORK_DIR}/hs_err.log}"
 rm -f "${HS_ERR}"
@@ -322,7 +326,7 @@ java -javaagent:"${PATCHED_AGENT}" \
      -Ddd.profiling.ddprof.liveheap.enabled=true \
      -Ddd.profiling.ddprof.alloc.enabled=true \
      -Ddd.profiling.ddprof.wall.enabled=true \
-     -Ddd.profiling.ddprof.nativemem.enabled=true \
+     -Ddd.profiling.ddprof.nativemem.enabled="${NATIVE_MEMORY_ENABLED}" \
      -Ddd.env=java-profiler-stability \
      -Ddd.service=java-profiler-chaos \
      -Xmx${HEAP_MB}m -Xms${HEAP_MB}m \
