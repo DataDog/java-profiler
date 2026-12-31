@@ -61,6 +61,10 @@ public final class PulseMain {
       sample(cycle, "idle_end");
     }
     sample(3, "complete");
+    // Keep the final idle mappings readable for the external observer.
+    if (System.getenv("DD_PROFILING_DEBUG_DUMP_PATH") != null) {
+      Thread.sleep(5 * SECOND);
+    }
   }
 
   /** Run each pulse in its own platform thread group to check for lingering drivers. */

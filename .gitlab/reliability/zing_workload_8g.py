@@ -131,7 +131,7 @@ def complete(log):
 
 
 def run(limit_file, current, peak, run_harness=subprocess.run, *, command=HARNESS,
-        verify=complete, workload='120-second workload', limit=LIMIT):
+        verify=complete, workload='120-second workload', limit=LIMIT, observe=None):
     if limit_file.read_text().strip() != str(limit):
         raise ValueError(f'Runner did not admit exactly {limit // 1024**3} GiB; no workload started')
     print(f'cgroup_limit_B={limit}', flush=True)
@@ -148,9 +148,12 @@ def run(limit_file, current, peak, run_harness=subprocess.run, *, command=HARNES
         high = read_text(peak).strip()
         used, high = (int(value) if value.isdecimal() else None for value in (used, high))
         pids = []
-        emit('memory_sample', memory_detail(current, used, high, proc, pids))
-        milestones.flush(out_file)
+        detail = memory_detail(current, used, high, proc, pids)
+        emit('memory_sample', detail)
+        marks = milestones.flush(out_file)
         milestones.flush(err_file)
+        if observe is not None:
+            observe(proc, pids, marks, detail)
         if pending is not None and pending.done():
             emit('jvm_nmt', {'probe': attempt, **pending.result()})
             pending = None
@@ -161,7 +164,7 @@ def run(limit_file, current, peak, run_harness=subprocess.run, *, command=HARNES
             pending = executor.submit(nmt_snapshot, proc, pids[0], current)
 
     def sample_until_done(executor):
-        while not stop.wait(5):
+        while not stop.wait(1 if observe is not None else 5):
             sample(executor)
 
     stop = Event()
@@ -177,7 +180,7 @@ def run(limit_file, current, peak, run_harness=subprocess.run, *, command=HARNES
             sampler.join()
     sample()
     if status != 0 or not verify(Path('out.log').read_text(errors='replace')):
-        print(f'No verified clean {workload} completion. See job artifacts.', flush=True)
+        print(f'No verified clean {workload} completion.', flush=True)
         return 1
     print(f'Verified clean {workload} completion.', flush=True)
     return 0

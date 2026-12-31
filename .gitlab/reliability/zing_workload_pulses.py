@@ -70,6 +70,7 @@ def prepare_driver():
     overlay_driver(JAR, new_jar, classes)
     new_jar.replace(JAR)
     print('Prepared diagnostic entry point using the verified chaos classes.', flush=True)
+    return jdk
 
 
 def complete_pulses(log):

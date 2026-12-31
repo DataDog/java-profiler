@@ -72,6 +72,7 @@ class Milestones:
 
     def flush(self, path):
         offset, discard = self.positions.get(path, (0, False))
+        new = []
         try:
             with path.open('rb') as log:
                 log.seek(offset)
@@ -90,11 +91,13 @@ class Milestones:
                         key = tuple(sorted(parsed.items()))
                         if parsed['event'] == 'governor' or key not in self.seen:
                             emit('workload_milestone', parsed)
+                            new.append(parsed)
                         if parsed['event'] != 'governor':
                             self.seen.add(key)
                 self.positions[path] = (log.tell(), discard)
         except OSError:
-            return
+            pass
+        return new
 
 
 def as_bytes(number, unit):
