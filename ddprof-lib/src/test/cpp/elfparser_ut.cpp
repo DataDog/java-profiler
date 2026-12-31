@@ -750,11 +750,8 @@ TEST_F(ElfTest, symbolTableMisalignedEntries) {
     EXPECT_EQ(cc.findSymbol("mis_helper@plt"), (const void*)(0x3000 + PLT_HEADER_SIZE));
 }
 
-// Loaded image with misaligned .dynsym, .rela.plt and .rela.dyn: both imports
-// must resolve and both relocation tables must be hashed into the fingerprint.
-// Distinct readable mappings can contain the header, CIE and FDE. Bytes in the gaps
-// are backed by the fixture so rejecting them must not depend on a fault.
-TEST_F(ElfTest, indexedDwarfRequiresEachRecordToFitItsReadableMapping) {
+// The fixture backs all bytes so rejecting gaps or unrelated mappings cannot depend on a fault.
+TEST_F(ElfTest, indexedDwarfUsesReadableMappingsOfTheSelectedImage) {
     if (!DWARF_SUPPORTED) GTEST_SKIP() << "DWARF unwinding is not supported on this architecture";
     alignas(8) char image[1024]{};
     constexpr uint32_t header = 256, cie = 384, fde = 512;
@@ -800,9 +797,25 @@ TEST_F(ElfTest, indexedDwarfRequiresEachRecordToFitItsReadableMapping) {
         missing.erase(missing.begin() + i);
         EXPECT_EQ(DW_REG_FP, (int)(u8)row(missing).cfa) << "the section or record starts outside readable memory";
     }
+
+    ph[0].p_filesz = fde;
+    memcpy(image + e.e_phoff, ph, sizeof(ph));
+    EXPECT_EQ(DW_REG_FP, (int)(u8)row(complete).cfa) << "the readable FDE is outside the file-backed load";
+
+    ph[0].p_filesz = sizeof(image);
+    ph[0].p_flags = PF_X;
+    memcpy(image + e.e_phoff, ph, sizeof(ph));
+    EXPECT_EQ(DW_REG_FP, (int)(u8)row(complete).cfa) << "the load does not permit reads";
+
+    ph[0].p_flags = PF_R;
+    ph[0].p_vaddr = base + sizeof(image);
+    ph[1].p_vaddr = ph[0].p_vaddr + header;
+    memcpy(image + e.e_phoff, ph, sizeof(ph));
+    EXPECT_EQ(DW_REG_SP, (int)(u8)row(complete).cfa) << "the image is loaded below its linked virtual address";
 }
 
-// As above, only the asan config catches an alignment regression.
+// Both misaligned relocation tables must resolve their imports and be hashed into the fingerprint.
+// Only the ASan configuration catches an alignment regression.
 TEST_F(ElfTest, dynamicSectionMisalignedEntries) {
 #if defined(__x86_64__)
     const uint32_t glob_dat = R_X86_64_GLOB_DAT;

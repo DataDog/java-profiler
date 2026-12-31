@@ -6,6 +6,7 @@
 
 #ifdef __linux__
 
+#include <algorithm>
 #include <dlfcn.h>
 #include <stddef.h>
 #include <unordered_map>
@@ -797,21 +798,49 @@ void ElfParser::parseDwarfInfo(const std::vector<DwarfParser::ReadRange>& readab
         }
     }
 
-    // DWARF fallback (reached when SFrame is absent, offset too large, or parse failed).
-    ElfProgramHeader* eh_frame_hdr = findProgramHeader(PT_GNU_EH_FRAME);
-    if (eh_frame_hdr != NULL) {
-        if (eh_frame_hdr->p_vaddr != 0) {
-            uintptr_t header;
-            if (__builtin_add_overflow(reinterpret_cast<uintptr_t>(base()), eh_frame_hdr->p_vaddr, &header)) return;
-            DwarfParser dwarf(_cc->name(), _base, reinterpret_cast<const char*>(header), eh_frame_hdr->p_memsz,
-                              DwarfParser::EhFrameHdrTag{}, readable_maps.data(), readable_maps.size());
-            _cc->setDwarfTable(dwarf.table(), dwarf.count(), dwarf.detectedDefaultFrame());
-        } else if (strcmp(_cc->name(), "[vdso]") == 0) {
+    const ElfProgramHeader* eh_frame_hdr = findProgramHeader(PT_GNU_EH_FRAME);
+    if (eh_frame_hdr == nullptr) return;
+    if (eh_frame_hdr->p_vaddr == 0) {
+        if (strcmp(_cc->name(), "[vdso]") == 0) {
             FrameDesc* table = (FrameDesc*)malloc(sizeof(FrameDesc));
             *table = FrameDesc::empty_frame;
             _cc->setDwarfTable(table, 1);
         }
+        return;
     }
+
+    const ElfProgramHeader* first_load = findProgramHeader(PT_LOAD);
+    if (first_load == nullptr) return;
+    // Add the displacement from the first load: the ELF load bias itself can be negative.
+    auto address = [&](uintptr_t vaddr, uintptr_t& out) {
+        if (_header->e_type == ET_EXEC) {
+            out = vaddr;
+            return true;
+        }
+        return vaddr >= first_load->p_vaddr &&
+               !__builtin_add_overflow(reinterpret_cast<uintptr_t>(_base), vaddr - first_load->p_vaddr, &out);
+    };
+    uintptr_t header;
+    if (!address(eh_frame_hdr->p_vaddr, header)) return;
+
+    // A file ID can include separate mappings of the same file. Only this image's
+    // file-backed loads are kept mapped by its loader reference.
+    std::vector<DwarfParser::ReadRange> ranges;
+    for (int i = 0; i < _header->e_phnum; i++) {
+        const ElfProgramHeader* ph = phdrAt(i);
+        if (ph == nullptr || ph->p_type != PT_LOAD || (ph->p_flags & PF_R) == 0) continue;
+        uintptr_t start, end;
+        if (!address(ph->p_vaddr, start) ||
+            __builtin_add_overflow(start, std::min(ph->p_filesz, ph->p_memsz), &end)) continue;
+        for (const auto& map : readable_maps) {
+            uintptr_t lo = std::max(start, map.start);
+            uintptr_t hi = std::min(end, map.end);
+            if (lo < hi) ranges.push_back({lo, hi});
+        }
+    }
+    DwarfParser dwarf(_cc->name(), _base, reinterpret_cast<const char*>(header), eh_frame_hdr->p_memsz,
+                      DwarfParser::EhFrameHdrTag{}, ranges.data(), ranges.size());
+    _cc->setDwarfTable(dwarf.table(), dwarf.count(), dwarf.detectedDefaultFrame());
 }
 
 uint32_t ElfParser::getSymbolCount(uint32_t* gnu_hash) {
