@@ -9,7 +9,7 @@ import subprocess
 import zipfile
 
 from zing_jvm_evidence import marker
-from zing_workload_8g import HARNESS, JAR, LIMIT, prepare_runtime, run
+from zing_workload_8g import HARNESS, JAR, LIMIT, fetch_artifact, prepare_runtime, run
 
 
 SOURCE = Path(__file__).resolve().parent / 'zing-pulses'
@@ -19,6 +19,21 @@ DRIVER_MAIN = ORIGINAL_MAIN.removesuffix(b'Main') + b'PulseMain'
 DRIVER_CLASS = 'com/datadoghq/profiler/chaos/PulseMain.class'
 MANIFEST = 'META-INF/MANIFEST.MF'
 PULSE_COMMAND = (*HARNESS[:2], '330', *HARNESS[3:])
+DDPROF_JOB = 2424484676
+DDPROF_JAR = Path('ddprof-lib/build/libs/ddprof-lib-1.54.0-paul.fournillon_prof-17117-prebuild-pr-chaos-SNAPSHOT.jar')
+DDPROF_SHA = 'e64a302ce231954ad0aceb881de78a3cd1270f53ae47f04f566bdd119913dbf2'
+
+
+def prepare_profiler(fetch=fetch_artifact):
+    """Place only the verified snapshot build where the unchanged harness looks for a local JAR."""
+    if any(jar != DDPROF_JAR for jar in DDPROF_JAR.parent.glob('ddprof-*.jar')):
+        raise ValueError('Another local ddprof JAR would make profiler selection ambiguous')
+    try:
+        fetch(DDPROF_JAR, os.environ['CI_API_V4_URL'], os.environ['CI_PROJECT_ID'], os.environ['CI_JOB_TOKEN'],
+              DDPROF_JOB, DDPROF_JAR, DDPROF_SHA, 8 * 1024**2)
+    except OSError:
+        raise ValueError(f'Could not stage the original profiler build from job {DDPROF_JOB}') from None
+    print(f'baseline_ddprof_sha256={DDPROF_SHA}', flush=True)
 
 
 def overlay_driver(jar, new_jar, compiled):
@@ -85,6 +100,7 @@ def main():
     files = prepare_runtime()
     if files[0].read_text().strip() != str(LIMIT):
         raise ValueError('Runner did not admit exactly 8 GiB; no diagnostic driver built')
+    prepare_profiler()
     prepare_driver()
     return run(*files, command=PULSE_COMMAND, verify=complete_pulses, workload='three-pulse workload')
 

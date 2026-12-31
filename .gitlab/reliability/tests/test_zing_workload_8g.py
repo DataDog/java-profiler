@@ -186,6 +186,31 @@ class ExperimentTest(unittest.TestCase):
             current.unlink()
             self.assertEqual(evidence.nmt_snapshot(root, '123', current)['status'], 'cgroup_unavailable')
 
+    def test_artifact_download_rejects_over_limit_even_with_matching_digest(self):
+        with tempfile.TemporaryDirectory() as d:
+            target = Path(d) / 'profiler.jar'
+            data = b'fixture'
+            with self.assertRaisesRegex(ValueError, 'job 42 artifact size or checksum mismatch'):
+                experiment.fetch_artifact(target, 'https://example.test/api/v4', '3555', 'fixture-token', 42,
+                                          'file.jar', hashlib.sha256(data).hexdigest(), len(data)-1,
+                                          lambda *a, **kw: io.BytesIO(data))
+            self.assertFalse(target.exists())
+
+    def test_pulses_stage_only_the_original_profiler_build(self):
+        with tempfile.TemporaryDirectory() as d:
+            jar = Path(d) / pulses.DDPROF_JAR.name
+            calls = []
+            with patch.object(pulses, 'DDPROF_JAR', jar), patch.dict(os.environ, {
+                    'CI_API_V4_URL': 'https://example.test/api/v4', 'CI_PROJECT_ID': '3555',
+                    'CI_JOB_TOKEN': 'fixture-token'}, clear=True):
+                pulses.prepare_profiler(lambda *args: calls.append(args))
+                self.assertEqual(calls, [(jar, 'https://example.test/api/v4', '3555', 'fixture-token',
+                                          2424484676, jar, pulses.DDPROF_SHA, 8 * 1024**2)])
+                (jar.parent / 'ddprof-unrelated.jar').touch()
+                with self.assertRaisesRegex(ValueError, 'selection ambiguous'):
+                    pulses.prepare_profiler(lambda *args: calls.append(args))
+                self.assertEqual(len(calls), 1)
+
     def test_pulse_completion_proves_idle_windows_and_full_antagonist_set(self):
         def row(cycle, phase, elapsed_ms, started=0):
             values = dict.fromkeys(evidence.PULSE_KEYS, -1)

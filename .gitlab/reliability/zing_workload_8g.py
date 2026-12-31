@@ -24,16 +24,20 @@ V1_STATS = ('total_rss', 'total_cache', 'total_inactive_file', 'total_dirty', 't
 RSS_FIELDS = ('VmRSS', 'RssAnon', 'RssFile', 'RssShmem')
 
 
-def fetch_jar(jar, api, project, token, open_url=urlopen):
-    request = Request(f'{api}/projects/{project}/jobs/2424644972/artifacts/{JAR}')
+def fetch_artifact(target, api, project, token, job, artifact, sha, max_bytes, open_url=urlopen):
+    request = Request(f'{api}/projects/{project}/jobs/{job}/artifacts/{artifact}')
     # GitLab may redirect to storage; keep the job token on the initial request.
     request.add_unredirected_header('JOB-TOKEN', token)
     with open_url(request, timeout=30) as response:
-        payload = response.read(1024**2)
-    if hashlib.sha256(payload).hexdigest() != JAR_SHA:
-        raise ValueError('Baseline chaos JAR checksum mismatch')
-    jar.parent.mkdir(parents=True, exist_ok=True)
-    jar.write_bytes(payload)
+        payload = response.read(max_bytes + 1)
+    if len(payload) > max_bytes or hashlib.sha256(payload).hexdigest() != sha:
+        raise ValueError(f'Baseline job {job} artifact size or checksum mismatch')
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(payload)
+
+
+def fetch_jar(jar, api, project, token, open_url=urlopen):
+    fetch_artifact(jar, api, project, token, 2424644972, JAR, JAR_SHA, 1024**2, open_url)
     print(f'baseline_jar_sha256={JAR_SHA}', flush=True)
 
 
