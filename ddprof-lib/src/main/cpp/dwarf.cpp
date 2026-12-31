@@ -543,6 +543,7 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
       case DW_CFA_nop:
         break;
       case DW_CFA_set_loc:
+        if (initial != nullptr) return false;
         _ptr = end;
         break;
       case DW_CFA_advance_loc1:
@@ -790,9 +791,8 @@ bool DwarfParser::parseInstructions(u32 loc, const char *end, const CieInfo &cie
         break;
       default:
         Log::warn("Unknown DWARF instruction 0x%x in %s", op, _name);
-        if (initial == nullptr) return true;
-        _ptr = end;  // A CIE keeps the initial rules decoded before the unknown instruction.
-        break;
+        // FDE rows already emitted describe earlier PCs; a partial CIE has no usable initial state.
+        return initial == nullptr;
       }
       break;
     case DW_CFA_advance_loc:

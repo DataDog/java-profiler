@@ -30,6 +30,8 @@ index and LEB128 value read from the image is attacker-controlled.
    exact expression binutils generates for PLT stubs. The record is also rejected when
    an offset multiplied by the data alignment factor overflows `int` or equals a row
    sentinel: `DwarfParser::scaleOffset()` computes the product in 64 bits.
+   When an unsupported opcode stops decoding a CIE, skip the FDEs that reference it:
+   a decoded prefix does not establish their initial rules.
 4. **A missing size needs an independent bound.** Use a fallback only if a validated
    enclosing range bounds the read. Otherwise log the missing size and skip the data.
    For example, the dynamic ELF parser skips symbols and imports when `DT_STRSZ` is absent or zero.

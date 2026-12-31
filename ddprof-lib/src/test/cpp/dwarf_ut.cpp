@@ -446,6 +446,27 @@ TEST(DwarfEhFrame, CieWithATruncatedOperandIsRejected) {
     }
 }
 
+TEST(DwarfEhFrame, CieWithUnsupportedInstructionRejectsItsInitialRules) {
+    const std::vector<uint8_t> initial{0x0e, 32};  // DW_CFA_def_cfa_offset 32
+    constexpr uint8_t set_loc = 0x01;
+    constexpr uint8_t unknown = 0x1c;
+    for (bool indexed : {false, true}) {
+        SCOPED_TRACE(indexed ? "indexed" : "linear");
+        int count;
+        auto rows = parseInstructionRows({0x41}, count, initial, indexed);
+        ASSERT_EQ(2, count);
+        EXPECT_EQ(32, static_cast<int>(rows.get()[0].cfa) >> 8);
+
+        for (uint8_t op : {set_loc, unknown}) {
+            SCOPED_TRACE(op);
+            auto rules = initial;
+            rules.push_back(op);
+            rows = parseInstructionRows({0x41}, count, rules, indexed);
+            EXPECT_EQ(0, count) << "an FDE must not inherit only the decoded prefix of its CIE";
+        }
+    }
+}
+
 TEST(DwarfEhFrame, ScaledOffsetOutsideTheRowRangeRejectsTheRecord) {
     const uint8_t fp = DW_REG_FP, pc = DW_REG_PC, minus_1 = 0x7f, minus_8 = 0x78;
     struct Operand {
