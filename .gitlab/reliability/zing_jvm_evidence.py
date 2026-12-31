@@ -18,6 +18,10 @@ NMT_CATEGORIES = frozenset(('Java Heap', 'Class', 'Thread', 'Code', 'GC', 'Compi
 ANTAGONISTS = frozenset(('thread-churn', 'alloc-storm', 'vthread-churn', 'classloader-churn', 'trace-context',
                          'bounded-pool', 'context-hop', 'consumer-group', 'hidden-class-churn', 'direct-memory',
                          'weakref-wave', 'dump-storm', 'reapply-context-value'))
+PULSE_KEYS = ('started', 'elapsed_ms', 'heap_used_B', 'heap_committed_B', 'gc_count', 'direct_B', 'threads',
+              'malloc_live_B', 'malloc_heap_B', 'malloc_free_B', 'malloc_unmapped_B', 'malloc_thread_cache_B')
+PULSE_SAMPLE = re.compile(r'\[pulse\] cycle=([0-3]) phase=(warmup|baseline|active_start|active_end|idle_start|idle_mid|idle_end|complete)'
+                          + ''.join(rf' {key}=(-?\d{{1,19}})' for key in PULSE_KEYS))
 
 
 def emit(label, fields):
@@ -30,12 +34,16 @@ def marker(line):
         return {'event': 'main_start', 'requested_s': 120}
     if line == '[chaos] completed cleanly':
         return {'event': 'main_complete'}
+    pulse = PULSE_SAMPLE.fullmatch(line)
+    if pulse:
+        cycle, phase, *values = pulse.groups()
+        return {'event': 'pulse_sample', 'cycle': int(cycle), 'phase': phase, **dict(zip(PULSE_KEYS, map(int, values)))}
     prefix = '[chaos] antagonist started: '
     if line.startswith(prefix) and line[len(prefix):] in ANTAGONISTS:
         return {'event': 'antagonist_start', 'name': line[len(prefix):]}
-    rc = re.fullmatch(r'RC=(\d{1,3}) \(elapsed (\d{1,6})s of 120s requested\)', line)
+    rc = re.fullmatch(r'RC=(\d{1,3}) \(elapsed (\d{1,6})s of (120|330)s requested\)', line)
     if rc:
-        return {'event': 'harness_exit', 'rc': int(rc[1]), 'elapsed_s': int(rc[2])}
+        return {'event': 'harness_exit', 'rc': int(rc[1]), 'elapsed_s': int(rc[2]), 'requested_s': int(rc[3])}
     governor = re.fullmatch(r'\[chaos\] memory-governor '
                             r'(throttling(?: \(inline\))?|released|critical(?: \(inline\)|-released)?) '
                             r'cgroup=(\d{1,2}[.,]\d{2}) heap=(\d{1,2}[.,]\d{2})', line)

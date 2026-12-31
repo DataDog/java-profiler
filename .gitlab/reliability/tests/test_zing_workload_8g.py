@@ -12,12 +12,14 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+import zipfile
 
 
 spec = importlib.util.spec_from_file_location('experiment', Path(__file__).parents[1] / 'zing_workload_8g.py')
 experiment = importlib.util.module_from_spec(spec)
 with patch.object(sys, 'path', [str(Path(__file__).parents[1]), *sys.path]):
     spec.loader.exec_module(experiment)
+    import zing_workload_pulses as pulses
 evidence = sys.modules['zing_jvm_evidence']
 
 
@@ -138,7 +140,7 @@ class ExperimentTest(unittest.TestCase):
                                                            'main_complete', 'harness_exit', 'java_heap_oom'])
             self.assertEqual(events[2], {'event': 'governor', 'state': 'critical (inline)', 'cgroup_ratio': 0.93,
                                          'heap_used_ratio': 0.5})
-            self.assertEqual(events[4], {'event': 'harness_exit', 'rc': 0, 'elapsed_s': 120})
+            self.assertEqual(events[4], {'event': 'harness_exit', 'rc': 0, 'elapsed_s': 120, 'requested_s': 120})
 
     def test_nmt_tracks_commitment_not_rss_and_requires_heap_and_total(self):
         sample = ('Total: reserved=5400KB, committed=4000KB\n'
@@ -183,6 +185,47 @@ class ExperimentTest(unittest.TestCase):
                 self.assertEqual(evidence.nmt_snapshot(root, '123', current)['status'], 'tool_unavailable')
             current.unlink()
             self.assertEqual(evidence.nmt_snapshot(root, '123', current)['status'], 'cgroup_unavailable')
+
+    def test_pulse_completion_proves_idle_windows_and_full_antagonist_set(self):
+        def row(cycle, phase, elapsed_ms, started=0):
+            values = dict.fromkeys(evidence.PULSE_KEYS, -1)
+            values.update(started=started, elapsed_ms=elapsed_ms)
+            return f'[pulse] cycle={cycle} phase={phase} ' + ' '.join(f'{k}={v}' for k, v in values.items())
+
+        lines = [row(0, 'warmup', 0), row(0, 'baseline', 30000)]
+        for cycle in range(1, 4):
+            offset = 30000 + (cycle - 1) * 80000
+            lines.extend([row(cycle, 'active_start', offset, 13), row(cycle, 'active_end', offset+15000, 13),
+                          row(cycle, 'idle_start', offset+16000), row(cycle, 'idle_mid', offset+46000),
+                          row(cycle, 'idle_end', offset+76000)])
+        lines += [row(3, 'complete', 280000), 'RC=0 (elapsed 280s of 330s requested)']
+        self.assertTrue(pulses.complete_pulses('\n'.join(lines)))
+        for old, new in [('330s', '120s'), ('RC=0', 'RC=3'), ('started=13', 'started=12'),
+                         ('elapsed_ms=30000', 'elapsed_ms=29999'), ('elapsed_ms=45000', 'elapsed_ms=44999'),
+                         ('elapsed_ms=106000', 'elapsed_ms=105999'), ('phase=complete', 'phase=idle_end')]:
+            self.assertFalse(pulses.complete_pulses('\n'.join(lines).replace(old, new, 1)), old)
+        self.assertIsNone(evidence.marker(lines[0] + ' private-fixture'))
+
+    def test_overlay_keeps_original_classes_and_changes_only_entry_point(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            original, output = root / 'chaos.jar', root / 'overlay.jar'
+            driver = root / pulses.DRIVER_CLASS
+            driver.parent.mkdir(parents=True)
+            driver.write_bytes(b'driver')
+            manifest = b'Manifest-Version: 1.0\r\n' + pulses.ORIGINAL_MAIN + b'\r\n\r\n'
+            with zipfile.ZipFile(original, 'w') as archive:
+                archive.writestr('Main.class', b'original')
+                archive.writestr(pulses.MANIFEST, manifest)
+            pulses.overlay_driver(original, output, root)
+            with zipfile.ZipFile(output) as archive:
+                self.assertEqual(archive.read('Main.class'), b'original')
+                self.assertEqual(archive.read(pulses.DRIVER_CLASS), b'driver')
+                self.assertEqual(archive.read(pulses.MANIFEST), manifest.replace(pulses.ORIGINAL_MAIN, pulses.DRIVER_MAIN))
+            with zipfile.ZipFile(original, 'a') as archive:
+                archive.writestr('META-INF/archive.SF', b'fixture')
+            with self.assertRaisesRegex(ValueError, 'signed JAR'):
+                pulses.overlay_driver(original, output, root)
 
     def test_success_requires_full_clean_workload(self):
         self.assertTrue(experiment.complete(workload()))

@@ -126,7 +126,8 @@ def complete(log):
             and any(int(value) >= 120 for value in re.findall(r'^RC=0 \(elapsed (\d+)s of 120s requested\)$', log, re.MULTILINE)))
 
 
-def run(limit_file, current, peak, run_harness=subprocess.run):
+def run(limit_file, current, peak, run_harness=subprocess.run, *, command=HARNESS,
+        verify=complete, workload='120-second workload'):
     if limit_file.read_text().strip() != str(LIMIT):
         raise ValueError('Runner did not admit exactly 8 GiB; no workload started')
     print(f'cgroup_limit_B={LIMIT}', flush=True)
@@ -166,19 +167,19 @@ def run(limit_file, current, peak, run_harness=subprocess.run):
         sampler.start()
         try:
             with out_file.open('wb') as out, err_file.open('wb') as err:
-                status = run_harness(HARNESS, stdout=out, stderr=err).returncode
+                status = run_harness(command, stdout=out, stderr=err).returncode
         finally:
             stop.set()
             sampler.join()
     sample()
-    if status != 0 or not complete(Path('out.log').read_text(errors='replace')):
-        print('No verified clean 120-second workload completion. See job artifacts.', flush=True)
+    if status != 0 or not verify(Path('out.log').read_text(errors='replace')):
+        print(f'No verified clean {workload} completion. See job artifacts.', flush=True)
         return 1
-    print('Verified clean 120-second workload completion with 13 antagonists.', flush=True)
+    print(f'Verified clean {workload} completion.', flush=True)
     return 0
 
 
-def main():
+def prepare_runtime():
     if platform.machine() != 'aarch64':
         raise ValueError('Experiment requires a native aarch64 runner')
     files = memory_files(Path('/sys/fs/cgroup'), Path('/proc/self/cgroup').read_text(), os.getpid())
@@ -186,7 +187,11 @@ def main():
         fetch_jar(JAR, os.environ['CI_API_V4_URL'], os.environ['CI_PROJECT_ID'], os.environ['CI_JOB_TOKEN'])
     except OSError:
         raise SystemExit('Could not read the original chaos JAR from job 2424644972') from None
-    return run(*files)
+    return files
+
+
+def main():
+    return run(*prepare_runtime())
 
 
 if __name__ == '__main__':
