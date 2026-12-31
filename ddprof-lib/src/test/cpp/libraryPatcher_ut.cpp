@@ -10,6 +10,7 @@
 #include "codeCache.h"
 #include "libraryPatcher.h"
 #include "libraryPatcherTestAccessor.h"
+#include "vmEntry.h"
 
 #include <memory>
 #include <vector>
@@ -18,6 +19,19 @@
 #include <link.h>
 #include <pthread.h>
 #include <string.h>
+
+class VMTestAccessor {
+public:
+  class ScopedZing {
+    const bool previous;
+
+  public:
+    explicit ScopedZing(bool enabled) : previous(VM::_zing) { VM::_zing = enabled; }
+    ~ScopedZing() { VM::_zing = previous; }
+    ScopedZing(const ScopedZing&) = delete;
+    ScopedZing& operator=(const ScopedZing&) = delete;
+  };
+};
 
 namespace {
 
@@ -132,6 +146,39 @@ TEST_F(LibraryPatcherPatching, LeavesItsOwnPthreadCreateSlotUntouched) {
 
   EXPECT_EQ(original, slot);
   EXPECT_EQ(before, LibraryPatcherTestAccessor::patchedCount());
+}
+
+TEST_F(LibraryPatcherPatching, LeavesOnlyZingJvmPthreadCreateSlotsUntouched) {
+  struct TestCase {
+    const char* name;
+    bool zing;
+    bool patch;
+  };
+  const TestCase cases[] = {
+      {"/jdk/lib/libjvm.so", true, false},
+      {"libjvm.so", true, false},
+      {"/jdk/lib/libjvm.so", false, true},
+      {"/jdk/lib/other-libjvm.so", true, true},
+  };
+  for (const TestCase& test : cases) {
+    SCOPED_TRACE(test.name);
+    VMTestAccessor::ScopedZing zing(test.zing);
+    void* const original = real_pthread_create();
+    void* jump_slot = original;
+    void* glob_dat = original;
+    CodeCache lib(test.name, -1, kForeignMin, kForeignMax, nullptr, true);
+    lib.addImport(&jump_slot, "pthread_create");
+    lib.addImport(&glob_dat, "pthread_create");
+    ASSERT_EQ(&jump_slot, lib.findImport(im_pthread_create, PRIMARY));
+    ASSERT_EQ(&glob_dat, lib.findImport(im_pthread_create, SECONDARY));
+
+    LibraryPatcherTestAccessor::patchLibraryUnlocked(&lib);
+
+    EXPECT_EQ(test.patch, jump_slot != original);
+    EXPECT_EQ(test.patch, glob_dat != original);
+    EXPECT_EQ(test.patch ? 1 : 0, LibraryPatcherTestAccessor::patchedCount());
+    LibraryPatcherTestAccessor::forgetPatchTable();
+  }
 }
 
 // The counterpart, so the test above cannot pass by the patcher simply having
