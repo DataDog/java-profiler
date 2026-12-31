@@ -760,9 +760,9 @@ TEST_F(ElfTest, indexedDwarfUsesReadableMappingsOfTheSelectedImage) {
     e.e_type = ET_DYN;
     e.e_phoff = sizeof(e);
     e.e_phentsize = sizeof(Elf64_Phdr);
-    e.e_phnum = 2;
+    e.e_phnum = 3;
     memcpy(image, &e, sizeof(e));
-    Elf64_Phdr ph[2]{};
+    Elf64_Phdr ph[3]{};
     ph[0].p_type = PT_LOAD;
     ph[0].p_flags = PF_R;
     ph[0].p_filesz = ph[0].p_memsz = sizeof(image);
@@ -812,6 +812,19 @@ TEST_F(ElfTest, indexedDwarfUsesReadableMappingsOfTheSelectedImage) {
     ph[1].p_vaddr = ph[0].p_vaddr + header;
     memcpy(image + e.e_phoff, ph, sizeof(ph));
     EXPECT_EQ(DW_REG_SP, (int)(u8)row(complete).cfa) << "the image is loaded below its linked virtual address";
+
+    ph[0].p_vaddr = 0;
+    ph[1].p_vaddr = header;
+    ph[2].p_type = PT_LOAD;
+    ph[2].p_flags = PF_R;
+    for (uint32_t record : {cie, fde}) {
+        SCOPED_TRACE(record);
+        ph[0].p_filesz = ph[0].p_memsz = record + 8;
+        ph[2].p_vaddr = record;
+        ph[2].p_filesz = ph[2].p_memsz = sizeof(image) - record;
+        memcpy(image + e.e_phoff, ph, sizeof(ph));
+        EXPECT_EQ(DW_REG_SP, (int)(u8)row(complete).cfa) << "a longer overlapping load contains the whole record";
+    }
 }
 
 // Both misaligned relocation tables must resolve their imports and be hashed into the fingerprint.

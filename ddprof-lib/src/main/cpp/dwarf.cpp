@@ -165,15 +165,19 @@ static constexpr u8 omit_sign_bit_mask_low(u8 value) {
   return value & 0x7;
 }
 
-// Each record fits inside one mapping; the endpoints of two mappings do not bound reads in the gap.
+// Overlapping loads may clip a mapping at different ends. Choose the longest
+// containing range without joining ranges across mapping boundaries.
 static const DwarfParser::ReadRange* findReadRange(const DwarfParser::ReadRange* ranges,
                                                   size_t count, uintptr_t address, size_t size) {
+  const DwarfParser::ReadRange* best = nullptr;
   for (size_t i = 0; i < count; i++) {
-    if (address >= ranges[i].start && address < ranges[i].end && size <= ranges[i].end - address) {
-      return &ranges[i];
+    const auto& range = ranges[i];
+    if (address >= range.start && address < range.end && size <= range.end - address &&
+        (best == nullptr || range.end > best->end)) {
+      best = &range;
     }
   }
-  return nullptr;
+  return best;
 }
 
 void DwarfParser::parse(const char *eh_frame_hdr, size_t size, const ReadRange* ranges, size_t range_count) {
