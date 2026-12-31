@@ -689,10 +689,13 @@ bool LibraryPatcher::excluded_from_pthread_create_patch(CodeCache* lib) {
     return true;
   }
 
-  // Don't patch sanitizer runtime libraries — intercepting their internal
-  // pthread_create calls causes reentrancy and heap corruption under ASAN.
   const char* base = strrchr(lib->name(), '/');
   base = (base != nullptr) ? base + 1 : lib->name();
+  // Replacing Zing's thread entry routine leaves its custom stacks mapped after exit.
+  if (VM::isZing() && strcmp(base, "libjvm.so") == 0) return true;
+
+  // Don't patch sanitizer runtime libraries — intercepting their internal
+  // pthread_create calls causes reentrancy and heap corruption under ASAN.
   return strncmp(base, "libasan", 7) == 0 ||
          strncmp(base, "libtsan", 7) == 0 ||
          strncmp(base, "libubsan", 8) == 0;
