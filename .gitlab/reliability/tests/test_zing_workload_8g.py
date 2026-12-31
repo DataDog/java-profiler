@@ -22,6 +22,7 @@ experiment = importlib.util.module_from_spec(spec)
 with patch.object(sys, 'path', [str(Path(__file__).parents[1]), *sys.path]):
     spec.loader.exec_module(experiment)
     import zing_workload_pulses as pulses
+    import zing_workload_small_heap as small_heap
 evidence = sys.modules['zing_jvm_evidence']
 
 
@@ -213,7 +214,7 @@ class ExperimentTest(unittest.TestCase):
                     pulses.prepare_profiler(lambda *args: calls.append(args))
                 self.assertEqual(len(calls), 1)
 
-    def test_control_disables_only_profiling_and_preserves_workload(self):
+    def test_diagnostic_switches_change_only_the_selected_jvm_arguments(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             utils = root / 'utils'
@@ -253,6 +254,14 @@ class ExperimentTest(unittest.TestCase):
             self.assertEqual(re.findall(r'^ARG:.*$', native_off, re.MULTILINE),
                              re.findall(r'^ARG:.*$', baseline.replace('nativemem.enabled=true',
                                                                      'nativemem.enabled=false'), re.MULTILINE))
+            smaller = subprocess.check_output(command, env={**env, 'CHAOS_DIAG_SMALL_HEAP': '1'},
+                                              text=True, stderr=subprocess.PIPE)
+            self.assertIn('ARG:-Xmx3072m', baseline)
+            self.assertIn('ARG:-Xms3072m', baseline)
+            self.assertIn('chaos_heap_MiB=2048', smaller)
+            self.assertEqual(re.findall(r'^ARG:.*$', smaller, re.MULTILINE),
+                             re.findall(r'^ARG:.*$', re.sub(r'(-Xm[sx])3072m', r'\g<1>2048m', baseline), re.MULTILINE))
+            self.assertEqual(evidence.marker('chaos_heap_MiB=2048'), {'event': 'configured_heap', 'MiB': 2048})
             self.assertEqual(evidence.marker('[pulse] profiling=true tracing=true nativemem=false'),
                              {'event': 'workload_mode', 'profiling': True, 'tracing': True, 'nativemem': False})
 
@@ -302,6 +311,22 @@ class ExperimentTest(unittest.TestCase):
         for data in (workload(rc=3), workload(elapsed=119), workload(starts=12), workload(clean=False),
                      workload().replace('PT2M', 'PT1M')):
             self.assertFalse(experiment.complete(data))
+
+    def test_small_heap_requires_effective_heap_and_full_clean_workload(self):
+        self.assertTrue(small_heap.complete_small_heap('chaos_heap_MiB=2048\n' + workload()))
+        self.assertFalse(small_heap.complete_small_heap('chaos_heap_MiB=3072\n' + workload()))
+        self.assertFalse(small_heap.complete_small_heap('chaos_heap_MiB=2048\n' + workload(rc=3)))
+        for overrides in ({}, {'CHAOS_DIAG_PROFILER_OFF': '1'}, {'CHAOS_DIAG_NATIVEMEM_OFF': '1'}):
+            env = {'CHAOS_DIAG_SMALL_HEAP': '1', **overrides} if overrides else {}
+            with patch.dict(os.environ, env, clear=True), self.assertRaisesRegex(ValueError, 'heap-size diagnostic'):
+                small_heap.main()
+        files = tuple(map(Path, ('limit', 'current', 'peak')))
+        with patch.dict(os.environ, {'CHAOS_DIAG_SMALL_HEAP': '1'}, clear=True), \
+                patch.object(small_heap, 'prepare_runtime', return_value=files), \
+                patch.object(small_heap, 'prepare_profiler') as prepare, patch.object(small_heap, 'run') as run:
+            small_heap.main()
+        prepare.assert_called_once_with()
+        run.assert_called_once_with(*files, limit=6 * 1024**3, verify=small_heap.complete_small_heap)
 
     def test_admitted_cap_precedes_workload_and_reports_peak(self):
         calls = []

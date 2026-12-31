@@ -10,21 +10,21 @@ workflow:
 
 stages: [diagnose]
 
-zing-workload-arm64-8g:
+zing-workload-arm64-small-heap:
   stage: diagnose
   tags: ["arch:arm64"]
   image: $BENCHMARK_IMAGE_ARM64
-  timeout: 20m
+  timeout: 12m
   retry: 0
   variables:
-    KUBERNETES_MEMORY_LIMIT: "8Gi"
+    KUBERNETES_MEMORY_LIMIT: "6Gi"
     KUBERNETES_POD_ANNOTATIONS_ZING_NO_PROXY: "beta.fabric.datadoghq.com/no-proxy-additions=cdn.azul.com"
     ARCH: aarch64
     CHAOS_JDK: 21-zing
-    CHAOS_DIAG_NATIVEMEM_OFF: "1"
+    CHAOS_DIAG_SMALL_HEAP: "1"
     CURRENT_VERSION: 1.54.0-paul.fournillon_prof-17117-prebuild-pr-chaos-SNAPSHOT
   script:
-    - python3 .gitlab/reliability/zing_workload_pulses.py
+    - python3 .gitlab/reliability/zing_workload_small_heap.py
   artifacts:
     when: always
     expire_in: 1 day

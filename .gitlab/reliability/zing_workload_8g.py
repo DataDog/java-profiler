@@ -131,10 +131,10 @@ def complete(log):
 
 
 def run(limit_file, current, peak, run_harness=subprocess.run, *, command=HARNESS,
-        verify=complete, workload='120-second workload'):
-    if limit_file.read_text().strip() != str(LIMIT):
-        raise ValueError('Runner did not admit exactly 8 GiB; no workload started')
-    print(f'cgroup_limit_B={LIMIT}', flush=True)
+        verify=complete, workload='120-second workload', limit=LIMIT):
+    if limit_file.read_text().strip() != str(limit):
+        raise ValueError(f'Runner did not admit exactly {limit // 1024**3} GiB; no workload started')
+    print(f'cgroup_limit_B={limit}', flush=True)
 
     proc = Path('/proc')
     milestones = Milestones()
@@ -155,8 +155,8 @@ def run(limit_file, current, peak, run_harness=subprocess.run, *, command=HARNES
             emit('jvm_nmt', {'probe': attempt, **pending.result()})
             pending = None
         # The probe uses a separate thread so a slow JVM attach cannot delay milestones.
-        if (executor and pending is None and attempt < len(PROBE_THRESHOLDS_B) and len(pids) == 1
-                and used is not None and PROBE_THRESHOLDS_B[attempt] <= used < PROBE_CEILING_B):
+        if (limit == LIMIT and executor and pending is None and attempt < len(PROBE_THRESHOLDS_B)
+                and len(pids) == 1 and used is not None and PROBE_THRESHOLDS_B[attempt] <= used < PROBE_CEILING_B):
             attempt += 1
             pending = executor.submit(nmt_snapshot, proc, pids[0], current)
 

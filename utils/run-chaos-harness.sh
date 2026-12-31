@@ -290,6 +290,10 @@ echo "cgroup memory limit: ${CGROUP_MEM_LIMIT}"
 # config (job 1860026763); 3072m keeps comparable headroom to the off-heap
 # side while giving the heap itself real margin.
 HEAP_MB=3072
+if [[ "${CHAOS_DIAG_SMALL_HEAP:-0}" == 1 ]]; then
+  HEAP_MB=2048
+fi
+printf 'chaos_heap_MiB=%s\n' "${HEAP_MB}"
 NATIVE_MEMORY_ENABLED=true
 if [[ "${CHAOS_DIAG_NATIVEMEM_OFF:-0}" == 1 ]]; then
   NATIVE_MEMORY_ENABLED=false

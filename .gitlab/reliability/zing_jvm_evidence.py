@@ -34,6 +34,9 @@ def marker(line):
         return {'event': 'main_start', 'requested_s': 120}
     if line == '[chaos] completed cleanly':
         return {'event': 'main_complete'}
+    heap = re.fullmatch(r'chaos_heap_MiB=(2048|3072)', line)
+    if heap:
+        return {'event': 'configured_heap', 'MiB': int(heap[1])}
     mode = re.fullmatch(r'\[pulse\] profiling=(true|false) tracing=(true|false) nativemem=(true|false)', line)
     if mode:
         return {'event': 'workload_mode', 'profiling': mode[1] == 'true', 'tracing': mode[2] == 'true',
