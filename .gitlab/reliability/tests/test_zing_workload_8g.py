@@ -4,6 +4,7 @@ import contextlib
 import hashlib
 import importlib.util
 import io
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -60,6 +61,57 @@ class ExperimentTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'No runner memory cgroup'):
                 experiment.memory_files(root, '0::/job', 12)
 
+    def test_v2_categories_pressure_and_process_roles(self):
+        with tempfile.TemporaryDirectory() as d:
+            group = Path(d) / 'group'
+            proc = Path(d) / 'proc'
+            group.mkdir()
+            (group / 'memory.stat').write_text('anon 64\nfile 32\nshmem 8\nkernel 16\nignored 17\n')
+            (group / 'memory.pressure').write_text('some avg10=0.00 total=10\nfull avg10=0.00 total=7\n')
+            (group / 'memory.events').write_text('max 81\noom 2\noom_kill 1\n')
+            (group / 'cgroup.procs').write_text('12\n13\n14\n15\n16\n17\n17\n')
+            for pid, name, argv in (
+                (12, 'java', b'java\0spurious-fixture\0-jar\0/work/chaos.jar\0'),
+                (13, 'java', b'java\0-jar\0/elsewhere.jar\0'),
+                (14, 'java', None),
+                (16, 'bash', None),
+                (17, 'python3', None),
+            ):
+                folder = proc / str(pid)
+                folder.mkdir(parents=True)
+                (folder / 'status').write_text(f'Name:\t{name}\nVmRSS:\t10 kB\nRssAnon:\t8 kB\n'
+                                               'RssFile:\t1 kB\nRssShmem:\t1 kB\n')
+                if argv is not None:
+                    (folder / 'cmdline').write_bytes(argv)
+            report = experiment.memory_detail(group / 'memory.current', 100, 101, proc)
+            self.assertEqual(report['current_B'], 100)
+            self.assertEqual(report['peak_B'], 101)
+            self.assertEqual(report['stat_B'], {'anon': 64, 'file': 32, 'shmem': 8, 'kernel': 16})
+            self.assertEqual(report['stall_total_us'], {'some': 10, 'full': 7})
+            self.assertEqual(report['events'], {'max': 81, 'oom': 2, 'oom_kill': 1})
+            self.assertTrue(report['procs_readable'])
+            self.assertEqual(report['unreadable_or_exited_processes'], 1)
+            roles = report['rss_by_role']
+            self.assertEqual(set(roles), {'chaos_jvm', 'other', 'java_other', 'java_unclassified'})
+            self.assertEqual(roles['chaos_jvm'], {'processes': 1, 'VmRSS_sum_B': 10240, 'RssAnon_sum_B': 8192,
+                                                'RssFile_sum_B': 1024, 'RssShmem_sum_B': 1024})
+            self.assertEqual(roles['other']['processes'], 2)
+            self.assertEqual(roles['other']['RssAnon_sum_B'], 16384)
+            self.assertNotIn('spurious-fixture', json.dumps(report))
+
+    def test_v1_and_missing_optional_data(self):
+        with tempfile.TemporaryDirectory() as d:
+            group = Path(d)
+            (group / 'memory.stat').write_text('total_rss 128\ntotal_cache 64\nfile 32\n')
+            (group / 'memory.oom_control').write_text('under_oom 1\n')
+            report = experiment.memory_detail(group / 'memory.usage_in_bytes', 200, None, group)
+            self.assertEqual(report['stat_B'], {'total_rss': 128, 'total_cache': 64})
+            self.assertEqual(report['events'], {'under_oom': 1})
+            self.assertIsNone(report['peak_B'])
+            self.assertEqual(report['stall_total_us'], {})
+            self.assertFalse(report['procs_readable'])
+            self.assertEqual(report['rss_by_role'], {})
+
     def test_success_requires_full_clean_workload(self):
         self.assertTrue(experiment.complete(workload()))
         for data in (workload(rc=3), workload(elapsed=119), workload(starts=12), workload(clean=False),
@@ -89,11 +141,14 @@ class ExperimentTest(unittest.TestCase):
                 self.assertEqual(experiment.run(limit, current, peak, runner), 0)
                 self.assertEqual(calls, [('.gitlab/reliability/chaos_check.sh', '--require-chaos-jar', '120',
                                           'profiler+tracer', 'tcmalloc')])
-                self.assertIn('cgroup_peak_B=67890', logs.getvalue())
+                samples = [json.loads(line.removeprefix('memory_sample ')) for line in logs.getvalue().splitlines()
+                           if line.startswith('memory_sample ')]
+                self.assertEqual([sample['peak_B'] for sample in samples], [67890, 67890])
                 peak.unlink()
                 failed = lambda *a, **kw: subprocess.CompletedProcess(a, returncode=1)
                 self.assertEqual(experiment.run(limit, current, peak, failed), 1)
-                self.assertIn('cgroup_peak_B=unavailable', logs.getvalue())
+                final_sample = [line for line in logs.getvalue().splitlines() if line.startswith('memory_sample ')][-1]
+                self.assertIsNone(json.loads(final_sample.removeprefix('memory_sample '))['peak_B'])
             finally:
                 os.chdir(cwd)
 

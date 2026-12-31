@@ -3,6 +3,7 @@
 """Run a single workload with the exact baseline artifact and measure its cgroup."""
 
 import hashlib
+import json
 import os
 from pathlib import Path
 import platform
@@ -16,6 +17,9 @@ JAR = Path('ddprof-stresstest/build/libs/chaos.jar')
 JAR_SHA = 'fd343ed240874abf697a10b8c3d5ec1b923c625689c495799cb170d359801417'
 LIMIT = 8 * 1024**3
 HARNESS = ('.gitlab/reliability/chaos_check.sh', '--require-chaos-jar', '120', 'profiler+tracer', 'tcmalloc')
+V2_STATS = ('anon', 'file', 'shmem', 'inactive_file', 'file_dirty', 'file_writeback', 'kernel', 'slab', 'sock')
+V1_STATS = ('total_rss', 'total_cache', 'total_inactive_file', 'total_dirty', 'total_writeback', 'total_swap')
+RSS_FIELDS = ('VmRSS', 'RssAnon', 'RssFile', 'RssShmem')
 
 
 def fetch_jar(jar, api, project, token, open_url=urlopen):
@@ -54,6 +58,63 @@ def memory_files(root, membership, pid):
     raise ValueError('No runner memory cgroup found for this process')
 
 
+def read_text(path):
+    try:
+        return path.read_text(errors='replace')
+    except OSError:
+        return ''
+
+
+def selected_counters(text, keys):
+    """Return only named decimal counters; absence is not a zero."""
+    return {k: int(v) for k, v in re.findall(r'^(\w+)\s+(\d+)$', text, re.MULTILINE) if k in keys}
+
+
+def process_rss(group, proc):
+    """Sum RSS by fixed roles for visible cgroup members; shared pages may repeat."""
+    members = read_text(group / 'cgroup.procs')
+    roles = {}
+    missing = 0
+    for pid in dict.fromkeys(members.split()):
+        if not pid.isdecimal():
+            continue
+        status = read_text(proc / pid / 'status')
+        rss = {k: int(v) * 1024 for k, v in re.findall(r'^(\w+):\s*(\d+) kB$', status, re.MULTILINE)
+               if k in RSS_FIELDS}
+        if not rss:
+            missing += 1
+            continue
+        role = 'other'
+        if re.search(r'^Name:\s*java$', status, re.MULTILINE):
+            role = 'java_other'
+            try:
+                with (proc / pid / 'cmdline').open('rb') as args:
+                    argv = args.read(65536).split(b'\0')
+            except OSError:
+                argv = []
+                role = 'java_unclassified'
+            if any(flag == b'-jar' and target.endswith(b'/chaos.jar') for flag, target in zip(argv, argv[1:])):
+                role = 'chaos_jvm'
+        totals = roles.setdefault(role, {'processes': 0})
+        totals['processes'] += 1
+        for key, value in rss.items():
+            totals[key + '_sum_B'] = totals.get(key + '_sum_B', 0) + value
+    return {'rss_by_role': roles, 'unreadable_or_exited_processes': missing, 'procs_readable': bool(members)}
+
+
+def memory_detail(current_file, current, peak, proc):
+    """Keep overlapping cgroup counters separate, alongside non-additive process RSS."""
+    group = current_file.parent
+    v2 = current_file.name == 'memory.current'
+    stat = selected_counters(read_text(group / 'memory.stat'), V2_STATS if v2 else V1_STATS)
+    events = selected_counters(read_text(group / ('memory.events' if v2 else 'memory.oom_control')),
+                               ('max', 'oom', 'oom_kill', 'oom_group_kill', 'under_oom'))
+    pressure = {k: int(v) for k, v in re.findall(r'^(some|full) [^\n]*\btotal=(\d+)$',
+                                               read_text(group / 'memory.pressure'), re.MULTILINE)}
+    return {'current_B': current, 'peak_B': peak, 'stat_B': stat, 'events': events,
+            'stall_total_us': pressure, **process_rss(group, proc)}
+
+
 def complete(log):
     starts = set(re.findall(r'^\[chaos\] antagonist started: ([\w-]+)$', log, re.MULTILINE))
     return (len(starts) == 13 and '[chaos] starting duration=PT2M ' in log
@@ -67,8 +128,11 @@ def run(limit_file, current, peak, run_harness=subprocess.run):
     print(f'cgroup_limit_B={LIMIT}', flush=True)
 
     def sample():
-        high = peak.read_text().strip() if peak.exists() else 'unavailable'
-        print(f'cgroup_current_B={current.read_text().strip()} cgroup_peak_B={high}', flush=True)
+        used = read_text(current).strip()
+        high = read_text(peak).strip()
+        used, high = (int(value) if value.isdecimal() else None for value in (used, high))
+        detail = memory_detail(current, used, high, Path('/proc'))
+        print('memory_sample ' + json.dumps(detail, sort_keys=True, separators=(',', ':')), flush=True)
 
     def sample_until_done():
         while not stop.wait(5):
