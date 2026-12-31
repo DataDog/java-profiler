@@ -7,6 +7,8 @@ import io
 import json
 import os
 from pathlib import Path
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -210,6 +212,42 @@ class ExperimentTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'selection ambiguous'):
                     pulses.prepare_profiler(lambda *args: calls.append(args))
                 self.assertEqual(len(calls), 1)
+
+    def test_control_disables_only_profiling_and_preserves_workload(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            utils = root / 'utils'
+            bin_dir = root / 'bin'
+            work = root / 'work'
+            for directory in (utils, bin_dir, work):
+                directory.mkdir()
+            harness = utils / 'run-chaos-harness.sh'
+            shutil.copyfile(Path(__file__).parents[3] / 'utils' / harness.name, harness)
+            for relative in ('ddprof-lib/build/libs/ddprof-fixture.jar',
+                             'ddprof-stresstest/build/libs/chaos.jar', 'work/dd-java-agent.jar'):
+                file = root / relative
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.touch()
+            for path, body in ((utils / 'patch-dd-java-agent.sh', 'touch "$OUTPUT_JAR"'),
+                               (bin_dir / 'java', 'echo "java version fixture"'),
+                               (bin_dir / 'find', 'echo /fixture/libtcmalloc_minimal.so.4'),
+                               (bin_dir / 'rm', ':'),
+                               (bin_dir / 'timeout', 'printf "ARG:%s\\n" "$@"')):
+                path.write_text('#!/bin/bash\n' + body + '\n')
+                path.chmod(0o755)
+            env = {'PATH': f'{bin_dir}:/usr/bin:/bin', 'CHAOS_WORK_DIR': str(work)}
+            command = [shutil.which('bash'), str(harness), '330', 'profiler+tracer', 'tcmalloc']
+            baseline = subprocess.check_output(command, env=env, text=True, stderr=subprocess.PIPE)
+            control = subprocess.check_output(command, env={**env, 'CHAOS_DIAG_PROFILER_OFF': '1'},
+                                              text=True, stderr=subprocess.PIPE)
+            self.assertIn('ARG:-Ddd.trace.enabled=true', control)
+            self.assertIn('ARG:-Ddd.profiling.enabled=true', baseline)
+            self.assertIn('ARG:-Ddd.profiling.enabled=false', control)
+            self.assertEqual(re.findall(r'^ARG:.*$', control, re.MULTILINE),
+                             re.findall(r'^ARG:.*$', baseline.replace('profiling.enabled=true',
+                                                                     'profiling.enabled=false'), re.MULTILINE))
+            self.assertEqual(evidence.marker('[pulse] profiling=false tracing=true'),
+                             {'event': 'workload_mode', 'profiling': False, 'tracing': True})
 
     def test_pulse_completion_proves_idle_windows_and_full_antagonist_set(self):
         def row(cycle, phase, elapsed_ms, started=0):

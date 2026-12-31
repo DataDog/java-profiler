@@ -38,6 +38,13 @@ public final class PulseMain {
     if (names.size() != 13 || new HashSet<>(names).size() != 13 || names.contains("reference-chain-leak")) {
       throw new IllegalArgumentException("Expected all 13 default antagonists");
     }
+    boolean profiling = Boolean.getBoolean("dd.profiling.enabled");
+    boolean tracing = Boolean.getBoolean("dd.trace.enabled");
+    System.out.println("[pulse] profiling=" + profiling + " tracing=" + tracing);
+    boolean expectedProfiling = !"1".equals(System.getenv("CHAOS_DIAG_PROFILER_OFF"));
+    if (profiling != expectedProfiling || !tracing) {
+      throw new IllegalStateException("Unexpected profiler/tracer settings for pulse experiment");
+    }
     System.load(Paths.get("build", "zing-pulses", "libchaos_allocator.so").toAbsolutePath().toString());
     MemoryGovernor.start();
     sample(0, "warmup");

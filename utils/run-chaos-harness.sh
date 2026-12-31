@@ -183,7 +183,11 @@ case $CONFIG in
     DEFAULT_ANTAGONISTS="thread-churn,alloc-storm,vthread-churn,classloader-churn,bounded-pool,context-hop,consumer-group,hidden-class-churn,direct-memory,weakref-wave,dump-storm,reapply-context-value"
     ;;
   profiler+tracer)
-    ENABLEMENT="-Ddd.profiling.enabled=true -Ddd.trace.enabled=true"
+    if [[ "${CHAOS_DIAG_PROFILER_OFF:-0}" == 1 ]]; then
+      ENABLEMENT="-Ddd.profiling.enabled=false -Ddd.trace.enabled=true"
+    else
+      ENABLEMENT="-Ddd.profiling.enabled=true -Ddd.trace.enabled=true"
+    fi
     DEFAULT_ANTAGONISTS="thread-churn,alloc-storm,vthread-churn,classloader-churn,trace-context,bounded-pool,context-hop,consumer-group,hidden-class-churn,direct-memory,weakref-wave,dump-storm,reapply-context-value"
     ;;
   *)

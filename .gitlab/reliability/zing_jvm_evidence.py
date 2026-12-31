@@ -34,6 +34,9 @@ def marker(line):
         return {'event': 'main_start', 'requested_s': 120}
     if line == '[chaos] completed cleanly':
         return {'event': 'main_complete'}
+    mode = re.fullmatch(r'\[pulse\] profiling=(true|false) tracing=(true|false)', line)
+    if mode:
+        return {'event': 'workload_mode', 'profiling': mode[1] == 'true', 'tracing': mode[2] == 'true'}
     pulse = PULSE_SAMPLE.fullmatch(line)
     if pulse:
         cycle, phase, *values = pulse.groups()
