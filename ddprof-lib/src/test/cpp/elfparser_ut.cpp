@@ -6,6 +6,7 @@
 
 #include "arch.h"
 #include "codeCache.h"
+#include "dwarf.h"
 #include "libraries.h"
 #include "symbols.h"
 #include "symbols_linux.h"
@@ -36,7 +37,12 @@
 // Forward declaration for ElfParser functionality from symbols_linux.cpp
 class ElfParser {
 public:
-    static void parseProgramHeaders(CodeCache* cc, const char* base, const char* end, bool relocate_dyn);
+    static void parseProgramHeaders(CodeCache* cc, const char* base, const char* end, bool relocate_dyn,
+                                    const std::vector<DwarfParser::ReadRange>& readable_maps);
+    static void parseProgramHeaders(CodeCache* cc, const char* base, const char* end, bool relocate_dyn) {
+        parseProgramHeaders(cc, base, end, relocate_dyn, {{reinterpret_cast<uintptr_t>(base),
+                                                         reinterpret_cast<uintptr_t>(end)}});
+    }
     static bool parseFile(CodeCache* cc, const char* base, const char* file_name, bool use_debug);
 };
 
@@ -746,6 +752,56 @@ TEST_F(ElfTest, symbolTableMisalignedEntries) {
 
 // Loaded image with misaligned .dynsym, .rela.plt and .rela.dyn: both imports
 // must resolve and both relocation tables must be hashed into the fingerprint.
+// Distinct readable mappings can contain the header, CIE and FDE. Bytes in the gaps
+// are backed by the fixture so rejecting them must not depend on a fault.
+TEST_F(ElfTest, indexedDwarfRequiresEachRecordToFitItsReadableMapping) {
+    if (!DWARF_SUPPORTED) GTEST_SKIP() << "DWARF unwinding is not supported on this architecture";
+    alignas(8) char image[1024]{};
+    constexpr uint32_t header = 256, cie = 384, fde = 512;
+    constexpr uint32_t cie_length = 12, fde_length = 12;
+    Elf64_Ehdr e = validEhdr();
+    e.e_type = ET_DYN;
+    e.e_phoff = sizeof(e);
+    e.e_phentsize = sizeof(Elf64_Phdr);
+    e.e_phnum = 2;
+    memcpy(image, &e, sizeof(e));
+    Elf64_Phdr ph[2]{};
+    ph[0].p_type = PT_LOAD;
+    ph[0].p_flags = PF_R;
+    ph[0].p_filesz = ph[0].p_memsz = sizeof(image);
+    ph[1].p_type = PT_GNU_EH_FRAME;
+    ph[1].p_vaddr = header;
+    ph[1].p_filesz = ph[1].p_memsz = 20;
+    memcpy(image + e.e_phoff, ph, sizeof(ph));
+
+    const uint32_t hdr[] = {0x3b031b01, 0, 1, 0, fde - header};
+    const uint32_t cie_words[] = {cie_length, 0, 0x78010001, static_cast<uint32_t>(DW_REG_PC)};
+    const uint32_t fde_words[] = {fde_length, fde + 4 - cie, 0, 16};
+    memcpy(image + header, hdr, sizeof(hdr));
+    memcpy(image + cie, cie_words, sizeof(cie_words));
+    memcpy(image + fde, fde_words, sizeof(fde_words));
+
+    const uintptr_t base = reinterpret_cast<uintptr_t>(image);
+    const std::vector<DwarfParser::ReadRange> complete{{base, base + header + sizeof(hdr)},
+                                                     {base + cie, base + cie + sizeof(cie_words)},
+                                                     {base + fde, base + fde + sizeof(fde_words)}};
+    auto row = [&](const std::vector<DwarfParser::ReadRange>& ranges) {
+        CodeCache cc("indexed-dwarf", -1, image, image + sizeof(image));
+        ElfParser::parseProgramHeaders(&cc, image, image + sizeof(image), false, ranges);
+        return cc.findFrameDesc(image + fde + 8);
+    };
+    ASSERT_EQ(DW_REG_SP, (int)(u8)row(complete).cfa) << "the control decodes a CIE and FDE across mappings";
+    for (size_t i = 0; i < complete.size(); i++) {
+        SCOPED_TRACE(i);
+        auto shortened = complete;
+        shortened[i].end--;
+        EXPECT_EQ(DW_REG_FP, (int)(u8)row(shortened).cfa) << "the section or record crosses a mapping boundary";
+        auto missing = complete;
+        missing.erase(missing.begin() + i);
+        EXPECT_EQ(DW_REG_FP, (int)(u8)row(missing).cfa) << "the section or record starts outside readable memory";
+    }
+}
+
 // As above, only the asan config catches an alignment regression.
 TEST_F(ElfTest, dynamicSectionMisalignedEntries) {
 #if defined(__x86_64__)

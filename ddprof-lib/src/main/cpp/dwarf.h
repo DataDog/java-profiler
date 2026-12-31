@@ -8,6 +8,7 @@
 #define _DWARF_H
 
 #include <stddef.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include "arch.h"
@@ -84,8 +85,10 @@ struct FrameDesc {
     // address after a call. Consumers must not apply the return-address
     // attribution adjustment to a pc recovered from such a row.
     static constexpr u32 FLAG_SIGNAL_FRAME = 1;
+    static constexpr u32 FLAG_UNSUPPORTED_RETURN = 2;
 
     bool isSignalFrame() const { return (flags & FLAG_SIGNAL_FRAME) != 0; }
+    bool hasUnsupportedReturn() const { return (flags & FLAG_UNSUPPORTED_RETURN) != 0; }
 
     static FrameDesc empty_frame;
     static FrameDesc default_frame;
@@ -112,15 +115,18 @@ struct FrameDesc {
 
 
 class DwarfParser {
+  public:
+    // One contiguous readable mapping of the ELF image, with an exclusive end.
+    struct ReadRange {
+        uintptr_t start;
+        uintptr_t end;
+    };
+
   private:
     const char* _name;
     const char* _image_base;
-    const char* _image_end;
     const char* _ptr;
-    // Read window [_section_start, _section_end). Both paths set this window:
-    // - parseEhFrame(): set to the .eh_frame section bounds.
-    // - parse(): set to the full ELF image bounds [image_base, image_end) so
-    //   that FDE reads into the adjacent .eh_frame are bounded to mapped memory.
+    // Raw section bounds, or the mapping of the indexed record being decoded.
     const char* _section_start;
     const char* _section_end;
 
@@ -137,7 +143,7 @@ class DwarfParser {
         u32 cfa_reg;
         int cfa_off;
         int fp_off;
-        int pc_off;
+        int64_t pc_off;
         // Tagged PC-relative offset, or 0 when no expression overrides pc_off.
         int pc_expr;
     };
@@ -302,25 +308,18 @@ class DwarfParser {
         return true;
     }
 
-    const char* getPtr() {
-        if (_ptr + 4 > _image_end) { _ptr = _image_end; return _image_base; }
-        const char* ptr = _ptr;
-        if (!canRead(4)) {
-            _ptr = _section_end;
-            return ptr;
-        }
-        int offset;
-        memcpy(&offset, _ptr, sizeof(int));
-        _ptr += 4;
-        return ptr + offset;
+    // The PC is not read here; the table stores its image-relative offset.
+    u32 getPcOffset() {
+        uintptr_t field = reinterpret_cast<uintptr_t>(_ptr);
+        return static_cast<u32>(field - reinterpret_cast<uintptr_t>(_image_base)) + get32();
     }
 
-    void init(const char* name, const char* image_base, const char* image_end);
-    void parse(const char* eh_frame_hdr, size_t size, const char* image_end);
+    void init(const char* name, const char* image_base);
+    void parse(const char* eh_frame_hdr, size_t size, const ReadRange* ranges, size_t range_count);
     void parseEhFrame(const char* eh_frame, size_t size);
     CieInfo parseCie();
-    CieInfo resolveCie(const char* cie_ptr);
-    void parseFde();
+    CieInfo resolveCie(const char* cie_ptr, const ReadRange* range = nullptr);
+    void parseFde(const ReadRange* ranges, size_t range_count);
     // Returns false when an operand is truncated or exceeds 32 bits, or a scaled offset
     // is out of range: the record's staged rows are discarded and no rule is published.
     bool parseInstructions(u32 loc, const char* end, const CieInfo& cie, InitialRules* initial = nullptr);
@@ -342,7 +341,7 @@ class DwarfParser {
     // `out` unchanged, if the product overflows int or equals a row sentinel.
     bool scaleOffset(long long off, int data_align, int &out);
 
-    void addRecord(u32 loc, u32 cfa_reg, int cfa_off, int fp_off, int pc_off, u32 flags);
+    void addRecord(u32 loc, u32 cfa_reg, int cfa_off, int fp_off, int64_t pc_off, u32 flags);
     FrameDesc* addRecordRaw(u32 loc, int cfa, int fp_off, int pc_off, u32 flags);
 
   public:
@@ -350,7 +349,11 @@ class DwarfParser {
     // from the raw .eh_frame constructor below: with a size added, the two
     // would otherwise share a signature.
     struct EhFrameHdrTag {};
-    DwarfParser(const char* name, const char* image_base, const char* eh_frame_hdr, size_t eh_frame_hdr_size, EhFrameHdrTag, const char* image_end);
+    // Indexed DWARF: the header and each CIE/FDE must fit in one readable range.
+    DwarfParser(const char* name, const char* image_base, const char* eh_frame_hdr,
+                size_t eh_frame_hdr_size, EhFrameHdrTag, const ReadRange* ranges, size_t range_count);
+    DwarfParser(const char* name, const char* image_base, const char* eh_frame_hdr, size_t eh_frame_hdr_size,
+                EhFrameHdrTag, const char* image_end);
     DwarfParser(const char* name, const char* image_base, const char* eh_frame, size_t eh_frame_size);
 
     // Ownership of the returned pointer transfers to the caller.

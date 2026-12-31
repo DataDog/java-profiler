@@ -20,9 +20,11 @@
 #include <cstring>
 #include <ucontext.h>
 #include "arch.h"
+#include "callTraceHashTable.h"
 #include "codeCache.h"
 #include "dwarf.h"
 #include "event.h"
+#include "flightRecorder.h"
 #include "gtest_crash_handler.h"
 #include "hotspot/hotspotSupport.h"
 #include "libraries.h"
@@ -52,6 +54,13 @@ class HotspotSupportTestAccessor {
                                       event_type, reinterpret_cast<const void*>(frame.pc()),
                                       false, frame.sp(), frame.fp(), lock_index, truncated,
                                       /*seeded_from_anchor=*/false);
+    }
+};
+
+class RecordingTestAccessor {
+  public:
+    static void writeHeader(Buffer* buffer, const CallTrace* trace, const MethodInfo* root) {
+        Recording::writeStackTraceHeader(buffer, trace, root);
     }
 };
 
@@ -174,38 +183,38 @@ struct WalkResult {
     bool truncated;
 };
 
+WalkResult walk(Walker w, const void* leaf_pc, uintptr_t* start, int max_depth) {
+    ucontext_t uc{};
+#ifdef __APPLE__
+    _STRUCT_MCONTEXT64 mc{};
+    uc.uc_mcontext = &mc;
+#endif
+    StackFrame frame(&uc);
+    frame.pc() = (uintptr_t)leaf_pc;
+    frame.sp() = (uintptr_t)start;
+    frame.fp() = (uintptr_t)start;
+
+    WalkResult r{0, false};
+    if (w == Walker::VM) {
+        ASGCT_CallFrame frames[kWords];
+        StackWalkFeatures features{};
+        r.depth = HotspotSupportTestAccessor::walkVM(&uc, frames, max_depth, features,
+                                                     EXECUTION_SAMPLE, 0, &r.truncated);
+    } else {
+        const void* callchain[kWords];
+        StackContext java_ctx{};
+        r.depth = w == Walker::FP
+            ? StackWalker::walkFP(&uc, callchain, max_depth, &java_ctx, &r.truncated)
+            : StackWalker::walkDwarf(&uc, callchain, max_depth, &java_ctx, &r.truncated);
+    }
+    return r;
+}
+
 class StackWalkerTerminationTest : public StackWalkerTerminationTestBase,
                                    public ::testing::TestWithParam<Walker> {
   protected:
     void SetUp() override { setUpCommon(); }
     void TearDown() override { tearDownCommon(); }
-
-    WalkResult walk(Walker w, const void* leaf_pc, uintptr_t* start, int max_depth) {
-        ucontext_t uc{};
-#ifdef __APPLE__
-        _STRUCT_MCONTEXT64 mc{};
-        uc.uc_mcontext = &mc;
-#endif
-        StackFrame frame(&uc);
-        frame.pc() = (uintptr_t)leaf_pc;
-        frame.sp() = (uintptr_t)start;
-        frame.fp() = (uintptr_t)start;
-
-        WalkResult r{0, false};
-        if (w == Walker::VM) {
-            ASGCT_CallFrame frames[kWords];
-            StackWalkFeatures features{};
-            r.depth = HotspotSupportTestAccessor::walkVM(&uc, frames, max_depth, features,
-                                                         EXECUTION_SAMPLE, 0, &r.truncated);
-        } else {
-            const void* callchain[kWords];
-            StackContext java_ctx{};
-            r.depth = w == Walker::FP
-                ? StackWalker::walkFP(&uc, callchain, max_depth, &java_ctx, &r.truncated)
-                : StackWalker::walkDwarf(&uc, callchain, max_depth, &java_ctx, &r.truncated);
-        }
-        return r;
-    }
 };
 
 // Runs walkVM with an explicit frames buffer so tests can inspect it.
@@ -256,6 +265,46 @@ TEST(StackWalkerTerminationLayout, DefaultFrameReadsSlotZeroAndPcSlot) {
     int fb_cfa_off = fb.cfa >> 8;
     EXPECT_EQ(0, fb_cfa_off + fb.fp_off);
     EXPECT_EQ((int)(FRAME_PC_SLOT * sizeof(void*)), fb_cfa_off + fb.pc_off);
+}
+
+TEST_F(StackWalkerTerminationVmTest, OnlyUnsupportedReturnRuleTruncatesNativeJfrRoot) {
+    if (!DWARF_SUPPORTED) GTEST_SKIP() << "DWARF unwinding is not supported on this architecture";
+    static constexpr uintptr_t lib_base = 0x5a6100000000ULL;
+    static constexpr unsigned range_start = 24; // FDE's PC field, with zero PC-relative offset.
+    const unsigned char eh_frame[] = {
+        12, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0x78, DW_REG_PC,
+        0x0c, DW_REG_SP, 16,                         // DW_CFA_def_cfa: SP+16
+        23, 0, 0, 0, 20, 0, 0, 0, 0, 0, 0, 0, 32, 0, 0, 0,
+        0x80 | DW_REG_PC, 1,                        // DW_CFA_offset: saved RA at CFA-8
+        0x44, 0x10, DW_REG_PC, 2, 0x70 | DW_REG_SP, 8, // Same slot, but an unsupported expression
+        0x44, 0x07, DW_REG_PC,                      // DW_CFA_undefined: no caller
+    };
+    const char* frame_section = reinterpret_cast<const char*>(eh_frame);
+    DwarfParser dwarf("termination_dwarf_rules", frame_section, frame_section, sizeof(eh_frame));
+    static CodeCache lib("termination_dwarf_rules", -1, reinterpret_cast<const char*>(lib_base),
+                         reinterpret_cast<const char*>(lib_base + kLibSpan));
+    lib.setDwarfTable(dwarf.table(), dwarf.count());
+    ASSERT_TRUE(Libraries::instance()->addLibraryForTest(&lib));
+    ASSERT_EQ(4, dwarf.count()) << "the saved slot, expression, undefined rule and range end must be decoded";
+    ASSERT_EQ(-8, lib.findFrameDesc(reinterpret_cast<const void*>(lib_base + range_start)).pc_off);
+
+    MethodInfo root;
+    root._type = FRAME_NATIVE;
+    root._is_entry = false;
+    for (Walker walker : {Walker::DWARF, Walker::VM}) {
+        SCOPED_TRACE(walkerName(walker));
+        for (unsigned advance : {4u, 8u}) {
+            SCOPED_TRACE(advance);
+            const void* pc = reinterpret_cast<const void*>(lib_base + range_start + advance);
+            WalkResult result = walk(walker, pc, frameAt(scratch, 0), kMaxDepth);
+            ASSERT_EQ(1, result.depth);
+            CallTrace trace(result.truncated, result.depth, 1);
+            Buffer buffer;
+            RecordingTestAccessor::writeHeader(&buffer, &trace, &root);
+            ASSERT_EQ(3, buffer.offset());
+            EXPECT_EQ(advance == 4 ? 1 : 0, buffer.data()[1]);
+        }
+    }
 }
 
 // A well-formed resolved chain much deeper than max_depth: clamped and flagged,

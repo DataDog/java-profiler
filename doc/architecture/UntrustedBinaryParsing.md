@@ -33,6 +33,8 @@ index and LEB128 value read from the image is attacker-controlled.
 4. **A missing size needs an independent bound.** Use a fallback only if a validated
    enclosing range bounds the read. Otherwise log the missing size and skip the data.
    For example, the dynamic ELF parser skips symbols and imports when `DT_STRSZ` is absent or zero.
+   On Linux, the DWARF index and each FDE or CIE must fit in one readable mapping
+   of the image from `/proc/self/maps`. The image address span can include holes.
 5. **Pin each bound with a gtest.** Add the case to `ddprof-lib/src/test/cpp`
    (`elfparser_ut.cpp`, `dwarf_ut.cpp`) and reach the branch: set the flag that gates it
    (e.g. `use_debug=true` for `addRelocationSymbols`). Fuzz targets

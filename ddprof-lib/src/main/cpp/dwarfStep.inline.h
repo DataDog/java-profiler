@@ -64,8 +64,7 @@ struct LeafLink {
 // A recognized Linux arm64 signal trampoline also replaces the frame view
 // with the interrupted ucontext, preserving its LR and exact PC. Neither
 // ucontext is modified.
-// Recognized restorers without usable context/CFI stop with *truncated set,
-// when that optional result pointer is available.
+// A rejected signal context or unsupported DWARF return rule marks the walk truncated.
 // On a false return sp/fp/walk_pc may already have been partly updated; both
 // callers stop the walk, so no caller observes that.
 //
@@ -135,6 +134,7 @@ inline bool advanceDwarfFrame(WalkPc& walk_pc, uintptr_t& sp, uintptr_t& fp,
         // doubling decided for another.
         sp += ((uintptr_t)attribution_pc & 15) >= 11 ? cfa_off * 2 : cfa_off;
     } else {
+        if (f.hasUnsupportedReturn() && truncated != nullptr) *truncated = true;
         return false;
     }
 

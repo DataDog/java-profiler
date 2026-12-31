@@ -10,6 +10,7 @@
 #include <stddef.h>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -280,10 +281,11 @@ class MemoryMapDesc {
 };
 
 struct SharedLibrary {
-    char* file;
-    const char* map_start;
-    const char* map_end;
-    const char* image_base;
+    char* file = nullptr;
+    const char* map_start = nullptr;
+    const char* map_end = nullptr;
+    const char* image_base = nullptr;
+    std::vector<DwarfParser::ReadRange> readable_maps;
 };
 
 
@@ -477,7 +479,7 @@ class ElfParser {
 
     void calcVirtualLoadAddress();
     void parseDynamicSection();
-    void parseDwarfInfo();
+    void parseDwarfInfo(const std::vector<DwarfParser::ReadRange>& readable_maps);
     uint32_t getSymbolCount(uint32_t* gnu_hash);
     void loadSymbols(bool use_debug);
     bool loadSymbolsFromDebug(const char* build_id, const int build_id_len);
@@ -489,7 +491,8 @@ class ElfParser {
     const char* getDebuginfodCache();
 
   public:
-    static void parseProgramHeaders(CodeCache* cc, const char* base, const char* end, bool relocate_dyn);
+    static void parseProgramHeaders(CodeCache* cc, const char* base, const char* end, bool relocate_dyn,
+                                    const std::vector<DwarfParser::ReadRange>& readable_maps);
     static bool parseFile(CodeCache* cc, const char* base, const char* file_name, bool use_debug);
 };
 
@@ -557,7 +560,8 @@ bool ElfParser::parseFile(CodeCache* cc, const char* base, const char* file_name
     return true;
 }
 
-void ElfParser::parseProgramHeaders(CodeCache* cc, const char* base, const char* end, bool relocate_dyn) {
+void ElfParser::parseProgramHeaders(CodeCache* cc, const char* base, const char* end, bool relocate_dyn,
+                                    const std::vector<DwarfParser::ReadRange>& readable_maps) {
     ElfParser elf(cc, base, base, (size_t)(end - base), NULL, relocate_dyn);
     if (elf.validHeader() && base + elf._header->e_phoff < end) {
         size_t phdrs_size = elf._header->e_phnum * sizeof(ElfProgramHeader);
@@ -581,7 +585,7 @@ void ElfParser::parseProgramHeaders(CodeCache* cc, const char* base, const char*
         cc->setTextBase(base);
         elf.calcVirtualLoadAddress();
         elf.parseDynamicSection();
-        elf.parseDwarfInfo();
+        elf.parseDwarfInfo(readable_maps);
     }
 }
 
@@ -770,7 +774,7 @@ void ElfParser::parseDynamicSection() {
     }
 }
 
-void ElfParser::parseDwarfInfo() {
+void ElfParser::parseDwarfInfo(const std::vector<DwarfParser::ReadRange>& readable_maps) {
     if (!DWARF_SUPPORTED) return;
 
     // Try SFrame first (simpler format, faster parsing, no opcode interpretation).
@@ -797,24 +801,10 @@ void ElfParser::parseDwarfInfo() {
     ElfProgramHeader* eh_frame_hdr = findProgramHeader(PT_GNU_EH_FRAME);
     if (eh_frame_hdr != NULL) {
         if (eh_frame_hdr->p_vaddr != 0) {
-            // Parse per-PC frame descriptions and detect per-library default frame layout.
-            // On aarch64 this distinguishes GCC (LINKED_FRAME_SIZE=0) from clang
-            // (LINKED_FRAME_CLANG_SIZE=16) conventions for each shared library.
-            // Compute image_end from the highest end address of all LOAD segments so
-            // the DWARF parser can validate FDE pointers against mapped memory.
-            const char* image_end = _base;
-            for (int i = 0; i < _header->e_phnum; i++) {
-                ElfProgramHeader* ph = phdrAt(i);
-                if (ph != NULL && ph->p_type == PT_LOAD) {
-                    // at(ph) is NULL when ph->p_vaddr == 0 (a real, if rare, case for
-                    // the first LOAD segment of some binaries) - same null-base
-                    // pointer-arithmetic UB as the other fixes in this file.
-                    const char* seg_end = (const char*)((uintptr_t)at(ph) + ph->p_memsz);
-                    if (seg_end > image_end) image_end = seg_end;
-                }
-            }
-            DwarfParser dwarf(_cc->name(), _base, at(eh_frame_hdr), eh_frame_hdr->p_memsz,
-                              DwarfParser::EhFrameHdrTag{}, image_end);
+            uintptr_t header;
+            if (__builtin_add_overflow(reinterpret_cast<uintptr_t>(base()), eh_frame_hdr->p_vaddr, &header)) return;
+            DwarfParser dwarf(_cc->name(), _base, reinterpret_cast<const char*>(header), eh_frame_hdr->p_memsz,
+                              DwarfParser::EhFrameHdrTag{}, readable_maps.data(), readable_maps.size());
             _cc->setDwarfTable(dwarf.table(), dwarf.count(), dwarf.detectedDefaultFrame());
         } else if (strcmp(_cc->name(), "[vdso]") == 0) {
             FrameDesc* table = (FrameDesc*)malloc(sizeof(FrameDesc));
@@ -1205,7 +1195,8 @@ static void collectSharedLibraries(std::unordered_map<u64, SharedLibrary>& libs,
     size_t str_size = 0;
     ssize_t len;
 
-    while (max_count > 0 && (len = getline(&str, &str_size, f)) > 0) {
+    // A readable DWARF mapping can follow the last admitted executable mapping.
+    while ((len = getline(&str, &str_size, f)) > 0) {
         str[len - 1] = 0;
 
         MemoryMapDesc map(str);
@@ -1228,15 +1219,16 @@ static void collectSharedLibraries(std::unordered_map<u64, SharedLibrary>& libs,
             last_inode = inode;
         }
 
+        SharedLibrary& lib = libs[inode];
+        lib.readable_maps.push_back({reinterpret_cast<uintptr_t>(map_start), reinterpret_cast<uintptr_t>(map_end)});
         if (map.isExecutable()) {
-            SharedLibrary& lib = libs[inode];
-            if (lib.file == nullptr) {
+            if (lib.file == nullptr && max_count > 0) {
                 lib.file = strdup(map.file());
                 lib.map_start = map_start;
                 lib.map_end = map_end;
                 lib.image_base = inode == last_inode ? image_base : NULL;
                 max_count--;
-            } else {
+            } else if (lib.file != nullptr) {
                 // The same library may have multiple executable segments mapped
                 lib.map_end = map_end;
             }
@@ -1274,16 +1266,17 @@ void Symbols::parseLibraries(CodeCacheArray* array, bool kernel_symbols) {
 
     for (auto& it : libs) {
         u64 inode = it.first;
+        SharedLibrary& lib = it.second;
+        if (lib.file == nullptr) continue;
         _parsed_inodes.insert(inode);
 
-        SharedLibrary& lib = it.second;
         CodeCache* cc = new CodeCache(lib.file, array->count(), lib.map_start, lib.map_end, lib.image_base);
         cc->setFileId(inode);
 
         if (strchr(lib.file, ':') != NULL) {
             // Do not try to parse pseudofiles like anon_inode:name, /memfd:name
         } else if (strcmp(lib.file, "[vdso]") == 0) {
-            ElfParser::parseProgramHeaders(cc, lib.map_start, lib.map_end, true);
+            ElfParser::parseProgramHeaders(cc, lib.map_start, lib.map_end, true, lib.readable_maps);
         } else if (lib.image_base == NULL) {
             // Unlikely case when image base has not been found: not safe to access program headers.
             // Be careful: executable file is not always ELF, e.g. classes.jsa
@@ -1295,7 +1288,7 @@ void Symbols::parseLibraries(CodeCacheArray* array, bool kernel_symbols) {
 
             UnloadProtection handle(cc);
             if (handle.isValid()) {
-                ElfParser::parseProgramHeaders(cc, lib.image_base, lib.map_end, OS::isMusl());
+                ElfParser::parseProgramHeaders(cc, lib.image_base, lib.map_end, OS::isMusl(), lib.readable_maps);
             } else {
                 TEST_LOG("parseLibraries: UnloadProtection invalid for %s, skipping program headers", lib.file);
             }
