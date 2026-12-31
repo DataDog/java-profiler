@@ -155,9 +155,10 @@ std::set<std::string> optionalFields() {
 } // namespace
 
 // Debug builds assert every DECLARE_TYPE_FIELD_DO offset; a JVM that omits these
-// exports must fall back to -1 instead of aborting at initialization.
+// exports must fall back to -1 or nullptr instead of aborting at initialization.
 TEST(ContinuationCarrierMetadata, RecoveryOffsetsAreOptional) {
-    for (const char* name : {"_nmethod_entry_bci_offset", "_constmethod_stack_arg_slots_offset"}) {
+    for (const char* name : {"_nmethod_entry_bci_offset", "_constmethod_stack_arg_slots_offset", "_thread_oop_offset",
+                             "_oop_handle_offset", "_narrow_oop_base_addr", "_narrow_oop_shift_addr"}) {
         EXPECT_EQ(0u, verifiedFields().count(name)) << name;
         EXPECT_EQ(1u, optionalFields().count(name)) << name;
     }
