@@ -275,13 +275,6 @@ TEST(DwarfEhFrame, FdeRowsStartFromTheCieInitialRules) {
     }
 }
 
-TEST(DwarfEhFrame, CieKeepsRulesParsedBeforeAnUnknownInstruction) {
-    int count;
-    auto rows = parseInstructionRows({}, count, {0x0e, 32, 0x3f});
-    ASSERT_EQ(2, count);
-    EXPECT_EQ(32, static_cast<int>(rows.get()[0].cfa) >> 8);
-}
-
 // DW_CFA_val_expression for the return address: DW_OP_breg<PC> + 8.
 static const std::vector<uint8_t> PC_PLUS_8{0x16, DW_REG_PC, 2, uint8_t(0x70 + DW_REG_PC), 8};
 static const int PC_PLUS_8_ROW = DW_PC_OFFSET | (8 << 1);
@@ -449,7 +442,7 @@ TEST(DwarfEhFrame, CieWithATruncatedOperandIsRejected) {
 TEST(DwarfEhFrame, CieWithUnsupportedInstructionRejectsItsInitialRules) {
     const std::vector<uint8_t> initial{0x0e, 32};  // DW_CFA_def_cfa_offset 32
     constexpr uint8_t set_loc = 0x01;
-    constexpr uint8_t unknown = 0x1c;
+    constexpr uint8_t unknown = 0x3f;
     for (bool indexed : {false, true}) {
         SCOPED_TRACE(indexed ? "indexed" : "linear");
         int count;
