@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -15,7 +16,9 @@ from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location('experiment', Path(__file__).parents[1] / 'zing_workload_8g.py')
 experiment = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(experiment)
+with patch.object(sys, 'path', [str(Path(__file__).parents[1]), *sys.path]):
+    spec.loader.exec_module(experiment)
+evidence = sys.modules['zing_jvm_evidence']
 
 
 def workload(rc=0, elapsed=120, starts=13, clean=True):
@@ -111,6 +114,75 @@ class ExperimentTest(unittest.TestCase):
             self.assertEqual(report['stall_total_us'], {})
             self.assertFalse(report['procs_readable'])
             self.assertEqual(report['rss_by_role'], {})
+
+    def test_milestones_never_forward_unknown_text_or_partial_lines(self):
+        with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()) as trace:
+            log = Path(d) / 'harness.log'
+            log.write_text('fixture-marker-not-for-trace\n' + 'x' * 4096 + '[chaos] completed cleanly\n'
+                           '[chaos] starting duration=PT2M antagonists=[fixture-marker-not-for-trace]\n'
+                           '[chaos] antagonist started: thread-churn\n'
+                           '[chaos] antagonist started: fixture-marker-not-for-trace\n'
+                           '[chaos] memory-governor critical (inline) cgroup=0,93 heap=0,50\n'
+                           '[chaos] completed')
+            milestones = evidence.Milestones()
+            milestones.flush(log)
+            self.assertNotIn('main_complete', trace.getvalue())
+            with log.open('a') as f:
+                f.write(' cleanly\nRC=0 (elapsed 120s of 120s requested)\n'
+                        'Terminating due to java.lang.OutOfMemoryError: Java heap space\n')
+            milestones.flush(log)
+            milestones.flush(log)
+            self.assertNotIn('fixture-marker-not-for-trace', trace.getvalue())
+            events = [json.loads(line.removeprefix('workload_milestone ')) for line in trace.getvalue().splitlines()]
+            self.assertEqual([e['event'] for e in events], ['main_start', 'antagonist_start', 'governor',
+                                                           'main_complete', 'harness_exit', 'java_heap_oom'])
+            self.assertEqual(events[2], {'event': 'governor', 'state': 'critical (inline)', 'cgroup_ratio': 0.93,
+                                         'heap_used_ratio': 0.5})
+            self.assertEqual(events[4], {'event': 'harness_exit', 'rc': 0, 'elapsed_s': 120})
+
+    def test_nmt_tracks_commitment_not_rss_and_requires_heap_and_total(self):
+        sample = ('Total: reserved=5400KB, committed=4000KB\n'
+                  '-                 Java Heap (reserved=3072KB, committed=2048KB)\n'
+                  '-                     Thread (reserved=1000KB, committed=128KB)\n'
+                  '-                      Class (reserved=1000, committed=512)\n'
+                  '-            Arbitrary Label (reserved=1000, committed=512)\n')
+        self.assertEqual(evidence.parse_nmt(sample), {
+            'committed_by_category_B': {'Total': 4096000, 'Java Heap': 2097152, 'Thread': 131072, 'Class': 512},
+            'tracked_nonheap_committed_B': 1998848})
+        self.assertIsNone(evidence.parse_nmt(sample.replace('Java Heap', 'Unknown')))
+        self.assertIsNone(evidence.parse_nmt(sample.replace('committed=4000KB', 'committed=1000KB')))
+
+    def test_nmt_attach_is_bounded_and_skipped_near_cap(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            current = root / 'memory.current'
+            current.write_text(str(evidence.PROBE_CEILING_B))
+            with patch.object(evidence.os, 'readlink') as readlink:
+                self.assertEqual(evidence.nmt_snapshot(root, '123', current)['status'], 'deferred_near_cap')
+                readlink.assert_not_called()
+            current.write_text('123')
+            with patch.object(evidence.os, 'readlink', return_value='/opt/zing/bin/java'):
+                def runner(argv, **kwargs):
+                    self.assertEqual(argv, ['/opt/zing/bin/jcmd', '-J-Xms32m', '-J-Xmx128m', '123',
+                                           'VM.native_memory', 'summary', 'scale=KB'])
+                    self.assertEqual(kwargs['timeout'], 4)
+                    self.assertEqual(set(kwargs['env']), {'LANG', 'PATH'})
+                    raise subprocess.TimeoutExpired(argv, 4)
+
+                self.assertEqual(evidence.nmt_snapshot(root, '123', current, runner),
+                                 {'status': 'diagnostic_timeout', 'cgroup_before_B': 123})
+                with patch.object(evidence, 'parse_nmt', return_value={'tracked_nonheap_committed_B': 10}):
+                    success = lambda *a, **kw: subprocess.CompletedProcess(a, returncode=0, stdout='test')
+                    self.assertEqual(evidence.nmt_snapshot(root, '123', current, success)['status'], 'ok')
+                unavailable = lambda *a, **kw: subprocess.CompletedProcess(a, returncode=1, stdout='private-fixture')
+                self.assertEqual(evidence.nmt_snapshot(root, '123', current, unavailable),
+                                 {'status': 'nmt_unavailable', 'cgroup_before_B': 123})
+            with patch.object(evidence.os, 'readlink', return_value='/bin/python3'):
+                self.assertEqual(evidence.nmt_snapshot(root, '123', current)['status'], 'not_java')
+            with patch.object(evidence.os, 'readlink', side_effect=FileNotFoundError):
+                self.assertEqual(evidence.nmt_snapshot(root, '123', current)['status'], 'tool_unavailable')
+            current.unlink()
+            self.assertEqual(evidence.nmt_snapshot(root, '123', current)['status'], 'cgroup_unavailable')
 
     def test_success_requires_full_clean_workload(self):
         self.assertTrue(experiment.complete(workload()))

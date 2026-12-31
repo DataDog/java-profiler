@@ -2,8 +2,8 @@
 
 """Run a single workload with the exact baseline artifact and measure its cgroup."""
 
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
-import json
 import os
 from pathlib import Path
 import platform
@@ -11,6 +11,8 @@ import re
 import subprocess
 from threading import Event, Thread
 from urllib.request import Request, urlopen
+
+from zing_jvm_evidence import Milestones, PROBE_CEILING_B, PROBE_THRESHOLDS_B, emit, nmt_snapshot
 
 
 JAR = Path('ddprof-stresstest/build/libs/chaos.jar')
@@ -70,7 +72,7 @@ def selected_counters(text, keys):
     return {k: int(v) for k, v in re.findall(r'^(\w+)\s+(\d+)$', text, re.MULTILINE) if k in keys}
 
 
-def process_rss(group, proc):
+def process_rss(group, proc, workload_pids=None):
     """Sum RSS by fixed roles for visible cgroup members; shared pages may repeat."""
     members = read_text(group / 'cgroup.procs')
     roles = {}
@@ -95,6 +97,8 @@ def process_rss(group, proc):
                 role = 'java_unclassified'
             if any(flag == b'-jar' and target.endswith(b'/chaos.jar') for flag, target in zip(argv, argv[1:])):
                 role = 'chaos_jvm'
+                if workload_pids is not None:
+                    workload_pids.append(pid)
         totals = roles.setdefault(role, {'processes': 0})
         totals['processes'] += 1
         for key, value in rss.items():
@@ -102,7 +106,7 @@ def process_rss(group, proc):
     return {'rss_by_role': roles, 'unreadable_or_exited_processes': missing, 'procs_readable': bool(members)}
 
 
-def memory_detail(current_file, current, peak, proc):
+def memory_detail(current_file, current, peak, proc, workload_pids=None):
     """Keep overlapping cgroup counters separate, alongside non-additive process RSS."""
     group = current_file.parent
     v2 = current_file.name == 'memory.current'
@@ -112,7 +116,7 @@ def memory_detail(current_file, current, peak, proc):
     pressure = {k: int(v) for k, v in re.findall(r'^(some|full) [^\n]*\btotal=(\d+)$',
                                                read_text(group / 'memory.pressure'), re.MULTILINE)}
     return {'current_B': current, 'peak_B': peak, 'stat_B': stat, 'events': events,
-            'stall_total_us': pressure, **process_rss(group, proc)}
+            'stall_total_us': pressure, **process_rss(group, proc, workload_pids)}
 
 
 def complete(log):
@@ -127,28 +131,46 @@ def run(limit_file, current, peak, run_harness=subprocess.run):
         raise ValueError('Runner did not admit exactly 8 GiB; no workload started')
     print(f'cgroup_limit_B={LIMIT}', flush=True)
 
-    def sample():
+    proc = Path('/proc')
+    milestones = Milestones()
+    out_file, err_file = Path('out.log'), Path('err.log')
+    pending = None
+    attempt = 0
+
+    def sample(executor=None):
+        nonlocal pending, attempt
         used = read_text(current).strip()
         high = read_text(peak).strip()
         used, high = (int(value) if value.isdecimal() else None for value in (used, high))
-        detail = memory_detail(current, used, high, Path('/proc'))
-        print('memory_sample ' + json.dumps(detail, sort_keys=True, separators=(',', ':')), flush=True)
+        pids = []
+        emit('memory_sample', memory_detail(current, used, high, proc, pids))
+        milestones.flush(out_file)
+        milestones.flush(err_file)
+        if pending is not None and pending.done():
+            emit('jvm_nmt', {'probe': attempt, **pending.result()})
+            pending = None
+        # The probe uses a separate thread so a slow JVM attach cannot delay milestones.
+        if (executor and pending is None and attempt < len(PROBE_THRESHOLDS_B) and len(pids) == 1
+                and used is not None and PROBE_THRESHOLDS_B[attempt] <= used < PROBE_CEILING_B):
+            attempt += 1
+            pending = executor.submit(nmt_snapshot, proc, pids[0], current)
 
-    def sample_until_done():
+    def sample_until_done(executor):
         while not stop.wait(5):
-            sample()
+            sample(executor)
 
     stop = Event()
     sample()
-    sampler = Thread(target=sample_until_done, daemon=True)
-    sampler.start()
-    try:
-        with Path('out.log').open('wb') as out, Path('err.log').open('wb') as err:
-            status = run_harness(HARNESS, stdout=out, stderr=err).returncode
-    finally:
-        stop.set()
-        sampler.join()
-        sample()
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        sampler = Thread(target=sample_until_done, args=(executor,), daemon=True)
+        sampler.start()
+        try:
+            with out_file.open('wb') as out, err_file.open('wb') as err:
+                status = run_harness(HARNESS, stdout=out, stderr=err).returncode
+        finally:
+            stop.set()
+            sampler.join()
+    sample()
     if status != 0 or not complete(Path('out.log').read_text(errors='replace')):
         print('No verified clean 120-second workload completion. See job artifacts.', flush=True)
         return 1
