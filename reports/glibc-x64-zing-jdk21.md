@@ -5,7 +5,7 @@ title: glibc-x64-zing-jdk21
 
 ## glibc-x64-zing-jdk21 - ✅ PASS
 
-**Date:** 2027-01-02 00:05:49 EST
+**Date:** 2027-01-02 05:55:30 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: glibc-x64-zing-jdk21
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 131 |
-| Sample Rate | 2.18/sec |
-| Health Score | 136% |
+| CPU Samples | 93 |
+| Sample Rate | 1.55/sec |
+| Health Score | 97% |
 | Threads | 9 |
-| Allocations | 49 |
+| Allocations | 47 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 32 |
-| Sample Rate | 0.53/sec |
-| Health Score | 33% |
+| CPU Samples | 26 |
+| Sample Rate | 0.43/sec |
+| Health Score | 27% |
 | Threads | 7 |
-| Allocations | 18 |
+| Allocations | 9 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 20-20 cores)</summary>
 
 ```
-1798866124 20
-1798866129 20
-1798866134 20
-1798866139 20
-1798866144 20
-1798866149 20
-1798866154 20
-1798866159 20
-1798866164 20
-1798866169 20
-1798866174 20
-1798866179 20
-1798866184 20
-1798866189 20
-1798866194 20
-1798866199 20
-1798866204 20
-1798866209 20
-1798866214 20
-1798866219 20
+1798887076 20
+1798887081 20
+1798887086 20
+1798887091 20
+1798887096 20
+1798887101 20
+1798887106 20
+1798887111 20
+1798887116 20
+1798887121 20
+1798887126 20
+1798887131 20
+1798887136 20
+1798887141 20
+1798887146 20
+1798887151 20
+1798887156 20
+1798887161 20
+1798887166 20
+1798887171 20
 ```
 </details>
 
