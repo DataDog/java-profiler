@@ -5,7 +5,7 @@ title: glibc-x64-hotspot-jdk11
 
 ## glibc-x64-hotspot-jdk11 - ✅ PASS
 
-**Date:** 2027-01-01 05:52:29 EST
+**Date:** 2027-01-02 00:05:47 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,46 +28,46 @@ title: glibc-x64-hotspot-jdk11
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 122 |
-| Sample Rate | 2.03/sec |
-| Health Score | 127% |
-| Threads | 10 |
-| Allocations | 74 |
+| CPU Samples | 120 |
+| Sample Rate | 2.00/sec |
+| Health Score | 125% |
+| Threads | 9 |
+| Allocations | 66 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 17 |
-| Sample Rate | 0.28/sec |
-| Health Score | 18% |
-| Threads | 6 |
-| Allocations | 4 |
+| CPU Samples | 15 |
+| Sample Rate | 0.25/sec |
+| Health Score | 16% |
+| Threads | 5 |
+| Allocations | 7 |
 
 <details>
-<summary>CPU Timeline (1 unique values: 58-58 cores)</summary>
+<summary>CPU Timeline (2 unique values: 56-58 cores)</summary>
 
 ```
-1798800463 58
-1798800468 58
-1798800473 58
-1798800478 58
-1798800483 58
-1798800488 58
-1798800493 58
-1798800498 58
-1798800503 58
-1798800508 58
-1798800513 58
-1798800518 58
-1798800523 58
-1798800528 58
-1798800533 58
-1798800538 58
-1798800543 58
-1798800548 58
-1798800553 58
-1798800558 58
+1798866102 58
+1798866107 58
+1798866112 58
+1798866117 58
+1798866122 58
+1798866127 58
+1798866132 58
+1798866137 58
+1798866142 58
+1798866147 58
+1798866152 58
+1798866157 58
+1798866162 56
+1798866167 56
+1798866172 56
+1798866177 56
+1798866182 56
+1798866187 56
+1798866192 56
+1798866197 56
 ```
 </details>
 

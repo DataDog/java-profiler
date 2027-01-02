@@ -5,7 +5,7 @@ title: glibc-arm64-hotspot-jdk17
 
 ## glibc-arm64-hotspot-jdk17 - ✅ PASS
 
-**Date:** 2027-01-01 05:52:28 EST
+**Date:** 2027-01-02 00:05:45 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,11 +28,11 @@ title: glibc-arm64-hotspot-jdk17
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 55 |
-| Sample Rate | 0.92/sec |
-| Health Score | 57% |
-| Threads | 13 |
-| Allocations | 66 |
+| CPU Samples | 50 |
+| Sample Rate | 0.83/sec |
+| Health Score | 52% |
+| Threads | 12 |
+| Allocations | 77 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
@@ -42,32 +42,32 @@ title: glibc-arm64-hotspot-jdk17
 | Sample Rate | 0.17/sec |
 | Health Score | 11% |
 | Threads | 8 |
-| Allocations | 14 |
+| Allocations | 22 |
 
 <details>
 <summary>CPU Timeline (1 unique values: 14-14 cores)</summary>
 
 ```
-1798800500 14
-1798800505 14
-1798800510 14
-1798800515 14
-1798800520 14
-1798800525 14
-1798800530 14
-1798800535 14
-1798800540 14
-1798800545 14
-1798800550 14
-1798800555 14
-1798800560 14
-1798800565 14
-1798800570 14
-1798800575 14
-1798800580 14
-1798800585 14
-1798800590 14
-1798800595 14
+1798866102 14
+1798866107 14
+1798866112 14
+1798866117 14
+1798866122 14
+1798866127 14
+1798866132 14
+1798866137 14
+1798866142 14
+1798866147 14
+1798866152 14
+1798866157 14
+1798866162 14
+1798866167 14
+1798866172 14
+1798866177 14
+1798866182 14
+1798866187 14
+1798866192 14
+1798866197 14
 ```
 </details>
 

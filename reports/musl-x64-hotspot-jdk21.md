@@ -5,7 +5,7 @@ title: musl-x64-hotspot-jdk21
 
 ## musl-x64-hotspot-jdk21 - ✅ PASS
 
-**Date:** 2027-01-01 05:52:31 EST
+**Date:** 2027-01-02 00:05:50 EST
 
 ### Configuration
 | Setting | Value |
@@ -28,19 +28,19 @@ title: musl-x64-hotspot-jdk21
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 123 |
-| Sample Rate | 2.05/sec |
-| Health Score | 128% |
-| Threads | 10 |
-| Allocations | 75 |
+| CPU Samples | 118 |
+| Sample Rate | 1.97/sec |
+| Health Score | 123% |
+| Threads | 11 |
+| Allocations | 68 |
 
 #### Scenario 2: Tracer+Profiler ✅
 | Metric | Value |
 |--------|-------|
 | Status | PASS |
-| CPU Samples | 24 |
-| Sample Rate | 0.40/sec |
-| Health Score | 25% |
+| CPU Samples | 18 |
+| Sample Rate | 0.30/sec |
+| Health Score | 19% |
 | Threads | 8 |
 | Allocations | 4 |
 
@@ -48,26 +48,26 @@ title: musl-x64-hotspot-jdk21
 <summary>CPU Timeline (1 unique values: 39-39 cores)</summary>
 
 ```
-1798800477 39
-1798800482 39
-1798800487 39
-1798800492 39
-1798800497 39
-1798800502 39
-1798800507 39
-1798800512 39
-1798800517 39
-1798800522 39
-1798800527 39
-1798800532 39
-1798800537 39
-1798800542 39
-1798800547 39
-1798800552 39
-1798800557 39
-1798800562 39
-1798800567 39
-1798800572 39
+1798866089 39
+1798866094 39
+1798866099 39
+1798866105 39
+1798866110 39
+1798866115 39
+1798866120 39
+1798866125 39
+1798866130 39
+1798866135 39
+1798866140 39
+1798866145 39
+1798866150 39
+1798866155 39
+1798866160 39
+1798866165 39
+1798866170 39
+1798866175 39
+1798866180 39
+1798866185 39
 ```
 </details>
 
